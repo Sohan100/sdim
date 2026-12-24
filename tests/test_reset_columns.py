@@ -270,3 +270,35 @@ def test_sweep_values_and_observable_parts(q, switch, monkeypatch):
     parts = mixed_circuit(q, 4, 50, 2)
     parts.add_gate(gatedata.OBSERVABLE_PART, index=0, pauli="Z0")
     check(parts, (1, 50, 300))
+
+
+@pytest.mark.parametrize("q", (2, 3, 6))
+def test_circuits_that_nobody_has_read(q, switch):
+    """The numbers of qudits are not those of gates. Each call has new circuits, whose operations were never made."""
+    def circuit(seed, feedback=False):
+        made = Circuit(20, q)
+        rng = random.Random(seed)
+        for _ in range(60):
+            a, b = rng.sample(range(12, 19), 2)
+            gate = rng.choice(("H", "X", "CNOT", "M", "M_X", "RESET"))
+            made.add_gate(gate, a, *([b] if gate == "CNOT" else []))
+            if feedback and gate == "M":
+                made.add_gate("FEEDBACK", b, rec=-1, pauli="X")
+        return made
+
+    def program(kind, seed):
+        if kind == "feedback":
+            return FeedbackProgram(circuit(seed, True))
+        made = Program(circuit(seed))
+        if kind == "two circuits":
+            made.append_circuit(circuit(seed + 100))
+        return made
+
+    for seed in range(8):
+        for kind in ("one circuit", "two circuits") + (("feedback",) if q != 6 else ()):
+            places = measured([circuit(seed, kind == "feedback")] + [circuit(seed + 100)] * (kind == "two circuits"))
+            for method in ("frame", "tableau"):
+                for shots in (1, 3):
+                    whole, short = (call(program(kind, seed), seed, shots, method=method, _reset_columns=on)[0]
+                                    for on in (True, False))
+                    assert short.shape == (shots, len(places)) and (whole[:, places] == short).all(), (kind, method, shots)
