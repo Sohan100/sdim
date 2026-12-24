@@ -23,6 +23,8 @@ bool core_shot(const CircuitCore& core, bool resets, Isa isa, std::uint64_t seed
 // kind_of(gate, head, value) gives (channel, p, factor, inverse, slot) of a noise gate or a MUL, or None. Null for a circuit that
 // the other ways have to take. The caller holds the GIL.
 std::shared_ptr<CircuitCore> core_of_store(nanobind::handle store, std::int64_t n, std::int64_t q, nanobind::handle kind_of);
+// chp_core.cpp: the object of the text of a .chp file.
+nanobind::object core_of_chp(nanobind::str text, std::int64_t skip, std::int64_t declared, std::int64_t q, nanobind::handle kind_of);
 // circuit_core_calls.cpp: the object of Python for a circuit, None for null.
 nanobind::object core_object(std::shared_ptr<CircuitCore> core);
 

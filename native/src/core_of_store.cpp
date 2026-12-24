@@ -140,6 +140,29 @@ private:
         kind_ = -1;
     }
 
+    static bool is(PyObject* key, const char* name) {
+        return PyUnicode_CheckExact(key) && PyUnicode_CompareWithASCIIString(key, name) == 0;
+    }
+
+    // sum_texts::read_value for the dict of a row whose head has no keys.
+    static bool read_dict(PyObject* params, PyObject*& text, std::uint64_t& bits) {
+        PyObject *key = nullptr, *value = nullptr, *p = nullptr;
+        Py_ssize_t at = 0;
+        while (PyDict_Next(params, &at, &key, &value)) {
+            if (is(key, "prob") && PyFloat_CheckExact(value)) {
+                p = value;
+            } else if (is(key, "noise_channel") && PyUnicode_CheckExact(value)) {
+                text = value;
+            } else {
+                return false;
+            }
+        }
+        if (p == nullptr) return false;
+        const double x = PyFloat_AS_DOUBLE(p);
+        std::memcpy(&bits, &x, 8);
+        return true;
+    }
+
     PyObject* head(const StoreRow& r) const { return PyList_GET_ITEM(view_.heads, r.head); }
 
     // The kind of a noise gate or a MUL, or -1. kind_of(gate, head, value) in Python gives (channel, p, factor, inverse, slot).
@@ -147,8 +170,10 @@ private:
         PyObject* value = r.param >= 0 ? PyList_GET_ITEM(view_.params, r.param) : Py_None;
         PyObject* text = nullptr;
         U64 bits = 0;
+        PyObject* keys = PyTuple_GET_ITEM(head(r), 4);
         const bool number = r.gate != kCoreMul && r.param >= 0 &&
-                            sum_texts::read_value(PyTuple_GET_ITEM(head(r), 4), value, text, bits);
+                            (PyTuple_GET_SIZE(keys) == 0 && PyDict_CheckExact(value) ? read_dict(value, text, bits)
+                                                                                     : sum_texts::read_value(keys, value, text, bits));
         const I64 slot = number ? -1 : r.param;
         for (auto s = room_->seen.rbegin(); s != room_->seen.rend(); ++s) {
             if (s->head == r.head && s->slot == slot && (!number || (s->text == text && s->bits == bits))) return s->kind;
@@ -196,13 +221,12 @@ private:
             if (r.param < 0 || seen > std::numeric_limits<I32>::max()) return false;
             PyObject* keys = PyTuple_GET_ITEM(head(r), 4);
             PyObject* value = PyList_GET_ITEM(view_.params, r.param);
-            if (PyTuple_GET_SIZE(keys) != 1 || PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(keys, 0), "expr") != 0) return false;
-            if (PyDict_CheckExact(value)) {     // the params of a row that somebody has read
-                value = PyDict_GetItemWithError(value, PyTuple_GET_ITEM(keys, 0));
-                if (value == nullptr) {
-                    PyErr_Clear();
-                    return false;
-                }
+            if (PyDict_CheckExact(value)) {     // of a row that somebody has read, or that read_circuit made
+                PyObject* key = nullptr;
+                Py_ssize_t at = 0;
+                if (PyDict_GET_SIZE(value) != 1 || !PyDict_Next(value, &at, &key, &value) || !is(key, "expr")) return false;
+            } else if (PyTuple_GET_SIZE(keys) != 1 || !is(PyTuple_GET_ITEM(keys, 0), "expr")) {
+                return false;
             }
             if (!PyUnicode_CheckExact(value) || !PyUnicode_IS_ASCII(value)) return false;
             const std::string_view text(reinterpret_cast<const char*>(PyUnicode_1BYTE_DATA(value)), static_cast<std::size_t>(PyUnicode_GET_LENGTH(value)));

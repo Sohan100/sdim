@@ -392,6 +392,7 @@ void bind_circuit_core(nb::module_& m) {
         .def("__init__", [](Handle* at, I64 n, I64 q) { new (at) Handle{std::make_shared<CircuitCore>(n, q)}; })
         .def_static("from_text", &from_text)
         .def_static("from_store", &from_store)
+        .def_static("from_chp", &core_of_chp)
         .def_prop_ro("num_qudits", [](const Handle& h) { return h.core->qudits(); })
         .def_prop_ro("dimension", [](const Handle& h) { return h.core->dimension(); })
         .def("rows", [](const Handle& h) { return h.core->rows(); })

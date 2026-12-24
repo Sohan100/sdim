@@ -516,6 +516,58 @@ class HeldCircuit:
             self.covered = self.core.rows()
 
 
+def _engine_kind(gate: int, params: dict, q: int, objects: list):
+    """(channel, p, factor, inverse, slot) of an N1, N2 or MUL. The params of a table go to `objects`. None for other values."""
+    if gate == 22:
+        factor = params.get("a", params.get("scalar"))
+        if type(factor) is not int:
+            return None
+        factor %= q
+        return "", 0.0, factor, pow(factor, -1, q), -1
+    if params.get("pauli_probs") is not None or params.get("prob_dist") is not None:
+        objects.append(params)
+        return "t", 0.0, 0, 0, len(objects) - 1
+    p, channel = params["prob"], params["noise_channel"] if gate == 17 else ""
+    return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
+
+
+def core_of_chp(text: str, skip: int, declared: int, dimension: int, read_line):
+    """
+    (core, objects) of the text of a .chp file behind its first `skip` lines, as core_of_store gives them. `declared` is the
+    number of qudits in its header, or 0. read_line(line) gives (gate name, qudits, params or None, line), and is called once
+    for each kind of line, as are the checks of add_gate. None for a file that has anything else than the engines can run, such
+    as a line that is refused. The way through a circuit then raises the error.
+    """
+    native = _backend._native()
+    if native is None:
+        return None
+    objects: list = []
+
+    def kind_of(line):
+        name, qudits, params, _ = read_line(line)
+        one = _circuit.Circuit(2, dimension)
+        one.add_gate(name, *range(len(qudits)), **(params or {}))
+        operations = one.operations
+        if len(operations) != 1:
+            return None
+        op, count = operations[0], len(qudits)
+        params = op.params or {}
+        if (op.qudit_index, op.target_index) != ((None, None), (0, None), (0, 1))[count]:
+            return None
+        if op.gate_id in (17, 18, 22):
+            kind = _engine_kind(op.gate_id, params, dimension, objects)
+            return kind and (op.gate_id, kind, count)
+        if op.gate_id > 22 or params.keys() - ({"expr"} if op.gate_id in (19, 20) else set()):
+            return None
+        return op.gate_id, ("", 0.0, 0, 0, -1), count
+
+    try:
+        core, _ = native._CircuitCore.from_chp(text, skip, declared, dimension, kind_of)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    return None if core is None else (core, objects)
+
+
 def core_of_store(store, num_qudits: int, dimension: int):
     """
     (core, objects) of an open store for the engines, or None if they can't run it. `objects` has the params of noise gates with a
@@ -527,18 +579,7 @@ def core_of_store(store, num_qudits: int, dimension: int):
     objects: list = []
 
     def kind_of(gate, head, value):
-        params = _Kinds.params(head, value)
-        if gate == 22:
-            factor = params.get("a", params.get("scalar"))
-            if type(factor) is not int:
-                return None
-            factor %= dimension
-            return "", 0.0, factor, pow(factor, -1, dimension), -1
-        if params.get("pauli_probs") is not None or params.get("prob_dist") is not None:
-            objects.append(params)
-            return "t", 0.0, 0, 0, len(objects) - 1
-        p, channel = params["prob"], params["noise_channel"] if gate == 17 else ""
-        return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
+        return _engine_kind(gate, _Kinds.params(head, value), dimension, objects)
 
     try:
         with store:
