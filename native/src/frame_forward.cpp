@@ -1887,7 +1887,8 @@ private:
     // on them. A block of fills has a generator of its own, so the rows are the same.
     SDIM_FF_INLINE const Unit* fill(int64_t i, int U) {
         if (p_.circuit.only_relations) {
-            if (filled_ < 0) std::memset(fills_.data(), 0, static_cast<size_t>(U) * sizeof(Unit));
+            // The whole block, since callers step from one fill to the next.
+            if (filled_ < 0) std::memset(fills_.data(), 0, static_cast<size_t>(kFillBlock * U) * sizeof(Unit));
             filled_ = 0;
             return fills_.data();
         }
@@ -2836,9 +2837,9 @@ public:
     }
 
     // Puts sums of records in the place of the detectors and the observables: column i has the records
-    // rows[ends[i] .. ends[i + 1]) with their factors. Without noise each sum is a constant for a start in |0>, as record_relations
-    // finds them, so the fills cancel.
-    void take_relations(I64 ends, I64 rows, I64 factors) {
+    // rows[ends[i] .. ends[i + 1]) with their factors. constant says that without noise each sum is a constant for a start in |0>,
+    // as record_relations finds them. The fills cancel then, and the run leaves them out.
+    void take_relations(I64 ends, I64 rows, I64 factors, bool constant) {
         Circuit& c = plan_.circuit;
         const size_t n = ends.shape(0), terms = rows.shape(0);
         bool good = !ready_ && n > 0 && factors.shape(0) == terms && ends.data()[0] == 0 &&
@@ -2854,7 +2855,7 @@ public:
         }
         c.ends.assign(ends.data(), ends.data() + n);
         c.detectors = static_cast<int64_t>(n) - 1;
-        c.only_relations = true;
+        c.only_relations = constant;
     }
 
     // The number of sites of each kind.
@@ -3392,7 +3393,7 @@ void bind_frame_forward(nb::module_& m) {
              "most_words"_a, "isa"_a)
         .def("bytes", &FrameForward::bytes)
         .def("gate_rows", &FrameForward::gate_rows)
-        .def("take_relations", &FrameForward::take_relations)
+        .def("take_relations", &FrameForward::take_relations, "ends"_a, "rows"_a, "factors"_a, "constant"_a = false)
         .def("finish", &FrameForward::finish, "shots"_a, "fill_width"_a, "per_word"_a, "blocks"_a, "kinds"_a, "cells"_a,
              "choices"_a, "slow_count"_a.none())
         .def("make_table", &FrameForward::make_table)

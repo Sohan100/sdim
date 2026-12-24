@@ -256,7 +256,7 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
     if not reset_columns:
         relations, constants, slots, columns = _measured_only(gates, relations, constants, native)
     if made is not None:
-        made.take_relations(*relations)
+        made.take_relations(*relations, constant=True)
         noise = frame.ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)))
     else:
         counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()

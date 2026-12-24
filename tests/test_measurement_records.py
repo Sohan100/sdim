@@ -660,6 +660,35 @@ def test_long_rows_go_through_blocks(q, leave_out):
                         == (constants[i] + detectors[:, i].astype(object)) % q).all()
 
 
+@pytest.mark.parametrize("q", (2, 3, 5, 257, 65537, LARGE))
+def test_a_call_at_another_dimension_changes_no_rows(q, monkeypatch):
+    """The extension keeps its arrays between calls. What another dimension leaves there can be no residue here."""
+    def program(d):
+        circuit = Circuit(40, d)
+        for _ in range(3):
+            for gate in ("H", "M", "N1", "M", "RESET"):
+                circuit.add_gate(gate, list(range(40)), **({"prob": 0.1, "noise_channel": "d"} if gate == "N1" else {}))
+        return Program(circuit)
+
+    def rows():
+        seeded(1)
+        made = program(q)
+        found = [made.sample_measurements(shots) for shots in (1, 5, 130, 1000)]
+        assert type(made._record_plan) is tuple
+        return found
+
+    expected = None
+    for other in (q, 2, 7, 251, 65521, LARGE):
+        with monkeypatch.context() as patch:
+            patch.setattr(_frame_forward, "_LONG", 0)       # raw records of the forward run, which draw all fills
+            for shots in (1, 5, 130, 1000):
+                program(other).sample_measurements(shots)
+        found = rows()
+        expected = expected or found
+        for one, two in zip(expected, found, strict=True):
+            np.testing.assert_array_equal(one, two)
+
+
 def forms_only(native, n, q, gates, factors, most):
     return _form_shots.relations_of_gates(n, q, gates, factors, most)
 
