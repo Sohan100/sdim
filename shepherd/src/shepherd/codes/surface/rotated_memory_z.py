@@ -20,6 +20,7 @@ class SurfaceCode(QECC, name="rotated_memory_z"):
     """
     Rotated surface code on a d x d lattice (odd d).
     Builds the lattice and the syndrome-extraction circuit on construction.
+    Its stabilizers are not implemented yet: `stabilizers` raises NotImplementedError.
     """
 
     def __init__(self, dimension: int, distance: int, rounds: int = 1):
