@@ -1,9 +1,9 @@
-from . import _backend
+from . import _backend, gatedata
 from .circuit import Circuit, _OperationStore
 from ._gc import _gc_paused
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import format_pauli_key as _format_pauli_key
-from .gatedata import _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
+from .gatedata import IDENTITY_ERRORS, OBSERVABLE_PART, OBSERVABLE_PART_ID, _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 import ast
@@ -438,7 +438,7 @@ def _read_circuit(filename) -> Circuit:
              else [None] * len(gate_lines))
     parsed = {}     # the parameters of plain lines, by their tokens
     for line, known in zip(gate_lines, split):
-        if known is not None:
+        if known is not None and known[0].upper() not in IDENTITY_ERRORS:
             # A plain line that native has split: what is left is what its parameters mean.
             gate_name, gate_qubits, tokens, stripped = known
             params_dict = None
@@ -461,6 +461,15 @@ def _read_circuit(filename) -> Circuit:
             continue
         tokens = _tokens(line, filename)
         gate_name = tokens[0][0].upper()
+        if gate_name in IDENTITY_ERRORS and gatedata._IDENTITY_ERRORS:
+            # I_ERROR 0 1 args="0.1 0.2": any number of qudits, which are parameters.
+            words = [word for word, value, _ in tokens[1:] if value is None]
+            named = {word: value for word, value, _ in tokens[1:] if value is not None}
+            if not all(_INDEX.fullmatch(word) for word in words) or set(named) - {"args"}:
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: expected {gate_name} <qudit> ... args=\"p ...\"")
+            gates.append((gate_name, [], {"qudits": [int(word) for word in words],
+                                          "args": [float(p) for p in named.get("args", "").split()]}, line.strip()))
+            continue
         if gate_name == "DECISION":
             # DECISION <index> rec[k]: an annotation whose words are parameters.
             words = [word for word, value, _ in tokens[1:] if value is None]
@@ -506,7 +515,9 @@ def _read_circuit(filename) -> Circuit:
                         for qudit in _pauli_qudits(q)]
                      + [qudit + 1 for name, _, params, _ in gates
                         if name in _PAULI_PRODUCT_NAMES and params and isinstance(params.get("pauli"), str)
-                        for qudit in _pauli_qudits(params["pauli"])])
+                        for qudit in _pauli_qudits(params["pauli"])]
+                     + [qudit + 1 for name, _, params, _ in gates if name in IDENTITY_ERRORS
+                        for qudit in params["qudits"]])
     circuit = Circuit(num_qudits, dimension)
 
     # Append the gates to the circuit.  The gates whose pauli_probs have the same text share one
@@ -573,8 +584,13 @@ def _magic_gate_words(gate):
         return f"{gate.gate_name} {params['pauli']}"
     if name == "FEEDBACK" and "rec" in params and params.get("pauli") in FEEDBACK_GATE_OF_PAULI:
         return f"{FEEDBACK_GATE_OF_PAULI[params['pauli']]} rec[{params['rec']}] {gate.qudit_index}"
+    if name == OBSERVABLE_PART:
+        return " ".join(["LOGICAL_OBSERVABLE", *(_format_param(key, value, {}) for key, value in params.items())])
     if name == "OUTPUT_QUBITS" and "name" in params and "qudits" in params:
         return f"{gate.gate_name} {params['name']} " + " ".join(str(q) for q in params["qudits"])
+    if name in IDENTITY_ERRORS and "qudits" in params:
+        words = [name, *(str(q) for q in params["qudits"])]
+        return " ".join(words + (['args="' + " ".join(map(repr, params["args"])) + '"'] if params["args"] else []))
     if name == "DECISION" and "index" in params and "rec" in params:
         return f"{gate.gate_name} {params['index']} rec[{params['rec']}]"
     return None
@@ -588,7 +604,8 @@ def _write_native(circuit: Circuit, pauli_texts: dict):
     store = circuit.__dict__.get("operations")
     native = _backend._native()
     if (type(store) is not _OperationStore or native is None or not hasattr(native, "write_chp")
-            or store.pending or store.odd or store.exposed()):
+            or store.pending or store.odd or store.exposed()
+            or any(head[1] >= OBSERVABLE_PART_ID for head in store.heads)):
         return None
 
     def suffix(row):
@@ -735,7 +752,8 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
 
     # Apply each gate in the circuit.
     for op in circuit.operations:
-        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION"):
+        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION", OBSERVABLE_PART,
+                       *IDENTITY_ERRORS):
             continue
         if op.name in ("N1", "N2"):
             if ignore_noise:

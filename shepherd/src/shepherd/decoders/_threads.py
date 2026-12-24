@@ -13,6 +13,11 @@ finished, on the calling thread. So is everything that only the numba kernels ca
 
 A batch is decoded on the calling thread alone when it is small. Otherwise its first shots are decoded
 there and timed, and each thread that starts must have `_SECONDS_PER_THREAD` of the rest.
+
+Threads are started for each call and joined before it returns. Starting and joining four takes
+about 0.23 ms, and inside a call the last one can start later than that. On four cores, batches of
+10 to 40 ms on one thread reached 0.53 to 0.85 of the speed-up of four forked processes. Longer
+batches reached at least 0.74 of it, and at least 0.78 at code distances of 11 and more.
 """
 
 from __future__ import annotations
@@ -149,6 +154,19 @@ def _matching_tables(decoder, seconds: float) -> bool:
     return decoder._certified is not False and decoder._near is not None
 
 
+def _predict_left(decoder, out: np.ndarray, left: list, packed, row_bytes: int) -> None:
+    """
+    Fills out[left] with PyMatching's predictions. `left` holds the shot numbers each chunk left to
+    it, and `packed(rows)` gives their bit-packed rows. The rows are read from the input a block
+    at a time, so no more than one block of them is held, however many shots are left.
+    """
+    rows = np.concatenate(left)
+    step = max(1, _MAX_CHUNK_ENTRIES // max(1, row_bytes))
+    for start in range(0, rows.size, step):
+        block = rows[start:start + step]
+        out[block] = decoder._predict_packed(packed(block))
+
+
 def decode_matching(decoder, detections: np.ndarray, threads: int) -> np.ndarray:
     """
     `CompiledMatchingDecoder.decode_shots` on up to `threads` threads, with the same
@@ -198,12 +216,17 @@ def decode_matching(decoder, detections: np.ndarray, threads: int) -> np.ndarray
         rest = np.empty(count, dtype=np.int64)
         left = match(near, src, keep, packed, predicted, rest, weights)
         out[first:past] = predicted
-        return rest[:left] + first, packed[:left].view(np.uint8)[:, :width].copy()
+        return rest[:left] + first
+
+    def left_rows(rows: np.ndarray) -> np.ndarray:
+        block = detections[rows, :decoder._num_nodes]
+        # Bit 0 of a byte, as the matcher on the threads reads it.
+        fired = (block.view(np.uint8) if block.dtype.itemsize == 1 else block) & 1
+        fired[:, ~decoder._matchable] = 0
+        return np.packbits(fired.astype(np.uint8, copy=False), axis=1, bitorder="little")
 
     found = _run(chunk, _bounds(done, shots, threads, detections.shape[1]), threads)
-    left = np.concatenate([rows for rows, _ in found])
-    if left.size:
-        out[left] = decoder._predict_packed(np.concatenate([packed for _, packed in found]))
+    _predict_left(decoder, out, found, left_rows, detections.shape[1])
     return out
 
 
@@ -237,13 +260,18 @@ def decode_matching_sparse(decoder, shot_ptr, detectors, values, threads: int) -
     nodes, no = decoder._num_nodes, decoder.num_observables
     row_bytes = (nodes + 7) // 8
 
-    def chunk(first: int, past: int):
-        offsets, events, amounts = part(first, past)
+    def kept(events, amounts) -> np.ndarray:
+        """Which events are fired nodes of the matching graph."""
         keep = (amounts & 1).astype(bool)
         if nodes < decoder.num_detectors:
             keep &= events < nodes
         if not matchable.all():
             keep[keep] = matchable[events[keep]]
+        return keep
+
+    def chunk(first: int, past: int):
+        offsets, events, amounts = part(first, past)
+        keep = kept(events, amounts)
         if not keep.all():
             counts = np.zeros(len(keep) + 1, dtype=np.int64)
             np.cumsum(keep, out=counts[1:])
@@ -254,13 +282,22 @@ def decode_matching_sparse(decoder, shot_ptr, detectors, values, threads: int) -
         rest = np.empty(count, dtype=np.int64)
         left = match(near, np.ascontiguousarray(offsets), np.ascontiguousarray(events), packed, predicted, rest)
         out[first:past] = predicted
-        return rest[:left] + first, packed[:left].copy()
+        return rest[:left] + first
 
-    width = max(1, int(ptr[-1]) // shots)
+    def left_rows(rows: np.ndarray) -> np.ndarray:
+        counts = ptr[rows + 1] - ptr[rows]
+        shot = np.repeat(np.arange(rows.size), counts)
+        at = np.repeat(ptr[rows] - (np.cumsum(counts) - counts), counts) + np.arange(shot.size)
+        keep = kept(idx[at], val[at])
+        shot, events = shot[keep], idx[at][keep]
+        packed = np.zeros((rows.size, row_bytes), dtype=np.uint8)
+        np.bitwise_or.at(packed, (shot, events >> 3), (1 << (events & 7)).astype(np.uint8))
+        return packed
+
+    # A chunk holds one bit-packed row per shot, so the chunks are bounded by that too.
+    width = max(row_bytes, int(ptr[-1]) // shots)
     found = _run(chunk, _bounds(done, shots, threads, width), threads)
-    left = np.concatenate([rows for rows, _ in found])
-    if left.size:
-        out[left] = decoder._predict_packed(np.concatenate([packed for _, packed in found]))
+    _predict_left(decoder, out, found, left_rows, row_bytes)
     return out
 
 

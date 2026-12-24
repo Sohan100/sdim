@@ -278,7 +278,7 @@ def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
                     found.add(name)
                     # column_shot takes the answer of has_fast_pext, which asks for the three too, from its caller.
                     assert "x86_bmi_kernel(" in text or name == "column_shot.cpp", (name, features)
-    assert found == {"column_shot.cpp", "dem_chain.cpp", "frame_forward.cpp"}
+    assert found == {"column_shot.cpp", "dem_chain.cpp", "frame_forward.cpp", "record_rows.cpp"}
     with open(os.path.join(src, "column_shot.cpp"), encoding="utf-8") as f:
         assert re.findall(r"return .*run_avx2_pext.*", f.read()) == ["return pext ? run_avx2_pext<Bmi> : run_avx2<State>;"]
     calls = []
@@ -840,7 +840,7 @@ def test_native_objects_need_classes_that_object_new_makes():
     c = sdim.Circuit(1, 3)
     c.add_gate("N1", 0, prob=0.1)
     c.add_gate("M", 0)
-    c.add_gate("DETECTOR", 0, params={"expr": "rec[-1]"})
+    c.add_gate("DETECTOR", expr="rec[-1]")
     model = m.DetectorErrorModel.from_circuit(c)
     d = model.dimension
     ctx = (m.CompiledDemSampler, m._BlockStream, (0, m._NO_STATES), m.ErrorMechanism, m._LOG_KEEP_CACHE, m._log_keep,
@@ -1472,3 +1472,29 @@ def test_coin_bits_and_one_shot_exist_on_every_64_bit_build():
         got, want = fast.law(chosen), slow.law(chosen)
         np.testing.assert_array_equal(got.offset, want.offset)
         np.testing.assert_array_equal(got.coins, want.coins)
+
+
+def test_the_sources_include_the_header_of_the_algorithms_they_use():
+    """GCC and Clang get std::sort and the like from other headers too. MSVC doesn't, and its build stops."""
+    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src")
+    if not os.path.isdir(src):
+        pytest.skip("needs the C++ sources")
+    names = ("sort|stable_sort|nth_element|min|max|minmax|clamp|fill|fill_n|copy|copy_n|swap_ranges|reverse|rotate|unique|"
+             "lower_bound|upper_bound|binary_search|find|find_if|any_of|all_of|none_of|count|equal|max_element|min_element")
+
+    def text(name):
+        with open(os.path.join(src, name), encoding="utf-8") as f:
+            return f.read()
+
+    def included(name, seen):
+        """Whether the file or a header of sdim that it includes has <algorithm>."""
+        if name in seen or not os.path.isfile(os.path.join(src, name)):
+            return False
+        seen.add(name)
+        return "#include <algorithm>" in text(name) or any(
+            included(other, seen) for other in re.findall(r'#include "([^"]+)"', text(name)))
+
+    users = [name for name in sorted(os.listdir(src)) if name.endswith((".cpp", ".hpp"))
+             and re.search(rf"\bstd::(?:{names})\b\s*[(<]", re.sub(r"//.*", "", text(name)))]
+    assert "state_echelon.cpp" in users
+    assert [name for name in users if not included(name, set())] == []

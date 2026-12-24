@@ -74,6 +74,7 @@ void bind_fault_checks(nanobind::module_& m);  // fault_checks.cpp
 void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp
 void bind_decode_growth(nanobind::module_& m);    // decode_growth.cpp
+void bind_decode_lift(nanobind::module_& m);      // decode_lift.cpp
 void bind_decode_match(nanobind::module_& m);     // decode_match.cpp
 void bind_decode_presolve(nanobind::module_& m);  // decode_presolve.cpp
 void bind_decode_tables(nanobind::module_& m);    // decode_tables.cpp
@@ -82,5 +83,10 @@ void bind_frame_forward(nanobind::module_& m);   // frame_forward.cpp
 void bind_periods(nanobind::module_& m);  // periods.cpp
 void bind_frame_small(nanobind::module_& m);     // frame_small.cpp
 void bind_kept_rows(nanobind::module_& m);       // kept_rows.cpp
+void bind_record_relations(nanobind::module_& m);  // record_relations.cpp
+void bind_record_rows(nanobind::module_& m);     // record_rows.cpp
+void bind_m2d(nanobind::module_& m);             // m2d.cpp
+void bind_shot_text(nanobind::module_& m);       // shot_text.cpp
+void bind_graphlike_split(nanobind::module_& m);  // graphlike_split.cpp
 
 }  // namespace sdim_native

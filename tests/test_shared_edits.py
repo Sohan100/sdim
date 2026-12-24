@@ -206,8 +206,19 @@ def test_the_magic_arrays_of_a_shared_circuit():
     x = _body(3, t_gate=True) * 5
     y = x * 1
     x.operations[NOISE].params["prob"] = 0.4
-    assert magic._store_arguments(y, 3, 2) is None
-    assert magic._native_model(y, True, False) == (None, None, False)
+    gates = magic._store_arguments(y, 3, 2)[0]
+    assert type(gates) is tuple and gates[0] is y.operations        # the list that has the change, not the arrays
+    made, _, clash = magic._native_model(y, True, False)
+    assert not clash and (made is not None) == NATIVE
+    if NATIVE:
+        with _backend._without_native():
+            want = magic.model(_listed(y), merge=False)
+            old = magic.model(_listed(_body(3, t_gate=True) * 5), merge=False)
+        assert want.probability.tolist() != old.probability.tolist()
+        names = [name for name, value in vars(want).items() if type(value) is np.ndarray]
+        assert "probability" in names
+        for name in names:
+            assert np.array_equal(getattr(made, name), getattr(want, name)), name
 
 
 def _state(circuit):

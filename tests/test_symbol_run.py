@@ -196,3 +196,38 @@ def test_what_it_refuses(backend):
             run.sample(*arguments)
     with pytest.raises(ValueError, match="dimension 2"):
         run.sample(1, 0, bit_packed=True)
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_long_circuits_that_read_old_records(q):
+    # Few symbols stay in use, and a feedback reads one that no form has any more.
+    rng = np.random.default_rng(q)
+    for resets in (True, False):
+        circuit = Circuit(3, q)
+        measured = 0
+        for _ in range(400):
+            circuit.add_gate("H", 0)
+            circuit.add_gate("CNOT", 0, int(rng.integers(1, 3)))
+            if rng.random() < 0.3:
+                circuit.add_gate("RESET", int(rng.integers(3)))
+            circuit.add_gate("M", 0)
+            circuit.add_gate("M", 1)
+            measured += 2
+            if rng.random() < 0.3:
+                circuit.add_gate("FEEDBACK", int(rng.integers(3)), rec=int(rng.integers(measured)), pauli="X")
+        slow = SymbolRun(circuit, resets=resets, backend="numba")
+        assert slow.num_symbols > 128
+        if _backend._choose("auto") is not None:
+            assert_equal_runs(slow, SymbolRun(circuit, resets=resets, backend="native"))
+
+
+@pytest.mark.parametrize("backend", ("numba", "auto"))
+@pytest.mark.parametrize("q", (2, 3, 257, 65537, 2147483629))
+def test_any_part_of_the_shots(q, backend):
+    circuit = random_circuit(q, 4, 80, np.random.default_rng(q))
+    run = SymbolRun(circuit, backend=backend)
+    whole = run.sample(1100, 5)
+    for first, shots in ((0, 1), (511, 1), (511, 2), (700, 17), (3, 509), (500, 600), (1024, 9)):
+        assert np.array_equal(run.sample(shots, 5, first=first), whole[first:first + shots])
+    with pytest.raises(ValueError, match="below"):
+        run.sample(2, 5, first=2 ** 63 - 2)

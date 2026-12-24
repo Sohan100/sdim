@@ -780,9 +780,10 @@ private:
         const bool pairs = name == "MXX" || name == "MYY" || name == "MZZ";
         const bool measurement = single || pairs || name == "MPP" || name == "MPAD";
         const bool channel = name == "PAULI_CHANNEL_1" || name == "PAULI_CHANNEL_2";
+        const bool erase = name == "HERALDED_ERASE", heralded = erase || name == "HERALDED_PAULI_CHANNEL_1";
         if (one_probability && args_.size() != 1) throw Bail{};
         if (measurement && args_.size() > 1) throw Bail{};
-        if (one_probability || measurement || channel)
+        if (one_probability || measurement || channel || heralded)
             for (double a : args_)
                 if (!(a >= 0 && a <= 1)) throw Bail{};
         const double p = args_.empty() ? 0.0 : args_[0];
@@ -847,6 +848,26 @@ private:
                 gate1(reset_, a);
                 if (t == "1") gate1(x_, a);
                 flip(a, 'f', p);
+                gate1(m_, a);
+            }
+            return;
+        }
+        if (heralded) {
+            if (args_.size() != (erase ? 1u : 4u)) throw Bail{};
+            // The words X,I  X,X  X,XZ  X,Z on (ancilla, qubit).
+            table_.clear();
+            double sum = 0;
+            for (int i = 0; i < 4; ++i) {
+                const double v = erase ? p / 4 : args_[static_cast<std::size_t>(i)];
+                sum += v;
+                if (v != 0) table_.emplace_back(4 + i, v);
+            }
+            if (!(sum <= 1.0 - 1e-9 || sum == 1.0)) throw Bail{};
+            qubit_list(qubits_);
+            for (std::int32_t q : qubits_) {
+                const std::int32_t a = ancilla();
+                gate1(reset_, a);
+                if (!table_.empty()) run_table({a, q}, true, table_);
                 gate1(m_, a);
             }
             return;
@@ -1207,7 +1228,7 @@ private:
                     check(noise.slot >= 0);
                 }
                 const std::int64_t* first = p_.ints.data() + s.first;
-                // A flip of the ancilla is the one run that can name it, alone.
+                // A flip of the ancilla and a herald are the runs that can name it, first and alone.
                 const std::int64_t alone = s.size == 1 && first[0] == kAncilla ? ancilla_ : -1;
                 check(store_.line_row(noise.head, g.number, alone >= 0 ? &alone : first, two ? first + s.size : nullptr,
                                   s.size, noise.slot, true));
@@ -1362,6 +1383,7 @@ struct Info {
                     ancilla_uses += s.a == kAncilla;
                     break;
                 case Kind::TableRun1:
+                case Kind::TableRun2:           // of a herald, with the ancilla first
                     ancilla_uses += s.size == 1 && p.ints[s.first] == kAncilla;
                     break;
                 case Kind::Run1:

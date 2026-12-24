@@ -19,6 +19,7 @@ from sdim import _backend, magic
 from sdim._magic_sample import shot_walk
 
 from . import _magic_circuits as circuits
+from .test_magic_blocks import MODELS
 from .test_magic_model import noisy, noisy_memory
 from .test_magic_sampler import noisy_law
 from .test_magic_sampler_options import noisy_protocol, spp_circuit
@@ -386,3 +387,79 @@ def test_masked_shots_of_a_large_model_without_axes(dtype):
         assert_same(new.sample(900), old.sample(900))
         assert_same(new.sample(9000, postselect=mask, threads=3), old.sample(9000, postselect=mask, threads=1))
     assert new._axis_free and new._free_shots and new._kept[1] is None
+
+
+def assert_kept(arrays, nd: int, no: int, blocks: int = 24):
+    """
+    `kept` of a walk against its rows, for several masks.
+
+    The first call with a mask makes the row of each shot. Later ones know most rejected shots without it.
+    """
+    walk = shot_walk(arrays, nd)
+    states = np.random.default_rng(5).integers(0, 2 ** 64, size=(blocks, 4), dtype=np.uint64)
+    det, obs = np.empty((256 * blocks, nd), dtype=np.uint8), np.empty((256 * blocks, no), dtype=np.uint8)
+    assert walk.rows(states, 0, blocks, det, obs)
+    rng = np.random.default_rng(6)
+    every = np.arange(nd)
+    touched = np.isin(every, arrays.axes[12])
+    seen = 0
+    for mask in (every >= 0, touched, ~touched, rng.random(nd) < 0.5, rng.random(nd) < 0.1, every < 1, every < 0):
+        keep = ~det[:, mask].any(axis=1)
+        for lo, hi in ((0, 1), (1, 3), (0, blocks), (0, blocks), (2, 3)) + ((0, blocks),) * 3 + ((1, 2),):
+            rows = np.concatenate((det, obs), axis=1)[256 * lo:256 * hi][keep[256 * lo:256 * hi]]
+            count, places, found = walk.kept(states, lo, hi, mask.astype(np.uint8), nd, 8)
+            assert count == len(rows)
+            np.testing.assert_array_equal(places, np.flatnonzero(rows.any(axis=1)))
+            np.testing.assert_array_equal(found, rows[places])
+            seen += count
+    return seen
+
+
+@pytest.mark.parametrize("isa", ["scalar", "avx2", "avx512"])
+@pytest.mark.parametrize("name", sorted(MODELS))
+def test_masked_shots_are_the_rows_that_pass(name, isa, monkeypatch):
+    if isa not in _backend.native_supported_isas():
+        pytest.skip(f"needs {isa}")
+    monkeypatch.setattr(_backend, "_default_isa", isa)
+    sampler = magic.MagicSampler(MODELS[name](), seed=1)
+    if sampler.num_detectors:
+        assert assert_kept(sampler._arrays, sampler.num_detectors, sampler.num_observables) > 0
+
+
+@pytest.mark.parametrize("p", (0.004, 0.05, 0.4))
+@pytest.mark.parametrize("circuit", [(5, (1, 2)), (40, (1, 2)), (66, (1,)), (12, (1, 2, 3), 150)])
+def test_masked_shots_of_rings(circuit, p):
+    """The last ones have more than 64 coins and more than 128 detectors."""
+    sampler = magic.MagicSampler(magic.model(ring(*circuit, p=p)), seed=1)
+    assert_kept(sampler._arrays, sampler.num_detectors, sampler.num_observables)
+
+
+def test_masked_shots_of_a_memory_with_many_faults():
+    """The first keys of a mask need as many candidates as the model has entries, and a change of the mask new ones."""
+    sampler = magic.MagicSampler(magic.model(noisy_memory(2, 9, 17)), seed=1)
+    assert_kept(sampler._arrays, sampler.num_detectors, sampler.num_observables, blocks=60)
+
+
+@pytest.mark.parametrize("name", ["memory", "three gauges", "one word", "cultivation_d5", "no axes"])
+@pytest.mark.parametrize("size", (5, 6, 11, 12))
+def test_masked_shots_with_many_generators_in_a_mechanism(name, size):
+    """Up to 11 generators take their coins from one draw, and a mechanism with 12 is left to the walk without keys."""
+    sampler = magic.MagicSampler(MODELS[name](), seed=1)
+    a, pack, at, found = sampler._arrays, np.asarray(sampler._arrays.walk[0]).tolist(), 0, []
+    for _ in range(sampler._model.num_mechanisms):
+        count, at = pack[at], at + 1
+        for _ in range(count):
+            end = at + 1 + 2 * pack[at]
+            found.append(pack[at:end])
+            at = end
+    rng, joined, offsets = np.random.default_rng(size), [], []
+    for _ in range(30):
+        offsets.append(len(joined))
+        joined.append(size)
+        for i in rng.integers(len(found), size=size):
+            joined += found[i]
+    p = 0.03
+    info = np.stack((offsets, np.full(30, p).view(np.int64)), axis=1)
+    bins = (np.array([0, 30]), np.array([p]), np.array([np.log1p(-p)]), info, a.bins[4], np.zeros(0, dtype=np.int64))
+    arrays = a._replace(bins=bins, walk=(np.array(joined, dtype=np.asarray(a.walk[0]).dtype), *a.walk[1:]))
+    assert_kept(arrays, sampler.num_detectors, sampler.num_observables)

@@ -32,7 +32,7 @@ import numpy as np
 
 from .circuit import Circuit
 from .dem import _gc_paused
-from .gatedata import SKIPPED_ANNOTATION_IDS
+from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS
 
 __all__ = ["MagicOperatorModel", "operator_model"]
 
@@ -42,7 +42,7 @@ __all__ = ["MagicOperatorModel", "operator_model"]
 # Annotations (DETECTOR, LOGICAL_OBSERVABLE, TICK, OUTPUT_QUBITS, DECISION) act on no qudit.
 _INVERSE_GATE = {0: 0, 1: 2, 2: 1, 3: 4, 4: 3, 5: 6, 6: 5, 7: 8, 8: 7, 9: 10, 10: 9, 11: 12, 12: 11, 13: 13,
                  14: 0, 15: 0, 16: 16, 19: 0, 20: 0, 21: 0, 22: 22, 1000: 1000,
-                 **{g: 0 for g in SKIPPED_ANNOTATION_IDS}}
+                 **{g: 0 for g in SKIPPED_ANNOTATION_IDS + IDENTITY_ERROR_IDS}}
 _T_GATE = 23
 # The op code of the sweep for P^a Z^b (a = mul_a, b = mul_inv), the Clifford of a merged run of T gates,
 # and those of the Paulis controlled by records.

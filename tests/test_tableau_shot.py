@@ -656,7 +656,7 @@ print("numba" in sys.modules, p._frame_cache.replays, bool(p._frame_cache.affine
 
 
 def test_when_the_model_is_due():
-    """The rule reads counts only, never says yes on a small circuit, and else after a few calls."""
+    """The rule reads counts only. At q = 2 it never says yes on a small circuit, and else after a few calls."""
     class Counts:
         def __init__(self, n, d, operations, records, draws, replays):
             self.size, self.draws, self.replays = (n, d), draws, replays

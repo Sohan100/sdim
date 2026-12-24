@@ -263,6 +263,18 @@ def fired_hypothesis(model, fired: FiredMechanisms):
     return Hypothesis(ptr, row, c)
 
 
+#: A C++ walk at q = 2 starts its threads itself for a call that takes one thread this many ns. For a shorter call
+#: they do not pay, and for a longer one Python starts them, so an interrupt can end it between two tasks.
+_TEAM_NS = 5e5, 4e7
+
+
+def team_size(n_blocks: int, ns: float, threads) -> int:
+    """The threads that a C++ walk at q = 2 starts itself for these blocks, at about `ns` per shot, or 1."""
+    if n_blocks < 2 or not _TEAM_NS[0] < n_blocks * _SAMPLE_CHUNK * ns <= _TEAM_NS[1]:
+        return 1
+    return min(n_blocks, thread_count() if threads is None else threads)
+
+
 def _lane_tasks(n_blocks: int, cost: float, threads) -> tuple:
     """(bounds, n_threads): the first block of every task, and the number of blocks after the last."""
     n_threads = 1
@@ -286,6 +298,11 @@ def draw_lanes(plan, cost: float, states, det, obs, threads, bits: int = -1) -> 
     """
     from . import _backend
     native, isa = _backend._native(), _backend.native_isa()
+    team = team_size(len(states), 10.0 * cost, threads)
+    if team > 1:
+        if not native.magic_lane_rows(plan, states, 0, len(states), det, obs, isa, bits, team):
+            raise RuntimeError("the rows do not fit the sampler's arrays")
+        return
     bounds, n_threads = _lane_tasks(len(states), cost, threads)
 
     def task(i):
@@ -298,13 +315,14 @@ def draw_lanes(plan, cost: float, states, det, obs, threads, bits: int = -1) -> 
 def shot_walk(arrays, num_detectors: int):
     """The `MagicShotWalk` of a sampler's arrays, or None without the extension."""
     from . import _backend, _geometric
+    from .dem import _native_walk
     from .dem_fast import _INV_C, _LN2, _LN_C
-    native = _backend._native()
+    native = None if _backend._native() is None else _native_walk()
     if native is None or not hasattr(native, "MagicShotWalk"):
         return None
     logs = (_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO, float(_LN2),
             float(_geometric._LN2_LO))
-    return native.MagicShotWalk(arrays.bins, arrays.walk, arrays.axes, logs, num_detectors)
+    return native.MagicShotWalk(arrays.bins, arrays.walk, arrays.axes, logs, num_detectors, _backend.native_isa())
 
 
 def draw_walk(walk, cost: float, states, det, obs, threads) -> None:
@@ -318,11 +336,12 @@ def draw_walk(walk, cost: float, states, det, obs, threads) -> None:
     _run_tasks(task, len(bounds) - 1, n_threads)
 
 
-def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads) -> tuple:
+def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads, ends: tuple = (0, 256)) -> tuple:
     """
     The rows (det, obs) of the shots in which every masked detector is 0, from a `MagicShotWalk`.
 
-    `shape` is (whole blocks, detectors, observables), and `states` holds the random states of the blocks.
+    `shape` is (blocks, detectors, observables), and `states` holds the random states of the blocks. The shots start at
+    shot ends[0] of the first block and stop before shot ends[1] of the last one.
     """
     n_blocks, nd, no = shape
     bounds, n_threads = _lane_tasks(n_blocks, cost, threads)
@@ -332,7 +351,8 @@ def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads
     parts = [None] * (len(bounds) - 1)
 
     def task(i):
-        parts[i] = walk.kept(states, bounds[i], bounds[i + 1], masked, nd, 8 * dtype.itemsize)
+        parts[i] = walk.kept(states, bounds[i], bounds[i + 1], masked, nd, 8 * dtype.itemsize,
+                              *_ends_of(ends, i, len(parts)))
 
     _run_tasks(task, len(parts), n_threads)
     kept = sum(part[0] for part in parts)
@@ -344,9 +364,14 @@ def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads
     return det, obs
 
 
-def draw_kept(plan, cost: float, states, n_blocks: int, threads):
+def _ends_of(ends: tuple, i: int, n_tasks: int) -> tuple:
+    """The first shot of the first block of task i, and the end of its last one."""
+    return ends[0] if i == 0 else 0, ends[1] if i == n_tasks - 1 else 256
+
+
+def draw_kept(plan, cost: float, states, n_blocks: int, threads, ends: tuple = (0, 256)):
     """
-    The kept shots of `n_blocks` whole blocks with the random states `states`, from a `MagicKeptPlan`.
+    The kept shots of `n_blocks` blocks with the random states `states`, from a `MagicKeptPlan`.
 
     Args:
         plan: The `MagicKeptPlan` of the sampler and the masked detectors.
@@ -354,6 +379,7 @@ def draw_kept(plan, cost: float, states, n_blocks: int, threads):
         states (np.ndarray): The random states of the blocks, uint64, shape (n_blocks, 4).
         n_blocks (int): The number of blocks.
         threads (int | None): The number of threads, or None for numba's thread count.
+        ends (tuple): The first shot of the first block, and the end of the shots of the last one.
 
     Returns:
         tuple: (kept, at, rows): the number of kept shots, then those with a row that is not zero, in
@@ -365,11 +391,11 @@ def draw_kept(plan, cost: float, states, n_blocks: int, threads):
     bounds, n_threads = _lane_tasks(n_blocks, cost, threads)
     n_tasks = len(bounds) - 1
     if n_tasks == 1:
-        return native.magic_kept_draw(plan, states, 0, n_blocks, isa)
+        return native.magic_kept_draw(plan, states, 0, n_blocks, isa, *ends)
     parts = [None] * n_tasks
 
     def task(i):
-        parts[i] = native.magic_kept_draw(plan, states, bounds[i], bounds[i + 1], isa)
+        parts[i] = native.magic_kept_draw(plan, states, bounds[i], bounds[i + 1], isa, *_ends_of(ends, i, n_tasks))
 
     _run_tasks(task, n_tasks, n_threads)
     starts = np.cumsum([0] + [part[0] for part in parts])

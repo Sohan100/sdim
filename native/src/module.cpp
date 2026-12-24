@@ -31,6 +31,7 @@
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
 #include "xdem_one.hpp"
+#include "magic_plan.hpp"
 #include "magic_shots.hpp"
 #include "xdem_shots.hpp"
 #include "xdem_read.hpp"
@@ -43,6 +44,7 @@
 #include "tableau_gates.hpp"
 #include "text_write.hpp"
 #include "poisson_rows.hpp"
+#include "poisson_sparse.hpp"
 
 namespace sdim_native {
 void bind_magic_compile(nanobind::module_& m);   // magic_compile.cpp
@@ -59,6 +61,8 @@ void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
 void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
 void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
+void bind_feedback_rewrite(nb::module_& m); // feedback_rewrite.cpp
+void bind_tableau_algebra(nb::module_& m);  // tableau_algebra.cpp
 }
 
 namespace {
@@ -1093,8 +1097,10 @@ NB_MODULE(_native, m) {
     sdim_native::bind_store_checks(m);
     sdim_native::bind_fault_checks(m);
     sdim_native::bind_dem_edges(m);
+    sdim_native::bind_graphlike_split(m);
     sdim_native::bind_frame_first(m);
     sdim_native::bind_decode_growth(m);
+    sdim_native::bind_decode_lift(m);
     sdim_native::bind_decode_match(m);
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
@@ -1103,6 +1109,8 @@ NB_MODULE(_native, m) {
     sdim_native::bind_pauli_rows(m);
     sdim_native::bind_symbol_run(m);
     sdim_native::bind_symbol_shots(m);
+    sdim_native::bind_feedback_rewrite(m);
+    sdim_native::bind_tableau_algebra(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_text_write(m);
     sdim_native::bind_periods(m);
@@ -1120,6 +1128,12 @@ NB_MODULE(_native, m) {
     sdim_native::bind_poisson_new(m);
     sdim_native::bind_frame_small(m);
     sdim_native::bind_kept_rows(m);
+    sdim_native::bind_record_relations(m);
+    sdim_native::bind_record_rows(m);
+    sdim_native::bind_m2d(m);
+    sdim_native::bind_shot_text(m);
+    sdim_native::bind_poisson_sparse(m);
+    sdim_native::bind_poisson_marks(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);
@@ -1130,6 +1144,8 @@ NB_MODULE(_native, m) {
     sdim_native::register_xdem_one(m);
     sdim_native::register_xdem_shots(m);
     sdim_native::register_magic_shots(m);
+    sdim_state::register_magic_order(m);
+    sdim_state::register_magic_state(m);
     register_xdem_write(m);
     register_dem_chain(m);
 

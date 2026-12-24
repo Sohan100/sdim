@@ -1,0 +1,678 @@
+"""Program.sample_measurements with SDIM_RECORD_FILLS=1: the law of whole records, the rows of the plain Python reference, and
+what a call leaves behind."""
+
+import copy
+import math
+import pickle
+import random
+import signal
+from itertools import product
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, Program, _backend
+from sdim import _measurement_records as records
+from sdim.tableau.tableau_prime import ExtendedTableau
+
+from ._record_reference import Records, one_shot
+from ._statevector import record_law
+from .test_frame_draws import LARGE, random_circuit
+from .test_frame_forward import surface_like
+
+NATIVE = _backend._native() is not None
+ISAS = _backend.native_supported_isas() if NATIVE else (None,)
+PRIMES = (2, 3, 5, 7, 257, 65537, LARGE)
+
+
+@pytest.fixture(autouse=True)
+def record_fills(monkeypatch):
+    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    monkeypatch.delenv("SDIM_FRAME_CHAIN", raising=False)
+    monkeypatch.delenv("SDIM_FRAME_EVENTS", raising=False)
+
+
+def seeded(seed):
+    """Seeds both generators and returns the number that a call draws from NumPy's."""
+    np.random.seed(seed)
+    random.seed(seed)
+    number = int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+    np.random.seed(seed)
+    return number
+
+
+def small_circuit(q, seed):
+    """
+    Few qudits with measurements and resets between the gates, for exact laws. Returns it with a twin that measures right
+    before each reset, whose M and M_X outcomes are the columns of `sample_measurements`.
+    """
+    rng = random.Random(seed)
+    n = 3 if q == 2 else 2
+    pair = Circuit(n, q), Circuit(n, q)
+    noise = [("N1", {"noise_channel": c, "prob": 0.3}) for c in "dfp"]
+    measured = {2: 7, 3: 5, 5: 4}[q] - n
+    left = {2: 3, 3: 2, 5: 1}[q]
+
+    def add(gate, *qudits, **params):
+        for circuit in pair:
+            circuit.add_gate(gate, *qudits, **params)
+
+    for a in range(n):
+        if rng.random() < 0.7:
+            add("H", a)
+    for step in range(14):
+        a, b = rng.sample(range(n), 2)
+        kind = rng.random()
+        if kind < 0.3:
+            add(rng.choice(("H", "H_INV", "P", "P_INV", "X", "Z")), a)
+        elif kind < 0.6:
+            add(rng.choice(("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP")), a, b)
+        elif kind < 0.65 and q > 2:
+            add("MUL", a, a=2)
+        elif kind < 0.8 and left:
+            left -= 1
+            gate, params = rng.choice(noise)
+            add(gate, a, **params)
+        elif measured:
+            measured -= 1
+            gate = rng.choice(("M", "M_X", "RESET", "RESET"))
+            if gate == "RESET":
+                pair[1].add_gate("M", a)
+            add(gate, a)
+    for a in range(n):
+        add("M", a)
+    return pair
+
+
+def chi_squared(counts, expected):
+    """The chi squared of counts and its degrees of freedom, with rare cells joined."""
+    order = np.argsort(expected)
+    counts, expected = counts[order], expected[order]
+    rare = int(np.searchsorted(np.cumsum(expected), 10))
+    if rare:
+        counts = np.append(counts[rare:], counts[:rare].sum())
+        expected = np.append(expected[rare:], expected[:rare].sum())
+    good = expected > 0
+    return float(((counts[good] - expected[good]) ** 2 / expected[good]).sum()), int(good.sum()) - 1
+
+
+def assert_close(total, freedom, where=""):
+    """Within five standard deviations of a chi squared law, by the cube root of Wilson and Hilferty."""
+    if freedom:
+        s = 2 / (9 * freedom)
+        assert ((total / freedom) ** (1 / 3) - 1 + s) / math.sqrt(s) < 5, (total, freedom, where)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_whole_records_have_the_exact_law(q):
+    shots, total, freedom = 100_000, 0.0, 0
+    for seed in range(30):
+        circuit, twin = small_circuit(q, seed)
+        law = record_law(twin)
+        seeded(1000 + seed)
+        program = Program(circuit)
+        rows = program.sample_measurements(shots)
+        assert program._record_plan is not None
+        place = {record: i for i, record in enumerate(law)}
+        found, counts = np.unique(rows, axis=0, return_counts=True)
+        # Every record that comes up is possible.
+        at = [place[tuple(row)] for row in found.tolist()]
+        full = np.zeros(len(law))
+        full[at] = counts
+        one, own = chi_squared(full, shots * np.array(list(law.values())))
+        assert_close(one, own, seed)
+        total, freedom = total + one, freedom + own
+    assert freedom > 200
+    assert_close(total, freedom)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_records_have_the_law_of_the_other_sampler(q, monkeypatch):
+    """Single records, all pairs, and the distances of whole rows, on circuits that are too large for the exact law."""
+    shots = 40_000
+    for circuit in (random_circuit(q, 1, n=5, length=60), surface_like(q, 5, 3, 0.03)):
+        seeded(5)
+        rows = Program(circuit).sample_measurements(shots)
+        monkeypatch.delenv("SDIM_RECORD_FILLS")
+        seeded(6)
+        other = Program(circuit).sample_measurements(shots)
+        monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+        n = rows.shape[1]
+
+        def compare(a, b, where):
+            a, b = (np.bincount(v, minlength=q * q).astype(float) for v in (a, b))
+            both = a + b
+            keep = both > 20
+            assert_close(float(((a - b)[keep] ** 2 / both[keep]).sum()), max(int(keep.sum()) - 1, 1), where)
+
+        for i in range(n):
+            compare(rows[:, i], other[:, i], i)
+            for j in range(i):
+                compare(q * rows[:, i] + rows[:, j], q * other[:, i] + other[:, j], (i, j))
+        # Two halves of the rows against each other, by the number of equal records.
+        half = shots // 2
+        same, twin = ((r[:half] == r[half:]).sum(axis=1) for r in (rows, other))
+        a, b = (np.bincount(v, minlength=n + 1).astype(float) for v in (same, twin))
+        keep = a + b > 20
+        assert_close(float(((a - b)[keep] ** 2 / (a + b)[keep]).sum()), int(keep.sum()) - 1, "rows")
+
+
+@pytest.mark.parametrize("q", PRIMES)
+def test_rows_are_those_of_the_reference(q):
+    for seed in range(8):
+        circuit = random_circuit(q, seed)
+        reference = Records(circuit)
+        assert reference.deterministic == [r in reference.relations for r in range(reference.n)]
+        number = seeded(seed)
+        rows = Program(circuit).sample_measurements(200)
+        assert rows.tolist() == reference.rows(number, 0, 200)
+
+
+@pytest.mark.parametrize("q", (2, 3, 257, LARGE))
+def test_rows_of_rounds_are_those_of_the_reference(q):
+    circuit = surface_like(q, 6, 4)
+    number = seeded(3)
+    assert Program(circuit).sample_measurements(130).tolist() == Records(circuit).rows(number, 0, 130)
+
+
+@pytest.mark.parametrize("q", PRIMES)
+@pytest.mark.parametrize("noisy", (True, False))
+def test_every_kernel_type_and_size_gives_the_same_rows(q, noisy):
+    circuit = surface_like(q, 7, 5) if noisy else quiet_circuit(q, 70, 150)
+    plan = records.plan_of([circuit], circuit.num_qudits, q)
+    assert plan.noisy == noisy
+    key = (12345, 0x9E3779B97F4A7C15)
+    expected = np.empty((2100, plan.records), dtype=np.int64)
+    plan.fill(key, 0, expected, False)
+    for use_native in (True, False) if NATIVE else (False,):
+        own = records.plan_of([circuit], circuit.num_qudits, q, use_native=use_native)
+        assert own.random.tolist() == plan.random.tolist()
+        for isa, table in product(ISAS if use_native else (None,), (False, True)[:1 + noisy]):
+            if table and not own.from_table:
+                own.expect(2100)
+                assert own.from_table
+            for first, count in ((0, 1), (0, 3), (64, 5), (128, 64), (0, 65), (512, 512), (1024, 700), (0, 2100)):
+                for dtype in (np.uint8, np.uint16, np.uint32, np.int64):
+                    if np.iinfo(dtype).max < q - 1 or (dtype != np.int64 and count > 700):
+                        continue
+                    out = np.full((count, plan.records), 77 % q, dtype=dtype)
+                    own.fill(key, first, out, False, count == 700, isa)
+                    assert (out == expected[first:first + count]).all(), (use_native, isa, first, count, dtype)
+                if q == 2:
+                    out = np.full((count, (plan.records + 7) // 8), 255, dtype=np.uint8)
+                    own.fill(key, first, out, True, False, isa)
+                    bits = expected[first:first + count].astype(np.uint8)
+                    assert (out == np.packbits(bits, axis=1, bitorder="little")).all()
+
+
+def quiet_circuit(q, n, gates, seed=4):
+    rng = random.Random(seed)
+    circuit = Circuit(n, q)
+    circuit.add_gates("H", list(range(0, n, 2)))
+    for _ in range(gates):
+        a, b = rng.sample(range(n), 2)
+        circuit.add_gate(rng.choice(("CNOT", "CZ")), a, b)
+        circuit.add_gate(rng.choice(("H", "P", "X")), a)
+        if rng.random() < 0.3:
+            circuit.add_gate(rng.choice(("M", "M_X", "RESET")), b)
+    for _ in range(2):
+        circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+@pytest.mark.parametrize("q", (2, 3, LARGE))
+def test_rows_do_not_depend_on_chunks_threads_or_earlier_calls(q, monkeypatch):
+    from sdim import _lazy_jit
+
+    circuit = surface_like(q, 9, 6)
+    seeded(8)
+    program = Program(circuit)
+    whole = program.sample_measurements(5000)
+    seeded(8)
+    assert (program.sample_measurements(5000) == whole).all()
+    for shots in (1, 63, 512, 513, 2048):
+        for chunk in (None, 5000):
+            seeded(8)
+            assert (program.sample_measurements(shots, chunk_size=chunk) == whole[:shots]).all()
+    for chunk in (1, 100, 777, 4096):
+        seeded(8)
+        assert (np.concatenate(list(program.iter_measurements(5000, chunk_size=chunk))) == whole).all()
+    monkeypatch.setattr(records.frame, "_THREAD_NS", 1)
+    for threads in (1, 2, 3, 7):
+        monkeypatch.setattr(_lazy_jit, "thread_count", lambda threads=threads: threads)
+        seeded(8)
+        assert (program.sample_measurements(5000) == whole).all()
+
+
+@pytest.mark.skipif(not NATIVE, reason="the search in C++ finds the constants")
+@pytest.mark.parametrize("q", PRIMES)
+def test_constants_are_those_of_the_tableau(q):
+    """The constants that the search takes from phases, against a shot on the tableau, which also has the same random outcomes."""
+    found, long = [], 0
+    for seed in range(180):
+        circuit = random_circuit(q, seed) if seed % 3 else quiet_circuit(q, 6 + seed % 40, 30 + seed, seed)
+        plan = records.plan_of([circuit], circuit.num_qudits, q)
+        ends, rows, factors, constants = plan.relations
+        assert (constants == records._shot_constants([circuit], None, q, (ends, rows, factors))).all(), seed
+        found += constants.tolist()
+        long += int((np.diff(ends) > 3).sum())
+    assert sum(map(bool, found)) > 200 and long > 100
+
+
+def forward():
+    """A FrameForward with two gates on three qutrits that have been read, and two records."""
+    circuit = Circuit(3, 3)
+    circuit.add_gate("CNOT", 0, 2)
+    circuit.add_gate("MUL", 1, a=2)
+    circuit.add_gates("M", [1, 2])
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    made, kinds = records._read_store(_backend._native(), circuit, 3, 3)
+    assert kinds is None
+    return made
+
+
+def columns(*parts):
+    return [np.array(part, dtype=np.int64) for part in parts]
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the extension")
+def test_the_forward_sampler_gives_its_gates_and_takes_relations():
+    made = forward()
+    assert made.gate_rows().tolist() == [9, 0, 2, 22, 1, 0, 14, 1, 0, 14, 2, 0]
+    assert made.widths() == (1, 0)
+    made.take_relations(*columns([0, 1, 3, 3], [1, 0, 1], [2, 1, 1]))
+    assert made.widths() == (3, 0)
+    made.take_relations(*columns([0], [], []))
+    assert made.widths() == (0, 0)
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the extension")
+@pytest.mark.parametrize("wrong", (
+    ([], [], []),                       # no ends
+    ([1, 2], [0, 1], [1, 1]),           # does not start at 0
+    ([0, 2, 1, 2], [0, 1], [1, 1]),     # not in order
+    ([0, 3], [0, 1], [1, 1]),           # past the rows
+    ([0, 1], [0, 1], [1, 1]),           # rows left over
+    ([0, 2], [0, 2], [1, 1]),           # no such record
+    ([0, 2], [-1, 1], [1, 1]),
+    ([0, 2], [0, 1], [1, 3]),           # a factor that is not reduced
+    ([0, 2], [0, 1], [-1, 1]),
+    ([0, 2], [0, 1], [1]),              # lengths that differ
+))
+def test_wrong_relations_are_refused(wrong):
+    made = forward()
+    with pytest.raises(ValueError, match="relations"):
+        made.take_relations(*columns(*wrong))
+    assert made.widths() == (1, 0)
+
+
+def dense_circuit(q, n, *parts, seed=6):
+    """For each part, 12 n random gates of its kinds with measurements between them, and then a measurement of every qudit."""
+    rng = random.Random(seed)
+    circuit = Circuit(n, q)
+    for kinds, chance in parts:
+        for _ in range(12 * n):
+            a, b = rng.sample(range(n), 2)
+            gate = rng.choice(kinds)
+            circuit.add_gate(gate, a, *(b,) * (gate == "CNOT"))
+            if rng.random() < chance:
+                circuit.add_gate(rng.choice(("M", "M_X", "RESET")), b)
+        circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+MIXING, ADDING = ("H", "P", "CNOT"), ("X", "CNOT")
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("gates, measured", ((MIXING, 0.0), (MIXING, 0.5), (ADDING, 0.02)))
+def test_dense_circuits(q, gates, measured):
+    """The sums of the search get long, and the one in C++ keeps them as rows."""
+    n = 130
+    circuit = dense_circuit(q, n, (MIXING, 0.0), (gates, measured))
+    plan = records.plan_of([circuit], n, q)
+    ends, rows, factors, constants = plan.relations
+    # The tableau has the same random outcomes, and the same constants.
+    assert (constants == records._shot_constants([circuit], None, q, (ends, rows, factors))).all()
+    if "X" in gates:
+        assert (np.diff(ends) > n // 3).sum() > n // 3 and constants.any()
+    if NATIVE:
+        twin = records.plan_of([circuit], n, q, use_native=False)
+        made = [np.empty((200, plan.records), dtype=np.int64) for _ in range(2)]
+        for own, out in zip((plan, twin), made):
+            own.fill((12345, 0x9E3779B97F4A7C15), 0, out, False)
+        assert (made[0] == made[1]).all()
+
+
+def searches(circuit, q):
+    """The relations of the numba search, and before them those of the one in C++ if there is one. None for a circuit left out."""
+    plans = [records.plan_of([circuit], circuit.num_qudits, q, use_native=own) for own in ((True, False) if NATIVE else (False,))]
+    return [plan and plan.relations for plan in plans]
+
+
+@pytest.mark.skipif(not NATIVE, reason="there is one search only")
+@pytest.mark.parametrize("q", PRIMES)
+def test_both_searches_find_the_same_relations(q):
+    circuits = [surface_like(q, 7, 30), surface_like(q, 5, 4)]
+    circuits += [quiet_circuit(q, 6 + seed, 40 + 9 * seed, seed) for seed in range(25)]
+    circuits += [random_circuit(q, seed) for seed in range(25)]
+    for circuit in circuits:
+        one, other = searches(circuit, q)
+        for column, twin in zip(one, other):
+            assert np.array_equal(column, twin)
+
+
+def parity_circuit(n, q, helpers=False):
+    """
+    The last outcome of each of n qudits is a sum of the others' outcomes before. With helpers it is random instead, and only
+    the search meets the long sums.
+    """
+    circuit = Circuit(2 * n + 1 if helpers else n + 1, q)
+    if helpers:
+        circuit.add_gates("M", list(range(n + 1, 2 * n + 1)))
+    circuit.add_gates("M", list(range(n + 1)))
+    for a in range(n):
+        circuit.add_gate("CNOT", a, n)
+    for a in range(n):
+        circuit.add_gate("CNOT", n, a)
+    for a in range(n if helpers else 0):
+        circuit.add_gate("H", n + 1 + a)
+        circuit.add_gate("CNOT", n + 1 + a, a)
+    circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+@pytest.mark.parametrize("q", (2, 3, LARGE))
+def test_the_limit_on_terms_is_exact(q, monkeypatch):
+    """With and without the extension, a circuit is left out from the same number of terms on. Only relations count."""
+    usual = records._MOST_TERMS
+    long, helped = parity_circuit(90, q), parity_circuit(90, q, helpers=True)
+    for circuit in (long, helped, quiet_circuit(q, 20, 200), surface_like(q, 7, 9)):
+        terms = len(searches(circuit, q)[0][1])
+        gates = sum(1 <= operation.gate_id <= 16 or operation.gate_id == 22 for operation in circuit.operations)
+        for each in (0, 1):
+            for spare in (0, 1, -1):
+                monkeypatch.setattr(records, "_MOST_TERMS", (terms - each * gates + spare, each))
+                if terms - each * gates + spare >= 0:
+                    assert [found is not None for found in searches(circuit, q)] == [spare >= 0] * (1 + NATIVE)
+        monkeypatch.setattr(records, "_MOST_TERMS", usual)
+    assert len(searches(long, q)[0][1]) > 90 ** 2 // 2 > len(searches(helped, q)[0][1])
+
+
+@pytest.mark.skipif(not NATIVE, reason="there is one search only")
+@pytest.mark.parametrize("q", (2, 3, 5, LARGE))
+def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
+    left = []
+    for seed in range(12):
+        n = (20, 40, 80)[seed % 3]
+        circuit = dense_circuit(q, n, (MIXING, 0.0), ((MIXING, ADDING)[seed % 2], (0.0, 0.02, 0.1, 0.5)[seed % 4]), seed=seed)
+        for most in (100, 500, 1000, 2000, 4000, 8000):
+            monkeypatch.setattr(records, "_MOST_TERMS", (most, 0))
+            one, other = searches(circuit, q)
+            assert (one is None) == (other is None), (seed, most)
+            left.append(one is None)
+    assert 10 < sum(left) < len(left) - 10
+
+
+@pytest.mark.skipif(not NATIVE or not hasattr(signal, "setitimer"), reason="needs the search in C++ and a timer")
+def test_signals_are_handled_during_the_search():
+    n = 600
+    circuit = dense_circuit(LARGE, n, (MIXING, 0.0), (MIXING, 0.0))
+    calls = []
+
+    def count(*_):
+        calls.append(None)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    program = Program(circuit)
+    before = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.15)
+        with pytest.raises(KeyboardInterrupt):
+            program.sample_measurements(1)
+        # Signals that wait for the end of the search would make one call.
+        signal.signal(signal.SIGALRM, count)
+        signal.setitimer(signal.ITIMER_REAL, 0.05, 0.05)
+        plan = records.plan_of([circuit], n, LARGE)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    assert len(calls) > 1
+    seeded(3)
+    rows = program.sample_measurements(2)
+    seeded(3)
+    assert plan is not None and (Program(circuit).sample_measurements(2) == rows).all()
+
+
+def test_relations_are_short_in_a_memory():
+    """A check is compared with its last outcome, and the last round of data with the checks."""
+    circuit = surface_like(2, 12, 40)
+    ends, rows, _, _ = records.plan_of([circuit], circuit.num_qudits, 2).relations
+    assert np.diff(ends).max() <= 13
+    assert np.diff(ends).mean() < 2.2
+
+
+@pytest.mark.parametrize("q", (2, 3, 7))
+def test_a_call_leaves_a_shot_without_noise_and_one_draw_from_each_generator(q):
+    circuit = random_circuit(q, 2)
+    for shots in (0, 1, 2000):
+        seeded(3)
+        program = Program(circuit)
+        program.sample_measurements(shots)
+        after = random.getstate(), np.random.get_state()[1:3]
+        seeded(3)
+        np.random.randint(0, 2 ** 64, dtype=np.uint64)
+        random.getrandbits(64)
+        expected = random.getstate(), np.random.get_state()[1:3]
+        assert after[0] == expected[0]
+        assert (after[1][0] == expected[1][0]).all() and after[1][1] == expected[1][1]
+    # The shot fulfils the relations, and the flags are those of the tableau.
+    rounds = [iter(own) for own in program.measurement_results]
+    found = [next(rounds[op.qudit_index])[0] for op in circuit.operations if op.gate_id in (14, 15, 16)]
+    assert [shot.deterministic for shot in found] == one_shot(circuit)[1]
+    for r, (made, constant) in Records(circuit).relations.items():
+        assert sum(v * found[k].measurement_value for k, v in made.items()) % q == constant
+    assert program.stabilizer_tableau.num_qudits == circuit.num_qudits
+
+
+def test_a_changed_circuit_is_seen():
+    circuit = Circuit(2, 2)
+    circuit.add_gates("M", [0, 1])
+    program = Program(circuit)
+    assert not program.sample_measurements(5).any()
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", 0)
+    assert program.sample_measurements(5).tolist() == [[0, 0, 1]] * 5
+    circuit.operations.insert(0, circuit.operations[2])
+    assert program.sample_measurements(5).tolist() == [[1, 0, 0]] * 5
+    circuit.operations.pop(0)
+    assert program.sample_measurements(5).tolist() == [[0, 0, 1]] * 5
+    for start in (0.0, 0.5):
+        noisy = Circuit(1, 2)
+        noisy.add_gate("N1", 0, pauli_probs={"X": start})
+        noisy.add_gate("M", 0)
+        program = Program(noisy)
+        assert program.sample_measurements(100).any() == (start > 0)
+        noisy.operations[0].params["pauli_probs"] = {"X": 1.0}
+        assert program.sample_measurements(100).all()
+        noisy.operations[0].params["pauli_probs"].clear()
+        assert not program.sample_measurements(100).any()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_changed_table_is_seen(q):
+    """A table that a circuit shares with its owner, while the circuit is still a store."""
+    from sdim.pauli_channel import canonical_pauli_probs
+
+    table = canonical_pauli_probs({"X": 0.25}, q, 1)
+    circuit = Circuit(1, q)
+    circuit.add_gate("N1", 0, pauli_probs=table)
+    circuit.add_gate("M", 0)
+    program = Program(circuit)
+    x = next(iter(table))
+    for p in (0.25, 1.0, 0.0):
+        table[x] = p
+        for shots in (1, 100, 3000):
+            for _ in range(3):
+                rows = program.sample_measurements(shots)
+                if shots > 1 or p != 0.25:
+                    assert (rows.any(), rows.all()) == ((True, False) if p == 0.25 else (p == 1, p == 1))
+        plan = program._record_plan
+        program.sample_measurements(1)
+        assert program._record_plan is plan or not NATIVE
+    if NATIVE:  # without it the operations are a plain list
+        assert not circuit.__dict__["operations"].closed
+
+
+def test_initial_tableaus_and_several_circuits():
+    first, second = Circuit(3, 3), Circuit(3, 3)
+    first.add_gate("H", 0)
+    first.add_gate("CNOT", 0, 1)
+    first.add_gate("M", -3)
+    second.add_gates("M", [1, 2])
+    tableau = ExtendedTableau(3, 3)
+    tableau.phase_vector[2] = 1
+    one = Program(first, copy.deepcopy(tableau))
+    one.append_circuit(second)
+    rows = one.sample_measurements(400)
+    assert (rows[:, 0] == rows[:, 1]).all() and set(rows[:, 0]) == {0, 1, 2}
+    other = Program(first, copy.deepcopy(tableau))
+    other.append_circuit(second)
+    other.simulate(force_tableau=True)
+    assert (rows[:, 2] == other.measurement_results[2][0][0].measurement_value).all()
+    # A start that is not a basis state keeps the tableau.
+    prepared = Circuit(1, 3)
+    prepared.add_gate("H", 0)
+    start = Program(prepared)
+    start.simulate()
+    ready = Circuit(1, 3)
+    ready.add_gate("H_INV", 0)
+    ready.add_gate("M", 0)
+    assert not Program(ready, start.stabilizer_tableau).sample_measurements(20).any()
+
+
+def test_circuits_that_keep_the_other_sampler(monkeypatch):
+    def rows(circuit):
+        seeded(4)
+        return Program(circuit).sample_measurements(50).tolist()
+
+    circuits = random_circuit(6, 1), random_circuit(2, 1)
+    circuits[1].add_gate("DETECTOR", expr="rec[-1]*rec[-2]")
+    found = [rows(circuit) for circuit in circuits]
+    monkeypatch.delenv("SDIM_RECORD_FILLS")
+    assert found == [rows(circuit) for circuit in circuits]
+
+
+@pytest.mark.parametrize("switch", ("0", "1"))
+def test_errors_are_those_of_the_other_sampler(switch, monkeypatch):
+    monkeypatch.setenv("SDIM_RECORD_FILLS", switch)
+    circuit = Circuit(1, 2)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-2]")
+    with pytest.raises(ValueError, match="rec"):
+        Program(circuit).sample_measurements(3)
+    plain = Program(random_circuit(3, 1))
+    for wrong in ({"dtype": np.float64}, {"bit_packed": True}, {"chunk_size": 0}, {"shots": -1}):
+        with pytest.raises(ValueError):
+            plain.sample_measurements(**{"shots": 3, **wrong})
+    with pytest.raises(TypeError):
+        plain.sample_measurements(1.5)
+
+
+def test_the_option_is_off_by_default(monkeypatch):
+    monkeypatch.delenv("SDIM_RECORD_FILLS")
+    program = Program(random_circuit(2, 1))
+    program.sample_measurements(3)
+    assert "_record_plan" not in program.__dict__
+
+
+def test_a_program_with_a_plan_can_be_copied():
+    program = Program(random_circuit(3, 1))
+    program.sample_measurements(3)
+    for twin in (copy.deepcopy(program), pickle.loads(pickle.dumps(program))):
+        assert "_record_plan" not in twin.__dict__
+        seeded(2)
+        rows = twin.sample_measurements(9)
+        seeded(2)
+        assert (program.sample_measurements(9) == rows).all()
+
+
+def test_circuits_without_measurements():
+    program = Program(Circuit(2, 2))
+    assert program.sample_measurements(3).shape == (3, 0)
+    assert program.sample_measurements(3, bit_packed=True).shape == (3, 0)
+
+
+@pytest.fixture
+def shared_arrays(monkeypatch):
+    """Circuits of a few calls share their arrays when they are joined, too."""
+    monkeypatch.setattr("sdim.circuit._SMALL_CALLS", -1)
+
+
+def measured_flip(q):
+    circuit = Circuit(2, q)
+    circuit.add_gate("N1", 0, prob=1.0, noise_channel="f")
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("RESET", 0)
+    return circuit
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("shots", (1, 9, 600))
+@pytest.mark.parametrize("kept", (False, True))
+def test_a_change_through_a_circuit_that_shares_its_calls_is_seen(q, shots, kept, shared_arrays):
+    a = measured_flip(q) * 5
+    b = a * 1
+    program = Program(b)
+    if kept:
+        for _ in range(3):
+            program.sample_measurements(shots)
+    a.operations[0].params["prob"] = 0.0
+    a.operations[1].qudit_index = 1
+    rows = program.sample_measurements(shots)
+    assert not rows[:, 0].any()             # this M has neither the noise nor the X now
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_plan_sees_a_change_through_a_circuit_that_shares_its_calls(q, shared_arrays):
+    """`plan_of` by itself, since `_kept_plan` has asked for the operations before it."""
+    a = measured_flip(q) * 5
+    b = a * 1
+    a.operations[0].params["prob"] = 0.0
+    assert records.plan_of([b], 2, q).noise.expected < records.plan_of([measured_flip(q) * 5], 2, q).noise.expected
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("shots", (1, 9, 600))
+def test_a_repeated_circuit_is_seen(q, shots, shared_arrays):
+    """`*=` and one more round change the count of a loop and no number of rows."""
+    one = Circuit(1, q)
+    one.add_gate("N1", 0, prob=0.3, noise_channel="f")
+    one.add_gate("M", 0)
+    whole = one * 2
+    program, rounds = Program(whole), 2
+    for _ in range(3):
+        for _ in range(3):
+            assert program.sample_measurements(shots).shape == (shots, rounds)
+        whole *= 2
+        assert program.sample_measurements(shots).shape == (shots, 2 * rounds)
+        whole += one
+        rounds = 2 * rounds + 1
+
+
+@pytest.mark.parametrize("shots", (1, 9, 600))
+def test_a_factor_changed_in_place_is_seen(shots):
+    factor = np.array(1)
+    circuit = Circuit(1, 5)
+    circuit.add_gate("X", 0)
+    circuit.add_gate("MUL", 0, a=factor)
+    circuit.add_gate("M", 0)
+    program = Program(circuit)
+    for _ in range(3):
+        assert (program.sample_measurements(shots) == 1).all()
+    factor[...] = 3
+    for _ in range(2):
+        assert (program.sample_measurements(shots) == 3).all()

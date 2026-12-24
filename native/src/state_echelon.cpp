@@ -3,6 +3,7 @@
 // The generators are the columns of x and z, with phases ph.  Row reduction with the X powers first gives
 // one form per state, and the destabilizers take the inverse steps, so each still pairs with its generator.
 
+#include <algorithm>
 #include <cstdint>
 #include <stdexcept>
 #include <utility>
