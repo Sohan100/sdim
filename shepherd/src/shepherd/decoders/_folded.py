@@ -289,6 +289,8 @@ class _Folded:
         """
         Args:
             compile_passes: compile_passes(k) gives the compiled decoder of the model with k passes.
+                It is called for short and short + 1 only. That longer models go on repeating is the caller's
+                promise, and nothing here can check it.
             passes: The passes of the whole model.
             short: The passes of the model that is compiled, and compared with the one of short + 1.
             length: The passes of the graph that windows are decoded on, `short` by default. 0 for as many
