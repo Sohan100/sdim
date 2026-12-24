@@ -60,12 +60,23 @@ class Sdim:
 
 class SdimState(Sdim):
     """compile_sampler with the private `_state` flag: circuits whose T gates do not commute go to the
-    state engine."""
+    state engine. compile_sampler refuses a circuit of that engine whose detectors are random without noise.
+    For those the engine is built without that check, and `strict` is False."""
 
     name = "sdim_state"
 
     def compile(self, text, postselect=False):
-        sampler = self.magic.compile_sampler(self.from_stim(text), seed=self.seed, dtype="auto", _state=True)
+        circuit, strict = self.from_stim(text), True
+        try:
+            sampler = self.magic.compile_sampler(circuit, seed=self.seed, dtype="auto", _state=True)
+        except self.magic.MagicCircuitError as error:
+            if error.code != "NONDETERMINISTIC_DETECTOR":
+                raise
+            from sdim import _magic_engine
+            if not self.magic._native_model(circuit, True, True)[2]:    # its T gates commute
+                raise
+            sampler, strict = _magic_engine.StateSampler(circuit, self.seed, "auto"), False
+        sampler._grid_strict = strict
         if postselect:
             sampler._grid_mask = np.ones(sampler.sample(0)[0].shape[1], dtype=bool)
         return sampler

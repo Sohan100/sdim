@@ -1,11 +1,11 @@
 """
-Times whole calls from the circuit text and prepared samplers, one thread.
+Times whole calls from the circuit text and prepared samplers, one thread or `--threads N`.
 
     python calls.py --tools tools.json --stim NAME=PATH ... --out calls.jsonl
     python calls.py --report calls.jsonl > calls.md
 
 A whole call is compile and N shots from the text. A prepared call is N shots from a sampler compiled
-before the clock starts. Each tool runs in a fresh process per circuit and order, after one untimed
+before the clock starts, after one draw, so it is the second call, warm. Each tool runs in a fresh process per circuit and order, after one untimed
 whole call. Cells are emitted as they finish, so a timeout keeps the earlier ones. A call over 30 s is
 timed once, one over 1 s three times. sdim wins a cell when the ratio of the medians is under 0.97 in
 both orders, loses when it is over 1.03 in both, and ties otherwise.
@@ -34,7 +34,8 @@ TIMEOUT = 420
 def worker(job):
     out = os.fdopen(os.dup(1), "w", buffering=1)
     os.dup2(2, 1)
-    os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-1:])
+    threads = job["threads"]
+    os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-threads:])
     from api import Case
     from worker import measure
     from tools import ADAPTERS
@@ -47,21 +48,32 @@ def worker(job):
         out.write(json.dumps({"event": "result", "kind": kind, "shots": shots, **record}) + "\n")
 
     def whole(shots):
-        adapter.sample(adapter.compile(text), shots, 1)
+        adapter.sample(adapter.compile(text), shots, threads)
 
     try:
         whole(1)
     except Exception as e:
         emit("all", 0, status="not taken", reason=f"{type(e).__name__}: {e}"[:160])
         return
+    # What runs the circuit: sdim's engine and width, or Clifft's peak rank.
+    built = adapter.compile(text)
+    info = {}
+    if job["adapter"].startswith("sdim"):
+        engine = type(built).__name__ + ("" if getattr(built, "_grid_strict", True) else ", not strict")
+        info = {"engine": engine, "width": getattr(built, "width", None),
+                "outputs": built.num_detectors + built.num_observables}
+    elif job["adapter"].startswith("clifft"):
+        info = {"width": built.peak_rank}
+    out.write(json.dumps({"event": "result", "kind": "info", "shots": 0, "status": "info", **info}) + "\n")
+    del built
     sampler = None
     for kind, shots in CELLS:
         try:
             if kind == "prepared":
                 if sampler is None:
                     sampler = adapter.compile(text)
-                    adapter.sample(sampler, 1, 1)
-                call = lambda: adapter.sample(sampler, shots, 1)  # noqa: E731
+                    adapter.sample(sampler, 1, threads)
+                call = lambda: adapter.sample(sampler, shots, threads)  # noqa: E731
             else:
                 call = lambda: whole(shots)  # noqa: E731
             t = time.perf_counter()
@@ -87,7 +99,7 @@ def process(tool, job):
     env.pop("PYTHONPATH", None)
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS",
                  "NUMEXPR_NUM_THREADS", "RAYON_NUM_THREADS"):
-        env[name] = "1"
+        env[name] = str(job["threads"])
     env.update(tool.get("env", {}))
     try:
         proc = subprocess.run([tool["python"], "-P", str(HERE / "calls.py"), "--worker"], input=json.dumps(job),
@@ -109,7 +121,8 @@ def run(args):
             print(circuit, time.strftime("%H:%M:%S", time.gmtime()), file=sys.stderr, flush=True)
             for order in (0, 1):
                 for label in list(tools) if order == 0 else list(tools)[::-1]:
-                    events, end = process(tools[label], {"adapter": tools[label]["adapter"], "file": path})
+                    events, end = process(tools[label], {"adapter": tools[label]["adapter"], "file": path,
+                                                          "threads": args.threads})
                     for e in events:
                         if e.pop("event") == "hello":
                             if label not in seen:
@@ -130,65 +143,118 @@ def show(seconds):
     return f"{seconds / 1e-9:.3g} ns"
 
 
-def report(path):
-    versions, cells, notes = {}, defaultdict(lambda: defaultdict(list)), {}
+def read(path):
+    versions, cells, notes, info = {}, defaultdict(lambda: defaultdict(list)), {}, {}
     for line in Path(path).read_text().splitlines():
         r = json.loads(line)
         if "versions" in r:
             versions[r["tool"]] = r["versions"]
         elif r["status"] == "ok":
             cells[r["circuit"], r["kind"], r["shots"], r["tool"]][r["order"]] += r["values"]
+        elif r["status"] == "info":
+            info[r["circuit"], r["tool"]] = r
         else:
             notes.setdefault((r["circuit"], r["tool"]), r.get("reason") or r["status"])
-    median = lambda c: statistics.median(v for values in c.values() for v in values)  # noqa: E731
     for key in list(cells):
         if key[3].startswith("clifft"):
             best = key[:3] + ("clifft_best",)
             if best not in cells or median(cells[key]) < median(cells[best]):
                 cells[best] = cells[key]
-    circuits = list(dict.fromkeys(k[0] for k in cells))
-    print("# Whole calls and prepared samplers, one thread\n")
-    print("sdim_state is `19c0a72f` with `_state=True`, which sends circuits whose T gates do not commute to the\n"
-          "state engine. sdim_normal is `546ec4ee`. clifft_best is, for each cell, the fastest of the default,\n"
-          "`sharing=True` and `reconstruction=True`. No sampler post-selects here. `OUTPUT_QUBITS` lines are\n"
-          "removed from the files for every tool. The law of each sdim build was checked first (`law_calls.md`).\n"
-          "Where detectors are random without noise, the state engine reports raw values for them.\n")
-    print("| tool | versions and instruction set |\n|---|---|")
-    for tool, v in versions.items():
-        print(f"| {tool} | {', '.join(f'{k} {x}' for k, x in v.items())} |")
-    print("\n## Won, tied and lost\n\n| sdim | against | call | won | tied | lost |\n|---|---|---|---:|---:|---:|")
-    lost = []
-    for ours in ("sdim_state", "sdim_normal"):
+                if (key[0], key[3]) in info:
+                    info[key[0], "clifft_best"] = info[key[0], key[3]]
+    return versions, cells, notes, info
+
+
+def median(cell):
+    return statistics.median(v for values in cell.values() for v in values)
+
+
+def verdict(a, b):
+    ratios = [statistics.median(a[o]) / statistics.median(b[o]) for o in a if o in b]
+    if len(ratios) < 2:
+        return "one order"
+    return "won" if max(ratios) < 0.97 else "lost" if min(ratios) > 1.03 else "tied"
+
+
+def cause(cells, info, ours, circuit, kind, shots, single):
+    """Why a cell is lost, read off the other cells of the same circuit."""
+    a, b = median(cells[circuit, kind, shots, ours]), median(cells[circuit, kind, shots, "clifft_best"])
+    if single is not None and verdict(single[circuit, kind, shots, ours], single[circuit, kind, shots, "clifft_best"]) != "lost":
+        return "threads"
+    if kind == "whole":
+        first = (circuit, "whole", 1)
+        # One shot costs next to nothing, so the gap at one shot is the gap of preparation.
+        if median(cells[first + (ours,)]) - median(cells[first + ("clifft_best",)]) >= (a - b) / 2:
+            return "preparation"
+    else:
+        big = (circuit, "prepared", 65536)
+        if shots == 1024 and verdict(cells[big + (ours,)], cells[big + ("clifft_best",)]) != "lost":
+            return "preparation (fixed cost of a call)"
+    mine, theirs = info.get((circuit, ours), {}), info.get((circuit, "clifft_best"), {})
+    if mine.get("width") is not None and theirs.get("width") is not None and mine["width"] > theirs["width"]:
+        return f"active qubits ({mine['width']} against {theirs['width']})"
+    return "rows"
+
+
+def report(paths):
+    """`paths` is the one-thread file, and then the file of another thread count if there is one."""
+    print("# Whole calls and second calls\n")
+    print("sdim is `9ebc1bf9` of `faster-t-gate-circuits` merged into `2c2fc3ba` of `merged-upgrades`, built locally,\n"
+          "with `_state=True`: circuits whose T gates do not commute go to the state engine (`StateSampler`) and\n"
+          "`compile_sampler` refuses those of them with detectors that are random without noise, so their rows use\n"
+          "the engine built without that check (\"not strict\", raw values). All other circuits go to\n"
+          "the normal path (`MagicSampler`). clifft_best is, for each cell, the fastest of the default,\n"
+          "`sharing=True` and `reconstruction=True`. A whole call is compile and N shots from the text. A prepared\n"
+          "call is the second call of a compiled sampler, warm. No sampler post-selects here.\n")
+    single = None
+    for number, path in enumerate(paths):
+        versions, cells, notes, info = read(path)
+        threads = "one thread" if number == 0 else "4 threads"
+        circuits = list(dict.fromkeys(k[0] for k in cells))
+        print(f"\n## {threads.capitalize()}\n")
+        print("| tool | versions and instruction set |\n|---|---|")
+        for tool, v in versions.items():
+            print(f"| {tool} | {', '.join(f'{k} {x}' for k, x in v.items())} |")
+        print("\n### Won, tied and lost\n\n| against | call | won | tied | lost |\n|---|---|---:|---:|---:|")
+        lost, tied = [], []
         for other in ("clifft_best", "tsim"):
             tally = defaultdict(lambda: defaultdict(int))
             for circuit in circuits:
                 for kind, shots in CELLS:
-                    a, b = cells.get((circuit, kind, shots, ours)), cells.get((circuit, kind, shots, other))
+                    a, b = cells.get((circuit, kind, shots, "sdim")), cells.get((circuit, kind, shots, other))
                     if not a or not b:
                         continue
-                    ratios = [statistics.median(a[o]) / statistics.median(b[o]) for o in a if o in b]
-                    verdict = ("one order" if len(ratios) < 2 else "won" if max(ratios) < 0.97
-                               else "lost" if min(ratios) > 1.03 else "tied")
-                    tally[kind][verdict] += 1
-                    if verdict == "lost":
-                        lost.append((median(a) / median(b), ours, other, circuit, kind, shots, median(a), median(b)))
+                    result = verdict(a, b)
+                    tally[kind][result] += 1
+                    row = (median(a) / median(b), other, circuit, kind, shots, median(a), median(b))
+                    {"lost": lost, "tied": tied}.get(result, []).append(row)
             for kind, count in tally.items():
-                print(f"| {ours} | {other} | {kind} | {count['won']} | {count['tied']} | {count['lost']} |")
-    print("\n## Every lost cell, largest first\n")
-    print("| times | sdim | against | circuit | call | shots | sdim | other |\n|---:|---|---|---|---|---:|---:|---:|")
-    for ratio, ours, other, circuit, kind, shots, a, b in sorted(lost, reverse=True):
-        print(f"| {ratio:.2f} | {ours} | {other} | {circuit} | {kind} | {shots} | {show(a)} | {show(b)} |")
-    print("\n## Not taken or not finished\n\n| circuit | tool | reason |\n|---|---|---|")
-    for (circuit, tool), reason in notes.items():
-        print(f"| {circuit} | {tool} | {reason.replace('|', '/')[:120]} |")
+                print(f"| {other} | {kind} | {count['won']} | {count['tied']} | {count['lost']} |")
+        for title, rows in (("Every lost cell, largest first", lost), ("Tied cells", tied)):
+            print(f"\n### {title}\n")
+            print("| times | against | circuit | engine | call | shots | sdim | other | cause |\n"
+                  "|---:|---|---|---|---|---:|---:|---:|---|")
+            for ratio, other, circuit, kind, shots, a, b in sorted(rows, reverse=True):
+                why = ""
+                if rows is lost and other == "clifft_best":
+                    why = cause(cells, info, "sdim", circuit, kind, shots, single)
+                engine = info.get((circuit, "sdim"), {}).get("engine", "")
+                print(f"| {ratio:.2f} | {other} | {circuit} | {engine} | {kind} | {shots} | {show(a)} | {show(b)} |"
+                      f" {why} |")
+        print("\n### Not taken or not finished\n\n| circuit | tool | reason |\n|---|---|---|")
+        for (circuit, tool), reason in notes.items():
+            print(f"| {circuit} | {tool} | {reason.replace('|', '/')[:120]} |")
+        if number == 0:
+            single = cells
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--worker", action="store_true")
-    ap.add_argument("--report")
+    ap.add_argument("--report", nargs="+")
     ap.add_argument("--tools")
     ap.add_argument("--out")
+    ap.add_argument("--threads", type=int, default=1)
     ap.add_argument("--stim", action="append", default=[], metavar="NAME=PATH")
     args = ap.parse_args()
     if args.worker:
