@@ -219,7 +219,73 @@ def _then(first, second, q):
     return out
 
 
-class CliffordString:
+class _PlainCore:
+    """What the extension's CliffordCore does, for the way without it."""
+
+    def __len__(self) -> int:
+        return self._n
+
+    def __mul__(self, other):
+        return self._mul_python(other)
+
+    def __imul__(self, other):
+        return self._imul_python(other)
+
+    def __eq__(self, other):
+        if not isinstance(other, CliffordString):
+            return NotImplemented
+        return (self.dimension == other.dimension and self._n == other._n
+                and np.array_equal(self._data, other._data))
+
+    def __setitem__(self, index, value) -> None:
+        self._setitem_python(index, value)
+
+    def copy(self):
+        return self._of(self._data.copy(), self._n, self.dimension)
+
+    def inverse(self):
+        """The inverse of each operation."""
+        return self._inverse_python()
+
+    def __pow__(self, exponent):
+        """The power of each operation, for negative exponents a power of its inverse."""
+        return self._pow_python(exponent)
+
+    def _part(self, k):
+        """(a, b, c, d, r, s) of operation k, in range, at q != 3."""
+        if self.dimension == 2:
+            return [int(word) >> (k & 63) & 1 for word in self._data[:, k >> 6].tolist()]
+        return self._data[:, k].tolist()
+
+    def _state(self):
+        return None
+
+    def _forget(self):
+        pass
+
+
+# Chosen once: a string cannot change its base class.
+_native = _backend._native()
+_Core = getattr(_native, "CliffordCore", _PlainCore)
+
+
+class _Held:
+    """An attribute of a string that the extension may hold alone."""
+
+    def __set_name__(self, owner, name):
+        self.name = name
+
+    def __get__(self, string, owner=None):
+        if string is None:
+            return self
+        state = string._state()
+        if state is None:
+            raise AttributeError("this CliffordString was not made.")
+        string.__dict__["dimension"], string.__dict__["_n"] = state
+        return string.__dict__[self.name]
+
+
+class CliffordString(_Core):
     """
     n Clifford operations, one for each qudit, each up to its global phase.
 
@@ -260,15 +326,45 @@ class CliffordString:
             q = check_dimension(dimension)
             self._from_parts(_of_items(operations, q), q)
 
+    # The operators *, *=, ==, len, c[k] = name, copy and inverse are those of the base class.  In the extension it
+    # holds the data and calls the methods _..._python here for what it does not take.
+    dimension, _n = _Held(), _Held()
+
+    @property
+    def _data(self) -> np.ndarray:
+        made = self.__dict__.get("_array")
+        if made is None:
+            made = self.__dict__["_array"] = self._view()
+        return made
+
+    @_data.setter
+    def _data(self, data):
+        self._forget()
+        self.__dict__["_array"] = data
+
+    def _for_core(self):
+        if _native is not None:
+            if not _native.clifford_names:
+                _native.clifford_names.update(
+                    (name, sum(bit << row for row, bit in enumerate(part))) for name, part in _named(2).items())
+                _native.clifford_codes3.update(
+                    (name, int(_codes3()[1][_numbers(np.array(part), 3)])) for name, part in _named(3).items())
+            if self.dimension == 3:
+                _native.clifford_tables(*_codes3()[2:])
+        return self.dimension, self._n, self._data
+
+    def __reduce__(self):
+        return type(self)._of, (self._data.copy(), self._n, self.dimension)
+
     def _set(self, data, n, q):
-        self.dimension, self._n, self._data = q, n, data
+        self.__dict__["dimension"], self.__dict__["_n"], self._data = q, n, data
 
     def _from_parts(self, parts, q):
         self._set(_encode(parts, q), parts.shape[1], q)
 
     @classmethod
     def _of(cls, data, n, q):
-        made = object.__new__(cls)
+        made = cls.__new__(cls)
         made._set(data, n, q)
         return made
 
@@ -319,19 +415,7 @@ class CliffordString:
     # ----------------------------------------------------------------------------------------
     # As a sequence
 
-    def __len__(self) -> int:
-        return self._n
-
-    def __eq__(self, other):
-        if not isinstance(other, CliffordString):
-            return NotImplemented
-        return (self.dimension == other.dimension and self._n == other._n
-                and np.array_equal(self._data, other._data))
-
     __hash__ = None
-
-    def copy(self) -> CliffordString:
-        return self._of(self._data.copy(), self._n, self.dimension)
 
     def __getitem__(self, index):
         """A CliffordTableau on one qudit for an int, and a CliffordString for a slice."""
@@ -344,9 +428,9 @@ class CliffordString:
         return _operation(tuple(self._one_part(self._index(index))), q).copy()
 
     def _one_part(self, k):
-        if self.dimension == 2:
-            return [int(word) >> (k & 63) & 1 for word in self._data[:, k >> 6].tolist()]
-        return (self._data[:, k] if self.dimension > 3 else _codes3()[0][:, self._data[k]]).tolist()
+        if self.dimension == 3:
+            return _codes3()[0][:, self._data[k]].tolist()
+        return self._part(k)
 
     def _index(self, index) -> int:
         index = operator.index(index)
@@ -354,7 +438,7 @@ class CliffordString:
             raise IndexError(f"there is no operation {index} among {self._n}.")
         return index % self._n
 
-    def __setitem__(self, index, value) -> None:
+    def _setitem_python(self, index, value) -> None:
         """Sets one operation, or those of a slice, to one name or tableau for all or to a string of as many."""
         q = self.dimension
         single = not isinstance(index, slice)
@@ -410,14 +494,14 @@ class CliffordString:
     def then(self, second: CliffordString) -> CliffordString:
         """On each qudit the operation of self and then the one of second."""
         self._match(second)
-        return self._of(_then(second._data, self._data, self.dimension), self._n, self.dimension)
+        return second * self
 
     def _match(self, other):
         if self.dimension != other.dimension or self._n != other._n:
             raise ValueError(f"{self._n} operations of dimension {self.dimension} and {len(other)} of dimension "
                              f"{other.dimension} do not go together.")
 
-    def __mul__(self, other) -> CliffordString:
+    def _mul_python(self, other) -> CliffordString:
         """With a CliffordString the operator products, self after other, and with an int that many repetitions."""
         if type(other) is CliffordString or isinstance(other, CliffordString):
             self._match(other)
@@ -434,19 +518,18 @@ class CliffordString:
     def __iadd__(self, other):
         return self._become(self + other) if isinstance(other, CliffordString) else NotImplemented
 
-    def __imul__(self, other):
-        made = self.__mul__(other)
+    def _imul_python(self, other):
+        made = self._mul_python(other)
         return made if made is NotImplemented else self._become(made)
 
     def __ipow__(self, exponent):
         return self._become(self ** exponent)
 
     def _become(self, other):
-        self._set(other._data, other._n, other.dimension)
+        self._set(other._data.copy(), other._n, other.dimension)
         return self
 
-    def inverse(self) -> CliffordString:
-        """The inverse of each operation."""
+    def _inverse_python(self) -> CliffordString:
         q, data = self.dimension, self._data
         if q == 2:
             a, b, c, d, r, s = data
@@ -456,8 +539,7 @@ class CliffordString:
             made = _codes3()[3][data] if q == 3 else _inverse(data, q)
         return self._of(made, self._n, q)
 
-    def __pow__(self, exponent: int) -> CliffordString:
-        """The power of each operation, for negative exponents a power of its inverse."""
+    def _pow_python(self, exponent: int) -> CliffordString:
         exponent, q = operator.index(exponent), self.dimension
         base = self if exponent >= 0 else self.inverse()
         # The order of each operation divides that of the group, and at q = 2 and 3 it divides 12 and 72.

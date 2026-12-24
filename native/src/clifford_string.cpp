@@ -9,6 +9,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <memory>
+#include <vector>
 
 namespace nb = nanobind;
 
@@ -29,12 +32,8 @@ void need(bool good) {
     if (!good) throw nb::value_error("the arrays of a Clifford string have the wrong sizes");
 }
 
-// q = 2: a bit of each of the six per qubit, 64 qubits to a word.
-void then_qubits(Planes<U64> first_, Planes<U64> second_, PlanesOut<U64> out_) {
-    const std::size_t words = first_.shape(1);
-    need(second_.shape(1) == words && out_.shape(1) == words);
-    const U64 *f = first_.data(), *g = second_.data();
-    U64* out = out_.data();
+// q = 2: a bit of each of the six per qubit, 64 qubits to a word.  out may be f or g.
+void qubit_products(const U64* f, const U64* g, U64* out, std::size_t words) {
     for (std::size_t k = 0; k < words; ++k) {
         const U64 a = f[k], b = f[words + k], c = f[2 * words + k], d = f[3 * words + k];
         const U64 r = f[4 * words + k], s = f[5 * words + k];
@@ -47,6 +46,12 @@ void then_qubits(Planes<U64> first_, Planes<U64> second_, PlanesOut<U64> out_) {
         out[4 * words + k] = g[4 * words + k] ^ (r & e) ^ (s & i) ^ (y & e & i);
         out[5 * words + k] = g[5 * words + k] ^ (r & h) ^ (s & j) ^ (y & h & j);
     }
+}
+
+void then_qubits(Planes<U64> first_, Planes<U64> second_, PlanesOut<U64> out_) {
+    const std::size_t words = first_.shape(1);
+    need(second_.shape(1) == words && out_.shape(1) == words);
+    qubit_products(first_.data(), second_.data(), out_.data(), words);
 }
 
 // A code per qudit and the table of all products, for a group of at most 256.
@@ -67,11 +72,7 @@ void then_codes(Codes first_, Codes second_, Codes table_, CodesOut out_) {
 }
 
 // Any prime q below 2^31, entries in [0, q).  Every sum stays below 2^63.
-void then_mod(Planes<I64> first_, Planes<I64> second_, U64 q, PlanesOut<I64> out_) {
-    const std::size_t n = first_.shape(1);
-    need(second_.shape(1) == n && out_.shape(1) == n && q >= 2 && q < (U64{1} << 31));
-    const I64 *f = first_.data(), *g = second_.data();
-    I64* out = out_.data();
+void mod_products(const I64* f, const I64* g, I64* out, std::size_t n, U64 q) {
     const U64 inverse = ~U64{0} / q;
     // Barrett's reduction: the quotient found is the true one or one less.
     const auto reduce = [q, inverse](U64 x) {
@@ -90,6 +91,216 @@ void then_mod(Planes<I64> first_, Planes<I64> second_, U64 q, PlanesOut<I64> out
     }
 }
 
+void then_mod(Planes<I64> first_, Planes<I64> second_, U64 q, PlanesOut<I64> out_) {
+    const std::size_t n = first_.shape(1);
+    need(second_.shape(1) == n && out_.shape(1) == n && q >= 2 && q < (U64{1} << 31));
+    mod_products(first_.data(), second_.data(), out_.data(), n, q);
+}
+
+// The base class of CliffordString: it holds the data of a string, in the form of sdim/_clifford_string.py, from the
+// first time that one of the operators here takes it.  NumPy sees the same memory, so that what Python writes is
+// written here.  A new value of a string has new memory, as arrays that were read stay what they were.
+
+struct Tables {      // q = 3: all products and inverses of the 216 codes, given by Python
+    std::vector<U8> products, inverses;
+    U8 identity = 0;
+} tables;
+
+struct Clifford {
+    U64 q = 2;
+    std::size_t n = 0;
+    std::shared_ptr<std::vector<U64>> data;   // null until held; q = 3 has its bytes in the words
+    std::size_t words() const { return (n + 63) / 64; }
+    std::size_t item() const { return q == 3 ? 1 : 8; }
+    std::size_t bytes() const { return q == 2 ? 48 * words() : q == 3 ? n : 48 * n; }
+    U8* codes() const { return reinterpret_cast<U8*>(data->data()); }
+    void allocate() { data = std::make_shared<std::vector<U64>>((bytes() + 7) / 8); }
+};
+
+// Whether all are codes of q = 3, in a loop of its own, which compilers do a vector at a time.
+bool all_codes(const U8* codes, std::size_t n) {
+    U8 largest = 0;
+    for (std::size_t k = 0; k < n; ++k) largest = codes[k] > largest ? codes[k] : largest;
+    return largest < 216;
+}
+
+Clifford* hold(nb::handle self) {
+    Clifford& c = *nb::inst_ptr<Clifford>(self);
+    if (c.data) return &c;
+    const nb::tuple t = nb::borrow<nb::tuple>(self.attr("_for_core")());
+    Clifford made;
+    made.q = nb::cast<U64>(t[0]);
+    made.n = nb::cast<std::size_t>(t[1]);
+    made.allocate();
+    Py_buffer view;
+    if (PyObject_GetBuffer(t[2].ptr(), &view, PyBUF_C_CONTIGUOUS) != 0) throw nb::python_error();
+    const bool good = static_cast<std::size_t>(view.len) == made.bytes() &&
+                      static_cast<std::size_t>(view.itemsize) == made.item();
+    if (good && view.len) std::memcpy(made.data->data(), view.buf, view.len);
+    PyBuffer_Release(&view);
+    need(good);
+    c = std::move(made);
+    // Python's next read is a view of the memory here.
+    PyObject* dict = PyObject_GenericGetDict(self.ptr(), nullptr);
+    if (!dict) throw nb::python_error();
+    if (PyDict_DelItemString(dict, "_array") != 0) PyErr_Clear();
+    Py_DECREF(dict);
+    return &c;
+}
+
+nb::object make(nb::handle type, const Clifford& like) {
+    nb::object made = nb::inst_alloc(type);
+    Clifford* c = new (nb::inst_ptr<Clifford>(made)) Clifford{like.q, like.n, {}};
+    c->allocate();
+    nb::inst_mark_ready(made);
+    return made;
+}
+
+// The operator product f * g into out, which may share memory with them.
+void compose(const Clifford& f, const Clifford& g, Clifford& out) {
+    if (f.q == 2) {
+        qubit_products(f.data->data(), g.data->data(), out.data->data(), f.words());
+    } else if (f.q == 3) {
+        need(tables.products.size() == 216 * 216);
+        const U8 *a = f.codes(), *b = g.codes();
+        U8* to = out.codes();
+        // In locals, or the bytes written would make the compiler read them again each time.
+        const U8* table = tables.products.data();
+        const std::size_t n = f.n;
+        need(all_codes(a, n) && all_codes(b, n));
+        for (std::size_t k = 0; k < n; ++k) to[k] = table[a[k] * std::size_t{216} + b[k]];
+    } else {
+        mod_products(reinterpret_cast<const I64*>(f.data->data()), reinterpret_cast<const I64*>(g.data->data()),
+                     reinterpret_cast<I64*>(out.data->data()), f.n, f.q);
+    }
+}
+
+bool both(nb::handle self, nb::handle other, Clifford*& a, Clifford*& b) {
+    if (!nb::isinstance<Clifford>(other)) return false;
+    a = hold(self);
+    b = hold(other);
+    return a->q == b->q && a->n == b->n;
+}
+
+nb::object product_of(nb::handle self, nb::handle other) {
+    Clifford *a, *b;
+    if (!both(self, other, a, b)) return self.attr("_mul_python")(other);
+    nb::object made = make(self.type(), *a);
+    compose(*a, *b, *nb::inst_ptr<Clifford>(made));
+    return made;
+}
+
+// self ** exponent at q = 2 and 3, where the order of every operation divides 12 and 72.
+nb::object power(nb::handle self, nb::handle exponent) {
+    Clifford* c = hold(self);
+    if (c->q > 3 || !PyLong_CheckExact(exponent.ptr())) return self.attr("_pow_python")(exponent);
+    int overflow = 0;
+    long long e = PyLong_AsLongLongAndOverflow(exponent.ptr(), &overflow);
+    if (overflow) return self.attr("_pow_python")(exponent);
+    const long long order = c->q == 2 ? 12 : 72;
+    e %= order;
+    if (e < 0) e += order;
+    nb::object made = make(self.type(), *c);
+    Clifford& out = *nb::inst_ptr<Clifford>(made);
+    Clifford base{c->q, c->n, {}};
+    base.allocate();
+    if (c->bytes()) std::memcpy(base.data->data(), c->data->data(), c->bytes());
+    // The identity: code of [[1, 0], [0, 1]] at q = 3, else the bits of a and d.
+    if (c->q == 2) {
+        for (std::size_t k = 0; k < c->words(); ++k) {
+            const U64 all = k + 1 < c->words() || c->n % 64 == 0 ? ~U64{0} : (U64{1} << (c->n % 64)) - 1;
+            out.data->data()[k] = out.data->data()[3 * c->words() + k] = all;
+        }
+    } else {
+        std::memset(out.codes(), tables.identity, c->n);
+    }
+    for (; e; e >>= 1) {
+        if (e & 1) compose(base, out, out);
+        if (e > 1) compose(base, base, base);
+    }
+    return made;
+}
+
+void forget_array(nb::handle self) {
+    PyObject* dict = PyObject_GenericGetDict(self.ptr(), nullptr);
+    if (!dict) throw nb::python_error();
+    if (PyDict_DelItemString(dict, "_array") != 0) PyErr_Clear();
+    Py_DECREF(dict);
+}
+
+nb::object product_in_place(nb::object self, nb::handle other) {
+    Clifford *a, *b;
+    if (!both(self, other, a, b)) return self.attr("_imul_python")(other);
+    Clifford made{a->q, a->n, {}};
+    made.allocate();
+    compose(*a, *b, made);
+    a->data = std::move(made.data);
+    forget_array(self);
+    return self;
+}
+
+nb::object inverse(nb::handle self) {
+    Clifford* c = hold(self);
+    if (c->q > 3) return self.attr("_inverse_python")();
+    nb::object made = make(self.type(), *c);
+    Clifford& out = *nb::inst_ptr<Clifford>(made);
+    if (c->q == 2) {
+        const std::size_t words = c->words();
+        const U64* f = c->data->data();
+        U64* to = out.data->data();
+        for (std::size_t k = 0; k < words; ++k) {
+            const U64 a = f[k], b = f[words + k], cc = f[2 * words + k], d = f[3 * words + k];
+            const U64 r = f[4 * words + k], s = f[5 * words + k], y = (b | cc) & ~(a ^ d);
+            to[k] = d;
+            to[words + k] = b;
+            to[2 * words + k] = cc;
+            to[3 * words + k] = a;
+            to[4 * words + k] = (r & d) ^ (s & cc) ^ (y & d & cc);
+            to[5 * words + k] = (r & b) ^ (s & a) ^ (y & b & a);
+        }
+    } else {
+        need(tables.inverses.size() == 216);
+        const U8 *table = tables.inverses.data(), *from = c->codes();
+        U8* to = out.codes();
+        const std::size_t n = c->n;
+        need(all_codes(from, n));
+        for (std::size_t k = 0; k < n; ++k) to[k] = table[from[k]];
+    }
+    return made;
+}
+
+// k in [0, n), or -1.
+long long position(nb::handle index, std::size_t n) {
+    int overflow = 0;
+    long long k = PyLong_AsLongLongAndOverflow(index.ptr(), &overflow);
+    const long long count = static_cast<long long>(n);
+    if (overflow || k < -count || k >= count) return -1;
+    return k < 0 ? k + count : k;
+}
+
+// One operation at q = 2 or 3 set to a name, from the six bits or the code of each name that Python gives; anything
+// else goes to Python.
+void set_item(nb::handle self, nb::handle index, nb::handle value, nb::handle bits_of, nb::handle codes_of) {
+    if (PyLong_CheckExact(index.ptr()) && PyUnicode_CheckExact(value.ptr())) {
+        Clifford* c = hold(self);
+        PyObject* found = c->q <= 3 ? PyDict_GetItem(c->q == 2 ? bits_of.ptr() : codes_of.ptr(), value.ptr()) : nullptr;
+        const long long k = found ? position(index, c->n) : -1;
+        if (k >= 0) {
+            const long given = PyLong_AsLong(found);
+            if (c->q == 3) {
+                c->codes()[k] = static_cast<U8>(given);
+                return;
+            }
+            const U64 bit = U64{1} << (k % 64);
+            U64* at = c->data->data() + k / 64;
+            for (int row = 0; row < 6; ++row, at += c->words())
+                *at = (given >> row) & 1 ? *at | bit : *at & ~bit;
+            return;
+        }
+    }
+    self.attr("_setitem_python")(index, value);
+}
+
 }  // namespace
 
 void bind_clifford_string(nb::module_& m) {
@@ -98,6 +309,78 @@ void bind_clifford_string(nb::module_& m) {
     m.def("clifford_then_codes", &then_codes, "first"_a.noconvert(), "second"_a.noconvert(), "table"_a.noconvert(),
           "out"_a.noconvert());
     m.def("clifford_then_mod", &then_mod, "first"_a.noconvert(), "second"_a.noconvert(), "q"_a, "out"_a.noconvert());
+    m.def("clifford_tables", [](Codes products, Codes inverses) {
+        need(products.shape(0) == 216 * 216 && inverses.shape(0) == 216);
+        tables.products.assign(products.data(), products.data() + products.shape(0));
+        tables.inverses.assign(inverses.data(), inverses.data() + inverses.shape(0));
+        // The one code that is its own product and leaves the first code as it is.
+        for (std::size_t k = 0; k < 216; ++k)
+            if (tables.products[k * 216] == 0 && tables.products[k * 216 + k] == k) tables.identity = static_cast<U8>(k);
+    });
+    // The six bits of each name of an operation on a qubit, as one int; filled by Python before the first use.
+    static PyObject* names = PyDict_New();
+    m.attr("clifford_names") = nb::borrow(names);
+    static PyObject* codes3 = PyDict_New();
+    m.attr("clifford_codes3") = nb::borrow(codes3);
+
+    nb::class_<Clifford>(m, "CliffordCore")
+        .def(nb::new_([](nb::args, nb::kwargs) { return Clifford(); }))
+        .def("__mul__", &product_of, nb::is_operator())
+        .def("__imul__", &product_in_place, nb::is_operator())
+        .def("__eq__", [](nb::handle self, nb::handle other) -> nb::object {
+            if (!nb::isinstance<Clifford>(other)) return nb::borrow(Py_NotImplemented);
+            const Clifford *a = hold(self), *b = hold(other);
+            return nb::bool_(a->q == b->q && a->n == b->n &&
+                             (!a->bytes() || !std::memcmp(a->data->data(), b->data->data(), a->bytes())));
+        }, nb::is_operator())
+        .def("__len__", [](nb::handle self) {
+            const Clifford& c = *nb::inst_ptr<Clifford>(self);
+            return c.data ? c.n : nb::cast<std::size_t>(self.attr("_n"));
+        })
+        .def("__setitem__", [](nb::handle self, nb::handle index, nb::handle value) {
+            set_item(self, index, value, names, codes3);
+        }, nb::arg("index"), nb::arg("value").none())
+        .def("copy", [](nb::handle self) {
+            const Clifford* c = hold(self);
+            nb::object made = make(self.type(), *c);
+            if (c->bytes()) std::memcpy(nb::inst_ptr<Clifford>(made)->data->data(), c->data->data(), c->bytes());
+            return made;
+        })
+        .def("inverse", &inverse, "The inverse of each operation.")
+        .def("__pow__", [](nb::handle self, nb::handle exponent) { return power(self, exponent); }, nb::is_operator())
+        // (a, b, c, d, r, s) of operation k, which is in range, at q != 3.
+        .def("_part", [](nb::handle self, std::size_t k) {
+            const Clifford* c = hold(self);
+            need(c->q != 3 && k < c->n);
+            nb::list made;
+            for (std::size_t row = 0; row < 6; ++row) {
+                if (c->q == 2)
+                    made.append((c->data->data()[row * c->words() + k / 64] >> (k % 64)) & 1);
+                else
+                    made.append(c->data->data()[row * c->n + k]);
+            }
+            return made;
+        })
+        // (q, n), or None for a string that is not held.
+        .def("_state", [](const Clifford& c) -> nb::object {
+            if (!c.data) return nb::none();
+            return nb::make_tuple(c.q, c.n);
+        })
+        // The memory as the array that the Python class holds.
+        .def("_view", [](const Clifford& c) {
+            need(static_cast<bool>(c.data));
+            auto* keep = new std::shared_ptr<std::vector<U64>>(c.data);
+            const nb::capsule owner(keep, [](void* p) noexcept {
+                delete static_cast<std::shared_ptr<std::vector<U64>>*>(p);
+            });
+            void* at = c.data->data();
+            if (c.q == 3)
+                return nb::ndarray<nb::numpy>(at, {c.n}, owner, {}, nb::dtype<U8>()).cast();
+            const std::size_t width = c.q == 2 ? c.words() : c.n;
+            return nb::ndarray<nb::numpy>(at, {6, width}, owner, {},
+                                          c.q == 2 ? nb::dtype<U64>() : nb::dtype<I64>()).cast();
+        })
+        .def("_forget", [](Clifford& c) { c.data.reset(); });
 }
 
 }  // namespace sdim_native
