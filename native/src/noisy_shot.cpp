@@ -302,7 +302,7 @@ void shot(const std::vector<CoreRun>& runs, Isa isa, Draws& draws, CoreRecords& 
     draws.begin(noise[0], noise[1]);
     Errors<Draws, kQubits> errors(core, runs, draws, out);
     std::vector<U32> noiseless;
-    if (!core_records(core, isa, errors, noiseless)) throw std::logic_error("the noiseless run stopped");
+    if (!core_records(core, isa, errors, noiseless, out.left_out)) throw std::logic_error("the noiseless run stopped");
     errors.finish(noiseless);
     draws.end();
 }

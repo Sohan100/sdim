@@ -1,6 +1,8 @@
 """The noisy shot of the circuit object: today's rows, and both generators left where today's shot leaves them."""
+import math
 import random
 import threading
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -331,3 +333,97 @@ def test_rounds_with_coins_are_left_out(q):
 def test_a_coin_waits_when_the_rounds_are_compared(q, text):
     """A qudit counts up from round to round. The columns are only those of the state once the last coin has gone into them."""
     compare(from_stim(text, q), core_of_text(text, q), range(5))
+
+
+def untemper(y):
+    """The word of the state that the Mersenne Twister gives out as y."""
+    y ^= y >> 18
+    y ^= (y << 15) & 0xefc60000
+    x = y
+    for _ in range(5):
+        x = y ^ ((x << 7) & 0x9d2c5680)
+    y = x & 0xffffffff
+    x = y
+    for _ in range(3):
+        x = y ^ (x >> 11)
+    return x & 0xffffffff
+
+
+def set_first_fraction(k, rng, before=0):
+    """Both generators give u = k / 2**53 as fraction number `before` (below 300)."""
+    out = [rng.getrandbits(32) for _ in range(624)]
+    out[2 * before] = (k >> 26) << 5 | rng.getrandbits(5)
+    out[2 * before + 1] = (k & (1 << 26) - 1) << 6 | rng.getrandbits(6)
+    key = [untemper(y) for y in out]
+    random.setstate((3, (*key, 0), None))
+    np.random.set_state(("MT19937", np.array(key, np.uint32), 0, 0, 0.0))
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 2147483629))
+@pytest.mark.parametrize("kind", ("N1", "N2", "table of N1", "table of N2"))
+def test_fractions_on_a_bound(q, kind):
+    rng = random.Random(q)
+    rates = [0.5, 0.25, 0.1, 0.3, 1 / 3, 0.001, 0.75, 2.0 ** -53, 3 * 2.0 ** -53, 2.0 ** -30, 1 - 2.0 ** -53]
+    for p in rates + [rng.random() * 1e-6 for _ in range(4)]:
+        for before in 0, 3, 20:             # 20 is more than one group of 16 pairs
+            c = Circuit(2, q)
+            for _ in range(before):         # reads a fraction, never has an error here
+                if kind.endswith("N2"):
+                    c.add_gate("N2", 0, 1, prob=1e-300)
+                else:
+                    c.add_gate("N1", 0, prob=1e-300, noise_channel="f")
+            bounds = [p * 0.5, p * 0.5 + p * 0.25]
+            if kind == "N1":
+                c.add_gate("N1", 0, prob=p, noise_channel=rng.choice("dfp"))
+                bounds = [1.0 - p, p]
+            elif kind == "N2":
+                c.add_gate("N2", 0, 1, prob=p)
+                bounds = [p]
+            elif kind == "table of N1":
+                c.add_gate("N1", 0, pauli_probs={(1, 0): p * 0.5, (1, 1): p * 0.25})
+            else:
+                c.add_gate("N2", 0, 1, pauli_probs={(1, 0, 0, 1): p * 0.5, (0, 1, 1, 0): p * 0.25})
+            c.add_gate("M", [0, 1])
+            c.add_gate("H", [0, 1])
+            c.add_gate("M", [0, 1])
+            held = held_of(c)
+            for bound in bounds:
+                edge = math.ceil(Fraction(bound) * 2 ** 53)
+                for k in sorted({min(max(edge + step, 0), 2 ** 53 - 1) for step in (-2, -1, 0, 1)}):
+                    state = rng.getstate()
+                    set_first_fraction(k, rng, before)
+                    want, after = Program(c).sample_measurements(1, method="tableau"), states()
+                    rng.setstate(state)
+                    set_first_fraction(k, rng, before)
+                    assert np.array_equal(noisy_shot(held.core, held.objects), want) and states() == after
+
+
+# Ancilla 1 reads Z of qudit 0, ancilla 2 the X of qudit 3.
+CHECK_ROUNDS = """R 0 1 2 3
+REPEAT 60 {
+    DEPOLARIZE1(0.01) 0 3
+    H 2
+    CX 0 1 2 3
+    H 2
+    M 1 2
+    R 1 2
+}
+M 0 3
+"""
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_how_many_operations_are_left_out(q):
+    """Each pass of an inner loop leaves out as much as the first one, and so do rounds with errors or with coins."""
+    inner = "REPEAT 40 {\n" + q * "X 0\n" + "M 2\nR 2\n}\n"
+
+    def left_out(text):
+        return noisy_records(core_of_text(text, q)).left_out()
+
+    once = left_out("H 1\nM 1\n" + inner + "M 0\n")
+    assert once > 100
+    assert left_out("REPEAT 3 {\nH 1\nM 1\n" + inner + "M 0\n}\n") == 3 * once
+    assert "MX 2" in CHECK_ROUNDS.replace("    H 2\n    M 1 2", "    M 1\n    MX 2")
+    for text in CHECK_ROUNDS, CHECK_ROUNDS.replace("    H 2\n    M 1 2", "    M 1\n    MX 2"):
+        assert left_out(text) > 300
+        compare(from_stim(text, q), core_of_text(text, q), (1, 2))

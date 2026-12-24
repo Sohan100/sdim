@@ -26,8 +26,9 @@ public:
     // The value in [0, q) of record `record`, with those of RESET counted, whose outcome is random.
     virtual std::uint32_t outcome(std::int64_t record) = 0;
 };
-// The records of the noiseless circuit, those of RESET too, for these random outcomes. False as in core_shot.
-bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<std::uint32_t>& records);
+// The records of the noiseless circuit, those of RESET too, for these random outcomes, and how many operations did not run
+// since their rounds repeat earlier ones. False as in core_shot.
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<std::uint32_t>& records, std::int64_t& left_out);
 
 // frame_forward.cpp: a circuit ready for its detectors and observables. It holds the circuit, and never changes, so threads can
 // share it. rate_of and slow_count are sdim._frame_forward._plain_rate and _slow_count. With `table` it writes the loops out for the

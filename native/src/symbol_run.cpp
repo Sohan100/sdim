@@ -1847,11 +1847,12 @@ bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot
     return true;
 }
 
-bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records) {
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out) {
     SymbolDraws unread(static_cast<U32>(core.dimension()), 0, 0);
     SymbolForms out;
     if (!core_values(core, true, isa, unread, &source, out)) return false;
     records = std::move(out.constant);
+    left_out = out.left_out;
     return true;
 }
 

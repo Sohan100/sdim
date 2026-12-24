@@ -92,6 +92,7 @@ struct CoreRecords {
     std::vector<std::int64_t> values;           // with those of RESET, in order
     std::vector<std::uint8_t> deterministic;    // for each value
     std::vector<Error> errors;                  // in order
+    std::int64_t left_out = 0;                  // operations of repeated rounds that did not run
 };
 
 // A table of Paulis of a noise gate. Entry i is the error for a fraction in [bounds[i - 1], bounds[i]), and its powers of

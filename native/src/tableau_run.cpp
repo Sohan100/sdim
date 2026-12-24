@@ -1752,6 +1752,7 @@ void bind_tableau_run(nb::module_& m) {
         .def("results", &FlatRecords::results, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
     nb::class_<CoreRecords>(m, "_CoreRecords", "The records of one shot of a circuit object, as FlatRecords gives them.")
         .def("row", [](const CoreRecords& r) { return row_of(r.values); })
+        .def("left_out", [](const CoreRecords& r) { return r.left_out; })
         .def("arrays", [](const CoreRecords& r) {
             return nb::make_tuple(numpy_array<I64>(measured_of(r)), numpy_array<I64>(std::vector<I64>(r.values)),
                                   numpy_bools(std::vector<std::uint8_t>(r.deterministic)));
