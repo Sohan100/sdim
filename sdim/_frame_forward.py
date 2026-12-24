@@ -499,17 +499,16 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
             store = operations_of(circuits[0])
             if type(store) is _OperationStore and not store.closed:
                 made = native(n, q)
-                with store:
-                    store._packed()
-                    if found is None:
-                        found = made.read_plain(store, _plain_rate, kinds.fixed_factor)
-                    if found == 1:
-                        kinds = None
-                    elif found == 0:
-                        made = None
-                    elif not (made := native(n, q)).read(store, kinds.store_row, kinds.store_factor):
-                        made = None
-                        kinds = _Kinds(q)
+                store = store.written_store()
+                if found is None:
+                    found = made.read_plain(store, _plain_rate, kinds.fixed_factor)
+                if found == 1:
+                    kinds = None
+                elif found == 0:
+                    made = None
+                elif not (made := native(n, q)).read(store, kinds.store_row, kinds.store_factor):
+                    made = None
+                    kinds = _Kinds(q)
         arrays = None
         if made is None:
             arrays = _read_operations(circuits, n, q, kinds, use_native)
@@ -856,8 +855,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
             plan = kept[1] if not store.folded and kept[0] == (store, len(store.rows), pending, n, q, False) else None
         if plan is None and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
-                with store:
-                    store._packed()
+                store._packed()
             found = calls.first(store, n, *_small_facts(q), shots, dtype, bit_packed)
             if type(found) is tuple:
                 native, rows, det, obs, expected = found

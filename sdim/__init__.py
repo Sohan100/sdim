@@ -74,6 +74,44 @@ Measured qudit (3) as (1) and was deterministic
 # inspect), and that thread then loads an uninitialized source copy of importlib._bootstrap. A private
 # name keeps dir(sdim) and `from sdim import *` as they were.
 import importlib as _importlib
+import os as _os
+
+
+def _snapshot(folder):
+    """
+    (path, size, modification time, change time) of every Python file below `folder`. None where
+    `folder` is not a folder on disk, as in a zip, and False where a file cannot be looked at.
+
+    An edit that keeps a file's size and its time in seconds is not seen by Python's own check of
+    a .pyc, so the old code may run and be saved under the new contents.
+    """
+    if not _os.path.isdir(folder):
+        return None
+    found, folders = [], [folder]
+    try:
+        while folders:
+            try:
+                with _os.scandir(folders.pop()) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_dir():
+                                if entry.name != "__pycache__":
+                                    folders.append(entry.path)
+                            elif entry.name.endswith(".py"):
+                                status = entry.stat()
+                                found.append((entry.path, status.st_size, status.st_mtime_ns, status.st_ctime_ns))
+                        except FileNotFoundError:    # a link without target, or removed meanwhile
+                            pass                     # Python cannot import it either
+            except FileNotFoundError:
+                pass
+    except OSError:
+        return False
+    return sorted(found)
+
+
+# The source files as this process found them, before it read a module with a numba kernel. A kernel
+# is cached under a digest of their contents only while they are still these (see sdim._jit).
+_SOURCES = _snapshot(_os.path.dirname(__file__))
 
 # Import the defining module, not a proxy for a class or function. The import machinery
 # serializes its initialization; only a successful lookup is published on the package.

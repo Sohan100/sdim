@@ -26,11 +26,13 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/unique_ptr.h>
 
 #include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -41,6 +43,7 @@ using namespace nb::literals;
 namespace {
 
 using I64In1 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using I32In1 = nb::ndarray<const int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using I64In2 = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using I64Out1 = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using BoolOut1 = nb::ndarray<bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -79,11 +82,16 @@ struct GrowthTables {
     std::vector<GrowthEdge> edges;
     std::vector<uint32_t> moved;    // (edges, observables)
     std::vector<uint8_t> moves;     // whether an edge moves any observable
+    // Edge lengths and partners (shepherd/decoders/_union_find_weighted.py), empty without them.
+    std::vector<int32_t> length;
+    std::vector<int64_t> partner_begin;
+    std::vector<int32_t> partner;
 };
 
 // The tables, or None for a model that this kernel does not take.
 std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 det_edge, I64In1 edge_ptr, I64In1 edge_det,
-                                            I64In1 edge_coef, I64In2 edge_obs) {
+                                            I64In1 edge_coef, I64In2 edge_obs, std::optional<I32In1> length,
+                                            std::optional<I64In1> partner_ptr, std::optional<I32In1> partner) {
     const int64_t nd = static_cast<int64_t>(det_ptr.shape(0)) - 1;
     const int64_t ne = static_cast<int64_t>(edge_ptr.shape(0)) - 1;
     const int64_t ends = static_cast<int64_t>(edge_det.shape(0));
@@ -144,6 +152,25 @@ std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 de
             out->incident[k] = static_cast<int32_t>(e);
         }
     }
+    if (length || partner_ptr || partner) {
+        if (!length || !partner_ptr || !partner || static_cast<int64_t>(length->shape(0)) != ne ||
+            static_cast<int64_t>(partner_ptr->shape(0)) != ne + 1)
+            throw std::invalid_argument("growth_tables: lengths and partners of the wrong shape");
+        const int64_t* pp = partner_ptr->data();
+        const int64_t pairs = static_cast<int64_t>(partner->shape(0));
+        if (pp[0] != 0 || pp[ne] != pairs) throw std::invalid_argument("growth_tables: the partners do not match");
+        for (int64_t e = 0; e < ne; ++e) {
+            if (pp[e + 1] < pp[e]) throw std::invalid_argument("growth_tables: the partners do not match");
+            const int32_t l = length->data()[e];
+            if (l < 1 || l > (int32_t(1) << 29)) throw std::invalid_argument("growth_tables: a length out of range");
+        }
+        for (int64_t k = 0; k < pairs; ++k)
+            if (partner->data()[k] < 0 || partner->data()[k] >= ne)
+                throw std::invalid_argument("growth_tables: a partner that is not an edge");
+        out->length.assign(length->data(), length->data() + ne);
+        out->partner_begin.assign(pp, pp + ne + 1);
+        out->partner.assign(partner->data(), partner->data() + pairs);
+    }
     return out;
 }
 
@@ -156,9 +183,16 @@ class Grower {
     void begin() {
         created_.clear();
         large_ = false;
+        start_.clear();
+        next_pass();
+    }
+
+    void next_pass() {
+        created_.clear();
         if (epoch_ >= UINT32_MAX - 2 || stamp_ >= UINT32_MAX / 2) {
             std::fill(det_.begin(), det_.end(), Det{});
             std::fill(edge_.begin(), edge_.end(), State{});
+            std::fill(mark_.begin(), mark_.end(), 0);
             epoch_ = 0;
             stamp_ = 0;
         }
@@ -173,14 +207,7 @@ class Grower {
     // Adds the prediction of the fired detectors to `out`, or returns false with `out` untouched.
     bool decode(int64_t* out) {
         if (created_.empty()) return true;
-        if (!grow()) return false;
-        total_.assign(static_cast<std::size_t>(T.observables), 0);
-        for (std::size_t c = 0; c < created_.size(); ++c) {
-            const int32_t root = created_[c];
-            const Det& d = det_[root];
-            if (d.root != root || !(d.full || d.charge == 0) || d.edges == 0) continue;
-            if (!solve(root)) return false;
-        }
+        if (!(T.length.empty() ? grow() && correct() : two_passes())) return false;
         for (int64_t o = 0; o < T.observables; ++o) out[o] = static_cast<int64_t>(total_[o]);
         return true;
     }
@@ -210,6 +237,103 @@ class Grower {
         uint8_t growth = 0;
         uint8_t inc = 0;
     };
+
+    // With lengths: growth by events, and a second pass when the first correction has partners.
+    bool two_passes() {
+        fired_.clear();
+        for (const int32_t t : created_) fired_.emplace_back(t, det_[t].value);
+        used_.clear();
+        recording_ = !T.partner.empty();
+        if (!grow_events() || !correct()) return false;
+        if (!recording_) return true;
+        recording_ = false;
+        mark_.resize(edge_.size(), 0);
+        const uint32_t used = ++stamp_;
+        for (const int32_t e : used_) mark_[e] = used;
+        const uint32_t started = ++stamp_;
+        start_.clear();
+        for (const int32_t a : used_) {
+            for (int64_t k = T.partner_begin[a]; k < T.partner_begin[a + 1]; ++k) {
+                const int32_t b = T.partner[k];
+                if (mark_[b] == used || mark_[b] == started) continue;
+                mark_[b] = started;
+                start_.push_back(b);
+            }
+        }
+        if (start_.empty()) return true;
+        next_pass();
+        for (const auto& [t, value] : fired_) create(t, value);
+        return grow_events() && correct();
+    }
+
+    // The solutions of the valid clusters, summed into `total_`.
+    bool correct() {
+        total_.assign(static_cast<std::size_t>(T.observables), 0);
+        for (std::size_t c = 0; c < created_.size(); ++c) {
+            const int32_t root = created_[c];
+            const Det& d = det_[root];
+            if (d.root != root || !(d.full || d.charge == 0) || d.edges == 0) continue;
+            if (!solve(root)) return false;
+        }
+        return true;
+    }
+
+    // Growth with lengths. All invalid clusters grow at speed 1, time jumps to the next edge
+    // that is full, and the full edges are joined in the order of first touch.
+    bool grow_events() {
+        if (next_edge_.size() != edge_.size()) next_edge_.assign(edge_.size(), -1);
+        grown_.resize(edge_.size(), 0);
+        for (const int32_t e : start_) {
+            edge_[e].epoch = epoch_;
+            grown_[e] = T.length[e] / 2;
+        }
+        while (true) {
+            const uint32_t step = ++stamp_;
+            list_.clear();
+            for (std::size_t c = 0; c < created_.size(); ++c) {
+                const int32_t root = created_[c];
+                const Det& r = det_[root];
+                if (r.root != root || r.full || r.charge == 0) continue;
+                const uint32_t mine = ++stamp_;
+                for (int32_t t = root; t >= 0; t = det_[t].next) {
+                    for (int64_t k = T.begin[t]; k < T.begin[t + 1]; ++k) {
+                        const int32_t e = T.incident[k];
+                        State& s = edge_[e];
+                        if (s.touched == mine) continue;
+                        if (s.epoch != epoch_) {
+                            s.epoch = epoch_;
+                            grown_[e] = 0;
+                        } else if (grown_[e] >= T.length[e]) {
+                            continue;
+                        }
+                        s.touched = mine;
+                        if (s.step != step) {
+                            s.step = step;
+                            s.inc = 1;
+                            list_.push_back(e);
+                        } else {
+                            s.inc = 2;    // an edge has two ends
+                        }
+                    }
+                }
+            }
+            if (list_.empty()) return true;
+            int32_t ahead = INT32_MAX;
+            for (const int32_t e : list_) {
+                const int32_t need = T.length[e] - grown_[e];
+                ahead = std::min(ahead, edge_[e].inc == 2 ? (need + 1) / 2 : need);
+            }
+            for (const int32_t e : list_) {
+                grown_[e] += edge_[e].inc * ahead;
+                if (grown_[e] >= T.length[e] && !join(e)) return false;
+            }
+        }
+    }
+
+    std::vector<int32_t> grown_, used_, start_;
+    std::vector<uint32_t> mark_;
+    std::vector<std::pair<int32_t, uint32_t>> fired_;
+    bool recording_ = false;
 
     const GrowthTables& T;
     const uint64_t q_;
@@ -369,7 +493,9 @@ class Grower {
     }
 
     void use(int32_t e, uint64_t x) {
-        if (x == 0 || !T.moves[e]) return;
+        if (x == 0) return;
+        if (recording_) used_.push_back(e);
+        if (!T.moves[e]) return;
         const uint32_t* moved = T.moved.data() + static_cast<int64_t>(e) * T.observables;
         for (int64_t o = 0; o < T.observables; ++o) total_[o] = (total_[o] + x * moved[o]) % q_;
     }
@@ -880,6 +1006,8 @@ void bind_decode_growth(nb::module_& m) {
     nb::class_<GrowthTables>(m, "GrowthTables");
     m.def("growth_tables", &growth_tables, "q"_a, "det_ptr"_a.noconvert(), "det_edge"_a.noconvert(),
           "edge_ptr"_a.noconvert(), "edge_det"_a.noconvert(), "edge_coef"_a.noconvert(), "edge_obs"_a.noconvert(),
+          "length"_a.noconvert() = nb::none(), "partner_ptr"_a.noconvert() = nb::none(),
+          "partner"_a.noconvert() = nb::none(),
           "The tables of decode_growth for shepherd's union_find decoder, or None when an edge touches more than "
           "two detectors.");
     m.def("decode_growth", &decode_growth, "tables"_a, "shot_ptr"_a.noconvert(), "defect_det"_a.noconvert(),

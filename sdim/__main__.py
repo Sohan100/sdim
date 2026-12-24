@@ -26,6 +26,12 @@ Stim's, byte for byte:
 At q > 2 the shifts are residues mod q, so only `txt` (one line per shot of residues separated by spaces,
 the default there) and `dets` (`D<k>=<value>` for each non-zero value) apply.
 
+`detect` also takes --out_format hits and ptb64, --obs_out_format (the format of --out by default) and
+--append_observables, which writes the observables after the detectors.
+
+The verbs `sample`, `m2d`, `convert` and `sample_dem` are Stim's, on shot files in every format of
+docs/shot-files.md (see sdim._cli_shots).
+
 `analyze_errors` writes the detector error model of `sdim.magic.detector_error_model_text`, as xtim's
 `analyze_errors` does: at q = 2 Stim's DEM text, which Stim and PyMatching read, and at q > 2 sdim's DEM
 syntax, which `sdim.dem.DetectorErrorModel.read_from_file` reads. A fault with a Clifford residue becomes
@@ -45,10 +51,14 @@ else (unreadable files, usage errors).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 from pathlib import Path
 
 import numpy as np
+
+from . import gatedata
+from ._shots import ShotFileError
 
 _USAGE = 1
 _PARSE = 2
@@ -142,6 +152,13 @@ def _check_format(fmt: str, q: int) -> None:
 
 def _write_rows(rows: np.ndarray, out, fmt: str, label: str, q: int) -> None:
     """Writes the shot rows (shots x n residues) in one of the formats of the module docstring."""
+    if fmt in ("hits", "ptb64"):
+        from ._shots import ShotWriter
+
+        counts = {"num_detectors" if label == "D" else "num_observables": rows.shape[1]}
+        with ShotWriter(out, fmt, dimension=q, **counts) as writer:
+            writer.write(rows)
+        return
     n = rows.shape[1]
     _check_format(fmt, q)
     if fmt == "01":
@@ -192,8 +209,16 @@ def _detect(args) -> None:
     fmt = args.out_format or ("01" if q == 2 else "txt")
     if args.shots < 0:
         raise _Exit(_USAGE, "--shots must not be negative")
+    obs_fmt = args.obs_out_format or fmt
     _check_format(fmt, q)
+    if args.obs_out is not None:
+        _check_format(obs_fmt, q)
+    if "ptb64" in (fmt, obs_fmt if args.obs_out is not None else fmt) and args.shots % 64:
+        raise _Exit(_USAGE, f"ptb64 holds groups of 64 shots, and {args.shots} shots are not a multiple of 64")
     sampler = _sampler(circuit, args.seed)
+    if args.append_observables or args.obs_out_format or "hits" in (fmt, obs_fmt) or "ptb64" in (fmt, obs_fmt):
+        _detect_files(args, sampler, fmt, obs_fmt, q)
+        return
     try:
         det, obs = sampler.sample(args.shots)
     except ValueError as error:
@@ -213,6 +238,58 @@ def _detect(args) -> None:
                 out.close()
 
 
+def _detect_files(args, sampler, fmt: str, obs_fmt: str, q: int) -> None:
+    """
+    detect with the options that came with sample_dem and m2d, through the shot writers and in blocks. Their
+    files at q > 2 have the header and the end line of docs/shot-files.md.
+    """
+    import contextlib
+
+    from ._shots import ShotWriter, _output, _same_file
+
+    if _same_file(args.out, args.obs_out):
+        raise _Exit(_USAGE, "--out and --obs_out need two files")
+    if "txt" in (fmt, obs_fmt):
+        raise _Exit(_USAGE, "txt does not go with --append_observables, --obs_out_format, hits or ptb64")
+    # The DEM sampler's blocks give the rows of one call; other samplers are asked once.
+    block = max(64, args.shots) if _has_magic_sampler(sampler) else 1 << 14
+    obs_out = contextlib.nullcontext() if args.obs_out is None else _output(args.obs_out)
+    with _output(sys.stdout.buffer if args.out is None else args.out) as target, obs_out as obs_target:
+        writer = observables = None
+        done = 0
+        try:
+            while writer is None or done < args.shots:
+                n = min(block, args.shots - done)
+                try:
+                    det, obs = sampler.sample(n)
+                except ValueError as error:
+                    raise _refusal(error) from None
+                det, obs = np.asarray(det), np.asarray(obs)
+                if writer is None:
+                    nd, no = det.shape[1], obs.shape[1]
+                    writer = ShotWriter(target, fmt, num_detectors=nd,
+                                        num_observables=no if args.append_observables else 0, dimension=q)
+                    if obs_target is not None:
+                        observables = ShotWriter(obs_target, obs_fmt, num_observables=no, dimension=q)
+                writer.write(np.concatenate((det, obs), axis=1) if args.append_observables else det)
+                if observables is not None:
+                    observables.write(obs)
+                done += n
+            writer.close()
+            if observables is not None:
+                observables.close()
+        finally:
+            for each in (writer, observables):
+                if each is not None:
+                    each._release()
+
+
+def _has_magic_sampler(sampler) -> bool:
+    from .dem import CompiledDemSampler
+
+    return not isinstance(sampler, CompiledDemSampler)
+
+
 def _analyze(args) -> None:
     circuit, info = _read(args.in_file, args.stim, args.dimension)
     cutoff = None if args.clifford_cutoff == "inf" else args.clifford_cutoff
@@ -223,8 +300,19 @@ def _analyze(args) -> None:
     if args.format == "xdem" and int(circuit.dimension) != 2:
         raise _Exit(_USAGE, f"--format xdem writes xtim's files, which hold qubit circuits (q = 2); this circuit "
                             f"has q = {circuit.dimension}. Use --format dem or qxdem")
+    if args.keep_tags and (args.format != "dem" or args.erasure or args.clifford_cutoff != 2 or _has_magic(circuit)):
+        raise _Exit(_USAGE, "--keep_tags writes the plain error model of a circuit without T gates, with "
+                            "--format dem and neither --erasure nor --clifford-cutoff")
     try:
-        if args.format == "qxdem":
+        if args.keep_tags:
+            from ._tags import TaggedModel, stim_error_model_text
+
+            if int(circuit.dimension) == 2:
+                coords = info.detector_coords if info is not None and info.detector_coords else None
+                text = stim_error_model_text(circuit, coords)
+            else:
+                text = str(TaggedModel.from_circuit(circuit))
+        elif args.format == "qxdem":
             if _has_magic(circuit):
                 from .magic import to_dem
 
@@ -272,6 +360,23 @@ def _cutoff(text: str):
     return value
 
 
+@contextlib.contextmanager
+def _switches(args):
+    """
+    Sweep values and tags are off in the library (`gatedata._SWEEP_VALUES`, `gatedata._TAGS`). The verbs that work
+    on shot files, and analyze_errors --keep_tags, turn them on while they run.
+    """
+    if args.verb not in ("sample", "m2d", "convert") and not getattr(args, "keep_tags", False):
+        yield
+        return
+    before = gatedata._SWEEP_VALUES, gatedata._TAGS
+    gatedata._SWEEP_VALUES = gatedata._TAGS = True
+    try:
+        yield
+    finally:
+        gatedata._SWEEP_VALUES, gatedata._TAGS = before
+
+
 def main(argv=None) -> int:
     """Runs the command line on argv (sys.argv[1:] by default) and returns the exit code."""
     parser = _Parser(prog="python -m sdim", description="Sampling and detector error models of sdim circuits.")
@@ -290,9 +395,15 @@ def main(argv=None) -> int:
     common(dp)
     dp.add_argument("--shots", type=int, required=True, help="number of shots")
     dp.add_argument("--seed", type=_seed, default=None, help="a non-negative integer (default: a random seed)")
-    dp.add_argument("--out_format", choices=("01", "b8", "dets", "r8", "txt"), default=None,
+    dp.add_argument("--out_format", choices=("01", "b8", "dets", "r8", "txt", "hits", "ptb64"), default=None,
                     help="01 (default at q = 2), b8, dets, r8 or txt (default at q > 2)")
     dp.add_argument("--obs_out", default=None, metavar="FILE", help="also write the observables here")
+    # The short forms of --obs_out, which --obs_out_format would make ambiguous.
+    dp.add_argument("--ob", "--obs", "--obs_", "--obs_o", "--obs_ou", dest="obs_out", default=argparse.SUPPRESS,
+                    help=argparse.SUPPRESS)
+    dp.add_argument("--obs_out_format", choices=("01", "b8", "dets", "r8", "hits", "ptb64"), default=None,
+                    help="default: --out_format")
+    dp.add_argument("--append_observables", action="store_true", help="write the observables after the detectors")
     ap = sub.add_parser("analyze_errors", help="write the detector error model")
     common(ap)
     ap.add_argument("--clifford-cutoff", dest="clifford_cutoff", type=_cutoff, default=2, metavar="T|inf",
@@ -302,15 +413,28 @@ def main(argv=None) -> int:
     ap.add_argument("--format", choices=("dem", "xdem", "qxdem"), default="dem",
                     help="dem (default): xtim's DEM text; xdem: xtim's extended file (q = 2); "
                          "qxdem: sdim's exact extended model")
+    ap.add_argument("--keep_tags", action="store_true",
+                    help="keep the tags of the circuit, not merging errors of different tags: Stim's DEM text at "
+                         "q = 2, sdim's at q > 2")
+    from ._cli_shots import add_verbs
+
+    verbs = add_verbs(sub, common, _seed, "the qudit dimension, a prime (default: the file's, else 2)")
+    verbs.update(detect=_detect, analyze_errors=_analyze)
     args = parser.parse_args(argv)
     try:
-        if args.verb == "detect":
-            _detect(args)
-        else:
-            _analyze(args)
+        with _switches(args):
+            verbs[args.verb](args)
     except _Exit as error:
         print(str(error), file=sys.stderr)
         return error.code
+    except ShotFileError as error:
+        print(str(error), file=sys.stderr)
+        return _USAGE
+    except OSError as error:
+        if isinstance(error, BrokenPipeError):
+            return 0
+        print(str(error), file=sys.stderr)
+        return _USAGE
     except BrokenPipeError:
         return 0
     except MemoryError as error:

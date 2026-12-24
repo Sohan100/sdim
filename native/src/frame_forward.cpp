@@ -10,6 +10,7 @@
 #include "circuit_store.hpp"
 #include "cpu.hpp"
 #include "frame_counts.hpp"
+#include "core_engines.hpp"
 #include "frame_small.hpp"
 #include "numpy_out.hpp"
 #include "poisson_rows.hpp"
@@ -307,6 +308,11 @@ struct Group {
         pairs.resize(end);
         while (guide.size() << kGuide < end) guide.push_back(static_cast<uint32_t>(runs.size() - 1));
         return pairs.data() + old;
+    }
+    // The same without the qudits, behind `before` gates.
+    void add_run(int64_t before, int64_t n, uint32_t kind) {
+        if (runs.empty() || runs.back().kind != kind) runs.push_back({before, 0, kind});
+        while (static_cast<int64_t>(guide.size()) << kGuide < before + n) guide.push_back(static_cast<uint32_t>(runs.size() - 1));
     }
     SDIM_FF_INLINE const Run& run(uint64_t i) const {
         size_t r = guide[i >> kGuide];
@@ -1074,6 +1080,12 @@ struct Plan {
     int64_t fill_width = 1;             // words of a fill for 64 shots
     int64_t per_word = 1;               // coefficients from one word
     std::vector<std::array<uint64_t, 3>> means;     // of the blocks as integers in units of 2**-128, or empty
+    // For a circuit object: the circuit above has only its sizes, and its groups have no gates.
+    const CircuitCore* core = nullptr;
+    CoreRuns runs;
+    std::vector<int64_t> group_sizes;
+    bool by_run = false;                // whether the groups have the kinds of their gates, in runs, which first events need
+    std::vector<std::pair<int32_t, uint32_t>> noise;    // by kind of the circuit object: the group, or -1, and the kind here
 };
 
 // --------------------------------------------------------------------------
@@ -1374,10 +1386,11 @@ private:
 template <class Unit>
 struct Work {
     std::vector<Event> events;
-    std::vector<uint64_t> order, spare, raw, words, targets, rows;
+    std::vector<uint64_t> order, spare, raw, words, targets, rows, shares;
+    std::vector<std::vector<uint64_t>> sorted;      // of a circuit object, by group
     std::unique_ptr<Unit[]> records;
     size_t room = 0;
-    std::vector<Unit> frame, fills;
+    std::vector<Unit> frame, fills, columns;
     Seen seen;
 
     void trim() {
@@ -1385,7 +1398,8 @@ struct Work {
             records.reset();
             room = 0;
         }
-        trim_vectors(kKept, events, order, spare, raw, words, targets, rows, frame, fills);
+        trim_vectors(kKept, events, order, spare, raw, words, targets, rows, shares, frame, fills, columns);
+        if (sorted.size() > 64 || events.capacity() == 0) sorted.clear();
         if (seen.key.capacity() > kKept / 16) seen = Seen{};
     }
 
@@ -1420,7 +1434,7 @@ public:
             order_.push_back(static_cast<uint64_t>(run.at) << 32 | events_.size());
             events_.push_back({pair.a, pair.b, static_cast<int32_t>(shot - 64 * low), {v[0], v[1], v[2], v[3]}});
         }, [](const Block&, int64_t, int64_t, Lanes&) { return false; });
-        sort_events();
+        sort_events(order_, 32, p_.circuit.gates.size());
         const auto n = static_cast<size_t>(c.n);
         frame_.assign(2 * n * U, Unit{0});
         if (const size_t need = static_cast<size_t>(c.records) * U; need > room_) {
@@ -1447,6 +1461,167 @@ public:
             if (v.v[1]) r_.add_at(f + (size_t{2} * v.a + 1) * U, v.shot, v.v[1]);
             if (v.v[2]) r_.add_at(f + size_t{2} * v.b * U, v.shot, v.v[2]);
             if (v.v[3]) r_.add_at(f + (size_t{2} * v.b + 1) * U, v.shot, v.v[3]);
+        }
+    }
+
+    // The errors of shot 0, see FrameForward::core_events.
+    void first_events(const CoreRuns& runs, std::vector<CoreRecords::Error>& out) {
+        take(0, 1, 0, 1);
+        events_.clear();
+        shares_.clear();
+        order_.clear();
+        places_.assign(p_.circuit.groups.size(), Place{});
+        std::vector<std::pair<uint64_t, uint64_t>> found;       // the group and source of each event
+        const auto add = [&](const Block& block, uint64_t source, uint64_t share, const uint32_t* v) {
+            found.push_back({static_cast<uint64_t>(block.group), source});
+            events_.push_back({0, 0, 0, {v[0], v[1], v[2], v[3]}});
+            shares_.push_back(share);
+        };
+        draw_events<true>(0, 1, 0, 1, [&](const Block& block, uint64_t source, uint64_t share, int64_t, const uint32_t* v) {
+            add(block, source, share, v);
+        }, [](const Block&, int64_t, int64_t, Lanes&) { return false; });
+        out.clear();
+        if (found.empty()) return;
+        for (size_t e = 0; e < found.size(); ++e) order_.push_back(e);
+        std::sort(order_.begin(), order_.end(), [&](uint64_t a, uint64_t b) { return found[a] < found[b]; });
+        for (size_t i = order_.size(); i-- > 0;) places_[found[order_[i]].first].next = i;
+        for (size_t g = 0; g < places_.size(); ++g) {
+            Place& place = places_[g];
+            if (found[order_[place.next]].first != g) place.next = order_.size();
+        }
+        int64_t gates = 0;
+        size_t left = found.size();
+        for (const CoreRun& run : runs.runs) {
+            if (run.gate != kN1 && run.gate != kN2) continue;
+            const auto [group, kind] = p_.noise[static_cast<size_t>(run.kind)];
+            if (group >= 0) {
+                Place& place = places_[static_cast<size_t>(group)];
+                const uint64_t begin = place.source, stop = begin + static_cast<uint64_t>(run.count);
+                place.source = stop;
+                for (; place.next < order_.size(); ++place.next, --left) {
+                    const uint64_t e = order_[place.next];
+                    if (found[e].first != static_cast<uint64_t>(group) || found[e].second >= stop) break;
+                    const Kind& own = p_.kinds[kind];
+                    if (!own.all && shares_[e] >= own.keep) continue;
+                    const uint32_t* v = events_[e].v;
+                    const int64_t gate = gates + static_cast<int64_t>(found[e].second - begin);
+                    if (out.empty() || out.back().gate != gate) out.push_back({gate, {}});
+                    ShotError& error = out.back().error;
+                    const auto sum = [&](uint32_t& to, uint32_t by) { to = static_cast<uint32_t>((uint64_t{to} + by) % r_.q); };
+                    sum(error.x[0], v[0]), sum(error.z[0], v[1]), sum(error.x[1], v[2]), sum(error.z[1], v[3]);
+                }
+                if (left == 0) break;
+            }
+            gates += run.count;
+        }
+        std::erase_if(out, [](const CoreRecords::Error& e) { return !(e.error.x[0] | e.error.z[0] | e.error.x[1] | e.error.z[1]); });
+    }
+
+    // The same for a circuit object, whose columns are ready then.
+    template <int W>
+    SDIM_FF_INLINE void go_core(int64_t first, int64_t tiles, int64_t low, int64_t from, int64_t to) {
+        const Circuit& c = p_.circuit;
+        const CircuitCore& core = *p_.core;
+        constexpr int U = W * R::kUnits;
+        take(first, tiles, low, W);
+        if (W == 1 && to - from <= kFewShots) {
+            some_from_ = static_cast<int>(from - 64 * low);
+            some_to_ = static_cast<int>(to - 64 * low);
+        }
+        // The events of a group in the order of their sources: the source above the lowest bits, which number the event. The
+        // largest group leaves 24 bits for the number, one with fewer than 2^32 gates 32.
+        events_.clear();
+        shares_.clear();
+        const size_t groups = p_.group_sizes.size();
+        if (sorted_.size() < groups) sorted_.resize(groups);
+        for (size_t g = 0; g < groups; ++g) sorted_[g].clear();
+        int64_t most = 0;
+        for (const int64_t size : p_.group_sizes) most = std::max(most, size);
+        const int shift = std::min(32, 64 - static_cast<int>(std::bit_width(static_cast<uint64_t>(most))));
+        draw_events<true>(first, tiles_, from, to, [this, low, shift](const Block& block, uint64_t source, uint64_t share, int64_t shot,
+                                                            const uint32_t* v) {
+            sorted_[static_cast<size_t>(block.group)].push_back(source << shift | events_.size());
+            events_.push_back({0, 0, static_cast<int32_t>(shot - 64 * low), {v[0], v[1], v[2], v[3]}});
+            shares_.push_back(share);
+        }, [](const Block&, int64_t, int64_t, Lanes&) { return false; });
+        if (events_.size() >= uint64_t{1} << shift) throw std::length_error("too many events in a run");
+        places_.assign(groups, Place{});
+        for (size_t g = 0; g < groups; ++g) {
+            sort_events(sorted_[g], shift, static_cast<uint64_t>(p_.group_sizes[g]));
+            sorted_[g].push_back(~uint64_t{0});
+        }
+        const auto n = static_cast<size_t>(c.n);
+        frame_.assign(2 * n * U, Unit{0});
+        if (const size_t need = static_cast<size_t>(core.totals().measured) * U; need > room_) {
+            records_.reset(new Unit[need]);
+            room_ = need;
+        }
+        const int64_t detectors = core.totals().detectors;
+        columns_.resize(static_cast<size_t>(detectors + core.totals().observables) * U);
+        fills_.resize(static_cast<size_t>(kFillBlock) * U);
+        Unit* f = frame_.data();
+        for (size_t a = 0; a < n; ++a) std::memcpy(f + (2 * a + 1) * U, fill(static_cast<int64_t>(a), U), U * sizeof(Unit));
+        int64_t record = 0, measured = 0;
+        Unit* next[2] = {columns_.data(), columns_.data() + detectors * U};
+        for (const CoreRun& run : p_.runs.runs) {
+            const auto* words = reinterpret_cast<const uint32_t*>(run.at);
+            const int32_t code = run.gate;
+            if (code == kN1 || code == kN2) {
+                const auto [group, kind] = p_.noise[static_cast<size_t>(run.kind)];
+                if (group < 0) continue;
+                Place& place = places_[static_cast<size_t>(group)];
+                const uint64_t* order = sorted_[static_cast<size_t>(group)].data();
+                const uint64_t begin = place.source, stop = begin + static_cast<uint64_t>(run.count);
+                place.source = stop;
+                const int step = code == kN2 ? 2 : 1;
+                for (; order[place.next] >> shift < stop; ++place.next) {
+                    const auto e = static_cast<size_t>(order[place.next] & ((uint64_t{1} << shift) - 1));
+                    const Kind& own = p_.kinds[kind];
+                    if (!own.all && shares_[e] >= own.keep) continue;
+                    const Event& v = events_[e];
+                    const uint32_t* at = words + step * ((order[place.next] >> shift) - begin);
+                    if (v.v[0]) r_.add_at(f + size_t{2} * at[0] * U, v.shot, v.v[0]);
+                    if (v.v[1]) r_.add_at(f + (size_t{2} * at[0] + 1) * U, v.shot, v.v[1]);
+                    if (v.v[2]) r_.add_at(f + size_t{2} * at[step - 1] * U, v.shot, v.v[2]);
+                    if (v.v[3]) r_.add_at(f + (size_t{2} * at[step - 1] + 1) * U, v.shot, v.v[3]);
+                }
+            } else if (code == kDetector || code == kObservable) {
+                Unit*& out = next[code == kObservable];
+                const Unit* now = records_.get() + measured * U;
+                for (int64_t row = run.row; row < run.row + run.count; ++row, out += U) {
+                    const int32_t *w = core.words() + core.start(row), *end = core.words() + core.end(row);
+                    Unit sum[U] = {};
+                    if (core.kind(row).shape == CoreShape::records) {
+                        for (; w != end; ++w) r_.add(sum, now + int64_t{*w} * U, U);
+                    } else {
+                        for (; w != end; w += 2) add_times(sum, now + int64_t{w[0]} * U, static_cast<uint64_t>(w[1]), U);
+                    }
+                    std::memcpy(out, sum, U * sizeof(Unit));
+                }
+            } else if (code >= kCnot && code <= kSwap) {
+                const auto* g = reinterpret_cast<const Group::Pair*>(words);
+                gates_of<W>(static_cast<uint32_t>(code), g, g + run.count, f, record, measured);
+            } else if (code == kMeasureReset) {
+                Unit* out = records_.get() + measured * U;
+                for (int64_t k = 0; k < run.count; ++k, out += U) {
+                    Unit* a = f + size_t{2} * words[k] * U;
+                    std::memcpy(out, a, U * sizeof(Unit));
+                    std::memset(a, 0, U * sizeof(Unit));
+                    std::memcpy(a + U, fill(c.n + record + 1, U), U * sizeof(Unit));
+                    record += 2;
+                }
+                measured += run.count;
+            } else if (code == kMul) {
+                const CoreKind& kind = core.kinds()[static_cast<size_t>(run.kind)];
+                for (int64_t k = 0; k < run.count; ++k) {
+                    Unit* a = f + size_t{2} * words[k] * U;
+                    r_.scale(a, kind.factor, U);
+                    r_.scale(a + U, kind.inverse, U);
+                }
+            } else {
+                const auto* g = reinterpret_cast<const Single*>(words);
+                gates_of<W>(static_cast<uint32_t>(code), g, g + run.count, f, record, measured);
+            }
         }
     }
 
@@ -1507,6 +1682,10 @@ public:
     template <int W>
     SDIM_FF_INLINE void column(int64_t c, Unit* out) const {
         constexpr int U = W * R::kUnits;
+        if (p_.core) {
+            std::memcpy(out, columns_.data() + c * U, U * sizeof(Unit));
+            return;
+        }
         const Circuit& k = p_.circuit;
         const Term *term = k.terms.data() + k.ends[static_cast<size_t>(c)],
                    *end = k.terms.data() + k.ends[static_cast<size_t>(c) + 1];
@@ -1533,6 +1712,21 @@ public:
     std::vector<uint64_t>& rows() { return work_->rows; }
 
 private:
+    // sum += factor * row
+    SDIM_FF_INLINE void add_times(Unit* sum, const Unit* row, uint64_t factor, int n) const {
+        const R ring = r_;
+        if (R::kUnits == 1 || factor == 1) {
+            ring.add(sum, row, n);
+        } else if (factor + 1 == ring.q) {
+            ring.subtract(sum, row, n);
+        } else {
+            Unit scaled[16 * R::kUnits];
+            std::memcpy(scaled, row, static_cast<size_t>(n) * sizeof(Unit));
+            ring.scale(scaled, factor, n);
+            ring.add(sum, scaled, n);
+        }
+    }
+
     // The words that fill() gives, see go().
     void take(int64_t first, int64_t tiles, int64_t low, int64_t words) {
         first_ = first;
@@ -1546,6 +1740,18 @@ private:
     // Gates of one code.
     template <int W>
     SDIM_FF_INLINE void gates(uint32_t code, const Group::Pair* g, const Group::Pair* end, Unit* f, int64_t& record) {
+        int64_t measured = record;
+        gates_of<W>(code, g, end, f, record, measured);
+    }
+
+    // The same for gates that are pairs, or qudits alone. Record `measured` is kept for the next one, and RESET leaves none there
+    // when the gates are qudits alone.
+    struct Single {
+        uint32_t a;
+    };
+    template <int W, class Gate>
+    SDIM_FF_INLINE void gates_of(uint32_t code, const Gate* g, const Gate* end, Unit* f, int64_t& record, int64_t& measured) {
+        constexpr bool kPairs = std::is_same_v<Gate, Group::Pair>;
         constexpr int U = W * R::kUnits;
         // Rows of X and Z of the first qudit, then of the second.
         const auto each = [&](auto&& act) {
@@ -1555,9 +1761,11 @@ private:
             }
         };
         const auto both = [&](auto&& act) {
-            for (; g != end; ++g) {
-                Unit *a = f + size_t{2} * g->a * U, *b = f + size_t{2} * g->b * U;
-                act(a, a + U, b, b + U);
+            if constexpr (kPairs) {
+                for (; g != end; ++g) {
+                    Unit *a = f + size_t{2} * g->a * U, *b = f + size_t{2} * g->b * U;
+                    act(a, a + U, b, b + U);
+                }
             }
         };
         const auto exchange = [](Unit* a, Unit* b) {
@@ -1572,10 +1780,12 @@ private:
                 const int64_t i = p_.circuit.n + record;
                 const Unit* v = fill(i, U);
                 const int64_t now = std::min<int64_t>(end - g, kFillBlock - i % kFillBlock);
-                Unit* out = records_.get() + static_cast<size_t>(record) * U;
+                const bool keep = kPairs || !reset;
+                Unit* out = records_.get() + static_cast<size_t>(kPairs ? record : measured) * U;
+                if (keep) measured += now;
                 for (int64_t k = 0; k < now; ++k, ++g, v += U, out += U) {
                     Unit* a = f + size_t{2} * g->a * U;
-                    std::memcpy(out, a + from * U, U * sizeof(Unit));
+                    if (keep) std::memcpy(out, a + from * U, U * sizeof(Unit));
                     std::memcpy(a + to * U, v, U * sizeof(Unit));
                     if (reset) std::memset(a + from * U, 0, U * sizeof(Unit));
                 }
@@ -1609,7 +1819,7 @@ private:
             case kMX: measure(1, 0, false); break;
             case kReset: measure(0, 1, true); break;
             case kMul:
-                for (; g != end; ++g) {
+                if constexpr (kPairs) for (; g != end; ++g) {
                     Unit* a = f + size_t{2} * g->a * U;
                     ring.scale(a, p_.circuit.factors[2 * size_t{g->b}], U);
                     ring.scale(a + U, p_.circuit.factors[2 * size_t{g->b} + 1], U);
@@ -1727,7 +1937,10 @@ private:
     //
     // whole(block, base, events, count, lanes, sites) can take over a block of uniform events with one rate whose shots are
     // all wanted, and returns whether it did.
-    template <class Emit, class Whole>
+    //
+    // With kNamed the events name their source only: emit(block, source, share, shot, exponents), where a source whose kind has a
+    // `keep` has the event if share < keep. With by_run that has been checked, and share is 0.
+    template <bool kNamed = false, class Emit, class Whole>
     SDIM_FF_INLINE void draw_events(int64_t first, int64_t tiles, int64_t from, int64_t to, Emit&& emit, Whole&& whole) {
         const uint64_t mask = static_cast<uint64_t>(p_.shots - 1);
         const uint64_t q = r_.q;
@@ -1786,6 +1999,24 @@ private:
                         if (shot < from || shot >= to) continue;
                         const uint64_t* own = words + kLanes + (i >> 3) * batch + (i & 7);
                         const uint64_t source = high(own[0], count);
+                        if constexpr (kNamed) {
+                            uint32_t v[4] = {0, 0, 0, 0};
+                            uint64_t share = own[0] * count;
+                            if (p_.by_run) {
+                                const Kind& kind = p_.kinds[sites.run(begin + source).kind];
+                                if (!block.equal && !kind.all && share >= kind.keep) continue;
+                                if (block.form >= kFirstEvent && !block.every &&
+                                    !seen_.add(source * static_cast<uint64_t>(p_.shots) + (field & mask))) {
+                                    continue;
+                                }
+                                values(block, kind, field, own + kLanes, q, v);
+                                share = 0;
+                            } else {
+                                values(block, Kind{}, field, own + kLanes, q, v);
+                            }
+                            if (v[0] | v[1] | v[2] | v[3]) emit(block, begin + source, share, shot, v);
+                            continue;
+                        } else {
                         const Group::Run& run = sites.run(begin + source);
                         const Kind& kind = p_.kinds[run.kind];
                         if (!block.equal && !kind.all && own[0] * count >= kind.keep) continue;
@@ -1797,6 +2028,7 @@ private:
                         uint32_t v[4] = {0, 0, 0, 0};
                         values(block, kind, field, own + kLanes, q, v);
                         if (v[0] | v[1] | v[2] | v[3]) emit(block, run, pair, begin + source, shot, v);
+                        }
                     }
                 }
             }
@@ -1843,22 +2075,21 @@ private:
         }
     }
 
-    // Sorts order_ by the place of the event in the gates.
-    void sort_events() {
-        const size_t n = order_.size();
+    // Sorts entries place << low | event, which come with rising events, for places up to `top`.
+    void sort_events(std::vector<uint64_t>& order, int low, uint64_t top) {
+        const size_t n = order.size();
         if (n < 512) {
-            std::sort(order_.begin(), order_.end());
+            std::sort(order.begin(), order.end());
             return;
         }
         constexpr int kDigit = 11;
         spare_.resize(n);
-        const size_t top = p_.circuit.gates.size();
-        for (int shift = 32; shift == 32 || top >> (shift - 32); shift += kDigit) {
+        for (int shift = low; shift == low || (shift < 64 && top >> (shift - low)); shift += kDigit) {
             uint32_t count[(1 << kDigit) + 1] = {};
-            for (const uint64_t x : order_) ++count[(x >> shift & ((1 << kDigit) - 1)) + 1];
+            for (const uint64_t x : order) ++count[(x >> shift & ((1 << kDigit) - 1)) + 1];
             for (int k = 0; k < 1 << kDigit; ++k) count[k + 1] += count[k];
-            for (const uint64_t x : order_) spare_[count[x >> shift & ((1 << kDigit) - 1)]++] = x;
-            order_.swap(spare_);
+            for (const uint64_t x : order) spare_[count[x >> shift & ((1 << kDigit) - 1)]++] = x;
+            order.swap(spare_);
         }
     }
 
@@ -1877,6 +2108,15 @@ private:
     size_t& room_ = work_->room;
     std::vector<Unit>&frame_ = work_->frame, &fills_ = work_->fills;
     Seen& seen_ = work_->seen;
+    struct Place {      // in the sources of a group
+        uint64_t source = 0;
+        size_t next = 0;
+    };
+    // Of a circuit object.
+    std::vector<uint64_t>& shares_ = work_->shares;
+    std::vector<std::vector<uint64_t>>& sorted_ = work_->sorted;
+    std::vector<Unit>& columns_ = work_->columns;
+    std::vector<Place> places_;
 };
 
 void transpose64(uint64_t* block) {
@@ -2000,7 +2240,11 @@ SDIM_FF_INLINE void run_shots(const Plan& p, Run<R>& run, int64_t first, int64_t
                               Isa isa, std::vector<uint64_t>& rows) {
     const int64_t tile = first / p.shots, from = first - tile * p.shots;
     const int64_t tiles = W * 64 / p.shots, low = tiles ? 0 : from / 64 / W * W;
-    run.template go<W>(tile, tiles, low, from, from + count);
+    if (p.core) {
+        run.template go_core<W>(tile, tiles, low, from, from + count);
+    } else {
+        run.template go<W>(tile, tiles, low, from, from + count);
+    }
     write_rows<R, W>(run, from - 64 * low, from - 64 * low + count, out, isa, rows);
 }
 
@@ -2114,6 +2358,108 @@ public:
         return static_cast<int>(read_store(store, plan_.circuit, rate_of, factor_of, &plain_));
     }
 
+    // The same for a circuit object, which has to stay as it is as long as this one. Whether it could, and prepare() comes next.
+    // `what` is `frames`, or `noise` for the events alone.
+    bool read_core(const CircuitCore& core, CoreList what, nb::handle rate_of) {
+        const int64_t q = core.dimension();
+        Plan& p = plan_;
+        p.core = &core;
+        p.circuit.records = core.totals().records;
+        p.circuit.detectors = core.totals().detectors;
+        // A tile has blocks of fills for all of them.
+        if (core.totals().records >= int64_t{1} << 40 || !list_runs(core, what, kMostRuns, p.runs)) return false;
+        const std::vector<CoreKind>& kinds = core.kinds();
+        p.noise.assign(kinds.size(), {-1, 0});
+        std::vector<char> known(kinds.size(), 0);
+        for (const CoreRun& run : p.runs.runs) {
+            if (run.gate != kN1 && run.gate != kN2) continue;
+            const auto k = static_cast<size_t>(run.kind);
+            auto& [group, own] = p.noise[k];
+            if (!known[k]) {
+                known[k] = 1;
+                const char channel = kinds[k].channel;
+                if (channel == 't') return false;
+                nb::object text;
+                if (run.gate == kN1) text = nb::steal(PyUnicode_FromStringAndSize(&channel, 1));
+                uint64_t bits;
+                std::memcpy(&bits, &kinds[k].p, 8);
+                const PlainRate rate = plain_rate(rate_of, run.gate == kN1 ? text.ptr() : nullptr, bits, q);
+                if (rate.found == PlainRate::other) return false;
+                if (rate.found == PlainRate::some) {
+                    Plain now = rate.plain;
+                    now.group = static_cast<int64_t>(p.group_sizes.size());
+                    for (const Plain& before : plain_) {
+                        if (before.form == now.form && before.rate_class == now.rate_class) now.group = before.group;
+                    }
+                    if (now.group == static_cast<int64_t>(p.group_sizes.size())) {
+                        p.circuit.add_group();
+                        p.group_sizes.push_back(0);
+                    }
+                    group = static_cast<int32_t>(now.group);
+                    own = static_cast<uint32_t>(plain_.size());
+                    plain_.push_back(now);
+                }
+            }
+            if (group < 0) continue;
+            plain_[own].count += run.count;
+            if ((p.group_sizes[static_cast<size_t>(group)] += run.count) >= int64_t{1} << 40) return false;
+        }
+        return true;
+    }
+
+    // The same for noise of any kind, with finish() to come next, from ForwardPlan. kind_of(gate, channel, p, slot) gives (group,
+    // kind), or None for noise that never happens. This object holds the circuit from then on. False as in read_core.
+    bool read_core_kinds(std::shared_ptr<const CircuitCore> held, CoreList what, nb::handle kind_of) {
+        const CircuitCore& core = *held;
+        Plan& p = plan_;
+        if (ready_ || p.core || core.qudits() != p.circuit.n || core.dimension() != p.circuit.q ||
+            core.totals().records >= int64_t{1} << 40 || !list_runs(core, what, kMostRuns, p.runs)) {
+            return false;
+        }
+        p.circuit.records = core.totals().records;
+        p.circuit.detectors = core.totals().detectors;
+        p.noise.assign(core.kinds().size(), {-1, 0});
+        std::vector<char> known(core.kinds().size(), 0);
+        for (const CoreRun& run : p.runs.runs) {
+            if (run.gate != kN1 && run.gate != kN2) continue;
+            const auto k = static_cast<size_t>(run.kind);
+            if (!known[k]) {
+                known[k] = 1;
+                const CoreKind& kind = core.kinds()[k];
+                const nb::object made = kind_of(run.gate, std::string(kind.channel ? 1 : 0, kind.channel), kind.p, kind.slot);
+                if (!made.is_none()) {
+                    const auto group = nb::cast<int64_t>(made[0]);
+                    if (group < 0 || group >= kMaxIndex) throw nb::value_error("FrameForward: a group is out of range");
+                    p.noise[k] = {static_cast<int32_t>(group), nb::cast<uint32_t>(made[1])};
+                    while (p.circuit.groups.size() <= static_cast<size_t>(group)) p.circuit.add_group();
+                    p.group_sizes.resize(p.circuit.groups.size(), 0);
+                }
+            }
+            const auto [group, kind] = p.noise[k];
+            if (group < 0) continue;
+            int64_t& size = p.group_sizes[static_cast<size_t>(group)];
+            p.circuit.groups[static_cast<size_t>(group)].add_run(size, run.count, kind);
+            if ((size += run.count) >= int64_t{1} << 40) return false;
+        }
+        p.by_run = true;
+        held_core_ = std::move(held);
+        p.core = held_core_.get();
+        return true;
+    }
+    bool of_core(const CircuitCore& core) const { return ready_ && plan_.core == &core; }
+
+    // The errors of shot 0, by the number of their noise gate in the circuit object.
+    void core_events(uint64_t start, uint64_t gamma, std::vector<CoreRecords::Error>& out) const {
+        if (!ready_ || !plan_.core) throw nb::value_error("FrameForward: there is no plan yet");
+        if (plan_.circuit.q == 2) {
+            Run<Bits>(plan_, Bits{}, start, gamma, slow_count_).first_events(plan_.runs, out);
+        } else {
+            const Residues<uint32_t> ring{static_cast<uint64_t>(plan_.circuit.q)};
+            Run<Residues<uint32_t>>(plan_, ring, start, gamma, slow_count_).first_events(plan_.runs, out);
+        }
+    }
+    const CoreRuns& runs() const { return plan_.runs; }
+    CoreRuns take_runs() { return std::move(plan_.runs); }
     // What sdim._frame_forward.ForwardPlan does before finish(), for the kinds of read_plain. slow_count(three limbs of the
     // mean, word) is the number of candidates that quick_count leaves open. Returns the expected number of events in a shot.
     double prepare(int64_t per_word, int64_t fill_width, int64_t least_events, int64_t most_work, int64_t most_events,
@@ -2134,10 +2480,13 @@ public:
         p.kinds.resize(plain_.size());
         p.blocks.reserve(p.circuit.groups.size() + 4);
         p.means.reserve(p.circuit.groups.size() + 4);
+        const auto size_of = [&](int64_t g) {
+            return p.core ? p.group_sizes[static_cast<size_t>(g)] : p.circuit.groups[static_cast<size_t>(g)].size();
+        };
         std::vector<int64_t> order;
         order.reserve(p.circuit.groups.size());
         for (int64_t g = 0; g < static_cast<int64_t>(p.circuit.groups.size()); ++g) {
-            if (p.circuit.groups[static_cast<size_t>(g)].size()) order.push_back(g);
+            if (size_of(g)) order.push_back(g);
         }
         const auto key = [&](int64_t g) {
             for (const Plain& k : plain_) {
@@ -2184,7 +2533,7 @@ public:
                 }
                 step = low;
             }
-            const int64_t size = p.circuit.groups[static_cast<size_t>(g)].size();
+            const int64_t size = size_of(g);
             for (int64_t i = 0; i < size; i += step) {
                 const int64_t count = std::min(step, size - i);
                 const Big mean = largest.times(static_cast<uint64_t>(p.shots * count));
@@ -2336,12 +2685,15 @@ public:
     }
 
     // The number of sites of each kind.
+    int64_t group_size(int64_t g) const {
+        return plan_.core ? plan_.group_sizes[static_cast<size_t>(g)] : plan_.circuit.groups[static_cast<size_t>(g)].size();
+    }
     nb::list counts(int64_t kinds) const {
         std::vector<int64_t> found(static_cast<size_t>(std::max<int64_t>(kinds, 0)), 0);
         for (const Group& g : plan_.circuit.groups) {
             for (size_t r = 0; r < g.runs.size(); ++r) {
                 if (g.runs[r].kind >= found.size()) throw nb::value_error("FrameForward: a kind is out of range");
-                found[g.runs[r].kind] += (r + 1 < g.runs.size() ? g.runs[r + 1].first : g.size()) - g.runs[r].first;
+                found[g.runs[r].kind] += (r + 1 < g.runs.size() ? g.runs[r + 1].first : group_size(&g - plan_.circuit.groups.data())) - g.runs[r].first;
             }
         }
         nb::list out;
@@ -2373,7 +2725,7 @@ public:
             made.mean = nb::cast<double>(b[7]);
             if (made.group < 0 || made.group >= static_cast<int64_t>(p.circuit.groups.size()) || made.first < 0 ||
                 made.count < 1 || made.words < 0 || made.words > 8 ||
-                made.first + made.count > static_cast<int64_t>(p.circuit.groups[static_cast<size_t>(made.group)].size())) {
+                made.first + made.count > group_size(made.group)) {
                 throw nb::value_error("FrameForward: a block is out of range");
             }
             p.blocks.push_back(made);
@@ -2424,7 +2776,36 @@ public:
         table_ = std::move(made);
         return table_ != nullptr;
     }
+    // What a kept one of a circuit object holds.
+    size_t bytes() const {
+        size_t all = plan_.circuit.bytes() + plan_.runs.runs.capacity() * sizeof(CoreRun);
+        if (table_) {
+            const Table& t = *table_;
+            all += 4 * (t.ends.capacity() + t.places.capacity() + t.coefs.capacity()) + 8 * t.bits.capacity() + t.fills.capacity() * sizeof(Table::Fill);
+            for (const Table::Sources& g : t.groups) all += 4 * (g.sets.capacity() + g.scales.capacity());
+        }
+        return all;
+    }
     int64_t gate_count() const { return static_cast<int64_t>(plan_.circuit.gates.size()); }
+
+    // For a circuit object after prepare(): the table for a call of many shots, from the circuit with its loops written out.
+    // False if the circuit has more than `most_written` operations or the table is too large, and then the run goes through the gates.
+    bool make_core_table(int64_t most_written) {
+        if (plan_.core->totals().operations > most_written) return false;
+        write_out();
+        const int64_t gates = gate_count();
+        const bool made = make_table(std::min((int64_t{1} << 31) - 1, kTableSize + 32 * gates), gates / kGatesPerFill, kMeanPlaces, kRowWords);
+        // The run from the table needs the noise only, and the other one reads the circuit object.
+        Circuit& c = plan_.circuit;
+        const auto drop = [](auto&... all) { ((all = std::remove_reference_t<decltype(all)>{}), ...); };
+        drop(c.gates, c.gate_runs, c.factors, c.terms, c.ends);
+        if (made) {
+            drop(plan_.runs.runs, plan_.runs.rounds);
+        } else {
+            for (Group& g : c.groups) drop(g.pairs);
+        }
+        return made;
+    }
 
     // Shots first .. first + count - 1 of the stream of a key, to the first rows of det and obs.
     void sample(uint64_t start, uint64_t gamma, int64_t first, int64_t count, nb::handle det, nb::handle obs, bool packed,
@@ -2497,6 +2878,20 @@ public:
         run(start, gamma, 0, count, out, isa, from_table);
     }
 
+    // The rows from .. to - 1 of the arrays of a call of `count` shots.
+    void draw_core(uint64_t start, uint64_t gamma, int64_t from, int64_t to, int64_t count, uint8_t* det, uint8_t* obs, int item,
+                   Isa isa, bool from_table) const {
+        Target out{};
+        out.width[0] = plan_.core->totals().detectors;
+        out.width[1] = plan_.core->totals().observables;
+        const auto row = [&](int part) { return item ? out.width[part] * item : (out.width[part] + 7) / 8; };
+        out.data[0] = det + from * row(0);
+        out.data[1] = obs + from * row(1);
+        out.item = item;
+        out.how = row(0) + row(1) >= kStreamBytes / std::max<int64_t>(count, 1) ? Write::stream : Write::all;
+        run(start, gamma, from, to - from, out, isa, from_table);
+    }
+
     int64_t shots() const { return plan_.shots; }
     int64_t records() const { return plan_.circuit.records; }
     nb::tuple widths() const {
@@ -2505,6 +2900,74 @@ public:
     }
 
 private:
+    // As in sdim._frame_forward, where they have the same names.
+    static constexpr int64_t kTableSize = int64_t{1} << 22, kGatesPerFill = 16, kMeanPlaces = 16, kRowWords = 64,
+                             kStreamBytes = int64_t{1} << 22;
+
+    // The gates, noise and sums of the circuit object, as read_store() leaves them.
+    void write_out() {
+        Plan& p = plan_;
+        Circuit& c = p.circuit;
+        const CircuitCore& core = *p.core;
+        std::vector<int32_t> measured;      // the row of each record that lookbacks count
+        measured.reserve(static_cast<size_t>(core.totals().measured));
+        std::vector<Term> logical;
+        std::vector<int64_t> logical_ends;
+        int64_t record = 0;
+        for (Group& g : c.groups) g = Group{};
+        c.ends.assign(1, 0);
+        const auto take = [](Group::Pair* to, const uint32_t* w, int64_t count, bool two, uint32_t second) {
+            if (two) {
+                std::memcpy(to, w, static_cast<size_t>(count) * sizeof(Group::Pair));
+            } else {
+                for (int64_t i = 0; i < count; ++i) to[i] = {w[i], second};
+            }
+        };
+        for (const CoreRun& run : p.runs.runs) {
+            const auto* words = reinterpret_cast<const uint32_t*>(run.at);
+            const int32_t code = run.gate;
+            if (run.count == 0) continue;
+            if (code == kN1 || code == kN2) {
+                const auto [group, kind] = p.noise[static_cast<size_t>(run.kind)];
+                if (group < 0) continue;
+                take(c.groups[static_cast<size_t>(group)].add(run.count, static_cast<uint32_t>(c.gates.size()), kind), words, run.count,
+                     code == kN2, 0);
+            } else if (code == kDetector || code == kObservable) {
+                std::vector<Term>& terms = code == kDetector ? c.terms : logical;
+                std::vector<int64_t>& ends = code == kDetector ? c.ends : logical_ends;
+                for (int64_t row = run.row; row < run.row + run.count; ++row) {
+                    const int32_t *w = core.words() + core.start(row), *end = core.words() + core.end(row);
+                    const int step = core.kind(row).shape == CoreShape::records ? 1 : 2;
+                    for (; w != end; w += step) terms.push_back({measured[measured.size() + static_cast<size_t>(int64_t{*w})], step == 1 ? 1 : w[1]});
+                    ends.push_back(static_cast<int64_t>(terms.size()));
+                }
+            } else if (code == kMeasureReset) {
+                for (int64_t i = 0; i < run.count; ++i) {
+                    *c.add(kM, 1) = {words[i], 0};
+                    *c.add(kReset, 1) = {words[i], 0};
+                    measured.push_back(static_cast<int32_t>(record));
+                    record += 2;
+                }
+            } else {
+                uint32_t second = 0;
+                if (code == kMul) {
+                    const CoreKind& kind = core.kinds()[static_cast<size_t>(run.kind)];
+                    second = static_cast<uint32_t>(c.factors.size() / 2);
+                    c.factors.push_back(kind.factor);
+                    c.factors.push_back(kind.inverse);
+                }
+                take(c.add(static_cast<uint32_t>(code), run.count), words, run.count, code >= kCnot && code <= kSwap, second);
+                if (code == kM || code == kMX) {
+                    for (int64_t i = 0; i < run.count; ++i) measured.push_back(static_cast<int32_t>(record + i));
+                }
+                if (code >= kM && code <= kReset) record += run.count;
+            }
+        }
+        const auto base = static_cast<int64_t>(c.terms.size());
+        c.terms.insert(c.terms.end(), logical.begin(), logical.end());
+        for (const int64_t e : logical_ends) c.ends.push_back(base + e);
+    }
+
     // The run of sample() and draw(), without the GIL.
     void run(uint64_t start, uint64_t gamma, int64_t first, int64_t count, const Target& out, Isa isa, bool from_table) const {
         const auto as = [&](auto ring) {
@@ -2532,6 +2995,7 @@ private:
     std::unique_ptr<Table> table_;
     nb::object slow_count_;
     bool ready_ = false;
+    std::shared_ptr<const CircuitCore> held_core_;      // of read_core_kinds()
 };
 
 // The next 64 bits of a NumPy BitGenerator, from its capsule, whose struct NumPy documents in numpy/random/bitgen.h. The
@@ -2547,6 +3011,84 @@ uint64_t next_uint64(nb::handle capsule) {
 }
 
 }  // namespace
+
+// _TABLE_SHOTS of sdim._frame_forward.
+static constexpr int64_t kTableShots = 256, kTableShotsAbove = 64;
+
+struct CoreFrame {
+    std::shared_ptr<const CircuitCore> core;
+    std::unique_ptr<FrameForward> own;
+    nb::object plan;                // or the FrameForward of a ForwardPlan
+    FrameForward* frame = nullptr;
+    double expected = 0.0;          // events in a shot
+    bool from_table = false;
+};
+
+bool wants_table(const CircuitCore& core, int64_t shots) { return shots >= (core.dimension() == 2 ? kTableShots : kTableShotsAbove); }
+
+size_t core_frame_bytes(const CoreFrame& f) { return f.frame->bytes(); }
+
+std::shared_ptr<const CoreFrame> make_core_frame(std::shared_ptr<const CircuitCore> core, nb::handle rate_of, nb::object slow_count,
+                                                 int64_t per_word, int64_t fill_width, int64_t most_work, int64_t most_written, bool table) {
+    auto made = std::make_shared<CoreFrame>();
+    made->own = std::make_unique<FrameForward>(core->qudits(), core->dimension());
+    made->frame = made->own.get();
+    made->core = std::move(core);
+    if (!made->frame->read_core(*made->core, CoreList::frames, rate_of)) return nullptr;
+    made->expected = made->frame->prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
+    made->from_table = table && made->frame->make_core_table(most_written);
+    return made;
+}
+
+std::shared_ptr<const CoreFrame> core_frame_of(std::shared_ptr<const CircuitCore> core, nb::object plan, double expected,
+                                               int64_t most_written, bool table) {
+    auto made = std::make_shared<CoreFrame>();
+    made->frame = &nb::cast<FrameForward&>(plan);
+    if (!made->frame->of_core(*core)) return nullptr;
+    made->plan = std::move(plan);
+    made->core = std::move(core);
+    made->expected = expected;
+    made->from_table = table && made->frame->make_core_table(most_written);
+    return made;
+}
+
+void draw_core_frame(const CoreFrame& f, nb::handle share, uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa) {
+    const auto draw = [&](int64_t from, int64_t to) {
+        if (from < 0 || to > count || from > to) throw nb::value_error("these aren't shots of the call");
+        f.frame->draw_core(start, gamma, from, to, count, det, obs, item, isa, f.from_table);
+    };
+    // The parts meet at multiples of `size`, so that no tile is drawn twice.
+    const int64_t size = std::max<int64_t>(f.frame->shots(), 512);
+    if (count <= size) {
+        draw(0, count);
+    } else {        // it has called `draw` for all shots, and no thread is in it any more, when it returns or raises
+        const CoreTotals& all = f.core->totals();
+        share(nb::cpp_function(draw), count, size, all.records + all.detectors + all.observables, f.expected);
+    }
+}
+
+bool core_events(const CircuitCore& core, CoreRuns& runs, nb::handle rate_of, nb::object slow_count, int64_t per_word, int64_t fill_width,
+                 int64_t most_work, uint64_t start, uint64_t gamma, std::vector<CoreRecords::Error>& out) {
+    FrameForward frame(core.qudits(), core.dimension());
+    if (!frame.read_core(core, CoreList::noise, rate_of)) return false;
+    frame.prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
+    frame.core_events(start, gamma, out);
+    runs = frame.take_runs();
+    return true;
+}
+
+bool core_read_kinds(std::shared_ptr<const CircuitCore> core, nb::handle frame, bool frames, nb::handle kind_of) {
+    return nb::cast<FrameForward&>(frame).read_core_kinds(std::move(core), frames ? CoreList::frames : CoreList::noise, kind_of);
+}
+
+bool core_events_of(const CircuitCore& core, nb::handle frame, CoreRuns& runs, uint64_t start, uint64_t gamma,
+                    std::vector<CoreRecords::Error>& out) {
+    const auto& plan = nb::cast<const FrameForward&>(frame);
+    if (!plan.of_core(core)) return false;
+    plan.core_events(start, gamma, out);
+    runs = plan.runs();
+    return true;
+}
 
 nb::object new_small_frame(int64_t n, int64_t q, SmallFrame*& made) {
     auto own = std::make_unique<FrameForward>(n, q);

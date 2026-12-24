@@ -1,23 +1,29 @@
-// The model of a reference shot's outcomes at q = 2 (sdim._reference_affine): the elimination of
-// _solve_bits, the product and checks of _model_bits, and _apply_rows.
+// The model of a reference shot's outcomes (sdim._reference_affine). At q = 2 the elimination of
+// _solve_bits, the product and checks of _model_bits, and _apply_rows. At q > 2 the groups of equal records of
+// _distinct, _eliminate_mod (eliminate_mod.cpp) and _apply_mod.
 //
-// With k random records, m = k + 64 shots and n records, in words of 64 bits, the elimination takes
+// At q = 2, with k random records, m = k + 64 shots and n records, in words of 64 bits, the elimination takes
 // O(k m (k + m) / 512) word operations and the product O(n m^2 / 512), both by tables of the 256
 // combinations of eight rows (the method of four Russians). The model is unique, so the order of the
 // pivots does not show in it.
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 
+#include "axpy_mod.hpp"
 #include "compile.hpp"
 #include "cpu.hpp"
+#include "eliminate_mod.hpp"
 #include "numpy_out.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -37,6 +43,9 @@ using U64 = std::uint64_t;
 using I64 = std::int64_t;
 using ConstWords = nb::ndarray<const U64, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using ConstInts = nb::ndarray<const I64, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+using ConstRows = nb::ndarray<const I64, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using Records = nb::ndarray<const std::int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
 enum class Outcome { made, no_span, not_linear };
 
@@ -194,6 +203,12 @@ void outcomes(const U64* columns, I64 n, I64 words, const I64* base, const I64* 
     }
 }
 
+Isa chosen(const std::string& isa) {
+    Isa kind = best_isa();
+    if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
+    return kind;
+}
+
 // (A by record, b) from the k + 64 or more noiseless shots of rec, None where the shots do not span the draws, or
 // False where the records are not linear in them.
 nb::object model_bits(ConstWords rec, ConstInts rows, ConstInts reference, const std::string& isa) {
@@ -202,8 +217,7 @@ nb::object model_bits(ConstWords rec, ConstInts rows, ConstInts reference, const
         throw nb::value_error("the shots, the random records and the reference do not fit together");
     for (I64 j = 0; j < k; ++j)
         if (rows.data()[j] < 0 || rows.data()[j] >= n) throw nb::value_error("a random record is out of range");
-    Isa kind = best_isa();
-    if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
+    [[maybe_unused]] const Isa kind = chosen(isa);
     Model call = model_base;
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     if (kind == Isa::avx512) call = model_avx512;
@@ -230,9 +244,91 @@ nb::object model_outcomes(ConstWords columns, ConstInts base, ConstInts draws) {
     return numpy_array<I64>(std::move(out));
 }
 
+// (first, index) of _distinct for the rows of records, and with `old` for the rows with equal entries of it too.
+// O(n m) for n rows of m entries.
+nb::object record_groups(Records records, std::optional<ConstInts> old) {
+    const std::size_t n = records.shape(0), m = records.shape(1);
+    if (old && old->shape(0) != n) throw nb::value_error("one old group per record");
+    const std::int32_t* const data = records.data();
+    const I64* const before = old ? old->data() : nullptr;
+    std::vector<I64> first, index(n), slots(std::bit_ceil(std::max<std::size_t>(2 * n, 1)), -1);
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::int32_t* const row = data + i * m;
+        // Four sums side by side, of eight bytes each.
+        U64 h[4] = {before ? static_cast<U64>(before[i]) : 0, 1, 2, 3};
+        std::size_t s = 0;
+        for (; s + 8 <= m; s += 8) {
+            U64 part[4];
+            std::memcpy(part, row + s, 32);
+            for (int l = 0; l < 4; ++l) h[l] = (std::rotl(h[l], 23) ^ part[l]) * 0x9E3779B97F4A7C15u;
+        }
+        for (; s < m; ++s) h[0] = (std::rotl(h[0], 23) ^ static_cast<std::uint32_t>(row[s])) * 0x9E3779B97F4A7C15u;
+        U64 mixed = 0;
+        for (const U64 part : h) mixed = (std::rotl(mixed, 23) ^ part ^ part >> 32) * 0x9E3779B97F4A7C15u;
+        std::size_t pos = static_cast<std::size_t>(mixed ^ mixed >> 32) & (slots.size() - 1);
+        for (; slots[pos] >= 0; pos = (pos + 1) & (slots.size() - 1)) {
+            const std::size_t j = static_cast<std::size_t>(first[static_cast<std::size_t>(slots[pos])]);
+            if ((!before || before[j] == before[i]) && (m == 0 || std::memcmp(data + j * m, row, m * 4) == 0)) break;
+        }
+        if (slots[pos] < 0) {
+            slots[pos] = static_cast<I64>(first.size());
+            first.push_back(static_cast<I64>(i));
+        }
+        index[i] = slots[pos];
+    }
+    return nb::make_tuple(numpy_array<I64>(std::move(first)), numpy_array<I64>(std::move(index)));
+}
+
+// q in [2, 2**31), and every entry of values in [0, q).
+void check_entries(const I64* values, std::size_t n, I64 q) {
+    if (q < 2 || q >= (I64{1} << 31)) throw nb::value_error("q must be in 2 .. 2**31 - 1");
+    U64 bad = 0;
+    for (std::size_t i = 0; i < n; ++i) bad |= static_cast<U64>(values[i]) | (static_cast<U64>(q - 1) - static_cast<U64>(values[i]));
+    if (bad >> 63) throw nb::value_error("every entry must be in [0, q)");
+}
+
+// The first k rows that _eliminate_mod leaves of the shots, or None where it answers False. q is a prime.
+nb::object model_mod(ConstRows shots, ConstInts rows, I64 q, const std::string& isa) {
+    const Isa kind = chosen(isa);
+    const std::size_t m = shots.shape(0), g = shots.shape(1), k = rows.shape(0);
+    if (k < 1 || k > m) throw nb::value_error("the shots and the random records do not fit together");
+    for (std::size_t j = 0; j < k; ++j)
+        if (rows.data()[j] < 0 || static_cast<std::size_t>(rows.data()[j]) >= g) throw nb::value_error("a random record is out of range");
+    check_entries(shots.data(), m * g, q);
+    std::vector<I64> out(k * g);
+    if (!eliminate_mod(shots.data(), static_cast<I64>(m), static_cast<I64>(g), rows.data(), static_cast<I64>(k), q, kind, out.data()))
+        return nb::none();
+    return numpy_array<I64>(std::move(out), k, g);
+}
+
+// _apply_mod for base in [0, q).
+nb::object model_outcomes_mod(ConstRows columns, ConstInts index, ConstInts base, ConstInts draws, I64 q, const std::string& isa) {
+    const Isa kind = chosen(isa);
+    const std::size_t k = columns.shape(0), g = columns.shape(1), n = index.shape(0);
+    if (draws.shape(0) != k || base.shape(0) != n) throw nb::value_error("the model and the draws do not fit together");
+    check_entries(base.data(), n, q);
+    std::vector<I64> shifts(g), out(n);
+    for (std::size_t j = 0; j < k; ++j) {
+        const I64 left = draws.data()[j] % q, c = left < 0 ? left + q : left;
+        if (c && axpy_mod(shifts.data(), columns.data() + j * g, g, static_cast<U64>(c), static_cast<U64>(q), kind))
+            throw nb::value_error("every entry of the model must be in [0, q)");
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const I64 at = index.data()[i];
+        if (at < 0 || static_cast<std::size_t>(at) >= g) throw nb::value_error("a group is out of range");
+        const I64 v = base.data()[i] + shifts[static_cast<std::size_t>(at)];
+        out[i] = v >= q ? v - q : v;
+    }
+    return numpy_array<I64>(std::move(out));
+}
+
 }  // namespace
 
 void bind_reference_model(nb::module_& m) {
+    m.def("reference_groups", &record_groups, "records"_a.noconvert(), "old"_a.noconvert() = nb::none());
+    m.def("reference_model_mod", &model_mod, "shots"_a.noconvert(), "rows"_a.noconvert(), "q"_a, "isa"_a = "");
+    m.def("reference_model_outcomes_mod", &model_outcomes_mod, "columns"_a.noconvert(), "index"_a.noconvert(), "base"_a.noconvert(),
+          "draws"_a.noconvert(), "q"_a, "isa"_a = "");
     m.def("reference_model_bits", &model_bits, "rec"_a.noconvert(), "rows"_a.noconvert(), "reference"_a.noconvert(), "isa"_a = "",
           "sdim._reference_affine's model at q = 2 from packed noiseless shots: (A by record, b), None where the "
           "shots do not span the draws, or False where the records are not linear in them.");
