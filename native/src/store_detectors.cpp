@@ -55,8 +55,7 @@ bool block_of(const StoreView& view, std::int64_t param, std::int64_t& first, st
 
 // (detectors, observables, records) of a store, its loops counted with all their rounds, when the records of
 // every detector and observable exist where it stands.  Of one that is not held as numbers, need(its params)
-// gives how many it needs, None for the caller's own check.  None where one is out of range or not read, and
-// for a loop whose rounds share instructions with a sum held as numbers in it.
+// gives how many it needs, None for the caller's own check.  None where one is out of range or not read.
 nb::object store_sums_in_range(nb::handle store, nb::handle need) {
     check_store(store);
     StoreView view;
@@ -64,7 +63,6 @@ nb::object store_sums_in_range(nb::handle store, nb::handle need) {
     SumHeads sums(view);
     struct Open {
         std::int64_t end, times, before[3];
-        bool shared;
     };
     std::vector<Open> open;
     std::int64_t count[3] = {0, 0, 0};      // detectors, observables, records
@@ -87,8 +85,7 @@ nb::object store_sums_in_range(nb::handle store, nb::handle need) {
                 i += row.body;
                 continue;
             }
-            open.push_back({i + 1 + row.body, row.param, {count[0], count[1], count[2]},
-                            (row.kind & kSharedRounds) != 0 || (!open.empty() && open.back().shared)});
+            open.push_back({i + 1 + row.body, row.param, {count[0], count[1], count[2]}});
             continue;
         }
         if (row.gate < 0 || (row.kind & kOddRow)) return nb::none();
@@ -107,14 +104,10 @@ nb::object store_sums_in_range(nb::handle store, nb::handle need) {
             count[gate == 20] += size;
             continue;
         }
-        if (size != 1 || (!open.empty() && open.back().shared) || !sums(view, row.head)
-            || !block_of(view, row.param, first, last))
-            return nb::none();
-        // A round has at least the records of the first one before it.
-        for (std::int64_t t = first; t < last; ++t) {
-            const std::int64_t record = view.terms[2 * t];
-            if (record < 0 ? record < -count[2] : record >= count[2]) return nb::none();
-        }
+        if (size != 1 || !sums(view, row.head) || !block_of(view, row.param, first, last)) return nb::none();
+        // A round has at least the records of the first one before it.  All of them are lookbacks (see terms_row).
+        for (std::int64_t t = first; t < last; ++t)
+            if (view.terms[2 * t] < -count[2]) return nb::none();
         ++count[row.gate == 20];
     }
     return nb::make_tuple(count[0], count[1], count[2]);

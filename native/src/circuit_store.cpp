@@ -158,7 +158,11 @@ void configure_slots() {
 bool is_other_store(PyObject* store) {
     PyObject* type = reinterpret_cast<PyObject*>(Py_TYPE(store));
     if (!find_store_class()) return false;
-    if (type == store_class) return true;
+    if (type == store_class) {
+        if (store_slot(store, store_slots.rows) != nullptr) return true;
+        const nb::object held = nb::borrow(store);
+        return nb::steal(PyObject_CallMethod(store, "_read_in", nullptr)).is_valid();
+    }
     // A subclass, or the class of another interpreter: the same slots at the same places.
     StoreSlots found;
     bool same = find_slots(type, found);

@@ -1106,6 +1106,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_first(m);
     sdim_native::bind_decode_growth(m);
     sdim_native::bind_decode_lift(m);
+    sdim_native::bind_dem_fast(m);
     sdim_native::bind_decode_match(m);
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);

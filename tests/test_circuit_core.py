@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _circuit_core
+from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, gatedata, stim_io
 from sdim._circuit_core import _GATE_IDS, core_of_text, frame_shots, held_of, new_core, noiseless_shot
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim._symbol_run import one_shot
@@ -75,7 +75,10 @@ def same_frames(core, circuit, shots, seed, objects=()):
             for a, b in zip(frame_shots(core.copy(), shots, seed, dtype, objects), want):
                 assert np.array_equal(a, b)
         _circuit_core._facts.cache_clear()
-    got = frame_shots(core, shots, seed, dtype, objects)
+    if objects:     # that could have changed, so the object keeps nothing
+        for a, b in zip(frame_shots(core, shots, seed, dtype, objects), want):
+            assert np.array_equal(a, b)
+    got = frame_shots(core, shots, seed, dtype, objects, True)
     assert got is not None
     for a, b in zip(got, want):
         assert a.dtype == b.dtype and np.array_equal(a, b)
@@ -341,7 +344,7 @@ def test_threads_share_a_call(q, written, monkeypatch):
             parts.append((first, end))
             draw(first, end)
         monkeypatch.setattr(_circuit_core, "thread_count", lambda: 3)
-        monkeypatch.setattr(_circuit_core, "_THREAD_NS", 1)
+        monkeypatch.setattr(_frame_forward, "_THREAD_NS", 1)
         _share_shots(counted, *rest)
 
     _share_shots = _circuit_core._share_shots
@@ -432,7 +435,7 @@ def test_many_small_calls_make_the_table(q, limit, line):
 def test_a_change_during_the_first_batch(monkeypatch):
     # A rate that no other test has, since a thread keeps the last ones.
     core = core_of_text(MEMORY + "X_ERROR(0.0123456789) 1\nM 1")
-    rate = _circuit_core._plain_rate
+    rate = _frame_forward._plain_rate
 
     def changing(*args):
         if core.rows() == rows:
@@ -440,7 +443,7 @@ def test_a_change_during_the_first_batch(monkeypatch):
         return rate(*args)
 
     rows = core.rows()
-    monkeypatch.setattr(_circuit_core, "_plain_rate", changing)
+    monkeypatch.setattr(_frame_forward, "_plain_rate", changing)
     _circuit_core._facts.cache_clear()
     try:
         got = frame_shots(core, 1000, 8)
@@ -549,3 +552,51 @@ def test_what_the_forward_sampler_refuses():
     assert frame_shots(core, 3, 1) is None                                              # without its table
     assert frame_shots(core, 3, 1, objects=[{"pauli_probs": {(1, 0): 1.5}}]) is None    # which isn't valid
     assert frame_shots(core, 3, 1, objects=[{"pauli_probs": {(1, 0): 1.0}}])[0].tolist() == [[1]] * 3
+
+
+def test_text_that_from_stim_reads_in_another_way(monkeypatch):
+    for q in 1, 4, 6, 12, True:
+        assert core_of_text("H 0\nM 0\n", q) is None
+        with pytest.raises(ValueError, match="prime dimension"):
+            from_stim("H 0\nM 0\n", q)
+    for module, switch in (gatedata, "_TAGS"), (stim_io, "_INDEX_EVERY_TEXT"):
+        with monkeypatch.context() as patch:
+            patch.setattr(module, switch, True)
+            assert core_of_text("M 0\n") is None
+    assert core_of_text("M 0\n") is not None
+
+
+def test_long_loops(monkeypatch):
+    text, rounds = "R 0 1\nREPEAT %d {\n    H 0\n    CX 0 1\n    X_ERROR(0.1) 0\n    M 0\n    DETECTOR rec[-1]\n}\nM 1\n", 2 ** 40
+    assert core_of_text(text % rounds) is None              # from_stim refuses it too, with its message
+    with pytest.raises(ValueError, match="raise sdim.stim_io.MAX_INSTRUCTIONS"):
+        from_stim(text % rounds)
+    monkeypatch.setattr(stim_io, "MAX_INSTRUCTIONS", 2 ** 50)
+    core = core_of_text(text % rounds)
+    assert core.totals() == (5 * rounds + 3, rounds + 1, rounds + 3, rounds, 0) and core.rows() < 12
+    circuit = Circuit(2, 2)
+    circuit.add_gate("RESET", [0, 1])
+    store = circuit.__dict__["operations"]
+    store._open_loop(rounds)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("N1", 0, prob=0.1, noise_channel="f")
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    store._close_loop()
+    circuit.add_gate("M", 1)
+    found = _circuit_core.held_core(circuit)
+    assert found[0].totals() == core.totals()
+    for one in core, found[0]:
+        assert noiseless_shot(one, 1) is None and _circuit_core.noisy_shot(one) is None and frame_shots(one, 1, 1) is None
+    for use in (lambda: len(circuit.operations), lambda: Program(circuit).sample_measurements(1, method="tableau"),
+                lambda: Program(circuit).sample_detectors(1)):
+        with pytest.raises(OverflowError, match="too many operations to write them out"):
+            use()
+    monkeypatch.setattr(stim_io, "MAX_INSTRUCTIONS", 2 ** 70)
+    assert core_of_text("REPEAT %d {\nREPEAT %d {\nM 0 1 2 3\n}\n}\n" % (2 ** 31, 2 ** 31)) is None         # 2^64 records
+
+
+def test_more_operations_than_lines():
+    text = "R" + " 0 1 2 3 4 5 6 7 8 9" * 1 + "\nREPEAT 11000000 {\n    H 0 1 2 3 4 5 6 7 8 9\n}\nM 0\n"
+    assert core_of_text(text).totals()[0] == 110000011
