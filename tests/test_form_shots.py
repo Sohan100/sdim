@@ -15,6 +15,7 @@ from sdim._form_shots import FormPlan, first_plan, form_plan
 from sdim._symbol_run import SymbolRun, circuit_arrays, stream_key
 from tests import _statevector
 from tests.test_fixed_records import random_circuit
+from tests.test_reset_columns import check, measured
 from tests.test_symbol_run import random_circuit as mixed_circuit
 from tests.test_symbol_run import values
 
@@ -113,7 +114,7 @@ def test_the_shot_that_a_call_leaves():
             for forms in (True, False):
                 with pytest.MonkeyPatch.context() as patch:
                     if not forms:
-                        patch.setattr(_form_shots, "first_plan", lambda circuits, n, q, program: records.plan_of(circuits, n, q))
+                        patch.setattr(_form_shots, "first_plan", lambda circuits, n, q, *_: records.plan_of(circuits, n, q))
                     program = Program(circuit)
                     random.seed(case)
                     np.random.seed(case)
@@ -288,7 +289,7 @@ def test_the_choice_between_forms_and_relations(q, native, monkeypatch):
     usual = records.plan_of
     for most in ((terms, 0), (terms - 160, 1), (terms - 1, 0), (terms - 161, 1)):
         with monkeypatch.context() as patch:
-            patch.setattr(records, "plan_of", lambda *args: None)
+            patch.setattr(records, "plan_of", lambda *args, **kwargs: None)
             patch.setattr(records, "_MOST_TERMS", most)
             if most[0] + 160 * most[1] >= terms:
                 assert takes_forms()
@@ -385,6 +386,39 @@ def test_a_first_shot_of_the_tableau_is_the_row_of_the_plan(q, monkeypatch):
             with monkeypatch.context() as patch:
                 patch.setattr(records, "_seed_key", lambda: stream_key(case))
                 assert np.array_equal(Program(circuit).sample_measurements(1), whole[:1])
+
+
+@pytest.mark.parametrize("native", (True, False))
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_forms_without_the_columns_of_resets(q, native, monkeypatch):
+    if native and _backend._native() is None:
+        pytest.skip("needs the extension")
+    if not native:
+        monkeypatch.setenv("SDIM_NO_NATIVE", "1")
+    monkeypatch.setattr(_form_shots, "LONG", 1 << 20)       # forms for every circuit
+    rng = np.random.default_rng(q)
+    for case in range(6):
+        n = int(rng.integers(2, 12)) if case % 2 else 64
+        circuit = layers(q, n, 3, rng, rounds=3, scalars=case == 4)
+        circuit.add_gate("RESET", 0)
+        for shots in ((1, 1, 2, 64, 700), (70, 1)):
+            whole, short = check(circuit, shots)
+            plans = whole._record_plan[1], short._record_plan[1]
+            assert type(plans[0]) is type(plans[1]) is FormPlan
+            assert plans[1].columns == len(measured([circuit])) < plans[0].columns == plans[1].records
+            check(circuit, shots, dtype="auto", chunk_size=66)
+            if q == 2:
+                check(circuit, shots, bit_packed=True)
+        # Another start than |0>, with relations and with forms.
+        moved = Circuit(n, q)
+        for qudit in range(0, n, 2):
+            moved.add_gate("X", qudit)
+        moved = Program(moved)
+        moved.simulate()
+        with monkeypatch.context() as patch:
+            for _ in range(2):
+                check(circuit, (1, 65), start=lambda: copy.deepcopy(moved.stabilizer_tableau))
+                patch.setattr(records, "plan_of", lambda *args, **kwargs: None)
 
 
 def test_what_the_first_shot_leaves_to_a_plan():

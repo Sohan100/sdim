@@ -1060,10 +1060,12 @@ def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurement
     if measurements:
         columns = [gate for gate in gates if gate in (14, 15, 16)]
         records = [i for i, gate in enumerate(columns) if gate != 16]
-        chunks = program.iter_measurements(shots, chunk_size=chunk_size, dtype="auto")
+        # The sampler leaves the columns of RESET out itself, but a subclass can have an iter_measurements of its own.
+        own = type(program).iter_measurements is not Program.iter_measurements
+        chunks = program.iter_measurements(shots, chunk_size=chunk_size, dtype="auto", **({} if own else {"_reset_columns": False}))
         with ShotWriter(path, format, num_measurements=len(records), dimension=q) as writer:
             for values in chunks:
-                writer.write(values if len(records) == len(columns) else values[:, records])
+                writer.write(values[:, records] if own else values)
         return
     nd, no = gates.count(19), gates.count(20)
     # At q = 2 a b8 file is the sampler's own packed layout, unless the observables have to be
