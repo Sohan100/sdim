@@ -2931,7 +2931,8 @@ void draw_core_frame(const CoreFrame& f, nb::handle share, uint64_t start, uint6
         draw(0, count);
     } else {        // it has called `draw` for all shots, and no thread is in it any more, when it returns or raises
         const CoreTotals& all = f.core->totals();
-        share(nb::cpp_function(draw), count, size, all.records + all.detectors + all.observables, f.expected);
+        share(nb::cpp_function(draw), count, size, f.core->dimension() > 2, all.records, all.detectors + all.observables, f.expected,
+              f.from_table);
     }
 }
 

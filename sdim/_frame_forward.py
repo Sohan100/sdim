@@ -60,6 +60,12 @@ _VALUE_NS = 0.1, 0.5
 _ROW_NS = 14, 150
 
 
+def _work_ns(count: int, large: bool, records: int, columns: int, events: float, from_table: bool) -> float:
+    """About the time of `count` shots on one thread in ns. `large` says that q > 2, and `events` are those of a shot."""
+    rows = count * columns * _VALUE_NS[large] if from_table else count / 64 * (records + columns) * _ROW_NS[large]
+    return count * events * _EVENT_NS[large] + rows
+
+
 class _Unusual(Exception):
     """The circuit has something that the forward sampler leaves to the other one."""
 
@@ -1003,12 +1009,7 @@ class ForwardShots:
         if count > size:
             from ._lazy_jit import thread_count
 
-            large, columns = plan.q > 2, sum(plan.widths)
-            work = count * plan.expected * _EVENT_NS[large]
-            if self.from_table:
-                work += count * columns * _VALUE_NS[large]
-            else:
-                work += count / 64 * (plan.records + columns) * _ROW_NS[large]
+            work = _work_ns(count, plan.q > 2, plan.records, sum(plan.widths), plan.expected, self.from_table)
             threads = min(thread_count() if threads is None else threads, max(1, int(work / _THREAD_NS)))
             parts = 1 if threads <= 1 else min(4 * threads, -(-count // size))
         if parts == 1:

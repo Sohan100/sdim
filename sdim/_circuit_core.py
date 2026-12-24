@@ -222,11 +222,11 @@ def counted_shot(core, seed: int, objects=()):
 _MOST_WRITTEN = 1 << 26
 
 
-def _share_shots(draw, count: int, size: int, columns: int, events: float) -> None:
-    """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill."""
-    from ._frame_forward import _GATE_NS, _THREAD_NS
+def _share_shots(draw, count: int, size: int, *facts) -> None:
+    """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill. `facts` go to _work_ns."""
+    from ._frame_forward import _THREAD_NS, _work_ns
 
-    threads = min(thread_count(), max(1, int((count / 64 * _GATE_NS * columns + 20 * count * events) / _THREAD_NS)))
+    threads = min(thread_count(), max(1, int(_work_ns(count, *facts) / _THREAD_NS)))
     if threads <= 1:
         draw(0, count)
         return
