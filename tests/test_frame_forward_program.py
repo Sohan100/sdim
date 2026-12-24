@@ -959,3 +959,69 @@ def test_the_law_of_products_that_are_random_without_noise(q, way, monkeypatch):
     chi = ((counts[law > 0] - want) ** 2 / want).sum()
     free = want.size - 1
     assert abs(chi - free) < 5 * np.sqrt(2 * free) + 5
+
+
+def hand_made(q):
+    """Circuits whose records are fixed, have a sign, or are tied by an offset, with products of them."""
+    def make(gates, *expressions):
+        circuit = Circuit(2, q)
+        for name, *qudits in gates:
+            circuit.add_gate(name, *qudits)
+        circuit.add_gates("M", [0, 1])
+        for expr in expressions:
+            circuit.add_gate("DETECTOR", expr=expr)
+        return circuit
+    products = "rec[-1] * rec[-2]", "rec[-1] ** 2", "rec[-2] ** 2 + rec[-1]"
+    return [make([("X", 0), ("H", 1)], *products),
+            make([("H", 0), ("Z", 0), ("H", 0), ("H", 1)], *products),
+            make([("H", 0), ("CNOT", 0, 1), ("X", 1)], *products),
+            make([("H", 0), ("CNOT", 0, 1), ("X_INV", 1), ("X_INV", 0)], *products)]
+
+
+def random_products(q, seed):
+    """A circuit of test_frame_draws with X and Z gates between its gates, and with products and powers of its records."""
+    rng = random.Random(seed)
+    plain = random_circuit(q, seed, n=3, length=14, detectors=0)
+    circuit = Circuit(3, q)
+    records = 0
+    for gate in plain.operations:
+        records += gate.name in ("M", "M_X")
+        circuit.add_gate(gate.name, gate.qudit_index, *(() if gate.target_index is None else (gate.target_index,)), **(gate.params or {}))
+        if rng.random() < 0.5:
+            circuit.add_gate(rng.choice(("X", "Z", "X_INV", "Z_INV")), rng.randrange(3))
+    a, b, c = (rng.randrange(records) for _ in range(3))
+    for expr in (f"rec[{a}] * rec[{b}]", f"rec[{b}] ** 2 + rec[{c}] + 1", f"rec[{a}] - 2 * rec[{c}]"):
+        circuit.add_gate("DETECTOR", expr=expr)
+    return circuit
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 2147483629))
+def test_products_have_the_joint_law_of_the_other_samplers(q, monkeypatch):
+    """The joint counts of all columns against those of simulate and of the default sample_detectors."""
+    shots = 20000
+
+    def cells(det):
+        # Every value at a small q, else 0 and the two halves of the rest.
+        parts = det if q <= 5 else (det > 0).astype(np.int64) + (det > q // 2)
+        return parts @ [25, 5, 1]
+    seen = 0
+    for number, circuit in enumerate((*hand_made(q), *(random_products(q, seed) for seed in range(30)))):
+        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+        plan = plan_of([circuit], circuit.num_qudits, q)
+        seen += plan is not None and bool(plan.odd)
+        seeded(100 + number)
+        counts = [np.bincount(cells(Program(circuit).sample_detectors(shots)[0]), minlength=125)]
+        monkeypatch.setenv("SDIM_FRAME_EVENTS", "0")
+        seeded(200 + number)
+        counts.append(np.bincount(cells(Program(circuit).sample_detectors(shots)[0]), minlength=125))
+        seeded(300 + number)
+        _, (det, _) = Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)
+        counts.append(np.bincount(cells(np.asarray(det).T), minlength=125))
+        for other in counts[1:]:
+            total = counts[0] + other
+            kept = total >= 20
+            a, b = (np.append(own[kept], own[~kept].sum()) for own in (counts[0], other))
+            total = np.maximum(a + b, 1)
+            chi, free = ((a - b) ** 2 / total).sum(), len(a) - 1
+            assert abs(chi - free) < 6 * np.sqrt(2 * free + 1) + 6 or chi < free, (number, chi, free)
+    assert seen >= 30
