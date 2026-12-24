@@ -709,7 +709,7 @@ def test_with_passes(q):
         if not folded.blocks or len(counts) != len(folded.blocks):
             continue
         for block, (count, *_) in enumerate(folded.blocks):
-            for k in (count, count + 1, 12, 13):
+            for k in (1, 2, 3, count, count + 1, 12, 13):
                 # A block's pass can be several rounds of its loop.
                 expected = [str(DetectorErrorModel.from_circuit(made(counts[:block] + [n] + counts[block + 1:])))
                             for n in (counts[block] + (k - count) * period for period in range(1, 5)) if n >= 1]
@@ -725,6 +725,127 @@ def test_with_passes_refuses_what_is_no_block():
         folded.with_passes(len(folded.blocks), 2)
     with pytest.raises(ValueError, match="at least one pass"):
         folded.with_passes(0, 0)
+
+
+def _detecting(model):
+    """The lines with a detector, each as (lowest detector, the line), observables counted from the last detector."""
+    n = model.num_detectors
+    out = collections.Counter()
+    for m in model.mechanisms:
+        gens = tuple(tuple(sorted(((0, t, c) if t < n else (1, t - n, c)) for t, c in g.items())) for g in m.generators)
+        low = min((t for g in gens for kind, t, _ in g if kind == 0), default=None)
+        if low is not None:
+            out[low, gens, m.probability.hex()] += 1
+    return out
+
+
+def _moved_line(line, s):
+    low, gens, p = line
+    return low + s, tuple(tuple((kind, t + s if kind == 0 else t, c) for kind, t, c in g) for g in gens), p
+
+
+def _passes_that_repeat(models, s):
+    """
+    Whether one threshold splits every model of `models`, of k, k + 1, ... passes, such that the next one has the lines
+    below it as they are, the others moved by `s`, and the same s detectors' worth of lines at it.
+    """
+    for t in range(models[0].num_detectors + 1):
+        added = []
+        for small, large in zip(models, models[1:]):
+            kept = collections.Counter()
+            for line, count in _detecting(small).items():
+                kept[line if line[0] < t else _moved_line(line, s)] += count
+            large = _detecting(large)
+            if kept - large or any(not t <= line[0] < t + s for line in large - kept):
+                break
+            added.append(large - kept)
+        else:
+            if all(each == added[0] for each in added):
+                return True
+    return False
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 2147483629])
+def test_passes_repeat_from_the_span_on(q):
+    """The law of native/core-error-model.md, "Lines across the border of a pass"."""
+    checked = 0
+    for seed in range(30):
+        made, _ = _memory_blocks(seed, q)
+        _held(Circuit(1, 2))     # skips without the extension
+        for circuit in (made([40, 30]), compared_circuit(seed, q), loop_circuit(seed, q)):
+            folded = FoldedErrorModel.from_circuit(circuit)
+            for block, ((_, s, *_), span) in enumerate(zip(folded.blocks, folded.spans)):
+                assert s or not span
+                if not s or span > 12:
+                    continue
+                models = [folded.with_passes(block, max(span, 1) + i) for i in range(4)]
+                assert [m.num_detectors - models[0].num_detectors for m in models] == [0, s, 2 * s, 3 * s]
+                assert _passes_that_repeat(models, s)
+                checked += 1
+    assert checked >= 30
+
+
+def _needs_part(part):
+    """A loop of 20 rounds that the walk folds wrongly, or refuses, if it leaves `part` of a state uncompared."""
+    q = 5
+    head, body, tail = Circuit(2, q), Circuit(2, q), Circuit(2, q)
+
+    def noise(qudit):
+        body.add_gate("N1", qudit, prob=0.01, channel="f")
+
+    def detector(expr):
+        tail.add_gate("DETECTOR", expr=expr)
+
+    if part in (1, 2):              # two qudits change places
+        body.add_gate("SWAP", 0, 1)
+        noise(0)
+        tail.add_gate("M", 0)
+        tail.add_gate("M", 1)
+        add = "DETECTOR" if part == 1 else "LOGICAL_OBSERVABLE"
+        tail.add_gate(add, expr="rec[-2]")
+        tail.add_gate(add, expr="rec[-1]")
+    elif part == 4:                 # one coefficient of a mechanism of two qudits doubles from round to round
+        body.add_gate("MUL", 0, a=2)
+        body.add_gate("N2", 0, 1, prob=0.01)
+        tail.add_gate("M", 0)
+        tail.add_gate("M", 1)
+        tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-2]")
+        tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    elif part == 8:                 # a record that waits lies further back after each round
+        noise(0)
+        body.add_gate("M", 0)
+        detector("rec[-3]")
+    else:                           # the detector behind that reads the last round's record breaks the pattern
+        head.add_gate("M", 0)
+        body.add_gate("RESET", 0)
+        if part == 16:
+            noise(0)
+        else:                       # of rank 2, so that the coefficient of its detector stays in the mechanism
+            body.add_gate("N2", 0, 1, prob=0.01)
+        body.add_gate("M", 0)
+        body.add_gate("DETECTOR", expr="rec[-2]")
+        if part == 16:              # without the reset, errors on qudit 1 reach a detector behind the loop for ever
+            tail.add_gate("RESET", 1)
+        tail.add_gate("M", 1)
+        if part == 16:
+            detector("rec[-1]")
+            detector("rec[-2]")
+        else:
+            tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+            detector("2*rec[-2]")
+    return head + body * 20 + tail
+
+
+@pytest.mark.parametrize("part", [1, 2, 4, 8, 16, 32])
+def test_every_part_of_a_state_is_needed(part):
+    _held(Circuit(1, 2))     # skips before the loop is built, which without the extension is a list of all its rounds
+    circuit = _needs_part(part)
+    held = _held(circuit)
+    expected = str(DetectorErrorModel.from_circuit(circuit))
+    folded = FoldedErrorModel.from_core(held.core, held.objects)
+    assert folded.walked < 20 and str(folded.unroll()) == expected
+    broken = FoldedErrorModel.from_core(held.core, held.objects, uncompared=part)
+    assert broken is None or str(broken.unroll()) != expected
 
 
 @pytest.mark.parametrize("q", [2, 3, 2147483629])

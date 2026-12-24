@@ -18,7 +18,7 @@ namespace sdim_native {
 // arrays of its rows and responses instead. The caller holds the GIL.
 nanobind::object core_error_walk(std::shared_ptr<const CircuitCore> core, nanobind::list objects, nanobind::handle resolve,
                                  nanobind::list table_rows, DemInt64 probe_count, DemInt64 probe_qudit, DemInt64 probe_kind,
-                                 bool fold);
+                                 bool fold, uint32_t uncompared);
 
 void bind_core_errors(nanobind::module_& m);
 

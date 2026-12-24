@@ -215,10 +215,11 @@ inline bool count_operations(const CircuitCore& core, int64_t first, int64_t end
 
 // Rounds of a loop that are alike. The noise gates and detectors of [first, end) and [det_first, det_end), in the order of the
 // walk, come `copies` more times, each with `per_pass` detectors and `ops` operations fewer than the one before it: the walked
-// pass is the last of them in the circuit.
+// pass is the last of them in the circuit. `span` says how many passes after its own a noise gate of a pass can reach with its
+// detectors, 0 for a pass without detectors.
 struct Block {
     size_t first = 0, end = 0, det_first = 0, det_end = 0;
-    int64_t copies = 0, per_pass = 0, ops = 0;
+    int64_t copies = 0, per_pass = 0, ops = 0, span = 0;
     std::vector<Block> inner;
     int64_t skipped() const;        // the detectors that the walk left out here, those of the inner blocks included
 };
@@ -234,6 +235,12 @@ inline int64_t Block::skipped() const { return copies * per_pass + skipped_by(in
 // The walk numbers detectors in 32 bits, downwards from here, and leaves out those of the rounds that it skips. Targets from
 // here on are observables.
 inline constexpr uint32_t kObservableTargets = uint32_t{1} << 30;
+
+// The parts of a state that two passes have to share. A test leaves one out, to see that the walk needs it.
+enum StatePart : uint32_t {
+    kMapDetectors = 1, kMapObservables = 2, kMapCoefficients = 4,
+    kRecordPlaces = 8, kRecordTargets = 16, kRecordCoefficients = 32,
+};
 
 // Loops of fewer rounds are walked round by round.
 inline constexpr int64_t kFewestRounds = 8;
@@ -265,6 +272,7 @@ public:
     std::vector<int32_t> det_slots, obs_slots;      // the params slot of each detector and observable, -1 without one; reversed
     std::vector<Block> blocks;                      // in the order of the walk, none inside another of this list
     bool fold = true;                               // false walks every round
+    uint32_t uncompared = 0;                        // StatePart values that `state` leaves out; 0 outside of tests
     // What the search for alike rounds has read, and what the walk has done.
     std::pair<int64_t, int64_t> search_cost() const { return {compared_, steps_}; }
     // Asked now and then by the walk and `write`, which stop when it says yes. A walk that was stopped has `stopped` set.
@@ -513,7 +521,8 @@ private:
         const auto front = static_cast<uint32_t>(detectors_);
         size_t at = 0;
         bool equal = true;
-        const auto put = [&](uint32_t value) {
+        const auto put = [&](uint32_t value, uint32_t part = 0) {
+            if (uncompared & part) value = 0;
             if (!same)
                 out.push_back(value);
             else if (equal && (at >= out.size() || out[at] != value))
@@ -530,8 +539,8 @@ private:
             if (!equal) return false;
             compared_ += static_cast<int64_t>(sets_.size(r));
             sets_.each(r, [&](uint32_t target, uint32_t value) {
-                put(relative(target));
-                put(value);
+                put(relative(target), target < boundary ? kMapDetectors : kMapObservables);
+                put(value, kMapCoefficients);
             });
         }
         int64_t left = pending_;
@@ -546,11 +555,11 @@ private:
                 entries.emplace_back(relative(pool_[static_cast<size_t>(e)].target), pool_[static_cast<size_t>(e)].coefficient);
             compared_ += static_cast<int64_t>(entries.size());
             std::sort(entries.begin(), entries.end());
-            put(static_cast<uint32_t>(back));
+            put(static_cast<uint32_t>(back), kRecordPlaces);
             put(static_cast<uint32_t>(entries.size()));
             for (const auto& [target, coefficient] : entries) {
-                put(target);
-                put(coefficient);
+                put(target, kRecordTargets);
+                put(coefficient, kRecordCoefficients);
             }
         }
         return equal && (!same || at == out.size());
@@ -610,6 +619,23 @@ private:
         return true;
     }
 
+    // One more than the distance from here to the farthest detector that the state names, or 0 where it names none.
+    int64_t farthest() const {
+        int64_t out = 0;
+        const auto see = [&](uint32_t target) {
+            if (target < kObservableTargets) out = std::max(out, static_cast<int64_t>(target) - detectors_ + 1);
+        };
+        for (const Reached& r : sets_.maps) sets_.each(r, [&](uint32_t target, uint32_t) { see(target); });
+        int64_t left = pending_;
+        for (int64_t back = 1; left > 0; ++back) {
+            int32_t e = head_[static_cast<size_t>(measured_ - back) & (head_.size() - 1)];
+            if (e < 0) continue;
+            --left;
+            for (; e >= 0; e = pool_[static_cast<size_t>(e)].next) see(pool_[static_cast<size_t>(e)].target);
+        }
+        return out;
+    }
+
     // The rounds since `from` come `times` more.
     bool skip(const Mark& from, int64_t times) {
         const int64_t walked_detectors = from.detectors - detectors_, records = from.measured - measured_, operations = from.ir - ir_;
@@ -625,6 +651,7 @@ private:
         blocks.resize(from.block);
         block.per_pass = walked_detectors + skipped_by(block.inner);
         if (block.per_pass && times > (kMostCounted - 1) / block.per_pass) return false;
+        if (block.per_pass) block.span = (farthest() + block.per_pass - 1) / block.per_pass;
         if (block.first != block.end || block.det_first != block.det_end) blocks.push_back(std::move(block));
 
         // The records that wait move back with the rounds, and their detectors with them.

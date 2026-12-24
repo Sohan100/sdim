@@ -436,10 +436,11 @@ void bind_circuit_core(nb::module_& m) {
             return out;
         })
         .def("error_walk", [](const Handle& h, nb::list objects, nb::handle resolve, nb::list table_rows, DemInt64 probe_count,
-                              DemInt64 probe_qudit, DemInt64 probe_kind, bool fold) -> nb::object {
+                              DemInt64 probe_qudit, DemInt64 probe_kind, bool fold,
+                              uint32_t uncompared) -> nb::object {
             const std::shared_ptr<CircuitCore> held = h.core;
             if (held->in_loop()) return nb::none();
-            return core_error_walk(held, objects, resolve, table_rows, probe_count, probe_qudit, probe_kind, fold);
+            return core_error_walk(held, objects, resolve, table_rows, probe_count, probe_qudit, probe_kind, fold, uncompared);
         });
     bind_core_errors(m);
 }

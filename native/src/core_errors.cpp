@@ -82,6 +82,13 @@ nb::tuple block_tuple(const std::vector<Block>& blocks) {
     return nb::tuple(out);
 }
 
+// Block::span of each block, in the order of the circuit.
+nb::tuple span_tuple(const std::vector<Block>& blocks) {
+    nb::list out;
+    for (auto block = blocks.rbegin(); block != blocks.rend(); ++block) out.append(block->span);
+    return nb::tuple(out);
+}
+
 }  // namespace
 
 namespace {
@@ -164,12 +171,14 @@ struct CoreErrorWalk {
 };
 
 nb::object core_error_walk(std::shared_ptr<const CircuitCore> core, nb::list objects, nb::handle resolve, nb::list table_rows,
-                           DemInt64 probe_count, DemInt64 probe_qudit, DemInt64 probe_kind, bool fold) {
+                           DemInt64 probe_count, DemInt64 probe_qudit, DemInt64 probe_kind, bool fold,
+                          uint32_t uncompared) {
     const size_t codes = probe_count.shape(0);
     if (codes < 4 || probe_qudit.shape(0) != 4 * codes || probe_kind.shape(0) != 4 * codes) return nb::none();
     auto held = std::make_unique<CoreErrorWalk>(std::move(core));
     Walk& walk = held->walk;
     walk.fold = fold;
+    walk.uncompared = uncompared;
     walk.probe_count.assign(probe_count.data(), probe_count.data() + codes);
     walk.probe_qudit.assign(probe_qudit.data(), probe_qudit.data() + 4 * codes);
     walk.probe_kind.assign(probe_kind.data(), probe_kind.data() + 4 * codes);
@@ -202,6 +211,7 @@ void bind_core_errors(nb::module_& m) {
         .def("sections", &CoreErrorWalk::sections)
         .def("walked", [](const CoreErrorWalk& self) { return self.walk.gates.codes.size(); })
         .def("blocks", [](const CoreErrorWalk& self) { return block_tuple(self.walk.blocks); })
+        .def("spans", [](const CoreErrorWalk& self) { return span_tuple(self.walk.blocks); })
         .def("nbytes", [](const CoreErrorWalk& self) { return self.walk.bytes(); })
         .def("search_cost", [](const CoreErrorWalk& self) {
             const auto [compared, steps] = self.walk.search_cost();

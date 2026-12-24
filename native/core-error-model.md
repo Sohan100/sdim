@@ -61,6 +61,108 @@ passes can't be told apart or are too large to write.
 `with_passes(block, k)` is the written-out walk with another number of passes of one block, lines in the order of
 `from_circuit`.
 
+## Why the passes of a block give the same lines
+
+A folded model stands on one claim: every pass of a block gives the lines of the pass that was walked, its detectors moved.
+This section argues it. A pass here is one pass of a block, `since` rounds of the loop, where `since` is what the cycle
+search found.
+
+### 1. What the walk holds when it enters a pass
+
+The walk goes backwards, so it enters a pass at its end in the circuit, holding what the rows behind have left:
+
+1. For each qudit, the set for an X and the set for a Z. A set is a list of targets, each with a coefficient mod q. A target
+   is a detector or an observable.
+2. The records that wait: those that a detector or observable behind names and that the walk hasn't reached. For each, how
+   many records back from here it lies, and the targets and coefficients that name it.
+3. Counters: the next detector number, the number of records in front, the number of operations in front.
+
+Call (1) and (2) the state. The sets of the noise gates behind are output. No row reads them.
+
+### 2. When two states are equal
+
+Let `front` be the last detector number given out. Two states are equal when, for every qudit, both sets have the same size,
+the same detector targets counted from `front`, the same observable targets as they are, and the same coefficients, and the
+waiting records lie the same numbers of records back and have the same targets (detectors counted from `front`) and
+coefficients. The entries of a record are compared sorted and not summed, so two states that mean the same can read as
+different. Then the rounds are walked, which is slow and not wrong.
+
+There is no gauge choice to compare. The walk makes none. What is random without noise has to reach no detector: a
+measurement in Z needs an empty X set, one in X an empty Z set, a reset an empty Z set, and at the start of the circuit
+every Z set is empty. Each of these reads the state alone, so it comes out the same for equal states.
+
+The counters are not compared. A row reads the detector counter only to number its detector, which gives the shift. It reads
+the record counter to turn a lookback into a place, which counted from here is the same, and to refuse a record before the
+circuit, which the walk checks again for every waiting record after a skip. The operation counter goes only into the
+sources of the lines.
+
+Rounds with an observable, or with a detector whose text the object holds no records for, are never compared: an observable
+is a new target each round, and such a text depends on how many records lie in front.
+
+### 3. Why the next pass gives the same lines
+
+What the walk does in the rows of a pass is a function of the state. Its output is the next state, and for each noise gate
+the sets right after it. Adding s to every detector number in the input, the counter included, adds s to every detector
+number in the output and changes nothing else: the sums of sets go by the order of targets, and a shift keeps the order of
+detectors among themselves and below the observables. So when the state after a pass equals the state before it, up to the
+shift, the next pass in front gives the same gates with the same responses, moved by one shift, and again an equal state. By
+induction this holds for every further pass of the same rows.
+
+A pass with blocks inside is such a function too, since an inner fold gives what walking its rounds would give. Whether an
+inner loop is folded can differ from pass to pass, as the search gives up by cost, but the result can't. One point needs
+care. The walk's numbers leave out the rounds that an inner block skipped, so a detector counted from `front` in these
+numbers could differ from the same count in the circuit. It doesn't, because every detector in a state after an inner skip
+moves with the inner passes: one that stayed behind would have changed its distance to `front` from round to round, and the
+inner states would not have been equal.
+
+The circuit with K passes of the block has the same rows behind the block and in front of it, so its walk enters the block
+with the same state and leaves it with the same state up to the shift, for every K >= 1. `with_passes(block, K)` writes out K
+copies of the walked pass between the same rows. It is therefore the model of the circuit with K passes, merged by the same
+code as for `from_circuit`, and at K = count it is the model of the circuit itself.
+
+### 4. Lines across the border of a pass
+
+A line is what `model_columns_of_rows` merges: all rank-1 gate copies with the same targets and coefficients up to a factor,
+anywhere in the circuit, in the order of the circuit. A mechanism of rank 2 or more belongs to one gate copy.
+
+Let s > 0 be the detectors of a pass and `farthest` one more than the largest distance from `front` of a detector in the
+state. `spans[block]`, written w, is `farthest / s` rounded up. A noise gate of pass p (counted in the order of the circuit)
+reaches detectors of passes p to p + w only, a gate in front of the block reaches no further than pass w - 1, and no gate
+reaches a detector that lies in front of it.
+
+Take K >= max(w, 1) and a line with a detector (w is 0 where nothing carries into the next pass). All its gate copies have
+the same detectors, so each lies in front of the lowest one and at most w passes before it.
+
+- Lowest detector in front of the block, or in a pass below w: its gates are in front of the block and in passes below w.
+  They are the same for every such K.
+- Lowest detector in a pass p >= w: its gates are in passes p - w to p. All of these exist and are alike, so it is the line of
+  pass w moved by p - w shifts, bit for bit.
+- Lowest detector behind the block: its gates are behind, or in the last w passes. None is in front of the block, as K >= w.
+  One more pass moves the line by one shift and changes nothing else.
+
+So for every K >= max(w, 1) the model of K + 1 passes is that of K with one more pass of lines, those behind moved along.
+Below w the model is still the model of the circuit with K passes (part 3), but a gate in front of the block and a gate
+behind it can reach the same detectors and share a line, and the law need not hold. A caller that compares the models of K
+and K + 1 and goes on from there has to take K >= max(w, 1).
+
+Two kinds of lines don't follow the law at any K:
+
+- A line with only observables takes a gate from every pass, so its probability changes with K. A decoder can't correct such
+  an error, but it counts towards the logical error rate, so it has to be taken from the model with the real count.
+- A block with s = 0 has no detector of its own. Its gates reach the same targets from every pass, so every one of their
+  lines changes with K. There is nothing to repeat.
+
+`line_sections()` does not rest on this argument. It reads the lines of a few written-out passes and keeps what repeats among
+them. The tests compare it with the written-out model.
+
+### 5. Where the states don't become equal
+
+The rounds are then walked one by one and no block is made, so the model is written out. That is the case for rounds with an
+observable or a text without records, for loops of fewer than 8 rounds, for a state that keeps a detector behind the loop (a
+record that is never reset carries it), and when the search costs far more than the walk. A circuit too large to write out is
+refused at 2^26 set entries or 2^24 steps, and `FoldedErrorModel.from_circuit` gives None. A caller of the folded decoders has
+to take the flat path when there is no block, when s is 0, or when the count is not above w.
+
 ## Left to `from_circuit`
 
 A dimension that isn't prime, T gates, FEEDBACK, heralds, detectors that are not sums of

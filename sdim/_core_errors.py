@@ -101,11 +101,12 @@ class FoldedErrorModel:
         return None if held is None else cls.from_core(held.core, held.objects, fold)
 
     @classmethod
-    def from_core(cls, core, objects=(), fold: bool = True) -> FoldedErrorModel | None:
+    def from_core(cls, core, objects=(), fold: bool = True, uncompared: int = 0) -> FoldedErrorModel | None:
         """
         The folded model of a circuit object with all its loops closed, or None for a circuit that `from_circuit` has to
         read: a dimension that isn't prime, a gate or a noise table that the walk doesn't know, and everything that
-        `from_circuit` raises for. `objects` are `HeldCircuit.objects`. `fold=False` walks every round.
+        `from_circuit` raises for. `objects` are `HeldCircuit.objects`. `fold=False` walks every round. `uncompared`
+        is for tests: the parts of a state (StatePart of error_walk.hpp) that the search for alike rounds leaves out.
         """
         q = core.dimension
         if not _is_prime_dimension(q):
@@ -116,7 +117,7 @@ class FoldedErrorModel:
             return None
         table_rows, tables = read
         walk = core.error_walk(objects, partial(_text_terms, q), table_rows, _PROBE_COUNT, _PROBE_QUDIT_FLAT,
-                               _PROBE_KIND_FLAT, fold)
+                               _PROBE_KIND_FLAT, fold, uncompared)
         return None if walk is None else cls(walk, q, objects, tables)
 
     @property
@@ -128,6 +129,15 @@ class FoldedErrorModel:
     def blocks(self) -> tuple:
         """(passes, detectors in a pass, noise gates in a pass, inner blocks) of each block, in the order of the circuit."""
         return self._walk.blocks()
+
+    @property
+    def spans(self) -> tuple:
+        """
+        For each block, how many passes after its own a noise gate of a pass can reach with its detectors: from this many
+        passes on (and at least one), the model of `with_passes` grows by the same lines with each pass. A block without
+        detectors, whose pass in `blocks` has 0, has lines that don't repeat.
+        """
+        return self._walk.spans()
 
     @property
     def search_cost(self) -> tuple:
@@ -153,7 +163,9 @@ class FoldedErrorModel:
     def with_passes(self, block: int, passes: int) -> DetectorErrorModel | None:
         """
         The model of the circuit with `passes` passes of block `block` of `line_sections`, its lines in the order of
-        `from_circuit`, at a cost that grows with `passes` and not with the block's count. None where it is too large.
+        `from_circuit`, at a cost that grows with `passes` and not with the block's count. None where it is too large. For a
+        block with detectors, from `spans[block]` passes on, one more pass adds one pass of lines and moves those behind (native/core-error-model.md);
+        lines with only observables change their probability with every pass.
         """
         if not 0 <= block < len(self.blocks):
             raise IndexError(f"the model has {len(self.blocks)} blocks, not a block {block}")
