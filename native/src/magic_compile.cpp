@@ -1782,7 +1782,6 @@ nb::object run_sweep(int64_t d, const Stage& store, const In& rec_of_op, const I
     if (d != 2)
         return magic_sweep(gid, qa, qb, a, inv, rec_of_op, rptr, rtgt, rcoef, as_in(v), as_in(po), as_in(pq), as_in(pk),
                            as_in(pd), d, n_qudits, n_targets, stop_probes, stop_target, 1);
-    if (n_targets > 32768 || n_qudits > 4096 || n_ops > 65536 || n_probes > 65536) return nb::none();
     const bool narrow = n_targets <= 256 && n_qudits <= 128 && n_ops <= 4096 && n_probes <= 8192;
     const auto sweep = !narrow ? &qubit_small::sweep<0> : n_targets <= 64 ? &qubit_small::sweep<1> : &qubit_small::sweep<4>;
     return sweep(gid, qa, qb, a, inv, rec_of_op, rptr, rtgt, rcoef, as_in(v), as_in(po), as_in(pq), as_in(pk), as_in(pd),
