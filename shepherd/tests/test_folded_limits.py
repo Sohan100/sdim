@@ -286,6 +286,33 @@ def test_a_dense_spot_does_not_build_the_whole_graph(rate):
     assert short._whole is None and short._levels[-1].passes <= 320
 
 
+def swapping_chains(q, step, ends):
+    """`step` chains, each from a detector to the one `step` passes on, with a boundary at some of the two ends."""
+    def model(k):
+        lines = [ErrorMechanism(0.01, [{0: 1, k: 1}])] * (0 in ends)
+        lines += [ErrorMechanism(0.01, [{t: 1, t + step: q - 1}]) for t in range(k - step)]
+        lines += [ErrorMechanism(0.01, [{k - 1: 1, k: 1}])] * (-1 in ends)
+        return DetectorErrorModel(q, k, 1, lines)
+    return model
+
+
+@pytest.mark.parametrize("name", ("pymatching", "union_find"))
+@pytest.mark.parametrize("ends", ((), (0,), (-1,), (0, -1)))
+@pytest.mark.parametrize("step", (2, 3))
+@pytest.mark.parametrize("q", (2, 3))
+def test_chains_whose_boundary_is_at_another_place_in_the_short_graph(name, q, step, ends):
+    """Which chain ends at the boundary depends on the number of passes, so the short graph can't tell."""
+    model = swapping_chains(q, step, ends)
+    for passes in (59, 60):
+        a, b = np.tril_indices(passes)
+        det = np.zeros((a.size, passes), dtype=np.int64)
+        det[np.arange(a.size), a] = 1
+        det[np.arange(a.size)[a != b], b[a != b]] = q - 1
+        flat = Decoder.create(name).compile_decoder_for_dem(model(passes))
+        short = make(model, passes, length=20, name=name)
+        assert np.array_equal(short.decode_shots(det), flat.decode_shots(det))
+
+
 ONE_REQUEST = """
 import ctypes, os, sys
 import numpy as np
