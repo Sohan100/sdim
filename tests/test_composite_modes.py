@@ -115,7 +115,8 @@ def stopped(work, number: int):
     The KeyboardInterrupt that work() gets at the line or return `number` of sdim or contextlib, with its traceback, or None if
     it ends before. A trace function can raise before the first line of a `finally`, where no signal handler runs, so not there.
     """
-    left, seen = taken_away(_draws.with_chosen_outcomes) | taken_away(_draws.with_private_draws) | taken_away(Program._parted_shots), 0
+    left = taken_away(_draws.with_chosen_outcomes) | taken_away(_draws.with_private_draws) | taken_away(Program._parted_shots)
+    left, seen = left | taken_away(Program._simulate), 0
     places = str(pathlib.Path(sdim.__file__).parent), contextlib.__file__
 
     def trace(frame, event, _):
@@ -178,3 +179,51 @@ def test_a_stopped_call_leaves_no_outcomes_behind(call, monkeypatch):
         kept.append(stopped(lambda: run(p), number))
         assert usual(p) == want, number
     assert len(kept) > 100
+
+
+@pytest.mark.parametrize("shots", [1, 3])
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("q", [2, 3, 6])
+def test_a_stopped_shot_leaves_a_program_with_results_and_a_tableau(q, native, shots, monkeypatch):
+    """After Ctrl+C at any line of a tableau shot the program has a tableau and results, and its next shots are right."""
+    if native and _backend._native() is None:
+        pytest.skip("needs the extension")
+    if not native:
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+    c = Circuit(2, q)
+    for name, where in (("H", (0,)), ("CNOT", (0, 1)), ("N1", (0,)), ("M", (0,)), ("M", (1,))):
+        c.add_gate(name, *where, **({"prob": .5} if name == "N1" else {}))
+
+    def seed(k):
+        random.seed(k)
+        np.random.seed(k)
+
+    calls = {"array": lambda p: p.sample_measurements(shots, method="tableau"), "simulate": lambda p: p.simulate(shots=shots)}
+    for name, call in calls.items():
+        used = Program(c)
+        for _ in range(2):              # a kept runner takes other ways
+            seed(1)
+            call(used)
+        seed(2)
+        want = Program(c).sample_measurements(3, method="tableau").tolist()
+        hits = 0
+        for start in ("new", "read", "unread"):
+            number = 1
+            while True:
+                p = Program(c)
+                seed(3)
+                if start != "new":
+                    call(p)
+                if start == "read":
+                    assert p.stabilizer_tableau is not None and p.measurement_results is not None
+                if stopped(lambda: call(p), number) is None:
+                    break
+                hits += 1
+                at = name, start, number
+                tableau, results = p.stabilizer_tableau, p.measurement_results
+                assert tableau is not None and tableau.num_qudits == 2, at
+                assert results is not None and len(results) in (0, 2), at
+                seed(2)
+                assert p.sample_measurements(3, method="tableau").tolist() == want, at
+                number += 1 + number // 40
+        assert hits > 30

@@ -16,7 +16,7 @@ from .tableau.tableau_gates import (
 )
 from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, _MEASUREMENT_RESULT_CODE
 from .pauli_channel import pauli_table_sampler
-from .tableau._draws import private_draws, with_chosen_outcomes, with_private_draws
+from .tableau._draws import with_chosen_outcomes, with_private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
@@ -5602,8 +5602,7 @@ class Program:
 
     @_measurement_results.setter
     def _measurement_results(self, value):
-        self.__dict__["_reference_records"] = None
-        self.__dict__["_measurement_results"] = value
+        self.__dict__.update(_reference_records=None, _measurement_results=value)       # no signal handler runs between the two
 
     # The tableau of the last tableau shot. A native shot may keep it in private storage (a
     # LazyTableau under "_lazy_tableau", only while there is one; see _run_lazy_shot), made into
@@ -5625,8 +5624,9 @@ class Program:
 
     @_stabilizer_tableau.setter
     def _stabilizer_tableau(self, value):
-        self.__dict__.pop("_lazy_tableau", None)
+        # In this order a stop between the two leaves the earlier tableau.
         self.__dict__["_stabilizer_tableau"] = value
+        self.__dict__.pop("_lazy_tableau", None)
 
     # The initial tableau.  The default one, and the tableau that starts as its copy, are made when
     # one of them is first read (a PendingIdentity under both names until then; see _make_identity).
@@ -5907,13 +5907,12 @@ class Program:
             tableau_options.shots = 1
             tableau_options.show_measurement = False  # every shot is printed at the end
             events = None if building_error_mechanism else self._event_shots(options.shots - 1)
-            self._tableau_noise_enabled = False
             try:
+                self._tableau_noise_enabled = False
                 if events is None:
                     self._simulate_tableau(tableau_options)
                 elif self._pending_reference is not None or options.verbose or options.show_gate:
-                    with private_draws(random.Random(events[1].seed)):
-                        self._simulate_tableau(tableau_options)
+                    with_private_draws(random.Random(events[1].seed), lambda: self._simulate_tableau(tableau_options))
             finally:
                 self._tableau_noise_enabled = True
             
@@ -6430,13 +6429,15 @@ class Program:
             ran = runner.flat_shot(store, initial, self._tableau_noise_enabled, _records_needed_cached)
         if ran is None:
             return None
-        state = self.__dict__
+        lazy, records = ran
         # The results and the tableau of an earlier reference shot that nobody has read are replaced too.
-        state["_pending_reference"] = state["_stabilizer_tableau"] = None
-        state["_lazy_tableau"], records = ran
-        state["_measurement_results"] = None
-        state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)
+        self._keep_shot(lazy, _FlatShotRecords(initial.num_qudits, records))
         return records
+
+    def _keep_shot(self, lazy, records) -> None:
+        """Keeps the tableau and the results of a finished shot, all in one call, so that no signal handler runs in between."""
+        self.__dict__.update(_pending_reference=None, _stabilizer_tableau=None, _measurement_results=None, _lazy_tableau=lazy,
+                             _reference_records=records)
 
     def _parted_shots(self):
         """
@@ -6474,10 +6475,7 @@ class Program:
             if found is not None and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement):
                 records = _sdim_module("_circuit_core").composite_records(found[0], key, found[1])
                 if records is not None:
-                    state = self.__dict__
-                    state["_pending_reference"] = state["_stabilizer_tableau"] = state["_measurement_results"] = None
-                    state["_lazy_tableau"] = _LazyWeyl(n, q, records)
-                    state["_reference_records"] = _FlatShotRecords(n, records)
+                    self._keep_shot(_LazyWeyl(n, q, records), _FlatShotRecords(n, records))
                     return records.row() if array else self._flat_results(records)
             if errors is None:
                 errors = _sdim_module("_composite_shot").errors_of(circuits, n, q) or False
@@ -6541,8 +6539,7 @@ class Program:
             return None
         # From here as _run_tableau's lazy branch, which runs no code of others before the shot, so
         # the generator `bits` came from is the one the shot reads.
-        self._stabilizer_tableau = None
-        self.__dict__["_lazy_tableau"] = lazy
+        self.__dict__.update(_stabilizer_tableau=None, _lazy_tableau=lazy)
         arrays = runner.record_arrays()
         try:
             self._pauli_samplers = {}
@@ -7831,10 +7828,10 @@ class Program:
             if lazy is not None:
                 if (type(self) is Program and self._pending_reference is None
                         and Program.stabilizer_tableau is _PROGRAM_TABLEAU):
-                    self._stabilizer_tableau = None
+                    self.__dict__.update(_stabilizer_tableau=None, _lazy_tableau=lazy)
                 else:
                     self.stabilizer_tableau = None
-                self.__dict__["_lazy_tableau"] = lazy
+                    self.__dict__["_lazy_tableau"] = lazy
                 if array:
                     arrays = runner.record_arrays()
                     try:
