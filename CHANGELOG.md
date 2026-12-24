@@ -1031,15 +1031,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   outcome, and the other records follow from relations between the records and from the noise events.
   The relations come from one run back through the gates, and the rows need no reference shot. Without noise
   at odd q, a first call for one shot from 32 qudits on runs one shot of the tableau, which gives the same row.
-  On one core at q = 2, one shot from a prepared `Program` took 5 us at d = 3 and 16 us at d = 11, where the
-  default stream took 68 us and 204 us. At 65,536 shots a call took from 0.1 times as long as before to
-  as long as before. The first shot of a new circuit took 1.0 ms at d = 11 where the
-  default takes 2.7 ms. A new `Program` of a circuit that was sampled before is slower than with the
-  default stream at that size, 0.7 ms against 0.2 ms, which keeps a cache for the circuit.
-  On large random circuits the first shot takes about as long as with the default. On 1,500 qudits with two
-  rounds of 45,000 random gates and a measurement of all, it took 27 ms at q = 2 and 74 ms at q = 3, where the
-  default takes 30 ms and 82 ms. At odd q the second call is slower there, 318 ms against 68 ms at q = 3, and
-  all later ones are faster.
+  `docs/measurement-records.md` has the times.
   The rows have the exact law of the default stream, and native and numba kernels give the same rows. They
   depend on the circuit, q and the seed only. With the option on, `measurement_results` holds a possible
   shot without noise, and the rows are not shifts from it. `docs/measurement-records.md` has the rules.
