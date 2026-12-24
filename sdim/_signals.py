@@ -10,7 +10,6 @@ code and has to reach the caller, so such a clause starts with
 
 KeyboardInterrupt needs no such line: `except Exception` does not catch it.
 """
-import signal
 
 
 def raised_by_signal_handler(error: BaseException) -> bool:
@@ -18,6 +17,8 @@ def raised_by_signal_handler(error: BaseException) -> bool:
     Whether a handler set with `signal.signal` is among the frames that `error` passed through. A
     handler written in C has no frame and is not seen.
     """
+    import signal       # here, since every start of sdim loads this module
+
     codes = set()
     for number in signal.valid_signals():
         handler = signal.getsignal(number)
