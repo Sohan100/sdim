@@ -5976,15 +5976,17 @@ class Program:
             IndexError: If a gate acts on a qudit outside the program.
         """
         try:
+            rows = None
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
                     and reference == "tableau" and self.__dict__.get("_event_sums") is None
                     and (forward := _frame_forward()) is not None and not _own_shots(self)):
                 with self._lock:
                     rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
-                if rows is not None:
+                if rows:
                     return rows
             with self._lock, _circuit_locks(self.circuits):
-                sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
+                sampler = self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference,
+                                                 rows is not False)
                 return sampler.take(sampler.shots)
         except ObservablePartsError:
             pass
@@ -6468,8 +6470,12 @@ class Program:
         return self._run_with_parts("iter_measurements", shots, chunk_size=chunk_size, dtype=dtype,
                                         bit_packed=bit_packed, reference=reference)
 
-    def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method, reference) -> _ArraySampler:
-        """The _ArraySampler of sample_detectors and iter_detectors with `method` (see _DETECTOR_METHODS)."""
+    def _detector_sampler(self, shots, chunk_size, dtype, bit_packed: bool, method, reference,
+                          forward: bool = True) -> _ArraySampler:
+        """
+        The _ArraySampler of sample_detectors and iter_detectors with `method` (see _DETECTOR_METHODS). forward=False says
+        that this call has already found that sdim._frame_forward refuses the circuits.
+        """
         if not (isinstance(method, str) and method in _DETECTOR_METHODS):
             raise ValueError(f'method must be "frame" or "dem", not {method!r}.')
         if type(reference) is not str or reference != "tableau":
@@ -6477,7 +6483,7 @@ class Program:
         if method == "dem":
             return self._dem_array_sampler(shots, chunk_size, dtype, bit_packed)
         return self._array_sampler(shots, chunk_size, dtype, detectors=True, bit_packed=bit_packed,
-                                   reference=reference)
+                                   reference=reference, forward=forward)
 
     def _dem_array_sampler(self, shots, chunk_size, dtype, bit_packed: bool) -> _ArraySampler:
         """
@@ -6582,7 +6588,7 @@ class Program:
         return cache
 
     def _array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool = False,
-                       reference: str = "tableau") -> _ArraySampler:
+                       reference: str = "tableau", forward: bool = True) -> _ArraySampler:
         if type(reference) is not str or reference != "tableau":
             _check_reference(reference, "frame")
         # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
@@ -6590,18 +6596,20 @@ class Program:
             shots = operator.index(shots)
             if shots < _BEYOND_INT64 or _native_seeded_int64:
                 return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
-                                                 engine=reference)
+                                                 engine=reference, forward=forward)
             # Without an earlier signed specialisation (or with the JIT off), numba can
             # accept an unsigned count and fail later. Let the fallback decide where and how.
             with _backend._without_native():
                 return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
-                                                 _FallbackArraySampler, engine=reference)
+                                                 _FallbackArraySampler, engine=reference, forward=forward)
 
     def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool,
-                             sampler_type=_ArraySampler, engine: str = "tableau") -> _ArraySampler:
+                             sampler_type=_ArraySampler, engine: str = "tableau",
+                             forward: bool = True) -> _ArraySampler:
         """
         Checks the arguments of the array samplers, runs the reference shot and prepares the
         noisy shots, with the random draws of `simulate(shots=shots + 1)` up to its frame run.
+        forward is that of `_detector_sampler`.
         """
         if shots < 0:
             raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
@@ -6613,10 +6621,12 @@ class Program:
         if engine == "tableau" and shots < _BEYOND_INT64 and not _own_shots(self):
             if not detectors:
                 ways.append(lambda: self._event_records(shots, bit_packed))
-            elif (forward := _frame_forward()) is not None:
-                ways.append(lambda: forward.frame_sampler(self, shots, True, bit_packed))
-                ways.append(lambda: self._event_detectors(shots, bit_packed))
-                if self.__dict__.get("_event_sums") is not None and self._kept_sums() is not None:
+            elif (events := _frame_forward()) is not None:
+                if forward:
+                    ways.append(lambda: events.frame_sampler(self, shots, True, bit_packed))
+                if _record_fills() is not None:     # else the records are those that the forward frames left out
+                    ways.append(lambda: self._event_detectors(shots, bit_packed))
+                if forward and self.__dict__.get("_event_sums") is not None and self._kept_sums() is not None:
                     del ways[0]     # it left out these detectors in the call before
         for make in ways:
             sampler = self._forward_sampler(make, chunk_size, dtype, bit_packed)

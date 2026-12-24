@@ -13,7 +13,7 @@ from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
 
 from sdim import Circuit, Program, _backend
-from sdim._frame_forward import plan_of
+from sdim._frame_forward import ForwardShots, plan_of
 from sdim.circuit import _GATE_PARAMS, operations_of
 from sdim.gatedata import GateData
 from sdim.tableau.tableau_prime import ExtendedTableau
@@ -217,25 +217,7 @@ def test_a_changed_array_with_one_number_is_seen(shots):
         assert program.sample_detectors(shots)[0].all()
 
 
-@pytest.mark.parametrize("q", (2, 3))
-@pytest.mark.parametrize("expr", ("1 + rec[-1]", "rec[-1] + 1", "rec[-1] - rec[-2] - 1", "1"))
-def test_a_detector_with_a_constant_keeps_the_other_sampler(q, expr, monkeypatch):
-    circuit = Circuit(2, q)
-    circuit.add_gates("N1", [0, 1], noise_channel="d", prob=0.4)
-    circuit.add_gates("M", [0, 1])
-    circuit.add_gate("DETECTOR", expr=expr)
-
-    def rows(shots):
-        seeded(1)
-        return Program(circuit).sample_detectors(shots)[0], random.getstate()
-
-    on = [rows(shots) for shots in (10, 600)]
-    monkeypatch.delenv("SDIM_FRAME_EVENTS")
-    for (det, state), (other, after) in zip(on, [rows(shots) for shots in (10, 600)]):
-        assert (det == other).all() and state == after
-
-
-@pytest.mark.parametrize("expr", ("rec[0] * rec[1]", "rec[0] ** 2 + rec[-1]", "1 + rec[-1]", "rec[0] - rec[1] + 2", "1"))
+@pytest.mark.parametrize("expr", ("rec[0] * rec[1]", "rec[0] ** 2 + rec[-1]", "1 + rec[0] * rec[1]", "rec[0]) + (rec[1]"))
 def test_other_detectors_keep_the_other_sampler(expr, monkeypatch):
     circuit = Circuit(2, 3)
     circuit.add_gates("N1", [0, 1], noise_channel="d", prob=0.4)
@@ -264,6 +246,81 @@ def test_a_constant_in_a_detector_is_kept(q, name, expr, value, native):
         for shots in (1, 300):
             det, obs = Program(circuit).sample_detectors(shots)
             assert (np.concatenate((det, obs), axis=1) == value % q).all() and det.size + obs.size == shots
+
+
+@pytest.mark.parametrize("q", (2, 3, 7, 127, 65537, 2147483629))
+@pytest.mark.parametrize("native", (True, False))
+def test_a_constant_is_added_to_the_rows(q, native):
+    def circuit(constants):
+        out = Circuit(3, q)
+        for k, own in enumerate(constants):
+            out.add_gates("N1", [0, 1, 2], noise_channel="d", prob=0.3)
+            out.add_gates("M", [0, 1, 2])
+            out.add_gate("LOGICAL_OBSERVABLE" if k % 5 == 4 else "DETECTOR", expr=f"rec[-1] - rec[-3] + {own}" if own else "rec[-1] - rec[-3]")
+        return out
+    # More than 8 columns of each kind, so that packed rows have several bytes.
+    constants = [0, 1, q - 1, q + 1, -1, 0, q, q // 2, 3 * q + 2, 1] * 5
+    is_observable = np.arange(len(constants)) % 5 == 4
+    shifts = [np.array(constants, dtype=object)[own] % q for own in (~is_observable, is_observable)]
+    types = [dtype for dtype in (np.int8, np.uint8, np.int16, np.int32, np.uint32, np.int64, np.uint64) if np.iinfo(dtype).max >= q - 1]
+
+    def rows(constants, *args, **kwargs):
+        seeded(4)
+        program = Program(circuit(constants))
+        parts = program.sample_detectors(*args, **kwargs)
+        return parts, random.getstate()[1], program
+    with contextlib.nullcontext() if native else _backend._without_native():
+        for shots in (1, 300, 3000):
+            plain, state, _ = rows([0] * len(constants), shots)
+            want = [((own.astype(object) + shift) % q).astype(np.int64) for own, shift in zip(plain, shifts)]
+            for dtype in types:
+                parts, own_state, program = rows(constants, shots, dtype=dtype)
+                assert own_state == state and all(own.dtype == dtype and (own == right).all() for own, right in zip(parts, want))
+            # The kept plan, and chunks.
+            for chunk in (None, 77):
+                seeded(4)
+                again = program.sample_detectors(shots, chunk_size=chunk)
+                assert all((own == right).all() for own, right in zip(again, want))
+            if q == 2:
+                parts, _, _ = rows(constants, shots, bit_packed=True)
+                assert all((own == np.packbits(right.astype(np.uint8), axis=1, bitorder="little")).all()
+                           for own, right in zip(parts, want))
+        # The outcomes have no constants.
+        seeded(4)
+        records = Program(circuit(constants)).sample_measurements(50)
+        seeded(4)
+        assert (records == Program(circuit([0] * len(constants))).sample_measurements(50)).all()
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("native", (True, False))
+@pytest.mark.parametrize("as_list", (False, True))
+def test_a_plan_lists_the_detectors_that_are_not_linear(q, native, as_list):
+    def circuit(product):
+        out = Circuit(2, q)
+        out.add_gates("N1", [0, 1], noise_channel="f", prob=0.5)
+        out.add_gates("M", [0, 1])
+        for name, expr in (("DETECTOR", "rec[-1]"), ("DETECTOR", product), ("LOGICAL_OBSERVABLE", "rec[-2] + 1"),
+                           ("LOGICAL_OBSERVABLE", product), ("DETECTOR", "rec[-2]"), ("DETECTOR", product)):
+            out.add_gate(name, expr=expr)
+        if as_list:
+            assert out.operations
+        return out
+    plan = plan_of([circuit("rec[-1] * rec[-2] + 1")], 2, q, use_native=native)
+    assert plan.odd == [(False, 1), (True, 1), (False, 3)] and plan.widths == (4, 2)
+    # The other columns are those of the circuit with an empty sum in the place of the product.
+    other = plan_of([circuit("0")], 2, q, use_native=native)
+    assert other.odd == []
+    rows = []
+    for own in (plan, other):
+        outs = np.zeros((900, 4), np.int64), np.zeros((900, 2), np.int64)
+        source = ForwardShots(own, 3, 900)
+        source.fill(source.next(900), outs, False)
+        rows.append(np.concatenate(outs, axis=1))
+    assert (rows[0] == rows[1]).all() and not rows[0][:, [1, 3, 5]].any() and rows[0][:, [0, 2, 4]].any(axis=0).all()
+    # A record that does not exist is refused, also in a product.
+    for expr in ("rec[-1] * rec[-3]", "rec[-3] + 1"):
+        assert plan_of([circuit(expr)], 2, q, use_native=native) is None
 
 
 def test_what_the_other_sampler_refuses_is_refused_the_same_way(monkeypatch):
@@ -684,6 +741,96 @@ def test_calls_keep_the_plan_of_an_open_circuit(monkeypatch):
         for shots in order[1:]:
             program.sample_detectors(shots)
             assert program.__dict__["_forward_plan"][1] is plan and not made
+    # A constant is read in the first two calls.
+    circuit = changing_circuit(3)
+    circuit.add_gate("DETECTOR", expr="rec[-1] + 1")
+    program = Program(circuit)
+    program.sample_detectors(1)
+    program.sample_detectors(1)
+    made.clear()
+    for shots in (1, 50, 1, 3000):
+        program.sample_detectors(shots)
+    assert not made
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("native", (True, False))
+@pytest.mark.parametrize("as_list", (False, True))
+@pytest.mark.parametrize("shots", (1, 700))
+@pytest.mark.parametrize("other", ("rec[-1] * rec[-1] * 2 + 1", "rec[-1]) + (rec[-1]"))     # listed as odd, and refused
+def test_a_refusal_is_kept(q, native, as_list, shots, other, monkeypatch):
+    """A circuit that is left to the other sampler is read in the first calls only, and again after any change."""
+    read = []
+
+    def left(plan):
+        return plan is None or bool(plan.odd)
+
+    def count(*args, **kwargs):
+        read.append(plan_of(*args, **kwargs))
+        return read[-1]
+    monkeypatch.setattr("sdim._frame_forward.plan_of", count)
+    with contextlib.nullcontext() if native else _backend._without_native():
+        for table in (False, True):
+            circuit = Circuit(2, q)
+            circuit.add_gate("N1", 0, **({"pauli_probs": {"X": 1.0}} if table else {"noise_channel": "f", "prob": 1.0}))
+            circuit.add_gate("M", 0)
+            circuit.add_gate("DETECTOR", expr=other)
+            if as_list:
+                assert circuit.operations
+            program = Program(circuit)
+
+            def rows(program=program):
+                seeded(5)
+                return program.sample_detectors(shots)[0]
+            before = [rows() for _ in range(3)]
+            monkeypatch.setenv("SDIM_FRAME_EVENTS", "0")
+            assert all((own == rows(Program(circuit))).all() for own in before)     # the default stream
+            monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+            assert read and left(read[-1])
+            read.clear()
+            assert (rows() == before[0]).all() and not read
+            # Changed in place, the circuit can be read now, and then again not.
+            params = circuit.operations[2].params
+            for expr, refused in (("rec[-1]", False), (other, True), ("rec[-1]", False)):
+                params["expr"] = expr
+                read.clear()
+                for _ in range(4):
+                    assert (rows() == rows(Program(circuit))).all()
+                assert all(left(plan) == refused for plan in read)
+            if table:
+                assert rows().all()
+                circuit.operations[0].params["pauli_probs"] = {"X": 0.0}
+                assert not rows().any()
+            # A gate added to a refused circuit.
+            params["expr"] = other
+            assert (rows() == rows(Program(circuit))).all()
+            circuit.add_gate("DETECTOR", expr="rec[-1]")
+            for _ in range(3):
+                assert rows().shape == (shots, 2)
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("native", (True, False))
+@pytest.mark.parametrize("as_list", (False, True))
+def test_identity_outside_the_qudits(q, native, as_list):
+    def circuit(qudit):
+        out = Circuit(3, q)
+        out.add_gate("I", qudit)
+        out.add_gate("M", 0)
+        out.add_gate("DETECTOR", expr="rec[-1]")
+        if as_list:
+            assert out.operations
+        return out
+    with contextlib.nullcontext() if native else _backend._without_native():
+        for qudit in (7, 3, -4):
+            for method in ("sample_detectors", "sample_measurements"):
+                program = Program(circuit(qudit))
+                for shots in (2, 700):
+                    with pytest.raises(IndexError, match=f"I acts on qudit {qudit}, but the program has 3 qudits"):
+                        getattr(program, method)(shots)
+        for qudit in (0, 2, -1, -3):
+            assert plan_of([circuit(qudit)], 3, q, use_native=native) is not None
+            assert not Program(circuit(qudit)).sample_detectors(2)[0].any()
 
 
 @pytest.mark.parametrize("method", ("sample_detectors", "sample_measurements"))
