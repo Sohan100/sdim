@@ -28,7 +28,8 @@ def _store(circuit, backend):
     if module is None or not _backend.is_store(store):
         return None, None
     store._packed()
-    return (None, None) if store.odd else (module, store)
+    # An instruction that this circuit shares can have been changed through another one, which the arrays don't show.
+    return (None, None) if store.odd or (store.nodes and store.exposed()) else (module, store)
 
 
 def store_words(circuit, n: int, q: int, backend: str = "auto"):
