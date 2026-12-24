@@ -28,7 +28,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
-from sdim.tableau._draws import outcome_generator
+from sdim.tableau._draws import outcome_chooser, outcome_generator
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
 
 # A generator while measuring: (phase as a Python int mod q, vector [z..., x...] mod the order).
@@ -490,7 +490,13 @@ class WeylTableau(Tableau):
         if self._drop_identities(vectors, phases)[0].shape[1]:
             raise RuntimeError("Echelon form left a non-identity column; the tableau is inconsistent.")
 
-        measurement_value = int(self._generate_measurement_outcome(kappa, eta, d))
+        chooser = outcome_chooser()
+        if chooser is None:
+            measurement_value = int(self._generate_measurement_outcome(kappa, eta, d))
+        else:
+            measurement_value = int(chooser(s, kappa))
+            if not 0 <= measurement_value < d or measurement_value % eta != kappa:
+                raise ValueError(f"{measurement_value} is not an allowed outcome of this measurement.")
         z_q = np.zeros(2 * n, dtype=dtype)
         z_q[q] = 1
         self._set_generators(pivots + [(measurement_value, z_q)])

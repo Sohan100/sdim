@@ -10,12 +10,14 @@
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/string_view.h>
+#include <nanobind/stl/tuple.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <tuple>
 
 namespace nb = nanobind;
 
@@ -365,6 +367,59 @@ nb::object counted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handl
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
+std::vector<CompositePart> parts_of(nb::list parts) {
+    std::vector<CompositePart> made;
+    for (const nb::handle each : parts) {
+        const auto [p, e, own, words] = nb::cast<std::tuple<std::uint32_t, int, U64, I64>>(each);
+        CompositePart part{p, e, 0, 0, words};
+        stream_key_of(own, part.start, part.gamma);
+        made.push_back(part);
+    }
+    return made;
+}
+
+// The shot of composite_shot.cpp without errors. None if the other ways have to run.
+nb::object parted_reference(const Handle& self, nb::list parts, const char* isa_name) {
+    const Isa isa = isa_of(isa_name);
+    CoreRecords out;
+    out.core = self.core;
+    if (out.core->in_loop()) return nb::none();
+    const std::vector<CompositePart> made = parts_of(parts);
+    bool done;
+    {
+        nb::gil_scoped_release unlocked;
+        done = composite_records(isa, made, out);
+    }
+    if (!done) return nb::none();
+    return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
+// The shot of composite_shot.cpp, with the errors that counted_shot has for this seed and `facts`. `parts` are tuples (p, e, seed
+// of the outcomes, words of a fill).
+nb::object parted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handle plan, nb::list parts, const char* isa_name) {
+    const Isa isa = isa_of(isa_name);
+    CoreRecords out;
+    out.core = self.core;
+    if (out.core->in_loop()) return nb::none();
+    const std::vector<CompositePart> made = parts_of(parts);
+    U64 start, gamma;
+    stream_key_of(seed, start, gamma);
+    CoreRuns runs;
+    if (!plan.is_none()) {
+        if (!core_events_of(*out.core, plan, runs, start, gamma, out.errors)) return nb::none();
+    } else if (!core_events(*out.core, runs, facts[0], facts[1], nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), nb::cast<I64>(facts[5]),
+                            start, gamma, out.errors)) {
+        return nb::bool_(false);
+    }
+    bool done;
+    {
+        nb::gil_scoped_release unlocked;
+        done = composite_records(isa, made, out);
+    }
+    if (!done) return nb::none();
+    return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
 nb::object from_text(std::string_view text, I64 q, I64 most) {
     std::shared_ptr<CircuitCore> core = read_core(text, q, most);
     if (!core) return nb::none();
@@ -442,6 +497,8 @@ void bind_circuit_core(nb::module_& m) {
         .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
              nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
         .def("noisy_shot", &noisy_shot)
+        .def("parted_reference", &parted_reference, nb::arg("parts"), nb::arg("isa"))
+        .def("parted_shot", &parted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("parts"), nb::arg("isa"))
         .def("counted_shot", &counted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("isa"))
         .def("read_kinds", [](const Handle& h, nb::handle frame, bool frames, nb::handle kind_of) {
             const std::shared_ptr<CircuitCore> held = h.core;

@@ -47,8 +47,25 @@ public:
     virtual std::uint32_t outcome(std::int64_t record) = 0;
 };
 // The records of the noiseless circuit, those of RESET too, for these random outcomes, and how many operations did not run
-// since their rounds repeat earlier ones. False as in core_shot.
-bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<std::uint32_t>& records, std::int64_t& left_out);
+// since their rounds repeat earlier ones. False as in core_shot. With a prime factor `part` of q the run is mod part, which gives the
+// records mod part if part^2 does not divide q, and P is the one of WeylTableau, |k> to tau^(k^2) |k>.
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<std::uint32_t>& records, std::int64_t& left_out,
+                  std::uint32_t part = 0);
+
+// composite_shot.cpp: a prime power p^e of q, with the stream of its random outcomes. `words` hold the 64 values of a fill, see
+// CounterDraws. With `words` 0 every random outcome is the least one that its part allows.
+struct CompositePart {
+    std::uint32_t p;
+    int e;
+    std::uint64_t start, gamma;
+    std::int64_t words;
+};
+// The shot of out.core with out.errors, from the parts of its q. False for a circuit that the other ways have to take. Needs no GIL.
+bool composite_records(Isa isa, const std::vector<CompositePart>& parts, CoreRecords& out);
+
+// weyl_replay.cpp: (z_block, x_block, phase_vector) of the WeylTableau after this shot from |0...0>, int64. None for a circuit that
+// the other ways have to take. The caller holds the GIL.
+nanobind::object weyl_blocks(const CoreRecords& records);
 
 // frame_forward.cpp: a circuit ready for its detectors and observables. It holds the circuit, and never changes, so threads can
 // share it. rate_of and slow_count are sdim._frame_forward._plain_rate and _slow_count. With `table` it writes the loops out for the

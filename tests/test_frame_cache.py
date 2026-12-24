@@ -16,6 +16,7 @@ import random
 import threading
 import time
 
+import numba
 import numpy as np
 import pytest
 
@@ -384,7 +385,10 @@ def test_an_exception_of_a_signal_handler_leaves_the_making_of_the_model(d, insi
             _calls_like_fresh(program, c, range(9, 13))
     finally:
         signal.signal(signal.SIGINT, before)
-    assert raised == 1 and not armed and program._frame_cache.affine
+    # With the JIT off `build` makes no model and stops before the kernels.
+    jit = not numba.config.DISABLE_JIT
+    assert raised == (jit or not inside) and bool(armed) == (not raised)
+    assert bool(program._frame_cache.affine) == jit
 
 
 @pytest.mark.parametrize("d", (2, 3))

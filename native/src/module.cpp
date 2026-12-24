@@ -67,6 +67,7 @@ void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
 void bind_pauli_store(nb::module_& m);  // pauli_store.cpp
 void bind_pauli_tiles(nb::module_& m);  // pauli_tiles.cpp
 void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
+void bind_prime_power_frame(nb::module_& m);     // prime_power_frame.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
 void bind_feedback_rewrite(nb::module_& m); // feedback_rewrite.cpp
 void bind_tableau_algebra(nb::module_& m);  // tableau_algebra.cpp
@@ -1126,6 +1127,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_pauli_store(m);
     sdim_native::bind_pauli_tiles(m);
     sdim_native::bind_symbol_run(m);
+    sdim_native::bind_prime_power_frame(m);
     sdim_native::bind_symbol_shots(m);
     sdim_native::bind_feedback_rewrite(m);
     sdim_native::bind_tableau_algebra(m);

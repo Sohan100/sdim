@@ -41,6 +41,26 @@ def private_draws(rng: random.Random):
         _local.rng = previous
 
 
+def outcome_chooser():
+    """What `chosen_outcomes` set on this thread, else None."""
+    return getattr(_local, "chooser", None)
+
+
+@contextlib.contextmanager
+def chosen_outcomes(chooser):
+    """
+    Makes the random measurements of a WeylTableau take their outcome from `chooser(s, kappa)` on
+    this thread while the block runs, and draw nothing.  The allowed outcomes are kappa + eta k mod q
+    with eta = q / s and 0 <= kappa < eta.  Deterministic measurements don't ask.
+    """
+    previous = outcome_chooser()
+    _local.chooser = chooser
+    try:
+        yield
+    finally:
+        _local.chooser = previous
+
+
 _STOCK = (random.Random, random.Random.choice, random.Random._randbelow_with_getrandbits, random.Random.getrandbits)
 
 

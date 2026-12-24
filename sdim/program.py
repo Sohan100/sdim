@@ -16,7 +16,7 @@ from .tableau.tableau_gates import (
 )
 from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, _MEASUREMENT_RESULT_CODE
 from .pauli_channel import pauli_table_sampler
-from .tableau._draws import private_draws
+from .tableau._draws import chosen_outcomes, private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
@@ -4523,6 +4523,9 @@ _LAZY_REFERENCE = True
 # _model_is_due), with the same outcomes. False makes the model at once at q = 2, and at q > 2 runs the
 # shot on the tableau until the model is due.
 _REPLAY_REFERENCE = True
+# Whether the frame sampler's reference shot at a composite dimension has fixed outcomes (see Program._composite_frame_shots), and
+# then draws nothing from `random`. It changes the samples of a seed, so it is off.
+_FIXED_REFERENCE = False
 # Whether _fused_reference has sdim._native build the detectors and their linear rows (see _store_detectors).
 _NATIVE_FRAME_DETECTORS = True
 # The first call of a packed frame sampler sets it up in one call of sdim._native (see
@@ -4697,6 +4700,10 @@ class _FrameCache:
         # None until the cache's first use checks it (see draws_hold).
         self.state_after = None
         self.draws_held = None
+        # Whether its outcomes are fixed and nothing was drawn (see Program._composite_frame_shots).
+        self.fixed = False
+        # The native records of that shot, for its results and its tableau. None if it ran on the tableau.
+        self.records = None
         # Its _random_state_key, made when the cache is used (see Program._cached_frame_shots):
         # False until then, True after a first use that left _mt_reader unchecked.
         self.state_key = False
@@ -4802,6 +4809,8 @@ class _FrameCache:
         cache's first use rather than when it is made, so a call that is never followed pays
         nothing for it; a cache that fails is not used.  Every thread gets the same answer.
         """
+        if self.fixed:
+            return _FIXED_REFERENCE
         held = self.draws_held
         if held is None:
             # A generator set to state_before: made without __init__, which would seed it from
@@ -5705,6 +5714,17 @@ class Program:
             if pending.tableau:
                 self._stabilizer_tableau = helper._stabilizer_tableau
             return
+        if (type(pending) is _PendingReference and cache.records is not None
+                and (blocks := cache.records.weyl_blocks()) is not None):
+            if pending.results:
+                groups = [[] for _ in range(cache.size[0])]
+                cache.records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
+                self._measurement_results = groups
+            if pending.tableau:
+                tableau = copy.copy(cache.initial[0])
+                tableau.z_block, tableau.x_block, tableau.phase_vector = blocks
+                self._stabilizer_tableau = tableau
+            return
         # A shot of the phase space engine (sdim._phase_shots.PendingShot) gives the values itself.
         # The flags and the X and Z blocks come from the shot below, with any draws.
         point_shot = None if type(pending) is _PendingReference else pending
@@ -5716,12 +5736,16 @@ class Program:
         helper._stabilizer_tableau = cache.initial[0]
         # The shot draws from a generator of its own in the saved state, so the module's generator
         # is neither read nor set (another thread may be drawing from it).
-        rng = random.Random(0 if point_shot is not None else None)
-        if point_shot is None:
+        fixed = point_shot is None and cache.fixed
+        rng = random.Random(0 if point_shot is not None or fixed else None)
+        if point_shot is None and not fixed:
             rng.setstate(pending.state)
         with _circuit_locks(self.circuits), private_draws(rng):
             helper.circuits = self.circuits if cache.same_circuits(self.circuits) else cache.frozen_circuits()
-            helper._simulate_tableau(SimulationOptions(shots=1))
+            if fixed:
+                helper._run_fixed_reference()
+            else:
+                helper._simulate_tableau(SimulationOptions(shots=1))
         if point_shot is not None:
             point_shot.settle(helper)
         if pending.results:
@@ -6891,6 +6915,8 @@ class Program:
         and random draws are those of a call that keeps nothing.
         """
         size = self._tableau_size()
+        if _FIXED_REFERENCE and type(self) is Program and type(self._shot_initial()) is WeylTableau:
+            return self._composite_frame_shots(shots, size)
         signature = (tuple(map(id, self.circuits)), tuple(map(_operation_count, self.circuits)))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
                          and _open_store(self.circuits[0]) is not None)
@@ -6964,6 +6990,72 @@ class Program:
                 _SHARED_FRAME_CACHE[0] = cache
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
+
+    def _composite_frame_shots(self, shots: int, size) -> tuple:
+        """
+        _frame_shots at a composite dimension, with a reference shot whose random outcomes are the least
+        allowed ones of each prime power of q (sdim._prime_powers.least_outcomes).
+
+        One such shot is enough for all calls.  The outcomes that a measurement allows are kappa + eta k, where
+        eta Z_q is the set of its commutators with the stabilizer group.  The frame of a shot begins with a uniform
+        element of that group and gets one more after each measurement, which moves the outcome uniformly over
+        all allowed values.  So the call draws nothing here, and the cache keeps the outcomes of its first call.
+        """
+        initial, dimension = self.initial_tableau, size[1]
+        records = None
+        _check_simulation(self.circuits)
+        # The default tableau, whose generators are the Z of each qudit.
+        if (len(self.circuits) == 1 and (initial.num_qudits, initial.dimension) == size
+                and not initial.x_block.any() and not initial.phase_vector.any()
+                and np.array_equal(initial.z_block, np.eye(size[0], dtype=initial.z_block.dtype))):
+            records = _sdim_module("_circuit_core").composite_reference(self.circuits[0])
+        if records is None:
+            self._run_fixed_reference()
+            max_rounds = max(map(len, self._measurement_results), default=0)
+        else:
+            qudits, values, _ = records.arrays()
+            max_rounds = int(np.bincount(qudits).max()) if qudits.size else 0
+        ir_array, _, detector_info, noise_model = self._build_ir(self.circuits, shots, sample_noise=False,
+                                                                 num_qudits=size[0])
+        plan = _prepare_frame(ir_array, max_rounds, *size, shots)
+        stream = _FrameStream(plan, noise_model, None)
+        if records is None:
+            results = self._measurement_results
+            values = np.array([results[q][m][0].measurement_value
+                               for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())], dtype=np.int64)
+        elif not np.array_equal(qudits, plan.record_qudit):
+            raise RuntimeError("the reference shot has other records than the frame plan")
+        try:
+            entries, fields, params, copies, plain, store_params = _FrameCache.snapshot_and_kind(self.circuits, True)
+            kept = copy.deepcopy(initial)
+        except Exception:
+            cache = None                # params that cannot be copied
+            if records is not None:
+                self._run_fixed_reference()
+        else:
+            cache = _FrameCache(entries, fields, params, copies, (kept, _compact_tableau(_tableau_arrays(kept))), size,
+                                ir_array, detector_info, noise_model, plan, 0, None, values, plain)
+            cache.store_params = store_params
+            cache.fixed = True
+            cache.stream_noise = stream.noise
+            if records is not None:
+                cache.records = records
+                self._pending_reference = _PendingReference(cache, None, True, True)
+                self._measurement_results = self._stabilizer_tableau = None
+            if len(self.circuits) == 1 and _SHARE_FRAME_CACHES and _open_store(self.circuits[0]) is not None:
+                _SHARED_FRAME_CACHE[0] = cache
+        self._frame_cache = cache
+        return _FrameShots(stream, values), detector_info
+
+    def _run_fixed_reference(self) -> None:
+        """The shot of _composite_frame_shots on the tableau."""
+        noise = self._tableau_noise_enabled
+        self._tableau_noise_enabled = False
+        try:
+            with chosen_outcomes(_sdim_module("_prime_powers").least_outcomes(self._tableau_size()[1])):
+                self._simulate_tableau(SimulationOptions(shots=1))
+        finally:
+            self._tableau_noise_enabled = noise
 
     def _fused_reference(self, shots: int):
         """
@@ -7238,6 +7330,10 @@ class Program:
         the model of the outcomes as a function of the draws (see sdim._reference_affine), which is made
         and checked against the cached shot once the shots that ran are worth it; where there is neither, the shot runs as in _frame_shots.
         """
+        if cache.fixed:
+            self._pending_reference = _PendingReference(cache, None, True, True)
+            self._measurement_results = self._stabilizer_tableau = None
+            return self._cached_stream(cache, shots, cache.reference)
         key = cache.state_key
         if key is False and _MT_READER is None:
             # The cache's first use compares random.getstate() and leaves _mt_reader's check
@@ -7305,6 +7401,11 @@ class Program:
                     [self._measurement_results[q][m][0].measurement_value % dimension
                      for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())],
                     dtype=np.int64)
+        return self._cached_stream(cache, shots, reference)
+
+    @staticmethod
+    def _cached_stream(cache: _FrameCache, shots: int, reference) -> tuple:
+        """What _cached_frame_shots returns, for the outcomes of its reference shot."""
         # dataclasses.replace(cache.plan, shots=shots), without its __init__ call.
         plan = object.__new__(_FramePlan)
         plan.__dict__.update(cache.plan.__dict__)

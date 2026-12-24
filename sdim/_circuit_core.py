@@ -22,6 +22,7 @@ from . import gatedata
 from ._lazy_jit import thread_count
 from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
+from ._prime_powers import part_seeds, prime_powers
 from .gatedata import GateData, _held_params, _is_prime_dimension, _pauli_product, parse_pauli_product
 from .tableau import tableau_runner
 from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
@@ -156,6 +157,33 @@ def counted_records(core, seed: int, objects=()):
         return records
     plan = _plan_of(core, objects, False)
     return None if plan is None else core.counted_shot(seed, facts, plan.native, _backend.native_isa())
+
+
+def composite_records(core, seed: int, objects=()):
+    """
+    `counted_records` at any q, by the prime powers of q (sdim._prime_powers).  The errors are those of shot 0 of the forward
+    frame sampler, drawn once mod q.  Each part has a stream of random outcomes of its own.  `P` is that of WeylTableau, so at an
+    odd prime q these are not the records of `counted_records` for a circuit with a P.
+    """
+    q = core.dimension
+    parts = [(p, e, own, _facts(p ** e, "auto")[2][4]) for (p, e), own in zip(prime_powers(q), part_seeds(q, seed))]
+    facts = _facts(q, "auto")[2]
+    records = core.parted_shot(seed, facts, None, parts, _backend.native_isa())
+    if records is not False:
+        return records
+    plan = _plan_of(core, objects, False)
+    return None if plan is None else core.parted_shot(seed, facts, plan.native, parts, _backend.native_isa())
+
+
+def composite_reference(circuit):
+    """
+    The records of a shot without noise whose random outcomes are those of sdim._prime_powers.least_outcomes, from |0...0>.
+    None if the tableau has to run it.
+    """
+    if _backend._native() is None or (held := held_of(circuit)) is None:
+        return None
+    parts = [(p, e, 0, 0) for p, e in prime_powers(circuit.dimension)]
+    return held.core.parted_reference(parts, _backend.native_isa())
 
 
 def _plan_of(core, objects, frames: bool):
