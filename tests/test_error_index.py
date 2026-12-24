@@ -1,5 +1,10 @@
 """`explain_errors` on the circuit object against the way through Python, which a build without the extension takes."""
 
+import signal
+import subprocess
+import sys
+
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import numpy as np
@@ -188,3 +193,118 @@ def test_equals_python(q, make):
 def test_composite_dimension_raises():
     with pytest.raises(ValueError, match="prime dimension"):
         explain_errors(flat_circuit(np.random.default_rng(1), 4))
+
+
+def _all_ways(circuit, taken):
+    _same(circuit, None, taken)
+    _same(circuit, None, taken, one_location=True)
+
+
+class _Own(Circuit):
+    pass
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_circuits_that_were_made_in_other_ways(q):
+    rng = np.random.default_rng([q, 9])
+    taken = [0, 0]
+    for _ in range(12):
+        circuit = looped_circuit(rng, q)
+        own = _Own(circuit.num_qudits, q)
+        own += circuit
+        _all_ways(own, taken)
+        # The list of instructions was handed out, and code changes one that a loop shares.
+        operations = circuit.operations
+        _all_ways(circuit, taken)
+        for op in operations:
+            if op.name == "N1" and (op.params or {}).get("prob"):
+                op.params["prob"] = 0.125
+                break
+        _all_ways(circuit, taken)
+        # Joined after both were read, so that the numbers of the second part move.
+        first, second = looped_circuit(rng, q), looped_circuit(rng, q)
+        n = max(first.num_qudits, second.num_qudits)
+        joined = Circuit(n, q)
+        joined += first
+        explain_errors(joined)
+        joined += second
+        _all_ways(joined, taken)
+        joined.add_gate("TICK")
+        _noise(rng, joined)
+        joined.add_gate("M", list(range(n)))
+        joined.add_gate("DETECTOR", expr="rec[-1]")
+        _all_ways(joined, taken)
+    assert taken[1]
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_coordinates(q):
+    rng = np.random.default_rng([q, 10])
+    taken = [0, 0]
+    for _ in range(12):
+        circuit = looped_circuit(rng, q)
+        count = DetectorErrorModel.from_circuit(circuit).num_detectors
+        info = SimpleNamespace(qubit_coords={k: (float(k), 0.5) for k in range(circuit.num_qudits) if k != 1},
+                               detector_coords=[(float(k), 1.0) if k % 3 else () for k in range(count)])
+        _same(circuit, None, taken, info=info)
+    assert not taken[0]
+
+
+def test_reading_in_parts():
+    found = explain_errors(looped_circuit(np.random.default_rng(3), 3, rounds=40))
+    want = list(found)
+    assert len(want) > 40 and found == want
+    assert found[-1] == want[-1] and found[3:30] == want[3:30] and found[::-7] == want[::-7]
+    assert found[5] is found[5] and found[5] is want[5]
+    with pytest.raises(IndexError):
+        found[len(want)]
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_threads(q):
+    circuit = looped_circuit(np.random.default_rng([q, 11]), q, rounds=60)
+    want = _explain(circuit, q, None, False, None)
+    shared = explain_errors(circuit)
+    with ThreadPoolExecutor(6) as pool:
+        fresh = pool.map(lambda _: list(explain_errors(circuit)), range(12))
+        read = list(pool.map(lambda _: list(shared), range(12)))
+        assert all(errors == want for errors in fresh)
+    assert all(errors == want for errors in read)
+    # Threads that read the same error get the same object.
+    assert all(a is b for errors in read for a, b in zip(errors, read[0]))
+
+
+_INTERRUPTED = """
+import signal
+from types import SimpleNamespace
+from sdim import Circuit
+from sdim._explain import explain_errors
+
+class Interrupted(Exception):
+    pass
+
+def handler(signum, frame):
+    raise Interrupted
+
+body = Circuit(1, 3)
+body.add_gate("N1", 0, prob=0.01, noise_channel="f")
+circuit = body * 1000
+circuit.add_gate("M", 0)
+circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+errors = [SimpleNamespace(detectors={}, observables={0: 1})] * 100000
+signal.signal(signal.SIGALRM, handler)
+signal.setitimer(signal.ITIMER_REAL, 0.4)
+try:
+    explain_errors(circuit, errors)
+    print("finished")
+except Interrupted:
+    print("interrupted")
+signal.setitimer(signal.ITIMER_REAL, 0)
+assert len(explain_errors(circuit, errors[:1])[0].locations) == 1000
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
+def test_a_signal_ends_the_search():
+    done = subprocess.run([sys.executable, "-P", "-c", _INTERRUPTED], capture_output=True, text=True, timeout=300)
+    assert (done.returncode, done.stdout.strip()) == (0, "interrupted"), done.stderr

@@ -300,9 +300,10 @@ def explain_errors(circuit: Circuit, errors=None, *, one_location: bool = False,
             `return_info=True` gives them.
 
     Returns:
-        Sequence[ExplainedError]: One per error, in order, made when it is first read.  A location causes the error when some fault
-            of the gate adds exactly its values; for a gate with a table, a nonzero multiple also
-            counts.  An error that no single gate causes has no locations.
+        Sequence[ExplainedError]: One per error, in order.  The extension makes the objects of an error
+            when it is first read.  A location causes the error when some fault of the gate adds
+            exactly its values; for a gate with a table, a nonzero multiple also counts.  An error
+            that no single gate causes has no locations.
     """
     q = int(circuit.dimension)
     if not isprime(q):

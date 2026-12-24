@@ -18,6 +18,7 @@
 #include <memory>
 #include <unordered_map>
 #include <utility>
+#include <string_view>
 #include <vector>
 
 namespace nb = nanobind;
@@ -684,7 +685,10 @@ nb::object explain_objects(const IndexHandle& self, nb::list errors, bool one_lo
     Explained out;
     out.index = self.index;
     const I64 d = static_cast<I64>(out.index->d), base = out.index->boundary;
-    const nb::str detectors("detectors"), observables("observables");
+    const nb::object detectors = nb::steal(PyUnicode_InternFromString("detectors"));
+    check(detectors.is_valid());
+    const nb::object observables = nb::steal(PyUnicode_InternFromString("observables"));
+    check(observables.is_valid());
     const size_t n = errors.size();
     out.ends.reserve(n);
     for (size_t i = 0; i < errors.size(); ++i) {
@@ -716,17 +720,41 @@ nb::object explain_objects(const IndexHandle& self, nb::list errors, bool one_lo
     return finished(std::move(out), one_location, false);
 }
 
+// A 1-d int64 array of NumPy, read through the buffer protocol, which raises an error where nb::ndarray ends the process when
+// there is no memory.
+class Int64Buffer {
+public:
+    explicit Int64Buffer(nb::handle array) {
+        check(PyObject_GetBuffer(array.ptr(), &view_, PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) == 0);
+        const std::string_view format = view_.format ? view_.format : "B";
+        if (view_.ndim != 1 || view_.itemsize != 8 || (format != "l" && format != "q")) {
+            PyBuffer_Release(&view_);
+            throw nb::type_error("an int64 array is needed");
+        }
+    }
+    Int64Buffer(const Int64Buffer&) = delete;
+    Int64Buffer& operator=(const Int64Buffer&) = delete;
+    ~Int64Buffer() { PyBuffer_Release(&view_); }
+
+    const I64* data() const { return static_cast<const I64*>(view_.buf); }
+    size_t size() const { return static_cast<size_t>(view_.shape[0]); }
+
+private:
+    Py_buffer view_{};
+};
+
 // Explains the generators of a ModelStore, which isn't empty ones. With `distinct` each effect once.
-nb::object explain_generators(const IndexHandle& self, DemInt64 offset, DemInt64 target, DemInt64 value, bool one_location,
+nb::object explain_generators(const IndexHandle& self, nb::handle offsets, nb::handle targets, nb::handle values, bool one_location,
                               bool distinct) {
+    const Int64Buffer offset(offsets), target(targets), value(values);
     Explained out;
     out.index = self.index;
     const I64 d = static_cast<I64>(out.index->d);
-    const size_t n = offset.shape(0);
-    if (!n || target.shape(0) != value.shape(0)) return nb::none();
+    const size_t n = offset.size();
+    if (!n || target.size() != value.size()) return nb::none();
     for (size_t g = 0; g + 1 < n; ++g) {
         const I64 from = offset.data()[g], end = offset.data()[g + 1];
-        if (from < 0 || end < from || end > static_cast<I64>(target.shape(0))) return nb::none();
+        if (from < 0 || end < from || end > static_cast<I64>(target.size())) return nb::none();
         if (from == end) continue;
         for (I64 e = from; e < end; ++e) read_entry(out, target.data()[e], value.data()[e], d);
         out.ends.push_back(out.targets.size());
@@ -766,25 +794,25 @@ public:
     // The classes are ExplainedError, FaultLocation and Pauli.
     ObjectMaker(nb::object owner, const Explained& explained, nb::handle error, nb::handle location, nb::handle pauli,
                 nb::handle class_names)
-        : owner_(std::move(owner)), explained_(explained), index_(*explained.index), solver_(index_), types_(nb::make_tuple(error, location, pauli, class_names)),
+        : owner_(std::move(owner)), explained_(explained), index_(*explained.index), solver_(index_), types_(tuple_of({error.ptr(), location.ptr(), pauli.ptr(), class_names.ptr()})),
           error_(error, {"detectors", "observables", "locations", "detector_coordinates"}),
           location_(location, {"instruction", "tick", "source", "qudits", "pauli", "invisible", "record", "probability",
                                "record_value", "qudit_coordinates"}),
           pauli_(pauli, {"dimension", "factors", "phase"}), class_names_(class_names),
           nothing_(made(PyTuple_New(0))), dimension_(number(static_cast<I64>(index_.d))), zero_(number(0)) {
-        no_coordinates_[0] = plain(nb::make_tuple(nothing_));
-        no_coordinates_[1] = plain(nb::make_tuple(nothing_, nothing_));
+        no_coordinates_[0] = plain(tuple_of({nothing_.ptr()}));
+        no_coordinates_[1] = plain(tuple_of({nothing_.ptr(), nothing_.ptr()}));
         if (index_.d == 2)
-            for (U32 i = 0; i < 4; ++i) pair_[i] = plain(nb::make_tuple(i & 1, i >> 1));
+            for (U32 i = 0; i < 4; ++i) pair_[i] = numbers(i & 1, i >> 1);
     }
 
     // The objects of the errors first .. end - 1.
     nb::list objects(size_t first, size_t end) {
         if (end > explained_.ends.size() || first > end) throw nb::index_error();
         if (known_.size() > size_t{1} << 16) known_.clear();
-        nb::list out;
-        for (size_t i = first; i < end; ++i) out.append(error(i));
-        return out;
+        const nb::object out = made(PyList_New(0));
+        for (size_t i = first; i < end; ++i) check(PyList_Append(out.ptr(), error(i).ptr()) == 0);
+        return nb::borrow<nb::list>(out);
     }
 
 private:
@@ -827,6 +855,18 @@ private:
         return tuple;
     }
 
+    static nb::object tuple_of(std::initializer_list<PyObject*> items) {
+        const nb::object out = made(PyTuple_New(static_cast<Py_ssize_t>(items.size())));
+        Py_ssize_t at = 0;
+        for (PyObject* item : items) PyTuple_SET_ITEM(out.ptr(), at++, Py_NewRef(item));
+        return out;
+    }
+
+    static nb::object numbers(U32 a, U32 b) {
+        const nb::object first = number(a), second = number(b);
+        return plain(tuple_of({first.ptr(), second.ptr()}));
+    }
+
     static nb::object number(I64 value) { return made(PyLong_FromLongLong(value)); }
 
     nb::object pauli(const Gate& gate, const nb::object& qudits, const Powers& powers) const {
@@ -836,7 +876,7 @@ private:
             const size_t k = turned ? 1 - i : i;
             const U32 x = powers[2 * k], z = powers[2 * k + 1];
             if (!x && !z) continue;
-            const nb::object pair = index_.d == 2 ? pair_[x | z << 1] : plain(nb::make_tuple(x, z));
+            const nb::object pair = index_.d == 2 ? pair_[x | z << 1] : numbers(x, z);
             check(PyDict_SetItem(factors.ptr(), PyTuple_GET_ITEM(qudits.ptr(), static_cast<Py_ssize_t>(k)), pair.ptr()) == 0);
         }
         return pauli_.make(nothing_.ptr(), {dimension_.ptr(), factors.ptr(), zero_.ptr()});
@@ -845,7 +885,7 @@ private:
     // sdim.dem._noise_source.
     nb::object source(const Gate& gate, I64 at) const {
         const auto number = static_cast<long long>(at);
-        const nb::object key = nb::borrow(nb::list(class_names_)[static_cast<size_t>(gate.code)]);
+        const nb::object key = nb::borrow(nb::borrow<nb::list>(class_names_)[static_cast<size_t>(gate.code)]);
         if (!key.is_none())
             return made(gate.q1 >= 0 ? PyUnicode_FromFormat("N2[%U]@%lld:q%d,q%d", key.ptr(), number, gate.q0, gate.q1)
                                      : PyUnicode_FromFormat("N1[%U]@%lld:q%d", key.ptr(), number, gate.q0));
@@ -855,19 +895,24 @@ private:
     }
 
     Known& known(const Gate& gate, I64 number_of) {
-        const auto [found, fresh] = known_.try_emplace(number_of);
-        Known& out = found->second;
-        if (!fresh) return out;
+        if (const auto found = known_.find(number_of); found != known_.end()) return found->second;
+        Known out;      // kept only when all of it is made
         out.place = index_.places.at(number_of);
         out.instruction = number(out.place.instruction);
         out.tick = number(out.place.tick);
         out.source = source(gate, number_of);
-        out.qudits = plain(gate.q1 >= 0 ? nb::make_tuple(gate.q0, gate.q1) : nb::make_tuple(gate.q0));
-        out.probability = nb::float_(gate.p);
-        nb::list invisible;
-        for (const Powers& powers : solver_.invisible(gate)) invisible.append(pauli(gate, out.qudits, powers));
-        out.invisible = nb::tuple(invisible);
-        return out;
+        if (gate.q1 >= 0) {
+            out.qudits = numbers(static_cast<U32>(gate.q0), static_cast<U32>(gate.q1));
+        } else {
+            const nb::object only = number(gate.q0);
+            out.qudits = plain(tuple_of({only.ptr()}));
+        }
+        out.probability = made(PyFloat_FromDouble(gate.p));
+        const nb::object invisible = made(PyList_New(0));
+        for (const Powers& powers : solver_.invisible(gate))
+            check(PyList_Append(invisible.ptr(), pauli(gate, out.qudits, powers).ptr()) == 0);
+        out.invisible = made(PyList_AsTuple(invisible.ptr()));
+        return known_.emplace(number_of, std::move(out)).first->second;
     }
 
     nb::object location(const Location& found) {
