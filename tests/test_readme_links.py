@@ -2,6 +2,7 @@
 The READMEs that PyPI shows (README.md for sdim, shepherd/README.md for shepherd) link only with
 absolute URLs, since PyPI resolves neither relative links nor links to a heading of the page.
 A link into this repository on GitHub names a file that exists, and a heading that it has.
+The relative links of the other pages do too.
 """
 
 from __future__ import annotations
@@ -50,6 +51,26 @@ def test_pypi_readme_links_are_absolute_and_resolve(readme):
         match = re.fullmatch(r"/(?:blob|tree)/main/(.+)", target)
         path = ROOT / unquote(match.group(1)) if match else ROOT / "README.md"
         assert target in ("", "/") or match, link
+        assert path.exists(), link
+        if anchor:
+            assert path.suffix == ".md" and unquote(anchor) in _anchors(path), link
+
+
+PAGES = sorted(p.relative_to(ROOT).as_posix() for pattern in ("docs/**/*.md", "native/*.md",
+               "sdim/**/*.md", "benchmarks/**/README.md") for p in ROOT.glob(pattern))
+
+
+@pytest.mark.parametrize("page", PAGES + READMES)
+def test_relative_links_resolve(page):
+    """A relative link names a file of the repository, and a heading that the file has."""
+    text = (ROOT / page).read_text(encoding="utf-8")
+    # A formula such as `[x](1 - y)` is not a link.
+    text = re.sub(r"```.*?```|``.*?``|`[^`\n]*`|\$\$.*?\$\$|\$[^$\n]*\$", "", text, flags=re.S)
+    for link in _links(text):
+        if re.match(r"(https?|mailto):", link):
+            continue
+        target, _, anchor = link.partition("#")
+        path = (ROOT / page).parent / unquote(target) if target else ROOT / page
         assert path.exists(), link
         if anchor:
             assert path.suffix == ".md" and unquote(anchor) in _anchors(path), link
