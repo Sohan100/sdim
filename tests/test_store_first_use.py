@@ -67,7 +67,7 @@ CALLS = {
     "store_length": "", "store_arrays": "", "store_tuples": "0, 0", "store_params_list": "0", "store_params": "0",
     "store_instructions": "object, 0, 0", "store_unfold": "0, 0", "store_slice": "store, 0, 0", "store_again": "store, 0",
     "store_put_calls": "store, None", "store_cut": "0, 0", "store_open_loop": "1", "store_close_loop": "",
-    "store_append": "()",
+    "store_append": "()", "symbol_values_of_store": "1, 2, True, 'scalar', 0, 0, 1",
 }
 
 
