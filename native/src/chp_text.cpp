@@ -1,10 +1,12 @@
 // The loops of sdim.circuit_io's write_circuit and read_circuit over the lines of a .chp file.
 //
-// The writer goes over the rows of a circuit's store, without making its instructions; the parameters of a
-// row are formatted by Python. The reader keeps the lines that are plain enough to need no judgement as
+// The writer goes over the rows of a circuit's store, without making its instructions, and once over the body of
+// a loop. Python makes the lines of the gates that are written in another way than the rest, and formats the
+// parameters that are not plain numbers or text. The reader keeps the lines that are plain enough to need no judgement as
 // records and appends them as add_gate's C++ path does. Every other line, every parameter value, every check
 // and every error message stay in Python.
 #include "chp_text.hpp"
+#include "circuit_text.hpp"
 #include "circuit_store.hpp"
 #include "compile.hpp"
 
@@ -39,66 +41,261 @@ void append_int(std::string& out, std::int64_t value) {
     out.append(digits, end);
 }
 
-// The gate lines of a store, as write_circuit writes them, or None when one of them takes the general
-// loop: a loop row, or a gate whose line is made from its parameters. suffix(row) gives the parameters
-// of a row as the text after its qudits.
-nb::object write_chp(nb::handle store, nb::handle suffix) {
-    check_store(store);
-    StoreView view;
-    if (!view.read(store.ptr())) throw nb::python_error();
-    std::string out;
-    std::string name;
-    std::int32_t named = -1;
-    for (std::int64_t b = 0; b < view.count; ++b) {
-        const StoreRow row = view.rows[b];
-        if (row.gate < 0 || (row.kind & kOddRow) || row.head < 0 || row.head >= PyList_GET_SIZE(view.heads))
-            return nb::none();
-        if (row.head != named) {
-            PyObject* head = PyList_GET_ITEM(view.heads, row.head);     // (.., .., gate table's name, gate name, ..)
-            // _magic_gate_words makes the lines of these gates.
-            for (const char* special : {"CCZ", "TPP", "TPP_INV", "SPP", "SPP_INV", "FEEDBACK", "OUTPUT_QUBITS",
-                                        "DECISION"})
-                if (PyUnicode_CompareWithASCIIString(PyTuple_GET_ITEM(head, 2), special) == 0) return nb::none();
-            nb::object upper = take(PyObject_CallMethod(PyTuple_GET_ITEM(head, 3), "upper", nullptr));
-            Py_ssize_t size = 0;
-            const char* data = PyUnicode_AsUTF8AndSize(upper.ptr(), &size);
-            if (data == nullptr) throw nb::python_error();
-            name.assign(data, static_cast<std::size_t>(size));
-            named = row.head;
-        }
-        const std::int64_t from = view.start(b);
-        nb::object params;
-        std::string_view tail;
-        if (row.param != kNoParams) {
-            params = take(PyObject_CallFunction(suffix.ptr(), "L", static_cast<long long>(b)));
-            Py_ssize_t size = 0;
-            const char* data = PyUnicode_AsUTF8AndSize(params.ptr(), &size);
-            if (data == nullptr) {
-                PyErr_Clear();
-                return nb::none();
-            }
-            tail = {data, static_cast<std::size_t>(size)};
-            // Python code ran: read the store again.
-            if (!view.read(store.ptr())) throw nb::python_error();
-            if (b >= view.count) throw nb::value_error("the store changed");
-        }
-        for (std::int64_t i = from; i < row.end; ++i) {
-            out += name;
-            if (row.kind & kHasTargets) {
-                out += ' ';
-                if (row.kind & kHasQudits) append_int(out, view.qudits.at(i));
-                else out += "None";
-                out += ' ';
-                append_int(out, view.targets.at(i));
-            } else if (row.kind & kHasQudits) {
-                out += ' ';
-                append_int(out, view.qudits.at(i));
-            }
-            out += tail;
-            out += '\n';
-        }
+// The UTF-8 of a str. False for one with surrogates, which has none.
+bool utf8_of(PyObject* text, std::string_view& out) {
+    if (!PyUnicode_Check(text)) return false;
+    Py_ssize_t size = 0;
+    const char* data = PyUnicode_AsUTF8AndSize(text, &size);
+    if (data == nullptr) {
+        if (!PyErr_ExceptionMatches(PyExc_UnicodeEncodeError)) throw nb::python_error();
+        PyErr_Clear();
+        return false;
     }
-    return text_of(out);
+    out = {data, static_cast<std::size_t>(size)};
+    return true;
+}
+
+// The gate lines of a store that nobody changes, as write_circuit writes them, with the loops as loops: every
+// round has the same lines. Python code can run in between, and other threads then add to the arrays that the
+// store shares with its circuit, so the view is read again after each call of Python and no buffer is held.
+class ChpLines {
+public:
+    // names: per head the gate name of its lines, or None where Python makes them. lines(row) gives the whole
+    // lines of a row, and param(key, value) one parameter as key=text.
+    ChpLines(nb::handle store, nb::handle names, nb::handle lines, nb::handle param)
+        : store_(store), names_(names), lines_(lines), param_(param) {}
+
+    LoopText text;
+
+    // False where the loop over the instructions has to write the lines, or to raise its error.
+    bool read() {
+        view();
+        if (!PyList_CheckExact(names_.ptr()) || PyList_GET_SIZE(names_.ptr()) != PyList_GET_SIZE(view_.heads)) return false;
+        struct Open { std::int64_t last, times, calls; };
+        std::vector<Open> open;
+        std::int64_t calls = 0, operands = 0;
+        std::int32_t named = -1;
+        std::string name;
+        for (std::int64_t b = 0;; ++b) {
+            while (!open.empty() && b > open.back().last) {
+                const Open loop = open.back();
+                open.pop_back();
+                if (calls && loop.times > kMaxRows / calls) return false;
+                calls = loop.calls + calls * loop.times;
+                text.close_loop();
+            }
+            if (b >= view_.count) break;
+            if (b % 65536 == 65535 && PyErr_CheckSignals()) throw nb::python_error();
+            const StoreRow row = view_.rows[b];
+            const std::int64_t from = view_.start(b);
+            if (row.gate == kLoopGate) {
+                if (row.body < 0 || row.body > view_.count - b - 1 || row.param < 0
+                    || (!open.empty() && b + row.body > open.back().last))
+                    return false;
+                if (row.param == 0) {
+                    b += row.body;
+                    continue;
+                }
+                open.push_back({b + row.body, row.param, calls});
+                calls = 0;
+                text.open_loop(row.param);
+                continue;
+            }
+            operands = row.end - from;
+            if (operands < 0 || row.end > view_.qudits.size() || row.end > view_.targets.size()) return false;
+            calls += operands;
+            if (calls > kMaxRows) return false;
+            const bool odd = row.gate < 0 || (row.kind & kOddRow);
+            if (!odd && (row.head < 0 || row.head >= PyList_GET_SIZE(names_.ptr()))) return false;
+            if (odd || PyList_GET_ITEM(names_.ptr(), row.head) == Py_None) {
+                nb::object made = take(PyObject_CallFunction(lines_.ptr(), "L", static_cast<long long>(b)));
+                std::string_view whole;
+                if (!utf8_of(made.ptr(), whole)) return false;
+                text.pool += whole;
+                view();
+                if (b >= view_.count) throw nb::value_error("the store changed");
+                continue;
+            }
+            if (row.head != named) {
+                std::string_view upper;
+                if (!utf8_of(PyList_GET_ITEM(names_.ptr(), row.head), upper)) return false;
+                name = upper;
+                named = row.head;
+                known_ = nullptr;
+            }
+            if (row.param != kNoParams && !parameters(b, row)) return false;
+            std::string& out = text.pool;
+            const std::string_view tail = row.param == kNoParams ? std::string_view() : *known_;
+            for (std::int64_t i = from; i < row.end; ++i) {
+                out += name;
+                if (row.kind & kHasTargets) {
+                    out += ' ';
+                    if (row.kind & kHasQudits) append_int(out, view_.qudits.at(i));
+                    else out += "None";
+                    out += ' ';
+                    append_int(out, view_.targets.at(i));
+                } else if (row.kind & kHasQudits) {
+                    out += ' ';
+                    append_int(out, view_.qudits.at(i));
+                }
+                out += tail;
+                out += '\n';
+            }
+        }
+        text.finish();
+        return true;
+    }
+
+private:
+    void view() {
+        if (!view_.read(store_.ptr())) throw nb::python_error();
+    }
+
+    // Lets known_ be the text of the parameters of row b, each with a space before it.
+    bool parameters(std::int64_t b, const StoreRow& row) {
+        if (row.param >= 0) {
+            if (known_ == &slot_text_ && slot_ == row.param) return true;
+            if (row.param >= PyList_GET_SIZE(view_.params)) return false;
+        } else if (-2 - row.param >= view_.term_blocks) {
+            return false;
+        }
+        nb::object head = nb::borrow(PyList_GET_ITEM(view_.heads, row.head));    // (.., .., .., .., keys, fixed values)
+        PyObject* keys = PyTuple_GET_ITEM(head.ptr(), 4);
+        known_ = &slot_text_;
+        slot_ = row.param;
+        slot_text_.clear();
+        if (row.param < 0) {
+            PyObject* fixed = PyTuple_GET_ITEM(head.ptr(), 5);
+            const std::int64_t block = -2 - row.param, from = block ? view_.term_ends[block - 1] : 0,
+                               to = view_.term_ends[block];
+            // Python code may run for a fixed value, and the terms may have moved then.
+            terms_.assign(view_.terms + 2 * from, view_.terms + 2 * to);
+            if (PyTuple_GET_SIZE(keys) != PyTuple_GET_SIZE(fixed)) return false;
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(keys); ++i) {
+                PyObject* value = PyTuple_GET_ITEM(fixed, i);
+                if (value == Py_None ? !sum(PyTuple_GET_ITEM(keys, i)) : !parameter(PyTuple_GET_ITEM(keys, i), value))
+                    return false;
+            }
+        } else {
+            nb::object value = nb::borrow(PyList_GET_ITEM(view_.params, row.param));
+            if (PyDict_CheckExact(value.ptr())) {
+                // A list of the items, since Python code may change the dict.
+                nb::object items = take(PyDict_Items(value.ptr()));
+                for (Py_ssize_t i = 0; i < PyList_GET_SIZE(items.ptr()); ++i) {
+                    PyObject* item = PyList_GET_ITEM(items.ptr(), i);
+                    if (!parameter(PyTuple_GET_ITEM(item, 0), PyTuple_GET_ITEM(item, 1))) return false;
+                }
+            } else if (PyTuple_CheckExact(value.ptr())) {
+                if (PyTuple_GET_SIZE(keys) != PyTuple_GET_SIZE(value.ptr())) return false;
+                for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(keys); ++i)
+                    if (!parameter(PyTuple_GET_ITEM(keys, i), PyTuple_GET_ITEM(value.ptr(), i))) return false;
+            } else if (PyTuple_GET_SIZE(keys) != 1 || !parameter(PyTuple_GET_ITEM(keys, 0), value.ptr())) {
+                return false;
+            }
+        }
+        if (called_) {
+            called_ = false;
+            view();
+            if (b >= view_.count) throw nb::value_error("the store changed");
+        }
+        return true;
+    }
+
+    // The parameter made of the terms: a sum of records for "expr", else the number of the record.
+    bool sum(PyObject* key) {
+        std::string_view name;
+        if (!utf8_of(key, name)) return false;
+        std::string& out = slot_text_;
+        out += ' ';
+        out += name;
+        out += '=';
+        if (name != "expr") {
+            if (terms_.empty()) return false;
+            append_int(out, terms_[0]);
+            return true;
+        }
+        out += '"';
+        for (std::size_t i = 0; i + 1 < terms_.size(); i += 2) {
+            if (i) out += " + ";
+            if (terms_[i + 1] != 1) {
+                append_int(out, terms_[i + 1]);
+                out += '*';
+            }
+            out += "rec[";
+            append_int(out, terms_[i]);
+            out += ']';
+        }
+        if (terms_.empty()) out += '0';
+        out += '"';
+        return true;
+    }
+
+    // As sdim.circuit_io._format_param, which is asked for all but the plainest values.
+    bool parameter(PyObject* key, PyObject* value) {
+        std::string_view name, words;
+        if (!utf8_of(key, name)) return false;
+        std::string& out = slot_text_;
+        out += ' ';
+        int overflow = 0;
+        if (value == Py_None) {
+            out += name;
+            out += "=None";
+            return true;
+        }
+        if (PyUnicode_CheckExact(value)) {
+            if (!utf8_of(value, words)) return false;
+            if (words.find_first_of("\r\n") == std::string_view::npos) {
+                out += name;
+                out += "=\"";
+                for (const char c : words) {
+                    if (c == '\\' || c == '"') out += '\\';
+                    out += c;
+                }
+                out += '"';
+                return true;
+            }
+        } else if (name != "prob_dist" && PyFloat_CheckExact(value)) {
+            out += name;
+            out += '=';
+            if (!append_float(out, PyFloat_AS_DOUBLE(value))) throw std::bad_alloc();
+            return true;
+        } else if (name != "prob_dist" && PyLong_CheckExact(value)) {
+            const long long number = PyLong_AsLongLongAndOverflow(value, &overflow);
+            if (!overflow) {
+                out += name;
+                out += '=';
+                append_int(out, number);
+                return true;
+            }
+        }
+        called_ = true;
+        nb::object made = take(PyObject_CallFunctionObjArgs(param_.ptr(), key, value, nullptr));
+        if (!utf8_of(made.ptr(), words)) return false;
+        out += words;
+        return true;
+    }
+
+    nb::handle store_, names_, lines_, param_;
+    StoreView view_;
+    std::string slot_text_;                 // the parameters of slot_ under the head of the last row
+    const std::string* known_ = nullptr;    // &slot_text_ while it is of use
+    std::int64_t slot_ = kNoParams;
+    std::vector<std::int64_t> terms_;
+    bool called_ = false;                   // Python code ran since the view was read
+};
+
+// The text that write_chp made, to be written out.
+struct ChpText {
+    LoopText text;
+    void to(nb::handle write) const { text_to(text, write); }
+};
+
+// The gate lines of a store that nobody changes as a ChpText, or None (see ChpLines).
+nb::object write_chp(nb::handle store, nb::handle names, nb::handle lines, nb::handle param) {
+    check_store(store);
+    ChpLines made(store, names, lines, param);
+    if (!made.read()) return nb::none();
+    return nb::cast(ChpText{std::move(made.text)});
 }
 
 // ------------------------------------------------------------------ reading
@@ -384,6 +581,7 @@ private:
 }  // namespace
 
 void bind_chp_text(nb::module_& m) {
+    nb::class_<ChpText>(m, "ChpText").def("to", &ChpText::to);
     m.def("write_chp", &write_chp);
     nb::class_<ChpScan>(m, "ChpScan")
         .def(nb::init<nb::str, std::int64_t, bool, nb::handle, nb::handle>())
