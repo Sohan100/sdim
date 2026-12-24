@@ -5,6 +5,7 @@ No row may depend on either. Every test compares with the rows of one thread and
 """
 
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from sdim import _backend, _magic_sample, dem, magic
 from sdim.stim_io import from_stim
 
 from .test_magic_blocks import MODELS, cultivation
+from .test_magic_model import noisy_memory
 from .test_magic_postselect import XDEM
 from .test_magic_sampler_options import PythonWalk, noisy_protocol
 
@@ -514,3 +516,74 @@ def test_tasks_in_lanes_have_enough_blocks(blocks, tasks):
     bounds, threads = _magic_sample._lane_tasks(blocks, 1e6, 4, True)
     assert threads == 4 and len(bounds) == tasks + 1 and bounds[0] == 0 and bounds[-1] == blocks
     assert min(np.diff(bounds)) >= min(blocks, 8)
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+@pytest.mark.parametrize("magic_layer", [True, False])
+def test_the_first_calls_of_a_circuit_are_those_of_its_model(d, magic_layer):
+    """A sampler made from a circuit draws without the arrays of the model until something needs them."""
+    circuit = noisy_memory(d, 3, 2, magic_layer)
+    rng = random.Random(d)
+    options = [{}, {}, {}, {}, {"return_fired": True}, {"threads": 1}, {"threads": 3}] + [{"bit_packed": True}] * (d == 2)
+    for dtype in ("auto", np.int64, np.int32 if d < 2 ** 31 else np.int64):
+        for seed in (0, 7, 2 ** 70, (1, 2)):
+            got = magic.compile_sampler(circuit, seed=seed, dtype=dtype)
+            want = magic.MagicSampler(magic.model(circuit), seed, dtype)
+            assert (got.num_detectors, got.num_observables, got.dtype, got.dimension) == (
+                want.num_detectors, want.num_observables, want.dtype, want.dimension)
+            for _ in range(12):
+                shots, kw = rng.choice([0, 1, 5, 200, 255, 256, 257, 700, 3000]), rng.choice(options)
+                if rng.random() < 0.1:
+                    assert got.num_lines == want.num_lines and got.num_axes == want.num_axes
+                a, b = got.sample(shots, **kw), want.sample(shots, **kw)
+                for x, y in zip(a[:2], b[:2]):
+                    assert x.dtype == y.dtype and np.array_equal(x, y) and x.flags.writeable
+                assert np.array_equal(got._stream.states(got._next_block, 1), want._stream.states(want._next_block, 1))
+
+
+def test_the_first_calls_make_no_array_of_the_model():
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    circuit = noisy_memory(2, 3, 2)
+    sampler = magic.compile_sampler(circuit, seed=1)
+    first = sampler.sample(1)
+    assert "_model" not in vars(sampler) and "_arrays" not in vars(sampler)
+    first[0][...] = 9       # the caller's own
+    rest = sampler.sample(255)
+    want = magic.MagicSampler(magic.model(circuit), 1).sample(256)
+    assert np.array_equal(rest[0], want[0][1:]) and np.array_equal(rest[1], want[1][1:])
+    fired = sampler.sample(300, return_fired=True)
+    assert len(fired[2].offsets) == 301 and "_arrays" in vars(sampler)
+
+
+def test_the_arrays_outlive_their_sampler():
+    circuit = noisy_memory(2, 5, 40)
+    sampler = magic.compile_sampler(circuit, seed=1)
+    model, arrays = sampler._model, sampler._arrays
+    want = [a.copy() for a in (model.f_ptr, model.f_target, model.probability, arrays.row_tgt, arrays.walk[0])]
+    del sampler
+    others = [magic.compile_sampler(circuit, seed=s).sample(100) for s in range(20)]
+    assert len(others) == 20
+    for a, b in zip((model.f_ptr, model.f_target, model.probability, arrays.row_tgt, arrays.walk[0]), want):
+        assert np.array_equal(a, b)
+
+
+def test_threads_that_share_a_new_sampler_get_each_row_once():
+    circuit = noisy_memory(2, 3, 2)
+    want = magic.MagicSampler(magic.model(circuit), 4, "auto").sample(8 * 40 * 16)
+    whole = np.concatenate(want, axis=1)
+    sampler = magic.compile_sampler(circuit, seed=4, dtype="auto")
+    parts, gate = [], threading.Barrier(8)
+
+    def work():
+        gate.wait()
+        for _ in range(40):
+            parts.append(sampler.sample(16))
+
+    team = [threading.Thread(target=work) for _ in range(8)]
+    for t in team:
+        t.start()
+    for t in team:
+        t.join()
+    got = np.concatenate([np.concatenate(p, axis=1) for p in parts])
+    assert np.array_equal(got[np.lexsort(got.T)], whole[np.lexsort(whole.T)])
