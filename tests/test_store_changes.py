@@ -17,7 +17,7 @@ import time
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit, _ancilla
+from sdim import Circuit, _ancilla, _backend
 from sdim.circuit import _OperationStore
 from sdim.stim_io import from_stim
 
@@ -527,6 +527,123 @@ def test_the_same_nodes_joined_while_a_join_is_taken_back(mode, monkeypatch):
         now = base + (_calls(piece) if acted else ())
         assert _calls(circuit) == now and _in_arrays(circuit, now), line
     assert hit > 3
+
+
+class _Half:
+    """The `joined` of a tail, which a dict takes whole before the error."""
+    def __init__(self, table):
+        self.table = table
+
+    def __iter__(self):
+        return iter(self.table)
+
+    def __getitem__(self, key):
+        if key is None:
+            raise MemoryError
+        return self.table[key]
+
+    def keys(self):
+        return [*self.table, None]
+
+
+def _after_a_failed_join(monkeypatch, make, change):
+    """
+    Lets a join fail behind its entries in `joined`, with change(circuit) before each line after the cut in turn.  For
+    each: the line, the circuit before and after, and the circuit whose nodes were joined.
+    """
+    take, failing, line, number = _OperationStore._take_behind, None, "", 0
+
+    def take_behind(store, tail, *args, **given):
+        if store is failing and args:       # with nodes, so not where the store packs calls of its own
+            tail.joined = _Half(tail.joined)
+        return take(store, tail, *args, **given)
+    monkeypatch.setattr(_OperationStore, "_take_behind", take_behind)
+    while line is not None:
+        number, (circuit, more), acted = number + 1, make(), False
+        base, store, nodes = _calls(circuit), store_of(circuit), store_of(more).share()
+        failing, views = store, [memoryview(store.terms), memoryview(store.term_ends)]
+
+        def act():
+            nonlocal failing, acted
+            frame = sys._getframe(1).f_locals["frame"]
+            if frame.f_code is take.__code__ and frame.f_lineno > _WAY_BACK[-1]:
+                failing, acted = None, True
+                change(circuit)
+
+        def work():
+            with pytest.raises(MemoryError):
+                store.join(nodes)
+        line, _ = _at_line(number, act, work)
+        failing = None
+        del views
+        if acted:
+            yield line, base, circuit, more
+
+
+SUMS = "M 0 1\nDETECTOR(%d) rec[-1]\nDETECTOR(%d) rec[-1] rec[-2]\n"
+
+
+def _with_sums():
+    return from_stim(SUMS % (1, 2)), from_stim("H 0\n" + SUMS % (3, 4))
+
+
+def _with_sums_joined():
+    """A circuit that has the nodes of the other one between two others."""
+    circuit, more = _with_sums()
+    circuit += more
+    circuit += from_stim("X 0\n" + SUMS % (5, 6))
+    return circuit, more
+
+
+def test_an_entry_that_stays_after_a_failed_join_is_whole(mode, monkeypatch):
+    """A gate that a signal handler adds keeps the join from taking its entries back."""
+    one, hit = Circuit(2, 2), 0
+    one.add_gate("X", 0)
+    for line, base, circuit, more in _after_a_failed_join(monkeypatch, _with_sums, lambda circuit: circuit.add_gate("X", 0)):
+        store = store_of(circuit)
+        assert set(store.joined) <= set(store.leaves), line
+        circuit += more
+        now = base + _calls(one) + _calls(more)
+        assert _in_arrays(circuit, now) and _calls(circuit) == now, line
+        hit += 1
+    assert hit > 3
+
+
+def test_no_old_entry_comes_back_without_its_node(mode, monkeypatch):
+    """`_keep` lets the nodes go, and another one can get the id of one of them."""
+    hit = 0
+    for line, base, circuit, more in _after_a_failed_join(monkeypatch, _with_sums_joined, lambda circuit: store_of(circuit)._keep(0)):
+        store = store_of(circuit)
+        assert set(store.joined) <= set(store.leaves), line
+        circuit += more
+        now = base + _calls(more)
+        assert _in_arrays(circuit, now) and _calls(circuit) == now, line
+        hit += "self.joined[key] = value" in line
+    assert hit
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_the_width_of_a_join_that_a_handler_has_finished_stays(again, monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs the C++ extension")
+    more, other, make, calls = from_stim("X 4\nM 4", 2), from_stim("Z 0", 2), module._store_from, []
+    other += more                       # the node of `more` keeps arrays alone now, of which Python makes a store
+    node, = store_of(more).nodes
+    assert type(node._store) is tuple
+    circuit = Circuit(2, 2)
+
+    def store_from(arrays):
+        if not calls:
+            calls.append(1)
+            if again:
+                circuit.__iadd__(more)
+            raise KeyboardInterrupt
+        return make(arrays)
+    monkeypatch.setattr(module, "_store_from", store_from)
+    with pytest.raises(KeyboardInterrupt):
+        circuit += more
+    assert calls and _calls(circuit) == (_calls(more) if again else ())
+    assert circuit.num_qudits == (5 if again else 2)
 
 
 @pytest.mark.parametrize("handler", ["join", "gate raise", "join raise"])

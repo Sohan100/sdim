@@ -956,21 +956,24 @@ class _OperationStore:
         cut, past, rows_past = self._cutter(), slice(held, None), slice(32 * count, None)
         # What an error takes back.  That must need no memory, not even for an iterator.
         joined = tail.joined
-        new = iter([(self.leaves, key) for key in leaves if key not in self.leaves]
-                   + [(self.joined, key) for key in joined if key not in self.joined] + [(self.odd, key) for key in odd])
+        # `joined` before `leaves`, which keeps the node so long: another one could get its id.
+        new = iter([(self.joined, key) for key in joined if key not in self.joined]
+                   + [(self.leaves, key) for key in leaves if key not in self.leaves] + [(self.odd, key) for key in odd])
         old = iter([(key, self.joined[key]) for key in joined if key in self.joined])
         qudits, targets, terms, term_ends, head_table = tail.qudits, tail.targets, tail.terms, tail.term_ends, tail._head_table
         try:
-            # The rows first: when something views them, nothing has changed yet.  From self.qudits on nothing needs
-            # memory, which a tuple of more than three values would.
-            if self.version == seen: self.rows += more; self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.joined |= joined; self.odd |= odd; self.qudits = qudits; self.targets = targets; self.terms = terms; self.term_ends = term_ends; self._head_table = head_table; self.folded = folded; self.covered = covered; self.pending = pending; self.open_loops = loops; self._cache = cache; self._bare = bare; self._derived = derived; self._checked = checked; self.layout = layout; self.version = after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
+            # The rows first: when something views them, nothing has changed yet.  The terms before `joined`, whose
+            # entries say where in them a node has its own: terms that no row needs do no harm.  From self.qudits on
+            # nothing needs memory, which a tuple of more than three values would.
+            if self.version == seen: self.rows += more; self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.terms = terms; self.term_ends = term_ends; self.joined |= joined; self.odd |= odd; self.qudits = qudits; self.targets = targets; self._head_table = head_table; self.folded = folded; self.covered = covered; self.pending = pending; self.open_loops = loops; self._cache = cache; self._bare = bare; self._derived = derived; self._checked = checked; self.layout = layout; self.version = after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
         except BufferError:
             if self.version == seen: self.rows = self.rows[:]; self.layout = layout + 1      # noqa: E701, E702
         except BaseException:
             if self.version == seen:
                 if cut is not None: cut(self, held, count)      # noqa: E701
                 else: del self.nodes[past]; del self.starts[past]; del self.rows[rows_past]      # noqa: E701, E702
-            # An entry that is left when a signal handler has changed the store meanwhile does no harm.
+            # An entry that is left when a signal handler has changed the store meanwhile does no harm, as its node
+            # is in `leaves` and its terms are in `terms`.
             for table, key in new:
                 if self.version == seen and key in table: del table[key]      # noqa: E701
             for key, value in old:
