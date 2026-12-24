@@ -1,0 +1,62 @@
+{"machine": {"cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz", "cores": 4, "python": "3.13.18"}, "commit": "0a29098e", "time": 1798105878.1396441}
+{"tool": "sdim", "family": "rotated", "d": 101, "rounds": 101, "q": 2, "threads": 1, "step": "read_chp", "first": 7.6957857, "base_mb": 113.0, "peak_mb": 3756.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 101, "rounds": 101, "q": 2, "threads": 1, "step": "pickle", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 101, "rounds": 101, "q": 2, "threads": 1, "step": "rec_1", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 101, "rounds": 101, "q": 2, "threads": 1, "step": "rec_1024", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 101, "rounds": 101, "q": 2, "threads": 1, "step": "rec_100000", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 101, "rounds": 101, "q": 2, "threads": 1, "step": "matching_1000", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 2, "threads": 1, "step": "read_chp", "first": 8.1215698, "base_mb": 73.0, "peak_mb": 4107.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 2, "threads": 1, "step": "pickle", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 2, "threads": 1, "step": "matching_1000", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "write_stim", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "read_chp", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "write_chp", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "pickle", "stopped": "not run, memory limit at a smaller size"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "shot_clean", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "shot_noisy", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "det_1", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "det_1024", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "det_100000", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "det_100000", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "rec_1", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "rec_1", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "rec_1024", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "rec_1024", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "rec_100000", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "rec_100000", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_build", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_write", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_read", "stopped": "memory limit in the input"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_setup", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_setup", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_sample_1", "stopped": "memory limit in the input"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_sample_1", "stopped": "memory limit in the input"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_sample_1024", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_sample_1024", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_sample_100000", "stopped": "memory limit in the input"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "dem_sample_100000", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "matching_setup", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "matching_1", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "matching_1000", "stopped": "not run, memory limit at a smaller size"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "union_find_setup", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "union_find_1", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 2, "threads": 1, "step": "union_find_1000", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 2, "threads": 1, "step": "read_chp", "first": 4.5488847, "base_mb": 112.0, "peak_mb": 2378.0, "chunk": null, "calls": 1, "later": null}
+{"machine": {"cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz", "cores": 4, "python": "3.13.18"}, "commit": "0a29098e", "time": 1798106432.1933959}
+{"tool": "events", "family": "rotated", "d": 51, "rounds": 51, "q": 3, "threads": 1, "step": "rec_100000", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 71, "rounds": 71, "q": 3, "threads": 1, "step": "rec_1024", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 71, "rounds": 71, "q": 3, "threads": 1, "step": "rec_100000", "stopped": "time limit"}
+{"tool": "events", "family": "rotated", "d": 71, "rounds": 71, "q": 3, "threads": 1, "step": "rec_100000", "stopped": "not run, memory limit at a smaller size"}
+{"tool": "sdim", "family": "rotated", "d": 71, "rounds": 71, "q": 3, "threads": 1, "step": "matching_1000", "stopped": "time limit"}
+{"tool": "sdim", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "read_chp", "first": 8.2209905, "base_mb": 96.0, "peak_mb": 3752.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "pickle", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "shot_noisy", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_100000", "stopped": "time limit"}
+{"tool": "sdim", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_100000", "stopped": "time limit"}
+{"tool": "events", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "rec_1", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "rec_1024", "stopped": "not run, memory limit at a smaller size"}
+{"tool": "sdim", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "rec_100000", "stopped": "not run, time limit at a smaller size"}
+{"tool": "events", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "rec_100000", "stopped": "not run, memory limit at a smaller size"}
+{"tool": "sdim", "family": "rotated", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "matching_1000", "stopped": "not run, time limit at a smaller size"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 1000, "q": 3, "threads": 1, "step": "rec_100000", "stopped": "time limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "read_chp", "first": 7.7825069, "base_mb": 65.0, "peak_mb": 4128.0, "chunk": null, "calls": 1, "later": null}
