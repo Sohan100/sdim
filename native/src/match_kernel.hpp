@@ -112,6 +112,7 @@ struct Longer {
     std::vector<List> lists;
     std::vector<int32_t> listed;       // the nodes with a list
     std::size_t entries = 0;           // of all lists
+    bool whole = true;                 // false while a list is made, and after memory ran out there
     Blocks<Entry> kept;
     Blocks<uint64_t> kept_labels;
     std::vector<Entry> near;           // the list that is being made
@@ -142,7 +143,10 @@ struct MatchTables {
     std::vector<int64_t> arc_start;
     std::vector<Arc> arcs;
     mutable std::mutex lock;
-    mutable std::vector<std::unique_ptr<Longer>> spare;
+    static constexpr std::size_t kSpare = 4;
+    mutable std::vector<std::unique_ptr<Longer>> spare;    // has room for kSpare from the start
+
+    MatchTables() { spare.reserve(kSpare); }
 
     // On small graphs an entire row of pair responses fits in a few
     // cache lines. A missing or ambiguous response keeps the general solver.
@@ -180,9 +184,12 @@ struct MatchTables {
         spare.pop_back();
         return out;
     }
-    void give_back(std::unique_ptr<Longer> longer) const {
+    // Keeps `longer` for a later call, unless memory ran out while one of its lists was made. Needs no
+    // memory itself, since `~Matcher` calls it.
+    void give_back(std::unique_ptr<Longer> longer) const noexcept {
+        if (!longer->whole) return;
         std::lock_guard<std::mutex> guard(lock);
-        if (spare.size() < 4) spare.push_back(std::move(longer));
+        if (spare.size() < kSpare) spare.push_back(std::move(longer));
     }
 };
 
@@ -418,6 +425,7 @@ class Matcher {
     // Dijkstra's algorithm from the node x, up to the distance 2 * m1(x), which no dual needs more of.
     void make_longer(int32_t x, int32_t level) {
         Longer& L = *longer_;
+        L.whole = false;
         if (L.dist.empty()) {
             L.dist.assign(static_cast<std::size_t>(T.n), -1);
             L.label.assign(static_cast<std::size_t>(T.n), 0);
@@ -490,6 +498,7 @@ class Matcher {
         if (L.lists[x].level == 0) L.listed.push_back(x);
         L.entries += L.near.size();
         L.lists[x] = list;
+        L.whole = true;
     }
 
     // Gives each event half the distance to its nearest one, raises the free ones as far as their
