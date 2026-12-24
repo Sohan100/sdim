@@ -234,7 +234,10 @@ def test_the_quick_check_clears_no_graph_with_a_guard(monkeypatch):
     # A node without an edge is no way past the limit, and a part without a boundary is not decided here.
     u, v, w = np.array([0]), np.array([-1]), np.array([1.5])
     assert near(3, u, v, w, _clock.LIMIT) and not near(3, np.array([0, 1]), np.array([-1, 2]), np.array([1.5, 1.5]), _clock.LIMIT)
-    assert not near(1, u, v, np.array([np.nan]), _clock.LIMIT)
+    # PyMatching leaves out an edge with a larger weight than 2**24 - 1, so it is no way to the boundary.
+    for weight, clear in ((2.0 ** 24 - 1, True), (-2.0 ** 24 + 1, True), (2.0 ** 24, False), (-3e8, False), (np.inf, False),
+                          (np.nan, False)):
+        assert near(1, u, v, np.array([weight]), _clock.LIMIT) == clear
 
 
 def test_the_bound_without_the_native_kernel():

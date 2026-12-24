@@ -155,8 +155,10 @@ nb::tuple match_reach(int64_t n, I64In1 edge_u, I64In1 edge_v, I64In1 length, in
     return nb::make_tuple(reach, half, owned(std::move(part)), owned(std::move(closed)));
 }
 
-// Whether at most limit / heaviest edges lead from every node to the boundary, where heaviest bounds
-// PyMatching's integer weights. Then no shot can pass the limit. One pass, for the graphs of most codes.
+// Whether every node is at most limit / 2**25 edges from the boundary. PyMatching's integer weights are
+// at most 2 * (2**24 - 1), so every distance to the boundary is below the limit then, and no region of a
+// free event grows past it. False where this pass can't tell: with a part without a boundary, or with an
+// edge that PyMatching leaves out of its graph for its weight.
 bool match_stays_near(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 weight, int64_t limit) {
     const auto m = static_cast<int64_t>(edge_u.shape(0));
     if (n < 0 || n > (int64_t(1) << 30) || m > (int64_t(1) << 30) || static_cast<int64_t>(edge_v.shape(0)) != m ||
@@ -164,15 +166,12 @@ bool match_stays_near(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 weight, in
         return false;
     const int64_t *u = edge_u.data(), *v = edge_v.data();
     nb::gil_scoped_release released;
-    // PyMatching doubles its weights. It scales them to at most 2**24 - 1 unless all are integers.
-    double heaviest = 0x1p25;
     std::vector<int32_t> start(static_cast<std::size_t>(n) + 2, 0);
     for (int64_t e = 0; e < m; ++e) {
-        if (u[e] < 0 || u[e] >= n || v[e] >= n || !std::isfinite(weight.data()[e])) return false;
-        heaviest = std::max(heaviest, 2 * std::fabs(weight.data()[e]));
+        if (u[e] < 0 || u[e] >= n || v[e] >= n || !(std::fabs(weight.data()[e]) <= 0x1p24 - 1)) return false;
         if (v[e] >= 0) ++start[u[e] + 2], ++start[v[e] + 2];
     }
-    const auto most = static_cast<int64_t>(static_cast<double>(limit) / heaviest);
+    const int64_t most = limit >> 25;
     std::vector<int32_t> steps(static_cast<std::size_t>(n), 0), nodes;
     nodes.reserve(static_cast<std::size_t>(n));
     for (int64_t e = 0; e < m; ++e)
