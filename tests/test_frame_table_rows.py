@@ -13,6 +13,7 @@ import pytest
 from sdim import Circuit, Program
 from sdim import program as P
 from sdim._backend import native_available
+from tests._jit_mode import JIT
 
 pytestmark = pytest.mark.skipif(not native_available(), reason="the native store build needs sdim._native")
 
@@ -110,5 +111,8 @@ def test_fused_setup_propagates_a_replaced_table_callback_error(monkeypatch):
         return original(self, table, num_qudits)
 
     monkeypatch.setattr(P._TableRows, "__call__", table_row)
+    if not JIT:     # no fused reference shot, so no table is asked for here
+        assert Program(c)._fused_reference(1) is None and calls == 0
+        return
     with pytest.raises(RuntimeError, match="second table"):
         Program(c)._fused_reference(1)

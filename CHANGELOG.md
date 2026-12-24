@@ -1190,6 +1190,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   qudit dimension before converting to signed integers. Values above `2**63 - 1` could previously
   give incorrect predictions at odd dimensions.
 - The opt-in chain walk of the DEM sampler (`SDIM_DEM_CHAIN=1`) runs its AVX2 kernels only on a CPU that shows BMI1, BMI2 and LZCNT, which they use, and the portable kernel otherwise. A virtual machine that hides LZCNT could give wrong samples without an error. The default samplers are not affected
+- With numba's JIT switched off (`NUMBA_DISABLE_JIT=1`), sampling at a probability below about 1e-308 no longer warns "invalid value encountered in scalar subtract". The values do not change
+- On Python 3.13 the documentation and `inspect.getsource` no longer show lines of other code as the source of the Cirq gates of `sdim.circuit_io`
+- sdim no longer loads a numba kernel that another sdim release, or another state of the source files of a checkout, saved. numba checks only the kernel's own source file, so a kernel could keep the old code of a function from another file that was compiled into it. The same holds for shepherd's kernels. Saved kernels that are no longer used are removed
 - The opt-in frame sampler (`SDIM_FRAME_EVENTS=1`) runs its AVX2 kernel under the same condition. It uses BMI1 and BMI2, so a CPU or virtual machine with AVX2 that hides them stopped with an illegal instruction. Rows do not change
 - Shepherd's matching and union-find decoders now reduce dense unsigned 64-bit detector values
   before signed conversion too. At odd q, values from `2**63` through `2**64 - 1` now give the
