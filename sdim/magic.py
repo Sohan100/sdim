@@ -5546,6 +5546,8 @@ class MagicSampler:
         general channel.
         """
         if self._shots is None:
+            if _backend._native() is None:          # maybe only for now, so a later call asks again
+                return None
             from ._magic_sample import shot_walk
             a = self._arrays
             takes = self._has_mechanisms and (self._dimension > 2 or not self._axis_free and _native_magic_walk(
@@ -5562,6 +5564,8 @@ class MagicSampler:
         if self._free_shots is None:
             if not self._axis_free or self._dimension != 2 or not self._has_mechanisms:
                 self._free_shots = False
+            elif _backend._native() is None:
+                return None
             elif 8 * shots >= self._model.num_mechanisms:
                 from ._magic_sample import shot_walk
                 self._free_shots = shot_walk(self._arrays, self._num_detectors) or False

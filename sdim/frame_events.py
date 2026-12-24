@@ -419,7 +419,9 @@ class _Layout:
         if self._native is None:
             from ._backend import _native, native_isa
             module = _native()
-            if module is None or not hasattr(module, "EventRunner"):
+            if module is None:          # maybe only for now, so a later call asks again
+                return None
+            if not hasattr(module, "EventRunner"):
                 self._native = False
             else:
                 from . import _geometric as geo

@@ -236,6 +236,27 @@ def free_module_locks(line):
             lock.release()
 
 
+@pytest.fixture(autouse=True)
+def nothing_stays_handled():
+    before = sys.exception()
+    yield
+    assert sys.exception() is before
+
+
+_CATCHES = {}
+
+
+def _catches(frame):
+    """
+    Whether the frame is at the first or the last step of an except block.  No signal handler runs there, and an
+    exception raised there would leave the caught one in sys.exception() for good.
+    """
+    code = frame.f_code
+    if code not in _CATCHES:
+        _CATCHES[code] = {step.offset for step in dis.get_instructions(code) if step.opname in ("PUSH_EXC_INFO", "POP_EXCEPT")}
+    return frame.f_lasti in _CATCHES[code]
+
+
 def _at_line(number, act, work, files=(module.__file__,)):
     """Runs work() with act() before the line `number` that circuit.py runs in it.  (the line or None, the result)"""
     seen, line = [0], [None]
@@ -243,7 +264,7 @@ def _at_line(number, act, work, files=(module.__file__,)):
     def trace(frame, event, _):
         if frame.f_code.co_filename not in files:
             return None
-        if event == "line":
+        if event == "line" and not _catches(frame):
             seen[0] += 1
             if seen[0] == number:
                 line[0] = f"{frame.f_lineno} {linecache.getline(module.__file__, frame.f_lineno).strip()[:100]}"

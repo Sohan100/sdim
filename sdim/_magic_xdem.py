@@ -1360,20 +1360,23 @@ def _index_by_shot(shots: int, hits: int) -> bool:
     return shots <= 4 * hits or (shots <= 1 << 17 and shots <= 32 * hits)
 
 
-@lru_cache(maxsize=None)
 def _native_redraw():
     """`xdem_redraw` of sdim._native, or None without it or if NumPy's `Generator.choice` draws otherwise."""
     redraw = getattr(_native(), "xdem_redraw", None)
-    if redraw is None:
-        return None
+    return redraw if redraw is not None and _draws_as_choice(redraw) else None
+
+
+@lru_cache(maxsize=None)
+def _draws_as_choice(redraw) -> bool:
+    """Whether it draws, and leaves the generator, as NumPy's `Generator.choice` without replacement does."""
     for shots, k in ((300, 20), (9, 9), (20000, 15), (20000, 900)):
         ours, theirs = np.random.default_rng(k), np.random.default_rng(k)
         out = np.empty(k, dtype=np.int64)
         redraw(ours.bit_generator.capsule, out, np.array([0, k], dtype=np.int64), np.zeros(1, dtype=np.int64), shots)
         if (not np.array_equal(out, theirs.choice(shots, size=k, replace=False))
                 or ours.bit_generator.state != theirs.bit_generator.state):
-            return None
-    return redraw
+            return False
+    return True
 
 
 def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
