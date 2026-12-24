@@ -341,7 +341,7 @@ def test_interrupted_calls_of_a_sampler_that_keeps_a_block(monkeypatch, kind):
         took[n] = time.perf_counter() - began
     reference = make().sample(400 * max(sizes), threads=1)[:2]
     old = signal.signal(signal.SIGALRM, handler)
-    position, calls = 0, 0
+    places, calls = {0}, 0
     try:
         until = time.monotonic() + 30
         while raised[0] < 300 and time.monotonic() < until:
@@ -362,18 +362,14 @@ def test_interrupted_calls_of_a_sampler_that_keeps_a_block(monkeypatch, kind):
                     armed[0] = False
                     failed += 1
                 assert not running()
-            # A call that raised has left the stream where it was, or had drawn its rows already.
-            for j in range(failed + 1):
-                at = position + j * n
-                if at + n <= len(reference[0]) and all(np.array_equal(a, b[at:at + n]) for a, b in zip(out, reference)):
-                    position = at + n
-                    break
-            else:
-                differ = [np.flatnonzero((o != r[position:position + n]).any(axis=1)) for o, r in zip(out, reference)]
-                pytest.fail(f"call {calls} returned other rows: {n} shots from {position}, {failed} tries before, rows "
-                            f"that differ {[(len(rows), rows[:3], rows[-3:]) for rows in differ]}")
-            if position > len(reference[0]) - 10 * max(sizes):
-                sampler, position = make(), 0
+            # A call that raised has left the stream where it was, or had drawn its rows already. Few rows can
+            # equal those a call further on, so every place where the stream can be is kept.
+            fits = {at + j * n for at in places for j in range(failed + 1)}
+            places = {at + n for at in fits if at + n <= len(reference[0])
+                      and all(np.array_equal(a, b[at:at + n]) for a, b in zip(out, reference))}
+            assert places, f"call {calls} returned other rows: {n} shots, {failed} tries before, from {sorted(fits)[:5]}"
+            if max(places) > len(reference[0]) - 10 * max(sizes):
+                sampler, places = make(), {0}
     finally:
         disarm()
         signal.signal(signal.SIGALRM, old)
