@@ -1322,6 +1322,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `DetectorErrorModel.sample(fast=True)` in C++ read the entry `*` of a `pauli_probs` table that mixes `*` with exponents
   as the exponent q - 1, which gave wrong samples at q > 2. Only the private switch for such tables could make one.
 - Ctrl+C or a `MemoryError` while a `Program` ran the reference shot that a sampling call had left for later lost that shot: `measurement_results` and `stabilizer_tableau` were `None` afterwards, and the next `sample_measurements` raised an `AttributeError`. The shot now stays until its values are there, and reading them again gives what they would have been. A `sample_measurements` or `sample_detectors` call that Ctrl+C stopped could leave a program without a tableau, whose next use raised an `AttributeError` too. It always has one now
+- Ctrl+C waited for the end of a long shot in C++, up to minutes for the tableau of 1,500 qudits at q = 5. It now ends `simulate(1)`, the reading of its tableau and the shot of `sample_measurements(1)` within about .1 s. After millions of measurements the results made so far are freed first, which takes about .2 s per million
 - Shepherd's matching and union-find decoders count an entry of a boolean array as true whatever nonzero byte it holds,
   as views of other arrays can. The union-find decoder, and the matching decoder once it had its tables, read such a byte
   as an integer mod q, so 2 counted as 0 at q = 2. Integer arrays count mod q as before.

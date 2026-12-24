@@ -246,6 +246,10 @@ The same sums in 2.0.2 and now, best of four processes each:
 | d = 5 | 6948 to 147 | 4045 to 473 | 4016 to 450 | 4381 to 474 |
 | d = 11 | 81441 to 979 | 44493 to 2881 | 44985 to 2868 | 48367 to 3843 |
 
+## Ctrl+C
+
+A `SignalWatch` (`signal_watch.hpp`) in the loops of the engines runs the signal handlers of Python about 20 times a second. A handler that raises ends the run with its exception. One that returns changes nothing, even if it runs other shots. Small circuits never read the clock, and the count costs at most about 1% of a shot. `symbol_run.cpp` has a check of its own, about 10 times a second, which also lets a handler fork while threads share the work. The frame samplers' passes over a long circuit don't have it yet and hold a signal for up to about 1.5 s at 170 million operations.
+
 ## Order of work
 
 Each step can be merged alone.
