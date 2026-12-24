@@ -1049,7 +1049,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Shepherd's `pymatching` decoder accepts the output of `sample_sparse` through
   `decode_shots_sparse(*rows)`. For qubit graphs that support batch matching the decoder works
   directly with event lists and packed bits. Predictions agree with dense input.
-- New samplers of noise events for detector error models and for `Program` (`docs/noise-events.md`, `docs/frame-events.md`), and a sampler of measurement records without a reference shot (`docs/measurement-records.md`). They draw the exact law of the samplers of 2.0 from other random numbers. They are not in use yet, so every seeded output is that of 2.0
+- New samplers of noise events for detector error models and for `Program` (`docs/design/noise-events.md`, `docs/design/frame-events.md`), and a sampler of measurement records without a reference shot (`docs/design/measurement-records.md`). They draw the exact law of the samplers of 2.0 from other random numbers. They are not in use yet, so every seeded output is that of 2.0
 - `benchmarks/fingerprints.py --chains` turns both streams on. The 670 keys whose values they change
   are in `benchmarks/fingerprints-chains.json`, and `--check --chains` checks them and that every
   other key keeps its value.
