@@ -172,11 +172,13 @@ def test_an_event_layout_asks_again(monkeypatch):
 
 def _state(thing, path="", found=None, seen=None):
     """{path: type} of what an object keeps, with the shapes of arrays and the lengths of lists."""
-    found, seen = {} if found is None else found, set() if seen is None else seen
+    found, seen = {} if found is None else found, {} if seen is None else seen
     if thing is None or isinstance(thing, (bool, int, float, str, bytes, bytearray, np.generic)):
         found[path] = type(thing).__name__ if thing or thing is None else f"no {type(thing).__name__}"
-    elif id(thing) not in seen and path.count(".") < 7:
-        seen.add(id(thing))
+    elif id(thing) in seen:
+        found[path] = type(thing).__name__      # kept in two places, whose contents are listed at the first
+    elif path.count(".") < 7:
+        seen[id(thing)] = thing            # held, so that no other object gets its id
         found[path] = type(thing).__name__
         inside = {}
         if isinstance(thing, np.ndarray):

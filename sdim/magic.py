@@ -5412,7 +5412,7 @@ class MagicSampler:
             # Most first calls end here, without the count of the entries. Packed rows have a plan already, or need none.
             if self._lanes is not None or packed or self._lane_saved + saves >= self._lane_least:
                 plan = self._lane_plan(shots)
-            if self._lanes is None:
+            if self._lanes is None and _backend._native() is not None:     # no plan could have saved it without
                 self._lane_saved += saves
         if plan is not None:
             if self._lane_item and not packed:      # when this call has made it
