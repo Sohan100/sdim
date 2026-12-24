@@ -11,6 +11,7 @@
 #include "compile.hpp"
 
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/pair.h>
 
 #include <algorithm>
 #include <charconv>
@@ -33,6 +34,13 @@ nb::object take(PyObject* object) {
 
 nb::object text_of(std::string_view s) {
     return take(PyUnicode_FromStringAndSize(s.data(), static_cast<Py_ssize_t>(s.size())));
+}
+
+// The store keeps the values of a call without its dict only when their names are interned.
+nb::object interned(std::string_view s) {
+    PyObject* made = text_of(s).release().ptr();
+    PyUnicode_InternInPlace(&made);
+    return nb::steal(made);
 }
 
 void append_int(std::string& out, std::int64_t value) {
@@ -430,41 +438,193 @@ bool read_plain(std::string_view line, Plain& out) {
     return !first;
 }
 
-// The gate lines of a .chp file, held as one record each instead of as Python objects.
-//
-// read_circuit reads in two passes, and so does this: scan reads every line, in order, and calls Python for
-// the lines that are not plain (other) and once for each text of parameters (params_of), so that the errors
-// are those of the Python reader, in its order. append then adds the gates to the circuit, a plain one as
-// add_gate's C++ path does it, and every other through Python (apply).
-struct Record {
-    std::int32_t name;       // index into names, -1 for a line that Python read (index into others)
-    std::int32_t qudits;
-    std::int64_t qudit[2];
-    std::int64_t params;     // index into params or others, -1 for none
-    std::int64_t from, size; // the stripped line in the text
+// Lines that differ in their qudit indices only, one after another, or a loop around the runs behind it.
+struct Run {
+    std::int32_t name;       // index into names, kOther for a line that Python read, kLoop for a loop
+    std::int32_t qudits;     // the qudit indices of a line, kUneven for one line of another form than ShapedLine's
+    std::int64_t params;     // index into params (or others), -1 for none; for a loop the runs in it
+    std::int64_t from;       // where the first line starts in the text
+    std::int64_t lines;      // for a loop its rounds
+};
+constexpr std::int32_t kOther = -1, kLoop = -2, kUneven = -1;
+
+// The form that write_circuit gives a line: the gate name, up to two qudit indices with a space before each, and
+// the rest of the line, which begins with a space or the line break. Other lines of the form differ from the
+// first in the indices alone.
+class ShapedLine {
+public:
+    bool valid() const { return valid_; }
+    void clear() { valid_ = false; }
+
+    // Takes the form of the line at `at`, which has `qudits` indices. False where it has another form.
+    bool take(std::string_view text, std::size_t at, int qudits) {
+        valid_ = false;
+        std::size_t i = at;
+        while (i < text.size() && !is_blank(text[i])) ++i;
+        word_ = text.substr(at, i - at);
+        qudits_ = qudits;
+        std::int64_t index[2];
+        if (!indices(text, i, index)) return false;
+        const std::size_t end = text.find('\n', i);
+        if (end == std::string_view::npos) return false;
+        rest_ = text.substr(i, end + 1 - i);
+        return valid_ = true;
+    }
+
+    // Reads a line of this form at i and moves i behind it, or leaves i where it is.
+    bool next(std::string_view text, std::size_t& i, std::int64_t* index) const {
+        const std::size_t left = text.size() - i;
+        if (left < word_.size() || std::memcmp(text.data() + i, word_.data(), word_.size()) != 0) return false;
+        std::size_t at = i + word_.size();
+        if (!indices(text, at, index)) return false;
+        if (text.size() - at < rest_.size() || std::memcmp(text.data() + at, rest_.data(), rest_.size()) != 0) return false;
+        i = at + rest_.size();
+        return true;
+    }
+
+private:
+    bool indices(std::string_view text, std::size_t& i, std::int64_t* index) const {
+        for (int k = 0; k < qudits_; ++k) {
+            if (i >= text.size() || text[i] != ' ') return false;
+            ++i;
+            const bool minus = i < text.size() && text[i] == '-';
+            i += minus;
+            const std::size_t first = i;
+            std::int64_t value = 0;
+            while (i < text.size() && text[i] >= '0' && text[i] <= '9' && i - first < 19) value = value * 10 + (text[i++] - '0');
+            if (i == first || i - first > 18) return false;
+            index[k] = minus ? -value : value;
+        }
+        return true;
+    }
+
+    std::string_view word_, rest_;
+    int qudits_ = 0;
+    bool valid_ = false;
 };
 
+// Finds text that repeats what stands right before it. A file of many rounds has them written out, and only the
+// first ones have to be read.
+class Repeats {
+public:
+    // No loop is made in a text of less than `whole` bytes, nor one that saves less than `least`.
+    Repeats(std::string_view text, std::size_t whole, std::size_t least) : text_(text), least_(least) {
+        if (text.size() < whole) return;
+        std::size_t buckets = 1024;
+        while (buckets < text.size() / 2048 && buckets < (std::size_t(1) << 18)) buckets *= 2;
+        seen_.resize(kWays * buckets);
+        budget_ = 4 * text.size();
+    }
+
+    // No loop holds the runs up to this one: they mean something else the second time.
+    void fix(std::size_t run) { fixed_ = run + 1; }
+
+    // At the start of a run at `at`: closes a loop around the last runs if their text comes again there. Gives
+    // the end of the repeated text, or `at`.
+    std::size_t close(std::vector<Run>& runs, std::size_t at) {
+        if (seen_.empty()) return at;
+        const std::size_t end = std::min(text_.find('\n', at), text_.size());
+        const std::uint64_t hash = std::hash<std::string_view>{}(text_.substr(at, end - at));
+        Place* const bucket = seen_.data() + kWays * ((hash * 0x9E3779B97F4A7C15ull) >> 20) % seen_.size();
+        // The latest place first: the shortest text that repeats.
+        for (int k = 0; k < kWays; ++k) {
+            const Place place = bucket[k];
+            if (!starts(runs, place)) continue;
+            const std::size_t size = at - place.at;
+            if (size > text_.size() - at) continue;
+            std::size_t times = 0;
+            while (size <= text_.size() - at - times * size && same(place.at, at + times * size, size)) ++times;
+            if (times == 0 || times * size < least_) continue;
+            const Run loop{kLoop, 0, static_cast<std::int64_t>(runs.size() - place.run),
+                           static_cast<std::int64_t>(place.at), static_cast<std::int64_t>(times + 1)};
+            runs.insert(runs.begin() + static_cast<std::ptrdiff_t>(place.run), loop);
+            while (!loops_.empty() && loops_.back().first >= place.run) loops_.pop_back();
+            loops_.push_back({place.run, runs.size()});
+            return at + times * size;
+        }
+        std::memmove(bucket + 1, bucket, (kWays - 1) * sizeof(Place));
+        bucket[0] = {at, runs.size()};
+        return at;
+    }
+
+private:
+    static constexpr int kWays = 4;
+    struct Place { std::size_t at = 0, run = ~std::size_t(0); };
+
+    // Whether a run outside the loops still starts at this place.
+    bool starts(const std::vector<Run>& runs, const Place& place) const {
+        if (place.run >= runs.size() || place.run < fixed_ || runs[place.run].from != static_cast<std::int64_t>(place.at))
+            return false;
+        auto after = std::upper_bound(loops_.begin(), loops_.end(), place.run,
+                                      [](std::size_t run, const auto& loop) { return run < loop.first; });
+        if (after == loops_.begin()) return true;
+        --after;
+        return after->first == place.run || after->second <= place.run;
+    }
+
+    // memcmp in blocks. What it reads for texts that differ late is limited, so the time stays linear.
+    bool same(std::size_t a, std::size_t b, std::size_t size) {
+        constexpr std::size_t block = 1 << 16;
+        for (std::size_t i = 0; i < size; i += block) {
+            const std::size_t n = std::min(block, size - i);
+            if (std::memcmp(text_.data() + a + i, text_.data() + b + i, n) == 0) continue;
+            if (i >= budget_) {
+                seen_.clear();
+                seen_.resize(kWays);
+                budget_ = 0;
+            } else {
+                budget_ -= i;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    std::string_view text_;
+    std::vector<Place> seen_;
+    std::vector<std::pair<std::size_t, std::size_t>> loops_;    // the runs [from, to) of the outermost loops
+    std::size_t least_, fixed_ = 0, budget_ = 0;
+};
+
+// The gate lines of a .chp file, held as runs instead of as Python objects.
+//
+// read_circuit reads in two passes, and so does this: the first reads every line, in order, and calls Python for
+// the lines that are not plain (other) and once for each text of parameters (params_of), so that the errors are
+// those of the Python reader, in its order. append then adds the gates to the circuit. The first line with a gate
+// name and parameters goes through add_gate, in C++ where that takes it, and the lines after it share its row or
+// the entries that it made. Text that repeats is read once and appended as a loop.
 class ChpScan {
 public:
-    // skip: the lines of the header, already read. declared: whether the file names its number of qudits.
-    ChpScan(nb::str text, std::int64_t skip, bool declared, nb::handle params_of, nb::handle other)
-        : text_(std::move(text)) {
-        Py_ssize_t size = 0;
-        const char* data = PyUnicode_AsUTF8AndSize(text_.ptr(), &size);
-        if (data == nullptr) throw nb::python_error();
-        data_ = std::string_view(data, static_cast<std::size_t>(size));
+    // data: the text as UTF-8. skip: the lines of the header, already read. declared: whether the file names its
+    // number of qudits. kind_of(name): 1 for a measurement, 2 for a gate that no loop holds, else 0. loops: the
+    // bytes of a text that gets loops, and of the text that one of them has to save.
+    ChpScan(nb::bytes data, std::int64_t skip, bool declared, nb::handle params_of, nb::handle other, nb::handle kind_of,
+            std::pair<std::size_t, std::size_t> loops)
+        : data_(std::move(data)), text_(data_.c_str(), data_.size()) {
+        std::size_t next = 0;
+        for (; skip > 0 && next < text_.size(); --skip) next = line_end(next);
+        Repeats repeats(text_, loops.first, loops.second);
+        ShapedLine shape;
+        Plain plain;
         std::unordered_map<std::string, std::int32_t> known_names;
         std::unordered_map<std::string, std::int64_t> known_params;
-        // Sized once: a growing vector would hold its records twice while it moves them.
-        records_.reserve(static_cast<std::size_t>(std::count(data_.begin(), data_.end(), '\n')) + 1);
-        Plain plain;
-        std::size_t next = 0;
-        for (std::int64_t number = 0; next < data_.size(); ++number) {
-            const std::size_t at = next;
-            const std::size_t newline = data_.find('\n', at);
-            next = newline == std::string_view::npos ? data_.size() : newline + 1;
-            if (number < skip) continue;
-            const std::string_view line = data_.substr(at, next - at);
+        for (std::int64_t turn = 1; next < text_.size(); ++turn) {
+            if (turn % 65536 == 0 && PyErr_CheckSignals()) throw nb::python_error();
+            std::int64_t index[2];
+            if (shape.valid() && shape.next(text_, next, index)) {
+                Run& run = runs_.back();
+                ++run.lines;
+                need(index, run.qudits, declared);
+                continue;
+            }
+            const std::size_t at = repeats.close(runs_, next);
+            shape.clear();
+            if (at != next) {
+                next = at;
+                continue;
+            }
+            next = line_end(at);
+            const std::string_view line = text_.substr(at, next - at);
             const bool simple = ascii_spaces_only(line);
             const std::string_view body = stripped(line);
             if (simple && (body.empty() || body[0] == '#')) continue;
@@ -472,12 +632,18 @@ public:
                 nb::object whole = text_of(line);
                 nb::object made = take(PyObject_CallOneArg(other.ptr(), whole.ptr()));
                 if (made.is_none()) continue;
-                records_.push_back({-1, 0, {0, 0}, PyList_GET_SIZE(others_.ptr()), 0, 0});
+                if (!PyTuple_CheckExact(made.ptr())) throw nb::type_error("other gives a tuple or None");
+                nb::object kind = take(PyObject_CallOneArg(kind_of.ptr(), PyTuple_GET_ITEM(made.ptr(), 0)));
+                if (nb::cast<int>(kind) == 2 || counts_from_the_start(line)) repeats.fix(runs_.size());
+                runs_.push_back({kOther, kUneven, PyList_GET_SIZE(others_.ptr()), static_cast<std::int64_t>(at), 1});
                 others_.append(made);
                 continue;
             }
             const auto name = known_names.try_emplace(plain.gate, static_cast<std::int32_t>(names_.size()));
-            if (name.second) names_.push_back(text_of(plain.gate));
+            if (name.second) {
+                names_.push_back(text_of(plain.gate));
+                kinds_.push_back(nb::cast<int>(take(PyObject_CallOneArg(kind_of.ptr(), names_.back().ptr()))));
+            }
             std::int64_t params = -1;
             if (!plain.parameters.empty()) {
                 const auto found = known_params.find(plain.written);
@@ -488,7 +654,7 @@ public:
                     nb::list tokens;
                     tokens.append(nb::none());
                     for (const Token& t : plain.parameters)
-                        tokens.append(nb::make_tuple(text_of(t.word), token_value(t), nb::bool_(t.quoted)));
+                        tokens.append(nb::make_tuple(interned(t.word), token_value(t), nb::bool_(t.quoted)));
                     nb::object whole = text_of(line);
                     nb::object made = take(PyObject_CallFunctionObjArgs(params_of.ptr(), tokens.ptr(), whole.ptr(),
                                                                         nullptr));
@@ -498,14 +664,11 @@ public:
                     known_params.emplace(plain.written, params);
                 }
             }
-            for (int k = 0; k < plain.qudits; ++k) {
-                const std::int64_t q = plain.qudit[k];
-                const std::int64_t needs = q >= 0 ? q + 1 : (declared ? 0 : -q);
-                if (needs > qudits_) qudits_ = needs;
-            }
-            records_.push_back({name.first->second, plain.qudits, {plain.qudit[0], plain.qudit[1]}, params,
-                                static_cast<std::int64_t>(body.data() - data_.data()),
-                                static_cast<std::int64_t>(body.size())});
+            need(plain.qudit, plain.qudits, declared);
+            if (kinds_[static_cast<std::size_t>(name.first->second)] == 2 || counts_from_the_start(plain.written))
+                repeats.fix(runs_.size());
+            const bool shaped = shape.take(text_, at, plain.qudits);
+            runs_.push_back({name.first->second, shaped ? plain.qudits : kUneven, params, static_cast<std::int64_t>(at), 1});
         }
     }
 
@@ -514,68 +677,218 @@ public:
     // What `other` made of the other lines.
     nb::list others() const { return others_; }
 
-    // is_measurement(name) -> bool; apply(gate, records) -> bool adds one gate, gate a tuple as `other` makes,
-    // and says whether it is a measurement.
-    void append(nb::handle circuit, nb::handle is_measurement, nb::handle apply) {
-        std::vector<signed char> measures(names_.size(), -1);
-        const nb::str table("pauli_probs");
-        std::int64_t measured = 0;
-        for (const Record& r : records_) {
-            if (r.name < 0) {
-                measured += call_apply(apply, PyList_GET_ITEM(others_.ptr(), r.params), measured);
-                continue;
-            }
-            PyObject* name = names_[static_cast<std::size_t>(r.name)].ptr();
-            PyObject* params = r.params < 0 ? nullptr : PyList_GET_ITEM(params_.ptr(), r.params);
-            nb::object first = r.qudits > 0 ? take(PyLong_FromLongLong(r.qudit[0])) : nb::none();
-            nb::object second = r.qudits > 1 ? take(PyLong_FromLongLong(r.qudit[1])) : nb::none();
-            int done = 0;
-            // A pauli_probs table is shared by its gates, which Python sees to.
-            const bool shared = params != nullptr && PyDict_GetItemWithError(params, table.ptr()) != nullptr;
-            if (PyErr_Occurred()) throw nb::python_error();
-            if (!shared) {
-                nb::object kwargs = take(params == nullptr ? PyDict_New() : PyDict_Copy(params));
-                done = append_call(circuit.ptr(), name, first.ptr(), second.ptr(), kwargs.ptr());
-                if (done < 0) {
-                    // Nothing was appended: add_gate raises it again, and apply names the line.
-                    if (!PyErr_ExceptionMatches(PyExc_ValueError) && !PyErr_ExceptionMatches(PyExc_TypeError))
-                        throw nb::python_error();
-                    PyErr_Clear();
-                    done = 0;
-                }
-            }
-            if (done) {
-                signed char& known = measures[static_cast<std::size_t>(r.name)];
-                if (known < 0) {
-                    nb::object answer = take(PyObject_CallOneArg(is_measurement.ptr(), name));
-                    known = PyObject_IsTrue(answer.ptr()) != 0;
-                }
-                measured += known;
-                continue;
-            }
-            nb::list qudits;
-            if (r.qudits > 0) qudits.append(first);
-            if (r.qudits > 1) qudits.append(second);
-            nb::object own = params == nullptr ? nb::none() : take(PyDict_Copy(params));
-            nb::object line = text_of(data_.substr(static_cast<std::size_t>(r.from), static_cast<std::size_t>(r.size)));
-            nb::object gate = nb::make_tuple(nb::borrow(name), qudits, own, line);
-            measured += call_apply(apply, gate.ptr(), measured);
-        }
+    // Adds the gates to a circuit, whose operations are the empty `store`. apply(gate, records) adds one gate, a
+    // tuple as `other` makes, after so many measurements and says whether it is a measurement.
+    void append(nb::handle circuit, nb::handle store, nb::handle apply) {
+        check_store(store);
+        circuit_ = circuit;
+        store_ = store;
+        apply_ = apply;
+        measured_ = 0;
+        calls_.assign(static_cast<std::size_t>(PyList_GET_SIZE(params_.ptr())), Call{});
+        bare_.assign(3 * names_.size(), Call{});
+        append_runs(0, runs_.size());
     }
 
 private:
-    static std::int64_t call_apply(nb::handle apply, PyObject* gate, std::int64_t measured) {
-        nb::object count = take(PyLong_FromLongLong(measured));
-        nb::object answer = take(PyObject_CallFunctionObjArgs(apply.ptr(), gate, count.ptr(), nullptr));
+    // The row of an earlier line, whose head and entry of the parameters later lines take.
+    struct Call {
+        std::int32_t name = -1, qudits = 0, gate = 0, head = -1;
+        std::int64_t param = 0;
+        bool shares = false;        // a table of the parameters is one object for all lines
+    };
+
+    std::size_t line_end(std::size_t at) const {
+        const std::size_t newline = text_.find('\n', at);
+        return newline == std::string_view::npos ? text_.size() : newline + 1;
+    }
+
+    void need(const std::int64_t* index, int qudits, bool declared) {
+        for (int k = 0; k < qudits; ++k) {
+            const std::int64_t q = index[k];
+            qudits_ = std::max(qudits_, q >= 0 ? q + 1 : (declared ? 0 : -q));
+        }
+    }
+
+    // Whether these parameters may name a record by its number from the start, as rec[3].
+    static bool counts_from_the_start(std::string_view written) {
+        for (std::size_t i = written.find('['); i != std::string_view::npos; i = written.find('[', i + 1)) {
+            std::size_t k = i + 1;
+            while (k < written.size() && is_blank(written[k])) ++k;
+            if (i >= 3 && written.substr(i - 3, 3) == "rec" && (k == written.size() || written[k] != '-')) return true;
+        }
+        return false;
+    }
+
+    void append_runs(std::size_t from, std::size_t to) {
+        for (std::size_t i = from; i < to; ++i) {
+            const Run& run = runs_[i];
+            if (run.name == kLoop) {
+                const std::size_t end = i + 1 + static_cast<std::size_t>(run.params);
+                const std::int64_t before = measured_;
+                StoreWriter writer(store_.ptr());
+                if (!writer.open_loop(run.lines)) throw nb::python_error();
+                append_runs(i + 1, end);
+                if (!writer.close_loop()) throw nb::python_error();
+                measured_ = before + (measured_ - before) * run.lines;
+                i = end - 1;
+            } else if (run.name == kOther) {
+                measured_ += call_apply(PyList_GET_ITEM(others_.ptr(), run.params));
+            } else {
+                append_run(run);
+            }
+        }
+    }
+
+    void append_run(const Run& run) {
+        std::size_t at = static_cast<std::size_t>(run.from);
+        if (run.qudits == kUneven) {
+            Plain plain;
+            const std::string_view line = text_.substr(at, line_end(at) - at);
+            if (!read_plain(line, plain)) throw nb::value_error("a line changed");
+            if (!append_known(run, plain.qudits, plain.qudit, 1)) append_line(run, plain.qudits, plain.qudit, line);
+            return;
+        }
+        ShapedLine shape;
+        if (!shape.take(text_, at, run.qudits)) throw nb::value_error("a line changed");
+        constexpr std::int64_t most = 1 << 16;
+        bool refused = false;       // then line by line, up to the one that raises
+        for (std::int64_t left = run.lines; left > 0;) {
+            if (PyErr_CheckSignals()) throw nb::python_error();
+            const std::size_t first = at;
+            const Call& call = call_of(run, run.qudits);
+            const std::int64_t n = call.name == run.name && call.qudits == run.qudits && !refused ? std::min(left, most) : 1;
+            index_.resize(static_cast<std::size_t>(2 * n));
+            std::int64_t read = 0;
+            for (; read < n; ++read)
+                if (!shape.next(text_, at, &index_[static_cast<std::size_t>(2 * read)])) throw nb::value_error("a line changed");
+            if (!append_known(run, run.qudits, index_.data(), n)) {
+                // The first line of its kind, or there is one that add_gate refuses.
+                refused = n > 1;
+                at = first;
+                std::int64_t index[2];
+                shape.next(text_, at, index);
+                append_line(run, run.qudits, index, text_.substr(first, at - first));
+                --left;
+                continue;
+            }
+            left -= n;
+        }
+    }
+
+    Call& call_of(const Run& run, int qudits) {
+        return run.params < 0 ? bare_[static_cast<std::size_t>(3 * run.name + qudits)]
+                              : calls_[static_cast<std::size_t>(run.params)];
+    }
+
+    // Appends n lines whose indices are pairs in `index`, as add_gate does once it has taken a line with this name
+    // and these parameters. It keeps an index as it is given, also a negative one. False, with nothing appended,
+    // where it has not, or for a line whose two qudits are one, which it refuses.
+    bool append_known(const Run& run, int qudits, const std::int64_t* index, std::int64_t n) {
+        const Call& call = call_of(run, qudits);
+        if (call.name != run.name || call.qudits != qudits) return false;
+        StoreWriter writer(store_.ptr());
+        if (!writer.ready()) return false;
+        const std::size_t count = static_cast<std::size_t>(n);
+        first_.assign(count, 0);
+        second_.assign(count, 0);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (qudits > 0) first_[i] = index[2 * i];
+            if (qudits < 2) continue;
+            second_[i] = index[2 * i + 1];
+            if (first_[i] == second_[i]) return false;
+        }
+        bool done;
+        if (qudits > 0 && !call.shares) {
+            done = writer.line_row(call.head, call.gate, first_.data(), qudits == 2 ? second_.data() : nullptr, n, call.param);
+        } else {
+            const StoreRow row{call.gate, call.head, 1, call.param,
+                               (qudits > 0 ? kHasQudits : 0) | (qudits == 2 ? kHasTargets : 0), 0};
+            rows_.assign(count, row);
+            done = writer.append_rows(rows_.data(), n, first_.data(), second_.data(), n);
+        }
+        if (!done) throw nb::python_error();
+        if (kinds_[static_cast<std::size_t>(run.name)] == 1) measured_ += n;
+        return true;
+    }
+
+    // One line through add_gate.
+    void append_line(const Run& run, int qudits, const std::int64_t* index, std::string_view line) {
+        PyObject* name = names_[static_cast<std::size_t>(run.name)].ptr();
+        PyObject* params = run.params < 0 ? nullptr : PyList_GET_ITEM(params_.ptr(), run.params);
+        nb::object first = qudits > 0 ? take(PyLong_FromLongLong(index[0])) : nb::none();
+        nb::object second = qudits > 1 ? take(PyLong_FromLongLong(index[1])) : nb::none();
+        // A pauli_probs table is shared by its gates, which Python sees to.
+        const nb::str table("pauli_probs");
+        const bool shared = params != nullptr && PyDict_GetItemWithError(params, table.ptr()) != nullptr;
+        if (PyErr_Occurred()) throw nb::python_error();
+        const std::int64_t before = rows_now();
+        int done = 0;
+        if (!shared) {
+            nb::object kwargs = take(params == nullptr ? PyDict_New() : PyDict_Copy(params));
+            done = append_call(circuit_.ptr(), name, first.ptr(), second.ptr(), kwargs.ptr());
+            if (done < 0) {
+                // Nothing was appended: add_gate raises it again, and apply names the line.
+                if (!PyErr_ExceptionMatches(PyExc_ValueError) && !PyErr_ExceptionMatches(PyExc_TypeError))
+                    throw nb::python_error();
+                PyErr_Clear();
+                done = 0;
+            }
+        }
+        if (done) {
+            measured_ += kinds_[static_cast<std::size_t>(run.name)] == 1;
+        } else {
+            nb::list taken;
+            if (qudits > 0) taken.append(first);
+            if (qudits > 1) taken.append(second);
+            nb::object own = params == nullptr ? nb::none() : take(PyDict_Copy(params));
+            nb::object gate = nb::make_tuple(nb::borrow(name), taken, own, text_of(stripped(line)));
+            measured_ += call_apply(gate.ptr());
+        }
+        keep(run, qudits, before, shared);
+    }
+
+    std::int64_t rows_now() {
+        StoreView view;
+        if (!view.read(store_.ptr())) throw nb::python_error();
+        return view.count;
+    }
+
+    // Keeps the row that a line has made, if later lines can have one like it.
+    void keep(const Run& run, int qudits, std::int64_t before, bool shared) {
+        StoreView view;
+        if (!view.read(store_.ptr())) throw nb::python_error();
+        if (view.count != before + 1) return;
+        const StoreRow& row = view.rows[before];
+        const std::int32_t plain = (qudits > 0 ? kHasQudits : 0) | (qudits == 2 ? kHasTargets : 0);
+        if (row.gate < 0 || row.end - view.start(before) != 1 || (row.kind & ~kRecordTerms) != plain) return;
+        // A dict in the entry itself is the one of that operation.
+        if (row.param >= 0
+            && (row.param >= PyList_GET_SIZE(view.params) || PyDict_CheckExact(PyList_GET_ITEM(view.params, row.param))))
+            return;
+        call_of(run, qudits) = Call{run.name, qudits, row.gate, row.head, row.param, shared};
+    }
+
+    bool call_apply(PyObject* gate) {
+        nb::object count = take(PyLong_FromLongLong(measured_));
+        nb::object answer = take(PyObject_CallFunctionObjArgs(apply_.ptr(), gate, count.ptr(), nullptr));
         return PyObject_IsTrue(answer.ptr()) != 0;
     }
 
-    nb::str text_;
-    std::string_view data_;
-    std::vector<Record> records_;
+    nb::bytes data_;
+    std::string_view text_;
+    std::vector<Run> runs_;
     std::vector<nb::object> names_;
+    std::vector<int> kinds_;                        // per name what kind_of says
     nb::list params_, others_;
     std::int64_t qudits_ = 0;
+
+    // While append runs.
+    nb::handle circuit_, store_, apply_;
+    std::int64_t measured_ = 0;
+    std::vector<Call> calls_, bare_;                // per entry of params, and three per name for lines without
+    std::vector<std::int64_t> index_, first_, second_;
+    std::vector<StoreRow> rows_;
 };
 
 }  // namespace
@@ -584,7 +897,8 @@ void bind_chp_text(nb::module_& m) {
     nb::class_<ChpText>(m, "ChpText").def("to", &ChpText::to);
     m.def("write_chp", &write_chp);
     nb::class_<ChpScan>(m, "ChpScan")
-        .def(nb::init<nb::str, std::int64_t, bool, nb::handle, nb::handle>())
+        .def(nb::init<nb::bytes, std::int64_t, bool, nb::handle, nb::handle, nb::handle,
+                      std::pair<std::size_t, std::size_t>>())
         .def_prop_ro("qudits", &ChpScan::qudits)
         .def_prop_ro("others", &ChpScan::others)
         .def("append", &ChpScan::append);

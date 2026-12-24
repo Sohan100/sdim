@@ -8,6 +8,7 @@ from .gatedata import IDENTITY_ERRORS, OBSERVABLE_PART, _check_t_dimension, PAUL
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 import ast
+import io
 import os
 import re
 import shlex
@@ -410,10 +411,15 @@ def _read_circuit(filename) -> Circuit:
         if os.path.exists(fallback):
             path = fallback
 
+    native = _backend._native()
+    if native is not None and hasattr(native, "ChpScan"):
+        with open(path, "rb") as file:
+            data = file.read()
+        if not data.isascii() or b"\r" in data:
+            # What reading the file as text gives: every kind of line break as \n.
+            data = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read().encode("utf-8")
+        return _read_native(native, data, filename)
     with open(path, 'r', encoding='utf-8') as file:
-        native = _backend._native()
-        if native is not None and hasattr(native, "ChpScan"):
-            return _read_native(native, file.read(), filename)
         lines = file.readlines()
 
     # Find the line with only '#'
@@ -443,20 +449,27 @@ def _read_circuit(filename) -> Circuit:
     return circuit
 
 
-def _read_native(native, text: str, filename) -> Circuit:
+# read_circuit keeps text that repeats as a loop in files of at least so many bytes, if it saves so many bytes.
+_LOOPS_FROM = (1 << 20, 1 << 16)
+
+# Gates that no loop is made around: their place in the circuit counts, or each of them has a name of its own.
+_ONCE = frozenset({"LOGICAL_OBSERVABLE", OBSERVABLE_PART, "OUTPUT_QUBITS", "DECISION"})
+
+
+def _read_native(native, data: bytes, filename) -> Circuit:
     """
-    read_circuit's work on the text of a file, with sdim.native holding the plain lines as records and
-    appending them without a Python object for each gate. The other lines go through the code of the
-    loop over the lines.
+    read_circuit's work on the text of a file as UTF-8, with sdim._native holding the plain lines as runs of equal
+    lines and appending them without a Python object for each gate, and long text that repeats as a loop.  The other
+    lines go through the code of the loop over the lines.
     """
     dimension = 2
     declared_qudits = 0
     skip = None                 # the lines of the header
     number = end = 0
     hashed = False
-    while end < len(text):
-        start, end = end, text.find("\n", end) + 1 or len(text)
-        line = text[start:end]
+    while end < len(data):
+        start, end = end, data.find(b"\n", end) + 1 or len(data)
+        line = data[start:end].decode("utf-8")
         number += 1
         if not hashed:
             hashed = line.strip() == '#'
@@ -478,13 +491,22 @@ def _read_native(native, text: str, filename) -> Circuit:
     def other(line):
         return _read_gate_line(line, filename, prob_dist_cache) if _is_gate_line(line) else None
 
-    scan = native.ChpScan(text, skip, declared_qudits > 0, params_of, other)
+    gate_data = Circuit(1, dimension).gate_data
+    measurements = {gate_data.get_gate_id("M"), gate_data.get_gate_id("M_X")}
+
+    def kind_of(gate_name):
+        gate_id = gate_data.get_gate_id(gate_name)
+        if gate_id is None:
+            return 0        # add_gate refuses it
+        return 1 if gate_id in measurements else 2 if gate_data.get_gate_name(gate_id) in _ONCE else 0
+
+    scan = native.ChpScan(data, skip, declared_qudits > 0, params_of, other, kind_of, _LOOPS_FROM)
     circuit = Circuit(max(scan.qudits, _num_qudits(scan.others, declared_qudits)), dimension)
     if circuit_module._append_known is circuit_module._first_append_known:
         # The first append sets up the store's C++ side.
         circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
     adder = _GateAdder(circuit, filename)
-    scan.append(circuit, adder.is_measurement, adder.add)
+    scan.append(circuit, circuit.__dict__["operations"], adder.add)
     return circuit
 
 
