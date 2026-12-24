@@ -3309,12 +3309,10 @@ class CompiledDemSampler:
             self.__class__ = ChainDemSampler
             self.__init__(dem, seed, dtype, fast=fast)
             return
-        # For `sample_write`, which reads the generators of mechanisms that never fire. Weak, so that the
-        # sampler keeps nothing of the model alive.
-        self._model_ref = weakref.ref(dem)
         if _EVENT_STREAM and not _CHAIN_STREAM and type(self) is CompiledDemSampler:
             from ._dem_event_sampler import start
             if start(self, dem, seed, dtype, fast):
+                self._model_ref = weakref.ref(dem)
                 return
         self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
@@ -3376,6 +3374,9 @@ class CompiledDemSampler:
         self._lock = threading.Lock()
         # Guards the making of `_fault_count` and `_scratch`, which may happen with `_lock` held.
         self._made_lock = threading.Lock()
+        # For `sample_write`, which reads the generators of mechanisms that never fire. Weak, so that the sampler
+        # keeps nothing of the model alive. Set last, as `_native_compiled_sampler` does.
+        self._model_ref = weakref.ref(dem)
 
     @property
     def _fault_count(self):
