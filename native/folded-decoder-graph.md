@@ -223,6 +223,9 @@ Our kernel knows both, and we check them before every call of PyMatching:
 - At q = 2 our kernel already has a matching of least weight for a heavier part. We take its observables.
 - Everything else gets weights rounded to whole numbers up to 2^18, which PyMatching does not scale. That is enough
   for 4,095 edges. For longer ways we round to 2^14 and to 2^10, and no weight below 1. Beyond that there is an error.
+  We round only on graphs where the bound of the [guard](#very-long-flat-graphs) allows a shot past the limit.
+
+Two matchings that differ by about one part in a million can swap on rounded weights.
 
 A test has events up to 29,000 edges from the only boundary, at q = 2 and 3. With `as_whole` a tie goes to the flat
 graph, after the same check.
@@ -285,6 +288,18 @@ The guard costs time only where it is needed. We decoded 1,000 shots with and wi
 | toric d = 4 and 6, 100 rounds | step 1 | 0 to 10 % more |
 | toric d = 4 and 6, q = 3, 1,000 rounds | all steps | 2.2 times as long for shots below the limit |
 
+`pymatching_keppens` pays more on a ring or a chain, where PyMatching itself needs only 2 to 3 us for a shot. The
+time for each shot below the limit, in us:
+
+| graph | q | with the guard | without |
+|---|---|---|---|
+| ring of 200 detectors, p = 0.01 | 2 | 8.3 | 2.1 |
+| ring of 200 detectors, p = 0.01 | 3 | 10.6 | 2.3 |
+| chain of 300 detectors, p = 0.01 | 2 | 10.3 | 3.2 |
+| chain of 300 detectors, p = 0.01 | 3 | 12.8 | 3.4 |
+| toric d = 4, 1,000 rounds, p = 0.001 | 2 | 310 | 207 |
+| toric d = 4, 1,000 rounds, p = 0.001 | 3 | 425 | 268 |
+
 ### Models with long ways
 
 One shot can need a longer graph than the piece, up to the whole one. We count 1,000 bytes for each edge
@@ -302,6 +317,12 @@ Union-find did not have this problem.
 The short graph can have a path to the boundary that the model does not have. When chains swap from pass to pass,
 the number of passes decides which chain ends at the boundary. So a path counts only when it stays clear of the
 passes that do not repeat, or ends at an end of the model.
+
+We looked for heavier matchings with a search that places 2 to 10 events 3 to 14 steps apart. It covers rings of 4 to 31
+checks, toric codes, and open strips and sheets with and without a boundary, at q = 2 and 3. An exact solver gave the
+least weight of each shot. On 2,054,100 shots, 323,746 of them with an event that gets past the first radius,
+no matching with full weights was heavier. 345 with rounded weights were, by at most 1.2 parts in a million. Most of these
+get full weights now. In a second run 4 of 413,700 shots were heavier.
 
 On 2,800,000 random shots of 40 to 160 passes, on graphs without a boundary at q = 2, both decoders gave the
 predictions of the flat graph.
