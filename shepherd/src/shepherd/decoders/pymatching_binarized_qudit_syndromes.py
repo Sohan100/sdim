@@ -550,7 +550,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         stop = 0
         while stop < shots:
             alone = self._starts_alone(shots - stop)
-            start, stop = stop, min(stop + (min(step, _ALONE_SHOTS[self._first[2] > 0]) if alone else step), shots)
+            size = min(step, _ALONE_SHOTS[self._first[2] > 0]) if alone else step
+            if self._first[0] is None:
+                # The first block tells `_starts_alone` the time per shot.
+                size = min(size, max(1, _BLOCK_ENTRIES // (64 * n)))
+            start, stop = stop, min(stop + size, shots)
             lo, hi = ptr[start], ptr[stop]
             if lo == hi:
                 continue
@@ -614,15 +618,25 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     def _starts_alone(self, remaining: int) -> bool:
         """
-        Whether `_decode_first` may still save the process from loading PyMatching. A call whose
-        `remaining` shots would take it longer than `_ALONE_SECONDS` loads PyMatching at once.
+        Whether `_decode_first` may still save the process from loading PyMatching. It ends here,
+        with PyMatching loaded or not, before a call whose `remaining` shots would take it longer
+        than the graph (or, while PyMatching is not loaded, than `_ALONE_SECONDS`). Such a call
+        needs the graph anyway, and the sooner it has it, the more shots `_decode_certified` gets.
         """
         first = self._first
-        if first[0] is False or _is_loaded():
+        if first[0] is False:
             return False
-        if first[2] and remaining * first[1] > _ALONE_SECONDS * first[2]:
+        loaded = _is_loaded()
+        longest = _GRAPH_SECONDS_PER_EDGE * len(self.edge_u)
+        per_shot = first[1] / first[2] if first[2] else 0.0
+        if loaded:
+            # So a long first call does not make the tables of `_first_tables` for one block.
+            per_shot = max(per_shot, _FIRST_SECONDS_PER_EDGE * len(self.edge_u))
+        else:
+            longest = max(longest, _ALONE_SECONDS)
+        if remaining * per_shot > longest:
             first[0] = False
-        return first[0] is not False
+        return first[0] is not False and not loaded
 
     def _first_tables(self):
         """
@@ -1639,27 +1653,32 @@ def _csc(data, indices, indptr, shape):
 
 # What PyMatching's graph takes per edge, with its first shot (`_first_tables`).
 _GRAPH_SECONDS_PER_EDGE = 1.5e-6
+# About the least that a shot takes `decode_match` per edge of the graph, with the tables of `_first_tables`.
+_FIRST_SECONDS_PER_EDGE = 3e-9
 # What loading PyMatching takes, with the packages it loads.
 _LOAD_SECONDS = 0.2
 # While PyMatching is not loaded: the shots of a decoder's first block and the most of a later one, and
-# the longest that `decode_match` may take for the rest of a call. A longer call most likely has a shot
-# that needs PyMatching, and is about twice as fast with the tables of `_decode_certified`.
+# the longest that `decode_match` may take for the rest of a call (or as long as the graph takes, if
+# that is longer). A longer call most likely has a shot that needs PyMatching, and is about twice as
+# fast with the tables of `_decode_certified`.
 _ALONE_SHOTS = (256, 4096)
 _ALONE_SECONDS = 0.05
 # When `_decode_first` leaves a block to PyMatching. We measured the mean time of a first shot with
 # `decode_match`, and with PyMatching where that leaves it the shot, over the time with PyMatching
 # alone, on 6,000 to 180,000 edges:
 # - Rotated surface codes of distance 3 to 31: 0.03 to 0.30 with up to a quarter of the nodes fired.
+#   Distance 101, 46 mean edges deep: 0.04 with a fiftieth.
 # - Grids 10 to 70 wide between two boundaries, with random weights: 0.04 to 0.8 with up to an eighth
 #   fired, up to 1.5 with half and 4.4 with all of them.
-# - Grids 100 to 300 wide: up to 1.1 with equal weights, up to 1.6 at 200 and 2.4 at 300 with random
-#   ones, with up to an eighth fired. A search goes further there.
+# - Grids 100 and 140 wide: up to 0.8 with a fiftieth to an eighth fired, up to 1.2 with fewer.
+# - Grids 200 and 300 wide: up to 1.1 with equal weights, up to 1.6 and 2.4 with random ones,
+#   with up to an eighth fired. A search goes further there.
 # - Toric codes, without a boundary: 0.8 to 2.1, since nearly every shot is left to PyMatching.
 # - Grids with one or two weights: up to 1.1 with a fiftieth fired and 1.3 with an eighth. Most of the
 #   denser shots have ties, which are PyMatching's.
 _DENSEST_FIRST = 1 / 8     # the largest share of the nodes that fired in a shot
 _DENSEST_TIED = 1 / 50     # the same for a graph with one or two different weights
-_DEEPEST_FIRST = 45.0      # the longest distance from the boundary, in mean edge weights
+_DEEPEST_FIRST = 75.0      # the longest distance from the boundary, in mean edge weights
 
 # The fewest edges for which `_matching_graph` builds from a check matrix, made in numba
 # (`_graph_from_columns`) or with numpy (`_graph_from_check_matrix`).

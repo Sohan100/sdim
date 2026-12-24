@@ -253,6 +253,39 @@ def test_dense_first_shots_go_to_pymatching(weights, share, monkeypatch):
         assert ("_matching" not in lazy.__dict__) == (lazy._first[1] > 0) == first
 
 
+@pytest.mark.parametrize("sparse", (False, True))
+def test_a_long_call_starts_with_pymatching(sparse, monkeypatch):
+    pytest.importorskip("pymatching")
+    dem = _repetition(5, 20, 2, p=0.03)
+    shots = np.asarray(dem.compile_sampler(1).sample(400)[0])
+    lazy, ready = _both(dem, monkeypatch)
+
+    def decode(decoder, rows):
+        if not sparse:
+            return decoder.decode_shots(rows)
+        shot, detector = np.nonzero(rows)
+        offsets = np.r_[0, np.cumsum(np.bincount(shot, minlength=len(rows)))]
+        return decoder.decode_shots_sparse(offsets, detector, rows[shot, detector])
+
+    want = ready.decode_shots(shots)
+    # The least time per shot is known before the first one.
+    monkeypatch.setattr(matching, "_FIRST_SECONDS_PER_EDGE", matching._GRAPH_SECONDS_PER_EDGE / 100)
+    assert np.array_equal(decode(lazy, shots), want)
+    assert lazy._first == [False, 0.0, 0]
+    # The time per shot that the first block took.
+    lazy = _both(dem, monkeypatch)[0]
+    monkeypatch.setattr(matching, "_FIRST_SECONDS_PER_EDGE", 0.0)
+    monkeypatch.setattr(matching, "_BLOCK_ENTRIES", 64 * lazy._num_nodes)
+    lazy._first[1:] = [0.0, 0]
+    monkeypatch.setattr(matching, "_GRAPH_SECONDS_PER_EDGE", 1.0)
+    assert np.array_equal(decode(lazy, shots[:1]), want[:1])
+    seconds, taken = lazy._first[1:]
+    assert taken == 1 and lazy._first[0]
+    monkeypatch.setattr(matching, "_GRAPH_SECONDS_PER_EDGE", 100 * seconds / len(lazy.edge_u))
+    assert np.array_equal(decode(lazy, shots), want)
+    assert lazy._first == [False, seconds, 1] and "_matching" in lazy.__dict__
+
+
 @pytest.mark.parametrize("n, ends, depth", ((81, (0, 80), 41), (81, (0,), 81), (81, (), np.inf), (101, (0, 100), 51)))
 def test_wide_graphs_start_with_pymatching(n, ends, depth, monkeypatch):
     monkeypatch.setattr(matching, "_DEEPEST_FIRST", 45.0)
