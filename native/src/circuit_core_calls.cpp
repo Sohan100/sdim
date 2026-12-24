@@ -2,6 +2,7 @@
 #include "compile.hpp"
 #include "core_engines.hpp"
 #include "frame_small.hpp"
+#include "long_run.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 
@@ -385,11 +386,8 @@ nb::object parted_reference(const Handle& self, nb::list parts, const char* isa_
     out.core = self.core;
     if (out.core->in_loop()) return nb::none();
     const std::vector<CompositePart> made = parts_of(parts);
-    bool done;
-    {
-        nb::gil_scoped_release unlocked;
-        done = composite_records(isa, made, out);
-    }
+    bool done = false;
+    without_gil([&] { done = composite_records(isa, made, out); });
     if (!done) return nb::none();
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
@@ -411,11 +409,8 @@ nb::object parted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handle
                             start, gamma, out.errors)) {
         return nb::bool_(false);
     }
-    bool done;
-    {
-        nb::gil_scoped_release unlocked;
-        done = composite_records(isa, made, out);
-    }
+    bool done = false;
+    without_gil([&] { done = composite_records(isa, made, out); });
     if (!done) return nb::none();
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
