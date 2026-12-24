@@ -203,6 +203,8 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
             arrays = frame._read_operations(circuits, n, q, kinds, use_native)
         except frame._Unusual:
             return None
+        if kinds.odd:               # detectors that are not linear are left to the other sampler, as in frame_sampler
+            return None
         if native is not None:
             made = native.FrameForward(n, q)
             made.load(*arrays)
