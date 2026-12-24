@@ -31,12 +31,27 @@ enough detectors in the middle repeat. If not, they refuse, and the caller has t
 The kernels are `Slider` in `native/src/decode_growth.cpp` and `MatchSlider` in
 `native/src/decode_match.cpp`.
 
-Set-up at d = 5, p = 0.001 and 1,000,000 rounds with a piece of 20 passes, from the texts of 20 and 21
-passes, took 4.4 ms for union-find and 9.4 ms for matching at q = 2, and 1 to 2 MiB. Writing the texts
-is not in the times. These two were measured before the noise set the length of the piece. A shot of
-1,000,000 rounds has about 379,000 events at q = 2, and each decoder takes about 0.1 s for it.
+One shot of 1,000,000 rounds at p = 0.001, on one thread, median of three runs. The set-up starts from the
+texts of 12 and 13 passes in a warm process, and writing the texts is not in it. The memory is the
+largest growth while the shot is decoded, without its events. The shot is one of 100,000 rounds repeated ten times.
 
-The same shots were also cut at stretches of 14 or more rounds without an event, and the flat graph of
+| decoder | d | q | piece | set-up, ms | events | shot, s | MiB |
+| :-- | --: | --: | --: | --: | --: | --: | --: |
+| union-find | 5 | 2 | 20 | 4.0 | 380,510 | 0.11 | 12 |
+| union-find | 5 | 3 | 20 | 4.1 | 446,510 | 0.16 | 12 |
+| union-find | 11 | 2 | 20 | 19 | 2,114,940 | 0.74 | 95 |
+| union-find | 11 | 3 | 21 | 18 | 2,503,000 | 1.2 | 220 |
+| matching | 5 | 2 | 20 | 9.2 | 380,510 | 0.09 | 19 |
+| matching | 5 | 3 | 32 | 11 | 446,510 | 0.42 | 41 |
+| matching | 11 | 2 | 20 | 40 | 2,114,940 | 0.77 | 147 |
+| matching | 11 | 3 | 80 | 99 | 2,503,000 | 10.7 | 235 |
+
+The target of 10 ms at d = 5 holds for union-find and for matching at q = 2. Matching at q = 3 misses it
+by 1 ms. The set-up itself takes at most 5 MiB. The rest grows with the events of the shot, and for two
+rows with a second graph of twice the length.
+
+For the comparison below we drew 27 shots at q = 2 and 20 at q = 3, all of 1,000,000 rounds.
+We cut them at stretches of 14 or more rounds without an event, and the flat graph of
 2,000 rounds decoded the pieces. Union-find agreed on all 27 shots at q = 2 and all 20 at q = 3, and
 matching on all 27 at q = 2. At q = 3 matching gave another prediction on 3 of 20 shots, each time in
 one piece. The first matching pass weighed the same on both graphs there. Two of the three took other
@@ -57,7 +72,8 @@ detector and the boundary. Its clusters need more room on both sides, and PyMatc
 
 A flat graph that fits in the cache of a core decodes as fast. So a flat model goes to the short graph
 only from 100,000 edges on, which is 930 rounds at d = 5 and 160 at d = 11, and from ten times that when
-more than 11 % of the detectors fire. A folded model always gets the short graph.
+more than 11 % of the detectors fire. Just above that limit the piece can still be a little slower for
+each event, by 8 % at d = 11, p = 0.001 and 200 rounds, with a set-up of 17 ms against 132. A folded model always gets the short graph.
 
 Times on one thread in us per event, on the machine of the next section with AVX-512, based on
 495ad40c. "Ready" is the set-up from the texts and the first shot.
@@ -89,7 +105,8 @@ Times on one thread in us per event, on the machine of the next section with AVX
 | matching | 11 | 3 | 0.003 | 3,000 | 80 | 683 | 6,229 | 14.6 | 10.2 |
 
 The union-find rows at p = 0.008, d = 11 and 1,000 rounds stay on the flat graph by the rule above.
-Matching at d = 11 and q = 3 is up to 44 % slower for each event on the piece. Flat models stay on the
+A known cost is matching at d = 11 and q = 3. It is up to 44 % slower for each event on the piece, in the cell with
+p = 0.003 and 1,000 or 3,000 rounds. Flat models stay on the
 flat graph there, and a folded model has to pay it, for a set-up that is 5 to 13 times shorter.
 
 Flat matching at q = 2 still used PyMatching in these runs. After enough shots it builds the tables of
