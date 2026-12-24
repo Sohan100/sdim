@@ -1190,6 +1190,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - What a signal handler raises, such as the `TimeoutError` of an alarm, is no longer caught by a fallback
   to the slower way of doing the work, after which the call went on as if nothing had happened. When an error
   model was built, or a shot file written, Ctrl+C could be lost the same way.
+- With NumPy before 2.1 and Python 3.13 or older, a Ctrl+C during a short call that the C++ kernels answer
+  was often lost while the kernel took its arrays.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the

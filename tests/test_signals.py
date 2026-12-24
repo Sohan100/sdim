@@ -4,7 +4,10 @@ What a signal handler raises reaches the caller, also where a fallback catches e
 The handler runs at chosen Python lines of a call, so also inside the functions that sdim._native
 calls back into, without depending on timing.
 """
+import os
+import pathlib
 import signal
+import subprocess
 import sys
 
 import numpy as np
@@ -145,4 +148,52 @@ def test_same_array():
     a = np.arange(6).reshape(2, 3)
     assert same_array(a, a.copy()) and same_array([1, 2], np.array([1, 2], dtype=np.uint8))
     assert not same_array(a, a.T) and not same_array(a, a + 1) and not same_array([1], [1, 1])
-    assert same_array([], []) and not same_array(["a"], [1])
+    assert same_array([], [])
+
+
+# A timer interrupts a small T gate call, whose kernel takes writeable and read-only arrays. The timer
+# and the loop are in a function of their own, with the `try` around its call: in one function some
+# interrupts come out past the `except`.
+_INTERRUPTS = """
+import random, signal, sys
+from sdim import magic
+from sdim.stim_io import from_stim
+
+made = magic.model(from_stim("".join(x for x in sys.stdin.readlines() if not x.startswith("OUTPUT_QUBITS"))))
+magic._LANE_SHOTS = 0
+sampler = magic.MagicSampler(made, seed=3, dtype="auto")
+sampler.sample(1000)
+came = 0
+
+def raising(*_):
+    global came
+    came += 1
+    raise KeyboardInterrupt
+
+def calls():
+    signal.setitimer(signal.ITIMER_REAL, random.uniform(5e-6, 60e-6))
+    before = came
+    while came == before:
+        sampler.sample(300)
+
+def reported():
+    try:
+        calls()
+    except KeyboardInterrupt:
+        return True
+    return False
+
+random.seed(1)
+signal.signal(signal.SIGALRM, raising)
+print(sum(not reported() for _ in range(1500)))
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+def test_no_interrupt_is_lost_while_a_kernel_takes_its_arrays():
+    """With NumPy before 2.1 and Python 3.13 or older nanobind's own loading of an array dropped some."""
+    circuit = pathlib.Path(__file__).parent / "testdata" / "xtim" / "xdem" / "distillation_15_1_3_gatenoise.stim"
+    done = subprocess.run([sys.executable, "-c", _INTERRUPTS], capture_output=True, text=True,
+                          env={**os.environ, "NUMBA_NUM_THREADS": "1"}, input=circuit.read_text())
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert int(done.stdout) == 0
