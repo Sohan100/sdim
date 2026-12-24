@@ -344,8 +344,9 @@ def test_det_phase_shortcut_matches_the_kernel(d):
     assert checked > 50
 
 
-def test_counts_follow_every_gate(always_compile):
-    # After each shot, the X counts the runner kept must equal a fresh count.
+def test_counts_follow_every_gate(always_compile, monkeypatch):
+    # After each shot of the numba loop, the X counts the runner kept must equal a fresh count.
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", False)
     kept = []
     original = TableauRunner.run
 

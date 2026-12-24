@@ -595,8 +595,8 @@ int64_t grid_tiles(const EventPlanQ& p, int64_t rows) {
 
 int residue_bytes(uint64_t q) { return q <= 1 << 8 ? 1 : q <= 1 << 16 ? 2 : 4; }
 
-void draw_event_rows(const EventPlanQ& plan, int64_t first, int64_t n, uint8_t* out, Isa isa) {
-    draw_with(plan, first, n, out, nullptr, isa);
+bool draw_event_rows(const EventPlanQ& plan, int64_t first, int64_t n, uint8_t* out, Isa isa) {
+    return draw_with(plan, first, n, out, nullptr, isa);
 }
 
 bool draw_few_rows(const EventPlanQ& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa) {

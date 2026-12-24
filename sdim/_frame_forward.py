@@ -27,7 +27,7 @@ from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._poisson_tables import choice_table, count_table
 from ._sampling import _check_bit_packed, _sample_dtype
-from .circuit import _OperationStore
+from .circuit import _OperationStore, operations_of
 from .tableau.tableau_prime import PendingIdentity
 
 _N2 = 18
@@ -128,12 +128,14 @@ def _digits(q: int) -> tuple:
 
 
 def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
-    from .pauli_channel import pauli_table_sampler
+    from .pauli_channel import MixedTableError, pauli_table_sampler
 
     stars = False
     total = Fraction(1)
     if params.get("pauli_probs") is not None:
         table = pauli_table_sampler(params["pauli_probs"], q, 1 + two)
+        if table.mixed:
+            raise MixedTableError("The forward frame sampler")      # left to the other sampler, which takes it
         stars = bool(table.uniform)
         rows = [tuple(row) + (0,) * (0 if two else 2) for row in table.exponents.tolist()]
         weights = [Fraction(float(p)) for p in table.probabilities]
@@ -187,8 +189,21 @@ def _counter(means: list):
     return count
 
 
+# The types of parameters that nobody can change in place.
+_FIXED = (int, float, str, type(None), Fraction, np.generic)
+
+
+def _can_change(params: dict) -> bool:
+    """Whether a parameter could be changed in place, as a table or an array with one number can."""
+    return not all(isinstance(value, _FIXED) for value in params.values())
+
+
 class _Kinds:
-    """The kinds of a circuit, numbered as they come up. The native reader calls `store_row` for each new parameter."""
+    """
+    The kinds of a circuit, numbered as they come up. The native reader calls `store_row` for each new parameter.
+
+    `can_change` says whether a parameter read so far could be changed in place, also one of a gate that does nothing now.
+    """
 
     def __init__(self, q: int):
         self.q = q
@@ -197,6 +212,7 @@ class _Kinds:
         self.group: dict = {}
         self.known: dict = {}
         self.of_kind: list = []         # the group of each kind
+        self.can_change = False
 
     def add(self, kind: Kind | None):
         if kind is None:
@@ -225,6 +241,7 @@ class _Kinds:
 
     def noise(self, params: dict, two: bool):
         """(group, number) of the kind of a noise gate, or None if it never fires."""
+        self.can_change = self.can_change or _can_change(params)
         try:
             return self.add(kind_of(params, two, self.q))
         except (ValueError, TypeError, KeyError) as error:
@@ -233,9 +250,18 @@ class _Kinds:
     def store_factor(self, head: tuple, value) -> tuple:
         return self.factor(self.params(head, value))
 
+    def fixed_factor(self, head: tuple, value) -> tuple | None:
+        """`store_factor` for FrameForward.read_plain, None for a factor that could be changed in place."""
+        params = self.params(head, value)
+        return None if _can_change(params) else self.factor(params)
+
     def factor(self, params: dict) -> tuple:
+        self.can_change = self.can_change or _can_change(params)
         a = int(params["a"]) % self.q
         return a, pow(a, -1, self.q)
+
+
+_new = object.__new__
 
 
 class ForwardPlan:
@@ -249,15 +275,44 @@ class ForwardPlan:
         widths (tuple): The numbers of detectors and observables.
         records (int): The M, M_X and RESET operations.
         n_blocks (int): The blocks of noise sources in a tile.
-        has_tables (bool): Whether some noise has a table of Paulis.
+        has_tables (bool): Whether a gate has a table of Paulis or another parameter that could be changed in place, also
+            one that does nothing now.
     """
+
+    of_records = False      # if True, a fault reaches every later record of a check, so the sets would be long
+    has_tables = False
+    arrays = None
+    _table: bool | None = None
+    _arrays = None          # of the numba twin
+
+    @classmethod
+    def of_prepared(cls, n: int, q: int, native, expected: float) -> ForwardPlan:
+        """The plan of a FrameForward after prepare(), which gave `expected`. __getattr__ finds the other attributes."""
+        plan = _new(cls)
+        plan.n = n
+        plan.q = q
+        plan.native = native
+        plan.expected = expected
+        return plan
+
+    def __getattr__(self, name: str):
+        # Only for the attributes that `of_prepared` leaves out.
+        if name == "per_word" or name == "fill_width":
+            value = _digits(self.q)[name == "fill_width"]
+        elif name in ("shots", "records", "widths"):
+            value = getattr(self.native, name)()
+        elif name == "n_blocks":
+            value = self.native.block_count()
+        elif name == "_lock":
+            value = threading.Lock()
+        else:
+            raise AttributeError(f"'ForwardPlan' object has no attribute {name!r}")
+        return self.__dict__.setdefault(name, value)        # one lock, also if two threads ask for it at once
 
     def __init__(self, n: int, q: int, native, arrays, kinds: _Kinds | None, counts: list | None,
                  of_records: bool = False):
         self.n, self.q, self.native, self.arrays = n, q, native, arrays
-        self.of_records = of_records        # a fault reaches every later record of a check, so the sets would be long
-        self._table: bool | None = None
-        self._arrays = None                 # of the numba twin
+        self.of_records = of_records
         self._lock = threading.Lock()
         if kinds is None:
             self.per_word, self.fill_width = _digits(q)
@@ -334,7 +389,7 @@ class ForwardPlan:
         self.choices = np.concatenate(choices) if choices else _NO_CHOICES
         self.per_word = per_word
         self.blocks, self.kinds = blocks, table
-        self.n_blocks, self.has_tables = len(blocks), any(kind[4] for kind in table)
+        self.n_blocks, self.has_tables = len(blocks), kinds.can_change
         self.expected = total / _ONE
         if native is not None:
             native.finish(shots, self.fill_width, per_word, blocks, table, self.cells, self.choices,
@@ -417,7 +472,8 @@ def _native_class():
     return None if native is None else getattr(native, "FrameForward", None)
 
 
-def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool = False) -> ForwardPlan | None:
+def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool = False,
+            found: int | None = None) -> ForwardPlan | None:
     """
     The plan of circuits run one after the other on n qudits, or None for a circuit that is left to the frame sampler of
     `sdim.program`: one with a detector that is not a linear sum of records, with a gate outside the qudits, or with
@@ -430,6 +486,7 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
         use_native (bool): False leaves out the extension.
         records (bool): Whether the columns are the M, M_X and RESET outcomes, as shifts from the reference shot, in
             the place of the detectors and observables.
+        found (int | None): What FrameForward.read_plain has already said about the store, 0 or 2.
     """
     if not 2 <= q < 1 << 31:
         return None
@@ -439,12 +496,13 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
         made = None
         if native is not None and len(circuits) == 1:
             # The store itself: compile_operations would first make a dict for each call.
-            store = circuits[0].__dict__.get("operations")
+            store = operations_of(circuits[0])
             if type(store) is _OperationStore and not store.closed:
                 made = native(n, q)
                 with store:
                     store._packed()
-                    found = made.read_plain(store, _plain_rate, kinds.store_factor)
+                    if found is None:
+                        found = made.read_plain(store, _plain_rate, kinds.fixed_factor)
                     if found == 1:
                         kinds = None
                     elif found == 0:
@@ -499,7 +557,7 @@ def _store_fields(circuit):
     `_fields` of a circuit whose operations are still a store, and the params of operation i as a function of i. The store
     stays as it is. None for a circuit that has a list, or indices outside int64.
     """
-    store = circuit.__dict__.get("operations")
+    store = operations_of(circuit)
     if type(store) is not _OperationStore or store.closed:
         return None
     arrays = store.block_arrays()
@@ -596,7 +654,8 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
                 whole = form is not None and hasattr(_compile_detector(source, q), "compiled_from")
             except (ValueError, TypeError, KeyError, SyntaxError) as error:
                 raise _Unusual from error
-            if not whole:
+            if not whole or form[0]:
+                # The kernel has no constant, as in 1 + rec[-1].
                 raise _Unusual
             terms = [(used[j], c) for j, c in form[1].items()]
             columns[int(gate[at] == _OBSERVABLE)].append([(int(measured[record]), c) for record, c in terms])
@@ -627,13 +686,20 @@ class PendingFrame:
     matter.
     """
 
-    class _Size(NamedTuple):
-        size: tuple
+    # Whether the results and the tableau of the program are still those of this shot.
+    results = tableau = True
 
     def __init__(self, plan: ForwardPlan, seed: int, initial):
         self.plan, self.seed, self.initial = plan, seed, initial
-        self.cache = self._Size((plan.n, plan.q))
-        self.results = self.tableau = True
+
+    @property
+    def cache(self):
+        """What has the attribute `size`, as the cache of a _PendingReference does."""
+        return self
+
+    @property
+    def size(self) -> tuple:
+        return self.plan.n, self.plan.q
 
     def shot(self):
         """A Program whose last shot is the reference shot."""
@@ -730,34 +796,86 @@ def _draw_seed() -> int:
     return int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
 
 
+@lru_cache(maxsize=64)
+def _small_facts(q: int) -> tuple:
+    """What SmallCalls.first takes for a dimension after the store: q, _digits(q) and the factor of a MUL gate."""
+    return q, *_digits(q), _Kinds(q).fixed_factor
+
+
+_made_calls: tuple = (None, None)      # the extension and its SmallCalls
+
+
+def _small_calls():
+    """The SmallCalls of the extension (native/src/frame_small.cpp), or None without it."""
+    global _made_calls
+    native = _backend._native()
+    known, calls = _made_calls
+    if known is not native:
+        if _bit_generator is None or not hasattr(native, "SmallCalls"):
+            calls = None
+        else:
+            calls = native.SmallCalls(_backend.native_isa(), _plain_rate, _slow_count, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
+                                      rules.MAX_BLOCK_EVENTS, _bit_generator, _backend.output_empty)
+        _made_calls = native, calls
+    return calls
+
+
 def few_detectors(program, shots: int, dtype, bit_packed: bool):
     """
+    The caller holds the lock of the program.
+
     The arrays of `Program.sample_detectors` for at most `sdim.program._FEW_SHOTS` shots, or None for a call that
     `frame_sampler` or the other frame sampler has to answer. It gives what `frame_sampler` gives and leaves the program
     and both generators in the same state, with less work before the first shot.
     """
-    native = _backend._native()
-    if native is None or type(program.__dict__.get("initial_tableau")) is not PendingIdentity:
+    calls = _small_calls()
+    state = program.__dict__
+    if calls is None or type(state.get("initial_tableau")) is not PendingIdentity:
         return None
-    n, q = program._tableau_size()
+    last = state.get("_pending_reference")
+    if type(last) is PendingFrame and last.tableau:
+        n, q = last.plan.n, last.plan.q
+    elif last is None and "_lazy_tableau" not in state and type(now := state["_stabilizer_tableau"]) is PendingIdentity:
+        n, q = now.num_qudits, now.dimension
+    else:
+        n, q = program._tableau_size()
     circuits = program.circuits
-    if len(circuits) != 1 or circuits[0].dimension != q:
+    if len(circuits) != 1 or (circuit := circuits[0]).dimension != q:
         return None
     dtype = _sample_dtype(dtype, q)
     if bit_packed:
         _check_bit_packed(q)
-    plan = _kept_plan(program, circuits, n, q, False)
-    if plan is None or plan.native is None:
-        return None
-    key = native.seed_stream_key(_draw_seed())
-    pending = PendingFrame(plan, random.getrandbits(64), None)
-    widths = plan.widths
-    if bit_packed:
-        widths, dtype = [(width + 7) // 8 for width in widths], np.dtype(np.uint8)
-    det, obs = _backend.output_empty((shots, widths[0]), dtype), _backend.output_empty((shots, widths[1]), dtype)
-    plan.native.sample(*key, 0, shots, det, obs, bit_packed, _backend.native_isa(), plan.takes_table(shots), False)
-    state = program.__dict__
-    state["_pending_reference"] = pending
+    store = operations_of(circuit)
+    kept = state.get("_forward_plan")
+    plan = found = None
+    if type(store) is _OperationStore and not store.closed:
+        # The key of _kept_plan. Calls go from the pending ones to the rows, so in this order none is missed.
+        pending = len(store.pending)
+        if kept is not None and kept[0][0] is store:
+            # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
+            plan = kept[1] if not store.folded and kept[0] == (store, len(store.rows), pending, n, q, False) else None
+        if plan is None and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
+            if pending or store.folded:
+                with store:
+                    store._packed()
+            found = calls.first(store, n, *_small_facts(q), shots, dtype, bit_packed)
+            if type(found) is tuple:
+                native, rows, det, obs, expected = found
+                plan = ForwardPlan.of_prepared(n, q, native, expected)
+                # The size of the rows as len(store.rows) has it.
+                state["_forward_plan"] = (store, rows << 5, 0, n, q, False), plan
+            elif found < 0:
+                found = None
+    if type(found) is not tuple:
+        if plan is None:
+            from .program import _circuit_lock
+
+            with _circuit_lock(circuit):
+                plan = _kept_plan(program, circuits, n, q, False, found)
+        if plan is None or plan.native is None:
+            return None
+        det, obs = calls.again(plan.native, shots, dtype, bit_packed, plan.takes_table(shots))
+    state["_pending_reference"] = PendingFrame(plan, random.getrandbits(64), None)
     state["_reference_records"] = state["_measurement_results"] = None
     state.pop("_lazy_tableau", None)
     state["_stabilizer_tableau"] = None
@@ -815,21 +933,21 @@ def _snapshot(circuits: list):
     return made
 
 
-def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> ForwardPlan | None:
-    """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
-    store = circuits[0].__dict__.get("operations") if len(circuits) == 1 else None
+def _kept_plan(program, circuits: list, n: int, q: int, records: bool, found: int | None = None) -> ForwardPlan | None:
+    """`plan_of` for a call, or the plan of the call before it if nothing can have changed since. See plan_of for `found`."""
+    store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_forward_plan")
-    # Other circuits than open stores without tables are compared with a copy of what the plan was made from. The copy takes
+    # Other circuits than open stores with fixed parameters are compared with a copy of what the plan was made from. The copy takes
     # about as long as the plan, so the first call leaves only a note that there was one.
     copied = "copy", n, q, records
     noted = kept is not None and kept[0] == copied
     plan = copy_of = None
     if type(store) is _OperationStore and not store.closed and not noted:
-        # Rows are only added to an open store. A dict of a noise table can be changed by its owner.
+        # Rows are only added to an open store. A table or an array can be changed by its owner.
         key = store, len(store.rows), len(store.pending), n, q, records
-        if kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]:
+        if kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]:
             return kept[1]
-        plan = plan_of(circuits, n, q, records=records)
+        plan = plan_of(circuits, n, q, records=records, found=found)
         if plan is not None and not plan.has_tables and not store.closed:
             program.__dict__["_forward_plan"] = (store, len(store.rows), len(store.pending), n, q, records), plan
             return plan
@@ -837,8 +955,8 @@ def _kept_plan(program, circuits: list, n: int, q: int, records: bool) -> Forwar
         if kept[1] is not None and kept[2].same_circuits(circuits):
             return kept[1]
         copy_of = _snapshot(circuits)
-        plan = plan_of(circuits, n, q, records=records)
+        plan = plan_of(circuits, n, q, records=records, found=found)
     else:
-        plan = plan_of(circuits, n, q, records=records)
+        plan = plan_of(circuits, n, q, records=records, found=found)
     program.__dict__["_forward_plan"] = None if plan is None else (copied, None if copy_of is None else plan, copy_of)
     return plan

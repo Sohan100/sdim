@@ -89,7 +89,8 @@ except ImportError as e:
 
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
-from shepherd.decoder import CompiledDecoder, Decoder, checked_sparse_rows
+from shepherd.decoder import CompiledDecoder, Decoder, _reduce_uint64, checked_sparse_rows
+from shepherd.decoders import _threads
 from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
@@ -412,7 +413,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         buffer = None
         start = 0
         while start < shots:
-            certified = self._batch and self._certifies(shots - start, start == 0)
+            # Only the dense certificates interpret detector bytes as little-endian words.
+            certified = self._batch and np.little_endian and self._certifies(shots - start, start == 0)
             size = wide if certified else self._block_shots(step, shots - start)
             stop = start + size
             block = detections[start:stop]
@@ -514,6 +516,24 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if match is not None:
                 self._timed(use_solver, began, len(target), start == 0 or len(target) == step)
         return out
+
+    def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
+        """
+        `decode_shots` on up to `threads` threads, with the same predictions (see `_threads`).
+        At q above 2 "pymatching" stays on one thread, whatever `threads` is.
+        """
+        if (type(detections) is np.ndarray and detections.ndim == 2 and len(detections) < _threads.FEWEST_SHOTS
+                and type(threads) is int and threads > 0):
+            return self.decode_shots(detections)
+        return _threads.decode_matching(self, detections, _threads.check_threads(threads))
+
+    def _decode_shots_sparse_threads(self, shot_ptr, detectors, values, threads: int) -> np.ndarray:
+        """
+        `decode_shots_sparse` on up to `threads` threads, with the same predictions. At q above 2
+        "pymatching" stays on one thread.
+        """
+        return _threads.decode_matching_sparse(self, shot_ptr, detectors, values,
+                                               _threads.check_threads(threads))
 
     def _predict_packed(self, packed):
         """Use the original graph for ties. Isolate an unmatchable shot on refusal."""
@@ -754,6 +774,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if (block.dtype.itemsize == 1 and block.dtype.kind in "biu" and block.flags.c_contiguous
                 and block.shape[1] % 8 == 0 and block.shape[1] >= 8 * width):
             src = block.view(np.uint64)
+            if not src.flags.aligned:
+                # Reuse the aligned scratch space even for a contiguous byte slice.
+                raw[:shots] = src[:, :width]
+                src = raw[:shots]
         elif block.dtype.itemsize == 1 and block.dtype.kind in "biu":
             # Bit 0 of each byte is x mod 2 for 1-byte integers and booleans; the bytes past the
             # last node are left as they are, and `keep` clears them.
@@ -888,11 +912,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
             ValueError: an edge coefficient has no inverse mod q (q is not prime).
         """
         decode = _edges_call(self._matching)
+        # sdim._native's kernels where it has them, else numba's (the same results).
+        native = _sdim_native()
+        distinct_events = getattr(native, "decode_distinct_events", None) or _distinct_events
+        lift_pass = getattr(native, "decode_lift_pass", None) or _lift_pass
         active = np.arange(residuals.shape[0], dtype=np.int64)
         for _ in range(passes):
             # PyMatching is deterministic, so each distinct set of events is decoded once and
             # its edges are reused for every row that has it.
-            active, ptr, events, rep = _distinct_events(residuals, active, self._matchable)
+            active, ptr, events, rep = distinct_events(residuals, active, self._matchable)
             if len(active) == 0:
                 return
             found = []
@@ -916,7 +944,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if record is not None:
                 # A pass peels each matched pair once at most, so a row per pair is room enough.
                 extra = (np.zeros((len(pairs), 3), dtype=np.int64), np.zeros(1, dtype=np.int64))
-            status, x, y = _lift_pass(
+            status, x, y = lift_pass(
                 residuals, out, active, pairs, starts, self._adj_start,
                 self._adj_other, self._adj_edge, self._edge_u, self._edge_v, self._coef_u,
                 self._coef_v, self._inv_u, self._inv_v, self._obs, self.dimension, *extra)
@@ -940,16 +968,20 @@ def _check_shape(detections: np.ndarray, num_detectors: int) -> None:
 
 def _residuals(block, d: int) -> np.ndarray:
     """
-    `np.asarray(block, dtype=np.int64) % d` as a new C-contiguous array, the same values.
+    The detector values modulo d as a new C-contiguous int64 array.
 
     A sampler returns values in [0, q) already, so for an integer or boolean array the mod, one
     division per entry, runs only when some value is outside [0, q). A boolean or unsigned array
     of at most 32 bits converts to int64 exactly, so its own max tells, which reads a quarter of
     the bytes of the copy or less. Other integer arrays are checked by a min and a max over the
-    copy. Anything else (a list, a float array) goes through the expression itself.
+    copy, except that uint64 must be reduced before casting. Lists and floats convert to
+    int64 before reduction.
     """
     if not (isinstance(block, np.ndarray) and block.dtype.kind in "biu"):
         return np.ascontiguousarray(np.asarray(block, dtype=np.int64) % d)
+    reduced = _reduce_uint64(block, d)
+    if reduced is not block:
+        return reduced
     exact = block.dtype.kind == "b" or (block.dtype.kind == "u" and block.dtype.itemsize <= 4)
     reduce = exact and block.size > 0 and int(block.max()) >= d
     residuals = np.array(block, dtype=np.int64, order="C")

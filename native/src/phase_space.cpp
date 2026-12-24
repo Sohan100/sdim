@@ -204,8 +204,8 @@ void liveness(int64_t ops, const int64_t* gid, const int64_t* qa, const int64_t*
 
 void lower(Lowering& L, int64_t n, int64_t ops, const int64_t* gid, const int64_t* qa, const int64_t* qb,
            const int64_t* pa, const int64_t* pb, const uint8_t* live, const uint8_t* flags, const int64_t* modes,
-           bool start) {
-    const int64_t q = L.q, half = (q + 1) / 2;
+           bool start, int64_t half) {
+    const int64_t q = L.q;
     if (start) {
         for (int64_t c = 0; c < 2 * n; ++c) {
             L.coord[c].row = L.new_row();
@@ -330,7 +330,7 @@ int64_t classes(int64_t count, const int64_t* gates, const int64_t* modes, const
 // The three passes of PointPlan.__init__ into arrays it made, and the number of steps, rows, noise
 // gates and groups.  The caller has checked the gates.
 nb::tuple point_compile(int64_t q, int64_t n, I64 gid, I64 qa, I64 qb, I64 pa, I64 pb, I64 kinds, I64 modes, F64 log_q,
-                        bool start, MutI64x2 coord, MutI32x2 steps, MutI64x2 records, MutI64x2 gates, MutI64 class_of,
+                        bool start, int64_t half, MutI64x2 coord, MutI32x2 steps, MutI64x2 records, MutI64x2 gates, MutI64 class_of,
                         MutF64 class_log, MutI64 class_start, MutI64 members) {
     static_assert(sizeof(Form) == 24);
     const int64_t ops = static_cast<int64_t>(gid.shape(0));
@@ -342,7 +342,7 @@ nb::tuple point_compile(int64_t q, int64_t n, I64 gid, I64 qa, I64 qb, I64 pa, I
     Lowering L{q, reinterpret_cast<Form*>(coord.data()), scratch.data(), scratch.data() + rows,
                scratch.data() + 2 * rows, steps.data(), reinterpret_cast<Form*>(records.data()), gates.data()};
     lower(L, n, ops, gid.data(), qa.data(), qb.data(), pa.data(), pb.data(), live.data(), flags.data(), modes.data(),
-          start);
+          start, half);
     const int64_t groups = classes(L.num_gates, gates.data(), modes.data(), log_q.data(), class_of.data(),
                                    class_log.data(), class_start.data(), members.data());
     return nb::make_tuple(L.num_steps, L.num_rows, L.num_gates, groups);

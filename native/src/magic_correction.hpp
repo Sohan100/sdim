@@ -14,7 +14,8 @@ namespace sdim_magic {
 class AnyCorrection {
 public:
     struct Scratch {
-        std::vector<uint32_t> count, place, left;
+        std::vector<uint32_t> count, place, left, sum, todo;
+        std::vector<uint8_t> out;
         std::vector<uint64_t> bits;
     };
 
@@ -23,7 +24,13 @@ public:
     AnyCorrection(const std::vector<int64_t>& ptr, const std::vector<int64_t>& col, int64_t columns)
         : ptr_(ptr), col_(col.begin(), col.end()), columns_(static_cast<size_t>(columns)) {}
 
-    Scratch scratch() const { return {std::vector<uint32_t>(columns_, 0), std::vector<uint32_t>(columns_), {}, {}}; }
+    Scratch scratch() const {
+        Scratch at;
+        at.count.assign(columns_, 0);
+        at.place.resize(columns_);
+        at.sum.resize(columns_);
+        return at;
+    }
 
     // The odd terms that the offset holds once more (sdim_magic::correction), for any number of terms and columns.
     // The terms are those of the runs odd[0 .. n - 1], and flip(run) adds the image of a run.
@@ -35,19 +42,33 @@ public:
         const auto each = [&](uint32_t run, auto&& use) {
             for (int64_t e = ptr_[run]; e < ptr_[run + 1]; ++e) use(col_[e]);
         };
-        for (uint32_t r : left) each(r, [&](uint32_t c) { ++at.count[c]; });
-        // A term with a column of its own and one without a column do not count, again and again.
-        for (bool more = true; more && !left.empty();) {
-            size_t kept = 0;
-            for (uint32_t r : left) {
-                bool out = ptr_[r] == ptr_[r + 1];
-                each(r, [&](uint32_t c) { out |= at.count[c] == 1; });
-                if (out) each(r, [&](uint32_t c) { --at.count[c]; });
-                else left[kept++] = r;
-            }
-            more = kept < left.size();
-            left.resize(kept);
+        // A term with a column of its own and one without a column do not count, again and again. The sum of the places
+        // of the terms with a column names the last one.
+        auto& todo = at.todo;
+        auto& out = at.out;
+        todo.clear();
+        out.assign(n, 0);
+        for (size_t i = 0; i < n; ++i) {
+            const auto place = static_cast<uint32_t>(i);
+            each(left[i], [&](uint32_t c) { at.sum[c] = at.count[c]++ ? at.sum[c] + place : place; });
         }
+        for (size_t i = 0; i < n; ++i) {
+            bool leaves = ptr_[left[i]] == ptr_[left[i] + 1];
+            each(left[i], [&](uint32_t c) { leaves |= at.count[c] == 1; });
+            if (leaves) out[i] = 1, todo.push_back(static_cast<uint32_t>(i));
+        }
+        while (!todo.empty()) {
+            const uint32_t i = todo.back();
+            todo.pop_back();
+            each(left[i], [&](uint32_t c) {
+                at.sum[c] -= i;
+                if (--at.count[c] == 1 && !out[at.sum[c]]) out[at.sum[c]] = 1, todo.push_back(at.sum[c]);
+            });
+        }
+        size_t kept = 0;
+        for (size_t i = 0; i < n; ++i)
+            if (!out[i]) left[kept++] = left[i];
+        left.resize(kept);
         if (left.empty()) return;
         // The columns that are left, by the order in which they come up.
         uint32_t cols = 0;

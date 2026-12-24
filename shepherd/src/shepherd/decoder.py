@@ -14,8 +14,22 @@ if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
 
 
+def _reduce_uint64(values, dimension):
+    """Reduce uint64 before signed conversion. Wrapping by 2**64 changes residues at odd q."""
+    if isinstance(values, np.ndarray) and values.dtype.kind == "u" and values.dtype.itemsize == 8:
+        # All residues fit in int64. Reuse the new array for the signed result.
+        return np.remainder(values, np.uint64(dimension), order="C").view(np.int64)
+    return values
+
+
+def _aligned_contiguous(values, dtype=None):
+    """Contiguity alone allows a misaligned buffer. Typed kernel loads need both."""
+    array = np.ascontiguousarray(values, dtype=dtype)
+    return array if array.flags.aligned else array.copy()
+
+
 def checked_sparse_rows(shot_ptr, detectors, values, num_detectors, dimension):
-    """Return contiguous int64 arrays, accepting whole-number floats that fit in int64."""
+    """Return aligned, contiguous int64 arrays, accepting whole-number floats that fit in int64."""
     # Check before casting. ascontiguousarray promotes scalars to 1-D and
     # casting fractional indices silently changes which detector fired.
     ptr, idx, val = np.asarray(shot_ptr), np.asarray(detectors), np.asarray(values)
@@ -30,12 +44,9 @@ def checked_sparse_rows(shot_ptr, detectors, values, num_detectors, dimension):
                 or not np.equal(array, np.trunc(array)).all()
                 or int(array.min()) < -(2**63) or int(array.max()) >= 2**63):
             raise ValueError("shot_ptr, detectors and values must contain integers")
-    ptr = np.ascontiguousarray(ptr, dtype=np.int64)
-    idx = np.ascontiguousarray(idx, dtype=np.int64)
-    # Large unsigned values can change residue when cast to signed int64.
-    if val.dtype.kind == "u" and val.dtype.itemsize == 8:
-        val = val % np.uint64(dimension)
-    val = np.ascontiguousarray(val, dtype=np.int64)
+    ptr = _aligned_contiguous(ptr, dtype=np.int64)
+    idx = _aligned_contiguous(idx, dtype=np.int64)
+    val = _aligned_contiguous(_reduce_uint64(val, dimension), dtype=np.int64)
     if idx.size != val.size:
         raise ValueError(f"detectors has {idx.size} entries but values has {val.size}")
     if ptr.size == 0 or ptr[0] != 0 or ptr[-1] != idx.size or (ptr[1:] < ptr[:-1]).any():

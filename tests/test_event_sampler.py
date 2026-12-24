@@ -29,6 +29,13 @@ from .testdata import make_event_vectors as vectors
 CASES = json.loads(vectors.PATH.read_text(encoding="utf-8"))
 
 
+@pytest.fixture
+def always_threads(monkeypatch):
+    """Every call of more than one tile runs on as many threads as it may, however little work it is."""
+    monkeypatch.setattr("sdim._poisson_kernel._SERIAL_NS", 0)
+    monkeypatch.setattr("sdim._poisson_kernel._THREAD_NS", 1)
+
+
 def _streams(dem, seed):
     """A stream of each kernel: numba's, and the native one with every instruction set of this CPU."""
     with _without_native():
@@ -155,6 +162,7 @@ def test_the_kernel_equals_the_reference_on_random_models(q, most, tables):
         assert stream.rows(300).tolist() == want
 
 
+@pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("most, tables", [(1, False), (3, False), (4, False), (7, True), (40, True)])
 @pytest.mark.parametrize("width", [30, 900, 20_000])
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 257, 65521, 65537, 2147483629])
@@ -219,6 +227,27 @@ def test_small_calls_use_one_thread(monkeypatch):
     stream.packed(1, 4)
     stream.packed(1_000_000, 4)
     assert asked == [1, 4]
+
+
+def test_a_tile_that_an_earlier_call_began_is_no_new_work(monkeypatch):
+    """A call for the rest of a tile and a part of the next draws one tile, so it starts threads only if one is worth them."""
+    import sdim.dem
+    from sdim._poisson_kernel import _SERIAL_NS
+    asked = []
+    run = sdim.dem._run_tasks
+    monkeypatch.setattr(sdim.dem, "_run_tasks", lambda task, n, threads: (asked.append(threads), run(task, n, threads)))
+    dem = vectors.mixed_model(2)
+    want = EventStream(dem, 1).rows(4 * 1024 + 100)
+    for bit_packed in (False, True):
+        stream = EventStream(dem, 1)
+        stream.packed(0, 4)
+        stream._tile_ns = 0.7 * _SERIAL_NS
+        parts = [stream.sample(100, np.uint8, bit_packed, 4)]
+        del asked[:]
+        parts += [stream.sample(n, np.uint8, bit_packed, 4) for n in (1024, 1024, 2048)]
+        assert [k > 1 for k in asked] == [False, False, True]
+        if not bit_packed:
+            assert np.array_equal(np.concatenate([np.hstack(x) for x in parts]), want)
 
 
 def test_the_native_kernel_checks_its_arguments():
@@ -421,6 +450,7 @@ def test_the_count_tables_in_words_equal_the_exact_ones(monkeypatch):
     assert exact and max(exact) < one >> 50
 
 
+@pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("case", CASES, ids=_name)
 def test_the_kernel_gives_the_stored_rows(case):
     for stream in _streams(vectors.MODELS[case["model"]][0](case["q"]), case["seed"]):
@@ -428,6 +458,7 @@ def test_the_kernel_gives_the_stored_rows(case):
         assert vectors.digest(stream.rows(case["shots"])) == case["sha256"]
 
 
+@pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
 def test_threads_and_calls_do_not_change_the_rows(q):
     dem = vectors.mixed_model(q)
@@ -532,6 +563,7 @@ def test_the_kernel_has_the_law_at_large_dimensions(q):
         assert ((cells - len(hit) / 16) ** 2 / (len(hit) / 16)).sum() < 60
 
 
+@pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("columns", [(0, 1), (1, 0), (7, 1), (8, 3), (61, 5), (64, 1), (130, 70), (1000, 9)])
 def test_samples_in_every_type_are_the_packed_rows(columns):
     width = sum(columns)
@@ -701,7 +733,8 @@ def test_a_few_shots_are_those_of_the_whole_tile(q, columns):
     dtype = np.uint8 if q < 256 else np.uint32
     models = [DetectorErrorModel(q, *columns, _random_model(q, width, 90, seed, 7, True).mechanisms) for seed in range(3)]
     models += [_random_model(q, width, 40, 1)]
-    for dem in models:
+    # One model with numba's JIT off, where the whole tile comes from the kernel as plain Python.
+    for dem in sized(models, models[:1]):
         whole = EventStream(dem, 4).rows(4096)
         for calls in ([1, 1, 1, 1021, 2, 1], [32], [33, 31], [1020, 9, 5], [1000, 20, 1, 1030], [1024, 7, 7], [2047, 1, 3]):
             for stream in _streams(dem, 4):
@@ -724,6 +757,44 @@ def test_the_count_tables_come_when_they_are_needed(q):
     assert np.array_equal(stream.rows(2000), EventStream(dem, 1, plan=full).rows(2000))
 
 
+@pytest.mark.parametrize("q", [2, 3, 7, 257, 65537, 2147483629])
+def test_the_first_tiles_are_the_same_without_count_tables(q):
+    # Calls of a whole tile and of parts, through the last tile without tables and the first with them. The plan with
+    # tables, and draw, never go without.
+    dem = DetectorErrorModel(q, 57, 3, _random_model(q, 60, 90, 2, 7, True).mechanisms)
+    dtype = np.uint8 if q < 256 else np.uint32
+    full, end = build.build_plan(dem), 7 * 1024
+    want = EventStream(dem, 5, plan=full).rows(end)
+    for calls in ([1024] * 7, [33, 991, 1024, 2048, 3072], [40] * 179, [3000, 2000, 2168], [7168]):
+        for plan in (None, full):
+            stream, at = EventStream(dem, 5, plan=plan), 0
+            for n in calls:
+                det, obs = stream.sample(n, dtype)
+                assert np.array_equal(np.hstack((det, obs)), want[at:at + n]), (calls, at)
+                at += n
+
+
+@pytest.mark.parametrize("tile", [0, 1, 2])
+@pytest.mark.parametrize("calls", [[3072], [1024] * 3, [100, 1000, 1972], [2000, 1072]])
+def test_a_whole_tile_that_doubles_do_not_settle_takes_the_tables(tile, calls):
+    # The rate puts the threshold of no event next to the word of the count of this tile.
+    if _native() is None:
+        return
+    for seed in range(6):
+        word = reference.Generator(_stream_key(seed), plan.DEM_STREAM, tile).step()[0]
+        start = -np.expm1(2 * np.log(word / 2 ** 64) / 1024)
+        for step in (-1, 0, 1):
+            dem = DetectorErrorModel(2, 1, 1, [ErrorMechanism(float(start) * (1 + step * 2.0 ** -52), [{0: 1}])])
+            stream = EventStream(dem, seed)
+            assert stream.plan.shots == 1024 and len(stream.plan.blocks) == 1
+            mean = 1024 * (int(stream.plan.mean[0, 2]) + int(stream.plan.mean[0, 1]) / 2 ** 64)
+            assert _native().poisson_quick_count(mean, word) == -1
+            want, at = EventStream(dem, seed, plan=build.build_plan(dem)).rows(3072), 0
+            for n in calls:
+                assert np.array_equal(np.hstack(stream.sample(n, np.uint8)), want[at:at + n])
+                at += n
+
+
 def test_every_kind_of_seed_gives_the_key_of_its_seed_sequence():
     dem = _random_model(2, 20, 10, 0)
     for seed in (0, 1, 7, (1 << 32) - 1, 1 << 32, (1 << 64) - 1, 1 << 64, 1 << 200, np.int64(5), np.uint64(1 << 63), [1, 2, 3],
@@ -737,11 +808,11 @@ def test_every_kind_of_seed_gives_the_key_of_its_seed_sequence():
             EventStream(dem, bad)
 
 
+@pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("q", [2, 3, 257, 65537])
-def test_a_few_shots_next_to_whole_tiles_on_other_threads(monkeypatch, q):
+def test_a_few_shots_next_to_whole_tiles_on_other_threads(q):
     # One thread draws the last shots of the first tile alone while the others make the count tables. The model has many
     # events in few blocks of the same mean, so the tables are done first.
-    monkeypatch.setattr("sdim._poisson_kernel._THREAD_NS", 1)
     dem = DetectorErrorModel(q, 59, 1, [ErrorMechanism(0.02, [{i % 60: 1 + i % (q - 1)}]) for i in range(40000)])
     dtype = np.uint8 if q < 256 else np.uint32
     made = build.build_plan(dem, False)
@@ -993,3 +1064,18 @@ def test_numbers_of_columns_near_the_end_of_int64_are_refused(q):
         rows.sample(0, 0, 4, np.zeros((4, most), dtype=np.int64), obs, most, 0, False, 0, "scalar")
         refused(rows.sample, 0, 0, 4, np.zeros((4, most + 1), dtype=np.int64), obs, most + 1, 0, False, 0, "scalar")
     """)
+
+
+@pytest.mark.parametrize("q", [2, 3, 257])
+@pytest.mark.parametrize("dtype, bit_packed", [(np.int64, False), (np.bool_, False), (np.uint8, True)])
+def test_small_calls_give_the_rows_of_a_large_one(q, dtype, bit_packed):
+    # Calls of up to 64 shots inside a tile take a short way. The others cross tiles or are larger.
+    dem = _random_model(q, 70, 60, 8)
+    want = EventStream(dem, 2).sample(5000, dtype, bit_packed)
+    for stream in _streams(dem, 2):
+        at = 0
+        for n in [1, 64, 65, 0, 890, 4, 1, 63, 64, 900, 32, 33, 1, 0, 64]:
+            got = stream.sample(n, dtype, bit_packed)
+            for a, b in zip(got, want):
+                assert a.dtype == b.dtype and np.array_equal(a, b[at:at + n])
+            at += n

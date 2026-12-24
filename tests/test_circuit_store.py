@@ -636,11 +636,11 @@ def append_record(circuit, name, given, keys, fixed, qudits, record, before):
 
 
 def terms_of(text):
-    return [(int(c or 1), int(k)) for c, k in re.findall(r"(?:(\d+)\*)?rec\[(\d+)\]", text)]
+    return [(int(c or 1), int(k)) for c, k in re.findall(r"(?:(\d+)\*)?rec\[(-\d+)\]", text)]
 
 
 def from_numbers(circuit, seed=0):
-    """The circuit with every sum of absolute records appended again from shuffled, split terms."""
+    """The circuit with every sum of records appended again from shuffled, split terms."""
     rng, q, before = random.Random(seed), circuit.dimension, 0
     out = Circuit(circuit.num_qudits, q)
     for block in operations_of(circuit)._tuples():
@@ -649,7 +649,7 @@ def from_numbers(circuit, seed=0):
             records, coefs = [], []
             for c, k in terms_of(params["expr"]):
                 part = rng.randrange(-3, 4)
-                records += [k - before, k - before]
+                records += [k, k]
                 coefs += [part, c - part + q * rng.randrange(-2, 3)]
             if before:
                 records += [-1, -1, -before]        # terms that cancel mod q
@@ -659,7 +659,7 @@ def from_numbers(circuit, seed=0):
         elif name in ("FEEDBACK", "DECISION"):
             fixed = tuple(None if key == "rec" else value for key, value in params.items())
             append_record(out, name, name_upper, tuple(params), fixed, controls if kind & 1 else None,
-                          params["rec"] - before, before)
+                          params["rec"], before)
         else:
             operations_of(out).append((controls, targets, block[2], kind, dict(params), out.gate_data, name_upper, name))
         before += len(controls) if name in ("M", "M_X") else 0
@@ -817,7 +817,7 @@ def test_terms_that_cancel_and_empty_sums(appends):
     for records, coefs in (([-3, -1], [1, 4]), ([], []), ([-1, -1], [2, 3]), ([-2, -1, -2], [4, -1, 1]), ([-1], [2 ** 62])):
         append_terms(circuit, "DETECTOR", records, coefs, 10)
     assert [b[4]["expr"] for b in operations_of(circuit)._tuples()[1:]] == [
-        "rec[7] + 4*rec[9]", "0", "0", "4*rec[9]", f"{2 ** 62 % 5}*rec[9]"]
+        "rec[-3] + 4*rec[-1]", "0", "0", "4*rec[-1]", f"{2 ** 62 % 5}*rec[-1]"]
 
 
 def test_compiling_terms_gives_what_the_text_gives(appends):

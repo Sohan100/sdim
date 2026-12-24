@@ -14,7 +14,7 @@ they need, kernels load numba's own way.  The machine code is the same either wa
 
 import functools
 import hashlib
-import os
+import os as _os
 import re
 import sys
 import threading
@@ -53,7 +53,7 @@ def _sources_unchanged(package: str) -> bool:
     """Whether the source files of an imported package are those that `package._SOURCES` recorded."""
     module = sys.modules.get(package)
     sources = getattr(module, "_SOURCES", None)
-    return sources is None or module._snapshot(os.path.dirname(module.__file__)) == sources
+    return sources is None or module._snapshot(_os.path.dirname(module.__file__)) == sources
 
 
 @functools.cache
@@ -69,7 +69,7 @@ def _source_digest(package: str):
     sources = getattr(module, "_SOURCES", None)
     if sources is None:
         return ""
-    root = os.path.dirname(module.__file__)
+    root = _os.path.dirname(module.__file__)
     digest = hashlib.sha256()
     for path, size, *_ in sources:
         try:
@@ -77,7 +77,7 @@ def _source_digest(package: str):
                 contents = source.read()
         except FileNotFoundError:
             return None
-        digest.update(f"{os.path.relpath(path, root)}\0{len(contents)}\0".encode())
+        digest.update(f"{_os.path.relpath(path, root)}\0{len(contents)}\0".encode())
         digest.update(contents)
     # Looked at after the reading, so that a change during it is seen too.
     return digest.hexdigest()[:16] if _sources_unchanged(package) else None
@@ -139,9 +139,9 @@ def _drop_other_marks(cache_file) -> None:
     base = current.rstrip(".").rpartition(".")[0]
     data = re.compile(re.escape(base) + r"\.(?:[0-9a-f]{16}\.)?[0-9]+\.nbc")
     try:
-        for name in os.listdir(cache_file._cache_path):
+        for name in _os.listdir(cache_file._cache_path):
             if data.fullmatch(name) and not name.startswith(current):
-                os.unlink(os.path.join(cache_file._cache_path, name))
+                _os.unlink(_os.path.join(cache_file._cache_path, name))
     except (OSError, AttributeError):  # another process removed one, or the folder cannot be written
         pass
 
@@ -282,7 +282,7 @@ class _RandomIds:
         return self
 
     def __next__(self) -> int:
-        return _FIRST_RANDOM_ID | int.from_bytes(os.urandom(8), "little") >> 2
+        return _FIRST_RANDOM_ID | int.from_bytes(_os.urandom(8), "little") >> 2
 
 
 # The random ids are 62 random bits with this bit set, so an id below it is one that numba counted.

@@ -22,6 +22,13 @@ struct I64Span {
 inline I64Span span(const DemInt64& a) { return {a.data(), a.shape(0)}; }
 inline I64Span span(const std::vector<int64_t>& v) { return {v.data(), v.size()}; }
 
+// A new dict or list that Python may have had no memory for. nanobind's own constructors do not look.
+template <typename T>
+T made_or_throw(PyObject* made) {
+    if (made == nullptr) throw nanobind::python_error();
+    return nanobind::steal<T>(made);
+}
+
 // sdim.dem._merge_pair: a + b - a b rounded once.  Throws a ValueError outside [0, 1].
 double merge_probabilities(double a, double b);
 
@@ -35,6 +42,14 @@ nanobind::object store_columns(nanobind::list blocks, Py_ssize_t count, std::vec
 nanobind::object block_columns(nanobind::handle blocks, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
                                std::vector<int64_t>& kinds, std::vector<int64_t>& qudits,
                                std::vector<int64_t>& targets, bool indices = false);
+
+// The same columns of a list of `cls` (sdim.circuit.CircuitInstruction), with a block for each run of instructions
+// that share gate id and params.  None also where an instruction is of another class or has no params dict or an
+// index that is not an int, and for a gate of `names` ({gate id: name}) that has another name or a qudit without a
+// target.
+nanobind::object instruction_columns(nanobind::handle operations, nanobind::handle cls, nanobind::handle names,
+                                     std::vector<int64_t>& ends, std::vector<int64_t>& ids, std::vector<int64_t>& kinds,
+                                     std::vector<int64_t>& qudits, std::vector<int64_t>& targets);
 
 // sdim.dem._pairwise_sum of non-negative numbers: the additions of NumPy's sum, in its order.
 double numpy_sum(const std::vector<double>& x);

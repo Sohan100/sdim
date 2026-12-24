@@ -53,6 +53,7 @@ ALLOW = [
     (r"^poetry\.lock$", "versions of other packages"),
     (r"^CHANGELOG\.md$", "released sections and their links"),
     (r"^tests/test_pauli_channel\.py$", "documents the file format an older sdim wrote"),
+    (r"^tests/test_model_store\.py$", "how the model of an older sdim was copied"),
     (r"^\.github/scripts/bump_version\.sh$", "this script's examples"),
     (r"^sdim/tableau/MAGIC\.md$|^tests/_magic_reference\.py$", "section numbers"),
     (r"^shepherd/src/shepherd/decoders/", "timings and exponents"),

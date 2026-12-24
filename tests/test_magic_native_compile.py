@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, _backend, _magic_qubit, magic
+from sdim.circuit import CircuitInstruction
 from sdim import dem as dem_module
 from sdim.dem import is_store
 from sdim.stim_io import from_stim
@@ -307,8 +308,25 @@ def comparable(written: tuple) -> dict:
     return out
 
 
+def python_parse(circuit) -> tuple:
+    """`_Sweep._parse` without the extension's reader of whole circuits."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(magic, "_store_arguments", lambda *args: None)
+        return magic._Sweep._parse(circuit)
+
+
+def assert_same_parse(got, want) -> None:
+    """Two parses hold the same arrays. The rows of the noise gates, which only the extension makes, are left out."""
+    for name, value in comparable(want).items():
+        assert_same(comparable(got)[name], value, name)
+
+
 def check_store(circuit) -> bool:
-    """Whether the extension reads the store of a circuit. The parse and the noise must then be those of `_parse`."""
+    """
+    Whether the extension reads a circuit, from its store and from its instructions alike.
+
+    The parse and the noise must then be those of `_parse`.
+    """
     store = as_store(circuit)
     d, n = int(circuit.dimension), circuit.num_qudits
     got = magic._parse_store(store, d, n)
@@ -316,9 +334,11 @@ def check_store(circuit) -> bool:
         return False
     assert is_store(store.__dict__["operations"])
     circuit.operations
-    want = magic._Sweep._parse(circuit)
-    for name, value in comparable(want).items():
-        assert_same(comparable(got)[name], value, name)
+    want, listed = python_parse(circuit), magic._parse_store(circuit, d, n)
+    assert want[14] is None and listed is not None
+    assert_same_parse(got, want)
+    assert_same_parse(listed, want)
+    assert list(map(list, got[14])) == list(map(list, listed[14]))
     rows = magic._read_noise_rows(circuit, SimpleNamespace(noise=want[13], dimension=d, num_qudits=n))
     assert list(map(list, got[14])) == list(map(list, rows))
     return True
@@ -391,6 +411,7 @@ def test_a_store_that_needs_the_python_reader(change, native):
     store, listed = build(), build()
     listed.operations
     assert magic._parse_store(store, 3, 3) is None
+    assert magic._parse_store(listed, 3, 3) is None
     assert answer(store) == answer(listed)
 
 
@@ -431,9 +452,136 @@ def test_a_store_with_decomposed_gates_and_feedback(d, native):
         store = magic._parse_store(circuit, d, 4)
         listed.operations = list(circuit.operations)
         assert store is not None
-        want = magic._Sweep._parse(listed)
-        for name, value in comparable(want).items():
-            assert_same(comparable(store)[name], value, name)
+        want = python_parse(listed)
+        assert_same_parse(store, want)
+        assert_same_parse(magic._parse_store(listed, d, 4), want)
+
+
+class OtherInstruction(CircuitInstruction):
+    pass
+
+
+class OtherInt(int):
+    pass
+
+
+def no_params(*args):
+    instruction = CircuitInstruction(*args, params={})
+    instruction.params = None
+    return instruction
+
+
+#: Changes to the T gate (instruction 1), the noise gate (2), the detector (6) or the list, and whether the
+#: extension still reads the circuit.
+EDITS = {
+    "nothing": (lambda ops: None, True),
+    "no params": (lambda ops: setattr(ops[1], "params", None), False),
+    "no params of a pair": (lambda ops: ops.__setitem__(2, no_params(ops[2].gate_data, "N2", 0, 1)), False),
+    "no params of noise": (lambda ops: setattr(ops[2], "params", None), False),
+    "params of its own": (lambda ops: setattr(ops[2], "params", {"prob": 0.2, "noise_channel": "f"}), True),
+    "params changed in place": (lambda ops: ops[2].params.update(prob=0.3), True),
+    "NumPy probability": (lambda ops: ops[2].params.update(prob=np.float64(0.3)), False),
+    "another gate": (lambda ops: ops.__setitem__(1, CircuitInstruction(ops[1].gate_data, "CS", 0, 1, params={})), True),
+    "gate id": (lambda ops: setattr(ops[1], "gate_id", ops[4].gate_id), True),
+    "name": (lambda ops: setattr(ops[1], "name", "S"), True),
+    "name of a decomposed gate": (lambda ops: setattr(ops[3], "name", "CS_INV"), False),
+    "decomposed gate without params": (lambda ops: ops.__setitem__(3, CircuitInstruction(ops[3].gate_data, "CCZ")), False),
+    "Pauli gate on a qudit": (lambda ops: ops.__setitem__(3, CircuitInstruction(ops[3].gate_data, "TPP", 0, params={
+        "pauli": "Z0*Z1"})), False),
+    "pair without a target": (lambda ops: ops.__setitem__(2, CircuitInstruction(ops[2].gate_data, "N2", 0, params={
+        "prob": 0.1})), False),
+    "weight of a rotation": (lambda ops: ops.__setitem__(slice(3, 4), [
+        CircuitInstruction(ops[3].gate_data, "TPP", params={"pauli": "X0*Z1", **more})
+        for more in ({"_weight": 5}, {}, {"_weight": 7}, {"_weight": 1})]), True),
+    "NumPy weight": (lambda ops: ops.__setitem__(3, CircuitInstruction(ops[3].gate_data, "TPP", params={
+        "pauli": "X0*Z1", "_weight": np.int64(5)})), False),
+    "NumPy qudit": (lambda ops: setattr(ops[1], "qudit_index", np.int64(1)), False),
+    "int subclass": (lambda ops: setattr(ops[1], "qudit_index", OtherInt(1)), False),
+    "bool qudit": (lambda ops: setattr(ops[1], "qudit_index", True), False),
+    "no qudit": (lambda ops: setattr(ops[1], "qudit_index", None), False),
+    "outside": (lambda ops: setattr(ops[1], "qudit_index", 9), False),
+    "huge": (lambda ops: setattr(ops[1], "qudit_index", 2 ** 70), False),
+    "class": (lambda ops: ops.__setitem__(1, OtherInstruction(ops[1].gate_data, "T", 0, params={})), False),
+    "params of the class": (lambda ops: delattr(ops[1], "params"), False),
+    "expression": (lambda ops: ops[-1].params.update(expr="rec[-1] - rec[-2]"), True),
+    "empty": (lambda ops: ops.clear(), True),
+    "order": (lambda ops: ops.reverse(), None),
+}
+
+
+@pytest.mark.parametrize("edit", EDITS)
+@pytest.mark.parametrize("d", [2, 3, 2147483629])
+def test_edited_instructions_are_read_as_python_reads_them(edit, d, native):
+    circuit = Circuit(3, d)
+    circuit.add_gate("H", [0, 1])
+    circuit.add_gate("T", 0)
+    circuit.add_gate("N1", 0, prob=0.1, noise_channel="d")
+    circuit.add_gate("CS", 0, 1)
+    circuit.add_gate("H", 2)
+    circuit.add_gate("M", [0, 1, 2])
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    operations = circuit.operations
+    del operations[0]
+    change, read = EDITS[edit]
+    change(operations)
+
+    def parse(reader):
+        try:
+            return comparable(reader(circuit))
+        except Exception as error:  # noqa: BLE001 - whatever Python raises is the answer
+            return type(error), str(error)
+
+    got = magic._parse_store(circuit, d, 3)
+    assert read is None or (got is not None) == read
+    want, whole = parse(python_parse), parse(magic._Sweep._parse)
+    assert type(want) is type(whole)
+    if type(want) is tuple:
+        assert got is None and whole == want
+    else:
+        for name, value in want.items():
+            assert_same(whole[name], value, name)
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError, RuntimeError, AttributeError, TypeError])
+@pytest.mark.parametrize("field", ["params", "qudit_index", "name"])
+def test_an_error_while_an_instruction_is_read(field, error, native, monkeypatch):
+    """The extension leaves only a missing or unreadable attribute to Python."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("CS", 0, 1)
+    operations = circuit.operations
+    del operations[0].__dict__[field]
+
+    def refuse(self):
+        raise error("read")
+    monkeypatch.setattr(CircuitInstruction, field, property(refuse), raising=False)
+    with pytest.raises(error, match="read"):
+        magic.model(circuit)
+    if error in (AttributeError, TypeError):
+        assert magic._parse_store(circuit, 3, 2) is None
+    else:
+        with pytest.raises(error, match="read"):
+            magic._parse_store(circuit, 3, 2)
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_a_model_is_the_same_from_the_store_and_from_the_instructions(d, native):
+    rng = np.random.default_rng(d + 3)
+    read = 0
+    for seed in range(100):
+        circuit = (from_stim(random_qubit_text(rng)) if d == 2
+                   else noisy(random_circuit(d, seed), rng, kinds=("d", "f", "p", "d2"))[0])
+        store = as_store(circuit)
+        circuit.operations
+        assert is_store(store.__dict__["operations"])
+        models = [outcome(lambda: magic.model(c)) for c in (store, circuit)]
+        if type(models[0]) is tuple:
+            assert models[0] == models[1]
+            continue
+        read += 1
+        for field in ("probability", "generator_ptr", "table_index", "f_ptr", "f_target", "f_value", "tau_ptr", "tau_axis",
+                      "tau_value", "fault_gate", "fault_qudit", "fault_kind", "noise_instruction"):
+            assert_same(getattr(models[1], field), getattr(models[0], field), field)
+    assert read >= 10
 
 
 # ------------------------------------------------------------------------------ the exported model
@@ -672,9 +820,47 @@ def test_the_cost_of_a_sampler_changes_no_row(name, monkeypatch):
         return sampler.sample(shots, **options)
 
     pieces: list = []
-    want = rows(threads=1)
+    with _backend._without_native():
+        want = rows(threads=1)
     assert want[0].any()
     for got in (rows(), rows(threads=4), rows(cost=0.0), rows(cost=1e9)):
         np.testing.assert_array_equal(got[0], want[0])
         np.testing.assert_array_equal(got[1], want[1])
     assert pieces == [True, False]
+
+
+def test_arrays_out_of_range_are_left_to_python(native, monkeypatch):
+    big = 2 ** 62 + 1
+    assert native.magic_chain_sums(3, np.array([big, 1]), np.array([-1, 0])) is None
+    assert native.magic_chain_sums(3, np.array([-big, 1]), np.array([-1, 0])) is None
+    np.testing.assert_array_equal(native.magic_chain_sums(3, np.array([2, 2]), np.array([-1, 0])), [2, 1])
+
+    circuit = Circuit(1, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("T", 0)
+    circuit.add_gate("N1", 0, prob=0.1, noise_channel="f")
+    circuit.add_gate("T_INV", 0)
+    circuit.add_gate("M_X", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    calls = []
+    stage = magic._native_stage
+
+    def spy(name, *args):
+        calls.append((name, args))
+        return stage(name, *args)
+
+    monkeypatch.setattr(magic, "_native_stage", spy)
+    magic.to_dem(circuit)
+    named = dict(calls)
+    good = named["magic_check_model"]
+    assert native.magic_check_model(*good)
+    for d in (0, 1, -3, 2 ** 31):
+        assert not native.magic_check_model(d, *good[1:])
+    for modulus in (0, -8, 2 ** 62):
+        assert not native.magic_check_model(*good[:3], modulus, *good[4:])
+    args = list(named["magic_compile"])
+    at = next(i for i, a in enumerate(args) if a is magic._PROBE_COUNT)
+    assert native.magic_compile(*args)[2] is not None
+    for count in (-1, 5, 1000):
+        args[at] = np.full_like(magic._PROBE_COUNT, count)
+        assert native.magic_compile(*args)[2] is None
