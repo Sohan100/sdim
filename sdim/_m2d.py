@@ -31,7 +31,7 @@ import random
 import numpy as np
 
 from . import _backend
-from ._shots import ShotFileError, ShotReader, ShotWriter, _output, _same_file
+from ._shots import ShotFileError, ShotReader, ShotWriter, _is_empty_record_file, _output, _same_file
 from ._sweep import apply_map, num_sweep_values, record_map, without_sweep
 from .circuit import Circuit, _own_operations
 from .gatedata import SWEEP_ID, _MAGIC_ONLY_GATE_IDS, _is_prime_dimension, _magic_gate_name, _non_clifford_gate_error
@@ -416,7 +416,8 @@ class M2DConverter:
         block = operator.index(max(64, _FILE_CELLS // width // 64 * 64))
         with ShotReader(measurements_filepath, measurements_format, num_measurements=self.num_measurements,
                         dimension=q) as reader:
-            sweeps = None if sweep_bits_filepath is None else ShotReader(
+            sweeps = None if sweep_bits_filepath is None or _is_empty_record_file(
+                sweep_bits_filepath, sweep_bits_format, q, self.num_sweep_bits) else ShotReader(
                 sweep_bits_filepath, sweep_bits_format, num_measurements=self.num_sweep_bits, dimension=q)
             try:
                 with _output(detection_events_filepath) as detection_path, _optional_output(obs_out_filepath) as \

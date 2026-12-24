@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ._shots import FORMATS, ShotReader, ShotWriter, _default_chunk, _output, _same_file
+from ._shots import FORMATS, ShotFileError, ShotReader, ShotWriter, _default_chunk, _output, _same_file
 
 _USAGE = 1
 _PARSE = 2
@@ -69,7 +69,21 @@ def add_verbs(sub, common, seed_type, dimension_help: str) -> dict:
             ("--replay_err_in_format", "default 01"))
     p.add_argument("--shots", type=int, default=1)
     p.add_argument("--seed", type=seed_type, default=None, help="a non-negative integer (default: a random seed)")
-    return {"sample": _sample, "m2d": _m2d, "convert": _convert, "sample_dem": _sample_dem}
+    verbs = {"sample": _sample, "m2d": _m2d, "convert": _convert, "sample_dem": _sample_dem}
+    return {name: _checked(verb) for name, verb in verbs.items()}
+
+
+def _checked(verb):
+    """The verb, with what a library call refuses as a message and no traceback."""
+    def run(args):
+        try:
+            verb(args)
+        except ShotFileError:
+            raise                      # main prints it
+        except ValueError as error:
+            _fail(str(error))
+
+    return run
 
 
 def _fail(message: str, code: int = _USAGE):

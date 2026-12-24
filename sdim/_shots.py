@@ -963,10 +963,32 @@ def _output(out_path):
         raise
 
 
+def _is_empty_record_file(source, format: str, q: int, columns: int) -> bool:
+    """
+    Whether source is a b8 or ptb64 file of no columns at q = 2. Such a file holds no bytes, so it cannot say
+    how many shots it has, and it stands for as many as the other files of a run have. It is read here.
+
+    Raises:
+        ShotFileError: If the file holds bytes.
+    """
+    if columns or q != 2 or format not in ("b8", "ptb64"):
+        return False
+    if hasattr(source, "read"):
+        data = source.read(1)
+    else:
+        with open(source, "rb") as file:
+            data = file.read(1)
+    if data:
+        raise ShotFileError(f"{getattr(source, 'name', source)}: a {format} file of no columns holds no bytes.")
+    return True
+
+
 def _same_file(a, b) -> bool:
     """Whether two paths name one file.  File objects are never the same."""
     if a is None or b is None or hasattr(a, "read") or hasattr(a, "write") or hasattr(b, "write"):
         return False
+    if os.path.exists(a) and os.path.exists(os.devnull) and os.path.samefile(a, os.devnull):
+        return False               # it holds nothing that a second use could spoil
     if os.path.realpath(a) == os.path.realpath(b):
         return True
     return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
