@@ -161,7 +161,7 @@ nb::tuple match_reach(int64_t n, I64In1 edge_u, I64In1 edge_v, I64In1 length, in
 // edge that PyMatching leaves out of its graph for its weight.
 bool match_stays_near(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 weight, int64_t limit) {
     const auto m = static_cast<int64_t>(edge_u.shape(0));
-    if (n < 0 || n > (int64_t(1) << 30) || m > (int64_t(1) << 30) || static_cast<int64_t>(edge_v.shape(0)) != m ||
+    if (n < 0 || n > (int64_t(1) << 30) || m >= (int64_t(1) << 30) || static_cast<int64_t>(edge_v.shape(0)) != m ||
         static_cast<int64_t>(weight.shape(0)) != m)
         return false;
     const int64_t *u = edge_u.data(), *v = edge_v.data();
