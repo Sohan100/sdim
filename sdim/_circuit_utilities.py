@@ -11,6 +11,7 @@ takes time linear in the number of operations (expand_to_generators in that of i
 
 from __future__ import annotations
 
+import copy
 from typing import NamedTuple
 
 import numpy as np
@@ -208,9 +209,10 @@ def _stored_depth(rows, qudits, targets, n: int, noise: bool):
     """
     The depth from the stored arrays, or None where a row needs the circuit written out.
 
-    One round of a loop maps the first free layers of its qudits by sums and maxima.  Once every
-    set of qudits that two-qudit gates connect has moved by one amount in a round, all later rounds
-    move it by the same amount, so they are added in one step.
+    One round of a loop maps the first free layers of its qudits by sums and maxima.  The two-qudit
+    gates split the qudits into connected parts, which do not affect each other.  Within a part the
+    layers, taken from the largest of the part, come back after some number c of rounds, and from
+    then on every c rounds add the same amount.  So the rest of the rounds is added in one step.
     """
     from . import _circuit_utilities_kernel as kernel
 
@@ -252,17 +254,63 @@ def _stored_depth(rows, qudits, targets, n: int, noise: bool):
             touched[operands[low:int(ends[stop - 1]) if stop else 0][np.repeat(used & (kinds[first:stop] & bit != 0),
                                                                               sizes)]] = True
         touched = np.flatnonzero(touched)
-        root = parent[touched]
-        for round_ in range(times):
-            before = front.copy()
+        if len(touched):
+            rounds(first, stop, times, touched, parent[touched])
+
+    def rounds(first, stop, times, touched, root):
+        # Entry k of the arrays below is qudit touched[k].  `part` numbers its connected part, and
+        # the arrays over parts have one entry each.
+        parts, part = np.unique(root, return_inverse=True)
+        lead = np.searchsorted(touched, parts)[part]
+        count = len(parts)
+        due = np.full(count, -1, dtype=np.int64)     # the round at which the part's end is known
+        jumps = np.zeros(len(touched), dtype=np.int64)
+        gain = np.zeros(len(touched), dtype=np.int64)
+        final = np.zeros(len(touched), dtype=np.int64)
+        done = np.zeros(count, dtype=bool)
+        saved, saved_top, saved_at = None, None, 0
+        for now in range(1, times + 1):
+            before = front[touched]
             run(first, stop)
-            step = front - before
-            if np.array_equal(step[touched], step[root]):
-                left = times - round_ - 1
-                if len(touched) and int(front.max()) + left * int(step.max()) >= 2 ** 62:
+            after = front[touched]
+            if (due < 0).any():
+                # One amount for the whole part: the same in every later round.
+                step = after - before
+                uneven = np.zeros(count, dtype=bool)
+                uneven[part[step != step[lead]]] = True
+                top = np.zeros(count, dtype=np.int64)
+                np.maximum.at(top, part, after)
+                relative = after - top[part]
+                # Or the layers from the top of the part are those of a saved round.
+                came_back = np.zeros(count, dtype=bool)
+                period = np.ones(count, dtype=np.int64)
+                amount = np.zeros(len(touched), dtype=np.int64)
+                if saved is not None:
+                    came_back[:] = True
+                    came_back[part[relative != saved]] = False
+                    period[came_back] = now - saved_at
+                    amount = (top - saved_top)[part]
+                period[~uneven] = 1
+                amount = np.where(uneven[part], amount, step)
+                new = (due < 0) & (~uneven | came_back)
+                members = new[part]
+                left = times - now
+                due[new] = now + left % period[new]
+                jumps[members] = left // period[part[members]]
+                gain[members] = amount[members]
+                # Brent: the saved round moves to each power of two, so every period is met.
+                if now & (now - 1) == 0:
+                    saved, saved_top, saved_at = relative, top, now
+            ending = due == now
+            if ending.any():
+                members = ending[part]
+                if np.any(after[members] + jumps[members] * gain[members].astype(float) >= 2.0 ** 62):
                     raise OverflowError("the depth does not fit in int64")
-                front[touched] += left * step[touched]
-                return
+                final[members] = after[members] + jumps[members] * gain[members]
+                done[ending] = True
+                if done.all():
+                    break
+        front[touched] = np.where(done[part], final, front[touched])
 
     run(0, len(rows))
     return int(front.max())
@@ -567,6 +615,12 @@ def _blocks(circuit):
                op.gate_name, op.name)
 
 
+def _own(params: dict, copies: dict) -> dict:
+    """The params of a kept row, with their own tables.  `copies` copies each table once."""
+    return {key: value if isinstance(value, (str, int, float)) else copy.deepcopy(value, copies)
+            for key, value in params.items()}
+
+
 def expand_to_generators(circuit: Circuit, *, max_operations: int = 10 ** 7) -> Circuit:
     """
     The circuit with its gates written in H, P, CNOT and the Paulis I, X, X_INV, Z and Z_INV.
@@ -574,7 +628,11 @@ def expand_to_generators(circuit: Circuit, *, max_operations: int = 10 ** 7) -> 
     The unitary of the result is that of `circuit` up to a global phase, with P and every other gate
     as sdim defines them at this q.  H_INV, P_INV, CNOT_INV, CZ, CZ_INV, SWAP, MUL, SPP and SPP_INV
     are rewritten.  Measurements, resets, noise, annotations, FEEDBACK and SWEEP stay as they are
-    and where they are, so the records keep their numbers.  REPEAT blocks come out unrolled.
+    and where they are, so the records keep their numbers.  Every gate written for a rewritten one
+    has its tag.
+
+    REPEAT blocks come out unrolled, so time and memory grow with the number of rounds, and
+    max_operations does not count the operations that are kept as they are.
 
     The words have a fixed length except for powers of P and of Paulis, which grow with q: P_INV is
     q - 1 copies of P, and MUL(a) holds up to about 3 q of them.
@@ -590,7 +648,7 @@ def expand_to_generators(circuit: Circuit, *, max_operations: int = 10 ** 7) -> 
         ValueError: For a gate that is not Clifford, or a result above max_operations.
     """
     q, n = circuit.dimension, circuit.num_qudits
-    made = Circuit(n, q)
+    made, copies = Circuit(n, q), {}
     store, gate_data = made.__dict__["operations"], made.gate_data
     names = {gate: gate_data.get_gate_name(gate) for gate in (_X, _X_INV, _Z, _Z_INV, _H, _P, _CNOT)}
     words, total = {}, 0
@@ -606,9 +664,10 @@ def expand_to_generators(circuit: Circuit, *, max_operations: int = 10 ** 7) -> 
             word = words[key] if key in words else words.setdefault(key, _gate_word(gate, params, q))
             if word is None:
                 store.append((list(controls) if kind & 1 else controls, None if targets is None else list(targets),
-                              gate, kind, dict(params), gate_data, gate_name, name))
+                              gate, kind, _own(params, copies), gate_data, gate_name, name))
                 continue
             groups = [*zip(controls, targets)] if kind & 2 else [(c,) for c in controls]
+        tag = {"tag": params["tag"]} if "tag" in params else {}
         total += len(groups) * sum(step[2] for step in word)
         if total > max_operations:
             raise ValueError(f"The rewritten gates take more than max_operations = {max_operations} operations. "
@@ -622,6 +681,6 @@ def expand_to_generators(circuit: Circuit, *, max_operations: int = 10 ** 7) -> 
                     continue
                 first = [group[at[0]] for group in part] * count
                 second = [group[at[1]] for group in part] * count if len(at) == 2 else None
-                store.append((first, second, step, 1 if second is None else 3, {}, gate_data, names[step],
+                store.append((first, second, step, 1 if second is None else 3, dict(tag), gate_data, names[step],
                               names[step]))
     return made

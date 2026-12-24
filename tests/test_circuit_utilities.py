@@ -386,3 +386,80 @@ def test_depth_of_many_rounds():
     for _ in range(100):
         body.add_gate("TICK")
     assert utilities.depth(body * 10 ** 12) == 2 * 10 ** 12
+
+
+# Loops whose layers, taken from the largest, come back after 2, 3 and 6 rounds.  The qudits gain
+# different amounts in one round, so the plain step of one round never settles.
+_UNEVEN = {2: [(0, 2), (1, 5), (2, 3), (5, 6), (3, 4), (6, 7), (4, 1), (7, 0)],
+           3: [(2, 4), (5, 6), (3, 2), (7, 3), (6, 1), (5, 0), (0, 4), (1, 7)],
+           6: [(0, 2), (5, 4), (9, 1), (8, 1), (7, 13), (12, 10), (12, 11), (9, 5), (0, 13), (7, 3), (4, 10),
+               (11, 2), (6, 3), (8, 6)]}
+
+
+def _loop_of_pairs(pairs, times, extra=(), written_out=False):
+    n = max(max(max(pair) for pair in pairs) + 1, 10)
+    body = Circuit(n, 2)
+    for pair in pairs:
+        body.add_gate("CNOT", *pair)
+    for name, *qudits in extra:
+        body.add_gate(name, *qudits)
+    start = Circuit(n, 2)
+    start.add_gate("H", 0)
+    if not written_out:
+        return start + body * times
+    for _ in range(times):
+        for op in body.operations:
+            start.add_gate(op.name, op.qudit_index, op.target_index)
+    return start
+
+
+def _state_period(pairs):
+    front, seen = {qudit: 0 for pair in pairs for qudit in pair}, {}
+    front[0] = 1
+    for k in itertools.count():
+        for a, b in pairs:
+            front[a] = front[b] = max(front[a], front[b]) + 1
+        relative = tuple(front[qudit] - max(front.values()) for qudit in sorted(front))
+        if relative in seen:
+            return k - seen[relative]
+        seen[relative] = k
+
+
+@pytest.mark.parametrize("period", sorted(_UNEVEN))
+def test_depth_of_loops_with_uneven_rounds(period):
+    pairs = _UNEVEN[period]
+    assert _state_period(pairs) == period
+    for times in (*range(1, 30), 97, 98, 99, 100, 101, 102):
+        want = utilities.depth(_loop_of_pairs(pairs, times, written_out=True))
+        assert utilities.depth(_loop_of_pairs(pairs, times)) == want
+    big = 10 ** 9
+    near = 600 + (big - 600) % period
+    a, b = (utilities.depth(_loop_of_pairs(pairs, k, written_out=True)) for k in (near, near + period))
+    # The TICKs keep the loop a loop without the extension too.
+    looped = _loop_of_pairs(pairs, big, [("TICK",)] * 100)
+    assert utilities.depth(looped) == a + (big - near) // period * (b - a)
+
+
+def test_depth_of_parts_with_different_periods():
+    """Qudits 8 and 9 are a part of their own, which the loop moves at its own rate."""
+    for extra in ([("H", 8)], [("H", 8)] * 9 + [("CNOT", 8, 9)]):
+        for times in (1, 2, 3, 7, 50, 51, 52, 53, 1000):
+            want = utilities.depth(_loop_of_pairs(_UNEVEN[3], times, extra, written_out=True))
+            assert utilities.depth(_loop_of_pairs(_UNEVEN[3], times, extra)) == want
+
+
+def test_expand_keeps_tags_and_copies_tables():
+    circuit = Circuit(2, 3)
+    circuit.add_gate("CZ", 0, 1, tag="a")
+    circuit.add_gate("SWAP", 0, 1)
+    circuit.add_gate("H", 0, tag="b")
+    table = np.zeros(81)
+    table[0], table[1] = 0.75, 0.25
+    circuit.add_gate("N2", 0, 1, prob_dist=table)
+    made = utilities.expand_to_generators(circuit)
+    tags = [op.params.get("tag") for op in made.operations]
+    cz = sum(count for _, _, count in utilities._gate_word(utilities._CZ, {}, 3))
+    swap = sum(count for _, _, count in utilities._gate_word(utilities._SWAP, {}, 3))
+    assert tags == ["a"] * cz + [None] * swap + ["b", None]
+    theirs, mine = made.operations[-1].params["prob_dist"], circuit.operations[-1].params["prob_dist"]
+    assert np.array_equal(theirs, mine) and not np.shares_memory(theirs, mine)

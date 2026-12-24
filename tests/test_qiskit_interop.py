@@ -6,7 +6,7 @@ import pytest
 from sdim import Circuit
 from sdim._clifford_tableau import CliffordTableau
 from sdim._pauli_string import PauliString
-from sdim._qiskit_interop import from_qiskit, to_qiskit, to_qiskit_label
+from sdim._qiskit_interop import _circuit_from_qiskit, from_qiskit, to_qiskit, to_qiskit_label
 from tests.test_circuit_utilities import assert_same_up_to_phase, random_circuit, unitary
 
 
@@ -110,3 +110,35 @@ def test_from_qiskit_names_what_it_refuses(qiskit):
         build(source)
         with pytest.raises(ValueError, match=name):
             from_qiskit(source)
+
+
+class _Conditioned:
+    """An operation as Qiskit 1.x has it after c_if, which Qiskit 2 cannot make."""
+
+    def __init__(self, operation):
+        self.name, self.base_class = operation.name, operation.base_class
+        self._condition = ("c", 1)
+
+
+@pytest.mark.parametrize("name", ["x", "cx", "measure", "reset", "barrier"])
+def test_a_condition_is_refused(qiskit, name):
+    source = qiskit.QuantumCircuit(2, 1)
+    source.h(0)
+    {"x": lambda: source.x(1), "cx": lambda: source.cx(0, 1), "measure": lambda: source.measure(0, 0),
+     "reset": lambda: source.reset(0), "barrier": lambda: source.barrier()}[name]()
+    last = source.data[-1]
+    source.data[-1] = last.replace(operation=last.operation.to_mutable())
+    fake = type("Source", (), {"num_qubits": 2, "qubits": source.qubits,
+                               "data": [source.data[0], type("Instruction", (), {
+                                   "operation": _Conditioned(source.data[-1].operation),
+                                   "qubits": source.data[-1].qubits})()]})()
+    with pytest.raises(ValueError, match=rf"'{name}' \(number 1\) has a condition"):
+        _circuit_from_qiskit(fake)
+
+
+def test_an_open_control_is_refused(qiskit):
+    from qiskit.circuit.library import CXGate
+    source = qiskit.QuantumCircuit(2)
+    source.append(CXGate(ctrl_state=0), [0, 1])
+    with pytest.raises(ValueError, match="no counterpart"):
+        from_qiskit(source)

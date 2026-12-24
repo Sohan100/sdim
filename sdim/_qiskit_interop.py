@@ -87,9 +87,10 @@ def to_qiskit(value):
 
     A Circuit becomes a QuantumCircuit that does the same up to a global phase.  Its records are the
     bits of a classical register "rec", in order.  H_INV, X_INV, Z_INV, CNOT_INV and CZ_INV are
-    Qiskit's h, x, z, cx and cz, M_X is h, measure, h, RESET is reset, TICK is a barrier on all
-    qubits, and SPP and SPP_INV are written out in h, s, sdg, x, z and cx.  Noise, T and the other
-    non-Clifford gates, FEEDBACK, SWEEP, DETECTOR and the other annotations raise a ValueError.
+    Qiskit's h, x, z, cx and cz, M_X is h, measure, h, and RESET is reset.  TICK is a barrier on all
+    qubits, also one that came from a barrier on some of them.  SPP and SPP_INV are written out in
+    h, s, sdg, x, z and cx.  Noise, T and the other non-Clifford gates, FEEDBACK, SWEEP, DETECTOR
+    and the other annotations raise a ValueError.
 
     A PauliString becomes a Pauli, a list of them in an array of one axis a PauliList, and a
     CliffordTableau a Clifford.  Qubit k is qudit k.  Qiskit writes qubit 0 rightmost in labels and
@@ -174,7 +175,9 @@ def from_qiskit(value):
     A circuit keeps Qiskit's qubit numbers as qudit numbers.  It may hold id, x, y, z, h, s, sdg,
     sx, sxdg, cx, cy, cz, swap, iswap, dcx and ecr, measure, reset and barrier.  The unitary part is
     the same up to a global phase.  Each measurement is the next record, whichever classical bit it
-    writes.  A barrier becomes a TICK, which does not say which qubits it held.
+    writes.  A barrier on any qubits becomes a TICK, which does not say which it held, so to_qiskit
+    writes it back as a barrier on all of them.  A gate with a condition is refused.  Pulse
+    calibrations are ignored: they say how a device runs a gate, not what it does.
 
     Pauli strings and tableaus keep their signs.  Qudit k is qubit k, so the label "XZ" of Qiskit is
     the string with Z on qudit 0 and X on qudit 1.
@@ -224,12 +227,18 @@ def _circuit_from_qiskit(source) -> Circuit:
     for i, instruction in enumerate(source.data):
         operation = instruction.operation
         name = operation.name
+        # Qiskit 1.x puts a condition (c_if) on the operation itself.  Its `condition` property warns
+        # that it is deprecated, so the attribute behind it is read.
+        if getattr(operation, "_condition", None) is not None:
+            raise ValueError(f"The Qiskit instruction {name!r} (number {i}) has a condition, which does not "
+                             "convert.")
         if name == "barrier":
             made.add_gate("TICK")
             continue
         steps = _FROM_QISKIT.get(name)
         # A gate of the user's own can have the name of a standard one.
-        if steps is None or operation.base_class is not standard.get(name):
+        closed = getattr(operation, "ctrl_state", 1) != 1
+        if steps is None or closed or operation.base_class is not standard.get(name):
             raise ValueError(f"The Qiskit instruction {name!r} (number {i}) has no counterpart in sdim. "
                              "Clifford gates, measure, reset and barrier convert.")
         qubits = [index[qubit] for qubit in instruction.qubits]
