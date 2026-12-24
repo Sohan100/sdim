@@ -372,8 +372,9 @@ def test_threads_that_ask_first(mode, use):
 
 
 def test_the_lock_is_released_without_new_memory():
-    # The arguments of a function with *args are a new tuple, and without memory for it the lock stayed held.
-    assert not _OperationStore.__exit__.__code__.co_flags & 0x04
+    # The arguments of a function with *args are a new tuple, and without memory for it the lock stayed held.  What
+    # `with` calls is a C function, which tests/test_store_locks.py sees.
+    assert not hasattr(_OperationStore().__exit__, "__code__")
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
