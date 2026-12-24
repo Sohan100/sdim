@@ -104,13 +104,15 @@ code writes the loops out, the next call makes the cache again.
 
 `c * n`, `a + b`, `a += b`, `c *= n` and `c.copy()` hold the instruction objects of the circuits they are
 made of. While no list has been made, they join the arrays and not the lists.
-Circuits of a few operations are joined as lists all the same, since that takes less time (`_SMALL_CALLS` in
-`sdim/circuit.py`). Without the extension `a += b` joins arrays only where one of the two holds a loop.
+Without the extension, circuits of a few operations are joined as lists all the same, since that takes less time
+(`_SMALL_CALLS` in `sdim/circuit.py`), and `a += b` joins arrays only where one of the two holds a loop. A loop
+that is joined to a list is written out.
 
 - `share()` puts the calls that the store has so far in a `_Shared`, which the store and every circuit
   joined from it point to. Its calls never change. The C++ `circuit_again` gives it the arrays alone, and
   `_Shared.store` makes a store of them when it is first asked for.
-- `a + b` and `c.copy()` copy the arrays of the first circuit whole (`start_with`), so they take time in proportion to
+- `a + b` and `c.copy()` copy the arrays of the first circuit whole (`circuit_again` for one without loops, else
+  `start_with`), so they take time in proportion to
   its calls. Only `a += b` takes time in proportion to `b`.
 - A join that runs out of memory leaves the calls as they were. What can fail comes first, and `store_cut`
   takes out what was appended without a use of the allocator.

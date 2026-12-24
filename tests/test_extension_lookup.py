@@ -159,14 +159,132 @@ def test_an_event_layout_asks_again(monkeypatch):
             circuit.add_gate("M", k)
             circuit.add_gate("DETECTOR", expr="rec[-1] + rec[-4]" if r else "rec[-1]")
     program, found = Program(circuit), []
-    for without in (True, True, False):         # a Program keeps the layout from the second call on
+    for without in (True, True, False):
         random.seed(1)
         np.random.seed(1)
         with _backend._without_native() if without else contextlib.nullcontext():
             found.append(program.sample_detectors(200000)[0])
     second, last = kept[-2:]
-    assert second[1] is None and last[0] is second[0] and last[1] is not None
+    assert second[1] is None and last[1] is not None
+    assert native(second[0]) is not None        # the layout itself too, for who still holds it
     assert found[0].any() and all(np.array_equal(found[0], again) for again in found)
+
+
+def _state(thing, path="", found=None, seen=None):
+    """{path: type} of what an object keeps, with the shapes of arrays and the lengths of lists."""
+    found, seen = {} if found is None else found, set() if seen is None else seen
+    if thing is None or isinstance(thing, (bool, int, float, str, bytes, bytearray, np.generic)):
+        found[path] = type(thing).__name__ if thing or thing is None else f"no {type(thing).__name__}"
+    elif id(thing) not in seen and path.count(".") < 7:
+        seen.add(id(thing))
+        found[path] = type(thing).__name__
+        inside = {}
+        if isinstance(thing, np.ndarray):
+            found[path] += f" {thing.dtype} {thing.shape}"
+        elif isinstance(thing, (list, tuple)):
+            found[path] += f" {len(thing)}"
+            inside = {f"[{k}]": value for k, value in enumerate(thing[:12])}
+        elif isinstance(thing, dict):
+            inside = {f"[{key}]": value for key, value in thing.items() if type(key) is str}
+        elif not isinstance(thing, (type, type(os), type(_state))):
+            names = [name for cls in type(thing).__mro__ for name in cls.__dict__.get("__slots__", ())
+                     if name not in ("__dict__", "__weakref__")]
+            inside = {f".{name}": getattr(thing, name) for name in names if hasattr(thing, name)}
+            inside |= {f".{name}": value for name, value in getattr(thing, "__dict__", {}).items()}
+        for name, value in inside.items():
+            _state(value, path + name, found, seen)
+    return found
+
+
+def _both(make, uses, again=2):
+    """The states of two objects after the same calls, the first one made and used without the extension at first."""
+    states, rows = [], []
+    for moment in (True, False):
+        with _backend._without_native() if moment else contextlib.nullcontext():
+            thing = make()
+            for use in uses * 2:
+                use(thing)
+        rows.append([])
+        for use in uses * again:
+            random.seed(1)
+            np.random.seed(1)
+            rows[-1].append(np.asarray(use(thing)[0]))
+        states.append(_state(thing))
+    assert all(np.array_equal(a, b) for a, b in zip(*rows))
+    return states
+
+
+def _noisy(q, qudits=4, magic_gate=False):
+    circuit = Circuit(qudits, q)
+    for r in range(3):
+        for k in range(qudits):
+            circuit.add_gate("H", k)
+            if magic_gate and k % 2:
+                circuit.add_gate("T", k)
+            circuit.add_gate("N1", k, prob=0.05, noise_channel="d")
+            if magic_gate and k % 2:
+                circuit.add_gate("T_INV", k)
+            circuit.add_gate("H_INV", k)
+        for k in range(qudits):
+            circuit.add_gate("M", k)
+            if r:
+                circuit.add_gate("DETECTOR", expr=f"rec[-1] {'+' if q == 2 else '-'} rec[-{qudits + 1}]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return circuit
+
+
+@needs_native
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("magic_gate", [True, False])
+def test_a_magic_sampler_keeps_no_answer_of_such_a_moment(q, magic_gate):
+    from sdim import magic
+    model = magic.model(_noisy(q, magic_gate=magic_gate))
+    mask = np.arange(magic.MagicSampler(model)._num_detectors) < 3
+    was, always = _both(lambda: magic.MagicSampler(model, seed=4),
+                        [lambda s: s.sample(700), lambda s: s.sample(40000), lambda s: s.sample(9000, postselect=mask)])
+    if q == 3:          # the walk of shots draws all of these, and nothing asks for the other plans
+        for state in (was, always):
+            for name in [name for name in state if name.startswith(("._kept", "._free_shots", "._walk_plan"))]:
+                del state[name]
+        assert always["._shots"] == "MagicShotWalk"
+    else:
+        assert always["._kept[1]"] == "MagicKeptPlan"
+    assert was == always
+
+
+@needs_native
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_model_sampler_made_in_such_a_moment_uses_the_extension(q):
+    """It keeps the arrays that it was made with, and the C++ walk reads those."""
+    from sdim.dem import DetectorErrorModel
+    model = DetectorErrorModel.from_circuit(_noisy(q))
+    was, always = _both(lambda: model.compile_sampler(seed=5), [lambda s: s.sample(700), lambda s: s.sample(40000)])
+    made = ("._core", "._arrays_made", "._flat_made", "._fault_count_args", "._walk")
+    assert was["._walk[0]"] == "DemWalkPlan" and always["._core"] == "DemSamplerCore"
+    was, always = ({name: kind for name, kind in state.items() if not name.startswith(made)} for state in (was, always))
+    assert was == always
+
+
+@needs_native
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("name, use", [
+    ("detectors", lambda p: p.sample_detectors(700)), ("many", lambda p: p.sample_detectors(100000)),
+    ("measurements", lambda p: p.sample_measurements(500)), ("dem", lambda p: p.sample_detectors(5000, method="dem")),
+    ("phase space", lambda p: p.sample_measurements(300, method="phase_space"))])
+def test_a_program_makes_its_cache_again(q, name, use):
+    """The circuit's list is made without the extension, and stays, so the other circuit has one too."""
+    if q == 2 and name == "phase space":
+        pytest.skip("odd dimensions only")
+
+    def make():
+        circuit = _noisy(q)
+        circuit.operations
+        return Program(circuit)
+    for _ in range(2):          # what the process keeps is there from the second time on
+        was, always = _both(make, [use])
+    if name == "dem":
+        assert (was.pop("._dem_cache.native"), always.pop("._dem_cache.native")) == ("no bool", "bool")
+    assert was == always
 
 
 def test_an_error_that_stays_is_not_tried_for_ever():

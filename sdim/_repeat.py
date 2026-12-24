@@ -212,10 +212,19 @@ def _copy_circuit(circuit: Circuit) -> Circuit:
             _append_store(made.__dict__["operations"], view, made.__dict__, circuit.num_qudits, None)
         else:
             _fill(made, _walk(circuit))
-        for name in ("_ancilla", "_ancilla_uses"):
-            if name in circuit.__dict__:
-                made.__dict__[name] = circuit.__dict__[name]
+        made.__dict__.update(_marks_of(circuit))
     return made
+
+
+def _marks_of(circuit: Circuit) -> dict:
+    """The mark of a circuit for one with copies of its instructions, which the noted list does not hold."""
+    fields = circuit.__dict__
+    if "_ancilla" not in fields:
+        return {}
+    count, seen = fields["_ancilla_uses"]
+    if type(seen) is tuple and seen[1] is not None and _mark_of(circuit) is None:
+        return {}               # the caller has changed the operations on it
+    return {"_ancilla": fields["_ancilla"], "_ancilla_uses": (count, None)}
 
 
 def _same_items(a: list, b: list) -> bool:
@@ -293,7 +302,7 @@ class CircuitRepeatBlock:
         # The body as its items: pickling the circuit would make its list, which writes the loops out.
         body = self._body
         return _rebuild, (self._count, body.num_qudits, body.dimension, self._items(), self._tag,
-                          {name: body.__dict__[name] for name in ("_ancilla", "_ancilla_uses") if name in body.__dict__})
+                          _marks_of(body))
 
 
 def _rebuild(count, num_qudits, dimension, items, tag, marks) -> CircuitRepeatBlock:
@@ -403,6 +412,8 @@ def _uses_in_items(items, index: int, num_qudits: int, q: int) -> int:
 def _mark_of(circuit: Circuit):
     """The ancilla of a circuit, or None if it has none or other operations act on that qudit."""
     index = circuit.__dict__.get("_ancilla")
+    if index is not None and type(circuit.__dict__.get("operations")) is list:
+        return _ancilla.ancilla_of(circuit)
     if index is None or _uses_of(circuit, index) != circuit._ancilla_uses[0]:
         return None
     return index
@@ -420,7 +431,7 @@ def _walk(circuit: Circuit, mark: bool = True):
                 return walker.rows(view, 0, len(view.rows) >> 5)
             # The instructions that are shared can change at any time, so their items are made now.
             return iter([*walker.nodes(tuple(view.nodes)), *walker.rows(view, view.covered, len(view.rows) >> 5)])
-        return iter([walker.marked(_copy_instruction(op)) for op in circuit.operations])
+        return iter([walker.marked(_copy_instruction(op)) for op in _ancilla.list_of(circuit)])
 
 
 def walk(circuit: Circuit):
@@ -472,7 +483,7 @@ def _renamed(items, num_qudits: int, ancilla: int, place: int, width, wide: int)
         _fill(body, _renamed(_walk(old, mark=False), old.num_qudits, ancilla, place, width, wide))
         if old.__dict__.get("_ancilla") is not None:
             body._ancilla = place if old._ancilla == ancilla else old._ancilla
-            body._ancilla_uses = old._ancilla_uses
+            body._ancilla_uses = old._ancilla_uses[0], None
         out.append(CircuitRepeatBlock._holding(item.repeat_count, body, item.tag))
     return out
 
@@ -551,7 +562,7 @@ def _join_ancilla(circuit: Circuit, item, width: int, theirs, uses: int):
         count += circuit._ancilla_uses[0]
     # On a new qudit the gates of both sides keep their qudits: a negative index is first counted among the others.
     if total is not None or mine not in (None, index):
-        operations = circuit.operations
+        operations = _ancilla.list_of(circuit)
         for at, op in _ancilla._moved(operations, mine, index, total).items():
             operations[at] = op
     if total is not None or theirs not in (None, index):
@@ -613,20 +624,18 @@ def append(circuit: Circuit, item) -> None:
             held = not _ancilla.uses((item,), circuit._ancilla, wide, circuit.dimension)
         store = circuit.__dict__.get("operations")
         if type(store) is not _OperationStore or not _put(store, item, circuit.__dict__, wide):
-            circuit.operations.append(item)
+            _ancilla.list_of(circuit).append(item)
             circuit.num_qudits = wide
         _set_marks(circuit, marks, held)
 
 
 def _set_marks(circuit: Circuit, marks: dict, held: bool) -> None:
     """
-    Writes the mark after an append, with the length of the list where that is made. `held` says that the mark held
+    Writes the mark after an append, with what the list holds where that is made. `held` says that the mark held
     before, and that what was appended does not act on its qudit.
     """
     if marks:
-        if type(circuit.__dict__.get("operations")) is not _OperationStore:
-            marks["_ancilla_uses"] = (marks["_ancilla_uses"][0], len(circuit.operations))
-        circuit.__dict__.update(marks)
+        circuit.__dict__.update({**marks, **_ancilla.noted_after(circuit, marks["_ancilla_uses"][0])})
     if marks or held:
         _note(circuit)
 
@@ -644,7 +653,7 @@ def _append_block(circuit: Circuit, block: CircuitRepeatBlock, wide: int) -> Non
     if rows:
         for _ in range(block.repeat_count):
             made += _unrolled(block)
-    operations = circuit.operations
+    operations = _ancilla.list_of(circuit)
     wide = max(circuit.num_qudits, wide)
     operations += made
     circuit.num_qudits = wide

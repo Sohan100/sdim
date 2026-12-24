@@ -419,10 +419,11 @@ def test_rows_that_something_views(mode, operation, handler):
 
 
 def _lines_back():
-    """The lines of _take_behind from its first `except` to its last `raise`."""
+    """The lines of _take_behind from its first `except` to the one that takes back the rows and nodes."""
     lines, first = inspect.getsourcelines(_OperationStore._take_behind)
     names = [text.strip() for text in lines]
-    return range(first + names.index("except BufferError:"), first + names.index("raise") + 1)
+    last = max(k for k, name in enumerate(names) if name.startswith("else: del self.nodes[past]"))
+    return range(first + names.index("except BufferError:"), first + last + 1)
 
 
 _WAY_BACK = _lines_back()
@@ -442,17 +443,20 @@ def test_a_join_that_fails_half_way(mode, handler, monkeypatch):
     """
     An error in the last line of a join, as out of memory, with a use of the circuit before each line.  Not
     between the error and the call that takes back what the line has done: a signal handler runs after a call, at the
-    start of a function or at a jump back, and test_no_handler_before_the_way_back sees that there is none.
+    start of a function or at a jump back, and test_no_handler_before_the_way_back sees that there is none.  The
+    lines after that call, which take the entries out of the dicts, have a use of the circuit before them too.
     """
+    lines, first = inspect.getsourcelines(_OperationStore._take_behind)
+    loops = {first + k for k, text in enumerate(lines) if text.strip().startswith(("for table, key in", "for key, value in"))}
     take, base, late, piece = _OperationStore._take_behind, _calls(_held()), _calls(_late()), None
     one = Circuit(2, 2)
     one.add_gate("X", 0)
     after = {"join": late, "gate": _calls(one)}.get(handler, ())
-    held, wrong, skipped, number, line = None, [], [], 0, ""
+    held, wrong, skipped, number, line, seen = None, [], [], 0, "", set()
 
     def take_behind(store, tail, *args, **given):
         if store is held:
-            tail.joined = 5                 # no dict takes it, after the rows and nodes have grown
+            tail.joined = [5]               # no dict takes it, after the rows and nodes have grown
         return take(store, tail, *args, **given)
     monkeypatch.setattr(_OperationStore, "_take_behind", take_behind)
     while line is not None:
@@ -471,6 +475,8 @@ def test_a_join_that_fails_half_way(mode, handler, monkeypatch):
             if frame.f_code is take.__code__ and frame.f_lineno in _WAY_BACK:
                 skipped.append(number)
                 return
+            if frame.f_code is take.__code__:
+                seen.add(frame.f_lineno)
             store, held = held, None        # the handler's own join is a good one
             _act(handler, circuit)
             held = store
@@ -484,6 +490,43 @@ def test_a_join_that_fails_half_way(mode, handler, monkeypatch):
         if not good:
             wrong.append((number, line))
     assert number > 10 and skipped and not wrong
+    assert len(loops) == 2 and loops <= seen
+
+
+def test_the_same_nodes_joined_while_a_join_is_taken_back(mode, monkeypatch):
+    """What a signal handler joins stays whole when the join that it has interrupted takes the same entries back."""
+    take, piece, hit = _OperationStore._take_behind, _held(), 0
+    failing = None
+
+    def take_behind(store, tail, *args, **given):
+        if store is failing:
+            tail.joined = [*tail.joined, 5]
+        return take(store, tail, *args, **given)
+    monkeypatch.setattr(_OperationStore, "_take_behind", take_behind)
+    line, number = "", 0
+    while line is not None:
+        number, circuit = number + 1, _plain()
+        base, store, nodes, acted = _calls(circuit), store_of(circuit), store_of(piece).share(), False
+        failing = store
+
+        def act():
+            nonlocal failing, acted
+            frame = sys._getframe(1).f_locals["frame"]
+            if frame.f_code is take.__code__ and frame.f_lineno > _WAY_BACK[-1]:
+                failing, acted = None, True
+                assert store.join(nodes)
+                failing = store
+
+        def work():
+            with pytest.raises(TypeError):
+                store.join(nodes)
+        line, _ = _at_line(number, act, work)
+        failing, hit = None, hit + acted
+        inside = {id(node) for node in store.nodes if type(node) is module._Shared}
+        assert inside <= set(store.leaves) and (acted or inside == set(store.leaves)), line      # one more does no harm
+        now = base + (_calls(piece) if acted else ())
+        assert _calls(circuit) == now and _in_arrays(circuit, now), line
+    assert hit > 3
 
 
 @pytest.mark.parametrize("handler", ["join", "gate raise", "join raise"])

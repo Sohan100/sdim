@@ -833,13 +833,9 @@ bool cover(PyObject* x, std::int64_t covered, std::int64_t rows) {
 }
 
 // _OperationStore.join in its commonest other case, `a += b` for a b without loops that a does not end with,
-// both read by nobody.  In every other case False, and the calls are as they were.
+// both read by nobody, and a may be empty.  In every other case False, and the calls are as they were.
 bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared) {
-    if (x == y) return false;
-    if (!shared_slots.read(shared)) {
-        if (PyErr_Occurred()) throw nb::python_error();
-        return false;
-    }
+    if (x == y || shared_slots.type != shared) return false;
     const auto list = [](PyObject* s, Py_ssize_t offset) {
         PyObject* held = store_slot(s, offset);
         return held != nullptr && PyList_CheckExact(held) ? PyList_GET_SIZE(held) : Py_ssize_t{-1};
@@ -865,7 +861,7 @@ bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared)
             if (!free_bytes(s, offset)) return false;
         rows[k] = PyByteArray_GET_SIZE(store_slot(s, store_slots.rows)) / static_cast<Py_ssize_t>(sizeof(StoreRow));
         if (store_slot(s, store_slots.closed) != Py_False || !is_int(s, store_slots.readers, 0) || list(s, store_slots.pending) != 0
-            || list(s, store_slots.open_loops) != 0 || store_slot(s, store_slots.short_form) != Py_None || rows[k] == 0
+            || list(s, store_slots.open_loops) != 0 || store_slot(s, store_slots.short_form) != Py_None || (k && rows[k] == 0)
             || list(s, store_slots.nodes) < 0 || list(s, store_slots.starts) != list(s, store_slots.nodes)
             || list(s, store_slots.heads) < 0 || list(s, store_slots.params) < 0
             || !dict(s, store_slots.odd) || !dict(s, store_slots.leaves) || !dict(s, store_slots.known_heads)
@@ -901,9 +897,9 @@ bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared)
     const nb::object key = take(PyLong_FromVoidPtr(leaf.ptr())), at = index_object(rows[0]);
     const nb::object count = index_object(made), covered = index_object(rows[0] + rows[1]), after = next_version(x);
     // One more round of a loop, or the second one, is store_again's or Python's.
-    PyObject* last = PyList_GET_ITEM(store_slot(x, store_slots.nodes), list(x, store_slots.nodes) - 1);
+    PyObject* last = rows[0] ? PyList_GET_ITEM(store_slot(x, store_slots.nodes), list(x, store_slots.nodes) - 1) : nullptr;
     if (last == leaf.ptr()) return false;
-    if (PyTuple_CheckExact(last)) {
+    if (last != nullptr && PyTuple_CheckExact(last)) {
         PyObject* body = PyTuple_GET_SIZE(last) == 2 ? PyTuple_GET_ITEM(last, 0) : nullptr;
         if (body == nullptr || !PyTuple_CheckExact(body)
             || (PyTuple_GET_SIZE(body) == 1 && PyTuple_GET_ITEM(body, 0) == leaf.ptr()))
@@ -983,12 +979,29 @@ void release_locks(const nb::tuple& stores, const nb::tuple& locks, nb::handle, 
 
 PyObject* interned(const char* text) { return take(PyUnicode_InternFromString(text)).release().ptr(); }
 
-// store_again or else store_behind for two circuits given by their __dict__: also what Circuit.__iadd__ checks
-// before them.  `shared` is the class _Shared.
-bool circuit_again(nb::handle a, nb::handle b, std::int64_t made, nb::handle shared) {
+// Makes the store of the only node of `store` where `cover` has kept arrays alone, in Python.  False if there is
+// nothing to make.
+bool make_store_of_node(PyObject* store) {
+    PyObject* nodes = store_slot(store, store_slots.nodes);
+    if (nodes == nullptr || !PyList_CheckExact(nodes) || PyList_GET_SIZE(nodes) != 1) return false;
+    const nb::object node = nb::borrow(PyList_GET_ITEM(nodes, 0));
+    if (reinterpret_cast<PyObject*>(Py_TYPE(node.ptr())) != shared_slots.type) return false;
+    PyObject* held = store_slot(node.ptr(), shared_slots.store);
+    if (held == nullptr || !PyTuple_CheckExact(held)) return false;
+    (void)nb::object(node.attr("store"));
+    held = store_slot(node.ptr(), shared_slots.store);
+    return held != nullptr && !PyTuple_CheckExact(held);
+}
+
+// What circuit_again does, or False with `changed` set if it has to read all again.
+bool join_circuits(nb::handle a, nb::handle b, std::int64_t made, nb::handle shared, bool& changed) {
     if (!PyDict_CheckExact(a.ptr()) || !PyDict_CheckExact(b.ptr())) return false;
     // An initialization that throws is run again by the next call.
     static PyObject* const names[3] = {interned("dimension"), interned("num_qudits"), interned("operations")};
+    if (!shared_slots.read(shared.ptr())) {
+        if (PyErr_Occurred()) throw nb::python_error();
+        return false;
+    }
     nb::object held[2][3];
     for (int i = 0; i < 3; ++i) {
         for (int k = 0; k < 2; ++k) {
@@ -1005,10 +1018,34 @@ bool circuit_again(nb::handle a, nb::handle b, std::int64_t made, nb::handle sha
         for (int i = 0; i < 2; ++i)
             if (!PyLong_CheckExact(held[k][i].ptr()) || !instruction_int64(held[k][i].ptr(), numbers[k][i])) return false;
     PyObject *x = held[0][2].ptr(), *y = held[1][2].ptr();
-    if (numbers[0][0] != numbers[1][0] || numbers[0][1] < numbers[1][1] || PyList_CheckExact(x) || PyList_CheckExact(y)
+    if (numbers[0][0] != numbers[1][0] || PyList_CheckExact(x) || PyList_CheckExact(y)
         || reinterpret_cast<PyObject*>(Py_TYPE(x)) != store_class || Py_TYPE(x) != Py_TYPE(y))
         return false;
-    return store_again(held[0][2], held[1][2], made) || store_behind(x, y, made, shared.ptr());
+    // The width first, as more than the calls need is no harm to what runs in between.  Setting a key that a dict has
+    // needs no memory.
+    const bool wider = numbers[0][1] < numbers[1][1];
+    if (wider && PyDict_SetItem(a.ptr(), names[1], held[1][1].ptr()) < 0) throw nb::python_error();
+    const auto back = [&] {
+        if (wider && PyDict_GetItem(a.ptr(), names[1]) == held[1][1].ptr()) PyDict_SetItem(a.ptr(), names[1], held[0][1].ptr());
+    };
+    try {
+        if (store_again(held[0][2], held[1][2], made)) return true;
+        changed = make_store_of_node(y);       // runs Python code, so what was read above is read again
+        if (!changed && store_behind(x, y, made, shared.ptr())) return true;
+    } catch (...) {
+        back();
+        throw;
+    }
+    back();
+    return false;
+}
+
+// store_again or else store_behind for two circuits given by their __dict__: also what Circuit.__iadd__ checks
+// before them, and the wider number of qudits.  `shared` is the class _Shared.
+bool circuit_again(nb::handle a, nb::handle b, std::int64_t made, nb::handle shared) {
+    bool changed = false;
+    if (join_circuits(a, b, made, shared, changed)) return true;
+    return changed && join_circuits(a, b, made, shared, changed);
 }
 
 }  // namespace

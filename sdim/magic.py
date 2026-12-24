@@ -4992,7 +4992,7 @@ class MagicSampler:
         # its plan kept here.
         self._axis_free = not bool((self._arrays.row_tgt >= self._arrays.axes[0]).any())
         self._walk_plan = [None]
-        # (mask, MagicKeptPlan or None) of the last post-selected call, and the plan of the calls without a mask:
+        # (mask, MagicKeptPlan or None, whether the extension was there) of the last post-selected call, and the plan of the calls without a mask:
         # None before the first try, False when there is none.
         self._kept = None
         self._kept_tail = None  # (plan, mask, block, tail) of the last block of the last post-selected call
@@ -5626,6 +5626,8 @@ class MagicSampler:
         if shots > self._lane_most:
             return None
         if self._lanes is None:
+            if _backend._native() is None:          # maybe only for now, so a later call asks again
+                return None
             from ._backend import native_isa
             if self._dimension != 2 or native_isa() not in ("avx2", "avx512"):
                 self._lanes = False
@@ -5737,7 +5739,9 @@ class MagicSampler:
         detectors that no axis touches, or None when neither saves work.
         """
         key = mask.tobytes()
-        if self._kept is not None and self._kept[0] == key:
+        had = _backend._native() is not None
+        # A plan made without the extension only while there is none: maybe that was for a moment.
+        if self._kept is not None and self._kept[0] == key and (self._kept[2] or not had):
             return self._kept[1]
         a = self._arrays
         native = _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4])
@@ -5748,7 +5752,7 @@ class MagicSampler:
             img_tgt = a.axes[12]  # the targets of the rows img of the runs
             fixed = np.setdiff1d(mask, img_tgt)
             plan = fixed.astype(np.int64) if len(fixed) else None
-        self._kept = (key, plan)
+        self._kept = (key, plan, had)
         return plan
 
     def _draw_kept(self, shots: int, mask, threads):

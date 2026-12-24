@@ -444,8 +444,8 @@ def test_negative_indices_mean_the_same_qudits():
 def test_a_loop_of_additions_reads_the_sum_once(monkeypatch):
     from sdim import _ancilla
     read = []
-    uses = _ancilla.uses
-    monkeypatch.setattr(_ancilla, "uses", lambda ops, *a: read.append(len(ops)) or uses(ops, *a))
+    uses = _ancilla._acting
+    monkeypatch.setattr(_ancilla, "_acting", lambda ops, *a: read.append(len(ops)) or uses(ops, *a))
     piece = from_stim("M(0.1) 0 1")
     total = from_stim("M(0.1) 0 1")
     for _ in range(50):
