@@ -210,6 +210,16 @@ def test_deterministic_and_picklable(make, rounds, p):
     assert np.array_equal(first, again)
 
 
+@pytest.mark.parametrize("dimension", [-2, 0, 1])
+def test_unpickling_refuses_a_dimension_below_two(dimension):
+    """A damaged pickle: the numba path used to return a decoder where the native one raised."""
+    dem, compiled, _, _ = _model(repetition_code(3, 2), 0)
+    state = compiled.__getstate__()
+    state["dimension"] = dimension
+    with pytest.raises(ValueError, match=f"must be at least 2, not {dimension}$"):
+        type(compiled).__new__(type(compiled)).__setstate__(state)
+
+
 @pytest.mark.parametrize("edges", ["generators", "lines"])
 def test_compile_refuses_a_negative_target(edges):
     """A generator target of -1, which DetectorErrorModel accepts, is refused when the decoder is

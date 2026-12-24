@@ -1414,6 +1414,10 @@ class CompiledUnionFind(CompiledDecoder):
         return state
 
     def __setstate__(self, state: dict) -> None:
+        # A damaged pickle: the native kernel and the numba one must refuse it alike.
+        q = state.get("dimension")
+        if isinstance(q, (int, np.integer)) and q < 2:
+            raise ValueError(f"the dimension of a union-find decoder must be at least 2, not {q}")
         self.__dict__.update(state)
         self.__dict__.setdefault("max_cluster_cells", DEFAULT_MAX_CLUSTER_CELLS)
         self._build()

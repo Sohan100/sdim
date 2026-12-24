@@ -1272,6 +1272,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- The native fault count, fast sampler, flip simulator, symbolic run, phase space and Pauli string
+  kernels, and the feedback rewrite, raise `ValueError` for most arrays whose lengths don't agree, naming the
+  argument. Before, they could read or write past the end of an array. Only code that calls
+  `sdim._native` itself, or changes a compiled object's arrays by hand, could do that. The checks take
+  constant time and don't look at single entries.
+- Sampling a magic model whose `table_index` was shortened by hand raises `IndexError`, as the numba
+  path does. The native code used to read past the end of the array.
+- A native xDEM function given a tuple of special lines that is too short raises `ValueError`. It used
+  to read past the end of the tuple. Only code that calls `sdim._native` itself could do that.
+- Unpickling a damaged union-find decoder whose dimension is below 2 raises `ValueError`. The numba
+  path used to load it, and the native one raised another message.
 - The truncated shortest error search with `max_degree` 2 at odd q finds sets that use one outcome of a mechanism adding up several of its generators, which it could miss, returning a larger set or none
 - With limits above 2 the truncated search at odd q now tries every sum of a mechanism's effects, and stops with an error after `max_states` partial sets
 - `DetectorErrorModel.sample(fast=True)` in C++ read the entry `*` of a `pauli_probs` table that mixes `*` with exponents

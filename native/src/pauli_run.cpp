@@ -2,6 +2,7 @@
 // and the same results.  That file describes the words.
 
 #include "pauli_words.hpp"
+#include "lengths.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -52,6 +53,12 @@ inline bool wrap(I64& a, I64 n) {
 
 I64 pack_qubits(In<I64> ends_, In<I64> gates_, In<I64> qudits_, In<I64> targets_, I64 n, Compose compose_,
                 Out<U64> words_, Out<U8> last_) {
+    require(len_of(gates_) == len_of(ends_), "pauli_pack_qubits: gates has the wrong length");
+    require(len_of(targets_) == len_of(qudits_), "pauli_pack_qubits: targets has the wrong length");
+    require(len_of(ends_) == 0 || len_of(qudits_) >= ends_.data()[len_of(ends_) - 1],
+            "pauli_pack_qubits: qudits has the wrong length");
+    require(compose_.size() >= 32 * 9, "pauli_pack_qubits: compose has the wrong length");
+    require(static_cast<I64>(last_.size()) == n, "pauli_pack_qubits: last has the wrong length");
     const I64 *ends = ends_.data(), *gates = gates_.data(), *qudits = qudits_.data(), *targets = targets_.data();
     const U8* compose = compose_.data();
     U64* words = words_.data();
@@ -92,6 +99,11 @@ I64 pack_qubits(In<I64> ends_, In<I64> gates_, In<I64> qudits_, In<I64> targets_
 
 I64 pack_qudits(In<I64> ends_, In<I64> gates_, In<I64> qudits_, In<I64> targets_, In<I64> scalar_rows_, I64 n,
                 Out<U64> words_) {
+    require(len_of(gates_) == len_of(ends_), "pauli_pack_qudits: gates has the wrong length");
+    require(len_of(targets_) == len_of(qudits_), "pauli_pack_qudits: targets has the wrong length");
+    require(len_of(ends_) == 0 || len_of(qudits_) >= ends_.data()[len_of(ends_) - 1],
+            "pauli_pack_qudits: qudits has the wrong length");
+    require(len_of(scalar_rows_) == len_of(ends_), "pauli_pack_qudits: scalar_rows has the wrong length");
     const I64 *ends = ends_.data(), *gates = gates_.data(), *qudits = qudits_.data(), *targets = targets_.data(),
               *scalar_rows = scalar_rows_.data();
     U64* words = words_.data();
@@ -189,6 +201,8 @@ I64 run_qubits(In<U64> words_, I64 count, In<U8> last_, In<U8> table_, In<U8> la
     const U8 *last = last_.data(), *table = table_.data(), *last_table = last_table_.data();
     U8* state = state_.data();
     const I64 n = static_cast<I64>(state_.shape(0));
+    require(table_.size() == 32 * 32 * 16, "pauli_run_qubits: table has the wrong length");
+    require(last_table_.size() == 32 * 4, "pauli_run_qubits: last_table has the wrong length");
     if (count < 0 || static_cast<std::size_t>(count + kAhead) > words_.shape(0) || last_.shape(0) != state_.shape(0))
         throw nb::value_error("arrays of the wrong size");
     nb::gil_scoped_release release;
