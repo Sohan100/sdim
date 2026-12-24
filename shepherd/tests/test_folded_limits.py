@@ -372,6 +372,36 @@ def test_events_around_one_in_the_middle(checks, q):
     assert np.array_equal(make(model, 60, length=30).decode_shots(np.array(rows)), flat.decode_shots(np.array(rows)))
 
 
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("size", (14, 20))
+def test_events_around_one_in_the_middle_of_a_torus(size, q):
+    """As on the ring, with `size` x `size` detectors a pass."""
+    checks, rng = size * size, np.random.default_rng(size + q)
+    p = 0.01 * (1 + 1e-2 * rng.random((3, checks)))
+
+    def model(k):
+        n, lines = k * checks, []
+        for t in range(k):
+            for x in range(checks):
+                here, right = t * checks + x, t * checks + x - x % size + (x + 1) % size
+                lines.append((p[0, x], {here: 1, right: q - 1, **({} if x % size else {n: 1})}))
+                lines.append((p[1, x], {here: 1, t * checks + (x + size) % checks: q - 1}))
+                if t + 1 < k:
+                    lines.append((p[2, x], {here: 1, here + checks: q - 1}))
+        return DetectorErrorModel(q, n, 1, [ErrorMechanism(w, [line]) for w, line in lines])
+    det = np.zeros((300, 40, size, size), dtype=np.int64)
+    for row in det:
+        middle, steps = np.array([rng.integers(14, 26), *rng.integers(0, size, 2)]), rng.integers(3, 14)
+        row[tuple(middle)] = 1
+        for i in range(rng.choice([3, 5])):
+            t, x, y = middle + rng.multinomial(steps, rng.dirichlet([0.4] * 3)) * rng.choice([-1, 1], 3)
+            row[t, x % size, y % size] = 1 if i % 2 else q - 1
+    det = det.reshape(300, -1)
+    det = det[(np.count_nonzero(det, axis=1) % 2 == 0) & (det.sum(axis=1) % q == 0)]
+    flat = Decoder.create("pymatching").compile_decoder_for_dem(model(40))
+    assert np.array_equal(make(model, 40, length=30).decode_shots(det), flat.decode_shots(det))
+
+
 @pytest.mark.parametrize("checks", (14, 24, 40))
 def test_clusters_with_a_loose_bound_get_the_least_weight(checks):
     """The bound of the kernel allows more than PyMatching's times hold, but the matchings are far shorter."""
