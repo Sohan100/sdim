@@ -7,7 +7,7 @@ import numpy as np
 from ._backend import compile_operations, instruction_fields, is_store
 from ._lazy_jit import _kernel
 from .circuit import Circuit
-from .gatedata import _MAGIC_ONLY_GATE_IDS, _magic_gate_name, _non_clifford_gate_error
+from .gatedata import _REFUSED_GATE_IDS, _magic_gate_name, _non_clifford_gate_error
 
 __all__ = ["program_arrays"]
 
@@ -44,8 +44,8 @@ def program_arrays(circuit: Circuit, where: str) -> tuple:
     checked and counted from 0; those of noise and annotations are not to be read.
 
     Raises:
-        ValueError: For a gate that is not Clifford (`where` names the caller in the message), or a
-            two-qudit gate on one qudit.
+        ValueError: For a gate that is not Clifford, a SWEEP or a numbered observable (`where` names the
+            caller in the message), or a two-qudit gate on one qudit.
         IndexError: For a qudit outside the circuit.
     """
     q = int(circuit.dimension)
@@ -63,7 +63,7 @@ def program_arrays(circuit: Circuit, where: str) -> tuple:
         gate = np.fromiter((op.gate_id for op in operations), np.int64, count)
         qa = np.fromiter((-1 if op.qudit_index is None else op.qudit_index for op in operations), np.int64, count)
         qb = np.fromiter((-1 if op.target_index is None else op.target_index for op in operations), np.int64, count)
-    refused = np.flatnonzero(np.isin(gate, _MAGIC_ONLY_GATE_IDS))
+    refused = np.flatnonzero(np.isin(gate, _REFUSED_GATE_IDS))
     if len(refused):
         raise _non_clifford_gate_error(_magic_gate_name(int(gate[refused[0]])), where)
     bad, which = _check_qudits(n, gate, qa, qb)

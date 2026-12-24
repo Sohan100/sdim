@@ -7,16 +7,17 @@ import itertools
 import numpy as np
 import pytest
 
-from sdim import Circuit
+from sdim import Circuit, _backend, _clifford_tableau
 from sdim._clifford_tableau import (CliffordTableau, _square_root, postselect, postselect_observable,
                                     state_from_stabilizers)
 from sdim._pauli_string import PauliString
+from sdim.tableau.tableau_composite import WeylTableau
 from sdim.tableau.tableau_prime import default_extended_tableau
 from tests import _statevector
 from tests.test_pauli_run import random_circuit
 
 PRIMES = (2, 3, 5, 7, 65537, 2147483629)
-SMALL = [(2, 1), (2, 2), (2, 4), (3, 1), (3, 2), (3, 4), (5, 1), (5, 2), (5, 3)]
+SMALL = [(2, 1), (2, 2), (2, 4), (3, 1), (3, 2), (3, 4), (5, 1), (5, 2), (5, 3), (5, 4)]
 
 
 def matrix(p):
@@ -302,6 +303,52 @@ def test_states_from_stabilizers(q):
         assert part.zs.row(0) == t.zs.row(0) and CliffordTableau.from_conjugated_generators(xs=part.xs, zs=part.zs)
 
 
+def outcome(make):
+    """What a call returns or raises, to compare."""
+    try:
+        made = make()
+    except ValueError as error:
+        return str(error)
+    return made.xs, made.zs
+
+
+@pytest.mark.parametrize("q", (*PRIMES, 32749, 32771))
+def test_kernels_give_what_numpy_gives(q, monkeypatch):
+    if not _backend.native_supported_isas():
+        pytest.skip("needs the C++ extension")
+    rng = np.random.default_rng(q)
+    for n in (1, 2, 5, 31, 63, 64, 65, 130):
+        t = CliffordTableau.from_circuit(random_circuit(rng, n, q, 12 * n))
+        u = CliffordTableau.from_circuit(random_circuit(rng, n, q, 12 * n))
+        strings = PauliString(*rng.integers(q, size=(2, 3, 2, n)), q, rng.integers(q, size=(3, 2)))
+        powers = rng.integers(q, size=(n // 2 + 2, n)) * (rng.random((n // 2 + 2, n)) < 3 / n)
+        some = PauliString(0 * powers, powers, q)
+        some = t(some)
+        wrong = some.times_phase((np.arange(len(powers)) == len(powers) - 1) * (2 if q == 2 else 1))
+        lists = [t.zs, some, wrong, t.zs.row(slice(0, n // 2 + 1)), PauliString.stack([*t.zs, t.xs.row(n - 1)]),
+                 PauliString.stack([some.row(0), *u.zs])]
+        found = []
+        for backend in ("native", "numba"):
+            monkeypatch.setattr(_clifford_tableau, "_BACKEND", backend)
+            both = {"allow_redundant": True, "allow_underconstrained": True}
+            found.append([t(strings), t.then(u).xs, t.then(u).zs, t.inverse().xs, t.inverse().zs,
+                          *(outcome(lambda given=given, options=options: CliffordTableau.from_stabilizers(given, **options))
+                            for given in lists for options in ({}, both))])
+        assert found[0] == found[1]
+        assert any(isinstance(f, str) for f in found[0]) and any(isinstance(f, tuple) for f in found[0])
+
+
+@pytest.mark.parametrize("isa", _backend.native_supported_isas())
+def test_every_instruction_set(isa, monkeypatch):
+    for q in PRIMES:
+        rng = np.random.default_rng(q)
+        t = CliffordTableau.from_circuit(random_circuit(rng, 70, q, 800))
+        expected = t.then(t), CliffordTableau.from_stabilizers(t.zs)
+        with monkeypatch.context() as patch:
+            patch.setattr(_backend, "native_isa", lambda: isa)
+            assert (t.then(t), CliffordTableau.from_stabilizers(t.zs)) == expected
+
+
 def test_the_same_states_as_stim():
     stim = pytest.importorskip("stim")
     rng = np.random.default_rng(5)
@@ -340,7 +387,7 @@ def test_clashing_stabilizers_are_named():
     assert len(make([], num_qudits=2, dimension=3, allow_underconstrained=True)) == 2
 
 
-@pytest.mark.parametrize("q,n", [(2, 1), (2, 3), (3, 1), (3, 3), (5, 2)])
+@pytest.mark.parametrize("q,n", [(2, 1), (2, 4), (3, 1), (3, 4), (5, 2), (5, 4)])
 def test_postselection_is_the_projection(q, n):
     rng = np.random.default_rng(q * 10 + n)
     refused = 0
@@ -410,3 +457,32 @@ def test_postselection_as_in_stim():
                 postselect_observable(ours, p, value)
             for z in CliffordTableau.from_state(ours).zs:
                 assert sim.peek_observable_expectation(to_stim(z)) == 1
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_tableau_without_qudits(q, monkeypatch):
+    for backend in ("auto", "numba"):
+        monkeypatch.setattr(_clifford_tableau, "_BACKEND", backend)
+        empty = CliffordTableau(0, q)
+        assert empty.inverse() == empty == empty.then(empty)
+        assert empty(PauliString.identity(0, q, (2, 3))).shape == (2, 3)
+        assert empty(PauliString.identity(0, q)).shape == ()
+
+
+def test_refusals_of_other_numbers_and_states():
+    for dimension in (float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            PauliString([1], [1], dimension)
+    for values in ([1.5], [1.0], [None]):
+        with pytest.raises(ValueError, match="integers"):
+            PauliString(np.array(values, dtype=object), [1], 3)
+    with pytest.raises(ValueError, match="integers"):
+        PauliString.from_factors({0: (1.5, 0.7)}, 3)
+    with pytest.raises(ValueError, match="integer"):
+        PauliString([1], [1], 2.7)
+    assert PauliString(np.array([2 ** 70], dtype=object), [1], 3) == PauliString([2 ** 70 % 3], [1], 3)
+    composite = WeylTableau(2, 4)
+    with pytest.raises(ValueError, match="prime dimension"):
+        postselect(composite, 0, 0)
+    with pytest.raises(ValueError, match="prime dimension"):
+        CliffordTableau.from_state(composite)

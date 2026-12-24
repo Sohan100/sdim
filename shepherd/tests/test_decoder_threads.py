@@ -276,3 +276,47 @@ def test_the_number_of_threads_is_capped(monkeypatch):
         np.testing.assert_array_equal(
             decoder._decode_shots_threads(detections, 10**6), decoder.decode_shots(detections))
     assert all(threads <= 16 for threads in asked)
+
+
+@pytest.mark.parametrize("sparse", [False, True], ids=["dense", "sparse"])
+def test_shots_left_to_pymatching_are_not_held_twice(sparse, monkeypatch):
+    """
+    Every shot here has two corrections of least weight, so all are left to PyMatching. Their
+    bit-packed rows take 30 MB, and the chunks used to keep them and join them into a second copy.
+    """
+    if not hasattr(sdim_native(), "decode_match") or not jit_enabled():
+        pytest.skip("the matcher that runs on the threads needs sdim's native module and numba's JIT")
+    import tracemalloc
+
+    copies, shots = 800, 100_000
+    lines = []
+    for k in range(copies):
+        a, b, c = 3 * k, 3 * k + 1, 3 * k + 2
+        lines += [{a: 1, b: 1, 3 * copies: 1}, {b: 1}, {a: 1, c: 1}, {c: 1}]
+    dem = DetectorErrorModel(2, 3 * copies, 1, [ErrorMechanism(0.1, [line]) for line in lines])
+    decoder = Decoder.create("pymatching").compile_decoder_for_dem(dem)
+    if sparse:
+        arguments = (np.arange(shots + 1), np.zeros(shots, dtype=np.int64), np.ones(shots, dtype=np.int64))
+        call, plain = decoder._decode_shots_sparse_threads, decoder.decode_shots_sparse
+    else:
+        detections = np.zeros((shots, 3 * copies), dtype=np.uint8)
+        detections[:, 0] = 1
+        arguments = (detections,)
+        call, plain = decoder._decode_shots_threads, decoder.decode_shots
+    expected = plain(*arguments)
+    small = tuple(a[:2001] if sparse and i == 0 else a[:2000] for i, a in enumerate(arguments))
+    call(*small, 4)                                      # tables and imports before the measure
+
+    left = []
+    predict = decoder._predict_packed
+    monkeypatch.setattr(decoder, "_predict_packed", lambda rows: left.append(len(rows)) or predict(rows))
+    monkeypatch.setattr(threading_, "_MAX_CHUNK_ENTRIES", 1 << 20)
+    tracemalloc.start()
+    try:
+        got = call(*arguments, 4)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    np.testing.assert_array_equal(got, expected)
+    assert sum(left) > shots // 2                        # the leftover path is the one measured
+    assert peak < 24 << 20, f"{peak / 2 ** 20:.0f} MB"

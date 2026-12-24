@@ -106,9 +106,11 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/pauli_rows.cpp
     src/symbol_run.cpp
     src/symbol_shots.cpp
+    src/tableau_algebra.cpp
     src/phase_space.cpp src/xdem_one.cpp src/xdem_read.cpp
     src/xdem_shots.cpp src/xdem_write.cpp
     src/magic_compile.cpp src/magic_shots.cpp
+    src/magic_order.cpp src/magic_state.cpp
     src/text_write.cpp
     src/text_read.cpp
     src/stim_read.cpp
@@ -116,6 +118,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/flat_ops.cpp
     src/column_shot.cpp
     src/residue_shot.cpp
+    src/reference_model.cpp
     src/frame_kernel.cpp
     src/fault_count.cpp
     src/chp_text.cpp
@@ -129,7 +132,12 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/periods.cpp
     src/frame_small.cpp
     src/kept_rows.cpp
-    src/circuit_loops.cpp src/state_echelon.cpp src/store_detectors.cpp src/loop_prep.cpp)
+    src/circuit_loops.cpp src/state_echelon.cpp src/store_detectors.cpp src/loop_prep.cpp
+    src/feedback_rewrite.cpp
+    src/record_relations.cpp src/record_rows.cpp
+    src/m2d.cpp src/shot_text.cpp
+    src/graphlike_split.cpp
+    src/poisson_sparse.cpp src/poisson_marks.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports
@@ -167,12 +175,16 @@ if(MSVC)
 endif()
 nanobind_add_module(_native NB_STATIC NOMINSIZE PROTECT_STACK ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
+# team.hpp starts threads, which an older glibc has in a library of its own.
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+target_link_libraries(_native PRIVATE Threads::Threads)
 # On macOS the extension does not link libpython: ld accepts an undefined CPython symbol only when a
 # -U option names it, and nanobind passes one for each name in its cmake/darwin-ld-cpython.sym. The
 # CPython functions below are called by the sources but missing from that list; any other is an
 # "Undefined symbols" link error on macOS alone. tests/test_native.py checks the list.
 set(SDIM_DARWIN_UNDEFINED PyDict_AddWatcher PyDict_Unwatch PyDict_Watch PyFunction_GetGlobals
-    PyFunction_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New _PyByteArray_empty_string)
+    PyFunction_Type PyMethod_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New _PyByteArray_empty_string)
 if(APPLE)
   foreach(sdim_sym IN LISTS SDIM_DARWIN_UNDEFINED)
     target_link_options(_native PRIVATE "LINKER:-U,_${sdim_sym}")
@@ -181,9 +193,9 @@ endif()
 # The DEM walk, the frame sampler's geometric skips and the decoder's certificates must round every
 # binary64 operation on its own, as numba and sdim._geometric do: no fused multiply-add.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/dem_fast.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp src/frame_kernel.cpp src/fault_count.cpp src/magic_shots.cpp src/fault_checks.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(src/dem_fast.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp src/frame_kernel.cpp src/fault_count.cpp src/magic_shots.cpp src/magic_state.cpp src/fault_checks.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 elseif(MSVC)
-  set_source_files_properties(src/dem_fast.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp src/frame_kernel.cpp src/fault_count.cpp src/magic_shots.cpp src/fault_checks.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+  set_source_files_properties(src/dem_fast.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp src/frame_kernel.cpp src/fault_count.cpp src/magic_shots.cpp src/magic_state.cpp src/fault_checks.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
 endif()
 # The decoder's exact solver and tables compute in int64 as numba does, where + and * wrap around
 # (APPEND keeps decode_tables.cpp's -ffp-contract=off above).

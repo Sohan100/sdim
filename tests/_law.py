@@ -290,7 +290,9 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
         if len(generators) != int(table.num_coords):
             raise ValueError(f"The mechanism {mechanism.source!r} has {len(generators)} generators, but its table "
                              f"has {table.num_coords} coordinates.")
-        rows = np.asarray(table.coefficients).tolist()
+        # A row with "*" (-1 in starred_rows) is every choice of 1 .. q - 1 there, with equal shares.
+        starred = getattr(table, "starred_rows", None)
+        rows = np.asarray(table.coefficients if starred is None else starred).tolist()
         probabilities = np.asarray(table.probabilities, dtype=np.float64).tolist()
         if len(rows) != len(probabilities):
             raise ValueError(f"The table of the mechanism {mechanism.source!r} has {len(rows)} rows and "
@@ -298,6 +300,12 @@ def mechanism_alternatives(mechanism, dimension: int, num_targets: int) -> list:
         if len(rows) > MAX_ALTERNATIVES:
             raise ValueError(f"The mechanism {mechanism.source!r} has {len(rows)} alternatives, "
                              f"above the limit of {MAX_ALTERNATIVES}.")
+        if starred is not None:
+            expanded = [(probability, list(itertools.product(*(range(1, dimension) if c == -1 else (c,)
+                                                               for c in row))))
+                        for probability, row in zip(probabilities, rows)]
+            probabilities = [probability / len(each) for probability, each in expanded for _ in each]
+            rows = [row for _, each in expanded for row in each]
         for probability, row in zip(probabilities, rows):
             if len(row) != len(generators) or not all(0 <= int(c) < dimension for c in row):
                 raise ValueError(f"The table of the mechanism {mechanism.source!r} has the row {row}, which is "
@@ -816,12 +824,13 @@ def channel_alternatives(instruction, dimension: int) -> list:
             key = tuple(key)
             starred = [j for j, e in enumerate(key) if isinstance(e, str) and e == "*"]
             if starred:
-                if len(key) != width or any(e != 0 for j, e in enumerate(key) if j not in starred):
-                    raise ValueError(f"{name} pauli_probs has the class key {key}, which is not a tuple of "
-                                     f"{width} entries 0 and '*'.")
+                fixed = [0 if j in starred else int(e) for j, e in enumerate(key)]
+                if len(key) != width or not all(0 <= e < d for e in fixed):
+                    raise ValueError(f"{name} pauli_probs has the key {key}, which is not a tuple of "
+                                     f"{width} entries '*' or exponents mod {d}.")
                 share = float(probability) / (d - 1) ** len(starred)
                 for values in itertools.product(range(1, d), repeat=len(starred)):
-                    exponents = [0] * width
+                    exponents = list(fixed)
                     for j, value in zip(starred, values):
                         exponents[j] = value
                     alternatives.append((share, tuple(exponents)))

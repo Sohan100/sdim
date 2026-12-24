@@ -132,12 +132,14 @@ check "ascii (C4819)" "$(LC_ALL=C grep -nP '[^\x00-\x7F]' *.cpp *.hpp)"
 check "no single-L literal suffix (LLP64)" "$(grep -nP '\b(0[xX][0-9a-fA-F]+|[0-9]+)[uU]?[lL]\b' *.cpp *.hpp | grep -vP ':\s*//')"
 # Reviewed: circuit_append's int fast paths fall back to exact comparison when an int does not fit
 # a 32-bit long (slower, same results); xdem_bits refuses an index that does not fit, as one past its
-# words; the other two hold values below 2**31.
+# words; frame_small counts the readers of a store up and down by one; the other two hold values
+# below 2**31.
 LONG_OK='circuit_append.cpp:long x = PyLong_AsLongAndOverflow(a, &overflow_a), y = PyLong_AsLongAndOverflow(b, &overflow_b);
 circuit_append.cpp:long x = PyLong_AsLongAndOverflow(a, &oa), y = PyLong_AsLongAndOverflow(b, &ob);
 circuit_append.cpp:long id_value = 0;
 circuit_append.cpp:long other_value = PyLong_AsLongAndOverflow(other, &overflow);
 circuit_append.cpp:long kind = (has_control ? 1 : 0) | (has_target ? 2 : 0);
+frame_small.cpp:void count(long by) const {
 module.cpp:const long j = PyLong_AsLongAndOverflow(index.ptr(), &overflow);
 tableau_run.cpp:nb::object k = nb::steal(PyLong_FromLong(static_cast<long>(std::bit_width(static_cast<U64>(d)))));'
 longs=$(for f in *.cpp *.hpp; do

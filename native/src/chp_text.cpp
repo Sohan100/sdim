@@ -43,6 +43,7 @@ void append_int(std::string& out, std::int64_t value) {
 // loop: a loop row, or a gate whose line is made from its parameters. suffix(row) gives the parameters
 // of a row as the text after its qudits.
 nb::object write_chp(nb::handle store, nb::handle suffix) {
+    check_store(store);
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
     std::string out;
@@ -213,8 +214,8 @@ bool read_plain(std::string_view line, Plain& out) {
             out.gate.assign(t.word);
             for (char& c : out.gate)
                 if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-            for (const char* other : {"OUTPUT_QUBITS", "DECISION", "D", "TPP", "TPP_INV", "TPP_DAG", "SPP", "SPP_INV",
-                                      "SPP_DAG"})
+            for (const char* other : {"OUTPUT_QUBITS", "DECISION", "D", "I_ERROR", "II_ERROR", "TPP", "TPP_INV", "TPP_DAG",
+                                      "SPP", "SPP_INV", "SPP_DAG"})
                 if (out.gate == other) return false;
             first = false;
             continue;
