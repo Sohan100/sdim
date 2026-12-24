@@ -78,15 +78,15 @@ The table is for q = 2 and p = 0.001 on one core of a 2.8 GHz Xeon, with one sho
 
 | circuit | sdim | PyMatching | sdim calls that are slower, of the first 1,000 |
 |---|---|---|---|
-| surface, distance 3 | 23, 1.1, 1.1, 0.9 | 102, 4.1, 3.6, 3.5 | 1, by at most 2 us |
-| surface, distance 5 | 42, 3.3, 2.4, 1.3 | 467, 5.9, 4.5, 4.2 | 16, by at most 7 us |
-| surface, distance 11 | 245, 38, 23, 8.3 | 5,612, 39, 14, 14 | 184, by at most 120 us |
-| surface, distance 11, biased noise | 313, 38, 21, 8.4 | 6,086, 40, 16, 15 | 157, by at most 73 us |
-| surface, distance 21 | 1,924, 288, 168, 69 | 63,664, 163, 110, 105 | 201, by at most 212 us |
-| repetition, distance 9 | 33, 1.1, 1.4, 1.0 | 228, 4.0, 3.8, 3.7 | 0 |
-| repetition, distance 81 | 667, 36, 25, 8.6 | 23,351, 56, 32, 27 | 1, by at most 1 us |
+| surface, distance 3 | 27, 1.4, 1.2, 0.9 | 121, 4.9, 4.0, 3.9 | 1, by at most 5 us |
+| surface, distance 5 | 54, 3.6, 2.5, 1.3 | 498, 6.6, 4.9, 4.7 | 12, by at most 7 us |
+| surface, distance 11 | 267, 39, 23, 8.5 | 6,225, 45, 16, 14 | 175, by at most 129 us |
+| surface, distance 11, biased noise | 379, 39, 21, 8.6 | 6,985, 46, 17, 16 | 138, by at most 78 us |
+| surface, distance 21 | 2,212, 314, 180, 77 | 71,721, 184, 124, 118 | 184, by at most 225 us |
+| repetition, distance 9 | 44, 1.2, 1.5, 1.0 | 256, 4.4, 4.2, 4.1 | 0 |
+| repetition, distance 81 | 780, 40, 27, 9.5 | 31,851, 67, 38, 32 | 0 |
 
-The sum of the times from the first shot on is below PyMatching's at 1, 10, 100, 1,000 and 4,000 shots for each of these circuits. Single early calls can still be slower, mostly at distance 11 and 21, because they make the lists of new nodes. sdim counts its own work on each shot. A shot that takes much more of it than the shots of a noise model do goes to PyMatching. Until PyMatching's graph is there, the first shots together may take as much more work as making it would. After three shots in a row that went there, the next ones go there at once and one shot of 32 is tried. The counts don't depend on the machine or the clock, and no prediction depends on them. This is for syndromes with fired detectors at random places, for example ones that don't come from the model. With 0.5 to 50 percent of the detectors fired at random on square grids of 30 to 70 by as many detectors and on cubic ones of 6 to 18 to a side, set-up and 200 single shots took at most 1.07 times as long as in sdim 2.0.2, and most took less time. The first 10 shots took up to 1.75 times as long. With shots sampled from the error model, at error probabilities up to 0.08, set-up and 200 shots took at most 0.84 of the time of 2.0.2 on every one of these grids. The first 1 and 10 shots took less time too, but only by a few percent on some grids with equal weights. The one call that makes the full tables is slower too, by about 10 ms at distance 11 and 46 ms at distance 11 with biased noise.
+The sum of the times from the first shot on is below PyMatching's at 1, 10, 100, 1,000 and 4,000 shots for each of these circuits. Single early calls can still be slower, mostly at distance 11 and 21, because they make the lists of new nodes. sdim counts its own work on each shot. A shot that takes much more of it than the shots of a noise model do goes to PyMatching. Until PyMatching's graph is there, the first shots together may take as much more work as making it would. After three shots in a row that went there, the next ones go there at once and one shot of 32 is tried. The counts don't depend on the machine or the clock, and no prediction depends on them. This is for syndromes with fired detectors at random places, for example ones that don't come from the model. With 0.5 to 50 percent of the detectors fired at random on square grids of 30 to 70 by as many detectors and on cubic ones of 6 to 18 to a side, set-up and 200 single shots took at most 1.15 times as long as in sdim 2.0.2, and most took less time. The first 10 shots took up to 2.1 times as long. With shots sampled from the error model, at error probabilities up to 0.08, set-up and the first 1, 10 and 200 shots took less time than in 2.0.2 on every one of these grids, but only by a few percent on some of them. The one call that makes the full tables is slower too, by about 8 ms at distance 11 and 45 ms at distance 21.
 
 ## Very long graphs
 
