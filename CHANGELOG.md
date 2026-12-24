@@ -1009,6 +1009,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   every q, with the state vector that `sdim.port` uses for them. They refused them before with `QUBIT_ROTATED_DECISION` or
   `BORN_DECISION`, as `carried_model`, `model_for_pattern` and `decision_model` still do. Every input frame of such a
   sampler is served.
+- A `DECISION` number may come twice in a circuit, for example in a loop. The later one counts, as in xtim. It was a
+  ValueError before.
 - `CliffordCorrection.arrays(q)` gives the correction of each shot as flat arrays under the names of xtim's
   `XdemCorrection` (`axes`, `pivots`, `y`, `frame`, `lossy`, `late`, `late_tau`, `applied`, `c`), with coefficients
   mod q. `MagicStatus.spaces()` gives the distinct coin spaces and the index of each shot's

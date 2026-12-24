@@ -1431,7 +1431,8 @@ class OutputFidelity:
         n_o = len(qudits)
         # Decisions are drawn by the decision model of the extended circuit, whose fault rows are
         # mapped onto this model's by their unit fault, so both are built unmerged.
-        self.num_decisions = sum(op.name == "DECISION" for op in circuit.operations)
+        from ._magic_decisions import _num_declared
+        self.num_decisions = _num_declared(circuit)
         if self.num_decisions:
             merge = False
         self._decisions = None

@@ -525,8 +525,12 @@ def test_decision_instructions_with_index_and_rec():
     plain, exprs = _decision_expressions(c, [])
     assert exprs == ["rec[1]", "rec[0]"] and len(plain.operations) == 4
     c.operations.append(decision(0, -2))
-    with pytest.raises(ValueError, match="twice"):
+    assert _decision_expressions(c, [])[1] == ["rec[0]", "rec[0]"]      # the later one of a number counts
+    c.operations[-1].params = {"rec": -2}
+    c.operations.append(decision(2, -1))
+    with pytest.raises(ValueError, match="twice"):                      # one without a number takes no other's place
         _decision_expressions(c, [])
+    c.operations.pop()
     c.operations[-1] = decision(2, -3)
     with pytest.raises(ValueError, match="rec"):
         _decision_expressions(c, [])

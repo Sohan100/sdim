@@ -82,8 +82,8 @@ def _decision_expressions(circuit: Circuit, decisions) -> tuple:
     circuit) or of expressions such as "rec[3]" or "rec[-1] + 2*rec[-2]" (rec[-k] counting back
     from the end). `DECISION` instructions in the circuit come first, ordered by their index k
     (params "index" and "rec", as `add_gate("DECISION", index=k, rec=-1)` gives them), with a
-    negative rec counted back from their own place. A record that does not exist before the
-    instruction and an index declared twice are refused with a ValueError.
+    negative rec counted back from their own place. Of two with the same index the later one counts,
+    as in xtim. A record that does not exist before the instruction is refused with a ValueError.
     """
     total = _num_records(circuit)
     exprs = []
@@ -91,7 +91,7 @@ def _decision_expressions(circuit: Circuit, decisions) -> tuple:
     if any(op.name == "DECISION" for op in circuit.operations):
         plain = Circuit(circuit.num_qudits, circuit.dimension)
         seen = 0
-        indexed = {}
+        indexed, unnamed = {}, set()
         for op in circuit.operations:
             if op.name == "DECISION":
                 params = op.params or {}
@@ -103,7 +103,9 @@ def _decision_expressions(circuit: Circuit, decisions) -> tuple:
                     expr = params["expr"]
                 else:
                     raise ValueError(f"DECISION {k} names no record: give rec= (or expr=)")
-                if k in indexed:
+                if "index" not in params:
+                    unnamed.add(k)
+                if k in indexed and k in unnamed:
                     raise ValueError(f"DECISION index {k} is declared twice")
                 indexed[k] = _absolute(str(expr), seen, f"DECISION {k}")
                 continue
@@ -124,6 +126,12 @@ def _decision_expressions(circuit: Circuit, decisions) -> tuple:
             raise ValueError(f"decision {i} names record {k}, but the circuit has {total} records")
         exprs.append(f"rec[{k + total if k < 0 else k}]")
     return plain, exprs
+
+
+def _num_declared(circuit: Circuit) -> int:
+    """The number of decisions that the `DECISION` instructions of a circuit give."""
+    declared = [(op.params or {}).get("index") for op in circuit.operations if op.name == "DECISION"]
+    return len(set(declared) - {None}) + declared.count(None)
 
 
 def _with_targets(circuit: Circuit, exprs: list) -> Circuit:
