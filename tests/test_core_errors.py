@@ -348,6 +348,7 @@ def _long_loop(rounds, table):
 @pytest.mark.parametrize("table", [{"pauli_probs": {"X": 0.001}}, {"prob": 0.001, "noise_channel": "f"}])
 def test_folded_model_of_a_long_loop_is_small(table):
     """A loop of 2**24 rounds, with a table or without, is walked and kept in a few passes."""
+    _held(Circuit(1, 2))     # skips before the loop is built, which without the extension is a list of all its rounds
     held = _held(_long_loop(2 ** 24, table))
     folded = FoldedErrorModel.from_core(held.core, held.objects)
     assert folded.walked < 10 and folded.nbytes < 65536
@@ -361,6 +362,7 @@ def test_folded_model_of_a_long_loop_is_small(table):
 
 def test_a_loop_too_long_to_write_out_is_still_folded():
     """2**30 operations: kept folded, not written out. A loop whose rounds differ that long is refused."""
+    _held(Circuit(1, 2))     # skips before the loop is built, which without the extension is a list of all its rounds
     held = _held(_long_loop(2 ** 29, {"prob": 0.001, "noise_channel": "f"}))
     folded = FoldedErrorModel.from_core(held.core, held.objects)
     assert folded.walked < 10 and folded.unroll() is None
