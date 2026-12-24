@@ -8,6 +8,7 @@
 #include "frame_events_shared.hpp"
 #include "frame_small.hpp"
 #include "symbol_draws.hpp"
+#include "lengths.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -342,7 +343,8 @@ void symbol_shots(I64 q, U64 key, U64 gamma, I64 digit_words, I64 first, I64 las
         (symbol.shape(0) != coef.shape(0) && !(q == 2 && coef.shape(0) == 0)) ||
         static_cast<I64>(out.shape(0)) != last - first || static_cast<I64>(out.shape(1)) != width)
         throw std::invalid_argument("the arrays do not belong together");
-    const ShotJob job{static_cast<U32>(q), key, gamma, digit_words, first, last, records, symbols, constant.data(), start.data(),
+require(len_of(symbol) >= start.data()[records], "symbol_shots: symbol has the wrong length");
+        const ShotJob job{static_cast<U32>(q), key, gamma, digit_words, first, last, records, symbols, constant.data(), start.data(),
                       symbol.data(), coef.data(), out.data(), width, packed};
     if (records == 0) return;
     nb::gil_scoped_release release;

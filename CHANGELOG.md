@@ -1201,6 +1201,11 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- The native fault count, fast sampler, flip simulator, symbolic run, phase space and Pauli string
+  kernels, and the feedback rewrite, raise `ValueError` for arrays whose lengths don't agree, naming the
+  argument. Before, they could read or write past the end of an array. Only code that calls
+  `sdim._native` itself, or changes a compiled object's arrays by hand, could do that. The checks take
+  constant time and don't look at single entries.
 - Sampling a magic model whose `table_index` was shortened by hand raises `IndexError`, as the numba
   path does. The native code used to read past the end of the array.
 - A native xDEM function given a tuple of special lines that is too short raises `ValueError`. It used

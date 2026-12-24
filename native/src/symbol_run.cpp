@@ -30,6 +30,7 @@
 #include "symbol_digit_panel.hpp"
 #include "symbol_draws.hpp"
 #include "symbol_panel.hpp"
+#include "lengths.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -1699,6 +1700,12 @@ SymbolCircuit checked_circuit(I64 n, I64 q, const In<I64>& ends, const In<I64>& 
                               const In<I64>& targets, const In<I64>& first, const In<I64>& second, bool resets,
                               const char* isa_name, Isa& isa) {
     isa = checked_isa(n, q, isa_name);
+    const I64 rows = len_of(ends);
+    require(len_of(gates) == rows, "symbolic run: gates has the wrong length");
+    require(len_of(first) == rows, "symbolic run: first has the wrong length");
+    require(len_of(second) == rows, "symbolic run: second has the wrong length");
+    require(len_of(targets) == len_of(qudits), "symbolic run: targets has the wrong length");
+    require(rows == 0 || len_of(qudits) >= ends.data()[rows - 1], "symbolic run: qudits has the wrong length");
     const auto operands = [](const In<I64>& a) {
         return Operands(reinterpret_cast<const char*>(a.data()), static_cast<Py_ssize_t>(8 * a.shape(0)));
     };
