@@ -103,6 +103,7 @@ struct Plan {
     int64_t shots, per_word, mechanisms;
     uint64_t start, gamma, stream, q;
     int width;  // the bits of a packed number
+    int64_t most = 1;   // generators of a mechanism
     const int64_t* choice;
     const int64_t* choices;
     const uint64_t* choice_cells;
@@ -435,7 +436,7 @@ void write_lists(const Plan& p, const Space& space, int64_t* fired, Part& out) {
 
 template <class V, bool kQubits>
 SDIM_PR_INLINE bool draw_part(const Plan& p, int64_t lo, int64_t hi, int64_t* fired, Part& out) {
-    int64_t longest = 1, most = 1;
+    int64_t longest = 1;
     for (const Blocks* at : {&p.events, &p.zeros}) {
         for (int64_t b = 0; b < at->n; ++b) {
             longest = std::max(longest, at->fields[b * kBlockFields + kValues]);
@@ -445,12 +446,9 @@ SDIM_PR_INLINE bool draw_part(const Plan& p, int64_t lo, int64_t hi, int64_t* fi
     for (int64_t b = 0; b < p.events.n; ++b) {
         marks = std::max(marks, p.steps[b]);
     }
-    for (int64_t m = 0; m < p.mechanisms; ++m) {
-        most = std::max(most, p.form[m] < 0 ? 1 : p.forms[p.form[m]].gens);
-    }
     const auto round_words = static_cast<size_t>(kLanes * kGroups * (1 + kBatches * (1 + longest)));
     const auto mark_words = static_cast<size_t>(kEvents * marks);
-    std::vector<uint64_t> room(round_words + mark_words + 16), sums(static_cast<size_t>(most));
+    std::vector<uint64_t> room(round_words + mark_words + 16), sums(static_cast<size_t>(p.most));
     uint64_t* words = room.data() + ((64 - reinterpret_cast<uintptr_t>(room.data()) % 64) % 64) / 8;
     Space space;
     for (int64_t tile = lo / p.shots; tile * p.shots < hi; ++tile) {
@@ -552,6 +550,7 @@ public:
                 }
             }
             forms_.push_back(f);
+            plan_.most = std::max(plan_.most, f.gens);
         }
         plan_.shots = shots;
         plan_.per_word = per_word;

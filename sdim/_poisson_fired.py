@@ -18,8 +18,9 @@ from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit, thread_count
 from ._model_store import ModelStore
 from ._poisson_build import (B_CELL, B_COUNT, B_EVERY, B_FIRST, B_KIND, B_MANY, B_ROOM, B_THRESHOLD, B_VALUES,
-                             BLOCK_FIELDS, C_BITS, C_CELL, GUIDE_BITS, _class_order, _fill_cells, _limbs,
-                             _listed_sources, _prime_sources, _reduce_mechanisms, _set_counts, _source_order)
+                             BLOCK_FIELDS, C_BITS, C_CELL, GUIDE_BITS, _class_order, _error_mechanism, _fill_cells,
+                             _limbs, _listed_sources, _plan_rules, _prime_sources, _rate_words, _reduce_mechanisms,
+                             _set_counts, _slow_counts, _source_order)
 from ._poisson_kept import KeptLists
 from ._poisson_kernel import _fill_words, _high, _seed_lanes
 from ._poisson_rates import (FIXED, LINE, ONCE, event_sources, neg_log_ratio, subgroup_rates, table_choices,
@@ -314,6 +315,9 @@ def build_fired_plan(dem, plan) -> FiredPlan:
     if not 1 < q < 1 << 31:
         raise ValueError(f"lists of fired mechanisms need a dimension between 2 and 2**31 - 1, not {q}")
     prime = isprime(q)
+    made = _native_fired_plan(dem, q, width, shots) if prime else None
+    if made is not None:
+        return made
     flat = dem._flatten()
     n = len(flat[0])
     # A model that holds arrays has no tables, and it doesn't need its list of mechanisms for this.
@@ -370,6 +374,26 @@ def build_fired_plan(dem, plan) -> FiredPlan:
                      np.array(effects.ptr, dtype=np.int64), np.array(effects.effects, dtype=np.int64).reshape(-1, 3),
                      np.array(effects.rows, dtype=np.int64), effect_cells, *zeros,
                      np.where(tabled, 1, n_gens).astype(np.int64))
+
+
+# The arrays of a FiredPlan for tables, for a model without any.
+_NO_ELEMENT = np.zeros(0, dtype=np.int32)
+_NO_TABLES = (np.zeros(1, dtype=np.int64), np.zeros((0, 3), dtype=np.int64), np.zeros(0, dtype=np.int64),
+              np.zeros((0, 2), dtype=np.uint64))
+
+
+def _native_fired_plan(dem, q: int, width: int, shots: int) -> FiredPlan | None:
+    """`build_fired_plan` from sdim._native, or None without it and for a model that it leaves to Python."""
+    native = _backend._native()
+    if native is None:
+        return None
+    held = dem.__dict__.get("mechanisms")
+    made = native.fired_plan(held.columns() if type(held) is ModelStore else dem.mechanisms, _error_mechanism(), q, width,
+                             shots, *_plan_rules(q, shots), _rate_words, _slow_counts)
+    if made is None:
+        return None
+    marks, origin, form, forms, matrix, *zeros, numbers = made
+    return FiredPlan(marks, origin, _NO_ELEMENT, form, forms, matrix, *_NO_TABLES, *zeros, numbers)
 
 
 def _zero_blocks(rate, every, tabled, steps, shots: int) -> tuple:

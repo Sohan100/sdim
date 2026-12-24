@@ -1,6 +1,7 @@
 """The lists of fired mechanisms of the event sampler: the exact law of their rules, and the lists that are drawn."""
 
 import itertools
+import random
 from decimal import Decimal, localcontext
 from fractions import Fraction
 
@@ -9,7 +10,8 @@ import pytest
 
 from sdim._backend import _native, _without_native, native_supported_isas
 from sdim._model_store import ModelStore
-from sdim._poisson_fired import FiredLists
+from sdim import _poisson_fired
+from sdim._poisson_fired import FiredLists, build_fired_plan
 from sdim._poisson_kernel import EventStream
 from sdim._poisson_rates import FIXED, LINE, ONCE, RATE_BITS, subgroup_rate
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
@@ -383,3 +385,31 @@ def test_a_model_of_arrays_keeps_them(q):
     stream = EventStream(listed, 3)
     for a, b in zip(made, stream.sample_fired(500, FiredLists(listed, stream.plan))):
         assert_same(a, b) if isinstance(a, tuple) else np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.skipif(_native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3, 5, 65537, 2147483629])
+def test_both_builders_give_the_same_plan(q, monkeypatch):
+    """The native builder gives every array of the Python builder, for lists of mechanisms and for models of arrays."""
+    rng = random.Random(q)
+    chances = [0.0, 1.0, 1e-300, 1e-17, 1e-6, 0.001, 0.0011, 0.3, 0.999, 1 - 2**-53]
+    models = [DetectorErrorModel.from_circuit(noisy_circuit(q, 1))]
+    for _ in range(60):
+        width, most = rng.choice([1, 3, 6, 30]), rng.choice([2, 4, 7])
+        mechanisms = []
+        for _ in range(rng.choice([0, 1, 5, 40])):
+            generators = []
+            for _ in range(rng.randint(0, most)):
+                targets = rng.sample(range(width), rng.randint(0, min(width, rng.choice([1, 2, 4, 12]))))
+                generators.append({t: rng.choice([0, 1, 1, q - 1, rng.randrange(q), -1, q + 1]) for t in targets})
+            mechanisms.append(ErrorMechanism(rng.choice([*chances, rng.random()]), generators))
+        models.append(DetectorErrorModel(q, width - 1, 1, mechanisms))
+    for dem in models:
+        plan = EventStream(dem, 0).plan
+        made = _poisson_fired._native_fired_plan(dem, q, plan.width, plan.shots)
+        assert made is not None
+        with monkeypatch.context() as patch:
+            patch.setattr(_poisson_fired, "_native_fired_plan", lambda *_: None)
+            slow = build_fired_plan(dem, plan)
+        for name, a, b in zip(made._fields, made, slow):
+            assert a.dtype == b.dtype and np.array_equal(a, b), name
