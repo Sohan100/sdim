@@ -466,6 +466,52 @@ def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
     assert 10 < sum(left) < len(left) - 10
 
 
+@pytest.mark.parametrize("q", (2, 3, 5, LARGE))
+@pytest.mark.parametrize("kind", ("store", "table", "list", "start"))
+def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
+    """A program keeps that the relations of its circuit are too long, until the circuit changes."""
+    from sdim.pauli_channel import canonical_pauli_probs
+
+    searched = []
+    search = records._relations
+    monkeypatch.setattr(records, "_relations", lambda *args: searched.append(1) or search(*args))
+    monkeypatch.setattr(records, "_MOST_TERMS", (100, 0))
+    monkeypatch.setattr(_form_shots, "form_plan", lambda *args, **kwargs: None)
+
+    def made():
+        circuit = parity_circuit(20, q)
+        if kind == "table":
+            circuit.add_gate("N1", 0, pauli_probs=canonical_pauli_probs({"X": 0.1}, q, 1))
+        else:
+            circuit.add_gate("N1", 0, noise_channel="d", prob=0.1)
+        circuit.add_gate("M", 0)
+        if kind == "list":
+            circuit.operations
+        program = Program(circuit)
+        return circuit, copy.deepcopy(program) if kind == "start" else program
+
+    circuit, program = made()
+    for shots in (1, 1, 3, 1, 300, 2):
+        seeded(shots)
+        rows = program.sample_measurements(shots)
+        assert len(searched) == 1
+        fresh = made()[1]
+        seeded(shots)
+        assert np.array_equal(rows, fresh.sample_measurements(shots))
+        del searched[1:]
+    # A circuit that has changed is searched again, once.
+    circuit = program.circuits[0]
+    circuit.add_gate("M", 1)
+    for shots in (1, 1, 300):
+        assert program.sample_measurements(shots).shape == (shots, 43)
+        assert len(searched) == 2
+    # With a limit that serves the circuit, the change gives it a plan.
+    monkeypatch.setattr(records, "_MOST_TERMS", (1 << 22, 0))
+    circuit.add_gate("M", 2)
+    assert program.sample_measurements(5).shape == (5, 44)
+    assert len(searched) == 3
+
+
 def forms_only(native, n, q, gates, factors, most):
     return _form_shots.relations_of_gates(n, q, gates, factors, most)
 

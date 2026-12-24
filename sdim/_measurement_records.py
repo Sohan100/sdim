@@ -185,6 +185,10 @@ def _measured_only(gates: np.ndarray, relations: tuple, constants: np.ndarray, n
     return (np.concatenate(([0], np.cumsum(lengths))), rows[terms], coefs[terms]), constants[stays], slots, columns
 
 
+# What _plan_of gives for relations over the limit.
+_STOPPED = object()
+
+
 def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = True, reset_columns: bool = True) -> RecordPlan | None:
     """
     `_plan_of` with the detectors read too, which finds what is wrong with them, and else without them. The records do not
@@ -192,6 +196,8 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     the other columns are the same.
     """
     plan = _plan_of(circuits, n, q, initial, use_native, True, reset_columns)
+    if plan is _STOPPED:        # the detectors have no part in that
+        return None
     if plan is None and 2 <= q < 1 << 31 and isprime(q):
         plan = _plan_of(circuits, n, q, initial, use_native, False, reset_columns)
         if plan is not None:
@@ -206,7 +212,8 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
 def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bool, reset_columns: bool) -> RecordPlan | None:
     """
     The plan of circuits run one after the other on n qudits, or None for circuits that are left to the sampler with a
-    reference shot: at composite q, with something that `sdim._frame_forward` leaves out, or with very long relations.
+    reference shot: at composite q, or with something that `sdim._frame_forward` leaves out. _STOPPED for circuits with very
+    long relations.
 
     Args:
         circuits (list): The circuits.
@@ -239,7 +246,7 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
     most = _MOST_TERMS[0] + _MOST_TERMS[1] * (len(gates) // 3)
     relations = _relations(native, n, q, gates, factors, most)
     if relations is None:
-        return None
+        return _STOPPED
     *relations, constants = relations
     if constants is None or initial is not None:
         constants = _shot_constants(circuits, initial, q, relations)
@@ -541,8 +548,26 @@ def _first_plan(circuits: list, n: int, q: int, program, reset_columns: bool) ->
     return first_plan(circuits, n, q, program, reset_columns)
 
 
+def _is_refused(program, circuits: list, n: int, q: int) -> bool:
+    """Whether the program keeps that these circuits, as they are now, have no plan. The search of a long one takes a while."""
+    refused = program.__dict__.get("_record_refused")
+    if refused is None or refused[0][0] == "copy":
+        return refused is not None and refused[0][1:] == (n, q) and refused[1].same_circuits(circuits)
+    store = operations_of(circuits[0]) if len(circuits) == 1 else None
+    return (refused[0][0] is store and not store.closed and not store.folded
+            and refused[0][1:] == frame._store_key(store, n, q, None)[1:])
+
+
+def _refuse(program, circuits: list, n: int, q: int, copy_of=None) -> None:
+    """Keeps that these circuits have no plan, with a copy of them. At composite q there is nothing to save."""
+    if isprime(q):
+        program.__dict__["_record_refused"] = ("copy", n, q), copy_of or frame._snapshot(circuits)
+
+
 def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: bool = True) -> RecordPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
+    if _is_refused(program, circuits, n, q):
+        return None
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_record_plan")
     if kept is not None and (kept[1].slots is None) is not reset_columns:
@@ -553,8 +578,11 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         # The same choice as first_plan's, so that a copy of a program, which has its start as a tableau, gives its rows.
         if frame.is_long(circuits) or dense_for(program, circuits, n, q):
             return None
-        plan = plan_of(circuits, n, q, initial, reset_columns=reset_columns)
-        return form_plan(circuits, n, q, initial=initial, reset_columns=reset_columns) if plan is None else plan
+        plan = (plan_of(circuits, n, q, initial, reset_columns=reset_columns)
+                or form_plan(circuits, n, q, initial=initial, reset_columns=reset_columns))
+        if plan is None:
+            _refuse(program, circuits, n, q)
+        return plan
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         # So can that of any dict of params that somebody has asked for. The store adds those to its params.
@@ -575,6 +603,12 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
             if plan is not None and plan.tables is not None and not store.closed:
                 program.__dict__["_record_plan"] = key, plan
                 return plan
+            if plan is None:
+                if store.closed or frame._params_can_change(store):
+                    _refuse(program, circuits, n, q)
+                elif isprime(q):
+                    program.__dict__["_record_refused"] = key, None
+                return None
     if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
     if frame.is_long(circuits):
@@ -582,5 +616,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     copy_of = frame._snapshot(circuits)
     plan = _first_plan(circuits, n, q, program, reset_columns)
     program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, copy_of)
+    if plan is None:
+        _refuse(program, circuits, n, q, copy_of)
     return plan
 

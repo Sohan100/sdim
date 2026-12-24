@@ -5770,7 +5770,8 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan", "_record_shot", "_record_dense", "_added_up", "_event_sums"):
+                     "_forward_plan", "_record_plan", "_record_shot", "_record_dense", "_record_refused", "_added_up",
+                     "_event_sums"):
             state.pop(name, None)
         return state
 
