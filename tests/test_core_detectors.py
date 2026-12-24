@@ -1,12 +1,14 @@
 """sample_detectors for few shots from the object of a circuit gives what the forward frame sampler gives without it."""
+import os
 import pathlib
 import random
+import subprocess
 import sys
 
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core
+from sdim import Circuit, Program, _backend, _circuit_core, write_circuit
 from sdim.stim_io import from_stim
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -125,3 +127,18 @@ def test_tables_that_change(monkeypatch):
     del table[1, 0]
     table[2, 0] = 1.0
     assert p.sample_detectors(1)[0].tolist() == [[2]]
+
+
+def test_the_first_shot_imports_no_error_model(tmp_path):
+    path = tmp_path / "c.chp"
+    circuit = Circuit(1, 3)
+    circuit.add_gate("N1", 0, prob=0.1, noise_channel="d")
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    write_circuit(circuit, str(path))
+    code = ("import sys; from sdim import Program, read_circuit; "
+            f"Program(read_circuit({str(path)!r})).sample_detectors(1); "
+            "assert 'sdim._circuit_core' in sys.modules; assert 'sdim.dem' not in sys.modules")
+    root = str(pathlib.Path(_backend.__file__).parents[1])
+    env = {**os.environ, "SDIM_FRAME_EVENTS": "1", "PYTHONPATH": root}
+    subprocess.run([sys.executable, "-c", code], check=True, env=env)

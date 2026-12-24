@@ -22,6 +22,7 @@ from . import circuit as _circuit
 from . import gatedata
 from ._frame_forward import _GATE_NS, _THREAD_NS, ForwardPlan, _digits, _Kinds, _plain_rate, _slow_count, _Unusual
 from ._lazy_jit import thread_count
+from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
 from .gatedata import GateData, _is_prime_dimension, _pauli_product, parse_pauli_product
 from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
@@ -175,11 +176,11 @@ _MOST_WRITTEN = 1 << 26
 
 def _share_shots(draw, count: int, size: int, columns: int, events: float) -> None:
     """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill."""
-    from .dem import _run_tasks
     threads = min(thread_count(), max(1, int((count / 64 * _GATE_NS * columns + 20 * count * events) / _THREAD_NS)))
     if threads <= 1:
         draw(0, count)
         return
+    from .dem import _run_tasks     # which takes long to import
     groups = -(-count // size)
     parts = min(4 * threads, groups)
     edges = [min(count, groups * i // parts * size) for i in range(parts + 1)]
@@ -188,7 +189,6 @@ def _share_shots(draw, count: int, size: int, columns: int, events: float) -> No
 
 @lru_cache(maxsize=64)
 def _facts(q: int, dtype) -> tuple:
-    from .dem import _sample_dtype
     dtype = _sample_dtype(dtype, q)
     return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 
