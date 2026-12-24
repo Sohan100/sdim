@@ -18,6 +18,7 @@ import math
 import numpy as np
 
 from . import _backend
+from ._lazy_jit import thread_count
 from ._pauli_direct import generators
 from ._pauli_run import PauliRun
 from ._pauli_string import PauliString, check_dimension, dot, matmul
@@ -25,6 +26,8 @@ from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
 
 _BACKEND = "auto"       # of the kernels in native/src/tableau_algebra.cpp, without them NumPy gives the same
+
+_SHARED_TIME = 3e6      # from_circuit uses several threads when one would take this many ns
 
 _INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT",
             "SWAP": "SWAP", "MUL": "MUL"}
@@ -220,10 +223,13 @@ class CliffordTableau:
         """The operation of a circuit of Clifford gates (or of its PauliRun)."""
         run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
         n, q = run.num_qudits, run.dimension
+        # A gate on one of the 2 n strings takes about this many ns.
+        time = 2 * n * run.count * (0.02 if q == 2 else 0.05)
+        threads = thread_count() if time > _SHARED_TIME else 1
         parts = []
         for kind in "XZ":
             letters = np.empty(n, dtype=np.int64) if _backend._choose(run._backend) is not None else None
-            parts.append(PauliString._of_words(*generators(run, kind, letters=letters), n, q, letters))
+            parts.append(PauliString._of_words(*generators(run, kind, threads=threads, letters=letters), n, q, letters))
         return cls._of(*parts)
 
     @classmethod

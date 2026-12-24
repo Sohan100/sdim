@@ -406,7 +406,7 @@ def shot_of_store(c, seed=3, resets=True):
     store = c.__dict__["operations"]
     store._packed()
     made = _backend._native().symbol_values_of_store(store, c.num_qudits, c.dimension, resets, _backend.native_isa(),
-                                                     seed, 0)
+                                                     seed, 0, 1)
     return made if made is None else np.frombuffer(made, dtype=_shot_dtype(c.dimension))
 
 
@@ -455,7 +455,7 @@ def test_what_one_shot_does_not_read_from_the_store():
     native.store_open_loop(store, 3)
     c.add_gate("M", 1)
     native.store_close_loop(store)
-    assert native.symbol_values_of_store(store, 3, 5, True, _backend.native_isa(), 0, 0) is None
+    assert native.symbol_values_of_store(store, 3, 5, True, _backend.native_isa(), 0, 0, 1) is None
 
 
 MEMORY = """
@@ -538,7 +538,8 @@ def circuit_of(q, n, parts):
 
 def left_out(c, seed=3, resets=True):
     fields = [np.ascontiguousarray(a, dtype=np.int64) for a in circuit_arrays(c)]
-    return _backend._native().symbol_values(c.num_qudits, c.dimension, *fields, resets, _backend.native_isa(), seed, 0)[3]
+    return _backend._native().symbol_values(c.num_qudits, c.dimension, *fields, resets, _backend.native_isa(), seed, 0,
+                                             1)[3]
 
 
 @pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")

@@ -19,7 +19,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import _backend
-from ._lazy_jit import _kernel
+from ._lazy_jit import _kernel, thread_count
 from ._pauli_direct import _store
 from ._pauli_run import _MUL, _SKIPPED, _GATE_IDS, _operations, mul_scalar
 from ._phase_space import _draw_ints, _fill_step, _seed_block
@@ -30,6 +30,8 @@ _M, _M_X, _RESET, _N1, _N2, _FEEDBACK = 14, 15, 16, 17, 18, 33
 # Shots per block, which shares its generators.
 BLOCK = 512
 _WORDS = BLOCK // 64
+# A run with fewer qudits has no work that is worth a second thread (native/threads-in-one-run.md).
+_THREADS_FROM = 750
 _ERRORS = ("", "acts on qudit {a}{b}, which a circuit of {n} qudits does not allow",
            "acts on qudit {a} twice", "reads a record that is not there yet")
 
@@ -517,8 +519,9 @@ class SymbolRun:
         module = _backend._choose(backend)
         if module is not None:
             native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
+            threads = thread_count() if n >= _THREADS_FROM else 1
             error, where, *result = module.symbol_run(n, q, *native, bool(resets), _backend.native_isa(),
-                                                most_terms)
+                                                      most_terms, threads)
         else:
             dtype = np.uint8 if q <= 256 else np.uint32
             a, b = np.zeros((2 * n, n), dtype=dtype), np.zeros((2 * n, n), dtype=dtype)
@@ -623,11 +626,14 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
         raise ValueError("bit_packed needs dimension 2.")
     _check_dimension(q)
     isa, store = _backend.native_isa(), _store(circuit, backend)[1]
-    shown = None if store is None else module.symbol_values_of_store(store, n, q, bool(resets), isa, seed, shot)
+    # The extension starts them only for a run with enough work to share.
+    threads = thread_count() if n >= _THREADS_FROM else 1
+    shown = None if store is None else module.symbol_values_of_store(store, n, q, bool(resets), isa, seed, shot,
+                                                                               threads)
     if shown is None:
         fields = circuit_arrays(circuit)
         native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
-        error, where, shown, _ = module.symbol_values(n, q, *native, bool(resets), isa, seed, shot)
+        error, where, shown, _ = module.symbol_values(n, q, *native, bool(resets), isa, seed, shot, threads)
         if error:
             raise _error(error, where, fields, n, circuit.gate_data)
     records = np.frombuffer(shown, dtype=_shot_dtype(q))
