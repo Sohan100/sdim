@@ -2418,10 +2418,38 @@ def _is_large(store) -> bool:
                                   or len(store.rows) + len(store.qudits) + 32 * len(store.pending) >= 1 << 16)
 
 
+# The two borders between the list of instructions and the arrays with their loops, in operations with all rounds counted.
+# To set up the arrays takes about 150 us, and from about 300 operations on the list takes longer. A pickle of fewer than
+# 65,536 operations stays the list, so that small circuits keep the bytes that sdim 2.0.2 and older can load.
+_FEW_CALLS = 300
+_FEW_PICKLED = 65536
+
+
+def _has_fewer(store, most: int) -> bool:
+    """Whether a store of at most 256 rows is sure to have fewer than `most` operations, all rounds counted."""
+    if len(store.rows) > 1 << 13:
+        return False
+    count = sum([len(block[0]) for block in store.pending])
+    stack, times, before = [], 1, 0
+    for row, (gate, _, end, repetitions, _, body) in enumerate(_ROW.iter_unpack(bytes(store.rows))):
+        while stack and row == stack[-1][0]:
+            times = stack.pop()[1]
+        if gate == _LOOP_GATE:
+            stack.append((row + 1 + body, times))
+            times *= repetitions
+        else:
+            count += (end - before) * times
+            before = end
+        if count >= most:
+            return False
+    return count < most
+
+
 def _instructions_of(circuit) -> list:
-    """The instructions of a circuit, to read only: those of a large one are made anew, and its loops stay."""
+    """The instructions of a circuit, to read only: those of a large one are made anew, and its loops stay.
+    A few operations are read from the list, whose rounds share their instructions."""
     store = _open_store(circuit)
-    if _is_large(store) and not store.open_loops:
+    if _is_large(store) and not store.open_loops and not _has_fewer(store, _FEW_CALLS):
         return store.folded_store()._clone().instructions()
     return circuit.operations
 
@@ -2612,7 +2640,7 @@ class Circuit:
         cls, store = type(self), _open_store(self)
         if (store is not None and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
                 and cls.__reduce__ is object.__reduce__ and cls.operations is Circuit.operations
-                and _is_large(store)):
+                and _is_large(store) and not _has_fewer(store, _FEW_PICKLED)):
             from . import _circuit_pickle
 
             fields = {**self.__dict__}

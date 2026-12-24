@@ -10,7 +10,7 @@ import threading
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _circuit_equal, _circuit_pickle, circuit, read_circuit
+from sdim import Circuit, Program, _circuit_equal, _circuit_pickle, circuit, read_circuit, write_circuit
 from sdim._magic_tools import scale_noise
 from sdim.stim_io import from_stim, to_stim
 
@@ -105,8 +105,9 @@ def _all(c):
 @pytest.fixture
 def arrays(monkeypatch):
     """Every circuit counts as a large one."""
-    monkeypatch.setattr(_circuit_pickle, "LEAST", 0)
+    monkeypatch.setattr(circuit, "_FEW_PICKLED", 0)
     monkeypatch.setattr(circuit, "_SMALL_CALLS", -1)
+    monkeypatch.setattr(circuit, "_FEW_CALLS", 0)
     monkeypatch.setattr(circuit, "_is_large", lambda store: store is not None)
 
 
@@ -560,3 +561,63 @@ def test_too_many_loops_inside_each_other_say_so(arrays):
     form[1], form[8] = loops + form[1], (1, b"")
     with pytest.raises(ValueError, match="more than 256 loops"):
         make(*args).__setstate__({**state, "operations": tuple(form)})
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_quick_count_of_a_small_store(monkeypatch, seed):
+    monkeypatch.setattr(circuit, "_SMALL_CALLS", -1)
+    c, same = _circuit(seed), _circuit(seed)
+    c.add_gate("H", 0)
+    store, count = c.__dict__["operations"], len(same.operations) + 1
+    before = bytes(store.rows)
+    for most in (0, 1, count - 1, count, count + 1, 10 ** 6):
+        assert circuit._has_fewer(store, most) == (count < most)
+    assert bytes(store.rows) == before
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("border", [circuit._FEW_CALLS, circuit._FEW_PICKLED])
+@pytest.mark.parametrize("more", [-1, 0, 1])
+def test_both_ways_are_the_same_at_the_borders(monkeypatch, tmp_path, q, border, more):
+    """Everything from the list, everything from the arrays, and the way that sdim takes."""
+    count = border + more
+    if circuit._NATIVE_STORE[0] is None:
+        monkeypatch.setattr(circuit, "_SMALL_CALLS", -1)        # else * joins lists there, and no circuit has arrays
+
+    def made():
+        part = Circuit(4, q)
+        part.add_gate("H", 0)
+        part.add_gate("N1", [0, 1], prob=0.01)
+        part.add_gate("N2", [0, 1], [2, 3], prob_dist=[0.9] + [0.0] * (q ** 4 - 2) + [0.1])
+        part.add_gate("N1", [2, 3], pauli_probs={"X": 0.02})
+        part.add_gate("M", 1)
+        c = part * (count // 8)
+        for _ in range(count % 8):
+            c.add_gate("X", 3)
+        return c
+
+    def results():
+        out = {"scaled": _all(scale_noise(made(), 5e-4)), "quiet": _all(made().without_noise()),
+               "copy": _all(copy.copy(made())), "deepcopy": _all(copy.deepcopy(made())), "itself": _all(made())}
+        data = pickle.dumps(made())
+        out["pickle"] = _all(pickle.loads(data))
+        write_circuit(made(), "c.chp", directory=str(tmp_path))
+        out["chp"] = (tmp_path / "c.chp").read_bytes()
+        other = made()
+        other.add_gate("X", 0)
+        out["=="] = made() == made(), made() == pickle.loads(data), made() == other, scale_noise(made(), 5e-4) == made()
+        if q == 2:
+            out["stim"] = to_stim(made().without_noise())
+        return out, b"_circuit_saved_by_sdim_2_1" in data
+
+    taken, as_arrays = results()
+    assert as_arrays == (count >= circuit._FEW_PICKLED)
+    assert circuit._has_fewer(made().__dict__["operations"], border) == (more < 0)
+    assert taken["=="] == (True, True, False, False) and len(taken["itself"][0]) == count
+    for few, arrays_expected in ((10 ** 12, False), (0, True)):
+        monkeypatch.setattr(circuit, "_FEW_CALLS", few)
+        monkeypatch.setattr(circuit, "_FEW_PICKLED", few)
+        one_way, as_arrays = results()
+        assert as_arrays == arrays_expected
+        for name in taken:
+            assert one_way[name] == taken[name], name

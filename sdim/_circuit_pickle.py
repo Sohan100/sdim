@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import sys
 
+from . import circuit as circuit_module
 from .circuit import (_LOOP_GATE, _MAX_ROWS, _NO_PARAMS, _OWN_LISTS, _OWN_VALUES, _RECORD_TERMS, _ROW_TYPE, _SHARED_ROUNDS, _Shared,
                       _OperationStore)
 from ._circuit_noise import _rounds
 from .gatedata import GateData
 
 FORM = 1
-# Fewer operations than this are pickled as the list of instructions, which every version of sdim reads.
-LEAST = 65536
 # Loops and nodes nested deeper than this are not read, since some code goes into them by recursion.
 MOST_DEEP = 256
 # More rows or operations than any loop may run.
@@ -61,7 +60,7 @@ def form_of(store) -> tuple | None:
     if store.odd or store.open_loops or store.pending or store.exposed():
         return None
     rows = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE).copy()
-    if _operations(rows) < LEAST:
+    if _operations(rows) < circuit_module._FEW_PICKLED:
         return None
     nodes = _nodes_form(store.nodes, rows, store.covered)
     if nodes is None:

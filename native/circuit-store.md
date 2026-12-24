@@ -206,9 +206,10 @@ whose loops are cut in different ways are compared without writing the rounds ou
 rounds written out has no loops, and the comparison reads all its operations.
 
 `without_noise` and `scale_noise` change the rows (`sdim/_circuit_noise.py`). Each different gate and parameter goes
-through `add_gate` once. Gates that
-would then share a list, such as a `prob_dist` in a loop, get kind bit 64, and each has its own copy in the list of
-operations.
+through `add_gate` once. Gates that would
+then share a list, such as a `prob_dist` in a loop, get kind bit 64, and each has its own copy in the list of
+operations. A circuit with loops and fewer than 300 operations takes the list instead, which is faster there. This
+border and the one for pickles are `_FEW_CALLS` and `_FEW_PICKLED` in `sdim/circuit.py`.
 
 `copy.copy` gives a circuit with the same store, since both have one list. The circuit that is read first
 makes the list, and the other takes it from `made`. Appends to either go to the same store.

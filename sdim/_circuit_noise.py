@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import sys
 
-from .circuit import (_LOOP_GATE, _NO_PARAMS, _OWN_LISTS, _OWN_VALUES, _RECORD_TERMS, _ROW_TYPE, Circuit, _is_large,
+from . import circuit as circuit_module
+from .circuit import (_LOOP_GATE, _NO_PARAMS, _OWN_LISTS, _OWN_VALUES, _RECORD_TERMS, _ROW_TYPE, Circuit, _has_fewer, _is_large,
                       _open_store, _terms_params)
 
 
@@ -15,7 +16,7 @@ def rebuilt(circuit, noise: tuple, scaled):
     """
     from ._tls import np
     store = _open_store(circuit) if type(circuit) is Circuit else None
-    if not _is_large(store):
+    if not _is_large(store) or _has_fewer(store, circuit_module._FEW_CALLS):
         return None
     store = store.folded_store()
     if store.odd or store.pending or store.open_loops:
