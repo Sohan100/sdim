@@ -16,5 +16,5 @@ jumping in front of the next one that is.
 With `ignore_anticommutation_errors` the walk drops what a random outcome reaches. Without it the walk gives up there, and
 `sdim._regions` finds the target and words the error.
 
-Ctrl+C ends the walk, which looks for signals every few milliseconds. A copy of all sets to a larger place isn't interrupted,
-which can take a second when they fill gigabytes.
+Ctrl+C ends the walk, which looks for signals every few milliseconds. When the sets outgrow their memory, they move to a larger
+place, and that isn't interrupted. Most of it is the filling of the new memory with zeros. With 3 GB of sets it took 2 seconds.
