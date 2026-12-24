@@ -1178,3 +1178,26 @@ def test_a_changed_circuit_is_read_again(native):
         assert got.value.code == error.code
     else:
         assert magic.model(circuit).num_mechanisms == want != before.num_mechanisms
+
+
+def test_a_circuit_joined_after_a_sampler_gives_the_rows_of_the_new_circuit(native):
+    """One more round of a loop leaves the number of rows as it is, so a sampler must not take the circuit from before."""
+    head = "RX 0\nT 0\n"
+    part = "X_ERROR(0.02) 0\nZ_ERROR(0.01) 0\nR 1\nX_ERROR(0.1) 1\nCX 1 2\nM 1\nDETECTOR rec[-1]\n"
+    tail = "T_DAG 0\nMX 0\nDETECTOR rec[-1]\nM 2\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+
+    def same(circuit, text):
+        got, want = [magic.compile_sampler(c, seed=5).sample(64) for c in (circuit, from_stim(text))]
+        for a, b in zip(got, want, strict=True):
+            np.testing.assert_array_equal(a, b)
+        assert text.count("DETECTOR") == want[0].shape[1]
+    for first in (2, 9, 40):
+        circuit, rounds = from_stim(head) + from_stim(part) * first, first
+        for more in (0, 1, 1, 3):
+            if more:
+                circuit += from_stim(part) * more
+            rounds += more
+            same(circuit, head + part * rounds)
+            same(circuit + from_stim(tail), head + part * rounds + tail)
+        circuit += from_stim(tail)
+        same(circuit, head + part * rounds + tail)
