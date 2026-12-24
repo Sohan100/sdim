@@ -1177,17 +1177,18 @@ private:
     // Gives the records since save() again, `times` times, with new values for the coins.
     void repeat_records(I64 times) {
         const std::size_t records = out_.constant.size() - saved_.records, measured = measured_.size() - saved_.measured;
-        out_.constant.reserve(out_.constant.size() + records * static_cast<std::size_t>(times));
-        measured_.reserve(measured_.size() + measured * static_cast<std::size_t>(times));
+        const std::size_t size = out_.constant.size(), listed = measured_.size(), all = static_cast<std::size_t>(times);
+        out_.constant.resize(size + records * all);
+        measured_.resize(listed + measured * all);
         const auto coins = std::lower_bound(coins_.begin(), coins_.end(), static_cast<I64>(saved_.records));
-        for (I64 t = 0; t < times; ++t) {
-            for (std::size_t k = 0; k < records; ++k) out_.constant.push_back(out_.constant[out_.constant.size() - records]);
-            for (std::size_t k = 0; k < measured; ++k)
-                measured_.push_back(measured_[measured_.size() - measured] + static_cast<I64>(records));
-            for (auto coin = coins; coin != coins_.end(); ++coin) {
-                const I64 at = *coin + (t + 1) * static_cast<I64>(records);
-                out_.constant[static_cast<std::size_t>(at)] = value_of(at);
-            }
+        for (std::size_t t = 0; t < all; ++t) {
+            std::copy_n(out_.constant.data() + size - records, records, out_.constant.data() + size + t * records);
+            const I64 later = static_cast<I64>((t + 1) * records);
+            const I64* from = measured_.data() + listed - measured;
+            I64* to = measured_.data() + listed + t * measured;
+            for (std::size_t k = 0; k < measured; ++k) to[k] = from[k] + later;
+            for (auto coin = coins; coin != coins_.end(); ++coin)
+                out_.constant[static_cast<std::size_t>(*coin + later)] = value_of(*coin + later);
         }
     }
 

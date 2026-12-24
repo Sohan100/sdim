@@ -135,7 +135,7 @@ private:
 // errors.
 std::shared_ptr<CircuitCore> read_core(std::string_view text, std::int64_t q);
 
-// A row as an engine runs it. A loop gives the rows of its body again for each round, with the same pointers.
+// A row as an engine runs it, or several that follow each other with the same kind. A loop gives the rows of its body again for each round, with the same pointers.
 struct CoreRun {
     std::int32_t gate, kind;
     const std::int32_t* at;         // the first word

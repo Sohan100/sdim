@@ -338,7 +338,7 @@ public:
           paulis_(what == CoreList::gates || what == CoreList::all), most_(most), out_(out) {}
 
     bool list(I64 first, I64 end) {
-        std::size_t begin = out_.runs.size();       // a run of detectors stays in its round
+        std::size_t begin = out_.runs.size();       // a run stays in its round
         for (I64 row = first; row < end; ++row) {
             const CoreKind& kind = c_.kind(row);
             if (kind.shape == CoreShape::loop) {
@@ -364,7 +364,16 @@ public:
             if (gate == kCoreOutput || gate == kCoreDecision) continue;     // annotations
             if (size && gate > kCoreMul && gate != kMeasureReset) return false;
             if (gate == kCoreTick || gate == 0 || size == 0 || (noise && !noise_) || (gate <= 4 && !paulis_)) continue;
-            out_.runs.push_back({gate, c_.kind_of(row), c_.words() + from, size / core_step(kind.shape), row});
+            const I64 step = core_step(kind.shape), count = size / step;
+            const I32* at = c_.words() + from;
+            if (out_.runs.size() > begin) {     // add_gate makes a row for each operation
+                CoreRun& last = out_.runs.back();
+                if (last.kind == c_.kind_of(row) && last.at + step * last.count == at) {
+                    last.count += count;
+                    continue;
+                }
+            }
+            out_.runs.push_back({gate, c_.kind_of(row), at, count, row});
         }
         return static_cast<I64>(out_.runs.size()) <= most_;
     }
