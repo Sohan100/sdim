@@ -524,6 +524,41 @@ def test_the_lanes_leave_circuits_that_turn_often_to_the_other_walk():
         assert widened(sampler) and not widened(sampler).lanes_pay()
 
 
+def test_the_width_of_a_value_decides_whether_the_lanes_draw_a_call(monkeypatch):
+    monkeypatch.setattr(magic, "_WIDE_BUILD", (0.0, 0.0))
+    model = magic.model(noisy_memory(2, 12, 12))
+    narrow, wide = [magic.MagicSampler(model, seed=4, dtype=dtype) for dtype in ("auto", np.int64)]
+    values = narrow.num_detectors + narrow.num_observables
+    monkeypatch.setattr(magic, "_WIDE_BYTES", 2 * values / (narrow._draw_cost() / 8.0))
+    assert narrow._wide_candidates(5000, False) > 0 == wide._wide_candidates(5000, False)
+    assert wide._wide_candidates(5000, True) > 0
+    assert all(map(np.array_equal, narrow.sample(5000), wide.sample(5000)))
+    assert narrow._wide and wide._wide is None
+    bits = wide.sample(5000, bit_packed=True)
+    assert wide._wide           # packed rows are the same for any dtype
+    assert_same(bits, tuple(np.packbits(x, axis=1, bitorder="little") for x in narrow.sample(5000)))
+    assert all(map(np.array_equal, narrow.sample(5000), wide.sample(5000)))
+
+
+@pytest.mark.parametrize("error", [MemoryError, KeyboardInterrupt])
+def test_an_exception_while_the_lanes_are_made_does_not_rule_them_out(error, monkeypatch):
+    monkeypatch.setattr(magic, "_WIDE_BUILD", (0.0, 0.0))
+    model = magic.model(noisy_memory(2, 12, 12))
+    sampler, other = [magic.MagicSampler(model, seed=4) for _ in range(2)]
+    plan = magic._native_walk_plan
+
+    def fails(*args):
+        raise error
+
+    monkeypatch.setattr(magic, "_native_walk_plan", fails)
+    with pytest.raises(error):
+        sampler.sample(5000)
+    assert sampler._wide is None
+    monkeypatch.setattr(magic, "_native_walk_plan", plan)
+    assert_same(sampler.sample(5000), other.sample(5000, threads=1))
+    assert sampler._wide
+
+
 def test_a_sampler_makes_the_lanes_when_they_have_paid_for_themselves(monkeypatch):
     """Counts decide, not a clock, and no row or place in the stream depends on it."""
     monkeypatch.setattr(magic, "_WIDE_BUILD", (20.0, 30.0))  # with much noise the first call pays for them

@@ -265,7 +265,7 @@ def fired_hypothesis(model, fired: FiredMechanisms):
 
 #: A C++ walk at q = 2 starts its threads itself for a call that takes one thread this many ns. For a shorter call
 #: they do not pay, and for a longer one Python starts them, so an interrupt can end it between two tasks.
-_TEAM_NS = 5e5, 4e7
+_TEAM_NS = 1.5e5, 4e7
 
 
 def team_size(n_blocks: int, ns: float, threads) -> int:
@@ -275,12 +275,22 @@ def team_size(n_blocks: int, ns: float, threads) -> int:
     return min(n_blocks, thread_count() if threads is None else threads)
 
 
-def _lane_tasks(n_blocks: int, cost: float, threads) -> tuple:
+#: The lanes of a `MagicShotWalk` draw 8 blocks side by side. These are the fewest blocks of a task in lanes, those of
+#: one of several tasks for the same thread, and those for each thread with which lanes beat more tasks without them.
+_LANE_TASK = 8, 16, 6
+#: `sdim.dem._SAMPLE_PARALLEL_WORK` of a call in lanes, which take about half the time for the same work.
+_LANE_WORK = 500_000
+
+
+def _lane_tasks(n_blocks: int, cost: float, threads, lanes: bool = False) -> tuple:
     """(bounds, n_threads): the first block of every task, and the number of blocks after the last."""
     n_threads = 1
-    if n_blocks > 1 and n_blocks * _SAMPLE_CHUNK * cost > _SAMPLE_PARALLEL_WORK:
+    if n_blocks > 1 and n_blocks * _SAMPLE_CHUNK * cost > (_LANE_WORK if lanes else _SAMPLE_PARALLEL_WORK):
         n_threads = thread_count() if threads is None else threads
     n_tasks = min(n_blocks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    if lanes and n_threads > 1:
+        # The lanes draw blocks side by side, so there are several tasks for each thread only when they are long.
+        n_tasks = max(min(n_blocks // _LANE_TASK[0], n_threads), min(n_blocks // _LANE_TASK[1], n_tasks), 1)
     return [n_blocks * i // n_tasks for i in range(n_tasks + 1)], n_threads
 
 
@@ -327,7 +337,10 @@ def shot_walk(arrays, num_detectors: int):
 
 def draw_walk(walk, cost: float, states, det, obs, threads, lanes: bool = False, packed: bool = False) -> None:
     """`draw_lanes` from a `MagicShotWalk`, with its `lanes` if it has them. Only these write packed rows."""
-    bounds, n_threads = _lane_tasks(len(states), cost, threads)
+    bounds, n_threads = _lane_tasks(len(states), cost, threads, lanes)
+    if lanes and n_threads > 1 and len(states) < _LANE_TASK[2] * n_threads and not packed:
+        lanes = False
+        bounds, n_threads = _lane_tasks(len(states), cost, threads)
 
     def task(i):
         lo, hi = bounds[i], bounds[i + 1]

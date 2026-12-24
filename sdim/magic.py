@@ -258,8 +258,8 @@ _GAUGE_NAMES = ("start", "reset", "record")
 _PAIR_CHUNK = 1 << 22
 # The time in us to make the plan of a sampler for whole blocks, and what it then saves in us per draw and per shot,
 # from the counts of its model (`MagicSampler._lane_costs`). They fit 30 circuits on a Xeon at 2.1 GHz to a factor of 2.
-_LANE_BUILD = 28.0, 0.06, 0.0042  # once, per entry of its tables, per entry and axis
-_LANE_DRAW = 25.0
+_LANE_BUILD = 20.0, 0.06, 0.0042  # once, per entry of its tables, per entry and axis
+_LANE_DRAW = 25.0, 14.0  # without and with a walk that already draws the probabilities side by side
 _LANE_SHOT = 0.0025, 0.0033  # per shot, per unit of `_arrays.cost`
 # The walk of `sdim.dem` draws up to this many probabilities side by side. It then takes the calls of a model without
 # axes above _LANE_FREE_SHOTS shots, for which the plan is slower.
@@ -270,6 +270,11 @@ _LANE_FREE_SHOTS = 4096
 # saved the time to make them.
 _WIDE_BLOCKS = 4
 _WIDE_BUILD = 6.5, 9.5
+# With more bytes of dense rows than this for each fault candidate, clearing the rows takes most of the time, and that is
+# faster one block after the other.
+_WIDE_BYTES = 2000
+# With so much work per shot (`MagicSampler._draw_cost`) several threads without lanes beat fewer tasks in lanes.
+_WIDE_FAULTS = 500
 # `MagicSampler._draw_in_pieces` clears about this many bytes of rows at a time, which fit in the second-level cache.
 _PIECE_BYTES = 1 << 19
 # Up to this many shots `MagicSampler._draw` draws the block of its last rows together with the whole blocks.
@@ -4987,8 +4992,10 @@ class MagicSampler:
         # None before the first try, False when there is none.
         self._kept = None
         self._kept_tail = None  # (plan, mask, block, tail) of the last block of the last post-selected call
+        self._drawn = None  # (`_arrays`, `_draw_cost` of them)
         self._lanes = None
         self._shots = None  # the MagicShotWalk, False when there is none
+        self._walks = False  # whether `magic_walk` draws the blocks, set with it
         self._wide = None  # whether it has lanes, None until calls have paid for them
         self._wide_work = 0.0  # the fault candidates of the calls so far that lanes would have drawn
         self._free_shots = None  # that of masked draws from a large model without axes at q = 2, False when there is none
@@ -5005,8 +5012,15 @@ class MagicSampler:
         # What a plan saves in us per draw and per shot, what it would have saved so far, and the most shots of a call
         # that it draws.
         few = self._axis_free and len(self._arrays.bins[1]) <= _LANE_BINS
-        self._lane_terms = _LANE_DRAW, 0.0 if few else _LANE_SHOT[0] + _LANE_SHOT[1] * self._arrays.cost
+        self._lane_terms = _LANE_DRAW[few], 0.0 if few else _LANE_SHOT[0] + _LANE_SHOT[1] * self._arrays.cost
         self._lane_saved = 0.0
+        # The least that a plan costs. The mechanisms have the fewest entries when each has as many generators.
+        self._lane_least, n_mech = _LANE_BUILD[0], model.num_mechanisms
+        if self._dimension != 2 or _backend.native_isa() not in ("avx2", "avx512"):
+            self._lane_least = 0.0      # the first call finds that there is none
+        elif n_mech:
+            entries = n_mech * 2.0 ** min(model.num_rows / n_mech, 20.0)
+            self._lane_least += entries * (_LANE_BUILD[1] + _LANE_BUILD[2] * len(self._arrays.axes[3]))
         self._lane_most = _LANE_FREE_SHOTS if few else math.inf
         # (block, fired lists of the whole block) for the block of `_rest`, when a call with return_fired drew it.
         self._rest_fired = None
@@ -5167,7 +5181,7 @@ class MagicSampler:
             raise ValueError(f"cannot draw {shots} shots")
         plain = not (return_fired or counts or threads is not None or bit_packed or return_coins or append_observables)
         if plain and postselect is None:
-            return self._draw(shots, False, None)
+            return self._or_go_back(self._draw_rows, shots, False, None, False)     # `_draw`, without its frame
         return self._or_go_back(self._sample, shots, postselect, return_fired, counts, threads, bit_packed, return_coins,
                                 append_observables, plain)
 
@@ -5187,7 +5201,7 @@ class MagicSampler:
         fired = return_fired or return_coins or early_needed
         a = self._arrays
         packed = (bit_packed and not fired and mask is None and not append_observables and shots >= _SAMPLE_CHUNK
-                  and (self._wide_walk(shots, True) if _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is None
+                  and (self._wide_walk(shots, True, threads) if _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is None
                        # With `threads` only the plan writes packed rows. Once made it stays.
                        else threads is None or self._has_mechanisms and self._lane_plan(shots) is not None))
         kept = None if fired or mask is None else self._draw_kept(shots, mask, threads)
@@ -5383,12 +5397,21 @@ class MagicSampler:
         from ._magic_sample import (coin_rows, coins_of, draw, draw_lanes, draw_walk, fired_lists, join_coins, no_coins,
                                     team_size)
         rows = np.zeros
-        plan = self._lane_plan(shots) if shots and not fired and self._has_mechanisms else None
+        plan = None
+        if not fired and self._has_mechanisms and shots:
+            saves = self._lane_saves(shots) if self._lanes is None and shots <= self._lane_most else 0.0
+            # Most first calls end here, without the count of the entries. Packed rows have a plan already, or need none.
+            if self._lanes is not None or packed or self._lane_saved + saves >= self._lane_least:
+                plan = self._lane_plan(shots)
+            if self._lanes is None:
+                self._lane_saved += saves
         if plan is not None:
+            if self._lane_item and not packed:      # when this call has made it
+                made = self._lane_call(shots, threads)
+                if made is not None:
+                    return made
             # The plan clears the rows of its blocks, and the others are written whole.
             from ._backend import output_empty as rows
-        elif self._lanes is None and 0 < shots <= self._lane_most and not fired:
-            self._lane_saved += self._lane_saves(shots)
         if plan is None and not fired and (self._draws_in_pieces(shots, threads) or self._shot_walk() is not None):
             from ._backend import output_empty as rows
         # A small call draws the block of its last rows together with its whole blocks, in rows past the end.
@@ -5407,9 +5430,9 @@ class MagicSampler:
                 return det, obs, _no_fired(shots), no_coins(shots)
             return det, obs
         walk = None if fired else self._shot_walk()
-        wide = walk is not None and self._wide_walk(shots, packed)
+        wide = walk is not None and self._wide_walk(shots, packed, threads)
         if walk is not None and self._wide is None:
-            self._wide_work += self._wide_candidates(shots)
+            self._wide_work += self._wide_candidates(shots, packed)
         if fired:
             walk_arrays, layout = self._fired_arrays()
         a = self._arrays
@@ -5431,12 +5454,13 @@ class MagicSampler:
             if fired:
                 block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
                 return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
-            native = not self._axis_free and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None
+            native = self._walks
             if threads is None or native:
                 bits = self._num_detectors if bit_packed else None
-                # The time of `magic_walk` on the circuits of the grid is within a third of this.
-                ns = 10.0 * self._draw_cost() + 3.0 * a.cost
-                team = team_size(-(-len(rows_det) // _SAMPLE_CHUNK), ns, threads) if native else 1
+                team = 1
+                if native and len(rows_det) > _SAMPLE_CHUNK:
+                    # The time of `magic_walk` on the circuits of the grid is within a third of this.
+                    team = team_size(-(-len(rows_det) // _SAMPLE_CHUNK), 10.0 * self._draw_cost() + 3.0 * a.cost, threads)
                 if self._draws_in_pieces(shots, threads):
                     return self._draw_in_pieces(first, rows_det, rows_obs, bits, team), None
                 if self._axis_free:
@@ -5546,8 +5570,10 @@ class MagicSampler:
         a = self._arrays
         if self._dimension != 2:
             return a.cost
-        bin_ptr, bin_pmax = a.bins[:2]
-        return 8.0 * (float(np.dot(bin_pmax, np.diff(bin_ptr))) + len(a.bins[5]))
+        if self._drawn is None or self._drawn[0] is not a:
+            ends, most = a.bins[0].tolist(), a.bins[1].tolist()
+            self._drawn = a, 8.0 * (sum(p * (hi - lo) for p, lo, hi in zip(most, ends, ends[1:])) + len(a.bins[5]))
+        return self._drawn[1]
 
     def _draw_in_pieces(self, first: int, det, obs, bits, team: int = 1) -> int:
         """
@@ -5570,7 +5596,12 @@ class MagicSampler:
 
     def _lane_costs(self) -> tuple:
         """The estimates (time to make the plan, saved per draw, saved per shot) in us, from counts of the model."""
-        entries = int((1 << np.minimum(np.diff(self._generator_ptr), 20)).sum())
+        ptr = self._generator_ptr
+        if len(ptr) <= 64:
+            ptr = ptr.tolist()
+            entries = sum(1 << min(b - a, 20) for a, b in zip(ptr, ptr[1:]))
+        else:
+            entries = int((1 << np.minimum(np.diff(ptr), 20)).sum())
         once, entry, turn = _LANE_BUILD
         return once + entries * (entry + turn * len(self._arrays.axes[3])), *self._lane_terms
 
@@ -5595,16 +5626,15 @@ class MagicSampler:
             if self._dimension != 2 or native_isa() not in ("avx2", "avx512"):
                 self._lanes = False
                 return None
-            # A mechanism has two entries or more, so most first calls end without the count of the entries.
             saved = self._lane_saved + self._lane_saves(shots)
-            if saved < _LANE_BUILD[0] + 2 * _LANE_BUILD[1] * self._model.num_mechanisms or saved < self._lane_costs()[0]:
+            if saved < self._lane_least or saved < self._lane_costs()[0]:
                 return None
             # `magic_walk` stays faster for a small model with one or two bins and more than one candidate per shot.
-            bin_ptr, bin_pmax = self._arrays.bins[:2]
-            fits = (len(bin_pmax) > 2 or self._model.num_mechanisms > 64
-                    or float(np.dot(bin_pmax, np.diff(bin_ptr))) <= 1)
+            work = self._draw_cost()
+            fits = (len(self._arrays.bins[1]) > 2 or self._model.num_mechanisms > 64
+                    or work / 8.0 - len(self._arrays.bins[5]) <= 1)
             plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None
-            self._lane_ns = 10.0 * self._draw_cost()
+            self._lane_ns = 10.0 * work
             self._lane_item = {np.dtype(np.uint8): 1, np.dtype(np.int64): 8}.get(np.dtype(self._dtype), 0)
             if not self._num_detectors:
                 self._lane_item = 0
@@ -5621,37 +5651,49 @@ class MagicSampler:
         if self._shots is None:
             from ._magic_sample import shot_walk
             a = self._arrays
-            takes = self._has_mechanisms and (self._dimension > 2 or not self._axis_free and _native_magic_walk(
-                a.axes, a.walk[0], a.walk[1], a.walk[4]) is None)
+            self._walks = (self._dimension == 2 and not self._axis_free
+                           and _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is not None)
+            takes = self._has_mechanisms and not self._walks and (self._dimension > 2 or not self._axis_free)
             self._shots = (shot_walk(a, self._num_detectors) if takes else None) or False
         return self._shots or None
 
-    def _wide_candidates(self, shots: int) -> float:
+    def _wide_candidates(self, shots: int, packed: bool = True) -> float:
         """
         The fault candidates of a call that `_wide_walk` draws in lanes, 0 for a shorter call.
 
-        The first blocks do not count. With so few the lanes save nothing.
+        The first blocks do not count. With so few the lanes save nothing. Nor do they with few faults in wide rows
+        (`_WIDE_BYTES`), unless the rows are `packed`.
         """
         if shots < (_WIDE_BLOCKS + 1) * _SAMPLE_CHUNK:
             return 0.0
-        return (shots - (_WIDE_BLOCKS - 1) * _SAMPLE_CHUNK) * self._draw_cost() / 8.0
+        each = self._draw_cost() / 8.0
+        if not packed and self._dtype.itemsize * (self._num_detectors + self._num_observables) > _WIDE_BYTES * each:
+            return 0.0
+        return (shots - (_WIDE_BLOCKS - 1) * _SAMPLE_CHUNK) * each
 
-    def _wide_walk(self, shots: int, packed: bool) -> bool:
+    def _wide_walk(self, shots: int, packed: bool, threads) -> bool:
         """
         Whether the `_shot_walk` draws a call of so many `shots` in lanes, several blocks at a time.
 
         Its tables are made once the calls so far and this one have enough candidates to pay for them. No row
         depends on it.
         """
-        work = self._wide_candidates(shots)
+        work = self._wide_candidates(shots, packed)
         if self._wide is None and work and self._wide_work + work >= _WIDE_BUILD[packed] * self._model.num_mechanisms:
             walk, a = self._shot_walk(), self._arrays
-            self._wide = False
-            if walk is not None and walk.lanes_pay():
+            pays = walk is not None and walk.lanes_pay()
+            if pays:
                 bin_ptr, _, _, info, _, always_off = a.bins
                 plan = _native_walk_plan(_backend._native(), info, a.walk[0], a.walk[4], always_off, bin_ptr, 2, False)
-                self._wide = plan is not None and walk.widen(plan, a.bins)
-        return bool(self._wide and work)
+                pays = plan is not None and walk.widen(plan, a.bins)
+            self._wide = pays       # only now, so a call that raised above leaves the question open
+        if not (self._wide and work):
+            return False
+        # Packed rows of a short call on several threads. `draw_walk` leaves the lanes for dense ones.
+        from ._magic_sample import _LANE_TASK, _LANE_WORK, thread_count
+        blocks, cost = shots // _SAMPLE_CHUNK, self._draw_cost()
+        return not (packed and cost > _WIDE_FAULTS and shots * cost > _LANE_WORK
+                    and blocks < _LANE_TASK[2] * (thread_count() if threads is None else threads))
 
     def _free_walk(self, shots: int):
         """
