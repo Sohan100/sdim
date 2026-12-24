@@ -150,7 +150,7 @@ class MatchSlider {
         bool low, high;          // whether it keeps away from the detectors that do not repeat
         bool meets;
         bool past;               // whether a dual got as far as `solve` lets it
-        bool odd;                // whether an event is still without a partner
+        bool open;               // whether an event may still be without a partner
         bool reaches;            // whether one of its events has a path to the boundary (`solve`)
         int32_t count;
         std::vector<int32_t> events;
@@ -251,8 +251,9 @@ class MatchSlider {
             part.low = part.low && !part.past && clear_below(level, offset, node_[i], 2 * dual);
             part.high = part.high && !part.past && clear_above(level, offset, node_[i], 2 * dual);
         }
-        // A part with a boundary is not done either when a dual of it stopped at the radius.
-        for (Part& part : parts_) part.odd = part.reaches ? part.past : part.count % 2 == 1;
+        // A dual that stopped at the radius may leave two events of a part without a partner, so an even number
+        // of them does not mean that the part is done.
+        for (Part& part : parts_) part.open = part.past || (!part.reaches && part.count % 2 == 1);
         return kDone;
     }
 
@@ -363,7 +364,7 @@ class MatchSlider {
 
     // Solves group_ together with every record that it meets, and keeps the parts. An odd part without a path to
     // a boundary has its partner elsewhere, and its duals would grow until they reach the ends of the graph. So
-    // the duals of such events stop at a radius. If a part is odd then, it takes in what is near, and only if
+    // the duals of such events stop at a radius. If a part is open then, it takes in what is near, and only if
     // that is nothing the radius grows. `late(det)` says whether a part that starts at a detector may wait for
     // the next window.
     template <class L>
@@ -377,7 +378,7 @@ class MatchSlider {
             const int64_t first = det_[group_.front()], last = det_[group_.back()];
             int32_t at = from;
             int64_t offset = 0;
-            bool odd = false;
+            bool open = false;
             for (;; ++at) {
                 if (at == static_cast<int32_t>(levels_.size())) return kLongerGraph;
                 const MatchLevel& level = levels_[at];
@@ -386,25 +387,25 @@ class MatchSlider {
                 const Status status = solve(at, offset, radius);
                 if (status != kDone) return status;
                 bool inside = true;
-                odd = false;
+                open = false;
                 for (const Part& part : parts_) {
                     if (part.past && part.reaches && radius == kFarthest) return kListsEnd;
                     inside = inside && (part.past || (part.low && part.high));
-                    odd = odd || part.odd;
+                    open = open || part.open;
                 }
                 if (inside) break;
             }
             if (take_back(at, offset)) continue;
-            if (!odd) {
+            if (!open) {
                 for (const Part& part : parts_) keep(part, at, offset);
                 return kDone;
             }
             if (gather(first, last, span(2 * radius))) continue;
-            // An odd part that starts late waits for events that have not been read.
+            // An open part that starts late waits for events that have not been read.
             std::vector<int32_t> left;
             bool waits = false;
             for (const Part& part : parts_) {
-                const bool goes = defers && read_ < static_cast<int32_t>(det_.size()) && part.odd &&
+                const bool goes = defers && read_ < static_cast<int32_t>(det_.size()) && part.open &&
                                   late(det_[group_[part.events.front()]]);
                 for (const int32_t i : part.events) (goes ? wait_ : left).push_back(group_[i]);
                 waits = waits || goes;
@@ -427,6 +428,9 @@ class MatchSlider {
                 radius = first_radius();
                 continue;
             }
+            // An even part has its partners inside, but further apart than the lists reach.
+            for (const Part& part : parts_)
+                if (part.past && part.count % 2 == 0) return kListsEnd;
             // Only an end of the model may join the event to its partner, so a longer graph can help.
             if (levels_[at].passes == F.passes) return kAlone;
             radius = first_radius();

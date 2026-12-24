@@ -1199,10 +1199,13 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Shepherd's matching and union-find decoders count an entry of a boolean array as true whatever nonzero byte it holds,
   as views of other arrays can. The union-find decoder, and the matching decoder once it had its tables, read such a byte
   as an integer mod q, so 2 counted as 0 at q = 2. Integer arrays count mod q as before.
-- `pymatching` and `pymatching_keppens` no longer hang on very long graphs, such as a toric code memory
-  with d = 4 and more than about 95 rounds. PyMatching's 32-bit times could run over there. A shot that
-  would pass this limit is now matched on rounded weights, so the decoder may choose another correction of
-  nearly the same weight. All other shots keep their predictions.
+- `pymatching` and `pymatching_keppens` could run forever on some shots of long codes without a boundary,
+  such as a toric code memory with d = 4 and more than about 95 rounds. Version 2.0.2 does this too. Now they
+  always return. PyMatching's 32-bit times could run over on such a shot, so it is matched on rounded weights.
+  All other shots keep their predictions. A few shots past the limit did return before, and in our tests
+  they kept their predictions as well.
+- `pymatching` and `pymatching_keppens` could give wrong predictions after memory ran out in one of their calls.
+  They make PyMatching's graph again now.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the

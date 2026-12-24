@@ -20,6 +20,7 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
 
 from shepherd.decoder import Decoder  # noqa: E402
 from shepherd.decoders import _folded  # noqa: E402
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching  # noqa: E402
 from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind, NotFolded, TooLong  # noqa: E402
 from shepherd.decoders._jit import sdim_native  # noqa: E402
 
@@ -330,6 +331,77 @@ def test_a_second_loop_of_constant_length(name, fixed_first):
     assert np.array_equal(short.decode_shots(det), flat.decode_shots(det))
 
 
+def ring(checks, q, seed=None):
+    """`checks` detectors a pass in a ring, without a boundary. Slightly different weights with a `seed`."""
+    p = np.full((2, checks), 0.01)
+    if seed is not None:
+        p *= 1 + 1e-3 * np.random.default_rng(seed).random(p.shape)
+
+    def model(k):
+        n, lines = k * checks, []
+        for t in range(k):
+            lines += [(p[0, x], {t * checks + x: 1, t * checks + (x + 1) % checks: q - 1, **({} if x else {n: 1})})
+                      for x in range(checks)]
+            if t + 1 < k:
+                lines += [(p[1, x], {t * checks + x: 1, (t + 1) * checks + x: q - 1}) for x in range(checks)]
+        return DetectorErrorModel(q, n, 1, [ErrorMechanism(x, [line]) for x, line in lines])
+    return model
+
+
+def test_an_even_part_with_two_events_left_over():
+    """Four events, one in the middle of the others. The way round the ring is part of the best matching."""
+    det = np.zeros((1, 60 * 25), dtype=np.int64)
+    det[0, [33 * 25 + 16, 41 * 25 + 8, 41 * 25 + 16, 41 * 25 + 24]] = 1
+    flat = Decoder.create("pymatching").compile_decoder_for_dem(ring(25, 2)(60))
+    assert flat.decode_shots(det).tolist() == make(ring(25, 2), 60, length=30).decode_shots(det).tolist() == [[1]]
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("checks", (14, 25))
+def test_events_around_one_in_the_middle(checks, q):
+    model, rng, rows = ring(checks, q, 5), np.random.default_rng(checks + q), []
+    while len(rows) < 1500:
+        t, x, steps = rng.integers(15, 45), rng.integers(checks), rng.integers(3, 15)
+        det = np.zeros((60, checks), dtype=np.int64)
+        det[t, x] = 1
+        for i in range(rng.choice([3, 5])):
+            a = rng.choice([0, steps, rng.integers(steps + 1)])
+            det[t + a * rng.choice([-1, 1]), (x + (steps - a) * rng.choice([-1, 1])) % checks] = 1 if i % 2 else q - 1
+        rows.append(det.ravel())
+    flat = Decoder.create("pymatching").compile_decoder_for_dem(model(60))
+    assert np.array_equal(make(model, 60, length=30).decode_shots(np.array(rows)), flat.decode_shots(np.array(rows)))
+
+
+@pytest.mark.parametrize("checks", (14, 24, 40))
+def test_clusters_with_a_loose_bound_get_the_least_weight(checks):
+    """The bound of the kernel allows more than PyMatching's times hold, but the matchings are far shorter."""
+    model, rng = ring(checks, 3, 5), np.random.default_rng(checks)
+    rows = np.zeros((300, 60, checks), dtype=np.int64)
+    for row in rows:
+        row[rng.integers(16, 44, 10), rng.integers(0, checks, 10)] = rng.integers(1, 3, 10)
+    rows = rows.reshape(300, -1)
+    rows = rows[np.count_nonzero(rows, axis=1) % 2 == 0]
+    short, flat = make(model, 60, length=40), Decoder.create("pymatching").compile_decoder_for_dem(model(60))
+    name = {(min(a, b), max(a, b)): i for i, (a, b) in enumerate(zip(flat.edge_u.tolist(), flat.edge_v.tolist()))}
+
+    def weight(pairs, shift=0):
+        return sum(flat.edge_weight[name[min(a, b) + shift, max(a, b) + shift]] for a, b in np.asarray(pairs).tolist())
+    ptr, det, val = short._fired(rows)
+    found, heavies = np.zeros(len(rows)), 0
+    _, whole, _, parts, _ = short._parts(ptr, det, val, True)
+    for compiled, heavy, shot, offset, at, events, _ in parts:
+        own = matching._edges_call(compiled._matching)
+        guard = compiled._guard()
+        heavies += heavy * len(shot)
+        for i, row in enumerate(shot):
+            these = events[at[i]:at[i + 1]]
+            pairs = guard.decode(these, own) if heavy and guard else own(these)
+            found[row] += weight(pairs, offset[i] * checks)
+    assert heavies and not whole.size and not short._twins
+    best = [weight(matching._edges_call(flat._matching)(det[ptr[i]:ptr[i + 1]])) for i in range(len(rows))]
+    assert np.allclose(found, best, rtol=1e-9)
+
+
 def test_the_passes_are_integers():
     model = lambda k: grid(k, 4, 0.02)
     for passes, short, length in ((200.5, 12, 40), (200.0, 12, 40), (200, 12.0, 40), (200, 12, 40.5), ("200", 12, 40)):
@@ -366,18 +438,18 @@ from test_folded_limits import grid, make
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from shepherd.decoder import Decoder
 
-folded, q, all_later = sys.argv[2] == "folded", int(sys.argv[3]), int(sys.argv[4])
+kind, q, all_later = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 new = ctypes.PyDLL(os.environ["LD_PRELOAD"])
 new.arm.argtypes, new.disarm.restype = (ctypes.c_long, ctypes.c_int), ctypes.c_long
 model = lambda k: DetectorErrorModel(q, 4 * k, 1, [ErrorMechanism(m.probability, m.generators) for m in
                                                   grid(k, 4, 0.02).mechanisms])
 det = model(60).compile_sampler(1).sample(30)[0]
-if not folded:
+if kind == "pymatching":
     # PyMatching gets every shot of the small calls too.
     from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
     CompiledMatchingDecoder._few_local = lambda self: None
-make_one = lambda: (make(model, 60, length=30) if folded else
-                    Decoder.create("pymatching").compile_decoder_for_dem(model(60)))
+make_one = lambda: (make(model, 60, length=30) if kind == "folded" else
+                    Decoder.create(kind).compile_decoder_for_dem(model(60)))
 want = make_one().decode_shots(det)
 failed = at = 0
 decoder = make_one()
@@ -403,7 +475,7 @@ print(failed)
 @pytest.mark.skipif(sys.platform != "linux" or shutil.which("g++") is None, reason="needs LD_PRELOAD and g++")
 @pytest.mark.parametrize("all_later", (0, 1))
 @pytest.mark.parametrize("q", (2, 3))
-@pytest.mark.parametrize("kind", ("flat", "folded"))
+@pytest.mark.parametrize("kind", ("pymatching", "pymatching_keppens", "folded"))
 def test_later_shots_after_pymatching_ran_out_of_memory(kind, q, all_later, tmp_path):
     """PyMatching's graph gives wrong matchings after a request of it failed, so the decoder makes a new one."""
     from test_one_pass_edges import _FAILING_NEW
