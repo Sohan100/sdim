@@ -1024,9 +1024,15 @@ bool join_circuits(nb::handle a, nb::handle b, std::int64_t made, nb::handle sha
     // The width first, as more than the calls need is no harm to what runs in between.  Setting a key that a dict has
     // needs no memory.
     const bool wider = numbers[0][1] < numbers[1][1];
+    PyObject* const slot = store_slot(x, store_slots.version);
+    if (slot == nullptr) return false;
+    const nb::object seen = nb::borrow(slot);
     if (wider && PyDict_SetItem(a.ptr(), names[1], held[1][1].ptr()) < 0) throw nb::python_error();
+    // Not if a signal handler has changed x in between, as with the same join, which needs the width.
     const auto back = [&] {
-        if (wider && PyDict_GetItem(a.ptr(), names[1]) == held[1][1].ptr()) PyDict_SetItem(a.ptr(), names[1], held[0][1].ptr());
+        if (wider && store_slot(x, store_slots.version) == seen.ptr()
+            && PyDict_GetItem(a.ptr(), names[1]) == held[1][1].ptr())
+            PyDict_SetItem(a.ptr(), names[1], held[0][1].ptr());
     };
     try {
         if (store_again(held[0][2], held[1][2], made)) return true;
