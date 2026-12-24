@@ -2014,12 +2014,26 @@ std::optional<Store> read_circuit_core(const HeldCore& held, int64_t n_qudits, i
                  std::move(sources), std::move(rows), sums[0].count, sums[1].count, std::move(labels[0]), std::move(labels[1])};
 }
 
+constexpr Py_ssize_t kReadStores = 2000;
+
 // The store of `blocks` as read_store takes them, or of a Circuit, from the circuit object that it keeps when that can hold it.
 std::optional<Store> read_circuit(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                                   Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
                                   nb::handle expand, nb::tuple names) {
     nb::object gates = nb::borrow(blocks);
     if (nb::hasattr(blocks, "num_qudits")) {
+        // The first object of a process loads modules for .35 ms.  It saves about .2 us for each call of a circuit, so the calls of
+        // the first circuits are read from their stores until they add up to that.  All of this holds the GIL.
+        static Py_ssize_t read = 0;
+        bool store = read < kReadStores && !nb::cast<nb::dict>(nb::module_::import_("sys").attr("modules")).contains("sdim._circuit_core");
+        if (store) {
+            gates = nb::module_::import_("sdim.magic").attr("_store_gates")(blocks);
+            if (gates.is_none()) return {};
+            const nb::object calls = nb::isinstance<nb::tuple>(gates) ? nb::object(gates[0]) : gates;   // a list, or the store
+            read += static_cast<Py_ssize_t>(nb::len(calls));
+            store = read < kReadStores;
+        }
+        if (store) return read_store(gates, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows, expand, names);
         if (const HeldCore held = held_core(blocks); held.core) {
             std::optional<Store> made = read_circuit_core(held, n_qudits, d, resolve, n1_id, den1, den2, den4, class_rows, expand, names);
             if (made) return made;
