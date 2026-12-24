@@ -8,6 +8,7 @@ import pytest
 
 from sdim import Circuit, _backend, _symbol_run
 from sdim._symbol_run import SymbolRun, one_shot
+from sdim.circuit import _OperationStore
 from tests.test_symbol_run import random_circuit
 
 pytestmark = pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
@@ -110,7 +111,13 @@ def test_a_shared_instruction_that_changes():
     one = Circuit(2, 3)
     one.add_gate("X", 0)
     one.add_gate("M", [0, 1])
-    whole = one + one
+    # Calls of its own make it a store, which a join with += keeps and which shares the instructions of `one`.
+    whole = Circuit(2, 3)
+    for _ in range(40):
+        whole.add_gate("I", 0)
+    whole += one
+    whole += one
+    assert type(whole.__dict__["operations"]) is _OperationStore
     for _ in range(6):
         assert one_shot(whole, 3)[0].tolist() == [1, 0, 2, 0]
     assert forms(whole) is not None
