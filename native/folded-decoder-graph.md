@@ -221,11 +221,14 @@ Our kernel knows both, and we check them before every call of PyMatching:
 
 - Up to 64 edges a part keeps its full weights. Our kernel reaches as far, so the prediction is that of the flat graph there.
 - At q = 2 our kernel already has a matching of least weight for a heavier part. We take its observables.
-- Everything else gets weights rounded to whole numbers up to 2^18, which PyMatching does not scale. That is enough
-  for 4,095 edges. For longer ways we round to 2^14 and to 2^10, and no weight below 1. Beyond that there is an error.
-  We round only on graphs where the bound of the [guard](#very-long-flat-graphs) allows a shot past the limit.
+- Everything else goes through the [guard](#very-long-flat-graphs) of the short graph. It finds out whether PyMatching would
+  pass the limit with this part. If not, the part keeps its full weights too, however large our bound was. If so, the
+  weights are divided by the smallest power of two for which no shot on this graph can pass it.
+- A part can be too far apart even for the distances of our kernel. Then all weights are rounded to whole numbers up to
+  2^18, 2^14 or 2^10, and no weight below 1. That is enough for 4,095 edges at 2^18. Beyond the last there is an error.
 
-Two matchings that differ by about one part in a million can swap on rounded weights.
+PyMatching itself scales the largest weight to 2^24 - 1 and rounds, so an edge is wrong by at most 3 parts in 10^8 of it.
+Each halving of the weights doubles this. On rounded weights two matchings of nearly the same weight can swap.
 
 A test has events up to 29,000 edges from the only boundary, at q = 2 and 3. With `as_whole` a tie goes to the flat
 graph, after the same check.
@@ -321,8 +324,10 @@ passes that do not repeat, or ends at an end of the model.
 We looked for heavier matchings with a search that places 2 to 10 events 3 to 14 steps apart. It covers rings of 4 to 31
 checks, toric codes, and open strips and sheets with and without a boundary, at q = 2 and 3. An exact solver gave the
 least weight of each shot. On 2,054,100 shots, 323,746 of them with an event that gets past the first radius,
-no matching with full weights was heavier. 345 with rounded weights were, by at most 1.2 parts in a million. Most of these
-get full weights now. In a second run 4 of 413,700 shots were heavier.
+no matching with full weights was heavier. 345 with rounded weights were, by at most 1.2 parts in a million. That was when every
+part with a large bound got weights up to 2^18. Since the guard decides about these parts, 327,000 further shots had
+no heavier matching, and none of them needed rounded weights. At q = 3, 15 of 242,000 shots on rings of 14 to 40 checks
+had another prediction than on the flat graph before that. Now it is 0 of 328,800, which include the same shots.
 
 On 2,800,000 random shots of 40 to 160 passes, on graphs without a boundary at q = 2, both decoders gave the
 predictions of the flat graph.
