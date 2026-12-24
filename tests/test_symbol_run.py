@@ -831,3 +831,12 @@ def test_random_rounds_are_not_left_out(q, reset):
     for seed in range(40):
         assert left_out(c, seed) == 0
         assert_same_shot(c, seed)
+
+
+@pytest.mark.parametrize("call", ["one_shot(c, 1)", "SymbolRun(c).sample(1, 1)"])
+def test_a_circuit_without_gates_in_a_new_process(call):
+    """Nothing has added a gate yet in that process, which is when the extension learns how a circuit is stored."""
+    code = ("from sdim import Circuit\nfrom sdim._symbol_run import SymbolRun, one_shot\n"
+            f"for q in (2, 3):\n    c = Circuit(2, q)\n    print({call}.shape)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout == "(1, 0)\n(1, 0)\n", done.stderr
