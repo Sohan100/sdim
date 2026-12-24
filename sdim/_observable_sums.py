@@ -15,18 +15,18 @@ that does not know of the indices raises an error and never gives a column per l
 """
 from __future__ import annotations
 
-import re
 from bisect import bisect_left
 
 from . import _ancilla
 from . import circuit as _circuit
 from .gatedata import ObservablePartsError
+from .pauli_channel import _LazyPattern
 
 _M, _M_X, _OBSERVABLE, _TICK = 14, 15, 20, 21
-_LOOKBACK = re.compile(r"\brec\s*\[\s*-\s*(\d+)\s*\]")
+_LOOKBACK = _LazyPattern(globals(), "_LOOKBACK", r"\brec\s*\[\s*-\s*(\d+)\s*\]")
 _TERM = r"(?:([0-9]+)\*)?rec\[-([1-9][0-9]*)\]"
-_SUM = re.compile(rf"{_TERM}(?: \+ {_TERM})*")
-_ONE_TERM = re.compile(_TERM)
+_SUM = _LazyPattern(globals(), "_SUM", rf"{_TERM}(?: \+ {_TERM})*")
+_ONE_TERM = _LazyPattern(globals(), "_ONE_TERM", _TERM)
 
 
 # Which lines have an index.
