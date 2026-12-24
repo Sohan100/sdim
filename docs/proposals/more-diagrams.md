@@ -70,11 +70,12 @@ The same graph in a page.
 open("graph.html", "w").write(matchgraph_3d_html(circuit))
 ```
 
-## `sdim.stepper_html(circuit, coordinates=None, *, noise=True) -> str`
+## `sdim.stepper_html(circuit, coordinates=None, *, noise=True, detector_coordinates=None) -> str`
 
 A page that walks through a Clifford circuit layer by layer. The reader puts X^a Z^b on a qudit
 and sees it go through the gates, with the records, detectors and observables that it shifts. It
-is not an editor. The circuit cannot be changed in it.
+is not an editor. The circuit cannot be changed in it. Given the coordinates of the qudits and of
+the detectors, it rings the detectors that the errors shift at their places.
 
 ```python
 open("steps.html", "w").write(stepper_html(circuit))

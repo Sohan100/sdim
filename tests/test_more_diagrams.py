@@ -150,7 +150,7 @@ def test_matchgraph_3d():
     circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
     model = check_gltf(diagram_3d.matchgraph_3d_gltf(circuit))
     names = [node["name"] for node in model["nodes"]]
-    assert "D0" in names and "D1" in names and any(name.startswith("D1:") and "L0:" in name for name in names)
+    assert "D0" in names and "D1" in names and any(name.startswith("boundary D1:") and "L0:" in name for name in names)
     assert "Matching graph" in diagram_3d.matchgraph_3d_html(circuit, [(0, 0, 0), (1, 0, 1)])
 
 
@@ -160,6 +160,24 @@ def test_an_empty_circuit():
     json.loads(diagram_3d.timeline_3d_gltf(circuit))
     assert json.loads(diagram_3d.matchgraph_3d_gltf(circuit)) == {"asset": {"version": "2.0", "generator": "sdim"}}
     stepper.stepper_html(circuit)
+
+
+def test_the_3d_page_explains_itself():
+    circuit, info = surface_code()
+    graph = diagram_3d.matchgraph_3d_html(circuit, info.detector_coords)
+    assert "edge that flips an observable" in graph and "D0 at (0, 4, 0)" in graph and "boundary D" in graph
+    timeline = diagram_3d.timeline_3d_html(circuit, info.qubit_coords, noise=False)
+    assert "measurement</span>" in timeline and "noise</span>" not in timeline
+
+
+def test_the_stepper_places_detectors():
+    circuit, info = surface_code()
+    data = stepper._data(circuit, info.qubit_coords, True, info.detector_coords)
+    assert len(data["marks"]) == data["detectors"] == 24
+    # The first detector is at (0, 4), where one of the qudits is.
+    assert data["marks"][0] in data["at"]
+    assert stepper._data(circuit, None, True, info.detector_coords)["marks"] == [None] * 24
+    assert stepper._data(circuit, info.qubit_coords, True)["marks"] == [None] * 24
 
 
 def pages(circuit):

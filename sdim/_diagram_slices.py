@@ -160,22 +160,30 @@ def _positions(num_qudits: int, coordinates, used: set) -> list:
     if not coordinates:
         side = math.isqrt(num_qudits - 1) + 1 if num_qudits else 0
         return [(float(i % side), float(i // side)) for i in range(num_qudits)]
-    given = coordinates if hasattr(coordinates, "get") else dict(enumerate(coordinates))
-    points = {}
-    for qudit in range(num_qudits):
-        c = given.get(qudit)
-        if c is not None and len(c):
-            points[qudit] = (float(c[0]), float(c[1]) if len(c) > 1 else 0.0)
-    nearest = _nearest(sorted(set(points.values())))
-    low = min((p[0] for p in points.values()), default=0.0)
+    points, low, top, nearest = _frame(num_qudits, coordinates)
     bottom = max((p[1] for p in points.values()), default=0.0)
     others = [qudit for qudit in range(num_qudits) if qudit not in points and qudit in used]
     for i, qudit in enumerate(others):
         points[qudit] = (low + i * nearest, bottom + 2 * nearest)
-    low = min((p[0] for p in points.values()), default=0.0)
-    top = min((p[1] for p in points.values()), default=0.0)
     return [((points[i][0] - low) / nearest, (points[i][1] - top) / nearest) if i in points else None
             for i in range(num_qudits)]
+
+
+def _frame(num_qudits: int, coordinates) -> tuple:
+    """
+    (points, low, top, nearest): the (x, y) of each qudit that has coordinates, the smallest x and y
+    and the distance that becomes one.  `_positions` puts (x, y) at ((x - low) / nearest,
+    (y - top) / nearest).
+    """
+    given = coordinates if hasattr(coordinates, "get") else dict(enumerate(coordinates))
+    points = {qudit: _xy(c) for qudit in range(num_qudits) if (c := given.get(qudit)) is not None and len(c)}
+    low = min((p[0] for p in points.values()), default=0.0)
+    top = min((p[1] for p in points.values()), default=0.0)
+    return points, low, top, _nearest(sorted(set(points.values())))
+
+
+def _xy(c) -> tuple:
+    return float(c[0]), float(c[1]) if len(c) > 1 else 0.0
 
 
 def _used(layers: list) -> set:
@@ -295,9 +303,10 @@ def _page(title: str, body: str, style: str = "") -> str:
 
 def timeslice_html(circuit: Circuit, coordinates=None, *, ticks=None, noise: bool = True) -> str:
     """
-    `timeslice_svg` in an HTML page that scrolls.  The arguments are the same.
+    `timeslice_svg` in an HTML page that scrolls, no wider than the window.  The arguments are the same.
 
     Returns:
         str: The HTML text.  It loads nothing from the network.
     """
-    return _page("Time slices", timeslice_svg(circuit, coordinates, ticks=ticks, noise=noise))
+    return _page("Time slices", timeslice_svg(circuit, coordinates, ticks=ticks, noise=noise),
+                 "svg{max-width:100%;height:auto}")

@@ -10,7 +10,7 @@ nothing, with the layers of sdim._diagram_slices.
 from __future__ import annotations
 
 from ._diagram_3d import _json
-from ._diagram_slices import _FAMILIES, _layers, _page, _positions, _used
+from ._diagram_slices import _FAMILIES, _frame, _layers, _page, _positions, _used, _xy
 from ._regions import _record_terms
 from .circuit import Circuit
 from .gatedata import feedback_label, parse_pauli_product
@@ -18,7 +18,24 @@ from .gatedata import feedback_label, parse_pauli_product
 _NOT_CLIFFORD = ("T", "T_INV", "CS", "CS_INV", "CCZ", "CH", "TPP", "TPP_INV")
 
 
-def _data(circuit: Circuit, coordinates, noise: bool) -> dict:
+def _marks(circuit: Circuit, coordinates, detector_coordinates, count: int) -> list:
+    """Where each detector is drawn among the qudits, None where that is not known."""
+    if not coordinates or detector_coordinates is None:
+        return [None] * count
+    _, low, top, nearest = _frame(circuit.num_qudits, coordinates)
+    given = detector_coordinates if hasattr(detector_coordinates, "get") else dict(enumerate(detector_coordinates))
+    made = []
+    for index in range(count):
+        c = given.get(index)
+        if c is None or not len(c):
+            made.append(None)
+            continue
+        x, y = _xy(c)
+        made.append(((x - low) / nearest, (y - top) / nearest))
+    return made
+
+
+def _data(circuit: Circuit, coordinates, noise: bool, detector_coordinates=None) -> dict:
     q = circuit.dimension
     operations = circuit.operations
     records, total = {}, 0
@@ -63,7 +80,7 @@ def _data(circuit: Circuit, coordinates, noise: bool) -> dict:
     terms, detectors, observables = _record_terms(bare)
     return {"q": q, "at": _positions(circuit.num_qudits, coordinates, _used(layers)), "steps": steps, "records": total,
             "detectors": detectors, "observables": observables, "terms": {str(k): v for k, v in terms.items()},
-            "fill": _FAMILIES}
+            "fill": _FAMILIES, "marks": _marks(circuit, coordinates, detector_coordinates, detectors)}
 
 
 # Plain functions of the data, with no use of the page, so that they can be run on their own.
@@ -132,7 +149,8 @@ const byId = id => document.getElementById(id);
 let step = 0, chosen = null, errors = [];
 const spacing = 64, margin = 44;
 const at = data.at.map(p => p && [p[0] * spacing + margin, p[1] * spacing + margin]);
-const shown = at.filter(Boolean);
+const marks = data.marks.map(p => p && [p[0] * spacing + margin, p[1] * spacing + margin]);
+const shown = at.concat(marks).filter(Boolean);
 function element(parent, name, attributes, text) {
   const made = document.createElementNS(NS, name);
   for (const [key, value] of Object.entries(attributes)) made.setAttribute(key, value);
@@ -149,8 +167,13 @@ function pauli(x, z) {
 function show() {
   const result = propagate(data, errors), [x, z] = result.frames[step], view = byId("view");
   view.replaceChildren();
-  view.setAttribute("width", Math.max(0, ...shown.map(p => p[0])) + margin);
-  view.setAttribute("height", Math.max(0, ...shown.map(p => p[1])) + margin);
+  // A detector can lie left of or above every qudit.
+  const left = Math.min(0, ...shown.map(p => p[0] - margin)), top = Math.min(0, ...shown.map(p => p[1] - margin));
+  const width = Math.max(0, ...shown.map(p => p[0])) + margin + 40 - left;
+  const height = Math.max(0, ...shown.map(p => p[1])) + margin - top;
+  view.setAttribute("width", width);
+  view.setAttribute("height", height);
+  view.setAttribute("viewBox", `${left} ${top} ${width} ${height}`);
   const gates = step < data.steps.length ? data.steps[step].gates : [];
   for (const g of gates)
     for (let i = 1; i < g.q.length; i++)
@@ -180,6 +203,20 @@ function show() {
     if (text) element(view, "text", {x: u, y: v - 15, fill: "#c0392b", "font-weight": "bold",
                                      class: "error", "data-error": i}, text);
   });
+  // The detectors that the errors shift, those of one place together.
+  const lit = new Map();
+  result.detectors.forEach((value, i) => {
+    if (!value || !marks[i]) return;
+    const key = marks[i].join();
+    lit.set(key, [...(lit.get(key) || []), i]);
+  });
+  for (const list of lit.values()) {
+    const [u, v] = marks[list[0]];
+    element(view, "circle", {cx: u, cy: v, r: 16, fill: "none", stroke: "#c0392b", "stroke-width": 3,
+                             "pointer-events": "none", class: "lit", "data-detectors": list.join()});
+    element(view, "text", {x: u + 20, y: v + 4, fill: "#c0392b", "text-anchor": "start"},
+            list.map(i => "D" + i).join(","));
+  }
   const layer = data.steps[step];
   byId("where").textContent = layer
     ? `Before layer ${step + 1} of ${data.steps.length}, tick ${layer.tick}`
@@ -243,7 +280,7 @@ Observables: <span id="observables"></span></p>
 """
 
 
-def stepper_html(circuit: Circuit, coordinates=None, *, noise: bool = True) -> str:
+def stepper_html(circuit: Circuit, coordinates=None, *, noise: bool = True, detector_coordinates=None) -> str:
     """
     A page to look at a circuit layer by layer with Pauli errors followed through it.
 
@@ -254,6 +291,9 @@ def stepper_html(circuit: Circuit, coordinates=None, *, noise: bool = True) -> s
         circuit (Circuit): A circuit of Clifford gates.
         coordinates (mapping or sequence, optional): qudit -> (x, y, ...), as in `timeslice_svg`.
         noise (bool): Draw N1 and N2.  Defaults to True.
+        detector_coordinates (mapping or sequence, optional): detector -> (x, y, ...) in the frame of
+            `coordinates`, such as the detector_coords of sdim.stim_io.from_stim.  With both, the
+            page rings the detectors that the errors shift at their places.
 
     Returns:
         str: The HTML text.  It loads nothing from the network.
@@ -262,6 +302,6 @@ def stepper_html(circuit: Circuit, coordinates=None, *, noise: bool = True) -> s
         ValueError: For a gate that is not Clifford, or an operation on a qudit that the circuit
             does not have.
     """
-    body = (f'{_BODY}<script>\n"use strict";\nconst data = {_json(_data(circuit, coordinates, noise))};'
+    body = (f'{_BODY}<script>\n"use strict";\nconst data = {_json(_data(circuit, coordinates, noise, detector_coordinates))};'
             f'{_PROPAGATE}{_INTERFACE}</script>')
     return _page("Circuit, step by step", body, _STYLE)
