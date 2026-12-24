@@ -123,14 +123,14 @@ def test_the_length_follows_the_noise(name, q):
     for p in (0.002, 0.03):
         decoder = Decoder.create(name)
         cls = FoldedUnionFind if name == "union_find" else FoldedMatching
-        short = cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, q, k, p)), 1000)
-        share = fired_share(short._edges, short.period, short._probability(), q)
+        short = cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, q, k, p)), 10 ** 6)
         dem = memory("surface", 3, q, 20, p)
+        share = fired_share(dem, 12 + short.period.detectors, short.period.detectors)
         fired = np.count_nonzero(dem.compile_sampler(3).sample(4000)[0][:, 12:-12]) / (4000 * (dem.num_detectors - 24))
         assert share == pytest.approx(fired, rel=0.1)
         lengths.append(short._levels[0].passes)
     assert lengths[0] == _folded._SHORTEST and lengths[1] > 2 * lengths[0]
-    with pytest.raises(NotFolded):
-        cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, q, k, 0.03)), 2 * lengths[1])
+    with pytest.raises(NotFolded, match="small enough"):
+        cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, q, k, 0.03)), 1000)
 
 

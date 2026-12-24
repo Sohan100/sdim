@@ -155,6 +155,10 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
 # The passes of the graph of `fitted`: this many times the share of the detectors that fire, in these limits.
 _PASSES_PER_SHARE = 1000
 _SHORTEST, _LONGEST = 20, 160
+# `fitted` leaves smaller graphs than this whole. A whole graph decodes faster while it fits in a core's cache,
+# and the short one is behind up to ten times that size when more than this share of the detectors fire.
+_FEWEST_EDGES = 100_000
+_DENSE_SHARE = 0.11
 # The passes before a window whose clusters it can still meet. A shot that needs more begins again.
 _KEEP = 8
 # A call takes a further thread for each of so many events, about 5 ms of decoding.
@@ -177,18 +181,18 @@ def matching_edges(compiled: CompiledMatchingDecoder) -> Edges:
                  np.asarray(compiled.edge_obs), np.asarray(compiled.edge_weight), compiled.num_detectors)
 
 
-def fired_share(edges: Edges, period: Period, probability: np.ndarray, q: int) -> float:
+def fired_share(dem, first: int, detectors: int) -> float:
     """
-    The expected share of the detectors of a pass that fire, when each edge has a power other than zero
-    with its `probability`, whatever the other edges do.
+    The expected share of the detectors first .. first + detectors - 1 that fire. A mechanism draws the
+    powers of its generators uniformly, so it leaves a detector that it touches alone in 1 / q of the draws.
     """
-    first, m, s = period
-    a, b = edges.ptr[first], edges.ptr[first + m]
-    chance = np.minimum(np.repeat(probability[first:first + m], np.diff(edges.ptr[first:first + m + 1])) * q / (q - 1),
-                        1 - 1e-12)
-    quiet = np.zeros(s)
-    np.add.at(quiet, edges.det[a:b] % s, np.log1p(-chance))
-    return float(((1 - 1 / q) * -np.expm1(quiet)).mean())
+    probability, generators, sizes, target, _ = dem._flatten()
+    mechanism = np.repeat(np.repeat(np.arange(probability.size), generators), sizes)
+    here = (target >= first) & (target < first + detectors)
+    pair = np.unique(mechanism[here] * detectors + target[here] - first)
+    quiet = np.zeros(detectors)
+    np.add.at(quiet, pair % detectors, np.log1p(-np.minimum(probability[pair // detectors], 1 - 1e-12)))
+    return float((1 - 1 / dem.dimension) * -np.expm1(quiet).mean())
 
 
 class _Level(NamedTuple):
@@ -256,15 +260,21 @@ class _Folded:
         depends on the model only, so equal rows get equal predictions in every batch.
 
         Raises:
-            NotFolded: As the constructor, and when the graph would have more than a third of the passes.
+            NotFolded: As the constructor, and when the whole graph is so small that it decodes as fast.
         """
         return cls(compile_passes, passes, short, 0)
 
     def _fitting(self) -> int:
-        share = fired_share(self._edges, self.period, self._probability(), self.dimension)
+        compiled = self._pair[0]
+        dem = compiled.__dict__.get("_lines_model")
+        if dem is None:
+            raise NotFolded("the decoder does not hold its model")
+        first, _ = repeated_detectors(self._edges, self.period, *self._lists(compiled))
+        share = fired_share(dem, first, self.period.detectors)
         length = int(min(max(_SHORTEST, np.ceil(_PASSES_PER_SHARE * share)), _LONGEST))
-        if 3 * length > self.passes:
-            raise NotFolded("the whole graph is not much longer than the short one")
+        dense = share > _DENSE_SHARE
+        if 3 * length > self.passes or self.passes * self.period.edges < _FEWEST_EDGES * (10 if dense else 1):
+            raise NotFolded("the whole graph is small enough to decode as fast")
         return length
 
     def _level(self, compiled, passes: int) -> _Level:
@@ -475,10 +485,6 @@ class FoldedUnionFind(_Folded):
     def _ready(self) -> None:
         self._levels[0].compiled._native_growth()
 
-    def _probability(self) -> np.ndarray:
-        # The powers of a line are uniform, and one of them is zero.
-        return self._edges.value * (self.dimension - 1) / self.dimension
-
     def _compiled(self, passes: int) -> CompiledUnionFind:
         edges = with_more_passes(self._edges, self.period, passes - self.short)
         det_ptr = np.zeros(edges.num_detectors + 1, dtype=np.int64)
@@ -569,9 +575,6 @@ class FoldedMatching(_Folded):
             self._tables[len(levels)] = sdim_native().folded_match(
                 tables, np.array([level[1:] for level in levels], dtype=np.int64), self._layout()[:5])
         return self._tables[len(levels)]
-
-    def _probability(self) -> np.ndarray:
-        return 1 / (1 + np.exp(self._edges.value))
 
     def _compiled(self, passes: int) -> CompiledMatchingDecoder:
         edges = with_more_passes(self._edges, self.period, passes - self.short)
