@@ -571,49 +571,7 @@ The numbers are sdim's time over xtim's, so below 1 means sdim is faster. The re
 
 ## T gates at q = 2
 
-At q = 2 the T gate is xtim's gate, `diag(1, exp(i pi / 4))`, and all of `sdim.magic` works as at odd q: `analyze`, `model`, `compile_sampler`, `to_dem` and the `.qxdem` text, `to_generator_lines`, `compile_corrector` and `exact_correction`, and shepherd tasks with T gates. A circuit is accepted under the same two conditions. Section 19 of `sdim/tableau/MAGIC.md` gives the qubit theory with its proofs.
-
-```python
-from sdim import Circuit
-from sdim.magic import analyze, compile_sampler
-
-check = Circuit(2, 2)                      # two qubits
-check.add_gate("H", 0)
-check.add_gate("T", 0)
-check.add_gate("CNOT", 0, 1)
-check.add_gate("N1", 0, prob=0.01)
-check.add_gate("CNOT", 0, 1)
-check.add_gate("T_INV", 0)
-check.add_gate("H", 0)
-check.add_gate("M", 0)
-check.add_gate("M", 1)
-check.add_gate("DETECTOR", expr="rec[0]")
-check.add_gate("DETECTOR", expr="rec[1]")
-print(analyze(check).reference)            # [0 0]
-detectors, observables = compile_sampler(check, seed=1).sample(10_000)
-```
-
-Three steps work differently at q = 2, and each costs a little more than at odd q.
-
-- Labels and phases. sdim lifts Pauli labels to Z_4 and counts phases in units of i, so the noiseless values need the weights mod 8.
-- Signs of the axes. At odd q each axis carries its own sign. At q = 2 the signs are one choice for all axes together. sdim takes the pivots of the gauge rows and reads the sign of each product of an axis with its pivots in a second backward sweep, so `analyze` sweeps twice.
-- Offsets. A shot whose faults rotate two or more axes by an odd exponent may need a small elimination over those axes. The sampler skips it when each of them has a gauge column of its own, which holds for most shots.
-
-The first-order lines of a mechanism with r rows come from the laws of its faults with one or two rows, r + r (r - 1) / 2 laws (Proposition 19.3 of `MAGIC.md`).
-
-The laws of sdim equal xtim's `XdemSampler.law` on every line set of ten stored circuits, 6330 sets in all, with `cultivation_d3_faithful` and `ch_cultivation` among them. Samples of `compile_sampler` pass statistical tests against xtim's `compile_twirl_sampler` and `XdemSampler.sample`. xtim's results are stored under `tests/testdata/xtim/` with the scripts that made them, and with `SDIM_XTIM_PYTHON` set to the Python of an xtim install the tests also run xtim on new random circuits (`tests/test_magic_qubit_xtim.py`).
-
-Sampling time per shot, the median of four interleaved runs of 100,000 shots, each the best of three calls, on one pinned core of a Xeon at 2.1 GHz with AVX-512. The surface memories have d rounds at p = 0.001 with a layer of `T`, a depolarizing gate and `T_DAG` on the data qubits halfway.
-
-| Circuit | sdim `compile_sampler` | xtim `compile_twirl_sampler` | xtim `XdemSampler` |
-|---|---|---|---|
-| `cultivation_d3_faithful` | 0.023 us | 0.046 us | 0.036 us |
-| surface memory, d = 3 | 0.011 us | 0.026 us | 0.016 us |
-| surface memory, d = 5 | 0.048 us | 0.075 us | 0.049 us |
-| surface memory, d = 7 | 0.24 us | 0.16 us | 0.11 us |
-| surface memory, d = 11 | 0.95 us | 2.2 us | 0.38 us |
-
-sdim is faster than `XdemSampler` on the first two circuits, equal at d = 5, and 2 to 2.6 times slower at d = 7 and 11. The models of the last two have more than 128 detectors and observables and go to a slower walk. `MagicSampler` returns one byte per detector and xtim bit-packed rows. With `bit_packed=True` sdim takes 0.28 us at d = 7 and 1.1 us at d = 11.
+`benchmarks/xtim_compare.py` times `compile_sampler` against xtim on the same circuits. The default walk can run natively for a qubit subgroup model with at most 128 detectors and observables, 64 gauge columns and 256 chain positions, and other models go to the general walk. `MagicSampler` returns one byte per detector and observable, and bit-packed rows with `bit_packed=True`.
 
 ## Exact output fidelity
 
@@ -648,7 +606,7 @@ state = output_state(noisy, [0])
 print(state.rotations, state.clifford_paulis)    # (('Z0', 1),) (('X0', 0),)
 ```
 
-`evaluate(shots, correction=c)` applies the Pauli `X**x Z**z` to the output first, with `c[shot, 0]` the powers of X and `c[shot, 1]` the powers of Z of the output qudits in register order. `correction_from_observables(fidelity, predictions, duals)` builds `c` from a decoder's predicted observable shifts, with `duals[j]` the output Pauli that undoes a shift 1 of observable j. `evaluate` takes any detectors, observables and faults that belong together, with the faults as a `Hypothesis` on the rows of `fidelity.model`. It costs what `ExactCorrector.correct` costs for the faults of a shot, about 1 us per shot on the example above at q = 5 and at q = 2147483629, and a shot without faults costs nothing.
+`evaluate(shots, correction=c)` applies the Pauli `X**x Z**z` to the output first, with `c[shot, 0]` the powers of X and `c[shot, 1]` the powers of Z of the output qudits in register order. `correction_from_observables(fidelity, predictions, duals)` builds `c` from a decoder's predicted observable shifts, with `duals[j]` the output Pauli that undoes a shift 1 of observable j. `evaluate` takes any detectors, observables and faults that belong together, with the faults as a `Hypothesis` on the rows of `fidelity.model`. It costs what `ExactCorrector.correct` costs for the faults of a shot, and a shot without faults costs nothing.
 
 `compile_fidelity` accepts a circuit in which the noiseless output is one pure state given the detectors and observables (section 22.4 of `MAGIC.md`). T gates on other qudits are allowed. The refusals are `MagicCircuitError`s with xtim's codes:
 
