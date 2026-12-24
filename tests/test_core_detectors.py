@@ -8,7 +8,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core, write_circuit
+from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, write_circuit
 from sdim.stim_io import from_stim
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -93,7 +93,7 @@ def test_the_circuit_of_the_reference_shot():
     c.add_gate("MUL", 2, a=3)
     c.add_gate("CZ", 0, 2)
     core, *_ = _circuit_core.held_core(c)
-    assert _circuit_core.PendingShot(core, 0).circuit().operations == c.operations
+    assert _core_reference.PendingShot(core, 0).circuit().operations == c.operations
 
 
 def test_a_change_after_the_call(monkeypatch):
@@ -105,7 +105,7 @@ def test_a_change_after_the_call(monkeypatch):
     c.add_gate("DETECTOR", expr="rec[-1]")
     p = Program(c)
     p.sample_detectors(1)
-    assert type(p._pending_reference) is _circuit_core.PendingShot
+    assert type(p._pending_reference) is _core_reference.PendingShot
     c.add_gate("X", 0)
     c.add_gate("M", 0)
     assert len(p.measurement_results[0]) == 1 and p.measurement_results[0][0][0].measurement_value == 1
@@ -137,7 +137,8 @@ def test_the_first_shot_imports_no_error_model(tmp_path):
     circuit.add_gate("DETECTOR", expr="rec[-1]")
     write_circuit(circuit, str(path))
     code = ("import sys; from sdim import Program, read_circuit; "
-            f"Program(read_circuit({str(path)!r})).sample_detectors(1); "
+            f"circuit = read_circuit({str(path)!r}); assert 'sdim._frame_forward' not in sys.modules; "
+            "Program(circuit).sample_detectors(1); "
             "assert 'sdim._circuit_core' in sys.modules; assert 'sdim.dem' not in sys.modules")
     root = str(pathlib.Path(_backend.__file__).parents[1])
     env = {**os.environ, "SDIM_FRAME_EVENTS": "1", "PYTHONPATH": root}

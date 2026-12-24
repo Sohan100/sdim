@@ -17,10 +17,8 @@ import numpy as np
 
 from . import _backend
 from . import _frame_draws as rules
-from . import _frame_forward
 from . import circuit as _circuit
 from . import gatedata
-from ._frame_forward import _GATE_NS, _THREAD_NS, ForwardPlan, _digits, _Kinds, _plain_rate, _slow_count, _Unusual
 from ._lazy_jit import thread_count
 from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
@@ -147,6 +145,8 @@ def _plan_of(core, objects, frames: bool):
     The ForwardPlan of the object for noise with tables and large rates, whose first events need tables that Python makes. Without
     `frames` it is for the errors alone. None if ForwardPlan refuses the noise.
     """
+    from ._frame_forward import ForwardPlan, _Kinds, _Unusual
+
     kinds = _Kinds(core.dimension)
 
     def kind_of(gate, channel, p, slot):
@@ -176,6 +176,8 @@ _MOST_WRITTEN = 1 << 26
 
 def _share_shots(draw, count: int, size: int, columns: int, events: float) -> None:
     """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill."""
+    from ._frame_forward import _GATE_NS, _THREAD_NS
+
     threads = min(thread_count(), max(1, int((count / 64 * _GATE_NS * columns + 20 * count * events) / _THREAD_NS)))
     if threads <= 1:
         draw(0, count)
@@ -189,6 +191,8 @@ def _share_shots(draw, count: int, size: int, columns: int, events: float) -> No
 
 @lru_cache(maxsize=64)
 def _facts(q: int, dtype) -> tuple:
+    from ._frame_forward import _digits, _plain_rate, _slow_count
+
     dtype = _sample_dtype(dtype, q)
     return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 
@@ -589,6 +593,8 @@ def core_of_store(store, num_qudits: int, dimension: int):
     native = _backend._native()
     if native is None or type(num_qudits) is not int or type(dimension) is not int:
         return None
+    from ._frame_forward import _Kinds      # which takes long to import, and reading a file doesn't need it
+
     objects: list = []
 
     def kind_of(gate, head, value):
@@ -634,42 +640,6 @@ def held_core(circuit):
             return found
 
 
-class PendingShot(_frame_forward.PendingFrame):
-    """The reference shot of a call on an object, which later changes of the circuit don't reach."""
-
-    def __init__(self, core, seed: int):
-        self.core, self.seed, self.initial = core, seed, None
-        self.plan = self
-
-    n = property(lambda self: self.core.num_qudits)
-    q = property(lambda self: self.core.dimension)
-
-    def circuit(self):
-        """The circuit without its noise and its detectors."""
-        core = self.core
-
-        def add(to, first, end):
-            while first < end:
-                gate, *rest = core.row(first)
-                first += 1
-                if gate == -1:
-                    rounds, body, _ = rest
-                    one = _circuit.Circuit(core.num_qudits, core.dimension)
-                    add(one, first, first + body)
-                    for _ in range(rounds):
-                        to += one
-                    first += body
-                elif 1 <= gate <= 16:
-                    words = rest[1]
-                    to.add_gates(_frame_forward._NAMES[gate], *((words[::2], words[1::2]) if 9 <= gate <= 13 else (words,)))
-                elif gate == 22:
-                    to.add_gates("MUL", rest[1], a=rest[4])
-
-        out = _circuit.Circuit(core.num_qudits, core.dimension)
-        add(out, 0, core.rows())
-        return out
-
-
 def takes_few(store) -> bool:
     """
     Whether few_detectors is the faster way for an open store. FrameForward reads the arrays about as fast, but it writes loops
@@ -697,7 +667,10 @@ def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool):
         ready = known["frames"] = frame_shots(core, 1, 0, dtype, objects, True) is not None
     if not ready:
         return None
-    rows = frame_shots(core, shots, _frame_forward._draw_seed(), dtype, objects, True)
+    from ._core_reference import PendingShot
+    from ._frame_forward import _draw_seed
+
+    rows = frame_shots(core, shots, _draw_seed(), dtype, objects, True)
     if bit_packed:
         rows = tuple(np.packbits(part, axis=1, bitorder="little") for part in rows)
     return *rows, PendingShot(core, random.getrandbits(64))

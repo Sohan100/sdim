@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _circuit_core, gatedata, stim_io
+from sdim import Circuit, _backend, _circuit_core, _frame_forward, gatedata, stim_io
 from sdim._circuit_core import _GATE_IDS, core_of_text, frame_shots, held_of, new_core, noiseless_shot
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim._symbol_run import one_shot
@@ -344,7 +344,7 @@ def test_threads_share_a_call(q, written, monkeypatch):
             parts.append((first, end))
             draw(first, end)
         monkeypatch.setattr(_circuit_core, "thread_count", lambda: 3)
-        monkeypatch.setattr(_circuit_core, "_THREAD_NS", 1)
+        monkeypatch.setattr(_frame_forward, "_THREAD_NS", 1)
         _share_shots(counted, *rest)
 
     _share_shots = _circuit_core._share_shots
@@ -435,7 +435,7 @@ def test_many_small_calls_make_the_table(q, limit, line):
 def test_a_change_during_the_first_batch(monkeypatch):
     # A rate that no other test has, since a thread keeps the last ones.
     core = core_of_text(MEMORY + "X_ERROR(0.0123456789) 1\nM 1")
-    rate = _circuit_core._plain_rate
+    rate = _frame_forward._plain_rate
 
     def changing(*args):
         if core.rows() == rows:
@@ -443,7 +443,7 @@ def test_a_change_during_the_first_batch(monkeypatch):
         return rate(*args)
 
     rows = core.rows()
-    monkeypatch.setattr(_circuit_core, "_plain_rate", changing)
+    monkeypatch.setattr(_frame_forward, "_plain_rate", changing)
     _circuit_core._facts.cache_clear()
     try:
         got = frame_shots(core, 1000, 8)

@@ -1,6 +1,22 @@
 # A circuit as one C++ object
 
-This is a prototype behind private names. No public call uses it. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the engines, `noisy_shot.cpp` the shot with noise, and `sdim/_circuit_core.py` the calls for tests. [circuit-store.md](circuit-store.md) describes the store that the library uses.
+The names are private. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the engines, `noisy_shot.cpp` the shot with noise, `core_of_store.cpp` and `chp_core.cpp` make an object from a store and from a `.chp` file, and `sdim/_circuit_core.py` has the calls. [circuit-store.md](circuit-store.md) describes the store that the library uses.
+
+## Which public calls use it
+
+- `read_circuit` reads a `.chp` file into an object. `from_stim` still fills the arrays of the store. The store of a circuit from a file keeps the text and the object, and it has no arrays yet. The first use of the instructions reads the text with the reader of the store, so messages and results stay the same. Text that the object can't hold goes to that reader at once.
+- `sample_detectors` for few shots runs on the object when `SDIM_FRAME_EVENTS=1` is set and the circuit has not been read further, or has loops and at least 16,384 rows. In other cases `FrameForward` reads the arrays, as it is as fast there. The store keeps an object made from its arrays until the circuit changes.
+- The reference shot of such a call is `PendingShot` in `sdim/_core_reference.py`. It runs when somebody asks for the results or the tableau.
+
+From a `.chp` file in a new process, at q = 2 on one core of a shared machine, in ms without the import of sdim. The circuit is a surface code memory with d rounds and noise after each step, and `SDIM_FRAME_EVENTS=1` is set. Medians of 7.
+
+| d | step | store | object |
+|---|---|---|---|
+| 3 | `read_circuit` | 4.0 | 4.4 |
+| 3 | first `sample_detectors(1)` | 6.7 | 5.4 |
+| 21 | `read_circuit` | 320 | 12 |
+| 21 | first `sample_detectors(1)` | 164 | 6.9 |
+| 21 | peak memory of the process in MB | 164 | 48 |
 
 ## The object
 
