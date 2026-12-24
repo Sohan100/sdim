@@ -214,7 +214,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self._near = None
         # The native call that decodes a few shots with those tables, or None (`_few_rows`).
         self._few = None
-        # The one before that, with `_local_tables`: False until it is made, None without the module.
+        # The one before that (None without the module) and whether it has `_few_local`'s tables,
+        # or False until it is made.
         self._packed = False
         # `_local_tables`' result, False until it is made.
         self._local = False
@@ -499,14 +500,19 @@ class CompiledMatchingDecoder(CompiledDecoder):
         that way must decode them (see `DetectorRows` in native/src/decode_rows.hpp). The shots
         go to `decode_match`, with `_certifies`' tables once the decoder has them, else with those
         of `_local_tables`, which cost less than a call of `_decode_batch` on a small graph.
+        PyMatching gets the first shots of the graphs that `_few_local` leaves to it.
         """
         if self._few is not None and not self.fast:
             return self._few(detections, self)
         if self._certified:
             return None
-        packed = self._packed
-        if packed is False:
-            packed = self._packed = _few_rows(self, None if self.fast else self._local_tables())
+        if self._packed is False:
+            tables = self._few_local()
+            most = ()
+            if tables is not None and tables.weights <= 2:
+                most = (int(_DENSEST_TIED * self._num_nodes),)
+            self._packed = _few_rows(self, tables, *most), tables is not None
+        packed, local = self._packed
         if packed is None:
             return None
         shots = len(detections)
@@ -519,12 +525,26 @@ class CompiledMatchingDecoder(CompiledDecoder):
         began = time.perf_counter()
         predictions = packed(detections, self)
         if predictions is not None:
-            if self._local is None or self.fast:
+            if not local:
                 self._timed(False, began, shots)
             else:
                 # Not the seconds per shot of `_decode_batch`, but the tables of `_certifies` are faster still.
                 costs[5] += time.perf_counter() - began
         return predictions
+
+    def _few_local(self):
+        """
+        `_local_tables` for `_decode_few`, or None where PyMatching takes less time for the first
+        shots, without a boundary and on very wide graphs. With one or two edge weights it gets the
+        dense shots too (`_DENSEST_TIED`), since ties leave many of them to it anyway. Other graphs
+        keep their dense shots here, unlike in `_decode_first`. On rotated
+        surface codes of distance 3 to 21 and repetition codes of distance 9 to 81, the first 200
+        shots took 0.2 to 0.96 of PyMatching's time with up to a third of the detectors fired.
+        """
+        tables = None if self.fast else self._local_tables()
+        if tables is None or tables.depth > _DEEPEST_FIRST:
+            return None
+        return tables
 
     def _lift_few(self, detections: np.ndarray):
         """
@@ -847,7 +867,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         def pays(cob: bool) -> bool:
             cost = self._build_cost(cob)
             # A caller of batches goes on for longer than the short run that `_SHORT_RUN_SECONDS` is for.
-            least = cost if self._local and remaining > _FEW_SHOTS else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
+            least = cost if self._packed and self._packed[1] and remaining > _FEW_SHOTS else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
             return remaining * per_shot * _gain(cob) >= cost or (first and costs[5] >= least)
 
         if not pays(True):
@@ -1613,11 +1633,12 @@ def _match_tables(decoder: CompiledMatchingDecoder, found: tuple):
     return made if made.usable else None
 
 
-def _few_rows(decoder: CompiledMatchingDecoder, tables=None):
+def _few_rows(decoder: CompiledMatchingDecoder, tables=None, *most):
     """
     `MatchRows` of sdim's native module, or None where it does not apply. It is `decode_shots` for
     a few shots in one call, with work arrays that it keeps between calls. `tables`: those of
-    `decode_match`, or None to hand every shot to PyMatching. It returns None for an argument that
+    `decode_match`, or None to hand every shot to PyMatching, as it does the shots with more than
+    `most` events. It returns None for an argument that
     is not a plain integer or boolean array of the right shape, and for more shots than it takes.
     """
     make = getattr(_sdim_native(), "MatchRows", None)
@@ -1625,7 +1646,7 @@ def _few_rows(decoder: CompiledMatchingDecoder, tables=None):
         return None
     if tables is not None and _native_match() is None:
         return None         # the tables are of no use without `decode_match`
-    return make(tables, decoder._matchable.astype(np.uint8), decoder.num_detectors, decoder.num_observables)
+    return make(tables, decoder._matchable.astype(np.uint8), decoder.num_detectors, decoder.num_observables, *most)
 
 
 def _lift_rows(decoder: CompiledMatchingDecoder):

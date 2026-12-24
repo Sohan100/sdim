@@ -398,3 +398,34 @@ def test_batches_up_to_the_most_shots_of_the_native_call(noise):
             made_tables(decoder)
         for shots in (1024, 4096, 4097):
             same(decoder.decode_shots(rows[:shots]), general(decoder, rows[:shots]))
+
+
+@pytest.mark.skipif(not native_rows(), reason="sdim._native has no MatchRows")
+@pytest.mark.parametrize("weights, ends, fired, local", [(2, True, 8, True), (2, True, 9, False), (3, True, 100, True),
+                                                         (2, False, 2, False), (3, False, 2, False)])
+def test_first_small_calls_that_go_to_pymatching(weights, ends, fired, local):
+    """With one or two weights those with more than a fiftieth fired, and all without a boundary."""
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+    n = 400
+    p = [0.01 + 0.003 * (i % weights) for i in range(n)]
+    if ends:
+        mechanisms = [ErrorMechanism(p[i], [{i: 1, n: i % 2}]) for i in range(n)]
+    else:
+        mechanisms = [ErrorMechanism(p[i], [{i: 1, (i + 1) % n: 1, n: int(i == 7)}]) for i in range(n)]
+    decoder = _matching.MatchingDecoder().compile_decoder_for_dem(DetectorErrorModel(2, n, 1, mechanisms))
+    row = np.zeros((1, n), dtype=np.uint8)
+    row[0, :fired] = 1
+    want = general(decoder, row)
+    same(decoder.decode_shots(row), want)
+    asked = []
+
+    class Owner:
+        @property
+        def _matching(self):
+            asked.append(self)
+            return decoder._matching
+
+    call, has_tables = decoder._packed
+    same(call(row, Owner()), want)
+    assert has_tables == ends and bool(asked) == (not local)

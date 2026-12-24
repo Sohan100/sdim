@@ -405,10 +405,11 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
 // `matching.decode_batch`.  None, with nothing done, for rows that Python must look at (see DetectorRows).
 class MatchRows {
   public:
-    MatchRows(nb::object tables, U8In1 matchable, int64_t detectors, int64_t observables)
+    // most: the tables leave the shots with more events than this.
+    MatchRows(nb::object tables, U8In1 matchable, int64_t detectors, int64_t observables, int64_t most)
         : held_(std::move(tables)), T(held_.is_none() ? nullptr : nb::cast<const MatchTables*>(held_)),
           matchable_(matchable.data(), matchable.data() + matchable.shape(0)), detectors_(detectors),
-          observables_(static_cast<std::size_t>(observables)), name_(nb::steal(PyUnicode_InternFromString("decode_batch"))),
+          observables_(static_cast<std::size_t>(observables)), most_(std::min(most, kMaxEvents)), name_(nb::steal(PyUnicode_InternFromString("decode_batch"))),
           keywords_(nb::make_tuple("bit_packed_shots")) {
         const auto n = static_cast<int64_t>(matchable_.size());
         if (n == 0 || detectors < n || observables < 1 || (T != nullptr && (!T->usable || T->n != n || observables > 64)))
@@ -464,7 +465,7 @@ class MatchRows {
             uint64_t mask = 0;
             int64_t weight = 0;
             const auto k = static_cast<int64_t>(work.events.size());
-            if (k == 0 || (T != nullptr && k <= kMaxEvents &&
+            if (k == 0 || (T != nullptr && k <= most_ &&
                            work.matcher->solve(static_cast<int32_t>(k), work.events.data(), mask, weight))) {
                 for (std::size_t o = 0; o < observables_; ++o) predicted[o] = o < 64 ? static_cast<int64_t>((mask >> o) & 1u) : 0;
                 continue;
@@ -513,6 +514,7 @@ class MatchRows {
     std::vector<uint8_t> matchable_;
     int64_t detectors_;
     std::size_t observables_;
+    int64_t most_;
     nb::object name_, keywords_;
     sdim_native::WorkPool<Work> pool_;
 };
@@ -528,8 +530,8 @@ void bind_decode_match(nb::module_& m) {
         .def_ro("weights", &MatchTables::weights, "The number of different edge weights, at most 5.")
         .def_prop_ro("entries", [](const MatchTables& t) { return t.near.size(); }, "The length of all lists.");
     nb::class_<MatchRows>(m, "MatchRows")
-        .def(nb::init<nb::object, U8In1, int64_t, int64_t>(), "tables"_a.none(), "matchable"_a.noconvert(),
-             "num_detectors"_a, "num_observables"_a)
+        .def(nb::init<nb::object, U8In1, int64_t, int64_t, int64_t>(), "tables"_a.none(), "matchable"_a.noconvert(),
+             "num_detectors"_a, "num_observables"_a, "most"_a = kMaxEvents)
         .def("__call__", &MatchRows::decode, "detections"_a.none(), "owner"_a,
              "The predictions of a few shots from their dense detector values, or None when Python must decode them.");
     m.def("match_tables", &make_tables, "n"_a, "wide"_a.noconvert(), "ball_ptr"_a.noconvert(),

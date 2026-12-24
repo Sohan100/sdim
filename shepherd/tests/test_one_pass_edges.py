@@ -216,6 +216,8 @@ def test_shots_that_pymatching_refuses(monkeypatch):
 
 
 def test_another_thread_ends_the_first_shots(monkeypatch):
+    monkeypatch.setattr(matching, "_FEW_SHOTS", 0)       # by blocks of shots
+    monkeypatch.setattr(matching, "_MORE_SHOTS", 0)
     dem = _repetition(5, 40, p=0.001)
     shots = np.asarray(dem.compile_sampler(4).sample(200)[0])
     rows, columns = np.nonzero(shots)
@@ -243,6 +245,8 @@ def test_another_thread_ends_the_first_shots(monkeypatch):
 
 @pytest.mark.parametrize("weights, share", ((1, 50), (2, 50), (3, 8), (7, 8)))
 def test_dense_first_shots_go_to_pymatching(weights, share, monkeypatch):
+    monkeypatch.setattr(matching, "_FEW_SHOTS", 0)       # by blocks of shots
+    monkeypatch.setattr(matching, "_MORE_SHOTS", 0)
     monkeypatch.setattr(matching, "_DENSEST_FIRST", 1 / 8)
     monkeypatch.setattr(matching, "_DENSEST_TIED", 1 / 50)
     n = 400
