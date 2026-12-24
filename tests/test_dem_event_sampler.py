@@ -2,6 +2,7 @@
 
 import contextlib
 import gc
+import itertools
 import os
 import random
 import subprocess
@@ -199,11 +200,12 @@ def test_a_large_call_into_arrays_starts_threads(q, monkeypatch):
 def test_small_pieces_of_sparse_rows(monkeypatch):
     from sdim import _dem_event_sampler
     monkeypatch.setattr(_dem_event_sampler, "_SPARSE_PIECE_BYTES", 1)
-    for q in (2, 5):
+    for q, native in itertools.product((2, 5), (True, False)):
         dem = vectors.mixed_model(q)
         want = _expected(dem, 2, 5000)
-        sampler = dem.compile_sampler(2)
-        parts = [sampler.sample_sparse(n) for n in (10, 4000, 990)]
+        with contextlib.nullcontext() if native else _without_native():
+            sampler = dem.compile_sampler(2)
+            parts = [sampler.sample_sparse(n) for n in (10, 4000, 990)]
         _equal((np.concatenate([s.to_dense(dem.num_detectors) for s, _ in parts]),
                 np.concatenate([o for _, o in parts])), want)
 
@@ -811,27 +813,42 @@ def test_models_and_calls_without_rows():
             assert sampler.sample(n, True)[2].num_shots == n
 
 
-def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
-    from sdim import _dem_event_sampler
-    monkeypatch.setattr(_dem_event_sampler, "_SPARSE_PIECE_BYTES", 1)
-    dem = vectors.mixed_model(5)
-    want = _expected(dem, 4, 4000)
-    sampler = dem.compile_sampler(4)
-    _equal(sampler.sample(100), tuple(x[:100] for x in want))
-    calls = []
+@pytest.mark.parametrize("native", [True, False])
+def test_a_call_that_raises_leaves_the_stream_where_it_was(native, monkeypatch):
+    from sdim import _dem_event_sampler, _poisson_kernel
+    if native and _backend._native() is None:
+        pytest.skip("the way of the extension")
+    with contextlib.nullcontext() if native else _without_native():
+        dem = vectors.mixed_model(5)
+        want = _expected(dem, 4, 4000)
+        sampler = dem.compile_sampler(4)
+        _equal(sampler.sample(100), tuple(x[:100] for x in want))
+        calls = []
 
-    def fails(det):
-        calls.append(len(det))
-        if len(calls) == 2:
+        def fails(det):
+            calls.append(len(det))
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return dem_module._sparsify(det)
+
+        def stops(parts, dtype):
+            calls.append(len(parts))
             raise KeyboardInterrupt
-        return dem_module._sparsify(det)
 
-    monkeypatch.setattr(_dem_event_sampler, "_sparsify", fails)
-    with pytest.raises(KeyboardInterrupt):
-        sampler.sample_sparse(3500)
-    with pytest.raises(ValueError):
-        sampler.sample(-1)
-    _equal(sampler.sample(3900), tuple(x[100:] for x in want))
+        if native:
+            # The extension draws the parts on threads, and the call ends while it joins them.
+            monkeypatch.setattr(_dem_event_sampler, "_SPARSE_THREAD_NS", 1)
+            monkeypatch.setattr(_poisson_kernel, "thread_count", lambda: 2)
+            monkeypatch.setattr(_dem_event_sampler, "_join_sparse", stops)
+        else:
+            monkeypatch.setattr(_dem_event_sampler, "_SPARSE_PIECE_BYTES", 1)
+            monkeypatch.setattr(_dem_event_sampler, "_sparsify", fails)
+        with pytest.raises(KeyboardInterrupt):
+            sampler.sample_sparse(3500)
+        assert calls
+        with pytest.raises(ValueError):
+            sampler.sample(-1)
+        _equal(sampler.sample(3900), tuple(x[100:] for x in want))
 
 
 _SEEDED = """
@@ -1051,3 +1068,111 @@ def test_probabilities_outside_the_range_keep_the_rows_of_the_default_walk(monke
             for other in (rows(drawn_as, False, fast), rows(p, True, fast)):
                 for a, b in zip(other, want, strict=True):
                     _equal(a, b)
+
+
+def _wide(q, detectors, mechanisms, p, seed=1):
+    """Mechanisms of one to three targets, many of them shared, so that values cancel, and one observable."""
+    rng = random.Random(seed)
+    near = min(detectors, 40)
+    return DetectorErrorModel(q, detectors, 1, [
+        ErrorMechanism(p, [{**{t: rng.randrange(1, q) for t in rng.sample(range(near if i % 2 else detectors), rng.randint(1, 3))},
+                            **({detectors: 1} if i % 3 == 0 else {})}]) for i in range(mechanisms)])
+
+
+SPARSE_MODELS = {
+    "mixed": vectors.mixed_model,
+    "circuit": lambda q: DetectorErrorModel.from_circuit(_circuit(q)),
+    "narrow": lambda q: _wide(q, 7, 30, 0.02),
+    # More than 64 * 64 * 8 columns, so that reading a row back skips summaries, and tiles of a few shots.
+    "wide": lambda q: _wide(q, 70_000, 60, 0.05),
+    "one": lambda q: DetectorErrorModel(q, 40_000, 0, [ErrorMechanism(0.01, [{39_999: q - 1}])]),
+    "empty": lambda q: DetectorErrorModel(q, 5, 2, []),
+}
+
+
+def _sparse_equal(sparse, det):
+    rows, cols = np.nonzero(det)
+    assert sparse.offsets.dtype == sparse.detector_index.dtype == np.int64 and sparse.value.dtype == det.dtype
+    assert np.array_equal(np.diff(sparse.offsets), np.bincount(rows, minlength=len(det))) and sparse.offsets[0] == 0
+    assert np.array_equal(sparse.detector_index, cols) and np.array_equal(sparse.value, det[rows, cols])
+
+
+@pytest.mark.parametrize("name", SPARSE_MODELS)
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 257, 65537, 2147483629])
+def test_native_sparse_rows_are_those_of_sample(q, name):
+    if _backend._native() is None:
+        pytest.skip("the ways of the extension")
+    dem = SPARSE_MODELS[name](q)
+    calls = [1, 1, 3, 0, 20, 700, 1, 1024, 5, 300] if dem.num_detectors < 10_000 else [1, 2, 0, 9, 40, 1]
+    dtype = np.uint8 if q < 256 else np.uint16 if q < 65536 else np.int64
+    want = dem.sample(sum(calls), 11, dtype)
+    for isa in _backend.native_supported_isas():
+        for way in (0, 1, 2):
+            events = dem.compile_sampler(11, dtype)._events
+            events._isa = isa
+            at = 0
+            for n in calls:
+                sparse, obs = events.sparse(n, np.dtype(dtype), way)
+                _sparse_equal(sparse, want[0][at:at + n])
+                assert obs.dtype == dtype and np.array_equal(obs, want[1][at:at + n])
+                at += n
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+@pytest.mark.parametrize("name", ["mixed", "wide"])
+def test_sparse_and_dense_calls_take_turns(q, name):
+    dem = SPARSE_MODELS[name](q)
+    total = 5000 if name == "mixed" else 300
+    want, rng = dem.sample(total, 3), random.Random(2)
+    for native in (True, False):
+        with contextlib.nullcontext() if native else _without_native():
+            sampler, at = dem.compile_sampler(3), 0
+            while at < total:
+                n = min(total - at, rng.choice((1, 2, 31, 200, 1500)))
+                if rng.random() < 0.6:
+                    sparse, obs = sampler.sample_sparse(n)
+                    _sparse_equal(sparse, want[0][at:at + n])
+                else:
+                    det, obs = sampler.sample(n)
+                    assert np.array_equal(det, want[0][at:at + n])
+                assert np.array_equal(obs, want[1][at:at + n])
+                at += n
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_threads_do_not_change_sparse_rows(q, monkeypatch):
+    from sdim import _dem_event_sampler, _poisson_kernel
+    dem = vectors.mixed_model(q)
+    want = dem.sample(9000, 6)
+    monkeypatch.setattr(_dem_event_sampler, "_SPARSE_THREAD_NS", 1)
+    for threads in (1, 2, 5):
+        monkeypatch.setattr(_poisson_kernel, "thread_count", lambda threads=threads: threads)
+        sampler, at = dem.compile_sampler(6), 0
+        for n in (1, 4000, 4999):
+            sparse, obs = sampler.sample_sparse(n)
+            _sparse_equal(sparse, want[0][at:at + n])
+            assert np.array_equal(obs, want[1][at:at + n])
+            at += n
+
+
+def test_sparse_rows_need_no_dense_ones(monkeypatch):
+    if _backend._native() is None:
+        pytest.skip("without the extension sparse rows come from dense pieces")
+    from sdim import _dem_event_sampler
+    dem = DetectorErrorModel(3, 1 << 20, 0, [ErrorMechanism(1e-3, [{5: 1, 1 << 19: 2}])])
+    for name in ("sample", "fill", "packed", "tiles"):
+        monkeypatch.setattr(_dem_event_sampler._EventRows, name, None)
+    sparse, _ = dem.compile_sampler(1).sample_sparse(20_000)
+    assert 0 < sparse.offsets[-1] < 200 and set(sparse.detector_index.tolist()) == {5, 1 << 19}
+
+
+def test_a_sparse_call_that_raises_leaves_the_stream():
+    if _backend._native() is None:
+        pytest.skip("the checks of the extension")
+    dem = vectors.mixed_model(3)
+    events = dem.compile_sampler(6)._events
+    events.sparse(10, np.dtype(np.int64))
+    for shots, dtype, way in ((5, np.int64, 3), (MAX_PAIRS * 1024, np.int64, 0), (5, "S3", 0)):
+        with pytest.raises(ValueError):
+            events.sparse(shots, np.dtype(dtype), way)
+        assert events._next == 10

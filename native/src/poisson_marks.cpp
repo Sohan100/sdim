@@ -59,6 +59,7 @@ struct Marks {
     std::vector<uint64_t> bits;                   // words, then summaries, for each shot
     std::vector<T> residue;                       // `width` for each shot at q > 2
     bool clean = true;                            // false while events are in the records
+    bool touched = false;                         // whether an event came since the last read_marks
 
     void shape(size_t shots, size_t columns, bool residues) {
         words = (columns + 63) / 64;
@@ -75,6 +76,7 @@ struct Marks {
             residue.resize(std::max(residue.size(), shots * columns + 1), 0);
         }
         clean = false;
+        touched = false;
     }
 
     size_t bytes() const { return 8 * bits.size() + sizeof(T) * residue.size(); }
@@ -111,6 +113,7 @@ struct Flip {
 
     SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
                                    const int* which, Seen& seen, uint8_t*) const {
+        marks.touched = marks.touched || n > 0;
         const int64_t width = f[kWidth];
         if (width) {
             const Entry* entry = p.entry + f[kEntry];
@@ -172,6 +175,7 @@ struct AddResidues {
 
     SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
                                    const int* which, Seen& seen, uint8_t*) const {
+        marks.touched = marks.touched || n > 0;
         const int64_t width = f[kKind] == kLine ? f[kWidth] : 0;
         const int64_t rank = f[kRank];
         for (int j = 0; j < n; ++j) {
@@ -223,19 +227,18 @@ nb::object owned_array(std::vector<T>&& values) {
     return nb::ndarray<nb::numpy, T, nb::ndim<1>>(data->data(), {data->size()}, owner).cast();
 }
 
-// The rows of some shots: the number of detectors that are not zero in each, their columns and values, and the
-// observables, which stay dense.
-struct SparseOut {
-    std::vector<int64_t> counts;
-    std::vector<int64_t> cols;
-    std::vector<uint32_t> values;  // empty at q = 2, where every value is 1
-    std::vector<uint32_t> obs;
-};
-
 // Appends shots lo .. hi - 1 of the records and leaves every record at zero.
 template <class T>
 void read_marks(Marks<T>& marks, size_t shots, size_t lo, size_t hi, size_t detectors, bool residues, SparseOut& out) {
     const size_t observables = marks.width - detectors;
+    if (!marks.touched) {
+        if (hi > lo) {
+            out.counts.resize(out.counts.size() + (hi - lo), 0);
+            out.obs.resize(out.obs.size() + (hi - lo) * observables, 0);
+        }
+        return;
+    }
+    marks.touched = false;
     for (size_t shot = 0; shot < shots; ++shot) {
         const bool keep = shot >= lo && shot < hi;
         uint64_t* record = marks.bits.data() + shot * marks.stride;
@@ -245,6 +248,20 @@ void read_marks(Marks<T>& marks, size_t shots, size_t lo, size_t hi, size_t dete
             out.obs.resize(obs_at + observables, 0);
         }
         for (size_t s = 0; s < marks.summaries; ++s) {
+            // Eight summaries at once, for rows with many of them.
+            while (s + 8 <= marks.summaries) {
+                uint64_t any = 0;
+                for (size_t k = 0; k < 8; ++k) {
+                    any |= record[marks.words + s + k];
+                }
+                if (any != 0) {
+                    break;
+                }
+                s += 8;
+            }
+            if (s == marks.summaries) {
+                break;
+            }
             for (uint64_t m = record[marks.words + s]; m != 0; m &= m - 1) {
                 const size_t word = 64 * s + static_cast<size_t>(std::countr_zero(m));
                 for (uint64_t b = record[word]; b != 0; b &= b - 1) {
@@ -286,10 +303,9 @@ SDIM_PR_INLINE bool sparse_tiles(const Plan& p, int64_t first, int64_t n, int64_
                                  size_t detectors, bool residues, Few* few, SparseOut& out, Add add) {
     // At q = 2 an event of a small span with a pick of 0 flips nothing. The other blocks get only the events that stay.
     const auto flips = [residues](const int64_t* f) { return !residues && f[kWidth] != 0; };
-    // draw_tiles clears a row of one byte for each shot. The rows are not read: at.base is the shot.
-    std::vector<uint8_t> unused(static_cast<size_t>(p.shots) + 64);
+    // There are no rows, and at.base is the shot.
     if (few) {
-        if (!draw_tiles<V>(p, first, 1, unused.data(), few, flips, add)) {
+        if (!draw_tiles<V>(p, first, 1, nullptr, few, flips, add, [](int64_t) {})) {
             return false;
         }
         const auto wanted = static_cast<size_t>(few->n);
@@ -297,14 +313,12 @@ SDIM_PR_INLINE bool sparse_tiles(const Plan& p, int64_t first, int64_t n, int64_
         return true;
     }
     const auto shots = static_cast<size_t>(p.shots);
-    for (int64_t j = 0; j < n; ++j) {
-        draw_tiles<V>(p, first + j, 1, unused.data(), nullptr, flips, add);
+    return draw_tiles<V>(p, first, n, nullptr, nullptr, flips, add, [&](int64_t j) {
         const int64_t at = j * p.shots;
         const auto lo = static_cast<size_t>(std::clamp<int64_t>(from - at, 0, p.shots));
         const auto hi = static_cast<size_t>(std::clamp<int64_t>(to - at, 0, p.shots));
         read_marks(marks, shots, lo, hi, detectors, residues, out);
-    }
-    return true;
+    });
 }
 
 struct Call {
@@ -475,7 +489,35 @@ nb::object sparse_rows(Table blocks, Cells cells, Array<uint64_t> counts, Array<
                           owned_array(std::move(out.obs)));
 }
 
+template <class Plan>
+Call call_of(const Plan& p, const SparseTiles& w, uint64_t q, uint64_t nprime, int64_t per_word) {
+    const int64_t to = w.n ? w.from + w.n : w.tiles * p.shots;
+    return {w.first, w.tiles, w.from, to, static_cast<size_t>(w.columns), static_cast<size_t>(w.detectors), q, nprime, per_word};
+}
+
 }  // namespace
+
+template <class Entry>
+bool event_rows(const EventPlan2<Entry>& plan, const SparseTiles& which, SparseOut& out, Isa isa) {
+    Few few;
+    few.first = which.from;
+    few.n = which.n;
+    // With a stride of 1 the row of an event is its shot.
+    EventPlan2<Entry> own = plan;
+    own.stride = 1;
+    return bits_with(own, call_of(plan, which, 2, 0, 1), which.n ? &few : nullptr, out, isa);
+}
+template bool event_rows(const EventPlan2<uint32_t>&, const SparseTiles&, SparseOut&, Isa);
+template bool event_rows(const EventPlan2<uint64_t>&, const SparseTiles&, SparseOut&, Isa);
+
+bool event_rows(const EventPlanQ& plan, const SparseTiles& which, SparseOut& out, Isa isa) {
+    Few few;
+    few.first = which.from;
+    few.n = which.n;
+    EventPlanQ own = plan;
+    own.stride = 1;
+    return residues_with(own, call_of(plan, which, plan.q, plan.nprime, plan.per_word), which.n ? &few : nullptr, out, isa);
+}
 
 void bind_poisson_marks(nb::module_& m) {
     m.def("poisson_marks", &sparse_rows);

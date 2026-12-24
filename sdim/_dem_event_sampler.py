@@ -27,6 +27,7 @@ from ._poisson_plan import DEM_STREAM, value_bytes
 from .dem import (
     CompiledDemSampler,
     DetectorErrorModel,
+    SparseDetectors,
     _bit_packed_rows,
     _check_bit_packed,
     _fired_rows,
@@ -35,6 +36,7 @@ from .dem import (
     _packed_nonzeros,
     _postselect_indices,
     _postselected,
+    _run_tasks,
     _sample_dtype,
     _sparse_from_counts,
     _sparse_rows,
@@ -42,7 +44,9 @@ from .dem import (
     _stream_key,
 )
 
-# Sparse rows are made from dense or packed rows of about this many bytes at a time.
+# About the time that a shot and an event of sparse rows take, and the work that is worth a thread.
+_SPARSE_SHOT_NS, _SPARSE_EVENT_NS, _SPARSE_THREAD_NS = 20, 20, 500_000
+# Without the C++ extension sparse rows are made from dense or packed rows of about this many bytes at a time.
 _SPARSE_PIECE_BYTES = 1 << 22
 # The types of the rows of a tile by the bytes of a value.
 _ROW_TYPES = {n: np.dtype(f"u{n}") for n in (1, 2, 4)}
@@ -164,6 +168,42 @@ class _EventRows(kernel.EventStream):
                 self._share(task, tiles, work, None)
             # Only here, so a call that raised above leaves the stream as it was.
             self._next = stop
+
+    def sparse(self, shots: int, dtype, way: int = 0) -> tuple | None:
+        """
+        The next `shots` shots as (sparse, obs), the rows of `sample`, or None without a native EventRows. `way` is 1 to draw
+        from the events, 2 through dense rows, and 0 for the faster one. A call from the events costs what they do and little
+        for each shot, and nothing for a detector without one.
+        """
+        rows = self._rows
+        if rows is None:
+            return None
+        size, columns = self.plan.shots, self._columns
+        with self._lock:
+            first, stop = self._next, self._next + shots
+            self._check(-(-stop // size))
+            threads = 1
+            if shots > size:
+                tiles = -(-stop // size) - first // size
+                threads = min(kernel.thread_count(), tiles, int(shots * (_SPARSE_SHOT_NS + _SPARSE_EVENT_NS * rows.events)
+                                                               / _SPARSE_THREAD_NS))
+            if threads <= 1:
+                offsets, found, values, obs = rows.sparse(first, shots, dtype, *columns, way, self._isa)
+                sparse = SparseDetectors(offsets, found, values)
+            else:
+                parts = min(tiles, 4 * threads)
+                begin = first // size
+                edges = [first] + [(begin + tiles * i // parts) * size for i in range(1, parts)] + [stop]
+                made = [None] * parts
+
+                def task(i):
+                    made[i] = rows.sparse(edges[i], edges[i + 1] - edges[i], dtype, *columns, way, self._isa)
+
+                _run_tasks(task, parts, threads)
+                sparse = _join_sparse([SparseDetectors(*part[:3]) for part in made], dtype)
+                obs = np.concatenate([part[3] for part in made])
+            self._next = stop
+        return sparse, obs
 
 
 def _model_of(store: ModelStore, dimension: int, num_detectors: int, num_observables: int) -> DetectorErrorModel:
@@ -385,6 +425,10 @@ class EventDemSampler(CompiledDemSampler):
         dtype = self._dtype
         if return_fired:
             return self._with_default(shots, lambda sampler, n: sampler._sample_sparse(n, True), self._cut_sparse)
+        with self._lock:
+            made = self._events.sparse(shots, dtype)
+        if made is not None:
+            return made
         obs = np.empty((shots, self._num_observables), dtype=dtype)
         parts = []
         bits = self._dimension == 2

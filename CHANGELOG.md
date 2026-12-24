@@ -1150,6 +1150,15 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   the narrowest type that holds the residues and finds their nonzeros without `np.nonzero`. Calls of
   65,536 shots on surface codes took 0.06 to 0.51 times as long as before (4-core x86-64). The rows
   for a seed do not change.
+- `sample_sparse` with `SDIM_DEM_EVENTS=1` and the C++ extension takes its rows straight from the noise
+  events where rows are mostly zero, so a call costs what the events do and nothing for a detector
+  that no event touches. Elsewhere it reads dense rows natively. With one mechanism on 1,048,576
+  detectors, 1,024 shots take 0.007 ms at q = 2 and 0.016 ms at q = 3 (84 ms and 3 s before). The
+  rows are those of `sample` for the same seed, as before. Without the extension it still makes
+  dense pieces.
+- `sample_measurements` with `SDIM_RECORD_FILLS=1` is faster for large calls at q > 2. 65,536 shots of the
+  rotated surface code at distance 11 take 0.19 s at q = 3 (0.39 s before, one thread). The rows do
+  not change.
 - The numba kernels of the frame samplers load only when a draw needs them.
 - Small calls of a sampler from `DetectorErrorModel.compile_sampler` take less time with the C++ extension. The next row of a
   distance-5 surface code takes 2.5 us instead of 5.1, and 64 rows take 13 us instead of 17. The sampler keeps two blocks of

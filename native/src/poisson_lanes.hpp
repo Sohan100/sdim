@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 #include "poisson_rows.hpp"
@@ -253,10 +254,15 @@ SDIM_PR_INLINE const uint64_t* first_event_factors(const Plan& p, const int64_t*
 // add(f, w, words, at, n, which, seen, tile) adds the n events of `at` to the rows at `tile`. f are the fields of the
 // block, and which is null or the numbers of the events in the round. With flips(f) the add of a block needs no `which`:
 // it does nothing for an event with a pick of 0. A plan with a null guide, and `few`, take the
-// numbers of events from quick_count. False if one of them needs a count table.
-template <class V, class Plan, class Flips, class Add>
+// numbers of events from quick_count. False if one of them needs a count table. With a `done` other than NoDone there are
+// no rows: out is not used, and done(j) comes after the last event of tile first_tile + j.
+struct NoDone {
+    void operator()(int64_t) const {}
+};
+template <class V, class Plan, class Flips, class Add, class Done = NoDone>
 SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tiles, uint8_t* out, Few* few, Flips flips,
-                               Add add) {
+                               Add add, Done done_tile = {}) {
+    constexpr bool kRows = std::is_same_v<Done, NoDone>;
     int64_t longest = 0, most = 0;
     for (int64_t b = 0; b < p.n_blocks; ++b) {
         const int64_t* f = p.blocks + b * kBlockFields;
@@ -276,8 +282,11 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
     int stayed[kEvents];
     const size_t tile_bytes = static_cast<size_t>(few ? few->n : p.shots) * static_cast<size_t>(p.stride);
     for (int64_t j = 0; j < n_tiles; ++j) {
-        uint8_t* tile = out + static_cast<size_t>(j) * tile_bytes;
-        std::memset(tile, 0, tile_bytes);
+        uint8_t* tile = nullptr;
+        if constexpr (kRows) {
+            tile = out + static_cast<size_t>(j) * tile_bytes;
+            std::memset(tile, 0, tile_bytes);
+        }
         for (int64_t b = 0; b < p.n_blocks; ++b) {
             const int64_t* f = p.blocks + b * kBlockFields;
             const uint64_t pair = static_cast<uint64_t>(first_tile + j) * static_cast<uint64_t>(p.n_blocks) +
@@ -374,6 +383,7 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
                 add(f, w, words, at, events, which, seen, tile);
             }
         }
+        done_tile(j);
     }
     return true;
 }
