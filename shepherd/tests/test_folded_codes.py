@@ -265,3 +265,26 @@ def test_shots_that_differ(cell):
     if q == 2:
         exact = FoldedMatching.fitted(compile_passes, 60, always=True, as_whole=True)
         np.testing.assert_array_equal(exact.decode_shots(detections), whole.decode_shots(detections))
+
+
+@pytest.mark.parametrize("name, q, p, want", (("union_find", 2, 0.002, 20), ("union_find", 2, 0.03, None),
+                                              ("pymatching", 2, 0.03, None), ("pymatching", 3, 0.03, None)))
+def test_the_choice_of_graph_is_fixed_by_the_model(name, q, p, want):
+    """No call changes the length: not its shots, their number or order, the threads or a pickle."""
+    decoder = Decoder.create(name)
+    cls = FoldedUnionFind if name == "union_find" else FoldedMatching
+
+    def build():
+        return cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, q, k, p)), 300, always=True)
+
+    first, second = build(), build()
+    length = first._levels[0].passes
+    assert length == second._levels[0].passes == (want or length)
+    detections = memory("surface", 3, q, 300, p).compile_sampler(4).sample(40)[0]
+    noisy = np.random.default_rng(5).integers(0, q, (3, first.num_detectors))
+    out = first.decode_shots(detections)
+    second.decode_shots(noisy)                  # a call that needs longer graphs
+    np.testing.assert_array_equal(second._decode_shots_threads(detections[::-1], 3)[::-1], out)
+    for decoder_ in (first, second, pickle.loads(pickle.dumps(second))):
+        assert decoder_._levels[0].passes == length
+        np.testing.assert_array_equal(np.concatenate([decoder_.decode_shots(row[None]) for row in detections]), out)
