@@ -984,11 +984,11 @@ def _is_empty_record_file(source, format: str, q: int, columns: int) -> bool:
 
 
 def _same_file(a, b) -> bool:
-    """Whether two paths name one file.  File objects are never the same."""
+    """Whether two paths name one regular file, or one that is to be made.  File objects are never the same."""
     if a is None or b is None or hasattr(a, "read") or hasattr(a, "write") or hasattr(b, "write"):
         return False
-    if os.path.exists(a) and os.path.exists(os.devnull) and os.path.samefile(a, os.devnull):
-        return False               # it holds nothing that a second use could spoil
+    if any(os.path.exists(path) and not os.path.isfile(path) for path in (a, b)):
+        return False               # a device or a pipe holds nothing that a second use could spoil
     if os.path.realpath(a) == os.path.realpath(b):
         return True
     return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
