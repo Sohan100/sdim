@@ -29,7 +29,10 @@ how much. Compiling and decoding go like this:
    the shots whose matching is provably unique, and only those matched wholly to the boundary when
    the edges' observables are not a coboundary.) The others are matched on a cheaper graph, and a certificate (`_certify.py`) proves per shot that the
    prediction is the one `_decode_batch` gives; the shots it cannot prove are decoded again by
-   `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The `fast` setting, off by
+   `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The first shots of a
+   decoder with more than `_matching_edges._MOST_COLUMNS` edges are solved with `decode_match` too,
+   and PyMatching's graph is made when a shot is left to it or once those shots have taken about as
+   long (see `CompiledMatchingDecoder._decode_first`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
    or more corrections of minimum weight (see `MatchingDecoder`).
 5. Binarizing loses the syndrome values while matching. For q > 2 the detectors that fired need
@@ -223,6 +226,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # seconds per shot of `_decode_batch`'s first block and the small blocks handed out
         # (`_block_shots`).
         self._costs = [None, None, 0, False, False, 0.0, None, None, 0]
+        # `_decode_first`'s tables (None until its first block, False when it is over or PyMatching's
+        # graph is there already) and the seconds that it has taken.
+        self._first = [None if columns is not None and len(columns) == 3 else False, 0.0]
 
     def _build_native(self, found=None) -> bool:
         """
@@ -259,20 +265,43 @@ class CompiledMatchingDecoder(CompiledDecoder):
         return graph_columns(u, cu, v, cv, w, obs, nd, no, self.dimension == 2, _MAX_EDGE_WEIGHT)
 
     def _load_native(self, found) -> bool:
-        """`_build_native` from what `graph_columns` gave for this decoder's edges."""
-        batch, nodes, has_edge = found[0], found[4], found[8]
-        no = self.num_observables
-        matching = _native_columns_graph(found, self.edge_weight)
-        if batch:
-            matching.ensure_num_fault_ids(no if self.fast else max(no, _BATCH_MIN_FAULT_IDS))
+        """
+        `_build_native` from what `graph_columns` gave for this decoder's edges, or without
+        PyMatching's graph from (batch, nodes, detectors with an edge). `_matching` is then made
+        when it is first read (`_load_matching`).
+        """
+        if len(found) == 3:
+            batch, nodes, has_edge = found
+        else:
+            batch, nodes, has_edge = found[0], found[4], found[8]
+            self._matching = self._columns_matching(found)
         self._batch = batch
-        self._matching = matching
         self._num_nodes = nodes
         self._matchable = has_edge if nodes == self.num_detectors else has_edge[:nodes]
         return True
 
+    def _columns_matching(self, found) -> pymatching.Matching:
+        """`_matching` from what `graph_columns` gave for this decoder's edges."""
+        matching = _native_columns_graph(found, self.edge_weight)
+        if found[0]:
+            no = self.num_observables
+            matching.ensure_num_fault_ids(no if self.fast else max(no, _BATCH_MIN_FAULT_IDS))
+        return matching
+
+    def _load_matching(self) -> pymatching.Matching:
+        """
+        The PyMatching graph of a decoder that `_load_native` left without one. Threads that need
+        it at the same time may each make one, and all of them use the one that is kept.
+        """
+        found = self._native_columns()
+        made = _matching_graph(self) if found is None else self._columns_matching(found)
+        return self.__dict__.setdefault("_matching", made)
+
     def __getattr__(self, name: str):
-        # Only called for a missing attribute: the lift's arrays before their first use.
+        # Only called for a missing attribute: the lift's arrays and a large decoder's graph
+        # before their first use.
+        if name == "_matching" and "_num_nodes" in self.__dict__:
+            return self._load_matching()
         if name in _LIFT:
             self._build_lift()
             return self.__dict__[name]
@@ -446,6 +475,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
                         # A float array: `fast` must not fall back to the lift (see
                         # `_decode_batch`), so its values go through `_residuals` first.
                         fired = _fired_mod2(_residuals(block, 2), self._matchable)
+                    if (self._first[0] is not False and fired is not None
+                            and self._decode_first(fired, out[begin:stop])):
+                        continue
                     done = fired is not None and self._decode_batch(fired, out[begin:stop])
                 if done:
                     self._timed(certified, began, block.shape[0], begin == 0 or block.shape[0] == size)
@@ -561,6 +593,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 self._certified[2] = left / len(target)
                 if left:
                     target[rest[:left]] = self._predict_packed(packed[:left])
+            elif self._first_applies() and self._decode_first_events(offsets, events, target, self._predict_packed):
+                continue
             else:
                 packed = np.zeros((len(target), width), dtype=np.uint8)
                 shot = np.repeat(np.arange(len(target)), np.diff(offsets))
@@ -602,6 +636,67 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 except ValueError:
                     pass
             return predictions
+
+    def _first_applies(self) -> bool:
+        """
+        Whether `_decode_first` may take the next block: while no shot has needed PyMatching's
+        graph, which a large decoder makes when it is first read, and until the shots have taken
+        about as long as that graph would.
+        """
+        if self._first[0] is False or not self._batch:
+            return False
+        if "_matching" in self.__dict__ or self._first[1] > _GRAPH_SECONDS_PER_EDGE * len(self.edge_u):
+            self._first[0] = False
+        elif self._first[0] is None:
+            make = getattr(_sdim_native(), "match_tables_local", None)
+            made = None
+            if make is not None and 0 < self.num_observables <= 64:
+                made = make(self._num_nodes, self.edge_u, self.edge_v, self.edge_weight, self.edge_obs)
+            self._first[0] = made if made is not None and made.usable else False
+        return self._first[0] is not False
+
+    def _decode_first(self, fired: np.ndarray, out: np.ndarray) -> bool:
+        """
+        The predictions of `_decode_batch` for the first shots of a large decoder. They come from
+        `decode_match` with tables that are made around the events of each shot
+        (`match_tables_local` in native/src/decode_match.cpp), which takes one pass over the edges.
+        PyMatching's graph takes some twenty times as long, and it is made only when a shot has
+        corrections of least weight that move different observables. False, with `out` untouched,
+        when it does not apply or PyMatching refused one of those shots.
+        """
+        if not self._first_applies():
+            return False
+        offsets = np.zeros(fired.shape[0] + 1, dtype=np.int64)
+        flat = np.flatnonzero(fired)
+        np.cumsum(np.bincount(flat // fired.shape[1], minlength=fired.shape[0]), out=offsets[1:])
+        flat %= fired.shape[1]
+
+        def rest_of(packed):
+            rows = np.unpackbits(packed, axis=1, count=fired.shape[1], bitorder="little")
+            found = np.zeros((len(rows), self.num_observables), dtype=np.int64)
+            return found if self._decode_batch(rows, found) else None
+
+        return self._decode_first_events(offsets, flat, out, rest_of)
+
+    def _decode_first_events(self, offsets, events, out: np.ndarray, rest_of) -> bool:
+        """
+        `_decode_first` from the events of each shot. `rest_of(packed)`: the predictions of the
+        shots that are left to PyMatching, from their bit-packed rows, or None.
+        """
+        began = time.perf_counter()
+        shots = out.shape[0]
+        predicted = np.zeros(out.shape, dtype=np.int64)
+        packed = np.empty((shots, (self._num_nodes + 7) // 8), dtype=np.uint8)
+        rest = np.empty(shots, dtype=np.int64)
+        left = _sdim_native().decode_match_sparse(self._first[0], offsets, events, packed, predicted, rest)
+        self._first[1] += time.perf_counter() - began
+        if left:
+            found = rest_of(packed[:left])
+            if found is None:
+                return False
+            predicted[rest[:left]] = found
+        out[:] = predicted
+        return True
 
     def _decode_batch(self, fired: np.ndarray, out: np.ndarray) -> bool:
         """
@@ -1578,6 +1673,9 @@ def _csc(data, indices, indptr, shape):
     return csc_matrix((data, indices, indptr), shape=shape)
 
 
+# What PyMatching's graph takes per edge, with its first shot (`_first_applies`).
+_GRAPH_SECONDS_PER_EDGE = 1.5e-6
+
 # The fewest edges for which `_matching_graph` builds from a check matrix, made in numba
 # (`_graph_from_columns`) or with numpy (`_graph_from_check_matrix`).
 _COLUMNS_MIN_EDGES = 36
@@ -1597,7 +1695,7 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
 _DERIVED = ("_batch", "_matching", "_certified", "_near", "_few", "_packed", "_few_due", "_lift_rows",
-            "_costs", "_num_nodes", "_matchable") + _LIFT
+            "_costs", "_first", "_num_nodes", "_matchable") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
 # block where `_decode_certified` decoded more than this fraction of the shots again.

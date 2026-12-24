@@ -1796,6 +1796,11 @@ class CompiledUnionFind(CompiledDecoder):
         return gf_q.solve(self._cluster_matrix(dets, edges), s[dets], self.dimension)
 
 
+# With fewer mechanisms than this the native code makes the edges from arrays of all lines, which is
+# faster for a small model with its first shot. The edges are the same.
+_FEWEST_ONE_PASS = 1000
+
+
 def _native_edges(dem: DetectorErrorModel, resolved: str):
     """
     The edges of `dem` from sdim._native.union_find_edges (native/src/dem_edges.cpp): those of the
@@ -1816,7 +1821,8 @@ def _native_edges(dem: DetectorErrorModel, resolved: str):
     if not (2 <= q < 2 ** 31 and 0 <= nd < 2 ** 31 and 0 <= no < 2 ** 31):
         return None
     # 10**6 is the cap of DetectorErrorModel._line_arrays on the lines of one mechanism.
-    return find(native_input(dem), q, nd, no, 10 ** 6, _line_probability, resolved == "generators")
+    return find(native_input(dem), q, nd, no, 10 ** 6, _line_probability, resolved == "generators",
+                _FEWEST_ONE_PASS)
 
 
 class QuditUnionFindDecoder(Decoder, name="union_find"):
