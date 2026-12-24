@@ -124,7 +124,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/tableau_gates.cpp
     src/flat_ops.cpp
     src/column_shot.cpp src/core_errors.cpp src/error_explain.cpp src/circuit_places.cpp
-    src/regions.cpp src/flows.cpp
+    src/regions.cpp src/flows.cpp src/time_reverse.cpp
     src/residue_shot.cpp
     src/eliminate_mod.cpp
     src/reference_model.cpp

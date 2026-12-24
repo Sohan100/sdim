@@ -3,6 +3,7 @@
 #include "core_engines.hpp"
 #include "core_errors.hpp"
 #include "flows.hpp"
+#include "time_reverse.hpp"
 #include "frame_small.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
@@ -471,6 +472,9 @@ void bind_circuit_core(nb::module_& m) {
             if (held->in_loop()) return nb::none();
             return detecting_regions(held, objects, resolve, chosen, all_detectors, drop_random);
         }, nb::arg("objects"), nb::arg("resolve"), nb::arg("chosen").none(), nb::arg("all_detectors"), nb::arg("drop_random"))
+        .def("time_reverse", [](const Handle& h, nb::handle store, nb::handle out, nb::handle gate_data, nb::list flows, bool keep, nb::handle copied) {
+            return time_reverse(h.core, store, out, gate_data, flows, keep, copied);
+        })
         .def("flows_hold", [](const Handle& h, nb::list flows, bool is_unsigned) { return flows_hold(h.core, flows, is_unsigned); })
         .def("flow_generators", [](const Handle& h, nb::handle flow, nb::handle pauli) { return flow_generators(h.core, flow, pauli); })
         .def("solve_flows", [](const Handle& h, nb::list flows) { return solve_flows(h.core, flows); });
