@@ -69,6 +69,8 @@ A cell is (circuit, step, batch, output).
   median call gives another one.
 - A first call is timed with the rival's packages loaded for both sides or for neither. Both
   `decoder_setup` cells import `pymatching` before the clock.
+- `measure_sample` and `one_shot` do not hand back equal outputs. sdim writes a column for every
+  RESET as well as every M, Stim for every M only.
 - `script` is a whole small script in a new process, timed from outside, Python's start included:
   the imports, a model from the circuit's text on stdin, the decoder and one decoded shot. Both
   sides get the same shot. It has no memory row.

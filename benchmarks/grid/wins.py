@@ -267,6 +267,15 @@ HEADER = ("| circuit | step | batch | output | mode | threads | against | sdim, 
           "| sdim / other | verdict |\n|---|---|---:|---|---|---:|---|---:|---:|---:|---|")
 
 
+# The steps whose output sdim writes wider than the other tools do.
+RESET_STEPS = ("measure_sample", "one_shot", "one_shot_again")
+RESET_NOTE = ("In the measure_sample and one_shot rows the outputs are not equal. sdim returns a column for every "
+              "RESET as well as for every M, where Stim returns one for every M only (rot-d21: 19,362 columns "
+              "against 9,681 from measure_sample). QuickQudits also returns one per M, on the circuit checked "
+              "(fresh-rot-d5). xtim has no rows for these steps. Time and memory of these rows compare unequal "
+              "outputs.")
+
+
 def report(data, *, every_row: bool = False, reference: str = REFERENCE) -> str:
     rows = table(data, reference)
     lines = ["# Win table" + ("" if reference == REFERENCE else f" of {reference}"), ""]
@@ -286,6 +295,8 @@ def report(data, *, every_row: bool = False, reference: str = REFERENCE) -> str:
         total += counts[key]
         lines.append(f"| {' | '.join(key)} | " + " | ".join(str(counts[key][v]) for v in VERDICTS) + " |")
     lines.append("| all | | | " + " | ".join(str(total[v]) for v in VERDICTS) + " |")
+    if reference == REFERENCE and any(r["step"] in RESET_STEPS for r in rows):
+        lines += ["", RESET_NOTE]
     lost = [r for r in rows if r["verdict"] != "win"]
     lines += ["", f"## Rows that are not won ({len(lost)} of {len(rows)})", ""]
     if lost:

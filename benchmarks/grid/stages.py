@@ -107,6 +107,7 @@ def measure(args) -> None:
 
 
 def table(path: str) -> str:
+    from wins import RESET_NOTE
     cells: dict = {}
     with open(path) as f:
         for line in f:
@@ -129,6 +130,8 @@ def table(path: str) -> str:
             "says that sdim's d is not above the other's by more than 3 % of the other's total.", ""]
     head += [f"- {name}: {only} of {all_} lost cells are lost only by what is loaded" for name, (only, all_)
              in sorted(count.items())]
+    if any(key[1] == "measure_sample" for key in cells):
+        head += ["", RESET_NOTE]
     head += ["", "| cell | against | sdim total | other total | sdim d | other d | only loading |",
              "|---|---|---:|---:|---:|---:|---|"]
     return "\n".join(head + rows) + "\n"

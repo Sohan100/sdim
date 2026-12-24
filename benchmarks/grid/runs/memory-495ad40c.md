@@ -8,6 +8,8 @@ d is what the cell's input and call add after everything they load is loaded. "O
 - stim: 119 of 168 lost cells are lost only by what is loaded
 - xtim: 48 of 53 lost cells are lost only by what is loaded
 
+In the measure_sample and one_shot rows the outputs are not equal. sdim returns a column for every RESET as well as for every M, where Stim returns one for every M only (rot-d21: 19,362 columns against 9,681 from measure_sample). QuickQudits also returns one per M, on the circuit checked (fresh-rot-d5). xtim has no rows for these steps. Time and memory of these rows compare unequal outputs.
+
 | cell | against | sdim total | other total | sdim d | other d | only loading |
 |---|---|---:|---:|---:|---:|---|
 | rep-d81 build | stim | 45 | 41 | 5.0 | 6.4 | yes |

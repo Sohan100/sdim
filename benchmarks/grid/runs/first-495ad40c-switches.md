@@ -55,6 +55,8 @@
 | xtim | frame_setup | memory | 5 | 0 | 3 | 0 | 0 |
 | all | | | 237 | 13 | 406 | 0 | 0 |
 
+In the measure_sample and one_shot rows the outputs are not equal. sdim returns a column for every RESET as well as for every M, where Stim returns one for every M only (rot-d21: 19,362 columns against 9,681 from measure_sample). QuickQudits also returns one per M, on the circuit checked (fresh-rot-d5). xtim has no rows for these steps. Time and memory of these rows compare unequal outputs.
+
 ## Rows that are not won (419 of 656)
 
 | circuit | step | batch | output | mode | threads | against | sdim, both orders | other, both orders | sdim / other | verdict |
