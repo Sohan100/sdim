@@ -8,6 +8,7 @@
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -439,10 +440,24 @@ class MatchRows {
         return done ? out : nb::none();
     }
 
+    // Whether the last shots were left to PyMatching, so that the next ones go there at once.
+    bool leaves() const { return in_a_row_.load(std::memory_order_relaxed) >= kInARow; }
+
   private:
+    // After so many left shots in a row only one shot of kEvery is tried. Every way predicts the same,
+    // so it does not matter how threads share the counts.
+    static constexpr int32_t kInARow = 3;
+    static constexpr uint32_t kEvery = 32;
+    mutable std::atomic<int32_t> in_a_row_{0};
+    mutable std::atomic<uint32_t> passed_{0};
+
+    bool tries() const { return !leaves() || passed_.fetch_add(1, std::memory_order_relaxed) % kEvery == kEvery - 1; }
+
     struct Work {
         explicit Work(const MatchTables* tables) {
-            if (tables != nullptr) matcher.emplace(*tables);
+            if (tables == nullptr) return;
+            matcher.emplace(*tables);
+            matcher->bound();
         }
         std::optional<Matcher> matcher;
         std::vector<int32_t> events;
@@ -465,8 +480,15 @@ class MatchRows {
             uint64_t mask = 0;
             int64_t weight = 0;
             const auto k = static_cast<int64_t>(work.events.size());
-            if (k == 0 || (T != nullptr && k <= most_ &&
-                           work.matcher->solve(static_cast<int32_t>(k), work.events.data(), mask, weight))) {
+            bool solved = k == 0;
+            if (!solved && T != nullptr && k <= most_ && tries()) {
+                solved = work.matcher->solve(static_cast<int32_t>(k), work.events.data(), mask, weight);
+                if (!solved)
+                    in_a_row_.fetch_add(1, std::memory_order_relaxed);
+                else if (in_a_row_.load(std::memory_order_relaxed) != 0)
+                    in_a_row_.store(0, std::memory_order_relaxed);
+            }
+            if (solved) {
                 for (std::size_t o = 0; o < observables_; ++o) predicted[o] = o < 64 ? static_cast<int64_t>((mask >> o) & 1u) : 0;
                 continue;
             }
@@ -532,6 +554,7 @@ void bind_decode_match(nb::module_& m) {
     nb::class_<MatchRows>(m, "MatchRows")
         .def(nb::init<nb::object, U8In1, int64_t, int64_t, int64_t>(), "tables"_a.none(), "matchable"_a.noconvert(),
              "num_detectors"_a, "num_observables"_a, "most"_a = kMaxEvents)
+        .def_prop_ro("leaves", &MatchRows::leaves, "Whether the last shots were all left to PyMatching.")
         .def("__call__", &MatchRows::decode, "detections"_a.none(), "owner"_a,
              "The predictions of a few shots from their dense detector values, or None when Python must decode them.");
     m.def("match_tables", &make_tables, "n"_a, "wide"_a.noconvert(), "ball_ptr"_a.noconvert(),

@@ -429,3 +429,47 @@ def test_first_small_calls_that_go_to_pymatching(weights, ends, fired, local):
     call, has_tables = decoder._packed
     same(call(row, Owner()), want)
     assert has_tables == ends and bool(asked) == (not local)
+
+
+def _open_grid(width, equal):
+    """Detectors on a square with a boundary on two sides and an observable along one of them."""
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+    rng = np.random.default_rng(2)
+    n = width * width
+    mechanisms = []
+    for a in range(n):
+        effects = [{a: 1, a + 1: 1} if a % width + 1 < width else {a: 1}]
+        effects += [{a: 1, n: 1}] if a % width == 0 else []
+        effects += [{a: 1, a + width: 1}] if a + width < n else []
+        mechanisms += [ErrorMechanism(0.01 if equal else float(rng.uniform(0.001, 0.05)), [e]) for e in effects]
+    return DetectorErrorModel(2, n, 1, mechanisms)
+
+
+@pytest.mark.skipif(not native_rows(), reason="sdim._native has no MatchRows")
+@pytest.mark.parametrize("tables", [False, True])
+@pytest.mark.parametrize("equal", [False, True])
+def test_shots_that_take_too_much_work_go_to_pymatching(equal, tables):
+    """Events at random places do, and after three of them only one shot of 32 is tried. No prediction changes."""
+    dem = _open_grid(30, equal)
+    rng = np.random.default_rng(4)
+    far = (rng.random((150, 900)) < 0.02).astype(np.uint8)
+    near = np.asarray(dem.sample(150, seed=6)[0]).astype(np.uint8)
+    reference = _matching.MatchingDecoder().compile_decoder_for_dem(dem)
+    reference._certified = False
+    decoder = _matching.MatchingDecoder().compile_decoder_for_dem(dem)
+    if tables:
+        made_tables(decoder)
+    seen = set()
+    for rows in (near, far, near, np.concatenate([near[:20], far[:20]])[rng.permutation(40)]):
+        want = general(reference, rows)
+        for s in range(len(rows)):
+            same(decoder.decode_shots(rows[s:s + 1]), want[s:s + 1])
+            seen.add((decoder._few or decoder._packed[0]).leaves)
+        same(decoder.decode_shots(rows), want)
+    assert seen == {False, True}
+    if not tables:
+        # Shots of the model itself are tried again and stay.
+        for s in range(150):
+            decoder.decode_shots(near[s:s + 1])
+        assert equal or not (decoder._few or decoder._packed[0]).leaves

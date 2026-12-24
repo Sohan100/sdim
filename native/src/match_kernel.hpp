@@ -208,6 +208,17 @@ class Matcher {
     Matcher(const Matcher&) = delete;
     Matcher& operator=(const Matcher&) = delete;
 
+    // From now on a shot is left to PyMatching once it has taken much more work than the shots of a noise
+    // model do. On surface and repetition codes, and on square and cubic grids, new lists took those at most
+    // 38 nodes per event. Few events at random places, for which PyMatching takes less time, take 80 to 900.
+    // Where half the nodes fired at random they need few new lists, but look at some 700 to 1,500 links per
+    // event on square grids. Surface codes of distance 21 and 31 look at 50 to 510, and PyMatching takes
+    // longer there, since a node has more edges. So the links are bounded by the edges per node.
+    void bound() {
+        bounded_ = true;
+        links_per_event_ = 150 * static_cast<int64_t>(T.arcs.size()) / std::max<int64_t>(T.n, 1);
+    }
+
     // The prediction of the events ev[0 .. k), or false when it is left to PyMatching. `weight`
     // is then twice the minimum weight.
     bool solve(int32_t k, const int32_t* ev, uint64_t& mask, int64_t& weight) {
@@ -236,6 +247,8 @@ class Matcher {
             fired_[x >> 6] |= uint64_t(1) << (x & 63);
             slot_[x] = i;
         }
+        nodes_ = bounded_ ? 1000 + 40 * static_cast<int64_t>(k) : kUnbounded;
+        scans_ = bounded_ ? 20000 + links_per_event_ * static_cast<int64_t>(k) : kUnbounded;
         weight = match(mask);
         for (int32_t i = 0; i < k; ++i) fired_[ev[i] >> 6] = 0;
         return weight >= 0;
@@ -296,6 +309,11 @@ class Matcher {
     std::vector<uint64_t> phase_, wall_;
     std::vector<int8_t> odd_, walled_;
     int64_t total_ = 0;
+    // What is left of the work of this shot, as nodes of new lists and as links.
+    static constexpr int64_t kUnbounded = int64_t(1) << 62;
+    int64_t nodes_ = kUnbounded, scans_ = kUnbounded;
+    int64_t links_per_event_ = 0;
+    bool bounded_ = false;
 
     void grow_to(int32_t k) {
         const std::size_t size = static_cast<std::size_t>(k) + 64;
@@ -415,7 +433,7 @@ class Matcher {
     // Goes on with the next longer list of event i, from the distance that it has read.
     bool lengthen(int32_t i) {
         Vertex& v = vertices_[i];
-        if (v.level >= T.levels) return false;
+        if (v.level >= T.levels || nodes_ < 0) return false;
         const int32_t x = ev_[i];
         if (longer_->lists.empty()) longer_->lists.resize(static_cast<std::size_t>(T.n));
         if (longer_->lists[x].level <= v.level) make_longer(x, v.level + 1);
@@ -491,6 +509,7 @@ class Matcher {
             L.near.pop_back();
             if (!T.coboundary) L.labels.pop_back();
         }
+        nodes_ -= taken;
         list.size = static_cast<int32_t>(L.near.size());
         // An event may still read the shorter list, so that one stays where it is.
         Entry* near = L.kept.add(L.near.size());
@@ -682,6 +701,8 @@ class Matcher {
             enter(c, kInner);
             enter(vertices_[mate_[c].to].top, kOuter);
         }
+        scans_ -= work;
+        if (scans_ < 0) return kNoPartner;
         for (int32_t b : tree_)
             if (state_[b] != kInside) state_[b] = kFree;
         return 0;

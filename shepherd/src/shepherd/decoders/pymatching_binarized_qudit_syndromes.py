@@ -517,7 +517,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
             return None
         shots = len(detections)
         costs = self._costs
-        if self._certified is None and (shots > _FEW_SHOTS or costs[5] >= self._few_due) and np.little_endian:
+        if (self._certified is None and (shots > _FEW_SHOTS or costs[5] >= self._few_due) and np.little_endian
+                and not packed.leaves):      # better tables would leave such shots too
             if self._certifies(shots, True):
                 return self._decode_few(detections)
             # The calls before this one must pay for them, as the shots of one call are too few.
