@@ -451,7 +451,11 @@ def _instructions(core, gate_data, heads, objects) -> list:
             row = core.row(first)
             first += 1
             if row[0] != -1:
-                made += _circuit._block_instructions(calls(row))
+                new = _circuit._block_instructions(calls(row))
+                if row[0] == 20 and row[5]:
+                    for op in new:
+                        op._stim_index = row[5] - 1
+                made += new
                 continue
             _, rounds, body, own = row
             if own:
@@ -482,10 +486,11 @@ class HeldCircuit:
         self.heads, self.objects, self.nodes, self.covered, self.lock = [], [], [], 0, RLock()
         self._slots, self._copies, self._head_slots, self._joined = {}, {}, {}, {}
 
-    def append(self, block) -> bool:
+    def append(self, block, number: int = 0) -> bool:
         """
         Appends a call as `_OperationStore.blocks` gives it. False, with no change, if the object can't hold it: a gate that
-        isn't in the usual table, a negative qudit, or a number that has no int32.
+        isn't in the usual table, a negative qudit, or a number that has no int32. `number` is the index of an observable in
+        Stim's text + 1, or 0.
         """
         controls, targets, gate_id, kind, params, gate_data, gate_name, name = block
         q = self.core.dimension
@@ -497,8 +502,10 @@ class HeldCircuit:
             row = _row_of(gate_id, controls, targets, params, q)
         except (KeyError, TypeError, ValueError, OverflowError):
             return False
-        if row is None or (gate_id in (17, 18) and row[2] not in "fpdt"):
+        if row is None or (gate_id in (17, 18) and row[2] not in "fpdt") or (number and gate_id != 20):
             return False
+        if number:
+            row = *row[:4], number, *row[5:]
         with self.lock:
             head = -1
             if gate_data is not self.gate_data or gate_name != name or gate_data.get_gate_name(gate_id) is not name:
@@ -511,7 +518,7 @@ class HeldCircuit:
             if self._put(gate_id, row, params, head, own):
                 return True
             # A sum that reaches before the first record. It can still be right in a longer circuit.
-            return gate_id in (19, 20) and self._put(gate_id, (_NONE, [], "", 0.0, 0, 0, ""), params, head, own)
+            return gate_id in (19, 20) and self._put(gate_id, (_NONE, [], "", 0.0, number, 0, ""), params, head, own)
 
     def _put(self, gate_id, row, params, head, own) -> bool:
         shape, words, channel, p, factor, inverse, tag = row
@@ -745,7 +752,7 @@ def held_of(circuit):
         return None
     held, operations = HeldCircuit(core, circuit.gate_data), _circuit.operations_of(circuit)
     if type(operations) is not _circuit._OperationStore:
-        return held if all(map(held.append, _calls_of(operations))) else None
+        return held if all(held.append(*call) for call in _calls_of(operations)) else None
     view, ends, row = operations.folded_store(), [], 0
     if view.open_loops:
         return None
@@ -759,7 +766,7 @@ def held_of(circuit):
         gate_id, _, _, times, kind, body = rows[row]
         row += 1
         if gate_id != _circuit._LOOP_GATE:
-            if not held.append(_call_at(view, row - 1)):
+            if not held.append(_call_at(view, row - 1), body):
                 return None
         elif times and body:
             core.open_loop(times, not kind & _circuit._SHARED_ROUNDS)
@@ -782,14 +789,18 @@ def _call_at(view, row: int) -> tuple:
 
 
 _FIELDS = ["gate_data", "gate_name", "qudit_index", "target_index", "gate_id", "name", "params"]
+_INDEXED = [*_FIELDS, "_stim_index"]
 
 
 def _calls_of(operations):
-    """The calls of a list of instructions, as `append` takes them. () for a list with something else in it."""
+    """The arguments of `append` for the calls of a list of instructions. A call without qudits for a list with something else in it."""
     calls, last = [], None
     for op in operations:
-        if type(op) is not _circuit.CircuitInstruction or list(vars(op)) != _FIELDS:
-            return [((), None, None, 0, None, None, None, None)]
+        number, fields = 0, list(vars(op)) if type(op) is _circuit.CircuitInstruction else ()
+        if fields == _INDEXED and op.gate_id == 20 and type(op._stim_index) is int and op._stim_index >= 0:
+            number, fields = op._stim_index + 1, _FIELDS
+        if fields != _FIELDS:
+            return [(((), None, None, 0, None, None, None, None), 0)]
         control, target = op.qudit_index, op.target_index
         kind = (control is not None) | (target is not None) << 1
         if (last is not None and kind and last[3] == kind and last[4] is op.params and last[5] is op.gate_data
@@ -799,7 +810,7 @@ def _calls_of(operations):
                 last[1].append(target)
             continue
         last = ([control], [target] if kind & 2 else None, op.gate_id, kind, op.params, op.gate_data, op.gate_name, op.name)
-        calls.append(last)
+        calls.append((last, number))
     return calls
 
 

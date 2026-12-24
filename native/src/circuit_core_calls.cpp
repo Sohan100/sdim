@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -144,6 +145,9 @@ void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const ch
         }
         kind.factor = static_cast<std::uint32_t>(scalar);
         kind.inverse = static_cast<std::uint32_t>(inverse);
+    } else if (gate == kCoreObservable) {
+        if (scalar < 0 || scalar > std::numeric_limits<I32>::max()) throw nb::value_error("the number of an observable is out of range");
+        kind.factor = static_cast<std::uint32_t>(scalar);
     }
     kind.slot = slot;
     kind.head = head;

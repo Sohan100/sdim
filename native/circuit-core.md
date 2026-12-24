@@ -24,7 +24,7 @@ From a `.chp` file in a new process, at q = 2 on one core of a shared machine, i
 - A row is 8 bytes. 40 bits are the end of its words and 24 bits its kind. The words of all rows are one array of int32.
 - A kind has the gate id, the channel and probability of N1 and N2, the scalar of MUL and its inverse, and a tag. Equal kinds are stored once, so rows have no parameter of their own.
 - A gate on one qudit has one word for each operation, and a gate on two qudits has two. MR is one row, which counts as an M and a RESET for each qudit in turn.
-- A detector or observable has its lookbacks as words, with coefficients only where one of them isn't 1.
+- A detector or observable has its lookbacks as words, with coefficients only where one of them isn't 1. An observable from Stim's text has its number there in its kind, plus 1. Joined circuits can have several lines with one number, which are one observable. The frames refuse such a circuit, and `sdim/_observable_sums.py` adds the lines up before they run.
 - Gates that only `sdim.magic` runs have their numbers in the words, so an engine in C++ can read them. T, CS, CH and their inverses are gates on one or two qudits. A CCZ has three words for each operation. A TPP or SPP has its sign and then a qudit and the powers of X and Z of each factor. FEEDBACK has pairs of a record and a qudit, DECISION its index and record, and OUTPUT_QUBITS its qudits.
 - A loop is a row with the number of rounds and of the rows in its body, which follow it. Loops nest.
 - The object counts operations, records, detectors and observables for all rounds. A lookback is checked when it is added, in the first round, which has the fewest records before it.

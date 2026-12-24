@@ -7,6 +7,8 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <unordered_set>
+#include <utility>
 
 namespace sdim_native {
 namespace {
@@ -353,6 +355,7 @@ public:
             if (gate == kCoreDetector || gate == kCoreObservable) {
                 if (!frames_) continue;
                 if (kind.shape == CoreShape::none) return false;
+                if (gate == kCoreObservable && kind.factor && (repeats_ || !numbers_.insert(kind.factor).second)) return false;
                 if (out_.runs.size() > begin && out_.runs.back().gate == gate && out_.runs.back().row + out_.runs.back().count == row) {
                     ++out_.runs.back().count;
                     continue;
@@ -381,7 +384,9 @@ public:
 private:
     bool loop(I64 row, I64 body) {
         const std::size_t first = out_.runs.size(), inner = out_.rounds.size();
+        const bool repeats = std::exchange(repeats_, repeats_ || c_.rounds(row) > 1);
         if (!list(row + 1, row + 1 + body)) return false;
+        repeats_ = repeats;
         const std::size_t size = out_.runs.size() - first, loops = out_.rounds.size() - inner;
         const I64 rounds = c_.rounds(row);
         if (size == 0) return true;
@@ -406,6 +411,8 @@ private:
 
     const CircuitCore& c_;
     bool frames_, noise_, paulis_;
+    bool repeats_ = false;                      // inside a loop of several rounds
+    std::unordered_set<std::uint32_t> numbers_; // of the observables so far
     I64 most_;
     CoreRuns& out_;
 };
@@ -698,8 +705,9 @@ private:
         }
     }
 
-    I32 kind(I32 gate, CoreShape shape, I32 tag, char channel = 0, double p = 0.0) {
+    I32 kind(I32 gate, CoreShape shape, I32 tag, char channel = 0, double p = 0.0, std::uint32_t factor = 0) {
         CoreKind k;
+        k.factor = factor;
         k.gate = gate;
         k.shape = shape;
         k.channel = channel;
@@ -709,13 +717,13 @@ private:
         return c_.kind_index(k);
     }
 
-    // The sum of the words, which are lookbacks in any order with repeats, as a row.
-    void sum(I32 gate, I32 tag) {
+    // The sum of the words, which are lookbacks in any order with repeats, as a row. `number` is the one of an observable + 1.
+    void sum(I32 gate, I32 tag, std::uint32_t number = 0) {
         const std::size_t n = words_.size();
         if (n > 1 && !std::is_sorted(words_.begin(), words_.end())) std::sort(words_.begin(), words_.end());
         bool twice = false;
         for (std::size_t i = 1; i < n; ++i) twice |= words_[i] == words_[i - 1];
-        if (!twice) return c_.append(kind(gate, CoreShape::records, tag), words_.data(), static_cast<I64>(n));
+        if (!twice) return c_.append(kind(gate, CoreShape::records, tag, 0, 0.0, number), words_.data(), static_cast<I64>(n));
         std::vector<I32> pairs;
         for (std::size_t i = 0; i < n;) {
             std::size_t j = i;
@@ -724,7 +732,7 @@ private:
             if (factor) pairs.insert(pairs.end(), {words_[i], static_cast<I32>(factor)});
             i = j;
         }
-        c_.append(kind(gate, CoreShape::terms, tag), pairs.data(), static_cast<I64>(pairs.size()));
+        c_.append(kind(gate, CoreShape::terms, tag, 0, 0.0, number), pairs.data(), static_cast<I64>(pairs.size()));
     }
 
     // A loop with nothing in it counts as one line for each round, as in from_stim, so that no text has an endless walk.
@@ -852,6 +860,7 @@ private:
 
     // Each observable as the sum of all its lines, at the end of the circuit.
     void write_observables() {
+        std::uint32_t number = 0;
         for (const std::vector<I64>& records : observables_) {
             words_.clear();
             for (const I64 r : records) {
@@ -859,7 +868,7 @@ private:
                 if (back < std::numeric_limits<I32>::min()) throw Leave{};
                 words_.push_back(static_cast<I32>(back));
             }
-            sum(kCoreObservable, -1);
+            sum(kCoreObservable, -1, ++number);
         }
     }
 

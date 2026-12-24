@@ -43,7 +43,9 @@ struct CoreKind {
     CoreShape shape = CoreShape::none;
     char channel = 0;               // of an N1: 'f', 'p' or 'd'. 't' for a noise gate with a table, which only Python has.
     double p = 0.0;                 // of an N1 or N2
-    std::uint32_t factor = 0, inverse = 0;      // of a MUL
+    std::uint32_t factor = 0, inverse = 0;      // of a MUL. For an observable, factor is its number in Stim's text + 1, or 0.
+                                                // All lines of one number are one observable. Joined circuits can have several.
+                                                // Every reader adds them up or refuses the circuit, as list_runs does.
     std::int32_t tag = -1;          // index into the tags
     // What sdim._circuit_core needs to make the instructions, and no engine reads.
     std::int32_t slot = -1;         // of the params in a list in Python, when the fields and words don't say them
@@ -152,7 +154,8 @@ struct CoreRuns {
 // The runs of a circuit, without TICK and annotations: `gates` leaves out noise, detectors and observables. `noise` has the noise,
 // and leaves out the detectors, observables and Paulis, which move no error. `all` is `noise` with the Paulis. `frames` is
 // `noise` with the detectors and observables.
-// False with more than `most` runs, and for a gate, a sum or a noise table that no engine knows.
+// False with more than `most` runs, and for a gate, a sum or a noise table that no engine knows. `frames` also gives false when an
+// observable has several lines, or stands in a loop, with one number of Stim's text (see CoreKind::factor).
 enum class CoreList { gates, noise, all, frames };
 bool list_runs(const CircuitCore& core, CoreList what, std::int64_t most, CoreRuns& out);
 
