@@ -957,3 +957,130 @@ def test_a_signal_ends_the_compile(native, monkeypatch):
     monkeypatch.setattr(magic, "_native_stage", lambda *args: None)
     want = magic.compile_sampler(circuit, seed=1).sample(500)
     assert all(np.array_equal(a, b) for a, b in zip(got, want))
+
+
+def _every_row(q: int) -> Circuit:
+    """A circuit with a row of each kind that the circuit object has but loops."""
+    c = Circuit(4, q)
+    c.add_gate("I", 0)
+    c.add_gate("H", [0, 1, 2])
+    c.add_gate("MUL", 1, a=q - 1 if q > 2 else 1)
+    c.add_gate("N1", 0, noise_channel="d", prob=0.01)
+    c.add_gate("N1", 0, noise_channel="f", prob=0.0)
+    c.add_gate("N1", 1, noise_channel="p", prob=0.02)
+    c.add_gate("N2", 0, 1, prob=0.03)
+    c.add_gate("T", [0, 2])
+    c.add_gate("T_INV", 1)
+    c.add_gate("CS", 0, 1)
+    c.add_gate("CH", 1, 2) if q == 2 else c.add_gate("CS_INV", 1, 2)
+    c.add_gate("CCZ", qudits=(2, 0, 1))
+    c.add_gate("TPP", pauli="X0*Z1")
+    c.add_gate("SPP_INV", pauli="Z1*Z2")
+    c.add_gate("M", [0, 1])
+    c.add_gate("M_X", 2)
+    c.add_gate("FEEDBACK", 3, rec=-2, pauli="X")
+    c.add_gate("FEEDBACK", 3, rec=0, pauli="Y")
+    c.add_gate("RESET", 0)
+    c.add_gate("TICK")
+    c.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    c.add_gate("DETECTOR", expr="rec[-1]-rec[-1]")
+    c.add_gate("DETECTOR", expr="rec[0]+2*rec[1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="3*rec[-3] - rec[-2]")
+    c.add_gate("OUTPUT_QUBITS", qudits=(3, 1), name="out")
+    return c
+
+
+LOOPS = """
+R 0 1 2
+REPEAT 3 {
+    T 0
+    MR 1 2
+    CX 0 1
+    REPEAT 2 {
+        X_ERROR(0.1) 1
+        CS 0 1
+        MR 1
+        DETECTOR rec[-1] rec[-2]
+    }
+    DEPOLARIZE2(0.01) 0 2
+    TICK
+    CX rec[-1] 2
+}
+M 0 1
+DETECTOR rec[-1] rec[-3]
+OBSERVABLE_INCLUDE(0) rec[-2]
+"""
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_the_circuit_object_reads_like_the_store(native, d):
+    """What magic_store makes of the object that a circuit keeps are the arrays that it makes of the store."""
+    from sdim._circuit_core import held_core
+
+    plain = Circuit(2, d)
+    plain.add_gate("T", 0)
+    labels = plain + plain
+    labels.add_gate("M", 0)
+    labels.add_gate("DETECTOR", expr="rec[-1]", label="a")
+    circuits = [_every_row(d), from_stim(LOOPS, d), noisy_memory(d, 3, 3), noisy_memory(d, 3, 2, False), plain, Circuit(3, d), labels]
+    held = 0
+    for circuit in circuits:
+        held += held_core(circuit) is not None
+        if circuit is circuits[1]:
+            assert held == 2 and is_store(circuit.__dict__["operations"])
+        n = circuit.num_qudits
+        got, want = (native.magic_store(*magic._store_arguments(circuit, d, n, whole)) for whole in (True, False))
+        assert want is not None and len(got) == len(want)
+        for a, b in zip(got, want):
+            if isinstance(b, np.ndarray):
+                assert a.dtype == b.dtype and np.array_equal(a, b)
+            else:
+                assert type(a) is type(b) and a == b
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_channels_with_a_table_read_like_python(native, monkeypatch, d):
+    """The store leaves a channel of class keys and a probability that is an int to Python, and the object doesn't."""
+    circuit = Circuit(4, d)
+    circuit.add_gate("H", [0, 1])
+    circuit.add_gate("CNOT", 0, 2)
+    for table in ({"X*": 0.1}, {"Z*": 0.02}):
+        circuit.add_gate("N1", 1, pauli_probs=table)
+    circuit.add_gate("N2", 0, 2, pauli_probs={"X*,I": 0.03})
+    circuit.add_gate("N1", 3, noise_channel="d", prob=0)
+    circuit.add_gate("T", 3)
+    circuit.add_gate("CNOT_INV", 0, 2)
+    circuit.add_gate("H_INV", [0, 1])
+    circuit.add_gate("M", [0, 1, 2, 3])
+    for k in range(1, 5):
+        circuit.add_gate("DETECTOR", expr=f"rec[-{k}]")
+    assert magic._native_compile(circuit, True, True) is not None
+    got = magic.compile_sampler(circuit, seed=2)
+    rows = got.sample(3000)
+    monkeypatch.setattr(magic, "_native_stage", lambda *args: None)
+    want = magic.compile_sampler(circuit, seed=2)
+    assert np.array_equal(got._model.probability, want._model.probability)
+    assert got._model.num_rows == want._model.num_rows and rows[0].any()
+    assert all(np.array_equal(a, b) for a, b in zip(rows, want.sample(3000)))
+
+
+def test_a_changed_circuit_is_read_again(native):
+    """The object that a circuit keeps goes with its first call, not with a later change."""
+    circuit = noisy_memory(2, 3, 2)
+    before = magic.model(circuit)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.25)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    fresh = noisy_memory(2, 3, 2)
+    for o in circuit.operations[-3:]:
+        fresh.add_gate(o.gate_name, *(q for q in (o.qudit_index,) if q is not None), **(o.params or {}))
+    copy = Circuit(circuit.num_qudits, 2)
+    copy.operations.extend(circuit.operations)
+    try:
+        want = magic.model(copy).num_mechanisms
+    except magic.MagicCircuitError as error:
+        with pytest.raises(magic.MagicCircuitError) as got:
+            magic.model(circuit)
+        assert got.value.code == error.code
+    else:
+        assert magic.model(circuit).num_mechanisms == want != before.num_mechanisms

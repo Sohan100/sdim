@@ -7,6 +7,7 @@
 // (sdim_walk::WideTurn), which draws their coins from the lane. The faults are listed, and flip the rows when the
 // block is done.
 #pragma once
+#include <algorithm>
 #include <vector>
 
 struct WidePlan {

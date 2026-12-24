@@ -659,23 +659,36 @@ def _parse_store(circuit: Circuit, d: int, n_qudits: int):
     (another class, say, or an index that is not an int), and wherever `_parse` would raise. `_parse` then reads
     the circuit and raises its own errors.
     """
-    args = _store_arguments(circuit, d, n_qudits)
+    args = _store_arguments(circuit, d, n_qudits, True)
     found = None if args is None else _native_stage("magic_store", *args)
     return None if found is None else _written(found, d, n_qudits)
 
 
-def _store_arguments(circuit: Circuit, d: int, n_qudits: int):
-    """The arguments of magic_store for a circuit, or None if it holds its gates in another way than `Circuit` does."""
+def _store_gates(circuit: Circuit):
+    """The gates of a circuit for the C++ reader of stores, or None if it holds them in another way than `Circuit` does."""
     # The list, not the store, when another circuit has handed out instructions that this one shares.
-    operations = operations_of(circuit) if isinstance(circuit, Circuit) else None
+    operations = operations_of(circuit)
+    if is_store(operations):
+        return operations.flat()
+    if type(operations) is list and circuit.operations is operations:
+        # Code that reads `Circuit.operations` turns the flat arrays into this list.
+        return operations, CircuitInstruction, _DECOMPOSED_NAMES
+    return None
+
+
+def _store_arguments(circuit: Circuit, d: int, n_qudits: int, whole: bool = False):
+    """
+    The arguments of magic_store for a circuit, or None if it holds its gates in another way than `Circuit` does.
+
+    With `whole` the first one is the circuit. The extension then reads the object that the circuit keeps (see
+    `sdim._circuit_core.held_core`), or `_store_gates` for a circuit that no object can hold.
+    """
     if type(circuit.dimension) is not int or type(n_qudits) is not int or not 0 < n_qudits < 2 ** 31:
         return None
-    if is_store(operations):
-        gates = operations.flat()
-    elif type(operations) is list and circuit.operations is operations:
-        # Code that reads `Circuit.operations` turns the flat arrays into this list.
-        gates = operations, CircuitInstruction, _DECOMPOSED_NAMES
-    else:
+    if not isinstance(circuit, Circuit):
+        return None
+    gates = circuit if whole else _store_gates(circuit)
+    if gates is None:
         return None
     return (gates, n_qudits, circuit.dimension, d, _store_resolver(d), _STORE_REFUSED, _N1,
             *(1.0 - 1 / d ** k for k in (1, 2, 4)), _class_rows(d), _store_expander(d, circuit.gate_data.get_gate_id),
@@ -3725,7 +3738,7 @@ def _native_compile(circuit: Circuit, compress: bool, merge: bool) -> _CompiledC
     if type(d) is not int:
         return None
     _check_dimension(d)
-    args = _store_arguments(circuit, d, n_qudits)
+    args = _store_arguments(circuit, d, n_qudits, True)
     held = None if args is None else _native_stage(
         "magic_compile", *args, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT,
         (GAUGE_START, GAUGE_RESET, GAUGE_RECORD), bool(compress), bool(merge))
