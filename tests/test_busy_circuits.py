@@ -13,7 +13,7 @@ from sdim import Circuit
 from sdim.magic import MagicCircuitError, compile_decision_sampler, decision_model
 from sdim.port import Consume, compile_segment
 
-from ._busy_circuits import busy_circuit, compare, is_coset, joint_law
+from ._busy_circuits import busy_circuit, compare, is_coset, joint_law, related_circuit
 from .test_port_decisions import _p_value
 
 
@@ -29,6 +29,16 @@ def test_every_way_follows_the_state_vector(d, n, noise, count):
             kinds[kind] += 1
             assert p > 1e-7, seed
     assert kinds["served"] > 5 and kinds["born"] > 1, kinds
+
+
+@pytest.mark.parametrize("d, count", ((2, 400), (3, 400), (5, 250), (7, 100)))
+def test_dependent_detectors_and_repeated_decisions(d, count):
+    kinds: collections.Counter = collections.Counter()
+    for seed in range(count):
+        kind, p = compare(*related_circuit(d, seed), seed, 2000)
+        kinds[kind] += 1
+        assert p > 1e-7, seed
+    assert kinds["served"] > 50 and kinds["born"] > 5, kinds
 
 
 def _at_q3(names: str) -> Circuit:
@@ -70,6 +80,12 @@ def test_a_born_record_at_q5():
         c.add_gate(name, 0)
     law = joint_law(c, ["rec[1]"])
     assert max(law.values()) > 0.3 and compare(c, ["rec[1]"], 1, 20_000)[0] == "born"
+
+
+def test_a_born_combination_in_a_mixed_order_at_q3():
+    """The gates T_INV and P in a row turn the axis, and the decisions are not in the order of the records."""
+    c, exprs = _at_q3("H_INV M H M H T_INV P M_X"), ["rec[1]", "rec[2]", "rec[0]"]
+    assert not is_coset(joint_law(c, exprs), 3) and compare(c, exprs, 1, 20_000)[0] == "born"
 
 
 def test_the_noiseless_test_is_exact():
