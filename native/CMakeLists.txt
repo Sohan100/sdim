@@ -192,7 +192,7 @@ if(MSVC)
 endif()
 nanobind_add_module(_native NB_STATIC NOMINSIZE PROTECT_STACK ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
-# team.hpp starts threads, which an older glibc has in a library of its own.
+# team.hpp and run_team.hpp start threads, which an older glibc has in a library of its own.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(_native PRIVATE Threads::Threads)

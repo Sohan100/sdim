@@ -101,4 +101,5 @@ the kernel copies it.
 | one shot | the same shot from the forms, all q | `test_symbol_run.py::test_one_shot_is_the_first_of_many`, `test_one_shot_of_wide_circuits` |
 | repeated rounds | the same, with rounds that differ in one gate, target, phase or record | `test_symbol_run.py::test_repeated_rounds_are_left_out` and the tests after it |
 | repeated rounds after qudits drop out | the first shot of many | `test_symbol_run.py::test_rounds_after_random_qudits_drop_out` |
+| one run on several threads | the same run on one thread, bytes, for 1, 2, 3, 4 and 7 threads | `test_threads_in_one_run.py` |
 | tableaus from stabilizers | the Python elimination, and Stim at q = 2 | `test_clifford_tableau.py::test_kernels_give_what_numpy_gives`, `test_the_same_states_as_stim` |

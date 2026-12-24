@@ -157,7 +157,7 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1,
         x, z = np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)
         phase = np.empty(n, dtype=np.uint8 if q == 2 else np.int64)
         _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2,
-                            letters), n, _TILE, threads)
+                            letters), n, _TILE if q <= 3 else 128, threads)
         return x, z, phase
     x, z = np.zeros(shape, dtype=dtype), np.zeros(shape, dtype=dtype)
     k = np.arange(n)

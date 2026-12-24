@@ -117,7 +117,8 @@ const ColumnKernels& column_kernels(Isa isa) {
 SymbolPanel::SymbolPanel(I64 L, const ColumnKernels& kernels)
     : L_(L), kernels_(&kernels) {}
 
-void SymbolPanel::make(const U64* noted, const std::vector<Note>& notes) {
+void SymbolPanel::prepare(const U64* noted, const std::vector<Note>& notes) {
+    notes_ = notes;
     const int count = static_cast<int>(notes.size());
     const I64 width = 16 * L_;                  // words of a column
     if (groups_.empty()) {
@@ -175,44 +176,47 @@ void SymbolPanel::make(const U64* noted, const std::vector<Note>& notes) {
     U64* const keep = keep_.data();
     std::fill_n(keep, 8 * L_, ~U64{0});
     for (int k = 0; k < count; ++k) put_bit(keep, pivot(k), 0);
-    U64 rows_of[kNotes], before_of[kNotes];
     const auto table = [&](int t, int v) { return tables_.data() + width * ((t << kGroup) + v); };
     for (int j = 0; j < count; ++j) {
         U64* const row = table(j / kGroup, 1 << j % kGroup);
         std::memcpy(row, alpha(j), static_cast<std::size_t>(8 * width));
         put_bit(row, pivot(j), 1);
-        before_of[j] = 0;
+        before_of_[j] = 0;
         for (int i = 0; i < j; ++i)
-            before_of[j] |= U64{kernels_->parity(beta(j), table(i / kGroup, 1 << i % kGroup), L_)} << i;
-        rows_of[j] = 0;
+            before_of_[j] |= U64{kernels_->parity(beta(j), table(i / kGroup, 1 << i % kGroup), L_)} << i;
+        rows_of_[j] = 0;
         for (int k = 0; k < count; ++k) {
             if (before[k] >= 0) continue;
             const U64 has = bit_of(beta(j), pivot(k)), gets = j > last[k] ? has : j == last[k];
-            rows_of[j] |= (has ^ gets) << k;
+            rows_of_[j] |= (has ^ gets) << k;
             put_bit(row + 8 * L_, pivot(k), gets);
         }
     }
-    for (int t = 0; t < kGroups; ++t) {
-        Group& group = groups_[static_cast<std::size_t>(t)];
-        std::memset(table(t, 0), 0, static_cast<std::size_t>(8 * width));
-        group.before[0] = group.rows[0] = 0;
-        group.phase[0] = 0;
-        for (int v = 1; v < 1 << kGroup; ++v) {
-            const int rest = v & (v - 1), j = t * kGroup + std::countr_zero(static_cast<unsigned>(v));
-            const std::size_t at = static_cast<std::size_t>(v), from = static_cast<std::size_t>(rest);
-            if (j >= count) {               // no such outcome
-                std::memset(table(t, v), 0, static_cast<std::size_t>(8 * width));
-                group.before[at] = group.rows[at] = 0;
-                group.phase[at] = 0;
-                continue;
-            }
-            group.before[at] = group.before[from] ^ before_of[j];
-            group.rows[at] = group.rows[from] ^ rows_of[j];
-            group.phase[at] = group.phase[from] + notes[static_cast<std::size_t>(j)].phase;
-            if (rest) {
-                std::memcpy(table(t, v), table(t, rest), static_cast<std::size_t>(8 * width));
-                kernels_->add(table(t, v), table(t, v ^ rest), 2 * L_);
-            }
+}
+
+void SymbolPanel::fill(int t) {
+    const int count = static_cast<int>(notes_.size());
+    const I64 width = 16 * L_;
+    const auto table = [&](int v) { return tables_.data() + width * ((t << kGroup) + v); };
+    Group& group = groups_[static_cast<std::size_t>(t)];
+    std::memset(table(0), 0, static_cast<std::size_t>(8 * width));
+    group.before[0] = group.rows[0] = 0;
+    group.phase[0] = 0;
+    for (int v = 1; v < 1 << kGroup; ++v) {
+        const int rest = v & (v - 1), j = t * kGroup + std::countr_zero(static_cast<unsigned>(v));
+        const std::size_t at = static_cast<std::size_t>(v), from = static_cast<std::size_t>(rest);
+        if (j >= count) {               // no such outcome
+            std::memset(table(v), 0, static_cast<std::size_t>(8 * width));
+            group.before[at] = group.rows[at] = 0;
+            group.phase[at] = 0;
+            continue;
+        }
+        group.before[at] = group.before[from] ^ before_of_[j];
+        group.rows[at] = group.rows[from] ^ rows_of_[j];
+        group.phase[at] = group.phase[from] + notes_[static_cast<std::size_t>(j)].phase;
+        if (rest) {
+            std::memcpy(table(v), table(rest), static_cast<std::size_t>(8 * width));
+            kernels_->add(table(v), table(v ^ rest), 2 * L_);
         }
     }
 }
