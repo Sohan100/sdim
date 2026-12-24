@@ -29,6 +29,7 @@ from ._poisson_tables import choice_table, count_table
 from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _OperationStore, operations_of
 from .tableau.tableau_prime import PendingIdentity
+from ._observable_sums import refuse
 
 _N2 = 18
 _MUL = 22
@@ -572,13 +573,14 @@ def _store_fields(circuit):
     return (gates[block], a[:size], b[:size]), lambda i: params[block[i]]
 
 
-_ABSOLUTE_RECORD = re.compile(r"rec\s*\[(?!\s*-\s*\d+\s*\])")
+_ABSOLUTE_RECORD = re.compile(r"rec\s*\[(?!\s*-\s*0*[1-9][0-9]*\s*\])")     # rec[-0] is record 0
 
 
 def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: bool = True) -> tuple:
     """The arguments of FrameForward.load, from stores or lists of operations."""
     from .program import _cached_linear_form, _compile_detector, _resolve_record_references
 
+    refuse(circuits, "The frame event stream")
     gate_parts, site_parts, factors = [], [], []
     columns: tuple = ([], [])
     measured = np.empty(0, dtype=np.int64)
@@ -854,6 +856,8 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
         if kept is not None and kept[0][0] is store:
             # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
             plan = kept[1] if not store.folded and kept[0] == (store, len(store.rows), pending, n, q, False) else None
+        if plan is None:
+            refuse(circuits, "The frame event stream")
         if plan is None and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
                 with store:

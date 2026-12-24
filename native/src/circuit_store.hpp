@@ -21,7 +21,8 @@ struct StoreRow {
     std::int64_t param;     // >= 0: slot in params, kNoParams: none, <= -2: block -2 - param of the
                             // terms; a loop's number of repetitions
     std::int32_t kind;      // kHasQudits, ...
-    std::int32_t body;      // a loop's number of rows in its body, nested loops included
+    std::int32_t body;      // a loop's number of rows in its body, nested loops included; k + 1 for observable
+                            // k of a Stim text, else 0
 };
 static_assert(sizeof(StoreRow) == 32 && alignof(StoreRow) == 8, "sdim.circuit._ROW");
 
@@ -52,7 +53,7 @@ private:
 struct StoreSlots {
     SlotOffset rows, qudits, targets, heads, params, odd, pending, terms, term_ends, folded, open_loops, item_size, closed,
         readers, nodes, starts, covered, short_form, cache, derived, checked, exposed, lock, made, taken, bare, known_heads,
-        leaves, joined, head_table;
+        leaves, joined, head_table, version, indexed;
 };
 extern StoreSlots store_slots;
 extern PyObject* store_class;       // the type _OperationStore, once store_slots is set
@@ -94,6 +95,10 @@ private:
     const char* data_ = nullptr;
     std::int64_t size_ = 0;
 };
+
+// The attribute of a CircuitInstruction that holds the index of an observable in its Stim text.
+PyObject* stim_index_name();        // nullptr with a Python error
+bool set_stim_index(PyObject* instruction, std::int64_t index);
 
 // What a store holds now.
 struct StoreView {
@@ -168,8 +173,9 @@ public:
     // records are lookbacks (negative). records_before is the number of measurements (M and M_X) before
     // the row, only to refuse a record that does not exist, and is not read inside a loop. The params give
     // the text that sdim.stim_io writes, with the same lookbacks.
+    // body: the field of the row.
     bool terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records, const std::int64_t* coefs,
-                   std::int64_t n, std::int64_t q, std::int64_t records_before);
+                   std::int64_t n, std::int64_t q, std::int64_t records_before, std::int32_t body = 0);
 
     // count rows of terms_row, one after another and with the same head, gate and records_before: row i
     // sums the lookbacks records[ends[i - 1]] to records[ends[i] - 1], with the coefficients at the same

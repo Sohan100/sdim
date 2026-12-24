@@ -37,6 +37,7 @@ from .program import (
     pauli_table_sampler,
     product,
 )
+from ._observable_sums import refuse
 
 
 def _build_ir(circuits: list[Circuit], extra_shots: int,
@@ -79,6 +80,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
         rng = np.random
     # Before any other work: the frame simulator cannot run T or T_INV (see sdim.magic).
     _refuse_non_clifford_gates(circuits, "The Pauli frame simulator")
+    refuse(circuits, "The Pauli frame simulator")
     from ._backend import compile_operations, is_store
     lazy_noise = not sample_noise and not building_error_mechanism
     ir_list  = []

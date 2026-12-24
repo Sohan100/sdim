@@ -70,6 +70,7 @@ void bind_frame_packed_setup(nanobind::module_& m);  // frame_packed_setup.cpp
 void bind_frame_packed_out(nanobind::module_& m);  // frame_packed_out.cpp
 void bind_cache_checks(nanobind::module_& m);  // cache_checks.cpp
 void bind_store_checks(nanobind::module_& m);  // store_checks.cpp
+void bind_observable_indices(nanobind::module_& m);  // observable_indices.cpp
 void bind_fault_checks(nanobind::module_& m);  // fault_checks.cpp
 void bind_dem_edges(nanobind::module_& m);  // dem_edges.cpp
 void bind_frame_first(nanobind::module_& m);  // frame_first.cpp

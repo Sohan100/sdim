@@ -427,3 +427,16 @@ def test_bytecode_scan_is_a_small_part_of_the_symbolic_call(monkeypatch):
         ratios.append(scan_times[-1] / total)
     # About 0.25 now; it was about 0.9.
     assert min(ratios) < 0.4, ratios
+
+
+@pytest.mark.parametrize("text", ["error(0.125) D0", "x", "", b"DIMENSION 3"])
+def test_text_is_not_a_dimension(text):
+    with pytest.raises(TypeError, match="the first argument of DetectorErrorModel is the qudit dimension"):
+        DetectorErrorModel(text)
+
+
+def test_a_number_as_text_is_the_dimension():
+    text, number = (DetectorErrorModel(q, 2, 1, [ErrorMechanism(0.5, [{0: 1, 2: 2}])]) for q in ("3", 3))
+    for a, b in zip(text.sample(500, seed=1), number.sample(500, seed=1)):
+        assert np.array_equal(a, b) and a.shape[0] == 500
+    assert number.sample(500, seed=1)[0].max() == 2

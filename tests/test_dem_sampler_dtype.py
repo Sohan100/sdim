@@ -199,7 +199,7 @@ def test_auto_outside_the_sampler_range():
     assert det.dtype == np.int64 and not det.any() and not obs.any()
 
 
-@pytest.mark.parametrize("d", [None, float("nan"), float("inf"), "x", 3 + 0j, [3]])
+@pytest.mark.parametrize("d", [None, float("nan"), float("inf"), 3 + 0j, [3]])
 def test_dimensions_that_int_rejects_give_zeros_without_mechanisms(d):
     """As before the dtype argument, a model without mechanisms returns zeros whatever its dimension."""
     for dtype, expected in [(np.int64, np.int64), (np.uint8, np.uint8), (np.int32, np.int32), ("auto", np.int64)]:

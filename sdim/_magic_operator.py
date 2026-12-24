@@ -33,6 +33,7 @@ import numpy as np
 from .circuit import Circuit
 from .dem import _gc_paused
 from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS
+from ._observable_sums import one_added_up
 
 __all__ = ["MagicOperatorModel", "operator_model"]
 
@@ -463,6 +464,7 @@ def operator_model(circuit: Circuit, *, merge: bool = True, compress: bool = Tru
         MagicCircuitError, ValueError: As `sdim.magic.model` raises, and for an xdem file as
             `XdemModel.to_model` raises.
     """
+    circuit = one_added_up(circuit)
     from ._magic_xdem import XdemModel
     if isinstance(circuit, XdemModel):
         return _from_xdem(circuit)

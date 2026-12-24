@@ -90,9 +90,15 @@ Every record is counted back from its own line, so `c * n`, `c1 + c2`, `+=`, `*=
 `Program.append_circuit` keep the detectors, observables, decisions and feedback of each copy on that
 copy's own records.
 
-The observables differ from those of the joined text. Every copy brings its own, so
-`from_stim(text) * 2` with one `OBSERVABLE_INCLUDE(0)` has two observables, while Stim adds both lines to
-observable 0. Write a `REPEAT` block or join the texts to get one observable.
+The circuit also remembers the Stim index of each observable. In a join, equal indices are one observable
+with the records of all of them, as in Stim, so `from_stim(text) * 2` has the observables of
+`from_stim(text + text)`. A `LOGICAL_OBSERVABLE` that you add yourself has no index and is always a new
+observable. The observables of the joined circuit are numbered in the order in which they were first
+written, so a Stim index is the column number only when no other observables come before it.
+`circuit.operations` lists the line of each copy, and whatever samples, analyzes or writes the circuit adds
+them up. The segments of `sdim.magic.BranchedCircuit` keep their observables apart. Copies, pickles,
+`without_noise`, `scale_noise` and shepherd's noise models keep the indices. A circuit that was written to a
+file with `write_circuit` loses them, and so does a pickle from sdim 2.0.2 or before.
 
 The circuit remembers its ancilla. When another circuit that it is joined to has data on that qubit,
 the ancilla moves to a new last qubit. This holds for `+`, `+=`, `Program.append_circuit` and the
@@ -117,6 +123,7 @@ from . import _ancilla, _tags, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
 from ._observables import has_parts, lowered
 from .circuit import Circuit, _identity_error
+from ._observable_sums import give, one_added_up
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
 
@@ -1283,6 +1290,8 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         circuit.add_gate("LOGICAL_OBSERVABLE", **({"index": k} if indexed else {}),
                          expr=_expression(terms, int(dimension)),
                          **({"tag": tag} if (tag := reader.observable_tags.get(k)) else {}))
+    if reader.observables and not indexed:
+        give(circuit, range(max(reader.observables) + 1))
     info = reader.info
     info.num_qubits = n_stim
     info.ancilla = ancilla
@@ -1434,9 +1443,10 @@ def to_stim(circuit: Circuit, info: StimInfo | None = None) -> str:
     if int(circuit.dimension) != 2:
         raise ValueError(f"to_stim writes circuits of dimension 2, not {circuit.dimension}")
     tags = [] if gatedata._TAGS and any("tag" in (op.params or ()) for op in circuit.operations) else None
-    written = None if tags is not None or has_parts(circuit) else _to_stim_native(circuit, info)
+    read = one_added_up(circuit, places=False)
+    written = None if tags is not None or has_parts(read) else _to_stim_native(read, info)
     if written is None:
-        written = _to_stim_python(circuit, info, tags)
+        written = _to_stim_python(read, info, tags)
     if info is not None:
         _warn_without_coords(("\n" + written).count("\nDETECTOR"), info.detector_coords)
     ancilla = _ancilla.ancilla_of(circuit)

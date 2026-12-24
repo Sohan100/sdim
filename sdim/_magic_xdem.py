@@ -26,6 +26,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._backend import _native, native_isa, output_empty
+from ._observable_sums import one_added_up
 
 __all__ = ["XdemModel", "XdemLaw", "XdemAxis", "XdemLine", "read_xdem", "read_provenance"]
 
@@ -2919,6 +2920,7 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
         ValueError: At q > 2 (the qxdem text of `MagicDetectorErrorModel` is the exact file there), for
             a non-canonical circuit with `require_canonical`, and as `operator_model` raises.
     """
+    circuit = one_added_up(circuit)
     from . import magic
     from ._magic_lines import _add, _high_flip, _key, _rref, alternatives, channel_paulis, first_order_lines, solve_channel
     from .dem import line_probability

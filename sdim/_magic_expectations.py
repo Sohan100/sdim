@@ -49,6 +49,7 @@ from .dem import _gc_paused
 from ._magic_decisions import _random_targets
 from .magic import (MagicCircuitError, _analyze, _build_model, _expand, _law_chain, _seen_rows, _target_name,
                     _true_kappa, to_dem)
+from ._observable_sums import one_added_up
 
 __all__ = ["ExpectationModel", "ExpectationValue", "expectation_model", "parse_pauli"]
 
@@ -653,6 +654,7 @@ def expectation_model(circuit: Circuit, expectations=None) -> ExpectationModel:
         MagicCircuitError: As `sdim.magic.model`.
         ValueError: If a Pauli product cannot be read or names a qudit the circuit does not have.
     """
+    circuit = one_added_up(circuit)
     if not isinstance(circuit, Circuit):
         raise TypeError(f"expectation_model takes an sdim Circuit, not {type(circuit).__name__}")
     with _gc_paused():

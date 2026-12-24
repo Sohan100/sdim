@@ -1095,6 +1095,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_packed_out(m);
     sdim_native::bind_cache_checks(m);
     sdim_native::bind_store_checks(m);
+    sdim_native::bind_observable_indices(m);
     sdim_native::bind_fault_checks(m);
     sdim_native::bind_dem_edges(m);
     sdim_native::bind_graphlike_split(m);

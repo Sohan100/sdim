@@ -70,6 +70,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import _backend
+from ._observable_sums import one_added_up
 
 # The most lines that one noise gate may have, (q**s - 1) / (q - 1) for s responses.
 MAX_LINES_PER_MECHANISM = 4096
@@ -416,6 +417,7 @@ def split_circuit(circuit, *, remnant_edges: bool = True, ignore_failures: bool 
             `max_lines` lines, or the circuit has a general Pauli channel and `approximate` is
             False. Also as `DetectorErrorModel.from_circuit`.
     """
+    circuit = one_added_up(circuit)
     if generators:
         from .dem import DetectorErrorModel
 

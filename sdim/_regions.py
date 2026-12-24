@@ -20,6 +20,7 @@ from ._backend import compile_operations
 from ._pauli import Pauli
 from ._primes import isprime
 from ._program_arrays import program_arrays
+from ._observable_sums import one_added_up
 
 __all__ = ["Regions", "detecting_regions"]
 
@@ -299,6 +300,7 @@ def detecting_regions(circuit: Circuit, targets=None, ticks=None, *,
         ValueError: For a composite dimension, a gate that is not Clifford, or a target that is not
             deterministic.
     """
+    circuit = one_added_up(circuit, places=False)
     q = int(circuit.dimension)
     if not isprime(q):
         raise ValueError(f"detecting regions need a prime dimension, not {q}")

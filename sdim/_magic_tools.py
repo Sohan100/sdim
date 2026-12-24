@@ -17,6 +17,7 @@ import numpy as np
 
 from . import _ancilla
 from .circuit import Circuit
+from . import _observable_sums
 
 _NOISE = ("N1", "N2")
 _DEFAULT_P0 = 1e-3
@@ -60,6 +61,7 @@ def _rebuild(circuit: Circuit, change) -> Circuit:
             out.add_gate(name, q, t, **params)
     if "_ancilla" in getattr(circuit, "__dict__", ()):
         _ancilla.carry(circuit, out)
+    _observable_sums.carry(circuit, out)
     return out
 
 

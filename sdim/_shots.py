@@ -973,6 +973,7 @@ def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurement
     """
     from .circuit import Circuit
     from .program import Program
+    from ._observable_sums import added_up
 
     program = Program(circuit) if isinstance(circuit, Circuit) else circuit
     if not isinstance(program, Program):
@@ -991,7 +992,7 @@ def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurement
             os.path.exists(obs_path) and os.path.exists(path) and os.path.samefile(obs_path, path))):
         raise ValueError("path and obs_path are the same file.")
     q = int(program.circuits[0].dimension)
-    gates = [op.gate_id for part in program.circuits for op in part.operations]
+    gates = [op.gate_id for part in added_up(program.circuits) for op in part.operations]
     if measurements:
         columns = [gate for gate in gates if gate in (14, 15, 16)]
         records = [i for i, gate in enumerate(columns) if gate != 16]

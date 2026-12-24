@@ -236,6 +236,7 @@ from ._magic_feedback import insert_ops as _insert_ops
 from .dem import _fired_rows, _join_fired, _native_magic_walk, _native_walk_plan, _no_fired
 from ._sampling import _bit_packed_rows
 from .program import Program
+from ._observable_sums import one_added_up, refuse
 
 __all__ = ["CliffordCorrection", "CliffordCorrector", "CosetLaw", "ExactCorrection", "ExactCorrector", "Hypothesis",
            "InfidelityResult", "MagicAnalysis", "MagicCircuitError", "MagicCoins", "MagicDetectorErrorModel", "MagicLaw",
@@ -754,6 +755,7 @@ class _Sweep:
         read = _parse_store(circuit, d, n_qudits)
         if read is not None:
             return read
+        refuse([circuit], "sdim.magic")
         lo = -n_qudits
         kept, kept_instr = [], []
         t_before, t_instr, t_qudit, t_sign = [], [], [], []
@@ -2046,6 +2048,7 @@ def analyze(circuit: Circuit, *, compress: bool = True, drop_gates: bool = False
         IndexError: If a gate acts on a qudit outside the circuit.
         TypeError: If `circuit` is not a `Circuit`.
     """
+    circuit = one_added_up(circuit)
     with _gc_paused():
         return _analyze(circuit, compress, drop=bool(drop_gates))
 
@@ -3717,6 +3720,7 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True, drop_g
         IndexError: If a gate acts on a qudit outside the circuit.
         TypeError: If `circuit` is not a `Circuit`.
     """
+    circuit = one_added_up(circuit)
     with _gc_paused():
         made, written, clash = (None, None, False) if drop_gates else _native_model(circuit, compress, merge)
         if made is not None:

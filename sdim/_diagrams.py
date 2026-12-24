@@ -21,6 +21,7 @@ from ._regions import _record_terms, detecting_regions
 from .circuit import Circuit
 from .dem import DetectorErrorModel
 from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, _non_clifford_gate_error
+from ._observable_sums import one_added_up
 
 __all__ = ["circuit_text", "circuit_svg", "matchgraph_text", "matchgraph_svg"]
 
@@ -274,6 +275,7 @@ def circuit_text(circuit: Circuit, targets=None, *, ignore_anticommutation_error
         str: One line per qudit, with links between them.  "@" is a control, "+" and "+'" the
             targets of CNOT and CNOT_INV, ":" a TICK, and D3 marks where detector 3 is complete.
     """
+    circuit = one_added_up(circuit, places=False)
     labels, cells, links, ticks, width, marks = _layout(circuit, targets, ignore_anticommutation_errors)
     n = circuit.num_qudits
     if not n:
@@ -363,6 +365,7 @@ def circuit_svg(circuit: Circuit, targets=None, *, ignore_anticommutation_errors
         str: The SVG text.  Each region has its own color, and its Paulis carry the target as a
             tooltip.
     """
+    circuit = one_added_up(circuit, places=False)
     labels, cells, links, ticks, width, marks = _layout(circuit, targets, ignore_anticommutation_errors)
     n = circuit.num_qudits
     longest = max((len(labels[i]) for i in np.unique(cells[:, 2]).tolist()), default=1)
