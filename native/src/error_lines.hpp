@@ -150,7 +150,9 @@ inline bool try_sections(const Walk& walk, uint64_t q, int64_t window, LineSecti
             const Walk::Copy& copy = copies[c];
             if (copy.block < 0 || !folded(copy.block)) {
                 const int32_t at = copy.block < 0 ? copy.part : copy.block;
-                if (part >= 0 && part != at) plain = true;      // between parts: only an accumulating line may do that
+                // Across a folded block only an accumulating line may reach: the detectors on its two sides move apart.
+                if (part >= 0)
+                    for (int32_t j = std::min(part, at); j < std::max(part, at); ++j) plain = plain || folded(j);
                 if (part < 0) part = at;
                 continue;
             }

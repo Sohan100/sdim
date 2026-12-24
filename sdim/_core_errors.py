@@ -175,15 +175,19 @@ class FoldedErrorModel:
         models = []
         for shift, columns in sections:
             model = self._model(columns, any_table, True, written, observables, [], [])
-            if type(model.__dict__["mechanisms"]) is _ModelStore:
-                store = model.__dict__["mechanisms"]
+
+            def moved(t):
+                return t + shift if t < written else t - written + detectors
+
+            store = model.__dict__["mechanisms"]
+            # A store can't make the list of a model with targets from 2**26 on, so such a section is a list from here.
+            if type(store) is _ModelStore and detectors + observables <= 2 ** 26:
                 target = np.where(store.target < written, store.target + shift, store.target - written + detectors)
                 model.mechanisms = _ModelStore(store.probability, store.first, store.offset, target, store.coefficient,
                                                store.sources)
             else:
                 for mechanism in model.mechanisms:
-                    mechanism.generators = [{t + shift if t < written else t - written + detectors: c for t, c in g.items()}
-                                            for g in mechanism.generators]
+                    mechanism.generators = [{moved(t): c for t, c in g.items()} for g in mechanism.generators]
             model.num_detectors = detectors
             model.detector_labels, model.observable_labels = _Unlabelled(detectors), _Unlabelled(observables)
             models.append(model)

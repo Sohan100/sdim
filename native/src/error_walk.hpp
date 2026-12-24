@@ -23,9 +23,11 @@ using std::uint32_t;
 using std::uint64_t;
 
 // A model is written out up to these many operations, with the rounds of all loops, and detectors. The folded walk takes far
-// more, but it then goes to at most kMostSteps rows and words itself.
+// more, but it then goes to at most kMostSteps rows and words itself
+// and makes at most kMostEntries entries of sets.
 inline constexpr int64_t kMostOperations = int64_t{1} << 27, kMostDetectors = int64_t{1} << 25;
-inline constexpr int64_t kMostSteps = int64_t{1} << 24, kMostCounted = int64_t{1} << 60, kMostFolded = (int64_t{1} << 30) - 1;
+inline constexpr int64_t kMostSteps = int64_t{1} << 24, kMostEntries = int64_t{1} << 26;
+inline constexpr int64_t kMostCounted = int64_t{1} << 60, kMostFolded = (int64_t{1} << 30) - 1;
 
 // A multiple of a set of targets. Set 0 is empty.
 struct Reached {
@@ -773,7 +775,8 @@ private:
         if (g == 0) return true;        // the identity
         // A loop whose rounds are not alike is walked round by round. A circuit too large to write out has to end early.
         steps_ += 1 + words;
-        if (steps_ > kMostSteps && !writable()) return false;
+        // and its sets may grow with every round, to the square of the rounds.
+        if ((steps_ > kMostSteps || static_cast<int64_t>(sets_.written()) > kMostEntries) && !writable()) return false;
         if (!go_on()) return false;
         if (g == kCoreTick) {
             --ir_;

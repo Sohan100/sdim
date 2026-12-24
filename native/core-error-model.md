@@ -30,12 +30,33 @@ the place of the walk. When the two are equal, the rounds between them repeat: t
 number of passes and the shift of its detectors, and the walk jumps over the rest and goes on with what is left. Loops inside the
 body do the same for themselves. A body with an observable or with a detector of canceled records is walked round by round.
 
+The walk's detector numbers leave the skipped rounds out, so they stay small in 32 bits however many rounds a loop has, and writing
+a block out adds the rounds back as 64-bit offsets. A circuit too large to write out is refused once its sets have more than 2^26
+entries or the walk more than 2^24 steps, which a loop that never repeats would reach.
+
 Comparing states reads every map and every record back to the last one that waits, after every round. The walk counts that, and
 when it is far more than the walk's own steps it stops looking and walks the rounds. The walk and `unroll()` run without the GIL
 and ask for pending signals every few milliseconds, so Ctrl+C stops them.
 
 `FoldedErrorModel` keeps the walk in that form, and `unroll()` writes it out. What it keeps are noise gates with their responses,
-not lines: a line can merge gates of different rounds, and one that names only observables merges all of them.
+not lines: a line can merge gates of different rounds, and one that names only observables merges all of them. `unroll()` raises a
+ValueError for more than 2^25 detectors and observables or 2^27 operations.
+
+## Lines of a folded model
+
+`native/src/error_lines.hpp` makes `line_sections()`: lines before, a block of lines with a count and a shift, lines between,
+the next block, and lines behind. Each is an ordinary `DetectorErrorModel` with the detector numbers of the whole model, and
+together they are the lines of `unroll()` in another order.
+
+It writes out a few passes of each block (8, then twice as many while that is too few) and merges them into lines as always. A
+line of one block whose gates and targets come back one pass later, over most of the written passes, belongs to the block, and
+is kept once. Every other line stays in front of the block or behind it, moved by the passes that were not written. A rank-1 line
+that every pass of a block adds to, which has only observables or a block without detectors, gets its probability for the real
+number of passes. Top-level loops are blocks. A loop inside a loop is written out within its round. None comes back where the
+passes can't be told apart or are too large to write.
+
+`with_passes(block, k)` is the written-out walk with another number of passes of one block, lines in the order of
+`from_circuit`.
 
 ## Left to `from_circuit`
 
