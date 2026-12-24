@@ -1,8 +1,10 @@
 """The loops of a circuit as objects (sdim._repeat): walking them, appending them and their equality."""
 import copy
+import importlib.util
 import pickle
 import random
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -324,7 +326,8 @@ def test_a_block_is_a_value():
     # A loop is not equal to its rounds written out.
     twice = Circuit(2, 3)
     append_repeat(twice, CircuitRepeatBlock(2, body))
-    assert CircuitRepeatBlock(1, twice) != CircuitRepeatBlock(1, body + body)
+    written = Circuit(body.num_qudits, body.dimension, [*body.operations, *body.operations])
+    assert CircuitRepeatBlock(1, twice) != CircuitRepeatBlock(1, written)
     # Neither a change of what it was made of nor of what it gave out reaches it.
     body.add_gate("X", 0)
     body.operations[0].qudit_index = 1
@@ -733,6 +736,58 @@ def test_the_remembered_mark_with_joins_between_appends():
                     circuit += from_stim("M(0.1) 0", 2)
             made.append((circuit.num_qudits, [str(op) for op in circuit.operations]))
         assert made[0] == made[1]
+
+
+def _exchanges():
+    spec = importlib.util.spec_from_file_location("ancilla_mark_tests", Path(__file__).with_name("test_ancilla_mark.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.EXCHANGES
+
+
+@pytest.mark.parametrize("made", (False, True))
+@pytest.mark.parametrize("exchange", _exchanges())
+def test_append_repeat_after_an_exchange_on_the_ancilla(exchange, made):
+    """An operation off the ancilla and one of the caller's on that qudit: it is data, as if it had been from the start."""
+    circuit = from_stim("H 0\nM 0\nM(0.1) 0", 2)
+    exchange(circuit)
+    plain = Circuit(2, 2, [*circuit.operations])
+    block = CircuitRepeatBlock(2, from_stim("M(0.1) 0", 2))
+    if made:
+        append_repeat(circuit, CircuitRepeatBlock(1, Circuit(1, 2)))
+        append_repeat(plain, CircuitRepeatBlock(1, Circuit(1, 2)))
+    append_repeat(circuit, block)
+    append_repeat(plain, block)
+    assert circuit.num_qudits == 3
+    assert [str(op) for op in circuit.operations] == [str(op) for op in plain.operations]
+
+
+@pytest.mark.parametrize("exchange", _exchanges())
+def test_an_exchange_after_append_repeat_is_seen(exchange):
+    circuit = from_stim("H 0\nM 0\nM(0.1) 0", 2)
+    circuit.operations
+    append_repeat(circuit, CircuitRepeatBlock(1, from_stim("M(0.1) 0", 2)))
+    exchange(circuit)
+    plain = Circuit(2, 2, [*circuit.operations])
+    circuit += from_stim("M(0.1) 0", 2)
+    plain += from_stim("M(0.1) 0", 2)
+    assert [str(op) for op in circuit.operations] == [str(op) for op in plain.operations]
+
+
+@pytest.mark.parametrize("exchange", _exchanges())
+def test_walk_after_an_exchange_marks_nothing(exchange):
+    circuit = from_stim("H 0\nM 0\nM(0.1) 0", 2)
+    exchange(circuit)
+    assert not any("_ancilla" in item.__dict__ for item in walk(circuit))
+
+
+def test_a_block_of_a_circuit_that_was_read_keeps_the_ancilla():
+    body = from_stim("M(0.1) 0", 2)
+    body.operations
+    appended, added = from_stim("H 1", 2), from_stim("H 1", 2)
+    append_repeat(appended, CircuitRepeatBlock(2, body))
+    added += body * 2
+    assert [str(op) for op in appended.operations] == [str(op) for op in added.operations]
 
 
 # Stim agreement.

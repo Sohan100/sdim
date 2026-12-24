@@ -238,24 +238,6 @@ def repeat(circuit, times: int, in_place: bool):
             return made if done else None
 
 
-def noted_after(circuit, count: int) -> dict:
-    """The mark of a circuit whose ancilla stays where it is and has `count` uses now, after code of sdim has added to it."""
-    fields = circuit.__dict__
-    operations = fields["operations"]
-    if type(operations) is not list:
-        return {"_ancilla_uses": (count, None)}
-    if is_unread(circuit):
-        return {"_ancilla_uses": (count, (len(operations), None))}
-    known = fields.get("_ancilla_uses")
-    length, held = known[1] if known is not None and type(known[1]) is tuple else (None, None)
-    # The list noted before grows if it holds the same instructions, so that adding one by one does not copy all.
-    if held is not None and len(held) == length <= len(operations) and as_noted(known, operations[:length], False):
-        held += operations[length:]
-    else:
-        held = [*operations]
-    return {"_ancilla_uses": (count, (len(operations), held))}
-
-
 def carry(source, target) -> None:
     """Marks the ancilla of `target`, a copy of `source` with other noise, if `source` has one."""
     index = ancilla_of(source)
