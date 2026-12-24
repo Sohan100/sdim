@@ -10,19 +10,23 @@ nothing, with the layers of sdim._diagram_slices.
 from __future__ import annotations
 
 from ._diagram_3d import _json
-from ._diagram_slices import _FAMILIES, _frame, _layers, _page, _positions, _used, _xy
+from ._diagram_slices import _FAMILIES, _frame, _layers, _page, _point, _positions, _used
 from ._regions import _record_terms
 from .circuit import Circuit
 from .gatedata import feedback_label, parse_pauli_product
 
 _NOT_CLIFFORD = ("T", "T_INV", "CS", "CS_INV", "CCZ", "CH", "TPP", "TPP_INV")
+# What the page follows: the gates of propagate, those that leave an error as it is, and annotations.
+_FOLLOWED = ("I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "MUL", "CNOT", "CNOT_INV", "CZ",
+             "CZ_INV", "SWAP", "SPP", "SPP_INV", "M", "M_X", "RESET", "FEEDBACK", "N1", "N2", "I_ERROR",
+             "II_ERROR", "SWEEP", "TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION")
 
 
 def _marks(circuit: Circuit, coordinates, detector_coordinates, count: int) -> list:
     """Where each detector is drawn among the qudits, None where that is not known."""
     if not coordinates or detector_coordinates is None:
         return [None] * count
-    _, low, top, nearest = _frame(circuit.num_qudits, coordinates)
+    _, place = _frame(circuit.num_qudits, coordinates)
     given = detector_coordinates if hasattr(detector_coordinates, "get") else dict(enumerate(detector_coordinates))
     made = []
     for index in range(count):
@@ -30,8 +34,7 @@ def _marks(circuit: Circuit, coordinates, detector_coordinates, count: int) -> l
         if c is None or not len(c):
             made.append(None)
             continue
-        x, y = _xy(c)
-        made.append(((x - low) / nearest, (y - top) / nearest))
+        made.append(place(*_point(c, f"Detector {index}")[:2]))
     return made
 
 
@@ -42,6 +45,8 @@ def _data(circuit: Circuit, coordinates, noise: bool, detector_coordinates=None)
     for index, op in enumerate(operations):
         if op.name in _NOT_CLIFFORD:
             raise ValueError(f"{op.name} is not a Clifford gate, so it does not take a Pauli error to a Pauli error.")
+        if op.name not in _FOLLOWED:
+            raise ValueError(f"The page does not know how to follow errors through {op.name} (operation {index}).")
         if op.name in ("M", "M_X"):
             records[index] = total
             total += 1
@@ -252,7 +257,13 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowRight") go(step + 1);
 });
 byId("put").addEventListener("click", () => {
-  const read = id => ((Math.trunc(Number(byId(id).value) || 0) % data.q) + data.q) % data.q;
+  // The text is read whole as a BigInt, since a Number would round one above 2^53.
+  const q = BigInt(data.q);
+  const read = id => {
+    const text = byId(id).value.trim();
+    const value = /^-?\d+$/.test(text) ? BigInt(text) : BigInt(Math.trunc(Number(text) || 0));
+    return Number(((value % q) + q) % q);
+  };
   const e = {step, qudit: chosen, x: read("x"), z: read("z")};
   if (e.x || e.z) errors.push(e);
   show();

@@ -21,6 +21,9 @@ circuit.add_gate("M", [0, 1])
 circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
 ```
 
+Qudits at one (x, y) are drawn side by side in the order of their third coordinate. A picture with
+more than 150,000 things (SVG) or 60,000 (3D pages) is refused, and `ticks` chooses a part.
+
 ## `sdim.timeslice_svg(circuit, coordinates=None, *, ticks=None, noise=True) -> str`
 
 One panel for the gates of each TICK, laid out by the qudits' coordinates. A tick that uses a qudit
@@ -38,7 +41,7 @@ The same SVG in an HTML page.
 open("slices.html", "w").write(timeslice_html(circuit, noise=False))
 ```
 
-## `sdim.timeline_3d_gltf(circuit, coordinates=None, *, noise=True) -> str`
+## `sdim.timeline_3d_gltf(circuit, coordinates=None, *, ticks=None, noise=True) -> str`
 
 The circuit over time as a glTF 2.0 file, time going up.
 
@@ -46,7 +49,7 @@ The circuit over time as a glTF 2.0 file, time going up.
 open("circuit.gltf", "w").write(timeline_3d_gltf(circuit))
 ```
 
-## `sdim.timeline_3d_html(circuit, coordinates=None, *, noise=True) -> str`
+## `sdim.timeline_3d_html(circuit, coordinates=None, *, ticks=None, noise=True) -> str`
 
 The same scene in a page that turns, moves and zooms it.
 

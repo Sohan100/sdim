@@ -9,6 +9,8 @@ The 3D timeline and the step by step page are built from the same layers.
 from __future__ import annotations
 
 import math
+import numbers
+from bisect import bisect_left
 from typing import NamedTuple
 from xml.sax.saxutils import escape
 
@@ -60,6 +62,15 @@ def without_noise(circuit: Circuit) -> Circuit:
 
 def _noise_label(name: str, params, q: int) -> str:
     table = params.get("pauli_probs")
+    dist = params.get("prob_dist")
+    if name == "N2" and table is None and dist is not None:
+        # The entries are in the order of the exponents (x1, z1, x2, z2), the identity first.
+        chosen = [int(i) for i, value in enumerate(dist) if i and value > 0]
+        if len(chosen) == 1:
+            table = {tuple(chosen[0] // q ** k % q for k in (3, 2, 1, 0)): None}
+        else:
+            even = len(chosen) == q ** 4 - 1 and len({float(dist[i]) for i in chosen}) == 1
+            return "DEP2" if even else "N2"
     if table is not None and len(table) == 1:
         key = next(iter(table))
         words = []
@@ -151,39 +162,120 @@ def _layers(circuit: Circuit, noise: bool = True) -> list:
     return made
 
 
+# The most that a layout may be wider than the smallest distance in it.
+_SPREAD = 200
+
+
 def _positions(num_qudits: int, coordinates, used: set) -> list:
     """
-    (x, y) of each qudit, the nearest two one apart.  With coordinates, the qudits of `used` without
-    one go in a row below the others, and a qudit with neither is None and not drawn (Stim's
+    (x, y) of each qudit, the nearest two at least one apart.  With coordinates, the qudits of `used`
+    without one go in a row below the others, and a qudit with neither is None and not drawn (Stim's
     numbering can leave gaps).  Without any coordinates, a square grid.
     """
     if not coordinates:
         side = math.isqrt(num_qudits - 1) + 1 if num_qudits else 0
         return [(float(i % side), float(i // side)) for i in range(num_qudits)]
-    points, low, top, nearest = _frame(num_qudits, coordinates)
-    bottom = max((p[1] for p in points.values()), default=0.0)
+    points, place = _frame(num_qudits, coordinates)
+    shifts = getattr(points, "shifts", {})
+    placed = {}
+    for qudit, c in points.items():
+        x, y = place(*c[:2])
+        dx, dy = shifts.get(qudit, (0, 0))
+        placed[qudit] = (x + dx, y + dy)
+    bottom = max((p[1] for p in placed.values()), default=0.0)
     others = [qudit for qudit in range(num_qudits) if qudit not in points and qudit in used]
     for i, qudit in enumerate(others):
-        points[qudit] = (low + i * nearest, bottom + 2 * nearest)
-    return [((points[i][0] - low) / nearest, (points[i][1] - top) / nearest) if i in points else None
-            for i in range(num_qudits)]
+        placed[qudit] = (float(i), bottom + 2)
+    return [placed.get(i) for i in range(num_qudits)]
 
 
 def _frame(num_qudits: int, coordinates) -> tuple:
     """
-    (points, low, top, nearest): the (x, y) of each qudit that has coordinates, the smallest x and y
-    and the distance that becomes one.  `_positions` puts (x, y) at ((x - low) / nearest,
-    (y - top) / nearest).
+    (points, place): the (x, y, z) of each qudit that has coordinates, and the function that takes
+    an (x, y) of theirs to where `_positions` draws it.
+
+    Qudits at one (x, y) are set side by side in the order of z, and the whole layout is scaled up
+    to make room.  Where the coordinates span more than _SPREAD times their smallest distance, the
+    distances are dropped and only the order in x and in y is kept.
     """
     given = coordinates if hasattr(coordinates, "get") else dict(enumerate(coordinates))
-    points = {qudit: _xy(c) for qudit in range(num_qudits) if (c := given.get(qudit)) is not None and len(c)}
-    low = min((p[0] for p in points.values()), default=0.0)
-    top = min((p[1] for p in points.values()), default=0.0)
-    return points, low, top, _nearest(sorted(set(points.values())))
+    points = {qudit: _point(c, f"Qudit {qudit}") for qudit in range(num_qudits)
+              if (c := given.get(qudit)) is not None and len(c)}
+    groups: dict = {}
+    for qudit, (x, y, z) in points.items():
+        groups.setdefault((x, y), []).append((z, qudit))
+    place = _scaled(sorted(groups))
+    most = max(map(len, groups.values()), default=1)
+    if most == 1:
+        return points, place
+    # A block of side ceil(sqrt(most)) at each place, with a gap as wide to the next one.
+    side = math.isqrt(most - 1) + 1
+    spread = 2 * side
+    shifts = {}
+    for key, members in groups.items():
+        for i, (_, qudit) in enumerate(sorted(members)):
+            shifts[qudit] = (i % side, i // side)
+
+    def moved(x, y):
+        a, b = place(x, y)
+        return a * spread, b * spread
+
+    return _Shifted(points, shifts), moved
 
 
-def _xy(c) -> tuple:
-    return float(c[0]), float(c[1]) if len(c) > 1 else 0.0
+class _Shifted(dict):
+    """The points of the qudits, with the shift of each one that shares its (x, y)."""
+
+    def __init__(self, points: dict, shifts: dict):
+        super().__init__(points)
+        self.shifts = shifts
+
+
+def _point(c, what: str) -> tuple:
+    values = [float(v) for v in c][:3]
+    if not all(map(math.isfinite, values)):
+        raise ValueError(f"{what} has the coordinates {tuple(values)}, which are not finite.")
+    return tuple(values + [0.0] * (3 - len(values)))
+
+
+def _scaled(points: list):
+    """
+    The function that moves these distinct (x, y), sorted, to the origin with the nearest two one
+    apart, or onto a grid by rank where that would be more than _SPREAD wide.
+    """
+    xs, ys = sorted({p[0] for p in points}), sorted({p[1] for p in points})
+    low, top = (xs[0], ys[0]) if points else (0.0, 0.0)
+    nearest = _nearest(points)
+    if not points or max(xs[-1] - low, ys[-1] - top) / nearest <= _SPREAD:
+        return lambda x, y: ((x - low) / nearest, (y - top) / nearest)
+    return lambda x, y: (_rank(xs, x), _rank(ys, y))
+
+
+def _rank(values: list, v: float) -> float:
+    """The place of v among these sorted values, between two of them in proportion."""
+    i = bisect_left(values, v)
+    if i == len(values):
+        return float(i - 1)
+    if i == 0 or values[i] == v:
+        return float(i)
+    below, above = values[i - 1], values[i]
+    return i - 1 + (v / 2 - below / 2) / (above / 2 - below / 2)
+
+
+# The most things that a page draws, about what a browser still loads and turns.
+_MOST_SVG, _MOST_3D = 150_000, 60_000
+
+
+def _chosen(layers: list, ticks) -> list:
+    if ticks is None:
+        return layers
+    chosen = {int(ticks)} if isinstance(ticks, numbers.Integral) else {int(t) for t in ticks}
+    return [layer for layer in layers if layer.tick in chosen]
+
+
+def _check_size(items: int, most: int, instead: str) -> None:
+    if items > most:
+        raise ValueError(f"This diagram would have {items} things to draw, more than {most}. {instead}")
 
 
 def _used(layers: list) -> set:
@@ -258,14 +350,16 @@ def timeslice_svg(circuit: Circuit, coordinates=None, *, ticks=None, noise: bool
             and qudits as a tooltip.
 
     Raises:
-        ValueError: If an operation names a qudit that the circuit does not have.
+        ValueError: If an operation names a qudit that the circuit does not have, a coordinate is
+            not finite, or the picture would be too large to open (then choose `ticks`).
     """
     layers = _layers(circuit, noise)
     used = _used(layers)
-    if ticks is not None:
-        chosen = {ticks} if isinstance(ticks, int) else set(ticks)
-        layers = [layer for layer in layers if layer.tick in chosen]
+    layers = _chosen(layers, ticks)
     positions = _positions(circuit.num_qudits, coordinates, used)
+    _check_size(len(layers) * sum(p is not None for p in positions)
+                + sum(len(g.qudits) for layer in layers for g in layer.glyphs), _MOST_SVG,
+                "Choose fewer with `ticks`, such as ticks=range(10).")
     longest = max((len(label) for layer in layers for g in layer.glyphs for label in g.labels), default=1)
     spacing = max(48.0, 7.0 * longest + 14)
     margin = spacing / 2 + 4

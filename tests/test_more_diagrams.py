@@ -1,7 +1,9 @@
 """Tests of sdim._diagram_slices, sdim._diagram_3d and sdim._diagram_stepper."""
 
 import base64
+import itertools
 import json
+import math
 import re
 import shutil
 import struct
@@ -15,6 +17,7 @@ from sdim import Circuit
 from sdim import _diagram_3d as diagram_3d
 from sdim import _diagram_slices as slices
 from sdim import _diagram_stepper as stepper
+from sdim.dem import DetectorErrorModel
 from sdim.gatedata import parse_pauli_product
 from sdim.stim_io import from_stim
 from tests._statevector import Fault, _product_rotation, detector_law, gate_matrix
@@ -290,3 +293,147 @@ def test_shifted_detectors_against_the_statevector(q):
             outcome = np.unravel_index(int(np.argmax(law)), law.shape)
             assert abs(law[outcome] - 1) < 1e-9
             assert got["detectors"] + got["observables"] == [int(v) for v in outcome], (after, qudit)
+
+
+def test_qudits_at_one_place_are_set_apart():
+    at = slices._positions(3, {0: (0, 0, 0), 1: (0, 0, 1), 2: (1, 0, 0)}, set())
+    assert len(set(at)) == 3 and min(math.dist(a, b) for a, b in itertools.combinations(at, 2)) >= 1
+    # The third coordinate gives the order.
+    assert slices._positions(2, {0: (0, 0, 1), 1: (0, 0, 0)}, set()) == [(1.0, 0.0), (0.0, 0.0)]
+    circuit = Circuit(2, 2)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("X", 1)
+    svg = slices.timeslice_svg(circuit, {0: (0, 0, 0), 1: (0, 0, 1)})
+    boxes = [(r.get("x"), r.get("y")) for r in ElementTree.fromstring(svg).iter(f"{SVG}rect") if r.get("rx")]
+    assert len(boxes) == 2 and boxes[0] != boxes[1]
+    for page in (diagram_3d.timeline_3d_html(circuit, {0: (0, 0, 0), 1: (0, 0, 1)}),
+                 stepper.stepper_html(circuit, {0: (0, 0, 0), 1: (0, 0, 1)})):
+        assert page
+
+
+def graph_of(circuit, coordinates=None):
+    scene = diagram_3d._matchgraph_scene(circuit, coordinates)
+    edges = [(centre, name) for centre, size, _, label, name in scene.boxes if size == 0.04]
+    nodes = [centre for centre, size, _, _, _ in scene.boxes if size == 0.18]
+    return scene, edges, nodes
+
+
+def repetition(q, rounds_of_noise):
+    circuit = Circuit(3, q)
+    circuit.add_gate("RESET", [0, 1, 2])
+    for name, qudit, p in rounds_of_noise:
+        circuit.add_gate("N1", qudit, prob=p, noise_channel=name)
+    circuit.add_gate("M", [0, 1, 2])
+    circuit.add_gate("DETECTOR", expr="rec[-3]")
+    circuit.add_gate("DETECTOR", expr="rec[-2]")
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    return circuit
+
+
+def test_parallel_and_collinear_edges_are_apart():
+    circuit = Circuit(2, 2)
+    circuit.add_gate("RESET", [0, 1])
+    circuit.add_gate("N1", 0, prob=0.1, noise_channel="f")
+    circuit.add_gate("N1", 1, prob=0.2, noise_channel="f")
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-2]")
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-2]")
+    model = DetectorErrorModel.from_circuit(circuit)
+    model.mechanisms.append(type(model.mechanisms[0])(0.1, [{0: 1, 1: 1}]))
+    _, edges, _ = graph_of(model)
+    assert len(edges) == 3 and len({centre for centre, _ in edges}) == 3
+    assert len({name for _, name in edges}) == 3
+    # D0 D2 does not run through D1, which lies between them.
+    line = DetectorErrorModel.from_circuit(repetition(2, []))
+    for flips in ({0: 1, 1: 1}, {1: 1, 2: 1}, {0: 1, 2: 1}):
+        line.mechanisms.append(type(model.mechanisms[0])(0.1, [flips]))
+    _, edges, nodes = graph_of(line, [(0, 0), (1, 0), (2, 0)])
+    assert min(math.dist(centre, node) for centre, _ in edges for node in nodes) > 0.2
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_the_chance_of_an_edge(q):
+    scene, edges, _ = graph_of(repetition(q, [("f", 0, 0.2)]))
+    assert edges[0][1].endswith("chance=0.2")
+    # Two sources of one edge together.
+    _, edges, _ = graph_of(repetition(q, [("f", 0, 0.2), ("f", 0, 0.1)]))
+    want = 0.2 + 0.1 - 0.2 * 0.1 * q / (q - 1)
+    assert len(edges) == 2 - 1 and float(edges[0][1].split("chance=")[1]) == pytest.approx(want, abs=1e-6)
+    assert "chance" in scene.note and "not shown" in scene.note
+
+
+def test_errors_left_out_are_counted():
+    circuit = repetition(2, [])
+    model = DetectorErrorModel.from_circuit(circuit)
+    kind = type(DetectorErrorModel.from_circuit(repetition(2, [("f", 0, 0.1)])).mechanisms[0])
+    model.mechanisms.append(kind(0.1, [{0: 1, 1: 1, 2: 1}]))
+    model.mechanisms.append(kind(0.1, [{3: 1}]))
+    model = DetectorErrorModel(model.dimension, model.num_detectors, 1, model.mechanisms)
+    scene, _, _ = graph_of(model)
+    assert "1 errors with more than two detectors and 1 that flip only an observable" in scene.note
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_label_of_a_two_qudit_table(q):
+    def labels(table):
+        circuit = Circuit(2, q)
+        circuit.add_gate("N2", 0, 1, prob_dist=table)
+        return texts(slices.timeslice_svg(circuit))
+
+    one = np.zeros(q ** 4)
+    one[0], one[q ** 3 + 1] = 0.9, 0.1
+    assert "E X,Z" in labels(one)
+    some = np.zeros(q ** 4)
+    some[0], some[1], some[2] = 0.8, 0.1, 0.1
+    assert "N2" in labels(some)
+    even = np.full(q ** 4, 0.1 / (q ** 4 - 1))
+    even[0] = 0.9
+    assert "DEP2" in labels(even)
+
+
+def test_the_stepper_refuses_what_it_does_not_know():
+    class Unknown:
+        name = "LOGICAL_OBSERVABLE_PART"
+
+    class Source:
+        dimension, operations = 2, [Unknown()]
+
+    with pytest.raises(ValueError, match="LOGICAL_OBSERVABLE_PART"):
+        stepper._data(Source(), None, True)
+
+
+@pytest.mark.parametrize("bad", (math.nan, math.inf))
+def test_coordinates_that_are_not_finite(bad):
+    circuit = small_circuit(2)
+    for call in (slices.timeslice_svg, diagram_3d.timeline_3d_gltf, stepper.stepper_html):
+        with pytest.raises(ValueError, match="Qudit 1 "):
+            call(circuit, {0: (0, 0), 1: (bad, 0)})
+
+
+def test_coordinates_of_very_different_sizes():
+    at = slices._positions(4, {0: (0, 0), 1: (1e-9, 0), 2: (1e9, 0), 3: (-1e308, 1e308)}, set())
+    assert max(abs(v) for point in at for v in point) <= 4 and len(set(at)) == 4
+    ElementTree.fromstring(slices.timeslice_svg(small_circuit(2), {0: (0, 0), 1: (1e-9, 0), 2: (1e9, 0)}))
+
+
+def test_numbers_above_2_to_the_53():
+    # q is below 2**31, so only what the reader types can be larger, and it is read whole.
+    assert "BigInt(text)" in stepper.stepper_html(Circuit(2, 3))
+
+
+def test_ticks_of_any_integer_type():
+    circuit = small_circuit(2)
+    assert slices.timeslice_svg(circuit, ticks=np.int64(0)) == slices.timeslice_svg(circuit, ticks=0)
+
+
+def test_too_large_a_picture_is_refused(monkeypatch):
+    monkeypatch.setattr(slices, "_MOST_SVG", 5)
+    monkeypatch.setattr(diagram_3d, "_MOST_3D", 5)
+    for call in (slices.timeslice_svg, diagram_3d.timeline_3d_html, diagram_3d.matchgraph_3d_html):
+        with pytest.raises(ValueError, match="ticks"):
+            call(repetition(2, [("f", 0, 0.2), ("f", 1, 0.2), ("f", 2, 0.2)]) if call is diagram_3d.matchgraph_3d_html
+                 else small_circuit(2))
+    with pytest.raises(ValueError, match="ticks"):
+        slices.timeslice_svg(small_circuit(2), ticks=0)

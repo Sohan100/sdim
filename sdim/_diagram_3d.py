@@ -9,13 +9,17 @@ small viewer written here, so it needs no network and no library.
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import math
 import struct
 
-from ._diagram_slices import _FAMILIES, _layers, _page, _positions, _used
-from ._diagrams import _graph, _positions as _graph_positions
+from ._diagram_slices import (_FAMILIES, _MOST_3D, _check_size, _chosen, _layers, _page, _point, _positions, _scaled,
+                              _used)
+from ._diagrams import _positions as _graph_positions
+from ._error_search import _Errors, _graph_edges
 from .circuit import Circuit
+from .dem import DetectorErrorModel
 
 
 class _Scene:
@@ -25,7 +29,7 @@ class _Scene:
     """
 
     def __init__(self):
-        self.lines, self.boxes, self.legend = [], [], []
+        self.lines, self.boxes, self.legend, self.note = [], [], [], ""
 
 
 # (family, color, meaning) as the timeline draws them.
@@ -35,10 +39,12 @@ _KINDS = (("clifford", "#f4f4f4", "gate"), ("control", "#000000", "control"), ("
           ("feedback", _FAMILIES["feedback"], "controlled by a record"))
 
 
-def _timeline_scene(circuit: Circuit, coordinates, noise: bool) -> _Scene:
+def _timeline_scene(circuit: Circuit, coordinates, noise: bool, ticks=None) -> _Scene:
     scene = _Scene()
     layers = _layers(circuit, noise)
-    at = _positions(circuit.num_qudits, coordinates, _used(layers))
+    used = _used(layers)
+    layers = _chosen(layers, ticks)
+    at = _positions(circuit.num_qudits, coordinates, used)
     top = max(len(layers) - 0.5, 0.5)
     for qudit, (x, z) in ((i, p) for i, p in enumerate(at) if p):
         scene.lines.append(((x, -0.5, z), (x, top, z), "#999999"))
@@ -61,49 +67,227 @@ def _timeline_scene(circuit: Circuit, coordinates, noise: bool) -> _Scene:
     return scene
 
 
+def _flips(generators: list, coefficients, q: int) -> tuple:
+    """The sorted ((target, value), ...) of a sum of multiples of generators."""
+    total: dict = {}
+    for a, generator in zip(coefficients, generators):
+        for target, value in generator.items():
+            total[target] = (total.get(target, 0) + a * value) % q
+    return tuple(sorted((t, v) for t, v in total.items() if v))
+
+
+def _line(flips: tuple, q: int) -> tuple:
+    """The flips up to a multiple: the first value made 1."""
+    if not flips:
+        return flips
+    inverse = pow(flips[0][1], -1, q)
+    return tuple((t, v * inverse % q) for t, v in flips)
+
+
+def _rank(vectors: list, q: int) -> int:
+    """The rank over F_q of sparse vectors {target: value}."""
+    pivots: dict = {}
+    for vector in vectors:
+        vector = {t: v % q for t, v in vector.items() if v % q}
+        while vector:
+            t = min(vector)
+            if t not in pivots:
+                pivots[t] = vector
+                break
+            other = pivots[t]
+            factor = vector[t] * pow(other[t], -1, q) % q
+            for k, v in other.items():
+                vector[k] = (vector.get(k, 0) - factor * v) % q
+                if not vector[k]:
+                    del vector[k]
+    return len(pivots)
+
+
+def _chance_edges(model: DetectorErrorModel) -> tuple:
+    """
+    ([(detectors, observables, chance)], large, only, partial): the edges of the matching graph, each with the
+    chance that the model's errors flip exactly it with a nonzero power, and the numbers of errors
+    that are not in the graph, with more than two detectors or with observables alone.  `partial` is
+    True where there were too many to count them all.
+    """
+    errors = _Errors(model, max_degree=2)
+    q, nd = errors.q, errors.num_detectors
+    first, second = _graph_edges(errors)
+    mechanisms = model.mechanisms
+    # The errors of each mechanism up to a multiple, with the chance of each.
+    large, only, chances, partial = set(), set(), {}, False
+
+    def seen(line, chance):
+        degree = sum(t < nd for t, _ in line)
+        if degree > 2:
+            large.add(line)
+        elif line and not degree:
+            only.add(line)
+        elif line:
+            chances.setdefault(line, []).append(chance)
+
+    for mechanism in mechanisms:
+        if not mechanism.probability:
+            continue
+        generators = [{int(t): int(v) for t, v in g.items()} for g in mechanism.generators]
+        total: dict = {}
+        if mechanism.table is not None:
+            for row, p in zip(mechanism.table.coefficients.tolist(), mechanism.table.probabilities.tolist()):
+                line = _line(_flips(generators, row, q), q)
+                total[line] = total.get(line, 0.0) + p
+        else:
+            rank = _rank(generators, q)
+            if q ** len(generators) <= 4096:
+                lines = {_line(_flips(generators, [n // q ** k % q for k in range(len(generators))], q), q)
+                         for n in range(1, q ** len(generators))}
+            else:
+                # Too many to list: the generators and their sum, so the errors left out are at least these.
+                partial = True
+                lines = {_line(_flips([g], (1,), q), q) for g in generators}
+                lines.add(_line(_flips(generators, [1] * len(generators), q), q))
+            total = {line: mechanism.probability * (q - 1) / q ** rank for line in lines}
+        for line, chance in total.items():
+            seen(line, chance)
+
+    def combined(line):
+        # Independent errors on one line, each a uniform power of it when it happens.
+        left = 1.0
+        for chance in chances.get(line, ()):
+            left *= 1 - chance * q / (q - 1)
+        return (q - 1) / q * (1 - left)
+
+    edges, done = [], set()
+    for i, j in zip(first.tolist(), second.tolist()):
+        detectors, observables = errors.flips(i)
+        if j >= 0:
+            more, extra = errors.flips(j)
+            detectors = {**detectors, **more}
+            for k, v in extra.items():
+                observables[k] = (observables.get(k, 0) + v) % q
+        observables = {k: v for k, v in observables.items() if v}
+        line = _line(tuple(sorted(detectors.items())) + tuple(sorted((nd + k, v) for k, v in observables.items())), q)
+        if j < 0:
+            chance = combined(line)
+        else:
+            # One mechanism that flips the two detectors by powers of its own choosing.
+            mechanism = mechanisms[int(errors.mechanism[i])]
+            rank = _rank([dict(g) for g in mechanism.generators], q)
+            chance = mechanism.probability * (q - 1) ** 2 / q ** rank
+        if (line, j >= 0) not in done:
+            done.add((line, j >= 0))
+            edges.append((detectors, observables, chance))
+    edges.sort(key=lambda edge: (sorted(edge[0].items()), sorted(edge[1].items())))
+    return edges, len(large), len(only), partial
+
+
+def _bends(at: list, ends: list) -> list:
+    """
+    How far to the side the middle of each edge goes, so that no two lie on each other and none
+    runs through a third detector.  `ends` is the detectors of each edge, sorted.
+    """
+    cells: dict = {}
+    for t, point in enumerate(at):
+        cells.setdefault(tuple(int(math.floor(v)) for v in point), []).append(t)
+
+    def near(point):
+        base = [int(math.floor(v)) for v in point]
+        for dx, dy, dz in itertools.product((-1, 0, 1), repeat=3):
+            yield from cells.get((base[0] + dx, base[1] + dy, base[2] + dz), ())
+
+    def through(u, v):
+        start, end = at[u], at[v]
+        length = math.dist(start, end)
+        if not length:
+            return False
+        along = [(b - a) / length for a, b in zip(start, end)]
+        for step in range(1, int(length / 0.5) + 1):
+            for t in near([a + 0.5 * step * d for a, d in zip(start, along)]):
+                if t in (u, v):
+                    continue
+                offset = [p - a for p, a in zip(at[t], start)]
+                distance = sum(o * d for o, d in zip(offset, along))
+                if 0.1 < distance < length - 0.1 and math.dist(offset, [distance * d for d in along]) < 0.12:
+                    return True
+        return False
+
+    count: dict = {}
+    for pair in ends:
+        count[pair] = count.get(pair, 0) + 1
+    index: dict = {}
+    made = []
+    for pair in ends:
+        i = index.get(pair, 0)
+        index[pair] = i + 1
+        bend = 0.3 * (i - (count[pair] - 1) / 2)
+        if len(pair) == 2 and through(*pair):
+            bend += 0.15 * math.dist(at[pair[0]], at[pair[1]])
+        made.append(bend)
+    return made
+
+
 def _matchgraph_scene(model, coordinates) -> _Scene:
-    model, edges = _graph(model)
+    if not isinstance(model, DetectorErrorModel):
+        model = DetectorErrorModel.from_circuit(model)
+    edges, large, only, partial = _chance_edges(model)
     count = model.num_detectors
+    _check_size(count + 2 * len(edges), _MOST_3D,
+                "matchgraph_3d_gltf of fewer rounds is smaller, and `ticks` chooses them in the circuit diagrams.")
     if coordinates is not None:
-        raw = []
-        for t in range(count):
-            c = [float(v) for v in coordinates[t]][:3]
-            c += [0.0] * (3 - len(c))
-            raw.append((c[0], c[2], c[1]))
+        given = [_point(coordinates[t], f"Detector {t}") for t in range(count)]
+        place = _scaled(sorted({(c[0], c[1]) for c in given}))
+        heights = _scaled(sorted({(c[2], 0.0) for c in given}))
+        # One unit between the nearest places, and between the nearest heights.
+        at = [(place(c[0], c[1])[0], heights(c[2], 0.0)[0], place(c[0], c[1])[1]) for c in given]
     else:
-        raw = [(float(x), 0.0, float(y)) for x, y in _graph_positions(count, edges, None)]
-    # The nearest two detectors end up about one apart.
-    lengths = [sum((raw[u][i] - raw[v][i]) ** 2 for i in range(3)) ** 0.5
-               for detectors, _, _ in edges if len(detectors) == 2 for u, v in [sorted(detectors)]]
-    unit = min((length for length in lengths if length > 0), default=1.0)
-    low = [min((p[i] for p in raw), default=0.0) for i in range(3)]
-    at = [tuple((p[i] - low[i]) / unit for i in range(3)) for p in raw]
+        flat = _graph_positions(count, edges, None)
+        place = _scaled(sorted({(float(x), float(y)) for x, y in flat}))
+        at = [(x, 0.0, y) for x, y in (place(float(a), float(b)) for a, b in flat)]
+    # Detectors at one point go side by side.
+    taken: dict = {}
+    for t, point in enumerate(at):
+        k = taken.get(point, 0)
+        taken[point] = k + 1
+        at[t] = (point[0] + 0.3 * k, point[1], point[2] + 0.3 * k)
     scene = _Scene()
     middle_x, middle_z = (sum(p[i] for p in at) / max(len(at), 1) for i in (0, 2))
-    for detectors, observables, probability in edges:
-        ends = sorted(detectors)
+    ends_of = [tuple(sorted(detectors)) for detectors, _, _ in edges]
+    stubs: dict = {}
+    for (detectors, observables, chance), ends, bend in zip(edges, ends_of, _bends(at, ends_of)):
         start = at[ends[0]]
-        if len(ends) == 2:
-            end = at[ends[1]]
-        else:
-            # A stub that points away from the middle of the graph.
-            dx, dz = start[0] - middle_x, start[2] - middle_z
-            length = math.hypot(dx, dz)
-            dx, dz = (dx / length, dz / length) if length > 1e-9 else (-0.707, -0.707)
-            end = (start[0] + 0.6 * dx, start[1], start[2] + 0.6 * dz)
         color = "#d62728" if observables else ("#555555" if len(ends) == 2 else "#999999")
         words = " ".join([f"D{t}:{detectors[t]}" for t in ends]
-                         + [f"L{k}:{v}" for k, v in sorted(observables.items())]) + f" p={probability:g}"
+                         + [f"L{k}:{v}" for k, v in sorted(observables.items())]) + f" chance={chance:g}"
         if len(ends) == 1:
             words = f"boundary {words}"
+            # A stub that points away from the middle of the graph, each of a detector's its own way.
+            dx, dz = start[0] - middle_x, start[2] - middle_z
+            angle = math.atan2(dz, dx) if math.hypot(dx, dz) > 1e-9 else -0.75 * math.pi
+            number = stubs.get(ends, 0)
+            stubs[ends] = number + 1
+            angle += 0.6 * ((number + 1) // 2) * (1 if number % 2 else -1)
+            end = (start[0] + 0.6 * math.cos(angle), start[1], start[2] + 0.6 * math.sin(angle))
             scene.boxes.append((end, 0.1, color, "", words))
-        scene.lines.append((start, end, color, words))
-        scene.boxes.append((tuple((a + b) / 2 for a, b in zip(start, end)), 0.04, color, "", words))
+            path = [start, end]
+        else:
+            end = at[ends[1]]
+            path = [start, end]
+            if bend:
+                along = [b - a for a, b in zip(start, end)]
+                side = (-along[2], 0.0, along[0]) if math.hypot(along[0], along[2]) > 1e-9 else (1.0, 0.0, 0.0)
+                size = math.hypot(*side)
+                middle = tuple((a + b) / 2 + bend * s / size for a, b, s in zip(start, end, side))
+                path = [start, middle, end]
+        scene.lines.extend((a, b, color, words) for a, b in zip(path, path[1:]))
+        centre = path[1] if len(path) == 3 else tuple((a + b) / 2 for a, b in zip(*path))
+        scene.boxes.append((centre, 0.04, color, "", words))
     for t, point in enumerate(at):
         where = "" if coordinates is None else f" at ({', '.join(f'{float(v):g}' for v in coordinates[t])})"
         scene.boxes.append((point, 0.18, "#1f77b4", str(t), f"D{t}{where}"))
     scene.legend = [("#1f77b4", "detector"), ("#555555", "edge"), ("#d62728", "edge that flips an observable"),
                     ("#999999", "edge to the boundary, with a mark at its end")]
+    scene.note = ("The chance of an edge is that of its flips, with a nonzero power. "
+                  f"{'At least ' if partial else ''}{large} errors with more than two detectors and {only} "
+                  "that flip only an observable are not shown.")
     return scene
 
 
@@ -197,7 +381,8 @@ function fit() {
       .map(([i, best]) => seen.reduce((a, p) => best(a, p[i]), seen[0][i]));
     const top = document.getElementById("bar").offsetHeight + 16;
     const width = canvas.clientWidth, height = canvas.clientHeight - top;
-    base = Math.max(1, Math.min((width - 60) / Math.max(u1 - u0, 0.5), (height - 40) / Math.max(v1 - v0, 0.5)));
+    // The 0.4 is for the boxes, which reach beyond their centres.
+    base = Math.max(1, Math.min((width - 60) / (u1 - u0 + 0.4), (height - 40) / (v1 - v0 + 0.4)));
     panX = -((u0 + u1) / 2 - width / 2) * base;
     panY = top / 2 - ((v0 + v1) / 2 - canvas.clientHeight / 2) * base;
   }
@@ -314,36 +499,42 @@ def _view(scene: _Scene, title: str) -> str:
     legend = "".join(f'<span><i style="background:{color}"></i>{meaning}</span>' for color, meaning in scene.legend)
     body = ('<canvas id="view"></canvas>\n<div id="bar">Drag to turn, shift drag to move, wheel to zoom, '
             'point or click to read. <button id="reset">Reset view</button>'
-            f'<div id="legend">{legend}</div><div id="tip"></div></div>\n'
+            f'<div id="legend">{legend}</div><div id="note">{scene.note}</div><div id="tip"></div></div>\n'
             f'<script>\n"use strict";\nconst scene = {_json({"lines": scene.lines, "boxes": scene.boxes})};'
             f'{_VIEWER}</script>')
     return _page(title, body, _STYLE)
 
 
-def timeline_3d_gltf(circuit: Circuit, coordinates=None, *, noise: bool = True) -> str:
+def timeline_3d_gltf(circuit: Circuit, coordinates=None, *, ticks=None, noise: bool = True) -> str:
     """
     A circuit over time as a 3D model.
 
     Args:
         circuit (Circuit): Any circuit.
         coordinates (mapping or sequence, optional): qudit -> (x, y, ...), as in `timeslice_svg`.
+        ticks (int or iterable of int, optional): As in `timeslice_svg`.
         noise (bool): Draw N1 and N2.  Defaults to True.
 
     Returns:
         str: A glTF 2.0 file (.gltf) with its data inside.  Time goes up, one step per layer of
             `timeslice_svg`.  Each gate is a box whose node name says its label, tick and qudits.
     """
-    return _gltf(_timeline_scene(circuit, coordinates, noise))
+    return _gltf(_timeline_scene(circuit, coordinates, noise, ticks))
 
 
-def timeline_3d_html(circuit: Circuit, coordinates=None, *, noise: bool = True) -> str:
+def timeline_3d_html(circuit: Circuit, coordinates=None, *, ticks=None, noise: bool = True) -> str:
     """
     `timeline_3d_gltf` as an HTML page that draws it, with the labels on the boxes.
 
     Returns:
         str: The HTML text.  It loads nothing from the network.
+
+    Raises:
+        ValueError: If the page would be too slow to turn (then choose `ticks`).
     """
-    return _view(_timeline_scene(circuit, coordinates, noise), "Circuit over time")
+    scene = _timeline_scene(circuit, coordinates, noise, ticks)
+    _check_size(len(scene.boxes), _MOST_3D, "Choose fewer with `ticks`, such as ticks=range(10).")
+    return _view(scene, "Circuit over time")
 
 
 def matchgraph_3d_gltf(model, coordinates=None) -> str:
@@ -357,7 +548,9 @@ def matchgraph_3d_gltf(model, coordinates=None) -> str:
             detectors lie in a plane, by their distance from the boundary.
 
     Returns:
-        str: A glTF 2.0 file.  Edges that flip an observable are red.  Edges to the boundary are
+        str: A glTF 2.0 file.  The chance in the name of an edge is that the model's errors flip
+            exactly its detectors and observables, with a nonzero power when q > 2.  Edges that flip
+            an observable are red.  Edges to the boundary are
             stubs that end in a small mark, gray unless they flip one.  Errors that flip more than two detectors are not in the graph.
     """
     return _gltf(_matchgraph_scene(model, coordinates))
