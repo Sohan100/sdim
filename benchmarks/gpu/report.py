@@ -1,10 +1,11 @@
 """
 The text file that a comparison leaves. People pass it on, so it has no paths and no names of the user, account or machine.
 
-    python benchmarks/gpu/report.py FILE STATUS LOG...
+    python benchmarks/gpu/report.py FILE STATUS REASON LOG...
 
-appends the last lines of some logs and the exit status of a job. perlmutter.sh ends the file with this, also after a failure.
-This module needs nothing but Python, so that it also works when sdim could not be built.
+appends the last lines of some logs, the reason of a failure if it is not empty, and the exit status of a job. perlmutter.sh
+ends the file with this, also after a failure. This module needs nothing but Python, so that it also works when sdim could not
+be built.
 """
 
 import getpass
@@ -57,13 +58,15 @@ class Report:
             self.file.flush()
 
 
-def main(path, status, *logs) -> None:
+def main(path, status, reason, *logs) -> None:
     say = Report(path)
     for log in logs:
         if os.path.exists(log):
             lines = Path(log).read_text(encoding="utf-8", errors="replace").splitlines()[-LINES:]
             if lines:
                 say(f"\nThe end of {Path(log).name}:\n" + "\n".join(lines))
+    if reason:
+        say(f"\n{reason}")
     say(f"\nThe run ended with exit status {status}." + ("" if status == "0" else " It is not complete, or it found a failure."))
 
 

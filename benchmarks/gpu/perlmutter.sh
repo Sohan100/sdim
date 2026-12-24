@@ -13,7 +13,8 @@
 # writes, $SCRATCH/sdim-gpu by default.
 set -euo pipefail
 
-fail() { echo "perlmutter.sh: $*" >&2; exit 1; }
+why=""
+fail() { why="perlmutter.sh: $*"; echo "$why" >&2; exit 1; }
 
 [ $# -ge 1 ] && [ $# -le 3 ] && [ "${1#-}" = "$1" ] && [ -n "$1" ] \
     || fail "usage: bash $0 ACCOUNT [QOS [MINUTES]], with the account for GPU nodes, often one that ends with _g"
@@ -58,7 +59,7 @@ logs=()
 finish() {
     local status=$?
     trap - EXIT
-    "$python" "$repo/benchmarks/gpu/report.py" "$result" "$status" ${logs[@]+"${logs[@]}"} > /dev/null || true
+    "$python" "$repo/benchmarks/gpu/report.py" "$result" "$status" "$why" ${logs[@]+"${logs[@]}"} > /dev/null || true
     echo
     echo "Exit status $status. The result is in $result"
     exit "$status"
