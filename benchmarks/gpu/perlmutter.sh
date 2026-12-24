@@ -4,9 +4,12 @@
 #     bash benchmarks/gpu/perlmutter.sh ACCOUNT [QOS [MINUTES]]
 #
 # ACCOUNT is the project that pays for one GPU node. QOS is interactive by default, and debug works too. The program starts no
-# timing after MINUTES, 12 by default, and the node is asked for 10 minutes more than that. The script builds the commit that
-# is checked out in an environment of its own, waits for the node, and leaves one text file whose path it prints at the end. A second run of the same commit uses the same build. SDIM_GPU_DIR is the directory for the build and the
-# results, $SCRATCH/sdim-gpu by default.
+# timing after MINUTES, 12 by default, and the node is asked for 10 minutes more than that.
+#
+# The script builds the commit that is checked out in an environment of its own, waits for the node, and leaves one text file
+# whose path it prints at the end. The file has no paths and no names of the user, the account or the machine. A second run
+# of the same commit uses the same build. SDIM_GPU_DIR is the directory for the build and the results, $SCRATCH/sdim-gpu by
+# default.
 set -euo pipefail
 
 fail() { echo "perlmutter.sh: $*" >&2; exit 1; }

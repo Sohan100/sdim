@@ -8,10 +8,12 @@ after any other failure. The times of a run with --driver, which puts another li
 """
 
 import argparse
+import getpass
 import hashlib
 import os
 import platform
 import random
+import re
 import statistics
 import subprocess
 import sys
@@ -42,12 +44,32 @@ EXPECTED = {"Random models": "c71c7160eb296c9a", "Surface codes": "00e9879094fec
 LONGEST = 2.0               # seconds: a size that should take longer is left out
 
 
+def private_words():
+    """The names of the user, the account and the machine, as far as the system says them."""
+    words = {os.environ.get(name) for name in ("USER", "LOGNAME", "SLURM_JOB_USER", "SLURM_JOB_ACCOUNT", "SLURMD_NODENAME", "HOSTNAME")}
+    words |= {platform.node(), platform.node().split(".")[0]}
+    try:
+        words.add(getpass.getuser())
+    except (OSError, KeyError):
+        pass
+    return sorted((w for w in words if w), key=len, reverse=True)
+
+
 class Report:
+    """Writes to the screen and to a file that people pass on, so without paths and without the names of private_words."""
+
     def __init__(self, path):
+        self.hide = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, private_words())) + r")(?![\w-])") if private_words() else None
         self.file = open(path, "w", encoding="utf-8") if path else None
         self.failed = False
 
+    def clean(self, text):
+        # Of an absolute path only the name of the file stays.
+        text = re.sub(r"(?<![\w.])/(?:[^\s/'\":,;()]+/)+", "", text)
+        return self.hide.sub("...", text) if self.hide else text
+
     def __call__(self, text=""):
+        text = self.clean(text)
         print(text, flush=True)
         if self.file:
             self.file.write(text + "\n")
