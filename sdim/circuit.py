@@ -813,11 +813,10 @@ class _OperationStore:
         return store
 
     def __getattr__(self, name):
-        # Only for a slot that is empty.
-        if name not in _READ_SLOTS or self.unread is None:
-            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
-        self._read_in()
-        return getattr(self, name)
+        # Only for a slot that was empty. Another thread or a signal handler may have filled it since.
+        if name in _READ_SLOTS:
+            self._read_in()
+        return object.__getattribute__(self, name)
 
     def _read_in(self) -> None:
         """Fills the slots of a store from of_text, all or, after an error, none."""
@@ -831,6 +830,14 @@ class _OperationStore:
             # A signal handler may have come first. This line calls nothing (see the rule above).
             if self.unread is unread:
                 self.behind, self.nodes, self.starts, self.covered, self.leaves, self.joined, self.short, self._checked, self._exposed, self.qudits, self.targets, self.heads, self.params, self.odd, self.pending, self.terms, self.term_ends, self.folded, self.open_loops, self.item_size, self._cache, self._bare, self._derived, self._known_heads, self._head_table, self.kept_core, self.rows, self.unread = None, made.nodes, made.starts, made.covered, made.leaves, made.joined, made.short, made._checked, made._exposed, made.qudits, made.targets, made.heads, made.params, made.odd, made.pending, made.terms, made.term_ends, made.folded, made.open_loops, made.item_size, made._cache, made._bare, made._derived, made._known_heads, made._head_table, core, made.rows, None      # noqa: E701, E702
+
+    def _with_table(self, old, table) -> "_OperationStore":
+        """This store, that nobody else has yet, with the gate table `table` for its calls in the place of `old`."""
+        self._pack()
+        self.heads = [(table, *head[1:]) if head[0] is old else head for head in self.heads]
+        self.odd = {row: (*block[:5], table, *block[6:]) if block[5] is old else block for row, block in self.odd.items()}
+        self._known_heads, self._head_table, self._cache, self._bare, self._derived = {}, None, None, None, {}
+        return self
 
     def __init__(self, blocks=()):
         self.unread = self.kept_core = None

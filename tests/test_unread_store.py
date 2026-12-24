@@ -5,12 +5,15 @@ import pickle
 import random
 import sys
 import threading
+import time
 
 import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend, _circuit_core, circuit_io, read_circuit, write_circuit
 from sdim.circuit import _READ_SLOTS, _OperationStore
+from sdim.gatedata import GateData
+from sdim.stim_io import from_stim
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
@@ -265,3 +268,110 @@ def test_a_short_file_goes_into_the_arrays(monkeypatch, tmp_path):
     assert not unread(5) and unread(enough)
     monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
     assert unread(5) and unread(enough)
+
+
+def test_two_users_of_a_circuit_at_its_first_use(tmp_path):
+    """The other one has filled the slots after this one found one empty."""
+    path = str(tmp_path / "c.chp")
+    write_circuit(random_circuit(random.Random(3), 3, 4, 60), path)
+    slots = sorted(_READ_SLOTS)
+    for name in slots:
+        store = read_circuit(path).__dict__["operations"]
+        assert store.unread is not None
+        store._read_in()
+        assert store.__getattr__(name) is getattr(store, name)
+    with pytest.raises(AttributeError, match="has no attribute 'nothing'"):
+        read_circuit(path).__dict__["operations"].nothing
+
+
+@pytest.mark.parametrize("use", [lambda c: c + c, lambda c: len(c.operations), lambda c: Program(c).sample_detectors(2),
+                                 lambda c: Program(c).sample_measurements(1, method="tableau"), lambda c: c * 2, copy.copy,
+                                 _circuit_core.held_core])
+def test_three_threads_at_a_first_use(tmp_path, use):
+    path, errors = str(tmp_path / "c.chp"), []
+    write_circuit(random_circuit(random.Random(3), 3, 4, 20), path)
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        end = time.monotonic() + 1.0
+        while time.monotonic() < end and not errors:
+            circuit, start = read_circuit(path), threading.Barrier(3)
+
+            def run(circuit=circuit, start=start):
+                start.wait()
+                try:
+                    use(circuit)
+                except Exception as error:      # noqa: BLE001
+                    errors.append(error)
+
+            threads = [threading.Thread(target=run) for _ in range(3)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+    finally:
+        sys.setswitchinterval(before)
+    assert not errors
+
+
+@pytest.mark.parametrize("look", [lambda c: len(c.operations), lambda c: c + c, lambda c: c.add_gate("H", 0), copy.copy])
+@pytest.mark.parametrize("use", [lambda c: c + c, lambda c: len(c.operations), lambda c: c.add_gate("X", 0),
+                                 lambda c: Program(c).sample_measurements(1, method="tableau"),
+                                 lambda c: Program(c).sample_detectors(1)])
+def test_a_look_at_every_line_of_a_first_use(tmp_path, use, look):
+    """What a signal handler can do, which runs between two lines."""
+    path = str(tmp_path / "c.chp")
+    write_circuit(random_circuit(random.Random(3), 3, 4, 12), path)
+    use(read_circuit(path))
+    want, line = read_circuit(path).operations, 0
+    while True:
+        circuit, count = read_circuit(path), 0
+
+        def trace(frame, event, _):
+            nonlocal count
+            if not frame.f_code.co_filename.endswith(("circuit.py", "circuit_io.py", "_circuit_core.py", "program.py", "_frame_forward.py")):
+                return None
+            if event in ("line", "return"):
+                count += 1
+                if count == line:
+                    sys.settrace(None)
+                    look(circuit)
+            return trace
+
+        sys.settrace(trace)
+        try:
+            use(circuit)
+        finally:
+            sys.settrace(None)
+        assert list(circuit.operations)[:len(want)] == want
+        if count < line:
+            break
+        line += 1 if line < 60 else 7
+
+
+@pytest.mark.parametrize("change", [None, "alias", "names", "other"])
+def test_one_gate_table_in_a_circuit(monkeypatch, tmp_path, change):
+    path = str(tmp_path / "c.chp")
+    write_circuit(random_circuit(random.Random(3), 3, 4, 60, True), path)
+    made = []
+    for least in 0, 10 ** 9:        # late, and at once
+        monkeypatch.setattr(circuit_io, "_SMALL_TEXT", least)
+        circuit = read_circuit(path)
+        table = circuit.gate_data
+        if change == "alias":
+            table.aliasMap["M"] = "H"
+        elif change == "names":
+            del table.gateMap["M"]
+        elif change == "other":
+            circuit.gate_data = GateData(3)
+        assert all(x.gate_data is table for x in circuit.operations)
+        circuit.add_gate("H", 0)
+        assert circuit.operations[-1].gate_data is circuit.gate_data
+        made.append((pickle.dumps(circuit), repr([(x.name, x.gate_id, x.params) for x in circuit.operations])))
+    assert len(made[0][0]) == len(made[1][0]) and made[0][1] == made[1][1]
+
+
+def test_one_gate_table_of_a_stim_text():
+    for text in ("H 0\nM 0\nDETECTOR rec[-1]\n", "REPEAT 3 {\n    H 0\n    M 0\n}\n"):
+        circuit = from_stim(text, 3)
+        assert all(x.gate_data is circuit.gate_data for x in circuit.operations)

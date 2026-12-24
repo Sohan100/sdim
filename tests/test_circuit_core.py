@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _circuit_core, _frame_forward, gatedata, stim_io
+from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, gatedata, stim_io
 from sdim._circuit_core import _GATE_IDS, core_of_text, frame_shots, held_of, new_core, noiseless_shot
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim._symbol_run import one_shot
@@ -564,3 +564,39 @@ def test_text_that_from_stim_reads_in_another_way(monkeypatch):
             patch.setattr(module, switch, True)
             assert core_of_text("M 0\n") is None
     assert core_of_text("M 0\n") is not None
+
+
+def test_long_loops(monkeypatch):
+    text, rounds = "R 0 1\nREPEAT %d {\n    H 0\n    CX 0 1\n    X_ERROR(0.1) 0\n    M 0\n    DETECTOR rec[-1]\n}\nM 1\n", 2 ** 40
+    assert core_of_text(text % rounds) is None              # from_stim refuses it too, with its message
+    with pytest.raises(ValueError, match="raise sdim.stim_io.MAX_INSTRUCTIONS"):
+        from_stim(text % rounds)
+    monkeypatch.setattr(stim_io, "MAX_INSTRUCTIONS", 2 ** 50)
+    core = core_of_text(text % rounds)
+    assert core.totals() == (5 * rounds + 3, rounds + 1, rounds + 3, rounds, 0) and core.rows() < 12
+    circuit = Circuit(2, 2)
+    circuit.add_gate("RESET", [0, 1])
+    store = circuit.__dict__["operations"]
+    store._open_loop(rounds)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("N1", 0, prob=0.1, noise_channel="f")
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    store._close_loop()
+    circuit.add_gate("M", 1)
+    found = _circuit_core.held_core(circuit)
+    assert found[0].totals() == core.totals()
+    for one in core, found[0]:
+        assert noiseless_shot(one, 1) is None and _circuit_core.noisy_shot(one) is None and frame_shots(one, 1, 1) is None
+    for use in (lambda: len(circuit.operations), lambda: Program(circuit).sample_measurements(1, method="tableau"),
+                lambda: Program(circuit).sample_detectors(1)):
+        with pytest.raises(OverflowError, match="too many operations to write them out"):
+            use()
+    monkeypatch.setattr(stim_io, "MAX_INSTRUCTIONS", 2 ** 70)
+    assert core_of_text("REPEAT %d {\nREPEAT %d {\nM 0 1 2 3\n}\n}\n" % (2 ** 31, 2 ** 31)) is None         # 2^64 records
+
+
+def test_more_operations_than_lines():
+    text = "R" + " 0 1 2 3 4 5 6 7 8 9" * 1 + "\nREPEAT 11000000 {\n    H 0 1 2 3 4 5 6 7 8 9\n}\nM 0\n"
+    assert core_of_text(text).totals()[0] == 110000011

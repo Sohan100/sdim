@@ -52,7 +52,7 @@ def core_of_text(text: str, dimension: int = 2):
     if (native is None or gatedata._TAGS or stim_io._INDEX_EVERY_TEXT or isinstance(dimension, bool)
             or not _is_prime_dimension(int(dimension))):
         return None
-    return native._CircuitCore.from_text(text, dimension)
+    return native._CircuitCore.from_text(text, dimension, min(int(stim_io.MAX_INSTRUCTIONS), 2 ** 61))
 
 
 def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):

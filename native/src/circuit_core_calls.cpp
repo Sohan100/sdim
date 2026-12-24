@@ -365,8 +365,8 @@ nb::object counted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handl
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
-nb::object from_text(std::string_view text, I64 q) {
-    std::shared_ptr<CircuitCore> core = read_core(text, q);
+nb::object from_text(std::string_view text, I64 q, I64 most) {
+    std::shared_ptr<CircuitCore> core = read_core(text, q, most);
     if (!core) return nb::none();
     return nb::cast(Handle{std::move(core)});
 }
