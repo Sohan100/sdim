@@ -141,6 +141,11 @@ class EventTiles:
 
     def _start(self, piece: _Piece, first: int, tiles: int) -> None:
         """Puts the draw of some tiles and the copy of their rows on the stream of a piece."""
+        self._draw(piece, first, tiles)
+        size = tiles * self.plan.shots * self._stride
+        self.gpu.driver.cuMemcpyDtoHAsync_v2(piece.host.ctypes.data, piece.rows, size, piece.stream)
+
+    def _draw(self, piece: _Piece, first: int, tiles: int) -> None:
         gpu, size = self.gpu, tiles * self.plan.shots * self._stride
         driver = gpu.driver
         driver.cuMemsetD8Async(piece.rows, 0, -(-size // 4) * 4, piece.stream)
@@ -153,7 +158,6 @@ class EventTiles:
             args.first_block = block
             args.items = tiles * (blocks * rules.LANES or len(self.plan.blocks))
             _gpu.launch(gpu, self._kernels[name], args, piece.stream)
-        driver.cuMemcpyDtoHAsync_v2(piece.host.ctypes.data, piece.rows, size, piece.stream)
 
     def each(self, first: int, n_tiles: int, use) -> None:
         """
@@ -208,10 +212,10 @@ class GpuEventStream:
     so a call without a whole tile does not use the GPU at all. One thread at a time draws.
     """
 
-    def __init__(self, dem, seed, gpu: _gpu.Device | None = None, stream: int = rules.DEM_STREAM):
+    def __init__(self, dem, seed, gpu: _gpu.Device | None = None, stream: int = rules.DEM_STREAM, plan: EventPlan | None = None):
         gpu = _gpu.device() if gpu is None else gpu
         # The numba kernel of the CPU reads count tables too, so both take one plan.
-        plan = build_plan(dem)
+        plan = build_plan(dem) if plan is None else plan
         self._cpu = kernel.EventStream(dem, seed, stream, plan)
         self._lock = threading.Lock()
         self._next = 0

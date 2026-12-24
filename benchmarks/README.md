@@ -27,6 +27,11 @@ numba compile or cache load, and kernel time, and ranks candidate fixes by their
 
 ## Comparing installed wheels
 
+`gpu/perlmutter.sh` compares the event sampler on a GPU with the CPU, byte for byte, and times both on a GPU node of
+Perlmutter. On a login node, `bash benchmarks/gpu/perlmutter.sh ACCOUNT` builds the commit that is checked out, waits for
+the node and prints the path of one text file with the results. `gpu/compare.py` is the program that it runs, for any other
+machine with an NVIDIA GPU.
+
 `bench_wheel_frames.py` runs the default `Program.sample_detectors(..., dtype="auto")` on
 the same rotated surface memory in two isolated Python installations. It rejects editable
 checkouts, a candidate without the native extension, different Python/NumPy/numba versions,
