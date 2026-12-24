@@ -76,24 +76,25 @@ Limitations:
 
 from __future__ import annotations
 
+import importlib.util
 import math
+import sys
 import time
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-try:
-    import pymatching
-except ImportError as e:
-    raise ImportError(
-        "The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
-    ) from e
+_NEEDS_PYMATCHING = "The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
+
+# The package loads networkx, scipy and matplotlib, so it is itself loaded with the first graph (`_pymatching`).
+if importlib.util.find_spec("pymatching") is None:
+    raise ImportError(_NEEDS_PYMATCHING)
 
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder, _reduce_uint64, checked_sparse_rows
-from shepherd.decoders import _threads
+from shepherd.decoders import _matching_edges, _threads
 from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
@@ -103,6 +104,7 @@ from shepherd.decoders._certify import integer_weights, presolve, tables
 from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges
 
 if TYPE_CHECKING:
+    import pymatching
     from sdim.dem import DetectorErrorModel
 
 HYPEREDGE_MODES = ("decompose", "drop", "raise")
@@ -110,6 +112,20 @@ HYPEREDGE_MODES = ("decompose", "drop", "raise")
 # Probabilities are clipped to [_MIN_Q, 1/2] before taking weights, so that weights are finite and
 # non-negative.
 _MIN_Q = 1e-300
+
+
+def _pymatching():
+    """The pymatching package."""
+    try:
+        import pymatching
+    except ImportError as e:
+        raise ImportError(_NEEDS_PYMATCHING) from e
+    return pymatching
+
+
+def _is_loaded() -> bool:
+    """Whether this process has loaded the pymatching package."""
+    return "pymatching" in sys.modules
 
 
 def _canonical(gen: dict[int, int], d: int) -> tuple[tuple[int, int], ...]:
@@ -219,8 +235,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # (`_block_shots`).
         self._costs = [None, None, 0, False, False, 0.0, None, None, 0]
         # `_decode_first`'s tables (None until its first block, False when it is over or PyMatching's
-        # graph is there already) and the seconds that it has taken.
-        self._first = [None if columns is not None and len(columns) == 3 else False, 0.0]
+        # graph is there already), the seconds that it has taken and its shots.
+        self._first = [False if "_matching" in self.__dict__ else None, 0.0, 0]
 
     def _build_native(self, found=None) -> bool:
         """
@@ -260,8 +276,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         `_build_native` from what `graph_columns` gave for this decoder's edges, or without
         PyMatching's graph from (batch, nodes, detectors with an edge). `_matching` is then made
-        when it is first read (`_load_matching`).
+        when it is first read (`_load_matching`). So it is for a decoder of any size while the
+        process has not loaded PyMatching, which takes longer than many first shots.
         """
+        if len(found) != 3 and not _is_loaded():
+            found = found[0], found[4], found[8]
         if len(found) == 3:
             batch, nodes, has_edge = found
         else:
@@ -443,8 +462,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
         start = 0
         while start < shots:
             # Only the dense certificates interpret detector bytes as little-endian words.
-            certified = self._batch and np.little_endian and self._certifies(shots - start, start == 0)
+            alone = self._batch and self._starts_alone(shots - start)
+            certified = (self._batch and np.little_endian and not alone
+                         and self._certifies(shots - start, start == 0))
             size = wide if certified else self._block_shots(step, shots - start)
+            if alone:
+                size = min(size, _ALONE_SHOTS[self._first[2] > 0])
             stop = start + size
             block = detections[start:stop]
             begin, start = start, stop
@@ -523,15 +546,18 @@ class CompiledMatchingDecoder(CompiledDecoder):
         width = (n + 7) // 8
         step = max(1, _BLOCK_ENTRIES // width)
         match = getattr(_sdim_native(), "decode_match_sparse", None)
-        for start in range(0, shots, step):
-            stop = min(start + step, shots)
+        stop = 0
+        while stop < shots:
+            alone = self._starts_alone(shots - stop)
+            start, stop = stop, min(stop + (min(step, _ALONE_SHOTS[self._first[2] > 0]) if alone else step), shots)
             lo, hi = ptr[start], ptr[stop]
             if lo == hi:
                 continue
             offsets = ptr[start:stop + 1] - lo
             events = idx[lo:hi]
             target = out[start:stop]
-            use_solver = match is not None and self._certifies(shots - start, start == 0) and self._near is not None
+            use_solver = (match is not None and not alone
+                          and self._certifies(shots - start, start == 0) and self._near is not None)
             began = time.perf_counter()
             if use_solver:
                 packed = np.empty((len(target), width), dtype=np.uint8)
@@ -585,6 +611,18 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     pass
             return predictions
 
+    def _starts_alone(self, remaining: int) -> bool:
+        """
+        Whether `_decode_first` may still save the process from loading PyMatching. A call whose
+        `remaining` shots would take it longer than `_ALONE_SECONDS` loads PyMatching at once.
+        """
+        first = self._first
+        if first[0] is False or _is_loaded():
+            return False
+        if first[2] and remaining * first[1] > _ALONE_SECONDS * first[2]:
+            first[0] = False
+        return first[0] is not False
+
     def _first_tables(self):
         """
         The tables with which `_decode_first` may take the next block, or None. It takes blocks
@@ -595,7 +633,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         tables = self._first[0]
         if tables is False or not self._batch:
             return None
-        if "_matching" in self.__dict__ or self._first[1] > _GRAPH_SECONDS_PER_EDGE * len(self.edge_u):
+        cost = _GRAPH_SECONDS_PER_EDGE * len(self.edge_u) + (0.0 if _is_loaded() else _LOAD_SECONDS)
+        if "_matching" in self.__dict__ or self._first[1] > cost:
             self._first[0] = tables = False
         elif tables is None:
             make = getattr(_sdim_native(), "match_tables_local", None)
@@ -603,8 +642,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if make is not None and 0 < self.num_observables <= 64:
                 made = make(self._num_nodes, self.edge_u, self.edge_v, self.edge_weight, self.edge_obs)
             self._first[0] = tables = (made if made is not None and made.usable
-                                       and made.depth <= _DEEPEST_FIRST else False)
+                                       and (self._is_small() or made.depth <= _DEEPEST_FIRST) else False)
         return None if tables is False else tables
+
+    def _is_small(self) -> bool:
+        """
+        Whether PyMatching's graph takes far less time than loading PyMatching. Such a decoder starts
+        without it only while PyMatching is not loaded, whatever the graph and the shots are.
+        """
+        return len(self.edge_u) <= _matching_edges._MOST_COLUMNS
 
     def _decode_first(self, fired: np.ndarray, out: np.ndarray) -> bool:
         """
@@ -637,7 +683,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if tables is None:
             return False
         densest = _DENSEST_FIRST if tables.weights > 2 else _DENSEST_TIED
-        if np.diff(offsets).max(initial=0) > densest * self._num_nodes:
+        if not self._is_small() and np.diff(offsets).max(initial=0) > densest * self._num_nodes:
             return False
         began = time.perf_counter()
         shots = out.shape[0]
@@ -646,6 +692,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         rest = np.empty(shots, dtype=np.int64)
         left = _sdim_native().decode_match_sparse(tables, offsets, events, packed, predicted, rest)
         self._first[1] += time.perf_counter() - began
+        self._first[2] += shots
         if left:
             found = rest_of(packed[:left])
             if found is None:
@@ -1286,7 +1333,7 @@ def _graph_edge_by_edge(decoder: CompiledMatchingDecoder, fault_ids) -> pymatchi
         fault_ids: None, or (edges, ids) as `np.nonzero` gives them: edge edges[i] carries
             fault id ids[i]. Most edges carry none and get None.
     """
-    matching = pymatching.Matching()
+    matching = _pymatching().Matching()
     obs_ids = [None] * len(decoder.edge_u)
     if fault_ids is not None:
         for k, o in zip(fault_ids[0].tolist(), fault_ids[1].tolist()):
@@ -1450,7 +1497,7 @@ def _load_columns(check, faults, w) -> pymatching.Matching:
         _LOADER = getattr(_cpp_pymatching(), "sparse_column_check_matrix_to_matching_graph", False)
     loader = _LOADER
     if not loader:
-        matching = pymatching.Matching()
+        matching = _pymatching().Matching()
         matching.load_from_check_matrix(check, weights=w, faults_matrix=faults, merge_strategy="disallow",
                                         use_virtual_boundary_node=True)
     else:
@@ -1458,7 +1505,8 @@ def _load_columns(check, faults, w) -> pymatching.Matching:
         # matrices to csc_matrix, dropping stored zeros, error probabilities of -1, no
         # repetitions) change nothing here. Matching() would make an empty graph only to drop it:
         # its __init__ sets nothing but the graph.
-        matching = pymatching.Matching.__new__(pymatching.Matching)
+        kind = _pymatching().Matching
+        matching = kind.__new__(kind)
         matching._matching_graph = loader(check, w, _no_probabilities(m), "disallow", True, 1, None, None, faults)
     return matching
 
@@ -1590,6 +1638,13 @@ def _csc(data, indices, indptr, shape):
 
 # What PyMatching's graph takes per edge, with its first shot (`_first_tables`).
 _GRAPH_SECONDS_PER_EDGE = 1.5e-6
+# What loading PyMatching takes, with the packages it loads.
+_LOAD_SECONDS = 0.2
+# While PyMatching is not loaded: the shots of a decoder's first block and the most of a later one, and
+# the longest that `decode_match` may take for the rest of a call. A longer call most likely has a shot
+# that needs PyMatching, and is about twice as fast with the tables of `_decode_certified`.
+_ALONE_SHOTS = (256, 4096)
+_ALONE_SECONDS = 0.05
 # When `_decode_first` leaves a block to PyMatching. We measured the mean time of a first shot with
 # `decode_match`, and with PyMatching where that leaves it the shot, over the time with PyMatching
 # alone, on 6,000 to 180,000 edges:
