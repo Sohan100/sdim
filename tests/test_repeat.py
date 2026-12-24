@@ -570,6 +570,39 @@ def test_the_rounds_of_an_appended_loop_have_their_own_lists(qudits, made):
     assert body.operations[0].params["prob_dist"][3] == 1 / 16
 
 
+def test_a_kept_program_sees_what_is_appended():
+    body = Circuit(1, 3)
+    body.add_gate("X", 0)
+    body.add_gate("M", 0)
+    block = CircuitRepeatBlock(2, body)
+    circuit = Circuit(1, 3)
+    append(circuit, block)
+    program = Program(circuit)
+
+    def records():
+        return [int(record.measurement_value) for record in program.simulate(shots=1)]
+
+    assert records() == [1, 2]
+    for more, expected in ((block, [1, 2, 0, 1]), (CircuitRepeatBlock(1, body), [1, 2, 0, 1, 2]),
+                           (next(walk(body)), [1, 2, 0, 1, 2])):
+        append(circuit, more)
+        assert records() == expected
+
+
+def test_every_append_raises_the_version_of_the_store():
+    body = Circuit(1, 3)
+    body.add_gate("X", 0)
+    body.add_gate("M", 0)
+    circuit = Circuit(1, 3)
+    store = circuit.__dict__["operations"]
+    block = CircuitRepeatBlock(2, body)
+    for item in (block, block, CircuitRepeatBlock(1, body), next(walk(body))):
+        seen = store.version
+        append(circuit, item)
+        assert store.version > seen
+    assert circuit.__dict__["operations"] is store and store.made is None
+
+
 # Stim agreement.
 
 GATES = {"H": "H", "S": "P", "CX": "CNOT", "CZ": "CZ", "M": "M", "TICK": "TICK", "DETECTOR": "DETECTOR"}
