@@ -157,7 +157,37 @@ struct CoreRuns {
 // False with more than `most` runs, and for a gate, a sum or a noise table that no engine knows. `frames` also gives false when an
 // observable has several lines, or stands in a loop, with one number of Stim's text (see CoreKind::factor).
 enum class CoreList { gates, noise, all, frames };
-bool list_runs(const CircuitCore& core, CoreList what, std::int64_t most, CoreRuns& out);
+// With `folded` a loop is one run of gate kRunLoop, whose count is the number of rounds and whose row that of the runs after it that are its
+// body, and `most` still counts the runs of all rounds. RunWalk gives such a list in order.
+bool list_runs(const CircuitCore& core, CoreList what, std::int64_t most, CoreRuns& out, bool folded = false);
+constexpr std::int32_t kRunLoop = -1;
+
+class RunWalk {
+public:
+    explicit RunWalk(const CoreRuns& runs) : at_(runs.runs.data()), end_(at_ + runs.runs.size()) {}
+    // The next run, or null at the end.
+    const CoreRun* next() {
+        while (true) {
+            if (!open_.empty() && at_ == open_.back().stop) {
+                if (--open_.back().left > 0) at_ = open_.back().body;
+                else open_.pop_back();
+                continue;
+            }
+            if (at_ == end_) return nullptr;
+            const CoreRun* const run = at_++;
+            if (run->gate != kRunLoop) return run;
+            open_.push_back({at_, at_ + run->row, run->count});
+        }
+    }
+
+private:
+    struct Loop {
+        const CoreRun *body, *stop;
+        std::int64_t left;
+    };
+    const CoreRun *at_, *end_;
+    std::vector<Loop> open_;
+};
 
 // The words of an operation.
 inline std::int64_t core_step(CoreShape shape) {

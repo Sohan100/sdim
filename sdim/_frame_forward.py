@@ -40,6 +40,8 @@ _MUL = 22
 _DETECTOR, _OBSERVABLE = 19, 20
 _ROWS_BYTES = 1 << 18         # the rows that get their constants together
 _CONSTANT_SHOTS = 4096        # and the shots that are drawn before that
+# A run of raw records takes fewer shots together when they have more events than this.
+_MOST_EVENTS = 1 << 22
 _ONE = 1 << RATE_BITS      # the rate 1
 _NO_CELLS, _NO_CHOICES = np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.int64)
 # From this many shots on, at q = 2 and above, the table of ForwardPlan.make_table pays for itself. Its size is at most
@@ -351,6 +353,7 @@ class ForwardPlan:
     """
 
     shown = None            # the records that have a column, or None for all
+    of_core = False         # if True, the plan has the object of a circuit in place of its gates
     of_records = False      # if True, a fault reaches every later record of a check, so the sets would be long
     can_change = False
     odd = constants = ()
@@ -520,7 +523,7 @@ class ForwardPlan:
         Whether a call of this many shots uses the table. The rows are the same either way, so this rule only has to be
         fast. It uses nothing but the circuit, q and the number of shots.
         """
-        return shots >= _TABLE_SHOTS[self.q > 2] and not self.of_records and self.make_table()
+        return shots >= _TABLE_SHOTS[self.q > 2] and not self.of_records and not self.of_core and self.make_table()
 
     def gates(self) -> list:
         """The gates as (gate id, qudits, targets) for each run of equal ones. The target of a MUL is its number."""
@@ -965,11 +968,10 @@ class PendingFrame:
     def shot(self):
         """A Program whose last shot is the reference shot."""
         from .program import Program, SimulationOptions
-        from .tableau._draws import private_draws
+        from .tableau._draws import with_private_draws
 
         helper = Program(self.plan.circuit(), None if self.initial is None else self.initial)
-        with private_draws(random.Random(self.seed)):
-            helper._simulate_tableau(SimulationOptions(shots=1))
+        with_private_draws(random.Random(self.seed), lambda: helper._simulate_tableau(SimulationOptions(shots=1)))
         return helper
 
     def values(self, results: list) -> np.ndarray:
@@ -1066,21 +1068,31 @@ class ForwardShots:
             self.position += count
         return first, count
 
-    def fill(self, records: tuple, outs, packed: bool, threads: int | None = None) -> None:
-        """Writes the rows of the shots (first, count) to the arrays of the detectors and the observables."""
+    def fill(self, records: tuple, outs, packed: bool, threads: int | None = None, reference=None) -> None:
+        """
+        Writes the rows of the shots (first, count) to the arrays of the detectors and the observables. With the extension it adds
+        `reference` to each row of the first one.
+        """
         first, count = map(operator.index, records)
         plan = self.plan
         self._check_end(first + count)
         det, obs = outs
-        stream = _backend.streams(det.strides[0], det.nbytes + obs.nbytes)
+        stream = reference is None and _backend.streams(det.strides[0], det.nbytes + obs.nbytes)
 
         def draw(lo, hi, parts, stream):
             if plan.native is None:
                 from ._frame_forward_kernel import write_rows
 
                 write_rows(plan, self.key, first + lo, hi - lo, *parts, packed, self.from_table)
+                return
+            if plan.of_core:
+                words = int(min(_MOST_EVENTS / (64 * plan.expected + 1), 8))
+                plan.native.sample_object(*self.key, first + lo, hi - lo, parts[0], None if plan.of_records else parts[1], packed, words,
+                                          self.isa)
             else:
                 plan.native.sample(*self.key, first + lo, hi - lo, *parts, packed, self.isa, self.from_table, stream)
+            if reference is not None:
+                _backend._native().add_reference(parts[0], reference, plan.q, self.isa)
 
         def task(lo, hi):
             if not plan.constants and not plan.odd:
@@ -1176,7 +1188,12 @@ def takes_few(store) -> bool:
     Whether few_detectors of _circuit_core is the faster way for an open store. FrameForward reads the arrays about as fast, but it writes loops
     out, and there are no arrays yet for a text that has only been read as an object.
     """
-    return store.unread is not None or store.folded and len(store.rows) >= 32 * 512
+    if store.unread is not None:
+        return True
+    if not store.folded:
+        return False
+    # Written out, a long circuit takes more memory than time. Those with more operations don't come here (see in_blocks).
+    return len(store.rows) >= 32 * 512
 
 
 def few_detectors(program, shots: int, dtype, bit_packed: bool):
@@ -1214,6 +1231,9 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
             plan = kept[1]
         if plan is None and store.unread is None:       # a .chp file has no observable of several lines
             refuse(circuits, "The frame event stream")
+        if (plan is None and not again and _runs_objects()
+                and _circuit_core().in_blocks(circuit, shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])):
+            return None             # frame_sampler asks the same
         if (plan is None and not again and shots < _TABLE_SHOTS[q > 2] and takes_few(store)
                 and (made := _circuit_core().few_detectors(circuit, shots, n, dtype, bit_packed, program._reference_seed))):
             det, obs, state["_pending_reference"] = made
@@ -1274,14 +1294,26 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         return None
     if not detectors and program._keeps_fixed_reference():
         return None         # the other frame sampler makes such records faster, and it has the fixed reference too
-    plan = _kept_plan(program, circuits, n, q, not detectors if reset_columns or detectors else MEASURED)
-    if plan is None:
-        return None
     initial = program.__dict__.get("initial_tableau")
     if type(initial) is not PendingWeyl:
         initial = program._shot_initial()
-    seed = _draw_seed()
-    pending = _pending(plan, initial, program._reference_seed())
+    made = None
+    if (detectors or reset_columns) and len(circuits) == 1 and type(initial) is PendingIdentity and _runs_objects():
+        core = _circuit_core()
+        blocks = detectors and core.in_blocks(circuits[0], shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])
+        made = core.object_plan(circuits[0], n, detectors, blocks)
+    if made is not None:
+        core, plan = made
+        seed = _draw_seed()
+        from ._core_reference import PendingShot
+
+        pending = PendingShot(core, program._reference_seed())
+    else:
+        plan = _kept_plan(program, circuits, n, q, not detectors if reset_columns or detectors else MEASURED)
+        if plan is None:
+            return None
+        seed = _draw_seed()
+        pending = _pending(plan, initial, program._reference_seed())
     source = ForwardShots(plan, seed, shots)
     source.pending = program._pending_reference = pending
     program._measurement_results = program._stabilizer_tableau = None
@@ -1290,21 +1322,49 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
             source.fill(records, outs, bit_packed)
         return source, compute, plan.widths
     # The records themselves need the reference shot at once.
-    reference = pending.values(program.measurement_results)
-    if plan.shown is not None:
-        reference = reference[plan.shown]
+    if made is not None:
+        reference = _circuit_core().reference_records(core, pending.seed)
+    else:
+        reference = _reference_of(circuits, plan, pending)
+        if reference is None:
+            reference = pending.values(program.measurement_results)
+        if plan.shown is not None:
+            reference = reference[plan.shown]
     packed = np.packbits(reference.astype(np.uint8), bitorder="little") if bit_packed else None
 
     def compute(records, outs):
         out, = outs
-        source.fill(records, (out, out[:, :0]), bit_packed)
+        source.fill(records, (out, out[:, :0]), bit_packed, reference=None if bit_packed else reference)
         if bit_packed:
             out ^= packed
+            return
+        if plan.native is not None:
             return
         for lo in range(0, len(out), 1024):
             part = out[lo:lo + 1024]
             part[...] = (part.astype(np.int64) + reference) % q
     return source, compute, plan.widths[:1]
+
+
+def _runs_objects() -> bool:
+    """Whether the reference shot may run on the object of a circuit."""
+    if _backend._native() is None:
+        return False
+    from .tableau import tableau_runner
+
+    return bool(tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED)
+
+
+def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):
+    """The outcomes that `pending` gives, from the object of the circuit, or None. The results and the tableau then still wait."""
+    if len(circuits) != 1 or pending.initial is not None or not _runs_objects():
+        return None
+    core = _circuit_core()
+    held = core.held_core(circuits[0])
+    # The circuit can have grown since the plan was made. Without another outcome that changes nothing here.
+    if held is None or held[0].num_qudits != plan.n or held[0].totals()[2] != plan.records:
+        return None
+    return core.reference_records(held[0], pending.seed)
 
 
 def _snapshot(circuits: list):

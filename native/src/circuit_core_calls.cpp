@@ -322,7 +322,8 @@ private:
 // The CoreRecords of one noisy shot with the draws of the tableau. None, with nothing drawn, if other ways
 // have to take the circuit.
 // `tables` has None or (bounds, powers, uniform) for each slot (NoiseTable), as bytes of uint64 and uint32 numbers.
-nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name) {
+// With `noise` false the shot is that of the circuit without its noise, which draws nothing from `numpy`.
+nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name, bool noise) {
     const Isa isa = isa_of(isa_name);
     if (self.core->in_loop()) return nb::none();
     Generator python_owner(python), numpy_owner(numpy);
@@ -343,8 +344,10 @@ nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, n
     draws.set_tables(held);
     CoreRecords out;
     out.core = self.core;
+    CoreRuns gates;
+    if (!noise && !list_runs(*self.core, CoreList::gates, kMostRuns, gates)) return nb::none();
     // With the GIL, since the generators need it.
-    if (!noisy_records(isa, draws, out)) return nb::none();
+    if (!noisy_records(isa, draws, out, noise ? nullptr : &gates)) return nb::none();
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
@@ -505,7 +508,7 @@ void bind_circuit_core(nb::module_& m) {
         .def("noiseless_shot", &noiseless_shot)
         .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
              nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
-        .def("noisy_shot", &noisy_shot)
+        .def("noisy_shot", &noisy_shot, nb::arg("python"), nb::arg("numpy"), nb::arg("tables"), nb::arg("isa"), nb::arg("noise") = true)
         .def("parted_reference", &parted_reference, nb::arg("parts"), nb::arg("isa"))
         .def("parted_shot", &parted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("parts"), nb::arg("isa"))
         .def("counted_shot", &counted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("isa"))
