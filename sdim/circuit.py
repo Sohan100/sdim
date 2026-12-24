@@ -674,6 +674,20 @@ def _node_instructions(nodes) -> list:
     return made
 
 
+def _fresh_instructions(nodes, known) -> list:
+    """As _node_instructions, but with objects made for this list alone.  `known` has those of each _Shared once."""
+    made = []
+    for node in nodes:
+        if type(node) is not _Shared:
+            made += _fresh_instructions(node[0], known) * node[1]
+            continue
+        if id(node) not in known:
+            held = node.store       # None once another thread has made the instructions
+            known[id(node)] = node.instructions() if held is None else held._clone().instructions()
+        made += known[id(node)]
+    return made
+
+
 # The params of every call without any, in what the compile passes read (see _OperationStore._pass_params).
 _EMPTY = {}
 
@@ -2095,6 +2109,19 @@ class _OperationStore:
         """The CircuitInstructions, made as add_gate would have made them, sharing what it shares."""
         return _block_instructions(_Calls(self, 0, self.count()))
 
+    def listed(self) -> list:
+        """
+        The list that Circuit.operations would make, with the same objects in it more than once, but made anew and to
+        read only: this store keeps its loops, and no circuit that shares its instructions is given them.
+        """
+        view = self.folded_store()
+        if not view.nodes:
+            return view._clone().instructions()
+        made, stop = _fresh_instructions(view.nodes, {}), len(view.rows) >> 5
+        if view.covered < stop:
+            made += view._slice(view.covered, stop)._clone().instructions()
+        return made
+
     @_reads
     def block_arrays(self, layout, sums: bool = True):
         """
@@ -2506,11 +2533,38 @@ def _is_large(store) -> bool:
                                   or len(store.rows) + len(store.qudits) + 32 * len(store.pending) >= 1 << 16)
 
 
+# The two borders for small circuits with loops. sdim._circuit_noise adds up to 300 gates, the rounds not counted, one by
+# one, since to set up its arrays takes about 150 us. A pickle of fewer than 65,536 operations, all rounds counted, is
+# the list, so that small circuits keep the bytes that sdim 2.0.2 and older can load.
+_FEW_CALLS = 300
+_FEW_PICKLED = 65536
+
+
+def _has_fewer(store, most: int) -> bool:
+    """Whether a store of at most 256 rows is sure to have fewer than `most` operations, all rounds counted."""
+    if len(store.rows) > 1 << 13:
+        return False
+    count = sum([len(block[0]) for block in store.pending])
+    stack, times, before = [], 1, 0
+    for row, (gate, _, end, repetitions, _, body) in enumerate(_ROW.iter_unpack(bytes(store.rows))):
+        while stack and row == stack[-1][0]:
+            times = stack.pop()[1]
+        if gate == _LOOP_GATE:
+            stack.append((row + 1 + body, times))
+            times *= repetitions
+        else:
+            count += (end - before) * times
+            before = end
+        if count >= most:
+            return False
+    return count < most
+
+
 def _instructions_of(circuit) -> list:
     """The instructions of a circuit, to read only: those of a large one are made anew, and its loops stay."""
     store = _open_store(circuit)
     if _is_large(store) and not store.open_loops:
-        return store.folded_store()._clone().instructions()
+        return store.listed()
     return circuit.operations
 
 
@@ -2724,9 +2778,9 @@ class Circuit:
         arrays with their loops (see sdim._circuit_pickle), which sdim 2.0.2 and older cannot load.
         """
         cls, store = type(self), _open_store(self)
-        if (store is not None and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
-                and cls.__reduce__ is object.__reduce__ and cls.operations is Circuit.operations
-                and _is_large(store)):
+        plain = (store is not None and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
+                 and cls.__reduce__ is object.__reduce__ and cls.operations is Circuit.operations)
+        if plain and _is_large(store) and not _has_fewer(store, _FEW_PICKLED):
             from . import _circuit_pickle
 
             fields = {**self.__dict__}
@@ -2740,6 +2794,11 @@ class Circuit:
             if form is not None:
                 fields["operations"] = form
                 return _circuit_saved_by_sdim_2_1, (cls,), fields
+        if plain and (store.folded or store.short is not None) and not store.open_loops:
+            # The list goes to the pickle only, and this circuit keeps its loops.
+            twin = cls.__new__(cls)
+            twin.__dict__.update({**self.__dict__, "operations": store.listed()})
+            return object.__reduce_ex__(twin, protocol)
         return super().__reduce_ex__(protocol)
 
     def __copy__(self):

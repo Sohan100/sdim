@@ -544,20 +544,26 @@ LONG = ("M 0\nREPEAT 40000 {\nX_ERROR(0.1) 0 1\nM 0 1\nDETECTOR rec[-1] rec[-2]\
 
 @pytest.mark.parametrize("q", (2, 5))
 @pytest.mark.parametrize("change", ("pickle", "deepcopy", "copy", "scale_noise", "without_noise"))
-def test_large_circuits_with_loops_keep_the_indices(q, change):
-    """The rows of a large circuit are pickled and changed without its instructions."""
+@pytest.mark.parametrize("rounds", (3, 60, 40000))
+def test_circuits_with_loops_keep_the_indices(rounds, q, change):
+    """The rows of a circuit with loops are pickled and changed without its instructions."""
     def noise(p):
-        return from_stim(LONG.replace("0.1", str(p)), q)
+        return from_stim(LONG.replace("0.1", str(p)).replace("40000", str(rounds)), q)
     made = {"pickle": lambda c: pickle.loads(pickle.dumps(c)), "deepcopy": copy.deepcopy, "copy": copy.copy,
             "scale_noise": lambda c: scale_noise(c, 0.05, 0.1), "without_noise": lambda c: c.without_noise()}[change]
     one, other = made(noise(0.1)), noise(0.1)
     for circuit in one + other, other + one, one * 2:
         assert _observable_sums.repeat([circuit])
         rows = Program(circuit.without_noise()).sample_detectors(2)
-        assert rows[0].shape == (2, 80000) and rows[1].shape == (2, 4)
+        assert rows[0].shape == (2, 2 * rounds) and rows[1].shape == (2, 4)
     assert pickle.loads(pickle.dumps(one + other)) == one + other
-    for circuit in one, other:
-        assert [op._stim_index for op in circuit.operations if op.gate_id == 20] == [0, 1, 2, 3]
+    found = [(one, 1), (other, 1)]
+    if rounds < 100:        # observables in the body of a loop
+        looped, expected = made(noise(0.1) * 3), noise(0.1) * 3
+        assert columns(looped + other) == columns(expected + other)
+        found.append((looped, 3))
+    for circuit, times in found:
+        assert [op._stim_index for op in circuit.operations if op.gate_id == 20] == [0, 1, 2, 3] * times
 
 
 @pytest.mark.parametrize("row, number", ((0, 1), (-1, -1)))

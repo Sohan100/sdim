@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import sys
 
-from .circuit import (_LOOP_GATE, _NO_PARAMS, _OWN_LISTS, _OWN_VALUES, _RECORD_TERMS, _ROW_TYPE, Circuit, _is_large,
+from . import circuit as circuit_module
+from .circuit import (_LOOP_GATE, _NO_PARAMS, _OWN_LISTS, _OWN_VALUES, _RECORD_TERMS, _ROW, _ROW_TYPE, Circuit, _is_large,
                       _open_store, _terms_params)
 
 
@@ -20,6 +21,10 @@ def rebuilt(circuit, noise: tuple, scaled):
     store = store.folded_store()
     if store.odd or store.pending or store.open_loops:
         return None
+    if store.folded and len(store.qudits) < 8 * circuit_module._FEW_CALLS and len(store.rows) < 32 * circuit_module._FEW_CALLS:
+        out = _rebuilt_from_few(circuit, store, noise, scaled)
+        if out is not None:
+            return out
     rows = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE).copy()
     loops = rows["gate"] == _LOOP_GATE
     if (rows["param"][loops] == 0).any():
@@ -127,6 +132,56 @@ def rebuilt(circuit, noise: tuple, scaled):
     result.targets = bytearray(np.frombuffer(bytes(memoryview(store.targets)[:8 * end]), dtype=np.int64)[operands].tobytes())
     result.terms, result.term_ends = bytearray(store.terms), bytearray(store.term_ends)
     result.rows, result.folded = bytearray(rows.tobytes()), bool(loops.any())
+    return out
+
+
+def _rebuilt_from_few(circuit, store, noise, scaled):
+    """rebuilt() for loops with few gates in their bodies: each gate is added by itself, once for all of its rounds."""
+    rows = [*_ROW.iter_unpack(bytes(store.rows))]
+    if any([row[0] == _LOOP_GATE and row[3] == 0 for row in rows]):
+        return None
+    flat = store._clone()
+    flat.rows, flat.folded = bytearray(b"".join([_ROW.pack(*row) for row in rows if row[0] != _LOOP_GATE])), False
+    gates = flat.instructions()
+    out = Circuit(circuit.num_qudits, circuit.dimension)
+    # The number of rows of `out` before each row, its loops not counted, and for each gate the bits of `kind` that it gets
+    # and the `body` of its row, which has the Stim index of an observable.
+    places, bits, before = [], [], 0
+    for gate, _, end, _, kind, body in rows:
+        places.append(len(bits))
+        if gate == _LOOP_GATE:
+            continue
+        for op in gates[before:end]:
+            params, own = {**(op.params or {})}, kind & _OWN_VALUES
+            if op.name in noise:
+                if scaled is None:
+                    continue
+                params = scaled(params)
+                if list in map(type, params.values()):
+                    own = _OWN_VALUES | _OWN_LISTS
+            out.add_gate(op.name, *[qudit for qudit in (op.qudit_index, op.target_index) if qudit is not None], **params)
+            bits.append((own, body))
+        before = end
+    places.append(len(bits))
+    made = out.__dict__["operations"]
+    if type(made) is not type(store):
+        return None
+    view = made.folded_store()
+    added = [*_ROW.iter_unpack(bytes(view.rows))]
+    if len(added) != len(bits) or view.odd or view.folded:
+        return None
+    # The rows of a body are its gates and the loops in it.
+    loops = [row[0] == _LOOP_GATE for row in rows]
+    written = []
+    for at, row in enumerate(rows):
+        first, last = places[at], places[at + 1]
+        if loops[at]:
+            stop = at + 1 + row[5]
+            end = added[first - 1][2] if first else 0
+            written.append(_ROW.pack(_LOOP_GATE, 0, end, row[3], 0, places[stop] - first + sum(loops[at + 1:stop])))
+        else:
+            written += [_ROW.pack(*new[:4], new[4] | own, body) for new, (own, body) in zip(added[first:last], bits[first:last])]
+    made.rows, made.folded = bytearray(b"".join(written)), True
     return out
 
 

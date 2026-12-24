@@ -179,6 +179,10 @@ A circuit with loops, or with many calls, whose list has not been made is pickle
 together have at least 65,536 operations. `copy.deepcopy` takes the same way. All other circuits are pickled with
 their list, in the bytes they always had, and so is a circuit with an odd call.
 
+`_OperationStore.listed` gives the list for code that only reads it, with the same objects in it more than once as in
+`Circuit.operations`. It is made anew and not kept, so a circuit keeps its loops when it is pickled, copied, or given to
+`without_noise` or `scale_noise`.
+
 `pickle` stores a call of `sdim.circuit._circuit_saved_by_sdim_2_1`. sdim 2.0.2 and older do not have it, so they stop
 with an AttributeError that shows the name. The state is the circuit's `__dict__` with this tuple as `operations`,
 made and read by `sdim/_circuit_pickle.py`.
@@ -210,9 +214,10 @@ whose loops are cut in different ways are compared without writing the rounds ou
 rounds written out has no loops, and the comparison reads all its operations.
 
 `without_noise` and `scale_noise` change the rows (`sdim/_circuit_noise.py`). Each different gate and parameter goes
-through `add_gate` once. Gates that
-would then share a list, such as a `prob_dist` in a loop, get kind bit 64, and each has its own copy in the list of
-operations.
+through `add_gate` once. Gates that would then share a list, such as a `prob_dist` in a loop, get kind bit 64, and
+each has its own copy in the list of operations. A circuit with loops and fewer than 300 gates, the rounds not counted,
+gets each of these gates by `add_gate`, once for all rounds, which is faster there. This border and the one for pickles
+are `_FEW_CALLS` and `_FEW_PICKLED` in `sdim/circuit.py`.
 
 `copy.copy` gives a circuit with the same store, since both have one list. The circuit that is read first
 makes the list, and the other takes it from `made`. Appends to either go to the same store.
