@@ -174,6 +174,10 @@ def test_every_short_form_of_2_0_2_keeps_its_meaning(verb, monkeypatch, capsys):
     "logical_observable D0", "shift_detectors 1", "shift_detectors(1, 2) 0", "shift_detectors", "shift_detectors D0",
     "error(0.1) D0 D0", "error(0.1) d0", "ERROR(0.1) D0", "error[a](0.1) D0", "error[a\\x](0.1) D0", "error(0.1) X0",
     "}", "repeat 2 {", "repeat {\n}", "detector[t] D0",
+    "repeat 2 { error(0.1) D0 }", "repeat 2 {error(0.1) D0\n}", "repeat 2 {\nerror(0.1) D0\n} error(0.2) D1",
+    "repeat 2{\n}", "repeat 2 {} error(0.1) D0", "error(0.1) D0 {", "} error(0.1) D0", "error (0.1) D0",
+    "error[a] (0.1) D0", "detector [a] D0", "detector (1) D0", "repeat[t] 2 {\n}",
+    "repeat 0 {\nerror(0.1) L1 D5\n}", "repeat 0 {\nlogical_observable L3\ndetector D9\n}",
 ])
 def test_the_reader_takes_what_stim_takes(text):
     stim = pytest.importorskip("stim")
@@ -186,6 +190,10 @@ def test_the_reader_takes_what_stim_takes(text):
         return True
 
     assert takes(read_model) == takes(stim.DetectorErrorModel)
+    if takes(read_model):
+        theirs, mine = stim.DetectorErrorModel(text), read_model(text).model
+        assert (mine.num_detectors, mine.num_observables) == (theirs.num_detectors, theirs.num_observables)
+        assert len(mine.mechanisms) == theirs.num_errors
 
 
 def test_one_line_for_a_wrong_input(tmp_path, capsys):

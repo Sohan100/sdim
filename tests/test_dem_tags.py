@@ -113,7 +113,7 @@ def test_analyze_errors_keeps_tags(q, tmp_path):
     extra = [] if q == 2 else ["--dimension", str(q)]
     assert main(["analyze_errors", "--in", str(path), "--out", str(out), "--keep_tags", *extra]) == 0
     text = out.read_text(encoding="utf-8")
-    assert ("error[a b](0.1" in text) if q == 2 else ('TAG "a" ERROR' in text and 'TAG "d" DETECTOR D0' in text)
+    assert ("error[a b](0.10000000000000001) D0\n" in text) if q == 2 else ('TAG "a" ERROR' in text and 'TAG "d" DETECTOR D0' in text)
     assert main(["analyze_errors", "--in", str(path), "--out", str(out), *extra]) == 0
     assert "[" not in out.read_text(encoding="utf-8").replace("ERROR[", "") or q != 2
     assert main(["analyze_errors", "--in", str(path), "--keep_tags", "--erasure", *extra]) != 0
