@@ -141,6 +141,15 @@ def _seeded(seed):
         np.random.set_state(numpy_state)
 
 
+def _gate_ids(circuit):
+    """The gate id of each operation, without making the instructions where the extension can read them."""
+    from ._backend import instruction_fields
+
+    operations = circuit.operations
+    fields = instruction_fields(operations)
+    return np.array([op.gate_id for op in operations], dtype=np.int64) if fields is None else fields[0]
+
+
 def _sample(args) -> None:
     from ._feedback_rewrite import FeedbackProgram
     from ._sweep import without_sweep
@@ -153,16 +162,16 @@ def _sample(args) -> None:
         _fail("--shots must not be negative")
     if args.out_format == "ptb64" and args.shots % 64:
         _fail(f"ptb64 holds groups of 64 shots, and {args.shots} shots are not a multiple of 64")
-    operations = circuit.operations
+    ids = _gate_ids(circuit)
     # As Stim's sample, every sweep value is 0.
-    if any(op.gate_id == SWEEP_ID for op in operations):
+    if (ids == SWEEP_ID).any():
         circuit = without_sweep(circuit)
-        operations = circuit.operations
-    gates = [op.gate_id for op in operations if op.gate_id in (14, 15, 16)]
-    records = [i for i, gate in enumerate(gates) if gate != 16]        # a RESET has a column and no record
+        ids = _gate_ids(circuit)
+    gates = ids[(ids >= 14) & (ids <= 16)]
+    records = np.flatnonzero(gates != 16)                              # a RESET has a column and no record
     q = int(circuit.dimension)
     try:
-        program = (FeedbackProgram if any(gate.gate_id == FEEDBACK_GATE_ID for gate in operations) else Program)(circuit)
+        program = (FeedbackProgram if (ids == FEEDBACK_GATE_ID).any() else Program)(circuit)
         with _seeded(args.seed):
             chunks = program.iter_measurements(args.shots, dtype="auto")
             with _output(_out(args.out)) as target, \
