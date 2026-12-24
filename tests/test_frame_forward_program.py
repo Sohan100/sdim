@@ -243,6 +243,66 @@ def test_a_constant_is_added_to_the_rows(q, native):
         assert (records == Program(circuit([0] * len(constants))).sample_measurements(50)).all()
 
 
+@pytest.mark.parametrize("q", (2, 3, 127, 131, 251, 256, 257, 32749, 65521, 65537, 2147483629))
+def test_constants_are_added_by_rows_and_by_columns(q, monkeypatch):
+    """Few constants are added column by column and many row by row, to all values up to q - 1 in every type."""
+    rng = np.random.default_rng(q)
+    for count in (1, 3, 40, 300):
+        circuit = Circuit(1, q)
+        circuit.add_gate("M", 0)
+        constants = np.zeros(300, dtype=np.int64)
+        constants[rng.permutation(300)[:count]] = rng.integers(1, q, count)
+        constants[np.flatnonzero(constants)[0]] = q - 1
+        for own in constants.tolist():
+            circuit.add_gate("DETECTOR", expr=f"rec[-1] + {own}")
+        plan = plan_of([circuit], 1, q)
+        assert len(plan.constants) == count
+        values = rng.integers(0, q, (700, 300))
+        values[:3] = [[0], [q - 1], [q // 2]]
+        want, empty = (values + constants) % q, np.zeros((700, 0), np.int64)
+        for dtype in (np.int8, np.uint8, np.int16, np.uint16, np.int32, np.uint32, np.int64, np.uint64):
+            if np.iinfo(dtype).max < q - 1:
+                continue
+            for size in (1, 1 << 20):       # one row at a time, and all of them
+                monkeypatch.setattr("sdim._frame_forward._ROWS_BYTES", size)
+                out = values.astype(dtype)
+                plan.add_constants((out, empty.astype(dtype)), False)
+                assert out.dtype == dtype and (out == want).all()
+        if q == 2:
+            out = np.packbits(values.astype(np.uint8), axis=1, bitorder="little")
+            plan.add_constants((out, empty.astype(np.uint8)), True)
+            assert (out == np.packbits(want.astype(np.uint8), axis=1, bitorder="little")).all()
+
+
+@pytest.mark.parametrize("q", (2, 3, 131, 257, 2147483629))
+def test_steps_of_rows_with_constants_do_not_matter(q, monkeypatch):
+    monkeypatch.setattr("sdim._frame_forward._THREAD_NS", 1)        # so that a few shots use several threads
+    circuit = Circuit(4, q)
+    for _ in range(5):
+        circuit.add_gates("N1", [0, 1, 2, 3], noise_channel="d", prob=0.2)
+        circuit.add_gates("M", [0, 1, 2, 3])
+    linear = copy.deepcopy(circuit)
+    for k in range(40):
+        name = "LOGICAL_OBSERVABLE" if k % 4 == 3 else "DETECTOR"
+        circuit.add_gate(name, expr=f"rec[-{k % 20 + 1}] + {k}")
+        linear.add_gate(name, expr=f"rec[-{k % 20 + 1}]")
+    plan, without = plan_of([circuit], 4, q), plan_of([linear], 4, q)
+    shifts = np.arange(40) % q
+    shifts = shifts[np.arange(40) % 4 != 3], shifts[3::4]
+    dtype = np.min_scalar_type(q - 1)
+    for own in (dtype, np.dtype(np.int64)):
+        for first, count in ((0, 9000), (700, 5000), (4095, 3)):
+            def rows(plan, own=own, first=first, count=count):
+                source = ForwardShots(plan, 5, 10000)
+                outs = tuple(np.zeros((count, width), own) for width in (30, 10))
+                source.fill((first, count), outs, False, 3)
+                return outs
+            want = [(part.astype(np.int64) + shift) % q for part, shift in zip(rows(without), shifts)]
+            for step in (512, 4096):
+                monkeypatch.setattr("sdim._frame_forward._CONSTANT_SHOTS", step)
+                assert all((part == right).all() for part, right in zip(rows(plan), want))
+
+
 @pytest.mark.parametrize("q", (2, 3))
 @pytest.mark.parametrize("native", (True, False))
 @pytest.mark.parametrize("as_list", (False, True))

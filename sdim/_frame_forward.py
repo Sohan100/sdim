@@ -15,7 +15,7 @@ import random
 import re
 import threading
 from fractions import Fraction
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import groupby
 from math import lcm
 from typing import NamedTuple
@@ -35,6 +35,8 @@ _N2 = 18
 _MUL = 22
 _DETECTOR, _OBSERVABLE = 19, 20
 # Outputs of this size are written around the caches.
+_ROWS_BYTES = 1 << 18         # the rows that get their constants together
+_CONSTANT_SHOTS = 4096        # and the shots that are drawn before that
 _STREAM_BYTES = 1 << 22
 _ONE = 1 << RATE_BITS      # the rate 1
 _NO_CELLS, _NO_CHOICES = np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.int64)
@@ -287,6 +289,10 @@ class ForwardPlan:
         self.odd = [] if read is None else read.odd
         self.constants = [] if read is None or of_records else read.constants
         self._circuit = None
+        # (column, constant) for the detectors, and for the observables.
+        self._own = tuple([(column, constant) for which, column, constant in self.constants if which == observable]
+                          for observable in (0, 1))
+        self._rows: dict = {}               # of _constant_rows
         self._table: bool | None = None
         self._arrays = None                 # of the numba twin
         self._lock = threading.Lock()
@@ -439,19 +445,78 @@ class ForwardPlan:
         self._circuit = out
         return out
 
+    def _constant_rows(self, observable: bool, dtype) -> tuple:
+        """
+        The constants of the detectors or the observables as a row of this unsigned type, with the largest value that each
+        can be added to without passing q - 1. As bytes of bits with None for the type, and no second row.
+        """
+        key = observable, dtype
+        made = self._rows.get(key)
+        if made is None:
+            row = np.zeros(self.widths[observable], dtype=np.int64)
+            for column, constant in self._own[observable]:
+                row[column] = constant
+            made = ((np.packbits(row.astype(np.uint8), bitorder="little"), None) if dtype is None
+                    else (row.astype(dtype), (self.q - 1 - row).astype(dtype)))
+            self._rows[key] = made
+        return made
+
+    def with_constants(self, draw, outs: tuple, packed: bool) -> None:
+        """
+        draw(outs), which writes rows without constants, and the constants. Rows with many constants are made in the
+        smallest type that holds them, since a pass over a wide output takes longer than all the rest.
+        """
+        small = np.min_scalar_type(2 * self.q - 1)
+        count, size = len(outs[0]), outs[0].itemsize
+        if packed or size <= small.itemsize or 100 * len(self.constants) <= sum(self.widths) * size:
+            draw(outs)
+            self.add_constants(outs, packed)
+            return
+        parts = tuple(np.empty((count, width), dtype=small) for width in self.widths)
+        draw(parts)
+        self.add_constants(parts, False)
+        for out, part in zip(outs, parts):
+            np.copyto(out, part, casting="unsafe")
+
     def add_constants(self, outs: tuple, packed: bool) -> None:
         """Adds the constants of the detectors and the observables to rows of the two arrays."""
-        for observable, column, constant in self.constants:
-            out = outs[observable]
-            if packed:
-                out[:, column >> 3] ^= np.uint8(1 << (column & 7))
+        for observable, out in enumerate(outs):
+            own = self._own[observable]
+            if not own or not out.size:
                 continue
-            values = out[:, column]
-            # Neither branch leaves 0 .. q - 1, which is all that the type has to hold.
-            top, constant = values.dtype.type(self.q - constant), values.dtype.type(constant)
-            wraps = values >= top
-            np.add(values, constant, out=values, where=~wraps)
-            np.subtract(values, top, out=values, where=wraps)
+            # A few columns are faster one by one, although each value is then in another line of the cache.
+            by_rows = len(own) * (16 if packed else 100) > out.shape[1] * out.itemsize
+            if packed:
+                if by_rows:
+                    out ^= self._constant_rows(observable, None)[0]
+                    continue
+                for column, _ in own:
+                    out[:, column >> 3] ^= np.uint8(1 << (column & 7))
+                continue
+            # Unsigned sums and differences wrap at a power of two, so a sum that does not fit is right again after - q.
+            values = out.view(f"u{out.itemsize}")
+            q = np.array(self.q % (1 << 8 * out.itemsize), dtype=values.dtype)
+            if by_rows:
+                row, last = self._constant_rows(observable, values.dtype)
+                step = max(1, _ROWS_BYTES // (out.shape[1] * out.itemsize))
+                fits = 2 * self.q <= 1 << 8 * out.itemsize
+                spare = np.empty((min(step, len(out)), out.shape[1]), dtype=values.dtype) if fits else None
+                for lo in range(0, len(out), step):
+                    part = values[lo:lo + step]
+                    if fits:        # a sum below q gets very large with - q, so the smaller one of the two is right
+                        part += row
+                        less = np.subtract(part, q, out=spare[:len(part)])
+                        np.minimum(part, less, out=part)
+                        continue
+                    wraps = part > last
+                    part += row
+                    part -= wraps * q
+                continue
+            for column, constant in own:
+                part = values[:, column]
+                wraps = part > values.dtype.type(self.q - 1 - constant)
+                part += values.dtype.type(constant)
+                part -= wraps * q
 
     @property
     def pairs(self) -> int:
@@ -758,16 +823,23 @@ class ForwardShots:
         det, obs = outs
         stream = det.nbytes + obs.nbytes >= _STREAM_BYTES
 
-        def task(lo, hi):
+        def draw(lo, hi, parts, stream):
             if plan.native is None:
                 from ._frame_forward_kernel import write_rows
 
-                write_rows(plan, self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.from_table)
+                write_rows(plan, self.key, first + lo, hi - lo, *parts, packed, self.from_table)
             else:
-                plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table,
-                                   stream)
-            if plan.constants:
-                plan.add_constants((det[lo:hi], obs[lo:hi]), packed)
+                plan.native.sample(*self.key, first + lo, hi - lo, *parts, packed, self.isa, self.from_table, stream)
+
+        def task(lo, hi):
+            if not plan.constants:
+                draw(lo, hi, (det[lo:hi], obs[lo:hi]), stream)
+                return
+            # In steps that stay in the caches, which meet at multiples of the alignment in the stream.
+            while lo < hi:
+                to = min(hi, lo + _CONSTANT_SHOTS - (first + lo) % self.alignment)
+                plan.with_constants(partial(draw, lo, to, stream=False), (det[lo:to], obs[lo:to]), packed)
+                lo = to
 
         size = self.alignment
         parts = 1
@@ -834,9 +906,12 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     if bit_packed:
         widths, dtype = [(width + 7) // 8 for width in widths], np.dtype(np.uint8)
     det, obs = _backend.output_empty((shots, widths[0]), dtype), _backend.output_empty((shots, widths[1]), dtype)
-    plan.native.sample(*key, 0, shots, det, obs, bit_packed, _backend.native_isa(), plan.takes_table(shots), False)
+    isa, table = _backend.native_isa(), plan.takes_table(shots)
     if plan.constants:
-        plan.add_constants((det, obs), bit_packed)
+        plan.with_constants(lambda parts: plan.native.sample(*key, 0, shots, *parts, bit_packed, isa, table, False),
+                            (det, obs), bit_packed)
+    else:
+        plan.native.sample(*key, 0, shots, det, obs, bit_packed, isa, table, False)
     state = program.__dict__
     state["_pending_reference"] = pending
     state["_reference_records"] = state["_measurement_results"] = None
