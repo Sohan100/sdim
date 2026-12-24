@@ -215,9 +215,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # seconds per shot of `_decode_batch`'s first block and the small blocks handed out
         # (`_block_shots`).
         self._costs = [None, None, 0, False, False, 0.0, None, None, 0]
-        # `_decode_first`'s tables (None until its first block, False when it is over) and the
-        # seconds that it has taken.
-        self._first = [None, 0.0]
+        # `_decode_first`'s tables (None until its first block, False when it is over or PyMatching's
+        # graph is there already) and the seconds that it has taken.
+        self._first = [False if "_matching" in self.__dict__ else None, 0.0]
 
     def _build_native(self, found=None) -> bool:
         """
@@ -460,7 +460,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                         # A float array: `fast` must not fall back to the lift (see
                         # `_decode_batch`), so its values go through `_residuals` first.
                         fired = _fired_mod2(_residuals(block, 2), self._matchable)
-                    if fired is not None and self._decode_first(fired, out[begin:stop]):
+                    if (self._first[0] is not False and fired is not None
+                            and self._decode_first(fired, out[begin:stop])):
                         continue
                     done = fired is not None and self._decode_batch(fired, out[begin:stop])
                 if done:

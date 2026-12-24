@@ -1179,26 +1179,29 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
 _LARGE_FILE = 1 << 20
 
 
-def _read_dem_file(cls, path, check_dimension_prime: bool):
+def _read_dem_file(cls, file, check_dimension_prime: bool):
     """
-    The model in a large file, read by sdim._native's read_dem_file without the whole text in memory.
-    None for a small file, for a path that is no regular file, without the extension, for text that
-    reader does not take and for a model it refuses: `read_from_file` then reads the text.
+    The model in a large text file, read by sdim._native's read_dem_file without the whole text in
+    memory. None, with nothing read, for a small file, for one that is no regular file, without the
+    extension, for text that reader does not take and for a model it refuses: `read_from_file` then
+    reads the text.
     """
-    native = _backend._native()
-    read = getattr(native, "read_dem_file", None)
-    if read is None or cls is not DetectorErrorModel:
+    about = _os.fstat(file.fileno())
+    if about.st_size < _LARGE_FILE or not stat.S_ISREG(about.st_mode) or cls is not DetectorErrorModel:
         return None
-    with open(path, "rb", buffering=0) as file:
-        about = _os.fstat(file.fileno())
-        if not stat.S_ISREG(about.st_mode) or about.st_size < _LARGE_FILE:
-            return None
-        try:
-            with _gc_paused():
-                out = read(file, _dimension_check(check_dimension_prime, []))
-        except ValueError:                 # the text may have an earlier error
-            return None
-    return None if out is None else _model_read(cls, *out)
+    read = getattr(_backend._native(), "read_dem_file", None)
+    if read is None:
+        return None
+    out = None
+    try:
+        with _gc_paused():
+            out = read(file.buffer, _dimension_check(check_dimension_prime, []))
+    except ValueError:                     # the text may have an earlier error
+        pass
+    if out is None:
+        file.seek(0)
+        return None
+    return _model_read(cls, *out)
 
 
 def _model_read(cls, first_line: str, out: tuple):
@@ -2506,10 +2509,11 @@ class DetectorErrorModel:
         obs_labels: dict = {}
         mechanisms = []
         seen = set()
-        read = _read_dem_file(cls, Path(path), check_dimension_prime)
-        if read is not None:
-            return read
-        text = Path(path).read_text(encoding="utf-8")
+        with Path(path).open(encoding="utf-8") as file:
+            read = _read_dem_file(cls, file, check_dimension_prime)
+            if read is not None:
+                return read
+            text = file.read()
         read = _read_dem_native(cls, text, check_dimension_prime)
         if read is not None:
             return read

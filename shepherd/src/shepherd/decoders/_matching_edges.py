@@ -391,6 +391,9 @@ _HYPER_MODE = {"decompose": 0, "drop": 1, "raise": 2}
 _FORM = {"lines": 0, "auto": 1, "generators": 2}     # matching_graph's `form`
 # PyMatching's graph of a decoder with more edges than this is made when a shot first needs it.
 _MOST_COLUMNS = 4000
+# With fewer mechanisms than this the native code makes the edges from arrays of all lines, which is
+# faster for a small model. The edges are the same.
+_FEWEST_ONE_PASS = 500
 
 
 def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_max_lines: int,
@@ -446,7 +449,7 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
                                       _HYPER_MODE[hyperedges], min_q, max_weight)
         return None if found is None else (*found, "lines")
     found = packed(native_input(dem), d, nd, no, max_lines, _line_probability, _HYPER_MODE[hyperedges], min_q,
-                   max_weight, _FORM[edges], _MOST_COLUMNS)
+                   max_weight, _FORM[edges], _MOST_COLUMNS, _FEWEST_ONE_PASS)
     if found is None:
         return None
     # The same arrays as matching_edges gives, as views of the three that matching_graph packs

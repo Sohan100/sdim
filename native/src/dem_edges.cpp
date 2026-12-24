@@ -1672,9 +1672,10 @@ Status flat_union_find(const Mechanisms& mm, const Field& field, int64_t nd, int
 // (ints, prob, edges, entries, ambiguous, invisible) with ints = [edge_ptr (edges + 1), edge_det (entries),
 // edge_coef (entries), edge_obs (edges rows of no), det_ptr (nd + 1), det_edge (entries)] (int64): edge e
 // touches the detectors edge_det[edge_ptr[e] .. edge_ptr[e + 1]), and detector t the edges
-// det_edge[det_ptr[t] .. det_ptr[t + 1]) in increasing order. None where the Python loop must run.
+// det_edge[det_ptr[t] .. det_ptr[t + 1]) in increasing order. With fewer than `fewest`
+// mechanisms, `listed_union_find` makes them. None where the Python loop must run.
 nb::object union_find_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
-                            nb::handle line_probability, bool generators) {
+                            nb::handle line_probability, bool generators, int64_t fewest) {
     constexpr int64_t kMost = kMostNumbers;
     if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > kMost || no > kMost || max_lines < 1 ||
         max_lines > INT64_MAX / (d + 1))
@@ -1691,7 +1692,8 @@ nb::object union_find_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_
         // No Python object is made or released here: None is returned once the GIL is back.
         nb::gil_scoped_release release;
         const Field field(d);
-        ok = generators && flat_union_find(mm, field, nd, no, edges, ints, prob) == kOk;
+        const bool many = static_cast<int64_t>(mm.gen_ptr.size()) > fewest;
+        ok = generators && many && flat_union_find(mm, field, nd, no, edges, ints, prob) == kOk;
         if (!ok) {
             edges = {};
             ok = listed_union_find(mm, field, nd, no, generators, edges, ints, prob) == kOk;
@@ -1858,11 +1860,10 @@ Status flat_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_t 
     return kOk;
 }
 
-// `flat_edges` by way of the arrays of all lines, for the models which that one leaves.
+// The edges by way of the arrays of all lines, for small models and those which `flat_edges` leaves.
 Status listed_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_t no, int hyper_mode, double min_q,
-                    double max_weight, bool generators, FlatEdges& out) {
+                    bool generators, Edges& edges) {
     Lines lines;
-    Edges edges;
     if (generators) {
         if (generator_lines(mm, field, nd, nd + no, lines) != kOk) return kRefuse;
     } else {
@@ -1870,7 +1871,11 @@ Status listed_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_
         for (const int64_t t : lines.tgt)
             if (t < 0 || t >= nd + no) return kRefuse;
     }
-    if (edges_of_lines(lines, field.d, nd, no, hyper_mode, min_q, edges, !generators) != kOk) return kRefuse;
+    return edges_of_lines(lines, field.d, nd, no, hyper_mode, min_q, edges, !generators);
+}
+
+// The same edges as `flat_edges` gives them.
+void flatten(const Edges& edges, int64_t d, int64_t nd, int64_t no, double max_weight, FlatEdges& out) {
     const std::size_t m = edges.u.size();
     out.m = static_cast<int64_t>(m);
     out.dropped = edges.dropped;
@@ -1889,9 +1894,8 @@ Status listed_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_
     }
     out.nodes = nd;
     while (out.nodes > 0 && out.has_edge[static_cast<std::size_t>(out.nodes - 1)] == 0) --out.nodes;
-    out.batch = out.fits && field.d == 2 && no > 0 &&
+    out.batch = out.fits && d == 2 && no > 0 &&
                 batch_edges(edges.cu.data(), edges.v.data(), edges.cv.data(), edges.weight.data(), out.m);
-    return kOk;
 }
 
 // `matching_edges` with a max_weight, its arrays packed into three (every array made for Python
@@ -1901,10 +1905,11 @@ Status listed_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_
 // and cols = (batch, nodes, rows, len(indices), len(ids)), or None where `graph_columns` refuses
 // the edges (ints and bytes then end after obs and hold no byte). None where `matching_edges` is.
 // With more than `most_columns` edges, ints ends after obs, bytes is has_edge and cols is
-// (batch, nodes): the caller makes the columns with `graph_columns` when it needs PyMatching.
+// (batch, nodes): the caller makes the columns with `graph_columns` when it needs PyMatching. With
+// fewer than `fewest` mechanisms, which hardly repeat in a small model, `listed_edges` makes them.
 nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                           nb::handle line_probability, int hyper_mode, double min_q, double max_weight,
-                          int form, int64_t most_columns) {
+                          int form, int64_t most_columns, int64_t fewest) {
     if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
         max_lines > INT64_MAX / (d + 1) || hyper_mode < 0 || hyper_mode > 2 || !(min_q > 0.0) ||
         !(max_weight >= 0) || form < kLinesForm || form > kGeneratorsForm)
@@ -1915,23 +1920,38 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
         return nb::none();
     FlatEdges flat;
     Columns c;
-    bool ok = false, cols = false;
+    Edges listed;
+    bool ok = false, cols = false, in_lists = false;
     std::vector<int64_t> ints;
     std::vector<uint8_t> bytes;
     {
         nb::gil_scoped_release release;
         const Field field(d);
-        ok = flat_edges(mm, field, nd, no, hyper_mode, min_q, max_weight, generators, flat) == kOk ||
-             listed_edges(mm, field, nd, no, hyper_mode, min_q, max_weight, generators, flat) == kOk;
+        const bool many = static_cast<int64_t>(mm.gen_ptr.size()) > fewest;
+        ok = many && flat_edges(mm, field, nd, no, hyper_mode, min_q, max_weight, generators, flat) == kOk;
+        if (!ok) {
+            ok = listed_edges(mm, field, nd, no, hyper_mode, min_q, generators, listed) == kOk;
+            flat.m = static_cast<int64_t>(listed.u.size());
+            flat.dropped = listed.dropped;
+            in_lists = flat.m <= most_columns;
+            if (ok && !in_lists) flatten(listed, d, nd, no, max_weight, flat);
+        }
         if (ok && flat.m <= most_columns) {
             const int64_t m = flat.m;
             const int64_t* edges = flat.ints.get();
-            cols = find_columns(edges, edges + m, edges + 2 * m, edges + 3 * m, flat.weight.get(), edges + 4 * m, m, nd,
-                                no, d == 2, max_weight, c);
+            cols = in_lists ? find_columns(listed.u.data(), listed.cu.data(), listed.v.data(), listed.cv.data(),
+                                           listed.weight.data(), listed.obs.data(), m, nd, no, d == 2, max_weight, c)
+                            : find_columns(edges, edges + m, edges + 2 * m, edges + 3 * m, flat.weight.get(),
+                                           edges + 4 * m, m, nd, no, d == 2, max_weight, c);
             std::size_t total = static_cast<std::size_t>(m * (4 + no));
             if (cols) total += c.indices.size() + c.indptr.size() + c.ids.size() + c.fptr.size();
             ints.reserve(total);
-            ints.insert(ints.end(), edges, edges + m * (4 + no));
+            if (in_lists) {
+                for (const auto* part : {&listed.u, &listed.cu, &listed.v, &listed.cv, &listed.obs})
+                    ints.insert(ints.end(), part->begin(), part->end());
+            } else {
+                ints.insert(ints.end(), edges, edges + m * (4 + no));
+            }
             if (cols) {
                 for (const auto* part : {&c.indices, &c.indptr, &c.ids, &c.fptr})
                     ints.insert(ints.end(), part->begin(), part->end());
@@ -1952,9 +1972,15 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
         bytes = std::move(flat.has_edge);
         if (flat.fits) info = nb::make_tuple(flat.batch, flat.nodes);
     }
-    sdim_native::RawArray<double> weight(0);
-    weight.data = std::move(flat.weight);
-    return nb::make_tuple(packed, sdim_native::numpy_array(std::move(weight), static_cast<std::size_t>(flat.m)),
+    nb::object weights;
+    if (in_lists) {
+        weights = sdim_native::numpy_array(std::move(listed.weight));
+    } else {
+        sdim_native::RawArray<double> weight(0);
+        weight.data = std::move(flat.weight);
+        weights = sdim_native::numpy_array(std::move(weight), static_cast<std::size_t>(flat.m));
+    }
+    return nb::make_tuple(packed, weights,
                           sdim_native::numpy_array(std::move(bytes)), flat.dropped, info, generators);
 }
 
@@ -1981,11 +2007,11 @@ void bind_dem_edges(nb::module_& m) {
           "with a max_weight >= 0, (the edges, their graph_columns).");
     m.def("matching_graph", &matching_graph, "mechanisms"_a, "d"_a, "nd"_a, "no"_a, "max_lines"_a,
           "line_probability"_a, "hyper_mode"_a, "min_q"_a, "max_weight"_a, "form"_a = 0,
-          "most_columns"_a = INT64_MAX,
+          "most_columns"_a = INT64_MAX, "fewest"_a = 0,
           "matching_edges with a max_weight, its arrays packed into three (see dem_edges.cpp), and whether "
           "it took the generators (form 0 lines, 1 auto, 2 generators), or None.");
     m.def("union_find_edges", &union_find_edges, "mechanisms"_a, "d"_a, "nd"_a, "no"_a, "max_lines"_a,
-          "line_probability"_a, "generators"_a,
+          "line_probability"_a, "generators"_a, "fewest"_a = 0,
           "The edges of shepherd's union-find decoder for a model's mechanisms, packed into one array (see "
           "dem_edges.cpp), or None.");
     m.def("graph_columns", &graph_columns, "u"_a.noconvert(), "cu"_a.noconvert(), "v"_a.noconvert(),
