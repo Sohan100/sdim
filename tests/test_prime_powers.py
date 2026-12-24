@@ -4,10 +4,11 @@ import random
 from collections import Counter
 from math import prod
 
+import numpy as np
 import pytest
 
 from sdim import Circuit, Program
-from sdim._prime_powers import outcome_by_parts, prime_powers
+from sdim._prime_powers import outcome_by_parts, part_seeds, prime_powers, seeded_outcomes
 from sdim.tableau._draws import chosen_outcomes, outcome_chooser
 from sdim.tableau.tableau_composite import WeylTableau
 
@@ -122,3 +123,56 @@ def test_a_value_that_is_not_allowed_is_refused_and_the_chooser_ends_with_its_bl
     with chosen_outcomes(lambda s, kappa: 4):
         assert tableau.measure_z(0).measurement_value == 4
         assert tableau.measure_z(0).deterministic
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 97, 65537, 2147483629])
+def test_at_a_prime_the_outcomes_are_those_of_the_record_fills(q, monkeypatch):
+    """Row 0 of the sampler of docs/measurement-records.md, on more random outcomes than a block has."""
+    n = 40
+    c = Circuit(n, q)
+    for _ in range(30):
+        c.add_gate("H", list(range(n)))
+        c.add_gate("M", list(range(n)))
+    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    np.random.seed(5)
+    row = np.asarray(Program(c).sample_measurements(1)).reshape(-1).tolist()
+    np.random.seed(5)
+    from sdim._frame_forward import _draw_seed
+    seed = int(_draw_seed())
+    assert part_seeds(q, seed) == [seed]
+    chooser = seeded_outcomes(q, seed)
+    assert [chooser(q, 0) for _ in range(30 * n)] == row
+
+
+@pytest.mark.parametrize("q", [4, 6, 9, 12, 36])
+def test_the_streams_of_the_parts_are_uniform_and_independent(q):
+    count = 400 * q
+    seen = np.zeros(q)
+    pairs = np.zeros((q, q))
+    chooser = seeded_outcomes(q, 11)
+    before = chooser(q, 0)
+    for _ in range(count):
+        m = chooser(q, 0)
+        seen[m] += 1
+        pairs[before, m] += 1
+        before = m
+    for table in (seen, pairs):
+        mean = count / table.size
+        chi, free = ((table - mean) ** 2 / mean).sum(), table.size - 1
+        assert abs(chi - free) < 5 * (2 * free) ** 0.5
+
+
+def test_a_part_with_a_fixed_outcome_leaves_its_stream_alone():
+    """So a part can draw its numbers alone, without a word from the others."""
+    q = 12
+    seeds = part_seeds(q, 3)
+    assert len(set(seeds)) == 2 and 3 not in seeds
+    whole = seeded_outcomes(q, 3)
+    steps = [(12, 0), (3, 1), (4, 2), (3, 0), (6, 1), (12, 0)]
+    got = [whole(s, kappa) for s, kappa in steps]
+    for i, part in enumerate((4, 3)):
+        alone = seeded_outcomes(part, seeds[i])
+        for (s, kappa), m in zip(steps, got):
+            size = {4: {12: 4, 3: 1, 4: 4, 6: 2}, 3: {12: 3, 3: 3, 4: 1, 6: 3}}[part][s]
+            rest = kappa % (part // size)
+            assert m % part == (rest if size == 1 else alone(size, rest))
