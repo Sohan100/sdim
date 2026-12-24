@@ -75,6 +75,10 @@ def ops_of(circuit: str, q: int, noisy: bool):
 class Sdim:
     def __init__(self, circuit, q, noisy):
         import sdim
+        import sdim.circuit_io  # noqa: F401
+        # sdim imports its modules on first use. Take them here, as QuickQudits' import does,
+        # so that no timed call pays for an import. quickqudits_import.py times the imports.
+        sdim.Program, sdim.Circuit
         self.sdim, self.q = sdim, q
         self.n, self.ops, self.ir = ops_of(circuit, q, noisy)
         self.detectors = []
