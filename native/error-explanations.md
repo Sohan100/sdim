@@ -41,6 +41,10 @@ the collector would look at all objects made so far, again and again.
 
 ## Limits
 
+Stim is faster for errors that flip a detector in thousands of later rounds, as an error on a qudit does that is never reset. With one
+such error in each of 4,000 rounds at q = 2, Stim takes 0.2 seconds and this code 1.2. On surface and repetition code memories this
+code is faster than Stim, apart from first calls on the smallest ones.
+
 Ctrl+C ends the search within 50 ms. The walk before it can take longer to stop when its sets fill gigabytes
 (see regions.md). Threads can share one result, and all of them get the same object for an error. A failed
 memory request raises MemoryError.
