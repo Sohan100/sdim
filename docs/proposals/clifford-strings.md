@@ -35,6 +35,15 @@ b = CliffordString("H,P", 3)
 assert str(b * 2) == "H,P,H,P" and len(b + b) == 4
 ```
 
+## Strings shared between threads
+
+A `PauliString` or `CliffordString` that one thread writes and others read stays one string: a read sees
+it before or after a write. With the C++ extension two writers lose no write. Without it, two writes at
+the same moment may lose one of them.
+
+This costs time in two places. The first read of `x` or `phase` of a new string, and
+`CliffordString.random`, take 0.1 to 0.25 µs longer than before.
+
 ## PauliString
 
 The class is older than this page. These are the new operations.
