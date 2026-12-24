@@ -37,4 +37,11 @@ private:
 };
 
 }  // namespace
+
+// Whether a handler has raised, for work without the GIL that stops by itself. The error is then set.
+inline bool signalled() {
+    nanobind::gil_scoped_acquire held;
+    return PyErr_CheckSignals() != 0;
+}
+
 }  // namespace sdim_native

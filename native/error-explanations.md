@@ -36,5 +36,6 @@ the collector would look at all objects made so far, again and again.
 
 ## Limits
 
-Ctrl+C ends the search within 50 ms. Threads can share one result, and all of them get the same object for an error. A failed
+Ctrl+C ends the search within 50 ms. The walk before it can take longer to stop when its sets fill gigabytes
+(see regions.md). Threads can share one result, and all of them get the same object for an error. A failed
 memory request raises MemoryError.

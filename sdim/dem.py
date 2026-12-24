@@ -532,10 +532,10 @@ def _padded_labels(labels, count) -> list:
 class _Unlabelled:
     """The labels of a model that was given none, not made into a list of "" yet."""
 
-    __slots__ = ("count",)
+    __slots__ = ("count", "made")
 
     def __init__(self, count: int):
-        self.count = count
+        self.count, self.made = count, {}
 
 
 def _unread_labels(labels, count):
@@ -554,7 +554,8 @@ def _lazy_labels(name: str) -> property:
         except KeyError:
             raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'") from None
         if type(labels) is _Unlabelled:
-            made = [""] * labels.count
+            # One list for all who read it for the first time, also from several threads: setdefault is one step.
+            made = labels.made.setdefault("list", [""] * labels.count)
             if fields.get(name) is labels:
                 fields[name] = made
             labels = fields[name]
@@ -1305,7 +1306,9 @@ class DetectorErrorModel:
         _normalize_generators(self.mechanisms)
         fields = self.__dict__      # reading the attributes would make the lists
         for name, count in (("detector_labels", self.num_detectors), ("observable_labels", self.num_observables)):
-            if type(fields.get(name)) is not _Unlabelled:
+            held = fields.get(name)
+            # A number that has grown since pads the list as it did before the labels were lazy.
+            if type(held) is not _Unlabelled or type(count) is int and held.count < count:
                 setattr(self, name, _unread_labels(getattr(self, name), count))
 
     # ------------------------------------------------------------------ build

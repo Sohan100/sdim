@@ -504,7 +504,7 @@ class HeldCircuit:
             row = _row_of(gate_id, controls, targets, params, q)
         except (KeyError, TypeError, ValueError, OverflowError):
             return False
-        if row is None or (gate_id in (17, 18) and row[2] not in "fpdt") or (number and gate_id != 20):
+        if row is None or (gate_id in (17, 18) and row[2] not in ("", "f", "p", "d", "t")) or (number and gate_id != 20):
             return False
         if number:
             row = *row[:4], number, *row[5:]

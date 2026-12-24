@@ -2,6 +2,7 @@
 
 import copy
 import pickle
+import re
 
 from concurrent.futures import ThreadPoolExecutor
 
@@ -226,3 +227,101 @@ def test_without_the_extension(monkeypatch):
     want = _answer(time_reversed_for_flows, circuit)
     monkeypatch.setattr(_time_reverse._backend, "_native", lambda: None)
     assert _answer(time_reversed_for_flows, circuit) == want
+
+
+@pytest.mark.parametrize("q, text", [(2, "rec[-1] + rec[-1]"), (2, "2*rec[-1]"), (2, "0*rec[-1]"), (3, "rec[-1] + 2*rec[-1]"),
+                                     (3, "rec[-1] + rec[-1]"), (3, "rec[-2] + rec[-1] + 2*rec[-1]"),
+                                     (2147483647, "rec[-1] + 2147483646*rec[-1]")])
+@pytest.mark.parametrize("gate", ["M", "M_X"])
+def test_a_record_that_a_detector_names_twice(q, text, gate):
+    """A record that cancels is still named, so its measurement becomes a reset, and no detector needs it afterwards."""
+    circuit = Circuit(2, q)
+    circuit.add_gate("RESET", [0, 1])
+    if gate == "M_X":
+        circuit.add_gate("H", [0, 1])
+    circuit.add_gate(gate, [0, 1])
+    circuit.add_gate("DETECTOR", expr=text)
+    circuit.add_gate("DETECTOR", expr="rec[-2]")
+    for keep in (False, True):
+        # Python answers for a sum that writes a coefficient 0.
+        assert assert_same(circuit, keep=keep) == (text != "0*rec[-1]")
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_canceled_records_in_loops(q):
+    rng = np.random.default_rng(q)
+    answered = 0
+    for _ in range(150):
+        circuit = Circuit(2, q)
+        circuit.add_gate("RESET", [0, 1])
+        circuit.add_gate("M", [0, 1])
+        body = Circuit(2, q)
+        for _ in range(rng.integers(1, 5)):
+            body.add_gate(["M", "RESET", "M"][rng.integers(3)], int(rng.integers(2)))
+        for _ in range(rng.integers(3)):
+            k = int(rng.integers(1, 3))
+            other = int(rng.integers(1, 3))
+            texts = [f"rec[-{k}] + {q - 1}*rec[-{k}]", f"rec[-{k}] + {q - 1}*rec[-{k}] + rec[-{other}]", f"rec[-{k}]"]
+            body.add_gate("DETECTOR", expr=texts[rng.integers(3)])
+        circuit += body * int(rng.choice([1, 3, 12]))
+        if rng.random() < 0.5:
+            circuit.add_gate("DETECTOR", expr=f"rec[-1] + {q - 1}*rec[-1]")
+        answered += assert_same(circuit)
+    assert answered > 100
+
+
+@pytest.mark.parametrize("layers", [0, 2])
+@pytest.mark.parametrize("sums", [["-1 -1"], ["-2 -2"], ["-1 -1", "-1"], ["-1 -1", "-2"], ["-2 -2", "-1 -2"], ["-1 -1 -1"],
+                                  ["-1 -1", "-1 -1"], ["-1 -1 -2 -2"], ["-1 -2 -2"]])
+def test_canceled_records_as_in_stim(sums, layers):
+    """The gates and the records that detectors need are those of Stim, which leaves out empty detectors."""
+    stim = pytest.importorskip("stim")
+    text = "R 0 1\n" + "H 0 1\n" * layers + "M 0 1\n"
+    for s in sums:
+        text += "DETECTOR " + " ".join(f"rec[{k}]" for k in s.split()) + "\n"
+    circuit = Circuit(2, 2)
+    circuit.add_gate("RESET", [0, 1])
+    for _ in range(layers):
+        circuit.add_gate("H", [0, 1])
+    circuit.add_gate("M", [0, 1])
+    for s in sums:
+        circuit.add_gate("DETECTOR", expr=" + ".join(f"rec[{k}]" for k in s.split()))
+    want = stim.Circuit(text).time_reversed_for_flows([])[0]
+    for reverse in (lambda: time_reversed_for_flows(circuit), lambda: _reversed_in_python(circuit, [], False)):
+        assert _by_qudit(reverse()[0]) == _by_qudit_of_stim(want)
+
+
+def _placed(steps, sums, records):
+    """The gates of each qudit in order, and the places of the measurements that each detector needs."""
+    gates = {}
+    for name, a in steps:
+        gates.setdefault(a, []).append(name)
+    return gates, [sorted(records[k] for k in needed) for needed in sums if needed]
+
+
+def _by_qudit(circuit):
+    steps, sums, records, count = [], [], [], {}
+    for op in circuit.operations:
+        if op.name == "DETECTOR":
+            sums.append([int(k) for k in re.findall(r"rec\[(-\d+)\]", op.params["expr"])])
+            continue
+        steps.append((op.name.replace("RESET", "R").replace("H_INV", "H"), op.qudit_index))
+        count[op.qudit_index] = count.get(op.qudit_index, 0) + 1
+        if op.name == "M":
+            records.append((op.qudit_index, count[op.qudit_index]))
+    return _placed(steps, sums, records)
+
+
+def _by_qudit_of_stim(circuit):
+    steps, sums, records, count = [], [], [], {}
+    for op in circuit.flattened():
+        if op.name == "DETECTOR":
+            sums.append([records[t.value] for t in op.targets_copy()])
+            continue
+        for t in op.targets_copy():
+            steps.append((op.name, t.value))
+            count[t.value] = count.get(t.value, 0) + 1
+            if op.name == "M":
+                records.append((t.value, count[t.value]))
+    gates, _ = _placed(steps, [], records)
+    return gates, [sorted(needed) for needed in sums if needed]

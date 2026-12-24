@@ -291,10 +291,11 @@ public:
         ++size_;
     }
 
-    // Takes the terms of the record next to the walk out, by rising target.
-    void take(I64 record, std::vector<Term>& out) {
+    // Takes the terms of the record next to the walk out, by rising target. Terms of one target are added up, and left out if
+    // they cancel. Gives whether there was a term with a coefficient other than 0.
+    bool take(I64 record, const Gates& gates, std::vector<Term>& out) {
         out.clear();
-        if (!size_) return;
+        if (!size_) return false;
         I64& first = slot(record);
         list(first, out);
         first = -1;
@@ -308,6 +309,16 @@ public:
         size_ -= out.size();
         if (!size_) nodes_.clear();
         if (out.size() > 1) std::sort(out.begin(), out.end(), [](const Term& a, const Term& b) { return a.target < b.target; });
+        bool named = false;
+        for (const Term& term : out) named |= term.value != 0;
+        size_t kept = 0;
+        for (size_t i = 0; i < out.size();) {
+            Term sum = out[i++];
+            for (; i < out.size() && out[i].target == sum.target; ++i) sum.value = gates.add(sum.value, out[i].value);
+            if (sum.value) out[kept++] = sum;
+        }
+        out.resize(kept);
+        return named;
     }
 
     size_t size() const { return size_; }
@@ -510,8 +521,8 @@ private:
         Entries& here = on(a);
         for (const Entry& e : here)
             if (x_basis ? e.powers.z : e.powers.x) return false;
-        terms_.take(--record_, used_);
-        const bool reset = !used_.empty() && here.empty() && !keep_;
+        const bool named = terms_.take(--record_, gates_, used_);
+        const bool reset = named && here.empty() && !keep_;
         if (!used_.empty()) {
             first_.clear();
             size_t i = 0, j = 0;

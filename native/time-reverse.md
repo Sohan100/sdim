@@ -18,3 +18,6 @@ end, so their records are counted when the walk is done.
 A loop without detectors in it can stay a loop. When all Paulis are again what they were some rounds ago, and neither a record was
 needed since then nor one is needed ahead, the rounds in between are written once with a number of repetitions. A loop with
 detectors is written out, since the reverse has all of its detectors behind it.
+
+The coefficients that a detector has for one record are added up before the measurement is reversed. A record whose coefficients
+cancel isn't needed afterwards, but the detector has named it, so its measurement can still become a reset. Stim does the same.

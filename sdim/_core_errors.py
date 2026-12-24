@@ -6,9 +6,22 @@ from __future__ import annotations
 from functools import partial
 from types import SimpleNamespace
 
+from ._circuit_core import held_of
 from .dem import (_CLASS_NAME_LIST, _LINEAR_SOURCE, _N1, _N1_TABLE, _N2, _N2_TABLE, _PROBE_COUNT, _PROBE_KIND_FLAT,
                   _PROBE_QUDIT_FLAT, DetectorErrorModel, _Compiled, _linear_terms, _ModelStore, _noise_rows, _padded_labels)
 from .gatedata import _is_prime_dimension
+
+
+def _one_observable_in_several_lines(circuit) -> bool:
+    """
+    Whether lines of the circuit share a Stim observable index, which makes them one observable.  The circuit object does not
+    hold the index, so the walk would give each line a column of its own.  Without sdim._observable_sums no circuit has one.
+    """
+    try:
+        from ._observable_sums import repeat
+    except ImportError:
+        return False
+    return repeat([circuit])
 
 
 def _text_terms(q: int, params):
@@ -19,8 +32,12 @@ def _text_terms(q: int, params):
     expr = params.get("expr") if type(params) is dict else None
     if type(expr) is not str or _LINEAR_SOURCE.fullmatch(expr) is None:
         return None
-    terms = _linear_terms(expr, q)
-    if terms is None or not terms[1]:
+    try:
+        terms = _linear_terms(expr, q)
+    except ValueError:      # a number with more digits than Python reads
+        return None
+    # The extension holds lookbacks in 32 bits. No circuit has 2**31 records, so `from_circuit` refuses such a text.
+    if terms is None or not terms[1] or terms[0] >= 2 ** 31:
         return None
     needed, _, records, coefficients = terms
     return needed, tuple((record - needed, coefficient) for record, coefficient in zip(records, coefficients))
@@ -66,6 +83,14 @@ class FoldedErrorModel:
         self.dimension = q
 
     @classmethod
+    def from_circuit(cls, circuit, fold: bool = True) -> FoldedErrorModel | None:
+        """The folded model of a circuit, or None for one that `DetectorErrorModel.from_circuit` has to read."""
+        if _one_observable_in_several_lines(circuit):
+            return None
+        held = held_of(circuit)
+        return None if held is None else cls.from_core(held.core, held.objects, fold)
+
+    @classmethod
     def from_core(cls, core, objects=(), fold: bool = True) -> FoldedErrorModel | None:
         """
         The folded model of a circuit object with all its loops closed, or None for a circuit that `from_circuit` has to
@@ -93,6 +118,11 @@ class FoldedErrorModel:
     def blocks(self) -> tuple:
         """(passes, detectors in a pass, noise gates in a pass, inner blocks) of each block, in the order of the circuit."""
         return self._walk.blocks()
+
+    @property
+    def search_cost(self) -> tuple:
+        """(maps and records that the search for alike rounds read, rows and words that the walk went to)."""
+        return self._walk.search_cost()
 
     @property
     def nbytes(self) -> int:
