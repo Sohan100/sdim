@@ -358,9 +358,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     def _guard(self):
         """The `_clock.Guard` that every shot has to pass before PyMatching gets it, or False."""
-        if self._clock is None:
-            self._clock = _clock.guard(self._num_nodes, self.edge_u, self.edge_v, self.edge_weight) or False
-        return self._clock
+        guard = self._clock         # another thread may drop it with `_forget_graphs`
+        if guard is None:
+            guard = _clock.guard(self._num_nodes, self.edge_u, self.edge_v, self.edge_weight) or False
+            self._clock = guard
+        return guard
 
     @property
     def _rows_graph(self):
@@ -968,7 +970,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
             made = _masks_and_tables(self)
             if made:
                 self._near = _match_tables(self, made[1])
-                if self._near is None and self._guard() and not self._guard().parity_only:
+                guard = self._near is None and self._guard()
+                if guard and not guard.parity_only:
                     # `presolve` keeps the full weights where the guard rounds them, and does not know which
                     # shots these are. So the guard gets them all, and a shot has one answer.
                     made = False

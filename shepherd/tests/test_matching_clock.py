@@ -404,6 +404,11 @@ def by_every_way(make, rows, others):
     ptr = np.concatenate([[0], np.cumsum(np.bincount(shots, minlength=len(rows)))])
     yield "sparse", make().decode_shots_sparse(ptr, events, np.ones(len(events), dtype=np.int64))
     yield "sparse, tables", tables(make()).decode_shots_sparse(ptr, events, np.ones(len(events), dtype=np.int64))
+    for name, start in (("", lambda decoder: decoder), (", tables", tables), (", graph first", loaded)):
+        yield "floats" + name, start(make()).decode_shots(rows.astype(float))
+        yield "with lines" + name, start(make()).decode_shots_with_lines(rows)[0]
+        dense = np.concatenate([np.ones((1, rows.shape[1]), dtype=np.int64), rows])
+        yield "beside a dense shot" + name, start(make()).decode_shots(dense)[1:]
 
 
 @pytest.mark.parametrize("seed", (2, 10))
@@ -425,6 +430,30 @@ def test_a_shot_past_the_limit_has_one_answer(seed, monkeypatch):
     monkeypatch.setattr(matching, "_sdim_native", lambda: None)
     for name, got in by_every_way(lambda: far_ring(seed), rows, 2080):
         assert np.array_equal(got, want), "without the extension, " + name
+
+
+@pytest.mark.parametrize("native", (True, False))
+def test_a_shot_keeps_its_answer_over_many_calls(native, monkeypatch):
+    """A chain whose two ends are as far but for 3e-7 of an edge, with other shots between the calls."""
+    if not native:
+        monkeypatch.setattr(matching, "_sdim_native", lambda: None)
+    n = 2999
+
+    def line(weight, generator):
+        return ErrorMechanism(1 / (1 + np.exp(weight)), [generator])
+    lines = [line(4.6 * (1 - 3e-7 * (t == 20)), {t: 1, t + 1: 1}) for t in range(n - 1)]
+    made = Decoder.create("pymatching").compile_decoder_for_dem(
+        DetectorErrorModel(2, n, 1, [line(4.6, {0: 1, n: 1}), *lines, line(4.6, {n - 1: 1})]))
+    far, pair = shot(n, [1499]), shot(n, [700, 2200])
+    assert made._guard().kind(np.array([1499])) == _clock.PAST
+    want = made.decode_shots_with_lines(far)[0].tolist()
+    answers = [made.decode_shots(far).tolist() for _ in range(10)]
+    for _ in range(4):
+        made.decode_shots(pair)
+    answers += [made.decode_shots(far).tolist() for _ in range(70)]
+    made._costs[5] = 1e6
+    answers += [made.decode_shots(far).tolist() for _ in range(5)]
+    assert all(got == want for got in answers)
 
 
 def test_the_kernel_predicts_no_shot_past_the_limit():
