@@ -6,7 +6,8 @@ A circuit keeps a `REPEAT` block of Stim text, `c * n` and an appended block as 
 of them, and `append_repeat` adds one. Circuits of every dimension have them.
 
 A circuit keeps its loops until its list of instructions is made, which reading `Circuit.operations` does.
-From then on the circuit is that list, and `walk` yields its instructions one by one.
+From then on the circuit is that list, and `walk` yields its instructions one by one. So do the circuits that
+share its instructions (`copy()`, `+`), for every loop but those that `c * n` and `c += b` made.
 """
 from __future__ import annotations
 
@@ -310,9 +311,16 @@ def walk(circuit: Circuit):
     """
     The `CircuitInstruction`s and `CircuitRepeatBlock`s of a circuit, in order, without unrolling its loops.
 
-    It yields copies: changing one leaves the circuit as it is. It shows the circuit as it was at the call.
-    The loops are those the circuit still keeps. Once its list has been made (reading `Circuit.operations`
-    makes it) the circuit is that list, and this yields its instructions.
+    It yields copies: changing one leaves the circuit as it is. Its loops are those the circuit still keeps,
+    and written out it is `circuit.operations`, item by item.
+
+    Reading `circuit.operations` ends the loops of the circuit: it is that list from then on. It also ends
+    them for a circuit that shares the instructions (`copy()`, `+`), except the loops of `c * n` and
+    `c += b`, so `copy()` does not keep the loops of Stim text or of appended blocks. `repr`, `==`, `copy()`,
+    `+`, `*`, `without_noise`, sampling and error models leave them. `pickle`, `copy.copy`, `copy.deepcopy`,
+    `to_stim` and `write_circuit` read the list. To keep the loops through any of these, take
+    `CircuitRepeatBlock(1, circuit)` first: the block holds a copy that shares nothing, and `body_copy()`
+    gives the circuit back with its loops.
     """
     if not isinstance(circuit, Circuit):
         raise TypeError(f"walk takes a Circuit, not {type(circuit).__name__}")

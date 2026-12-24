@@ -3238,7 +3238,7 @@ class Circuit:
             Circuit: A new circuit of the same dimension and qudit count.
         """
         from ._magic_tools import without_noise
-        return without_noise(self)
+        return without_noise(_unlooped(self))
 
     def copy(self) -> "Circuit":
         """
@@ -3495,6 +3495,33 @@ def _del_operations(self) -> None:
 
 Circuit.operations = property(_get_operations, _set_operations, _del_operations, doc=Circuit.__doc__ and
                               "list: The CircuitInstructions of the circuit, in order.")
+
+
+def _unlooped(circuit):
+    """
+    `circuit`, or a copy of one that has loops, for code that reads `operations`: making the list of the circuit itself
+    would end its loops (see sdim._repeat).
+    """
+    if type(circuit) is Circuit:
+        store = circuit.__dict__.get("operations")
+        if type(store) is _OperationStore and (store.folded or store.short is not None):
+            from ._repeat import _copy_circuit
+            return _copy_circuit(circuit)
+    return circuit
+
+
+def _keeping_loops(method):
+    """__repr__ or __eq__ of Circuit, which leave the loops of the circuits that they read."""
+    @wraps(method)
+    def call(self, *others):
+        if others and others[0] is self:
+            return True
+        return method(_unlooped(self), *map(_unlooped, others))
+    return call
+
+
+Circuit.__repr__ = _keeping_loops(Circuit.__repr__)
+Circuit.__eq__ = _keeping_loops(Circuit.__eq__)
 
 
 # A forked child has only the thread that called fork, so a lock that another thread held at the

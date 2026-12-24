@@ -197,6 +197,60 @@ def test_rebuilt_from_the_walk_of_a_stim_circuit():
     assert calls(built.operations) == calls(read.operations)
 
 
+def changed(rng, circuit):
+    """Changes some instructions of a circuit in place."""
+    operations = circuit.operations
+    for op in rng.sample(operations, min(len(operations), 3)):
+        if op.qudit_index is not None and op.target_index is None:
+            op.qudit_index = rng.randrange(3)
+        elif "expr" in op.params:
+            op.params["expr"] = "rec[-1]"
+
+
+STIM_ROUNDS = "M 0 1 2\nREPEAT 3 {\n H 0\n REPEAT 2 {\n  M 1\n  DETECTOR rec[-1] rec[-2]\n }\n CX 0 2\n}\n"
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_walk_after_changes_in_place(q):
+    """The walk written out is `operations`, also after instructions were changed through another circuit."""
+    looped = 0
+    for seed in range(120):
+        rng = random.Random(seed)
+        source = from_stim(STIM_ROUNDS) if q == 2 and seed % 4 == 0 else Case(seed, q).loops
+        if seed % 2:
+            source = source * rng.choice([1, 2, 50])
+        if not list(walk(source)):
+            continue
+        make = rng.choice([lambda c: c.copy(), lambda c: c * 40, lambda c: c + c, lambda c: (c * 30 + c) * 2])
+        others = [make(source), make(source)]
+        changed(rng, source)
+        others.append(source * 30)
+        for other in others:
+            looped += any(type(item) is CircuitRepeatBlock for item in walk(other))
+            walked = calls(expanded(other))
+            assert walked == calls(other.operations), seed
+        others = [make(source), make(source)]
+        changed(rng, others[0])
+        assert calls(expanded(others[1])) == calls(others[1].operations), seed
+    assert looped > 40 or _native() is None
+
+
+def test_repr_eq_and_without_noise_keep_the_loops():
+    def made():
+        circuit = round_of()
+        circuit.add_gate("N1", 0, prob=0.1)
+        append_repeat(circuit, CircuitRepeatBlock(3, round_of()))
+        return circuit
+    looped, flat = made(), made()
+    flat.operations
+    assert repr(looped) == repr(flat)
+    assert looped == made() and looped == looped and looped == flat and flat == looped
+    assert looped != round_of()
+    assert calls(looped.without_noise().operations) == calls(flat.without_noise().operations)
+    looped.copy(), looped + looped, looped * 100, str(looped)
+    assert [type(item) for item in walk(looped)][-1] is CircuitRepeatBlock
+
+
 def round_of(q=3):
     body = Circuit(2, q)
     body.add_gate("H", 0)

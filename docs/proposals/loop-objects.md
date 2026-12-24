@@ -11,10 +11,13 @@ private until the owner has seen them.
 **Walk.** `walk(circuit)` yields `CircuitInstruction`s and `CircuitRepeatBlock`s in order, without unrolling.
 `circuit.operations` stays the full list.
 - What it yields are copies. Changing one does not change the circuit.
-- It shows the loops the circuit still keeps. Once `circuit.operations` has been read, the circuit is that list, and
-  the walk yields its instructions one by one. `len(circuit.operations)`, `==` and pickling read it too.
-- If instructions that another circuit shares were handed out and changed, the walk shows the change and keeps the loops.
-- `c * n` of a very small circuit is written out by sdim, so it has no loop to show.
+- Written out, the walk is `circuit.operations` item by item, also after an instruction was changed in place.
+- Reading `circuit.operations` ends the loops of the circuit, and of circuits that share its instructions (`copy()`,
+  `+`), except the loops of `c * n`. `CircuitRepeatBlock(1, circuit)` holds a copy that shares nothing.
+- `repr`, `==`, `copy()`, `+`, `*`, `without_noise`, sampling and error models keep the loops. `pickle`,
+  `copy.copy`, `copy.deepcopy`, `to_stim` and `write_circuit` end them.
+- Without the C++ extension `from_stim` unrolls `REPEAT`, and sdim writes out `c * n` of a small circuit (at most
+  64 operations), so there is no loop to show.
 
 **Append.** `append_repeat(circuit, block)` adds the loop at the end. Blocks nest through the body.
 - `circuit.operations` afterwards holds every round, each with its own instructions.
@@ -27,8 +30,8 @@ private until the owner has seen them.
 `DemRepeatBlock(repeat_count, body, shift_detectors)` with `type` `"repeat"`, `body_copy()`, `==` and `repr`. `body` is a
 model, and round i adds `i * shift_detectors` to its detectors. Walking the folded model yields mechanisms and blocks.
 
-**Command.** `python -m sdim analyze_errors --fold_loops` writes the folded model. In the text a block is
-`REPEAT n {`, the body, `SHIFT_DETECTORS k`, `}`. Without the flag the output is unchanged byte for byte. The text is
+**Command.** `python -m sdim analyze_errors --fold_loops` writes the folded model, in Stim's spelling:
+`repeat n {`, the body with `error(p) D0 ...`, `shift_detectors k`, `}`. Without the flag the output is unchanged byte for byte. The text is
 fixed after the folded model's interface is known.
 
 **Public names to decide.** `sdim.CircuitRepeatBlock`, `Circuit.walk`, `Circuit.append_repeat` (or `Circuit.append`),
