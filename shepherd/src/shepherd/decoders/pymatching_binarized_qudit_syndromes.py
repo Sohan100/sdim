@@ -602,7 +602,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 self._certified[2] = left / len(target)
                 if left:
                     target[rest[:left]] = self._predict_packed(packed[:left])
-            elif self._first_applies() and self._decode_first_events(offsets, events, target, self._predict_packed):
+            elif (tables := self._first_applies()) is not None and self._decode_first_events(
+                    tables, offsets, events, target, self._predict_packed):
                 continue
             else:
                 packed = np.zeros((len(target), width), dtype=np.uint8)
@@ -646,19 +647,21 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     pass
             return predictions
 
-    def _first_applies(self) -> bool:
+    def _first_applies(self):
         """
-        Whether `_decode_first` may take the next block: while no shot has needed PyMatching's
+        The tables with which `_decode_first` may take the next block, or None. It may while no shot has needed PyMatching's
         graph, which a large decoder makes when it is first read, and until the shots have taken
-        about as long as that graph would.
+        about as long as that graph would. Another thread may end that at any time, so the
+        tables are read once and handed on.
         """
-        if self._first[0] is False or not self._batch:
-            return False
+        tables = self._first[0]
+        if tables is False or not self._batch:
+            return None
         if "_matching" in self.__dict__ or self._first[1] > _GRAPH_SECONDS_PER_EDGE * len(self.edge_u):
-            self._first[0] = False
-        elif self._first[0] is None:
-            self._first[0] = self._local_tables() or False
-        return self._first[0] is not False
+            self._first[0] = tables = False
+        elif tables is None:
+            self._first[0] = tables = self._local_tables() or False
+        return tables or None
 
     def _local_tables(self):
         """
@@ -686,7 +689,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         corrections of least weight that move different observables. False, with `out` untouched,
         when it does not apply or PyMatching refused one of those shots.
         """
-        if not self._first_applies():
+        tables = self._first_applies()
+        if tables is None:
             return False
         offsets = np.zeros(fired.shape[0] + 1, dtype=np.int64)
         flat = np.flatnonzero(fired)
@@ -698,9 +702,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
             found = np.zeros((len(rows), self.num_observables), dtype=np.int64)
             return found if self._decode_batch(rows, found) else None
 
-        return self._decode_first_events(offsets, flat, out, rest_of)
+        return self._decode_first_events(tables, offsets, flat, out, rest_of)
 
-    def _decode_first_events(self, offsets, events, out: np.ndarray, rest_of) -> bool:
+    def _decode_first_events(self, tables, offsets, events, out: np.ndarray, rest_of) -> bool:
         """
         `_decode_first` from the events of each shot. `rest_of(packed)`: the predictions of the
         shots that are left to PyMatching, from their bit-packed rows, or None.
@@ -710,7 +714,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         predicted = np.zeros(out.shape, dtype=np.int64)
         packed = np.empty((shots, (self._num_nodes + 7) // 8), dtype=np.uint8)
         rest = np.empty(shots, dtype=np.int64)
-        left = _sdim_native().decode_match_sparse(self._first[0], offsets, events, packed, predicted, rest)
+        left = _sdim_native().decode_match_sparse(tables, offsets, events, packed, predicted, rest)
         self._first[1] += time.perf_counter() - began
         if left:
             found = rest_of(packed[:left])
