@@ -1057,6 +1057,18 @@ class _PythonWalk:
             out[b], after[b] = python_block(self._gates, self._columns, state)
 
 
+def _cause(failures):
+    """
+    The exception that ended a call, or None. The engine ends the other tasks with an error of its own, which a thread can
+    note before the calling thread has noted what its signal handler raised.
+    """
+    return next((error for error in failures if type(error) is not RuntimeError or error.args != _INTERRUPTED),
+                failures[0] if failures else None)
+
+
+_INTERRUPTED = ("the call was interrupted",)      # what `Watch` of native/src/magic_state.cpp says
+
+
 def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
     """
     Calls task(i) for i in range(count) on up to `threads` threads, the calling one included.
@@ -1087,7 +1099,7 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
                 ended[0] = 1
 
     run_on_threads(work, min(threads, count) - 1, failures, stop=stop, step=0.05)
-    error = failures[0] if failures else None
+    error = _cause(failures)
     if error is None and 0 in done:
         error = MemoryError("a thread of the state engine ended without memory")
         if stop is not None:

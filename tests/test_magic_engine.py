@@ -579,6 +579,36 @@ def test_a_signal_ends_a_long_call(threads):
     assert sampler._next == 0
 
 
+def test_an_interrupted_thread_does_not_hide_the_cause():
+    """A thread can note that it was interrupted before the calling thread has noted what its signal handler raised."""
+    class Stop(Exception):
+        pass
+
+    caller, busy, failures = threading.get_ident(), threading.Event(), []
+
+    def task(i):
+        if threading.get_ident() != caller:
+            busy.wait(10)
+            raise RuntimeError("the call was interrupted")
+        busy.set()
+        limit = time.monotonic() + 10
+        while not failures and time.monotonic() < limit:
+            time.sleep(0.001)
+        raise Stop
+
+    with pytest.raises(Stop):
+        engine._run(task, 100, 2, failures=failures)
+    assert [type(error) for error in failures] == [RuntimeError, Stop]
+
+
+def test_an_interrupted_call_alone_says_so():
+    def task(i):
+        raise RuntimeError("the call was interrupted")
+
+    with pytest.raises(RuntimeError, match="the call was interrupted"):
+        engine._run(task, 3, 2)
+
+
 @native_only
 @pytest.mark.parametrize("q,n,gates,count", [(2, 4, 60, 60), (2, 6, 120, 25), (3, 3, 45, 40), (5, 2, 30, 20)])
 def test_the_width_is_that_of_the_separate_count(q, n, gates, count):
