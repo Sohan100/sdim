@@ -53,6 +53,9 @@ class PauliItems:
         """
         self._single("setting a qudit")
         q = self.dimension
+        if q == 2 and isinstance(index, (int, np.integer)) and not isinstance(value, PauliItems):
+            self._set_qubit(index, *_label(value, q))
+            return
         x, z = self.x.copy(), self.z.copy()
         if isinstance(index, (int, np.integer)):
             if isinstance(value, PauliItems):
@@ -74,6 +77,27 @@ class PauliItems:
         else:
             x[index], z[index] = _label(value, q)
         self._take(self.weyl(x, z, q, self.weyl_phase))
+
+    def _set_qubit(self, index, a, b):
+        """One qubit on the rows of bits.  The rows are copied, which other strings may share."""
+        n = self._labels_shape[-1]
+        if not -n <= index < n:
+            raise IndexError(f"qudit {index} is not one of {n}.")
+        word, bit = divmod(int(index) % n, 64)
+        x, z = (row.copy() for row in self._as_words())
+        was = (int(x[word]) >> bit & 1) & (int(z[word]) >> bit & 1)
+        mask = np.uint64(1 << bit)
+        for row, one in ((x, a), (z, b)):
+            row[word] = row[word] | mask if one else row[word] & ~mask
+            row.flags.writeable = False
+        self._set_phase(int(self.phase) + (a & b) - was)
+        self._ints, self._words = None, (x, z)
+
+    def _set_phase(self, phase):
+        """A new phase for this string.  The old array, which other strings may share, stays."""
+        made = np.array(phase % self.phase_order, dtype=np.int64)
+        made.flags.writeable = False
+        self.phase, self._letters = made, None
 
     @classmethod
     def from_codes(cls, codes, dimension: int = 2, phase=0):
@@ -138,7 +162,10 @@ class PauliItems:
         return self._in_place(self.__mul__(other))
 
     def __itruediv__(self, value):
-        return self._in_place(self.__truediv__(value))
+        if self.shape or not isinstance(value, numbers.Complex):
+            return self._in_place(self.__truediv__(value))
+        self._set_phase(int(self.phase) - phase_exponent(value, self.phase_order))
+        return self
 
     def __iadd__(self, other):
         return self._in_place(self.__add__(other))

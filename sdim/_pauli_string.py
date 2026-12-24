@@ -16,6 +16,7 @@ import re
 
 import numpy as np
 
+from . import _backend
 from ._pauli_direct import through_once
 from ._pauli_items import PauliItems
 from ._pauli_rows import _pack, _state_type, _unpack, run_rows
@@ -26,6 +27,15 @@ from .gatedata import parse_pauli_product
 _LETTERS = "_XZY"
 _SIGNS = {"": 0, "+": 0, "-": 2, "i": 1, "+i": 1, "-i": 3}
 _SIGN_TEXT = ("+", "+i", "-", "-i")
+# NumPy before 2 has no popcount, and then q = 2 goes by the int64 arrays without the extension.
+_POPCOUNT = getattr(np, "bitwise_count", None)
+# Below this many qubits, packing two strings that have only int64 arrays costs more than the arithmetic on those.
+_BITS_FROM = 256
+# The phases of a single string at q = 2, shared by the strings that have them.
+_PHASES = tuple(np.array(k, dtype=np.int64) for k in range(4))
+for _phase in _PHASES:
+    _phase.flags.writeable = False
+del _phase
 
 
 def check_dimension(q) -> int:
@@ -141,6 +151,13 @@ class PauliString(PauliItems):
         """(x, z) in the form that _of_words takes, at q = 2 as rows of bits."""
         if self._words is None:
             q, (*shape, n) = self.dimension, self._labels_shape
+            module = _backend._native() if q == 2 and not shape else None
+            if module is not None:
+                words = np.empty((2, (n + 63) // 64), dtype=np.uint64)
+                module.pauli_bits_pack(*self._ints, words)
+                words.flags.writeable = False
+                self._words = words[0], words[1]
+                return self._words
             words = np.empty((2, *shape, (n + 63) // 64 if q == 2 else n), dtype=_state_type(q))
             for part, row in zip(self._ints, words):
                 if q == 2:
@@ -152,6 +169,14 @@ class PauliString(PauliItems):
         return self._words
 
     def _labels(self):
+        if self._ints is None and self.dimension == 2 and len(self._labels_shape) == 1:
+            module = _backend._native()
+            if module is not None:
+                made = np.empty(self._labels_shape[0], dtype=np.int64), np.empty(self._labels_shape[0], dtype=np.int64)
+                for row, part in zip(self._words, made):
+                    module.pauli_bits_unpack(row, part)
+                    part.flags.writeable = False
+                self._ints = made
         if self._ints is None:
             self._ints = tuple((_unpack(part, self._labels_shape[-1]) if self.dimension == 2 else part).astype(np.int64)
                                for part in self._words)
@@ -354,6 +379,8 @@ class PauliString(PauliItems):
     @property
     def weight(self):
         """On how many qudits a string is not the identity."""
+        if self._ints is None and self.dimension == 2 and _POPCOUNT is not None:
+            return _POPCOUNT(self._words[0] | self._words[1]).sum(axis=-1, dtype=np.int64)[()]
         return ((self.x | self.z) != 0).sum(axis=-1)[()]
 
     def pauli_indices(self) -> list:
@@ -439,9 +466,46 @@ class PauliString(PauliItems):
             return self._scaled(other)
         self._match(other)
         q, order = self.dimension, self.phase_order
+        if q == 2:
+            made = self._product_of_bits(other)
+            if made is not None:
+                return made
         phase = self.phase + other.phase + order // q * dot(self.z, other.x, q)
         x, z = (self.x + other.x) % q, (self.z + other.z) % q
         return self._of(x, z, phase % order, q)
+
+    def _bits_of_both(self, other):
+        """
+        (the kernels or None, x, z of self, x, z of other) as rows of bits at q = 2, or None where the int64 arrays
+        are the way: without the extension, if a string has no bits yet.
+        """
+        ours, theirs = self._words, other._words
+        if ours is None and theirs is None and self._labels_shape[-1] < _BITS_FROM:
+            return None
+        module = _backend._native()
+        if module is None and (_POPCOUNT is None or ours is None or theirs is None):
+            return None
+        return module, *(self._words or self._as_words()), *(other._words or other._as_words())
+
+    def _product_of_bits(self, other):
+        bits = self._bits_of_both(other)
+        if bits is None:
+            return None
+        module, x1, z1, x2, z2 = bits
+        if module is not None and x1.ndim == 1 and x2.ndim == 1:
+            out = np.empty((2, x1.shape[0]), dtype=np.uint64)
+            odd = module.pauli_bits_product(x1, z1, x2, z2, out)
+            out.flags.writeable = False
+            # As _of_words, without its conversions, which take longer than the product.
+            made = object.__new__(PauliString)
+            made.__dict__ = {"dimension": 2, "phase": _PHASES[(self.phase.item() + other.phase.item() + 2 * odd) & 3],
+                             "_ints": None, "_words": (out[0], out[1]), "_labels_shape": self._labels_shape,
+                             "_letters": None}
+            return made
+        if _POPCOUNT is None:
+            return None
+        phase = (self.phase + other.phase + 2 * _POPCOUNT(z1 & x2).sum(axis=-1, dtype=np.int64)) % 4
+        return self._of_words(np.asarray(x1 ^ x2), np.asarray(z1 ^ z2), phase, self._labels_shape[-1])
 
     def times_phase(self, exponent) -> PauliString:
         """zeta^exponent times each string."""
@@ -477,6 +541,13 @@ class PauliString(PauliItems):
         """The c in [0, q) with self * other = w^c other * self."""
         self._match(other)
         q = self.dimension
+        bits = self._bits_of_both(other) if q == 2 else None
+        if bits is not None:
+            module, x1, z1, x2, z2 = bits
+            if module is not None and x1.ndim == 1 and x2.ndim == 1:
+                return np.int64(module.pauli_bits_commutator(x1, z1, x2, z2))
+            if _POPCOUNT is not None:
+                return (_POPCOUNT((z1 & x2) ^ (x1 & z2)).sum(axis=-1, dtype=np.int64) & 1)[()]
         return ((dot(self.z, other.x, q) - dot(self.x, other.z, q)) % q)[()]
 
     def commutes(self, other: PauliString):

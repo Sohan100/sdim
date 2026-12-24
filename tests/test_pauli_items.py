@@ -130,3 +130,43 @@ def test_qubit_strings_are_those_of_stim():
         assert str(a) == str(sa) and PauliString.from_codes([a[j] for j in range(n)]) == a[:]
         assert str(PauliString.from_unitary_matrix(np.kron([[0, -1j], [1j, 0]], [[1, 0], [0, -1]]) * 1j)) == \
             str(stim.PauliString.from_unitary_matrix(np.kron([[0, -1j], [1j, 0]], [[1, 0], [0, -1]]) * 1j))
+
+
+@pytest.mark.parametrize("n", (1, 63, 64, 65, 255, 256, 700))
+def test_qubit_strings_on_rows_of_bits(n, monkeypatch):
+    """Products, commutators, weights and item assignment, with and without bits, against the int64 arithmetic."""
+    rng = np.random.default_rng(n)
+    for native in (True, False):
+        if not native:
+            monkeypatch.setattr("sdim._backend._native", lambda: None)
+        xa, za, xb, zb = rng.integers(2, size=(4, n))
+        phases = rng.integers(4, size=2)
+
+        def make(packed):
+            made = [PauliString(x, z, 2, p) for x, z, p in ((xa, za, phases[0]), (xb, zb, phases[1]))]
+            if packed:
+                for p in made:
+                    p._as_words()
+            return made
+
+        for packed in (False, True):
+            a, b = make(packed)
+            c = a * b
+            assert np.array_equal(c.x, xa ^ xb) and np.array_equal(c.z, za ^ zb)
+            assert int(c.phase) == (phases.sum() + 2 * (za & xb).sum()) % 4
+            assert a.commutator(b) == (za @ xb + xa @ zb) % 2 and c.weight == (((xa ^ xb) | (za ^ zb)) != 0).sum()
+            many = PauliString.stack([a, b])
+            many._as_words()
+            assert (many * b).row(0) == c and list(many.commutator(b)) == [a.commutator(b), 0]
+            assert (b * many).row(0) == b * a
+            k = int(rng.integers(-n, n))
+            d, shared = a * b, c.times_phase(0)
+            letters = d.weyl_phase
+            d[k] = 2
+            assert d.x[k] == d.z[k] == 1 and d.weyl_phase == letters and shared == c
+            assert np.array_equal(np.delete(d.x, k), np.delete(c.x, k))
+            before, alias = d.times_phase(0), d
+            d /= 1j
+            assert d is alias and d == before.times_phase(-1) and before.weyl_phase == letters
+    with pytest.raises(IndexError):
+        d[n] = 1

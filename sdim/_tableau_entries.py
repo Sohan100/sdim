@@ -12,6 +12,12 @@ import numpy as np
 from ._pauli_string import PauliString, check_dimension
 
 _CODE = (0, 3, 1, 2)        # by 2 x + z
+_SIGNS = tuple(np.complex128(value) for value in (1, 1j, -1, -1j))
+
+
+def _ones(words) -> int:
+    """The number of bits that are set."""
+    return int.from_bytes(words.tobytes(), "little").bit_count()
 
 
 class TableauEntries:
@@ -52,17 +58,41 @@ class TableauEntries:
         """The same for Z."""
         return self._inverse_pauli(input_index, output_index, False, True)
 
+    def _qubit_image(self, kind: int, k: int):
+        """(x, z, phase) of U X_k U^dagger (kind 0) or U Z_k U^dagger (kind 1) at q = 2, x and z as rows of bits."""
+        n = self.num_qudits
+        if not -n <= k < n:
+            raise IndexError(f"qudit {k} is not one of {n}.")
+        k = int(k) % n
+        if self._block is not None:
+            bits, phases = self._block
+            row = kind * n + k
+            return bits[0, row], bits[1, row], int(phases[row])
+        strings = self._images[kind]
+        x, z = strings._as_words()
+        return x[k], z[k], int(strings.phase[k])
+
     def x_sign(self, k: int):
         """The sign of x_output(k), PauliString.sign: at q = 2 it is 1 or -1, as in Stim."""
-        return self.x_output(k).sign
+        if self.dimension != 2:
+            return self.x_output(k).sign
+        x, z, phase = self._qubit_image(0, k)
+        return _SIGNS[(phase - _ones(x & z)) & 3]
 
     def z_sign(self, k: int):
-        return self.z_output(k).sign
+        if self.dimension != 2:
+            return self.z_output(k).sign
+        x, z, phase = self._qubit_image(1, k)
+        return _SIGNS[(phase - _ones(x & z)) & 3]
 
     def y_sign(self, k: int):
         q = self.dimension
         # Y = W(1, 1) is zeta^offset X Z.
-        return (self.x_output(k) * self.z_output(k)).times_phase(1 if q == 2 else (q + 1) // 2).sign
+        if q != 2:
+            return (self.x_output(k) * self.z_output(k)).times_phase((q + 1) // 2).sign
+        x, z, phase = self._qubit_image(0, k)
+        u, v, second = self._qubit_image(1, k)
+        return _SIGNS[(phase + second + 2 * _ones(z & u) + 1 - _ones((x ^ u) & (z ^ v))) & 3]
 
     def __iadd__(self, other):
         """The direct sum in place: the qudits of `other` are added after those of self."""
