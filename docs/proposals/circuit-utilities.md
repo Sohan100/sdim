@@ -1,6 +1,6 @@
 # Circuit utilities
 
-These calls exist in `sdim/_circuit_utilities.py` and are not public. This page proposes the names
+The circuit calls exist in `sdim/_circuit_utilities.py` and are not public. This page proposes the names
 to give them. All of them work at every qudit dimension q. Operation i is `circuit.operations[i]`,
 with REPEAT blocks written out.
 
@@ -72,8 +72,45 @@ circuit.add_gate("CZ", 0, 1)
 circuit.expand_to_generators()  # H H H 1, CNOT 0 1, H 1
 ```
 
+## Qiskit, q = 2 only
+
+These are in `sdim/_qiskit_interop.py`. Qiskit stays an optional import. Qudit k is qubit k, and
+Qiskit writes qubit 0 rightmost in labels and lowest in statevector indices.
+
+### `sdim.from_qiskit(value) -> Circuit | PauliString | CliffordTableau`
+
+Takes a `QuantumCircuit`, `Pauli`, `PauliList` or `Clifford`. A circuit may hold Clifford gates,
+Paulis, `measure`, `reset` and `barrier`. Every other instruction is refused by name.
+
+```python
+source = qiskit.QuantumCircuit(2, 1)
+source.h(0)
+source.cx(0, 1)
+source.measure(1, 0)
+from_qiskit(source)  # H 0, CNOT 0 1, M 1
+```
+
+### `sdim.to_qiskit(value) -> QuantumCircuit | Pauli | PauliList | Clifford`
+
+Takes a `Circuit`, `PauliString` or `CliffordTableau`. Noise, non-Clifford gates, feedback and
+annotations other than `TICK` are refused by name.
+
+```python
+to_qiskit(PauliString.from_text("-XZ_"))  # Pauli('-IZX')
+```
+
+### `sdim.to_qiskit_label(string) -> str`
+
+The label of one Pauli string, without Qiskit.
+
+```python
+to_qiskit_label(PauliString.from_text("-XZ_"))  # '-IZX'
+```
+
 ## Choices to confirm
 
 - Depth leaves noise out unless asked.
 - `TICK` is not a barrier for `depth` and `layers`.
+- `to_qiskit` refuses `DETECTOR` and the other annotations instead of dropping them.
+- `T` and the other non-Clifford gates are refused both ways, although Qiskit has them.
 - `channels` uses -1 for a uniform nonzero exponent instead of listing q - 1 Paulis.
