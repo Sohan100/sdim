@@ -4,6 +4,7 @@ What a signal handler raises reaches the caller, also where a fallback catches e
 The handler runs at chosen Python lines of a call, so also inside the functions that sdim._native
 calls back into, without depending on timing.
 """
+import enum
 import gc
 import linecache
 import os
@@ -275,3 +276,13 @@ def test_the_first_use_while_a_handlers_error_is_handled(extension):
     done = subprocess.run([sys.executable, "-c", _FIRST_USE_IN_AN_EXCEPT_CLAUSE, extension], capture_output=True,
                           text=True, env=env, timeout=600)
     assert done.stdout.strip() == "sampled", done.stderr
+
+
+def test_an_error_of_an_enum_is_not_from_a_handler():
+    """signal.getsignal gives enum members for the default handlers, whose class has a __call__ in Python."""
+    class Kind(enum.Enum):
+        ONE = 1
+
+    with pytest.raises(ValueError) as caught:
+        Kind(5)
+    assert not raised_by_signal_handler(caught.value)
