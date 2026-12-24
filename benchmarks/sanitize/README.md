@@ -44,18 +44,21 @@ The build always passes `-fno-stack-protector`, because nanobind's `nanobind_add
 
 The native kernels check the lengths and shapes that they can check in constant time. They do not read elements to check arguments. The inputs below can still make a kernel read or write out of bounds. They can be passed only by calling `sdim._native` directly, and they stay open for 2.1. Argument numbers count from 0. The list comes from replaying recorded calls with one argument damaged, so it covers only the kernels that the recordings called.
 
-Lengths that follow from the contents of other arrays:
+Most of these lengths follow from the contents of other arrays:
 
 - `dem_fast_bits`, arguments 12 and 15
-- `fire_listed`, `block_of` and `pack`
-- `flip_run_bits` and `flip_run_mod`, `flips`, `rates` and `total`
-- `pack_sizes`, arguments 0 and 4
-- `pauli_pack_qubits` and `pauli_pack_qudits`, `words`
+- `dem_fast_residues`, arguments 13 and 16
+- `fire_listed`, arguments 2, 8, 9, 13 and 16
+- `flip_run_bits` and `flip_run_mod`, arguments 10, 11 and 18
+- `pack_sizes`, arguments 0 and 4 (`sizes` must hold the sum of `n_gens`)
+- `pauli_pack_qubits` and `pauli_pack_qudits`, `words` (argument 6)
 - `pauli_rows_qubits` and `pauli_rows_qudits`, argument 2
 - `pauli_run_qudits`, arguments 2 and 3
 - `pauli_tiles_digits`, argument 2
-- `point_compile`, `records`
+- `point_compile`, argument 14
+- `point_run`, arguments 15 to 18
 - `poisson_marks`, `cells`, `counts` and `entry`
+- `replay_fired`, arguments 0, 12 and 13
 
 Element values, also after a conversion of the dtype: `replay_fired` and `point_run`.
 
