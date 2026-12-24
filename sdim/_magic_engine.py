@@ -976,8 +976,10 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         angles = np.rint(form.phases * turn).astype(np.int64) % turn if turn else form.phases
         axes, outputs = form.axes, form.outputs
     else:
-        axes, angles, outputs = quiet[1:] if quiet is not None else native_setup(
-            native, sweep, (), 2, -1, tables=tables).normal()[:3]
+        if quiet is None:
+            # A circuit without faults has merged all of them already.
+            quiet = tables, *(native_setup(native, sweep, (), 2, -1, tables=tables) if len(faults) else setup).normal()[:3]
+        axes, angles, outputs = quiet[1:]
 
     def draw(first, last):
         rows = np.empty((last - first, len(outputs)), dtype=np.uint8 if q == 2 else np.uint32)

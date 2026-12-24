@@ -300,6 +300,22 @@ def test_both_versions_make_the_same_plan(q):
             assert (setup.width, setup.num_coins, setup.num_outcomes) == (plan.width, plan.num_coins, plan.num_outcomes)
 
 
+@native_only
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_without_faults_the_plan_has_the_quiet_form(q):
+    """`prepare` reads the noiseless values from it then."""
+    turned = 0
+    for seed in range(40):
+        rng = np.random.default_rng([q, seed, 4])
+        sweep = _Sweep(_random_circuit(rng, q, int(rng.integers(1, 5)), int(rng.integers(8, 90))))
+        plain = engine.native_setup(NATIVE, sweep, (), 1, 1, 1 << 80).normal()
+        for a, b in zip(plain[:3], engine.native_setup(NATIVE, sweep, (), 2, -1).normal()):
+            assert a.dtype == b.dtype
+            np.testing.assert_array_equal(a, b)
+        turned += len(plain[0]) > 1
+    assert turned >= 10
+
+
 # ---------------------------------------------------------------------- numbers and limits
 def test_the_roots_of_unity():
     for n in (3, 5, 7, 9, 16, 11, 65537, 2147483629):
