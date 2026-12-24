@@ -1,7 +1,9 @@
 # A decoder graph that stores one period
 
-This page is a plan. Nothing in it is built yet. The times and memory are measured, and the section
-on gains says which numbers are estimates.
+This page began as a plan. Union-find and matching on the short graph are built since then, behind
+internal names (`shepherd/src/shepherd/decoders/_folded.py`). No public call uses them yet. The section
+"What is built" has their measurements and what is missing. The section "What we expect" keeps the
+estimates from before.
 
 Setting up a decoder for a long memory experiment builds the graph of every round today. The rounds
 in the middle are all the same, so we want to pay for one period only. The target is a d = 5 surface
@@ -15,7 +17,95 @@ The plan in short:
 2. Slide the events of a long shot through the piece by whole periods.
 3. Finish a cluster when it can no longer meet anything outside the piece. Carry the others on.
 
+For matching the promise is a solution of least weight, always, and the prediction of the flat graph
+wherever the least weight belongs to one class of corrections. Ties take what PyMatching gives on the
+piece. The same row always gets the same prediction, whatever rows come with it.
+
 The kernels keep their lists. The flat path does not change at all.
+
+## What is built
+
+`FoldedUnionFind` and `FoldedMatching` take a function that compiles the model with k passes. They
+compile k and k + 1 passes and check bit for bit that the two differ by exactly one period, and that
+enough detectors in the middle repeat. If not, they refuse, and the caller has to use the flat graph.
+The kernels are `Slider` in `native/src/decode_growth.cpp` and `MatchSlider` in
+`native/src/decode_match.cpp`.
+
+Set-up at d = 5, p = 0.001 and 1,000,000 rounds with a piece of 20 passes, from the texts of 20 and 21
+passes, takes 4.4 ms for union-find and 9.4 ms for matching at q = 2, and 1 to 2 MiB. Writing the
+texts is not in the times. One shot of these 1,000,000 rounds has 378,692 events and took these times:
+
+| piece, passes | matching, s | union-find, s |
+| --: | --: | --: |
+| 20 | 0.078 | 0.19 |
+| 30 | 0.067 | 0.26 |
+| 48 | 0.063 | 0.09 |
+
+All pieces gave the same prediction. The flat graph does not fit in memory at this size, so there is
+nothing else to compare with. Union-find with 30 passes decoded the shot twice, because a cluster
+reached back further than the kernel remembers. It then starts again and keeps everything.
+
+Times against the flat graph in us per event, for batches of 40 to 200 shots. "Ready" is the set-up and
+the first shot. The code is based on 495ad40c, on the machine of the next section.
+
+| decoder | d | q | p | rounds | piece | ready, ms | piece, us | flat, us |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: |
+| union-find | 5 | 2 | 0.001 | 1,000 | 20 | 4.8 | 0.27 | 0.28 |
+| union-find | 5 | 2 | 0.001 | 10,000 | 20 | 6.5 | 0.34 | 0.62 |
+| union-find | 5 | 2 | 0.005 | 1,000 | 20 | 6.8 | 0.87 | 0.62 |
+| union-find | 5 | 3 | 0.001 | 1,000 | 20 | 4.9 | 0.36 | 0.38 |
+| union-find | 11 | 2 | 0.001 | 1,000 | 24 | 28 | 0.27 | 0.47 |
+| matching | 5 | 2 | 0.001 | 1,000 | 20 | 10 | 0.21 | 0.67 |
+| matching | 5 | 2 | 0.001 | 10,000 | 20 | 13 | 0.22 | 1.42 |
+| matching | 5 | 2 | 0.005 | 1,000 | 40 | 18 | 0.23 | 0.11 |
+| matching | 11 | 2 | 0.001 | 1,000 | 24 | 136 | 0.22 | 1.10 |
+| matching | 5 | 3 | 0.001 | 1,000 | 20 | 14 | 1.74 | 1.89 |
+| matching | 5 | 3 | 0.005 | 300 | 40 | 27 | 2.93 | 1.44 |
+
+For matching at q = 2 the flat decoder was still on PyMatching at p = 0.001. In the row with 0.005 it
+had built the tables of the exact kernel, and there the flat graph is twice as fast. So the flat graph
+wins for many shots of a dense model that fits in memory.
+
+Two things made the kernels fast. An event near the right end of its window often has its partner in
+the next one. Alone it grew over hundreds of detectors, all of which had to be taken back. Now growth
+stops at the end of the window, and the cluster waits. After that less than 1 % of the clusters are
+taken back in these cells. And matching remembers one dual per event, not the detectors around it.
+
+Checks:
+
+- Union-find gave the predictions of the flat graph on 85,000 random shots at seven values of q from 2
+  to 2147483629, with dense spots, edges over three passes and clusters longer than the piece.
+- Matching at q = 2 gave them on 142,000 random shots with random weights, and on every shot with
+  coarse weights that the exact kernel proves to have one class of least weight. Where a tied shot
+  differed, slightly changed weights gave the prediction of the piece as well.
+- At q > 2 the matched edges of the first pass had the weight of the flat matching in all of the 888
+  shots of 67,000 that differed. In 687 of them PyMatching took other edges of the same weight. In the
+  others the first pass had the same edges, and the order of peeling or a later pass differed.
+
+Ties on rotated surface codes with 60 rounds, without any gap between the events:
+
+| q | d | p | weights | shots | shots with a tie | different from the flat graph |
+| --: | --: | --: | :-- | --: | --: | --: |
+| 2 | 3 | 0.005 | real | 1,031,250 | 0 | 0 |
+| 2 | 3 | 0.005 | all equal | 858,000 | 329,982 | 0 |
+| 2 | 3 | 0.005 | 2 levels | 831,500 | 319,503 | 0 |
+| 2 | 5 | 0.005 | real | 290,250 | 0 | 0 |
+| 2 | 5 | 0.005 | all equal | 198,750 | 68,661 | 60 |
+| 2 | 5 | 0.005 | 2 levels | 178,250 | 53,071 | 17 |
+| 3 | 3 | 0.005 | real | 259,250 | not counted | 17 |
+| 3 | 3 | 0.005 | all equal | 303,500 | not counted | 1 |
+| 3 | 5 | 0.003 | real | 51,250 | not counted | 2 |
+| 3 | 5 | 0.003 | all equal | 56,750 | not counted | 10 |
+
+A shot counts as tied when the exact kernel can't prove one class, so a few of them may have no tie.
+
+Still missing:
+
+- the choice between the piece and the flat graph by a measured cost, and any public way in,
+- threads, `decode_shots_with_lines`, pickling, and tests with hyperedges and other options,
+- a union-find shot that starts again from a point near the far cluster and not from its beginning,
+- matching on thin graphs without a boundary. The tables refuse distances above 2^30, and the shots
+  go to the flat graph then.
 
 ## Where the time goes today
 
@@ -144,7 +234,8 @@ the boundary and weights after a shift. If they don't, we double W. We start wit
 3. Add the observables of final clusters to the prediction. Carry the events of the others.
 4. Move on by whole periods and decode the carried events together with the new ones.
 5. If a carried cluster now meets the region of a final one, take the final one back and decode both
-   together. If a cluster does not fit in the piece, double W for this shot.
+   together. If a cluster does not fit in the piece, use one with twice the passes, up to the whole
+   graph.
 
 A plain cut between two rounds is not enough. We grew union-find clusters at q = 2 and asked how often
 a cut goes through a region:
@@ -161,7 +252,7 @@ At d = 11 almost every cut is crossed, but no cluster was longer than 9 rounds. 
 clusters and not whole rounds. The numbers come from 40 to 200 shots of 60 to 200 rounds each. The
 regions of matching are not measured yet.
 
-The exact kernel needs one more change on this path. It takes at most 8,192 events per shot and leaves
+The exact kernel alone takes at most 8,192 events per shot and leaves
 larger shots to PyMatching. At d = 5 and p = 0.001 a shot passes that at about 20,000 rounds. In
 the piece the limit holds per step, so it no longer matters.
 
@@ -212,7 +303,8 @@ The tests we want, before any other code:
 - every option: `hyperedges`, `matching_passes`, `edges`, `fast`, `max_cluster_cells`, threads, and
   `decode_shots_with_lines`, whose lines must have the same numbers in the same order.
 
-If one tie differs, matching keeps the flat graph for shots with a tie, and we say so here.
+Ties do differ in rare shots once other events are close, see "What is built". We accept this and don't
+fall back to the flat graph for them.
 
 ## Weights
 
@@ -282,8 +374,9 @@ get slower.
 
 ## Not tested yet
 
-- Ties of PyMatching with other events close by, with `fast`, or with more than one pass that matters.
+- Ties with `fast`, above q = 3 on real codes, and at distances above 5.
 - Union-find at q > 2 and matching: how long their regions get.
-- Hyperedges. Every edge of the surface codes above has at most two detectors.
-- How often a final cluster must be taken back, and what that costs.
-- Any q above 3, any distance above 5 for ties, and the first call in a new process.
+- Hyperedges. Every edge of the surface codes above has at most two detectors. Union-find refuses the
+  piece when an edge has more.
+- What taking back a cluster costs on its own.
+- The first call in a new process.
