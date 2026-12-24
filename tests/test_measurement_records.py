@@ -420,7 +420,7 @@ def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
 
 @pytest.mark.skipif(not NATIVE or not hasattr(signal, "setitimer"), reason="needs the search in C++ and a timer")
 def test_signals_are_handled_during_the_search():
-    n = 600
+    n = 1000
     circuit = dense_circuit(LARGE, n, (MIXING, 0.0), (MIXING, 0.0))
     calls = []
 
@@ -822,10 +822,13 @@ def test_ends_of_packed_rows():
                 assert (out[count] == 0xA5).all()
 
 
-@pytest.mark.parametrize("q", (2, 3, 7, 2147483629))
-def test_a_large_table_gives_the_same_relations(q):
+@pytest.mark.parametrize("q", (2, 3, 7, 127, 131, 32749, 32771, 2147483629))
+def test_every_form_of_the_table_gives_the_same_relations(q):
     """The search holds a large table as lists of entries. A limit of 0 bytes makes it do so for these circuits, and rows that fill
-    up get all of their columns, so both forms and the changes between them come up."""
+    up get all of their columns, so both forms and the changes between them come up. The entries take one bit, two, 8, 16 or 32,
+    with loops for each instruction set. The numba kernel has a dict for each row."""
+    from sdim._measurement_records_kernel import record_relations
+
     native = _backend._native()
     if native is None:
         pytest.skip("needs the extension")
@@ -843,8 +846,14 @@ def test_a_large_table_gives_the_same_relations(q):
             own = rng.permutation(n)[:max(1, n // 2)]
             gates.append(np.stack([rng.choice([14, 15, 16], len(own), p=[.7, .15, .15]), own, 0 * own], axis=1))
         arguments = n, q, np.concatenate(gates).astype(np.int64).reshape(-1), np.zeros(0, np.int64), 1 << 40, 1 << 28
-        small, lists = native.record_relations(*arguments), native.record_relations(*arguments, large=0)
-        assert all(np.array_equal(x, y) for x, y in zip(small, lists, strict=True))
+        small = native.record_relations(*arguments)
+        for isa in _backend.native_supported_isas():
+            for large in (0, 1 << 23):
+                made = native.record_relations(*arguments, large=large, isa=isa)
+                assert all(np.array_equal(x, y) for x, y in zip(small, made, strict=True)), (n, isa, large)
+        assert all(np.array_equal(x, y) for x, y in zip(small[:3], record_relations(*arguments), strict=True))
         longest = max(longest, int(np.diff(small[0]).max(initial=0)))
         count += len(small[0]) - 1
     assert longest > 4 and count > 100
+    with pytest.raises(ValueError, match="instruction set"):
+        native.record_relations(*arguments, isa="mmx")
