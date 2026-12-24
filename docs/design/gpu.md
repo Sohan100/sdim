@@ -27,15 +27,16 @@ Detectors of circuits take the table that `make_table` makes, with the same bloc
 - **Ctrl+C.** Python looks for signals between two pieces. The call waits for the pieces under way before it frees or reuses their memory. The stream moves on only when a call has succeeded.
 - **No driver or no GPU.** `available()` is false and `why_not()` has the reason. A call that asks for a GPU raises `GpuError` with it.
 - **Fork.** CUDA does not work in a process that was forked after `cuInit`. sdim compares process numbers and raises an error that says so.
-- **Results.** Packed rows in host memory come first. Leaving them on the GPU comes later.
+- **Results.** `GpuEventStream` in `sdim/_gpu_events.py` gives the arrays of the CPU, packed rows on the host, and rows that stay on the GPU. These have `__cuda_array_interface__`, so CuPy reads them without a copy. DLPack needs a structure with a callback in C, so it waits until somebody needs it.
+- **Results without a copy of the rows.** The kernels of `results.cpp` read the rows and make small arrays: in how many shots each column is not zero, the observables of the shots in which no detector of a chosen set is not zero, and the detectors that are not zero as a sorted list for each shot. A shot is a string of consecutive bytes, so these kernels, and later a decoder, read one shot without a transpose. A list takes two launches, one for the sizes and one for the entries.
 
 ## How it is built and tested
 
 `sdim/_gpu.py` loads `libcuda.so.1` or `nvcuda.dll` with `ctypes` when it is first asked. The driver has a C interface, so this needs no toolkit, no dependency and no code in the extension. Kernels are PTX text in `sdim/_gpu_ptx`, which the driver compiles for its GPU. `native/src/gpu/build.py` makes it with clang from the C++ in `native/src/gpu`, and it is in the repository, so no build of sdim needs clang or `nvcc`.
 
-clang writes PTX 7.0, which drivers from r445 on accept. `nvcc` 13.5 writes PTX 9.5, which needs r620. The target is sm_75, and `ptxas` 13.5 accepts the file for sm_75, sm_80, sm_90 and sm_120.
+clang writes PTX 7.0, which drivers from r445 on accept. `nvcc` 13.5 writes PTX 9.5, which needs r620. The target is sm_75, and `ptxas` 13.5 accepts both files for sm_75, sm_80, sm_90 and sm_120.
 
-The tests need no GPU. `tests/gpu/driver.cpp` is a stand-in for the driver that runs the kernels in loops, in order or shuffled, on one or several threads. The kernels come from two places: the C++ source, and the PTX file itself, which `tests/gpu/ptx_to_c.py` turns into C. Both give the stored rows of `event_vectors.json` and those of the CPU on random models at 13 values of $q$ from 2 to 2147483629. A real GPU still has to show that its driver takes the PTX, that the bytes are equal there, and how fast it is.
+The tests need no GPU. A test without clang compares the hash of the C++ sources with the one in the first line of each PTX file. `tests/gpu/driver.cpp` is a stand-in for the driver that runs the kernels in loops, in order or shuffled, on one or several threads. The kernels come from two places: the C++ source, and the PTX file itself, which `tests/gpu/ptx_to_c.py` turns into C. Both give the stored rows of `event_vectors.json` and those of the CPU on random models at 13 values of $q$ from 2 to 2147483629. A real GPU still has to show that its driver takes the PTX, that the bytes are equal there, and how fast it is.
 
 ## What it can gain
 
@@ -56,9 +57,15 @@ Times are nanoseconds for a shot.
 
 1. Against one thread, copied rows can gain at most 7 to 63 times in this table, and rows that stay on the GPU more.
 2. Against 64 threads, dense rows that are copied to the host gain nothing. PCIe alone takes as long or longer. At $q = 3$ and $d = 21$ only 198 of 9,241 values are not zero, so sparse rows of 4 bytes for each would take 25 ns there.
-3. Without the copy, memory traffic of the atomics is the limit, not arithmetic. A piece that fits the 40 MB of L2 cache avoids most of it, but at $q = 2$ and $d = 21$ it has fewer than 20,000 work items. So the benchmark varies the size of a piece.
+3. Without the copy, memory traffic of the atomics is the limit, not arithmetic.
 
-So a GPU pays on a machine with few cores, or when the next step runs on the GPU as well, such as decoding, counting or post-selection. The CPU stays faster for single shots and for calls below some number of tiles, since a launch and a copy have a fixed cost. That number has to be measured, and `benchmarks/gpu/perlmutter.sh` will do it.
+There are three ways to have less of that traffic. We build none of them before a real A100 has shown that it matters.
+
+- **Small pieces.** If a piece fits the 40 MB of L2 cache, the atomics stay in the cache. This needs no new kernel. At $q = 2$ and $d = 21$ such a piece has fewer than 20,000 work items, so the GPU is not full. The benchmark varies the size of a piece to find the best one.
+- **Tiles in shared memory.** A group of threads draws one tile in its shared memory and writes it out once. A tile has 4 KB at $q = 2$ and $d = 3$, but 170 KB at $d = 11$ and up to 512 KB later. In stripes of 32 KB, each group would draw all candidates of the tile and keep those of its stripe, so 170 KB cost six times the draws.
+- **Candidates sorted by shot.** One launch writes the candidates, a second one sorts them by shot, and in a third one a work item owns a shot and needs no atomics. A candidate then takes about 16 bytes written, sorted and read, against 128 bytes for each atomic. At $d = 21$ a candidate has about two atomics. This is the way to try if small pieces are not enough.
+
+So a GPU pays on a machine with few cores, or when the next step runs on the GPU as well, such as decoding, counting or post-selection. The CPU stays faster for single shots and for calls below some number of tiles, since a launch and a copy have a fixed cost. `benchmarks/gpu/perlmutter.sh` measures that number, and all kinds of results, on one node of Perlmutter.
 
 ## Proposal for the public interface
 
@@ -77,5 +84,6 @@ Metal and HIP need another `device.hpp` and another `_gpu.py`, with the same ker
 
 - NVIDIA, [Parallel Thread Execution ISA](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html) 9.5: PTX versions and drivers, `mul.hi.u64`, and `atom`, which is relaxed without a qualifier.
 - NVIDIA, [CUDA Driver API](https://docs.nvidia.com/cuda/cuda-driver-api/index.html) 13.5 and [CUDA compatibility](https://docs.nvidia.com/deploy/cuda-compatibility/minor-version-compatibility.html).
+- NVIDIA, [CUDA environment variables](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/environment-variables.html): the cache of compiled kernels.
 - NVIDIA, [A100 architecture whitepaper](https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/nvidia-ampere-architecture-whitepaper.pdf): integer rate, L2 cache and PCIe.
 - NERSC, [Perlmutter architecture](https://docs.nersc.gov/systems/perlmutter/architecture/): memory bandwidth of the GPU nodes.

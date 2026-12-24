@@ -30,6 +30,7 @@ from .test_event_sampler import _random_model
 from .testdata import make_event_vectors as vectors
 
 ROOT = Path(__file__).resolve().parents[1]
+MODULES = ("events", "results")
 CXX = shutil.which("g++") or shutil.which("clang++")
 CASES = json.loads(vectors.PATH.read_text(encoding="utf-8"))
 needs_compiler = pytest.mark.skipif(CXX is None or not sys.platform.startswith("linux"), reason="needs g++ or clang++ on Linux")
@@ -39,12 +40,11 @@ needs_compiler = pytest.mark.skipif(CXX is None or not sys.platform.startswith("
 def libraries(tmp_path_factory):
     """The stand-in driver with the kernels from both sources."""
     at = tmp_path_factory.mktemp("gpu")
-    text, size = translate((ROOT / "sdim/_gpu_ptx/events.ptx").read_text(encoding="ascii"))
-    (at / "ptx.c").write_text(text)
-    (at / "size.c").write_text(f"#include <stddef.h>\nconst size_t sdim_test_argument_bytes = {size};\n")
+    for module in MODULES:
+        (at / f"{module}.c").write_text(translate((ROOT / f"sdim/_gpu_ptx/{module}.ptx").read_text(encoding="ascii")))
     flags = [*os.environ.get("SDIM_TEST_GPU_FLAGS", "-O1").split(), "-fPIC", "-pthread"]
     made = {}
-    for name, sources in {"source": ["size.c", ROOT / "native/src/gpu/events.cpp"], "ptx": ["ptx.c"]}.items():
+    for name, sources in {"source": [ROOT / f"native/src/gpu/{m}.cpp" for m in MODULES], "ptx": [f"{m}.c" for m in MODULES]}.items():
         objects = []
         for source in (*sources, ROOT / "tests/gpu/driver.cpp"):
             objects.append(at / f"{name}-{Path(source).stem}.o")
@@ -149,6 +149,65 @@ def test_calls_of_any_size_go_on_in_one_stream(gpu, q, native):
                 for a, b in zip(ours.sample(shots, dtype, packed), expected.sample(shots, dtype, packed), strict=True):
                     assert a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b)
             ours.close()
+
+
+def _fired(rows):
+    """The detectors that are not zero by shot, as `fired` gives them."""
+    shot, column = np.nonzero(rows)
+    return np.concatenate([[0], np.cumsum(np.bincount(shot, minlength=len(rows)))]), column, rows[shot, column]
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", [2, 3, 256, 257, 65537])
+@pytest.mark.parametrize("observables", [1, 9])
+def test_results_from_the_gpu_are_those_of_the_rows_of_the_cpu(gpu, q, observables, monkeypatch):
+    """Totals, post-selected observables, fired detectors and rows, for calls that start and end inside tiles."""
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "5")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    # 31 columns take 4 bytes at q = 2, and 75 take 10, so rows start inside words.
+    for width in (31, 75):
+        dem = _random_model(q, width, 60, width, tables=True)
+        dem = DetectorErrorModel(q, width - observables, observables, dem.mechanisms)
+        ours, expected, drop = GpuEventStream(dem, 6, gpu), EventStream(dem, 6), np.zeros(width - observables, bool)
+        drop[[2, 7, width - observables - 1]] = True
+        size = ours.tiles.plan.shots
+        ours.tiles.piece_tiles = 3
+        for shots in (5, 7 * size + 100, 0, size - 9, 2 * size):
+            det, obs = expected.sample(shots)
+            totals = ours.totals(shots)
+            assert np.array_equal(totals[0], np.count_nonzero(det, axis=0)) and np.array_equal(totals[1], np.count_nonzero(obs, axis=0))
+
+            for chosen in (None, drop):
+                det, obs = expected.sample(shots)
+                stays = ~det[:, drop].any(axis=1) if chosen is not None else np.ones(shots, bool)
+                got, kept = ours.observables(shots, chosen)
+                assert kept == stays.sum() and len(got) == kept
+                assert np.array_equal(got, np.packbits(obs[stays] != 0, axis=1, bitorder="little") if q == 2 else obs[stays])
+
+            offsets, column, value = ours.fired(shots)
+            wanted = _fired(expected.sample(shots)[0])
+            assert np.array_equal(offsets, wanted[0]) and np.array_equal(column, wanted[1])
+            assert value is None if q == 2 else np.array_equal(value, wanted[2])
+
+            assert np.array_equal(ours.packed(shots), expected.packed(shots))
+            rows = ours.on_gpu(shots)
+            assert np.array_equal(rows.to_host(), expected.packed(shots))
+            seen = rows.__cuda_array_interface__
+            assert seen["shape"] == rows.shape and np.dtype(seen["typestr"]) == rows.dtype and seen["version"] == 3
+            rows.close()
+            with pytest.raises(ValueError, match="given back"):
+                rows.to_host()
+        with pytest.raises(ValueError, match="one truth value"):
+            ours.observables(3, drop[1:])
+        ours.close()
+
+
+@needs_compiler
+def test_results_of_a_model_without_errors(gpu):
+    ours = GpuEventStream(DetectorErrorModel(3, 4, 1, []), 6, gpu)
+    assert not ours.totals(9)[0].any() and ours.observables(9)[1] == 9 and not ours.fired(9)[0].any()
+    assert not ours.packed(9).any() and not ours.on_gpu(9).to_host().any()
+    ours.close()
 
 
 @needs_compiler

@@ -16,6 +16,7 @@ import numpy as np
 from . import _backend, _gpu
 from . import _poisson_kernel as kernel
 from . import _poisson_plan as rules
+from ._gpu_results import Results
 from ._lazy_jit import thread_count
 from ._poisson_build import B_EVERY, B_KIND, B_ROOM, B_WIDTH, EventPlan, build_plan
 from ._poisson_rates import ONCE
@@ -145,14 +146,16 @@ class EventTiles:
         size = tiles * self.plan.shots * self._stride
         self.gpu.driver.cuMemcpyDtoHAsync_v2(piece.host.ctypes.data, piece.rows, size, piece.stream)
 
-    def _draw(self, piece: _Piece, first: int, tiles: int) -> None:
+    def _draw(self, piece: _Piece, first: int, tiles: int, rows: int | None = None) -> None:
+        """Puts the draw of some tiles on the stream of a piece, into its rows or to another address."""
+        rows = piece.rows if rows is None else rows
         gpu, size = self.gpu, tiles * self.plan.shots * self._stride
         driver = gpu.driver
-        driver.cuMemsetD8Async(piece.rows, 0, -(-size // 4) * 4, piece.stream)
+        driver.cuMemsetD8Async(rows, 0, -(-size // 4) * 4, piece.stream)
         if piece.seen_bytes:
             driver.cuMemsetD8Async(piece.seen, 0xFF, piece.seen_bytes, piece.stream)
         args = EventArgs.from_buffer_copy(self._args)
-        args.number, args.seen, args.seen_at, args.rows = piece.number, piece.seen, piece.seen_at, piece.rows
+        args.number, args.seen, args.seen_at, args.rows = piece.number, piece.seen, piece.seen_at, rows
         args.first_tile, args.tiles = first, tiles
         for name, block, blocks in [("sdim_event_counts", 0, 0), *self._steps]:
             args.first_block = block
@@ -165,6 +168,17 @@ class EventTiles:
         in the call, and `rows` are packed rows that hold until `use` returns.
         """
         shots = self.plan.shots
+
+        def finish(piece, at, now):
+            use(at * shots, piece.host[:now * shots * self._stride].view(self._dtype).reshape(now * shots, -1))
+
+        self.run(first, n_tiles, lambda piece, at, now: self._start(piece, first + at, now), finish)
+
+    def run(self, first: int, n_tiles: int, start, finish) -> None:
+        """
+        Cuts tiles into pieces. start(piece, at, now) puts the work for the tiles first + at .. first + at + now - 1 on the
+        stream of a piece, and finish(piece, at, now) runs in order when that work is done.
+        """
         with self.gpu.current():
             tiles = self._make_pieces(n_tiles)
             pieces = self._pieces[2]
@@ -176,12 +190,10 @@ class EventTiles:
                         now = min(tiles, n_tiles - started)
                         piece = pieces[started // tiles % len(pieces)]
                         waiting.append((piece, started, now))
-                        self._start(piece, first + started, now)
+                        start(piece, started, now)
                         started += now
-                    piece, at, now = waiting[0]
-                    self.gpu.driver.cuStreamSynchronize(piece.stream)
-                    rows = piece.host[:now * shots * self._stride].view(self._dtype).reshape(now * shots, -1)
-                    use(at * shots, rows)
+                    self.gpu.driver.cuStreamSynchronize(waiting[0][0].stream)
+                    finish(*waiting[0])
                     del waiting[0]
             finally:
                 # After an error or Ctrl+C the arrays are free again only when the GPU is done with them.
@@ -221,6 +233,7 @@ class GpuEventStream:
         self._next = 0
         self.columns = dem.num_detectors, dem.num_observables
         self.tiles = EventTiles(plan, _stream_key(seed), stream, gpu)
+        self.results = Results(self.tiles, *self.columns)
 
     def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False) -> tuple:
         """The next `shots` rows as two arrays, the detectors and the observables, as `EventStream.sample` gives them."""
@@ -250,6 +263,38 @@ class GpuEventStream:
             self._next = stop
         return det, obs
 
+    def _taken(self, shots: int, draw):
+        """draw(first, shots) for the next shots of the stream, which moves on only when that has succeeded."""
+        shots = kernel._checked_shots(shots)
+        with self._lock:
+            self._cpu._check(-(-(self._next + shots) // self.tiles.plan.shots))
+            out = draw(self._next, shots)
+            self._next += shots
+        return out
+
+    def on_gpu(self, shots: int):
+        """The packed rows of the next shots as a `GpuRows`, which stay on the GPU."""
+        return self._taken(shots, self.results.rows)
+
+    def packed(self, shots: int) -> np.ndarray:
+        """`EventStream.packed`."""
+        return self._taken(shots, self.results.packed)
+
+    def totals(self, shots: int) -> tuple:
+        """In how many of the next shots each detector and each observable is not zero, as two arrays."""
+        return self._taken(shots, self.results.totals)
+
+    def observables(self, shots: int, drop=None) -> tuple:
+        """
+        The observables of the next shots in which no detector of `drop` is not zero, as packed bits at q = 2 and values
+        otherwise, and the number of these shots. `drop` has a truth value for each detector.
+        """
+        return self._taken(shots, lambda first, n: self.results.observables(first, n, drop))
+
+    def fired(self, shots: int) -> tuple:
+        """The detectors that are not zero, by shot: offsets, detectors in rising order, and values, which are None at q = 2."""
+        return self._taken(shots, self.results.fired)
+
     def _on_cpu(self, first: int, shots: int, dtype, bit_packed: bool) -> tuple:
         self._cpu._next = first
         return self._cpu.sample(shots, dtype, bit_packed)
@@ -274,4 +319,5 @@ class GpuEventStream:
         _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)
 
     def close(self) -> None:
+        self.results.close()
         self.tiles.close()

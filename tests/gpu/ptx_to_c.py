@@ -92,6 +92,8 @@ def _statement(op: str, args: list, parameters: set) -> str:
             return f"{to} = ({kind}){v[0]} {dict(zip(('and', 'or', 'xor'), '&|^'))[name]} ({kind}){v[1]};"
         if name == "not":
             return f"{to} = ({kind})~({kind}){v[0]};"
+        if name == "popc" and kind in ("b32", "b64"):
+            return f"{to} = (u32)__builtin_popcountll(({kind}){v[0]});"
         if name == "neg":
             return f"{to} = (u{kind[1:]})0 - (u{kind[1:]}){v[0]};"
         if name in ("shl", "shr") and (name == "shl" or kind[0] in "ub"):
@@ -107,17 +109,17 @@ def _statement(op: str, args: list, parameters: set) -> str:
     raise ValueError(f"unknown instruction {op} {args}")
 
 
-def translate(text: str) -> tuple:
-    """The C source of a PTX module, and the bytes of the argument of its kernels, which is the same for all of them."""
+def translate(text: str) -> str:
+    """The C source of a PTX module. The constant <kernel>_bytes has the size of the argument of a kernel."""
     text = re.sub(r"//.*", "", text)
     if not re.search(r"\.version \d+\.\d+\s+\.target sm_\d+\s+\.address_size 64", text):
         raise ValueError("this is not PTX of 64 bits")
-    out, sizes = [_HEAD], set()
+    out = [_HEAD]
     kernels = re.findall(r"\.visible \.entry (\w+)\(\s*\.param \.align 8 \.b8 (\w+)\[(\d+)\]\s*\)\s*\{(.*?)^\}", text, re.S | re.M)
     if len(kernels) != text.count(".entry") or ".func" in text or not kernels:
         raise ValueError("a function has another form than those of sdim")
     for name, parameter, size, body in kernels:
-        sizes.add(int(size))
+        out.append(f"const u64 {name}_bytes = {size};")
         out.append(f"void {name}(const void* args, unsigned long long item) {{")
         for line in body.split("\n"):
             line = line.strip()
@@ -129,8 +131,8 @@ def translate(text: str) -> tuple:
             if own := re.fullmatch(r"\.reg \.(b32|b64) %([a-z]+);", line):
                 out.append(f"  {'u32' if own[1] == 'b32' else 'u64'} {own[2]};")
                 continue
-            if declared := re.fullmatch(r"\.reg \.(pred|b32|b64)\s+%(\w+)<(\d+)>;", line):
-                kind = {"pred": "int", "b32": "u32", "b64": "u64"}[declared[1]]
+            if declared := re.fullmatch(r"\.reg \.(pred|b16|b32|b64)\s+%(\w+)<(\d+)>;", line):
+                kind = {"pred": "int", "b16": "u16", "b32": "u32", "b64": "u64"}[declared[1]]
                 out += [f"  {kind} {declared[2]}{i} = 0; (void){declared[2]}{i};" for i in range(1, int(declared[3]))]
                 continue
             if label := re.fullmatch(r"\$(\w+):", line):
@@ -148,12 +150,9 @@ def translate(text: str) -> tuple:
                 done = _statement(op, rest.split(","), {parameter})
             out.append("  " + (f"if ({'!' if negated else ''}{guard}) " if guard else "") + done)
         out.append("}")
-    if len(sizes) != 1:
-        raise ValueError("the kernels of a module take one kind of argument")
-    out.append(f"const size_t sdim_test_argument_bytes = {sizes.copy().pop()};")
-    return "\n".join(out) + "\n", sizes.pop()
+    return "\n".join(out) + "\n"
 
 
 if __name__ == "__main__":
     with open(sys.argv[1], encoding="ascii") as file:
-        print(translate(file.read())[0], end="")
+        print(translate(file.read()), end="")

@@ -15,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parents[2] / "sdim" / "_gpu_ptx"
-MODULES = ("events",)
+MODULES = ("events", "results")
 FLAGS = ("-std=c++20", "-O3", "--target=nvptx64-nvidia-cuda", "-march=sm_75", "-Xclang", "-target-feature", "-Xclang", "+ptx70",
          "-ffreestanding", "-nostdlib", "-Wall", "-Wextra", "-Werror", "-S", "-o", "-")
 

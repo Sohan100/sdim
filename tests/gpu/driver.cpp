@@ -36,6 +36,7 @@ struct Stream {
     std::vector<std::function<void()>> work;
 };
 std::map<void*, Stream*> streams;
+std::map<void*, u64> argument_bytes;      // of the kernels
 thread_local int pushed = 0;
 std::atomic<bool> ready{false};
 int context;
@@ -89,7 +90,6 @@ void run(Kernel kernel, const std::vector<unsigned char>& args, u64 items) {
 extern "C" {
 
 // The size of the argument of each kernel, which a real driver finds in the PTX.
-extern const size_t sdim_test_argument_bytes;
 
 int cuGetErrorString(int error, const char** text) {
     *text = error == kNoMemory ? "out of memory" : error == kNoContext ? "invalid device context" : "test error";
@@ -120,7 +120,10 @@ int cuModuleGetFunction(void** f, void*, const char* name) {
     dladdr(reinterpret_cast<void*>(&run), &here);
     void* self = dlopen(here.dli_fname, RTLD_NOW | RTLD_NOLOAD);
     *f = self ? dlsym(self, name) : nullptr;
-    return *f ? 0 : kNotFound;
+    const void* bytes = self ? dlsym(self, (std::string(name) + "_bytes").c_str()) : nullptr;
+    if (!*f || !bytes) return kNotFound;
+    argument_bytes[*f] = *static_cast<const u64*>(bytes);
+    return 0;
 }
 int cuMemGetInfo_v2(size_t* free, size_t* total) { NEEDS_CONTEXT("cuMemGetInfo_v2"); return *total = memory(), *free = memory() - used, 0; }
 int cuMemAlloc_v2(u64* at, size_t n) {
@@ -201,7 +204,7 @@ int cuLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, 
     if (!gx || gy != 1 || gz != 1 || !bx || by != 1 || bz != 1 || shared || extra || !streams.count(s)) return kInvalid;
     // The driver copies the arguments before it returns.
     const auto* from = static_cast<const unsigned char*>(parameters[0]);
-    std::vector<unsigned char> args(from, from + sdim_test_argument_bytes);
+    std::vector<unsigned char> args(from, from + argument_bytes.at(f));
     streams[s]->work.push_back([=] { run(reinterpret_cast<Kernel>(f), args, u64{gx} * bx); });
     return 0;
 }

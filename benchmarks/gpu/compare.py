@@ -3,8 +3,8 @@ Compares the bytes of the event sampler on a GPU with those of the CPU, and time
 
     python benchmarks/gpu/compare.py --out result.txt
 
-perlmutter.sh runs this on a node of Perlmutter. The exit status is 1 if a byte differs or a part fails. The times of a run
-with --driver, which puts another library in place of the CUDA driver to test this program, mean nothing.
+perlmutter.sh runs this on a node of Perlmutter. It stops at the first byte that differs, and the exit status is then 1, as
+after any other failure. The times of a run with --driver, which puts another library in place of the CUDA driver to test this program, mean nothing.
 """
 
 import argparse
@@ -15,6 +15,7 @@ import random
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
@@ -28,14 +29,15 @@ from sdim._codes import generated
 from sdim._gpu_events import GpuEventStream
 from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
+from sdim._sparse_events import SparseEventStream
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 SIZES = [10 ** k for k in range(3, 9)]
-CASES = [(q, d) for d in (3, 11, 21, 31, 51) for q in (2, 3, 5, 257)]
+CASES = [(q, d) for qs in ((2, 3), (5, 257)) for d in (3, 11, 21, 31, 51) for q in qs]
 CALL_BYTES = 1 << 32        # the most output of one call, so larger numbers of shots take several calls
 # What the CPU gave on another machine, x86-64 with AVX-512.
 EXPECTED = {"Random models": "c71c7160eb296c9a", "Surface codes": "00e9879094fec09c"}
-LONGEST = 3.0               # seconds: a size that should take longer is left out
+LONGEST = 2.0               # seconds: a size that should take longer is left out
 
 
 class Report:
@@ -71,30 +73,79 @@ def output(q):
     return np.uint8 if q <= 256 else np.uint16 if q <= 65536 else np.uint32, q == 2
 
 
+class Difference(Exception):
+    pass
+
+
+def same(what, first, ours, cpu, tile):
+    """Raises at the first value that differs. `first` is the number of the shot of row 0 in the stream."""
+    if ours.dtype != cpu.dtype or ours.shape != cpu.shape:
+        raise Difference(f"{what}: {ours.dtype} {ours.shape} from the GPU, {cpu.dtype} {cpu.shape} from the CPU")
+    if not np.array_equal(ours, cpu):
+        wrong = np.argwhere(ours != cpu)
+        at = tuple(wrong[0])
+        where = f"tile {(first + at[0]) // tile}, shot {first + at[0]}, value {at[1]}" if tile else f"index {at}"
+        raise Difference(f"{what}: {len(wrong)} of {cpu.size} differ, first at {where}: {ours[at]} from the GPU, {cpu[at]} from the CPU")
+
+
+def compare_results(what, gpu, cpu, shots, drop):
+    """The arrays that the GPU makes of its rows, against NumPy on the rows of the CPU. Both streams move on."""
+    def drawn():
+        first = cpu._next
+        return first, *cpu.sample(shots, np.uint32)
+
+    first, det, obs = drawn()
+    for kind, got, rows in zip(("totals of detectors", "totals of observables"), gpu.totals(shots), (det, obs), strict=True):
+        same(f"{what}, {kind}", first, got, np.count_nonzero(rows, axis=0), 0)
+    first, det, obs = drawn()
+    stays = ~det[:, drop].any(axis=1)
+    kept = np.packbits(obs[stays] != 0, axis=1, bitorder="little") if gpu.tiles.plan.dimension == 2 else obs[stays]
+    same(f"{what}, observables of the shots that stay", first, gpu.observables(shots, drop)[0], kept.astype(gpu.tiles._dtype), 0)
+    first, det, obs = drawn()
+    shot, column = np.nonzero(det)
+    offsets, columns, values = gpu.fired(shots)
+    same(f"{what}, offsets of fired detectors", first, offsets, np.searchsorted(shot, np.arange(shots + 1)), 0)
+    same(f"{what}, fired detectors", first, columns, column.astype(np.uint32), 0)
+    if values is not None:
+        same(f"{what}, values of fired detectors", first, values, det[shot, column].astype(values.dtype), 0)
+    first = cpu._next
+    rows = gpu.on_gpu(shots)
+    same(f"{what}, rows that stay on the GPU", first, rows.to_host(), cpu.packed(shots), gpu.tiles.plan.shots)
+    rows.close()
+
+
+def chosen(dem):
+    """The first eighth of the detectors, for post-selection."""
+    drop = np.zeros(dem.num_detectors, bool)
+    drop[:-(-len(drop) // 8)] = True
+    return drop
+
+
 def compare(say, name, models, seeds, quick):
     """Draws calls that start and end inside tiles, and compares every byte. The digest is that of the CPU's bytes."""
-    digest, calls, size, wrong = hashlib.sha256(), 0, 0, 0
-    for q, dem in models:
+    digest, calls, size = hashlib.sha256(), 0, 0
+    for model, q, dem in models:
         dtype, packed = output(q)
         plan = build_plan(dem)
         tile = plan.shots
         for seed in seeds:
             gpu, cpu = GpuEventStream(dem, seed, plan=plan), EventStream(dem, seed)
+            what, first = f"{model}, q={q}, seed {seed}", 0
             for shots in (5 * tile + 3, 2 * tile, 40 * tile - 7):
-                for a, b in zip(gpu.sample(shots, dtype, packed), cpu.sample(shots, dtype, packed), strict=True):
+                for kind, a, b in zip(("detectors", "observables"), gpu.sample(shots, dtype, packed),
+                                      cpu.sample(shots, dtype, packed), strict=True):
                     digest.update(b.tobytes())
                     size += b.nbytes
-                    if a.dtype != b.dtype or a.shape != b.shape or not np.array_equal(a, b):
-                        wrong += 1
-                        if wrong <= 5:
-                            say(f"  DIFFERENT: q={q}, seed {seed}, {shots} shots, {np.count_nonzero(a != b)} values of {b.size}")
+                    same(f"{what}, {kind}", first, a, b, tile)
+                first += shots
                 calls += 1
+            if seed == seeds[0]:
+                compare_results(what, gpu, cpu, 3 * tile + 5, chosen(dem))
+                calls += 4
             gpu.close()
-    say.failed |= wrong > 0
-    say(f"{name}: {calls} calls, {size / 1e6:.0f} MB, {'EQUAL' if not wrong else f'{wrong} ARRAYS DIFFER'}, sha256 {digest.hexdigest()[:16]}")
+    say(f"{name}: {calls} calls, {size / 1e6:.0f} MB, EQUAL, sha256 {digest.hexdigest()[:16]}")
     if not quick and digest.hexdigest()[:16] != EXPECTED[name]:
-        say.failed = True
-        say(f"  DIFFERENT: the CPU gave {EXPECTED[name]} on another machine")
+        raise Difference(f"the CPU gave the sha256 {EXPECTED[name]} on another machine")
 
 
 def seconds(call):
@@ -133,6 +184,9 @@ def text(t):
     return "-" if t is None else f"{t:.3g}"
 
 
+KINDS = "gpu", "gpu rows", "gpu totals", "gpu obs", "gpu fired"
+
+
 def times(say, q, d, threads):
     dem = surface(q, d)
     plan, (dtype, packed) = build_plan(dem), output(q)
@@ -141,10 +195,10 @@ def times(say, q, d, threads):
 
     # As many bytes as a large call has, compared once.
     shots = max(plan.shots, min(1 << 22, (1 << 28) // row))
-    same = all(np.array_equal(a, b) for a, b in zip(gpu.sample(shots, dtype, packed), cpu.sample(shots, dtype, packed), strict=True))
-    say.failed |= not same
-    say(f"\nq={q} d={d}: {row} bytes a shot, tiles of {plan.shots} shots, {len(plan.blocks)} blocks, "
-        f"{shots} shots compared: {'EQUAL' if same else 'DIFFERENT'}")
+    for kind, a, b in zip(("detectors", "observables"), gpu.sample(shots, dtype, packed), cpu.sample(shots, dtype, packed), strict=True):
+        same(f"surface code d={d}, q={q}, seed 1, {kind}", 0, a, b, plan.shots)
+    drop = chosen(dem)
+    say(f"\nq={q} d={d}: {row} bytes a shot, tiles of {plan.shots} shots, {len(plan.blocks)} blocks, {shots} shots compared: EQUAL")
 
     each = max(1, CALL_BYTES // row)
 
@@ -156,8 +210,10 @@ def times(say, q, d, threads):
         return run
 
     ways = [calls(lambda n, t=t: cpu.sample(n, dtype, packed, threads=t)) for t in threads]
-    ways += [calls(lambda n: gpu.sample(n, dtype, packed)), lambda n: kept(gpu.tiles, n)]
-    say("shots".rjust(10) + "".join(n.rjust(12) for n in [*(f"cpu {t}" for t in threads), "gpu", "gpu, kept"]))
+    sparse = SparseEventStream(dem, 1)
+    ways += [calls(lambda n: sparse.sample_sparse(n, np.uint8 if q <= 256 else np.uint16)), calls(lambda n: gpu.sample(n, dtype, packed)),
+             lambda n: kept(gpu.tiles, n), gpu.totals, lambda n: gpu.observables(n, drop), gpu.fired]
+    say("shots".rjust(10) + "".join(n.rjust(12) for n in [*(f"cpu {t}" for t in threads), "cpu fired", *KINDS]))
     last = [0.0] * len(ways)
     for shots in SIZES:
         # Ten times the shots take at most ten times the time, up to the scatter of a run.
@@ -186,6 +242,36 @@ def pieces(say):
     say(f"Pieces, q=2 d=21, {shots} shots, seconds to arrays / kept on the GPU: " + ", ".join(out))
 
 
+FIRST = """
+import sys, time
+start = time.perf_counter()
+from sdim import _gpu
+from sdim._gpu_events import GpuEventStream
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+if len(sys.argv) > 1:
+    _gpu._LIBRARIES = (sys.argv[1],)
+dem = DetectorErrorModel(2, 3, 1, [ErrorMechanism(0.01, [{i: 1}]) for i in range(4)])
+import sdim._poisson_kernel
+loaded = time.perf_counter()
+gpu = _gpu.device()
+with gpu.current():
+    found = time.perf_counter()
+GpuEventStream(dem, 0).totals(1 << 12)
+print(f"import {loaded - start:.2f} s, driver and context {found - loaded:.2f} s, kernels and one call {time.perf_counter() - found:.2f} s")
+"""
+
+
+def first_calls(say, driver):
+    """What the first call of a new process costs, and what the cache of the driver for compiled kernels saves."""
+    with tempfile.TemporaryDirectory() as cache:
+        for name, more in (("no cache", {"CUDA_CACHE_DISABLE": "1"}), ("a new cache", {"CUDA_CACHE_PATH": cache}),
+                           ("the cache of the run before", {"CUDA_CACHE_PATH": cache})):
+            made = subprocess.run([sys.executable, "-P", "-c", FIRST, *driver], env=os.environ | more, capture_output=True, text=True, timeout=300)
+            if made.returncode:
+                raise RuntimeError(made.stderr)
+            say(f"First call in a new process, {name}: {made.stdout.strip()}")
+
+
 def machine(say, threads):
     names = [line.split(":", 1)[1].strip() for line in open("/proc/cpuinfo") if line.startswith("model name")]
     say(f"sdim {sdim.__version__}, Python {platform.python_version()}, NumPy {np.__version__}")
@@ -202,9 +288,9 @@ def machine(say, threads):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", help="a text file that gets a copy of the output")
-    parser.add_argument("--minutes", type=float, default=20, help="starts no further timing after this long")
+    parser.add_argument("--minutes", type=float, default=12, help="starts no further timing after this long")
     parser.add_argument("--commit", default="unknown", help="what the first line says")
-    parser.add_argument("--quick", action="store_true", help="fewer models, and times for d = 3 only")
+    parser.add_argument("--quick", action="store_true", help="fewer models, and times of the first four codes only")
     parser.add_argument("--driver", type=Path, help="a library in place of libcuda, to test this program")
     options = parser.parse_args()
     start, say = time.monotonic(), Report(options.out)
@@ -226,27 +312,33 @@ def main():
     def part(run, *arguments):
         try:
             run(say, *arguments)
+        except Difference as error:
+            say(f"DIFFERENT: {error}")
+            say("Stopped at the first difference.")
+            raise SystemExit(1) from None
         except Exception:
             say.failed = True
             say(f"FAILED: {run.__name__}{arguments[:2] if run is times else ''}\n{traceback.format_exc()}")
 
-    small = surface(2, 3)
-    first = seconds(lambda: GpuEventStream(small, 0).sample(1 << 12))
-    say(f"First call, with the context and the kernels: {first:.2f} s\n")
+    part(first_calls, _gpu._LIBRARIES[:1] if options.driver else ())
+    say()
 
     quick = options.quick
     qs = (2, 3, 257) if quick else (2, 3, 4, 5, 6, 7, 9, 16, 251, 255, 256, 257, 1009, 65535, 65536, 65537)
-    models = [(q, random_model(q, width, 80, width)) for q in qs for width in (9, 60, 700)]
+    models = [(f"random model of {width} columns", q, random_model(q, width, 80, width)) for q in qs for width in (9, 60, 700)]
     part(compare, "Random models", models, range(2 if quick else 4), quick)
     ds, ps = ((3,), (1e-3,)) if quick else ((3, 5, 9, 15), (1e-4, 1e-3, 1e-2))
-    models = [(q, surface(q, d, p)) for q in (2, 3, 5, 257) for d in ds for p in ps]
+    models = [(f"surface code d={d} p={p}", q, surface(q, d, p)) for q in (2, 3, 5, 257) for d in ds for p in ps]
     part(compare, "Surface codes", models, range(2 if quick else 3), quick)
     if not quick:
         say()
         part(pieces)
     say(f"\nSeconds for all shots, medians. '-' was left out because it would take over {LONGEST:.0f} s."
-        "\nThe gpu column ends with arrays on the host, as the cpu columns do. 'kept' leaves packed rows on the GPU."
-        f"\nOne call writes at most {CALL_BYTES >> 30} GiB, and more shots take several calls.")
+        "\ncpu N: arrays from N threads. gpu: the same arrays from the GPU, on the host. cpu fired, gpu fired: lists of the"
+        "\ndetectors that are not zero, on the host, with all threads for the CPU. gpu rows: packed rows that stay on the GPU."
+        "\ngpu totals: how often each column is not zero. gpu obs: the observables of the shots in which the first eighth of"
+        "\nthe detectors is zero."
+        f"\nOne call for arrays writes at most {CALL_BYTES >> 30} GiB, and more shots take several calls.")
     skipped = []
     for q, d in CASES[:4] if quick else CASES:
         if time.monotonic() - start > 60 * options.minutes:

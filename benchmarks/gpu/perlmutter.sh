@@ -1,18 +1,19 @@
 #!/bin/bash
 # Compares sdim on a GPU of Perlmutter with sdim on the CPU, byte for byte, and times both. On a login node, from anywhere:
 #
-#     bash benchmarks/gpu/perlmutter.sh ACCOUNT [QOS]
+#     bash benchmarks/gpu/perlmutter.sh ACCOUNT [QOS [MINUTES]]
 #
-# ACCOUNT is the project that pays for up to 30 minutes of one GPU node, and QOS is interactive by default. The script builds
-# the commit that is checked out in an environment of its own, waits for the node, and leaves one text file whose path it
-# prints at the end. A second run of the same commit uses the same build. SDIM_GPU_DIR is the directory for the build and the
+# ACCOUNT is the project that pays for one GPU node. QOS is interactive by default, and debug works too. The program starts no
+# timing after MINUTES, 12 by default, and the node is asked for 10 minutes more than that. The script builds the commit that
+# is checked out in an environment of its own, waits for the node, and leaves one text file whose path it prints at the end. A second run of the same commit uses the same build. SDIM_GPU_DIR is the directory for the build and the
 # results, $SCRATCH/sdim-gpu by default.
 set -euo pipefail
 
 fail() { echo "perlmutter.sh: $*" >&2; exit 1; }
 
-[ $# -ge 1 ] && [ $# -le 2 ] && [ "${1#-}" = "$1" ] || fail "usage: bash $0 ACCOUNT [QOS]"
-account=$1 qos=${2:-interactive}
+[ $# -ge 1 ] && [ $# -le 3 ] && [ "${1#-}" = "$1" ] || fail "usage: bash $0 ACCOUNT [QOS [MINUTES]]"
+account=$1 qos=${2:-interactive} minutes=${3:-12}
+[[ "$minutes" =~ ^[1-9][0-9]{0,2}$ ]] || fail "MINUTES is a whole number"
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 commit=$(git -C "$repo" rev-parse --short=12 HEAD) || fail "$repo is not a git checkout"
 [ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] || fail "commit or undo the changes in $repo first"
@@ -56,11 +57,11 @@ fi
 unset PYTHONPATH PYTHONHOME
 result=$base/result-$commit-$(date -u +%Y%m%d-%H%M%S).txt
 echo "Waiting for a GPU node."
-# The program starts no timing after 20 minutes, so it ends by itself before Slurm ends it. The file holds every finished part.
+# The file holds every finished part, also if Slurm ends the job.
 status=0
-salloc --account "$account" --qos "$qos" --constraint gpu --nodes 1 --gpus 4 --time 00:30:00 \
+salloc --account "$account" --qos "$qos" --constraint gpu --nodes 1 --gpus 4 --time "$((minutes + 10))" \
     srun --nodes 1 --ntasks 1 --cpus-per-task 128 --cpu-bind none --gpus 4 \
-    "$build/env/bin/python" -P "$build/source/benchmarks/gpu/compare.py" --commit "$commit" --out "$result" || status=$?
+    "$build/env/bin/python" -P "$build/source/benchmarks/gpu/compare.py" --commit "$commit" --minutes "$minutes" --out "$result" || status=$?
 [ -s "$result" ] || fail "no result. Slurm's message is above."
 echo
 echo "The result is in $result"
