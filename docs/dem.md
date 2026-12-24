@@ -233,7 +233,7 @@ assert (outcomes[:, 0] == outcomes[:, 1]).all()
 
 ## Observables with a number and Pauli products
 
-This form is internal and off for now (`sdim.gatedata._OBSERVABLE_PARTS`), so its names can still change. A `LOGICAL_OBSERVABLE` can have an `index`, and lines with the same index add up over the whole circuit, also when circuits are joined or repeated. Lines without an index follow after the largest index, in their order. A line with an index can also read a Pauli product at its place in the circuit, without measuring it.
+This form is internal and off for now, so its names can still change. A `LOGICAL_OBSERVABLE` can have an `index`, and lines with the same index add up over the whole circuit, also when circuits are joined or repeated. Lines without an index follow after the largest index, in their order. A line with an index can also read a Pauli product at its place in the circuit, without measuring it.
 
 A product $\prod_j X_j^{a_j} Z_j^{b_j}$ has the eigenvalues $\omega^s$. An error $\prod_j X_j^{x_j} Z_j^{z_j}$ moves $s$ by $\sum_j (b_j x_j - a_j z_j)$ mod $q$, and the line adds this shift. The signs match the records as follows.
 
