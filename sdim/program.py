@@ -17,7 +17,7 @@ from .tableau.tableau_gates import (
 )
 from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, _MEASUREMENT_RESULT_CODE
 from .pauli_channel import pauli_table_sampler
-from .tableau._draws import chosen_outcomes, private_draws, with_private_draws
+from .tableau._draws import chosen_outcomes, with_private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
@@ -6020,8 +6020,7 @@ class Program:
                 if events is None:
                     self._simulate_tableau(tableau_options)
                 elif self._pending_reference is not None or options.verbose or options.show_gate:
-                    with private_draws(random.Random(events[1].seed)):
-                        self._simulate_tableau(tableau_options)
+                    with_private_draws(random.Random(events[1].seed), lambda: self._simulate_tableau(tableau_options))
             finally:
                 self._tableau_noise_enabled = True
             

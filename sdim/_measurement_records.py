@@ -301,14 +301,13 @@ def _shot_constants(circuits: list, initial, q: int, relations: tuple) -> np.nda
 def _shot(circuits: list, initial) -> tuple:
     """The outcomes of one shot without noise in the order of the circuits, and whether each was deterministic."""
     from .program import Program, SimulationOptions
-    from .tableau._draws import private_draws
+    from .tableau._draws import with_private_draws
 
     helper = Program(circuits[0], None if initial is None else copy.deepcopy(initial))
     for circuit in circuits[1:]:
         helper.append_circuit(circuit)
     helper._tableau_noise_enabled = False
-    with private_draws(random.Random(0)):
-        records = helper._simulate_tableau(SimulationOptions(shots=1), records=True)
+    records = with_private_draws(random.Random(0), lambda: helper._simulate_tableau(SimulationOptions(shots=1), records=True))
     if records is not None:
         return records.values % helper._tableau_size()[1], records.deterministic
     rounds = [iter(own) for own in helper._measurement_results]

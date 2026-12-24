@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import sdim
-from sdim import Circuit, Program, _backend, _streams, circuit as circuit_module, program as program_module
+from sdim import Circuit, Program, _backend, _frame_forward, _streams, circuit as circuit_module, program as program_module
 from sdim.tableau import _draws
 
 SDIM = str(pathlib.Path(sdim.__file__).parent) + os.sep
@@ -273,3 +273,23 @@ def test_what_cannot_be_copied_and_changes_after_an_exception(change, start, mon
     if change != "a gate that no shot takes":
         call(program)
         assert len(program.measurement_results) == 3
+
+
+def test_sdim_sets_the_private_generator_with_the_function():
+    # `with private_draws(...)` can leave it set after a Ctrl+C, see with_private_draws.
+    for path in pathlib.Path(SDIM).rglob("*.py"):
+        assert "with private_draws(" not in path.read_text(encoding="utf-8"), path
+
+
+def test_a_handler_that_adds_a_detector_while_the_plan_is_made(monkeypatch):
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    made, program = _frame_forward.plan_of, Program(_circuit(2, False))
+
+    def interrupted(circuits, *args, **kwargs):
+        plan = made(circuits, *args, **kwargs)
+        monkeypatch.setattr(_frame_forward, "plan_of", made)
+        circuits[0].add_gate("DETECTOR", expr="rec[-2]")
+        return plan
+    monkeypatch.setattr(_frame_forward, "plan_of", interrupted)
+    program.sample_detectors(300)
+    assert _frame_forward.plan_of is made and program.sample_detectors(300)[0].shape == (300, 2)
