@@ -10,7 +10,9 @@ OBSERVABLE_INCLUDE index, and all lines of an ELSE_CORRELATED_ERROR chain, becom
 need one tag. QUBIT_COORDS and SHIFT_COORDS are no instructions of an sdim circuit, and their tags are lost.
 
 `TaggedModel` is an error model whose mechanisms keep the tag of the noise they come from. Mechanisms with
-different tags are never merged. A model from `DetectorErrorModel.from_circuit` merges as always and has no tags.
+different tags are never merged. It also holds the tags of detectors and observables. It reads and writes
+its own text, and at q = 2 Stim's (`from_stim`, `to_stim`). A model from `DetectorErrorModel.from_circuit`
+merges as always and has no tags.
 """
 from __future__ import annotations
 
@@ -64,17 +66,32 @@ class TaggedModel(NamedTuple):
     """
     An error model with tags: {tag or None: DetectorErrorModel}, in the order of the circuit. The models have
     the same detectors and observables, and the error model of the circuit is all of their mechanisms together.
+    detector_tags and observable_tags are {index: tag}, or None for none.
     """
     parts: dict
+    detector_tags: dict | None = None
+    observable_tags: dict | None = None
 
     @classmethod
     def from_circuit(cls, circuit, merge: bool = True) -> TaggedModel:
         """As `DetectorErrorModel.from_circuit`, merging mechanisms of one tag only."""
+        from .circuit import operations_of
         from .dem import DetectorErrorModel
 
         whole = DetectorErrorModel.from_circuit(circuit, merge=False)
         # A source names its gate by its place among the instructions without I.
-        gates = [op for op in circuit.operations if op.gate_id]
+        gates = [op for op in operations_of(circuit) if op.gate_id]
+        detector_tags, observable_tags, detectors, observables = {}, {}, 0, 0
+        for op in gates:
+            params = op.params or {}
+            if op.name == "DETECTOR":
+                if params.get("tag"):
+                    detector_tags[detectors] = params["tag"]
+                detectors += 1
+            elif op.name == "LOGICAL_OBSERVABLE":
+                if params.get("tag"):
+                    observable_tags[params.get("index", observables)] = params["tag"]
+                observables += 1
         groups = {}
         for mechanism in whole.mechanisms:
             place = int(re.search(r"@(\d+):", mechanism.source)[1])
@@ -83,15 +100,77 @@ class TaggedModel(NamedTuple):
         if merge:
             for part in parts.values():
                 part.merge_lines()
-        return cls(parts)
+        return cls(parts, detector_tags or None, observable_tags or None)
+
+    @classmethod
+    def from_stim(cls, text: str) -> TaggedModel:
+        """
+        Reads Stim's .dem text, tags included. repeat and shift_detectors are unrolled, ^ is ignored and
+        coordinates are dropped. Mechanisms are not merged.
+
+        Raises:
+            ValueError: If the text is not an error model, or has an error with a probability above 1/2,
+                which needs a constant flip that a model does not hold.
+        """
+        from ._dem_files import read_model
+
+        read = read_model(text)
+        if read.model.dimension != 2 or read.invert.any():
+            raise ValueError("from_stim takes Stim's text with every error probability at most 1/2.")
+        groups = {}
+        for tag, mechanism in zip(read.tags, read.model.mechanisms, strict=True):
+            groups.setdefault(tag or None, []).append(mechanism)
+        return cls({tag: _part(read.model, m) for tag, m in (groups or {None: []}).items()},
+                   read.detector_tags or None, read.observable_tags or None)
+
+    def to_stim(self) -> str:
+        """
+        Stim's .dem text at q = 2, tags included. Every mechanism becomes its independent lines. Detectors
+        and observables that have a tag or no error get a line of their own.
+
+        Raises:
+            ValueError: If q is not 2.
+        """
+        first = next(iter(self.parts.values()))
+        if first.dimension != 2:
+            raise ValueError(f"Stim's text holds qubits, and this model has q = {first.dimension}. Use str(model).")
+        nd, lines, used = first.num_detectors, [], set()
+        for tag, part in self.parts.items():
+            for mechanism in part.to_lines().mechanisms:
+                targets = sorted(t for t, v in mechanism.generators[0].items() if v % 2)
+                used.update(targets)
+                names = "".join(f" D{t}" if t < nd else f" L{t - nd}" for t in targets)
+                lines.append(f"error{_bracket(tag)}({mechanism.probability / 2!r}){names}")
+        for word, letter, count, offset, tags in (
+                ("detector", "D", nd, 0, self.detector_tags or {}),
+                ("logical_observable", "L", first.num_observables, nd, self.observable_tags or {})):
+            lines += [f"{word}{_bracket(tags.get(i))} {letter}{i}" for i in range(count)
+                      if i in tags or i + offset not in used]
+        return "".join(line + "\n" for line in lines)
 
     def without_tags(self):
         """One `DetectorErrorModel` with all mechanisms, not merged across tags."""
         first = next(iter(self.parts.values()))
         return _part(first, [m for part in self.parts.values() for m in part.mechanisms])
 
+    def _label_lines(self, lines: list):
+        """Puts the tags of detectors and observables in front of their label lines, adding the lines missing."""
+        missing = []
+        for word, letter, tags in (("DETECTOR", "D", self.detector_tags or {}),
+                                   ("LOGICAL_OBSERVABLE", "L", self.observable_tags or {})):
+            at = {line.split()[1]: i for i, line in enumerate(lines) if line.startswith(word + " ")}
+            for index, tag in sorted(tags.items()):
+                i = at.get(f"{letter}{index}")
+                if i is None:
+                    missing.append(f'TAG {json.dumps(tag)} {word} {letter}{index} ""')
+                else:
+                    lines[i] = f"TAG {json.dumps(tag)} {lines[i]}"
+        # Before the tables and the errors.
+        end = next((i for i, line in enumerate(lines) if line.startswith(("TABLE", "ERROR"))), len(lines))
+        lines[end:end] = missing
+
     def __str__(self) -> str:
-        """The text of `without_tags`, with `TAG "a"` in front of the ERROR lines of tag a."""
+        """The text of `without_tags`, with `TAG "a"` in front of the lines of tag a."""
         text = str(self.without_tags())
         tags = [tag for tag, part in self.parts.items() for _ in part.mechanisms]
         lines, at = text.split("\n"), 0
@@ -100,6 +179,7 @@ class TaggedModel(NamedTuple):
                 if tags[at] is not None:
                     lines[i] = f"TAG {json.dumps(tags[at])} {line}"
                 at += 1
+        self._label_lines(lines)
         return "\n".join(lines)
 
     @classmethod
@@ -110,15 +190,20 @@ class TaggedModel(NamedTuple):
 
         from .dem import DetectorErrorModel
 
-        tags, lines = [], []
+        tags, lines, label_tags = [], [], {"DETECTOR": {}, "LOGICAL_OBSERVABLE": {}}
         with open(path, encoding="utf-8") as file:
             for line in file.read().split("\n"):
                 tag = None
                 if line.startswith("TAG "):
                     tag, end = json.JSONDecoder().raw_decode(line, 4)
                     line = line[end:].lstrip()
-                    if type(tag) is not str or not line.startswith("ERROR"):
-                        raise ValueError(f"expected TAG \"...\" ERROR..., got {line!r}")
+                    words = line.split()
+                    if type(tag) is not str or not (line.startswith("ERROR") or words and words[0] in label_tags
+                                                    and len(words) > 1 and words[1][1:].isdigit()):
+                        raise ValueError(f"expected TAG \"...\" and an ERROR, DETECTOR or LOGICAL_OBSERVABLE line, "
+                                         f"got {line!r}")
+                    if words[0] in label_tags:
+                        label_tags[words[0]][int(words[1][1:])] = tag
                 if line.startswith("ERROR"):
                     tags.append(tag)
                 lines.append(line)
@@ -130,7 +215,12 @@ class TaggedModel(NamedTuple):
         groups = {}
         for tag, mechanism in zip(tags, whole.mechanisms, strict=True):
             groups.setdefault(tag, []).append(mechanism)
-        return cls({tag: _part(whole, mechanisms) for tag, mechanisms in (groups or {None: []}).items()})
+        return cls({tag: _part(whole, mechanisms) for tag, mechanisms in (groups or {None: []}).items()},
+                   label_tags["DETECTOR"] or None, label_tags["LOGICAL_OBSERVABLE"] or None)
+
+
+def _bracket(tag) -> str:
+    return "" if not tag else f"[{escaped(tag)}]"
 
 
 def _part(whole, mechanisms: list):

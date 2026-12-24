@@ -298,8 +298,16 @@ def _analyze(args) -> None:
     if args.format == "xdem" and int(circuit.dimension) != 2:
         raise _Exit(_USAGE, f"--format xdem writes xtim's files, which hold qubit circuits (q = 2); this circuit "
                             f"has q = {circuit.dimension}. Use --format dem or qxdem")
+    if args.keep_tags and (args.format != "dem" or args.erasure or args.clifford_cutoff != 2 or _has_magic(circuit)):
+        raise _Exit(_USAGE, "--keep_tags writes the plain error model of a circuit without T gates, with "
+                            "--format dem and neither --erasure nor --clifford-cutoff")
     try:
-        if args.format == "qxdem":
+        if args.keep_tags:
+            from ._tags import TaggedModel
+
+            model = TaggedModel.from_circuit(circuit)
+            text = model.to_stim() if int(circuit.dimension) == 2 else str(model)
+        elif args.format == "qxdem":
             if _has_magic(circuit):
                 from .magic import to_dem
 
@@ -380,6 +388,9 @@ def main(argv=None) -> int:
     ap.add_argument("--format", choices=("dem", "xdem", "qxdem"), default="dem",
                     help="dem (default): xtim's DEM text; xdem: xtim's extended file (q = 2); "
                          "qxdem: sdim's exact extended model")
+    ap.add_argument("--keep_tags", action="store_true",
+                    help="keep the tags of the circuit, not merging errors of different tags: Stim's DEM text at "
+                         "q = 2, sdim's at q > 2")
     from ._cli_shots import add_verbs
 
     verbs = add_verbs(sub, common, _seed, "the qudit dimension, a prime (default: the file's, else 2)")
