@@ -4658,6 +4658,8 @@ class _FrameCache:
         # Per circuit, the store_params_snapshot of an open store whose params it lists, which are not
         # in params (see snapshot_and_kind), else None; () where there is none.
         self.store_params = ()
+        # Whether the extension was there.  A cache made in a moment without it is slower, so matches then says no.
+        self.native = _backend._native() is not None
         # The params that are dicts of plain values (compared with ==), and the others.  all_plain,
         # where given, is _all_plain(params), from snapshot_and_kind.
         if all_plain is None:
@@ -4809,6 +4811,8 @@ class _FrameCache:
 
     def matches(self, program) -> bool:
         """Whether nothing the cached build read has changed since (see the class docstring)."""
+        if not self.native and _backend._native() is not None:
+            return False
         if program._tableau_size() != self.size or not self.same_circuits(program.circuits):
             return False
         initial = program.__dict__.get("initial_tableau")
