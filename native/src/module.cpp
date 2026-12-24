@@ -1127,6 +1127,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_text_write(m);
     sdim_native::bind_periods(m);
     sdim_native::bind_text_read(m);
+    sdim_native::bind_dem_text_read(m);
     sdim_native::bind_stim_read(m);
     sdim_native::bind_frame_kernel(m);
     sdim_native::bind_fault_count(m);
