@@ -59,8 +59,7 @@ def shift(circuit, qudits, power: int) -> None:
 
 def one_qudit_loop(q: int, rounds: int, power: int, quiet: bool = True):
     """
-    `rounds` rounds of a quiet flip, a measurement, a reset and a detector, then one sure shift in the last round. The model
-    goes without the quiet flips, since 2^24 mechanisms take more than 15 GB to build.
+    `rounds` rounds of a quiet flip, a measurement, a reset and a detector, then one sure shift in the last round.
     """
     from sdim import Circuit
     c = Circuit(1, q)
@@ -91,7 +90,7 @@ def last_detector_frames(q, rounds):
     assert np.count_nonzero(det[:, :-1]) <= 3, np.count_nonzero(det[:, :-1])
 
 
-@check((2, 1 << 20), (2, (1 << 24) + 1000), (3, (1 << 24) + 1000), (BIG, (1 << 24) + 1000))
+@check((2, 1 << 20), (3, 1 << 21), (BIG, 1 << 21))
 def last_detector_model(q, rounds):
     from sdim.dem import DetectorErrorModel
     power = 1 if q == 2 else q - 2
@@ -102,6 +101,35 @@ def last_detector_model(q, rounds):
         same(det[:, -1].astype(np.int64), [power] * 3, "last detector")
         same(obs[:, 0].astype(np.int64), [power] * 3, "observable")
         assert np.count_nonzero(det[:, :-1]) <= 3
+
+
+@check(*((q, n) for q in (2, 3, BIG) for n in (1 << 18, (1 << 24) + 1000, 500_000_000)))
+def wide_model(q, n):
+    """A model with few mechanisms on n detectors: which detectors fire together, how often and by how much."""
+    from sdim.dem import DetectorErrorModel, ErrorMechanism
+    places = [0, 77, (1 << 24) - 1, 1 << 24, n // 2, n - 2, n - 1]
+    pairs = [(places[k], places[-1 - k]) for k in range(3)]
+    half = 0.5
+    model = DetectorErrorModel(q, n, 1, [ErrorMechanism(half, [{a: 1, b: q - 1, n: 1}]) for a, b in pairs])
+    shots = 4000
+    rows = model.compile_sampler(3, dtype="auto").sample_sparse(shots)
+    rows, observables = rows
+    where, value = np.asarray(rows.detector_index).astype(np.int64), np.asarray(rows.value).astype(np.int64)
+    shot = np.repeat(np.arange(shots), np.diff(rows.offsets))
+    assert set(np.unique(where).tolist()) == {x for pair in pairs for x in pair}, np.unique(where)
+    total = np.zeros(shots, object)
+    for a, b in pairs:
+        same(shot[where == a], shot[where == b], f"shots of {a} and {b}")
+        same((value[where == a] + value[where == b]) % q, np.zeros((where == a).sum()), "values")
+        rate = (where == a).mean() * len(where) / shots
+        want = half * (1 - 1 / q)
+        assert abs(rate - want) < 6 * (want / shots) ** 0.5, (rate, want)
+        np.add.at(total, shot[where == a], value[where == a])
+    same(observables[:, 0].astype(np.int64), (total % q).astype(np.int64), "observable")
+    if n < 1 << 25:
+        det, _ = model.compile_sampler(3, dtype="auto").sample(20)
+        at = np.unique(np.nonzero(det)[1])
+        assert set(at.tolist()) <= {x for pair in pairs for x in pair} and len(at) == 6, at
 
 
 def pattern(q: int, width: int):
@@ -121,25 +149,24 @@ def pattern(q: int, width: int):
     return c, want
 
 
-@check((2, 1 << 13, (1 << 20) + 77, True), (2, 1 << 16, 70_000, False), (3, 1 << 16, 70_000, False), (BIG, 1 << 14, 80_000, False))
-def many_entries(q, width, shots, packed):
+@check(*((name, *case) for name in ("frames", "records", "model") for case in (
+    (2, 1 << 13, (1 << 20) + 77, True), (2, 1 << 16, 70_000, False), (3, 1 << 16, 70_000, False), (BIG, 1 << 14, 80_000, False))))
+def many_entries(name, q, width, shots, packed):
     """Outputs with more than 2^32 entries, from the frames and from the model."""
     from sdim import Program
     from sdim.dem import DetectorErrorModel
     circuit, want = pattern(q, width)
     row = np.packbits(want.astype(np.uint8), bitorder="little") if packed else want
-    for name in ("frames", "records", "model"):
-        seed()
-        if name == "frames":
-            out = Program(circuit).sample_detectors(shots, dtype="auto", bit_packed=packed)[0]
-        elif name == "records":
-            out = Program(circuit).sample_measurements(shots, dtype="auto", bit_packed=packed)
-        else:
-            out = DetectorErrorModel.from_circuit(circuit).compile_sampler(3, dtype="auto").sample(shots, bit_packed=packed)[0]
-        wrong = sum(int(np.count_nonzero(out[a:a + 4096] != row)) for a in range(0, shots, 4096))
-        # The quiet gates fire about once in 1e12, so a few entries can differ and no more.
-        assert out.shape[0] == shots and wrong <= 3, f"{name}: {wrong} wrong entries"
-        del out
+    seed()
+    if name == "frames":
+        out = Program(circuit).sample_detectors(shots, dtype="auto", bit_packed=packed)[0]
+    elif name == "records":
+        out = Program(circuit).sample_measurements(shots, dtype="auto", bit_packed=packed)
+    else:
+        out = DetectorErrorModel.from_circuit(circuit).compile_sampler(3, dtype="auto").sample(shots, bit_packed=packed)[0]
+    wrong = sum(int(np.count_nonzero(out[a:a + 4096] != row)) for a in range(0, shots, 4096))
+    # The quiet gates fire about once in 1e12, so a few entries can differ and no more.
+    assert out.shape[0] == shots and wrong <= 3, f"{name}: {wrong} wrong entries"
 
 
 @check((2, (1 << 31) + 5), (2, (1 << 32) + 5), (3, (1 << 32) + 5))
@@ -328,6 +355,27 @@ def rates_along_the_loop(q, d, rounds):
         rate = np.count_nonzero(part) / part.size
         # Events come in pairs, which doubles the variance at most four times.
         assert abs(rate - mean) < 6 * (4 * mean / part.size + 4 * mean / short[:, 20 * w:40 * w].size) ** 0.5, (k, rate, mean)
+
+
+@check((2, 41), (3, 31), (BIG, 21))
+def decoded_in_parts(q, d):
+    """Predictions of a batch against the same shots alone and on four threads, and through the text of the model."""
+    import tempfile
+    from pathlib import Path
+    from sdim.dem import DetectorErrorModel
+    sys.path.insert(0, os.environ.get("SHEPHERD") or str(Path(__file__).resolve().parents[2] / "shepherd" / "src"))
+    from shepherd.decoder import Decoder
+    model = DetectorErrorModel.from_circuit(memory(q, d, d, p=0.001))
+    with tempfile.TemporaryDirectory() as to:
+        model.write_to_file(to + "/m")
+        again = DetectorErrorModel.read_from_file(to + "/m")
+    det = model.compile_sampler(3, dtype="auto").sample(200)[0]
+    same(det, again.compile_sampler(3, dtype="auto").sample(200)[0], "model read from its text")
+    for name in ("union_find", "pymatching"):
+        decoder = Decoder.create(name).compile_decoder_for_dem(model)
+        batch = decoder.decode_shots(det)
+        same(batch, np.concatenate([decoder.decode_shots(det[k:k + 1]) for k in range(len(det))]), name)
+        same(batch, decoder._decode_shots_threads(det, 4), name + " on four threads")
 
 
 def main() -> int:
