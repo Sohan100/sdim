@@ -398,6 +398,9 @@ def read_circuit(filename):
         return _read_circuit(filename)
 
 
+_ADD_GATE = Circuit.add_gate
+
+
 def _read_circuit(filename) -> Circuit:
     """read_circuit, with the collector paused."""
     path = filename
@@ -476,14 +479,30 @@ def _read_native(native, text: str, filename) -> Circuit:
     def other(line):
         return _read_gate_line(line, filename, prob_dist_cache) if _is_gate_line(line) else None
 
-    scan = native.ChpScan(text, skip, declared_qudits > 0, params_of, other)
-    circuit = Circuit(max(scan.qudits, _num_qudits(scan.others, declared_qudits)), dimension)
-    if circuit_module._append_known is circuit_module._first_append_known:
-        # The first append sets up the store's C++ side.
-        circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
-    adder = _GateAdder(circuit, filename)
-    scan.append(circuit, adder.is_measurement, adder.add)
-    return circuit
+    def in_full() -> Circuit:
+        scan = native.ChpScan(text, skip, declared_qudits > 0, params_of, other)
+        circuit = Circuit(max(scan.qudits, _num_qudits(scan.others, declared_qudits)), dimension)
+        if circuit_module._append_known is circuit_module._first_append_known:
+            # The first append sets up the store's C++ side.
+            circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
+        adder = _GateAdder(circuit, filename)
+        scan.append(circuit, adder.is_measurement, adder.add)
+        return circuit
+
+    def store_in_full() -> _OperationStore:
+        with _gc_paused():
+            return in_full().__dict__["operations"]
+
+    if Circuit.add_gate is _ADD_GATE and circuit_module._make_instructions is circuit_module._new_instructions:
+        from ._circuit_core import core_of_chp
+
+        found = core_of_chp(text, skip, declared_qudits, dimension, lambda line: _read_gate_line(line, filename, prob_dist_cache))
+        if found is not None:
+            # The engines run the object. The arrays for all other code are read when it asks for them.
+            circuit = Circuit(found[0].num_qudits, dimension)
+            circuit.__dict__["operations"] = _OperationStore.of_text(store_in_full, found)
+            return circuit
+    return in_full()
 
 
 def _no_hash_line(filename) -> ValueError:

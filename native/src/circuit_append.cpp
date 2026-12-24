@@ -1174,6 +1174,7 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
     PyObject* operations = PyDict_GetItemWithError(fields, s_operations);
     if (operations == nullptr || (PyObject*)Py_TYPE(operations) != store_type) return PyErr_Occurred() ? -1 : 0;
     if (store_slot(operations, store_slots.closed) != Py_False) return 0;
+    if (store_slot(operations, store_slots.rows) == nullptr) return 0;      // it has only its text yet
     PyObject* gate_data = PyDict_GetItemWithError(fields, s_gate_data);
     if (gate_data == nullptr || (PyObject*)Py_TYPE(gate_data) != gate_data_type) return PyErr_Occurred() ? -1 : 0;
     PyObject* make = PyDict_GetItemWithError(circuit_globals, s_make_instructions);

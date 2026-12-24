@@ -796,9 +796,44 @@ class _OperationStore:
     """
     __slots__ = ("version", "layout", "behind", "nodes", "starts", "covered", "leaves", "joined", "short", "_checked", "_exposed",
                  "rows", "qudits", "targets", "heads", "params", "odd", "pending", "terms", "term_ends", "folded", "open_loops", "item_size",
-                 "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads", "_head_table")
+                 "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads", "_head_table",
+                 "unread", "kept_core")
+
+    @classmethod
+    def of_text(cls, read, core):
+        """
+        A store for a circuit that has only been read as an object for the engines, `core` (see _circuit_core.held_core).
+        The first use of an array, from Python or C++, calls read(), which reads the text again and gives a store
+        that this one takes over.  Until then the slots that are not set here are empty.
+        """
+        store = cls.__new__(cls)
+        store.version = store.layout = store.readers = store.taken = 0
+        store.lock, store.closed, store.made, store.kept_core = RLock(), False, None, None
+        store.unread = read, core
+        return store
+
+    def __getattr__(self, name):
+        # Only for a slot that is empty.
+        if name not in _READ_SLOTS or self.unread is None:
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        self._read_in()
+        return getattr(self, name)
+
+    def _read_in(self) -> None:
+        """Fills the slots of a store from of_text, all or, after an error, none."""
+        with self.lock:
+            unread = self.unread
+            if unread is None:
+                return
+            made = unread[0]()
+            # What only the text gave the object can't be changed. A table can, by whoever reads the gates from now on.
+            core = None if unread[1][1] else (self.version, len(made.rows), unread[1])
+            # A signal handler may have come first. This line calls nothing (see the rule above).
+            if self.unread is unread:
+                self.behind, self.nodes, self.starts, self.covered, self.leaves, self.joined, self.short, self._checked, self._exposed, self.qudits, self.targets, self.heads, self.params, self.odd, self.pending, self.terms, self.term_ends, self.folded, self.open_loops, self.item_size, self._cache, self._bare, self._derived, self._known_heads, self._head_table, self.kept_core, self.rows, self.unread = None, made.nodes, made.starts, made.covered, made.leaves, made.joined, made.short, made._checked, made._exposed, made.qudits, made.targets, made.heads, made.params, made.odd, made.pending, made.terms, made.term_ends, made.folded, made.open_loops, made.item_size, made._cache, made._bare, made._derived, made._known_heads, made._head_table, core, made.rows, None      # noqa: E701, E702
 
     def __init__(self, blocks=()):
+        self.unread = self.kept_core = None
         self.version = self.layout = 0
         self.behind = None          # for _tail
         self.rows = bytearray()
@@ -2346,6 +2381,10 @@ class _OperationStore:
         return "\n".join(lines)
 
 
+# What a store of a text does not have before it is read.
+_READ_SLOTS = frozenset(_OperationStore.__slots__) - {"version", "layout", "readers", "taken", "lock", "closed", "made", "kept_core", "unread"}
+
+
 def _block_instructions(blocks) -> list:
     """The CircuitInstructions of calls, given as _Calls or as the tuples of a store's `blocks`, in order."""
     native = _NATIVE_STORE[0]
@@ -2376,7 +2415,7 @@ def operations_of(circuit):
     when another circuit has handed out instructions that this one shares.
     """
     operations = circuit.__dict__.get("operations")
-    if type(operations) is _OperationStore and operations.nodes and operations.exposed():
+    if type(operations) is _OperationStore and operations.unread is None and operations.nodes and operations.exposed():
         return circuit.operations
     return operations
 

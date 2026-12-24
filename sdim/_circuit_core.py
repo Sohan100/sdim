@@ -531,6 +531,9 @@ def _engine_kind(gate: int, params: dict, q: int, objects: list):
     return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
 
 
+_ENGINE_PARAMS = {"prob", "noise_channel", "pauli_probs", "prob_dist", "a", "scalar", "expr"}
+
+
 def core_of_chp(text: str, skip: int, declared: int, dimension: int, read_line):
     """
     (core, objects) of the text of a .chp file behind its first `skip` lines, as core_of_store gives them. `declared` is the
@@ -552,6 +555,8 @@ def core_of_chp(text: str, skip: int, declared: int, dimension: int, read_line):
             return None
         op, count = operations[0], len(qudits)
         params = op.params or {}
+        if not params.keys() <= _ENGINE_PARAMS:
+            return None         # a tag, say, which a switch allows
         if (op.qudit_index, op.target_index) != ((None, None), (0, None), (0, 1))[count]:
             return None
         if op.gate_id in (17, 18, 22):
@@ -582,12 +587,41 @@ def core_of_store(store, num_qudits: int, dimension: int):
         return _engine_kind(gate, _Kinds.params(head, value), dimension, objects)
 
     try:
-        with store:
-            store._packed()
-            core = native._CircuitCore.from_store(store.folded_store(), num_qudits, dimension, kind_of)
+        core = native._CircuitCore.from_store(store.folded_store(), num_qudits, dimension, kind_of)
     except (KeyError, TypeError, ValueError):
         return None
     return None if core is None else (core, objects)
+
+
+def held_core(circuit):
+    """
+    (core, objects) of core_of_store or core_of_chp for a circuit as it is now, or None. The store keeps it until it changes, and
+    a circuit that has only been read from a text has it already.
+    """
+    n, q = circuit.num_qudits, circuit.dimension
+    while True:
+        store = _circuit.operations_of(circuit)
+        if type(store) is not _circuit._OperationStore or store.closed:
+            return None
+        unread = store.unread
+        if unread is not None:
+            core = unread[1][0]
+            if core.num_qudits == n and core.dimension == q:
+                return unread[1]
+            store._read_in()
+        kept = store.kept_core
+        if kept is not None and kept[:2] == (store.version, len(store.rows)) and not store.pending:
+            found = kept[2]
+            if found is None or found[0].num_qudits == n and found[0].dimension == q:
+                return found
+        seen = store.version, len(store.rows)
+        if store.pending:
+            store._pack()
+            continue
+        found = core_of_store(store, n, q)
+        if seen == (store.version, len(store.rows)) and not store.pending:
+            store.kept_core = *seen, found
+            return found
 
 
 def held_of(circuit):
