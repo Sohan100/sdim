@@ -105,11 +105,12 @@ def _compose(first, second, q):
 
 def _inverse(part, q):
     a, b, c, d = part[:4]
-    a, b, c, d = d, -b % q, -c % q, a
     none = np.zeros_like(a)
-    back = np.stack([a, b, c, d, none, none])
-    # U (the labels of back) U^dagger is X or Z times w to the phase that back must take away.
-    return np.stack([a, b, c, d, -_image(part, a, c, q)[2] % q, -_image(part, b, d, q)[2] % q])
+    back = np.stack([d, -b % q, -c % q, a, none, none])
+    # part * back has the labels of I, so its phases are the ones that back must take away.
+    both = _then(part, back, q) if q > 3 else _compose(part, back, q)
+    back[4:] = -both[4:] % q
+    return back
 
 
 def _inverses_mod(values, q):
