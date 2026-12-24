@@ -456,6 +456,50 @@ def test_a_call_without_memory_leaves_the_stream(lanes):
     assert int(done.stdout) > 20
 
 
+LITTLE_MEMORY = """
+import resource
+import numpy as np
+from sdim import magic
+from sdim.stim_io import from_stim
+
+lines = ["R 0 1"] + ["H 0", "T 0", "DEPOLARIZE1(0.0001) 0", "T_DAG 0", "H 0", "MR 1", "DETECTOR rec[-1]"] * 1500
+circuit = from_stim("\\n".join(lines + ["M 0", "DETECTOR rec[-1]"]))
+
+
+def rows():
+    sampler = magic.compile_sampler(circuit, seed=4)
+    return [a.copy() for shots in (1, 300) for a in sampler.sample(shots)[:2]]
+
+
+want, raised, page = rows(), 0, resource.getpagesize()
+soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+for spare in range(0, 9 << 20, 9 << 14):
+    with open("/proc/self/statm") as f:
+        size = int(f.read().split()[0]) * page
+    resource.setrlimit(resource.RLIMIT_AS, (size + spare, hard))
+    try:
+        got = rows()
+    except MemoryError:
+        got = None
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+    raised += got is None
+    for made in (got, rows()):
+        assert made is None or all(np.array_equal(a, b) for a, b in zip(made, want, strict=True)), spare
+print(raised)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+def test_a_compile_without_memory_raises_and_the_next_one_is_right():
+    """A circuit of 3,000 T gates compiles, or raises MemoryError, with each of 64 amounts of free memory."""
+    done = subprocess.run([sys.executable, "-c", LITTLE_MEMORY], capture_output=True, text=True,
+                          env={**os.environ, "NUMBA_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"})
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert int(done.stdout) > 5
+
+
 @pytest.mark.parametrize("threads", (1, 3))
 @pytest.mark.parametrize("name", ("cultivation_d5", "distillation_15_1_3", "memory", "memory_q3"))
 def test_kept_shots_of_a_block_shared_by_two_calls(name, threads):
