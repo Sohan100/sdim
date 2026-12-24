@@ -809,9 +809,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         Args:
             block: (shots, num_detectors) array of detector values. A C-contiguous array of
                 1-byte integers or booleans with a multiple of 8 detectors is read in place,
-                as 64-bit words, and any other one is copied byte for byte (only bit 0 of each
-                byte is read: x mod 2); any other integer or boolean array goes through
-                `_fired_mod2`.
+                as 64-bit words, and any other one is copied byte for byte (bit 0 of each byte
+                is x mod 2, and a boolean is 1 where its byte is not 0). Any other integer or
+                boolean array goes through `_fired_mod2`.
             buffer: (bytes, packed) uint64 scratch arrays of >= shots rows: ceil(matching nodes
                 / 8) words, and ceil(that / 8) words for the bit-packed syndromes.
             out: As for `_decode_batch`.
@@ -829,6 +829,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
         packed = packed[:shots]
         if not (isinstance(block, np.ndarray) and block.ndim == 2):
             return None
+        match, native = _native_match(), _native_presolve()
+        booleans = ()
+        if block.dtype.kind == "b":
+            # A boolean is true whatever its byte is. `decode_match` is told, the others read bit 0.
+            if match is not None and self._near is not None and _reads_booleans():
+                booleans = (True,)
+            else:
+                block = block.view(np.uint8) != 0
         if (block.dtype.itemsize == 1 and block.dtype.kind in "biu" and block.flags.c_contiguous
                 and block.shape[1] % 8 == 0 and block.shape[1] >= 8 * width):
             src = block.view(np.uint64)
@@ -837,7 +845,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 raw[:shots] = src[:, :width]
                 src = raw[:shots]
         elif block.dtype.itemsize == 1 and block.dtype.kind in "biu":
-            # Bit 0 of each byte is x mod 2 for 1-byte integers and booleans; the bytes past the
+            # Bit 0 of each byte is x mod 2 for 1-byte integers; the bytes past the
             # last node are left as they are, and `keep` clears them.
             src = raw[:shots]
             cols = min(block.shape[1], 8 * width)
@@ -849,9 +857,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
             src = fired.base.view(np.uint64)
         predicted = np.zeros((shots, no), dtype=np.int64)
         rest = np.empty(shots, dtype=np.int64)
-        match, native = _native_match(), _native_presolve()
         if match is not None and self._near is not None:
-            left = match(self._near, np.ascontiguousarray(src), keep, packed, predicted, rest, _NO_WEIGHTS)
+            left = match(self._near, np.ascontiguousarray(src), keep, packed, predicted, rest, _NO_WEIGHTS,
+                         *booleans)
         elif native is not None:
             left = native(src, keep, packed, wide, shift, ball_ptr, ball_node, ball_dist, radius, int(cycle),
                           p, to_boundary, predicted, rest, stats)
@@ -1457,6 +1465,11 @@ def _native_match():
     proves fewer shots.
     """
     return getattr(_sdim_native(), "decode_match", None)
+
+
+def _reads_booleans() -> bool:
+    """Whether `_native_match()` can be told that its bytes are booleans. An older module cannot."""
+    return hasattr(_sdim_native(), "MatchRows")
 
 
 def _match_tables(decoder: CompiledMatchingDecoder, found: tuple):

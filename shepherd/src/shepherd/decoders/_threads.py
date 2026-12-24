@@ -198,6 +198,13 @@ def decode_matching(decoder, detections: np.ndarray, threads: int) -> np.ndarray
     width = keep.shape[0]
     no = decoder.num_observables
     weights = matching._NO_WEIGHTS
+    booleans = ()
+    if detections.dtype.kind == "b":
+        # A boolean is true whatever its byte is.
+        if matching._reads_booleans():
+            booleans = (True,)
+        else:
+            detections = detections.view(np.uint8) != 0
 
     def chunk(first: int, past: int):
         block = detections[first:past]
@@ -216,14 +223,13 @@ def decode_matching(decoder, detections: np.ndarray, threads: int) -> np.ndarray
         predicted = np.zeros((count, no), dtype=np.int64)
         packed = np.empty((count, -(-width // 8)), dtype=np.uint64)
         rest = np.empty(count, dtype=np.int64)
-        left = match(near, src, keep, packed, predicted, rest, weights)
+        left = match(near, src, keep, packed, predicted, rest, weights, *booleans)
         out[first:past] = predicted
         return rest[:left] + first
 
     def left_rows(rows: np.ndarray) -> np.ndarray:
         block = detections[rows, :decoder._num_nodes]
-        # Bit 0 of a byte, as the matcher on the threads reads it.
-        fired = (block.view(np.uint8) if block.dtype.itemsize == 1 else block) & 1
+        fired = block.view(np.uint8) != 0 if block.dtype.kind == "b" else block & 1
         fired[:, ~decoder._matchable] = 0
         return np.packbits(fired.astype(np.uint8, copy=False), axis=1, bitorder="little")
 

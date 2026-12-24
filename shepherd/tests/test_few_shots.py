@@ -142,6 +142,28 @@ def test_every_dtype_and_layout_decodes_as_the_general_way(name, q):
 
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("name", DECODERS)
+def test_a_boolean_is_true_whatever_its_byte_is(name, q):
+    """Bytes other than 0 and 1 come from views of other arrays. Integers count mod q."""
+    decoder, detections = make(name, q, L=5)
+    fired = detections != 0
+    many = np.tile(fired, (40, 1))
+    rng = np.random.default_rng(4)
+    for tables in (False, True):
+        if tables:
+            made_tables(decoder)
+        expected = general(decoder, fired.astype(np.int64))
+        for rows, want in ((fired, expected), (many, np.tile(expected, (40, 1)))):
+            odd = np.where(rows, rng.integers(1, 256, rows.shape), 0).astype(np.uint8).view(np.bool_)
+            for shots in (1, 9, len(rows)):
+                same(decoder.decode_shots(odd[:shots]), want[:shots])
+                same(general(decoder, odd[:shots]), want[:shots])
+            same(decoder._decode_shots_threads(odd, 2), want)
+        twos = (2 * fired).astype(np.uint8)
+        same(decoder.decode_shots(twos[:9]), general(decoder, 2 * fired[:9].astype(np.int64) % q))
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("name", DECODERS)
 def test_wrong_arguments_raise_the_errors_of_the_general_way(name, q):
     decoder, detections = make(name, q)
     made_tables(decoder)

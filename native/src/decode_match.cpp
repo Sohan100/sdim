@@ -1036,14 +1036,14 @@ class Matcher {
 // Predicts the shots it can and packs the others for PyMatching.
 //
 // src, keep: `presolve`'s: (shots, >= w) words of eight detector bytes, of which only bit 0
-//     counts, and w words of bytes that are 1 at the nodes that are read.
+//     counts, or, with `booleans`, whether they are 0, and w words of bytes that are 1 at the nodes that are read.
 // packed: (>= shots, >= ceil(w / 8)) words; row r gets the bit-packed syndrome of shot rest[r].
 // out: (shots, num_observables) predictions, set for the solved shots.
 // weights: (shots,) twice the minimum weight of each solved shot and a negative reason for each
 //     other one, or an empty array.
 // Returns the number of shots in `rest`.
 int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2 packed, I64Out2 out, I64Out1 rest,
-                     I64Out1 weights) {
+                     I64Out1 weights, bool booleans) {
     const int64_t shots = static_cast<int64_t>(src.shape(0));
     const int64_t words = static_cast<int64_t>(keep.shape(0));
     const int64_t width = (words + 7) / 8;
@@ -1065,10 +1065,12 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
     int64_t left = 0;
     for (int64_t s = 0; s < shots; ++s) {
         const uint64_t* row = src.data() + s * static_cast<int64_t>(src.shape(1));
+        // Bit 0 of the eight bytes of a word at the nodes that are read.
+        auto word_at = [&](int64_t at) { return (booleans ? sdim_native::nonzero_bytes(row[at]) : row[at]) & kp[at]; };
         int64_t k = 0;
         int64_t w = 0;
         auto take = [&](int64_t at) {
-            uint64_t word = row[at] & kp[at];
+            uint64_t word = word_at(at);
             for (; word != 0; word &= word - 1) {
                 if (k < kMaxEvents) ev[k] = static_cast<int32_t>(8 * at + (std::countr_zero(word) >> 3));
                 ++k;
@@ -1076,7 +1078,7 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
         };
         for (; w + 8 <= words; w += 8) {
             uint64_t any = 0;
-            for (int64_t b = 0; b < 8; ++b) any |= row[w + b] & kp[w + b];
+            for (int64_t b = 0; b < 8; ++b) any |= word_at(w + b);
             if (any != 0)
                 for (int64_t b = 0; b < 8; ++b) take(w + b);
         }
@@ -1098,7 +1100,7 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
             uint64_t acc = 0;
             const int64_t end = std::min<int64_t>(8, words - 8 * j);
             for (int64_t b = 0; b < end; ++b)
-                acc |= (((row[8 * j + b] & kp[8 * j + b]) * kPackMul) >> 56) << (8 * b);
+                acc |= ((word_at(8 * j + b) * kPackMul) >> 56) << (8 * b);
             to[j] = acc;
         }
         if (weigh) weights.data()[s] = weight;
@@ -1299,7 +1301,7 @@ void bind_decode_match(nb::module_& m) {
           "events"_a.noconvert(), "packed"_a.noconvert(), "out"_a.noconvert(), "rest"_a.noconvert(),
           "Solve sorted event lists and pack the unresolved shots for PyMatching.");
     m.def("decode_match", &decode_match, "tables"_a, "src"_a.noconvert(), "keep"_a.noconvert(),
-          "packed"_a.noconvert(), "out"_a.noconvert(), "rest"_a.noconvert(), "weights"_a.noconvert(),
+          "packed"_a.noconvert(), "out"_a.noconvert(), "rest"_a.noconvert(), "weights"_a.noconvert(), "booleans"_a = false,
           "Predicts every shot whose minimum-weight corrections all move the same observables, and packs the "
           "others for PyMatching; returns the number of those.");
 }

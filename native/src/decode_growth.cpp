@@ -812,7 +812,7 @@ struct Sparse {
 };
 
 template <class V>
-void scan(const V* rows, int64_t shots, int64_t nd, int64_t q, Sparse& out) {
+void scan(const V* rows, int64_t shots, int64_t nd, int64_t q, Sparse& out, bool boolean = false) {
     constexpr int64_t kChunk = 64 / static_cast<int64_t>(sizeof(V));
     out.ptr.push_back(0);
     for (int64_t s = 0; s < shots; ++s) {
@@ -820,7 +820,7 @@ void scan(const V* rows, int64_t shots, int64_t nd, int64_t q, Sparse& out) {
         auto take = [&](int64_t t) {
             if (row[t] == 0) return;
             const int64_t v = static_cast<int64_t>(row[t]);
-            const int64_t r = v > 0 && v < q ? v : (v % q + q) % q;
+            const int64_t r = boolean ? 1 : v > 0 && v < q ? v : (v % q + q) % q;
             if (r == 0) return;
             out.det.push_back(t);
             out.val.push_back(r);
@@ -854,8 +854,9 @@ nb::tuple fired_detectors(nb::ndarray<nb::ro, nb::ndim<2>, nb::c_contig, nb::dev
     const nb::dlpack::dtype type = rows.dtype();
     const void* data = rows.data();
     const bool is_signed = type.code == static_cast<uint8_t>(nb::dlpack::dtype_code::Int);
-    if (!is_signed && type.code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt) &&
-        type.code != static_cast<uint8_t>(nb::dlpack::dtype_code::Bool))
+    // A boolean is true whatever its byte is.
+    const bool is_boolean = type.code == static_cast<uint8_t>(nb::dlpack::dtype_code::Bool);
+    if (!is_signed && !is_boolean && type.code != static_cast<uint8_t>(nb::dlpack::dtype_code::UInt))
         throw std::invalid_argument("fired_detectors: an integer or boolean array is needed");
     Sparse out;
     {
@@ -864,7 +865,7 @@ nb::tuple fired_detectors(nb::ndarray<nb::ro, nb::ndim<2>, nb::c_contig, nb::dev
         switch (type.bits) {
             case 8:
                 if (is_signed) scan(static_cast<const int8_t*>(data), shots, nd, q, out);
-                else scan(static_cast<const uint8_t*>(data), shots, nd, q, out);
+                else scan(static_cast<const uint8_t*>(data), shots, nd, q, out, is_boolean);
                 break;
             case 16:
                 if (is_signed) scan(static_cast<const int16_t*>(data), shots, nd, q, out);

@@ -110,18 +110,22 @@ inline int64_t residue(V v, int64_t q) {
     }
 }
 
+// 1 in each byte of `word` that is not 0.
+inline uint64_t nonzero_bytes(uint64_t word) {
+    constexpr uint64_t kLow = 0x7f7f7f7f7f7f7f7fULL;
+    return ((((word & kLow) + kLow) | word) & ~kLow) >> 7;
+}
+
 // Bit k is set where row[k] is not 0, for the 64 / sizeof(V) entries from `row` on.
 template <class V>
 inline uint64_t nonzero_mask(const V* row) {
     uint64_t mask = 0;
     if constexpr (sizeof(V) == 1 && std::endian::native == std::endian::little) {
-        constexpr uint64_t kLow = 0x7f7f7f7f7f7f7f7fULL;
         for (int k = 0; k < 8; ++k) {
             uint64_t word;
             std::memcpy(&word, row + 8 * k, 8);
             if (word == 0) continue;
-            word = ((((word & kLow) + kLow) | word) & ~kLow) >> 7;    // 1 in each byte that is not 0
-            mask |= ((word * 0x0102040810204080ULL) >> 56) << (8 * k);
+            mask |= ((nonzero_bytes(word) * 0x0102040810204080ULL) >> 56) << (8 * k);
         }
     } else {
         constexpr int kChunk = 64 / static_cast<int>(sizeof(V));
