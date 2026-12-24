@@ -5610,7 +5610,7 @@ class MagicSampler:
                 block, raw = draw(a, self._stream, first, rows_det, rows_obs, threads, walk_arrays)
                 return block, (fired_lists(raw[:3], walk_arrays[2], layout), coins_of(raw[3:]))
             native = self._walks
-            if threads is None or native:
+            if threads is None or native or self._axis_free and _native_walk() is not None:
                 bits = self._num_detectors if bit_packed else None
                 team = 1
                 if native and len(rows_det) > _SAMPLE_CHUNK:
@@ -5620,7 +5620,7 @@ class MagicSampler:
                     return self._draw_in_pieces(first, rows_det, rows_obs, bits, team), None
                 if self._axis_free:
                     return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs,
-                                        bits=bits, walk=self._walk_plan), None
+                                        bits=bits, walk=self._walk_plan, threads=threads), None
                 return _draw_blocks((a.cost, a.bins + a.walk), self._stream, first, rows_det, rows_obs, a.axes, bits,
                                     team=team, threads=threads), None
             return draw(a, self._stream, first, rows_det, rows_obs, threads), None
