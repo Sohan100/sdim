@@ -31,7 +31,8 @@ nb::object labels(const std::vector<int32_t>& slots, nb::list objects) {
     PyObject* list = PyList_New(static_cast<Py_ssize_t>(slots.size()));
     if (list == nullptr) throw nb::python_error();
     nb::object out = nb::steal(list);
-    const nb::str key("label"), none("");
+    const nb::object key = nb::steal(PyUnicode_FromString("label")), none = nb::steal(PyUnicode_FromString(""));
+    if (!key.is_valid() || !none.is_valid()) throw nb::python_error();
     for (size_t i = 0; i < slots.size(); ++i) {
         nb::object label = nb::borrow<nb::object>(none);
         if (slots[i] >= 0) {

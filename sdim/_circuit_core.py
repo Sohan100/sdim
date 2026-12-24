@@ -469,7 +469,7 @@ class HeldCircuit:
             row = _row_of(gate_id, controls, targets, params, q)
         except (KeyError, TypeError, ValueError, OverflowError):
             return False
-        if row is None or (gate_id in (17, 18) and row[2] not in "fpdt"):
+        if row is None or (gate_id in (17, 18) and row[2] not in ("", "f", "p", "d", "t")):
             return False
         with self.lock:
             head = -1
