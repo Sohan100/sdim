@@ -5,8 +5,9 @@ The names are private. `native/src/circuit_core.hpp` has the class, `circuit_cor
 ## Which public calls use it
 
 - `read_circuit` reads a `.chp` file into an object. `from_stim` still fills the arrays of the store. The store of a circuit from a file keeps the text and the object, and it has no arrays yet. The first use of the instructions reads the text with the reader of the store, so messages and results stay the same. Text that the object can't hold goes to that reader at once.
-- `sample_detectors` for few shots runs on the object when `SDIM_FRAME_EVENTS=1` is set and the circuit has not been read further, or has loops and at least 16,384 rows. In other cases `FrameForward` reads the arrays, as it is as fast there. The store keeps an object made from its arrays until the circuit changes.
+- `sample_detectors` for few shots runs on the object when `SDIM_FRAME_EVENTS=1` is set and the circuit has not been read further, or has loops and at least 512 rows or more than 2^20 operations. Calls of more shots run on the object when the circuit has more than 2^26 operations. In other cases `FrameForward` reads the arrays, as it is as fast there. The store keeps an object made from its arrays until the circuit changes.
 - `simulate(1)` and `sample_measurements(1, method="tableau")` run `tableau_shot` in `sdim/_circuit_core.py` for a circuit with noise, with loops, or fresh from a file. The draws, the rows, the results, the tableau and both generators are those of the shot without the object. Circuits without noise or loops keep the shot that reads the arrays, and so does a `Program` with its own gates or its own start. At q = 2 and d = 21 a later call went from 199 to 3.0 ms, at q = 3 from 914 to 63 ms, and at d = 3 from 0.61 to 0.03 ms.
+- `sample_measurements` with `SDIM_FRAME_EVENTS=1` runs on the object at prime q, for any number of shots. `object_plan` in `sdim/_circuit_core.py` makes the plan, which stays with the object. `reference_records` gives the outcomes of the reference shot as an array, with the draws of the tableau, and the results and the tableau wait until somebody reads them. The records come out in blocks of 4,096 columns, so a run holds no more than that and the events of its shots. Detectors come out in the same way. The rows and both generators are those of `FrameForward` on the arrays. A circuit made in Python with a table in its noise keeps that way, since the table can change.
 - The reference shot of a `sample_detectors` call on the object is `PendingShot` in `sdim/_core_reference.py`. It runs when somebody asks for the results or the tableau.
 
 From a `.chp` file in a new process, at q = 2 on one core of a shared machine, in ms without the import of sdim. The circuit is a surface code memory with d rounds and noise after each step, and `SDIM_FRAME_EVENTS=1` is set. Medians of 7.
@@ -18,6 +19,17 @@ From a `.chp` file in a new process, at q = 2 on one core of a shared machine, i
 | 21 | `read_circuit` | 320 | 12 |
 | 21 | first `sample_detectors(1)` | 164 | 6.9 |
 | 21 | peak memory of the process in MB | 164 | 48 |
+
+Raw records at q = 2 with `SDIM_FRAME_EVENTS=1`, from a circuit with a loop for its rounds, one thread. Time of the first `sample_measurements` call and peak memory of the process.
+
+| d | rounds | shots | without the object | with it |
+|---|---|---|---|---|
+| 71 | 71 | 1 | 5.4 s, 4.0 GB | 0.10 s, 0.08 GB |
+| 71 | 71 | 1,000 | | 0.58 s, 0.25 GB |
+| 11 | 100,000 | 1 | over 10 GB | 0.88 s, 0.53 GB |
+| 11 | 100,000 | 1,024 | over 10 GB | 15.2 s, output 3.1 GB |
+
+`sample_detectors` for d = 11 and 100,000 rounds took 3.1 s and 5.1 GB for one shot from the arrays, and takes 0.65 s and 0.19 GB from the object. 1,024 shots take 12 s and 1.9 GB, of which 1.5 GB are the output. A run keeps the records that a later lookback can reach and drops the others, and it holds the runs of a round once for all rounds.
 
 ## The object
 

@@ -8,6 +8,7 @@ sampler for the same seed, or None for a circuit that those have to take.
 """
 from __future__ import annotations
 
+import copy
 import random
 from array import array
 from functools import lru_cache
@@ -24,7 +25,7 @@ from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
 from .gatedata import GateData, _held_params, _is_prime_dimension, _pauli_product, parse_pauli_product
 from .tableau import tableau_runner
-from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
+from .tableau._draws import measurement_outcome, outcome_generator, private_draws, stock_getrandbits
 
 _GATE_IDS = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9, "CNOT_INV": 10,
              "CZ": 11, "CZ_INV": 12, "SWAP": 13, "M": 14, "M_X": 15, "RESET": 16, "N1": 17, "N2": 18, "TICK": 21}
@@ -121,6 +122,19 @@ def noisy_records(core, objects=()):
     return core.noisy_shot(_PYTHON_BYTES, _NUMPY_BYTES, tables, _backend.native_isa())
 
 
+def reference_records(core, seed: int):
+    """
+    The outcomes of every M, M_X and RESET, in the order of the circuit, of the shot without noise that a tableau gives when its outcomes
+    are drawn from random.Random(seed) (private_draws of sdim.tableau._draws). None where the older ways have to run.
+    """
+    rng = random.Random(seed)
+    with private_draws(rng):
+        if not _is_prime_dimension(core.dimension) or stock_getrandbits(measurement_outcome) is None:
+            return None
+    records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False)
+    return None if records is None else records.row()[0]
+
+
 def tableau_shot(circuit, initial):
     """
     (LazyTableau, records) of a shot of `noisy_records` from the default tableau `initial`, for a circuit whose gates have been
@@ -181,6 +195,35 @@ def _plan_of(core, objects, frames: bool):
     except (_Unusual, IndexError):
         return None
     return ForwardPlan(core.num_qudits, core.dimension, native, None, kinds, native.counts(len(kinds.kinds)))
+
+
+def object_plan(circuit, n: int, detectors: bool):
+    """
+    (core, ForwardPlan) for the shots of a circuit with n qudits, or None for a circuit that the object or its frames can't take. The
+    columns are the detectors and observables, or else the M, M_X and RESET outcomes. The plan stays with the object. Detectors are left
+    to the arrays and their table unless the circuit is too long to write its loops out.
+    """
+    held = held_core(circuit)
+    if held is None or stock_getrandbits(measurement_outcome) is None:
+        return None
+    core, objects, known = held
+    if core.num_qudits != n or not _is_prime_dimension(core.dimension):
+        return None
+    # The other way compares its plan with tables that somebody could change.
+    if objects and circuit.__dict__["operations"].unread is None:
+        return None
+    if detectors and core.totals()[0] <= _MOST_WRITTEN:
+        return None
+    if "plans" not in known:
+        plan = _plan_of(core, objects, True)
+        if plan is not None:
+            sums = copy.copy(plan)
+            plan.of_core = sums.of_core = plan.of_records = True
+            plan.widths, sums.widths = (plan.records, 0), core.totals()[3:]
+            plan = plan, sums
+        known["plans"] = plan
+    plans = known["plans"]
+    return None if plans is None else (core, plans[detectors])
 
 
 def counted_shot(core, seed: int, objects=()):

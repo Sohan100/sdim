@@ -52,7 +52,7 @@ private:
 struct StoreSlots {
     SlotOffset rows, qudits, targets, heads, params, odd, pending, terms, term_ends, folded, open_loops, item_size, closed,
         readers, nodes, starts, covered, short_form, cache, derived, checked, exposed, lock, made, taken, bare, known_heads,
-        leaves, joined, head_table;
+        leaves, joined, head_table, version;
 };
 extern StoreSlots store_slots;
 extern PyObject* store_class;       // the type _OperationStore, once store_slots is set
@@ -66,6 +66,10 @@ Py_ssize_t slot_offset(PyObject* type, const char* name);
 inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {
     return *reinterpret_cast<PyObject**>(reinterpret_cast<char*>(store) + offset);
 }
+
+// The version of a store after a change, for its slot `version`. Every change of a store takes one, except the append of a single row,
+// which the number of rows tells.
+nanobind::object next_version(PyObject* store);
 
 // Whether this is a store, else false with an error set. It sets store_slots, and reads the text of a store that has only that
 // (_OperationStore._read_in), so the slots have their objects after it. Python code can run in it then.

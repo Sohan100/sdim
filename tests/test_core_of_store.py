@@ -6,7 +6,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _circuit_core
+from sdim import Circuit, Program, _backend, _circuit_core
 from sdim._circuit_core import core_of_store, counted_shot, frame_shots, held_of, noiseless_shot, noisy_shot
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim.stim_io import from_stim
@@ -324,3 +324,57 @@ def test_the_engines_refuse_what_they_do_not_know(q, gate):
     state = random.getstate()
     assert noiseless_shot(core, 1) is None and counted_shot(core, 1, objects) is None and frame_shots(core, 3, 1, "auto", objects) is None
     assert noisy_shot(core, objects) is None and random.getstate() == state
+
+
+def test_the_kept_object_follows_every_change():
+    """After each change the object that a circuit keeps is that of a circuit with the same calls one by one."""
+    def add(circuit, calls):
+        for gate, qudit in calls:
+            if gate == "N1":
+                circuit.add_gate(gate, qudit, prob=0.1, noise_channel="d")
+            else:
+                circuit.add_gate(gate, qudit)
+
+    rng = random.Random(4)
+    for k in range(300):
+        q, parts = rng.choice([2, 3]), []
+        for _ in range(2):
+            calls = [(rng.choice(["H", "M", "RESET", "N1"]), rng.randrange(2)) for _ in range(rng.randint(1, 3))]
+            parts.append((calls, Circuit(2, q)))
+            add(parts[-1][1], calls)
+        whole, all_calls, part = Circuit(2, q), [], parts[0]
+        for _ in range(12):
+            what = rng.randrange(10)
+            if what < 8:
+                part = rng.choice(parts) if what > 5 else part
+                whole += part[1]
+                all_calls += part[0]
+            elif what == 8:
+                add(whole, [("M", 1)])
+                all_calls.append(("M", 1))
+            else:
+                whole *= 2
+                all_calls *= 2
+            kept, new = _circuit_core.held_core(whole), Circuit(2, q)
+            add(new, all_calls)
+            new = held_of(new).core
+            assert kept[0].totals() == new.totals(), k
+            assert np.array_equal(noiseless_shot(kept[0], 1), noiseless_shot(new, 1)), k
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_one_more_round_is_another_object(q, monkeypatch):
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr("sdim._frame_forward.takes_few", lambda store: True)
+    one = Circuit(1, q)
+    one.add_gate("M", 0)
+    one.add_gate("DETECTOR", expr="rec[-1]")
+    calls = [(lambda c: _circuit_core.held_core(c)[0].totals()[1]), (lambda c: Program(c).sample_detectors(1)[0].shape[1]),
+             (lambda c: Program(c).sample_measurements(1, method="tableau").shape[1]),
+             (lambda c: Program(c).sample_measurements(3).shape[1])]
+    for call in calls:
+        whole = Circuit(1, q)
+        whole += one
+        for rounds in range(2, 7):
+            whole += one
+            assert call(whole) == rounds

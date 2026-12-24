@@ -115,7 +115,7 @@ const SlotName slot_names[] = {
     {&StoreSlots::nodes, "nodes"}, {&StoreSlots::starts, "starts"}, {&StoreSlots::covered, "covered"},
     {&StoreSlots::short_form, "short"}, {&StoreSlots::cache, "_cache"}, {&StoreSlots::derived, "_derived"},
     {&StoreSlots::checked, "_checked"}, {&StoreSlots::exposed, "_exposed"},
-    {&StoreSlots::lock, "lock"}, {&StoreSlots::made, "made"}, {&StoreSlots::taken, "taken"}, {&StoreSlots::bare, "_bare"},
+    {&StoreSlots::lock, "lock"}, {&StoreSlots::made, "made"}, {&StoreSlots::taken, "taken"}, {&StoreSlots::bare, "_bare"}, {&StoreSlots::version, "version"},
     {&StoreSlots::known_heads, "_known_heads"}, {&StoreSlots::leaves, "leaves"}, {&StoreSlots::joined, "joined"},
     {&StoreSlots::head_table, "_head_table"},
 };
@@ -153,6 +153,15 @@ static bool find_store_class() {
 
 void configure_slots() {
     if (!find_store_class()) throw nb::python_error();
+}
+
+nb::object next_version(PyObject* store) {
+    std::int64_t version = 0;
+    PyObject* held = store_slot(store, store_slots.version);
+    if (held == nullptr || !instruction_int64(held, version)) throw nb::type_error("a store has no version");
+    nb::object next = nb::steal(PyLong_FromLongLong(version + 1));
+    if (!next.is_valid()) throw nb::python_error();
+    return next;
 }
 
 bool is_other_store(PyObject* store) {
@@ -1132,11 +1141,13 @@ nb::object store_arrays(nb::handle store, bool sums) {
 // The writer's methods that Python has no other way to reach, for the tests.
 void store_open_loop(nb::handle store, std::int64_t repetitions) {
     check_store(store);
+    nb::setattr(store, "version", next_version(store.ptr()));
     if (!StoreWriter(store.ptr()).open_loop(repetitions)) throw nb::python_error();
 }
 
 void store_close_loop(nb::handle store) {
     check_store(store);
+    nb::setattr(store, "version", next_version(store.ptr()));
     if (!StoreWriter(store.ptr()).close_loop()) throw nb::python_error();
 }
 

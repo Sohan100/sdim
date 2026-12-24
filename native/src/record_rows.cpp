@@ -544,9 +544,67 @@ private:
     Plan plan_;
 };
 
+// Adds a row of numbers below q to each of the rows, mod q. `back` has q minus the number, mod 2**(8 sizeof(T)), so nothing
+// has to be wider than T.
+template <class T>
+SDIM_RR_INLINE void add_row(T* rows, int64_t count, int64_t width, const T* back, T q) {
+    for (int64_t s = 0; s < count; ++s, rows += width) {
+        for (int64_t c = 0; c < width; ++c) {
+            const T x = rows[c], b = back[c];
+            rows[c] = static_cast<T>(x - b + (x < b ? q : T{0}));
+        }
+    }
+}
+template <class T>
+void add_row_plain(T* rows, int64_t count, int64_t width, const T* back, T q) { add_row(rows, count, width, back, q); }
+#ifdef SDIM_RR_X86
+template <class T>
+SDIM_RR_TARGET("avx2") void add_row_avx2(T* rows, int64_t count, int64_t width, const T* back, T q) { add_row(rows, count, width, back, q); }
+#endif
+
+template <class T>
+void add_reference_as(void* rows, int64_t count, int64_t width, const int64_t* reference, int64_t q, Isa isa) {
+    std::vector<T> back(static_cast<size_t>(width));
+    for (int64_t c = 0; c < width; ++c) {
+        if (reference[c] < 0 || reference[c] >= q) throw nb::value_error("add_reference: a value is not below q");
+        back[static_cast<size_t>(c)] = reference[c] ? static_cast<T>(q - reference[c]) : T{0};
+    }
+#ifdef SDIM_RR_X86
+    if (isa != Isa::scalar) return add_row_avx2(static_cast<T*>(rows), count, width, back.data(), static_cast<T>(q));
+#endif
+    (void)isa;
+    add_row_plain(static_cast<T*>(rows), count, width, back.data(), static_cast<T>(q));
+}
+
+// Adds the outcomes of the reference shot to rows of shifts, both below q, in an array of any integer type that holds q - 1.
+void add_reference(nb::handle array, nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> reference, int64_t q,
+                   const std::string& isa_text) {
+    Isa isa;
+    if (!isa_from_name(isa_text, isa) || !isa_supported(isa) || q < 1 || q > int64_t{1} << 32) throw nb::value_error("add_reference: an argument is not valid");
+    Py_buffer view;
+    if (PyObject_GetBuffer(array.ptr(), &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) != 0) throw nb::python_error();
+    struct Release {
+        Py_buffer* view;
+        ~Release() { PyBuffer_Release(view); }
+    } release{&view};
+    const auto item = static_cast<int>(view.itemsize);
+    if (view.ndim != 2 || view.shape[1] != static_cast<Py_ssize_t>(reference.shape(0)) || (item != 1 && item != 2 && item != 4 && item != 8) ||
+        (item < 4 && q > int64_t{1} << 8 * item)) {
+        throw nb::value_error("add_reference: an array has the wrong shape or type");
+    }
+    const int64_t count = view.shape[0], width = view.shape[1];
+    const int64_t* from = reference.data();
+    nb::gil_scoped_release unlocked;
+    if (item == 1) add_reference_as<uint8_t>(view.buf, count, width, from, q, isa);
+    else if (item == 2) add_reference_as<uint16_t>(view.buf, count, width, from, q, isa);
+    else if (item == 4) add_reference_as<uint32_t>(view.buf, count, width, from, q, isa);
+    else add_reference_as<uint64_t>(view.buf, count, width, from, q, isa);
+}
+
 }  // namespace
 
 void bind_record_rows(nb::module_& m) {
+    m.def("add_reference", &add_reference, "rows"_a, "reference"_a.noconvert(), "q"_a, "isa"_a);
     nb::class_<RecordRows>(m, "RecordRows")
         .def(nb::init<int64_t, int64_t, int64_t, I64, I64, I64, I64>())
         .def("sample", &RecordRows::sample, "start"_a, "gamma"_a, "first"_a, "count"_a, "det"_a.none(), "out"_a, "packed"_a,
