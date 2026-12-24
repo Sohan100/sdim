@@ -777,8 +777,7 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
                 whole = hasattr(_compile_detector(source, q), "compiled_from")
             except (ValueError, TypeError, KeyError, SyntaxError) as error:
                 raise _Unusual from error
-            if not whole or form[0]:
-                # The kernel has no constant, as in 1 + rec[-1].
+            if not whole:
                 raise _Unusual
             if form is None:
                 observable = int(gate[at] == _OBSERVABLE)
