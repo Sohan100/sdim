@@ -418,6 +418,24 @@ def test_a_far_lookback_is_refused_without_an_error(lookback):
     assert check(circuit) is None
 
 
+def test_the_search_counts_the_entries_that_it_compares():
+    """Many observables on one qudit make each comparison long, so few rounds are compared before the walk gives up."""
+    observables, rounds = 20000, 2000
+    circuit, body = Circuit(2, 2147483647), Circuit(2, 2147483647)
+    body.add_gate("N1", 1, prob=0.001, noise_channel="f")
+    body.add_gate("MUL", 1, a=7)
+    circuit = body * rounds
+    circuit.add_gate("M", 1)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("M", 0)
+    for _ in range(observables):
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    held = _held(circuit)
+    compared, steps = FoldedErrorModel.from_core(held.core, held.objects).search_cost
+    # Without the entries in the count it would be under a tenth of the entries of the one large map.
+    assert observables <= compared <= 16 * (steps + observables) + 10 ** 5
+
+
 _FAR = [2 ** 31 - 1, 2 ** 31, 2 ** 32 + 1, 2 ** 63 - 1, 2 ** 63, 2 ** 64 + 1]
 _TEXTS = ([f"rec[-{k}]" for k in _FAR] + [f"rec[{k}]" for k in _FAR] + [f"{k}*rec[-1]" for k in _FAR] +
           [f"rec[-1] + rec[-{k}] + rec[-{k}]" for k in _FAR] + [f"rec[-{k}] - rec[-{k}]" for k in _FAR] +
