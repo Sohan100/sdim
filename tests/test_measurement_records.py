@@ -13,6 +13,7 @@ import pytest
 
 from sdim import Circuit, Program, _backend, _form_shots, _streams
 from sdim import _measurement_records as records
+from sdim._frame_forward import _NAMES
 from sdim.tableau.tableau_prime import ExtendedTableau
 
 from ._record_reference import Records, one_shot
@@ -460,7 +461,7 @@ def test_the_limit_on_clearing_is_exact(q):
 
     both = ([_backend._native().record_relations] if NATIVE else []) + [record_relations]
     rng, cleared = np.random.default_rng(q), 0
-    for n, per in ((3, 20), (12, 60), (40, 400)):
+    for n, per in ((3, 20), (12, 60), (40, 400), (90, 1800)):
         gates = []
         for _ in range(3):
             a, b = np.array([rng.choice(n, 2, replace=False) for _ in range(per)]).T
@@ -913,7 +914,7 @@ def test_ends_of_packed_rows():
                 assert (out[count] == 0xA5).all()
 
 
-@pytest.mark.parametrize("q", (2, 3, 7, 127, 131, 32749, 32771, 2147483629))
+@pytest.mark.parametrize("q", (2, 3, 5, 7, 11, 41, 127, 131, 257, 32749, 32771, 65537, 536870923, 2147483629))
 def test_every_form_of_the_table_gives_the_same_relations(q):
     """The search holds a large table as lists of entries. A limit of 0 bytes makes it do so for these circuits, and rows that fill
     up get all of their columns, so both forms and the changes between them come up. The entries take one bit, two, 8, 16 or 32,
@@ -924,17 +925,24 @@ def test_every_form_of_the_table_gives_the_same_relations(q):
     if native is None:
         pytest.skip("needs the extension")
     rng = np.random.default_rng(q)
-    longest = count = 0
-    for n, rounds, per in ((1, 3, 4), (5, 4, 10), (40, 6, 40), (90, 4, 400), (200, 3, 1200), (300, 5, 300)):
+    longest = count = long = 0
+    # Fills that reach most sums wait for each other at odd q. The last three circuits have such fills, and with few H gates
+    # also many relations with long sums.
+    for n, rounds, per, few in ((1, 3, 4, 0), (5, 4, 10, 0), (40, 6, 40, 0), (90, 4, 400, 0), (200, 3, 1200, 0), (300, 5, 300, 0),
+                                (70, 5, 1400, 0), (50, 12, 700, .02), (110, 7, 2200, .05)):
         gates = []
         for _ in range(rounds):
             code = rng.integers(1, 14, per)
+            if few:
+                code = np.where(rng.random(per) < few, 5, rng.choice([7, 9, 9, 10, 11], per))
             a = rng.integers(0, n, per)
             b = (a + 1 + rng.integers(0, max(n - 1, 1), per)) % n
             two = (code >= 9) & (code <= 13)
             keep = ~two | (a != b)
             gates.append(np.stack([code, a, np.where(two, b, 0)], axis=1)[keep])
             own = rng.permutation(n)[:max(1, n // 2)]
+            if few:         # some twice in a row
+                own = np.concatenate([rng.permutation(n), own[:n // 8]])
             gates.append(np.stack([rng.choice([14, 15, 16], len(own), p=[.7, .15, .15]), own, 0 * own], axis=1))
         arguments = n, q, np.concatenate(gates).astype(np.int64).reshape(-1), np.zeros(0, np.int64), 1 << 40, 1 << 28
         small = native.record_relations(*arguments)
@@ -943,8 +951,14 @@ def test_every_form_of_the_table_gives_the_same_relations(q):
                 made = native.record_relations(*arguments, large=large, isa=isa)
                 assert all(np.array_equal(x, y) for x, y in zip(small, made, strict=True)), (n, isa, large)
         assert all(np.array_equal(x, y) for x, y in zip(small[:3], record_relations(*arguments), strict=True))
+        if few:
+            circuit = Circuit(n, q)
+            for gate, a, b in np.concatenate(gates).tolist():
+                circuit.add_gate(_NAMES[gate], a, *([b] if 9 <= gate <= 13 else []))
+            assert np.array_equal(small[3], records._shot_constants([circuit], None, q, small[:3]))
+            long += np.count_nonzero(np.diff(small[0]) > 20)
         longest = max(longest, int(np.diff(small[0]).max(initial=0)))
         count += len(small[0]) - 1
-    assert longest > 4 and count > 100
+    assert longest > 4 and count > 100 and long > 50
     with pytest.raises(ValueError, match="instruction set"):
         native.record_relations(*arguments, isa="mmx")
