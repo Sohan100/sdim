@@ -15,6 +15,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import _backend
+from .circuit import operations_of
 
 # Fewer strings than this go through the older kernel at q = 3, where joining the words has to pay first.
 _JOIN_FROM = 32
@@ -24,12 +25,11 @@ _MAX_TRIT_PLACES = (1 << 24) - 1
 def _store(circuit, backend):
     """(extension, circuit store) if the extension can read the circuit from its arrays, else (None, None)."""
     module = _backend._choose(backend)
-    store = circuit.__dict__.get("operations")
+    store = operations_of(circuit)
     if module is None or not _backend.is_store(store):
         return None, None
     store._packed()
-    # An instruction that this circuit shares can have been changed through another one, which the arrays don't show.
-    return (None, None) if store.odd or (store.nodes and store.exposed()) else (module, store)
+    return (None, None) if store.odd else (module, store)
 
 
 def store_words(circuit, n: int, q: int, backend: str = "auto"):
