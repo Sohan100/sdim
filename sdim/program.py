@@ -16,7 +16,7 @@ from .tableau.tableau_gates import (
 )
 from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, _MEASUREMENT_RESULT_CODE
 from .pauli_channel import pauli_table_sampler
-from .tableau._draws import chosen_outcomes, private_draws
+from .tableau._draws import private_draws, with_chosen_outcomes, with_private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
@@ -5732,7 +5732,7 @@ class Program:
         Runs the reference shot that a cached frame sampler call left out (see _FrameCache), from
         the state of `random` before that call, and keeps its results and final tableau where they
         are still the program's.  The shot draws from a private generator in that state
-        (sdim.tableau._draws.private_draws), so the module's generator is not touched.  The shot
+        (sdim.tableau._draws.with_private_draws), so the module's generator is not touched.  The shot
         runs on the circuits and initial tableau of the call: the program's circuits when they are
         unchanged, else the cache's snapshot of them, and the cache's copy of the initial tableau.
 
@@ -5780,12 +5780,9 @@ class Program:
         rng = random.Random(0 if point_shot is not None or fixed else None)
         if point_shot is None and not fixed:
             rng.setstate(pending.state)
-        with _circuit_locks(self.circuits), private_draws(rng):
+        with _circuit_locks(self.circuits):
             helper.circuits = self.circuits if cache.same_circuits(self.circuits) else cache.frozen_circuits()
-            if fixed:
-                helper._run_fixed_reference()
-            else:
-                helper._simulate_tableau(SimulationOptions(shots=1))
+            with_private_draws(rng, helper._run_fixed_reference if fixed else lambda: helper._simulate_tableau(SimulationOptions(shots=1)))
         if point_shot is not None:
             point_shot.settle(helper)
         self._keep_settled(pending, helper._measurement_results if pending.results else None,
@@ -6487,12 +6484,12 @@ class Program:
             if not errors:              # the tableau draws the shot itself, after the key
                 made = self._simulate_tableau(options, array=array)
                 return made[None, :] % q if array else made
-            self._given_errors = iter(errors(key))
             try:
-                with chosen_outcomes(_sdim_module("_prime_powers").seeded_outcomes(q, key)):
-                    made = self._simulate_tableau(options, array=array)
+                self._given_errors = iter(errors(key))
+                made = with_chosen_outcomes(_sdim_module("_prime_powers").seeded_outcomes(q, key),
+                                            lambda: self._simulate_tableau(options, array=array))
             finally:
-                del self._given_errors
+                self.__dict__.pop("_given_errors", None)
             return made[None, :] % q if array else made
         return run
 
@@ -7315,8 +7312,8 @@ class Program:
         noise = self._tableau_noise_enabled
         self._tableau_noise_enabled = False
         try:
-            with chosen_outcomes(_sdim_module("_prime_powers").least_outcomes(self._tableau_size()[1])):
-                self._simulate_tableau(SimulationOptions(shots=1))
+            with_chosen_outcomes(_sdim_module("_prime_powers").least_outcomes(self._tableau_size()[1]),
+                                 lambda: self._simulate_tableau(SimulationOptions(shots=1)))
         finally:
             self._tableau_noise_enabled = noise
 

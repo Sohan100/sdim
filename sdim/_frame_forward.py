@@ -928,11 +928,10 @@ class PendingFrame:
     def shot(self):
         """A Program whose last shot is the reference shot."""
         from .program import Program, SimulationOptions
-        from .tableau._draws import private_draws
+        from .tableau._draws import with_private_draws
 
         helper = Program(self.plan.circuit(), None if self.initial is None else self.initial)
-        with private_draws(random.Random(self.seed)):
-            helper._simulate_tableau(SimulationOptions(shots=1))
+        with_private_draws(random.Random(self.seed), lambda: helper._simulate_tableau(SimulationOptions(shots=1)))
         return helper
 
     def values(self, results: list) -> np.ndarray:

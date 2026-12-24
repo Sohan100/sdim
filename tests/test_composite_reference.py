@@ -11,7 +11,7 @@ import pytest
 from sdim import Circuit, Program, _backend, _frame_forward, program
 from sdim._circuit_core import composite_reference
 from sdim._prime_powers import least_outcomes, outcome_by_parts
-from sdim.tableau._draws import chosen_outcomes
+from sdim.tableau._draws import with_chosen_outcomes
 from sdim.tableau.tableau_composite import PendingWeyl, WeylTableau
 
 
@@ -130,8 +130,8 @@ def test_a_start_in_another_basis_state():
     tableau.phase_vector[:] = [2, 5]
     c = Circuit(2, 6)
     c.add_gate("M", [0, 1])
-    with chosen_outcomes(least_outcomes(6)):
-        want = Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist()
+    want = with_chosen_outcomes(
+        least_outcomes(6), lambda: Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist())
     assert Program(c, tableau).sample_measurements(3, method="frame").tolist() == want * 3 and any(want[0])
 
 
@@ -242,8 +242,9 @@ def test_the_records_have_the_exact_law(q, events, monkeypatch):
             continue
         k += 1
         asked, least = [], least_outcomes(q)
-        with chosen_outcomes(lambda s, kappa: asked.append(s) or least(s, kappa)):
-            Program(c)._simulate_tableau(program.SimulationOptions(shots=1))
+        one = Program(c)
+        with_chosen_outcomes(lambda s, kappa: asked.append(s) or least(s, kappa),
+                             lambda: one._simulate_tableau(program.SimulationOptions(shots=1)))
         part += any(1 < s < q for s in asked)
         np.random.seed(k)
         rows = list(map(tuple, Program(c).sample_measurements(shots, method="frame").tolist()))
@@ -361,8 +362,8 @@ def test_a_basis_state_for_the_event_sampler(monkeypatch):
     tableau.phase_vector[:] = [2, 5]
     c = Circuit(2, 6)
     c.add_gate("M", [0, 1])
-    with chosen_outcomes(least_outcomes(6)):
-        want = Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist()
+    want = with_chosen_outcomes(
+        least_outcomes(6), lambda: Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist())
     p = Program(c, tableau)
     assert p.sample_measurements(3).tolist() == want * 3 and any(want[0])
     p.sample_detectors(3)

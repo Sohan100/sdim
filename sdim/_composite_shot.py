@@ -11,7 +11,7 @@ from .program import GATE_FUNCTIONS
 from ._prime_powers import seeded_outcomes
 from .circuit import Circuit
 from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS
-from .tableau._draws import chosen_outcomes
+from .tableau._draws import with_chosen_outcomes
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_gates import _apply_pauli_powers
 
@@ -27,9 +27,11 @@ def composite_shot(circuit, seed: int, errors=(), tableau=None) -> tuple:
     `errors` are tuples (noise gate, x, z, x2, z2) in order, for X^x Z^z on the gate's first qudit and its second.
     """
     tableau = WeylTableau(circuit.num_qudits, circuit.dimension) if tableau is None else tableau
-    values, fixed, gate, left = [], [], 0, iter(errors)
-    error = next(left, None)
-    with chosen_outcomes(seeded_outcomes(circuit.dimension, seed)):
+    values, fixed = [], []
+
+    def work():
+        gate, left = 0, iter(errors)
+        error = next(left, None)
         for op in circuit.operations:
             if op.gate_id in _NOISE:
                 if error is not None and error[0] == gate:
@@ -48,8 +50,10 @@ def composite_shot(circuit, seed: int, errors=(), tableau=None) -> tuple:
                     _apply_pauli_powers(tableau, op.qudit_index, -m, 0)
             elif op.gate_id not in _SILENT:
                 GATE_FUNCTIONS[op.gate_id](tableau, op.qudit_index, op.target_index, *([op.params] if op.params else []))
-    if error is not None:
-        raise ValueError("an error has no gate")
+        if error is not None:
+            raise ValueError("an error has no gate")
+
+    with_chosen_outcomes(seeded_outcomes(circuit.dimension, seed), work)
     return values, fixed, tableau
 
 

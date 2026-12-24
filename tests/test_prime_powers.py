@@ -9,7 +9,7 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim._prime_powers import outcome_by_parts, part_seeds, prime_powers, seeded_outcomes
-from sdim.tableau._draws import chosen_outcomes, outcome_chooser
+from sdim.tableau._draws import outcome_chooser, with_chosen_outcomes
 from sdim.tableau.tableau_composite import WeylTableau
 
 DIMENSIONS = [4, 6, 8, 9, 12, 15, 30, 36, 1000006, 2147483646]
@@ -86,8 +86,7 @@ def test_a_tableau_takes_its_outcomes_from_outside(q, n):
 
         random.seed(seed)
         given = Program(circuit)
-        with chosen_outcomes(chooser):
-            given.simulate()
+        with_chosen_outcomes(chooser, given.simulate)
         assert random.getstate() == after
         assert rows(given) == rows(usual)
         assert given.stabilizer_tableau == usual.stabilizer_tableau
@@ -107,22 +106,19 @@ def test_outcomes_by_parts_run_through_a_tableau(q):
             return own.randrange(part)
 
         random.seed(seed)
-        with chosen_outcomes(lambda s, kappa: outcome_by_parts(q, s, kappa, draw)):
-            Program(circuit_of(5, q, seed)).simulate()
+        with_chosen_outcomes(lambda s, kappa: outcome_by_parts(q, s, kappa, draw), Program(circuit_of(5, q, seed)).simulate)
     assert all(asked[i] for i in range(len(parts)))
 
 
-def test_a_value_that_is_not_allowed_is_refused_and_the_chooser_ends_with_its_block():
+def test_a_value_that_is_not_allowed_is_refused_and_the_chooser_ends_with_its_work():
     q = 6
     tableau = WeylTableau(1, q)
     tableau.hadamard(0)
     with pytest.raises(ValueError, match="not an allowed outcome"):
-        with chosen_outcomes(lambda s, kappa: q):
-            tableau.measure_z(0)
+        with_chosen_outcomes(lambda s, kappa: q, lambda: tableau.measure_z(0))
     assert outcome_chooser() is None
-    with chosen_outcomes(lambda s, kappa: 4):
-        assert tableau.measure_z(0).measurement_value == 4
-        assert tableau.measure_z(0).deterministic
+    first, second = with_chosen_outcomes(lambda s, kappa: 4, lambda: [tableau.measure_z(0) for _ in range(2)])
+    assert first.measurement_value == second.measurement_value == 4 and second.deterministic
 
 
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 97, 65537, 2147483629])
