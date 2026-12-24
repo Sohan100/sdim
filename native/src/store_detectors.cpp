@@ -63,7 +63,6 @@ nb::object store_sums_in_range(nb::handle store, nb::handle need) {
     SumHeads sums(view);
     struct Open {
         std::int64_t end, times, before[3];
-        std::int64_t from;      // the records before the round of the nearest loop whose rounds share their instructions
     };
     std::vector<Open> open;
     std::int64_t count[3] = {0, 0, 0};      // detectors, observables, records
@@ -86,8 +85,7 @@ nb::object store_sums_in_range(nb::handle store, nb::handle need) {
                 i += row.body;
                 continue;
             }
-            open.push_back({i + 1 + row.body, row.param, {count[0], count[1], count[2]},
-                            (row.kind & kSharedRounds) ? count[2] : open.empty() ? 0 : open.back().from});
+            open.push_back({i + 1 + row.body, row.param, {count[0], count[1], count[2]}});
             continue;
         }
         if (row.gate < 0 || (row.kind & kOddRow)) return nb::none();
@@ -107,13 +105,9 @@ nb::object store_sums_in_range(nb::handle store, nb::handle need) {
             continue;
         }
         if (size != 1 || !sums(view, row.head) || !block_of(view, row.param, first, last)) return nb::none();
-        // A round has at least the records of the first one before it.  In a round that shares its instructions a
-        // sum looks back no further than its start (see _check_lookbacks).
-        const std::int64_t from = open.empty() ? 0 : open.back().from;
-        for (std::int64_t t = first; t < last; ++t) {
-            const std::int64_t record = view.terms[2 * t];
-            if (record < 0 ? record < from - count[2] : from || record >= count[2]) return nb::none();
-        }
+        // A round has at least the records of the first one before it.  All of them are lookbacks (see terms_row).
+        for (std::int64_t t = first; t < last; ++t)
+            if (view.terms[2 * t] < -count[2]) return nb::none();
         ++count[row.gate == 20];
     }
     return nb::make_tuple(count[0], count[1], count[2]);
