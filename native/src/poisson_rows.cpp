@@ -620,10 +620,11 @@ private:
                             kept_sparse_tile_ = kNoTile;
                             kept_sparse_.clear();
                             if (!whole(tile, 1, kept_sparse_)) return false;
-                            kept_sparse_tile_ = tile;
-                            kept_detectors_ = detectors;
                             kept_offsets_.assign(1, 0);
                             for (const int64_t c : kept_sparse_.counts) kept_offsets_.push_back(kept_offsets_.back() + c);
+                            // Last, since any allocation above can throw.
+                            kept_detectors_ = detectors;
+                            kept_sparse_tile_ = tile;
                         }
                         append_kept(skip, now, columns - detectors, out);
                     } else {
