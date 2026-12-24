@@ -35,9 +35,12 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+#include "decode_rows.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -57,6 +60,8 @@ using U64Out2 = nb::ndarray<uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu
 using U64In1 = nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using I64In2 = nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using I64In1 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using U8In1 = nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using U8In2 = nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using I64Out2 = nb::ndarray<int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using I64Out1 = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
@@ -1155,6 +1160,123 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
     return left;
 }
 
+// `decode_shots` of a decoder at q = 2 for a few shots, in one call: reads the caller's rows, solves them
+// and makes the result.  The shots that the tables leave, or all of them without tables, are packed for one
+// `matching.decode_batch`.  None, with nothing done, for rows that Python must look at (see DetectorRows).
+class MatchRows {
+  public:
+    MatchRows(nb::object tables, U8In1 matchable, int64_t detectors, int64_t observables)
+        : held_(std::move(tables)), T(held_.is_none() ? nullptr : nb::cast<const MatchTables*>(held_)),
+          matchable_(matchable.data(), matchable.data() + matchable.shape(0)), detectors_(detectors),
+          observables_(static_cast<std::size_t>(observables)), name_(nb::steal(PyUnicode_InternFromString("decode_batch"))),
+          keywords_(nb::make_tuple("bit_packed_shots")) {
+        const auto n = static_cast<int64_t>(matchable_.size());
+        if (n == 0 || detectors < n || observables < 1 || (T != nullptr && (!T->usable || T->n != n || observables > 64)))
+            throw std::invalid_argument("MatchRows: tables that cannot be used, or sizes that do not match");
+    }
+
+    // `owner` is the decoder. Its `_matching` is read only when a shot is left.
+    nb::object decode(nb::handle detections, nb::handle owner) {
+        const sdim_native::DetectorRows rows(detections.ptr(), detectors_, sdim_native::kFewRows);
+        if (!rows.ok) return nb::none();
+        const auto shots = static_cast<std::size_t>(rows.shots);
+        auto& np = sdim_native::numpy_out_detail::numpy();
+        void* data = nullptr;
+        nb::object out = nb::steal(np.empty(np.i64, 2, shots, observables_, data));
+        if (!out.is_valid()) throw nb::python_error();
+        auto* predicted = static_cast<int64_t*>(data);
+        std::unique_ptr<Work> work = pool_.take();
+        if (!work) work = std::make_unique<Work>(T);
+        if (rows.bytes() <= sdim_native::kKeepGilBytes) {
+            solve(rows, *work, predicted);
+        } else {
+            nb::gil_scoped_release release;
+            solve(rows, *work, predicted);
+        }
+        const bool done = work->left.empty() || ask(owner.attr("_matching"), *work, predicted);
+        pool_.give_back(std::move(work));
+        return done ? out : nb::none();
+    }
+
+  private:
+    struct Work {
+        explicit Work(const MatchTables* tables) {
+            if (tables != nullptr) matcher.emplace(*tables);
+        }
+        std::optional<Matcher> matcher;
+        std::vector<int32_t> events;
+        std::vector<int64_t> left;      // the shots for PyMatching
+        std::vector<uint8_t> packed;    // and their bit-packed rows
+    };
+
+    std::size_t width() const { return (matchable_.size() + 7) / 8; }
+
+    void solve(const sdim_native::DetectorRows& rows, Work& work, int64_t* predicted) const {
+        work.left.clear();
+        work.packed.clear();
+        for (int64_t s = 0; s < rows.shots; ++s, predicted += observables_) {
+            work.events.clear();
+            rows.read(s, [&](const auto* row, bool boolean) {
+                sdim_native::nonzero_residues(row, boolean, static_cast<int64_t>(matchable_.size()), 2, [&](int64_t t, int64_t) {
+                    if (matchable_[t] != 0) work.events.push_back(static_cast<int32_t>(t));
+                });
+            });
+            uint64_t mask = 0;
+            int64_t weight = 0;
+            const auto k = static_cast<int64_t>(work.events.size());
+            if (k == 0 || (T != nullptr && k <= kMaxEvents &&
+                           work.matcher->solve(static_cast<int32_t>(k), work.events.data(), mask, weight))) {
+                for (std::size_t o = 0; o < observables_; ++o) predicted[o] = o < 64 ? static_cast<int64_t>((mask >> o) & 1u) : 0;
+                continue;
+            }
+            work.left.push_back(s);
+            work.packed.resize(work.packed.size() + width(), 0);
+            uint8_t* to = work.packed.data() + work.packed.size() - width();
+            for (const int32_t t : work.events) to[t >> 3] = static_cast<uint8_t>(to[t >> 3] | (1u << (t & 7)));
+        }
+    }
+
+    // PyMatching's predictions of the left shots begin .. end - 1.  False when it returned something else.
+    bool ask(nb::handle matching, const Work& work, int64_t* predicted, std::size_t begin, std::size_t end) const {
+        auto& np = sdim_native::numpy_out_detail::numpy();
+        void* data = nullptr;
+        nb::object packed = nb::steal(np.empty(np.u8, 2, end - begin, width(), data));
+        if (!packed.is_valid()) throw nb::python_error();
+        std::copy_n(work.packed.data() + begin * width(), (end - begin) * width(), static_cast<uint8_t*>(data));
+        PyObject* args[3] = {matching.ptr(), packed.ptr(), Py_True};
+        nb::object found = nb::steal(PyObject_VectorcallMethod(name_.ptr(), args, 2, keywords_.ptr()));
+        if (!found.is_valid()) {
+            if (!PyErr_ExceptionMatches(PyExc_ValueError)) throw nb::python_error();
+            PyErr_Clear();
+            // Odd parity in a component without a boundary: that shot predicts no shift.
+            if (end - begin == 1) {
+                std::fill_n(predicted + static_cast<std::size_t>(work.left[begin]) * observables_, observables_, int64_t{0});
+                return true;
+            }
+            for (std::size_t i = begin; i < end; ++i)
+                if (!ask(matching, work, predicted, i, i + 1)) return false;
+            return true;
+        }
+        U8In2 bits;
+        if (!nb::try_cast(found, bits, false) || bits.shape(0) != end - begin || bits.shape(1) < observables_) return false;
+        for (std::size_t i = begin; i < end; ++i)
+            for (std::size_t o = 0; o < observables_; ++o)
+                predicted[static_cast<std::size_t>(work.left[i]) * observables_ + o] = bits.data()[(i - begin) * bits.shape(1) + o];
+        return true;
+    }
+    bool ask(nb::handle matching, const Work& work, int64_t* predicted) const {
+        return ask(matching, work, predicted, 0, work.left.size());
+    }
+
+    nb::object held_;
+    const MatchTables* T;
+    std::vector<uint8_t> matchable_;
+    int64_t detectors_;
+    std::size_t observables_;
+    nb::object name_, keywords_;
+    sdim_native::WorkPool<Work> pool_;
+};
+
 }  // namespace
 
 namespace sdim_native {
@@ -1163,6 +1285,11 @@ void bind_decode_match(nb::module_& m) {
     nb::class_<MatchTables>(m, "MatchTables")
         .def_ro("usable", &MatchTables::usable, "Whether decode_match tries any shot with these tables.")
         .def_prop_ro("entries", [](const MatchTables& t) { return t.near.size(); }, "The length of all lists.");
+    nb::class_<MatchRows>(m, "MatchRows")
+        .def(nb::init<nb::object, U8In1, int64_t, int64_t>(), "tables"_a.none(), "matchable"_a.noconvert(),
+             "num_detectors"_a, "num_observables"_a)
+        .def("__call__", &MatchRows::decode, "detections"_a.none(), "owner"_a,
+             "The predictions of a few shots from their dense detector values, or None when Python must decode them.");
     m.def("match_tables", &make_tables, "n"_a, "wide"_a.noconvert(), "ball_ptr"_a.noconvert(),
           "ball_node"_a.noconvert(), "ball_dist"_a.noconvert(), "radius"_a.noconvert(), "cycle"_a, "p"_a.noconvert(),
           "to_boundary"_a.noconvert(), "wint"_a.noconvert(), "masks"_a.noconvert(), "adj_start"_a.noconvert(),

@@ -35,6 +35,8 @@
 #include <utility>
 #include <vector>
 
+#include "decode_rows.hpp"
+
 namespace nb = nanobind;
 using namespace nb::literals;
 
@@ -165,6 +167,13 @@ class Grower {
         ++epoch_;
     }
 
+    // Other limits for the next shots.
+    void set_limits(int64_t max_cells, int64_t limit, int64_t cap) {
+        max_cells_ = max_cells;
+        limit_ = limit;
+        cap_ = cap;
+    }
+
     void fire(int32_t t, uint32_t value) { create(t, value); }
 
     // Whether a cluster of the shot had more than `max_cells` cells.
@@ -213,9 +222,9 @@ class Grower {
 
     const GrowthTables& T;
     const uint64_t q_;
-    const int64_t max_cells_;
-    const int64_t limit_;
-    const int64_t cap_;
+    int64_t max_cells_;
+    int64_t limit_;
+    int64_t cap_;
     std::vector<Det> det_;
     std::vector<State> edge_;
     std::vector<int32_t> next_edge_;
@@ -872,12 +881,81 @@ nb::tuple fired_detectors(nb::ndarray<nb::ro, nb::ndim<2>, nb::c_contig, nb::dev
     return nb::make_tuple(owned(std::move(out.ptr)), owned(std::move(out.det)), owned(std::move(out.val)));
 }
 
+// `decode_shots` of a decoder for a few shots, in one call: (predictions, zeros of dtype bool for
+// `last_sparse_rows`).  None, with nothing done, for rows that Python must look at (see DetectorRows), for
+// shots that decode_growth leaves, and for shots with a cluster above `max_cells`, which Python counts.
+class GrowthRows {
+  public:
+    explicit GrowthRows(const GrowthTables& tables) : T(tables) {}
+
+    nb::object decode(nb::handle detections, int64_t max_cells, int64_t limit, int64_t cap) {
+        if (T.observables < 1) return nb::none();
+        const sdim_native::DetectorRows rows(detections.ptr(), T.detectors, sdim_native::kFewRows);
+        if (!rows.ok) return nb::none();
+        std::unique_ptr<Work> work = pool_.take();
+        if (!work) work = std::make_unique<Work>(T, max_cells, limit, cap);
+        work->grower.set_limits(max_cells, limit, cap);
+        bool solved;
+        if (rows.bytes() <= sdim_native::kKeepGilBytes) {
+            solved = solve(rows, *work);
+        } else {
+            nb::gil_scoped_release release;
+            solved = solve(rows, *work);
+        }
+        nb::object out = nb::none();
+        if (solved) {
+            const auto shots = static_cast<std::size_t>(rows.shots);
+            auto& np = sdim_native::numpy_out_detail::numpy();
+            void* data = nullptr;
+            nb::object predictions = nb::steal(np.empty(np.i64, 2, shots, static_cast<std::size_t>(T.observables), data));
+            if (!predictions.is_valid()) throw nb::python_error();
+            std::copy(work->out.begin(), work->out.end(), static_cast<int64_t*>(data));
+            nb::object sparse = nb::steal(np.empty(np.boolean, 1, shots, 0, data));
+            if (!sparse.is_valid()) throw nb::python_error();
+            std::fill_n(static_cast<uint8_t*>(data), shots, uint8_t{0});
+            out = nb::make_tuple(predictions, sparse);
+        }
+        pool_.give_back(std::move(work));
+        return out;
+    }
+
+  private:
+    struct Work {
+        Work(const GrowthTables& tables, int64_t max_cells, int64_t limit, int64_t cap)
+            : grower(tables, max_cells, limit, cap) {}
+        Grower grower;
+        std::vector<int64_t> out;
+    };
+
+    bool solve(const sdim_native::DetectorRows& rows, Work& work) const {
+        work.out.assign(static_cast<std::size_t>(rows.shots * T.observables), 0);
+        for (int64_t s = 0; s < rows.shots; ++s) {
+            work.grower.begin();
+            rows.read(s, [&](const auto* row, bool boolean) {
+                sdim_native::nonzero_residues(row, boolean, T.detectors, T.q, [&](int64_t t, int64_t v) {
+                    work.grower.fire(static_cast<int32_t>(t), static_cast<uint32_t>(v));
+                });
+            });
+            if (!work.grower.decode(work.out.data() + s * T.observables) || work.grower.large()) return false;
+        }
+        return true;
+    }
+
+    const GrowthTables& T;
+    sdim_native::WorkPool<Work> pool_;
+};
+
 }  // namespace
 
 namespace sdim_native {
 
 void bind_decode_growth(nb::module_& m) {
     nb::class_<GrowthTables>(m, "GrowthTables");
+    nb::class_<GrowthRows>(m, "GrowthRows")
+        .def(nb::init<const GrowthTables&>(), nb::keep_alive<1, 2>(), "tables"_a)
+        .def("__call__", &GrowthRows::decode, "detections"_a.none(), "max_cells"_a, "limit"_a, "cap"_a,
+             "(predictions, sparse rows) of a few shots from their dense detector values, or None when Python must "
+             "decode them.");
     m.def("growth_tables", &growth_tables, "q"_a, "det_ptr"_a.noconvert(), "det_edge"_a.noconvert(),
           "edge_ptr"_a.noconvert(), "edge_det"_a.noconvert(), "edge_coef"_a.noconvert(), "edge_obs"_a.noconvert(),
           "The tables of decode_growth for shepherd's union_find decoder, or None when an edge touches more than "

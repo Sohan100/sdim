@@ -1330,6 +1330,8 @@ class CompiledUnionFind(CompiledDecoder):
         self._uncounted = None
         # The tables of sdim's native kernel, made on the first decode (`_native_growth`).
         self._growth = False
+        # The native call that decodes a few shots, or None, made on the first decode (`_few_rows`).
+        self._few = False
 
     def _build(self) -> None:
         """
@@ -1362,7 +1364,7 @@ class CompiledUnionFind(CompiledDecoder):
                "edge_prob", "num_ambiguous", "num_invisible", "max_cluster_cells")
     _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
                 "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks",
-                "_last_info", "_uncounted", "_growth")
+                "_last_info", "_uncounted", "_growth", "_few")
 
     def _counted(self) -> tuple:
         """
@@ -1462,6 +1464,16 @@ class CompiledUnionFind(CompiledDecoder):
                 the run: `collect` raises it, and the rows already written to the results
                 file stay.
         """
+        few = self._few
+        if few is False:
+            few = self._few_rows()
+        if few is not None:
+            decoded = few(detections, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, ENUM_CAP)
+            if decoded is not None:
+                predictions, self.last_sparse_rows = decoded
+                self._last_info = (0, 0, 0)
+                self._uncounted = None
+                return predictions
         return self._decode_sparse(*self._fired(detections))
 
     def decode_shots_sparse(self, shot_ptr: np.ndarray, detectors: np.ndarray,
@@ -1621,6 +1633,19 @@ class CompiledUnionFind(CompiledDecoder):
             self._growth = native.growth_tables(self.dimension, self._det_ptr, self._det_edge, self._edge_ptr,
                                                 self._edge_det, self._edge_coef, self._edge_obs)
         return self._growth
+
+    def _few_rows(self):
+        """
+        `GrowthRows` of sdim's native module for `_native_growth`'s tables, or None. It is
+        `decode_shots` for a few shots in one call, with work arrays that it keeps between calls.
+        It returns None for an argument that is not a plain integer or boolean array of the right
+        shape, for more shots than it takes, for a shot that `decode_growth` leaves and for a
+        cluster above `max_cluster_cells`.
+        """
+        make = getattr(sdim_native(), "GrowthRows", None)
+        growth = None if make is None else self._native_growth()
+        self._few = None if growth is None else make(growth)
+        return self._few
 
     def _fired(self, detections: np.ndarray) -> tuple:
         """`_dense_to_sparse` of a batch, after the shape check of `decode_shots`."""

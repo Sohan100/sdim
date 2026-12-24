@@ -150,6 +150,8 @@ def _matching_tables(decoder, seconds: float) -> bool:
         made = matching._masks_and_tables(decoder)
         if made:
             decoder._near = matching._match_tables(decoder, made[1])
+            if decoder._near is not None:
+                decoder._few = matching._few_rows(decoder, decoder._near)
         decoder._certified = made
     return decoder._certified is not False and decoder._near is not None
 

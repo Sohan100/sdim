@@ -1064,6 +1064,14 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- Shepherd's `pymatching` and `union_find` decoders take less time for a call of `decode_shots` with one shot or a
+  few, with the C++ extension. One call of the extension reads the rows, decodes them and makes the result, with work
+  arrays that the decoder keeps between calls. One shot at p = 0.001 on one core of a 2.8 GHz Xeon takes, for the rotated
+  surface code of distance 3, 5 and 11, 0.6, 0.7 and 2.5 us at q = 2 (8.4, 8.8 and 12.6 before) where PyMatching takes 2.4,
+  3.0 and 11.5. At q = 3 `pymatching` takes 1.2 and 3.6 us at distance 3 and 5 (12 and 23 before). `union_find` takes 0.5,
+  0.9 and 5.3 us at q = 2 (7.9, 9.7 and 26.8 before). Predictions and errors are the same. At q = 2, calls of at most 16
+  shots get the matcher's tables once decoding has taken as long as making them. `benchmarks/bench_single_decodes.py`
+  gives the timings.
 - shepherd: the two numba kernels of the `pymatching` decoder's matching passes, `_distinct_events` and `_lift_pass`, have C++ versions, `sdim._native.decode_distinct_events` and `decode_lift_pass`, so a first decode at q > 2 imports no numba. Predictions, residuals and errors are the same, and the numba kernels stay the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`). On one core of a 2.3 GHz Xeon with AVX-512, decoder set-up and first call at q = 3, d = 5 fell from 125 ms to 2.7 ms, and the process's peak memory from 163 MiB to 83 MiB. Long batches take 2 to 7% less time per shot. Tested against the numba kernels at q = 2, 3, 5, 7, 65537 and 2147483629 in `shepherd/tests/test_lift_kernels.py`.
 - With the compiled part, the first frame sample of a circuit read by `from_stim` is faster: its
   detector expressions are read in one call. `from_stim` writes absolute record indices, so every
