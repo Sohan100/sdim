@@ -600,7 +600,8 @@ class _Shared:
                 if self.made is None and held is not None:
                     # From a copy, as making them gives the rows their dicts and writes loops out: another thread, or
                     # what a signal handler has interrupted, can still join the calls of `store`.
-                    made = _store_from(held)._clone().instructions()
+                    if type(held) is tuple: made = _store_from((*held[:6], held[6][:], {**held[7]})).instructions()      # noqa: E701
+                    else: made = held._clone().instructions()      # noqa: E701
                     if self.made is None: _SHARED_MADE[0] += 1; self.made, self._store = made, None      # noqa: E701, E702
         return self.made
 
@@ -610,10 +611,10 @@ def _store_from(arrays):
     if type(arrays) is not tuple:
         return arrays
     store = _OperationStore()
-    for name, value in zip(("rows", "qudits", "targets", "terms", "term_ends"), arrays):
-        setattr(store, name, bytearray(value))
-    store.heads, store.params, store.odd = arrays[5:]
-    store.folded = False
+    rows, qudits, targets, terms, ends, store.heads, store.params, store.odd = arrays
+    store.rows, store.qudits, store.targets = bytearray(rows), bytearray(qudits), bytearray(targets)
+    if ends:
+        store.terms, store.term_ends = bytearray(terms), bytearray(ends)
     return store
 
 
@@ -661,11 +662,11 @@ def _node_instructions(nodes) -> list:
 # The params of every call without any, in what the compile passes read (see _OperationStore._pass_params).
 _EMPTY = {}
 
-# `c * n`, `a + b` and `c.copy()` join circuits of at most this many operations as lists, if the new one has
-# at most _SMALL_JOIN: making so few instructions takes less time than joining the arrays does.  Without
-# sdim._native the arrays are joined in Python, so there it is 8 times as many, of any number of rounds, and
-# `a += b` joins lists unless one of the two holds a loop.
-_SMALL_CALLS, _SMALL_JOIN = 8, 64
+# Without sdim._native, `c * n`, `a + b` and `c.copy()` join circuits of at most this many operations as lists, and
+# `a += b` joins lists unless one of the two holds a loop: making so few instructions takes less time than joining
+# the arrays in Python does.  A list has no loops, so one that is joined to it later is written out.  The C++ joins
+# are as fast as lists, so with it no circuit is too small for them.
+_SMALL_CALLS = 64
 
 
 def _terms_params(head: tuple, pairs) -> dict:
@@ -953,15 +954,27 @@ class _OperationStore:
         if fields is None:
             fields = {"num_qudits": 0}
         cut, past, rows_past = self._cutter(), slice(held, None), slice(32 * count, None)
+        # What an error takes back.  That must need no memory, not even for an iterator.
+        joined = tail.joined
+        new = iter([(self.leaves, key) for key in leaves if key not in self.leaves]
+                   + [(self.joined, key) for key in joined if key not in self.joined] + [(self.odd, key) for key in odd])
+        old = iter([(key, self.joined[key]) for key in joined if key in self.joined])
+        qudits, targets, terms, term_ends, head_table = tail.qudits, tail.targets, tail.terms, tail.term_ends, tail._head_table
         try:
-            # The rows first: when something views them, nothing has changed yet.
-            if self.version == seen: self.rows += more; self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.joined |= tail.joined; self.odd |= odd; self.qudits, self.targets, self.terms, self.term_ends, self._head_table = tail.qudits, tail.targets, tail.terms, tail.term_ends, tail._head_table; self.folded, self.covered, self.pending, self.open_loops = folded, covered, pending, loops; self._cache, self._bare, self._derived, self._checked, self.layout, self.version = cache, bare, derived, checked, layout, after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
+            # The rows first: when something views them, nothing has changed yet.  From self.qudits on nothing needs
+            # memory, which a tuple of more than three values would.
+            if self.version == seen: self.rows += more; self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.joined |= joined; self.odd |= odd; self.qudits = qudits; self.targets = targets; self.terms = terms; self.term_ends = term_ends; self._head_table = head_table; self.folded = folded; self.covered = covered; self.pending = pending; self.open_loops = loops; self._cache = cache; self._bare = bare; self._derived = derived; self._checked = checked; self.layout = layout; self.version = after; fields["num_qudits"] = wide; return True      # noqa: E701, E702
         except BufferError:
             if self.version == seen: self.rows = self.rows[:]; self.layout = layout + 1      # noqa: E701, E702
         except BaseException:
             if self.version == seen:
                 if cut is not None: cut(self, held, count)      # noqa: E701
                 else: del self.nodes[past]; del self.starts[past]; del self.rows[rows_past]      # noqa: E701, E702
+            # An entry that is left when a signal handler has changed the store meanwhile does no harm.
+            for table, key in new:
+                if self.version == seen and key in table: del table[key]      # noqa: E701
+            for key, value in old:
+                if self.version == seen: self.joined[key] = value      # noqa: E701
             raise
         return False
 
@@ -1486,13 +1499,15 @@ class _OperationStore:
                     return _AGAIN
                 leaf = _Shared(view._slice(start, count))
                 nodes, starts, leaves = [leaf], [start], {id(leaf): leaf}
-            cut, past = self._cutter(), slice(held, None)
+            cut, past, new = self._cutter(), slice(held, None), iter([key for key in leaves if key not in self.leaves])
             try:
                 if self.version == seen: self.nodes += nodes; self.starts += starts; self.leaves |= leaves; self.covered, self.version = covered, after; return True      # noqa: E701, E702
             except BaseException:
                 if self.version == seen:
                     if cut is not None: cut(self, held, covered)      # noqa: E701
                     else: del self.nodes[past]; del self.starts[past]      # noqa: E701, E702
+                for key in new:
+                    if self.version == seen and key in self.leaves: del self.leaves[key]      # noqa: E701
                 raise
         return True if self.version == seen else _AGAIN
 
@@ -2036,7 +2051,7 @@ class _OperationStore:
             # The number of calls first: one that is added after that is seen at the end.
             if self.nodes:
                 layout, rows, waiting = self.layout, len(self.rows), len(self.pending)
-                view = self._folded()
+                view = self if self.short is None and not self.pending else self._folded()
                 nodes, covered, stop = [*view.nodes], view.covered, len(view.rows) >> 5
                 count, whole = rows >> 5, not waiting
                 made = _node_instructions(nodes)
@@ -2449,9 +2464,10 @@ def _list_of(circuit) -> list:
 
 
 def _is_small(circuit) -> bool:
-    """Whether a Circuit has at most _SMALL_CALLS operations, and no list or loops yet."""
-    store = circuit.__dict__.get("operations")
-    most = _SMALL_CALLS if _NATIVE_STORE[0] is not None else 8 * _SMALL_CALLS
+    """Whether a Circuit has at most _SMALL_CALLS operations, no list or loops yet, and no C++ join."""
+    if _NATIVE_STORE[0] is not None:
+        return False
+    store, most = circuit.__dict__.get("operations"), _SMALL_CALLS
     if type(store) is not _OperationStore or store.folded or len(store.qudits) > 8 * most:
         return False
     pending = store.pending
@@ -2485,7 +2501,10 @@ def _copy_of(circuit, gate_data=None):
     operations = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
     if type(operations) is not _OperationStore:
         return None
-    made = Circuit(circuit.num_qudits, circuit.dimension, None, gate_data)
+    made, native = Circuit(circuit.num_qudits, circuit.dimension, None, gate_data), _NATIVE_STORE[0]
+    if (native is not None and native.circuit_again(made.__dict__, circuit.__dict__, _SHARED_MADE[0], _Shared)
+            and "_ancilla" not in circuit.__dict__):
+        return made             # one without loops
     own = made.__dict__["operations"].start_with(operations, circuit.__dict__)
     if own is None:
         return None
@@ -3367,8 +3386,7 @@ class Circuit:
                 new._unread = True
                 _ancilla.mark(new, index, known[0] * repetitions)
             return new
-        few = times is not None and (times * _SMALL_CALLS <= _SMALL_JOIN or _NATIVE_STORE[0] is None)
-        made = None if times is None or few and _is_small(self) else _copy_of(self, self.gate_data)
+        made = None if times is None or _is_small(self) else _copy_of(self, self.gate_data)
         if made is not None and made.__dict__["operations"].repeat(times):
             return made
         operations = self.operations
@@ -3442,7 +3460,8 @@ class Circuit:
             raise ValueError("Cannot add circuits with different dimensions")
 
         marked = "_ancilla" in getattr(self, "__dict__", ()) or "_ancilla" in getattr(other, "__dict__", ())
-        if not marked and not (_is_small(self) and _is_small(other)) and _nodes_of(other) is not None:
+        if (not marked and not (_is_small(self) and _is_small(other))
+                and (_nodes_of(other) is not None if _NATIVE_STORE[0] is None else type(operations_of(other)) is _OperationStore)):
             joined = _copy_of(self)
             if joined is not None and joined._join_shared(other):
                 _ancilla.unmark(joined)
