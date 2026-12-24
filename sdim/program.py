@@ -5665,10 +5665,11 @@ class Program:
         state = self.__dict__
         make = _default_tableau if type(pending) is PendingIdentity else WeylTableau
         tableau = make(pending.num_qudits, pending.dimension)
+        initial = copy.copy(tableau)            # before either is set, so an error leaves both as they were
         if state.get("_stabilizer_tableau") is pending:
             state["_stabilizer_tableau"] = tableau
         if state.get("initial_tableau") is pending:
-            state["initial_tableau"] = copy.copy(tableau)
+            state["initial_tableau"] = initial
 
     def _shot_initial(self):
         """The initial tableau as shots read it: a PendingIdentity stays one (see TableauRunner)."""
@@ -5736,6 +5737,8 @@ class Program:
         unchanged, else the cache's snapshot of them, and the cache's copy of the initial tableau.
 
         Without `tableau`, a shot with fixed outcomes leaves the tableau for later, which takes much longer than the results.
+
+        The shot stays pending until both are there. So after an interrupt or a failed allocation the next read runs it again.
         """
         pending = self._pending_reference
         cache = pending.cache
@@ -5747,22 +5750,20 @@ class Program:
             pending.results = False
         if records is not None and pending.tableau and not tableau:
             return
-        self._pending_reference = None
         if records is not None:
             if not pending.tableau:
+                self._keep_settled(pending, None, None)
                 return
             if (blocks := records.weyl_blocks()) is not None:
                 made = pending.default_tableau()
                 made.z_block, made.x_block, made.phase_vector = blocks
-                self._stabilizer_tableau = made
+                self._keep_settled(pending, None, made)
                 return
         if (shot := getattr(pending, "shot", None)) is not None:
             # The forward frame sampler has the gates of the call (see sdim._frame_forward.PendingFrame).
             helper = shot()
-            if pending.results:
-                self._measurement_results = helper._measurement_results
-            if pending.tableau:
-                self._stabilizer_tableau = helper._stabilizer_tableau
+            self._keep_settled(pending, helper._measurement_results if pending.results else None,
+                               helper._stabilizer_tableau if pending.tableau else None)
             return
         # A shot of the phase space engine (sdim._phase_shots.PendingShot) gives the values itself.
         # The flags and the X and Z blocks come from the shot below, with any draws.
@@ -5787,10 +5788,21 @@ class Program:
                 helper._simulate_tableau(SimulationOptions(shots=1))
         if point_shot is not None:
             point_shot.settle(helper)
-        if pending.results:
-            self._measurement_results = helper._measurement_results
-        if pending.tableau:
-            self._stabilizer_tableau = helper._stabilizer_tableau
+        self._keep_settled(pending, helper._measurement_results if pending.results else None,
+                           helper._stabilizer_tableau if pending.tableau else None)
+
+    def _keep_settled(self, pending, results, tableau) -> None:
+        """
+        Ends _settle_reference with what the shot gave. A signal handler may have used the program during the shot, so only
+        what is still that of `pending` is set.
+        """
+        if self._pending_reference is not pending:
+            return
+        if pending.results and results is not None:
+            self._measurement_results = results
+        if pending.tableau and tableau is not None:
+            self._stabilizer_tableau = tableau
+        self._pending_reference = None
 
     # def enumerate_detector_shifts(self) -> dict[str, dict[str, str | np.ndarray]]:
 
@@ -7100,8 +7112,14 @@ class Program:
                 cache.records = records
                 self._pending_reference = _PendingReference(cache, None, True, True)
                 self._measurement_results = self._stabilizer_tableau = None
+            # The shared cache keeps the circuit alive, so it takes the circuits that _frame_shots takes, large ones and those of
+            # the call before.
             if len(self.circuits) == 1 and _SHARE_FRAME_CACHES and _open_store(self.circuits[0]) is not None:
-                _SHARED_FRAME_CACHE[0] = cache
+                again = _seen_again(_LAST_FRAME_STORE, self.circuits[0], _operation_count(self.circuits[0]))
+                plan_bytes = _frame_plan_bytes(plan)
+                large = (plan_bytes >= _FIRST_CALL_CACHE_MIN_PLAN_BYTES
+                         and _frame_cache_bytes(plan, self.circuits, plan_bytes) <= _FIRST_CALL_CACHE_BYTES)
+                _SHARED_FRAME_CACHE[0] = cache if again or large else None
         self._frame_cache = cache
         return _FrameShots(stream, values), detector_info
 

@@ -10,7 +10,8 @@ class PendingShot(PendingFrame):
 
     def __init__(self, core, seed: int):
         self.core, self.seed, self.initial = core, seed, None
-        self.plan = self
+
+    plan = property(lambda self: self)
 
     n = property(lambda self: self.core.num_qudits)
     q = property(lambda self: self.core.dimension)

@@ -84,6 +84,7 @@ def test_calls_draw_nothing_from_random_and_use_the_cache(detectors, monkeypatch
     p, before = Program(c), random.getstate()
     np.random.seed(1)
     first = call(p)
+    call(Program(c))        # the cache for all programs takes a small circuit at its second call, as at prime q
     runs = []
     monkeypatch.setattr(Program, "_composite_frame_shots", lambda *a: runs.append(a))
     np.random.seed(1)

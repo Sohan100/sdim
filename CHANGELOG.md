@@ -1064,7 +1064,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
-- `Program` at composite q makes its default tableau when a shot or the caller first needs it, as at prime q. A program of 5,000 qudits no longer takes 400 MB when it is made.
+- `Program` at composite q makes its default tableau when a shot or the caller first needs it, as at prime q. Making a program of 5,000 qudits no longer allocates 400 MB.
 - With the compiled part, the fast walk of the detector error model sampler (`compile_sampler(..., fast=True)` and `Program.sample_detectors(method="dem")`) is in C++, so a first call in a new process loads no numba. The rows of a seed do not change. On one core of a 2.3 GHz Xeon, a first `sample_detectors(1000, method="dem")` on surface code memories of distance 5 and 11 (q = 2, 3 and 65537) fell from 190-220 ms to 20-42 ms and its peak memory from 134-156 MiB to 45-73 MiB. Later calls take 0.97 to 1.08 times as long as before
 - `read_circuit` reads a `.chp` file in C++ without making Python objects for each gate: `sdim._native.ChpScan` keeps the plain lines as records and appends them as `add_gate`'s C++ path does, and every other line, every parameter value and every error message stay in Python (`read_chp_lines` is gone). The circuit and the errors are the same. On one core of a 2.3 GHz Xeon, reading a surface code memory fell from 40 ms to 9 ms at d = 11, from 310-350 ms to 61-67 ms at d = 21 and from 1.0-1.1 s to 0.21-0.24 s at d = 31 (q = 2 and 3), and the memory it adds from 18, 135 and 440 MiB to 5, 34 and 111 MiB. `from_stim` of the same circuit at q = 2 is still 6 times faster, since a Stim file names many qudits on a line.
 - shepherd: the two numba kernels of the `pymatching` decoder's matching passes, `_distinct_events` and `_lift_pass`, have C++ versions, `sdim._native.decode_distinct_events` and `decode_lift_pass`, so a first decode at q > 2 imports no numba. Predictions, residuals and errors are the same, and the numba kernels stay the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`). On one core of a 2.3 GHz Xeon with AVX-512, decoder set-up and first call at q = 3, d = 5 fell from 125 ms to 2.7 ms, and the process's peak memory from 163 MiB to 83 MiB. Long batches take 2 to 7% less time per shot. Tested against the numba kernels at q = 2, 3, 5, 7, 65537 and 2147483629 in `shepherd/tests/test_lift_kernels.py`.
@@ -1197,6 +1197,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- After an interrupt or a failed allocation while `Program.stabilizer_tableau` or `Program.measurement_results` was read, the next read gave `None`. It now makes the shot again and gives the same values as without the error.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the

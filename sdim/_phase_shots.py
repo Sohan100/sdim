@@ -188,10 +188,20 @@ def _cache(program) -> PointCache:
 def _leave(program, cache: PointCache, values: np.ndarray, point: np.ndarray) -> None:
     """Makes a shot the program's last one."""
     held = _phase_feedback.SettleView(cache) if cache.feedback else cache
+    state = program.__dict__
+    names = "_pending_reference", "_reference_records", "_measurement_results", "_lazy_tableau", "_stabilizer_tableau"
+    before = {name: state[name] for name in names if name in state}
     program._pending_reference = PendingShot(held, values, point)
     program._measurement_results = program._stabilizer_tableau = None
     if not cache.kept:
-        program._settle_reference()
+        try:
+            program._settle_reference()
+        except BaseException:
+            # The circuits could change until a later read, so the program keeps its last shot instead.
+            for name in names:
+                state.pop(name, None)
+            state.update(before)
+            raise
 
 
 def sample_measurements(program, shots, chunk_size, dtype, bit_packed: bool) -> np.ndarray:
