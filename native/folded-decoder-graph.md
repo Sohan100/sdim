@@ -97,12 +97,12 @@ at p = 0.001 and 0.008. The rates 0.0003 and 0.004 and the toric code came after
 | matching | 2 | surface d = 5 | 10 % (80) | 6 % (80) | 4 % (80) | 5 % (113) |
 | matching | 2 | surface d = 7, biased | 6 % (80) | 4 % (80) | 4 % (80) | 5 % (125) |
 | matching | 2 | surface d = 11 | 3 % (80) | 0 % (80) | 7 % (80) | 6 % (125) |
-| matching | 2 | toric d = 6 | 5 % (80) | 0 % (80) | 0 % (80) | 50 % (122) |
+| matching | 2 | toric d = 6 | 5 % (80) | 0 % (80) | 0 % (80) | 7 % (122) |
 | matching | 2 | toric d = 10 | 3 % (80) |  | 8 % (80) |  |
 
-An empty cell was not measured. Two cells are more than 10 % off. The repetition code at p = 0.0003 takes 0.09 us for
-each event, and three runs gave 20, 14 and 9 %. The toric code at p = 0.008 is dense, and about a
-hundred clusters of a shot have no proven class. PyMatching takes these, and the times vary by a factor of two.
+An empty cell was not measured. One cell is more than 10 % off. The repetition code at p = 0.0003 takes 0.09 us for
+each event, and three runs gave 20, 14 and 9 %. The cell of matching on the toric code at p = 0.008 is the median of
+five repetitions, which gave 6.2 to 7.3 %. The grid had timed it once before that and gave 227 %.
 
 Matching at q > 2 gets 400 passes times the share, and at least 12 passes for each edge between a
 detector and the boundary. Its clusters need more room on both sides, and PyMatching is called for each. On
@@ -121,9 +121,16 @@ of the whole graph, and the piece is 13 to 39 % slower for each event. So a flat
 already gets the short graph at once.
 
 **At q > 2 use union-find for long circuits.** Matching lifts its corrections there, and two errors that share a
-detector leave three events. The third one is matched far away, so the clusters get large. The short
-graph took 20 to 24 us for each event at d = 15, 146 to 155 at d = 17 and 216 to 267 at d = 21, all at p = 0.001,
-and the flat graph took 20 at d = 15 and 33 at d = 21. So for these q a folded model goes to the flat graph
+detector leave three events. The third one is matched far away, so the clusters get large. The
+table gives us per event at q = 3 and p = 0.001, for the second decoding of one shot.
+
+| d | rounds | events | short graph | flat graph |
+| --: | --: | --: | --: | --: |
+| 15 | 1,000 | 4,787 | 23 | 24 |
+| 17 | 1,000 | 6,126 | 211 | 27 |
+| 21 | 500 | 4,616 | 326 | 32 |
+
+So for these q a folded model goes to the flat graph
 too while that takes less than 1 GiB. Beyond it matching uses the short graph up to 16 edges between a
 detector and the boundary. A model with more of them is refused before any work, with an error
 that names union-find. A repetition code with d = 81 and 10,000 rounds is such a model, and its flat graph would
