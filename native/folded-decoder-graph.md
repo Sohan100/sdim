@@ -71,6 +71,11 @@ the next one. Alone it grew over hundreds of detectors, all of which had to be t
 stops at the end of the window, and the cluster waits. After that less than 1 % of the clusters are
 taken back in these cells. And matching remembers one dual per event, not the detectors around it.
 
+An early version skipped a cluster that was decoded again when it had as many events as before and held
+all of their detectors. That assumed that it also had the same events. It can instead have grown over
+the detector of an event that belongs to another cluster, and one random model at q = 7 then gave a
+wrong prediction. The shortcut saved no time and is gone, and the model is a test.
+
 Checks:
 
 - Union-find gave the predictions of the flat graph on 85,000 random shots at seven values of q from 2

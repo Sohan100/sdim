@@ -121,6 +121,26 @@ def test_random_periods(q, balanced):
     assert back > 0                    # clusters of two windows did meet
 
 
+@pytest.mark.parametrize("q, case, size", [(5, 5, (6, 59, 17, 1)), (7, 4, (8, 89, 17, 2))])
+def test_a_cluster_over_an_event_of_another(q, case, size):
+    """
+    Two models on which early versions of the kernel were wrong. At q = 7 it took a cluster for an old one
+    because it had as many events and held all of their detectors. One of these events was not in it,
+    the cluster had only grown over its detector.
+    """
+    rng = np.random.default_rng([q, True])
+    for _ in range(case + 1):
+        model = RandomPeriods(rng, q, int(rng.integers(1, 9)), span=int(rng.integers(1, 4)),
+                              boundary=float(rng.choice([0, 0.3])), balanced=True, edges=int(rng.integers(0, 12)))
+        passes, short = int(rng.integers(20, 90)), int(rng.integers(12, 18))
+        whole = model.compiled(passes)
+        margin = int(rng.integers(0, 3))
+        det = syndromes(rng, whole, 12, float(rng.choice([0.003, 0.01, 0.03])))
+    assert (model.s, passes, short, margin) == size
+    folded = FoldedUnionFind(model.compiled, passes, short, margin=margin)
+    np.testing.assert_array_equal(folded.decode_shots(det), whole.decode_shots(det))
+
+
 def test_the_edges_of_more_passes():
     rng = np.random.default_rng(5)
     model = RandomPeriods(rng, 5, 6, span=2, boundary=0.3)
