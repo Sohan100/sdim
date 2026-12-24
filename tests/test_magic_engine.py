@@ -20,12 +20,14 @@ from sdim import Circuit, _backend
 from sdim import _magic_engine as engine
 from sdim import _magic_order as _order
 from sdim import _magic_state as state
+from sdim import magic
 from sdim._magic_decisions import DecisionSampler, compile_decision_sampler
 from sdim.magic import MagicCircuitError, MagicSampler, _Sweep, compile_sampler, model
 from sdim.stim_io import from_stim
 
 from . import _merged_gates
 from . import _statevector as dense
+from .test_magic_small_calls import _free, _LockWithoutMemory
 from .test_magic_state import _density_law, _mirrored, _random_circuit
 
 NATIVE = _backend._native()
@@ -1097,8 +1099,7 @@ def test_a_child_forked_during_a_call_can_draw():
 
     thread = threading.Thread(target=call)
     thread.start()
-    while sampler._lock.acquire(blocking=False):     # until the call holds it; an RLock has no locked() before 3.14
-        sampler._lock.release()
+    while _free(sampler._lock):
         time.sleep(0.001)
     time.sleep(0.1)
     child = os.fork()

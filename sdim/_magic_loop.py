@@ -30,6 +30,7 @@ import numpy as np
 
 from ._magic_correct import Composite, _add, _Data, composite, given, law, optimal, passes, r2b
 from ._magic_operator import MagicOperatorModel, operator_model
+from ._magic_sample import under_lock
 from .dem import _pairwise_sum
 
 __all__ = ["CliffordCorrection", "CliffordCorrector", "InfidelityResult", "MagicLoop", "MagicStatus", "compile_loop",
@@ -377,7 +378,7 @@ class MagicLoop:
         self._data = None
         self._correctors: dict = {}
         self._counters = _zero_counters()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()      # for `under_lock`
         self._score_cache: dict = {}
         self._open_cache: dict = {}
 
@@ -459,8 +460,7 @@ class MagicLoop:
         fired line that names no fault, kept as a plain shift), lines_outside (the
         syndrome has probability 0 under the hypothesis), and the sampler's counters.
         """
-        with self._lock:
-            out = dict(self._counters)
+        out = under_lock(self._lock, dict, self._counters)
         out.update(self._sampler.counters())
         return out
 
@@ -634,9 +634,11 @@ class MagicLoop:
         return corrector.correct(status.detectors, hypothesis)
 
     def _add_counts(self, counts: dict) -> None:
-        with self._lock:
+        def add():
             for k, v in counts.items():
                 self._counters[k] += int(v)
+
+        under_lock(self._lock, add)
 
     # ------------------------------------------------------------------ infidelity
     def infidelity(self, shots: int, decoder=None, *, seed=None, threads=None, batch: int = 100_000,
