@@ -176,3 +176,17 @@ def test_much_work_is_left_to_numpy(in_format, tmp_path, monkeypatch):
     for counts, rows, done in (((0, 10, 0), 64, True), ((0, 10, 0), 128, False), ((0, 101, 0), 0, False)):
         source = _input(tmp_path, in_format, 2, counts, rows)
         assert _both(tmp_path, source, in_format, "01", counts, 2) == (done, 0), (counts, rows)
+
+
+@pytest.mark.parametrize("argv, code", [(["sample", "--shots", "-1", "--in", "t.stim"], 1),
+                                        (["sample", "--shots", "1", "--in", "t.stim"], 3),
+                                        (["convert", "--in", "a", "--in_format", "01", "--out_format", "b8",
+                                          "--bits_per_shot", "4", "--out", "a"], 1)])
+def test_a_refusal_of_python_m_sdim_is_one_line(argv, code, tmp_path):
+    (tmp_path / "t.stim").write_text("R 0\nT 0\nM 0\n")
+    (tmp_path / "a").write_text("0101\n")
+    root = os.path.dirname(os.path.dirname(os.path.abspath(_shots.__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (root, os.environ.get("PYTHONPATH")) if p))
+    done = subprocess.run([sys.executable, "-m", "sdim", *argv], cwd=tmp_path, env=env, capture_output=True,
+                          text=True, timeout=600)
+    assert (done.returncode, len(done.stderr.splitlines())) == (code, 1), done.stderr

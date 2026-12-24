@@ -445,6 +445,9 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    # The verbs import sdim.__main__ for _Exit and _read. Without this they get a second copy of this module,
+    # whose _Exit main() does not catch.
+    sys.modules.setdefault("sdim.__main__", sys.modules["__main__"])
     code = main()
     # This process ends here, and main has closed what it wrote. Frozen objects are left out of Python's last
     # collections, which otherwise take longer than a short command's own work.

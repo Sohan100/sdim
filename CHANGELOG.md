@@ -1200,8 +1200,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - Type checkers now see the types of the names imported from `sdim`, such as `Circuit` and `Program`.
   Before, they were `Any`, so a checker may now report mistakes that it missed.
 - `python -m sdim convert` no longer imports NumPy for a small input file (up to 4 MiB and about a
-  million values), with the C++ extension. Files, messages and exit codes are as before. Converting a small file fell from 109 to
-  45 ms on a Xeon with 4 cores.
+  million values), with the C++ extension. Files, messages and exit codes are as before. Converting a
+  small file fell from 109 to 45 ms on a Xeon with 4 cores.
 - A new process imports sdim sooner. `dataclasses`, `fractions`, `pathlib` and `json` are no
   longer imported at the start, and the classes that a start loads are still dataclasses. On a Xeon with
   4 cores, sdim's own part of the import, without NumPy's and `numpy.random`'s, fell from 16 to 12 ms
