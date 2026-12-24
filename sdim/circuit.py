@@ -393,7 +393,9 @@ class CircuitInstruction:
     @property
     def tag(self) -> str:
         """The tag of the instruction, as in Stim's `X[tag] 0`, "" without one. It is params["tag"]."""
-        return (self.params or {}).get("tag", "")
+        tag = (self.params or {}).get("tag", "")
+        # With tags off (gatedata._TAGS) some gates store any tag= unread.
+        return tag if isinstance(tag, str) else ""
 
     def __post_init__(self):
         self.gate_id = self.gate_data.get_gate_id(self.gate_name)
