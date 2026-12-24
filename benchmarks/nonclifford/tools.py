@@ -59,34 +59,47 @@ class Sdim:
 
 
 class SdimState(Sdim):
-    """compile_sampler with the private `_state` flag: circuits whose T gates do not commute go to the
-    state engine. compile_sampler refuses a circuit of that engine whose detectors are random without noise.
-    For those the engine is built without that check, and `strict` is False."""
+    """The public compile_sampler call. For a circuit it refuses because its T gates do not commute, the
+    private `_state` flag, which sends it to the state engine. The state engine refuses detectors that are
+    random without noise, so for those circuits it is built without that check, and `strict` is False.
+    The untimed first call finds the way for each circuit, so that no timed call pays for a refusal."""
 
     name = "sdim_state"
 
     def __init__(self, seed=1):
         super().__init__(seed)
-        # Texts that compile_sampler refused. The untimed first call fills this, so that a timed call
-        # builds the engine only and doesn't pay for the refusal as well.
-        self._refused = set()
+        self._way = {}
+
+    def _build(self, text, way):
+        circuit = self.from_stim(text)
+        if way == "loose":
+            from sdim import _magic_engine
+            return _magic_engine.StateSampler(circuit, self.seed, "auto")
+        flags = {"_state": True} if way == "state" else {}
+        return self.magic.compile_sampler(circuit, seed=self.seed, dtype="auto", **flags)
+
+    def _find(self, text):
+        from sdim import _magic_engine
+        try:
+            return "plain", self._build(text, "plain")
+        except self.magic.MagicCircuitError as error:
+            if error.code not in _magic_engine.CODES and error.code != "NONDETERMINISTIC_DETECTOR":
+                raise
+        try:
+            return "state", self._build(text, "state")
+        except self.magic.MagicCircuitError as error:
+            if error.code != "NONDETERMINISTIC_DETECTOR":
+                raise
+            if not self.magic._native_model(self.from_stim(text), True, True)[2]:    # its T gates commute
+                raise
+        return "loose", self._build(text, "loose")
 
     def compile(self, text, postselect=False):
-        circuit, strict = self.from_stim(text), text not in self._refused
-        if strict:
-            try:
-                sampler = self.magic.compile_sampler(circuit, seed=self.seed, dtype="auto", _state=True)
-            except self.magic.MagicCircuitError as error:
-                if error.code != "NONDETERMINISTIC_DETECTOR":
-                    raise
-                if not self.magic._native_model(circuit, True, True)[2]:    # its T gates commute
-                    raise
-                self._refused.add(text)
-                circuit, strict = self.from_stim(text), False
-        if not strict:
-            from sdim import _magic_engine
-            sampler = _magic_engine.StateSampler(circuit, self.seed, "auto")
-        sampler._grid_strict = strict
+        if text in self._way:
+            sampler = self._build(text, self._way[text])
+        else:
+            self._way[text], sampler = self._find(text)
+        sampler._grid_strict = self._way[text] != "loose"
         if postselect:
             sampler._grid_mask = np.ones(sampler.sample(0)[0].shape[1], dtype=bool)
         return sampler

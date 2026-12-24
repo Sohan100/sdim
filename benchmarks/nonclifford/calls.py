@@ -203,15 +203,15 @@ def cause(cells, info, ours, circuit, kind, shots, single):
 def report(paths):
     """`paths` is the one-thread file, and then the file of another thread count if there is one."""
     print("# Whole calls and second calls\n")
-    print("sdim is `9ebc1bf9` of `faster-t-gate-circuits` merged into `2c2fc3ba` of `merged-upgrades`, built locally,\n"
-          "with `_state=True`: circuits whose T gates do not commute go to the state engine (`StateSampler`) and\n"
+    print("sdim is `4d4fa795` of `t-gate-sampler-in-one-call` and sdim_base is `091d9e76`, both built locally.\n"
+          "Both are called through the public `compile_sampler`. Circuits whose T gates do not commute need the\n"
+          "private `_state=True`, which sends them to the state engine (`StateSampler`).\n"
           "`compile_sampler` refuses those of them with detectors that are random without noise, so their rows use\n"
-          "the engine built without that check (\"not strict\", raw values). All other circuits go to\n"
-          "the normal path (`MagicSampler`). clifft_best is, for each cell, the fastest of the default,\n"
-          "`sharing=True` and `reconstruction=True`. A whole call is compile and N shots from the text. A prepared\n"
-          "call is the second call of a compiled sampler, warm. No sampler post-selects here.\n")
-    print("A whole call of a \"not strict\" row also pays for the `compile_sampler` call that refuses the circuit,\n"
-          "about 3.6 ms for random_n12_t40_m60_2, so sdim's time there is too high by that much.\n")
+          "the engine built without that check (\"not strict\", raw values). Only the untimed first call pays for\n"
+          "the refusal. All other circuits go to the normal path (`MagicSampler`). clifft_best is, for each cell,\n"
+          "the fastest of the default, `sharing=True` and `reconstruction=True`. A whole call is compile and N shots\n"
+          "from the text. A prepared call is N shots from a compiled sampler after one draw. No sampler\n"
+          "post-selects here. The rows against sdim_base read as sdim against sdim_base.\n")
     single = None
     for number, path in enumerate(paths):
         versions, cells, notes, info = read(path)
@@ -223,7 +223,7 @@ def report(paths):
             print(f"| {tool} | {', '.join(f'{k} {x}' for k, x in v.items())} |")
         print("\n### Won, tied and lost\n\n| against | call | won | tied | lost |\n|---|---|---:|---:|---:|")
         lost, tied = [], []
-        for other in ("clifft_best", "tsim"):
+        for other in ("clifft_best", "tsim", "sdim_base"):
             tally = defaultdict(lambda: defaultdict(int))
             for circuit in circuits:
                 for kind, shots in CELLS:
