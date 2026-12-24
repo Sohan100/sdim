@@ -279,6 +279,7 @@ class ForwardPlan:
             one that does nothing now.
     """
 
+    shown = None            # the records that have a column, or None for all
     of_records = False      # if True, a fault reaches every later record of a check, so the sets would be long
     has_tables = False
     arrays = None
@@ -472,7 +473,7 @@ def _native_class():
     return None if native is None else getattr(native, "FrameForward", None)
 
 
-def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool = False,
+def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool | str = False,
             found: int | None = None) -> ForwardPlan | None:
     """
     The plan of circuits run one after the other on n qudits, or None for a circuit that is left to the frame sampler of
@@ -484,8 +485,8 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
         n (int): The number of qudits.
         q (int): The dimension.
         use_native (bool): False leaves out the extension.
-        records (bool): Whether the columns are the M, M_X and RESET outcomes, as shifts from the reference shot, in
-            the place of the detectors and observables.
+        records (bool | str): Whether the columns are the M, M_X and RESET outcomes, as shifts from the reference shot, in
+            the place of the detectors and observables. MEASURED leaves out those of RESET.
         found (int | None): What FrameForward.read_plain has already said about the store, 0 or 2.
     """
     if not 2 <= q < 1 << 31:
@@ -518,15 +519,37 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
                 made.load(*arrays)
     except _Unusual:
         return None
+    shown = None
     if made is not None:
-        if records:
+        if records == MEASURED:
+            shown = _measured_rows(made.gate_rows())
+            made.take_relations(np.arange(len(shown) + 1), shown, np.ones(len(shown), dtype=np.int64))
+        elif records:
             made.take_records()
-        return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records)
-    if records:
-        count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
-        arrays = (*arrays[:3], np.arange(count + 1), np.arange(count), np.ones(count, dtype=np.int64), count)
-    counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
-    return ForwardPlan(n, q, None, arrays, kinds, counts, records)
+        plan = ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), bool(records))
+    else:
+        if records:
+            count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
+            rows = shown = np.arange(count)
+            if records == MEASURED:
+                rows = shown = _measured_rows(arrays[0])
+            count = len(rows)
+            arrays = (*arrays[:3], np.arange(count + 1), rows, np.ones(count, dtype=np.int64), count)
+        counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
+        plan = ForwardPlan(n, q, None, arrays, kinds, counts, bool(records))
+    if records == MEASURED:
+        plan.shown = shown
+    return plan
+
+
+# `records` of a plan whose columns are the M and M_X outcomes, without those of RESET.
+MEASURED = "measured"
+
+
+def _measured_rows(gates: np.ndarray) -> np.ndarray:
+    """The places of the M and M_X records among all records, from the gates as rows (code, a, b) of one array."""
+    codes = gates.reshape(-1, 3)[:, 0]
+    return np.flatnonzero(codes[(codes >= 14) & (codes <= 16)] != 16)
 
 
 def _fields(operations: list) -> tuple:
@@ -882,7 +905,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     return det, obs
 
 
-def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
+def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_columns: bool = True):
     """
     The source, the compute function and the widths of an `_ArraySampler` for a call of a Program, or None for one that is
     left to the other frame sampler. Nothing has been drawn then, and nothing about the program has changed.
@@ -893,7 +916,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
     circuits = program.circuits
     if not program._starts_in_basis_state() or any(circuit.dimension != q for circuit in circuits):
         return None
-    plan = _kept_plan(program, circuits, n, q, not detectors)
+    plan = _kept_plan(program, circuits, n, q, not detectors if reset_columns or detectors else MEASURED)
     if plan is None:
         return None
     initial = program._shot_initial()
@@ -908,6 +931,8 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
         return source, compute, plan.widths
     # The records themselves need the reference shot at once.
     reference = pending.values(program.measurement_results)
+    if plan.shown is not None:
+        reference = reference[plan.shown]
     packed = np.packbits(reference.astype(np.uint8), bitorder="little") if bit_packed else None
 
     def compute(records, outs):
@@ -933,7 +958,7 @@ def _snapshot(circuits: list):
     return made
 
 
-def _kept_plan(program, circuits: list, n: int, q: int, records: bool, found: int | None = None) -> ForwardPlan | None:
+def _kept_plan(program, circuits: list, n: int, q: int, records: bool | str, found: int | None = None) -> ForwardPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since. See plan_of for `found`."""
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_forward_plan")

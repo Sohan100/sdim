@@ -194,7 +194,7 @@ def _leave(program, cache: PointCache, values: np.ndarray, point: np.ndarray) ->
         program._settle_reference()
 
 
-def sample_measurements(program, shots, chunk_size, dtype, bit_packed: bool) -> np.ndarray:
+def sample_measurements(program, shots, chunk_size, dtype, bit_packed: bool, reset_columns: bool = True) -> np.ndarray:
     """Program.sample_measurements(method="phase_space")."""
     shots = operator.index(shots)
     if shots < 0:
@@ -207,14 +207,30 @@ def sample_measurements(program, shots, chunk_size, dtype, bit_packed: bool) -> 
         _check_bit_packed(dimension)
     cache = _cache(program)
     plan = cache.point_plan(True)
-    shape = shots, plan.records.shape[0]
+    shown = short = None
+    if not reset_columns:
+        gates = cache.ir_array["gate_id"]
+        shown = np.flatnonzero(gates[(gates >= 14) & (gates <= 16)] != 16)
+        short = copy.copy(plan)
+        short.records = plan.records[shown]
+    shape = shots, (short or plan).records.shape[0]
     if shots == 0:
         return np.empty(shape, dtype=dtype)
     # One draw from each generator, so that random.seed and np.random.seed both change the shots.
     seed = random.getrandbits(64) ^ int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
     out = _backend.output_empty(shape, dtype)
-    _, point = plan.run(seed, shots, out=out)
-    _leave(program, cache, out[-1].astype(np.int64), point)
+    if short is None:
+        _, point = plan.run(seed, shots, out=out)
+        last = out[-1].astype(np.int64)
+    else:
+        # The program keeps every record of the last shot, so the last block runs with all of them.
+        first = (shots - 1) // plan.block * plan.block
+        if first:
+            short.run(seed, shots, 0, first, out[:first])
+        rows, point = plan.run(seed, shots, first)
+        out[first:] = rows[:, shown]
+        last = rows[-1].astype(np.int64)
+    _leave(program, cache, last, point)
     return out
 
 
