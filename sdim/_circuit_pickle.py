@@ -232,10 +232,11 @@ def _check_rows(rows, num_qudits, num_targets, num_heads, num_params, num_blocks
         _refuse("a row whose terms are of another kind")
 
 
-def _pairs(heads, others, count) -> list:
+def _pairs(heads, others, count):
     """The different pairs of a head and a number below `count`."""
     from ._tls import np
-    return [divmod(pair, count) for pair in np.unique(heads.astype(np.int64) * count + others).tolist()]
+    pairs = np.unique(heads.astype(np.int64) * count + others)
+    return zip((pairs // max(count, 1)).tolist(), (pairs % max(count, 1)).tolist())
 
 
 def _check_params(rows, heads, params):
@@ -252,12 +253,13 @@ def _check_params(rows, heads, params):
     if (names[head[param == _NO_PARAMS]] != 0).any():
         _refuse("a gate without its parameters")
     given = param >= 0
+    kinds = [type(value) for value in params]
+    names = names.tolist()
     for number, slot in _pairs(head[given], param[given], len(params)):
-        value = params[slot]
-        if type(value) is dict:
-            if not all([type(key) is str for key in value]):
+        if kinds[slot] is dict:
+            if not all([type(key) is str for key in params[slot]]):
                 _refuse("a parameter without a name")
-        elif names[number] != (len(value) if type(value) is tuple else 1):
+        elif names[number] != (len(params[slot]) if kinds[slot] is tuple else 1):
             _refuse("parameters that do not fit their names")
 
 

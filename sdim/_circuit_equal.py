@@ -4,6 +4,7 @@ circuits repeat is compared once, however the two cut it into loops, and no inst
 """
 from __future__ import annotations
 
+import sys
 from math import gcd
 
 from .circuit import _LOOP_GATE, _NO_PARAMS, _ROW_TYPE, _terms_params
@@ -238,6 +239,18 @@ def _same(a, b, count) -> bool:
     return True
 
 
+def _same_arrays(one, other) -> bool:
+    """Whether two stores hold the same arrays.  If not, their operations can still be equal."""
+    if any([getattr(one, name) != getattr(other, name) for name in ("rows", "terms", "term_ends")]):
+        return False
+    end = int.from_bytes(one.rows[-24:-16], sys.byteorder) * 8 if one.rows else 0
+    try:
+        return (all([memoryview(getattr(one, name))[:end] == memoryview(getattr(other, name))[:end] for name in ("qudits", "targets")])
+                and one.heads == other.heads and one.params == other.params)
+    except Exception:  # noqa: BLE001     # parameters that do not compare to True or False, as in _key
+        return False
+
+
 def equal_calls(one, other):
     """
     Whether two stores (see _OperationStore.folded_store) give equal lists of instructions, or None where only the
@@ -246,6 +259,8 @@ def equal_calls(one, other):
     for store in (one, other):
         if store.odd or store.pending or store.open_loops:
             return None
+    if _same_arrays(one, other):
+        return True
     keys, tables = {}, []
     try:
         x, y = _Calls(one, keys, tables), _Calls(other, keys, tables)
