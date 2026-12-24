@@ -4,6 +4,8 @@ What a signal handler raises reaches the caller, also where a fallback catches e
 The handler runs at chosen Python lines of a call, so also inside the functions that sdim._native
 calls back into, without depending on timing.
 """
+import gc
+import linecache
 import os
 import pathlib
 import signal
@@ -43,19 +45,24 @@ def _at_line(call, k):
     seen, sent = [0], [False]
 
     def trace(frame, event, arg):
-        if event in ("call", "line"):
+        # Not at a `with` line. The event there also comes on the way out of the block, before the lock is given
+        # back, where no signal handler runs.
+        if event == "call" or event == "line" and not linecache.getline(
+                frame.f_code.co_filename, frame.f_lineno).lstrip().startswith("with "):
             seen[0] += 1
             if seen[0] == k:
                 sent[0] = True
                 signal.raise_signal(SIGNAL)
         return trace
 
-    old = sys.gettrace()
+    old, collecting = sys.gettrace(), gc.isenabled()
     sys.settrace(trace)
     try:
         call()
     finally:
         sys.settrace(old)
+        if collecting:
+            gc.enable()                             # a signal at the start of the exit of a pause leaves it paused
     return sent[0], seen[0]
 
 
