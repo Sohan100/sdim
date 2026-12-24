@@ -3305,6 +3305,7 @@ class CompiledDemSampler:
 
     def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64, *, fast: bool = False):
+        seed = _own_seed(seed)
         if (_CHAIN_STREAM and type(self) is CompiledDemSampler
                 and not _has_mixed_table(_held_mechanisms(dem))):
             from ._dem_chain_sampler import ChainDemSampler
@@ -8621,6 +8622,21 @@ _SKIP_FREE_BITS = 11
 _MIX_MULT_1 = np.uint64(0xBF58476D1CE4E5B9)
 _MIX_MULT_2 = np.uint64(0x94D049BB133111EB)
 _MIX_SHIFTS = (np.uint64(30), np.uint64(27), np.uint64(31))
+
+
+def _own_seed(seed):
+    """
+    `seed`, or a SeedSequence with copies of what the caller could change later. A SeedSequence keeps the
+    object it was made from as its `entropy`, and the fault-count draws read that on their first call. The
+    copy keeps the pool too. A seed that numpy refuses comes back as it is, for its error in the usual place.
+    """
+    if seed is None or type(seed) is int:
+        return seed
+    try:
+        seq = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+    except (TypeError, ValueError):
+        return seed
+    return seq if seq.entropy is None or type(seq.entropy) is int else copy.deepcopy(seq)
 
 
 def _stream_key(seed) -> tuple:

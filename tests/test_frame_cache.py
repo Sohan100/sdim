@@ -406,6 +406,7 @@ def test_a_model_without_memory_is_not_tried_again(d, monkeypatch):
 
 
 @pytest.mark.parametrize("d", (2, 3))
+@_needs_model
 def test_threads_that_need_the_model_together_make_it_once(d, monkeypatch):
     """Calls on one circuit take turns, so four threads that all want the model cause one build. Two of them call
     the program that has the cache, and two call new ones, which share it where the circuit is held as a store."""

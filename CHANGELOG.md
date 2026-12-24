@@ -1164,6 +1164,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   distance-5 surface code takes 2.5 us instead of 5.1, and 64 rows take 13 us instead of 17. The sampler keeps two blocks of
   256 shots and copies rows out of them, so a call allocates only the arrays it returns until it needs a new block. The rows
   for a seed stay the same.
+- `CompiledDemSampler.sample_with_fault_count` no longer depends on what happens to the seed after the sampler is made. A
+  sampler made with a list or an array as its seed, or with a SeedSequence made from one, kept the caller's object, and
+  a change to it before the first such call changed the rows. The sampler now keeps a copy. The rows for a seed that
+  nobody changes stay the same.
 - `Program.sample_measurements` at q > 2 makes its model of the reference shot once the shots that ran for a circuit have
   cost about as much as making it, and the model has a limit on memory only. A rotated surface code at q = 3 had none from
   distance 16 on. Calls from new states of `random` that run the shot for its records only get the model after about 110
