@@ -433,7 +433,7 @@ class MatchRows {
         }
     }
 
-    // `owner` is the decoder. Its `_matching` is read only when a shot is left.
+    // `owner` is the decoder. Its `_rows_graph` is read only when a shot is left.
     nb::object decode(nb::handle detections, nb::handle owner) {
         const sdim_native::DetectorRows rows(detections.ptr(), detectors_, sdim_native::kMoreRows);
         if (!rows.ok) return nb::none();
@@ -453,7 +453,7 @@ class MatchRows {
         }
         bool done = true;
         if (!work->left.empty()) {
-            done = ask(owner.attr("_matching"), *work, predicted);
+            done = ask(owner.attr("_rows_graph"), *work, predicted);
             more_nodes_.store(0, std::memory_order_relaxed);
             more_links_.store(0, std::memory_order_relaxed);
         }

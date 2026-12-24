@@ -423,9 +423,9 @@ def test_first_small_calls_that_go_to_pymatching(weights, ends, fired, local):
 
     class Owner:
         @property
-        def _matching(self):
+        def _rows_graph(self):
             asked.append(self)
-            return decoder._matching
+            return decoder._rows_graph
 
     call, has_tables = decoder._packed
     same(call(row, Owner()), want)

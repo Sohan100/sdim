@@ -159,10 +159,11 @@ import os, threading
 from shepherd.decoders import _threads
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 
-dem = model(Q, WEIGHTS, 40)
+# Long enough for pairs of events that are too far apart for the lists of `decode_match`.
+dem = model(Q, WEIGHTS, 100)
 rng = np.random.default_rng(3)
-fired = rng.random((1200, 40)) < rng.choice([0.02, 0.1, 0.3], (1200, 1))
-shots = (rng.integers(1, Q, (1200, 40)) * fired).astype(np.uint8)
+fired = rng.random((1200, 100)) < rng.choice([0.02, 0.1, 0.3], (1200, 1))
+shots = (rng.integers(1, Q, (1200, 100)) * fired).astype(np.uint8)
 late = [compiled(dem) for _ in range(8)]
 packed = [pickle.dumps(d) for d in late[:2]]
 

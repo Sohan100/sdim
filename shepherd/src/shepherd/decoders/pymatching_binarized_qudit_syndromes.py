@@ -77,6 +77,7 @@ Limitations:
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import math
 import sys
@@ -89,7 +90,7 @@ import numpy as np
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder, _reduce_uint64, checked_sparse_rows
-from shepherd.decoders import _matching_edges, _threads
+from shepherd.decoders import _clock, _matching_edges, _threads
 from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
@@ -154,6 +155,31 @@ def _canonical_slow(gen: dict[int, int], d: int) -> tuple[tuple[int, int], ...]:
     return tuple((t, v * inv % d) for t, v in items)
 
 
+def _mends_graphs(call):
+    """
+    `call` of a compiled decoder. A PyMatching graph is of no use any more after memory ran out in one of its
+    calls, so the decoder drops its graphs then.
+    """
+    @functools.wraps(call)
+    def mending(self, *args, **kwargs):
+        try:
+            return call(self, *args, **kwargs)
+        except MemoryError:
+            self._forget_graphs()
+            raise
+    return mending
+
+
+class _GuardedRows:
+    """`decode_batch` of a decoder's graph where PyMatching may not return, for `MatchRows` (see `_clock`)."""
+
+    def __init__(self, decoder):
+        self._decoder = decoder
+
+    def decode_batch(self, packed, *, bit_packed_shots):
+        return self._decoder._predict_packed(packed).astype(np.uint8)
+
+
 class CompiledMatchingDecoder(CompiledDecoder):
     """
     A PyMatching graph for one DEM, plus each edge's coefficients mod q for lifting the result.
@@ -212,6 +238,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         older version gets them too. `columns`: what `graph_columns` gives for these edges, when
         the caller has it (`compile_decoder_for_dem`).
         """
+        # `_clock.guard` of the graph: None until a shot goes to PyMatching, False when no shot can
+        # pass the limit of PyMatching's times.
+        self._clock = None
         if not self._build_native(columns):
             self._batch = _batch_applies(self)
             self._matching = _matching_graph(self)
@@ -320,6 +349,40 @@ class CompiledMatchingDecoder(CompiledDecoder):
         found = self._native_columns()
         made = _matching_graph(self) if found is None else self._columns_matching(found)
         return self.__dict__.setdefault("_matching", made)
+
+    def _forget_graphs(self) -> None:
+        """Drops PyMatching's graphs. The next call that needs one makes it again."""
+        self.__dict__.pop("_matching", None)
+        self._certified = self._near = self._few = self._clock = None
+        self._packed, self._lift_rows = False, (None, None)
+
+    def _guard(self):
+        """The `_clock.Guard` that every shot has to pass before PyMatching gets it, or False."""
+        if self._clock is None:
+            self._clock = _clock.guard(self._num_nodes, self.edge_u, self.edge_v, self.edge_weight) or False
+        return self._clock
+
+    @property
+    def _rows_graph(self):
+        """What `MatchRows` calls `decode_batch` of for the shots it leaves: `_matching`, behind its guard if it has one."""
+        matching = self._matching
+        return _GuardedRows(self) if self._guard() else matching
+
+    def _by_guard(self, fired: np.ndarray, graph) -> np.ndarray:
+        """
+        The predictions at q = 2 on a graph with a guard, from `graph` (`_matching` or
+        `_decode_certified`'s) for the shots that stay below the limit. A refused shot predicts no
+        shift, as in the lift.
+        """
+        no = self.num_observables
+        out = np.zeros((len(fired), no), dtype=np.int64)
+        kinds, past = self._guard().rows(fired)
+        below = np.flatnonzero(kinds == _clock.RETURNS)
+        if len(below):
+            out[below] = graph.decode_batch(fired[below])[:, :no]
+        for row, edges in past.items():
+            out[row] = np.asarray(self.edge_obs)[edges].reshape(len(edges), no).sum(axis=0) % 2
+        return out
 
     def __getattr__(self, name: str):
         # Only called for a missing attribute: the lift's arrays and a large decoder's graph
@@ -465,9 +528,18 @@ class CompiledMatchingDecoder(CompiledDecoder):
         """
         if type(detections) is np.ndarray and detections.ndim == 2 and (
                 len(detections) <= _FEW_SHOTS or (len(detections) <= _MORE_SHOTS and detections.size <= _BLOCK_ENTRIES)):
-            predictions = self._decode_few(detections) if self._batch else self._lift_few(detections)
+            try:
+                predictions = self._decode_few(detections) if self._batch else self._lift_few(detections)
+            except MemoryError:
+                self._forget_graphs()       # as in `_mends_graphs`, which would cost a tenth of a short call
+                raise
             if predictions is not None:
                 return predictions
+        return self._decode_blocks(detections)
+
+    @_mends_graphs
+    def _decode_blocks(self, detections: np.ndarray) -> np.ndarray:
+        """`decode_shots` block by block, for any number of shots."""
         _check_shape(detections, self.num_detectors)
         shots = detections.shape[0]
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
@@ -585,7 +657,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
             return None
         matching, lift = self._lift_rows
         if matching is not self._matching:
-            lift = _lift_rows(self)
+            lift = None if self._guard() else _lift_rows(self)      # it calls PyMatching itself
             self._lift_rows = self._matching, lift
         return None if lift is None else lift(detections, self.matching_passes)
 
@@ -593,6 +665,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
     # grid. A caller that already has sparse rows can use them directly.
     prefers_dense_samples = True
 
+    @_mends_graphs
     def decode_shots_sparse(self, shot_ptr: np.ndarray, detectors: np.ndarray,
                             values: np.ndarray) -> np.ndarray:
         """Predict observable shifts from the three arrays of a SparseDetectors batch.
@@ -686,8 +759,12 @@ class CompiledMatchingDecoder(CompiledDecoder):
         return _threads.decode_matching_sparse(self, shot_ptr, detectors, values,
                                                _threads.check_threads(threads))
 
+    @_mends_graphs
     def _predict_packed(self, packed):
         """Use the original graph for ties. Isolate an unmatchable shot on refusal."""
+        if self._guard():
+            return self._by_guard(np.unpackbits(packed, axis=1, count=self._num_nodes, bitorder="little"),
+                                  self._matching)
         try:
             return self._matching.decode_batch(packed, bit_packed_shots=True)[:, :self.num_observables]
         except ValueError:
@@ -842,6 +919,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 decodes the block shot by shot, which predicts no shift for such a shot.
         """
         no = self.num_observables
+        if self._guard():
+            out[:] = self._by_guard(fired, self._matching)
+            return True
         try:
             predictions = self._matching.decode_batch(fired)
         except ValueError:
@@ -1086,7 +1166,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
             left = presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
                             p, to_boundary, predicted, rest, stats)
         again = few = 0
-        if left and masks is None:
+        if left and self._guard():
+            rows = np.unpackbits(packed[:left].view(np.uint8), axis=1, count=n, bitorder="little")
+            predicted[rest[:left]] = self._by_guard(rows, self._matching)
+            few, left = left, 0
+        elif left and masks is None:
             if self._near is not None and left <= _RETRY_FRACTION * shots:
                 # A few shots that `decode_match` left, mostly for their ties, are not worth that graph.
                 rows = packed[:left].view(np.uint8)[:, :(self._num_nodes + 7) // 8]
@@ -1180,6 +1264,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         power = record[:, 2] % self.dimension * np.asarray(self.edge_line_scale, dtype=np.int64)[edge]
         return out, ptr, line, power % self.dimension
 
+    @_mends_graphs
     def _match_and_lift(self, residuals: np.ndarray, out: np.ndarray, passes: int,
                         record: list | None = None) -> None:
         """
@@ -1205,6 +1290,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
             ValueError: an edge coefficient has no inverse mod q (q is not prime).
         """
         decode = _edges_call(self._matching)
+        guard = self._guard()
+        if guard:
+            decode = functools.partial(guard.decode, own=decode)
         # sdim._native's kernels where it has them, else numba's (the same results).
         native = _sdim_native()
         distinct_events = getattr(native, "decode_distinct_events", None) or _distinct_events
@@ -1849,7 +1937,7 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
          "_inv_v", "_obs")
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
-_DERIVED = ("_batch", "_matching", "_certified", "_near", "_few", "_packed", "_local", "_few_due", "_lift_rows",
+_DERIVED = ("_batch", "_matching", "_clock", "_certified", "_near", "_few", "_packed", "_local", "_few_due", "_lift_rows",
             "_costs", "_first", "_num_nodes", "_matchable") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a

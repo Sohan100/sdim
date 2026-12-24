@@ -41,7 +41,7 @@ namespace sdim_native::matching {
 
 constexpr int64_t kInf = int64_t(1) << 50;       // `_certify._INF`
 constexpr int64_t kFar = int64_t(1) << 40;       // no sum of a shot's lengths below it overflows
-constexpr int64_t kFarthest = int64_t(1) << 30;  // the longest distance of a list
+constexpr int64_t kFarthest = (int64_t(1) << 31) - 2;  // the longest distance of a list, whose double fits an Entry
 constexpr int64_t kMaxEvents = int64_t(1) << 20;  // the most events of a shot that is tried
 constexpr std::size_t kLongest = std::size_t(1) << 22;    // the most entries of the longer lists
 
@@ -200,11 +200,14 @@ struct MatchTables {
     }
 };
 
+// Each file that includes this gets its own copy, so that the compiler can inline all of it.
+namespace {
+
 class Matcher {
   public:
     explicit Matcher(const MatchTables& tables)
         : T(tables), fired_(static_cast<std::size_t>(tables.n / 64 + 1), 0),
-          slot_(static_cast<std::size_t>(tables.n), 0), longer_(tables.borrow()) {}
+          slot_(static_cast<std::size_t>(tables.n), 0), longer_(tables.borrow()), levels_(tables.levels) {}
     ~Matcher() { T.give_back(std::move(longer_)); }
     Matcher(const Matcher&) = delete;
     Matcher& operator=(const Matcher&) = delete;
@@ -229,6 +232,13 @@ class Matcher {
         bounded_ = true;
         allow(nodes, links);
         links_per_event_ = 150 * static_cast<int64_t>(T.arcs.size()) / std::max<int64_t>(T.n, 1);
+    }
+
+    // For the windows of a long shot, which has no cheap way out when this refuses it: the longer lists may
+    // grow until they have every node, of which a short graph has few, and a search may take longer.
+    void try_harder() {
+        work_ = 1 << 14;
+        while ((T.size << (2 * levels_)) < T.n) ++levels_;
     }
 
     // The prediction of the events ev[0 .. k), or false when it is left to PyMatching. `weight`
@@ -264,6 +274,73 @@ class Matcher {
         weight = match(mask);
         for (int32_t i = 0; i < k; ++i) fired_[ev[i] >> 6] = 0;
         return weight >= 0;
+    }
+
+    // What `MatchSlider` needs beside `solve`: the duals of the events ev[0 .. k), then the parts
+    // that tight edges join, each with its own prediction. 0, or why it fails.
+    // No dual grows above the even cap[i], as if a boundary were there.
+    int64_t solve_parts(int32_t k, const int32_t* ev, const int64_t* cap) {
+        if (static_cast<std::size_t>(k) > vertices_.size()) grow_to(k);
+        k_ = k;
+        ev_ = ev;
+        cap_ = cap;
+        for (int32_t i = 0; i < k; ++i) {
+            const int32_t x = ev[i];
+            fired_[x >> 6] |= uint64_t(1) << (x & 63);
+            slot_[x] = i;
+        }
+        int64_t failed = start<true>() ? 0 : kNoPartner;
+        for (int32_t i = 0; i < k && failed == 0; ++i)
+            if (mate_[i].to == kNone) failed = search(i);
+        for (int32_t i = 0; i < k && failed == 0; ++i)
+            while (2 * vertices_[i].y >= vertices_[i].reach)
+                if (!read(i)) {
+                    failed = kPastLists;
+                    break;
+                }
+        for (int32_t i = 0; i < k; ++i) fired_[ev[i] >> 6] = 0;
+        if (failed == 0) join_parts();
+        return failed;
+    }
+    int64_t dual(int32_t i) const { return vertices_[i].y; }
+    // The part of event i, named by one of its events.
+    int32_t part(int32_t i) { return find(i); }
+    // Whether every correction of least weight of part r moves the observables `mask`.
+    bool part_prediction(int32_t r, uint64_t& mask) const {
+        mask = part_mask_[r];
+        return part_sure_[r] != 0;
+    }
+    // Makes `part_prediction` give the parts whose tight edges disagree the observables of the matching that
+    // was found, which has the least weight.
+    void read_matching() {
+        for (int32_t b = k_ + static_cast<int32_t>(blossoms_.size()); b-- > k_;)
+            if (vertices_[held_[blossoms_[b - k_].begin]].top == b) open(b);
+        for (int32_t i = 0; i < k_; ++i)
+            if (!part_sure_[find(i)]) part_mask_[find(i)] = 0;
+        for (int32_t i = 0; i < k_; ++i) {
+            const int32_t r = find(i), j = mate_[i].to;
+            if (part_sure_[r] || j > i) continue;
+            part_mask_[r] ^= j < 0 ? T.nodes[ev_[i]].label : between(i, j);
+        }
+    }
+
+    // Calls f(node, distance) for the nodes no further than `upto` from x, but for pairs further
+    // apart than their two paths to the boundary. False when the longest list ends before.
+    template <class F>
+    bool each_near(int32_t x, int64_t upto, F&& f) {
+        const Entry* at = T.near.data() + T.nodes[x].begin;
+        const Entry* end = at + T.nodes[x].size;
+        if (T.nodes[x].reach <= upto) {
+            if (longer_->lists.empty()) longer_->lists.resize(static_cast<std::size_t>(T.n));
+            while (longer_->lists[x].level == 0 || longer_->lists[x].reach <= upto) {
+                if (longer_->lists[x].level >= levels_) return false;
+                make_longer(x, longer_->lists[x].level + 1);
+            }
+            at = longer_->lists[x].near;
+            end = at + longer_->lists[x].size;
+        }
+        for (; at != end && at->dist <= upto; ++at) f(static_cast<int32_t>(at->node), static_cast<int64_t>(at->dist));
+        return true;
     }
 
   private:
@@ -304,8 +381,11 @@ class Matcher {
     std::vector<uint64_t> fired_;
     std::vector<int32_t> slot_;
     std::unique_ptr<Longer> longer_;
+    int32_t levels_;           // of the longer lists
+    int64_t work_ = 512;       // the steps of a search, for each event of the shot
     int32_t k_ = 0;
     const int32_t* ev_ = nullptr;
+    const int64_t* cap_ = nullptr;
     std::vector<Vertex> vertices_;
     std::vector<Link> links_;
     // By event, then by blossom: the matched edge (from inside, to outside), the edge to the
@@ -326,6 +406,8 @@ class Matcher {
     int64_t nodes_ = kUnbounded, scans_ = kUnbounded;
     int64_t links_per_event_ = 0, more_nodes_ = 0, more_links_ = 0;
     bool bounded_ = false;
+    std::vector<uint64_t> part_mask_;
+    std::vector<uint8_t> part_sure_;
 
     void grow_to(int32_t k) {
         const std::size_t size = static_cast<std::size_t>(k) + 64;
@@ -412,7 +494,7 @@ class Matcher {
 
     // Reads the nodes at the next distance of event i's list and links the events among them,
     // or false at the end of the longest list.
-    bool read(int32_t i) {
+    [[gnu::always_inline]] bool read(int32_t i) {
         Vertex& v = vertices_[i];
         if (v.at == v.end && !lengthen(i)) return false;
         if (v.at == v.end) return true;
@@ -445,7 +527,7 @@ class Matcher {
     // Goes on with the next longer list of event i, from the distance that it has read.
     bool lengthen(int32_t i) {
         Vertex& v = vertices_[i];
-        if (v.level >= T.levels || nodes_ < 0) return false;
+        if (v.level >= levels_ || nodes_ < 0) return false;
         const int32_t x = ev_[i];
         if (longer_->lists.empty()) longer_->lists.resize(static_cast<std::size_t>(T.n));
         if (longer_->lists[x].level <= v.level) make_longer(x, v.level + 1);
@@ -540,6 +622,7 @@ class Matcher {
 
     // Gives each event half the distance to its nearest one, raises the free ones as far as their
     // links allow, and matches along the tight links.
+    template <bool kCap = false>
     bool start() {
         const std::size_t k = static_cast<std::size_t>(k_);
         if (longer_->entries > kLongest) {
@@ -564,6 +647,7 @@ class Matcher {
             const Node& x = T.nodes[ev_[i]];
             Vertex& v = vertices_[i];
             v.m1 = x.m1;
+            if constexpr (kCap) v.m1 = std::min(v.m1, cap_[i]);
             v.at = T.near.data() + x.begin;
             v.end = v.at + x.size;
             if (!T.coboundary) v.label = T.labels.data() + x.begin;
@@ -638,7 +722,7 @@ class Matcher {
         tree_.clear();
         enter(vertices_[event].top, kOuter);
         int64_t work = 0;
-        const int64_t limit = 4096 + 512 * static_cast<int64_t>(k_);
+        const int64_t limit = 4096 + work_ * static_cast<int64_t>(k_);
         while (true) {
             int64_t least = kInf;
             Edge at{kNone, kNone};
@@ -808,8 +892,8 @@ class Matcher {
         enter(id, kOuter);
     }
 
-    // Puts the children of the inner blossom b, whose radius is 0, back in its place.
-    void expand(int32_t b) {
+    // Puts the children of the blossom b back in its place, and gives the position of its base.
+    [[gnu::always_inline]] int32_t open(int32_t b) {
         const Blossom B = blossoms_[b - k_];
         const int32_t* child = child_.data() + B.child;
         const Edge* ring = ring_.data() + B.child;
@@ -821,12 +905,7 @@ class Matcher {
             each_event(c, [&](int32_t i) { vertices_[i].top = c; });
         }
         const int32_t base = vertices_[mate_[b].from].top;
-        const int32_t entry = vertices_[up_[b].from].top;
-        int32_t ib = 0, ie = 0;
-        for (int32_t q = 0; q < m; ++q) {
-            if (child[q] == base) ib = q;
-            if (child[q] == entry) ie = q;
-        }
+        const int32_t ib = static_cast<int32_t>(std::find(child, child + m, base) - child);
         // The matching inside: the base takes the partner of the blossom, the others pair up.
         mate_[base] = mate_[b];
         for (int32_t s = 1; s < m; s += 2) {
@@ -835,6 +914,18 @@ class Matcher {
             mate_[child[q]] = e;
             mate_[child[(q + 1) % m]] = {e.to, e.from};
         }
+        return ib;
+    }
+
+    // Opens the inner blossom b, whose radius is 0, in the tree.
+    void expand(int32_t b) {
+        const int32_t ib = open(b);
+        const Blossom B = blossoms_[b - k_];
+        const int32_t* child = child_.data() + B.child;
+        const Edge* ring = ring_.data() + B.child;
+        const int32_t m = B.children;
+        const int32_t entry = vertices_[up_[b].from].top;
+        const int32_t ie = static_cast<int32_t>(std::find(child, child + m, entry) - child);
         // The even way from the entry to the base stays in the tree.
         const bool forward = ((ib - ie + m) % m) % 2 == 0;
         const int32_t step = forward ? 1 : m - 1;
@@ -917,7 +1008,7 @@ class Matcher {
         return total_;
     }
 
-    int32_t find(int32_t i) {
+    [[gnu::always_inline]] int32_t find(int32_t i) {
         // Path compression in two passes, with the phase of each event against its root.
         int32_t r = i;
         uint64_t phase = 0;
@@ -984,6 +1075,67 @@ class Matcher {
         mask = out;
         return true;
     }
+
+    // As `prediction`, for each part on its own.
+    void join_parts() {
+        const std::size_t k = static_cast<std::size_t>(k_);
+        part_mask_.assign(k, 0);
+        part_sure_.assign(k, 1);
+        for (int32_t i = 0; i < k_; ++i) {
+            root_[i] = i;
+            phase_[i] = 0;
+            walled_[i] = 0;
+            odd_[i] = 0;
+        }
+        for (int32_t i = 0; i < k_; ++i) {
+            const Vertex& v = vertices_[i];
+            for (int32_t e = v.links; e >= 0; e = links_[e].next) {
+                const Link& l = links_[e];
+                if (l.j < i || l.dist > v.y + vertices_[l.j].y) continue;
+                const uint64_t label = T.coboundary ? T.nodes[ev_[i]].p ^ T.nodes[ev_[l.j]].p : l.label;
+                const int32_t a = find(i), b = find(l.j);
+                const uint64_t phase = (a == i ? 0 : phase_[i]) ^ (b == l.j ? 0 : phase_[l.j]) ^ label;
+                if (a == b) {
+                    if (phase != 0 || l.tied) part_sure_[a] = 0;
+                    continue;
+                }
+                root_[a] = b;
+                phase_[a] = phase;
+                if (l.tied || !part_sure_[a]) part_sure_[b] = 0;
+            }
+        }
+        for (int32_t i = 0; i < k_; ++i) {
+            const int32_t r = find(i);
+            const uint64_t phase = r == i ? 0 : phase_[i];
+            part_mask_[r] ^= phase;
+            odd_[r] ^= 1;
+            const Vertex& v = vertices_[i];
+            if (v.y != v.m1) continue;
+            const Node& x = T.nodes[ev_[i]];
+            if (v.y != x.m1) continue;      // a dual that stops at its cap has no path to the boundary
+            const uint64_t wall = x.label ^ phase;
+            if (x.tie || (walled_[r] && wall_[r] != wall)) part_sure_[r] = 0;
+            walled_[r] = 1;
+            wall_[r] = wall;
+        }
+        for (int32_t i = 0; i < k_; ++i) {
+            if (root_[i] != i || !odd_[i]) continue;
+            if (walled_[i]) part_mask_[i] ^= wall_[i];
+            else part_sure_[i] = 0;
+        }
+    }
+
+    // The observables of a shortest path between two events with a tight edge.
+    uint64_t between(int32_t i, int32_t j) const {
+        if (T.coboundary) return T.nodes[ev_[i]].p ^ T.nodes[ev_[j]].p;
+        for (int32_t e = vertices_[i].links; e >= 0; e = links_[e].next)
+            if (links_[e].j == j) return links_[e].label;
+        for (int32_t e = vertices_[j].links; e >= 0; e = links_[e].next)
+            if (links_[e].j == i) return links_[e].label;
+        return 0;
+    }
 };
+
+}  // namespace
 
 }  // namespace sdim_native::matching
