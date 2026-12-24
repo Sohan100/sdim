@@ -262,8 +262,7 @@ def _frame_program(circuit: Lowered):
     from .program import Program, _FrameShots, _FrameStream, _prepare_frame
 
     class _Reads(Program):
-        def _forward_sampler(self, *args):
-            return None
+        _own_frames = True
 
         def _frame_shots(self, shots):
             ir, _, detector_info, noise_model = self._build_ir(self.circuits, shots, sample_noise=False,
