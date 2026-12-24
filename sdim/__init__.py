@@ -74,6 +74,11 @@ Measured qudit (3) as (1) and was deterministic
 # inspect), and that thread then loads an uninitialized source copy of importlib._bootstrap. A private
 # name keeps dir(sdim) and `from sdim import *` as they were.
 import importlib as _importlib
+import time as _time
+
+# When this process imported sdim. A source file written later may not be the code that runs, so
+# then no numba kernel is loaded or saved (see sdim._jit._source_digest).
+_IMPORTED_NS = _time.time_ns()
 
 # Import the defining module, not a proxy for a class or function. The import machinery
 # serializes its initialization; only a successful lookup is published on the package.

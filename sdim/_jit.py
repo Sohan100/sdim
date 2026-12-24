@@ -54,8 +54,13 @@ def _source_digest(package: str) -> str:
     """
     A digest of the name, size and modification time of every Python file of an imported package,
     so that two states of a checkout with one version number do not share saved kernels.  "" for a
-    module that is not a package.  Raises OSError where the files cannot be listed.
+    module that is not a package.  Raises OSError where the files cannot be listed, and where one
+    was written or replaced since the import: the modules in memory may hold the code from before,
+    which must not be saved under the mark of the new files.
     """
+    imported = [getattr(sys.modules.get(name), "_IMPORTED_NS", None) for name in ("sdim", package)]
+    # A file time can lag the clock by a tick of the kernel, at most 10 ms.
+    since = min(time for time in imported if time is not None) - 10_000_000
     entries = []
 
     def fail(error):
@@ -68,6 +73,9 @@ def _source_digest(package: str) -> str:
                 if name.endswith(".py"):
                     path = os.path.join(folder, name)
                     status = os.stat(path)
+                    # The change time too: a copy can keep an older modification time.
+                    if max(status.st_mtime_ns, status.st_ctime_ns) > since:
+                        raise OSError(f"{path} changed after {package} was imported")
                     entries.append(f"{os.path.relpath(path, root)}\0{status.st_size}\0{status.st_mtime_ns}")
     return hashlib.sha256("\n".join(sorted(entries)).encode()).hexdigest()[:16] if entries else ""
 
@@ -345,8 +353,8 @@ class _QuickLoadCache(FunctionCache):
 
     Its index and the names of its data files hold the marks of `_cache_marks`, so a kernel that
     another sdim release or another state of the sources saved reads as missing.  They are made
-    when the cache is first asked.  Where numba's cache file cannot take them, nothing is loaded
-    or saved.
+    when the cache is first asked.  Where numba's cache file cannot take them, or a source file
+    was written after the import, nothing is loaded or saved.
 
     It saves only kernels whose functions all have random ids (`_RandomIds`), so no name in a saved
     kernel is the name of another function in the process that loads it.  A kernel that links a

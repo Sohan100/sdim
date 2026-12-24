@@ -9,8 +9,10 @@ kernel, and two sdim releases can differ in that function only.
 import importlib
 import os
 import re
+import shutil
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -45,10 +47,10 @@ print(marked.answer(0), sum(marked.answer.stats.cache_hits.values()))
 """
 
 
-def _python(folder, *args):
-    """Python with the modules of `folder`, their kernels cached below it."""
-    package = Path(sdim.__file__).resolve().parent
-    path = os.pathsep.join([str(folder), str(package.parent)] + [p for p in [os.environ.get("PYTHONPATH")] if p])
+def _python(folder, *args, package=None):
+    """Python with the modules of `folder`, their kernels cached below it, and sdim from `package`."""
+    package = package or Path(sdim.__file__).resolve().parent.parent
+    path = os.pathsep.join([str(folder), str(package)] + [p for p in [os.environ.get("PYTHONPATH")] if p])
     env = dict(os.environ, NUMBA_CACHE_DIR=str(folder / "cache"), PYTHONPATH=path, PYTHONDONTWRITEBYTECODE="1")
     return subprocess.run([sys.executable, *args], env=env, cwd=folder, capture_output=True, text=True, timeout=300)
 
@@ -161,12 +163,41 @@ def test_a_cache_file_of_another_shape_is_not_used(tmp_path, change):
     assert {path: path.read_bytes() for path in (tmp_path / "cache").rglob("*") if path.is_file()} == before
 
 
+# Imports a copy of sdim, writes one of its source files, then compiles its first kernel.
+WRITTEN_AFTER_IMPORT = """import os, time
+import sdim._jit
+time.sleep(0.2)
+with open(os.path.join(os.path.dirname(sdim.__file__), "_primes.py"), "a") as source:
+    source.write("# written after the import\\n")
+import marked
+print(marked.answer(0))
+"""
+
+
+@needs_saved_kernels
+def test_no_kernel_is_cached_after_a_source_file_is_written(tmp_path):
+    """The modules in memory may then be older than the files, whose mark they must not be saved under."""
+    copy = tmp_path / "copy"
+    shutil.copytree(Path(sdim.__file__).resolve().parent, copy / "sdim",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.so", "*.pyd"))
+    (tmp_path / "helper.py").write_text(HELPER.format(step=1))
+    (tmp_path / "marked.py").write_text(KERNEL)
+    time.sleep(0.2)    # the copy is older than the import
+    done = _python(tmp_path, "-c", WRITTEN_AFTER_IMPORT, package=copy)
+    assert done.stdout.split() == ["1"], done.stderr
+    assert not list((tmp_path / "cache").rglob("*.nb?"))
+    # A process that imports the written files caches as usual.
+    assert _python(tmp_path, "-c", "import marked; marked.answer(0)", package=copy).returncode == 0
+    assert list((tmp_path / "cache").rglob("marked.answer*.nbc"))
+
+
 def test_the_source_digest_follows_names_sizes_and_times(tmp_path, monkeypatch):
     package = tmp_path / "digested"
     package.mkdir()
     (package / "__init__.py").write_text("")
     monkeypatch.syspath_prepend(str(tmp_path))
     importlib.import_module("digested")
+    monkeypatch.setattr(sdim, "_IMPORTED_NS", 2 ** 63)    # the files below are written after the import
     digest = sdim._jit._source_digest.__wrapped__
     seen = {digest("digested")}
     (package / "a.py").write_text("x = 1\n")

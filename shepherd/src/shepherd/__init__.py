@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import time
 import types
 
 # public name -> module that defines it
@@ -41,6 +42,8 @@ __all__ = sorted(_EXPORTS) + ["__version__"]
 # The release, part of the mark under which sdim saves shepherd's numba kernels. Reading it from the
 # package metadata would slow the first kernel call. It is that of pyproject.toml.
 _CACHE_MARK = "0.1.0"
+# When this process imported shepherd: after a later write of a source file, sdim caches no kernel.
+_IMPORTED_NS = time.time_ns()
 
 
 def _package_version() -> str:
