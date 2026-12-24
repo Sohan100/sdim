@@ -10,13 +10,14 @@ Tests of sdim.stim_io: Stim circuit text in and out of sdim at q = 2.
 4. Refusals, coordinates, OUTPUT_QUBITS, DECISION and REPEAT.
 """
 import random
+import re
 
 import numpy as np
 import pytest
 
 from sdim import Circuit
 from sdim.dem import DetectorErrorModel
-from sdim.stim_io import ONE_QUBIT, TWO_QUBIT, StimInfo, from_stim, to_stim
+from sdim.stim_io import ONE_QUBIT, TWO_QUBIT, StimInfo, from_stim, read_stim, to_stim
 
 stim = pytest.importorskip("stim")
 
@@ -320,7 +321,7 @@ def test_coordinates_output_qubits_decisions_and_repeat():
     assert circuit.num_qudits == 5
     out = [op.params for op in circuit.operations if op.name == "OUTPUT_QUBITS"]
     dec = [op.params for op in circuit.operations if op.name == "DECISION"]
-    assert out == [{"name": "out", "qudits": (1, 4)}] and dec == [{"index": 0, "rec": 1}]
+    assert out == [{"name": "out", "qudits": (1, 4)}] and dec == [{"index": 0, "rec": -2}]
     written = to_stim(circuit)
     assert "OUTPUT_QUBITS out 1 4" in written and "DECISION(0) rec[-2]" in written
     assert to_stim(from_stim(written)) == written
@@ -351,10 +352,10 @@ def test_decimal_record_work(monkeypatch):
     reader = io._Reader(2)
     reader.records = 10000
     for offset in (10000, 501, 10, 9, 1):
-        assert reader.record(f"rec[-{offset}]", 1) == 10000 - offset
-    assert reader.record("rec[-00١٢]", 2) == 9988
+        assert reader.record(f"rec[-{offset}]", 1) == -offset
+    assert reader.record("rec[-00١٢]", 2) == -12
     reader.records = 1
-    assert reader.record("rec[-1]", 3) == 0
+    assert reader.record("rec[-1]", 3) == -1
 
 
 def test_decimal_record_fallback():
@@ -366,8 +367,8 @@ def test_decimal_record_fallback():
 
     reader = _Reader(2)
     reader.records = 12
-    assert reader.record(Token("rec[-12]"), 1) == 0
-    assert reader.record("rec[-12]\n", 1) == 0
+    assert reader.record(Token("rec[-12]"), 1) == -12
+    assert reader.record("rec[-12]\n", 1) == -12
     for token in ("rec[-]", "rec[-²]", "rec[-1_2]", "rec[- 1]", "rec[-1]\n\n"):
         with pytest.raises(ValueError) as exc:
             reader.record(token, 2)
@@ -400,7 +401,7 @@ def test_tiny_detector_work(monkeypatch, d):
     assert calls == [(t, i) for i, line in enumerate(text.splitlines(), 1)
                      for t in line.split() if t.startswith("rec[")]
     assert [op.params["expr"] for op in circuit.operations if op.name == "DETECTOR"] == [
-        "0", "rec[2]", "rec[0] + rec[2]", "0" if d == 2 else "2*rec[1]"]
+        "0", "rec[-1]", "rec[-3] + rec[-1]", "0" if d == 2 else "2*rec[-2]"]
     assert info.num_detectors == 4 and info.detector_coords == [(7.0,), (3.0,), (), ()]
 
 
@@ -460,7 +461,7 @@ def test_detector_custom_target_iterator():
     reader = io._Reader(2)
     reader.records = 2
     reader.instruction("DETECTOR", [], Targets("rec[-1] rec[-2]"), 1)
-    assert reader.ops == [("DETECTOR", None, None, {"expr": "rec[0] + rec[1]"})]
+    assert reader.ops == [("DETECTOR", None, None, {"expr": "rec[-2] + rec[-1]"})]
 
 
 def test_odd_dimension_reads_the_qudit_instructions():
@@ -476,7 +477,7 @@ def test_odd_dimension_reads_the_qudit_instructions():
     circuit = from_stim(text, dimension=5)
     assert circuit.dimension == 5
     detector = [op for op in circuit.operations if op.name == "DETECTOR"][0]
-    assert detector.params["expr"] == "rec[0] + 2*rec[1]"
+    assert detector.params["expr"] == "rec[-2] + 2*rec[-1]"
     with pytest.raises(ValueError, match="qubit instruction"):
         from_stim("SQRT_X 0\n", dimension=5)
 
@@ -504,7 +505,7 @@ DETECTOR rec[-1]
     ccz = [op for op in circuit.operations if op.name == "CCZ"][0]
     assert ccz.params["qudits"] == (0, 1, 2)
     feedback = [op.params for op in circuit.operations if op.name == "FEEDBACK"]
-    assert [f["pauli"] for f in feedback] == ["X", "Z", "Y"] and {f["rec"] for f in feedback} == {0}
+    assert [f["pauli"] for f in feedback] == ["X", "Z", "Y"] and {f["rec"] for f in feedback} == {-1}
     written = to_stim(circuit)
     assert "CX rec[-1] 3" in written and "CCZ 0 1 2" in written and "CS_DAG 1 2" in written
     assert to_stim(from_stim(written)) == written
@@ -655,3 +656,102 @@ def test_to_stim_writes_the_coordinates_of_its_info():
         return [str(i) for i in c.detector_error_model() if i.type == "error"]
 
     assert errors(bare) == errors(written) == errors(original)
+
+
+TAGGED = [
+    ("H[tag] 0", "H 0"), ("H[] 0", "H 0"), ("  h[a b]\t0  # H[c]", "H 0"), ("H[t]#c", "H"), ("H[a#b{c}[] 0", "H 0"),
+    ("H[a\\Cb\\B\\n\\r] 0", "H 0"), ("X_ERROR[t](0.1) 0", "X_ERROR(0.1) 0"), ("TICK[100ns]", "TICK"),
+    ("REPEAT[a{] 2 {\nM[}] 0\nDETECTOR[d](1, 2) rec[-1]\n}", "REPEAT 2 {\nM 0\nDETECTOR(1, 2) rec[-1]\n}"),
+    ("M 0\nCX[f] rec[-1] 1\nOBSERVABLE_INCLUDE[o](0) rec[-1]", "M 0\nCX rec[-1] 1\nOBSERVABLE_INCLUDE(0) rec[-1]"),
+    ("MPP[p](0.1) X0*X1", "MPP(0.1) X0*X1"), ("QUBIT_COORDS[q](1) 3\nSHIFT_COORDS[s](1)", "QUBIT_COORDS(1) 3\nSHIFT_COORDS(1)"),
+    ("E[a](0.1) X0\nELSE_CORRELATED_ERROR[b](0.1) Z0", "E(0.1) X0\nELSE_CORRELATED_ERROR(0.1) Z0"),
+]
+
+
+@pytest.mark.parametrize("tagged, plain", TAGGED)
+def test_tags_have_no_effect(tagged, plain):
+    assert stim.Circuit(tagged).without_tags() == stim.Circuit(plain)
+    (circuit, info), (expected, expected_info) = (from_stim(t, return_info=True) for t in (tagged, plain))
+    assert circuit == expected and info == expected_info
+
+
+@pytest.mark.parametrize("text, words", [
+    ("H 0\nH[tag]0", "line 2: expected a space after the tag of H, got '0'"),
+    ("H[a]b] 0", "expected a space after the tag of H"), ("H[t][u] 0", "expected a space after the tag of H"),
+    ("H [tag] 0", "expected a qubit index"), ("H[a\\xb] 0", "backslash"), ("H[a\\] 0", "backslash"),
+    ("X_ERROR(0.1)[t] 0", "expected a qubit index"), ("X_ERROR[t] (0.1) 0", "takes one probability"),
+    ("REPEAT 2 {\nREPEAT[t]2 {\nH 0\n}\n}", "line 2: expected a space after the tag of REPEAT"),
+    ("DETECTOR[t]rec[-1]", "expected a space after the tag of DETECTOR"),
+])
+def test_malformed_tags_are_refused(text, words):
+    with pytest.raises(ValueError):
+        stim.Circuit(text)
+    with pytest.raises(ValueError, match=re.escape(words)):
+        from_stim(text)
+
+
+@pytest.mark.parametrize("text, words", [
+    ("S[T] 0", "S[T] stands for a gate that isn't Clifford, write T for it"),
+    ("S_DAG[T] 0", "S_DAG[T] stands for a gate that isn't Clifford, write T_DAG for it"),
+    ("SQRT_Z[T] 0", "write T for it"), ("SQRT_Z_DAG[T] 0", "write T_DAG for it"), ("s[T] 0", "write T for it"),
+    ("SPP[T] X0*X1", "write TPP for it"), ("SPP_DAG[T] X0*X1", "write TPP_DAG for it"),
+    ("I[R_Z(theta=0.3*pi)] 0", "I[R_Z(theta=0.3*pi)] stands for a gate that isn't Clifford"),
+    ("I[R_X(theta=0.3*pi)] 0", "sdim reads no instruction for it"),
+    ("I[R_Y(theta=0.3*pi)] 0", "sdim reads no instruction for it"),
+    ("I[U3(theta=0.3*pi, phi=0.2*pi, lambda=0.1*pi)] 0", "sdim reads no instruction for it"),
+    ("SPP[R_PAULI(theta=0.2*pi)] X0*X1", "sdim reads no instruction for it"),
+    ("S[R_Z(theta=0.3*pi)] 0", "sdim reads no instruction for it"),
+])
+def test_a_tag_that_stands_for_another_gate_is_refused(text, words, tmp_path):
+    stim.Circuit(text)
+    for whole in ("H 0\n" + text, "TICK\nREPEAT 2 {\n" + text + "\n}"):
+        line = whole.splitlines().index(text) + 1
+        with pytest.raises(ValueError, match=re.escape(f"line {line}: ")) as error:
+            from_stim(whole)
+        assert words in str(error.value)
+        (tmp_path / "a.stim").write_text(whole)
+        with pytest.raises(ValueError, match=re.escape(f"line {line}: ")):
+            read_stim(tmp_path / "a.stim")
+
+
+@pytest.mark.parametrize("text", ["S[t] 0", "S[TT] 0", "I[T] 0", "H[T] 0", "S[R_Z] 0", "X[R_Z(theta=0.3*pi)] 0"])
+def test_tags_next_to_those_have_no_effect(text):
+    assert from_stim(text) == from_stim(str(stim.Circuit(text).without_tags()))
+
+
+@pytest.mark.parametrize("text", ["T 0", "T_DAG 0", "TPP X0*X1", "TPP_DAG X0*X1"])
+def test_the_gates_that_the_errors_name_are_read(text):
+    assert len(from_stim(text).operations) == 1
+
+
+def test_an_open_tag_is_refused():
+    # Stim 1.16 itself reads on past the end of this text until memory ends, so it is not asked.
+    with pytest.raises(ValueError, match=re.escape("line 1: the tag of H has no closing ']'")):
+        from_stim("H[ab 0")
+
+
+@pytest.mark.parametrize("text", [
+    "I_ERROR(0.1) 0", "I_ERROR 3", "I_ERROR() 2", "I_ERROR(0.1, 0.2, 0.3) 0 4", "I_ERROR(0.1) 1 1", "I_ERROR",
+    "II_ERROR(0.1) 0 1 2 5", "II_ERROR 0 1", "II_ERROR(0.1, 0.2) 6 1", "II_ERROR", "I_ERROR(0.5, 0.5) 0",
+    "R 0\nI_ERROR[t](0.2) 7\nM(0.1) 0",
+])
+@pytest.mark.parametrize("d", [2, 3])
+def test_identity_noise_counts_its_qubits(text, d):
+    circuit, info = from_stim(text, dimension=d, return_info=True)
+    assert info.num_qubits == stim.Circuit(text).num_qubits
+    assert circuit.num_qudits == max(info.num_qubits + (info.ancilla is not None), 1)
+    assert not any(op.name in ("N1", "N2") for op in circuit.operations if info.ancilla is None)
+
+
+@pytest.mark.parametrize("text, words", [
+    ("I_ERROR(2) 0", "must lie in [0, 1]"), ("II_ERROR(-0.1) 0 1", "must lie in [0, 1]"), ("I_ERROR(nan) 0", "[0, 1]"),
+    ("I_ERROR(0.6, 0.6) 0", "more than 1"), ("II_ERROR(0.6, 0.6) 0 1", "more than 1"),
+    ("II_ERROR(0.1) 0", "in pairs"), ("II_ERROR(0.1) 2 2", "twice"), ("I_ERROR(0.1) X0", "expected a qubit index"),
+    ("I_ERROR(0.1) !0", "expected a qubit index"), ("M 0\nI_ERROR(0.1) rec[-1]", "expected a qubit index"),
+    ("I_ERROR(0.1) 16777216", "above 16777215"),
+])
+def test_malformed_identity_noise_is_refused(text, words):
+    with pytest.raises(ValueError):
+        stim.Circuit(text)
+    with pytest.raises(ValueError, match=re.escape(words)):
+        from_stim(text)

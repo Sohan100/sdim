@@ -650,6 +650,7 @@ def test_repeated_subsets_keep_their_block_coins(monkeypatch, name):
 def test_grouped_subsets_keep_unmasked_laws_and_numpy_coin_order(monkeypatch):
     from sdim import _backend, _magic_xdem_kernel as kernel
 
+    monkeypatch.setattr(mx.XdemModel, "_native_shots", lambda *args: None)   # this test looks into the numba path
     axes = [mx.XdemAxis(0, frozenset({i}), frozenset({i}), frozenset()) for i in range(10)]
     lines = [mx.XdemLine(0.5, frozenset(), frozenset(), {i: 1}, {}) for i in range(10)]
     model = mx.XdemModel(9, 1, 10, 0, 10, axes, lines, extended=True)
@@ -678,6 +679,7 @@ def test_grouped_subsets_keep_unmasked_laws_and_numpy_coin_order(monkeypatch):
 def test_sparse_grouped_subset_laws_keep_signed_shifts(monkeypatch, compact):
     from sdim import _magic_xdem_kernel as kernel
 
+    monkeypatch.setattr(mx.XdemModel, "_native_shots", lambda *args: None)   # this test looks into the numba path
     model = mx.XdemModel.from_file(TESTDATA / "xdem" / "code_switching_faithful_noobs.xdem",
                                    sampler_only=compact)
     original = kernel.block_laws
@@ -747,6 +749,7 @@ def test_subset_admission_releases_transient_values(monkeypatch, field):
 def test_sparse_subset_admission_does_not_revisit_axes(monkeypatch, compact):
     from sdim import _magic_xdem_kernel as kernel
 
+    monkeypatch.setattr(mx.XdemModel, "_native_shots", lambda *args: None)   # this test looks into the numba path
     model = mx.XdemModel.from_file(TESTDATA / "xdem" / "code_switching_faithful_noobs.xdem",
                                    sampler_only=compact)
     built = False
@@ -799,6 +802,7 @@ def test_sparse_subset_admission_does_not_revisit_axes(monkeypatch, compact):
 def test_sparse_subset_masks_decline_edited_indices(monkeypatch, edit):
     from sdim import _magic_xdem_kernel as kernel
 
+    monkeypatch.setattr(mx.XdemModel, "_native_shots", lambda *args: None)   # this test looks into the numba path
     model = mx.XdemModel.from_file(TESTDATA / "xdem" / "code_switching_faithful_noobs.xdem",
                                    sampler_only=True)
     model._kernel_tables()
@@ -832,6 +836,7 @@ def test_sparse_subset_masks_decline_edited_indices(monkeypatch, edit):
 def test_shared_odd_sets_keep_shifts_and_block_coins(monkeypatch, name):
     from sdim import _magic_xdem_kernel as kernel
 
+    monkeypatch.setattr(mx.XdemModel, "_native_shots", lambda *args: None)   # this test looks into the numba path
     model = mx.XdemModel.from_file(TESTDATA / "xdem" / f"{name}.xdem", sampler_only=True)
     original = kernel.distinct_masks
     counts = []
@@ -1380,13 +1385,20 @@ def test_native_block_coins_match_numpy():
         native.xdem_coin_bits(prefix.pool, blocks, ptr[:-1])
 
 
-def test_sparse_blocks_keep_their_own_coins_across_empty_blocks(monkeypatch):
+@pytest.mark.parametrize("native", [False, True])
+def test_sparse_blocks_keep_their_own_coins_across_empty_blocks(monkeypatch, native):
+    from sdim import _backend
+
+    if native and not hasattr(_backend._native(), "XdemShots"):
+        pytest.skip("needs sdim._native")
+    if not native:
+        monkeypatch.setattr(mx.XdemModel, "_native_shots", lambda *args: None)
     model = mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 2\n"
                          "axis Q0 img D0 gauge g0\nerror(.5) x Q0 rot -Q0\nerror(.5) D0 x Q0\n")
 
     # Blocks 0, 2 and 4 draw coins. Block 1 has a fixed shift and block 3 has no hits.
-    def fired(rng, shots, p):
-        return np.array([0, 7, 512, 1025, 260]), np.array([0, 0, 0, 0, 1])
+    def fired(rng, shots, p, ranges=False):
+        return np.array([0, 7, 512, 1025, 260]), np.array([0, 4, 5] if ranges else [0, 0, 0, 0, 1])
 
     monkeypatch.setattr(mx, "_fired", fired)
     expected = np.zeros(1026, dtype=np.uint8)
@@ -1398,12 +1410,20 @@ def test_sparse_blocks_keep_their_own_coins_across_empty_blocks(monkeypatch):
     np.testing.assert_array_equal(dets[:, 0], expected)
 
 
-def test_short_law_batches_keep_each_physical_blocks_coin_stream(monkeypatch):
+@pytest.mark.parametrize("native", [False, True])
+def test_short_law_batches_keep_each_physical_blocks_coin_stream(monkeypatch, native):
+    from sdim import _backend
+
+    if native and not hasattr(_backend._native(), "XdemShots"):
+        pytest.skip("needs sdim._native")
+    if not native:
+        monkeypatch.setattr(mx.XdemModel, "_native_shots", lambda *args: None)
     model = mx.read_xdem("xdem 1 detectors 1 observables 0 gauge 1 hidden 0 tc 1\n"
                          "axis Q0 img D0 gauge g0\nerror(.1) x Q0 rot -Q0\n")
     shots = 4099
     rows = np.arange(0, shots, 7, dtype=np.int64)
-    monkeypatch.setattr(mx, "_fired", lambda rng, count, p: (rows, np.zeros_like(rows)))
+    monkeypatch.setattr(mx, "_fired", lambda rng, count, p, ranges=False: (
+        rows, np.array([0, len(rows)]) if ranges else np.zeros_like(rows)))
     expected = np.zeros(shots, dtype=np.uint8)
     for block in np.unique(rows // 256):
         hits = rows[rows // 256 == block]

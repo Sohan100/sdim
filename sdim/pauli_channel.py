@@ -35,7 +35,7 @@ import itertools
 import math
 import numbers
 import re
-import sys
+import sys as _sys
 from collections.abc import Mapping
 
 __all__ = ["parse_pauli_key", "format_pauli_key", "canonical_pauli_probs", "is_class_table", "PauliTableSampler",
@@ -47,7 +47,7 @@ def _numpy_type(name: str):
     numpy.<name>, or None while NumPy is not loaded (or still loading in another thread): until then
     no value is of a NumPy type.  A circuit's build reads its arguments this way, without loading NumPy.
     """
-    np = sys.modules.get("numpy")
+    np = _sys.modules.get("numpy")
     return None if np is None else getattr(np, name, None)
 
 

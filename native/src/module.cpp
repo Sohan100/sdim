@@ -32,15 +32,39 @@
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
 #include "xdem_one.hpp"
+#include "magic_shots.hpp"
+#include "xdem_shots.hpp"
 #include "xdem_read.hpp"
 #include "xdem_write.hpp"
 #include "xdem_text.hpp"
+#include "stim_read.hpp"
+#include "frame_kernel.hpp"
+#include "fault_count.hpp"
+#include "chp_text.hpp"
+#include "tableau_gates.hpp"
+#include "text_write.hpp"
+#include "poisson_rows.hpp"
+
+namespace sdim_native {
+void bind_magic_compile(nanobind::module_& m);   // magic_compile.cpp
+}
 
 namespace nb = nanobind;
 using namespace nb::literals;
 using sdim_native::XdemProbabilities;
 using sdim_native::xdem_index;
 using sdim_native::xdem_probability;
+
+namespace sdim_native {
+void bind_pauli_digits(nb::module_& m); // pauli_digits.cpp
+void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
+void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
+void bind_pauli_store(nb::module_& m);  // pauli_store.cpp
+void bind_pauli_tiles(nb::module_& m);  // pauli_tiles.cpp
+void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
+void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
+void bind_tableau_algebra(nb::module_& m);  // tableau_algebra.cpp
+}
 
 namespace {
 
@@ -1018,6 +1042,8 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
 
 NB_MODULE(_native, m) {
     sdim_native::bind_qubit_sweep(m);
+    sdim_native::bind_magic_compile(m);
+    (void)sdim_native::best_isa();       // asks the CPU now, not in the first call of a kernel
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
     m.def("plain_xdem", &plain_xdem<false>);
@@ -1058,6 +1084,10 @@ NB_MODULE(_native, m) {
     sdim_native::bind_first_call(m);
     sdim_native::bind_circuit_append(m);
     sdim_native::bind_circuit_store(m);
+    sdim_native::bind_circuit_loops(m);
+    sdim_native::bind_state_echelon(m);
+    sdim_native::bind_store_detectors(m);
+    sdim_native::bind_loop_prep(m);
     sdim_native::bind_dem_fused(m);
     sdim_native::bind_dem_sampler(m);
     sdim_native::bind_frame_fused(m);
@@ -1066,6 +1096,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_packed_out(m);
     sdim_native::bind_cache_checks(m);
     sdim_native::bind_store_checks(m);
+    sdim_native::bind_fault_checks(m);
     sdim_native::bind_dem_edges(m);
     sdim_native::bind_frame_first(m);
     sdim_native::bind_decode_growth(m);
@@ -1073,10 +1104,33 @@ NB_MODULE(_native, m) {
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_phase_space(m);
+    sdim_native::bind_pauli_digits(m);
+    sdim_native::bind_pauli_run(m);
+    sdim_native::bind_pauli_rows(m);
+    sdim_native::bind_pauli_store(m);
+    sdim_native::bind_pauli_tiles(m);
+    sdim_native::bind_symbol_run(m);
+    sdim_native::bind_symbol_shots(m);
+    sdim_native::bind_tableau_algebra(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_flip_simulator(m);
+    sdim_native::bind_text_write(m);
+    sdim_native::bind_periods(m);
+    sdim_native::bind_text_read(m);
+    sdim_native::bind_stim_read(m);
+    sdim_native::bind_frame_kernel(m);
+    sdim_native::bind_fault_count(m);
+    sdim_native::bind_chp_text(m);
+    sdim_native::bind_tableau_gates(m);
 
     sdim_native::bind_frame_events(m);
+    sdim_native::bind_poisson_rows(m);
+    sdim_native::bind_poisson_build(m);
+    sdim_native::bind_frame_forward(m);
+    sdim_native::bind_poisson_new(m);
+    sdim_native::bind_frame_small(m);
+    sdim_native::bind_circuit_core(m);
+    sdim_native::bind_kept_rows(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);
@@ -1085,6 +1139,8 @@ NB_MODULE(_native, m) {
     register_dem_walk(m);
     register_xdem_read(m);
     sdim_native::register_xdem_one(m);
+    sdim_native::register_xdem_shots(m);
+    sdim_native::register_magic_shots(m);
     register_xdem_write(m);
     register_dem_chain(m);
 
@@ -1108,6 +1164,26 @@ NB_MODULE(_native, m) {
     }, "max_leaf"_a, "leaf1_ecx"_a, "leaf1_edx"_a, "leaf7_ebx"_a, "max_ext_leaf"_a, "ext1_ecx"_a, "xcr0"_a, "os_zmm"_a,
        "The x86-64 instruction sets that supported_isas() would list (after scalar) for a CPU with these CPUID "
        "words and XCR0, on any machine. For tests.");
+
+    m.def("chain_kernel_from_cpuid", [](const std::string& isa, uint32_t max_leaf, uint32_t leaf1_ecx,
+                                        uint32_t leaf1_edx, uint32_t leaf7_ebx, uint32_t max_ext_leaf,
+                                        uint32_t ext1_ecx, uint64_t xcr0, bool os_zmm) {
+        const sdim_native::X86Words w{max_leaf, leaf1_ecx, leaf1_edx, leaf7_ebx, max_ext_leaf, ext1_ecx, xcr0, os_zmm};
+        return std::string(sdim_native::isa_name(sdim_native::x86_bmi_kernel(isa, w)));
+    }, "isa"_a, "max_leaf"_a, "leaf1_ecx"_a, "leaf1_edx"_a, "leaf7_ebx"_a, "max_ext_leaf"_a, "ext1_ecx"_a, "xcr0"_a,
+       "os_zmm"_a,
+       "The kernel (\"scalar\", \"avx2\" or \"avx512\") that chain_walk runs for `isa` on an x86-64 CPU with these "
+       "CPUID words and XCR0, on any machine. For tests.");
+
+    m.def("x86_fast_pext_from_cpuid", [](uint32_t max_leaf, uint32_t leaf1_eax, uint32_t leaf7_ebx, uint32_t max_ext_leaf,
+                                         uint32_t ext1_ecx, bool amd) {
+        sdim_native::X86Words w;
+        w.max_leaf = max_leaf, w.leaf1_eax = leaf1_eax, w.leaf7_ebx = leaf7_ebx, w.max_ext_leaf = max_ext_leaf;
+        w.ext1_ecx = ext1_ecx, w.amd = amd;
+        return sdim_native::x86_fast_pext(w);
+    }, "max_leaf"_a, "leaf1_eax"_a, "leaf7_ebx"_a, "max_ext_leaf"_a, "ext1_ecx"_a, "amd"_a,
+       "Whether kernels use PEXT and PDEP on a CPU with these CPUID words, on any machine. For tests.");
+    m.def("has_fast_pext", &sdim_native::has_fast_pext, "Whether they do on this CPU.");
 
     m.def("axpy_mod", [](Int64Vector y, ConstInt64Vector x, int64_t c, int64_t q, const std::string& isa) {
         if (q < 2 || q >= (int64_t{1} << 31)) {

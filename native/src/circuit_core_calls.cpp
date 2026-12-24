@@ -1,0 +1,447 @@
+// What Python calls of the circuit object (circuit_core.hpp): the class _CircuitCore, whose methods are one call each. Private.
+#include "compile.hpp"
+#include "core_engines.hpp"
+#include "core_errors.hpp"
+#include "frame_small.hpp"
+#include "noisy_shot.hpp"
+#include "numpy_out.hpp"
+
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/shared_ptr.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/string_view.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <string>
+#include <string_view>
+
+namespace nb = nanobind;
+
+namespace sdim_native {
+namespace {
+
+using I32 = std::int32_t;
+using I64 = std::int64_t;
+using U64 = std::uint64_t;
+
+// The object of Python. Copies of a circuit share it until one of them changes, and an engine that runs holds it too, so a
+// circuit never changes under a reader. The members change with the GIL only.
+struct Handle {
+    std::shared_ptr<CircuitCore> core;
+    // The frame sampler of `core`, made by the first call for shots. `shots` have been drawn since. Once they are worth a table, it is
+    // made again with one, or without one if that would be too large, and `full` is set.
+    std::shared_ptr<const CoreFrame> frame = nullptr;
+    I64 shots = 0;
+    bool full = false;
+
+    CircuitCore& own() {
+        frame.reset();      // it holds the circuit too
+        shots = 0;
+        full = false;
+        if (core.use_count() > 1) core = std::make_shared<CircuitCore>(*core);
+        std::atomic_thread_fence(std::memory_order_acquire);    // after a reader without the GIL let go of it
+        return *core;
+    }
+};
+
+// Whatever can run Python code comes before own() or outside of it: reading ints and lists, and making or freeing objects. That
+// code can copy, change or drop this circuit.
+
+// The ints of a list or tuple, or one int, to every `step`-th word from `at` on. The number of them. It can run Python code.
+std::size_t take(nb::handle from, std::vector<I32>& words, std::size_t at, std::size_t step, I64 n) {
+    const auto one = [&](PyObject* v) {
+        int over = 0;
+        long long x = PyLong_AsLongLongAndOverflow(v, &over);
+        if (x == -1 && PyErr_Occurred()) throw nb::python_error();
+        if (x < 0) x += n;
+        if (over || x < 0 || x >= n) throw nb::index_error("a qudit isn't in the circuit");
+        return static_cast<I32>(x);
+    };
+    if (PyLong_Check(from.ptr())) {
+        if (words.size() < at + 1) words.resize(at + 1);
+        words[at] = one(from.ptr());
+        return 1;
+    }
+    const nb::object fast = nb::steal(PySequence_Fast(from.ptr(), "qudits are an int or a list of them"));
+    if (!fast) throw nb::python_error();
+    std::size_t i = 0;
+    // An __index__ can change the list.
+    for (; static_cast<Py_ssize_t>(i) < PySequence_Fast_GET_SIZE(fast.ptr()); ++i) {
+        const nb::object item = nb::borrow(PySequence_Fast_GET_ITEM(fast.ptr(), static_cast<Py_ssize_t>(i)));
+        const I32 v = one(item.ptr());
+        if (words.size() < at + i * step + 1) words.resize(at + i * step + 1);
+        words[at + i * step] = v;
+    }
+    return i;
+}
+
+char channel_of(const char* text) {
+    if (text[0] && text[1]) throw nb::value_error("a channel is one letter");
+    return text[0];
+}
+
+void append(Handle& self, I32 gate, nb::handle control, nb::handle target, const char* channel, double p) {
+    CoreKind kind;
+    kind.gate = gate;
+    kind.channel = channel_of(channel);
+    kind.p = p;
+    const bool two = (gate >= kCoreCnot && gate <= kCoreSwap) || gate == kCoreN2;
+    if (gate < 0 || gate > kCoreTick || gate == kCoreDetector || gate == kCoreObservable || (gate == kCoreTick) != control.is_none() ||
+        two == target.is_none()) {
+        throw nb::value_error("the gate doesn't take these arguments");
+    }
+    std::vector<I32> words;
+    if (gate != kCoreTick) {
+        kind.shape = two ? CoreShape::two : CoreShape::one;
+        const I64 qudits = self.core->qudits();
+        const std::size_t n = take(control, words, 0, two ? 2 : 1, qudits);
+        if (two && take(target, words, 1, 2, qudits) != n) throw nb::value_error("each control needs a target");
+    }
+    CircuitCore& core = self.own();
+    core.append(core.kind_index(kind), words.data(), static_cast<I64>(words.size()));
+}
+
+// A DETECTOR or LOGICAL_OBSERVABLE from lookbacks and coefficients in [1, q), increasing.
+void append_sum(Handle& self, bool logical, nb::sequence records, nb::sequence coefs) {
+    CoreKind kind;
+    kind.gate = logical ? kCoreObservable : kCoreDetector;
+    kind.shape = CoreShape::records;
+    std::vector<I32> pairs, words;
+    const std::size_t n = nb::len(records);
+    if (nb::len(coefs) != n) throw nb::value_error("each record needs a coefficient");
+    for (std::size_t i = 0; i < n; ++i) {
+        const I32 coef = nb::cast<I32>(coefs[i]);
+        pairs.push_back(nb::cast<I32>(records[i]));
+        words.push_back(pairs.back());
+        pairs.push_back(coef);
+        if (coef != 1) kind.shape = CoreShape::terms;
+    }
+    const std::vector<I32>& from = kind.shape == CoreShape::terms ? pairs : words;
+    CircuitCore& core = self.own();
+    core.append(core.kind_index(kind), from.data(), static_cast<I64>(from.size()));
+}
+
+// A row that sdim._circuit_core has checked against the gate table. The words are ints of the shape.
+void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const char* channel, double p, I64 scalar, I64 inverse, I32 slot,
+                I32 head, bool own, std::string_view tag) {
+    if (gate < 0 || gate > kCoreDecision || shape < 0 || shape > static_cast<int>(CoreShape::qudits)) throw nb::value_error("no such gate");
+    std::vector<I32> words;
+    for (nb::handle v : values) words.push_back(nb::cast<I32>(v));
+    CoreKind kind;
+    kind.gate = gate;
+    kind.shape = static_cast<CoreShape>(shape);
+    kind.channel = channel_of(channel);
+    kind.p = p;
+    if (gate == kCoreMul) {
+        const auto q = static_cast<U64>(self.core->dimension());
+        if (scalar < 1 || inverse < 1 || static_cast<U64>(scalar) >= q || static_cast<U64>(inverse) >= q ||
+            static_cast<U64>(scalar) * static_cast<U64>(inverse) % q != 1) {
+            throw nb::value_error("the factor and its inverse aren't those of the dimension");
+        }
+        kind.factor = static_cast<std::uint32_t>(scalar);
+        kind.inverse = static_cast<std::uint32_t>(inverse);
+    }
+    kind.slot = slot;
+    kind.head = head;
+    kind.own = own;
+    CircuitCore& core = self.own();
+    kind.tag = core.tag_index(tag);
+    core.append(core.kind_index(kind), words.data(), static_cast<I64>(words.size()));
+}
+
+// (gate, shape, words, channel, p, factor, slot, head, own, tag) of a row, or (-1, rounds, rows of the body, own) of a loop.
+nb::tuple row(const Handle& self, I64 at) {
+    const std::shared_ptr<CircuitCore> held = self.core;
+    const CircuitCore& c = *held;
+    if (at < 0 || at >= c.rows()) throw nb::index_error("the row isn't there");
+    const CoreKind& k = c.kind(at);
+    if (k.shape == CoreShape::loop) return nb::make_tuple(-1, c.rounds(at), c.body(at), k.own);
+    nb::list words;
+    for (I64 i = c.start(at); i < c.end(at); ++i) words.append(c.words()[i]);
+    const std::string tag = k.tag < 0 ? std::string() : c.tags()[static_cast<std::size_t>(k.tag)];
+    return nb::make_tuple(k.gate, static_cast<int>(k.shape), words, nb::str(&k.channel, k.channel ? 1 : 0), k.p, k.factor, k.slot, k.head,
+                          k.own, tag);
+}
+
+// The operations with the loops written out: (gate id, qudit or None, target or None, channel, p, lookbacks, coefficients). A
+// gate on three qudits, a Pauli product, a decision and OUTPUT_QUBITS have their words in place of the lookbacks.
+nb::list operations(const Handle& self) {
+    const std::shared_ptr<CircuitCore> held = self.core;
+    const CircuitCore& c = *held;
+    struct Visit {
+        const CircuitCore& c;
+        nb::list out;
+        bool round(I64, I64) const { return true; }
+        void put(I32 gate, const CoreKind& k, nb::object a, nb::object b, nb::list records, nb::list coefs) {
+            out.append(nb::make_tuple(gate, a, b, nb::str(&k.channel, k.channel ? 1 : 0), k.p, records, coefs));
+        }
+        void call(I64 row) {
+            const CoreKind& k = c.kind(row);
+            const I32 *w = c.words() + c.start(row), *end = c.words() + c.end(row);
+            nb::list records, coefs;
+            if (k.shape == CoreShape::records || k.shape == CoreShape::terms) {
+                const bool pairs = k.shape == CoreShape::terms;
+                for (; w != end; w += pairs ? 2 : 1) {
+                    records.append(*w);
+                    coefs.append(pairs ? w[1] : 1);
+                }
+            }
+            if (k.shape == CoreShape::feedback) {
+                for (; w != end; w += 2) {
+                    nb::list one, coef;
+                    one.append(*w);
+                    coef.append(1);
+                    put(k.gate, k, nb::int_(w[1]), nb::none(), one, coef);
+                }
+                return;
+            }
+            if (k.shape >= CoreShape::three) {
+                const I64 step = k.shape == CoreShape::three ? 3 : std::max<I64>(end - w, 1);
+                do {
+                    nb::list all;
+                    for (I64 i = 0; i < step && w != end; ++i) all.append(*w++);
+                    put(k.gate, k, nb::none(), nb::none(), all, nb::list());
+                } while (w != end);
+                return;
+            }
+            if (k.shape != CoreShape::one && k.shape != CoreShape::two) return put(k.gate, k, nb::none(), nb::none(), records, coefs);
+            for (; w != end; w += core_step(k.shape)) {
+                const nb::object a = nb::int_(*w), b = k.shape == CoreShape::two ? nb::object(nb::int_(w[1])) : nb::none();
+                if (k.gate == kMeasureReset) {
+                    put(kCoreM, k, a, b, records, coefs);
+                    put(kCoreReset, k, a, b, records, coefs);
+                } else {
+                    put(k.gate, k, a, b, records, coefs);
+                }
+            }
+        }
+    } visit{c, nb::list()};
+    walk_circuit(c, 0, c.rows(), visit);
+    return visit.out;
+}
+
+Isa isa_of(const char* name) {
+    Isa isa;
+    if (!isa_from_name(name, isa) || !isa_supported(isa)) throw nb::value_error("this CPU or build has no kernels for this isa");
+    return isa;
+}
+
+nb::object new_array(PyObject* dtype, std::size_t rows, std::size_t columns, void*& data) {
+    PyObject* made = numpy_out_detail::numpy().empty(dtype, 2, rows, columns, data);
+    if (made == nullptr) throw nb::python_error();
+    return nb::steal(made);
+}
+
+// The records of a noiseless shot as uint8, uint16 or uint32, a row of the array that SymbolRun.sample gives. None if the other
+// ways have to take the circuit.
+nb::object noiseless_shot(const Handle& self, U64 seed, I64 shot, bool resets, const char* isa_name) {
+    const Isa isa = isa_of(isa_name);
+    const std::shared_ptr<CircuitCore> held = self.core;
+    auto& np = numpy_out_detail::numpy();
+    if (shot < 0 || held->in_loop() || !np.ok()) return nb::none();
+    std::vector<std::uint8_t> bytes;
+    bool done;
+    {
+        nb::gil_scoped_release unlocked;
+        done = core_shot(*held, resets, isa, seed, shot, bytes);
+    }
+    if (!done) return nb::none();
+    const I64 q = held->dimension();
+    PyObject* dtype = q < 128 ? np.u8 : q < 32768 ? np.u16 : np.u32;
+    const std::size_t item = q < 128 ? 1 : q < 32768 ? 2 : 4;
+    void* data = nullptr;
+    nb::object out = new_array(dtype, 1, bytes.size() / item, data);
+    if (!bytes.empty()) std::memcpy(data, bytes.data(), bytes.size());
+    return out;
+}
+
+constexpr I64 kEnoughShots = 1 << 20;      // for a table in every dimension
+
+// (detectors, observables) of shots 0 .. shots - 1, the rows of the forward frame sampler for this seed. facts is what
+// sdim._circuit_core keeps for a dimension. None if the other ways have to take the circuit, False for noise
+// that needs a plan, which comes with the next call.
+nb::object frame_shots(Handle& self, I64 shots, U64 seed, nb::handle dtype, int item, nb::tuple facts, const char* isa_name,
+                       nb::handle plan, double expected) {
+    const Isa isa = isa_of(isa_name);
+    const std::shared_ptr<CircuitCore> held = self.core;
+    if (shots < 1 || held->in_loop() || !numpy_out_detail::numpy().ok()) return nb::none();
+    U64 start, gamma;
+    stream_key_of(seed, start, gamma);
+    std::shared_ptr<const CoreFrame> frame = self.frame;
+    const bool table = !self.full && wants_table(*held, shots + std::min(self.shots, kEnoughShots));
+    if (!frame || table) {
+        if (!plan.is_none()) frame = core_frame_of(held, nb::borrow(plan), expected, nb::cast<I64>(facts[6]), table);
+        else frame = make_core_frame(held, facts[0], facts[1], nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), nb::cast<I64>(facts[5]),
+                                nb::cast<I64>(facts[6]), table);
+        if (!frame) return nb::bool_(false);
+        if (self.core == held && !self.full) {      // Python code has run, which can have changed the circuit
+            self.frame = frame;
+            self.full = table;
+        }
+    }
+    if (self.core == held && !self.full) self.shots += std::min(shots, kEnoughShots);
+    void *det = nullptr, *obs = nullptr;
+    const nb::object to_det = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().detectors), det);
+    const nb::object to_obs = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().observables), obs);
+    draw_core_frame(*frame, facts[2], start, gamma, shots, static_cast<std::uint8_t*>(det), static_cast<std::uint8_t*>(obs), item, isa);
+    return nb::make_tuple(to_det, to_obs);
+}
+
+// Python's random or NumPy's global generator, by the function that gives so many bytes.
+class Generator final : public TwisterOwner {
+public:
+    explicit Generator(nb::handle bytes) : bytes_(nb::borrow(bytes)) {}
+    void draw(std::uint32_t* to, I64 count) override {
+        const nb::object got = bytes_(4 * count);
+        if (!PyBytes_CheckExact(got.ptr()) || PyBytes_GET_SIZE(got.ptr()) != 4 * count) throw nb::type_error("these aren't the bytes");
+        const auto* from = reinterpret_cast<const std::uint8_t*>(PyBytes_AS_STRING(got.ptr()));
+        if constexpr (std::endian::native == std::endian::little) {
+            std::memcpy(to, from, static_cast<std::size_t>(4 * count));
+        } else {
+            for (I64 i = 0; i < count; ++i, from += 4) to[i] = from[0] | std::uint32_t{from[1]} << 8 | std::uint32_t{from[2]} << 16 | std::uint32_t{from[3]} << 24;
+        }
+    }
+
+private:
+    nb::object bytes_;
+};
+
+// The CoreRecords of one noisy shot with the draws of the tableau. None, with nothing drawn, if other ways
+// have to take the circuit.
+// `tables` has None or (bounds, powers, uniform) for each slot (NoiseTable), as bytes of uint64 and uint32 numbers.
+nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name) {
+    const Isa isa = isa_of(isa_name);
+    if (self.core->in_loop()) return nb::none();
+    Generator python_owner(python), numpy_owner(numpy);
+    ShotDraws draws(python_owner, numpy_owner);
+    std::vector<NoiseTable> held(nb::len(tables));
+    for (std::size_t i = 0; i < held.size(); ++i) {
+        if (tables[i].is_none()) continue;
+        const nb::tuple from = nb::cast<nb::tuple>(tables[i]);
+        const auto bounds = nb::cast<nb::bytes>(from[0]), powers = nb::cast<nb::bytes>(from[1]);
+        const std::size_t size = bounds.size() / 8;
+        if (bounds.size() != 8 * size || powers.size() != 16 * size) throw nb::value_error("a table has four powers for each bound");
+        held[i].bounds.resize(size);
+        held[i].powers.resize(4 * size);
+        if (size) std::memcpy(held[i].bounds.data(), bounds.data(), bounds.size());
+        if (size) std::memcpy(held[i].powers.data(), powers.data(), powers.size());
+        held[i].uniform = nb::cast<bool>(from[2]);
+    }
+    draws.set_tables(held);
+    CoreRecords out;
+    out.core = self.core;
+    // With the GIL, since the generators need it.
+    if (!noisy_records(isa, draws, out)) return nb::none();
+    return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
+// The same shot with counter based numbers, the ones of shot 0 of a batch with this seed. `facts` is that of frame_shots. `plan` is
+// None, or a FrameForward that read_kinds() and its finish() have made ready. False if the noise needs one, and None where the
+// other ways have to run.
+nb::object counted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handle plan, const char* isa_name) {
+    const Isa isa = isa_of(isa_name);
+    CoreRecords out;
+    out.core = self.core;
+    if (out.core->in_loop()) return nb::none();
+    U64 start, gamma;
+    stream_key_of(seed, start, gamma);
+    const I64 words = nb::cast<I64>(facts[4]);
+    std::vector<CoreRecords::Error> errors;
+    CoreRuns runs;
+    if (!plan.is_none()) {
+        if (!core_events_of(*out.core, plan, runs, start, gamma, errors)) return nb::none();
+    } else if (!core_events(*out.core, runs, facts[0], facts[1], nb::cast<I64>(facts[3]), words, nb::cast<I64>(facts[5]), start, gamma, errors)) {
+        return nb::bool_(false);
+    }
+    CounterDraws draws(std::move(errors), start, gamma, words);
+    bool done;
+    {
+        nb::gil_scoped_release unlocked;
+        done = noisy_records(isa, draws, out, &runs);
+    }
+    if (!done) return nb::none();
+    return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
+nb::object from_text(std::string_view text, I64 q) {
+    std::shared_ptr<CircuitCore> core = read_core(text, q);
+    if (!core) return nb::none();
+    return nb::cast(Handle{std::move(core)});
+}
+
+nb::tuple totals(const Handle& self) {
+    const CoreTotals t = self.core->totals();
+    return nb::make_tuple(t.operations, t.measured, t.records, t.detectors, t.observables);
+}
+
+}  // namespace
+
+void bind_circuit_core(nb::module_& m) {
+    nb::class_<Handle>(m, "_CircuitCore")
+        .def("__init__", [](Handle* at, I64 n, I64 q) { new (at) Handle{std::make_shared<CircuitCore>(n, q)}; })
+        .def_static("from_text", &from_text)
+        .def_prop_ro("num_qudits", [](const Handle& h) { return h.core->qudits(); })
+        .def_prop_ro("dimension", [](const Handle& h) { return h.core->dimension(); })
+        .def("rows", [](const Handle& h) { return h.core->rows(); })
+        .def("bytes", [](const Handle& h) { return h.core->bytes(); })
+        .def("table_bytes", [](const Handle& h) { return h.frame ? core_frame_bytes(*h.frame) : 0; })
+        .def("totals", &totals)
+        .def("append", &append, nb::arg("gate"), nb::arg("control").none() = nb::none(), nb::arg("target").none() = nb::none(),
+             nb::arg("channel") = "", nb::arg("p") = 0.0)
+        .def("append_sum", &append_sum)
+        .def("append_row", &append_row, nb::arg("gate"), nb::arg("shape"), nb::arg("words"), nb::arg("channel") = "", nb::arg("p") = 0.0,
+             nb::arg("scalar") = 0, nb::arg("inverse") = 0, nb::arg("slot") = -1, nb::arg("head") = -1,
+             nb::arg("own") = false, nb::arg("tag") = "")
+        .def("row", &row)
+        .def("open_loop", [](Handle& h, I64 rounds, bool own) { h.own().open_loop(rounds, own); }, nb::arg("rounds"), nb::arg("own") = false)
+        .def("close_loop", [](Handle& h) { h.own().close_loop(); })
+        .def("copy", [](const Handle& h) { return h; })
+        .def("join", [](Handle& h, const Handle& other, I64 times) {
+            const std::shared_ptr<CircuitCore> held = other.core;
+            h.own().join(h.core.get() == held.get() ? *h.core : *held, times);
+        }, nb::arg("other"), nb::arg("times") = 1)
+        // The rows first .. end - 1 of another circuit, `times` in a row, with `slots` added to their slots and without their heads.
+        .def("join_rows", [](Handle& h, const Handle& other, I64 first, I64 end, I64 times, I32 slots) {
+            const std::shared_ptr<CircuitCore> held = other.core;
+            h.own().join(h.core.get() == held.get() ? *h.core : *held, first, end, times, slots, false);
+        })
+        // A new circuit of the rows first .. end - 1.
+        .def("part", [](const Handle& h, I64 first, I64 end) {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            if (first == 0 && end == held->rows()) return Handle{held};
+            auto made = std::make_shared<CircuitCore>(held->qudits(), held->dimension());
+            made->join(*held, first, end, 1, 0, true);
+            return Handle{std::move(made)};
+        })
+        .def("operations", &operations)
+        .def("noiseless_shot", &noiseless_shot)
+        .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
+             nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
+        .def("noisy_shot", &noisy_shot)
+        .def("counted_shot", &counted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("isa"))
+        .def("read_kinds", [](const Handle& h, nb::handle frame, bool frames, nb::handle kind_of) {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            return !held->in_loop() && core_read_kinds(held, frame, frames, kind_of);
+        })
+        // (slot, qudits) of each kind of noise gate with a table.
+        .def("tables", [](const Handle& h) {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            nb::list out;
+            for (const CoreKind& kind : held->kinds()) {
+                if (kind.channel == 't' && (kind.gate == kCoreN1 || kind.gate == kCoreN2)) out.append(nb::make_tuple(kind.slot, kind.gate == kCoreN2 ? 2 : 1));
+            }
+            return out;
+        })
+        .def("error_walk", [](const Handle& h, nb::list objects, nb::handle resolve, nb::list table_rows, DemInt64 probe_count,
+                              DemInt64 probe_qudit, DemInt64 probe_kind, bool fold) -> nb::object {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            if (held->in_loop()) return nb::none();
+            return core_error_walk(held, objects, resolve, table_rows, probe_count, probe_qudit, probe_kind, fold);
+        });
+    bind_core_errors(m);
+}
+
+}  // namespace sdim_native

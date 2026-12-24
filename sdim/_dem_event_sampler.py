@@ -1,0 +1,338 @@
+"""
+The DEM sampler on the noise events of `sdim._poisson_kernel`, which SDIM_DEM_EVENTS=1 turns on.
+
+`sdim.dem` hands over here when `sdim.dem._EVENT_STREAM` is true and the chain walk is off: `DetectorErrorModel.sample`
+calls `sample_model`, a `CompiledDemSampler` becomes an `EventDemSampler`, and `Program` keeps a `ModelEvents` for
+`method="dem"`. The rows have the law of the default walk
+and come from another random stream, so a seed gives other rows. `docs/noise-events.md` has the law and the streams.
+
+A model that the events do not take keeps the default walk: one with a probability below 0 or above 1, which that walk
+reads as never and always, and one that it refuses with its own error. So do the calls that ask for fired mechanisms.
+"""
+
+from __future__ import annotations
+
+import operator
+import threading
+
+import numpy as np
+
+from . import _backend
+from . import _poisson_kernel as kernel
+from ._model_store import ModelStore
+from ._poisson_build import build_plan, native_rows
+from ._poisson_plan import DEM_STREAM, value_bytes
+from .dem import (
+    CompiledDemSampler,
+    DetectorErrorModel,
+    _bit_packed_rows,
+    _check_bit_packed,
+    _fired_rows,
+    _join_sparse,
+    _no_sparse,
+    _packed_nonzeros,
+    _postselect_indices,
+    _postselected,
+    _sample_dtype,
+    _sparse_from_counts,
+    _sparse_rows,
+    _sparsify,
+)
+
+# Sparse rows are made from dense or packed rows of about this many bytes at a time.
+_SPARSE_PIECE_BYTES = 1 << 22
+# The types of the rows of a tile by the bytes of a value.
+_ROW_TYPES = {n: np.dtype(f"u{n}") for n in (1, 2, 4)}
+# The shots of a block of the default walk.
+_DEFAULT_BLOCK = 256
+
+
+class _DefaultSampler(CompiledDemSampler):
+    """A `CompiledDemSampler` that draws the default walk whatever the switches say."""
+
+
+class _NativePlan:
+    """What an `EventStream` reads of its plan when a native EventRows holds the arrays."""
+
+    __slots__ = ("dimension", "width", "shots", "_rows")
+
+    def __init__(self, dimension: int, width: int, shots: int, rows):
+        self.dimension, self.width, self.shots, self._rows = dimension, width, shots, rows
+
+    @property
+    def blocks(self) -> range:
+        return range(self._rows.blocks)
+
+    @property
+    def mean(self) -> np.ndarray:
+        """One row for all blocks: the limbs of the mean number of events of a shot, to the precision of a double."""
+        events = self._rows.events
+        return np.array([[0, int(events % 1 * 2 ** 64), int(events)]], dtype=np.uint64)
+
+
+class _EventRows(kernel.EventStream):
+    """An `EventStream` that writes to arrays of the caller."""
+
+    def __init__(self, dem, seed, plan=None):
+        if plan is not None:
+            super().__init__(dem, seed, plan=plan)
+            return
+        native = _backend._native()
+        key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
+        made = None if key is None else native_rows(dem, *key, DEM_STREAM)
+        if made is None:
+            super().__init__(dem, seed)
+            return
+        q, width, shots, rows = made
+        self.plan = _NativePlan(*made)
+        self._start, self._gamma = key
+        self._stream = DEM_STREAM
+        self._columns = (dem.num_detectors, dem.num_observables)
+        self._next = 0
+        self._kept = (-1, None)
+        self._lock = threading.Lock()
+        self._nprime = None     # of the numba kernel
+        self._stride = (width + 7) // 8 if q == 2 else width
+        self._dtype = _ROW_TYPES[1 if q == 2 else value_bytes(q)]
+        self._tile_ns = None
+        self._isa = _backend.native_isa()
+        self._rows = rows
+
+    def fill(self, det, obs, bit_packed: bool, write: int = kernel._WRITE_ALL) -> None:
+        """Writes the next len(det) shots to every row of two C-contiguous arrays of one type."""
+        shots, plan, dtype = len(det), self.plan, det.dtype
+        if not shots:
+            return
+        if self._rows is None or plan.dimension > 2 and dtype.itemsize < self._dtype.itemsize:
+            det[...], obs[...] = self._split(self.packed(shots), self._columns, dtype, bit_packed)
+            return
+        size, columns = plan.shots, self._columns
+        with self._lock:
+            first, stop = self._next, self._next + shots
+            self._check(-(-stop // size))
+            begin, tiles = first // size, -(-stop // size) - first // size
+
+            def task(lo, hi):
+                self._rows.sample(first, max(0, (begin + lo) * size - first), min(shots, (begin + hi) * size - first),
+                                  det, obs, *columns, bit_packed, write, self._isa)
+
+            if tiles == 1:
+                task(0, 1)
+            else:
+                # A tile that an earlier call began is kept, so only the other tiles are drawn.
+                drawn = tiles - (first % size > 0)
+                work = drawn * self._tile_cost() + kernel._BYTE_NS * shots * det.shape[1] * dtype.itemsize
+                self._share(task, tiles, work, None)
+            # Only here, so a call that raised above leaves the stream as it was.
+            self._next = stop
+
+
+def _rows_of(dem, seed) -> _EventRows | None:
+    """The stream of a model, or None for one that keeps the default walk."""
+    q = dem.dimension
+    if type(q) is not int or not 2 <= q < 1 << 31:
+        return None
+    try:
+        return _EventRows(dem, seed)
+    except ValueError:
+        # The default walk samples the model or says what is wrong with it.
+        return None
+
+
+class ModelEvents:
+    """A model with its plan, for the streams of many seeds: what `Program.sample_detectors(method="dem")` keeps."""
+
+    def __init__(self, dem, plan):
+        self._dem = dem
+        self._plan = plan
+
+    @classmethod
+    def of_model(cls, dem) -> ModelEvents | None:
+        """None for a model that keeps the default walk."""
+        q = dem.dimension
+        if type(q) is not int or not 2 <= q < 1 << 31:
+            return None
+        try:
+            return cls(dem, build_plan(dem))
+        except ValueError:
+            return None
+
+    def rows(self, seed: int) -> _EventRows:
+        """The rows of `DetectorErrorModel.sample` for this seed."""
+        return _EventRows(self._dem, seed, self._plan)
+
+
+def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> tuple | None:
+    """`DetectorErrorModel.sample` for its checked `shots`, `dtype` and `bit_packed`, or None for the default walk."""
+    if type(dem.__dict__.get("mechanisms")) is not ModelStore:
+        # Raises for a wrong table, as the default walk does, before the plan reads it. A store has no tables.
+        dem._table_arrays()
+    rows = _rows_of(dem, seed)
+    if rows is None:
+        return None
+    sampler = object.__new__(EventDemSampler)
+    sampler._set(dem, seed, dtype, False, rows, None)
+    return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
+
+
+def start(sampler, dem, seed, dtype, fast: bool) -> bool:
+    """Makes a new `CompiledDemSampler` an `EventDemSampler`. False, with nothing changed, for the default walk."""
+    dtype = _sample_dtype(dtype, dem.dimension)
+    if seed is None:
+        # The default walk behind the sampler takes the same fresh entropy.
+        seed = np.random.SeedSequence()
+    # The arrays of a store never change. A list can change later, so the default walk packs it now. It comes before the
+    # plan, which does not check the tables, so both routes refuse the same models with the same errors.
+    held = dem.__dict__.get("mechanisms")
+    try:
+        default = None if type(held) is ModelStore else _DefaultSampler(dem, seed, dtype)
+    except ValueError:
+        if not fast:
+            raise
+        return False        # the fast walk reports the error in its own order
+    rows = _rows_of(dem, seed)
+    if rows is None:
+        return False
+    sampler.__class__ = EventDemSampler
+    sampler._set(dem, seed, dtype, fast, rows, default)
+    return True
+
+
+class EventDemSampler(CompiledDemSampler):
+    """
+    A `CompiledDemSampler` that draws its rows from noise events.
+
+    Consecutive calls continue one stream, however the shots are split over them. `fast` is accepted: fast=True and
+    fast=False draw the same rows and offer every call.
+
+    The events do not say which mechanisms fired. A call with `return_fired` for the shots a to b of the stream gives the
+    rows and the lists that the default walk has for the shots a to b of its own stream, and moves on by as many shots.
+    So its rows differ from those of the same call without `return_fired`. The two streams share no random word.
+    """
+
+    def _set(self, dem, seed, dtype, fast: bool, rows: _EventRows, default) -> None:
+        self._dtype = dtype
+        self._dimension = dem.dimension
+        self._num_detectors, self._num_observables = dem.num_detectors, dem.num_observables
+        self._fast = True if fast else None
+        self._events = rows
+        self._default_made = default
+        self._default_args = None
+        if default is None:
+            self._default_args = dem.__dict__.get("mechanisms"), seed
+        self._default_next = 0
+        self._lock = threading.Lock()
+        self._made_lock = threading.Lock()
+
+    def _default(self) -> _DefaultSampler:
+        """The sampler of the default walk with the same model and seed, made on first use."""
+        made = self._default_made
+        if made is None:
+            with self._made_lock:
+                made = self._default_made
+                if made is None:
+                    # Another model on the same store, since the caller's can have made its list and changed it.
+                    store, seed = self._default_args
+                    model = DetectorErrorModel(self._dimension, self._num_detectors, self._num_observables)
+                    model.__dict__["mechanisms"] = store
+                    made = self._default_made = _DefaultSampler(model, seed, self._dtype)
+                    self._default_args = None
+        return made
+
+    def _refuse_fast(self, what: str) -> None:
+        """The events offer every call with fast=True."""
+
+    def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
+        shots = operator.index(shots)
+        if shots < 0:
+            raise ValueError(f"cannot draw {shots} shots")
+        if bit_packed:
+            _check_bit_packed(self._dimension)
+            if postselect is not None or return_fired:
+                result = self.sample(shots, return_fired, postselect=postselect)
+                return (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
+        if postselect is not None:
+            mask = _postselect_indices(postselect, self._num_detectors)
+            # Arrays that own their data, so that the kept rows shrink them in place.
+            with _backend._without_pool():
+                result = self.sample(shots, return_fired)
+            return _postselected(result, mask)
+        if return_fired:
+            return self._with_default(shots, lambda sampler, n: sampler.sample(n, True), self._cut_dense)
+        with self._lock:
+            return self._events.sample(shots, self._dtype, bool(bit_packed))
+
+    def _sample_rows(self, det, obs, packed) -> None:
+        with self._lock:
+            self._events.fill(det, obs, packed is not None)
+
+    def _with_default(self, shots: int, draw, cut):
+        """
+        draw(sampler, n) for the next `shots` shots, by their numbers, from the default walk. `cut` takes the first rows
+        off a result, for a call that starts inside a block of that walk.
+        """
+        events, sampler = self._events, self._default()
+        # Every call holds this lock, since some calls draw in several pieces.
+        with self._lock:
+            first = events._next
+            if self._default_next == first:
+                skip = 0
+            else:
+                skip = first % _DEFAULT_BLOCK
+                sampler._next_block, sampler._rest, sampler._rest_fired = first // _DEFAULT_BLOCK, None, None
+            # Whatever happens in the call, the next one finds its place again.
+            self._default_next = -1
+            result = draw(sampler, skip + shots)
+            self._default_next = events._next = first + shots
+        return cut(result, skip) if skip else result
+
+    @staticmethod
+    def _cut_dense(result: tuple, skip: int) -> tuple:
+        det, obs, fired = result
+        return det[skip:].copy(), obs[skip:].copy(), _fired_rows(fired, skip, len(det))
+
+    @staticmethod
+    def _cut_sparse(result: tuple, skip: int) -> tuple:
+        sparse, obs, fired = result
+        rows = _join_sparse([_sparse_rows(sparse, skip, len(obs))], obs.dtype)
+        return rows, obs[skip:].copy(), _fired_rows(fired, skip, len(obs))
+
+    def _sample_sparse(self, shots: int, return_fired: bool) -> tuple:
+        dtype = self._dtype
+        if return_fired:
+            return self._with_default(shots, lambda sampler, n: sampler._sample_sparse(n, True), self._cut_sparse)
+        obs = np.empty((shots, self._num_observables), dtype=dtype)
+        parts = []
+        bits = self._dimension == 2
+        width = (self._num_detectors + 7) // 8 if bits else self._num_detectors * dtype.itemsize
+        step = max(1, _SPARSE_PIECE_BYTES // max(1, width * self._events.plan.shots)) * self._events.plan.shots
+        with self._lock:
+            # The place in the stream, for a call that raises between two pieces.
+            before = self._events._next
+            try:
+                for lo in range(0, shots, step):
+                    part = obs[lo:lo + step]
+                    if bits:
+                        packed, ones = self._events.sample(len(part), bit_packed=True)
+                        part[...] = np.unpackbits(ones, axis=1, count=self._num_observables, bitorder="little")
+                        offsets, columns = _packed_nonzeros(packed)
+                        parts.append(_sparse_from_counts(np.diff(offsets), columns, np.ones(len(columns), dtype)))
+                    else:
+                        det = np.empty((len(part), self._num_detectors), dtype=dtype)
+                        self._events.fill(det, part, False)
+                        parts.append(_sparsify(det))
+            except BaseException:
+                self._events._next = before
+                raise
+        if not parts:
+            return _no_sparse(shots, dtype), obs
+        return parts[0] if len(parts) == 1 else _join_sparse(parts, dtype), obs
+
+    def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
+        return self._default().fault_count_distribution(*window, kmin=kmin, kmax=kmax)
+
+    def sample_with_fault_count(self, k: int, shots: int, return_fired: bool = False, *, postselect=None):
+        return self._default().sample_with_fault_count(k, shots, return_fired, postselect=postselect)
+
+    def apply_fired(self, fired, dtype=None):
+        return self._default().apply_fired(fired, dtype)
