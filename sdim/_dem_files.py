@@ -24,10 +24,11 @@ from ._tags import _unescaped
 
 _CELLS = 1 << 22                   # values of one block
 _MAX_INSTRUCTIONS = 1 << 24        # of a Stim model with its repeat blocks written out
-_LINE = re.compile(r"\s*([A-Za-z_]+)(\[[^\]]*\])?\s*(\([^)]*\))?([^#{}]*)(\{)?\s*(?:#.*)?")
 # The spawn key of the stream for the errors that flip nothing.
 _QUIET_STREAM = 0x517
-_EMPTY_REPEAT = re.compile(r"repeat(\[[^\]]*\])?\s+[0-9]+\s*\{\s*\}\s*(?:#.*)?", re.IGNORECASE)
+# One instruction: name, tag and numbers, then the targets, then maybe a brace. Spaces may stand between a tag
+# and the numbers.
+_LINE = re.compile(r"([A-Za-z_]+)(\[[^\]]*\])?(?:(?<=\])\s+(?=\())?(\([^)]*\))?([^#{}]*)(\{)?")
 
 
 class ModelText(NamedTuple):
@@ -84,53 +85,62 @@ def _read_stim(text: str) -> ModelText:
     # The text as a tree: (line, name, tag, args, targets) or (line, "repeat", count, block).
     stack = [[]]
     opened = []
+    largest_observable = -1                  # Stim counts those of blocks that are never run too
     for number, raw in enumerate(text.split("\n"), start=1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if line.startswith("}") and (line[1:].strip() == "" or line[1:].strip().startswith("#")):
-            if not opened:
-                raise ValueError(f"line {number}: '}}' without a repeat block")
-            where, count = opened.pop()
-            _close(where, count, stack.pop(), stack[-1])
-            continue
-        if _EMPTY_REPEAT.fullmatch(line):
-            continue
-        match = _LINE.fullmatch(line)
-        if not match:
-            raise ValueError(f"line {number}: cannot read {line!r}")
-        name, tag, args, targets, brace = match.groups()
-        name = name.lower()
-        start = match.start(4)
-        if targets.strip() and not targets[:1].isspace() and not line[start - 1].isspace():
-            raise ValueError(f"line {number}: targets must be separated by spacing")
-        if args is None and name == "error" or args is not None and name == "logical_observable":
-            raise ValueError(f"line {number}: {name} takes {'one number' if name == 'error' else 'no numbers'}")
-        targets = targets.split()
-        try:
-            tag = _unescaped(tag[1:-1]) if tag else None
-        except ValueError as error:
-            raise ValueError(f"line {number}: {error}") from None
-        try:
-            inner = args[1:-1] if args else ""
-            args = [float(a) for a in inner.split(",")] if inner.strip() else []
-        except ValueError:
-            raise ValueError(f"line {number}: cannot read the numbers {args}") from None
-        if name == "repeat":
-            if not brace or len(targets) != 1 or not _digits(targets[0]):
-                raise ValueError(f"line {number}: expected repeat N {{")
-            opened.append((number, int(targets[0])))
-            stack.append([])
-            continue
-        if brace or name not in ("error", "detector", "logical_observable", "shift_detectors"):
-            raise ValueError(f"line {number}: cannot read {line!r}")
-        _check(number, name, args, targets)
-        stack[-1].append((number, name, tag or None, args, targets))
+        rest = raw.strip()
+        # As Stim, what follows a brace on its line is read on.
+        while rest and not rest.startswith("#"):
+            if rest.startswith("}"):
+                if not opened:
+                    raise ValueError(f"line {number}: '}}' without a repeat block")
+                where, count = opened.pop()
+                _close(where, count, stack.pop(), stack[-1])
+                rest = rest[1:].strip()
+                continue
+            line = rest
+            match = _LINE.match(line)
+            if not match:
+                raise ValueError(f"line {number}: cannot read {line!r}")
+            name, tag, args, targets, brace = match.groups()
+            name = name.lower()
+            rest = line[match.end():].strip()
+            if rest and not rest.startswith("#") and not brace:
+                raise ValueError(f"line {number}: cannot read {line!r}")
+            if targets.strip() and not targets[:1].isspace():
+                raise ValueError(f"line {number}: targets must be separated by spacing")
+            if args is None and name == "error" or args is not None and name == "logical_observable":
+                raise ValueError(f"line {number}: {name} takes {'one number' if name == 'error' else 'no numbers'}")
+            targets = targets.split()
+            for token in targets:
+                if token[:1].upper() == "L" and _digits(token[1:]):
+                    if int(token[1:]) >= _MAX_INSTRUCTIONS:
+                        raise ValueError(f"line {number}: {token} is beyond the {_MAX_INSTRUCTIONS} observables that "
+                                         "are read")
+                    largest_observable = max(largest_observable, int(token[1:]))
+            try:
+                tag = _unescaped(tag[1:-1]) if tag else None
+            except ValueError as error:
+                raise ValueError(f"line {number}: {error}") from None
+            try:
+                inner = args[1:-1] if args else ""
+                args = [float(a) for a in inner.split(",")] if inner.strip() else []
+            except ValueError:
+                raise ValueError(f"line {number}: cannot read the numbers {args}") from None
+            if name == "repeat":
+                if not brace or len(targets) != 1 or not _digits(targets[0]):
+                    raise ValueError(f"line {number}: expected repeat N {{")
+                opened.append((number, int(targets[0])))
+                stack.append([])
+                continue
+            if brace or name not in ("error", "detector", "logical_observable", "shift_detectors"):
+                raise ValueError(f"line {number}: cannot read {line!r}")
+            _check(number, name, args, targets)
+            stack[-1].append((number, name, tag or None, args, targets))
     if opened:
         raise ValueError(f"line {opened[-1][0]}: the repeat block has no '}}'")
 
     errors, invert, tags, detector_tags, observable_tags = [], [], [], {}, {}
-    counts = [0, 0]                # detectors, observables
+    counts = [0, largest_observable + 1]           # detectors, observables
     shift, budget = 0, _MAX_INSTRUCTIONS
 
     def target(token, number):
