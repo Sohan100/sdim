@@ -32,7 +32,18 @@ TWO = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
 pytestmark = pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 
 
-_needs_flat_shot = compiled_only("the flat tableau shot")
+def let_the_flat_shot_run(m):
+    """The flat shot is C++ and needs no numba, and only this flag keeps it off without the JIT. Set it for the
+    side that is meant to take the flat shot, so that it is not compared with its own path."""
+    m.setattr(tableau_runner, "JIT_ENABLED", True)
+
+
+@pytest.fixture
+def flat_shot_on(monkeypatch):
+    let_the_flat_shot_run(monkeypatch)
+
+
+_with_flat_shot = pytest.mark.usefixtures("flat_shot_on")
 
 
 def random_circuit(q, seed, n=None, length=None, *, noise=False, measure=0.3):
@@ -82,13 +93,14 @@ def run(circuit, seed, how, call):
             m.setattr(tableau_runner.TableauRunner, "compile", classmethod(lambda cls, *a, **k: None))
         used = []
         if how == "flat":
+            let_the_flat_shot_run(m)
             kept = tableau_runner.flat_shot
             m.setattr(tableau_runner, "flat_shot", lambda *a: used.append(kept(*a)) or used[-1])
         random.seed(seed)
         p = Program(circuit)
         out = p.sample_measurements(1, method="tableau") if call == "sample" else p.simulate(shots=1)
         after = random.getstate()
-        if how == "flat" and JIT:     # without the JIT there is no flat shot, and the values are still compared
+        if how == "flat":
             assert used and used[-1] is not None
         return out, state_of(p), after
 
@@ -113,6 +125,10 @@ def test_a_shot_equals_the_other_loops(q, call, state):
         same(flat, run(random_circuit(q, seed), seed, "runner", call))
         if seed < 8:
             same(flat, run(random_circuit(q, seed), seed, "gates", call))
+    # The circuits above measure so often that the sign of a phase shows in none of them. These measure little.
+    for seed in range(25, 55):
+        few = lambda: random_circuit(q, seed, measure=0.02)  # noqa: B023, E731
+        same(run(few(), seed, "flat", call), run(few(), seed, "runner", call))
 
 
 @pytest.fixture(params=[1, 1 << 30], ids=["columns", "rows"])
@@ -229,7 +245,7 @@ def test_the_generator_is_found_with_and_without_the_extension(monkeypatch):
         assert found() is (choice.__self__ if want else None)
 
 
-@_needs_flat_shot
+@_with_flat_shot
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_a_row_without_a_program_is_the_row_of_a_program(q):
     for case in range(12):
@@ -277,7 +293,7 @@ def seeded_outcomes(seed, d):
         s[3] = rotl(s[3], 45)
 
 
-@_needs_flat_shot
+@_with_flat_shot
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_a_seeded_row_draws_from_its_own_generator(q):
     before = random.getstate(), np.random.get_state()[1].tobytes()
@@ -294,7 +310,7 @@ def test_a_seeded_row_draws_from_its_own_generator(q):
         program._sample_row(circuit, "seed")
 
 
-@_needs_flat_shot
+@_with_flat_shot
 def test_a_shot_reads_the_operations_that_are_kept():
     c = Circuit(3, 2)
     c.add_gate("H", [0, 1])
@@ -325,7 +341,7 @@ def test_the_gate_ids_are_those_of_the_gate_table():
     assert ids == {name: known[name] for name in ids}
 
 
-@_needs_flat_shot
+@_with_flat_shot
 def test_what_a_flat_shot_leaves_to_the_other_paths():
     def takes(circuit, **state):
         p = Program(circuit)
@@ -615,7 +631,9 @@ def test_the_frame_samplers_reference_shot_is_the_same_on_every_path(q, monkeypa
     for seed in range(8):
         n = (3, 5, 20, 70)[seed % 4]
         circuit = lambda: noisy_circuit(q, seed, n, 12 * n + 60)  # noqa: B023, E731
-        new = sampled(circuit(), seed, 4, seed >= 4)
+        with monkeypatch.context() as m:
+            let_the_flat_shot_run(m)
+            new = sampled(circuit(), seed, 4, seed >= 4)
         with monkeypatch.context() as m:
             m.setattr(tableau_runner, "columns_run", lambda n, d: False)
             m.setattr(program, "_REPLAY_REFERENCE", False)
@@ -623,8 +641,7 @@ def test_the_frame_samplers_reference_shot_is_the_same_on_every_path(q, monkeypa
         assert len(new) == len(old)
         for a, b in zip(new, old):
             assert a == b and repr(a) == repr(b), (seed, n)
-    if JIT:     # the rows above are compared without it too
-        assert any(r is not None for r in fused) and any(r is not None for r in replays)
+    assert any(r is not None for r in fused) and any(r is not None for r in replays)
 
 
 @pytest.mark.parametrize("fits", [True, False])
@@ -635,17 +652,21 @@ def test_the_model_of_the_reference_shot_takes_over_at_two(fits, monkeypatch):
     monkeypatch.setattr(program, "_affine_reference", lambda *a: models.append(kept(*a) if fits else False) or models[-1])
     monkeypatch.setattr(tableau_runner, "flat_reference", lambda *a: replays.append(shot(*a)) or replays[-1])
     calls = 60
-    new = sampled(noisy_circuit(2, 1, 60, 300), 1, calls, False)
-    if JIT:     # no model and no replays otherwise, the rows are compared all the same
+    with monkeypatch.context() as m:
+        let_the_flat_shot_run(m)
+        new = sampled(noisy_circuit(2, 1, 60, 300), 1, calls, False)
+    if JIT:     # no model otherwise, the rows are compared all the same
         assert len(models) == 1 and bool(models[0]) == fits
         assert 2 <= len(replays) <= 40 if fits else len(replays) >= calls - 2
+    else:
+        assert any(r is not None for r in replays)
     with monkeypatch.context() as m:
         m.setattr(program, "_REPLAY_REFERENCE", False)
         old = sampled(noisy_circuit(2, 1, 60, 300), 1, calls, False)
     assert new == old
 
 
-@_needs_flat_shot
+@compiled_only("the affine reference model")
 def test_a_new_process_never_loads_numba_for_the_model():
     code = """
 import sys, sdim
@@ -780,7 +801,7 @@ def test_what_changes_between_a_shot_and_the_read_of_its_results(q, call, change
     assert random.getstate() == before
 
 
-@_needs_flat_shot
+@_with_flat_shot
 @pytest.mark.parametrize("q", [2, 3])
 def test_the_shot_runs_on_the_instruction_set_that_is_set(q, monkeypatch):
     """SDIM_NATIVE_ISA, read once by native_isa, also chooses the kernel of a plain shot and of a reference shot."""
@@ -868,10 +889,11 @@ def test_a_circuit_with_loops_runs_from_the_arrays(q):
         same(got, run(from_stim(text, q), seed, "runner", "sample"))
         circuit = from_stim(text, q)
         assert _open_store(circuit).folded
-        if JIT:     # there is no row without a program otherwise
+        with pytest.MonkeyPatch.context() as m:
+            let_the_flat_shot_run(m)
             random.seed(seed)
             row = program._sample_row(circuit)
-            assert row.dtype == got[0].dtype and row.shape == got[0].shape and row.tobytes() == got[0].tobytes()
+        assert row.dtype == got[0].dtype and row.shape == got[0].shape and row.tobytes() == got[0].tobytes()
         noisy = looped(q, seed, noise=True)
         states = []
         for native in (True, False):
