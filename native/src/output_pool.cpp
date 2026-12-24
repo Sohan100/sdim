@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -26,6 +27,7 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 // Under AddressSanitizer a buffer in the pool is poisoned, and so are the bytes of a buffer past
@@ -92,6 +94,58 @@ bool offer_pages(void* p, size_t bytes) {
 #endif
 }
 
+#if defined(__linux__)
+// The smallest limit in the files `name` of the memory group `path` under `root` and of the groups above it, at most
+// `most`. A file that says "max" or cannot be read sets no limit.
+size_t group_limit(const std::string& root, std::string path, const char* name, size_t most) {
+    for (;;) {
+        while (!path.empty() && path.back() == '/') path.pop_back();
+        std::ifstream file(root + path + "/" + name);
+        unsigned long long limit = 0;
+        if (file >> limit) most = std::min<unsigned long long>(most, limit);
+        if (path.empty()) return most;
+        const size_t cut = path.rfind('/');
+        path.resize(cut == std::string::npos ? 0 : cut);
+    }
+}
+
+// The memory that this process may use: that of the machine, or less under a limit on its control group (version 1 or 2).
+// 0 if nothing tells.
+size_t usable_memory() {
+    const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
+    if (pages <= 0 || page <= 0) return 0;
+    size_t most = static_cast<size_t>(pages) * static_cast<size_t>(page);
+    std::ifstream groups("/proc/self/cgroup");      // lines of number:controllers:path
+    for (std::string line; std::getline(groups, line);) {
+        const size_t a = line.find(':'), b = a == std::string::npos ? a : line.find(':', a + 1);
+        if (b == std::string::npos) continue;
+        const std::string kinds = "," + line.substr(a + 1, b - a - 1) + ",", path = line.substr(b + 1);
+        if (kinds == ",,") most = group_limit("/sys/fs/cgroup", path, "memory.max", most);
+        if (kinds.find(",memory,") != std::string::npos) {
+            most = group_limit("/sys/fs/cgroup/memory", path, "memory.limit_in_bytes", most);
+        }
+    }
+    return most;
+}
+#endif
+
+// The largest buffer above kCapBytes that stays with its pages on offer: kSpareBytes, but at most a quarter of the
+// memory that the process may use. Read once.
+size_t spare_most() {
+#if defined(__linux__) && defined(MADV_FREE)
+    static const size_t most = [] {
+        try {
+            return std::min(kSpareBytes, usable_memory() / 4);
+        } catch (...) {
+            return size_t{0};
+        }
+    }();
+    return most;
+#else
+    return 0;
+#endif
+}
+
 // The size class of a buffer of `bytes` bytes: the bytes rounded up to a multiple of 64 KiB (the
 // allocation granularity of Windows, four pages of macOS on ARM), then, from 512 KiB on, to one
 // of 8 sizes per doubling, so that a buffer is at most 1/8 larger than its array.  0 when that
@@ -132,6 +186,7 @@ struct State {
     uint64_t clock = 0;
     std::vector<Entry> entries;  // at most one per size class
     Entry spare{};               // the last released buffer above kCapBytes, whose pages are on offer. Not in `retained`
+    size_t spare_most = output_pool::spare_most();   // its largest size
     uint64_t hits = 0, misses = 0, kept = 0, replaced = 0, evicted = 0, dropped = 0;
     // For tests: a byte that fills every buffer handed out for output_empty, -1 for none.
     std::atomic<int> poison{-1};
@@ -170,10 +225,11 @@ int current_mode() {
 }
 
 void note_growth(size_t cls);
+bool release_all();
 
 // Whether a released buffer of this class becomes the spare one. Call with the lock held.
 bool spare_locked(State& s, size_t cls) {
-    return mode_locked(s) == kOn && s.cap >= kCapBytes && cls > s.cap && cls <= kSpareBytes;
+    return mode_locked(s) == kOn && s.cap >= kCapBytes && cls > s.cap && cls <= s.spare_most;
 }
 
 // A buffer of at least `bytes` bytes, whose size class goes to *cls: the pool's buffer of that
@@ -209,6 +265,7 @@ void* take(size_t bytes, size_t& cls, bool& reused) {
         reused = true;
     } else {
         p = map_fresh(cls);
+        if (p == nullptr && release_all()) p = map_fresh(cls);
         if (p == nullptr) return nullptr;
         if (growing) note_growth(cls);
     }
@@ -328,6 +385,23 @@ void trim(size_t limit) {
         }
     }
     for (const auto& v : victims) unmap(v.ptr, v.bytes);
+}
+
+// Gives all kept buffers back to the system, after an allocation failed. Whether there was one. Call without the lock.
+bool release_all() {
+    State& s = state();
+    std::vector<Entry> entries;
+    Entry spare{};
+    {
+        std::lock_guard<std::mutex> lock(*s.mu);
+        entries.swap(s.entries);
+        std::swap(spare, s.spare);
+        s.retained = 0;
+        s.evicted += entries.size();
+    }
+    for (const auto& e : entries) unmap(e.ptr, e.bytes);
+    if (spare.ptr != nullptr) unmap(spare.ptr, spare.bytes);
+    return !entries.empty() || spare.ptr != nullptr;
 }
 
 // In the child of a fork: the kept buffers are the parent's pages, shared copy-on-write, so the
@@ -572,6 +646,10 @@ PyObject* numpy_alloc(Api& np, PyObject* dtype, int nd, const Py_ssize_t* dims, 
     }
     PyObject* args[2] = {shape, dtype};
     PyObject* array = PyObject_Vectorcall(zeroed ? np.zeros_fn : np.empty_fn, args, 2, nullptr);
+    if (array == nullptr && PyErr_ExceptionMatches(PyExc_MemoryError) && release_all()) {
+        PyErr_Clear();
+        array = PyObject_Vectorcall(zeroed ? np.zeros_fn : np.empty_fn, args, 2, nullptr);
+    }
     Py_DECREF(shape);
     return array;
 }
@@ -753,7 +831,7 @@ void bind_output_pool_impl(nb::module_& m) {
     m.def("_output_pool_stats", [] {
         State& s = state();
         int mode = 0;
-        size_t cap = 0, retained = 0, buffers = 0, spare = 0;
+        size_t cap = 0, retained = 0, buffers = 0, spare = 0, spare_most = 0;
         uint64_t counts[6] = {};
         {
             std::lock_guard<std::mutex> lock(*s.mu);
@@ -761,6 +839,7 @@ void bind_output_pool_impl(nb::module_& m) {
             cap = s.cap;
             retained = s.retained;
             spare = s.spare.bytes;
+            spare_most = s.spare_most;
             buffers = s.entries.size();
             const uint64_t now[6] = {s.hits, s.misses, s.kept, s.replaced, s.evicted, s.dropped};
             std::copy(now, now + 6, counts);
@@ -769,6 +848,7 @@ void bind_output_pool_impl(nb::module_& m) {
         out["mode"] = mode_name(mode);
         out["cap"] = cap;
         out["spare_bytes"] = spare;
+        out["spare_most"] = spare_most;
         out["retained_bytes"] = retained;
         out["retained_buffers"] = buffers;
         out["hits"] = counts[0];
@@ -785,7 +865,7 @@ void bind_output_pool_impl(nb::module_& m) {
     m.def("_output_pool_class", [](size_t bytes) { return class_bytes(bytes); }, "bytes"_a,
           "The size class of a buffer of `bytes` bytes, for tests.");
 
-    m.def("_output_pool_configure", [](nb::handle mode, nb::handle cap) {
+    m.def("_output_pool_configure", [](nb::handle mode, nb::handle cap, nb::handle spare) {
         State& s = state();
         int chosen = -1;
         if (!mode.is_none()) {
@@ -795,6 +875,8 @@ void bind_output_pool_impl(nb::module_& m) {
         }
         const bool new_cap = !cap.is_none();
         const size_t cap_bytes = new_cap ? nb::cast<size_t>(cap) : 0;
+        const bool new_spare = !spare.is_none();
+        const size_t spare_bytes = new_spare ? nb::cast<size_t>(spare) : 0;
         int mode_before = 0;
         size_t cap_before = 0, limit = 0;
         {
@@ -803,14 +885,15 @@ void bind_output_pool_impl(nb::module_& m) {
             cap_before = s.cap;
             if (chosen >= 0) s.mode = chosen;
             if (new_cap) s.cap = cap_bytes;
+            if (new_spare) s.spare_most = spare_bytes;
             if (s.mode != mode_before || s.cap != cap_before) s.high_water = 0;
             limit = s.mode == kOn ? s.cap : 0;
         }
         trim(limit);
         return nb::make_tuple(mode_name(mode_before), cap_before);
-    }, "mode"_a = nb::none(), "cap"_a = nb::none(),
-       "For tests: sets the mode (\"on\", \"off\" or \"fresh\", as SDIM_OUTPUT_POOL picks) and the cap in bytes "
-       "(None keeps either), releasing what no longer fits; returns the (mode, cap) before.");
+    }, "mode"_a = nb::none(), "cap"_a = nb::none(), "spare"_a = nb::none(),
+       "For tests: sets the mode (\"on\", \"off\" or \"fresh\", as SDIM_OUTPUT_POOL picks) the cap in bytes and "
+       "the size of the largest buffer kept above it (None keeps any of them), releasing what no longer fits; returns the (mode, cap) before.");
 
     m.def("_output_pool_poison", [](int byte) {
         if (byte < -1 || byte > 255) throw nb::value_error("byte must be in -1 .. 255");

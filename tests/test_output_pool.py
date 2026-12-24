@@ -718,7 +718,7 @@ def test_configure_reads_its_arguments_outside_the_lock(pool):
     assert run.returncode == 0 and run.stdout.split() == ["done"], run.stderr
 
 
-def test_one_buffer_above_the_cap_is_kept_for_the_system_to_take(pool):
+def test_one_buffer_above_the_cap_is_kept_for_the_system_to_take(pool, request):
     """A buffer of more than 512 MiB keeps its pages until the system needs them. No test here touches them all."""
     if not sys.platform.startswith("linux"):
         pytest.skip("only Linux takes the pages back by itself")
@@ -727,6 +727,9 @@ def test_one_buffer_above_the_cap_is_kept_for_the_system_to_take(pool):
         return pool.output_array_pages((mib << 20,), np.uint8)
 
     stats = pool._output_pool_stats
+    default = stats()["spare_most"]
+    request.addfinalizer(lambda: pool._output_pool_configure(spare=default))
+    pool._output_pool_configure(spare=2 << 30)      # also on a machine with less than 8 GiB
     a, warm, zeros = take(600)
     assert (warm, zeros) == (False, True) and not a[::1 << 26].any()
     a[-1] = 7
@@ -751,6 +754,12 @@ def test_one_buffer_above_the_cap_is_kept_for_the_system_to_take(pool):
     e, *_ = take(2300)
     del e
     assert stats()["spare_bytes"] == pool._output_pool_class(1100 << 20)
+    # One above the limit of this process is not kept.
+    pool._output_pool_configure(spare=700 << 20)
+    assert stats()["spare_bytes"] == 0
+    d, *_ = take(800)
+    del d
+    assert stats()["spare_bytes"] == 0
     # Another cap, and the pool off, let it go.
     pool._output_pool_configure(cap=16 * MIN)
     assert stats()["spare_bytes"] == 0
@@ -764,6 +773,53 @@ def test_one_buffer_above_the_cap_is_kept_for_the_system_to_take(pool):
     pool._output_pool_configure(mode="off")
     assert stats()["spare_bytes"] == 0
     assert take(1)[1:] == (False, False)
+
+
+def test_the_buffer_above_the_cap_has_at_most_a_quarter_of_the_memory(pool):
+    most = pool._output_pool_stats()["spare_most"]
+    if not sys.platform.startswith("linux"):
+        assert most == 0
+        return
+    physical = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGESIZE")
+    assert 0 < most <= min(2 << 30, physical // 4)
+
+
+_FAILED_ALLOCATION = """
+import resource
+import numpy as np
+from sdim import _backend
+pool = _backend._native()
+pool._output_pool_configure(spare=2 << 30)
+np.zeros(1)
+_backend.output_empty((1 << 16,), np.uint8)
+def used():
+    with open("/proc/self/statm") as f:
+        return int(f.read().split()[0]) * resource.getpagesize()
+resource.setrlimit(resource.RLIMIT_AS, (used() + (1000 << 20), resource.RLIM_INFINITY))
+for make in (_backend.output_empty, _backend.output_zeros):     # from the pool and from NumPy
+    a = _backend.output_empty((600 << 20,), np.uint8)
+    del a
+    assert pool._output_pool_stats()["spare_bytes"] > 0
+    b = make((800 << 20,), np.uint8)            # there is no room for both
+    assert b.shape == (800 << 20,) and pool._output_pool_stats()["spare_bytes"] == 0
+    del b
+    try:
+        make((1200 << 20,), np.uint8)
+    except MemoryError:
+        pass
+    else:
+        raise AssertionError("no MemoryError")
+print("passed")
+"""
+
+
+def test_a_failed_allocation_drops_the_kept_buffers_and_tries_again(pool):
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the test limits the address space, and other systems keep no buffer of this size")
+    if "asan" in os.environ.get("LD_PRELOAD", ""):
+        pytest.skip("AddressSanitizer needs more address space than the test allows")
+    done = subprocess.run([sys.executable, "-c", _FAILED_ALLOCATION], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout == "passed\n", done.stderr
 
 
 def test_new_pages_are_known_to_be_zero(pool):

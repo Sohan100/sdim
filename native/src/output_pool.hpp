@@ -6,8 +6,9 @@
 // A buffer goes back to the pool when the capsule that owns it dies, which is after the last array
 // and view on it are gone.  The pool keeps at most one buffer per size class and at most kCapBytes
 // in all (the oldest released buffers go first).  On Linux it also keeps the last released buffer
-// above kCapBytes and up to kSpareBytes, and tells the system that it may take its pages whenever
-// memory is short (MADV_FREE).
+// above kCapBytes and up to kSpareBytes or a quarter of the memory that the process may use, and
+// tells the system that it may take its pages whenever memory is short (MADV_FREE). When an
+// allocation here fails, all kept buffers go back to the system and it is tried once more.
 //
 // SDIM_OUTPUT_POOL, read when the pool is first used, can switch it: 0, false, no or off make every
 // array with numpy.empty or numpy.zeros, as before the pool, and fresh maps every buffer of
