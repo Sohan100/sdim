@@ -383,3 +383,35 @@ def test_rows_of_every_short_length(q):
                         found.append(np.concatenate((det, obs), axis=1))
                     np.testing.assert_array_equal(*found)
                     assert found[0].any() == (detectors + observables > 0)
+
+
+@pytest.mark.skipif(not NATIVE, reason="the loops are those of the extension")
+@pytest.mark.parametrize("noise", ("one", "two", "mixed", "often"))
+def test_unequal_pauli_rates_give_the_same_rows_from_a_table(noise):
+    """Whole tiles of such gates have a loop of their own at q = 2, and parts of a tile do not."""
+    rng = np.random.default_rng(len(noise))
+    circuit = Circuit(5, 2)
+    scale = 0.6 if noise == "often" else 0.03       # often: one gate fires twice in a shot
+    for step in range(60):
+        a, b = map(int, rng.permutation(5)[:2])
+        circuit.add_gate(("CNOT", "H", "P")[step % 3], a, *([b] if step % 3 == 0 else []))
+        w = scale * rng.random(3) if noise != "one" else (0.02, 0.002, 0.001)
+        if noise == "two" or step % 2 and noise != "one":
+            circuit.add_gate("N2", a, b, pauli_probs={(1, 0, 0, 1): w[0], (0, 1, 1, 0): w[1] / 3, (1, 1, 1, 1): w[2] / 9})
+        else:
+            circuit.add_gate("N1", a, pauli_probs={(1, 0): w[0] / 3, (0, 1): w[1] / 3, (1, 1): w[2] / 9})
+        if noise == "mixed":
+            circuit.add_gate("N1", b, noise_channel="d", prob=0.01)
+        if step % 4 == 0:
+            circuit.add_gate("M", b)
+    for k in range(1, 15):
+        circuit.add_gate("DETECTOR", expr=f"rec[{-k}] + rec[{-k - 1}]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    plan = plan_of([circuit], 5, 2)
+    for table in ("places", "bits"):
+        for isa in ISAS:
+            for first, shots in ((0, 4096), (1, 3000), (1024, 1025), (77, 20)):
+                expected = rows(plan, 9, first, shots, isa)
+                for a, b in zip(rows(plan, 9, first, shots, isa, table=table), expected, strict=True):
+                    np.testing.assert_array_equal(a, b)
+                assert expected[0].any()

@@ -1106,8 +1106,10 @@ struct Table {
         int rank = 0;                   // 2 for noise on one qudit, 4 if a gate of the group can act on two
         std::vector<uint32_t> sets, scales;     // of X_a, Z_a, X_b, Z_b for each gate. No scales at q = 2.
         std::vector<uint64_t> bounds;           // at q = 2, for gates of unequal rates: Kind::keep - 1, or 2^64 - 1 for `all`
+        std::vector<uint32_t> kinds;            // at q = 2, the kinds of gates of first events with a choice table
     };
     std::vector<Sources> groups;
+    std::vector<uint8_t> paulis;        // at q = 2, bit k is on if row i of Plan::choices has exponent k
     struct Fill {
         int64_t index;
         Reach reach;
@@ -1505,7 +1507,13 @@ public:
         }, [&](const Block& block, int64_t base, int64_t events, Lanes& lanes) SDIM_FF_INLINE_LAMBDA {
             if constexpr (R::kUnits == 1) {
                 const Table::Sources& s = table.groups[static_cast<size_t>(block.group)];
-                scatter_bits(table, s.sets.data() + block.first * s.rank, block.equal ? nullptr : s.bounds.data() + block.first, s.rank, block, events, lanes, rows + (base - from) * stride, stride);
+                uint64_t* const to = rows + (base - from) * stride;
+                if (block.form >= kFirstEvent) {
+                    if (s.kinds.empty()) return false;
+                    scatter_first(table, s, block, events, lanes, to, stride);
+                    return true;
+                }
+                scatter_bits(table, s.sets.data() + block.first * s.rank, block.equal ? nullptr : s.bounds.data() + block.first, s.rank, block, events, lanes, to, stride);
                 return true;
             } else {
                 return false;
@@ -1680,15 +1688,12 @@ private:
     // kept has no Pauli.
     SDIM_FF_INLINE void scatter_bits(const Table& table, const uint32_t* sets, const uint64_t* bounds, int rank, const Block& block, int64_t events,
                                      Lanes& lanes, uint64_t* rows, int64_t stride) {
-        constexpr int kBatch = kBatches * kLanes, kNear = 4;    // kNear places are copied at once
-        const uint32_t *ends = table.ends.data(), *places = table.places.data();
+        constexpr int kBatch = kBatches * kLanes;
         const auto count = static_cast<uint64_t>(block.count), mask = static_cast<uint64_t>(p_.shots - 1);
         const auto row_bits = static_cast<uint64_t>(stride) * 64;
         const bool one = block.form < kOne;
         const uint64_t fixed = one ? uint64_t{1} << (block.form == kPhase) : 0, some = one ? 0 : (uint64_t{1} << rank) - 1;
         alignas(64) uint64_t raw[kGroups * (kLanes + kBatch)], source[kEvents], at[kEvents], bits[kEvents];
-        alignas(64) uint64_t set_at[4 * kEvents + 4];
-        alignas(64) uint32_t set[4 * kEvents + 4];
         for (int64_t done = 0; done < events; done += kEvents) {
             const int now = static_cast<int>(std::min<int64_t>(events - done, kEvents));
             const int groups = (now + kBatch - 1) / kBatch;
@@ -1710,45 +1715,94 @@ private:
                     }
                 }
             }
-            size_t n = 0;
-            for (int i = 0; i < now; ++i) {
-                const uint32_t* own = sets + source[i];
-                for (int k = 0; k < rank; ++k) {
-                    set[n] = own[k];
-                    set_at[n] = at[i];
-                    n += static_cast<size_t>((own[k] != 0) & (bits[i] >> k));
-                }
-            }
-            if (table.words) {
-                for (size_t i = 0; i < n; ++i) {
-                    uint64_t* row = rows + (set_at[i] >> 6);
-                    const uint64_t* own = table.bits.data() + static_cast<size_t>(set[i]) * static_cast<size_t>(stride);
-                    for (int64_t w = 0; w < stride; ++w) row[w] ^= own[w];
-                }
-                continue;
-            }
-            size_t m = 0;
-            for (size_t i = 0; i < n; ++i) {
-                const uint32_t* from = places + ends[set[i]];
-                const size_t size = ends[set[i] + 1] - ends[set[i]];
-                if (targets_.size() < m + size + kNear) targets_.resize(2 * (m + size) + 4096);
-                uint64_t* to = targets_.data() + m;
-                for (int k = 0; k < kNear; ++k) to[k] = set_at[i] + from[k];
-                if (size > kNear) {
-                    for (size_t k = kNear; k < size; ++k) to[k] = set_at[i] + from[k];
-                }
-                m += size;
-            }
-            const uint64_t* to = targets_.data();
-            for (size_t i = 0; i < m; ++i) rows[to[i] >> 6] ^= uint64_t{1} << (to[i] & 63);
+            scatter_sets(table, sets, rank, now, source, at, bits, rows, stride);
         }
+    }
+
+    // The same for a block of first events with choice tables. A second event of a gate in a shot has no Pauli.
+    SDIM_FF_INLINE void scatter_first(const Table& table, const Table::Sources& s, const Block& block, int64_t events, Lanes& lanes,
+                                      uint64_t* rows, int64_t stride) {
+        const auto count = static_cast<uint64_t>(block.count), shots = static_cast<uint64_t>(p_.shots);
+        const auto row_bits = static_cast<uint64_t>(stride) * 64;
+        const auto rank = static_cast<uint64_t>(s.rank);
+        const uint32_t* const kinds = s.kinds.data() + block.first;
+        const uint64_t* const bounds = block.equal ? nullptr : s.bounds.data() + block.first;
+        const uint64_t* const all_cells = p_.cells.data();
+        const int64_t batch = kLanes * (1 + block.words), group = kLanes + kBatches * batch;
+        constexpr int kGroup = kBatches * kLanes;
+        raw_.resize(static_cast<size_t>(kGroups * group));
+        seen_.start(events);
+        alignas(64) uint64_t source[kEvents], at[kEvents], bits[kEvents];
+        for (int64_t done = 0; done < events; done += kEvents) {
+            const int now = static_cast<int>(std::min<int64_t>(events - done, kEvents));
+            const int groups = (now + kGroup - 1) / kGroup;
+            lanes.fill(raw_.data(), groups * group / kLanes);
+            for (int i = 0; i < now; ++i) {
+                const uint64_t* words = raw_.data() + i / kGroup * group;
+                const int b = i % kGroup / kLanes, k = i % kLanes;
+                const uint64_t shot = words[k] >> (16 * b) & (shots - 1);
+                const uint64_t* own = words + kLanes + b * batch + k;
+                const uint64_t gate = high(own[0], count), w = own[kLanes];
+                const Kind& kind = p_.kinds[kinds[gate]];
+                const int rest = 64 - kind.bits;
+                const uint64_t* cells = all_cells + kind.cell;
+                const uint64_t first = w >> rest;
+                const uint64_t cell = (w & ((uint64_t{1} << rest) - 1)) >= cells[2 * first] ? cells[2 * first + 1] : first;
+                const bool kept = (!bounds || own[0] * count <= bounds[gate]) && seen_.add(gate * shots + shot);
+                source[i] = gate * rank;
+                at[i] = shot * row_bits;
+                bits[i] = kept ? table.paulis[static_cast<size_t>(kind.row) + cell] : 0;
+            }
+            scatter_sets(table, s.sets.data() + static_cast<uint64_t>(block.first) * rank, s.rank, now, source, at, bits, rows, stride);
+        }
+    }
+
+    // Adds events 0 .. now - 1 to the rows. bits says which of the `rank` sets from sets + source on an event has, and `at` is
+    // the first bit of its shot.
+    SDIM_FF_INLINE void scatter_sets(const Table& table, const uint32_t* sets, int rank, int now, const uint64_t* source, const uint64_t* at,
+                                     const uint64_t* bits, uint64_t* rows, int64_t stride) {
+        constexpr int kNear = 4;        // so many places are copied at once
+        const uint32_t *ends = table.ends.data(), *places = table.places.data();
+        alignas(64) uint64_t set_at[4 * kEvents + 4];
+        alignas(64) uint32_t set[4 * kEvents + 4];
+        size_t n = 0;
+        for (int i = 0; i < now; ++i) {
+            const uint32_t* own = sets + source[i];
+            for (int k = 0; k < rank; ++k) {
+                set[n] = own[k];
+                set_at[n] = at[i];
+                n += static_cast<size_t>((own[k] != 0) & (bits[i] >> k));
+            }
+        }
+        if (table.words) {
+            for (size_t i = 0; i < n; ++i) {
+                uint64_t* row = rows + (set_at[i] >> 6);
+                const uint64_t* own = table.bits.data() + static_cast<size_t>(set[i]) * static_cast<size_t>(stride);
+                for (int64_t w = 0; w < stride; ++w) row[w] ^= own[w];
+            }
+            return;
+        }
+        size_t m = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const uint32_t* from = places + ends[set[i]];
+            const size_t size = ends[set[i] + 1] - ends[set[i]];
+            if (targets_.size() < m + size + kNear) targets_.resize(2 * (m + size) + 4096);
+            uint64_t* to = targets_.data() + m;
+            for (int k = 0; k < kNear; ++k) to[k] = set_at[i] + from[k];
+            if (size > kNear) {
+                for (size_t k = kNear; k < size; ++k) to[k] = set_at[i] + from[k];
+            }
+            m += size;
+        }
+        const uint64_t* to = targets_.data();
+        for (size_t i = 0; i < m; ++i) rows[to[i] >> 6] ^= uint64_t{1} << (to[i] & 63);
     }
 
     // Calls emit(block, run, pair, source, shot, exponents) for the events of the tiles that land on shots from .. to - 1
     // of them.
     //
-    // whole(block, base, events, lanes) can take over a block of uniform events whose shots are all wanted, and returns
-    // whether it did.
+    // whole(block, base, events, lanes) can take over a block whose shots are all wanted, and returns whether it did. If it
+    // did not, it left the lanes as they were.
     template <class Emit, class Whole>
     SDIM_FF_INLINE void draw_events(int64_t first, int64_t tiles, int64_t from, int64_t to, Emit&& emit, Whole&& whole) {
         const uint64_t mask = static_cast<uint64_t>(p_.shots - 1);
@@ -1775,7 +1829,7 @@ private:
                     }
                 }
                 if (n == 0) continue;
-                if (block.form < kFirstEvent && !block.every && from <= base && base + p_.shots <= to &&
+                if (!block.every && from <= base && base + p_.shots <= to &&
                     whole(block, base, n, lanes)) {
                     continue;
                 }
@@ -2476,10 +2530,24 @@ public:
             }
         }
         if (made && plan_.circuit.q == 2) {
+            made->paulis.resize(plan_.choices.size() / 4);
+            for (size_t i = 0; i < plan_.choices.size(); ++i) made->paulis[i / 4] |= static_cast<uint8_t>((plan_.choices[i] != 0) << (i % 4));
             for (const Block& block : plan_.blocks) {
-                std::vector<uint64_t>& bounds = made->groups[static_cast<size_t>(block.group)].bounds;
+                Table::Sources& sources = made->groups[static_cast<size_t>(block.group)];
+                std::vector<uint64_t>& bounds = sources.bounds;
                 const Group& sites = plan_.circuit.groups[static_cast<size_t>(block.group)];
-                if (block.form >= kFirstEvent || block.every || block.equal || !bounds.empty()) continue;
+                if (block.every) continue;
+                if (block.form >= kFirstEvent && sources.kinds.empty()) {
+                    const auto uniform = [&](const Group::Run& run) { return plan_.kinds[run.kind].rank != 0; };
+                    if (std::none_of(sites.runs.begin(), sites.runs.end(), uniform)) {
+                        sources.kinds.reserve(static_cast<size_t>(sites.size()));
+                        for (size_t r = 0; r < sites.runs.size(); ++r) {
+                            const int64_t end = r + 1 < sites.runs.size() ? sites.runs[r + 1].first : sites.size();
+                            sources.kinds.resize(static_cast<size_t>(end), sites.runs[r].kind);
+                        }
+                    }
+                }
+                if (block.equal || !bounds.empty()) continue;
                 bounds.reserve(static_cast<size_t>(sites.size()));
                 for (size_t r = 0; r < sites.runs.size(); ++r) {
                     const Kind& kind = plan_.kinds[sites.runs[r].kind];

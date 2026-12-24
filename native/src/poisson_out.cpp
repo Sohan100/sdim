@@ -238,6 +238,30 @@ void spread_avx512(const uint8_t* row, int64_t size, int64_t begin, int64_t n, T
     }
 }
 
+// One column of rows of 8 or 16 bytes as bytes, 16 rows at a time. Returns the rows it wrote, from the first on.
+SDIM_PO_TARGET(SDIM_PO_512)
+int64_t one_column_avx512(const uint8_t* rows, int64_t stride, int64_t n, int64_t column, uint8_t* out) {
+    const __m512i bit = _mm512_set1_epi64(static_cast<int64_t>(uint64_t{1} << (column & 63)));
+    const __m128i one = _mm_set1_epi8(1);
+    int64_t i = 0;
+    for (; i + 16 <= n; i += 16, rows += 16 * stride) {
+        const auto words = [&](int k) SDIM_PO_TARGET(SDIM_PO_512) {
+            return static_cast<uint32_t>(_mm512_test_epi64_mask(_mm512_loadu_si512(rows + 64 * k), bit));
+        };
+        uint32_t on = words(0) | words(1) << 8;
+        if (stride == 16) {
+            // Every second word of 32, gathered in the low 16 bits.
+            on = (on | words(2) << 16 | words(3) << 24) >> (column >> 6) & 0x55555555u;
+            on = (on | on >> 1) & 0x33333333u;
+            on = (on | on >> 2) & 0x0F0F0F0Fu;
+            on = (on | on >> 4) & 0x00FF00FFu;
+            on = on | on >> 8;
+        }
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), _mm_maskz_mov_epi8(static_cast<__mmask16>(on), one));
+    }
+    return i;
+}
+
 #define SDIM_PO_STREAM(name, target, bytes, V, load, stream)                                      \
     SDIM_PO_TARGET(target)                                                                        \
     void name(const uint8_t* from, uint8_t* to, int64_t n) {                                      \
@@ -270,7 +294,7 @@ void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, 
     }
     stream = stream && (isa == Isa::avx512 || isa == Isa::avx2);
     const int64_t row_bytes = width * static_cast<int64_t>(sizeof(T));
-    if (stream && row_bytes <= kSharedRow) {
+    if (stream && width > 1 && row_bytes <= kSharedRow) {
         return stream_rows(n, row_bytes, out, isa, [&](int64_t i, int64_t count, uint8_t* to) {
             spread_rows<T>(rows + i * stride, stride, count, begin, width, to, Write::all, isa);
         });
@@ -281,7 +305,13 @@ void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, 
     T* to = reinterpret_cast<T*>(out);
     if (width == 1) {
         const uint8_t* row = rows + (begin >> 3);
-        for (int64_t i = 0; i < n; ++i) {
+        int64_t i = 0;
+#if defined(SDIM_PO_X86)
+        if (sizeof(T) == 1 && isa == Isa::avx512 && (stride == 8 || stride == 16)) {
+            i = one_column_avx512(rows, stride, n, begin, out);
+        }
+#endif
+        for (; i < n; ++i) {
             to[i] = static_cast<T>(row[i * stride] >> (begin & 7) & 1);
         }
         return;
