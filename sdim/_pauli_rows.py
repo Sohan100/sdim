@@ -12,7 +12,6 @@ one through the numba kernels of sdim._pauli_run.  The results are equal.
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -71,9 +70,9 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
         part(0, count)
         return
     cuts = [min(count, tiles * i // threads * _TILE) for i in range(threads + 1)]
-    with ThreadPoolExecutor(threads) as pool:
-        for done in [pool.submit(part, *cut) for cut in zip(cuts, cuts[1:])]:
-            done.result()
+    from .dem import _run_tasks
+
+    _run_tasks(lambda i: part(cuts[i], cuts[i + 1]), threads, threads)
 
 
 def _run_one_by_one(run, x, z, phase, inverse):

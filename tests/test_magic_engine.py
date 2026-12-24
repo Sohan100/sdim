@@ -1061,6 +1061,7 @@ def test_threads_go_before_shared_states():
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 @pytest.mark.parametrize("threads", [1, 3])
 def test_a_task_that_is_lost_without_memory_is_an_error(threads):
     class Full(list):

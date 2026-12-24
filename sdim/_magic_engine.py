@@ -24,6 +24,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import operator
+from collections import deque
 import os
 import threading
 import warnings
@@ -34,6 +35,7 @@ import numpy as np
 from . import _backend
 from . import _magic_order as _order
 from . import _magic_state as _state
+from ._workers import run_on_threads
 
 __all__: list = []
 
@@ -1053,21 +1055,21 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
     Calls task(i) for i in range(count) on up to `threads` threads, the calling one included.
 
     As `sdim.dem._run_tasks`, but a task can be long.  The calling thread waits in short steps, so it sees a signal at
-    once.  After an exception it calls `stop`, which ends the tasks that run, and does not wait for them.  A thread that
+    once.  After an exception it calls `stop`, which ends the tasks that run, and it waits for them.  A thread that
     has no memory even to note its exception leaves its task undone, and that is a MemoryError.
 
     Args:
         failures (list, optional): An empty list for the exceptions, for tests.
     """
-    places, failures = iter(range(count)), [] if failures is None else failures
-    lock, done, ended = threading.Lock(), bytearray(count), bytearray(1)  # to set a byte needs no memory
+    places, failures = deque(range(count)), [] if failures is None else failures  # popleft needs no lock
+    done = bytearray(count)  # to set a byte needs no memory
 
-    def work():
+    def work(ended):
         try:
             while not ended[0]:
-                with lock:
-                    i = next(places, None)
-                if i is None:
+                try:
+                    i = places.popleft()
+                except IndexError:
                     return
                 task(i)
                 done[i] = 1
@@ -1077,28 +1079,13 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
             finally:
                 ended[0] = 1
 
-    others, error = [], None
-    try:
-        for _ in range(min(threads, count) - 1):
-            thread = threading.Thread(target=work, name="sdim-state-worker", daemon=True)
-            try:
-                thread.start()
-            except RuntimeError:  # no more threads
-                break
-            others.append(thread)
-        work()
-        while not ended[0] and any(t.is_alive() for t in others):
-            next(t for t in others if t.is_alive() or t is others[-1]).join(0.05)
-    except BaseException as caught:
-        ended[0] = 1
-        error = caught
-    if error is None and failures:
-        error = failures[0]
+    run_on_threads(work, min(threads, count) - 1, failures, stop=stop, step=0.05)
+    error = failures[0] if failures else None
     if error is None and 0 in done:
         error = MemoryError("a thread of the state engine ended without memory")
-    if error is not None:
         if stop is not None:
             stop()
+    if error is not None:
         raise error
 
 

@@ -1472,15 +1472,14 @@ class _FaultCountDraws:
                                         counted, always, limit, mark, epoch, out)
 
         def task(i):
-            with self._scratch_lock:
-                scratch = self._scratch.pop() if self._scratch else None
-            if scratch is None:
+            try:                            # no lock: see `sdim._workers`
+                scratch = self._scratch.pop()
+            except IndexError:
                 scratch = (np.zeros(len(counted), dtype=np.int64), np.zeros(1, dtype=np.int64))
             try:
                 select(i, *scratch)
             finally:
-                with self._scratch_lock:
-                    self._scratch.append(scratch)
+                self._scratch.append(scratch)
 
         def select(i, mark, epoch):
             c_lo, c_hi = i * batch, min((i + 1) * batch, n_chunks)

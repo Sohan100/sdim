@@ -1102,10 +1102,10 @@ class XdemModel:
                 if threads is None or threads == 1 or len(keys) < 2:
                     done = [draw(k) for k in keys]
                 else:
-                    from concurrent.futures import ThreadPoolExecutor
+                    from .dem import _run_tasks
 
-                    with ThreadPoolExecutor(max_workers=threads) as pool_ex:
-                        done = list(pool_ex.map(draw, keys))
+                    done = [None] * len(keys)
+                    _run_tasks(lambda k: done.__setitem__(k, draw(k)), len(keys), threads)
             if n and subsets is None:
                 words = shared if shared is not None else np.concatenate(done)
                 data = words.astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
@@ -1158,10 +1158,9 @@ class XdemModel:
         if workers == 1:
             draw(0)
         else:
-            from concurrent.futures import ThreadPoolExecutor
+            from .dem import _run_tasks
 
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                list(pool.map(draw, range(workers)))
+            _run_tasks(draw, workers, workers)
         return dets, obs
 
     @staticmethod

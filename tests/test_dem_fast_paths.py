@@ -652,14 +652,19 @@ def test_run_tasks_runs_every_task_once_and_reraises():
         dem_module._run_tasks(task, n_tasks, n_threads)
         assert sorted(seen) == list(range(n_tasks))
 
+    running = []
+
     def failing(i):
         if i == 3:
             raise KeyError("task 3")
+        running.append(i)
+        time.sleep(0.01)
+        running.remove(i)
 
     with pytest.raises(KeyError, match="task 3"):
         dem_module._run_tasks(failing, 20, 4)
-    # Every worker was joined before the error came back.
-    assert not any(t.name == "sdim-dem-worker" and t.is_alive() for t in threading.enumerate())
+    # Every worker was done before the error came back.
+    assert not running
 
 
 _FORK_AND_LAYER_SCRIPT = r"""

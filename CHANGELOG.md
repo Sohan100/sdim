@@ -1183,6 +1183,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- Ctrl+C, or another signal handler that raises, during a call that uses several threads is no longer lost,
+  and the call returns or raises only when its threads have stopped. Before, the exception could be dropped,
+  leaving a result that was not filled in, or threads could still write into the caller's arrays afterwards.
+  Also in 2.0.0 to 2.0.2.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
