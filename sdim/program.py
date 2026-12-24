@@ -6936,6 +6936,9 @@ class Program:
             made = records.record_sampler(self, shots, bit_packed, reset_columns)
             if made is not None:
                 return made
+            # The forward run spreads the noise over as many qudits, so it's slower than the default sampler here too.
+            if _sdim_module("_form_shots").dense_for(self, self.circuits, *self._tableau_size()):
+                return None
         if (forward := _frame_forward(self)) is not None:
             return forward.frame_sampler(self, shots, False, bit_packed, reset_columns)
         return None

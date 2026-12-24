@@ -66,7 +66,7 @@ class RecordPlan:
     Circuits ready for the shots of their records. Threads can share it.
 
     Attributes:
-        q (int): The dimension.
+        n, q (int): The number of qudits and the dimension.
         records (int): The M, M_X and RESET operations.
         relations (tuple): The records that the earlier ones fix, as columns (ends, records, factors) with the record
             itself last, and the constant of each.
@@ -81,7 +81,7 @@ class RecordPlan:
                  tables: list | None = None, slots: np.ndarray | None = None, columns: int = 0):
         ends, rows, coefs = relations
         self.tables = tables
-        self.q, self.records, self.noise = q, noise.records, noise
+        self.n, self.q, self.records, self.noise = n, q, noise.records, noise
         self.relations = ends, rows, coefs, constants
         self.slots, self.columns = slots, self.records if slots is None else columns
         self.noisy = noise.n_blocks > 0 and len(constants) > 0
