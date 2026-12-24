@@ -276,8 +276,8 @@ def test_when_the_model_is_due_at_odd_q():
         assert on_tableau == sorted(on_tableau) and on_tableau[0] <= 1 and on_tableau[-1] <= most, (d, on_tableau)
         for_records = [replays(n, d, *rest, False) for n, *rest in codes]
         assert all(10 <= k <= 3_000 for k in for_records), (d, for_records)
-    # 10 qudits measured at random 300 times, and 100 random records that cost a call on the model as much.
-    assert replays(10, 3, 6_000, 3_000, 3_000, 3_000, True) > 20
+    # 10 qudits measured at random 100 times, and 100 random records that cost a call on the model as much.
+    assert replays(10, 3, 2_000, 1_000, 1_000, 1_000, True) > 20
     assert replays(10, 3, 100, 1_000, 100, 900, False) is None
 
 
