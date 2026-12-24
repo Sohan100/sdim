@@ -372,6 +372,10 @@ new.arm.argtypes, new.disarm.restype = (ctypes.c_long, ctypes.c_int), ctypes.c_l
 model = lambda k: DetectorErrorModel(q, 4 * k, 1, [ErrorMechanism(m.probability, m.generators) for m in
                                                   grid(k, 4, 0.02).mechanisms])
 det = model(60).compile_sampler(1).sample(30)[0]
+if not folded:
+    # PyMatching gets every shot of the small calls too.
+    from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
+    CompiledMatchingDecoder._few_local = lambda self: None
 make_one = lambda: (make(model, 60, length=30) if folded else
                     Decoder.create("pymatching").compile_decoder_for_dem(model(60)))
 want = make_one().decode_shots(det)

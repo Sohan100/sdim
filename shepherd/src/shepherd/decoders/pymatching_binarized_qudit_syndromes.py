@@ -622,7 +622,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if self._certifies(shots, True, few=True):
                 return self._decode_few(detections)
             # The calls before this one must pay for them, as the shots of one call are too few.
-            self._few_due = max(_AMORTIZE * self._build_cost(costs[6] is not False), _SHORT_RUN_SECONDS)
+            cost = self._build_cost(costs[6] is not False)
+            self._few_due = _FEW_AMORTIZE * cost if local else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
         began = time.perf_counter()
         predictions = packed(detections, self)
         if predictions is not None:
@@ -985,7 +986,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         the rest of this call saves that much, or, at the start of a call, when `_decode_batch`
         has already taken `_AMORTIZE` times as long and at least `_SHORT_RUN_SECONDS`. With
         `_local_tables` a call of more than `_FEW_SHOTS` shots gets them once decoding has taken as long
-        as they do. A first
+        as they do, and a smaller one after `_FEW_AMORTIZE` times that. A first
         call so is never made slower by more than the estimate is off, and the cost is paid
         for many small calls, but not in a run whose decoding takes less than
         `_SHORT_RUN_SECONDS`, which the tables of a small decoder would make slower if it ended
@@ -1016,9 +1017,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
             cost = self._build_cost(cob)
             if first_way:
                 return remaining * per_shot * _gain(cob) >= cost or (first and seconds + costs[5] >= cost)
-            # A caller of batches goes on for longer than the short run that `_SHORT_RUN_SECONDS` is for.
-            local = few and self._packed and self._packed[1] and remaining > _FEW_SHOTS
-            least = cost if local else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
+            if few and self._packed and self._packed[1]:
+                # A caller of batches goes on for longer.
+                least = cost if remaining > _FEW_SHOTS else _FEW_AMORTIZE * cost
+            else:
+                least = max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
             return remaining * per_shot * _gain(cob) >= cost or (first and costs[5] >= least)
 
         if not pays(True):
@@ -1962,6 +1965,11 @@ _GAIN = (0.12, 0.25)
 # The same share with `decode_match`: 0.6 to 0.8 on the circuits of benchmarks/bench_decoder_stages.py.
 _MATCH_GAIN = (0.5, 0.5)
 _AMORTIZE = 3
+# The same for `_decode_few` with `_local_tables`. On surface codes of distance 3 to 21 at p = 0.001 to
+# 0.008, with 1 or 10 shots a call, the time from the set-up on was lower than with 3 and a minimum by
+# 7 percent over 400 to 5,000 calls. With 1 it is lower still in the end, but higher around the call
+# that makes the tables, by up to half.
+_FEW_AMORTIZE = 2
 # Many small calls make the tables only once `_decode_batch` has taken this long in all.
 _SHORT_RUN_SECONDS = 0.05
 # `_block_shots`' probes are blocks this many times smaller than a whole one.

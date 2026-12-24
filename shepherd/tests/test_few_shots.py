@@ -370,15 +370,14 @@ def test_first_shots_do_not_make_pymatchings_graph_or_the_full_tables(monkeypatc
 
 @pytest.mark.skipif(not native_rows(), reason="sdim._native has no MatchRows")
 def test_calls_get_the_full_tables_once_they_pay(monkeypatch):
-    """After `_AMORTIZE` times their cost and `_SHORT_RUN_SECONDS`, or, for a batch, after their cost."""
+    """After `_FEW_AMORTIZE` times their cost, or, for a batch, after their cost."""
     monkeypatch.setattr(_matching, "jit_enabled", lambda: True)
     monkeypatch.setattr(_matching, "_BUILD_SCALE", 1.0)
     decoder, detections = make("pymatching", 2, L=5)
     many = np.tile(detections, (2, 1))
     expected = general(pickle.loads(pickle.dumps(decoder)), many)
     cost = decoder._build_cost(True)
-    assert _matching._AMORTIZE * cost < 0.5 * _matching._SHORT_RUN_SECONDS
-    for rows, least in ((detections[:1], _matching._SHORT_RUN_SECONDS), (detections[:256], _matching._SHORT_RUN_SECONDS),
+    for rows, least in ((detections[:1], _matching._FEW_AMORTIZE * cost), (detections[:256], _matching._FEW_AMORTIZE * cost),
                         (many, cost)):
         fresh = pickle.loads(pickle.dumps(decoder))
         same(fresh.decode_shots(rows), expected[:len(rows)])

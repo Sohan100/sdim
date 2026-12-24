@@ -1017,6 +1017,8 @@ def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
     clock = iter(range(1, 1 << 30))
     monkeypatch.setattr(_decoders, "time", type("Clock", (), {"perf_counter": staticmethod(lambda: next(clock) * 1e-4)}))
     monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
+    monkeypatch.setattr(_decoders, "_FEW_SHOTS", 0)        # `_decode_few` has a rule of its own
+    monkeypatch.setattr(_decoders, "_MORE_SHOTS", 0)
     compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
     sampled, _ = dem.sample(64, seed=4)
     detections = np.asarray(sampled, dtype=np.uint8)
