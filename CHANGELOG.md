@@ -1115,6 +1115,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - With the compiled part present, the first `simulate`, `sample_measurements` and tableau-method call of a process no longer loads numba: the tableau gates, the frame kernel and its helpers run in C++, with the same values for the same seeds. At q = 3, a small call made before numba is loaded uses the unpacked frame kernel, whose records are those of the packed one.
 - With the compiled part present, the first `fault_count_distribution`, `sample_with_fault_count` and `apply_fired` call of a process no longer loads numba: their kernels run in C++, with the same probabilities and draws.
 - Writing DEM text (`str` of a `DetectorErrorModel`) and Stim text (`to_stim`), and reading them back (the DEM text reader and `Circuit.from_stim`), run in C++ when the compiled part is present. The text written, the circuits and models read and the errors are unchanged. Any line the C++ code does not handle is read or written by the Python code as before.
+- `has_flow`, `has_all_flows`, `flow_generators` and `solve_flow_measurements` run in the C++ extension when it is present,
+  without numba. The generators of a surface code of distance 3 with 1,001 rounds take 8 ms once the circuit is read.
+  `flow_generators` has a rule for which of several equally short flows a measurement removes, the one with the lowest number,
+  so its list is the same on every build.
 - `detecting_regions` runs in the C++ extension when it is present, and makes the Paulis of a target when it is first read. All
   regions of a rotated surface code of distance 21 take 0.2 s instead of 0.42, with the first call as fast as the next ones.
   Alike rounds of a loop are kept once.
