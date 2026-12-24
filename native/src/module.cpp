@@ -1140,6 +1140,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_circuit_core(m);
     sdim_native::bind_kept_rows(m);
     sdim_native::bind_record_relations(m);
+    sdim_native::bind_power_relations(m);
     sdim_native::bind_record_rows(m);
     sdim_native::bind_m2d(m);
     sdim_native::bind_shot_text(m);

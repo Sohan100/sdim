@@ -1,7 +1,8 @@
 // Rows of measurement records from their relations (docs/measurement-records.md).
 //
 // RecordRows has the records of a circuit in order. A random one is a fill, and any other is a constant plus earlier records
-// plus a detector, whose values come in as rows of another sampler. The kernel turns those rows into one row for each
+// plus a detector, whose values come in as rows of another sampler. At composite q this can also give only a multiple of the
+// record, by a divisor of q, and then a fill chooses one of the records with this multiple. The kernel turns those rows into one row for each
 // detector, goes through the records with up to 512 shots at a time, and turns the records back into rows of shots.
 #include "compile.hpp"
 #include "cpu.hpp"
@@ -163,6 +164,7 @@ struct Record {
     int64_t constant;
     uint32_t terms;         // the end of its terms
     int32_t detector;       // or -1 for a random record
+    uint32_t radix;         // the values of its fill, or 1 without one
 };
 
 struct Term {
@@ -389,6 +391,24 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
                 for (int64_t i = 0; i < S; ++i) v[i] = static_cast<T>((v[i] + f * other[i]) % wide);
             }
         }
+        if (r.radix > 1) {
+            // v is a multiple of the radix, so the nearest integer to the product is the quotient.
+            using Real = std::conditional_t<sizeof(T) < 4, float, double>;
+            const Real part = Real{1} / static_cast<Real>(r.radix);
+            for (int64_t i = 0; i < S; ++i) v[i] = static_cast<T>(static_cast<int32_t>(static_cast<Real>(v[i]) * part + Real{0.5}));
+            const uint64_t step = wide / r.radix, values = r.radix;
+            for (int64_t g = 0; g < groups; ++g) {
+                for (int64_t i = 0; i < 64; i += width) {
+                    for (int64_t w = 0; w < width; ++w) {
+                        uint64_t& x = fill[w * groups + g];
+                        T& to = v[64 * g + i + w];
+                        to = static_cast<T>(to + step * high(x, values));
+                        x *= values;
+                    }
+                }
+            }
+            fill += width * groups;
+        }
     }
     if (job.item == static_cast<int>(sizeof(T))) {
         transpose_rows(rec, S, n, count, reinterpret_cast<T*>(job.out) + done * n, n);
@@ -446,7 +466,8 @@ using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cp
 
 class RecordRows {
 public:
-    // The relations are columns (ends, rows, factors) as record_relations gives them, with the constant of each.
+    // The relations are columns (ends, rows, factors) as record_relations gives them, with the constant of each. The factor of the
+    // record itself is a divisor of q, and the rest of the relation is a multiple of it in every shot.
     RecordRows(int64_t q, int64_t records, int64_t fill_width, I64 ends, I64 rows, I64 factors, I64 constants) {
         const auto inside = [](int64_t v, int64_t end) { return v >= 0 && v < end; };
         const size_t n = constants.shape(0), terms = rows.shape(0);
@@ -459,14 +480,15 @@ public:
         plan_.detectors = static_cast<int64_t>(n);
         int64_t next = 0;
         const auto random_to = [&](int64_t end) {
-            for (; next < end; ++next, ++plan_.fills) plan_.records.push_back({0, static_cast<uint32_t>(plan_.terms.size()), -1});
+            for (; next < end; ++next, ++plan_.fills) plan_.records.push_back({0, static_cast<uint32_t>(plan_.terms.size()), -1, static_cast<uint32_t>(q)});
         };
         for (size_t i = 0; good && i < n; ++i) {
             const int64_t from = ends.data()[i], to = ends.data()[i + 1];
             good = from < to && to <= static_cast<int64_t>(terms) && inside(constants.data()[i], q);
             if (!good) break;
             const int64_t lead = rows.data()[to - 1];
-            good = lead >= next && lead < records && factors.data()[to - 1] == 1;
+            const int64_t radix = factors.data()[to - 1];
+            good = lead >= next && lead < records && radix >= 1 && radix < q && q % radix == 0;
             for (int64_t t = from; good && t < to; ++t) good = inside(rows.data()[t], t + 1 < to ? lead : records) && inside(factors.data()[t], q);
             if (!good) break;
             random_to(lead);
@@ -474,7 +496,9 @@ public:
                 const int64_t f = factors.data()[t];
                 if (f) plan_.terms.push_back({static_cast<uint32_t>(rows.data()[t]), static_cast<uint32_t>(q - f)});
             }
-            plan_.records.push_back({constants.data()[i], static_cast<uint32_t>(plan_.terms.size()), static_cast<int32_t>(i)});
+            plan_.records.push_back({constants.data()[i], static_cast<uint32_t>(plan_.terms.size()), static_cast<int32_t>(i),
+                                     static_cast<uint32_t>(radix)});
+            plan_.fills += radix > 1;
             ++next;
         }
         if (!good) throw nb::value_error("RecordRows: the relations are not valid");

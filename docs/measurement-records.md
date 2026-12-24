@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../README.md).
 
-This page is about the values of `Program.sample_measurements` and `iter_measurements`. The default sampler runs one reference shot on the tableau and adds the shifts of the Pauli frame to it. This page says why the reference can be the same for every call, and goes one step further to a sampler that draws one fill for each random outcome. Both hold for every prime q.
+This page is about the values of `Program.sample_measurements` and `iter_measurements`. The default sampler runs one reference shot on the tableau and adds the shifts of the Pauli frame to it. This page says why the reference can be the same for every call, and goes one step further to a sampler that draws one fill for each random outcome. Both hold for every prime q, and the section on composite q extends them.
 
 ## Do the frames carry all of the randomness?
 
@@ -117,7 +117,27 @@ The same two checkouts on rotated surface code memories with noise of 0.1 percen
 
 So the fills help for calls on a program that has run before, and for new memory circuits at q = 2. The default columns of the first table are from before the faster reference shot.
 
-At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The default sampler runs these circuits.
+## Composite q
+
+At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. Take a uniform control at q = 4 and two CNOT gates from it. The target then has $m_1 = 2 j$ with j = 0 or 1, and the control has $2 m_0 = m_1$. So $m_0$ is $j$ or $j + 2$, each with probability 1/2.
+
+Let $L_j$ be the set of all $t$ such that $t m_j$ is a function of the earlier records in every shot without noise. It is an ideal of $\mathbb{Z}_q$, so it has a smallest divisor $T_j$ of q as its generator, and there is a relation
+
+$$T_j m_j = c_j + \sum_{k<j} b_{jk} m_k + D_j(e) \pmod q .$$
+
+The right side $R_j$ is a multiple of $T_j$ in every shot, and $m_j = R_j / T_j + (q / T_j) f$ with a uniform $f$ in $0, \ldots, T_j - 1$. A fixed record has $T_j = 1$, a random one $T_j = q$. The other divisors come up at composite q only.
+
+**Lemma 10.** Given the noise and the earlier records, $m_j$ is uniform on these $T_j$ values. Proof. A measurement of a stabilizer state gives a uniform value on a coset of a subgroup of $\mathbb{Z}_q$, and the records of all shots without noise are a coset of a subgroup too. So $m_j$ given the earlier records is uniform on a coset of $(q / T) \mathbb{Z}_q$ for some divisor $T$. Then $T m_j$ is fixed, and $t m_j$ is not fixed for a smaller divisor $t$. So $T = T_j$. Noise moves the records by a fixed vector. $\square$
+
+Lemma 9 holds as before. Two relations with the same $T_j$ differ by one between earlier records.
+
+The search runs once for each prime power $p^e$ of q, on the gates mod $p^e$. The Chinese remainder theorem joins the relations of a record to one mod q, and $T_j$ is the product of the powers of p. A record that is random in one part has the factor 0 there. For $e = 1$ it is the search above. For $e > 1$ (`native/src/power_relations.cpp`) not every factor has an inverse, so the sum that clears the others is the one whose factor has the fewest factors p, and a multiple of it by a power of p stays. This is the elimination that gives the Howell form (J. A. Howell, Linear and Multilinear Algebra 19, 293, 1986). A record has at most one sum, and a fill uses at most e sums to clear the others.
+
+The constants come from the reference shot. The fills are those above, with values below $T_j$ in place of q. The rows cost a term each as at prime q, and a division for each record with $1 < T_j < q$.
+
+For n qudits and r records there are at most 2en sums at a time, each with at most r terms. A gate costs O(en) at most, and O(1) in a code with checks of bounded weight. A fill costs $O(e^2 n (n + r))$ at most. The dimension comes in through the prime powers only, and all arithmetic is on numbers below $q^2$.
+
+This part is behind an internal switch until all samplers change at composite q together. Without it the default sampler runs these circuits.
 
 ## What it changes
 

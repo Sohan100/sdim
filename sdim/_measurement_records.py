@@ -15,11 +15,12 @@ import threading
 
 import numpy as np
 
-from . import _backend
+from . import _backend, _composite_records
 from . import _frame_forward as frame
 from ._primes import isprime
 from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _OperationStore, operations_of
+from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import PendingIdentity
 
 # The relations of a circuit have at most this many terms, and this many more for each gate. A circuit with more is left to
@@ -67,7 +68,8 @@ class RecordPlan:
         q (int): The dimension.
         records (int): The M, M_X and RESET operations.
         relations (tuple): The records that the earlier ones fix, as columns (ends, records, factors) with the record
-            itself last, and the constant of each.
+            itself last, and the constant of each. At composite q also those that they fix in part (`sdim._composite_records`).
+        radix (ndarray): For each record the number of values that the earlier ones leave to it, 1 or q at prime q.
         noise (ForwardPlan): The noise, with a detector for each relation.
         tables (list | None): The dicts of the noise of a store, each with a copy, or None if there is no telling whether
             the noise has changed.
@@ -79,6 +81,8 @@ class RecordPlan:
         self.tables = tables
         self.q, self.records, self.noise = q, noise.records, noise
         self.relations = ends, rows, coefs, constants
+        self.radix = np.full(self.records, q, dtype=np.int64)
+        self.radix[rows[ends[1:] - 1]] = coefs[ends[1:] - 1]
         self.noisy = noise.n_blocks > 0 and len(constants) > 0
         self.rows = None
         if noise.native is not None:
@@ -104,10 +108,7 @@ class RecordPlan:
     @property
     def random(self) -> np.ndarray:
         """The numbers of the records that the earlier ones do not fix."""
-        ends, rows = self.relations[:2]
-        fixed = np.zeros(self.records, dtype=bool)
-        fixed[rows[ends[1:] - 1]] = True
-        return np.flatnonzero(~fixed)
+        return np.flatnonzero(self.radix > 1)
 
     def expect(self, shots: int) -> None:
         """
@@ -150,7 +151,7 @@ class RecordPlan:
 def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = True) -> RecordPlan | None:
     """
     The plan of circuits run one after the other on n qudits, or None for circuits that are left to the sampler with a
-    reference shot: at composite q, with something that `sdim._frame_forward` leaves out, or with very long relations.
+    reference shot: with something that `sdim._frame_forward` leaves out, or with very long relations.
 
     Args:
         circuits (list): The circuits.
@@ -159,8 +160,9 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
         initial: The initial tableau, a computational basis state, or None for all qudits in |0>.
         use_native (bool): False leaves out the extension.
     """
-    if not 2 <= q < 1 << 31 or not isprime(q):
+    if not 2 <= q < 1 << 31:
         return None
+    prime = isprime(q)
     native = _backend._native() if use_native else None
     kinds = arrays = made = None
     if native is not None and len(circuits) == 1:
@@ -181,16 +183,26 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     most = _MOST_TERMS[0] + _MOST_TERMS[1] * (len(gates) // 3)
     constants = None
     if native is not None:
-        relations = native.record_relations(n, q, gates, factors, most, _MOST_SOLVING[q > 2])
-        if relations is not None:
+        searches = native
+    else:
+        from . import _measurement_records_kernel as searches
+
+    def search(p, e, gates, factors):
+        if e == 1:
+            return searches.record_relations(n, p, gates, factors, most, _MOST_SOLVING[p > 2])
+        return searches.power_relations(n, p, e, gates, factors, most, _MOST_SOLVING[1])
+
+    if prime:
+        relations = search(q, 1, gates, factors)
+        if native is not None and relations is not None:
             *relations, constants = relations
     else:
-        from ._measurement_records_kernel import record_relations
-
-        relations = record_relations(n, q, gates, factors, most, _MOST_SOLVING[q > 2])
+        relations = _composite_records.relations_of(q, gates, factors, most, search)
     if relations is None:
         return None
-    if constants is None or initial is not None:
+    if not prime:
+        constants = _composite_records.constants_of(circuits, initial, q, relations)
+    elif constants is None or initial is not None:
         constants = _shot_constants(circuits, initial, q, relations)
     if made is not None:
         made.take_relations(*relations)
@@ -315,10 +327,20 @@ class _Pending(frame.PendingFrame):
         super().__init__(plan.noise, seed, initial)
 
 
+def _takes(q: int) -> bool:
+    """Whether a Program takes its records from here. At composite q all samplers change together, with one switch."""
+    from . import program
+
+    return isprime(q) or program._FIXED_REFERENCE
+
+
 def _leave(program, plan: RecordPlan, initial) -> None:
     """Makes a shot without noise the program's last one, which waits until it is read."""
     state = program.__dict__
-    state["_pending_reference"] = _Pending(plan, random.getrandbits(64), initial)
+    if isprime(plan.q):
+        state["_pending_reference"] = _Pending(plan, random.getrandbits(64), initial)
+    else:
+        state["_pending_reference"] = frame._pending(plan.noise, state["initial_tableau"])
     state["_reference_records"] = state["_measurement_results"] = None
     state.pop("_lazy_tableau", None)
     state["_stabilizer_tableau"] = None
@@ -366,9 +388,11 @@ def few_records(program, shots: int, dtype, bit_packed: bool):
     the same state, with less work before the first shot.
     """
     state = program.__dict__
-    if type(state.get("initial_tableau")) is not PendingIdentity:
+    if type(state.get("initial_tableau")) not in (PendingIdentity, PendingWeyl):
         return None
     n, q = program._tableau_size()
+    if not _takes(q):
+        return None
     circuits = program.circuits
     if len(circuits) != 1 or circuits[0].dimension != q:
         return None
@@ -396,10 +420,14 @@ def record_sampler(program, shots: int, bit_packed: bool):
     """
     n, q = program._tableau_size()
     circuits = program.circuits
-    if not program._starts_in_basis_state() or any(circuit.dimension != q for circuit in circuits):
+    if not _takes(q) or not program._starts_in_basis_state() or any(circuit.dimension != q for circuit in circuits):
         return None
-    initial = program._shot_initial()
-    initial = None if type(initial) is PendingIdentity else copy.deepcopy(initial)
+    initial = program.__dict__.get("initial_tableau")
+    if type(initial) is not PendingWeyl:
+        initial = program._shot_initial()
+        if type(initial) is WeylTableau and frame._is_default(initial):
+            initial = None
+    initial = None if type(initial) in (PendingIdentity, PendingWeyl) else copy.deepcopy(initial)
     plan = _kept_plan(program, circuits, n, q, initial)
     if plan is None:
         return None

@@ -139,7 +139,7 @@ class _Search:
             if value:
                 to[record] = value
             else:
-                del to[record]
+                to.pop(record, None)        # mod a prime power a product of two factors can be 0
 
     def finish(self, s: int) -> None:
         terms = self.terms[s]
@@ -220,6 +220,10 @@ class _Search:
         if self.dirty:
             self.solve(0)
 
+    def end(self) -> None:
+        self.settle()
+        self.solve(self.n)
+
     def solve(self, begin: int) -> None:
         """Finishes the sums that are combinations of sums with earlier leading records, by the rows from `begin` on."""
         order = self.used()
@@ -246,8 +250,12 @@ class _Search:
 
 def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, most: int, most_solving: int):
     """What sdim._native.record_relations gives: columns (ends, records, factors), or None with more than `most` terms."""
+    return _relations(_Search(n, q, most_solving), gates, factors, most)
+
+
+def _relations(search: _Search, gates: np.ndarray, factors: np.ndarray, most: int):
+    n = search.n
     gates = gates.reshape(-1, 3)
-    search = _Search(n, q, most_solving)
     measured = np.flatnonzero((gates[:, 0] >= 14) & (gates[:, 0] <= 16))
     end = len(gates)
     for record in range(len(measured) - 1, -1, -1):
@@ -264,8 +272,7 @@ def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, mos
     search.back(gates, 0, end, factors)
     # The X parts start at 0, and the Z parts with fills.
     search.rows[:n] = 0
-    search.settle()
-    search.solve(n)
+    search.end()
     if search.size > most:
         return None
     done = sorted(search.done, key=lambda relation: relation[-1][0])
@@ -274,17 +281,160 @@ def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, mos
     return ends, terms[:, 0].copy(), terms[:, 1].copy()
 
 
+@_kernel(nogil=True)
+def _take_off(own, basis, at, powers, high, q, p, c):
+    """Takes multiples of the basis off a row from column c on. Returns the first column where that does not work, or `high`."""
+    while c < high:
+        v = own[c]
+        if v:
+            if at[c] < 0:
+                break
+            lead = p ** powers[c]
+            if v % lead:
+                break
+            f = q - v // lead
+            row = basis[at[c]]
+            for t in range(len(own)):
+                own[t] = (own[t] + f * row[t]) % q
+        c += 1
+    return c
+
+
+class _PowerSearch(_Search):
+    """The search of power_relations.cpp mod q = p**e. A sum leads with p**power."""
+
+    def __init__(self, n: int, p: int, e: int, most_solving: int):
+        super().__init__(n, p ** e, most_solving)
+        self.p, self.e = p, e
+        self.power = {}
+
+    def split(self, v: int) -> tuple:
+        k = 0
+        while v % self.p == 0:
+            v //= self.p
+            k += 1
+        return k, v
+
+    def finish(self, s: int) -> None:
+        self.done.append(sorted(self.terms[s].items()))
+        self.size += len(self.terms[s])
+        self.drop(s)
+
+    def drop(self, s: int) -> None:
+        self.rows[:, s] = 0
+        self.terms[s] = None
+        self.dirty.discard(s)
+        self.power.pop(s, None)
+
+    def clear_fill(self, row: int) -> None:
+        q = self.q
+        pivots, gone = [], []
+        for s in sorted(np.flatnonzero(self.rows[row]).tolist(), key=lambda s: max(self.terms[s])):
+            v = int(self.rows[row, s])
+            k, unit = self.split(v)
+            self.dirty.add(s)
+            if pivots and k >= pivots[-1][0]:
+                power, back, _, _, factors = pivots[-1]
+                factors[s] = -(v // self.p ** power) * back % q
+                continue
+            missing = (pivots[-1][0] if pivots else self.e) - k
+            own = (k, pow(unit, -1, q), dict(self.terms[s]), s, {})
+            if self.power.get(s, 0) + missing >= self.e:
+                gone.append(s)
+            else:
+                self.power[s] = self.power.get(s, 0) + missing
+                scale = self.p ** missing
+                self.terms[s] = {r: f * scale % q for r, f in self.terms[s].items() if f * scale % q}
+                own[4][s] = scale - 1
+                if pivots:
+                    pivots[-1][4][s] = -unit * pivots[-1][1] % q
+            pivots.append(own)
+        columns = [self.rows[:, s].copy() for _, _, _, s, _ in pivots]
+        for (_, _, terms, own, factors), column in zip(pivots, columns):
+            for s, c in factors.items():
+                if s != own:
+                    self.add(self.terms[s], terms, c)
+            hit = np.flatnonzero(column)
+            if factors:
+                slots = np.array(list(factors))
+                change = column[hit, None] * np.array(list(factors.values()), dtype=np.int64) % q
+                self.rows[np.ix_(hit, slots)] = (self.rows[np.ix_(hit, slots)] + change) % q
+        for s in gone:
+            self.drop(s)
+
+    def end(self) -> None:
+        self.settle()
+        for a in range(self.n):
+            self.clear_fill(self.n + a)
+        self.settle()
+
+    def solve(self, begin: int) -> None:
+        order = self.used()
+        m, high, q = len(order), 2 * self.n, self.q
+        self.dirty.clear()
+        work = m * m // 2 * (high + m)
+        if work > self.most_solving:
+            return
+        self.most_solving -= work
+        basis: list = []
+        at = np.full(high, -1, dtype=np.int64)
+        powers = np.zeros(high, dtype=np.int64)
+        rows = np.empty((16, high + m), dtype=np.int64)
+        solved = []
+        for i, s in enumerate(order):
+            own = np.zeros(high + m, dtype=np.int64)
+            own[:high] = self.rows[:, s]
+            own[high + i] = 1
+            c = _take_off(own, rows, at, powers, high, q, self.p, 0)
+            if c == high:
+                solved.append((i, own[high:]))
+                continue
+            todo = [(c, own)]
+            while todo:
+                c, own = todo.pop()
+                c = _take_off(own, rows, at, powers, high, q, self.p, c)
+                if c == high:
+                    continue
+                k, unit = self.split(int(own[c]))
+                own = own * pow(unit, -1, q) % q
+                if at[c] >= 0:
+                    old = rows[at[c]]
+                    todo.append((c + 1, (old + own * (q - self.p ** (int(powers[c]) - k))) % q))
+                else:
+                    if len(basis) == len(rows):
+                        rows = np.concatenate((rows, np.empty_like(rows)))
+                    at[c] = len(basis)
+                    basis.append(c)
+                if k:
+                    todo.append((c + 1, own * self.p ** (self.e - k) % q))
+                rows[at[c]] = own
+                powers[c] = k
+        for i, parts in solved:
+            for k in np.flatnonzero(parts[:i]).tolist():
+                self.add(self.terms[order[i]], self.terms[order[k]], int(parts[k]))
+        for i, _ in solved:
+            self.finish(order[i])
+
+
+def power_relations(n: int, p: int, e: int, gates: np.ndarray, factors: np.ndarray, most: int, most_solving: int):
+    """What sdim._native.power_relations gives: columns (ends, records, factors), or None with more than `most` terms."""
+    return _relations(_PowerSearch(n, p, e, most_solving), gates, factors, most)
+
+
 # --------------------------------------------------------------------------
 # Rows
 
 
 @_kernel(nogil=True)
-def _fills(start, gamma, group, fills, width, q, out):
-    """out[f] has the values of fill f, from the 64 shots of `group` on, or at q = 2 a word for each 64 shots."""
+def _fills(start, gamma, group, radix, width, q, out):
+    """
+    out[f] has the values of fill f, from the 64 shots of `group` on, or at q = 2 a word for each 64 shots. They are below
+    radix[f], which is q or a divisor.
+    """
+    fills = len(radix)
     state = np.empty((4, _LANES), dtype=np.uint64)
     blocks = (fills + _FILL_BLOCK - 1) // _FILL_BLOCK
     words = np.empty(_FILL_BLOCK * width + _LANES, dtype=np.uint64)
-    qu = np.uint64(q)
     for g in range(out.shape[1] if q == 2 else out.shape[1] // 64):
         for b in range(blocks):
             n = min(_FILL_BLOCK, fills - b * _FILL_BLOCK)
@@ -295,6 +445,7 @@ def _fills(start, gamma, group, fills, width, q, out):
                 if q == 2:
                     out[b * _FILL_BLOCK + f, g] = words[f]
                 else:
+                    qu = np.uint64(radix[b * _FILL_BLOCK + f])
                     for w in range(width):
                         x = words[f * width + w]
                         for s in range(w, 64, width):
@@ -338,11 +489,11 @@ def _bit_records(fixed, ends, rows, constants, fills, det, out):
 
 
 @_kernel(nogil=True)
-def _value_records(fixed, ends, rows, coefs, constants, fills, det, noisy, q, out):
+def _value_records(radix, ends, rows, coefs, constants, fills, det, noisy, q, out):
     f = 0
     d = 0
     for r in range(out.shape[0]):
-        if not fixed[r]:
+        if radix[r] == q:
             for s in range(out.shape[1]):
                 out[r, s] = fills[f, s]
             f += 1
@@ -355,16 +506,21 @@ def _value_records(fixed, ends, rows, coefs, constants, fills, det, noisy, q, ou
             for s in range(out.shape[1]):
                 out[r, s] = (out[r, s] + c * out[k, s]) % q
         d += 1
+        t = radix[r]
+        if t > 1:           # t times the record is known
+            for s in range(out.shape[1]):
+                out[r, s] = out[r, s] // t + q // t * fills[f, s]
+            f += 1
 
 
 def record_rows(plan, key: tuple, first: int, det, out, packed: bool) -> None:
     """What RecordRows.sample writes, for a plan of sdim._measurement_records."""
     q, n = plan.q, plan.records
     ends, rows, coefs, constants = plan.relations
-    fixed = np.ones(n, dtype=np.bool_)
-    fixed[plan.random] = False
+    fixed = plan.radix == 1
+    radix = plan.radix[plan.random]
     start, gamma = map(np.uint64, key)
-    n_fills = len(plan.random)
+    n_fills = len(radix)
     for lo in range(0, len(out), _RUN_SHOTS):
         part = out[lo:lo + _RUN_SHOTS]
         count = len(part)
@@ -372,7 +528,7 @@ def record_rows(plan, key: tuple, first: int, det, out, packed: bool) -> None:
         size = groups if q == 2 else 64 * groups
         kind = np.uint64 if q == 2 else np.int64
         fills = np.empty((n_fills, size), dtype=kind)
-        _fills(start, gamma, first // 64 + lo // 64, n_fills, plan.noise.fill_width, q, fills)
+        _fills(start, gamma, first // 64 + lo // 64, radix, plan.noise.fill_width, q, fills)
         if q == 2:
             found = np.zeros((len(constants), size), dtype=np.uint64)
             if det is not None:
@@ -384,5 +540,5 @@ def record_rows(plan, key: tuple, first: int, det, out, packed: bool) -> None:
             continue
         made = np.empty((n, count), dtype=np.int64)
         own = np.zeros((0, 0), dtype=np.uint8) if det is None else det[lo:lo + count]
-        _value_records(fixed, ends, rows, coefs, constants, fills, own, det is not None, q, made)
+        _value_records(plan.radix, ends, rows, coefs, constants, fills, own, det is not None, q, made)
         part[...] = made.T
