@@ -32,6 +32,15 @@ using sdim_state::Value;
 using std::size_t;
 using std::vector;
 
+// The parity of a word. std::popcount is a call where the compiler may not take the instruction for granted.
+inline uint32_t parity(uint64_t x) {
+    x ^= x >> 32;
+    x ^= x >> 16;
+    x ^= x >> 8;
+    x ^= x >> 4;
+    return 0x6996u >> (x & 15) & 1;
+}
+
 struct Bits {
     using T = uint64_t;
     static constexpr int kPerWord = 64;
@@ -47,7 +56,7 @@ struct Bits {
     uint32_t dot(const T* a, const T* b, size_t w) const {
         T x = 0;
         for (size_t i = 0; i < w; i++) x ^= a[i] & b[i];
-        return std::popcount(x) & 1;
+        return parity(x);
     }
     uint32_t neg(uint32_t a) const { return a; }
     uint32_t inv(uint32_t a) const { return a; }
@@ -650,6 +659,7 @@ struct Setup {
 
     // ------------------------------------------------------------------ Paulis
     static int64_t mod(int64_t a, int64_t m) {
+        if constexpr (F::kPerWord == 64) return a & (m - 1);  // m is 2 or 4
         a %= m;
         return a < 0 ? a + m : a;
     }
@@ -662,17 +672,29 @@ struct Setup {
     // <a, b>, with a b = w^<a, b> b a.
     int64_t form(const Pauli& a, const Pauli& b) const {
         const T *x = a.d.data(), *y = b.d.data();
+        if constexpr (F::kPerWord == 64) {
+            T all = 0;
+            for (size_t i = 0; i < W; i++) all ^= (x[W + i] & y[i]) ^ (x[i] & y[W + i]);
+            return parity(all);
+        }
         return mod(int64_t(f.dot(x + W, y, W)) - int64_t(f.dot(x, y + W, W)), q);
     }
     // a <- a b^power
     void times(Pauli& a, const Pauli& b, int64_t power) const {
         if constexpr (F::kPerWord == 64) {
-            for (int64_t k = mod(power, 4); k > 0; k--) {
-                int c = 0;
-                for (size_t i = 0; i < W; i++) c += std::popcount(a.d[W + i] & b.d[i]);
-                a.phase = (a.phase + b.phase + 2 * c) & 3;
-                for (size_t i = 0; i < 2 * W; i++) a.d[i] ^= b.d[i];
+            const int64_t k = mod(power, 4);
+            if (!k) return;
+            T *x = a.d.data();
+            const T *y = b.d.data();
+            // The factors after the first one meet a Z part that b has changed at every other one, by <z of b, x of b>.
+            T first = 0, self = 0;
+            for (size_t i = 0; i < W; i++) {
+                first ^= x[W + i] & y[i];
+                self ^= y[W + i] & y[i];
             }
+            a.phase = (a.phase + k * b.phase + 2 * (k * parity(first) + k / 2 * parity(self))) & 3;
+            if (k & 1)
+                for (size_t i = 0; i < 2 * W; i++) x[i] ^= y[i];
         } else {
             const int64_t p = mod(power, q);
             if (!p) return;
@@ -984,7 +1006,7 @@ struct Setup {
     vector<std::pair<Member, Member>> open;  // X and Z of each open qudit
 
     Member blank() const { return {unit(), vector<T>(value_words, 0)}; }
-    int64_t reduced(int64_t a) const { return a % (q == 2 ? 4 : q); }
+    int64_t reduced(int64_t a) const { return mod(a, phases); }
     void times(Member& a, const Member& b, int64_t power) const {
         f.add(a.value.data(), b.value.data(), static_cast<uint32_t>(mod(power, q)), value_words);
         times(a.p, b.p, power);
@@ -1133,7 +1155,7 @@ struct Setup {
         const Member use = flips ? open[at].second : open[at].first;
         for (int i = 0; i < static_cast<int>(by.size()); i++) {
             if (i == at) continue;
-            const int64_t a = zs[i] * inverse % q, b = xs[i] * inverse % q;
+            const int64_t a = mod(zs[i] * inverse, q), b = mod(xs[i] * inverse, q);
             times(open[i].first, use, flips ? a : -a);
             times(open[i].second, use, flips ? -b : 0);
         }
