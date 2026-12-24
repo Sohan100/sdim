@@ -182,7 +182,41 @@ nb::object row_nonzeros(nb::ndarray<const T, nb::ndim<2>, nb::c_contig, nb::devi
     return nb::make_tuple(numpy_array<int64_t>(std::move(counts), shots), cols, made, owned_array(std::move(obs)));
 }
 
+template <class T>
+void scan_all(const uint8_t* rows, int64_t stride, int64_t n, size_t detectors, size_t columns, bool bits, SparseOut& out) {
+    static thread_local Found found;
+    found.n = 0;
+    const size_t observables = columns - detectors, at = out.obs.size();
+    out.obs.resize(at + static_cast<size_t>(n) * observables);
+    for (int64_t r = 0; r < n; ++r) {
+        const uint8_t* row = rows + r * stride;
+        uint32_t* dense = out.obs.data() + at + static_cast<size_t>(r) * observables;
+        const size_t before = found.n;
+        found.room(detectors + 2, !bits);
+        if (bits) {
+            scan_bits(row, detectors, columns, dense, found);
+        } else {
+            scan_values(reinterpret_cast<const T*>(row), detectors, columns, dense, found);
+        }
+        out.counts.push_back(static_cast<int64_t>(found.n - before));
+    }
+    const auto end = static_cast<std::ptrdiff_t>(found.n);
+    out.cols.insert(out.cols.end(), found.cols.begin(), found.cols.begin() + end);
+    if (!bits) out.values.insert(out.values.end(), found.values.begin(), found.values.begin() + end);
+    if (found.cols.size() > kKeptEntries) found = Found();
+}
+
 }  // namespace
+
+void scan_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t detectors, int64_t columns, int item, SparseOut& out) {
+    const auto d = static_cast<size_t>(detectors), c = static_cast<size_t>(columns);
+    switch (item) {
+        case 0:
+        case 1: scan_all<uint8_t>(rows, stride, n, d, c, item == 0, out); break;
+        case 2: scan_all<uint16_t>(rows, stride, n, d, c, false, out); break;
+        default: scan_all<uint32_t>(rows, stride, n, d, c, false, out); break;
+    }
+}
 
 void bind_poisson_sparse(nb::module_& m) {
     using namespace nb::literals;

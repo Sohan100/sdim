@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, magic, read_circuit, write_circuit
+from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, _streams, magic, read_circuit, write_circuit
 from sdim._clifford_tableau import CliffordTableau
 from sdim._diagrams import circuit_text
 from sdim._feedback_rewrite import rewrite
@@ -202,7 +202,7 @@ def _change(circuit, what, q):
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_change_counts_in_every_circuit(q, join, path, events, monkeypatch):
     if events:
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+        monkeypatch.setattr(_streams, "EVENTS", True)
     run = PATHS[path]
     for what in ("prob", "qudit"):
         for compiled_before in (False, True):
@@ -221,7 +221,7 @@ def test_a_change_counts_in_every_circuit(q, join, path, events, monkeypatch):
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_kept_program_sees_the_change(q, events, monkeypatch):
     if events:
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+        monkeypatch.setattr(_streams, "EVENTS", True)
     for shots in (20, 700):
         x = _body(q) * 5
         y = x * 1
@@ -238,7 +238,7 @@ def test_a_kept_program_sees_the_change(q, events, monkeypatch):
 def test_a_kept_program_sees_one_more_round(q, events, monkeypatch):
     """A round more changes a count in the arrays and no number of rows."""
     if events:
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+        monkeypatch.setattr(_streams, "EVENTS", True)
     one = Circuit(1, q)
     one.add_gate("M", 0)
     for shots in (20, 700):
@@ -257,7 +257,7 @@ def test_a_kept_program_sees_one_more_round(q, events, monkeypatch):
 def test_a_kept_program_sees_a_repeated_circuit(q, noise, events, monkeypatch):
     """`*=` changes the count of a loop in place."""
     if events:
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+        monkeypatch.setattr(_streams, "EVENTS", True)
     one = Circuit(1, q)
     if noise:
         one.add_gate("N1", 0, prob=0.3, noise_channel="f")
@@ -348,7 +348,7 @@ def test_the_ancilla_of_circuits_that_could_share_their_arrays(monkeypatch):
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_circuit_from_a_file(q, join, used, monkeypatch, tmp_path):
     """Its detector shots run on the object of the store, which has read no gates before the change."""
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
     write_circuit(_body(q), "c.chp", directory=str(tmp_path))
     for what in ("prob", "qudit"):

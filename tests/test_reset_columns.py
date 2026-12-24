@@ -5,7 +5,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend
+from sdim import Circuit, Program, _backend, _streams, frame_chain
 from sdim import _measurement_records as records
 from sdim import _sweep, gatedata
 from sdim._feedback_rewrite import FeedbackProgram
@@ -16,14 +16,16 @@ from .test_frame_draws import LARGE, random_circuit
 from .test_frame_forward import surface_like
 
 NATIVE = _backend._native() is not None
-SWITCHES = {"default": {}, "events": {"SDIM_FRAME_EVENTS": "1"}, "fills": {"SDIM_RECORD_FILLS": "1"},
-            "chain": {"SDIM_FRAME_CHAIN": "1"}}
 
 
-@pytest.fixture(params=SWITCHES)
+@pytest.fixture(params=("default", "events", "frames", "chain"))
 def switch(request, monkeypatch):
-    for name in ("SDIM_FRAME_EVENTS", "SDIM_RECORD_FILLS", "SDIM_FRAME_CHAIN"):
-        monkeypatch.setenv(name, SWITCHES[request.param].get(name, "0"))
+    """The streams. With "frames" the records of the events come from the frames, as for circuits with long relations."""
+    monkeypatch.setattr(_streams, "EVENTS", request.param in ("events", "frames"))
+    monkeypatch.setattr(frame_chain, "ENABLED", request.param == "chain")
+    if request.param == "frames":
+        for name in ("same_records", "few_records", "record_sampler"):
+            monkeypatch.setattr(records, name, lambda *args, **options: None)
     return request.param
 
 

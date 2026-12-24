@@ -180,6 +180,24 @@ def _measured_only(gates: np.ndarray, relations: tuple, constants: np.ndarray, n
 
 def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = True, reset_columns: bool = True) -> RecordPlan | None:
     """
+    `_plan_of` with the detectors read too, which finds what is wrong with them, and else without them. The records do not
+    depend on the detectors, so these can be any expressions. Without reset_columns the rows have no column for a RESET, and
+    the other columns are the same.
+    """
+    plan = _plan_of(circuits, n, q, initial, use_native, True, reset_columns)
+    if plan is None and 2 <= q < 1 << 31 and isprime(q):
+        plan = _plan_of(circuits, n, q, initial, use_native, False, reset_columns)
+        if plan is not None:
+            from .program import Program, _check_record_references
+
+            # What the default sampler does before it draws, for its errors.
+            _check_record_references(circuits)
+            Program._build_ir(circuits, 1, sample_noise=False, num_qudits=n)
+    return plan
+
+
+def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bool, reset_columns: bool) -> RecordPlan | None:
+    """
     The plan of circuits run one after the other on n qudits, or None for circuits that are left to the sampler with a
     reference shot: at composite q, with something that `sdim._frame_forward` leaves out, or with very long relations.
 
@@ -190,20 +208,19 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
         initial: The initial tableau, a computational basis state, or None for all qudits in |0>.
         use_native (bool): False leaves out the extension.
         reset_columns (bool): Whether the rows have a column for each RESET. The other columns are the same.
+        sums (bool): Whether to read the detectors and observables, whose values the plan does not have.
     """
     if not 2 <= q < 1 << 31 or not isprime(q):
         return None
     native = _backend._native() if use_native else None
     kinds = arrays = made = None
     if native is not None and len(circuits) == 1:
-        made, kinds = _read_store(native, circuits[0], n, q)
+        made, kinds = _read_store(native, circuits[0], n, q, sums)
     if made is None:
         kinds = frame._Kinds(q)
         try:
-            arrays = frame._read_operations(circuits, n, q, kinds, use_native)
+            arrays = frame._read_operations(circuits, n, q, kinds, use_native, sums)
         except frame._Unusual:
-            return None
-        if kinds.odd:               # detectors that are not linear are left to the other sampler, as in frame_sampler
             return None
         if native is not None:
             made = native.FrameForward(n, q)
@@ -239,7 +256,7 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     return RecordPlan(n, q, noise, relations, constants, tables, slots, columns)
 
 
-def _read_store(native, circuit, n: int, q: int) -> tuple:
+def _read_store(native, circuit, n: int, q: int, sums: bool = True) -> tuple:
     """
     A FrameForward that has read the store of a circuit, and its kinds, or None for those that `prepare` makes. (None, None)
     for a circuit that is a list, or that it leaves to `_read_operations`.
@@ -251,11 +268,15 @@ def _read_store(native, circuit, n: int, q: int) -> tuple:
         with store:
             store._packed()
             made, kinds = native.FrameForward(n, q), _Kinds(q)
+            if not sums:
+                made.leave_sums()
             found = made.read_plain(store, frame._plain_rate, kinds.fixed_factor)
             if found == 1:
                 return made, None
             if found == 2:
                 made = native.FrameForward(n, q)
+                if not sums:
+                    made.leave_sums()
                 if made.read(store, kinds.store_row, kinds.store_factor):
                     return made, kinds
     except frame._Unusual:
@@ -318,7 +339,7 @@ class RecordShots:
         """Writes the rows of the shots (first, count)."""
         first, count = records
         plan = self.plan
-        stream = out.nbytes >= frame._STREAM_BYTES
+        stream = _backend.streams(out.strides[0], out.nbytes)
         size = plan.piece
         if count > size:
             from ._lazy_jit import thread_count
@@ -355,7 +376,7 @@ class _Pending(frame.PendingFrame):
 def _leave(program, plan: RecordPlan, initial) -> None:
     """Makes a shot without noise the program's last one, which waits until it is read."""
     state = program.__dict__
-    state["_pending_reference"] = _Pending(plan, random.getrandbits(64), initial)
+    state["_pending_reference"] = _Pending(plan, program._reference_seed(), initial)
     state["_reference_records"] = state["_measurement_results"] = None
     state.pop("_lazy_tableau", None)
     state["_stabilizer_tableau"] = None
@@ -384,7 +405,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bo
                 or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
                 or circuit.__dict__.get("operations") is not store or store.closed
                 or store.folded or store.nodes and store.exposed()
-                or len(store.rows) != key[1] or len(store.pending) != key[2] or circuit.dimension != plan.q
+                or key[1:] != frame._store_key(store, plan.n, plan.q, None)[1:] or circuit.dimension != plan.q
                 or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
             return None
         native = _backend._native()
@@ -394,7 +415,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bo
         if plan._calls < 2:
             plan.expect(shots)
         start, gamma = native.seed_stream_key(frame._draw_seed())
-        state["_pending_reference"] = _Pending(plan, random.getrandbits(64), None)
+        state["_pending_reference"] = _Pending(plan, program._reference_seed(), None)
         out = np.empty((shots, plan.packed_width), np.uint8) if bit_packed else np.empty((shots, plan.columns), dtype)
         isa, det = _backend.native_isa(), None
         if shots > plan.piece:
@@ -460,6 +481,7 @@ def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = 
     plan.expect(shots)
     source = RecordShots(plan, _seed_key(), shots)
     _leave(program, plan, initial)
+    source.pending = program._pending_reference
 
     def compute(records, outs):
         source.fill(records, outs[0], bit_packed)
@@ -482,19 +504,24 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         return form_plan(circuits, n, q, initial=initial, reset_columns=reset_columns) if plan is None else plan
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
-        key = store, len(store.rows), len(store.pending), n, q
+        # So can that of any dict of params that somebody has asked for. The store adds those to its params.
+        # The sizes are read before the plan is made, since making it can ask for params too.
+        if store.pending or store.folded or store.unread is not None:
+            store._packed()
+        key = frame._store_key(store, n, q, None)
         # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
         if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
                 and kept[1].same_noise()):
             return kept[1]
-        plan = first_plan(circuits, n, q, program, reset_columns)
-        if plan is not None and plan.tables is not None and not store.closed:
-            program.__dict__["_record_plan"] = (store, len(store.rows), len(store.pending), n, q), plan
-            return plan
-    elif kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
+        if not store.odd and dict not in map(type, store.params):
+            plan = first_plan(circuits, n, q, program, reset_columns)
+            if plan is not None and plan.tables is not None and not store.closed:
+                program.__dict__["_record_plan"] = key, plan
+                return plan
+    if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
-    else:
-        plan = first_plan(circuits, n, q, program, reset_columns)
-    program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, frame._snapshot(circuits))
+    copy_of = frame._snapshot(circuits)
+    plan = first_plan(circuits, n, q, program, reset_columns)
+    program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, copy_of)
     return plan
 

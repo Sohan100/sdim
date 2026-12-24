@@ -7,7 +7,7 @@ from math import prod
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _streams
 from sdim._prime_powers import outcome_by_parts, part_seeds, prime_powers, seeded_outcomes
 from sdim.tableau._draws import chosen_outcomes, outcome_chooser
 from sdim.tableau.tableau_composite import WeylTableau
@@ -133,7 +133,7 @@ def test_at_a_prime_the_outcomes_are_those_of_the_record_fills(q, monkeypatch):
     for _ in range(30):
         c.add_gate("H", list(range(n)))
         c.add_gate("M", list(range(n)))
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     np.random.seed(5)
     row = np.asarray(Program(c).sample_measurements(1)).reshape(-1).tolist()
     np.random.seed(5)

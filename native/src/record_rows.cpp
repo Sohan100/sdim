@@ -278,7 +278,14 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
             }
             uint64_t* to = det + i % 64 * W + i / 64;
             for (int64_t b = 0; b + 1 < blocks; ++b) std::memcpy(to + b * 64 * W, from + 8 * b, 8);
-            to[(blocks - 1) * 64 * W] = load_word(from + 8 * (blocks - 1), bytes - 8 * (blocks - 1));
+            const int64_t last = bytes - 8 * (blocks - 1);
+            if (i + 8 < count) {        // the rows after it have the rest of a whole word
+                uint64_t w;
+                std::memcpy(&w, from + 8 * (blocks - 1), 8);
+                to[(blocks - 1) * 64 * W] = w & ~uint64_t{0} >> (64 - 8 * last);
+            } else {
+                to[(blocks - 1) * 64 * W] = load_word(from + 8 * (blocks - 1), last);
+            }
         }
         for (int64_t b = 0; count > 4 && b < blocks; ++b) transpose_all<W>(det + b * 64 * W);
     };
@@ -331,7 +338,11 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
             const uint64_t* from = made + i % 64 * W + i / 64;
             uint8_t* to = out + i * out_stride + at;
             for (int64_t k = 0; k < b; ++k) std::memcpy(to + 8 * k, from + k * 64 * W, 8);
-            store_word(to + 8 * b, from[b * 64 * W], bytes - 8 * b);
+            if (at == 0 && i + 8 < count) {     // what is too much belongs to the next rows, which are written later
+                std::memcpy(to + 8 * b, from + b * 64 * W, 8);
+            } else {
+                store_word(to + 8 * b, from[b * 64 * W], bytes - 8 * b);
+            }
         }
     }
     if (!plain) write_columns(out, out_stride, count, 0, n, job.item, job.out + done * n * job.item, job.how, job.isa);
@@ -403,6 +414,19 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
                 for (int64_t i = 0; i < S; ++i) v[i] = static_cast<T>((v[i] + f * other[i]) % wide);
             }
         }
+    }
+    if (job.how == Write::stream) {
+        // A transposition into the output would read each of its lines from memory first.
+        s.rows.resize(words(n * 64));
+        auto* rows = reinterpret_cast<T*>(s.rows.data());
+        const auto size = static_cast<int64_t>(sizeof(T));
+        for (int64_t at = 0; at < count; at += 64) {
+            const int64_t now = std::min<int64_t>(count - at, 64);
+            transpose_rows(rec + at, S, n, now, rows, n);
+            write_residues(reinterpret_cast<const uint8_t*>(rows), static_cast<int>(size), n * size, now, 0, n, job.item, job.out + (done + at) * n * job.item,
+                           job.how, job.isa);
+        }
+        return;
     }
     if (job.item == static_cast<int>(sizeof(T))) {
         transpose_rows(rec, S, n, count, reinterpret_cast<T*>(job.out) + done * n, n);

@@ -31,6 +31,7 @@
 #include "dem_walk.hpp"
 #include "dem_chain.hpp"
 #include "frame_events.hpp"
+#include "poisson_rate.hpp"
 #include "xdem_one.hpp"
 #include "magic_plan.hpp"
 #include "magic_shots.hpp"
@@ -1147,6 +1148,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_events(m);
     sdim_native::bind_poisson_rows(m);
     sdim_native::bind_poisson_build(m);
+    sdim_native::bind_poisson_rate(m);
     sdim_native::bind_frame_forward(m);
     sdim_native::bind_poisson_new(m);
     sdim_native::bind_frame_small(m);

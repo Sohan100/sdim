@@ -9,7 +9,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, _frame_forward, read_circuit, write_circuit
+from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, _frame_forward, read_circuit, write_circuit, _streams
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 
@@ -53,7 +53,7 @@ def both(make, calls, monkeypatch):
     results = []
     for way in counted, lambda *args: None:
         with monkeypatch.context() as patch:
-            patch.setenv("SDIM_FRAME_EVENTS", "1")
+            patch.setattr(_streams, "EVENTS", True)
             patch.setattr(_circuit_core, "few_detectors", way)
             patch.setattr(_frame_forward, "takes_few", lambda store: True)
             results.append(told(Program(make()), calls))
@@ -106,7 +106,7 @@ def test_the_circuit_of_the_reference_shot():
 
 def test_a_change_after_the_call(monkeypatch):
     monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     c = Circuit(1, 3)
     c.add_gate("X", 0)
     c.add_gate("M", 0)
@@ -123,7 +123,7 @@ def test_a_change_after_the_call(monkeypatch):
 
 def test_tables_that_change(monkeypatch):
     monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     c = Circuit(1, 3)
     c.add_gate("N1", 0, pauli_probs={(1, 0): 1.0})
     c.add_gate("M", 0)
@@ -144,12 +144,12 @@ def test_the_first_shot_imports_no_error_model(tmp_path):
     circuit.add_gate("M", 0)
     circuit.add_gate("DETECTOR", expr="rec[-1]")
     write_circuit(circuit, str(path))
-    code = ("import sys; from sdim import Program, read_circuit; "
+    code = ("import sys; from sdim import Program, _streams, read_circuit; _streams.EVENTS = True; "
             f"circuit = read_circuit({str(path)!r}); assert 'sdim._frame_forward' not in sys.modules; "
             "Program(circuit).sample_detectors(1); "
             "assert 'sdim._circuit_core' in sys.modules; assert 'sdim.dem' not in sys.modules")
     root = str(pathlib.Path(_backend.__file__).parents[1])
-    env = {**os.environ, "SDIM_FRAME_EVENTS": "1", "PYTHONPATH": root}
+    env = {**os.environ, "PYTHONPATH": root}
     subprocess.run([sys.executable, "-c", code], check=True, env=env)
 
 
@@ -189,7 +189,7 @@ def by_hand(form, q, text=ROUND):
 @pytest.mark.parametrize("events", (False, True))
 def test_joined_circuits_count_an_observable_once_in_every_form(q, form, events, tmp_path, monkeypatch):
     """Detectors, observables, one shot, raw records and the error model, against a circuit without joins."""
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", str(int(events)))
+    monkeypatch.setattr(_streams, "EVENTS", events)
     monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
     calls = [lambda p, n=n: [x.tolist() for x in p.sample_detectors(n)] for n in (1, 3, 200)]
     calls += [lambda p, n=n, m=m: p.sample_measurements(n, method=m).tolist() for n, m in ((1, "tableau"), (3, "frame"), (3, "tableau"))]

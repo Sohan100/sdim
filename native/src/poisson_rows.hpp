@@ -130,7 +130,7 @@ template <class Entry>
 struct EventPlan2 {
     const int64_t* blocks;  // kBlockFields for each block
     int64_t n_blocks;
-    const uint64_t* cells;  // threshold and alias of each cell
+    const uint64_t* cells;  // EventPlan.cells of sdim._poisson_build
     const uint64_t* counts;
     const int32_t* guide;
     const int64_t* entries;
@@ -172,13 +172,40 @@ struct EventArrays {
 struct EventRules {
     int64_t q, width, shots;
     int64_t block_sources;  // the most sources of a block
-    uint64_t limit;         // the top limb of its largest rate
+    uint64_t limit;         // its largest rate in units of 2**128
+    int rate_span;          // the rates of a block are at least 2**-rate_span of their sum
+    int64_t class_cells;    // cells for each class of rates in a block of several, on average
     int64_t per_word;       // residues of one value word
     nanobind::handle rates, slow_counts;
+    uint64_t doubt = 0;     // of exact_rate, for tests
 };
 
 // The plan of a model without tables from its columns. False for a model that the Python builder takes, or refuses.
 bool plan_of_columns(const ModelColumnsView& model, const EventRules& rules, EventArrays& out);
+
+// The arrays of a ModelStore for the mechanisms of a list, with 32 bits for each integer.
+struct ListCopy {
+    std::vector<double> probability;
+    std::vector<int32_t> first, offset, target, value;
+    bool ones = true;       // every coefficient is 1
+
+    void clear() {
+        probability.clear();
+        target.clear();
+        value.clear();
+        first.assign(1, 0);
+        offset.assign(1, 0);
+        ones = true;
+    }
+    size_t bytes() const {
+        return probability.capacity() * 8 + (first.capacity() + offset.capacity() + target.capacity() + value.capacity()) * 4;
+    }
+};
+
+// The plan of a list of mechanisms, and a copy of it. False for a list that the Python builder takes and for one that has no
+// mechanism, a table, an integer above 32 bits, or a target outside 0 .. width - 1. No sampler refuses a list that is taken.
+bool plan_of_list(nanobind::handle mechanisms, nanobind::handle type, const EventRules& rules, EventArrays& out,
+                  ListCopy& copy);
 
 // An EventRows that owns these arrays.
 nanobind::object make_event_rows(EventArrays&& arrays, nanobind::object slow_counts, int64_t shots, int64_t stride,
@@ -266,6 +293,33 @@ enum class Write {
 void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, int item, uint8_t* out,
                    Write how, Isa isa);
 void write_fence();
+
+// Rows of up to kSharedRow bytes go around the caches many at a time, through a block of kBlock bytes that stays in L1. A
+// line that two rows share would be read from memory if each wrote its part. Longer rows go one by one, and so do rows of
+// whole lines above kShortRow bytes.
+constexpr int64_t kSharedRow = 4096, kShortRow = 512, kBlock = 16384;
+inline bool shares_lines(int64_t row_bytes, const uint8_t* out) {
+    const bool apart = row_bytes > kShortRow && row_bytes % 64 == 0 && reinterpret_cast<uintptr_t>(out) % 64 == 0;
+    return row_bytes <= kSharedRow && !apart;
+}
+
+// Copies n bytes around the caches, and the parts of a vector at the two ends through them. `from` and `to` have the same
+// place in a line of 64 bytes, and isa is avx2 or avx512.
+void stream_bytes(const uint8_t* from, uint8_t* to, int64_t n, Isa isa);
+
+// Writes n rows of row_bytes bytes to `out` that way. write(i, count, to) writes rows i .. i + count - 1 to `to`.
+template <class F>
+void stream_rows(int64_t n, int64_t row_bytes, uint8_t* out, Isa isa, const F& write) {
+    alignas(64) uint8_t block[kBlock + 64];
+    const int64_t most = kBlock / row_bytes;
+    for (int64_t i = 0; i < n; i += most) {
+        const int64_t now = i + most < n ? most : n - i;
+        uint8_t* const to = out + i * row_bytes;
+        uint8_t* const from = block + (reinterpret_cast<uintptr_t>(to) & 63);
+        write(i, now, from);
+        stream_bytes(from, to, now * row_bytes, isa);
+    }
+}
 
 // Columns begin .. begin + width - 1 of n rows of `stride` bytes with residues of `from` bytes, as values of `item` >= `from`
 // bytes (poisson_out_q.cpp). `ones` writes every value too.

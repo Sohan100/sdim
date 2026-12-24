@@ -24,6 +24,7 @@ _FORKS = r'''
 import json, os, pickle, sys
 sys.path.insert(0, sys.argv[1])
 import numpy as np
+import sdim._streams
 from sdim import Circuit, Program
 from sdim import circuit as module
 
@@ -168,7 +169,7 @@ def seeded(run):
     return run()
 
 def samples(name, shots, fills, circuit):
-    os.environ["SDIM_RECORD_FILLS"] = "1" if fills else "0"
+    sdim._streams.EVENTS = bool(fills)
     return seeded(lambda: np.asarray(getattr(Program(circuit), name)(shots)).tolist())
 
 def detectors(circuit):
@@ -254,7 +255,7 @@ print(json.dumps([in_forks(cases), after_an_append(cases)]))
 
 
 def child(code, given, native=True):
-    environment = {k: v for k, v in os.environ.items() if k not in ("SDIM_RECORD_FILLS", "SDIM_NO_NATIVE")}
+    environment = {k: v for k, v in os.environ.items() if k != "SDIM_NO_NATIVE"}
     if not native:
         environment["SDIM_NO_NATIVE"] = "1"
     done = subprocess.run([sys.executable, "-c", code, ROOT], input=json.dumps(given), capture_output=True, text=True,

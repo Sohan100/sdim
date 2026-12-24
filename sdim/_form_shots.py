@@ -33,8 +33,8 @@ from . import _measurement_records as records
 from ._measurement_records_kernel import _transposed_gates
 from ._pauli_run import _operations
 from ._primes import isprime
-from ._symbol_run import SymbolRun, _digit_words, circuit_arrays
-from .circuit import operations_of
+from ._symbol_run import _N1, _N2, SymbolRun, _digit_words, circuit_arrays
+from .circuit import _ROW_TYPE, _OperationStore, operations_of
 
 # The run keeps up to one number for each qudit and record.  This is the most that they may take, in bytes.  The most
 # terms are those of the relations, _MOST_TERMS in sdim._measurement_records, and take 12 bytes each.
@@ -145,11 +145,28 @@ def as_relations(run: SymbolRun) -> tuple:
     return ends, rows, factors, constants
 
 
+def _has_noise(circuit) -> bool:
+    """
+    Whether an open store without loops has a noise gate. Reading its gates in the usual way makes a dict for each noise
+    gate, which the store then lists as given out, so a kept plan would not be trusted. False for anything else, whose
+    gates are read.
+    """
+    store = operations_of(circuit)
+    if type(store) is not _OperationStore or store.closed or store.odd:
+        return False
+    with store:
+        store._packed()
+        if store.folded or store.closed:
+            return False
+        gates = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"]
+        return bool(((gates == _N1) | (gates == _N2)).any())
+
+
 def _joined(circuits: list, q: int) -> tuple | None:
     """The arrays of circuit_arrays for circuits one after the other, or None if one has something else than gates."""
     parts = []
     for circuit in circuits:
-        if circuit.dimension != q:
+        if circuit.dimension != q or _has_noise(circuit):
             return None
         try:
             parts.append(circuit_arrays(circuit))
@@ -183,8 +200,12 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False, initial=None,
     arrays = _joined(circuits, q)
     if arrays is None:
         return None
-    ends, gates = arrays[:2]
+    ends, gates, qudits = arrays[:3]
     sizes = np.diff(ends, prepend=0)
+    if (gates == 0).any():      # an I does nothing, but the default sampler refuses one outside the qudits
+        on = qudits[np.repeat(gates == 0, sizes)]
+        if ((on < -n) | (on >= n)).any():
+            return None
     count = int(sizes[(gates >= 14) & (gates <= 16)].sum())
     bits = 1 if q == 2 else 2 if q == 3 else 8 if q < 128 else 16 if q < 32768 else 32
     if n * count * bits > 8 * MOST_WORK:

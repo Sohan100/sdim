@@ -395,7 +395,7 @@ from ._gc import _gc_paused
 from ._model_store import ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
-from . import _backend
+from . import _backend, _streams
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._random import unread_draws
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
@@ -444,11 +444,8 @@ _MAX_PROB_DIST_ENTRIES = 10 ** 7
 _BACKWARD = True
 
 # Whether the samplers draw with the chain walk of `sdim.dem_chain`: another random stream of the
-# same law. Off unless SDIM_DEM_CHAIN is 1 when this module loads.
-_CHAIN_STREAM = _os.environ.get("SDIM_DEM_CHAIN", "") == "1"
-# Whether the DEM samplers draw noise events (`sdim._dem_event_sampler`), another random stream for the same
-# law. Off unless SDIM_DEM_EVENTS is 1 when this module loads. The chain walk goes first.
-_EVENT_STREAM = _os.environ.get("SDIM_DEM_EVENTS", "") == "1"
+# same law, which only tests turn on. It goes before the noise events of `sdim._streams.EVENTS`.
+_CHAIN_STREAM = False
 # `sdim._dem_event_sampler.start`, set on the first use, since that module imports this one.
 _EVENT_START = None
 
@@ -2147,7 +2144,7 @@ class DetectorErrorModel:
                 _check_bit_packed(self.dimension)
             from ._dem_chain_sampler import sample_model
             return sample_model(self, shots, seed, dtype, postselect, bit_packed)
-        if _EVENT_STREAM:
+        if _streams.EVENTS:
             if bit_packed:
                 _check_bit_packed(self.dimension)
             from ._dem_event_sampler import sample_model
@@ -2347,7 +2344,7 @@ class DetectorErrorModel:
                 cannot be sampled.
         """
         self._refuse_sampling("compile_sampler")
-        if (not fast or _CHAIN_STREAM) and (_CHAIN_STREAM or not _EVENT_STREAM) and type(seed) is int and 0 <= seed < 1 << 64:
+        if (not fast or _CHAIN_STREAM) and (_CHAIN_STREAM or not _streams.EVENTS) and type(seed) is int and 0 <= seed < 1 << 64:
             sampler = _native_compiled_sampler(self, seed, dtype)
             if sampler is not None:
                 if fast:
@@ -3370,7 +3367,7 @@ class CompiledDemSampler:
             self.__class__ = ChainDemSampler
             self.__init__(dem, seed, dtype, fast=fast)
             return
-        if _EVENT_STREAM and not _CHAIN_STREAM and type(self) is CompiledDemSampler:
+        if _streams.EVENTS and not _CHAIN_STREAM and type(self) is CompiledDemSampler:
             global _EVENT_START
             if _EVENT_START is None:
                 from ._dem_event_sampler import start as _EVENT_START

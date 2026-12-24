@@ -13,6 +13,8 @@ import pytest
 
 import sdim
 
+from ._streams import switched
+
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
 # The checkout these tests are in. It is not _ROOT when sdim is installed, as in the wheel job.
 _CHECKOUT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -685,7 +687,7 @@ _SHOTS = "\n".join([
     "def shot(method, shots):",
     "    return program.sample_detectors(shots, method=method)[0].tolist()",
 ])
-_SWITCHES = [{}, {"SDIM_DEM_EVENTS": "1", "SDIM_FRAME_EVENTS": "1"}]
+_SWITCHES = [switched(False), switched(True)]
 
 
 def _without_extension() -> bool:
@@ -699,11 +701,9 @@ def _numpy_loads_random() -> bool:
 @pytest.mark.skipif(_numpy_loads_random(), reason="this NumPy loads numpy.random with `import numpy`")
 @pytest.mark.parametrize("switches", _SWITCHES)
 @pytest.mark.parametrize("method", ["frame", "dem"])
-def test_shots_without_a_seed_do_not_load_numpy_random(monkeypatch, switches, method):
-    for name, value in switches.items():
-        monkeypatch.setenv(name, value)
+def test_shots_without_a_seed_do_not_load_numpy_random(switches, method):
     lines = _run("\n".join([
-        _SHOTS,
+        switches, _SHOTS,
         f"rows = [shot({method!r}, shots) for shots in (1, 64, 64)]",
         "print('numpy.random' in sys.modules)",
         "print(rows[1] != rows[2])",
@@ -717,14 +717,11 @@ def test_shots_without_a_seed_do_not_load_numpy_random(monkeypatch, switches, me
 
 @pytest.mark.parametrize("switches", _SWITCHES)
 @pytest.mark.parametrize("method", ["frame", "dem"])
-def test_a_numpy_seed_gives_the_same_rows_however_late_numpy_random_loads(monkeypatch, switches, method):
-    for name, value in switches.items():
-        monkeypatch.setenv(name, value)
-
+def test_a_numpy_seed_gives_the_same_rows_however_late_numpy_random_loads(switches, method):
     def rows(load_first: bool, shots_before: int) -> list[str]:
         return _run("\n".join([
             "import numpy.random" if load_first else "",
-            _SHOTS,
+            switches, _SHOTS,
             *[f"shot({method!r}, 3)"] * shots_before,
             "np.random.seed(5)",
             f"print(shot({method!r}, 1), shot({method!r}, 100))",
@@ -767,10 +764,9 @@ def test_patterns_are_compiled_at_their_first_use():
     _run("\n".join(lines))
 
 
-def test_a_first_frame_shot_needs_no_fractions(monkeypatch):
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
-    monkeypatch.setenv("SDIM_DEM_EVENTS", "1")
+def test_a_first_frame_shot_needs_no_fractions():
     lines = _run("\n".join([
+        switched(True),
         "import sys, numpy",
         "loaded = 'fractions' in sys.modules",
         "from sdim import Circuit, Program",
@@ -793,10 +789,8 @@ def test_a_handler_may_sample_while_numpy_random_is_loading(monkeypatch, switche
     if _without_extension():
         assert _run("import sys; from sdim import Program; print('numpy.random' in sys.modules)") == ["True"]
         return
-    for name, value in switches.items():
-        monkeypatch.setenv(name, value)
     assert _run("\n".join([
-        _SHOTS,
+        switches, _SHOTS,
         "done = []",
         "class Handler:",
         "    def find_spec(self, name, path=None, target=None):",

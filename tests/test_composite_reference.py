@@ -8,7 +8,7 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _frame_forward, program
+from sdim import Circuit, Program, _backend, _frame_forward, program, _streams
 from sdim._circuit_core import composite_reference
 from sdim._prime_powers import least_outcomes, outcome_by_parts
 from sdim.tableau._draws import chosen_outcomes
@@ -231,7 +231,7 @@ def partly_random(q, rng):
 @pytest.mark.parametrize("q", [4, 6, 8, 9, 12])
 def test_the_records_have_the_exact_law(q, events, monkeypatch):
     """Also the pairs of shots of one call, which share the reference. Every outcome has to be an allowed one."""
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    monkeypatch.setattr(_streams, "EVENTS", events == "1")
     rng, tails, pairs, shots, part, k = random.Random(q), [], [], 20000, 0, 0
     while k < 24:
         c = partly_random(q, rng) if k % 2 else random_circuit(q, rng.randint(1, 3 if q < 8 else 2), 8, rng)
@@ -282,7 +282,7 @@ def test_the_records_have_the_law_of_the_default_sampler(q, events, monkeypatch)
         count = []
         for fixed, switch, seed in ((False, "0", 1), (True, events, 2)):
             monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
-            monkeypatch.setenv("SDIM_FRAME_EVENTS", switch)
+            monkeypatch.setattr(_streams, "EVENTS", switch == "1")
             np.random.seed(1000 * k + seed)
             random.seed(1000 * k + seed)
             rows = Program(c).sample_measurements(20000, method="frame")
@@ -298,7 +298,7 @@ def test_the_records_have_the_law_of_the_default_sampler(q, events, monkeypatch)
 def test_the_event_sampler_has_the_reference_of_the_tableau(q, native, monkeypatch):
     if native and not _backend.native_available():
         pytest.skip("needs the extension")
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     if not native:
         monkeypatch.setattr("sdim._circuit_core.composite_reference", lambda circuit: None)
     rng = random.Random(q)
@@ -329,7 +329,7 @@ def test_the_event_sampler_leaves_records_to_the_other_one(monkeypatch):
     for k, q in enumerate((4, 6, 9, 12)):
         c, seen = random_circuit(q, 4, 30, random.Random(k)), []
         for events in "01":
-            monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+            monkeypatch.setattr(_streams, "EVENTS", events == "1")
             np.random.seed(k)
             p = Program(c)
             seen.append((p.sample_measurements(40).tolist(), outcomes(p, c), np.random.get_state()[1].tolist()))
@@ -340,7 +340,7 @@ def test_the_event_sampler_leaves_records_to_the_other_one(monkeypatch):
 def test_results_do_not_make_the_tableau(events, monkeypatch):
     if not _backend.native_available():
         pytest.skip("needs the extension")
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    monkeypatch.setattr(_streams, "EVENTS", events == "1")
     c = random_circuit(6, 4, 40, random.Random(1))
     p = Program(c)
     p.sample_measurements(3)
@@ -354,7 +354,7 @@ def test_results_do_not_make_the_tableau(events, monkeypatch):
 
 
 def test_a_basis_state_for_the_event_sampler(monkeypatch):
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     tableau = WeylTableau(2, 6)
     tableau.phase_vector[:] = [2, 5]
     c = Circuit(2, 6)
@@ -374,7 +374,7 @@ def test_a_basis_state_for_the_event_sampler(monkeypatch):
 def test_the_default_tableau_waits_until_it_is_read(events, fixed, monkeypatch):
     """Rows, generators and tableaus are those of a program that got its default tableau as an object."""
     monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    monkeypatch.setattr(_streams, "EVENTS", events == "1")
     for k, q in enumerate((4, 6, 9, 12)):
         c = random_circuit(q, 4, 40, random.Random(k), detectors=True)
         for call in (lambda p: np.concatenate(p.sample_detectors(5), axis=1), lambda p: p.sample_detectors(700)[0],

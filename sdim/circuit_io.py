@@ -1,4 +1,4 @@
-from . import _backend, gatedata
+from . import _backend, _streams, gatedata
 from . import circuit as circuit_module
 from .circuit import Circuit, _OperationStore, _block_instructions, _instructions_of, _open_store
 from ._gc import _gc_paused
@@ -534,7 +534,7 @@ def _read_native(native, data: bytes, filename) -> Circuit:
             store = in_full(fresh).__dict__["operations"]
             return store._with_table(fresh, gate_data)
 
-    if ((len(data) >= _SMALL_TEXT or os.environ.get("SDIM_FRAME_EVENTS") == "1") and Circuit.add_gate is _ADD_GATE
+    if ((len(data) >= _SMALL_TEXT or _streams.EVENTS) and Circuit.add_gate is _ADD_GATE
             and circuit_module._make_instructions is circuit_module._new_instructions):
         from ._circuit_core import core_of_chp
 

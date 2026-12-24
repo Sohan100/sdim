@@ -12,9 +12,12 @@ platform.
 
 from __future__ import annotations
 
+import operator
 from typing import NamedTuple
 
-from . import _class_math
+import numpy as np
+
+from . import _backend, _class_math
 from ._primes import isprime
 
 # Rates are integers in units of 2**-RATE_BITS.
@@ -111,6 +114,52 @@ def subgroup_rate(pi) -> int | None:
         return None
     n, d = pi.as_integer_ratio()
     return neg_log_ratio(d - n, d)
+
+
+def subgroup_rates(probabilities) -> list:
+    """
+    `subgroup_rate` of each probability, by the native code where there is one.
+
+    Args:
+        probabilities (list or numpy.ndarray): The probabilities.
+
+    Returns:
+        list: The rate of each, an int, or None for probability 1.
+
+    Raises:
+        ValueError: If one is not in [0, 1].
+    """
+    values = np.ascontiguousarray(probabilities, dtype=np.float64).reshape(-1)
+    native = _backend._native()
+    if native is None:
+        known = {p: subgroup_rate(p) for p in set(values.tolist())}
+        return [known[p] for p in values.tolist()]
+    limbs, settled = native.poisson_rates(values)
+    rates = [low | middle << 64 | high << 128 for low, middle, high in limbs.tolist()]
+    for i in np.flatnonzero(settled == 0).tolist():
+        rates[i] = subgroup_rate(values[i])
+    return rates
+
+
+def sum_rates(sums: list, bits: int) -> list:
+    """
+    The rates -ln(1 - x / 2**bits) of integers 0 <= x < 2**bits, by the native code where there is one.
+
+    Args:
+        sums (list): The integers x, such as sums of probabilities, which no float needs to hold.
+        bits (int): The number of bits after the point.
+
+    Returns:
+        list: The rate of each, in units of 2**-RATE_BITS, rounded down.
+    """
+    native = _backend._native()
+    one = 1 << bits
+    if native is None or bits > 128:
+        return [neg_log_ratio(one - x, one) for x in sums]
+    words = np.frombuffer(b"".join([(x << 128 - bits).to_bytes(16, "little") for x in sums]), dtype="<u8")
+    limbs, settled = native.poisson_sum_rates(words.astype(np.uint64).reshape(-1, 2))
+    return [low | middle << 64 | high << 128 if known else neg_log_ratio(one - x, one)
+            for x, (low, middle, high), known in zip(sums, limbs.tolist(), settled.tolist())]
 
 
 def qubit_channel_rates(probabilities: list) -> list | None:
@@ -245,6 +294,58 @@ def once_rate(choices: dict) -> tuple:
     weights = tuple(p.numerator * (scale // p.denominator) for p in choices.values())
     keep = 1 - total
     return None if total == 1 else neg_log_ratio(keep.numerator, keep.denominator), weights
+
+
+def table_parts(table, coordinates: list, q: int) -> tuple:
+    """
+    `table_choices`, `table_rates` and `once_rate` in one, with integers for the fractions.
+
+    Returns:
+        tuple: (rates, rate, choices, weights). At q = 2 with rates it is (rates, None, (), ()), and else
+            (None, rate, choices, weights) with choices as a tuple. Without choices it is ([], None, (), ()).
+
+    Raises:
+        ValueError: If the choices sum to more than 1.
+    """
+    ratios = [p.as_integer_ratio() if p > 0.0 else (0, 1) for p in table.probabilities.tolist()]
+    # Every denominator is a power of two.
+    scale = max([d for _, d in ratios], default=1)
+    columns = [[x % q for x in column] for column in zip(*coordinates)]
+    found: dict = {}
+    for coefficients, (n, d) in zip(table.coefficients.tolist(), ratios):
+        if n:
+            response = tuple([sum(map(operator.mul, coefficients, column)) % q for column in columns])
+            found[response] = found.get(response, 0) + n * (scale // d)
+    found.pop((0,) * len(columns), None)
+    if not found:
+        return [], None, (), ()
+    total, bits = sum(found.values()), scale.bit_length() - 1
+    if total > scale:
+        raise ValueError("the probabilities of a table sum to more than 1")
+    if q == 2 and total < scale:
+        rates = _flip_rates(found, scale, bits, len(columns))
+        if rates is not None:
+            return rates, None, (), ()
+    weights = found.values()
+    common = min((w & -w).bit_length() - 1 for w in weights)
+    rate = None if total == scale else sum_rates([total], bits)[0]
+    return None, rate, tuple(found), tuple([w >> common for w in weights])
+
+
+def _flip_rates(choices: dict, scale: int, bits: int, rank: int) -> list | None:
+    """`qubit_channel_rates` of choices whose probabilities are integers over `scale` = 2**bits."""
+    size = 1 << rank
+    probabilities = [0] * size
+    for response, p in choices.items():
+        probabilities[sum([1 << j for j, bit in enumerate(response) if bit])] = p
+    probabilities[0] = scale - sum(probabilities)
+    values = _walsh(probabilities)
+    if min(values) <= 0:
+        return None
+    sums = _walsh(sum_rates([scale - v for v in values], bits))
+    if max(sums[1:]) > size:
+        return None
+    return [0, *[0 if total >= -size else -total // size for total in sums[1:]]]
 
 
 def _table_sources(mechanism, generators: list, q: int, prime: bool) -> list:

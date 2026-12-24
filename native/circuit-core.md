@@ -5,11 +5,11 @@ The names are private. `native/src/circuit_core.hpp` has the class, `circuit_cor
 ## Which public calls use it
 
 - `read_circuit` reads a `.chp` file into an object. `from_stim` still fills the arrays of the store. The store of a circuit from a file keeps the text and the object, and it has no arrays yet. The first use of the instructions reads the text with the reader of the store, so messages and results stay the same. Text that the object can't hold goes to that reader at once.
-- `sample_detectors` for few shots runs on the object when `SDIM_FRAME_EVENTS=1` is set and the circuit has not been read further, or has loops and at least 16,384 rows. In other cases `FrameForward` reads the arrays, as it is as fast there. The store keeps an object made from its arrays until the circuit changes.
+- `sample_detectors` for few shots runs on the object when the samplers draw noise events (`EVENTS` in `sdim/_streams.py`) and the circuit has not been read further, or has loops and at least 16,384 rows. In other cases `FrameForward` reads the arrays, as it is as fast there. The store keeps an object made from its arrays until the circuit changes.
 - `simulate(1)` and `sample_measurements(1, method="tableau")` run `tableau_shot` in `sdim/_circuit_core.py` for a circuit with noise, with loops, or fresh from a file. The draws, the rows, the results, the tableau and both generators are those of the shot without the object. Circuits without noise or loops keep the shot that reads the arrays, and so does a `Program` with its own gates or its own start. At q = 2 and d = 21 a later call went from 199 to 3.0 ms, at q = 3 from 914 to 63 ms, and at d = 3 from 0.61 to 0.03 ms.
 - The reference shot of a `sample_detectors` call on the object is `PendingShot` in `sdim/_core_reference.py`. It runs when somebody asks for the results or the tableau.
 
-From a `.chp` file in a new process, at q = 2 on one core of a shared machine, in ms without the import of sdim. The circuit is a surface code memory with d rounds and noise after each step, and `SDIM_FRAME_EVENTS=1` is set. Medians of 7.
+From a `.chp` file in a new process, at q = 2 on one core of a shared machine, in ms without the import of sdim. The circuit is a surface code memory with d rounds and noise after each step, and the samplers draw noise events. Medians of 7.
 
 | d | step | store | object |
 |---|---|---|---|

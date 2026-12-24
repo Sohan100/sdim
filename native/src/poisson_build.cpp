@@ -6,6 +6,7 @@
 // bits. A floor comes from a lower bound of known error, and where that does not decide it, from a product.
 #include "numpy_out.hpp"
 #include "model_store.hpp"
+#include "poisson_rate.hpp"
 #include "poisson_rows.hpp"
 
 #include <nanobind/ndarray.h>
@@ -20,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <numeric>
 #include <memory>
 #include <new>
 #include <optional>
@@ -38,26 +40,12 @@ using namespace nb::literals;
 namespace sdim_native {
 namespace {
 
-enum { kKind, kEvery, kValues, kFirst, kBits, kCell, kCount, kThreshold, kRoom, kRank, kRow, kWidth, kEntry };
+enum { kKind, kEvery, kValues, kFirst, kMany, kCell, kCount, kThreshold, kRoom, kRank, kRow, kWidth, kEntry };
 enum : uint8_t { kFixed, kLine, kSpan, kOnce };
 constexpr int kGuideBits = 10, kMaskBits = 4, kFieldRows = 4;
 
 // --------------------------------------------------------------------------
 // Whole numbers of 64-bit limbs, the lowest first.
-
-inline void mul_wide(uint64_t a, uint64_t b, uint64_t& lo, uint64_t& hi) {
-#if defined(__GNUC__) && defined(__SIZEOF_INT128__)
-    const auto p = static_cast<unsigned __int128>(a) * b;
-    lo = static_cast<uint64_t>(p);
-    hi = static_cast<uint64_t>(p >> 64);
-#else
-    const uint64_t a0 = a & 0xFFFFFFFFu, a1 = a >> 32, b0 = b & 0xFFFFFFFFu, b1 = b >> 32;
-    const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0;
-    const uint64_t mid = (p00 >> 32) + (p01 & 0xFFFFFFFFu) + (p10 & 0xFFFFFFFFu);
-    lo = (mid << 32) | (p00 & 0xFFFFFFFFu);
-    hi = a1 * b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
-#endif
-}
 
 inline uint64_t mul_high(uint64_t a, uint64_t b) {
     uint64_t lo, hi;
@@ -222,34 +210,6 @@ Wide quotient(const Wide& n, const Wide& d) {
 // --------------------------------------------------------------------------
 // The rates of a probability, and the sources.
 
-struct Three {
-    uint64_t w[3];
-};
-
-inline Three plus(const Three& x, const Three& y) {
-    Three t;
-    t.w[0] = x.w[0] + y.w[0];
-    uint64_t carry = t.w[0] < y.w[0];
-    t.w[1] = x.w[1] + carry;
-    carry = t.w[1] < carry;
-    t.w[1] += y.w[1];
-    carry += t.w[1] < y.w[1];
-    t.w[2] = x.w[2] + y.w[2] + carry;
-    return t;
-}
-
-inline Three times(const Three& x, uint32_t n) {
-    Three t;
-    uint64_t high;
-    mul_wide(x.w[0], n, t.w[0], high);
-    uint64_t low = high;
-    mul_wide(x.w[1], n, t.w[1], high);
-    t.w[1] += low;
-    low = high + (t.w[1] < low);
-    t.w[2] = x.w[2] * n + low;
-    return t;
-}
-
 // The distinct probabilities of a model, in the order of their first mechanism.
 struct Probabilities {
     std::vector<double> value;
@@ -269,7 +229,7 @@ struct Probabilities {
             value.push_back(p);
             last_ = slot[at];
             if (2 * value.size() > slot.size()) {
-                slot.assign(2 * slot.size(), -1);
+                slot.assign(8 * slot.size(), -1);
                 for (size_t i = 0; i < value.size(); ++i) {
                     size_t to = hash(std::bit_cast<uint64_t>(value[i]));
                     while (slot[to] >= 0) {
@@ -282,6 +242,13 @@ struct Probabilities {
         }
         return last_ = slot[at];
     }
+
+    void clear() {
+        value.clear();
+        slot.assign(64, -1);
+        last_ = 0;
+    }
+    size_t bytes() const { return value.capacity() * sizeof(double) + slot.capacity() * sizeof(int32_t); }
 
 private:
     size_t hash(uint64_t bits) const { return (bits * 0x9E3779B97F4A7C15ull >> 32) & (slot.size() - 1); }
@@ -409,8 +376,14 @@ struct Small {
 
 #if defined(__SSE2__)
     // add() for the first n entries, up to kEntries, of arrays with room for kEntries. No branch depends on n.
-    void add_all(size_t n, const int64_t* to, const int64_t* v, int64_t last, int64_t width) {
-        const auto halves = [](const int64_t* at, __m128i& low, __m128i& high) {
+    template <class T>
+    void add_all(size_t n, const T* to, const T* v, int64_t last, int64_t width) {
+        const auto halves = [](const T* at, __m128i& low, __m128i& high) {
+            if constexpr (sizeof(T) == 4) {
+                low = _mm_loadu_si128(reinterpret_cast<const __m128i*>(at));
+                high = _mm_srai_epi32(low, 31);
+                return;
+            }
             const __m128 a = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(at)));
             const __m128 b = _mm_castsi128_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(at + 2)));
             low = _mm_castps_si128(_mm_shuffle_ps(a, b, 0x88));
@@ -533,6 +506,8 @@ struct Buffers {
     Grow<uint32_t> masks;
     Grow<uint64_t> terms;
     Grow<int32_t> row_end;
+    Probabilities probabilities;
+    std::vector<Three> rates;
 
     static Buffers& kept() {
         thread_local Buffers buffers;
@@ -540,20 +515,18 @@ struct Buffers {
     }
     size_t bytes() const {
         return sources.capacity() * sizeof(Source) + masks.room * sizeof(uint32_t) + terms.room * sizeof(uint64_t) +
-               row_end.room * sizeof(int32_t);
+               row_end.room * sizeof(int32_t) + probabilities.bytes() + rates.capacity() * sizeof(Three);
     }
     void clear() {
         sources.clear();
+        probabilities.clear();
+        rates.clear();
         masks.n = terms.n = row_end.n = 0;
     }
 };
 
 // The sources of a model. read() is false for a model that the Python builder takes.
 class Model {
-public:
-    Probabilities probabilities;
-
-private:
     // Taken from the thread, not shared: a call of Python in the middle can make another plan.
     Buffers buffers_ = std::exchange(Buffers::kept(), Buffers{});
 
@@ -563,7 +536,8 @@ public:
     // The rows of the listed sources, by target, as the entries of the plan at q > 2, and the targets at q = 2.
     Grow<uint64_t>& terms = buffers_.terms;
     Grow<int32_t>& row_end = buffers_.row_end;  // of each row of the listed sources, in `terms`
-    std::vector<Three> table_rates;
+    Probabilities& probabilities = buffers_.probabilities;
+    std::vector<Three>& table_rates = buffers_.rates;
 
     Model(const Model&) = delete;
     Model& operator=(const Model&) = delete;
@@ -588,8 +562,9 @@ public:
 
     // Mechanism i has the generators first[i] .. first[i + 1] - 1, and generator g the entries
     // offset[g] .. offset[g + 1] - 1.
-    bool read(size_t n, const double* probability, const int64_t* first, const int64_t* offset, const int64_t* target,
-              const int64_t* value, const int64_t* table, const std::vector<nb::object>& tables) {
+    template <class T>
+    bool read(size_t n, const double* probability, const T* first, const T* offset, const T* target, const T* value,
+              const int64_t* table, const std::vector<nb::object>& tables) {
         if (!start(n)) {
             return false;
         }
@@ -597,19 +572,19 @@ public:
             return read_bits(n, probability, first, offset, target, value);
         }
         const auto last = static_cast<int64_t>(q_ - 1);
-        [[maybe_unused]] const int64_t end = offset[first[n]];
+        [[maybe_unused]] const T end = offset[first[n]];
         for (size_t i = 0; i < n; ++i) {
             const auto r = static_cast<size_t>(first[i + 1] - first[i]);
             nb::handle of;
             if (table && table[i] >= 0) {
                 of = tables[static_cast<size_t>(table[i])];
             }
-            const int64_t* row = offset + first[i];
+            const T* row = offset + first[i];
             const auto entries = static_cast<size_t>(row[r] - row[0]);
             Small small;
             if (q_ != 2 && entries <= Residues::kEntries) {
 #if defined(__SSE2__)
-                const bool room = row[0] + static_cast<int64_t>(Residues::kEntries) <= end;
+                const bool room = end - row[0] >= static_cast<T>(Residues::kEntries);
                 if (room) {
                     small.add_all(entries, target + row[0], value + row[0], last, width_);
                 }
@@ -617,7 +592,7 @@ public:
                 constexpr bool room = false;
 #endif
                 for (size_t e = room ? entries : 0; e < entries; ++e) {
-                    const auto at = row[0] + static_cast<int64_t>(e);
+                    const auto at = static_cast<size_t>(row[0]) + e;
                     small.add(e, target[at], value[at], last, width_);
                 }
                 for (size_t g = 1; g <= r; ++g) {
@@ -699,6 +674,11 @@ public:
         return true;
     }
 
+    bool read(const ListCopy& c) {
+        return read(c.probability.size(), c.probability.data(), c.first.data(), c.offset.data(), c.target.data(),
+                    c.value.data(), nullptr, {});
+    }
+
 private:
     bool start(size_t n) {
         if (n > INT32_MAX) {
@@ -712,7 +692,8 @@ private:
         return true;
     }
 
-    bool add(double probability, size_t r, const int64_t* offset, const int64_t* target, const int64_t* value,
+    template <class T>
+    bool add(double probability, size_t r, const T* offset, const T* target, const T* value,
              nb::handle table, const Small& small) {
         if (terms.n > INT32_MAX - 24 || row_end.n > INT32_MAX - kFieldRows) {
             return false;
@@ -732,8 +713,8 @@ private:
     }
 
     // `read` at q = 2 for a model without tables.
-    bool read_bits(size_t n, const double* probability, const int64_t* first, const int64_t* offset,
-                   const int64_t* target, const int64_t* value) {
+    template <class T>
+    bool read_bits(size_t n, const double* probability, const T* first, const T* offset, const T* target, const T* value) {
         // One more than the entries, since the short way below writes a place that it may not keep.
         masks.need(static_cast<size_t>(offset[first[n]]) + 1);
         const auto width = static_cast<uint64_t>(width_);
@@ -748,13 +729,13 @@ private:
                 which = probabilities.index(p);
                 last = p;
             }
-            const int64_t* row = offset + first[i];
-            const int64_t r = first[i + 1] - first[i];
+            const T* row = offset + first[i];
+            const T r = first[i + 1] - first[i];
             if (r == 1 || r == 2) {
                 // One or two generators with one or two entries each, of different targets and odd coefficients.
-                const int64_t n1 = row[1] - row[0], n2 = r == 2 ? row[2] - row[1] : 1;
+                const T n1 = row[1] - row[0], n2 = r == 2 ? row[2] - row[1] : 1;
                 if (((n1 - 1) | (n2 - 1)) >> 1 == 0) {
-                    const int64_t *t1 = target + row[0], *v1 = value + row[0];
+                    const T *t1 = target + row[0], *v1 = value + row[0];
                     uint32_t* out = masks.p.get() + masks.n;
                     const auto a = static_cast<uint64_t>(t1[0]), b = static_cast<uint64_t>(t1[n1 - 1]);
                     bool good = a < width && b < width && (v1[0] & v1[n1 - 1] & 1) != 0 && (n1 == 1) == (a == b);
@@ -765,7 +746,7 @@ private:
                     if (r == 1) {
                         out[n1 - 1] = second;
                     } else if (good) {
-                        const int64_t *t2 = target + row[1], *v2 = value + row[1];
+                        const T *t2 = target + row[1], *v2 = value + row[1];
                         const auto c = static_cast<uint64_t>(t2[0]), d = static_cast<uint64_t>(t2[n2 - 1]);
                         good = c < width && d < width && (v2[0] & v2[n2 - 1] & 1) != 0 && (n2 == 1) == (c == d);
                         least = std::min(least, std::min(c, d));
@@ -792,7 +773,7 @@ private:
                     }
                 }
             }
-            if (!(r <= static_cast<int64_t>(kFieldRows)
+            if (!(r <= static_cast<T>(kFieldRows)
                       ? add_qubit(which, static_cast<size_t>(r), row, target, value)
                       : add(p, static_cast<size_t>(r), row, target, value, nb::handle(), Small()))) {
                 return false;
@@ -803,13 +784,14 @@ private:
 
     bool outside(int64_t target) const { return static_cast<uint64_t>(target) >= static_cast<uint64_t>(width_); }
 
-    bool add_qubit(int32_t which, size_t r, const int64_t* offset, const int64_t* target, const int64_t* value) {
+    template <class T>
+    bool add_qubit(int32_t which, size_t r, const T* offset, const T* target, const T* value) {
         const size_t begin = masks.n;
         const int32_t stamp = ++stamp_;
         int32_t least = INT32_MAX;
         uint32_t* out = masks.need(static_cast<size_t>(offset[r] - offset[0])) - masks.n;
         for (size_t g = 0; g < r; ++g) {
-            for (int64_t e = offset[g]; e < offset[g + 1]; ++e) {
+            for (T e = offset[g]; e < offset[g + 1]; ++e) {
                 if (outside(target[e])) {
                     return false;
                 }
@@ -868,7 +850,8 @@ private:
     }
 
     // Generators at q > 2 without a table.
-    bool add_shape(int32_t which, size_t r, const int64_t* offset, const int64_t* target, const int64_t* value,
+    template <class T>
+    bool add_shape(int32_t which, size_t r, const T* offset, const T* target, const T* value,
                    const Small& small) {
         constexpr size_t kEntries = Residues::kEntries;
         const auto general = [&] {
@@ -942,7 +925,8 @@ private:
 
     // Appends the rows of up to kFieldRows generators that need no elimination: the smallest target of each is in no
     // other. The rows only have to be scaled and sorted then. False, with nothing appended, for other generators.
-    bool add_reduced(int32_t which, size_t r, const int64_t* offset, const int64_t* target, const int64_t* value) {
+    template <class T>
+    bool add_reduced(int32_t which, size_t r, const T* offset, const T* target, const T* value) {
         const auto q = static_cast<int64_t>(q_);
         const auto most = static_cast<size_t>(offset[r] - offset[0]);
         if (r > kFieldRows || most > 24) {
@@ -952,7 +936,7 @@ private:
         size_t end[kFieldRows + 1] = {}, order[kFieldRows], rows = 0, n = 0;
         for (size_t g = 0; g < r; ++g) {
             const size_t begin = n;
-            for (int64_t e = offset[g]; e < offset[g + 1]; ++e) {
+            for (T e = offset[g]; e < offset[g + 1]; ++e) {
                 int64_t v = value[e];
                 if (outside(target[e])) {
                     return false;
@@ -1013,12 +997,13 @@ private:
 
     // Any mechanism. Without a table its rows are the reduced row echelon form of the generators at q > 2, and the
     // first independent ones at q = 2. With a table they are the reduced form at every q.
-    bool add_any(int32_t which, size_t r, const int64_t* offset, const int64_t* target, const int64_t* value,
+    template <class T>
+    bool add_any(int32_t which, size_t r, const T* offset, const T* target, const T* value,
                  nb::handle table) {
         const auto q = static_cast<int64_t>(q_);
         read_.clear();
         for (size_t g = 0; g < r; ++g) {
-            for (int64_t e = offset[g]; e < offset[g + 1]; ++e) {
+            for (T e = offset[g]; e < offset[g + 1]; ++e) {
                 if (outside(target[e])) {
                     return false;
                 }
@@ -1271,97 +1256,133 @@ private:
 };
 
 // --------------------------------------------------------------------------
-// Choice tables (sdim._poisson_tables.choice_table).
+// Blocks (sdim._poisson_build._cut_blocks).
 
-// Sets left[x] to the difference of the floors of 2**64 S / L for the partial sums S of k rates with the sum L.
-// Source x has the rate weights[rate(x)]. `share` and `seen` have room for each of the weights, and seen[r] is not
-// `stamp` before.
-template <class Rate>
-void choice_weights(int64_t k, const Three& sum, const std::vector<Three>& weights, Rate rate, uint64_t* left,
-                    std::vector<Pair>& share, std::vector<int64_t>& seen, int64_t stamp) {
-    Wide whole;
-    std::copy(sum.w, sum.w + 3, whole.w);
-    const int shift = 192 - whole.length();
-    const Wide scaled = whole.shifted(shift);
-    // inverse = floor(2**255 / (top + 1)) < 2**128 for the top 128 bits of `scaled`. The high half of its product with
-    // the top 128 bits of a scaled rate R is less than 4 below 2**63 * 2**64 R / L, and never above it.
-    Wide top;
-    top.w[0] = scaled.w[1];
-    top.w[1] = scaled.w[2];
-    top.add(Wide(1));
-    const Pair inverse = quotient(Wide(1).shifted(255), top).low();
-    constexpr uint64_t below = (uint64_t{1} << 63) - 1;
-    // Limbs 1 and 2 of R shifted left, for a shift of `limbs` limbs and `bits` bits.
-    const int limbs = shift / 64, bits = shift % 64;
-    const auto high = [&](const Three& rate) {
-        const uint64_t z[5] = {0, 0, rate.w[0], rate.w[1], rate.w[2]};
-        const uint64_t *at = z + 2 - limbs, a = at[0], b = at[1], c = at[2];
-        return Pair{c << bits | b >> 1 >> (63 - bits), b << bits | a >> 1 >> (63 - bits)};
-    };
-    uint64_t before = 0;
-    Pair total{0, 0};       // of the products, less than 4 (x + 1) below 2**63 * 2**64 S / L
-    Wide part;              // S of the first `summed` sources
-    int64_t summed = 0;
-    for (int64_t x = 0; x < k - 1; ++x) {
-        const auto r = static_cast<size_t>(rate(x));
-        if (seen[r] != stamp) {
-            seen[r] = stamp;
-            share[r] = mul_high(high(weights[r]), inverse);
-        }
-        total.lo += share[r].lo;
-        total.hi += share[r].hi + (total.lo < share[r].lo);
-        uint64_t reached = total.hi << 1 | total.lo >> 63;
-        if ((total.lo & below) > below - 4 * static_cast<uint64_t>(x + 1)) {
-            // The floor is this or one more, which is common: equal rates in a block of 2**k sources. It is below 2**64,
-            // since S < L.
-            for (; summed <= x; ++summed) {
-                Wide add;
-                const Three& of = weights[static_cast<size_t>(rate(summed))];
-                std::copy(of.w, of.w + 3, add.w);
-                part.add(add);
-            }
-            reached += reached != ~uint64_t{0} && !part.shifted(64).less(times(whole, reached + 1));
-        }
-        left[x] = reached - before;
-        before = reached;
-    }
-    left[k - 1] = 0 - before;   // 2**64 - before
+// The sources of a block with largest rates between two powers of 2.
+struct ClassShare {
+    size_t of;              // the class
+    int64_t many;
+    uint64_t cells;         // of the table of classes, 0 in a block of one class
+};
+
+struct Block {
+    size_t first;           // of its parts
+    Three mean;             // of its candidates in a shot
+    Wide cell;              // the rate of a cell of the table of classes
+};
+
+// Sources that agree in the keys and in e, with 2**(e - 1) < rate <= 2**e. Those with one event in every shot are one
+// class for each key, with e = 0, and each of them is a block of its own.
+struct RateClass {
+    size_t group;
+    int e;
+    int64_t many;
+    Three largest;
+    size_t rate = 0;        // the weight that is the largest
+};
+
+bool above(const Three& x, const Three& y) {
+    return x.w[2] != y.w[2] ? x.w[2] > y.w[2] : x.w[1] != y.w[1] ? x.w[1] > y.w[1] : x.w[0] > y.w[0];
 }
 
-// The alias table of k weights that sum to 2**64, in 2**bits cells of a threshold and an alias.
-void fill_choice(int64_t k, int bits, uint64_t* left, int32_t* small, int32_t* large, uint64_t* table) {
-    const int64_t cells = int64_t{1} << bits;
-    const uint64_t room = uint64_t{1} << (64 - bits);
-    if (left[k - 1] == 0 && std::all_of(left, left + k, [](uint64_t w) { return w == 0; })) {
-        // The last source has the whole weight 2**64, which does not fit.
-        for (int64_t x = 0; x < cells; ++x) {
-            table[2 * x] = 0;
-            table[2 * x + 1] = static_cast<uint64_t>(k - 1);
+Wide widened(const Three& x) {
+    Wide out;
+    std::copy(x.w, x.w + 3, out.w);
+    return out;
+}
+
+Three narrowed(const Wide& x) { return {{x.w[0], x.w[1], x.w[2]}}; }
+
+// The blocks of one group, whose classes order[from] .. order[to - 1] come from the largest rate down. Puts the classes
+// into the order of their blocks.
+void cut_group(const std::vector<RateClass>& classes, std::vector<size_t>& order, size_t from, size_t to,
+               const EventRules& rules, std::vector<Block>& blocks, std::vector<ClassShare>& parts) {
+    const Wide events = Wide(rules.limit).shifted(128);
+    std::vector<size_t> shared;
+    size_t next = from;
+    for (size_t i = from; i < to; ++i) {
+        const size_t c = order[i];
+        const RateClass& k = classes[c];
+        const Wide load = times(widened(k.largest), static_cast<uint64_t>(k.many));
+        if (k.many <= rules.block_sources && !events.less(load)) {
+            shared.push_back(c);
+            continue;
         }
-        return;
-    }
-    std::fill(left + k, left + cells, 0);
-    int64_t ns = 0, nl = 0;
-    for (int64_t x = 0; x < cells; ++x) {
-        table[2 * x] = 0;
-        table[2 * x + 1] = static_cast<uint64_t>(x);
-        const bool less = left[x] < room;
-        small[ns] = static_cast<int32_t>(x);
-        large[nl] = static_cast<int32_t>(x);
-        ns += less;
-        nl += !less;
-    }
-    while (ns > 0) {
-        const int32_t x = small[--ns];
-        const int32_t g = large[nl - 1];
-        table[2 * static_cast<size_t>(x)] = left[x];
-        table[2 * static_cast<size_t>(x) + 1] = static_cast<uint64_t>(g);
-        left[g] -= room - left[x];
-        if (left[g] < room) {
-            --nl;
-            small[ns++] = g;
+        order[next++] = c;
+        const Wide fit = quotient(events, widened(k.largest));
+        const int64_t fits = fit.length() > 40 ? rules.block_sources : static_cast<int64_t>(fit.w[0]);
+        const int64_t step = std::clamp<int64_t>(fits, 1, rules.block_sources);
+        for (int64_t at = 0; at < k.many; at += step) {
+            const int64_t many = std::min(step, k.many - at);
+            blocks.push_back({parts.size(), narrowed(times(widened(k.largest), static_cast<uint64_t>(many))), {}});
+            parts.push_back({c, many, 0});
         }
     }
+    std::copy(shared.begin(), shared.end(), order.begin() + static_cast<std::ptrdiff_t>(next));
+    for (size_t i = 0; i < shared.size();) {
+        const size_t first = parts.size();
+        Wide load;
+        int64_t many = 0;
+        for (; i < shared.size(); ++i) {
+            const RateClass& k = classes[shared[i]];
+            Wide more = times(widened(k.largest), static_cast<uint64_t>(k.many));
+            more.add(load);
+            if (many && (events.less(more) || many + k.many > rules.block_sources ||
+                         widened(k.largest).shifted(rules.rate_span).less(load))) {
+                break;
+            }
+            load = more;
+            many += k.many;
+            parts.push_back({shared[i], k.many, 0});
+        }
+        const uint64_t n = parts.size() - first;
+        if (n == 1) {
+            blocks.push_back({first, narrowed(load), {}});
+            continue;
+        }
+        Wide cell = quotient(load, Wide(static_cast<uint64_t>(rules.class_cells) * n));
+        if (cell.length() == 0) {
+            cell = Wide(1);
+        }
+        uint64_t all = 0;
+        for (size_t p = first; p < parts.size(); ++p) {
+            Wide up = cell;
+            up.subtract(Wide(1));
+            up.add(times(widened(classes[parts[p].of].largest), static_cast<uint64_t>(parts[p].many)));
+            all += parts[p].cells = quotient(up, cell).w[0];
+        }
+        blocks.push_back({first, narrowed(times(cell, all)), cell});
+    }
+}
+
+// floor(rate 2**(64 - bits)) for a rate below 2**bits.
+uint64_t first_word(const Three& rate, int bits) {
+    if (bits <= 64) {
+        return rate.w[0] << (64 - bits);
+    }
+    const int limb = (bits - 64) / 64, right = (bits - 64) % 64;
+    return rate.w[limb] >> right | (limb < 2 && right ? rate.w[limb + 1] << (64 - right) : 0);
+}
+
+// Whether first_word is surely the same for each of rate .. rate + margin - 1.
+bool same_word(const Three& rate, int bits, uint64_t margin) {
+    const int right = std::clamp(bits - 64, 0, 63);
+    const uint64_t cut = rate.w[0] & ((uint64_t{1} << right) - 1);
+    return margin <= uint64_t{1} << right && cut <= (uint64_t{1} << right) - margin;
+}
+
+// Whether r - 1 surely has one length for each r of rate .. rate + margin - 1. Then only its lowest limb depends on r.
+bool same_length(const Three& rate, uint64_t margin) {
+    return (rate.w[1] | rate.w[2]) != 0 && rate.w[0] != 0 && rate.w[0] <= ~uint64_t{0} - margin;
+}
+
+// The largest rest of a word with which a candidate stays, for a rate of a class whose largest rate has `bits` bits.
+uint64_t keep_bound(const Three& rate, int bits, uint64_t scale) {
+    const uint64_t r = first_word(rate, bits);
+    uint64_t lo, hi;
+    mul_wide(r, scale, lo, hi);
+    const uint64_t bound = hi >> 63 ? ~uint64_t{0} : hi << 1 | lo >> 63;
+    return bound ? bound - 1 : 0;
 }
 
 // --------------------------------------------------------------------------
@@ -1590,44 +1611,20 @@ bool can_plan(int64_t q, int64_t width) {
            width <= (q == 2 ? int64_t{1} << (32 - kMaskBits) : int64_t{INT32_MAX});
 }
 
-// The rates of a probability, which most models share with the models before them.
-struct KnownRate {
-    double p = -1.0;
-    int64_t q = 0;
-    bool always = false;
-    Three all{}, one_row{};
-
-    // `rates` as in poisson_plan. The reference holds until the next call.
-    static const KnownRate& of(double p, int64_t q, nb::handle rates) {
-        thread_local std::array<KnownRate, 256> kept;
-        const uint64_t bits = std::bit_cast<uint64_t>(p) ^ static_cast<uint64_t>(q);
-        KnownRate& at = kept[bits * 0x9E3779B97F4A7C15ull >> 56];
-        if (at.p != p || at.q != q) {
-            const nb::object made = rates(p, q);
-            KnownRate next{p, q, nb::cast<bool>(made[0]), {}, {}};
-            for (int j = 0; j < 3; ++j) {
-                next.all.w[j] = nb::cast<uint64_t>(made[1 + j]);
-                next.one_row.w[j] = nb::cast<uint64_t>(made[4 + j]);
-            }
-            at = next;
-        }
-        return at;
-    }
-};
-
-// The sources of a plan in the order of its blocks, and what it takes to write the choice table and the entries of one
-// block. A call that draws a few shots reads few blocks.
+// The sources of a plan in the order of its blocks, and what it takes to write the cells and the entries of one block.
+// A call that draws a few shots reads few blocks.
 class PlanParts : public LaterParts {
 public:
     Model model;
     std::vector<int32_t> order;         // the sources in the order of the plan
     std::vector<int64_t> first;         // of each block in `order`, then the number of sources
-    std::vector<Three> mean;            // of each block
+    std::vector<RateClass> classes;
+    std::vector<ClassShare> shares;     // of the classes in the blocks
+    std::vector<Block> cut;             // the blocks, then the end
     struct Start {
         int64_t entry, row;
     };
     std::vector<Start> starts;          // of each block in the entries and in the rows, then the end
-    size_t most = 2;                    // cells of a block
 
     PlanParts(int64_t q, int64_t width, nb::handle table_index, nb::handle table_parts)
         : model(static_cast<uint64_t>(q), width, table_index, table_parts), q_(q) {}
@@ -1641,26 +1638,50 @@ public:
         rows_ = q_ == 2 ? const_cast<int64_t*>(out.short_entries.data()) : out.entries.get();
     }
 
-    size_t blocks() const override { return mean.size(); }
+    size_t blocks() const override { return cut.empty() ? 0 : cut.size() - 1; }
     int64_t sources(size_t b) const override { return first[b + 1] - first[b]; }
     bool fixed(size_t b) const override { return q_ == 2 && (blocks_ + b * kBlockFields)[kWidth] != 0; }
 
     void write_cells(size_t b) override {
         const int64_t* f = blocks_ + b * kBlockFields;
-        if (!f[kEvery]) {
-            const int64_t k = sources(b);
-            const Source* all = model.sources.data();
-            const int32_t* of = order.data() + first[b];
-            if (!left_) {
-                stack_.reset(new int32_t[2 * most + 2]);
-                share_.resize(model.table_rates.size());
-                seen_.assign(model.table_rates.size(), -1);
-                left_.reset(new uint64_t[most]);    // the last one, so that a failed allocation is tried again
+        if (f[kCell] < 0) {
+            return;
+        }
+        uint64_t* to = cells_ + f[kCell];
+        const int64_t k = sources(b);
+        if (k & 1) {
+            to[k] = 0;
+        }
+        const Source* all = model.sources.data();
+        const int32_t* of = order.data() + first[b];
+        uint64_t* in_table = to + k + (k & 1);
+        size_t filled = 0;
+        int64_t i = 0;
+        for (size_t p = cut[b].first; p < cut[b + 1].first; ++p) {
+            const ClassShare& part = shares[p];
+            const Three& largest = classes[part.of].largest;
+            const int bits = widened(largest).length();
+            const Wide scale = part.cells ? quotient(Wide(static_cast<uint64_t>(part.many)).shifted(63 + bits),
+                                                     times(cut[b].cell, part.cells))
+                                          : quotient(Wide(1).shifted(63 + bits), widened(largest));
+            const uint64_t by = scale.length() > 64 ? ~uint64_t{0} : scale.w[0];
+            std::fill_n(in_table + filled, part.cells,
+                        static_cast<uint64_t>(part.many) << 32 | static_cast<uint64_t>(i));
+            filled += part.cells;
+            int32_t last = -1;
+            uint64_t bound = 0;
+            for (const int64_t end = i + part.many; i < end; ++i) {
+                const int32_t rate = all[of[i]].rate;
+                if (rate != last) {
+                    last = rate;
+                    const Three& r = model.table_rates[static_cast<size_t>(rate)];
+                    bound = !part.cells && !above(largest, r) ? ~uint64_t{0} : keep_bound(r, bits, by);
+                }
+                to[i] = bound;
             }
-            choice_weights(k, mean[b], model.table_rates, [&](int64_t x) { return all[of[x]].rate; }, left_.get(), share_,
-                           seen_, static_cast<int64_t>(b));
-            fill_choice(k, static_cast<int>(f[kBits]), left_.get(), stack_.get(), stack_.get() + most + 1,
-                        cells_ + 2 * f[kCell]);
+        }
+        if (filled & 1) {
+            in_table[filled] = 0;
         }
     }
 
@@ -1726,7 +1747,7 @@ private:
         const uint64_t* from = model.terms.p.get();
         const int32_t* row_end = model.row_end.p.get();
         int64_t at = starts[b].entry;
-        const int64_t stop = b + 1 < mean.size() ? starts[b + 1].entry : starts.back().entry;
+        const int64_t stop = starts[b + 1].entry;
         int64_t* end = rows_ + starts[b].row;
         *end++ = at;
         int64_t* const last = end + k * f[kRank];
@@ -1766,39 +1787,78 @@ private:
     uint64_t *cells_ = nullptr, *wide_entry_ = nullptr;
     uint32_t* entry_ = nullptr;
     int64_t* rows_ = nullptr;
-    // Kept from block to block.
-    std::unique_ptr<uint64_t[]> left_;
-    std::unique_ptr<int32_t[]> stack_;
-    std::vector<Pair> share_;
-    std::vector<int64_t> seen_;
 };
 
 // The plan of the model in `parts`, which was read, without the contents of its cells, entry and entries, which
 // parts.write_cells(b) and parts.write_entries(b) set for block b. False for a model that the Python builder takes.
 bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, EventArrays& out) {
     Model& model = parts.model;
-    const int64_t q = rules.q, width = rules.width, shots = rules.shots, block_sources = rules.block_sources,
-                  per_word = rules.per_word;
-    const uint64_t limit = rules.limit;
+    const int64_t q = rules.q, shots = rules.shots, per_word = rules.per_word;
     const nb::handle rates = rules.rates, slow_counts = rules.slow_counts;
     // The rates of the tables, then two for each probability.
     std::vector<Three>& weights = model.table_rates;
     const size_t tabled = weights.size();
     std::vector<uint8_t> always;
-    for (const double p : model.probabilities.value) {
-        const KnownRate& known = KnownRate::of(p, q, rates);
-        always.push_back(known.always);
-        weights.push_back(known.all);
-        weights.push_back(known.one_row);
+    const std::vector<double>& probabilities = model.probabilities.value;
+    weights.resize(tabled + 2 * probabilities.size());
+    // Most weights come from close_rate first and can be up to `margin` - 1 too small. The largest rate of a class and any
+    // weight for which the difference matters become exact below. No order depends on it, since the rates of two
+    // probabilities differ by more. The rates of tables have no such gap to the others.
+    std::vector<uint8_t> close(probabilities.size(), 0);
+    const uint64_t margin = kClose + rules.doubt;
+    const auto settle = [&](size_t i) {
+        const double p = probabilities[i];
+        Three* to = weights.data() + tabled + 2 * i;
+        close[i] = 0;
+        if (exact_rate(p, to[0], rules.doubt)) {
+            to[1] = without_zero(to[0], static_cast<uint64_t>(q));
+            return false;
+        }
+        const nb::object made = rates(p, q);
+        for (int j = 0; j < 6; ++j) {
+            to[j / 3].w[j % 3] = nb::cast<uint64_t>(made[j + 1]);
+        }
+        return nb::cast<bool>(made[0]);
+    };
+    for (size_t i = 0; i < probabilities.size(); ++i) {
+        Three rate;
+        if (tabled == 0 && rules.doubt < uint64_t{1} << 62 && close_rate(probabilities[i], rate)) {
+            Three* to = weights.data() + tabled + 2 * i;
+            to[0] = rate;
+            to[1] = without_zero(rate, static_cast<uint64_t>(q));
+            // Their classes have to be sure, so rate - 1 and rate + margin - 2 need as many bits.
+            close[i] = same_length(to[0], margin) && same_length(to[1], margin);
+        }
+        always.push_back(!close[i] && settle(i));
     }
+    // The exact weight r, for one that can be close.
+    const auto exact = [&](size_t r) -> const Three& {
+        if (r >= tabled && close[(r - tabled) / 2]) {
+            settle((r - tabled) / 2);
+        }
+        return weights[r];
+    };
 
     // The sources with a rate, their keys 1 to 4 as one number, and the order.
     std::vector<Source>& sources = model.sources;
     size_t n = 0;
     std::vector<int64_t> distinct;
-    std::vector<int32_t> key_of(sources.size());
-    std::array<int16_t, 2048> known;    // the place of a key in `distinct`, or -1
-    known.fill(-1);
+    std::vector<RateClass>& classes = parts.classes;
+    std::vector<int32_t> class_of(sources.size());
+    constexpr size_t kRates = 192;      // a rate is below 2**192
+    std::vector<int32_t> numbers;       // of the class with each e, or -1, kRates for each key
+    std::vector<uint8_t> e_of(weights.size());
+    for (size_t r = 0; r < weights.size(); ++r) {
+        if (weights[r].w[2] == 0 && weights[r].w[1] != 0 && weights[r].w[0] != 0) {
+            e_of[r] = static_cast<uint8_t>(64 + std::bit_width(weights[r].w[1]));
+            continue;
+        }
+        Wide less = widened(weights[r]);
+        if (less.length()) {
+            less.subtract(Wide(1));
+        }
+        e_of[r] = static_cast<uint8_t>(less.length());
+    }
     // What a source gets from its probability, at 2 * probability + (its rank is 1).
     struct Kind {
         int32_t rate;
@@ -1814,6 +1874,8 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
                     !every && (r.w[0] | r.w[1] | r.w[2]) == 0};
     }
     constexpr uint8_t kSizes[9] = {0, 1, 2, 4, 4, 6, 6, 8, 8};
+    std::array<int16_t, 2048> known;    // the place of a key in `distinct`, or -1
+    known.fill(-1);
     int32_t last_at = 0;
     for (Source& s : sources) {
         if (!s.tabled) {
@@ -1842,125 +1904,94 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
                     return false;
                 }
                 distinct.push_back(key);
+                numbers.resize(numbers.size() + kRates, -1);
             }
             if (code < known.size() && rank < 16) {
                 known[code] = static_cast<int16_t>(last_at);
             }
         }
-        key_of[n] = last_at;
+        const auto rate = static_cast<size_t>(s.every ? 0 : s.rate);
+        const int e = s.every ? 0 : e_of[rate];
+        int32_t& number = numbers[static_cast<size_t>(last_at) * kRates + static_cast<size_t>(e)];
+        if (number < 0) {
+            number = static_cast<int32_t>(classes.size());
+            classes.push_back({static_cast<size_t>(last_at), e, 0, {}});
+        }
+        RateClass& of = classes[static_cast<size_t>(number)];
+        ++of.many;
+        if (!s.every && above(weights[rate], of.largest)) {
+            of.largest = weights[rate];
+            of.rate = rate;
+        }
+        class_of[n] = number;
         if (&sources[n] != &s) {
             sources[n] = s;
         }
         ++n;
     }
     sources.resize(n);
-    const size_t n_keys = distinct.size();
-    std::vector<int32_t> place(n_keys);     // of a key in increasing order
-    std::vector<int64_t> sorted = distinct;
-    std::sort(sorted.begin(), sorted.end());
-    for (size_t k = 0; k < n_keys; ++k) {
-        place[k] = static_cast<int32_t>(std::lower_bound(sorted.begin(), sorted.end(), distinct[k]) - sorted.begin());
+    for (RateClass& c : classes) {
+        if (c.many && !(distinct[c.group] >> 50)) {
+            c.largest = exact(c.rate);
+        }
     }
+    // The classes in the order of their blocks, and the blocks.
+    std::vector<size_t> class_order(classes.size());
+    std::iota(class_order.begin(), class_order.end(), size_t{0});
+    std::sort(class_order.begin(), class_order.end(), [&](size_t a, size_t b) {
+        const RateClass &x = classes[a], &y = classes[b];
+        return x.group != y.group ? distinct[x.group] < distinct[y.group] : x.e > y.e;
+    });
+    std::vector<Block>& cut = parts.cut;
+    std::vector<ClassShare>& shares = parts.shares;
+    for (size_t from = 0, to; from < class_order.size(); from = to) {
+        const RateClass& k = classes[class_order[from]];
+        for (to = from + 1; to < class_order.size() && classes[class_order[to]].group == k.group; ++to) {
+        }
+        if (distinct[k.group] >> 50) {
+            for (int64_t i = 0; i < k.many; ++i) {      // one event in every shot
+                cut.push_back({shares.size(), {}, {}});
+                shares.push_back({class_order[from], 1, 0});
+            }
+        } else {
+            cut_group(classes, class_order, from, to, rules, cut, shares);
+        }
+    }
+    const size_t nb_ = cut.size();
+    cut.push_back({shares.size(), {}, {}});
+
+    // The sources of a class keep their order.
     std::vector<int32_t>& order = parts.order;
     order.resize(n);
-    const size_t slots = n_keys * static_cast<size_t>(width);
-    if (slots <= std::min(16 * n, static_cast<size_t>(INT32_MAX))) {
-        // One counting sort by the key and the target.
-        RawArray<int32_t> slot(n);
-        std::vector<int32_t> start(slots + 1, 0), base(n_keys);
-        for (size_t k = 0; k < n_keys; ++k) {
-            base[k] = place[k] * static_cast<int32_t>(width);
+    {
+        std::vector<int64_t> next(classes.size());
+        int64_t at = 0;
+        for (const size_t c : class_order) {
+            next[c] = at;
+            at += classes[c].many;
         }
         for (size_t s = 0; s < n; ++s) {
-            const int32_t at = base[static_cast<size_t>(key_of[s])] + sources[s].target;
-            slot[s] = at;
-            ++start[static_cast<size_t>(at) + 1];
+            order[static_cast<size_t>(next[static_cast<size_t>(class_of[s])]++)] = static_cast<int32_t>(s);
         }
-        for (size_t t = 0; t < slots; ++t) {
-            start[t + 1] += start[t];
-        }
-        for (size_t s = 0; s < n; ++s) {
-            order[static_cast<size_t>(start[static_cast<size_t>(slot[s])]++)] = static_cast<int32_t>(s);
-        }
-    } else {
-        for (size_t s = 0; s < n; ++s) {
-            order[s] = static_cast<int32_t>(s);
-        }
-        std::sort(order.begin(), order.end(), [&](int32_t a, int32_t b) {
-            const auto x = static_cast<size_t>(a), y = static_cast<size_t>(b);
-            return std::tuple(place[static_cast<size_t>(key_of[x])], sources[x].target, a) <
-                   std::tuple(place[static_cast<size_t>(key_of[y])], sources[y].target, b);
-        });
     }
 
     const auto source = [&](int64_t i) -> const Source& {
         return sources[static_cast<size_t>(order[static_cast<size_t>(i)])];
     };
-    const auto weight = [&](int64_t i) -> const Three& {
-        return weights[static_cast<size_t>(source(i).rate)];
-    };
 
-    // The blocks.
     std::vector<int64_t>& first = parts.first;
-    std::vector<Three>& mean = parts.mean;
-    const auto over = [&](const Three& t) {
-        return t.w[2] > limit || (t.w[2] == limit && (t.w[1] | t.w[0]) != 0);
-    };
-    // The sources of a key, begin .. end - 1, one after the other.
-    const auto split = [&](int64_t begin, int64_t end) {
-        Three sum{};
-        for (int64_t i = begin; i < end; ++i) {
-            const Three& add = weight(i);
-            Three t = plus(sum, add);
-            if (i == begin || source(i).every || over(t) || i - first.back() == block_sources) {
-                first.push_back(i);
-                mean.push_back(add);
-                t = add;
-            }
-            mean.back() = sum = t;
-        }
-    };
-    if (n_keys * weights.size() <= n) {
-        // A key whose sources fit in one block needs only the number of its sources with each rate.
-        std::vector<int32_t> number(n_keys * weights.size(), 0);
-        for (size_t s = 0; s < n; ++s) {
-            ++number[static_cast<size_t>(key_of[s]) * weights.size() + static_cast<size_t>(sources[s].rate)];
-        }
-        int64_t begin = 0;
-        for (size_t k = 0; k < n_keys; ++k) {
-            const auto key = static_cast<size_t>(std::find(distinct.begin(), distinct.end(), sorted[k]) - distinct.begin());
-            const int32_t* of = number.data() + key * weights.size();
-            Three sum{};
-            int64_t end = begin;
-            for (size_t r = 0; r < weights.size(); ++r) {
-                if (of[r]) {
-                    end += of[r];
-                    sum = plus(sum, times(weights[r], static_cast<uint32_t>(of[r])));
-                }
-            }
-            if (sorted[k] >> 50 != 0 || over(sum) || end - begin > block_sources) {
-                split(begin, end);
-            } else {
-                first.push_back(begin);
-                mean.push_back(sum);
-            }
-            begin = end;
-        }
-    } else {
-        for (int64_t begin = 0, end; begin < static_cast<int64_t>(n); begin = end) {
-            const int32_t key = key_of[static_cast<size_t>(order[static_cast<size_t>(begin)])];
-            for (end = begin + 1; end < static_cast<int64_t>(n) &&
-                                  key_of[static_cast<size_t>(order[static_cast<size_t>(end)])] == key; ++end) {
-            }
-            split(begin, end);
+    first.assign(nb_ + 1, 0);
+    for (size_t b = 0; b < nb_; ++b) {
+        first[b + 1] = first[b];
+        for (size_t p = cut[b].first; p < cut[b + 1].first; ++p) {
+            first[b + 1] += shares[p].many;
         }
     }
-    const size_t nb_ = first.size();
-    first.push_back(static_cast<int64_t>(n));
 
     std::vector<int64_t>& blocks = out.blocks;
     blocks.assign(nb_ * kBlockFields, 0);
-    int64_t cells = 0, most = 2;
+    int64_t cells = 0;
+    std::array<uint8_t, kRates + 1> lengths{};      // of the largest rates of the classes with cells, by e: 1 for e, 2 for e + 1
     for (size_t b = 0; b < nb_; ++b) {
         const Source& s = source(first[b]);
         const int64_t k = first[b + 1] - first[b];
@@ -1969,15 +2000,42 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
         f[kEvery] = s.every;
         f[kValues] = !s.listed ? 0 : s.kind == kSpan ? (s.rank + per_word - 1) / per_word : 1;
         f[kFirst] = first[b];
-        f[kBits] = s.every ? 0 : std::max<int64_t>(1, std::bit_width(static_cast<uint64_t>(k - 1)));
-        f[kCell] = cells;
+        f[kCell] = -1;
+        if (!s.every) {
+            uint64_t in_table = 0;
+            for (size_t p = cut[b].first; p < cut[b + 1].first; ++p) {
+                in_table += shares[p].cells;
+            }
+            f[kMany] = static_cast<int64_t>(static_cast<uint64_t>(k) | in_table << 32);
+            bool drops = in_table != 0;
+            const Three& largest = classes[shares[cut[b].first].of].largest;
+            int32_t last = -1;
+            for (int64_t i = first[b]; !drops && i < first[b + 1]; ++i) {
+                if (source(i).rate != last) {
+                    last = source(i).rate;
+                    drops = above(largest, weights[static_cast<size_t>(last)]);
+                }
+            }
+            if (drops) {
+                f[kCell] = cells;
+                cells += k + (k & 1) + static_cast<int64_t>(in_table + (in_table & 1));
+                for (size_t p = cut[b].first; p < cut[b + 1].first; ++p) {
+                    const RateClass& c = classes[shares[p].of];
+                    lengths[static_cast<size_t>(c.e)] |= widened(c.largest).length() == c.e ? 1 : 2;
+                }
+            }
+        }
         f[kRank] = s.rank;
         const int64_t size = s.entries <= 1 ? 1 : s.entries <= 8 ? s.entries + (s.entries & 1)
                                                                  : int64_t{1} << std::bit_width(static_cast<uint32_t>(s.entries - 1));
         f[kWidth] = q == 2 ? (s.listed ? 0 : size) : size <= 8 && s.rank == 1 ? size : 0;
-        if (!s.every) {
-            cells += int64_t{1} << f[kBits];
-            most = std::max(most, int64_t{1} << f[kBits]);
+    }
+    // The cells can be written on a thread without the GIL, which `rates` needs. So the rates that they read are exact now,
+    // where it matters.
+    for (size_t r = tabled; r < weights.size(); ++r) {
+        const uint8_t of = close[(r - tabled) / 2] ? lengths[e_of[r]] : uint8_t{0};
+        if (((of & 1) && !same_word(weights[r], e_of[r], margin)) || ((of & 2) && !same_word(weights[r], e_of[r] + 1, margin))) {
+            settle((r - tabled) / 2);
         }
     }
 
@@ -2012,8 +2070,7 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
         }
     }
     parts.starts[nb_] = {at, row};
-    parts.most = static_cast<size_t>(most);
-    out.cells = std::unique_ptr<uint64_t[]>(new uint64_t[static_cast<size_t>(std::max<int64_t>(1, 2 * cells))]);
+    out.cells = std::unique_ptr<uint64_t[]>(new uint64_t[static_cast<size_t>(std::max<int64_t>(1, cells))]);
     out.n_entry = static_cast<size_t>(at);
     out.n_entries = static_cast<size_t>(row) + 1;
     if (q == 2) {
@@ -2024,13 +2081,15 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
         out.entries = std::unique_ptr<int64_t[]>(new int64_t[out.n_entries]);
         out.entries[0] = 0;
     }
-    if (with_counts) {
-        make_counts(blocks.data(), nb_, mean.empty() ? nullptr : mean[0].w, shots, slow_counts, out.counts, out.guide);
-    }
+
     RawArray<uint64_t> mean_words(3 * nb_);
     for (size_t b = 0; b < nb_; ++b) {
-        std::copy(mean[b].w, mean[b].w + 3, mean_words.data.get() + 3 * b);
+        std::copy(cut[b].mean.w, cut[b].mean.w + 3, mean_words.data.get() + 3 * b);
     }
+    if (with_counts) {
+        make_counts(blocks.data(), nb_, mean_words.data.get(), shots, slow_counts, out.counts, out.guide);
+    }
+
     out.mean = std::move(mean_words.data);
     std::vector<int64_t>& choice = out.choice;    // of each source, if there are any
     if (std::any_of(sources.begin(), sources.end(), [](const Source& s) { return s.set >= 0; })) {
@@ -2039,7 +2098,7 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
             choice[i] = source(static_cast<int64_t>(i)).set;
         }
     }
-    out.n_cells = static_cast<size_t>(cells);
+    out.n_cells = static_cast<size_t>(cells / 2);
     parts.point(out);
     return true;
 }
@@ -2051,16 +2110,17 @@ RawArray<T> raw(std::unique_ptr<T[]>&& data) {
     return out;
 }
 
-// The arrays blocks, cells, counts, guide, entries, entry, choice and mean of build_plan, without the cells of the sets, or None for a model that the Python
-// builder takes. `mechanisms` is the list of a model, or its flat arrays as a tuple: the probability of each mechanism,
+// The arrays blocks, cells, counts, guide, entries, entry, choice and mean of build_plan, without the cells of the sets,
+// or None for a model that the Python builder takes. `mechanisms` is the list of a model, or its flat arrays as a tuple: the probability of each mechanism,
 // its first generator, the first entry of each generator, both with the end of the last one, the target and the
 // coefficient, any integer, of each entry, then the table of each mechanism, negative for none, or None for a model
-// without tables, and the list of tables. rates(p) gives (one event in every shot, three limbs of the rate, three of the share of a source of
-// one row), and slow_counts(low, middle, high) the first count and the thresholds of a mean in limbs.
+// without tables, and the list of tables. rates(p) gives (one event in every shot,
+// three limbs of the rate, three of the share of a source of one row), and slow_counts(low, middle, high) the first count and the thresholds of a mean in limbs.
 nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_t q, int64_t width, int64_t shots,
-                        int64_t block_sources, uint64_t limit, int64_t per_word, nb::handle rates,
+                        int64_t block_sources, uint64_t limit, int rate_span, int64_t class_cells, int64_t per_word,
+                        nb::handle rates,
                         nb::handle slow_counts, nb::handle table_index, nb::handle table_parts,
-                        bool with_counts) {
+                        bool with_counts, uint64_t doubt) {
     if (!PyType_Check(mechanism_type.ptr()) || !can_plan(q, width) || !names.ok()) {
         return nb::none();
     }
@@ -2093,7 +2153,8 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
         return nb::none();
     }
     EventArrays a;
-    if (!plan_arrays(parts, {q, width, shots, block_sources, limit, per_word, rates, slow_counts}, with_counts, a)) {
+    if (!plan_arrays(parts, {q, width, shots, block_sources, limit, rate_span, class_cells, per_word, rates,
+                             slow_counts, doubt}, with_counts, a)) {
         return nb::none();
     }
     for (size_t b = 0; b < parts.blocks(); ++b) {
@@ -2118,6 +2179,104 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
 
 }  // namespace
 
+namespace {
+
+// Copies a list first and builds the sources from the copy later: the pass over many small objects alone takes less time
+// than one that does both, since the processor waits for several of them at once.
+bool copy_list(PyObject* list, PyTypeObject* type, int64_t width, ListCopy& copy) {
+    const getattrofunc get = type->tp_getattro;
+    const auto n = static_cast<size_t>(PyList_GET_SIZE(list));
+    if (get == nullptr) {
+        return false;
+    }
+    copy.clear();
+    copy.probability.reserve(n);
+    copy.first.reserve(n + 1);
+    size_t entries = 0;     // copy.target and copy.value are longer, so that an entry needs no check for room
+    copy.target.resize(copy.target.capacity());
+    copy.value.resize(copy.target.size());
+    const int64_t limit = std::min<int64_t>(width, INT32_MAX);
+    int32_t other = 0;
+    for (size_t i = 0; i < n; ++i) {
+        // Reading a field can run Python code that changes the list, so it is read again for each mechanism.
+        if (static_cast<size_t>(PyList_GET_SIZE(list)) != n) {
+            return false;
+        }
+        const nb::object mechanism = nb::borrow(PyList_GET_ITEM(list, static_cast<Py_ssize_t>(i)));
+        if (Py_TYPE(mechanism.ptr()) != type) {
+            return false;
+        }
+        const nb::object p = nb::steal(get(mechanism.ptr(), names.probability));
+        const nb::object table = nb::steal(get(mechanism.ptr(), names.table));
+        const nb::object generators = nb::steal(get(mechanism.ptr(), names.generators));
+        if (!p.is_valid() || !table.is_valid() || !generators.is_valid()) {
+            PyErr_Clear();
+            return false;
+        }
+        if (!table.is_none() || !PyFloat_CheckExact(p.ptr()) || !PyList_CheckExact(generators.ptr())) {
+            return false;
+        }
+        const double x = PyFloat_AS_DOUBLE(p.ptr());
+        if (!(x >= 0.0 && x <= 1.0)) {
+            return false;
+        }
+        copy.probability.push_back(x);
+        const Py_ssize_t rank = PyList_GET_SIZE(generators.ptr());
+        if (copy.offset.size() + static_cast<size_t>(rank) > INT32_MAX) {
+            return false;
+        }
+        for (Py_ssize_t g = 0; g < rank; ++g) {
+            PyObject* generator = PyList_GET_ITEM(generators.ptr(), g);
+            if (!PyDict_CheckExact(generator)) {
+                return false;
+            }
+            const size_t end = entries + static_cast<size_t>(PyDict_GET_SIZE(generator));
+            if (end > copy.target.size()) {
+                if (end > INT32_MAX) {
+                    return false;
+                }
+                copy.target.resize(std::max(2 * end, 6 * n));
+                copy.value.resize(copy.target.size());
+            }
+            // Nothing here runs Python code, so the dict stays as it is.
+            Py_ssize_t at = 0;
+            PyObject *key, *item;
+            for (; entries < end; ++entries) {
+                int64_t t, v;       // no shortcut for a v of 1, which no processor could foresee at odd q
+                if (!PyDict_Next(generator, &at, &key, &item) || !exact_int(key, t) || t < 0 || t >= limit ||
+                    !exact_int(item, v) || v != static_cast<int32_t>(v)) {
+                    return false;
+                }
+                copy.target[entries] = static_cast<int32_t>(t);
+                copy.value[entries] = static_cast<int32_t>(v);
+                other |= static_cast<int32_t>(v) ^ 1;
+            }
+            copy.offset.push_back(static_cast<int32_t>(end));
+        }
+        copy.first.push_back(static_cast<int32_t>(copy.offset.size() - 1));
+    }
+    copy.target.resize(entries);
+    copy.value.resize(entries);
+    copy.ones = other == 0;
+    return true;
+}
+
+}  // namespace
+
+bool plan_of_list(nb::handle mechanisms, nb::handle type, const EventRules& rules, EventArrays& out, ListCopy& copy) {
+    if (!PyList_CheckExact(mechanisms.ptr()) || PyList_GET_SIZE(mechanisms.ptr()) == 0 || !PyType_Check(type.ptr()) ||
+        !can_plan(rules.q, rules.width) || !names.ok()) {
+        return false;
+    }
+    auto parts = std::make_unique<PlanParts>(rules.q, rules.width, nb::handle(), nb::handle());
+    if (!copy_list(mechanisms.ptr(), reinterpret_cast<PyTypeObject*>(type.ptr()), rules.width, copy) ||
+        !parts->model.read(copy) || !plan_arrays(*parts, rules, false, out)) {
+        return false;
+    }
+    out.later = std::move(parts);
+    return true;
+}
+
 bool plan_of_columns(const ModelColumnsView& m, const EventRules& rules, EventArrays& out) {
     if (!can_plan(rules.q, rules.width)) {
         return false;
@@ -2133,8 +2292,8 @@ bool plan_of_columns(const ModelColumnsView& m, const EventRules& rules, EventAr
 
 void bind_poisson_build(nb::module_& m) {
     m.def("poisson_plan", &poisson_plan, "mechanisms"_a, "mechanism_type"_a, "q"_a, "width"_a, "shots"_a,
-          "block_sources"_a, "limit"_a, "per_word"_a, "rates"_a, "slow_counts"_a, "table_index"_a, "table_parts"_a,
-          "with_counts"_a);
+          "block_sources"_a, "limit"_a, "rate_span"_a, "class_cells"_a, "per_word"_a, "rates"_a, "slow_counts"_a, "table_index"_a, "table_parts"_a,
+          "with_counts"_a, "doubt"_a = 0);
 }
 
 }  // namespace sdim_native

@@ -22,7 +22,7 @@ from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.program import Program
 from sdim.tableau.tableau_optimized import JIT_ENABLED
-from tests._streams import DEM_CHAIN, dem_chain_only, dem_default_only
+from tests._streams import DEM_CHAIN, dem_chain_only, dem_default_only, own_streams
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _SDIM_DIR = os.path.dirname(os.path.abspath(sdim.__file__))
@@ -239,6 +239,7 @@ def test_skips_do_not_depend_on_the_jit_or_the_platform_log(tmp_path):
     # The checkout goes last on the path, for tests/_streams.py, so that an installed sdim is the one tested.
     script = ("import json, sys\n"
               f"sys.path.append({os.path.dirname(_TESTS_DIR)!r})\n"
+              f"{own_streams()}"
               "import test_geometric_skip as t\n"
               f"assert t._SDIM_DIR == {_SDIM_DIR!r}, t._SDIM_DIR\n"
               "plain = t._seeded_draws()\n"

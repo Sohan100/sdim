@@ -716,10 +716,10 @@ def held_core(circuit):
             return found
 
 
-def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool):
+def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, reference_seed):
     """
     (detectors, observables, pending reference) of sdim._frame_forward.few_detectors from the object of the circuit, after a draw
-    from NumPy's and from Python's generator. None, with nothing drawn, for a circuit that the object or its frames can't take.
+    from NumPy's generator and the call reference_seed() for the seed of the reference shot. None, with nothing drawn, for a circuit that the object or its frames can't take.
     """
     held = held_core(circuit)
     if held is None:
@@ -741,7 +741,7 @@ def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool):
     rows = frame_shots(core, shots, _draw_seed(), dtype, objects, True)
     if bit_packed:
         rows = tuple(np.packbits(part, axis=1, bitorder="little") for part in rows)
-    return *rows, PendingShot(core, random.getrandbits(64))
+    return *rows, PendingShot(core, reference_seed())
 
 
 def held_of(circuit):

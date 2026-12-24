@@ -11,7 +11,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _circuit_pickle, _observable_sums, magic
+from sdim import Circuit, Program, _circuit_pickle, _observable_sums, magic, _streams
 from sdim import circuit as _circuit
 from sdim.dem import DetectorErrorModel
 from sdim.magic import scale_noise
@@ -185,7 +185,7 @@ def test_a_program_that_was_merged_draws_on_as_before():
 
 
 @pytest.mark.parametrize("q", QS)
-@pytest.mark.parametrize("stream", [None, "SDIM_FRAME_EVENTS", "SDIM_FRAME_CHAIN", "SDIM_RECORD_FILLS", "SDIM_DEM_EVENTS"])
+@pytest.mark.parametrize("stream", [None, "events", "chain"])
 @pytest.mark.parametrize("method", ["frame", "dem"])
 def test_every_way_of_sampling_adds_the_lines_up(stream, method, q, monkeypatch):
     """Flat joins, loops and lists, at the first call and later ones, for few and many shots."""
@@ -581,7 +581,7 @@ def test_a_pickle_with_an_index_at_another_gate_or_below_0_is_refused(row, numbe
 @pytest.mark.parametrize("shots", (1, 3, 200))
 def test_a_program_sees_each_further_round_of_its_circuit(shots, events, monkeypatch):
     """+= raises the count of a loop that is there already, which changes no other row."""
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    monkeypatch.setattr(_streams, "EVENTS", events == "1")
     text = "R 0\nX_ERROR(1) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
     whole, one = from_stim(text), from_stim(text)
     program = Program(whole)

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -26,6 +27,8 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 // Under AddressSanitizer a buffer in the pool is poisoned, and so are the bytes of a buffer past
@@ -56,7 +59,11 @@ namespace {
 // ---------------------------------------------------------------------------------------------
 // Memory from the operating system: whole pages, zero-filled, the first touch of each faulting it in.
 
+// For tests: how many of the next calls of map_fresh find no memory.
+std::atomic<int> failing{0};
+
 void* map_fresh(size_t bytes) {
+    if (failing.load(std::memory_order_relaxed) > 0 && failing.fetch_sub(1) > 0) return nullptr;
 #if defined(_WIN32)
     return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
@@ -79,6 +86,81 @@ void unmap(void* p, size_t bytes) {
 #else
     munmap(p, bytes);
 #endif
+}
+
+// Lets the system take the pages of a kept buffer whenever it needs memory. Until then they stay in place, and the next
+// write to a page keeps it. Whether the system can do that.
+bool offer_pages(void* p, size_t bytes) {
+#if defined(__linux__) && defined(MADV_FREE)
+    return madvise(p, bytes, MADV_FREE) == 0;
+#else
+    (void)p, (void)bytes;
+    return false;
+#endif
+}
+
+#if defined(__linux__)
+// The smallest limit in the files `name` of the memory group `path` under `root` and of the groups above it, at most
+// `most`. A file that says "max" or cannot be read sets no limit.
+size_t group_limit(const std::string& root, std::string path, const char* name, size_t most) {
+    for (;;) {
+        while (!path.empty() && path.back() == '/') path.pop_back();
+        std::ifstream file(root + path + "/" + name);
+        unsigned long long limit = 0;
+        if (file >> limit) most = std::min<unsigned long long>(most, limit);
+        if (path.empty()) return most;
+        const size_t cut = path.rfind('/');
+        path.resize(cut == std::string::npos ? 0 : cut);
+    }
+}
+
+// The memory that this process may use: that of the machine, or less under a limit on its control group (version 1 or 2).
+// 0 if nothing tells.
+size_t usable_memory() {
+    const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
+    if (pages <= 0 || page <= 0) return 0;
+    size_t most = static_cast<size_t>(pages) * static_cast<size_t>(page);
+    std::ifstream groups("/proc/self/cgroup");      // lines of number:controllers:path
+    for (std::string line; std::getline(groups, line);) {
+        const size_t a = line.find(':'), b = a == std::string::npos ? a : line.find(':', a + 1);
+        if (b == std::string::npos) continue;
+        const std::string kinds = "," + line.substr(a + 1, b - a - 1) + ",", path = line.substr(b + 1);
+        if (kinds == ",,") most = group_limit("/sys/fs/cgroup", path, "memory.max", most);
+        if (kinds.find(",memory,") != std::string::npos) {
+            most = group_limit("/sys/fs/cgroup/memory", path, "memory.limit_in_bytes", most);
+        }
+    }
+    return most;
+}
+#endif
+
+// The largest buffer above kCapBytes that stays with its pages on offer: kSpareBytes, but at most a quarter of the
+// memory that the process may use. Read once.
+size_t spare_most() {
+#if defined(__linux__) && defined(MADV_FREE)
+    static const size_t most = [] {
+        try {
+            return std::min(kSpareBytes, usable_memory() / 4);
+        } catch (...) {
+            return size_t{0};
+        }
+    }();
+    return most;
+#else
+    return 0;
+#endif
+}
+
+// A quarter of the limit on the address space of this process (ulimit -v), or SIZE_MAX without one. A kept buffer counts
+// there even after the system has taken its pages. Read each time, since a process can set the limit itself.
+size_t address_share() {
+#if defined(__linux__)
+    rlimit limit{};
+    if (getrlimit(RLIMIT_AS, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY) {
+        return static_cast<size_t>(std::min<unsigned long long>(limit.rlim_cur / 4, SIZE_MAX));
+    }
+#endif
+    return SIZE_MAX;
 }
 
 // The size class of a buffer of `bytes` bytes: the bytes rounded up to a multiple of 64 KiB (the
@@ -120,6 +202,10 @@ struct State {
     size_t retained = 0;         // bytes of `entries`
     uint64_t clock = 0;
     std::vector<Entry> entries;  // at most one per size class
+    Entry spare{};               // the last released buffer above kCapBytes, whose pages are on offer. Not in `retained`
+    size_t spare_most = output_pool::spare_most();   // its largest size
+    bool spare_set = false;      // a test has set spare_most, so the limit on the address space does not count
+    bool refused = false;        // the system had no memory once, so no buffer is kept as `spare` any more
     uint64_t hits = 0, misses = 0, kept = 0, replaced = 0, evicted = 0, dropped = 0;
     // For tests: a byte that fills every buffer handed out for output_empty, -1 for none.
     std::atomic<int> poison{-1};
@@ -158,6 +244,13 @@ int current_mode() {
 }
 
 void note_growth(size_t cls);
+bool release_all();
+
+// Whether a released buffer of this class becomes the spare one. Call with the lock held.
+bool spare_locked(State& s, size_t cls) {
+    return mode_locked(s) == kOn && s.cap >= kCapBytes && cls > s.cap && cls <= s.spare_most && !s.refused &&
+           (s.spare_set || cls <= address_share());
+}
 
 // A buffer of at least `bytes` bytes, whose size class goes to *cls: the pool's buffer of that
 // class when it has one (*reused true), else fresh pages.  Null when the system has no memory.
@@ -179,6 +272,10 @@ void* take(size_t bytes, size_t& cls, bool& reused) {
                 s.retained -= cls;
                 break;
             }
+            if (p == nullptr && s.spare.ptr != nullptr && s.spare.bytes == cls) {
+                p = s.spare.ptr;
+                s.spare = Entry{};
+            }
             growing = p == nullptr && cls > s.high_water && cls <= s.cap;
         }
         if (p != nullptr) ++s.hits;
@@ -188,6 +285,7 @@ void* take(size_t bytes, size_t& cls, bool& reused) {
         reused = true;
     } else {
         p = map_fresh(cls);
+        if (p == nullptr && release_all()) p = map_fresh(cls);
         if (p == nullptr) return nullptr;
         if (growing) note_growth(cls);
     }
@@ -243,6 +341,26 @@ void give(void* p, size_t cls) noexcept {
     SDIM_POISON(p, cls);
     std::vector<Entry> victims;
     bool kept = false;
+    if (cls > kCapBytes) {
+        Entry old{};
+        bool spare = false;
+        {
+            std::lock_guard<std::mutex> lock(*s.mu);
+            spare = spare_locked(s, cls);
+        }
+        // Without the lock, since it goes over all pages.
+        spare = spare && offer_pages(p, cls);
+        if (spare) {
+            std::lock_guard<std::mutex> lock(*s.mu);
+            if ((spare = spare_locked(s, cls))) {
+                old = s.spare;
+                s.spare = Entry{cls, p, 0};
+                ++s.kept;
+            }
+        }
+        if (old.ptr != nullptr) unmap(old.ptr, old.bytes);
+        if (spare) return;
+    }
     try {
         victims.reserve(4);
         std::lock_guard<std::mutex> lock(*s.mu);
@@ -281,8 +399,31 @@ void trim(size_t limit) {
     {
         std::lock_guard<std::mutex> lock(*s.mu);
         evict_locked(s, limit, victims);
+        if (s.spare.ptr != nullptr && !spare_locked(s, s.spare.bytes)) {
+            victims.push_back(s.spare);
+            s.spare = Entry{};
+        }
     }
     for (const auto& v : victims) unmap(v.ptr, v.bytes);
+}
+
+// Gives all kept buffers back to the system, after an allocation failed, and keeps no large one from then on. Whether
+// there was a buffer. Call without the lock.
+bool release_all() {
+    State& s = state();
+    std::vector<Entry> entries;
+    Entry spare{};
+    {
+        std::lock_guard<std::mutex> lock(*s.mu);
+        entries.swap(s.entries);
+        std::swap(spare, s.spare);
+        s.refused = true;
+        s.retained = 0;
+        s.evicted += entries.size();
+    }
+    for (const auto& e : entries) unmap(e.ptr, e.bytes);
+    if (spare.ptr != nullptr) unmap(spare.ptr, spare.bytes);
+    return !entries.empty() || spare.ptr != nullptr;
 }
 
 // In the child of a fork: the kept buffers are the parent's pages, shared copy-on-write, so the
@@ -292,6 +433,8 @@ void after_fork() {
     s.mu = new std::mutex;
     for (const auto& e : s.entries) unmap(e.ptr, e.bytes);
     s.entries.clear();
+    if (s.spare.ptr != nullptr) unmap(s.spare.ptr, s.spare.bytes);
+    s.spare = Entry{};
     s.retained = 0;
     s.high_water = 0;
 }
@@ -525,6 +668,10 @@ PyObject* numpy_alloc(Api& np, PyObject* dtype, int nd, const Py_ssize_t* dims, 
     }
     PyObject* args[2] = {shape, dtype};
     PyObject* array = PyObject_Vectorcall(zeroed ? np.zeros_fn : np.empty_fn, args, 2, nullptr);
+    if (array == nullptr && PyErr_ExceptionMatches(PyExc_MemoryError) && release_all()) {
+        PyErr_Clear();
+        array = PyObject_Vectorcall(zeroed ? np.zeros_fn : np.empty_fn, args, 2, nullptr);
+    }
     Py_DECREF(shape);
     return array;
 }
@@ -574,8 +721,9 @@ bool read_shape(PyObject* shape, Py_ssize_t* dims, int& nd) {
     return true;
 }
 
-PyObject* new_array_from(PyObject* shape, PyObject* dtype, bool zeroed, bool* warm) {
+PyObject* new_array_from(PyObject* shape, PyObject* dtype, bool zeroed, bool* warm, bool* zeros = nullptr) {
     if (warm != nullptr) *warm = false;
+    if (zeros != nullptr) *zeros = false;
     Api* current = api();
     if (!current) return nullptr;
     Api& np = *current;
@@ -597,15 +745,16 @@ PyObject* new_array_from(PyObject* shape, PyObject* dtype, bool zeroed, bool* wa
         descr = PyObject_CallOneArg(np.dtype_fn, dtype);
         if (descr == nullptr) return nullptr;
     }
-    PyObject* array = new_array(descr, nd, dims, zeroed, warm);
+    PyObject* array = new_array(descr, nd, dims, zeroed, warm, zeros);
     Py_DECREF(descr);
     return array;
 }
 
 }  // namespace
 
-PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed, bool* warm) {
+PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed, bool* warm, bool* zeros) {
     if (warm != nullptr) *warm = false;
+    if (zeros != nullptr) *zeros = zeroed;
     Api* current = api();
     if (!current) return nullptr;
     Api& np = *current;
@@ -641,11 +790,13 @@ PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed
     void* p = take(bytes, cls, reused);
     // No memory from the system: NumPy tries, and raises its own MemoryError if it fails too.
     if (p == nullptr) return numpy_alloc(np, dtype, nd, dims, zeroed);
+    bool filled = false;
     if (zeroed && reused) {
         std::memset(p, 0, bytes);
     } else if (!zeroed) {
         const int poison = state().poison.load(std::memory_order_relaxed);
-        if (poison >= 0) std::memset(p, poison, bytes);
+        filled = poison >= 0;
+        if (filled) std::memset(p, poison, bytes);
     }
     PyObject* owner = PyCapsule_New(p, kCapsuleName, release_capsule);
     if (owner == nullptr) {
@@ -668,6 +819,7 @@ PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed
         return nullptr;
     }
     if (warm != nullptr) *warm = reused;
+    if (zeros != nullptr) *zeros = zeroed || (!reused && !filled);
     return array;
 }
 
@@ -688,19 +840,28 @@ void bind_output_pool_impl(nb::module_& m) {
     }, "shape"_a, "dtype"_a, "zeroed"_a,
        "output_array, and whether every page of its buffer was touched before (a buffer from the pool).");
 
+    m.def("output_array_pages", [](nb::handle shape, nb::handle dtype) {
+        bool warm = false, zeros = false;
+        PyObject* array = new_array_from(shape.ptr(), dtype.ptr(), false, &warm, &zeros);
+        if (array == nullptr) throw nb::python_error();
+        return nb::make_tuple(nb::steal(array), warm, zeros);
+    }, "shape"_a, "dtype"_a, "output_array_warm without zeroed, and whether every byte of the buffer is zero.");
+
     // These two copy the state under the lock and make Python objects only after it is released:
     // making one can run the garbage collector, which can free a pooled array, whose capsule then
     // takes the lock in give().
     m.def("_output_pool_stats", [] {
         State& s = state();
         int mode = 0;
-        size_t cap = 0, retained = 0, buffers = 0;
+        size_t cap = 0, retained = 0, buffers = 0, spare = 0, spare_most = 0;
         uint64_t counts[6] = {};
         {
             std::lock_guard<std::mutex> lock(*s.mu);
             mode = mode_locked(s);
             cap = s.cap;
             retained = s.retained;
+            spare = s.spare.bytes;
+            spare_most = s.spare_most;
             buffers = s.entries.size();
             const uint64_t now[6] = {s.hits, s.misses, s.kept, s.replaced, s.evicted, s.dropped};
             std::copy(now, now + 6, counts);
@@ -708,6 +869,8 @@ void bind_output_pool_impl(nb::module_& m) {
         nb::dict out;
         out["mode"] = mode_name(mode);
         out["cap"] = cap;
+        out["spare_bytes"] = spare;
+        out["spare_most"] = spare_most;
         out["retained_bytes"] = retained;
         out["retained_buffers"] = buffers;
         out["hits"] = counts[0];
@@ -724,7 +887,7 @@ void bind_output_pool_impl(nb::module_& m) {
     m.def("_output_pool_class", [](size_t bytes) { return class_bytes(bytes); }, "bytes"_a,
           "The size class of a buffer of `bytes` bytes, for tests.");
 
-    m.def("_output_pool_configure", [](nb::handle mode, nb::handle cap) {
+    m.def("_output_pool_configure", [](nb::handle mode, nb::handle cap, nb::handle spare) {
         State& s = state();
         int chosen = -1;
         if (!mode.is_none()) {
@@ -734,6 +897,8 @@ void bind_output_pool_impl(nb::module_& m) {
         }
         const bool new_cap = !cap.is_none();
         const size_t cap_bytes = new_cap ? nb::cast<size_t>(cap) : 0;
+        const bool new_spare = !spare.is_none();
+        const size_t spare_bytes = new_spare ? nb::cast<size_t>(spare) : 0;
         int mode_before = 0;
         size_t cap_before = 0, limit = 0;
         {
@@ -742,14 +907,22 @@ void bind_output_pool_impl(nb::module_& m) {
             cap_before = s.cap;
             if (chosen >= 0) s.mode = chosen;
             if (new_cap) s.cap = cap_bytes;
+            if (new_spare) {
+                s.spare_most = spare_bytes;
+                s.spare_set = true;
+                s.refused = false;
+            }
             if (s.mode != mode_before || s.cap != cap_before) s.high_water = 0;
             limit = s.mode == kOn ? s.cap : 0;
         }
         trim(limit);
         return nb::make_tuple(mode_name(mode_before), cap_before);
-    }, "mode"_a = nb::none(), "cap"_a = nb::none(),
-       "For tests: sets the mode (\"on\", \"off\" or \"fresh\", as SDIM_OUTPUT_POOL picks) and the cap in bytes "
-       "(None keeps either), releasing what no longer fits; returns the (mode, cap) before.");
+    }, "mode"_a = nb::none(), "cap"_a = nb::none(), "spare"_a = nb::none(),
+       "For tests: sets the mode (\"on\", \"off\" or \"fresh\", as SDIM_OUTPUT_POOL picks) the cap in bytes and "
+       "the size of the largest buffer kept above it (None keeps any of them), releasing what no longer fits; returns the (mode, cap) before.");
+
+    m.def("_output_pool_fail", [](int times) { failing.store(times); }, "times"_a,
+          "For tests: the next `times` mappings of new pages find no memory.");
 
     m.def("_output_pool_poison", [](int byte) {
         if (byte < -1 || byte > 255) throw nb::value_error("byte must be in -1 .. 255");

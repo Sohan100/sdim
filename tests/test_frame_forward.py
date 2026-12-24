@@ -356,3 +356,91 @@ def test_a_store_is_read_as_the_list_is(use_native):
         assert not again.__dict__["operations"].closed
         other = _read_operations([listed], listed.num_qudits, q, _Kinds(q), use_native)
         assert all(np.array_equal(a, b) for a, b in zip(got, other)) and len(got) == len(other)
+
+
+@pytest.mark.skipif(not NATIVE, reason="the loops are those of the extension")
+@pytest.mark.parametrize("q", (3, 5, 127, 32749, 65537, 2147483629))
+def test_rows_of_every_short_length(q):
+    """Short rows have loops of their own for each length and type of value."""
+    for detectors in range(11):
+        for observables in (0, 1, 9 - min(detectors, 8)):
+            circuit = Circuit(2, q)
+            for _ in range(detectors + observables):
+                circuit.add_gate("N1", 0, noise_channel="d", prob=0.4)
+                circuit.add_gate("M", 0)
+            for k in range(detectors + observables):
+                circuit.add_gate("DETECTOR" if k < detectors else "LOGICAL_OBSERVABLE", expr=f"rec[{-1 - k}]")
+            plan = plan_of([circuit], 2, q)
+            assert plan.make_table("places")
+            for dtype in (np.uint8, np.uint16, np.uint32, np.int64):
+                if np.iinfo(dtype).max < q - 1:
+                    continue
+                for isa in ISAS:
+                    found = []
+                    for table in (False, True):
+                        det, obs = (np.full((70, width), 99, dtype) for width in (detectors, observables))
+                        plan.native.sample(3, 5, 64, 70, det, obs, False, isa, table, False)
+                        found.append(np.concatenate((det, obs), axis=1))
+                    np.testing.assert_array_equal(*found)
+                    assert found[0].any() == (detectors + observables > 0)
+
+
+@pytest.mark.skipif(not NATIVE, reason="the loops are those of the extension")
+@pytest.mark.parametrize("noise", ("one", "two", "mixed", "often"))
+def test_unequal_pauli_rates_give_the_same_rows_from_a_table(noise):
+    """Whole tiles of such gates have a loop of their own at q = 2, and parts of a tile do not."""
+    rng = np.random.default_rng(len(noise))
+    circuit = Circuit(5, 2)
+    scale = 0.6 if noise == "often" else 0.03       # often: one gate fires twice in a shot
+    for step in range(60):
+        a, b = map(int, rng.permutation(5)[:2])
+        circuit.add_gate(("CNOT", "H", "P")[step % 3], a, *([b] if step % 3 == 0 else []))
+        w = scale * rng.random(3) if noise != "one" else (0.02, 0.002, 0.001)
+        if noise == "two" or step % 2 and noise != "one":
+            circuit.add_gate("N2", a, b, pauli_probs={(1, 0, 0, 1): w[0], (0, 1, 1, 0): w[1] / 3, (1, 1, 1, 1): w[2] / 9})
+        else:
+            circuit.add_gate("N1", a, pauli_probs={(1, 0): w[0] / 3, (0, 1): w[1] / 3, (1, 1): w[2] / 9})
+        if noise == "mixed":
+            circuit.add_gate("N1", b, noise_channel="d", prob=0.01)
+        if step % 4 == 0:
+            circuit.add_gate("M", b)
+    for k in range(1, 15):
+        circuit.add_gate("DETECTOR", expr=f"rec[{-k}] + rec[{-k - 1}]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    plan = plan_of([circuit], 5, 2)
+    for table in ("places", "bits"):
+        for isa in ISAS:
+            for first, shots in ((0, 4096), (1, 3000), (1024, 1025), (77, 20)):
+                expected = rows(plan, 9, first, shots, isa)
+                for a, b in zip(rows(plan, 9, first, shots, isa, table=table), expected, strict=True):
+                    np.testing.assert_array_equal(a, b)
+                assert expected[0].any()
+
+
+@pytest.mark.skipif(not NATIVE, reason="the loops are those of the extension")
+@pytest.mark.parametrize("q", (2, 3, 5, 257, 2147483629))
+def test_rows_beyond_the_caches_are_those_of_the_gates(q):
+    """The table adds its events to long rows in steps that fetch ahead: above 1 MiB for a tile at q = 2, else for a call."""
+    qudits, rounds = 100, 1400 if q == 2 else 40
+    circuit = Circuit(qudits, q)
+    everyone, pairs = list(range(qudits)), (list(range(0, qudits, 2)), list(range(1, qudits, 2)))
+    for k in range(rounds):
+        circuit.add_gates("RESET", everyone)
+        circuit.add_gates("N1", everyone, noise_channel="d" if k % 3 else "f", prob=0.004 * (1 + k % 2))
+        circuit.add_gates("CNOT", *pairs)
+        circuit.add_gates("N2", *pairs, prob=0.003)
+        circuit.add_gates("M", everyone)
+        for a in range(0, qudits, 2):
+            circuit.add_gate("DETECTOR", expr=f"rec[{a - qudits}]")
+            circuit.add_gate("DETECTOR", expr=f"rec[{a - qudits}] - rec[{a + 1 - qudits}]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    plan = plan_of([circuit], qudits, q)
+    value = 1 / 8 if q == 2 else 4 if q > 2**16 else 2 if q > 2**8 else 1
+    assert plan.widths[0] * (plan.shots if q == 2 else 512) * value > 1 << 20
+    dtype = np.uint8 if q <= 256 else np.int64
+    for first, shots in (0, 64), (0, 700), (37, 600):
+        expected = rows(plan, 5, first, shots, dtype=dtype)
+        assert expected[0].any()
+        for isa in ISAS:
+            for one, other in zip(rows(plan, 5, first, shots, isa, dtype, table="places"), expected):
+                np.testing.assert_array_equal(one, other)
