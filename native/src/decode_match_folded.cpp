@@ -93,12 +93,12 @@ class MatchSlider {
     // Parts left to PyMatching: (shot, level, offset), the sum of the duals, which is at least the weight
     // of the matching, and events in the detectors of that level.
     struct Pending {
-        std::vector<int64_t> shot, level, offset, weight, ptr{0}, det;
+        std::vector<int64_t> shot, level, offset, weight, mask, ptr{0}, det;
     };
     // What became of a shot. Only kLongerGraph asks for a longer graph. The others are for the caller to
     // decode otherwise: a distance or a search past the integers of `Matcher`, lists that end before
     // a dual, and too many events in one solve.
-    enum Status { kDone = 0, kLongerGraph = 1, kTooFar = 2, kListsEnd = 3, kTooManyEvents = 4 };
+    enum Status { kDone = 0, kLongerGraph = 1, kTooFar = 2, kListsEnd = 3, kTooManyEvents = 4, kAlone = 5 };
 
     MatchSlider(const MatchFold& fold, const std::vector<MatchLevel>& levels) : F(fold), levels_(levels) {
         for (const MatchLevel& level : levels) {
@@ -137,6 +137,10 @@ class MatchSlider {
     int64_t again() const { return again_; }
 
   private:
+    // Parts from this weight on have the observables of a matching even if they are not proven, for a caller
+    // that cannot leave them to PyMatching, whose clock ends at 2 ** 31.
+    static constexpr int64_t kHeavy = int64_t(1) << 30;
+
     struct Record {
         bool alive, sure;
         int32_t level;
@@ -148,6 +152,7 @@ class MatchSlider {
         bool low, high;          // whether it keeps away from the detectors that do not repeat
         bool meets;
         bool past;               // whether a dual got as far as `solve` lets it
+        bool odd;                // whether an event is without a partner, as no boundary is there for it
         std::vector<int32_t> events;
     };
 
@@ -230,10 +235,11 @@ class MatchSlider {
             int32_t& name = name_[matcher.part(i)];
             if (name < 0) {
                 name = static_cast<int32_t>(parts_.size());
-                parts_.push_back({true, true, false, false, {}});
+                parts_.push_back({true, true, false, false, false, {}});
             }
             Part& part = parts_[name];
             part.events.push_back(i);
+            if (!level.bounded) part.odd = !part.odd && level.tables->nodes[node_[i]].m1 >= kFar;
             const int64_t dual = matcher.dual(i);
             dual_[group_[i]] = dual;
             part.past = part.past || dual >= most(node_[i]);
@@ -312,13 +318,22 @@ class MatchSlider {
 
     void keep(const Part& part, int32_t at, int64_t offset) {
         Record record{true, true, at, static_cast<int32_t>(held_.size()), 0, offset, 0};
-        record.sure = matchers_[at]->part_prediction(matchers_[at]->part(part.events.front()), record.mask);
+        Matcher& matcher = *matchers_[at];
+        record.sure = matcher.part_prediction(matcher.part(part.events.front()), record.mask);
         for (const int32_t i : part.events) {
             const int32_t e = group_[i];
             record_[e] = static_cast<int32_t>(records_.size());
             held_.push_back(e);
             highest_ = std::max(highest_, det_[e]);
             largest_ = std::max(largest_, dual_[e]);
+        }
+        if (!record.sure) {
+            int64_t weight = 0;
+            for (const int32_t i : part.events) weight += dual_[group_[i]];
+            if (weight >= kHeavy) {
+                matcher.read_matching();
+                matcher.part_prediction(matcher.part(part.events.front()), record.mask);
+            }
         }
         record.end = static_cast<int32_t>(held_.size());
         records_.push_back(record);
@@ -375,11 +390,13 @@ class MatchSlider {
     template <class L>
     Status settle_without_boundary(L&& late) {
         int64_t radius = first_radius();
+        int32_t from = 0;
+        bool defers = true;
         while (true) {
             std::sort(group_.begin(), group_.end());
             again_ += static_cast<int64_t>(group_.size());
             const int64_t first = det_[group_.front()], last = det_[group_.back()];
-            int32_t at = 0;
+            int32_t at = from;
             int64_t offset = 0;
             bool odd = false;
             for (;; ++at) {
@@ -392,8 +409,9 @@ class MatchSlider {
                 bool inside = true;
                 odd = false;
                 for (const Part& part : parts_) {
+                    if (part.past && level.tables->nodes[node_[part.events.front()]].m1 < kFar) return kListsEnd;
                     inside = inside && (part.past || (part.low && part.high));
-                    odd = odd || part.events.size() % 2 == 1;
+                    odd = odd || part.odd;
                 }
                 if (inside) break;
             }
@@ -407,7 +425,7 @@ class MatchSlider {
             std::vector<int32_t> left;
             bool waits = false;
             for (const Part& part : parts_) {
-                const bool goes = read_ < static_cast<int32_t>(det_.size()) && part.events.size() % 2 == 1 &&
+                const bool goes = defers && read_ < static_cast<int32_t>(det_.size()) && part.odd &&
                                   late(det_[group_[part.events.front()]]);
                 for (const int32_t i : part.events) (goes ? wait_ : left).push_back(group_[i]);
                 waits = waits || goes;
@@ -419,8 +437,21 @@ class MatchSlider {
                 gathers_ = false;
                 continue;
             }
-            if (radius == kFarthest) return kListsEnd;
-            radius = std::min(2 * radius, kFarthest);
+            if (radius < kFarthest) {
+                radius = std::min(2 * radius, kFarthest);
+                continue;
+            }
+            // The partner may be among the events that wait.
+            if (!wait_.empty()) {
+                defers = false;
+                gathers_ = true;
+                radius = first_radius();
+                continue;
+            }
+            // Only an end of the model may join the event to its partner, so a longer graph can help.
+            if (levels_[at].passes == F.passes) return kAlone;
+            radius = first_radius();
+            from = at + 1;
         }
     }
 
@@ -517,12 +548,15 @@ class MatchSlider {
             offset = place;
             break;
         }
-        int64_t weight = 0;
+        int64_t weight = 0, farthest = 0;
         for (const int32_t e : events) {
-            pending.det.push_back(det_[e] - offset * F.detectors);
+            const int64_t node = det_[e] - offset * F.detectors;
+            pending.det.push_back(node);
             weight += dual_[e];
+            farthest = std::max(farthest, levels_[to].tables->nodes[node].m1);
         }
-        pending.weight.push_back(weight);
+        pending.weight.push_back(std::min(weight, farthest));
+        pending.mask.push_back(static_cast<int64_t>(record.mask));
         pending.shot.push_back(shot);
         pending.level.push_back(to);
         pending.offset.push_back(offset);
@@ -603,6 +637,7 @@ nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1
     }
     return nb::make_tuple(owned_match(std::move(pending.shot)), owned_match(std::move(pending.level)),
                           owned_match(std::move(pending.offset)), owned_match(std::move(pending.weight)),
+                          owned_match(std::move(pending.mask)),
                           owned_match(std::move(pending.ptr)), owned_match(std::move(pending.det)), taken_back, windows,
                           again);
 }

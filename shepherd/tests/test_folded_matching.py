@@ -175,7 +175,7 @@ def test_lifted(q):
         shots += len(det)
         differ += np.count_nonzero((got != want).any(axis=1))
         rows = sdim_native().fired_detectors(det, q)
-        _, left, parts, _ = folded._parts(*rows, True)
+        _, left, _, parts, _ = folded._parts(*rows, True)
         total = np.zeros(len(det))
         for compiled, passes, row, _, part_ptr, part_det, _ in parts:
             # Heavy parts are matched with rounded weights. These are the true ones of the same edges.

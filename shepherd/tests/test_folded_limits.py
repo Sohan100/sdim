@@ -1,0 +1,285 @@
+"""
+The short graph of `shepherd.decoders._folded` where something ends: PyMatching's integers, the memory, a
+model that it does not take, and threads or processes that meet while it is made.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import threading
+
+import numpy as np
+import pytest
+
+pytest.importorskip("sdim.dem")
+from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
+
+from shepherd.decoder import Decoder  # noqa: E402
+from shepherd.decoders import _folded  # noqa: E402
+from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind, NotFolded, TooLong  # noqa: E402
+from shepherd.decoders._jit import sdim_native  # noqa: E402
+
+pytestmark = pytest.mark.skipif(not hasattr(sdim_native(), "decode_match_folded"),
+                                reason="sdim._native without decode_match_folded")
+
+
+def chain(passes, p=0.01, start=0.01, q=2):
+    """One detector a pass, joined to the next one. The only boundary is before the first and moves L0."""
+    lines = [(start, {0: 1, passes: 1})] + [(p, {i: 1, i + 1: q - 1}) for i in range(passes - 1)]
+    return DetectorErrorModel(q, passes, 1, [ErrorMechanism(x, [line]) for x, line in lines])
+
+
+def ladder(passes, seed=None, width=6, p=0.01):
+    """`width` detectors a pass in a row, with a boundary in the first pass only, and near ties with a `seed`."""
+    n, lines = width * passes, []
+    rng = np.random.default_rng(seed)
+    a, b = p * (1 + 1e-5 * rng.random((2, width))) if seed is not None else np.full((2, width), p)
+    lines += [(p, {x: 1, **({n: 1} if x < width // 2 else {})}) for x in range(width)]
+    for t in range(passes):
+        lines += [(b[x], {t * width + x: 1, t * width + x + 1: 1}) for x in range(width - 1)]
+        if t + 1 < passes:
+            lines += [(a[x], {t * width + x: 1, (t + 1) * width + x: 1}) for x in range(width)]
+    return DetectorErrorModel(2, n, 1, [ErrorMechanism(x, [line]) for x, line in lines])
+
+
+def make(model, passes, short=12, length=40, name="pymatching", **settings):
+    decoder = Decoder.create(name)
+    cls = FoldedMatching if name == "pymatching" else FoldedUnionFind
+    return cls(lambda k: decoder.compile_decoder_for_dem(model(k)), passes, short, length, **settings)
+
+
+def fired(size, *events):
+    row = np.zeros((1, size), dtype=np.int64)
+    row[0, list(events)] = 1
+    return row
+
+
+FAR = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from test_folded_limits import chain, fired, make
+short = make(lambda k: chain(k, q=int(sys.argv[2])), 30000)
+for at in 62, 64, 100, 4000, 5000, 29000:
+    assert short.decode_shots(fired(30000, at)).tolist() == [[1]], at
+print("done")
+"""
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_an_event_at_any_distance_returns(q):
+    """PyMatching does not return beyond 64 edges of the largest weight, nor beyond 4,096 with rounded weights."""
+    run = subprocess.run([sys.executable, "-c", FAR, os.path.dirname(__file__), str(q)], capture_output=True, text=True,
+                         timeout=60)
+    assert run.stdout == "done\n", run.stderr
+
+
+def two_ways(passes, q):
+    """In every pass two ways of two edges, whose weights differ in the sixth digit. One of them moves L0."""
+    n, lines = 3 * passes + 3, [(0.01, {0: 1})]
+    for a in range(0, 3 * passes, 3):
+        lines += [(0.01 * (1 + 3e-6), {a: 1, a + 1: q - 1}), (0.01, {a + 1: 1, a + 3: q - 1}),
+                  (0.01, {a: 1, a + 2: q - 1, **({n: 1} if a == 0 else {})}), (0.01, {a + 2: 1, a + 3: q - 1})]
+    return DetectorErrorModel(q, n, 1, [ErrorMechanism(x, [line]) for x, line in lines])
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_near_ties_of_lifted_matching(q):
+    """Up to 64 edges from the boundary, as far as PyMatching itself takes full weights."""
+    short = make(lambda k: two_ways(k, q), 60, 12, 24)
+    whole = Decoder.create("pymatching").compile_decoder_for_dem(two_ways(60, q))
+    rows = np.zeros((93, short.num_detectors), dtype=np.int64)
+    rows[np.arange(93), np.arange(3, 96)] = 1
+    np.testing.assert_array_equal(short.decode_shots(rows), whole.decode_shots(rows))
+    assert not short._twins
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_near_ties_at_all_distances_where_the_whole_graph_works(seed):
+    """Paths whose weights differ by a few millionths, up to 60 edges from the boundary, are not rounded."""
+    passes, width = 70, 6
+    short = make(lambda k: ladder(k, seed), passes, 12, 24)
+    whole = Decoder.create("pymatching").compile_decoder_for_dem(ladder(passes, seed))
+    rng = np.random.default_rng(seed)
+    rows = np.zeros((300, width * passes), dtype=np.int64)
+    for row in rows:
+        row[rng.integers(0, 58 * width, size=rng.integers(1, 5))] = 1
+    sure = proven(whole, rows)
+    got, want = short.decode_shots(rows), whole.decode_shots(rows)
+    np.testing.assert_array_equal(got[sure], want[sure])
+    assert sure.mean() > 0.9 and not short._twins
+
+
+def proven(whole, rows):
+    """The rows where the exact kernel proves on the whole graph that one class has the least weight."""
+    ptr, idx, _ = sdim_native().fired_detectors(rows, 2)
+    left = np.empty(len(rows), dtype=np.int64)
+    count = sdim_native().decode_match_sparse(
+        _folded._match_tables(whole), ptr, idx, np.empty((len(rows), (whole._num_nodes + 7) // 8), dtype=np.uint8),
+        np.zeros((len(rows), 1), dtype=np.int64), left)
+    sure = np.ones(len(rows), dtype=bool)
+    sure[left[:count]] = False
+    return sure
+
+
+def test_a_heavy_tie_gets_a_matching_of_least_weight():
+    """Three events 100 edges out, where the two classes differ by nothing or by one edge."""
+    width, passes = 6, 200
+    short = make(ladder, passes)
+    for events in ([100 * width], [100 * width + 5], [100 * width + 1, 140 * width + 4, 141 * width + 4]):
+        rows = fired(width * passes, *events)
+        got = short.decode_shots(rows)[0, 0]
+        first = events[0] % width                    # columns 0 to 2 are on the side that moves L0
+        assert got == int(first < width // 2)
+        np.testing.assert_array_equal(short.decode_shots(np.repeat(rows, 3, axis=0))[:, 0], [got] * 3)
+
+
+def test_tiny_weights_do_not_round_to_nothing():
+    """A line that nearly always draws its power has a weight far below one step of the rounded ones."""
+    short = make(lambda k: chain(k, 0.99999, 1e-9), 3000)
+    twin = short._twin(2 ** 10)
+    assert np.abs(twin._edges.value).min() == 1
+    assert short.decode_shots(fired(3000, 2000)).tolist() == [[1]]
+
+
+def test_a_graph_for_one_shot_has_a_limit(monkeypatch):
+    monkeypatch.setattr(_folded, "_GRAPH_MEMORY", 2 ** 20)
+    for name in "pymatching", "union_find":
+        short = make(chain, 10 ** 6, name=name)
+        assert short.decode_shots_sparse(np.array([0, 2]), np.array([5000, 5001]), np.array([1, 1])).tolist() == [[0]]
+        with pytest.raises(TooLong, match=r"graph of \d+ rounds, which would take about \d+\.\d GiB"):
+            short.decode_shots_sparse(np.array([0, 1]), np.array([500_000]), np.array([1]))
+
+
+def test_models_that_matching_does_not_take():
+    def certain(k):
+        return chain(k, p=1.0)
+
+    def alone(k):
+        return DetectorErrorModel(2, k, 1, [ErrorMechanism(0.01, [{i: 1, k: 1}]) for i in range(k)])
+
+    with pytest.raises(NotFolded, match="line 1 of the model.*union_find"):
+        make(certain, 100)
+    with pytest.raises(NotFolded, match="no line joins two detectors"):
+        make(alone, 100)
+
+
+@pytest.mark.parametrize("name", ("pymatching", "union_find"))
+def test_first_calls_by_many_threads(name):
+    """The lines and the longer graphs are made once or more, and every thread sees whole ones."""
+    want = None
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(6):
+            short = make(chain, 400, name=name)
+            rows, start = fired(400, 5, 6, 180, 200), threading.Barrier(8)
+            found = [None] * 8
+
+            def call(i):
+                start.wait()
+                found[i] = [np.asarray(x).tolist() for x in short.decode_shots_with_lines(rows)]
+
+            threads = [threading.Thread(target=call, args=(i,)) for i in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            want = want or found[0]
+            assert want is not None and all(x == want for x in found)
+    finally:
+        sys.setswitchinterval(old)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork")
+@pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
+@pytest.mark.parametrize("name", ("pymatching", "union_find"))
+def test_a_fork_while_a_graph_is_made(name):
+    """The child decodes at once, though another thread of its parent was making a longer graph."""
+    rows = fired(400, 55)                        # within the integers of PyMatching, and past the first graph
+    short = make(chain, 400, name=name)
+    compiled, begun, go = short._compiled, threading.Event(), threading.Event()
+
+    def slow(passes):
+        begun.set()
+        go.wait(30)
+        return compiled(passes)
+
+    short._compiled = slow
+    thread = threading.Thread(target=short.decode_shots, args=(rows,))
+    thread.start()
+    assert begun.wait(30)
+    child = os.fork()
+    if child == 0:
+        signal.alarm(20)
+        code = 1
+        try:
+            short._compiled = compiled
+            code = 0 if short.decode_shots(rows).tolist() == [[1]] else 1
+        finally:
+            os._exit(code)
+    go.set()
+    thread.join()
+    assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+
+
+TORIC = """
+import resource, sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+from test_folded_limits import make, torus
+short = make(torus, 3000, 12, 80)
+det = torus(3000).compile_sampler(3).sample(1)[0]
+before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+short.decode_shots(det)
+print((det != 0).sum(), [level.passes for level in short._levels], resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before)
+"""
+
+
+def torus(passes, d=6, p=0.02):
+    """The checks of a toric code with noise on its qubits and on its measurements, without a boundary."""
+    lines, n = [], d * d * passes
+    for t in range(passes):
+        for x in range(d):
+            for y in range(d):
+                a = t * d * d + x * d + y
+                lines.append({a: 1, t * d * d + (x + 1) % d * d + y: 1, **({n: 1} if x == 0 else {})})
+                lines.append({a: 1, t * d * d + x * d + (y + 1) % d: 1, **({n + 1: 1} if y == 0 else {})})
+                if t + 1 < passes:
+                    lines.append({a: 1, a + d * d: 1})
+    return DetectorErrorModel(2, n, 2, [ErrorMechanism(p, [line]) for line in lines])
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="ru_maxrss is in KiB on Linux only")
+def test_memory_without_a_boundary():
+    """An odd event once made graphs up to the whole one, with gigabytes of lists."""
+    run = subprocess.run([sys.executable, "-c", TORIC, os.path.dirname(__file__)], capture_output=True, text=True,
+                         timeout=100)
+    assert run.returncode == 0, run.stderr
+    events, levels, grown = run.stdout.replace("[", "").replace("]", "").split()
+    assert int(events) > 5000 and levels == "80" and int(grown) < 200 * 1024
+
+
+def grid(passes, width=60, p=0.01):
+    lines, n = [], width * passes
+    for r in range(passes):
+        for a in range(width):
+            i = width * r + a
+            if r + 1 < passes:
+                lines.append({i: 1, i + width: 1})
+            if a + 1 < width:
+                lines.append({i: 1, i + 1: 1})
+        lines.append({width * r: 1, n: 1})
+    return DetectorErrorModel(2, n, 1, [ErrorMechanism(p, [line]) for line in lines])
+
+
+@pytest.mark.parametrize("rate", (0.2, 0.5))
+def test_a_dense_spot_does_not_build_the_whole_graph(rate):
+    """Thirty passes that fire at random. The search for them once ended early, and longer graphs do not help."""
+    short = make(grid, 2000)
+    row = np.zeros((1, short.num_detectors), dtype=np.int64)
+    row[0, 30_000:31_800] = np.random.default_rng(1).random(1800) < rate
+    short.decode_shots(row)
+    assert short._whole is None and short._levels[-1].passes <= 320

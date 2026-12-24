@@ -15,14 +15,13 @@ twice the passes, up to the whole graph.
 
 from __future__ import annotations
 
-import copy
-import threading
 from typing import NamedTuple
 
 import numpy as np
 
 from shepherd.decoder import checked_sparse_rows
 from shepherd.decoders import _threads, union_find
+from shepherd.decoders._certify import _INF
 from shepherd.decoders._jit import sdim_native
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
@@ -34,7 +33,7 @@ class NotFolded(ValueError):
 
 
 class TooLong(ValueError):
-    """Matching at q > 2 would take too long or too much memory for this model, on any graph."""
+    """The model, or a shot of it, would take too long or too much memory."""
 
 
 class Edges(NamedTuple):
@@ -168,8 +167,14 @@ _PASSES_PER_SHARE = 1000
 _SMALLEST_GRAPH = 5000
 # No cell got faster by more than a few per cent beyond this, and the set-up grows with it.
 _LONGEST = 160
-# The largest weight of a graph with rounded weights.
-_ROUNDED = 2 ** 18
+# The largest weights of the graphs with rounded weights, each for matchings 16 times as long.
+_ROUNDED = 2 ** 18, 2 ** 14, 2 ** 10
+# What PyMatching's clock holds, twice the weights: it does not return beyond that.
+_CLOCK = np.iinfo(np.int32).max
+_FAR = ("a shot has an event without a partner, or one that is too far from the next one for PyMatching's integers. "
+        "The union_find decoder has no such limit.")
+# A graph for a single shot does not take more memory than this.
+_GRAPH_MEMORY = 2 ** 32
 # For union-find `fitted` leaves smaller graphs than this whole. A whole graph decodes faster while it fits in
 # a core's cache, and the short one is behind up to ten times that size when more than this share of the detectors fire.
 _FEWEST_EDGES = 100_000
@@ -270,7 +275,6 @@ class _Folded:
         if length == 0:
             length = self._fitting()
         length = min(max(short, length or short), passes)
-        self._lock = threading.Lock()
         self._whole = None                      # the decoder of the whole graph, when a shot needs it
         self._levels = [self._level(compiled if length == short else self._compiled(length), length)]
         repeated = (self._levels[0].hi - self._levels[0].lo - self._reach) // self.period.detectors
@@ -334,20 +338,35 @@ class _Folded:
         Adds a graph with twice the passes of the longest one, or the whole graph, unless another thread
         added one to `levels` already. False when there is none.
         """
-        with self._lock:
+        # Two threads may both make it, and the results are equal. No lock is held, as a process that is
+        # forked meanwhile would wait for it for ever.
+        if self._levels is levels:
+            if levels[-1].passes == self.passes:
+                return False
+            passes = min(2 * levels[-1].passes, self.passes)
+            self._afford(passes)
+            longer = [*levels, self._level(self._compiled(passes), passes)]
             if self._levels is levels:
-                if levels[-1].passes == self.passes:
-                    return False
-                passes = min(2 * levels[-1].passes, self.passes)
-                self._levels = [*levels, self._level(self._compiled(passes), passes)]
+                self._levels = longer
         return True
 
+    def _afford(self, passes: int) -> None:
+        """Raises where a graph with so many passes would take more memory than `_GRAPH_MEMORY`."""
+        size = passes * self.period.edges * _BYTES_PER_EDGE
+        if size > _GRAPH_MEMORY:
+            raise TooLong(f"a shot has a cluster that needs the graph of {passes} rounds, which would take about "
+                          f"{size / 2 ** 30:.1f} GiB. The limit is {_GRAPH_MEMORY / 2 ** 30:.1f} GiB.")
+
     def _decode_whole(self, rows, ptr, det, val) -> np.ndarray:
-        with self._lock:
-            if self._whole is None:
-                last = self._levels[-1]
-                self._whole = last.compiled if last.passes == self.passes else self._compiled(self.passes)
-        return self._whole.decode_shots_sparse(*union_find._take_shots(rows, ptr, det, val))
+        return self._whole_graph().decode_shots_sparse(*union_find._take_shots(rows, ptr, det, val))
+
+    def _whole_graph(self):
+        if self._whole is None:
+            last = self._levels[-1]
+            if last.passes < self.passes:
+                self._afford(self.passes)
+            self._whole = last.compiled if last.passes == self.passes else self._compiled(self.passes)
+        return self._whole
 
     def _fired(self, detections) -> tuple:
         detections = np.asarray(detections)
@@ -393,13 +412,14 @@ class _Folded:
 
     def _parts(self, ptr, det, val, every: bool) -> tuple:
         """
-        (out, whole, parts, counts): the predictions of what the kernel decodes, the shots that need
-        the whole graph's decoder, and (compiled, passes, shots, offsets, ptr, detectors of the level,
-        values) of the clusters that are left. With `every`, all of them are.
+        (out, whole, far, parts, counts): the predictions of what the kernel decodes, the shots that it
+        refuses and whether that is for their distances, and (compiled, passes, shots, offsets, ptr,
+        detectors of the level, values) of the clusters that are left. With `every`, all of them are.
         """
         shots = ptr.size - 1
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
-        whole, parts, counts = np.zeros(0, dtype=np.int64), [], np.zeros(4, dtype=np.int64)
+        whole, far = np.zeros(0, dtype=np.int64), np.zeros(shots, dtype=bool)
+        parts, counts = [], np.zeros(4, dtype=np.int64)
         rows = np.arange(shots)
         while rows.size:
             levels = self._levels
@@ -414,17 +434,21 @@ class _Folded:
             counts[:len(moved)] += moved
             for k in np.unique(at).tolist():
                 these = np.flatnonzero(at == k)
-                level = levels[k] if k < len(levels) else self._rounded_level(levels[k - len(levels)])
+                level = levels[k % len(levels)]
+                if k >= len(levels):
+                    level = self._rounded_level(level, k // len(levels) - 1)
                 parts.append((level.compiled, level.passes, rows[shot[these]], offset[these],
                               *union_find._take_shots(these, *left)))
-            # 0 is decoded, 1 asks for a longer graph, and no graph helps with the others.
+            # 0 is decoded, 1 asks for a longer graph, and no graph helps with the others. 3 is a distance
+            # past the kernel's integers (`MatchSlider::Status`).
             out[rows[status == 0]] = found[status == 0]
             whole = np.concatenate([whole, rows[status > 1]])
+            far[rows[status == 3]] = True
             rows = rows[status == 1]
             if rows.size and not self._longer(levels):
                 whole = np.concatenate([whole, rows])
                 break
-        return out, whole, parts, counts
+        return out, whole, far[whole], parts, counts
 
     def _layout(self) -> np.ndarray:
         return np.array([self.passes, self.period.detectors, self.num_detectors, self._reach, self.margin, _KEEP],
@@ -438,11 +462,12 @@ class _Folded:
         that a pass adds. None when the decoder does not know them, and False when the lines of one
         more pass are not those of a pass moved.
         """
-        if self._pair is None:
+        pair = self._pair                       # another thread may set it to None
+        if pair is None:
             return
-        for compiled in self._pair:
+        for compiled in pair:
             compiled._find_edge_lines()
-        (line, scale), (more, more_scale) = ((c.edge_line, c.edge_line_scale) for c in self._pair)
+        (line, scale), (more, more_scale) = ((c.edge_line, c.edge_line_scale) for c in pair)
         if line is None or more is None:
             self._lines = None
         else:
@@ -450,15 +475,15 @@ class _Folded:
             first, m, _ = self.period
             known = line[first:] >= 0
             step = int((more[first + m:] - line[first:])[known][0]) if known.any() else 0
-            self._lines = line, np.asarray(scale, dtype=np.int64), step
-            moved, scales = self._lines_of(np.arange(more.size), self.short + 1)
-            if not (np.array_equal(moved, more) and np.array_equal(scales, more_scale)):
-                self._lines = False
+            lines = line, np.asarray(scale, dtype=np.int64), step
+            moved, scales = self._lines_of(np.arange(more.size), self.short + 1, lines)
+            same = np.array_equal(moved, more) and np.array_equal(scales, more_scale)
+            self._lines = lines if same else False
         self._pair = None
 
-    def _lines_of(self, edge: np.ndarray, passes: int) -> tuple:
+    def _lines_of(self, edge: np.ndarray, passes: int, lines: tuple | None = None) -> tuple:
         """(line, scale) of edges of the model with so many passes, laid out as in `with_more_passes`."""
-        line, scale, step = self._lines
+        line, scale, step = lines or self._lines
         first, m, _ = self.period
         more = np.clip((edge - first) // m, 0, passes - self.short)
         here = edge - more * m
@@ -496,14 +521,13 @@ class _Folded:
     def __getstate__(self) -> dict:
         self._find_lines()
         state = dict(self.__dict__)
-        for name in ("_lock", "_whole", "_tables", "_coarse", "_twin"):
+        for name in ("_whole", "_way", "_names", "_tables", "_coarse", "_twins"):
             state.pop(name, None)
         state["_levels"] = self._levels[:1]
         return state
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
-        self._lock = threading.Lock()
         self._whole = None
         self._ready()
 
@@ -526,7 +550,8 @@ class FoldedUnionFind(_Folded):
 
     def _settle(self, compiled) -> None:
         if compiled._native_growth() is None:
-            raise NotFolded("an edge has more than two detectors")
+            raise NotFolded("an edge has more than two detectors, and only the whole graph's decoder takes it: write "
+                            "the circuit out, or leave such lines out of the model")
         self.max_cluster_cells = compiled.max_cluster_cells
 
     def _ready(self) -> None:
@@ -552,7 +577,7 @@ class FoldedUnionFind(_Folded):
         return shot, at, offset, ptr, det, val, moved
 
     def _decode(self, ptr, det, val, record: list | None = None) -> tuple:
-        out, whole, parts, counts = self._parts(ptr, det, val, record is not None)
+        out, whole, _, parts, counts = self._parts(ptr, det, val, record is not None)
         for compiled, _, shot, offset, *rows in parts:
             peeled = None if record is None else []
             np.add.at(out, shot, _solve(compiled, rows, peeled))
@@ -612,6 +637,15 @@ class FoldedMatching(_Folded):
     def _settle(self, compiled) -> None:
         self._settings = {"matching_passes": compiled.matching_passes, "fast": compiled.fast}
         self._rounded = False
+        if (self._edges.value <= 0).any():
+            compiled._find_edge_lines()
+            edge = int(np.argmax(self._edges.value <= 0))
+            line = -1 if compiled.edge_line is None else int(compiled.edge_line[edge])
+            name = f"edge {edge}" if line < 0 else f"line {line}"
+            raise NotFolded(f"{name} of the model with {self.short} rounds is as likely to fire as not, or more, and "
+                            "matching on a short graph has no weight for it. The union_find decoder takes this model.")
+        if not (compiled.edge_v >= 0).any():
+            raise NotFolded("no line joins two detectors, so there is nothing to match")
         self._lifts = not compiled._batch or compiled.num_observables > 64
         if self._lifts:                         # a longer graph saves less, as PyMatching is called for each cluster
             if self._as_whole:
@@ -659,61 +693,87 @@ class FoldedMatching(_Folded):
 
     def _ready(self) -> None:
         self._tables = {}                       # sdim's tables, by the number of graphs
-        self._coarse = {}                       # the levels with rounded weights, by their passes
-        self._twin = None                       # this decoder with rounded weights
+        self._coarse = {}                       # the levels of a twin, by their passes
+        self._exact = self.__dict__.get("_exact", self._edges)
+        self._twins = {}                        # this decoder with rounded weights, by the largest one
         try:
             self._folded(self._levels)
         except NotFolded:
             if self._rounded or self._as_whole:
                 raise
-            self._round()
-        largest = int(np.abs(matching.integer_weights(self._edges.value)[0]).max(initial=0))
-        self._heaviest = np.iinfo(np.int32).max - 4 * largest
+            self._round(_ROUNDED[0])
+        # 64 edges of the largest weight are just below it, and a graph of all passes takes as many.
+        self._heaviest = _CLOCK
 
-    def _round(self) -> None:
+    def _largest(self) -> int:
+        """Twice the largest weight as PyMatching holds it."""
+        return int(np.abs(matching.integer_weights(self._edges.value)[0]).max(initial=0))
+
+    def _round(self, largest: int) -> None:
         """
-        Rounds the weights to `_ROUNDED` steps. PyMatching keeps the time of its growth, which is at most the
-        weight of a matching, in 32 bits, and does not return beyond them. It scales the largest weight to 2 **
-        25, so that 64 such edges are too many, but takes whole numbers as they are: with these the limit is
-        4,096 edges, and 2,048 for sdim's kernel, which has 32 otherwise.
+        Rounds the weights to so many steps, and to one at least. PyMatching keeps the time of its growth in 32
+        bits, and does not return beyond them. All events grow at once, and one that has no partner yet stops at
+        the boundary, so the time is at most the longest way there, and at most the weight of a part. It
+        scales the largest weight to 2 ** 24 - 1, so that 64 such edges are the most, but takes whole numbers as
+        they are: with 2 ** 18 the limit is 4,096 edges.
         """
-        value = self._edges.value
-        rounded = np.round(value * (_ROUNDED / np.abs(value).max()))
-        ptr, det, coef, obs, _, detectors = tuple(self._edges)
+        ptr, det, coef, obs, value, detectors = tuple(self._exact)
+        size = np.abs(value)
+        rounded = np.copysign(np.maximum(np.round(size * (largest / size.max())), size > 0), value)
         self._edges = Edges(ptr, det, coef, obs, rounded, detectors)
-        self._rounded = True
+        self._rounded = largest
         first = self._levels[0].passes
         self._levels = [self._level(self._compiled(first), first)]
         self._whole = None
         self._folded(self._levels)
 
-    def _rounded_twin(self) -> FoldedMatching:
-        with self._lock:
-            if self._twin is None:
-                twin = copy.copy(self)
-                twin._lock, twin._pair = threading.Lock(), None
-                twin._tables, twin._coarse = {}, {}
-                twin._round()
-                twin._heaviest = np.iinfo(np.int32).max - 8 * _ROUNDED
-                self._twin = twin
-            return self._twin
+    def _twin(self, largest: int) -> FoldedMatching:
+        """This decoder with weights up to `largest`. Two threads may both make it, and the results are equal."""
+        found = self._twins.get(largest)
+        if found is None:
+            twin = object.__new__(type(self))
+            twin.__dict__.update(self.__dict__)
+            twin.__dict__.pop("_way", None)
+            twin._pair, twin._as_whole = None, False
+            twin._tables, twin._coarse = {}, {}
+            twin._round(largest)
+            twin._heaviest = _CLOCK - 8 * largest
+            found = self._twins.setdefault(largest, twin)
+        return found
 
-    def _rounded_level(self, level: _Level) -> _Level:
-        """`level` with rounded weights. A matching that is too heavy for these too stays with them."""
-        if self._rounded:
-            return level
-        twin = self._rounded_twin()
-        with self._lock:
-            if level.passes not in self._coarse:
-                self._coarse[level.passes] = twin._level(twin._compiled(level.passes), level.passes)
-            return self._coarse[level.passes]
+    def _coarser(self) -> tuple:
+        """The largest weights that are left to try, after those of this decoder."""
+        return tuple(x for x in _ROUNDED if not self._rounded or x < self._rounded)
+
+    def _steps(self, weight: np.ndarray) -> np.ndarray:
+        """0 for the matchings that PyMatching takes as they are, and i for those that need the i-th of `_coarser`."""
+        choice = np.zeros(weight.size, dtype=np.int64)
+        heavy = weight >= self._heaviest
+        if heavy.any():
+            choice[heavy] = -1
+            for i, largest in enumerate(self._coarser(), 1):
+                # A little more than scaled, for the edges that round up to one step.
+                fits = weight * (2.02 * largest / self._largest()) < _CLOCK - 8 * largest
+                choice[(choice == -1) & fits] = i
+            if (choice == -1).any():
+                raise TooLong(_FAR)
+        return choice
+
+    def _rounded_level(self, level: _Level, choice: int) -> _Level:
+        twin = self._twin(self._coarser()[choice])
+        found = twin._coarse.get(level.passes)
+        if found is None:
+            made = twin._level(twin._compiled(level.passes), level.passes)
+            found = twin._coarse.setdefault(level.passes, made)
+        return found
 
     def _folded(self, levels: list):
-        if len(levels) not in self._tables:
+        found = self._tables.get(len(levels))
+        if found is None:
             tables = [_match_tables(level.compiled, not self._lifts) for level in levels]
-            self._tables[len(levels)] = sdim_native().folded_match(
-                tables, np.array([level[1:] for level in levels], dtype=np.int64), self._layout()[:5])
-        return self._tables[len(levels)]
+            found = self._tables.setdefault(len(levels), sdim_native().folded_match(
+                tables, np.array([level[1:] for level in levels], dtype=np.int64), self._layout()[:5]))
+        return found
 
     def _compiled(self, passes: int) -> CompiledMatchingDecoder:
         edges = with_more_passes(self._edges, self.period, passes - self.short)
@@ -728,72 +788,140 @@ class FoldedMatching(_Folded):
     def _call(self, levels, part, every, found, status) -> tuple:
         ptr, det, val = part
         masks = found[:, :0] if self._lifts else found
-        shot, at, offset, weight, left_ptr, left_det, *moved = sdim_native().decode_match_folded(
+        shot, at, offset, weight, mask, left_ptr, left_det, *moved = sdim_native().decode_match_folded(
             self._folded(levels), ptr, det, every, np.ascontiguousarray(masks), status)
+        for row in np.flatnonzero(status == 5):
+            # An event without a boundary found no partner on the whole graph. If there is none, the whole graph's
+            # decoder predicts no shift. Otherwise it is too far away.
+            name = self._components(levels[-1].compiled)[det[ptr[row]:ptr[row + 1]]]
+            _, count = np.unique(name[name >= 0], return_counts=True)
+            status[row] = 2 if (count % 2).any() else 3
+        if not (self._lifts or every):
+            # A tie that is too heavy for PyMatching keeps the matching that sdim's kernel found.
+            heavy = weight >= self._heaviest
+            if heavy.any():
+                bits = mask.astype(np.uint64)[heavy, None] >> np.arange(found.shape[1], dtype=np.uint64) & np.uint64(1)
+                np.bitwise_xor.at(found, shot[heavy], bits.astype(np.int64))
+                rest = np.flatnonzero(~heavy)
+                left_ptr, left_det, _ = union_find._take_shots(rest, left_ptr, left_det, left_det)
+                shot, at, offset, weight = shot[rest], at[rest], offset[rest], weight[rest]
         # The values of the clusters that are left, whose events are named by shot and detector.
         size = np.diff(left_ptr)
         shift = offset * self.period.detectors
         key = np.repeat(np.arange(ptr.size - 1), np.diff(ptr)) * self.num_detectors + det
         want = np.repeat(shot * self.num_detectors + shift, size) + left_det
-        # Parts too heavy for PyMatching's integers go to the graph with rounded weights, the levels after
+        # Parts too heavy for PyMatching's integers go to a graph with rounded weights, the levels after
         # those of `levels`.
-        at = at + len(levels) * (weight >= self._heaviest)
+        at = at + len(levels) * self._steps(weight)
         return shot, at, offset, left_ptr, left_det, val[np.searchsorted(key, want)], moved
 
     def _decode(self, ptr, det, val, record: list | None = None) -> tuple:
         if self._lifts or record is not None:
             return self._decode_lifted(ptr, det, val, record)
-        out, whole, parts, counts = self._parts(ptr, det, val, False)
+        out, whole, far, parts, counts = self._parts(ptr, det, val, False)
         if self._as_whole and parts:           # a tie: today's answer is that of the whole graph
-            whole = np.unique(np.concatenate([whole, *(shot for _, _, shot, *_ in parts)]))
+            ties = np.setdiff1d(np.concatenate([shot for _, _, shot, *_ in parts]), whole)
+            whole, far = np.concatenate([whole, ties]), np.concatenate([far, np.zeros(ties.size, dtype=bool)])
             parts = []
         for compiled, _, shot, _, *rows in parts:
             np.add.at(out, shot, compiled.decode_shots_sparse(*rows))
         out %= 2
         if whole.size:
-            out[whole] = self._decode_refused(whole, ptr, det, val, None)
+            out[whole] = self._decode_refused(whole, far, ptr, det, val, None)
         return out, counts
 
-    def _decode_refused(self, whole, ptr, det, val, record: list | None) -> np.ndarray:
+    def _decode_refused(self, whole, far, ptr, det, val, record: list | None) -> np.ndarray:
         """
-        The shots that sdim's kernel refuses, mostly because a matching is too long for its integers: decoded
-        with rounded weights, and on the whole graph if it refuses them there too.
+        The shots that sdim's kernel refuses. Those `far` have a distance past its integers, and past those of
+        PyMatching, and are decoded with rounded weights. The others are decoded on the whole graph.
         """
-        if not (self._rounded or self._as_whole):
-            try:
-                twin = self._rounded_twin()
-            except NotFolded:
-                twin = None
-            if twin is not None:
+        out = np.zeros((whole.size, self.num_observables), dtype=np.int64)
+        for these, decode in ((np.flatnonzero(far), self._decode_far), (np.flatnonzero(~far), self._decode_whole)):
+            if these.size:
                 found = None if record is None else []
-                out = twin._decode(*union_find._take_shots(whole, ptr, det, val), found)[0]
+                out[these] = decode(whole[these], ptr, det, val, found)
                 if record is not None:
-                    record += [(whole[shot], edge, power) for shot, edge, power in found]
-                return out
-        out = self._decode_whole(whole, ptr, det, val)
-        if record is not None:
-            residuals = np.zeros((whole.size, self.num_detectors), dtype=np.int64)
-            part_ptr, part_det, part_val = union_find._take_shots(whole, ptr, det, val)
-            residuals[np.repeat(np.arange(whole.size), np.diff(part_ptr)), part_det] = part_val
-            out, edges = np.zeros((whole.size, self.num_observables), dtype=np.int64), []
-            self._whole._match_and_lift(residuals, out, self._settings["matching_passes"], edges)
-            record += [(whole[part], edge, power) for part, edge, power in (e.T for e in edges)]
+                    record += [(whole[these[shot]], edge, power) for shot, edge, power in found]
         return out
+
+    def _decode_far(self, rows, ptr, det, val, record: list | None) -> np.ndarray:
+        for largest in self._coarser():
+            try:
+                twin = self._twin(largest)
+            except NotFolded:
+                continue
+            return twin._decode(*union_find._take_shots(rows, ptr, det, val), record)[0]
+        raise TooLong(_FAR)
+
+    def _decode_whole(self, rows, ptr, det, val, record: list | None = None) -> np.ndarray:
+        rows = union_find._take_shots(rows, ptr, det, val)
+        choice = int(self._steps(self._ways()[rows[1]].max(initial=0, keepdims=True))[0])
+        whole = (self._twin(self._coarser()[choice - 1]) if choice else self)._whole_graph()
+        if record is None:
+            return whole.decode_shots_sparse(*rows)
+        ptr, det, val = rows
+        shots = ptr.size - 1
+        residuals = np.zeros((shots, self.num_detectors), dtype=np.int64)
+        residuals[np.repeat(np.arange(shots), np.diff(ptr)), det] = val
+        out, edges = np.zeros((shots, self.num_observables), dtype=np.int64), []
+        whole._match_and_lift(residuals, out, self._settings["matching_passes"], edges)
+        record += [tuple(e.T) for e in edges]
+        return out
+
+    def _components(self, whole: CompiledMatchingDecoder) -> np.ndarray:
+        """The component of each detector of the whole graph, -1 for all of those with a boundary."""
+        found = self.__dict__.get("_names")
+        if found is None:
+            from scipy.sparse import csr_matrix
+            from scipy.sparse.csgraph import connected_components
+            u, n = whole.edge_u, self.num_detectors
+            v = np.where(whole.edge_v < 0, n, whole.edge_v)
+            name = connected_components(csr_matrix((np.ones(u.size), (u, v)), shape=(n + 1, n + 1)), directed=False)[1]
+            found = self.__dict__.setdefault("_names", np.where(name == name[n], -1, name)[:n])
+        return found
+
+    def _ways(self) -> np.ndarray:
+        """
+        By detector of the whole graph, what PyMatching's clock shows at most when an event there has a partner:
+        the distance to the boundary, or without one twice the longest from one of its detectors to the others.
+        """
+        found = self.__dict__.get("_way")
+        if found is None:
+            # PyMatching needs scipy, and union-find does not.
+            from scipy.sparse import csr_matrix
+            from scipy.sparse.csgraph import connected_components, dijkstra
+            whole = self._whole_graph()
+            u, v, n = whole.edge_u, whole.edge_v, self.num_detectors
+            size = np.abs(matching.integer_weights(whole.edge_weight)[0]).astype(np.float64)
+            order = np.lexsort((size, np.where(v < 0, n, v), u))    # the lightest of parallel edges
+            a, b = u[order], np.where(v < 0, n, v)[order]
+            first = np.ones(a.size, dtype=bool)
+            first[1:] = (a[1:] != a[:-1]) | (b[1:] != b[:-1])
+            graph = csr_matrix((size[order][first], (a[first], b[first])), shape=(n + 1, n + 1))
+            found = dijkstra(graph, directed=False, indices=n)[:n]
+            _, part = connected_components(graph, directed=False)
+            lost = np.isinf(found)
+            for name in np.unique(part[:n][lost]):
+                here = np.flatnonzero(part[:n] == name)
+                if here.size > 1:
+                    found[here] = 2 * dijkstra(graph, directed=False, indices=here[0])[here].max()
+            found = self.__dict__.setdefault("_way", np.where(np.isinf(found), 0, found))
+        return found
 
     def _decode_lifted(self, ptr, det, val, record: list | None) -> tuple:
         """The matching passes of `CompiledMatchingDecoder._match_and_lift`, each on the parts of a shot."""
         shots, s, size = ptr.size - 1, self.period.detectors, self.num_detectors
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
-        done = np.zeros(shots, dtype=bool)
+        done, far = np.zeros(shots, dtype=bool), np.zeros(shots, dtype=bool)
         given = ptr, det, val
         counts = np.zeros(4, dtype=np.int64)
         peeled = []
         for _ in range(self._settings["matching_passes"]):
             if det.size == 0:
                 break
-            _, whole, parts, moved = self._parts(ptr, det, val, True)
+            _, whole, too_far, parts, moved = self._parts(ptr, det, val, True)
             counts += moved
-            done[whole] = True
+            done[whole], far[whole] = True, too_far
             left = []
             for compiled, _, row, offset, *rows in parts:
                 found, part, at, value, peeled_now = _lift_parts(compiled, *rows, record is not None)
@@ -818,7 +946,7 @@ class FoldedMatching(_Folded):
         if record is not None:
             record += [tuple(x[~done[shot]] for x in (shot, edge, power)) for shot, edge, power in peeled]
         if whole.size:
-            out[whole] = self._decode_refused(whole, *given, record)
+            out[whole] = self._decode_refused(whole, far[whole], *given, record)
         return out, counts
 
 
@@ -889,6 +1017,11 @@ def _lift_parts(compiled: CompiledMatchingDecoder, ptr, det, val, records: bool)
     return out, part, at, value, np.concatenate(edges) if edges else np.zeros((0, 3), dtype=np.int64)
 
 
+def _half(x: np.ndarray) -> np.ndarray:
+    """Half of the distances x, rounded up, but for those that stand for infinity."""
+    return np.where(x >= _INF, x, (x + 1) // 2)
+
+
 def _match_tables(compiled: CompiledMatchingDecoder, predicts: bool = True):
     """The tables of sdim's exact matching for a graph, with the observables if it `predicts` them."""
     no = compiled.num_observables if predicts else 0
@@ -899,9 +1032,12 @@ def _match_tables(compiled: CompiledMatchingDecoder, predicts: bool = True):
     if found is None:
         raise NotFolded("the exact matching does not take this graph")
     n, _, _, wide, _, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary, _ = found
+    # These weights are even, and the kernel doubles them again to have whole numbers for its duals. Halved
+    # first, its distances reach as far as PyMatching's clock, twice as far as they would.
+    cycle = int(_half(np.int64(cycle)))
     tables = sdim_native().match_tables(
-        n, wide, ball_ptr, ball_node, ball_dist, radius, int(cycle), p, to_boundary,
-        matching.integer_weights(compiled.edge_weight)[0], matching._masks(obs, len(obs), no),
+        n, _half(wide), ball_ptr, ball_node, _half(ball_dist), _half(radius), cycle, p, to_boundary,
+        matching.integer_weights(compiled.edge_weight)[0] // 2, matching._masks(obs, len(obs), no),
         compiled._adj_start, compiled._adj_other, compiled._adj_edge)
     if not tables.usable:
         raise NotFolded("the exact matching does not take this graph")

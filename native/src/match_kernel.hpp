@@ -41,7 +41,7 @@ namespace sdim_native::matching {
 
 constexpr int64_t kInf = int64_t(1) << 50;       // `_certify._INF`
 constexpr int64_t kFar = int64_t(1) << 40;       // no sum of a shot's lengths below it overflows
-constexpr int64_t kFarthest = int64_t(1) << 30;  // the longest distance of a list
+constexpr int64_t kFarthest = (int64_t(1) << 31) - 2;  // the longest distance of a list, whose double fits an Entry
 constexpr int64_t kMaxEvents = int64_t(1) << 20;  // the most events of a shot that is tried
 constexpr std::size_t kLongest = std::size_t(1) << 22;    // the most entries of the longer lists
 
@@ -271,6 +271,19 @@ class Matcher {
     bool part_prediction(int32_t r, uint64_t& mask) const {
         mask = part_mask_[r];
         return part_sure_[r] != 0;
+    }
+    // Makes `part_prediction` give the parts whose tight edges disagree the observables of the matching that
+    // was found, which has the least weight.
+    void read_matching() {
+        for (int32_t b = k_ + static_cast<int32_t>(blossoms_.size()); b-- > k_;)
+            if (vertices_[held_[blossoms_[b - k_].begin]].top == b) open(b);
+        for (int32_t i = 0; i < k_; ++i)
+            if (!part_sure_[find(i)]) part_mask_[find(i)] = 0;
+        for (int32_t i = 0; i < k_; ++i) {
+            const int32_t r = find(i), j = mate_[i].to;
+            if (part_sure_[r] || j > i) continue;
+            part_mask_[r] ^= j < 0 ? T.nodes[ev_[i]].label : between(i, j);
+        }
     }
 
     // Calls f(node, distance) for the nodes no further than `upto` from x, but for pairs further
@@ -831,8 +844,8 @@ class Matcher {
         enter(id, kOuter);
     }
 
-    // Puts the children of the inner blossom b, whose radius is 0, back in its place.
-    void expand(int32_t b) {
+    // Puts the children of the blossom b back in its place, and gives the position of its base.
+    [[gnu::always_inline]] int32_t open(int32_t b) {
         const Blossom B = blossoms_[b - k_];
         const int32_t* child = child_.data() + B.child;
         const Edge* ring = ring_.data() + B.child;
@@ -844,12 +857,7 @@ class Matcher {
             each_event(c, [&](int32_t i) { vertices_[i].top = c; });
         }
         const int32_t base = vertices_[mate_[b].from].top;
-        const int32_t entry = vertices_[up_[b].from].top;
-        int32_t ib = 0, ie = 0;
-        for (int32_t q = 0; q < m; ++q) {
-            if (child[q] == base) ib = q;
-            if (child[q] == entry) ie = q;
-        }
+        const int32_t ib = static_cast<int32_t>(std::find(child, child + m, base) - child);
         // The matching inside: the base takes the partner of the blossom, the others pair up.
         mate_[base] = mate_[b];
         for (int32_t s = 1; s < m; s += 2) {
@@ -858,6 +866,18 @@ class Matcher {
             mate_[child[q]] = e;
             mate_[child[(q + 1) % m]] = {e.to, e.from};
         }
+        return ib;
+    }
+
+    // Opens the inner blossom b, whose radius is 0, in the tree.
+    void expand(int32_t b) {
+        const int32_t ib = open(b);
+        const Blossom B = blossoms_[b - k_];
+        const int32_t* child = child_.data() + B.child;
+        const Edge* ring = ring_.data() + B.child;
+        const int32_t m = B.children;
+        const int32_t entry = vertices_[up_[b].from].top;
+        const int32_t ie = static_cast<int32_t>(std::find(child, child + m, entry) - child);
         // The even way from the entry to the base stays in the tree.
         const bool forward = ((ib - ie + m) % m) % 2 == 0;
         const int32_t step = forward ? 1 : m - 1;
@@ -940,7 +960,7 @@ class Matcher {
         return total_;
     }
 
-    int32_t find(int32_t i) {
+    [[gnu::always_inline]] int32_t find(int32_t i) {
         // Path compression in two passes, with the phase of each event against its root.
         int32_t r = i;
         uint64_t phase = 0;
@@ -1055,6 +1075,16 @@ class Matcher {
             if (walled_[i]) part_mask_[i] ^= wall_[i];
             else part_sure_[i] = 0;
         }
+    }
+
+    // The observables of a shortest path between two events with a tight edge.
+    uint64_t between(int32_t i, int32_t j) const {
+        if (T.coboundary) return T.nodes[ev_[i]].p ^ T.nodes[ev_[j]].p;
+        for (int32_t e = vertices_[i].links; e >= 0; e = links_[e].next)
+            if (links_[e].j == j) return links_[e].label;
+        for (int32_t e = vertices_[j].links; e >= 0; e = links_[e].next)
+            if (links_[e].j == i) return links_[e].label;
+        return 0;
     }
 };
 

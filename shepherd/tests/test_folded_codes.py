@@ -157,7 +157,7 @@ def test_ties_as_on_the_whole_graph(code, d):
     compile_passes = lambda k: decoder.compile_decoder_for_dem(equal_weights(code, d, 2, k))  # noqa: E731
     short = FoldedMatching(compile_passes, 40, 8, 18, as_whole=True)
     detections = equal_weights(code, d, 2, 40).compile_sampler(5).sample(3000)[0]
-    out, whole, parts, _ = short._parts(*sdim_native().fired_detectors(np.ascontiguousarray(detections), 2), False)
+    out, whole, _, parts, _ = short._parts(*sdim_native().fired_detectors(np.ascontiguousarray(detections), 2), False)
     assert parts, "no shot has a tie"
     np.testing.assert_array_equal(short.decode_shots(detections), compile_passes(40).decode_shots(detections))
     with pytest.raises(NotFolded, match="q > 2"):
@@ -337,7 +337,7 @@ def test_shots_that_differ(monkeypatch, cell):
     for row, (events, values) in zip(detections, cell["shots"]):
         row[events] = values
     assert len(detections) == {(3, 3): 17, (5, 3): 2, (5, 2): 60}[d, q]
-    out, left, parts, _ = short._parts(*sdim_native().fired_detectors(detections, q), True)
+    out, left, _, parts, _ = short._parts(*sdim_native().fired_detectors(detections, q), True)
     assert left.size == 0
     total = np.zeros(len(detections))
     for compiled, _, shot, _, ptr, det, _ in parts:
@@ -392,5 +392,5 @@ def test_a_solve_that_fails_does_not_ask_for_longer_graphs():
     rows[0, 2500 * s + 40] = 1
     rows[1, [2500 * s + 40, 2501 * s + 40, 2502 * s + 41]] = 1
     short.decode_shots(rows)
-    assert short._whole is None and (short._twin is None or short._twin._whole is None)
+    assert short._whole is None and all(twin._whole is None for twin in short._twins.values())
     assert short._levels[-1].passes <= 640
