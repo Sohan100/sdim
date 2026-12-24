@@ -242,8 +242,8 @@ SDIM_RR_INLINE void store_word(uint8_t* to, uint64_t w, int64_t bytes) {
     }
 }
 
-// q = 2, for the shots of W words.
-template <int W>
+// q = 2, for the shots of W words. All says that each record has a column, so that its slot is its number.
+template <int W, bool All>
 SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_t count, Scratch& s) {
     const int64_t n = p.columns, group = (job.first + done) / 64;
     s.fills.resize(static_cast<size_t>((p.fills + kLanes) * W));
@@ -289,11 +289,12 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
         const int64_t begin = j, end = std::min(j + 64, n);
         while (j < end) {
             const Record& r = *next++;
-            if (r.slot < 0) {
+            if (!All && r.slot < 0) {
                 fill += W;
                 continue;
             }
-            j += r.slot < n;
+            const int64_t slot = All ? j : r.slot;
+            j += All || slot < n;
             uint64_t v[W];
             if (r.detector < 0) {
                 std::memcpy(v, fill, sizeof v);
@@ -308,7 +309,7 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
                     for (int w = 0; w < W; ++w) v[w] ^= other[w];
                 }
             }
-            std::memcpy(rec + int64_t{r.slot} * W, v, sizeof v);
+            std::memcpy(rec + slot * W, v, sizeof v);
         }
         if (count <= 4) {
             const int64_t at = begin / 8, bytes = std::min<int64_t>(8, out_stride - at);
@@ -429,10 +430,11 @@ SDIM_RR_INLINE void all_rows(const Plan& p, const Job& job, Scratch& s) {
         const int64_t left = job.count - done;
         const int64_t now = std::min<int64_t>(left, p.q == 2 ? 512 : 256);
         if (p.q == 2) {
+            const bool all = p.columns == static_cast<int64_t>(p.records.size());
             if (now <= 64) {
-                bit_rows<1>(p, job, done, now, s);
+                all ? bit_rows<1, true>(p, job, done, now, s) : bit_rows<1, false>(p, job, done, now, s);
             } else {
-                bit_rows<8>(p, job, done, now, s);
+                all ? bit_rows<8, true>(p, job, done, now, s) : bit_rows<8, false>(p, job, done, now, s);
             }
         } else {
             switch (value_bytes(p.q)) {

@@ -30,6 +30,9 @@ _MOST_TERMS = 1 << 22, 64
 _MOST_SOLVING = 1 << 28, 1 << 22
 # The rows of detectors between the two samplers have about this many bytes, and at least this many shots.
 _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
+# Each thread holds such rows. At q > 2 those of many detectors have fewer shots, to stay near this many bytes, but no fewer
+# than RecordRows takes at once.
+_MOST_PIECE_BYTES, _FEWEST_SHOTS = 1 << 20, 256
 # The first call of a plan makes the table of the noise from this many shots on.
 _TABLE_SHOTS = 256
 _DETECTORS = np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32)
@@ -94,8 +97,11 @@ class RecordPlan:
         self.one_row = self.det_rows(1)
         self.from_table = False
         self._calls = 0
-        piece = _PIECE_BYTES // max(1, self.width * self.dtype.itemsize) // _PIECE_SHOTS
-        self.piece = _PIECE_SHOTS * max(1, piece)
+        row = max(1, self.width * self.dtype.itemsize)
+        # `same_records` takes calls of up to `few` shots.
+        self.few = self.piece = _PIECE_SHOTS * max(1, _PIECE_BYTES // row // _PIECE_SHOTS)
+        while q > 2 and self.piece * row > _MOST_PIECE_BYTES and self.piece > max(_FEWEST_SHOTS, noise.shots):
+            self.piece //= 2
 
     def same_noise(self) -> bool:
         """Whether the tables of the noise are as they were."""
@@ -132,11 +138,12 @@ class RecordPlan:
         """Writes the records of the shots from `first` on, a multiple of 64, to the rows of out."""
         isa = isa or _backend.native_isa()
         count = len(out)
+        room, none = self.det_rows(min(count, self.piece)) if self.noisy else (None, None)
         for lo in range(0, count, self.piece):
             rows = out[lo:lo + self.piece] if count > self.piece else out
             det = None
             if self.noisy:
-                det, rest = self.det_rows(len(rows))
+                det, rest = room[:len(rows)], none[:len(rows)]
                 if self.rows is not None:
                     self.noise.native.sample(*key, first + lo, len(rows), det, rest, self.q == 2, isa,
                                              self.from_table, False)
@@ -379,7 +386,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bo
                 or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
             return None
         native = _backend._native()
-        if native is None or plan.rows is None or plan.piece < shots:
+        if native is None or plan.rows is None or plan.few < shots:
             return None
         dtype = _sample_dtype(dtype, plan.q)
         if plan._calls < 2:
@@ -388,6 +395,9 @@ def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bo
         state["_pending_reference"] = _Pending(plan, random.getrandbits(64), None)
         out = np.empty((shots, plan.packed_width), np.uint8) if bit_packed else np.empty((shots, plan.columns), dtype)
         isa, det = _backend.native_isa(), None
+        if shots > plan.piece:
+            plan.fill((start, gamma), 0, out, bit_packed, isa=isa)
+            return out
         if plan.noisy:
             det, rest = plan.one_row if shots == 1 else plan.det_rows(shots)
             plan.noise.native.sample(start, gamma, 0, shots, det, rest, plan.q == 2, isa, plan.from_table, False)
