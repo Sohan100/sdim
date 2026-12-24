@@ -1,5 +1,5 @@
 """
-The circuit object of the extension (native/circuit-core.md) for tests and timings. Nothing in the library uses it yet.
+The circuit object of the extension (native/circuit-core.md). The library takes it for .chp files and for calls of a few shots.
 
 `HeldCircuit` holds the object with the Python values that go with it, makes the list of instructions, and keeps track of
 what other circuits share. `held_of` reads a circuit into it and `circuit_of` goes back. `noiseless_shot` and `frame_shots`
@@ -19,6 +19,7 @@ from . import _backend
 from . import _frame_draws as rules
 from . import _frame_forward
 from . import circuit as _circuit
+from . import gatedata
 from ._frame_forward import _GATE_NS, _THREAD_NS, ForwardPlan, _digits, _Kinds, _plain_rate, _slow_count, _Unusual
 from ._lazy_jit import thread_count
 from .pauli_channel import pauli_table_sampler
@@ -46,8 +47,12 @@ def new_core(num_qudits: int, dimension: int):
 
 def core_of_text(text: str, dimension: int = 2):
     """Stim's text as a circuit object, or None for text that `sdim.stim_io.from_stim` has to read."""
+    from . import stim_io       # which takes long to import
     native = _backend._native()
-    return None if native is None else native._CircuitCore.from_text(text, dimension)
+    if (native is None or gatedata._TAGS or stim_io._INDEX_EVERY_TEXT or isinstance(dimension, bool)
+            or not _is_prime_dimension(int(dimension))):
+        return None
+    return native._CircuitCore.from_text(text, dimension)
 
 
 def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):

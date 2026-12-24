@@ -10,6 +10,7 @@
 #include <nanobind/stl/string_view.h>
 
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <vector>

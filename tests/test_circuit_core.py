@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _circuit_core
+from sdim import Circuit, _backend, _circuit_core, gatedata, stim_io
 from sdim._circuit_core import _GATE_IDS, core_of_text, frame_shots, held_of, new_core, noiseless_shot
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim._symbol_run import one_shot
@@ -552,3 +552,15 @@ def test_what_the_forward_sampler_refuses():
     assert frame_shots(core, 3, 1) is None                                              # without its table
     assert frame_shots(core, 3, 1, objects=[{"pauli_probs": {(1, 0): 1.5}}]) is None    # which isn't valid
     assert frame_shots(core, 3, 1, objects=[{"pauli_probs": {(1, 0): 1.0}}])[0].tolist() == [[1]] * 3
+
+
+def test_text_that_from_stim_reads_in_another_way(monkeypatch):
+    for q in 1, 4, 6, 12, True:
+        assert core_of_text("H 0\nM 0\n", q) is None
+        with pytest.raises(ValueError, match="prime dimension"):
+            from_stim("H 0\nM 0\n", q)
+    for module, switch in (gatedata, "_TAGS"), (stim_io, "_INDEX_EVERY_TEXT"):
+        with monkeypatch.context() as patch:
+            patch.setattr(module, switch, True)
+            assert core_of_text("M 0\n") is None
+    assert core_of_text("M 0\n") is not None
