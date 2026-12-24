@@ -522,3 +522,18 @@ def test_rows_stim_cannot_draw_are_drawn_once_and_kept(tmp_path, monkeypatch):
     shots.saved_rows(spec, 1, 8, draw)
     assert drawn == [shots.POOL, 64, shots.POOL]
     assert len(list((tmp_path / "rows").iterdir())) == 3
+
+
+def test_every_lost_row_gets_a_group_or_the_list_fails(tmp_path, capsys):
+    import lost
+    rows = (_both("sdim", "build", [2.0]) + _both("stim", "build", [1.0])
+            + _both("sdim", "frame_sample", [2.0]) + _both("stim", "frame_sample", [1.0])
+            + _both("sdim", "read", [1.0]) + _both("stim", "read", [2.0]))
+    path = _results(tmp_path / "r.jsonl", rows)
+    assert lost.main([str(path), "--stages"]) == 0
+    text = capsys.readouterr().out
+    assert "2 of 3 rows are not won" in text
+    assert "## W4: building a circuit (1)" in text and "## W5: " in text
+    path = _results(tmp_path / "other.jsonl", _both("sdim", "dem", [2.0]) + _both("stim", "dem", [1.0]))
+    assert lost.main([str(path), "--stages"]) == 1
+    assert "no group: warm" in capsys.readouterr().err
