@@ -5,6 +5,8 @@ decoders of the same circuits with all rounds: predictions, lines, threads and p
 
 from __future__ import annotations
 
+import json
+import pathlib
 import pickle
 import subprocess
 import sys
@@ -19,12 +21,14 @@ from shepherd.benchmarking.ler import z_memory_circuit  # noqa: E402
 from shepherd.codes.css import repetition_code, surface_code  # noqa: E402
 from shepherd.decoder import Decoder  # noqa: E402
 from shepherd.decoders import _folded  # noqa: E402
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching  # noqa: E402
 from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind, NotFolded, fired_share  # noqa: E402
 from shepherd.decoders._jit import sdim_native  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not hasattr(sdim_native(), "decode_match_folded"),
                                 reason="sdim._native without decode_match_folded")
 
+TIES = pathlib.Path(__file__).with_name("folded_ties.json")
 BUILD = {"surface": surface_code, "repetition": repetition_code}
 CELLS = [("surface", 3, 2), ("surface", 3, 3), ("surface", 3, 7), ("surface", 5, 2), ("repetition", 5, 2),
          ("repetition", 5, 3), ("repetition", 3, 2147483629)]
@@ -216,3 +220,48 @@ def test_clusters_longer_than_the_integers_of_pymatching(q, want):
                          timeout=60)
     assert run.returncode == 0, run.stderr
     assert run.stdout.split() == str(want).split()
+
+
+def pass_weight(compiled, detections) -> np.ndarray:
+    """The weight of PyMatching's edges in the first pass, for every shot."""
+    weights = {(min(u, v), max(u, v)): w for u, v, w in
+               zip(compiled.edge_u.tolist(), compiled.edge_v.tolist(), compiled.edge_weight.tolist())}
+    call = matching._edges_call(compiled._matching)
+    return np.array([sum(weights[min(a, b), max(a, b)] for a, b in call(np.flatnonzero(row)).tolist())
+                     for row in detections])
+
+
+@pytest.mark.parametrize("cell", json.loads(TIES.read_text()), ids=lambda c: f"d{c['d']}-q{c['q']}")
+def test_shots_that_differ(cell):
+    """
+    Shots of 60 rounds on which the short graph once gave another prediction than the whole one (17 and 2 at
+    q = 3 with the circuit's weights, 60 at q = 2 with equal weights). The first matching pass has the weight
+    of the whole graph's all the same.
+    """
+    d, q, p = cell["d"], cell["q"], cell["p"]
+    decoder = Decoder.create("pymatching")
+
+    def compile_passes(k):
+        return decoder.compile_decoder_for_dem(equal_weights("surface", d, q, k) if p is None else
+                                               memory("surface", d, q, k, p))
+
+    short, whole = FoldedMatching.fitted(compile_passes, 60, always=True), compile_passes(60)
+    detections = np.zeros((len(cell["shots"]), whole.num_detectors), dtype=np.int64)
+    for row, (events, values) in zip(detections, cell["shots"]):
+        row[events] = values
+    assert len(detections) == {(3, 3): 17, (5, 3): 2, (5, 2): 60}[d, q]
+    out, left, parts, _ = short._parts(*sdim_native().fired_detectors(detections, q), True)
+    assert left.size == 0
+    total = np.zeros(len(detections))
+    for compiled, _, shot, _, ptr, det, _ in parts:
+        rows = np.zeros((shot.size, compiled.num_detectors), dtype=np.int64)
+        rows[np.repeat(np.arange(shot.size), np.diff(ptr)), det] = 1
+        np.add.at(total, shot, pass_weight(compiled, rows))
+    np.testing.assert_allclose(total, pass_weight(whole, detections), atol=1e-4)
+    got = short.decode_shots(detections)
+    np.testing.assert_array_equal(short.decode_shots(detections[::-1])[::-1], got)
+    np.testing.assert_array_equal(np.concatenate([short.decode_shots(row[None]) for row in detections]), got)
+    assert (got != whole.decode_shots(detections)).any()
+    if q == 2:
+        exact = FoldedMatching.fitted(compile_passes, 60, always=True, as_whole=True)
+        np.testing.assert_array_equal(exact.decode_shots(detections), whole.decode_shots(detections))

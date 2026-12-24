@@ -223,7 +223,6 @@ class _Folded:
                 as the noise needs (`fitted`).
             margin: The passes before the first event of a window, for clusters that grow backwards. Two
                 by default, or a fifth of the repeated part if that is less.
-
             always: With `length` 0, take the short graph where the whole one may be as fast too.
             as_whole: Give the predictions of the whole graph's decoder bit for bit. Matching then
                 decodes a shot with a tie on the whole graph, which is built for the first of them.
@@ -280,7 +279,8 @@ class _Folded:
             raise NotFolded("the decoder does not hold its model")
         first, _ = repeated_detectors(self._edges, self.period, *self._lists(compiled))
         share = fired_share(dem, first, self.period.detectors)
-        length = int(min(max(_SHORTEST, self._room(), np.ceil(self._passes_per_share * share)), _LONGEST))
+        # Rounded first, so that the last digits of a platform's logarithm do not choose the length.
+        length = int(min(max(_SHORTEST, self._room(), np.ceil(round(self._passes_per_share * share, 6))), _LONGEST))
         dense = share > _DENSE_SHARE
         few = _FEWEST_EDGES * (10 if dense else 1)
         if not self._always and (3 * length > self.passes or self.passes * self.period.edges < few):
