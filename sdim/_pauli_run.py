@@ -31,6 +31,7 @@ import numpy as np
 from . import _backend
 from .circuit import operations_of
 from ._lazy_jit import _kernel
+from ._pauli_direct import store_words
 from ._primes import isprime
 
 # The gates of a circuit by id (see sdim.gatedata): 1 to 13 are X, X_INV, Z, Z_INV, H, H_INV, P, P_INV,
@@ -38,6 +39,7 @@ from ._primes import isprime
 _MUL = 22
 _SKIPPED = (0, 19, 20, 21, 34, 35)      # I and the annotations
 _GATE_IDS = 36
+_DECISION, _PAULI_EXPECTATION = 35, 40
 # Words of zeros after the last one, which the native kernel's prefetches may read.
 PADDING = 16
 MAX_QUBITS = 1 << 27
@@ -72,6 +74,18 @@ def _qubit_tables():
     is the new s_a + 4 s_b + 16 * phase after the classes and then CNOT a b, and table_inv undoes it.
     last[4 c + s] is the new s + 4 * phase after class c, and last_inv undoes it.
     """
+    module = _backend._native()
+    if module is None:
+        result = _make_qubit_tables()
+    else:
+        compose, *rest = module.pauli_class_tables()
+        result = compose.reshape(_GATE_IDS, 32), *rest
+    for array in result:
+        array.flags.writeable = False
+    return result
+
+
+def _make_qubit_tables():
     def after(first, second):
         return tuple((second[t & 3] & 3) | (((t >> 2) + (second[t & 3] >> 2)) & 3) << 2 for t in first)
 
@@ -103,10 +117,7 @@ def _qubit_tables():
     old = np.broadcast_to(np.arange(16), (k, k, 16))
     cb, ca = np.ogrid[:k, :k]
     table_inv[cb[..., None], ca[..., None], new.reshape(k, k, 16)] = old | (-phase.reshape(k, k, 16) & 3) << 4
-    result = compose, table.reshape(-1), table_inv.reshape(-1), last.reshape(-1), last_inv.reshape(-1)
-    for array in result:
-        array.flags.writeable = False
-    return result
+    return compose, table.reshape(-1), table_inv.reshape(-1), last.reshape(-1), last_inv.reshape(-1)
 
 
 # --------------------------------------------------------------------------
@@ -309,6 +320,12 @@ def _run_qudits(words, count, scalars, state, q, inverse):
 # The class
 
 
+def _with_known_annotations(gates):
+    """The gate ids with PAULI_EXPECTATION, which lies past the kernels' tables, as DECISION: both do nothing."""
+    declared = gates == _PAULI_EXPECTATION
+    return np.where(declared, _DECISION, gates) if declared.any() else gates
+
+
 def _operations(circuit):
     """(ends, gate ids, qudits, targets) as int64 arrays, one end and id per row, and row -> params."""
     operations = operations_of(circuit)
@@ -316,13 +333,14 @@ def _operations(circuit):
         arrays = operations.block_arrays()
         if arrays is not None:
             ends, gates, _, params, _, qudits, targets, _ = arrays
-            return ends, gates, qudits, targets, params.__getitem__
+            return ends, _with_known_annotations(gates), qudits, targets, params.__getitem__
     operations = circuit.operations
     size = len(operations)
     gates = np.fromiter((op.gate_id for op in operations), np.int64, size)
     qudits = np.fromiter((op.qudit_index or 0 for op in operations), np.int64, size)
     targets = np.fromiter((op.target_index or 0 for op in operations), np.int64, size)
-    return np.arange(1, size + 1, dtype=np.int64), gates, qudits, targets, lambda i: operations[i].params
+    return (np.arange(1, size + 1, dtype=np.int64), _with_known_annotations(gates), qudits, targets,
+            lambda i: operations[i].params)
 
 
 def mul_scalar(params, q: int) -> int:
@@ -369,6 +387,10 @@ class PauliRun:
         self.num_qudits, self.dimension = n, q
         self.phase_order = 4 if q == 2 else q
         self._backend = backend
+        made = store_words(circuit, n, q, backend)
+        if made is not None:
+            self.words, self.count, self.last, self.scalars = made
+            return
         ends, gates, qudits, targets, params = _operations(circuit)
         self._check_gates(gates, circuit)
         sizes = np.diff(ends, prepend=np.int64(0))

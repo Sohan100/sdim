@@ -22,6 +22,7 @@ from sdim._poisson_tables import choice_table, count_table
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key
 
 from . import _law
+from ._jit_mode import sized
 from . import _poisson_reference as reference
 from .testdata import make_event_vectors as vectors
 
@@ -171,10 +172,11 @@ def test_every_native_kernel_equals_the_numba_kernel(q, width, most, tables):
         width = 3000
     dem = _random_model(q, width, 400, most, most, tables)
     first, *others = _streams(dem, 3)
-    want = first.packed(3000, 2)
+    shots = sized(3000, 600)
+    want = first.packed(shots, 2)
     assert want.any()
     for stream in others:
-        assert np.array_equal(stream.packed(3000, 2), want)
+        assert np.array_equal(stream.packed(shots, 2), want)
 
 
 @pytest.mark.parametrize("q", [4, 6, 9, 256, 65536, 2 ** 31 - 2])
@@ -194,9 +196,10 @@ def test_the_matrices_of_the_sources_do_not_change_the_rows(q):
     for width, most in ((5, 2), (17, 3), (400, 4)):
         dem = _random_model(q, width, 300, most, most, True)
         first, *others = _streams(dem, 3)
-        want = first.packed(1 << 15, 2)
+        shots = sized(1 << 15, 1 << 13)
+        want = first.packed(shots, 2)
         for stream in others:
-            parts = [stream.packed(n, 1) for n in (40, 1000, 1000, 6000, (1 << 15) - 8040)]
+            parts = [stream.packed(n, 1) for n in (40, 1000, 1000, 6000, shots - 8040)]
             assert np.array_equal(np.concatenate(parts), want)
 
 
@@ -540,14 +543,14 @@ def test_each_kind_of_source_has_its_law(q, name):
     with _without_native():
         streams = [EventStream(dem, 17)]
     for stream in streams + [EventStream(dem, 18)]:
-        rows = stream.rows(2_000_000)
+        rows = stream.rows(sized(2_000_000, 100_000))
         assert _law.chi_square_test(rows, rows[:, :0], law).passed
 
 
 @pytest.mark.parametrize("q", [65537, 2147483629])
 def test_the_kernel_has_the_law_at_large_dimensions(q):
     """The rate of non-zero values, their spread over Z_q, and fixed ratios, which need no list of all outcomes."""
-    p, shots = 0.3, 400_000
+    p, shots = 0.3, sized(400_000, 40_000)
     dem = DetectorErrorModel(q, 4, 0, [ErrorMechanism(p, [{0: 1, 1: 5}]), ErrorMechanism(p, [{2: 1}, {3: 1}])])
     rows = EventStream(dem, 8).rows(shots)
     assert np.array_equal(rows[:, 0] * 5 % q, rows[:, 1])
@@ -590,7 +593,7 @@ def test_samples_of_residues_in_every_type(q, columns):
     rng = random.Random(width)
     dem = DetectorErrorModel(q, *columns, [ErrorMechanism(0.2, [{rng.randrange(width): 1, rng.randrange(width): q - 1}])
                                            for _ in range(2 * width)])
-    calls = (3, 1021, 1, 2100, 0, 1024, 700)
+    calls = sized((3, 1021, 1, 2100, 0, 1024, 700), (3, 101, 1, 210, 0, 103, 70))
     with _without_native():
         expected = EventStream(dem, 5).rows(sum(calls))
     parts = expected[:, :columns[0]], expected[:, columns[0]:]
@@ -635,19 +638,20 @@ def test_samples_mix_with_packed_rows_and_other_dimensions():
 def test_rows_go_around_the_caches_unchanged(q, monkeypatch):
     monkeypatch.setattr("sdim._poisson_kernel._STREAM_BYTES", 0)
     dem = _random_model(q, 700, 900, 4)
+    shots = sized(1 << 14, 1 << 11)
     with _without_native():
-        expected = EventStream(dem, 2).rows(1 << 14)
+        expected = EventStream(dem, 2).rows(shots)
     for stream in _streams(dem, 2)[1:]:
         for dtype in (np.uint8, np.int16, np.int32, np.int64)[0 if q < 257 else 1 if q < 65537 else 2:]:
             for _ in range(2):      # the second array takes the pages of the first
                 stream._next = 0
-                got = stream.sample(1 << 14, dtype)
+                got = stream.sample(shots, dtype)
                 assert np.array_equal(np.hstack(got), expected.astype(dtype))
                 del got
             with monkeypatch.context() as patch:
                 patch.setattr("sdim._poisson_kernel._POOL_BYTES", 0)
                 stream._next = 0
-                assert np.array_equal(np.hstack(stream.sample((1 << 14) - 5, dtype)), expected[:-5].astype(dtype))
+                assert np.array_equal(np.hstack(stream.sample(shots - 5, dtype)), expected[:-5].astype(dtype))
 
 
 def test_the_native_writer_checks_its_arrays():
@@ -729,7 +733,8 @@ def test_a_few_shots_are_those_of_the_whole_tile(q, columns):
     dtype = np.uint8 if q < 256 else np.uint32
     models = [DetectorErrorModel(q, *columns, _random_model(q, width, 90, seed, 7, True).mechanisms) for seed in range(3)]
     models += [_random_model(q, width, 40, 1)]
-    for dem in models:
+    # One model with numba's JIT off, where the whole tile comes from the kernel as plain Python.
+    for dem in sized(models, models[:1]):
         whole = EventStream(dem, 4).rows(4096)
         for calls in ([1, 1, 1, 1021, 2, 1], [32], [33, 31], [1020, 9, 5], [1000, 20, 1, 1030], [1024, 7, 7], [2047, 1, 3]):
             for stream in _streams(dem, 4):

@@ -185,6 +185,8 @@ public:
     // The phase of the operator that string i stands for, plus v.
     void shift(std::int32_t i, U64 v) { phase_[i] = (phase_[i] + (neg_[i] ? q_ - v : v)) % q_; }
     U64 half() const { return half_; }
+    // The blocks of 64 bytes added so far.
+    I64 work() const { return work_; }
 
     // Operator i times operator j or its inverse.
     void multiply(std::int32_t i, std::int32_t j, bool inverse) {
@@ -241,6 +243,7 @@ private:
 
     void add_to(Word* d, const Word* s, U64 tiles, U32 c) {
         if (blocks_ <= 2) {
+            work_ += blocks_;
             f_.add(d, s, blocks_, c);
             return;
         }
@@ -248,6 +251,7 @@ private:
         while (tiles) {
             const int first = std::countr_zero(tiles), run = std::countr_one(tiles >> first);
             const I64 at = first * tile_, count = std::min(run * tile_, blocks_ - at);
+            work_ += count;
             f_.add(d + at * F::kWords, s + at * F::kWords, count, c);
             if (first + run >= 64) break;
             tiles &= ~U64{0} << (first + run);
@@ -318,10 +322,11 @@ private:
     U64 pending_mask_[kBatch] = {}, pending_phase_[kBatch] = {}, pivot_tiles_ = 0;
     I64 pivot_[kBatch] = {};
     int count_ = 0;
+    I64 work_ = 0;
 };
 
 template <class F>
-void run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
+I64 run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
          std::vector<std::uint8_t>& deterministic) {
     Residues<F> t(ops.n, ops.d);
     const U64 q = static_cast<U64>(ops.d);
@@ -383,26 +388,27 @@ void run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, s
             t.set_alive(a, after);
         }
     }
+    return t.work();
 }
 
 template <class K>
-void run_with(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
+I64 run_with(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
-    if (ops.d == 3) run<Trits<K>>(ops, live, draw, values, deterministic);
-    else if (ops.d < (1 << 15)) run<Entries<U16, U32, K>>(ops, live, draw, values, deterministic);
-    else run<Entries<U32, U64, K>>(ops, live, draw, values, deterministic);
+    if (ops.d == 3) return run<Trits<K>>(ops, live, draw, values, deterministic);
+    if (ops.d < (1 << 15)) return run<Entries<U16, U32, K>>(ops, live, draw, values, deterministic);
+    return run<Entries<U32, U64, K>>(ops, live, draw, values, deterministic);
 }
 
 }  // namespace
 
-void residue_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, ColumnDraw draw, std::vector<I64>& values,
-                  std::vector<std::uint8_t>& deterministic) {
+I64 residue_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, ColumnDraw draw, std::vector<I64>& values,
+                 std::vector<std::uint8_t>& deterministic) {
 #ifdef SDIM_RESIDUE_X86
     if (isa == Isa::avx512) return run_with<Avx512>(ops, live, draw, values, deterministic);
     if (isa == Isa::avx2) return run_with<Avx2>(ops, live, draw, values, deterministic);
 #endif
     (void)isa;
-    run_with<Base>(ops, live, draw, values, deterministic);
+    return run_with<Base>(ops, live, draw, values, deterministic);
 }
 
 }  // namespace sdim_native

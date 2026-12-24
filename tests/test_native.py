@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend
+from tests._jit_mode import JIT
 
 QS = (2, 3, 4, 5, 6, 7, 65537, 1000003, 2147483629, 2 ** 31 - 1, 2 ** 30)
 # Lengths around every vector width (2, 4 and 8 lanes) and one long array.
@@ -278,9 +279,9 @@ def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
                     found.add(name)
                     # column_shot takes the answer of has_fast_pext, which asks for the three too, from its caller.
                     assert "x86_bmi_kernel(" in text or name == "column_shot.cpp", (name, features)
-    assert found == {"column_shot.cpp", "dem_chain.cpp", "frame_forward.cpp", "record_rows.cpp"}
+    assert found == {"column_shot.cpp", "dem_chain.cpp", "dem_fast.cpp", "frame_forward.cpp", "record_rows.cpp"}
     with open(os.path.join(src, "column_shot.cpp"), encoding="utf-8") as f:
-        assert "pext ? run_avx2_pext<Bmi> : run_avx2<State>;" in f.read()
+        assert re.findall(r"return .*run_avx2_pext.*", f.read()) == ["return pext ? run_avx2_pext<Bmi> : run_avx2<State>;"]
     calls = []
     for name in sorted(os.listdir(src)):
         if name.endswith(".cpp") and name != "column_shot.cpp":
@@ -1322,8 +1323,11 @@ def test_native_instruction_fields_match_the_python_paths():
     assert _same_arrays(_bulk_ir_fields(c.operations, 5), _python_path(_bulk_ir_fields, c.operations, 5))
     args = ([c], program.initial_tableau, program._qudit_positions, False, 1)
     native, python = TableauRunner.compile(*args), _python_path(TableauRunner.compile, *args)
-    np.testing.assert_array_equal(native._program, python._program)
-    assert native._measured == python._measured
+    if JIT:
+        np.testing.assert_array_equal(native._program, python._program)
+        assert native._measured == python._measured
+    else:           # sdim compiles no gate loop with numba's JIT off
+        assert native is None and python is None
 
     # Anything but Python ints and None in int64 leaves the arrays to the Python path.
     for field, value in (("qudit_index", True), ("qudit_index", np.int64(1)), ("target_index", 2 ** 70),

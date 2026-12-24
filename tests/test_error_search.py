@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit
-from sdim._error_search import shortest_error, shortest_graphlike_error
+from sdim._error_search import _Errors, _truncated_search, shortest_error, shortest_graphlike_error
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
 EVERY = 10 ** 9
@@ -514,3 +514,112 @@ def test_graphlike_counts_parts_at_odd_q(q, detectors, generators):
     found = shortest_graphlike_error(model)
     assert len(found) == expected
     _check(model, found, 2, parts=True)
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_truncated_search_of_degree_two_is_exact_and_no_larger_than_the_state_search(q):
+    rng = np.random.default_rng(q)
+    settled_sets = 0
+    for _ in range(150):
+        num_detectors = int(rng.integers(2, 7))
+        mechanisms = []
+        for _ in range(int(rng.integers(3, 12))):
+            generators = []
+            for _ in range(int(rng.integers(1, 3))):
+                flips = rng.choice(num_detectors, int(rng.integers(0, 3)), replace=False)
+                generator = {int(d): int(rng.integers(1, q)) for d in flips}
+                if rng.random() < 0.3:
+                    generator[num_detectors] = int(rng.integers(1, q))
+                if generator:
+                    generators.append(generator)
+            if generators:
+                mechanisms.append(ErrorMechanism(0.01, generators, "f"))
+        model = DetectorErrorModel(q, num_detectors, 1, mechanisms)
+        for limit in (1, 3, 20):
+            found = shortest_error(model, limit, max_detectors=2, max_degree=2)
+            errors = _Errors(model, 2)
+            if errors.pure is not None:
+                continue
+            exact = shortest_error(model, limit, max_degree=2)
+            states = _truncated_search(errors, limit, 2, False)
+            size = 99 if found is None else len(found)
+            assert size <= (99 if states is None else len(states)), model
+            if found is not None:
+                assert exact is not None and len(exact) <= size, model
+                settled_sets += 1
+    assert settled_sets > 50
+
+
+@pytest.mark.parametrize("q", [3, 5])
+def test_truncated_search_of_degree_two_counts_one_outcome_of_each_mechanism(q):
+    # One shot of the first mechanism can flip D0 and D1 together, the sum of its two generators.
+    model = DetectorErrorModel(q, 2, 1, [ErrorMechanism(0.01, [{0: 1, 2: 1}, {1: 1, 2: q - 1}], "f"),
+                                         ErrorMechanism(0.01, [{0: q - 1, 1: q - 1, 2: 1}], "f")])
+    found = shortest_error(model, 5, max_detectors=2, max_degree=2)
+    _check(model, found, max_degree=2)
+    assert len(found) == _brute(model, 2, 3) == 2
+    # The states alone list only the effects of smallest support, and miss that sum.
+    assert _truncated_search(_Errors(model, 2), 5, 2, False) is None
+
+    rng = np.random.default_rng(10 + q)
+    equal = larger = 0
+    for _ in range(120):
+        generators = _random_generators(rng, q, 3, 1, int(rng.integers(2, 6)), 2, max_rank=2)
+        model = DetectorErrorModel(q, 3, 1, [ErrorMechanism(0.01, g, "f") for g in generators])
+        smallest = _brute(model, 2, 4)
+        states = _truncated_search(_Errors(model, 2), 4, 2, False)
+        found = shortest_error(model, 4, max_detectors=2, max_degree=2)
+        if states is not None:
+            assert found is not None and len(found) <= len(states), model
+        if found is None:
+            larger += smallest is not None
+            continue
+        _check(model, found, max_degree=2)
+        assert smallest is not None and len(found) >= smallest, model
+        equal += len(found) == smallest
+        larger += len(found) > smallest
+    # Never a set that cannot happen.  The size stays an upper bound at odd q: where the graph's set
+    # takes a mechanism twice, the states cannot form its sums.
+    assert equal > 30 and larger < equal / 5, (equal, larger)
+
+
+def test_truncated_search_of_degree_two_refuses_a_composite_dimension():
+    model = DetectorErrorModel(4, 1, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}], "f")])
+    with pytest.raises(ValueError, match="prime"):
+        shortest_error(model, 3, max_detectors=2, max_degree=2)
+
+
+def test_a_truncated_result_says_that_it_is_an_upper_bound():
+    model = DetectorErrorModel(3, 1, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}], "f"),
+                                         ErrorMechanism(0.01, [{0: 1}], "f")])
+    found = shortest_error(model, 3, max_detectors=3)
+    assert found.upper_bound and str(found).splitlines()[-1].startswith("an upper bound")
+    exact = shortest_error(model, 3)
+    assert not exact.upper_bound and len(str(exact).splitlines()) == len(exact) == 2
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_truncated_search_with_higher_limits_against_every_set(q):
+    rng = np.random.default_rng(20 + q)
+    equal = larger = 0
+    for _ in range(120):
+        generators = _random_generators(rng, q, 4, 1, int(rng.integers(2, 6)), 3, max_rank=2)
+        model = DetectorErrorModel(q, 4, 1, [ErrorMechanism(0.01, g, "f") for g in generators])
+        smallest = _brute(model, 4, 4)
+        found = shortest_error(model, 4, max_detectors=4, max_degree=4)
+        if found is None:
+            larger += smallest is not None
+            continue
+        _check(model, found, max_degree=4)
+        assert smallest is not None and len(found) >= smallest, model
+        equal += len(found) == smallest
+        larger += len(found) > smallest
+    # At odd q each step cancels a detector with one multiple, which a smallest set need not allow.
+    assert equal > 30 and larger <= (0 if q == 2 else equal / 6), (equal, larger)
+
+
+def test_truncated_search_ends_at_its_state_limit():
+    model = DetectorErrorModel(2, 6, 1, [ErrorMechanism(0.01, [{a: 1, b: 1, 6: 1}], "f")
+                                         for a in range(6) for b in range(a)])
+    with pytest.raises(ValueError, match="partial sets"):
+        shortest_error(model, 6, max_detectors=4, max_states=3)
