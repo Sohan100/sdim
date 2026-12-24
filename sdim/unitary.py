@@ -195,8 +195,8 @@ def generate_cs_matrix(d, inverse=False):
     """
     _check_t_dimension(d, "CS")
     order = p_phase_order(d)
-    j, k = np.divmod(np.arange(d * d), d)
-    exponent = (j * np.array([p_phase_exponent(v, d) for v in range(d)])[k]) % order
+    j, k = np.divmod(np.arange(d * d, dtype=np.int64), d)
+    exponent = (j * np.array([p_phase_exponent(v, d) for v in range(d)], dtype=np.int64)[k]) % order
     diagonal = np.exp(2j * np.pi * exponent / order)
     return np.diag(diagonal.conj() if inverse else diagonal)
 
@@ -213,7 +213,7 @@ def generate_ccz_matrix(d):
         ValueError: If q is not prime.
     """
     _check_t_dimension(d, "CCZ")
-    a, rest = np.divmod(np.arange(d ** 3), d * d)
+    a, rest = np.divmod(np.arange(d ** 3, dtype=np.int64), d * d)
     b, c = np.divmod(rest, d)
     return np.diag(np.exp(2j * np.pi * ((a * b % d) * c % d) / d))
 
@@ -309,7 +309,7 @@ def generate_ch_matrix(d):
     """
     _check_t_dimension(d, "CH")
     t_y = generate_pauli_rotation_matrix(d, "Y1", 2, "TPP")
-    j, k = np.divmod(np.arange(d * d), d)
+    j, k = np.divmod(np.arange(d * d, dtype=np.int64), d)
     cz = np.diag(np.exp(2j * np.pi * (j * k % d) / d))
     return t_y @ cz @ t_y.conj().T
 

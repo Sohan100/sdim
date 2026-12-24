@@ -145,7 +145,7 @@ class _Qubits:
             re, im = (np.append(v, np.zeros(size - len(v))) for v in (re, im))
             x, z, turn = self._axis(t.x, t.z)
             c, s = self.half[t.angle]
-            at = np.arange(size) ^ x
+            at = np.arange(size, dtype=np.int64) ^ x
             g = np.where(self._odd(z & at) ^ bool(digit & 1) ^ (turn in (0, 3)), -1.0, 1.0) * s
             if turn & 1:
                 re, im = c * re + g * re[at], c * im + g * im[at]
@@ -156,7 +156,7 @@ class _Qubits:
     def weights(self, level, vector) -> np.ndarray:
         re, im = vector
         x, z, turn = self._axis(level.x, level.z)
-        at = np.arange(len(re)) ^ x
+        at = np.arange(len(re), dtype=np.int64) ^ x
         g = np.where(self._odd(z & at) ^ (turn in (1, 2)), -1.0, 1.0)
         parts = g * (re * im[at] - im * re[at]) if turn & 1 else g * (re * re[at] + im * im[at])
         norm, mean = _in_order(_by_four(re * re + im * im)), _in_order(_by_four(parts))
@@ -169,7 +169,7 @@ class _Qubits:
     def close(self, level, vector, outcome: int, f: float):
         re, im = vector
         x, z, turn = self._axis(level.x, level.z)
-        i, low = np.arange(1 << (len(level.x) - 1)), 1 << level.at
+        i, low = np.arange(1 << (len(level.x) - 1), dtype=np.int64), 1 << level.at
         j = (i & ~(low - 1)) << 1 | (i & (low - 1))
         if x:
             t = j ^ x
@@ -190,8 +190,8 @@ class _Qudits:
 
     def __init__(self, angles, q: int):
         self.q, self.angles = q, angles
-        self.root = _roots(np.arange(q), q)
-        self.fine = _roots(np.arange(9), 9) if q == 3 else self.root
+        self.root = _roots(np.arange(q, dtype=np.int64), q)
+        self.fine = _roots(np.arange(9, dtype=np.int64), 9) if q == 3 else self.root
         self.known: dict = {}
 
     def length(self, k: int) -> int:
@@ -200,7 +200,7 @@ class _Qudits:
     def _weights(self, angle: int) -> tuple:
         """The Fourier weights of a rotation and its angles on the eigenvalues, as (c, f)."""
         if angle not in self.known:
-            q, (re, im), k = self.q, self.fine, np.arange(self.q)
+            q, (re, im), k = self.q, self.fine, np.arange(self.q, dtype=np.int64)
             a, b, c = (int(v) for v in self.angles[angle])
             power = np.array([a, b, c]) if q == 3 else (((a * k + b) % q * k + c) % q) * k % q
             order = len(re)
@@ -214,7 +214,7 @@ class _Qudits:
     def _walk(self, x, z) -> tuple:
         """(j - x, z . j, x . z / 2) for all places j."""
         q = self.q
-        back, dot, w, digit = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64), 1, np.arange(q)[:, None]
+        back, dot, w, digit = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64), 1, np.arange(q, dtype=np.int64)[:, None]
         for a, b in zip(x, z):
             back = ((digit - a) % q * w + back).reshape(-1)
             dot = ((dot + digit * b) % q).reshape(-1)
@@ -222,7 +222,7 @@ class _Qudits:
         return back, dot, sum(a * b for a, b in zip(x, z)) * ((q + 1) // 2) % q
 
     def _factors(self, c, t: int, base: int) -> tuple:
-        e = (base + t * np.arange(self.q)) % self.q
+        e = (base + t * np.arange(self.q, dtype=np.int64)) % self.q
         wr, wi = self.root[0][e], self.root[1][e]
         return c[0][t] * wr - c[1][t] * wi, c[0][t] * wi + c[1][t] * wr
 
@@ -239,7 +239,7 @@ class _Qudits:
             dots = sum(a * b for a, b in zip(turn.x, turn.z)) * ((q + 1) // 2) % q
             size = len(re)
             new = np.zeros((2, size * q if turn.grow else size))
-            at = np.arange(size)
+            at = np.arange(size, dtype=np.int64)
             for t in range(q):
                 lr, li = self._factors(c, t, (digit * t + t * t * dots) % q)
                 lr, li = lr[dot[at]], li[dot[at]]
@@ -257,7 +257,7 @@ class _Qudits:
         """The vector after each outcome, before it gets its norm."""
         q, (re, im) = self.q, vector
         back, dot, dots = self._walk(level.x, level.z)
-        i, low = np.arange(len(re) // q), q**level.at
+        i, low = np.arange(len(re) // q, dtype=np.int64), q**level.at
         first = i // low * low * q + i % low
         for m in outcomes:
             if not any(level.x):
@@ -278,10 +278,10 @@ class _Qudits:
         if q > 16 and any(level.x):
             # `_parts` for many outcomes at a time, with the same operations in the same order.
             back, dot, dots = self._walk(level.x, level.z)
-            i, low = np.arange(len(re) // q), q**level.at
+            i, low = np.arange(len(re) // q, dtype=np.int64), q**level.at
             first, out, step = i // low * low * q + i % low, [], max(1, (1 << 14) // len(i))
             for m in range(0, q, step):
-                minus = q - np.arange(m, min(q, m + step))[:, None]
+                minus = q - np.arange(m, min(q, m + step), dtype=np.int64)[:, None]
                 j, x, y = first, np.zeros((len(minus), len(i))), np.zeros((len(minus), len(i)))
                 for t in range(q):
                     e = (minus * t + (t * t * dots + t * dot[j]) % q) % q
@@ -373,7 +373,7 @@ class Engine:
         w[w < _state._TINY * np.cumsum(w)[-1]] = 0
         last, run = int(np.flatnonzero(w)[-1]), np.cumsum(w)
         r = run[:-1] / run[-1]
-        never = (np.arange(q - 1) >= last) | (r >= 1)
+        never = (np.arange(q - 1, dtype=np.int64) >= last) | (r >= 1)
         thresholds = np.where(never, 0.0, r * 2.0**64).astype(np.uint64)
         thresholds[never] = _NEVER
         norms = np.zeros(q)
@@ -654,7 +654,7 @@ def _smaller(q: int, axes, outputs) -> tuple:
     """
     size = axes.shape[1] // 2
     reduced, kept = _order._reduce(np.unique(axes[:, :size], axis=0), q)
-    free = np.setdiff1d(np.arange(size), kept)
+    free = np.setdiff1d(np.arange(size, dtype=np.int64), kept)
     kept = np.array(kept, dtype=np.int64)
     # For each free qudit c there is one such Z with a 1 at c, no other free qudit, and -reduced[:, c] at the kept ones.
     links = reduced[:, free]
@@ -721,14 +721,14 @@ def _sums(q: int, axes, angles, outputs, known, steps: int) -> tuple:
     each = max(1, int(62 / np.log2(q)))
     place = q**np.arange(each, dtype=np.int64)
 
-    owner = np.arange(len(outputs))
+    owner = np.arange(len(outputs), dtype=np.int64)
     rows = (outputs[:, :-1] % q).astype(np.int16 if q < 128 else np.int64)
     coefficients = power[outputs[:, -1] * unit % n]
     lost: set = set()
 
     def reduced(rows, generators):
         """The rows that commute with new generators, reduced by them, and which these are."""
-        keep = np.arange(len(rows))
+        keep = np.arange(len(rows), dtype=np.int64)
         for z, p in generators:
             good = rows[:, :size] @ z % q == 0
             keep, rows = keep[good], rows[good]
@@ -757,7 +757,7 @@ def _sums(q: int, axes, angles, outputs, known, steps: int) -> tuple:
 
     rows, keep = reduced(rows, known[len(axes)])
     owner, coefficients = owner[keep], coefficients[keep]
-    v = np.arange(q)
+    v = np.arange(q, dtype=np.int64)
     for t in range(len(axes) - 1, -1, -1):
         axis, row = axes[t], angles[t]
         ax, az, turn = axis[:size], axis[size:-1], int(axis[-1])
