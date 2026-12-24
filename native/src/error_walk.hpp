@@ -22,8 +22,10 @@ using std::int64_t;
 using std::uint32_t;
 using std::uint64_t;
 
-// Operations that run, with the rounds of all loops, and detectors. More take the other way.
+// A model is written out up to these many operations, with the rounds of all loops, and detectors. The folded walk takes far
+// more, but it then goes to at most kMostSteps rows and words itself.
 inline constexpr int64_t kMostOperations = int64_t{1} << 27, kMostDetectors = int64_t{1} << 25;
+inline constexpr int64_t kMostSteps = int64_t{1} << 24, kMostCounted = int64_t{1} << 60, kMostFolded = (int64_t{1} << 30) - 1;
 
 // A multiple of a set of targets. Set 0 is empty.
 struct Reached {
@@ -206,7 +208,7 @@ private:
 };
 
 // The operations of the rows [first, end) that sdim counts in its IR, which leaves the identity out, with the rounds of all
-// loops. False above kMostOperations.
+// loops. False above kMostCounted.
 inline bool count_operations(const CircuitCore& core, int64_t first, int64_t end, int64_t& out) {
     out = 0;
     for (int64_t row = first; row < end; ++row) {
@@ -215,7 +217,7 @@ inline bool count_operations(const CircuitCore& core, int64_t first, int64_t end
             const int64_t body = core.body(row), rounds = core.rounds(row);
             int64_t each = 0;
             if (!count_operations(core, row + 1, row + 1 + body, each)) return false;
-            if (each && rounds > (kMostOperations - out) / each) return false;
+            if (each && rounds > (kMostCounted - out) / each) return false;
             out += rounds * each;
             row += body;
             continue;
@@ -227,7 +229,7 @@ inline bool count_operations(const CircuitCore& core, int64_t first, int64_t end
             if (kind.gate == kMeasureReset) n *= 2;
         }
         out += n;
-        if (out > kMostOperations) return false;
+        if (out > kMostCounted) return false;
     }
     return true;
 }
@@ -270,6 +272,12 @@ public:
     std::vector<int32_t> det_slots, obs_slots;      // the params slot of each detector and observable, -1 without one; reversed
     std::vector<Block> blocks;                      // in the order of the walk, none inside another of this list
     bool fold = true;                               // false walks every round
+    int64_t operations = 0;                         // that run, with the rounds of all loops
+
+    // Whether the model is small enough to write out.
+    bool writable() const {
+        return operations <= kMostOperations && core_.totals().detectors + core_.totals().observables <= kMostDetectors;
+    }
 
     // For detecting regions (regions.cpp). The qudits that something reaches at each TICK take the place of the noise gates, each
     // as one of code 0, whose unit errors are X and Z.
@@ -282,8 +290,9 @@ public:
 
     bool run() {
         const CoreTotals& totals = core_.totals();
-        if (totals.detectors + totals.observables > kMostDetectors) return false;
+        if (totals.detectors > kMostFolded || totals.observables > kMostDetectors) return false;
         if (!count_operations(core_, 0, core_.rows(), ir_)) return false;
+        operations = ir_;
         sets_.maps.assign(2 * static_cast<size_t>(core_.qudits()), Reached{});
         head_.assign(64, -1);
         measured_ = totals.measured;
@@ -710,6 +719,9 @@ private:
         const int32_t* w = core_.words() + core_.start(row);
         const int64_t words = core_.end(row) - core_.start(row);
         if (g == 0) return true;        // the identity
+        // A loop whose rounds are not alike is walked round by round. A circuit too large to write out has to end early.
+        steps_ += 1 + words;
+        if (steps_ > kMostSteps && !writable()) return false;
         if (g == kCoreTick) {
             --ir_;
             if (ticks) keep_tick();
@@ -810,6 +822,7 @@ private:
     Sets sets_;
     std::vector<int32_t> head_;                 // by record mod its size, the last entry of `pool_` that reads it, -1 without
     int64_t pending_ = 0;                       // records that wait
+    int64_t steps_ = 0;                         // rows and their words that the walk has gone to
     std::vector<Waiting> pool_;
     std::vector<std::pair<uint32_t, uint32_t>> entries_;
     int64_t ir_ = 0, measured_ = 0, detectors_ = 0, observables_ = 0;

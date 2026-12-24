@@ -94,6 +94,7 @@ struct CoreErrorWalk {
     // (detectors, observables, detector labels, observable labels, columns, any_table), or None.
     nb::object columns(nb::list objects, nb::handle class_names, bool merge) const {
         Walk::Written out;
+        if (!walk.writable()) return nb::none();
         {
             nb::gil_scoped_release released;
             out = walk.write();
