@@ -34,6 +34,7 @@ import numpy as np
 from . import _backend
 from . import _magic_order as _order
 from . import _magic_state as _state
+from ._observable_sums import one_added_up
 
 __all__: list = []
 
@@ -931,6 +932,7 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes or `work` steps, and
             NONDETERMINISTIC_DETECTOR with `strict`.
     """
+    circuit = one_added_up(circuit)
     from .magic import MagicCircuitError, _Sweep
 
     q, native = circuit.dimension, _backend._native()
@@ -1146,6 +1148,7 @@ class StateSampler:
 
     def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT, decisions=None,
                  strict: bool = False, _sweep=None, _quiet=None):
+        circuit = one_added_up(circuit)
         from . import dem
         from .magic import _Sweep
 

@@ -40,6 +40,7 @@ from .program import (DetectorData, Program, _add_detector_entry, _bulk_ir_field
 from ._sampling import _check_bit_packed, _sample_dtype
 from .tableau._draws import private_draws
 from .tableau.tableau_gates import _apply_pauli_powers
+from ._observable_sums import added_up
 
 __all__ = ["M2DConverter", "compile_m2d_converter"]
 
@@ -193,6 +194,7 @@ class M2DConverter:
         q = int(circuits[0].dimension)
         if any(int(c.dimension) != q for c in circuits):
             raise ValueError("The circuits have different dimensions.")
+        circuits = added_up(circuits)
         num_qudits = max(int(c.num_qudits) for c in circuits)
         if initial is not None:
             num_qudits = max(num_qudits, int(initial.num_qudits))

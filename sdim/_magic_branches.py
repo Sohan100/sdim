@@ -42,6 +42,7 @@ from ._observables import refuse_parts
 from .circuit import Circuit
 from .dem import _gc_paused
 from .gatedata import IDENTITY_ERRORS, PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
+from ._observable_sums import apart
 
 _RECORD_TARGETS = ("DETECTOR", "LOGICAL_OBSERVABLE", "DECISION", "PAULI_EXPECTATION")
 _OUTPUTS = _RECORD_TARGETS + ("OUTPUT_QUBITS", *IDENTITY_ERRORS)
@@ -139,7 +140,7 @@ class BranchedCircuit:
 
     def _counts(self, segment: Circuit) -> tuple:
         det = sum(op.name == "DETECTOR" for op in segment.operations)
-        obs = sum(op.name == "LOGICAL_OBSERVABLE" for op in segment.operations)
+        obs = sum(op.name == "LOGICAL_OBSERVABLE" for op in apart(segment).operations)
         return det, obs
 
     @property
@@ -162,7 +163,7 @@ class BranchedCircuit:
     def resolve(self, pattern) -> Circuit:
         """The ordinary circuit that the input digits `pattern` select."""
         # Placed over all segments, so that every pattern gives the same qudits.
-        segments = [seg for _, seg in self.segments]
+        segments = [apart(seg) for _, seg in self.segments]
         placed = _ancilla.place(segments, strict=0) if segments else None
         out = Circuit(self.num_qudits if placed is None else placed[2], self.dimension)
         for k, take in enumerate(self.taken(pattern)):
@@ -308,7 +309,7 @@ class CarriedState:
         if bad:
             raise ValueError(f"output qudits {bad} are measured after their last gate; a carried qudit must not be "
                              "measured last (xtim's RF_OUTPUT_MEASURED)")
-        self.producer = without_noise(producer)
+        self.producer = apart(without_noise(producer))
         self.output_qudits = out
         self.dimension = producer.dimension
 
@@ -341,6 +342,7 @@ def _compose(state: CarriedState, consumer: Circuit, input_qudits: Sequence[int]
     Only the consumer's output declarations survive, with its registers in the new numbering.
     Returns the composite and the port gates in port order.
     """
+    consumer = apart(consumer)
     inp = [operator.index(q) for q in input_qudits]
     if len(inp) != state.num_ports:
         raise ValueError(f"the consumer has {len(inp)} input qudits, but the state has {state.num_ports} ports")

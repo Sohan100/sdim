@@ -410,6 +410,7 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
                       _detector_caches, _refuse_non_clifford_gates, _store_detectors,
                       _store_ir)
 from . import program as _program_module
+from ._observable_sums import one_added_up
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
@@ -1251,6 +1252,12 @@ class DetectorErrorModel:
     _approximated_by = "to_lines or to_generator_lines"
 
     def __post_init__(self):
+        if isinstance(self.dimension, (str, bytes)):
+            try:
+                int(self.dimension)
+            except ValueError:
+                raise TypeError(f"the first argument of DetectorErrorModel is the qudit dimension, not {self.dimension!r}. "
+                                "DetectorErrorModel.read_from_file reads a model from a file") from None
         # NumPy integers have no three-argument pow and overflow int64 (q ** k in to_lines, say).
         self.dimension = _plain_int(self.dimension)
         self.num_detectors = _plain_int(self.num_detectors)
@@ -1329,6 +1336,7 @@ class DetectorErrorModel:
                 (see above), or is not deterministic without noise.
             IndexError: If a gate acts on a qudit outside the circuit.
         """
+        circuit = one_added_up(circuit)
         d = circuit.dimension
         if check_dimension_prime and not _is_prime(d):
             raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
@@ -7771,6 +7779,7 @@ def _dem_with_gauges(circuit: Circuit, merge: bool = True) -> DetectorErrorModel
     Raises:
         ValueError: As `from_circuit`, and for a random logical observable or a composite q.
     """
+    circuit = one_added_up(circuit)
     if not _is_prime(circuit.dimension):
         raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
     with _gc_paused():
@@ -7873,6 +7882,7 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
             detector or observable is not deterministic without noise.
         IndexError: If a gate acts on a qudit outside the circuit.
     """
+    circuit = one_added_up(circuit)
     with _gc_paused():
         compiled = _compile_parts(circuit) if has_parts(circuit) else _compile(circuit)
         return CompiledResponses(compiled.num_detectors, compiled.num_observables, compiled.detector_labels,

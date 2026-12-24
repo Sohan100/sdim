@@ -21,6 +21,7 @@ import numpy as np
 
 from .circuit import Circuit
 from .dem import DetectorErrorModel, _held_mechanisms
+from ._observable_sums import one_added_up
 
 __all__ = ["absorbed_faults", "canonical_report", "PostselectFault", "DemWithReject",
            "detector_error_model_with_reject"]
@@ -115,6 +116,7 @@ def absorbed_faults(circuit: Circuit) -> tuple:
     Raises:
         MagicCircuitError: As `sdim.magic.model` raises.
     """
+    circuit = one_added_up(circuit)
     from . import magic
 
     analysis, faults = magic._analyze(circuit, True, noise=True)
@@ -243,6 +245,7 @@ def canonical_report(circuit) -> tuple:
             its last record, or the noise instruction, by line or operation index) and the number
             of others.
     """
+    circuit = one_added_up(circuit)
     if isinstance(circuit, str):
         instrs, dets, obs = _stim_instructions(circuit)
         where = "line"

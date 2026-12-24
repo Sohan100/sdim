@@ -624,6 +624,12 @@ def _store_from(arrays):
     return store
 
 
+def _fill(store, arrays) -> None:
+    """Puts the calls of the store `arrays`, which nobody else has, in a new store."""
+    for name in ("rows", "qudits", "targets", "terms", "term_ends", "heads", "params", "odd", "folded"):
+        setattr(store, name, getattr(arrays, name))
+
+
 def _head_key(head: tuple) -> tuple:
     """What two of _OperationStore.heads have in common if they hold the same objects."""
     return (id(head[0]), head[1], id(head[2]), head[3], head[4], tuple(map(repr, head[5])) if head[5] else ())
@@ -771,6 +777,8 @@ class _OperationStore:
     fixed values), and `params` the values of parameters, or the dict of a row once it has been handed out.
     `terms` holds sums of measurement records as numbers, for calls made from a text rather than by
     add_gate: pairs (record, coefficient) of int64, block t ending at pair term_ends[t].
+    The row of observable k of a Stim text has k + 1 in its last field, and the instruction made of it has k as
+    `_stim_index` (see sdim._observable_sums).
     `odd` holds the tuple of each call that the arrays cannot hold (see _append_block).  Without
     sdim._native, appends go to the list `pending` as tuples, and _pack moves them to the arrays.
 
@@ -803,7 +811,7 @@ class _OperationStore:
     """
     __slots__ = ("version", "layout", "behind", "nodes", "starts", "covered", "leaves", "joined", "short", "_checked", "_exposed",
                  "rows", "qudits", "targets", "heads", "params", "odd", "pending", "terms", "term_ends", "folded", "open_loops", "item_size",
-                 "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads", "_head_table")
+                 "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads", "_head_table", "indexed")
 
     def __init__(self, blocks=()):
         self.version = self.layout = 0
@@ -835,6 +843,7 @@ class _OperationStore:
         self._derived = {}
         self._known_heads = {}      # the index of heads of _head and _head_at
         self._head_table = None     # and the one that the C++ store_put_calls keeps
+        self.indexed = None         # what sdim._observable_sums.repeat has found in the rows
         self.nodes, self.starts, self.covered = [], [], 0
         self.leaves = {}            # the _Shared in nodes, by id
         self.joined = {}            # id of a _Shared: where its heads, params and terms are here
@@ -1930,6 +1939,18 @@ class _OperationStore:
         if self.version == seen: odd[row] = block; rows[place] = kind; self.short = short; self.nodes = nodes; self.starts = starts; self.covered = covered; self.leaves = leaves; self.joined = joined; self.layout = layout; self.version = after; return block      # noqa: E701, E702
         return _AGAIN
 
+    def _number(self, numbered: dict) -> None:
+        """Sets the last field of rows of calls, given by row: the Stim index of an observable plus 1, or 0."""
+        self._change(self._number_now, numbered)
+
+    def _number_now(self, seen, numbered):
+        rows, after = self.rows[:], self.version + 1
+        for row in numbered:
+            _INT32.pack_into(rows, 32 * row + 28, numbered[row])
+        if self.version == seen: self.rows, self.version, self.short = rows, after, None      # noqa: E701, E702
+        else: return _AGAIN      # noqa: E701, E702
+        return None
+
     def flat(self):
         """What sdim._native's readers of a whole store take: the store, or its tuples where it has odd rows."""
         self._packed()
@@ -2133,7 +2154,7 @@ class _OperationStore:
         now, rows, odd, heads, all_qudits, all_targets = self.layout, self.rows, self.odd, self.heads, self.qudits, self.targets
         if now != layout:
             return None
-        gate_id, head, end, _, kind, _ = _ROW.unpack_from(rows, 32 * block)
+        gate_id, head, end, _, kind, numbered = _ROW.unpack_from(rows, 32 * block)
         if kind & _ODD_ROW:
             controls, targets, gate_id, kind, params, gate_data, gate_name, name = odd[block]
             offset = index - (ends[block - 1] if block else 0)
@@ -2154,6 +2175,8 @@ class _OperationStore:
         instruction.gate_id = gate_id
         instruction.name = name
         instruction.params = params
+        if numbered:
+            instruction._stim_index = numbered - 1
         return instruction
 
     @_reads
@@ -2288,6 +2311,7 @@ class _OperationStore:
             # The rows made of tuples would hand out dicts of their own.
             for row, block in enumerate(new):
                 store._keep(row, block)
+            store._number(dict(enumerate([_ROW.unpack_from(self.rows, 32 * row)[5] for row in kept.tolist()])))
         else:
             store, stop = _OperationStore(), 32 * len(ends)
             now, rows, store.heads, store.params, store.terms, store.term_ends = self.layout, self.rows[:stop], self.heads[:], self.params[:], self.terms[:], self.term_ends[:]
@@ -2366,7 +2390,18 @@ def _block_instructions(blocks) -> list:
         if not store.pending and not store.odd and not store.folded and blocks.layout in (None, store.layout): made = native.store_instructions(store, CircuitInstruction, blocks.start, blocks.stop)      # noqa: E701, E702
         if made is not None:
             return made
-    made = []
+    made, numbered, ends = [], (), []
+    if type(blocks) is _Calls:
+        store, start, stop = blocks.store, blocks.start, blocks.stop
+        while True:
+            calls, layout = list(blocks), store.layout
+            # The last field of each row.  Calls in `pending` have none.
+            numbered = memoryview(bytes(store.rows[32 * start:32 * stop])).cast("i")[7::8].tolist()
+            if store.layout == layout and not store.folded:
+                break
+        blocks = calls
+        if not any(numbered):
+            numbered = ()
     for controls, targets, gate_id, kind, params, gate_data, gate_name, name in blocks:
         head = (gate_data, gate_id, name)
         if kind & _OWN_VALUES:
@@ -2378,6 +2413,11 @@ def _block_instructions(blocks) -> list:
                                               None if targets is None else targets[i:i + 1], own))
         else:
             made.extend(_new_instructions(head, gate_name, controls, targets, params))
+        if numbered:
+            ends.append(len(made))
+    for end, number in zip(ends, numbered):
+        if number:
+            made[end - 1]._stim_index = number - 1
     return made
 
 
@@ -3307,7 +3347,7 @@ class Circuit:
         """
         Replicates the circuit by the specified number of times.
 
-        Every copy keeps its records rec[-k] and brings its own LOGICAL_OBSERVABLEs, as in `c1 + c2`.
+        Every copy keeps its records rec[-k]. LOGICAL_OBSERVABLEs are counted as in `c1 + c2`.
 
         Args:
             repetitions (int): The number of times to replicate the circuit.
@@ -3382,8 +3422,9 @@ class Circuit:
 
         The operations of `other` follow those of this circuit unchanged, so both use the same qudits.
         A record rec[-k] counts back from its own place and stays right. An absolute record rec[k],
-        k >= 0, still means record k of the whole new circuit. Each circuit keeps its own
-        LOGICAL_OBSERVABLEs, so the observables of `other` get the next numbers.
+        k >= 0, still means record k of the whole new circuit. The LOGICAL_OBSERVABLEs of `other` are
+        new observables and get the next numbers. Only those that sdim.stim_io.from_stim read with the same
+        Stim index in both circuits are one observable, with the records of both.
 
         A circuit that sdim.stim_io.from_stim read can have an ancilla, its last qudit. When that
         qudit is a data qudit of the other circuit, the ancilla moves to a new last qudit. It is no
@@ -3505,6 +3546,7 @@ class Circuit:
             ValueError: If an unsupported operation type is encountered.
         """
         circuit = cls(num_qudits, dimension)
+        indices = []
         for op in operation_list:
             if isinstance(op, tuple):  # If the operation is a tuple (gate, qudits)
                 gate_name = op[0]
@@ -3520,6 +3562,11 @@ class Circuit:
                 circuit.add_gate(op.gate_name, op.qudit_index, op.target_index, **(op.params or {}))
             else:
                 raise ValueError(f"Unsupported operation type: {type(op)}")
+            if getattr(op, "gate_id", None) == 20:
+                indices.append(getattr(op, "_stim_index", None))
+        if any([k is not None for k in indices]):
+            from ._observable_sums import give
+            give(circuit, indices)
         return circuit
 
 

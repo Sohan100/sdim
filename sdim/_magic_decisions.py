@@ -48,6 +48,7 @@ from .dem import (DetectorErrorModel, ErrorMechanism, _gc_paused, _hypothesis_te
 from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyze, _build_model, _chain_lists,
                     _chain_rows, _chains_of, _expand, _law_chain, _determinism, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
                     _terms, _true_kappa)
+from ._observable_sums import one_added_up
 
 __all__ = ["DecisionModel", "DecisionSampler", "compile_decision_sampler", "decision_model"]
 
@@ -633,6 +634,7 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True, comp
             closed form over F_q (section 24.4 of `MAGIC.md`). The message names the decisions.
         ValueError: If a decision expression refers to a record that does not exist.
     """
+    circuit = one_added_up(circuit)
     with _gc_paused():
         return _decision_model(circuit, decisions, merge, (), compress)
 
@@ -1476,6 +1478,7 @@ def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Seque
     Raises:
         MagicCircuitError: As `decision_model`.
     """
+    circuit = one_added_up(circuit)
     decisions = None if decisions is None else tuple(decisions)
     try:
         return decision_model(circuit, decisions, merge=merge, compress=compress).compile_sampler(seed=seed, dtype=dtype)

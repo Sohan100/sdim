@@ -229,6 +229,22 @@ def test_a_detector_with_a_constant_keeps_the_other_sampler(q, expr, monkeypatch
     monkeypatch.delenv("SDIM_FRAME_EVENTS")
     for (det, state), (other, after) in zip(on, [rows(shots) for shots in (10, 600)]):
         assert (det == other).all() and state == after
+@pytest.mark.parametrize("zero, plain", (("rec[-0]", "rec[0]"), ("2*rec[-0] + rec[-1]", "2*rec[0] + rec[-1]"),
+                                         ("rec[ - 00 ]", "rec[0]")))
+@pytest.mark.parametrize("listed", (False, True))
+def test_a_lookback_of_zero_is_record_0_every_time(zero, plain, listed):
+    rows = []
+    for expr in (zero, plain):
+        circuit = Circuit(1, 3)
+        for _ in range(3):
+            circuit.add_gate("N1", 0, noise_channel="f", prob=0.4)
+            circuit.add_gate("M", 0)
+            circuit.add_gate("DETECTOR", expr=expr)
+        if listed:
+            circuit.operations
+        seeded(2)
+        rows.append(Program(circuit).sample_detectors(500)[0])
+    assert (rows[0] == rows[1]).all()
 
 
 @pytest.mark.parametrize("expr", ("rec[0] * rec[1]", "rec[0] ** 2 + rec[-1]"))

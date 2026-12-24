@@ -58,16 +58,6 @@ def random_piece(rng: random.Random, q: int, n: int, feedback: bool) -> str:
     return "\n".join(lines) + "\n"
 
 
-def numbered(texts: list) -> str:
-    """The texts written out, the observables of each one numbered after those of the texts before it."""
-    out, first = [], 0
-    for text in texts:
-        used = [int(k) for k in re.findall(r"OBSERVABLE_INCLUDE\((\d+)\)", text)]
-        out.append(re.sub(r"OBSERVABLE_INCLUDE\((\d+)\)", lambda m: f"OBSERVABLE_INCLUDE({first + int(m[1])})", text))
-        first += max(used, default=-1) + 1
-    return "".join(out)
-
-
 def join(rng: random.Random, q: int, texts: list) -> tuple:
     """(circuit, texts in the order they were joined): the circuits of the texts joined in a random way."""
     way = rng.randrange(7)
@@ -111,8 +101,8 @@ def mechanisms_of(circuit: Circuit) -> tuple:
                                                         for m in model.mechanisms]
 
 
-def flips(circuit: Circuit, observable_of: list) -> dict:
-    """{symptom: probability} of independent flips at q = 2, observable i counted as L observable_of[i]."""
+def flips(circuit: Circuit) -> dict:
+    """{symptom: probability} of independent flips at q = 2."""
     detectors, _, mechanisms = mechanisms_of(circuit)
     found: dict = {}
     for probability, rows in mechanisms:
@@ -121,7 +111,7 @@ def flips(circuit: Circuit, observable_of: list) -> dict:
             symptom: set = set()
             for j, c in row:
                 if c % 2:
-                    symptom ^= {j if j < detectors else ("L", observable_of[j - detectors])}
+                    symptom ^= {j if j < detectors else ("L", j - detectors)}
             symptoms.append(symptom)
         # A uniform combination of k rows with probability P is the same as independent flips by each
         # of the 2^k - 1 sums of rows, with (1 - 2 p)^(2^(k - 1)) = 1 - P.
@@ -156,14 +146,10 @@ def check_join(rng: random.Random, q: int, n: int, feedback: bool, other: int | 
     returns that text.
     """
     circuit, texts = join(rng, q, [random_piece(rng, q, k, feedback) for k in (n, other or n)])
-    text = numbered(texts)
+    text = "".join(texts)
     assert mechanisms_of(circuit) == mechanisms_of(from_stim(text, q)), text
     if q == 2:
-        observable_of = []
-        for t in texts:
-            used = [int(k) for k in re.findall(r"OBSERVABLE_INCLUDE\((\d+)\)", t)]
-            observable_of += range(max(used, default=-1) + 1)
-        ours, theirs = flips(circuit, observable_of), stim_flips("".join(texts))
+        ours, theirs = flips(circuit), stim_flips(text)
         assert ours.keys() == theirs.keys(), text
         assert all(abs(p - theirs[key]) < 1e-9 for key, p in ours.items()), text
     return text
@@ -271,12 +257,12 @@ def test_a_lookback_of_zero_is_record_0_in_every_copy(q, zero, plain):
         assert all(np.array_equal(x, y) for x, y in zip(*rows))
 
 
-def test_each_copy_adds_its_own_observables():
-    """A LOGICAL_OBSERVABLE is a new observable, so the copies' observables sum to Stim's one."""
+def test_the_copies_add_to_one_observable():
+    """Equal Stim indices are one observable, as in Stim."""
     text = "X_ERROR(0.1) 0\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\nR 0\n"
     twice = from_stim(text) * 2
-    assert mechanisms_of(twice)[1] == 2 and mechanisms_of(from_stim(text * 2))[1] == 1
-    assert flips(twice, [0, 0]) == pytest.approx(stim_flips(text * 2))
+    assert mechanisms_of(twice)[1] == mechanisms_of(from_stim(text * 2))[1] == 1
+    assert flips(twice) == pytest.approx(stim_flips(text * 2))
 
 
 # The ancilla of a circuit from text, the qudit after the last one of that text.

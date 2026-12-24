@@ -31,6 +31,7 @@ from .gatedata import (FEEDBACK_PAULI_NAMES, FEEDBACK_PAULIS, NON_CLIFFORD_GATE_
                        MAGIC_ONLY_CLIFFORD_GATE_IDS, _non_clifford_gate_error)
 from .program import Program, _FrameCache, _FrameShots, _FrameStream, _PROGRAM_REFUSAL
 from .tableau.tableau_gates import _apply_pauli_powers
+from ._observable_sums import one_added_up
 
 _UNITS = {FEEDBACK_PAULI_NAMES[gate]: units for gate, units in FEEDBACK_PAULIS.items()}
 _M, _M_X, _RESET = 14, 15, 16
@@ -268,6 +269,7 @@ def rewrite(circuit: Circuit) -> Rewritten:
             Clifford.
         IndexError: If a gate acts on a qudit outside the circuit.
     """
+    circuit = one_added_up(circuit)
     # Sizes set by hand since the circuit was made, in the words of Circuit.
     for name in ("num_qudits", "dimension"):
         value = getattr(circuit, name)

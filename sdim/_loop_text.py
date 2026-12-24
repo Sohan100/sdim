@@ -10,6 +10,8 @@ import re
 
 import numpy as np
 
+from ._observable_sums import one_added_up
+
 _SUM = re.compile(r"\s*rec\[\s*-?\d+\s*\](\s*\+\s*rec\[\s*-?\d+\s*\])*\s*")
 _RECORD = re.compile(r"rec\[\s*(-?\d+)\s*\]")
 
@@ -110,6 +112,7 @@ def to_stim_loops(circuit) -> str:
     Reading it gives the same instructions.  It is the text of `to_stim`, written out, when the circuit's
     list of instructions has been made or a loop doesn't have the same text in each round.
     """
+    circuit = one_added_up(circuit, places=False)
     from .circuit import _ROW_TYPE, _LOOP_GATE
     from .program import _circuit_lock, _open_store
     from .stim_io import to_stim

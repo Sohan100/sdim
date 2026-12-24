@@ -16,7 +16,11 @@ them through `native/src/circuit_store.hpp`. They are private and may change bet
 | `end` | int64 | end of the call's entries in `qudits` and `targets` | the end of the row before |
 | `param` | int64 | slot in `params`, -1 for a call without parameters, or `-2 - t` for block `t` of `terms` | the number of repetitions |
 | `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms that are lookbacks, 32 where each operation gets a params dict of its own | 8 if its rounds share their instructions, else 0 |
-| `body` | int32 | 0 | the number of rows in its body, nested loops included |
+| `body` | int32 | 0, or 1 + the Stim index of an observable that `from_stim` read | the number of rows in its body, nested loops included |
+
+The index in `body` goes with the row through every copy and join. An index that occurs more than once in a
+circuit, a loop included, is one observable. `sdim/_observable_sums.py` finds that out and adds the lines up
+for whatever reads the circuit. Instructions carry the index as the private attribute `_stim_index`.
 
 The entries of a row start at the `end` of the row before it.
 

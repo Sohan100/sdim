@@ -26,6 +26,7 @@ from . import _ancilla, _backend
 from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
+from . import _observable_sums
 import numpy as np
 # NumPy loads its random module on first use; load it here so that no first call pays for it.
 import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
@@ -5642,8 +5643,7 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan", "_record_shot",
-                     "_record_dense"):
+                     "_forward_plan", "_record_plan", "_record_shot", "_record_dense", "_added_up"):
             state.pop(name, None)
         return state
 
@@ -5721,8 +5721,16 @@ class Program:
 
     #     return
 
+    def _run_added_up(self, method: str, shots, /, **options):
+        """A sampling method for joined circuits that have an observable in common (see sdim._observable_sums)."""
+        with self._lock:
+            return _observable_sums.run(self, method, () if shots is None else (shots,), options)
+
     def _run_with_parts(self, method: str, shots, /, **options):
-        """A sampling method for circuits with observable parts, which its usual way refuses (see sdim._observables)."""
+        """A sampling method for circuits that its usual way refuses: with an observable that several lines of a
+        joined circuit add to (see sdim._observable_sums), or with observable parts (see sdim._observables)."""
+        if _observable_sums.repeat(self.circuits):
+            return self._run_added_up(method, shots, **options)
         with self._lock:
             return _sdim_module("_observables").run(self, method, () if shots is None else (shots,), options)
 
@@ -5798,6 +5806,8 @@ class Program:
                 exact=exact,
                 raw_detector_output=raw_detector_output
             )
+        if _observable_sums.repeat(self.circuits):
+            return self._run_added_up("simulate", None, options=options, building_error_mechanism=building_error_mechanism)
         try:
             with self._lock, _circuit_locks(self.circuits):
                 return self._simulate(options, building_error_mechanism)
@@ -6506,6 +6516,7 @@ class Program:
         cache = self._dem_cache
         if cache is None or cache.switched != (_CHAIN_STREAM, _EVENT_STREAM) or not cache.matches(self):
             self._dem_cache = None
+            _observable_sums.refuse(self.circuits, "This way of sampling")
             cache = self._new_dem_cache(size)
         seed = int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
         walk = cache.arrays
@@ -6611,6 +6622,14 @@ class Program:
             chunk_size = operator.index(chunk_size)
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
+        # Lines of joined circuits that add to one observable are refused here, before anything is drawn (see
+        # _run_with_parts).  A cache that still holds for lists of instructions says that there are none, and
+        # its check reads every instruction already.
+        cache, holds = self._frame_cache if engine == "tableau" else None, None
+        if cache is not None and cache.fields and type(cache.fields[0][0]) is not _OperationStore:
+            holds = cache.matches(self)
+        if not holds:
+            _observable_sums.refuse(self.circuits, "This way of sampling")
         ways = []
         if engine == "tableau" and shots < _BEYOND_INT64 and not self._own_frames:
             if not detectors and (records := _record_fills()) is not None:
@@ -6629,8 +6648,8 @@ class Program:
         if engine == "tableau":
             cache = self._frame_cache
             if cache is None:
-                cache = _shared_frame_cache(self.circuits)
-            if cache is not None and not (cache.matches(self) and cache.draws_hold()):
+                cache, holds = _shared_frame_cache(self.circuits), None
+            if cache is not None and not ((cache.matches(self) if holds is None else holds) and cache.draws_hold()):
                 cache = None
             self._frame_cache = cache
         # Every mode checks the detector record references up front, before simulating anything.

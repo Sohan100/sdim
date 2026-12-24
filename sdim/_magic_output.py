@@ -52,6 +52,7 @@ import numpy as np
 
 from .circuit import Circuit, _own_operations
 from .gatedata import IDENTITY_ERRORS, parse_pauli_product
+from ._observable_sums import one_added_up
 
 _M_GATES = ("M", "M_X")
 # Build the extended model from a real circuit at odd q too (it always is at q = 2).
@@ -1382,6 +1383,7 @@ class OutputFidelity:
 
     def __init__(self, circuit: Circuit, output=None, *, name=None, merge: bool = True,
                  allow_independent_observables: bool = False):
+        circuit = one_added_up(circuit)
         if not isinstance(circuit, Circuit):
             raise TypeError(f"compile_fidelity needs a Circuit, not {type(circuit).__name__}")
         qudits = _output_qudits(circuit, output, name)
@@ -1600,6 +1602,7 @@ def compile_fidelity(circuit: Circuit, output=None, *, name=None, merge: bool = 
             an output qudit is measured, `RF_OUTPUT_NOT_STRICT` if the noiseless output is not
             shown to be one fixed pure state (section 22.4), and the refusals of `sdim.magic.analyze`.
     """
+    circuit = one_added_up(circuit)
     return OutputFidelity(circuit, output, name=name, merge=merge,
                           allow_independent_observables=allow_independent_observables)
 
@@ -1866,6 +1869,7 @@ def output_state(circuit: Circuit, qudits) -> OutputState:
         MagicCircuitError: `RF_OUTPUT_NOT_DETERMINISTIC` (with its reason) when
             `output_is_deterministic` is False, and what it raises.
     """
+    circuit = one_added_up(circuit)
     qs = _helper_qudits(circuit, qudits, "output_state")
     verdict, message, out = _decide(circuit, sorted(qs))
     if verdict is None:
@@ -1909,6 +1913,7 @@ def extract_frame(circuit: Circuit, operator_, *, minimal: bool = True) -> list:
     general.
         ValueError: For a malformed Pauli product.
     """
+    circuit = one_added_up(circuit)
     if not isinstance(circuit, Circuit):
         raise TypeError(f"extract_frame needs a Circuit, not {type(circuit).__name__}")
     d = circuit.dimension

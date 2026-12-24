@@ -599,7 +599,7 @@ def test_powers_at_odd_q():
 
 def test_an_index_for_every_text(monkeypatch):
     text = "R 0\nX_ERROR(0.1) 0\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
-    assert DetectorErrorModel.from_circuit(from_stim(text) * 2).num_observables == 2
+    assert DetectorErrorModel.from_circuit(from_stim(text) * 2).num_observables == 1
     monkeypatch.setattr(stim_io, "_INDEX_EVERY_TEXT", True)
     assert DetectorErrorModel.from_circuit(from_stim(text) * 2).num_observables == 1
     assert to_stim(from_stim(text)) == text.replace("rec[-1]", "rec[-1]")

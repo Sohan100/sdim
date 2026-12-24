@@ -7,6 +7,7 @@ from .pauli_channel import format_pauli_key as _format_pauli_key
 from .gatedata import IDENTITY_ERRORS, OBSERVABLE_PART, OBSERVABLE_PART_ID, _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
+from ._observable_sums import one_added_up
 import ast
 import os
 import re
@@ -722,6 +723,7 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     Returns:
         str: The path to the written file.
     """
+    circuit = one_added_up(circuit, places=False)
     chp_content = ""
     if comment:
         chp_content += f"{comment}\n#\n"

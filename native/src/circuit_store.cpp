@@ -117,7 +117,7 @@ const SlotName slot_names[] = {
     {&StoreSlots::checked, "_checked"}, {&StoreSlots::exposed, "_exposed"},
     {&StoreSlots::lock, "lock"}, {&StoreSlots::made, "made"}, {&StoreSlots::taken, "taken"}, {&StoreSlots::bare, "_bare"},
     {&StoreSlots::known_heads, "_known_heads"}, {&StoreSlots::leaves, "leaves"}, {&StoreSlots::joined, "joined"},
-    {&StoreSlots::head_table, "_head_table"},
+    {&StoreSlots::head_table, "_head_table"}, {&StoreSlots::version, "version"}, {&StoreSlots::indexed, "indexed"},
 };
 
 bool find_slots(PyObject* type, StoreSlots& found) {
@@ -505,7 +505,8 @@ std::int64_t StoreWriter::block(const std::int64_t* pairs, std::int64_t n) {
 }
 
 bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int64_t* records,
-                            const std::int64_t* coefs, std::int64_t n, std::int64_t q, std::int64_t records_before) {
+                            const std::int64_t* coefs, std::int64_t n, std::int64_t q, std::int64_t records_before,
+                            std::int32_t body) {
     if (q < 1) {
         PyErr_SetString(PyExc_ValueError, "the dimension of a sum of records is at least 1");
         return false;
@@ -531,7 +532,7 @@ bool StoreWriter::terms_row(std::int64_t head, std::int32_t gate, const std::int
     }
     const std::int64_t param = block(pairs.data(), static_cast<std::int64_t>(used / 2));
     return param != 0
-           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kRecordTerms, 0}, nullptr, nullptr, 1);
+           && put(StoreRow{gate, static_cast<std::int32_t>(head), 0, param, kRecordTerms, body}, nullptr, nullptr, 1);
 }
 
 bool StoreWriter::terms_rows(std::int64_t head, std::int32_t gate, const std::int64_t* records,
@@ -976,6 +977,7 @@ nb::object store_instructions(nb::handle store, nb::handle cls, std::int64_t sta
                                    PyTuple_GET_ITEM(head.ptr(), 1), PyTuple_GET_ITEM(head.ptr(), 2), values_of.ptr()};
             for (int f = 0; f < 7; ++f)
                 if (PyObject_SetAttr(made.ptr(), names[f], values[f]) < 0) throw nb::python_error();
+            if (row.body > 0 && !set_stim_index(made.ptr(), row.body - 1)) throw nb::python_error();
             if (PyList_Append(out.ptr(), made.ptr()) < 0) throw nb::python_error();
         }
     }
