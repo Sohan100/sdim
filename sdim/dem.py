@@ -3747,7 +3747,8 @@ class CompiledDemSampler:
 
         An error record has one column per generator of each mechanism of the model, in the order of
         `dem.mechanisms`, holding the coefficient that the shot applied (0 for a mechanism that did not
-        fire). dets writes these columns as M0, M1, ...
+        fire). This holds for a mechanism that flips nothing too: its columns are drawn from a separate
+        stream, which needs the model to be alive. dets writes these columns as M0, M1, ...
 
         Args:
             shots (int): Number of shots. A multiple of 64 for ptb64.

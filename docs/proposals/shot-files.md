@@ -66,8 +66,9 @@ The formats are in [shot-files.md](../shot-files.md). A sweep file has one colum
 names them `M0`, `M1`, ... as Stim does.
 
 An error record has one column per generator of each mechanism, in the order of `dem.mechanisms`. Its value is
-the coefficient that the shot applied, mod q. For a model read from Stim's text this is Stim's error bit. A
-mechanism that flips nothing has a column that stays 0. Stim draws such an error.
+the coefficient that the shot applied, mod q. For a model read from Stim's text this is Stim's error bit. The column
+of an error that flips nothing holds whether it happened, as for any other error. The sampler never draws such an
+error, so `sample_write` draws it from a separate stream, and the detectors of a seed stay the same.
 
 `sample_dem` reads Stim's `.dem` text and sdim's own. It reads a Stim line with a probability above 1/2 as a
 constant flip and a line that fires with the rest.

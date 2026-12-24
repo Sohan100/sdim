@@ -156,7 +156,6 @@ def test_sampled_errors_follow_the_model(folder):
     errors = stim.DetectorErrorModel(DEM).num_errors
     record = read_shots(folder / "e", "01", num_measurements=errors)
     expected = np.array([i.args_copy()[0] for i in stim.DetectorErrorModel(DEM).flattened() if i.type == "error"])
-    expected[4] = 0          # error(0.3) has no target: it flips nothing, and the sampler never draws it
     np.testing.assert_allclose(record.mean(axis=0), expected, atol=0.006)
     # The detectors and observables are those of the errors written.
     _run("sample_dem", "--in", folder / "d.dem", "--shots", shots, "--replay_err_in", folder / "e", "--out",

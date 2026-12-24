@@ -19,12 +19,14 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ._shots import FORMATS, ShotFileError, ShotReader, ShotWriter, _is_empty_record_file, _output, _same_file
+from ._shots import FORMATS, ShotFileError, ShotReader, ShotWriter, _output, _same_file
 from ._tags import _unescaped
 
 _CELLS = 1 << 22                   # values of one block
 _MAX_INSTRUCTIONS = 1 << 24        # of a Stim model with its repeat blocks written out
 _LINE = re.compile(r"\s*([A-Za-z_]+)(\[[^\]]*\])?\s*(\([^)]*\))?([^#{}]*)(\{)?\s*(?:#.*)?")
+# The spawn key of the stream for the errors that flip nothing.
+_QUIET_STREAM = 0x517
 _EMPTY_REPEAT = re.compile(r"repeat(\[[^\]]*\])?\s+[0-9]+\s*\{\s*\}\s*(?:#.*)?", re.IGNORECASE)
 
 
@@ -98,7 +100,13 @@ def _read_stim(text: str) -> ModelText:
         if not match:
             raise ValueError(f"line {number}: cannot read {line!r}")
         name, tag, args, targets, brace = match.groups()
-        name, targets = name.lower(), targets.split()
+        name = name.lower()
+        start = match.start(4)
+        if targets.strip() and not targets[:1].isspace() and not line[start - 1].isspace():
+            raise ValueError(f"line {number}: targets must be separated by spacing")
+        if args is None and name == "error" or args is not None and name == "logical_observable":
+            raise ValueError(f"line {number}: {name} takes {'one number' if name == 'error' else 'no numbers'}")
+        targets = targets.split()
         try:
             tag = _unescaped(tag[1:-1]) if tag else None
         except ValueError as error:
@@ -167,6 +175,9 @@ def _read_stim(text: str) -> ModelText:
                     if tag:
                         (observable_tags if which else detector_tags)[index] = tag
 
+    if sum(item[4] if item[1] == "repeat" else 1 for item in stack[0]) > _MAX_INSTRUCTIONS:
+        raise ValueError(f"line {stack[0][-1][0]}: more than {_MAX_INSTRUCTIONS} instructions with the repeat blocks "
+                         "written out")
     run(stack[0])
     nd, no = counts
     mechanisms = []
@@ -190,8 +201,6 @@ def _check(number: int, name: str, args: list, targets: list):
         raise ValueError(f"line {number}: {name} takes one target")
     elif name == "shift_detectors" and not _digits(targets[0]):
         raise ValueError(f"line {number}: shift_detectors takes one number")
-    elif name == "logical_observable" and args:
-        raise ValueError(f"line {number}: logical_observable takes no numbers")
 
 
 def _close(number: int, count: int, block: list, parent: list):
@@ -221,6 +230,52 @@ def _digits(token: str) -> bool:
     return token.isascii() and token.isdigit()
 
 
+class _Quiet:
+    """
+    The errors that flip nothing. The sampler never draws them, so their columns are drawn by a sampler of a model
+    that gives each of their generators a detector of its own. Its stream is apart from the sampler's, so the
+    detectors and observables of a seed do not depend on whether the errors are written.
+    """
+
+    def __init__(self, sampler, errors, model, chosen: list):
+        from .dem import DetectorErrorModel, ErrorMechanism
+
+        mechanisms, columns = [], []
+        for m in chosen:
+            mechanism = model.mechanisms[m]
+            first = len(columns)
+            generators = [{first + j: 1} for j in range(len(mechanism.generators))]
+            columns.extend(range(int(errors.first[m]), int(errors.first[m]) + len(generators)))
+            mechanisms.append(ErrorMechanism(mechanism.probability, generators, mechanism.source,
+                                             table=mechanism.table))
+        self.columns = np.array(columns, dtype=np.int64)
+        shadow = DetectorErrorModel(errors.q, len(columns), 0, mechanisms, [""] * len(columns), [])
+        seed = None if sampler._fault_count_args is None else sampler._fault_count_args[3]
+        if isinstance(seed, np.random.SeedSequence):
+            seed = np.random.SeedSequence(seed.entropy, spawn_key=(*seed.spawn_key, _QUIET_STREAM))
+        else:
+            seed = np.random.SeedSequence(seed, spawn_key=(_QUIET_STREAM,))
+        self.sampler = shadow.compile_sampler(seed=seed, dtype="auto")
+
+    def draw(self, record: np.ndarray):
+        record[:, self.columns] = self.sampler.sample(record.shape[0])[0]
+
+
+def _quiet(sampler, errors):
+    """The sampler's _Quiet, made on first use and kept so that its stream goes on, or None."""
+    made = getattr(sampler, "_quiet_errors", None)
+    if made is None and errors.silent.size:
+        model = sampler._model_ref()
+        if model is None:
+            raise ValueError(f"The sampler holds nothing for mechanism {errors.silent[0]}, which it never draws. "
+                             "Keep the model alive while you write its errors.")
+        chosen = [m for m in errors.silent.tolist()
+                  if m < len(model.mechanisms) and model.mechanisms[m].generators
+                  and not any(model.mechanisms[m].generators)]
+        made = sampler._quiet_errors = _Quiet(sampler, errors, model, chosen) if chosen else False
+    return made or None
+
+
 class _Errors:
     """
     The generators of a sampler's copy of its model as columns, and what its fired lists say in those columns.
@@ -248,6 +303,8 @@ class _Errors:
             if kept is not None:
                 self.never = np.flatnonzero(~np.asarray(kept))
         self.ranks = np.diff(gen_ptr)
+        # The mechanisms of which the sampler holds no entry.
+        self.silent = np.flatnonzero((self.ranks > 0) & (ent_ptr[gen_ptr[1:]] == ent_ptr[gen_ptr[:-1]]))
         self.first = np.asarray(gen_ptr[:-1], dtype=np.int64)
         self.table_of = np.asarray(table_of, dtype=np.int64)
         self.count = int(gen_ptr[-1])
@@ -260,13 +317,6 @@ class _Errors:
         self.columns, self.values = columns[order], values[order]
         self.targets, self.starts = np.unique(targets[order], return_index=True)
         self._entries = columns, targets, values
-
-    def flips(self) -> np.ndarray:
-        """For each column, whether its generator flips anything."""
-        columns, _, values = self._entries
-        out = np.zeros(self.count, dtype=bool)
-        out[columns[values != 0]] = True
-        return out
 
     def add_never(self, record: np.ndarray):
         """Reads from the model the generators of the mechanisms that never fire, where a record sets one."""
@@ -357,20 +407,18 @@ def sample_write(sampler, shots: int, *, det_out_file=None, det_out_format: str 
     if needs_errors or flip:
         sampler._refuse_fast("error records")
     errors = _Errors(sampler) if needs_errors or flip else None
+    quiet = _quiet(sampler, errors) if err_out_file is not None and replay_err_in_file is None else None
     flipped = shift = None
     if flip and replay_err_in_file is None:
         flipped = np.repeat(np.asarray(invert), errors.ranks)
         errors.add_never(flipped[None])          # probability 1 in Stim text is a line that never fires, inverted
-        flipped &= errors.flips()                # the column of an error that flips nothing stays 0
         shift = errors.outputs(flipped[None].astype(np.int64), np.int64)[0]
     dtype = np.dtype(np.uint8 if q <= 256 else np.uint16 if q <= 65536 else np.uint32)
     width = nd + no + (errors.count if errors is not None else 0)
     # Whole blocks of the sampler's stream and of ptb64.
     block = max(256, _CELLS // max(1, width) // 256 * 256)
 
-    no_bytes = replay_err_in_file is not None and _is_empty_record_file(
-        replay_err_in_file, replay_err_in_format, q, errors.count)
-    replay = None if replay_err_in_file is None or no_bytes else ShotReader(
+    replay = None if replay_err_in_file is None else ShotReader(
         replay_err_in_file, replay_err_in_format, num_measurements=errors.count, dimension=q)
     try:
         with _Outputs() as writers:
@@ -383,11 +431,7 @@ def sample_write(sampler, shots: int, *, det_out_file=None, det_out_format: str 
             while done < shots:
                 n = min(block, shots - done)
                 record = None
-                if no_bytes:
-                    record = np.zeros((n, 0), dtype=dtype)
-                    out = errors.outputs(record, dtype)
-                    detectors, observables = out[:, :nd], out[:, nd:]
-                elif replay is not None:
+                if replay is not None:
                     record = replay.read(n)
                     if record.shape[0] != n:
                         raise ShotFileError(f"{replay.path}: the errors end after {done + record.shape[0]} shots, and "
@@ -399,6 +443,8 @@ def sample_write(sampler, shots: int, *, det_out_file=None, det_out_format: str 
                     if err is not None:
                         detectors, observables, fired = sampler.sample(n, return_fired=True)
                         record = errors.of_fired(fired, n, dtype)
+                        if quiet is not None:
+                            quiet.draw(record)
                         if flipped is not None:
                             record ^= flipped.astype(dtype)
                     else:
