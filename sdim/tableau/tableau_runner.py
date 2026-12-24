@@ -835,7 +835,7 @@ def written_out(store) -> bool:
     return True
 
 
-def flat_operations(store, n: int, d: int, records_needed):
+def flat_operations(store, n: int, d: int, records_needed, noiseless: bool = False):
     """
     The operations of a circuit's store as sdim._native's shots read them in place (FlatOps), checked
     once and kept with the store until something is appended or a params dict of a call is made.  None
@@ -843,7 +843,7 @@ def flat_operations(store, n: int, d: int, records_needed):
 
     The check reads each operation once, O(G) for G operations, and makes no array per operation.
     `records_needed` gives the records that the text of a detector needs, for a text that is not a
-    plain sum of `rec[-k]`, or None.
+    plain sum of `rec[-k]`, or None.  With `noiseless`, None at the first noise gate that the check meets.
     """
     native = _backend._native()
     kept = store._derived.get("flat_operations")
@@ -851,7 +851,7 @@ def flat_operations(store, n: int, d: int, records_needed):
         return kept
     if not written_out(store):
         return None
-    made = native.flat_ops(store, n, d, records_needed)
+    made = native.flat_ops(store, n, d, records_needed, noiseless)
     if made is not None:
         store._derived["flat_operations"] = made
     return made
@@ -883,7 +883,7 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
         return None if lazy.records is None else (lazy, lazy.records)
     if d != 2 and n > 1024:
         return None
-    operations = flat_operations(store, n, d, records_needed)
+    operations = flat_operations(store, n, d, records_needed, noise_on)
     if operations is None or (noise_on and operations.noise) or not operations.measurements:
         return None
     lazy = LazyTableau.identity(initial, native)
@@ -1060,9 +1060,18 @@ class _Chain:
         return itertools.chain.from_iterable(self._parts)
 
 
+# 1 at the ids of N1 and N2, for store_has_gate.
+_NOISE_BYTES = bytes(k in (17, 18) for k in range(64))
+
+
 def _has_noise_gate(operations) -> bool:
     """Whether the operations (a list or an _OperationStore) hold an N1 or N2 gate."""
     if is_store(operations):
+        native = _backend._native()
+        # A look at the rows, since the first shot of a circuit needs none of the arrays.
+        found = None if native is None else native.store_has_gate(operations, _NOISE_BYTES)
+        if found is not None:
+            return found
         arrays = operations.block_arrays()
         # Kept with the store's arrays, which its next append replaces.
         kept = operations._derived.get("has_noise_gate")

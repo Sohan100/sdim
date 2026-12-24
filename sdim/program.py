@@ -6527,13 +6527,17 @@ class Program:
         if store is None or type(initial) is not PendingIdentity:
             return None
         runner = _sdim_module("tableau.tableau_runner")
-        ran = None
-        if (store.unread is not None or store.folded or runner._has_noise_gate(store)) and self._native_noise():
+        ran, noise_on = None, self._tableau_noise_enabled
+        # A circuit without an object is taken for a noiseless one first. flat_shot stops at a noise gate.
+        plain = store.unread is None and not store.folded and store.kept_core is None
+        if plain:
+            ran = runner.flat_shot(store, initial, noise_on, _records_needed_cached)
+        if ran is None and (store.unread is not None or store.folded or runner._has_noise_gate(store)) and self._native_noise():
             if store.unread is None:
                 _check_simulation(circuits)
             ran = _sdim_module("_circuit_core").tableau_shot(circuits[0], initial)
-        if ran is None:
-            ran = runner.flat_shot(store, initial, self._tableau_noise_enabled, _records_needed_cached)
+        if ran is None and not plain:
+            ran = runner.flat_shot(store, initial, noise_on, _records_needed_cached)
         if ran is None:
             return None
         state, (lazy, records) = self.__dict__, ran
