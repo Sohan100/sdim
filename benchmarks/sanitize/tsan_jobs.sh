@@ -35,7 +35,9 @@ PT="python -P -m pytest -q -p no:cacheprovider --import-mode=append"
   for f in test_event_sampler test_frame_forward test_frame_forward_program test_magic_blocks test_magic_shot_walk \
            test_magic_output test_magic_postselect test_magic_sampler test_magic_sampler_options test_magic_xdem_q2 \
            test_model_store test_output_pool test_wide test_xdem_native test_xdem_shots test_dem_fault_count \
-           test_dem_table_sampler test_dem_sampler_dtype test_gc_pause test_native; do
+           test_dem_table_sampler test_dem_sampler_dtype test_gc_pause test_native test_audit_restored test_circuit_core \
+           test_dem_event_sampler test_first_calls_in_threads test_form_shots test_from_stim_threads test_many_joins \
+           test_noisy_core_shot test_pauli_direct test_same_records test_store_locks; do
     echo "sdim_${f}_new_nt4 $SRC 4 $PT tests/$f.py"
   done
   # The forward frame run, which only this switch turns on.
