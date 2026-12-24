@@ -179,8 +179,12 @@ def verdict(a, b):
 def cause(cells, info, ours, circuit, kind, shots, single):
     """Why a cell is lost, read off the other cells of the same circuit."""
     a, b = median(cells[circuit, kind, shots, ours]), median(cells[circuit, kind, shots, "clifft_best"])
-    if single is not None and verdict(single[circuit, kind, shots, ours], single[circuit, kind, shots, "clifft_best"]) != "lost":
-        return "threads"
+    if single is not None:
+        one = single[circuit, kind, shots, ours]
+        if verdict(one, single[circuit, kind, shots, "clifft_best"]) != "lost":
+            return "threads (not lost on one thread)"
+        if a > 1.5 * median(one):
+            return f"threads (sdim takes {a / median(one):.1f} times its one-thread time)"
     if kind == "whole":
         first = (circuit, "whole", 1)
         # One shot costs next to nothing, so the gap at one shot is the gap of preparation.
