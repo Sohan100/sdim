@@ -21,6 +21,8 @@ from test_core_of_store import add_sums, held_of, named  # noqa: E402
 from test_noisy_core_shot import PRIMES, random_circuit  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
+# Before NumPy 1.24 sdim goes the longer way, which reads the circuit into arrays.
+SHORT_WAY = hasattr(np.random, "get_bit_generator")
 
 
 @pytest.fixture(autouse=True)
@@ -77,14 +79,14 @@ def test_random_circuits(q, tables, monkeypatch):
         if k % 3 == 0:
             circuit = circuit * 4
         used += both(lambda circuit=circuit: named(circuit), CALLS + ([(2, {"bit_packed": True})] if q == 2 else []), monkeypatch)
-    assert used >= 12 or tables
+    assert used >= 12 or tables or not SHORT_WAY
 
 
 @pytest.mark.parametrize("q", [2, 3])
 def test_loops(q, monkeypatch):
     text = ("R 0 1\nH 0\nREPEAT 5 {\nCX 0 1\nREPEAT 3 {\nDEPOLARIZE2(0.2) 0 1\nMR 1\n}\nDETECTOR rec[-1] rec[-2]\n}\n"
             "M 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
-    assert both(lambda: from_stim(text, q), CALLS, monkeypatch)
+    assert bool(both(lambda: from_stim(text, q), CALLS, monkeypatch)) == SHORT_WAY
 
 
 def test_a_circuit_that_the_object_leaves(monkeypatch):
@@ -115,7 +117,7 @@ def test_a_change_after_the_call(monkeypatch):
     c.add_gate("DETECTOR", expr="rec[-1]")
     p = Program(c)
     p.sample_detectors(1)
-    assert type(p._pending_reference) is _core_reference.PendingShot
+    assert type(p._pending_reference) is (_core_reference.PendingShot if SHORT_WAY else _frame_forward.PendingFrame)
     c.add_gate("X", 0)
     c.add_gate("M", 0)
     assert len(p.measurement_results[0]) == 1 and p.measurement_results[0][0][0].measurement_value == 1

@@ -886,9 +886,9 @@ def test_calls_keep_the_plan_of_an_open_circuit(monkeypatch):
     for order in ((1, 50, 1, 3000), (3000, 1, 50)):
         program = Program(changing_circuit(3))
         program.sample_detectors(order[0])
-        # A small first call makes its plan in the extension, the others make it with plan_of.
+        # A small first call makes its plan in the extension, if NumPy has get_bit_generator. The others make it with plan_of.
         first, made[:] = made[:], []
-        assert len(first) == (order[0] == 3000)
+        assert len(first) == (order[0] == 3000 or not hasattr(np.random, "get_bit_generator"))
         plan = program.__dict__["_forward_plan"][1]
         for shots in order[1:]:
             program.sample_detectors(shots)
