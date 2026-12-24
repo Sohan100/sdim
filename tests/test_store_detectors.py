@@ -162,6 +162,23 @@ def test_counts_with_the_loops_as_they_are():
 
 
 @needs_native
+@pytest.mark.parametrize("lookback, there", [(-1, True), (-2, True), (-3, False)])
+def test_a_lookback_in_a_loop_to_before_the_circuit(lookback, there):
+    """The store takes every lookback in a loop, so the first round is checked when the sums are counted."""
+    circuit = Circuit(1, 3)
+    circuit.add_gate("M", 0)
+    store, data = circuit.__dict__["operations"], circuit.gate_data
+    gate = data.get_gate_id("DETECTOR")
+    head = (data, gate, data.get_gate_name(gate), "DETECTOR", ("expr",), (None,))
+    store._open_loop(4)
+    circuit.add_gate("M", 0)
+    store._append_terms(head, None, [lookback], [1], 3, 2)
+    store._close_loop()
+    counts = _backend._native().store_sums_in_range(store, lambda params: None)
+    assert counts == ((4, 0, 5) if there else None)
+
+
+@needs_native
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 def test_coefficients(dimension):
     """Rows with coefficients, one of them 0 mod q, give the values of their texts."""
@@ -205,7 +222,8 @@ def test_a_product_is_sampled_with_its_loop(before, text, monkeypatch):
 
     def unfold(self):
         raise AssertionError("the loops are written out")
-    monkeypatch.setattr(_OperationStore, "_unfold", unfold)
+    if tableau_runner.JIT_ENABLED:      # without numba's JIT the reference shot goes through the calls one by one
+        monkeypatch.setattr(_OperationStore, "_unfold", unfold)
     assert circuit.__dict__["operations"].folded
     found = _shots(circuit)
     assert all(np.array_equal(a, b) for a, b in zip(found[0], want[0])) and found[1:] == want[1:]
