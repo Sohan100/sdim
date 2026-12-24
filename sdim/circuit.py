@@ -2557,6 +2557,8 @@ class Circuit:
         known = state.get("_ancilla_uses")
         if known is not None and type(known[1]) is tuple:       # without the second list of the instructions
             state = {**state, "_ancilla_uses": (known[0], known[1][0])}
+            if _ancilla.ancilla_of(self) is None:
+                del state["_ancilla"], state["_ancilla_uses"]
         return state
 
     def __setstate__(self, state):
@@ -2564,7 +2566,13 @@ class Circuit:
         # to the bytes it did at daa2041, whose Circuit had none).
         self.__dict__.update((sys.intern(k) if type(k) is str else k, v) for k, v in state.items())
         self._run_lock = RLock()
-    
+        self._unread = False
+        fields = self.__dict__
+        known, operations = fields.get("_ancilla_uses"), fields.get("operations")
+        if known is not None and type(operations) is list:
+            length = known[1] if known[1] == len(operations) else None
+            fields["_ancilla_uses"] = known[0], (length, [*operations])
+
     def add_gate(self, gate_name: str, control: Union[int, List[int], None] = None, target: Union[int, List[int], None] = None, **kwargs):
         """
         Adds gate operation(s) to the circuit.
@@ -3281,7 +3289,7 @@ class Circuit:
             calls, width, fields = [*operations], self.num_qudits, {**self.__dict__}
             made = Circuit(width, self.dimension, calls, self.gate_data)
             if "_ancilla" in fields:
-                made._ancilla, made._ancilla_uses, made._unread = fields["_ancilla"], _ancilla.for_a_copy(self, fields), True
+                made._ancilla, made._ancilla_uses, made._unread = fields["_ancilla"], fields["_ancilla_uses"], True
         return made
 
     def __mul__(self, repetitions:int):
@@ -3310,8 +3318,8 @@ class Circuit:
                 if fields.get("_ancilla_uses") is known and not operations[length:]: calls, width = operations * repetitions, self.num_qudits; break      # noqa: E701, E702
             new = Circuit(width, self.dimension, calls, self.gate_data)
             if new.operations and index is not None:
-                _ancilla.mark(new, index, known[0] * repetitions)
                 new._unread = True
+                _ancilla.mark(new, index, known[0] * repetitions)
             return new
         few = times is not None and (times * _SMALL_CALLS <= _SMALL_JOIN or _NATIVE_STORE[0] is None)
         made = None if times is None or few and _is_small(self) else _copy_of(self, self.gate_data)
@@ -3341,14 +3349,15 @@ class Circuit:
             fields = self.__dict__
             while True:
                 operations, known, marks = _list_of(self), fields.get("_ancilla_uses"), {}
-                length, held = len(operations), None if getattr(self, "_unread", False) else [*operations]
+                unread = _ancilla.is_unread(self)
+                length, held = len(operations), None if unread else [*operations]
                 index = _ancilla.ancilla_of(self, grown=True)
                 if index is not None and type(repetitions) is int:
                     if held is not None:
                         held *= repetitions
                     marks = {"_ancilla_uses": (known[0] * repetitions, (length * repetitions, held))}
                 # In one line, so that no signal handler finds the one without the other, and only if none has added calls.
-                if fields.get("_ancilla_uses") is known and not operations[length:]: operations *= repetitions; fields |= marks; break      # noqa: E701, E702
+                if fields.get("_ancilla_uses") is known and self._unread is unread and not operations[length:]: operations *= repetitions; fields |= marks; break      # noqa: E701, E702
             if index is None:
                 _ancilla.unmark(self)
             if type(operations) is not list:
@@ -3398,7 +3407,7 @@ class Circuit:
         if marked:
             new = Circuit(width, self.dimension, calls)
             if "_ancilla" in fields:
-                new._ancilla, new._ancilla_uses, new._unread = fields["_ancilla"], (fields["_ancilla_uses"][0], None), True
+                new._ancilla, new._ancilla_uses, new._unread = fields["_ancilla"], fields["_ancilla_uses"], True
             _ancilla.add(new, other)
             return new
         operations = other.operations
@@ -3517,13 +3526,22 @@ def _get_operations(self) -> list:
     fields = self.__dict__
     operations = fields.get("operations")
     if type(operations) is _OperationStore:
+        # As in _list_of, which would call this property again for a subclass.
+        if operations.made is None and fields["operations"] is operations: self._unread = True      # noqa: E701
         operations = operations.materialize(fields)
-    self._unread = False        # after the list is made (see _list_of)
+    try:
+        if self._unread:        # the first read
+            _ancilla.hand_out(self, operations)
+    except AttributeError:      # not set in an object that object.__new__ made
+        pass
     return operations
 
 
 def _set_operations(self, operations) -> None:
-    self.__dict__["operations"] = operations
+    fields = self.__dict__
+    if "_ancilla_uses" in fields:
+        self.operations         # so that the mark knows what it was made for
+    fields["operations"] = operations
     self._unread = False
 
 
