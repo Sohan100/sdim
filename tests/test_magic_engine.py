@@ -1261,7 +1261,7 @@ def test_a_signal_ends_a_short_call_that_takes_long():
 
     old = signal.signal(signal.SIGALRM, stop)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        signal.setitimer(signal.ITIMER_REAL, 0.02)
         begin = time.perf_counter()
         with pytest.raises(Stop):
             sampler._draw_short(64 * 256)

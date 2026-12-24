@@ -1856,7 +1856,7 @@ public:
     template <typename T>
     nb::object whole_of(uint64_t base, uint64_t gamma, int64_t blocks, const sdim_faults::FaultWalk* walk, int64_t nd,
                         size_t cache) {
-        const auto began = std::chrono::steady_clock::now();
+        const int64_t began = clock_ns();       // of this thread, as in `rows`
         std::array<uint64_t, 4 * 64> states;
         for (int64_t k = 0; k < 4 * blocks; k++) {
             uint64_t z = base + static_cast<uint64_t>(k) * gamma;
@@ -1900,8 +1900,7 @@ public:
             const std::lock_guard<std::mutex> lock(mutex_);
             if (workers_.size() < 64) workers_.push_back(std::move(worker));
         }
-        const std::chrono::nanoseconds took = std::chrono::steady_clock::now() - began;
-        return nb::make_tuple(made[0], made[1], static_cast<int64_t>(took.count()));
+        return nb::make_tuple(made[0], made[1], clock_ns() - began);
     }
 
     void run(std::unique_ptr<WorkerBase>& worker, const sdim_faults::FaultWalk* walk, Input in, const uint64_t* after,
