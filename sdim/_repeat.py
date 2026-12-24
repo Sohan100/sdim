@@ -144,16 +144,16 @@ def _fill(circuit: Circuit, items) -> None:
 
 
 def _holds_list(value) -> bool:
-    """Whether a slot of params (see _OperationStore.params) is a list or has one among its values."""
+    """Whether a slot of params (see _OperationStore.params) is a list or array, or has one among its values."""
     if type(value) is dict:
         value = tuple(value.values())
-    return type(value) is list or type(value) is tuple and any(type(x) is list for x in value)
+    return any(isinstance(x, (list, np.ndarray)) for x in (value if type(value) is tuple else (value,)))
 
 
 def _give_own_lists(view: _OperationStore) -> None:
     """
     Has each gate of a store that will be the body of a loop get its own copy of the lists in its params
-    (kind bit _OWN_LISTS), so that the rounds do not share a prob_dist.
+    (kind bit _OWN_LISTS), so that the rounds do not share a prob_dist.  An odd row says so in its tuple.
     """
     slots = [slot for slot, value in enumerate(view.params) if _holds_list(value)]
     if slots:
@@ -161,6 +161,9 @@ def _give_own_lists(view: _OperationStore) -> None:
         calls = (rows["gate"] != _LOOP_GATE) & np.isin(rows["param"], slots)
         rows["kind"][calls] |= _OWN_VALUES | _OWN_LISTS
         view.rows = bytearray(rows.tobytes())
+    for row, block in view.odd.items():
+        if _holds_list(block[4]):
+            view.odd[row] = (*block[:3], block[3] | _OWN_VALUES | _OWN_LISTS, *block[4:])
 
 
 def _snapshot(private: Circuit) -> _OperationStore:
@@ -542,13 +545,12 @@ def append(circuit: Circuit, item) -> None:
     instructions of its own there, and whether the qudits of one `add_gate` call of the body share their params
     dict depends on how the body was built. A record rec[-k] of a body may reach back before the loop, as in Stim.
 
-    An ancilla moves as with `+=` where the qudit is used otherwise. Moving the ancilla that `circuit` itself has
+    An ancilla moves as with `+=` where the qudit is used otherwise. A block that does not act on the qudit
+    leaves it there, also where `+=` moves it because the other circuit is only wider: every block of a walk is
+    as wide as its circuit. Moving the ancilla that `circuit` itself has
     writes its loops out, as `+=` does. An instruction without a mark, such as one of a circuit that uses the
     qudit as data, moves nothing: the qudit is data from then on, as after `add_gate`. So appending the items of
     another circuit's walk is not always `+=`.
-
-    A `prob_dist` that is a numpy array is shared by the rounds of a block, unless the list of `circuit` was
-    made before.
 
     A block with a tag is refused, although Stim takes a tag on REPEAT: the row of a loop in the circuit's
     store has no field for it (see native/circuit-store.md), so it would be lost without a word.

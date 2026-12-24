@@ -556,9 +556,10 @@ def test_other_values_in_params_are_copied():
 
 @pytest.mark.parametrize("made", (False, True))
 @pytest.mark.parametrize("qudits", ((0, 1), ([0, 2], [1, 3])))
-def test_the_rounds_of_an_appended_loop_have_their_own_lists(qudits, made):
+@pytest.mark.parametrize("kind", (list, np.array))
+def test_the_rounds_of_an_appended_loop_have_their_own_lists(qudits, made, kind):
     body = Circuit(4, 2)
-    body.add_gate("N2", *qudits, prob_dist=[1 / 16] * 16)
+    body.add_gate("N2", *qudits, prob_dist=kind([1 / 16] * 16))
     circuit = Circuit(4, 2)
     circuit.add_gate("H", 0)
     if made:
@@ -640,6 +641,28 @@ def test_a_gate_between_two_appends_is_noticed():
             appended.add_gate(gate, 1)
             added.add_gate(gate, 1)
     assert [str(op) for op in appended.operations] == [str(op) for op in added.operations]
+
+
+def test_append_of_a_block_against_iadd_with_gates_on_the_ancilla():
+    rng = random.Random(5)
+    texts = ("M(0.1) 0", "M 0\nM(0.1) 1", "REPEAT 2 {\n M(0.1) 0\n}\nH 0", "MPP(0.1) X0*X1", "H 0\nCX 0 1", "M 1")
+    for _ in range(150):
+        first = rng.choice(texts)
+        appended, added = from_stim(first, 2), from_stim(first, 2)
+        for _ in range(rng.randint(1, 3)):
+            if rng.random() < 0.6:
+                qudit = rng.randrange(added.num_qudits)
+                appended.add_gate("X", qudit)
+                added.add_gate("X", qudit)
+            other, count = from_stim(rng.choice(texts), 2), rng.randint(1, 3)
+            append(appended, CircuitRepeatBlock(count, other))
+            added += other * count
+            if rng.random() < 0.6:
+                qudit = rng.randrange(added.num_qudits)
+                appended.add_gate("X", qudit)
+                added.add_gate("X", qudit)
+        assert appended.num_qudits == added.num_qudits
+        assert [str(op) for op in appended.operations] == [str(op) for op in added.operations]
 
 
 # Stim agreement.

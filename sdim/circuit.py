@@ -554,7 +554,7 @@ _RECORD_TERMS = 16
 # Each operation of the row gets a params dict of its own, with its own copies of the dicts in it, when
 # the instructions are made (a row of a reader holds a whole line).
 _OWN_VALUES = 32
-# With _OWN_VALUES: its own copies of the lists in it too. The .chp reader gives several gates one list, without this bit.
+# With _OWN_VALUES: its own copies of the lists and numpy arrays in it too. The .chp reader gives several gates one list, without this bit.
 _OWN_LISTS = 64
 # A loop whose rounds share their instruction objects (see _Shared).
 _SHARED_ROUNDS = 8
@@ -2381,7 +2381,8 @@ def _block_instructions(blocks) -> list:
             # As a call per operation would: its own name, dict, and copies of the dicts in it.
             for i in range(len(controls)):
                 own = {key: {tuple([*word]): p for word, p in value.items()} if type(value) is dict
-                       else [*value] if type(value) is list and kind & _OWN_LISTS else value for key, value in params.items()}
+                       else value.copy() if kind & _OWN_LISTS and (type(value) is list or type(value).__name__ == "ndarray")
+                       else value for key, value in params.items()}
                 made.extend(_new_instructions(head, gate_name.upper(), controls[i:i + 1],
                                               None if targets is None else targets[i:i + 1], own))
         else:
