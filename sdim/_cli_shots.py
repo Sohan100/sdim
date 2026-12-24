@@ -11,9 +11,7 @@ import random
 import sys
 from pathlib import Path
 
-import numpy as np
-
-from ._shots import FORMATS, ShotFileError, ShotReader, ShotWriter, _default_chunk, _output, _same_file
+from ._shots import FORMATS, ShotFileError, ShotReader, ShotWriter, _default_chunk, _output, _same_file, np
 
 _USAGE = 1
 _PARSE = 2
@@ -239,6 +237,11 @@ def _convert(args) -> None:
         _fail("--out and --obs_out need two files")
     if getattr(args, "in") is not None and any(_same_file(source, p) for p in (args.out, args.obs_out)):
         _fail("convert cannot write over its input")
+    if "numpy" not in sys.modules:
+        from ._convert import convert
+
+        if convert(args, source, (nm, nd, no), q):
+            return
     with ShotReader(source, args.in_format, num_measurements=nm, num_detectors=nd, num_observables=no,
                     dimension=q) as reader:
         size = _default_chunk(reader._layout)

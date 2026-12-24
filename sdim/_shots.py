@@ -27,16 +27,34 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import importlib
 import operator
 import os
 import re
 import stat
 import uuid
+from typing import TYPE_CHECKING
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
-from . import _backend
-from ._sampling import _sample_dtype
+    from . import _backend
+else:
+
+    class _Later:
+        """A module under `name`, imported at its first use: `convert` of a small file needs neither."""
+
+        def __init__(self, name: str, module: str):
+            self._name, self._module = name, module
+
+        def __getattr__(self, attribute):
+            module = importlib.import_module(self._module, __package__)
+            importlib.import_module("._tls", __package__)      # right after NumPy loads; see sdim/_tls.py
+            globals()[self._name] = module
+            return getattr(module, attribute)
+
+    np = _Later("np", "numpy")
+    _backend = _Later("_backend", "._backend")
 
 __all__ = ["FORMATS", "ShotFileError", "ShotReader", "ShotWriter", "convert_shots", "iter_shots", "read_shots",
            "sample_to_file", "write_shots"]
@@ -74,10 +92,13 @@ class _Layout:
         self.columns = sum(counts)
         self.q = q
         self.width = 1 if q <= 256 else 2 if q <= 65536 else 4
-        self.values = np.dtype(f"u{self.width}")
         self.planes = (q - 1).bit_length()
         self.header = b"" if q == 2 else b"%s%d q=%d format=%s columns=%d\n" % (
             _MAGIC, _VERSION, q, format.encode(), self.columns)
+
+    @property
+    def values(self) -> np.dtype:
+        return np.dtype(f"u{self.width}")
 
 
 def _check_counts(num_measurements, num_detectors, num_observables) -> tuple:
@@ -469,7 +490,11 @@ class ShotReader:
         except BaseException:
             self.close()
             raise
-        self.dimension, self.columns, self.dtype = q, self._layout.columns, self._layout.values
+        self.dimension, self.columns = q, self._layout.columns
+
+    @property
+    def dtype(self) -> np.dtype:
+        return self._layout.values
 
     def _read_header(self, dimension, format, columns):
         def broken(what):
@@ -728,6 +753,8 @@ def _converter(q: int, dtype, bit_packed: bool):
         if q != 2:
             raise ValueError(f"bit_packed=True needs qubits (dimension 2), not dimension {q}.")
         return lambda values: np.packbits(values, axis=1, bitorder="little")
+    from ._sampling import _sample_dtype
+
     out = np.dtype(bool) if q == 2 and dtype in (bool, np.bool_) else _sample_dtype(dtype, q)
     return lambda values: values.astype(out, copy=False)
 

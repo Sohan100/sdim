@@ -56,10 +56,8 @@ import gc
 import sys
 from pathlib import Path
 
-import numpy as np
-
 from . import gatedata
-from ._shots import ShotFileError
+from ._shots import ShotFileError, np
 
 _USAGE = 1
 _PARSE = 2
