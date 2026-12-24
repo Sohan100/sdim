@@ -178,7 +178,10 @@ def matching_edges(compiled: CompiledMatchingDecoder) -> Edges:
 
 
 def fired_share(edges: Edges, period: Period, probability: np.ndarray, q: int) -> float:
-    """The expected share of the detectors of a pass that fire, when edges fire independently."""
+    """
+    The expected share of the detectors of a pass that fire, when each edge has a power other than zero
+    with its `probability`, whatever the other edges do.
+    """
     first, m, s = period
     a, b = edges.ptr[first], edges.ptr[first + m]
     chance = np.minimum(np.repeat(probability[first:first + m], np.diff(edges.ptr[first:first + m + 1])) * q / (q - 1),
@@ -473,7 +476,8 @@ class FoldedUnionFind(_Folded):
         self._levels[0].compiled._native_growth()
 
     def _probability(self) -> np.ndarray:
-        return self._edges.value
+        # The powers of a line are uniform, and one of them is zero.
+        return self._edges.value * (self.dimension - 1) / self.dimension
 
     def _compiled(self, passes: int) -> CompiledUnionFind:
         edges = with_more_passes(self._edges, self.period, passes - self.short)
