@@ -1,51 +1,11 @@
-from dataclasses import dataclass
 import functools
 import operator
 import re
-import reprlib
 import sys as _sys
 from typing import Optional
 
+from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 
-# The __repr__ and __eq__ that @dataclass would make for these classes and their fields, made here
-# from closures instead: @dataclass compiles the source of the methods it makes, which cost a
-# circuit's first build (that imports this module and sdim.circuit) about a millisecond for the four
-# classes.  The classes are dataclasses as before, with @dataclass(repr=False, eq=False) and, where
-# they had the made one, an __init__ written out the same.
-def _dataclass_repr(qualname: str, names: tuple):
-    """The __repr__ of @dataclass: Class(field=value!r, ...), and '...' for a recursive one."""
-    def __repr__(self):
-        return f"{self.__class__.__qualname__}(" + ", ".join(
-            [f"{name}={getattr(self, name)!r}" for name in names]) + ")"
-    __repr__.__qualname__ = f"{qualname}.__repr__"
-    return reprlib.recursive_repr()(__repr__)
-
-
-if _sys.version_info >= (3, 13):
-    def _dataclass_eq(qualname: str, names: tuple):
-        """The __eq__ of @dataclass from Python 3.13: self is other, else self.f == other.f and ... in order."""
-        def __eq__(self, other):
-            if self is other:
-                return True
-            if other.__class__ is self.__class__:
-                result = True
-                for name in names:
-                    result = getattr(self, name) == getattr(other, name)
-                    if not result:
-                        return result
-                return result
-            return NotImplemented
-        __eq__.__qualname__ = f"{qualname}.__eq__"
-        return __eq__
-else:
-    def _dataclass_eq(qualname: str, names: tuple):
-        """The __eq__ of @dataclass before Python 3.13: the tuples of the fields compared."""
-        def __eq__(self, other):
-            if other.__class__ is self.__class__:
-                return tuple([getattr(self, name) for name in names]) == tuple([getattr(other, name) for name in names])
-            return NotImplemented
-        __eq__.__qualname__ = f"{qualname}.__eq__"
-        return __eq__
 
 # The non-Clifford gates, by name and by the id GateData gives them.  The stabilizer tableau, the
 # Pauli frame simulator and sdim.dem cannot simulate them and raise _non_clifford_gate_error.
@@ -512,7 +472,7 @@ def parse_pauli_product(pauli, d: int, num_qudits: Optional[int] = None) -> Paul
     return product
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class Gate:
     """
     Represents a quantum gate.
@@ -539,7 +499,7 @@ class Gate:
     def __str__(self):
         return f"{self.name} {self.gate_id}"
 
-@dataclass(repr=False, eq=False)
+@_as_dataclass(repr=False, eq=False)
 class GateData:
     """
     Manages a collection of quantum gates and their aliases.

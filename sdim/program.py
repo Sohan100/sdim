@@ -5,7 +5,8 @@ from _thread import RLock
 import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
 from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS, _NATIVE_STORE, _load_store
-from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
+from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error
+from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
@@ -32,7 +33,6 @@ import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first
 import ast
 import contextlib
 import copy
-import dataclasses
 import functools
 import math
 import operator
@@ -156,24 +156,39 @@ class _DetectorEntries:
 
 
 # TODO: Clean up typing to expose the now hidden structure of detector_data
-@dataclass
+@_as_dataclass()
 class DetectorData:
+    """DetectorData(detector_data: 'np.ndarray | None' = None, detector_functions: 'list' = None, total_measurements: 'int' = 1, num_detector_events: 'int' = 0, num_logical_operators: 'int' = 0)"""
     detector_data : np.ndarray | None = _DetectorEntries() # Format is (unique_detector_function_index, label, arguments, is_logical)
     detector_functions : list = None
     total_measurements : int = 1
     num_detector_events : int = 0
     num_logical_operators : int = 0
 
+    def __init__(self, detector_data: np.ndarray | None = None, detector_functions: list = None, total_measurements: int = 1, num_detector_events: int = 0, num_logical_operators: int = 0):
+        self.detector_data = detector_data
+        self.detector_functions = detector_functions
+        self.total_measurements = total_measurements
+        self.num_detector_events = num_detector_events
+        self.num_logical_operators = num_logical_operators
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("DetectorData", ("detector_data", "detector_functions", "total_measurements", "num_detector_events", "num_logical_operators"), generated=True)
+    __eq__ = _dataclass_eq("DetectorData", ("detector_data", "detector_functions", "total_measurements", "num_detector_events", "num_logical_operators"))
+
     def __getstate__(self):
         self.detector_data      # pending entries are made first: a copy or pickle holds the list
         return self.__dict__
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class DetectorResults:
+    """DetectorResults(detection_events: 'np.ndarray' = None, logical_operator_shifts: 'np.ndarray' = None)"""
+
     detection_events : np.ndarray = None
     logical_operator_shifts : np.ndarray = None
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, detection_events: np.ndarray = None, logical_operator_shifts: np.ndarray = None):
         self.detection_events = detection_events
         self.logical_operator_shifts = logical_operator_shifts
@@ -184,7 +199,7 @@ class DetectorResults:
     __eq__ = _dataclass_eq("DetectorResults", ("detection_events", "logical_operator_shifts"))
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class NoiseModel:
     """
     Per-noise-gate parameters for sampling noise inside the frame simulation.
@@ -229,7 +244,7 @@ class NoiseModel:
     table_exponents: np.ndarray | None = None
     table_probs: np.ndarray | None = None
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, kind: np.ndarray, mode: np.ndarray, log_q: np.ndarray, cdf_offset: np.ndarray, cdf_data: np.ndarray, table_offset: np.ndarray | None = None, table_size: np.ndarray | None = None, table_cdf: np.ndarray | None = None, table_exponents: np.ndarray | None = None, table_probs: np.ndarray | None = None):
         self.kind = kind
         self.mode = mode
@@ -1118,7 +1133,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
     return table_offset, table_size, table_cdf, table_exponents
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class _FrameRun:
     """Raw output of the frame simulation, before it is turned into result objects."""
     records: np.ndarray            # (num_records, shots) int32: x mod q at each M / M_X / RESET, in circuit order
@@ -1126,7 +1141,7 @@ class _FrameRun:
     record_round: np.ndarray       # measurement round of each record on its qudit
     detector_results: DetectorResults
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, records: np.ndarray, record_qudit: np.ndarray, record_round: np.ndarray, detector_results: DetectorResults):
         self.records = records
         self.record_qudit = record_qudit
@@ -1139,7 +1154,7 @@ class _FrameRun:
     __eq__ = _dataclass_eq("_FrameRun", ("records", "record_qudit", "record_round", "detector_results"))
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class _FramePlan:
     """The arrays the frame kernel runs on, prepared once from the IR (see _prepare_frame)."""
     dimension: int
@@ -1159,7 +1174,7 @@ class _FramePlan:
     measurement_rows: np.ndarray   # the record rows of the M and M_X records, which detectors read
     noise_ops: np.ndarray          # the op index of each noise gate
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, dimension: int, n_qudits: int, shots: int, gate_ids: np.ndarray, op: np.ndarray, qa: np.ndarray, qb: np.ndarray, pa: np.ndarray, pb: np.ndarray, zf: np.ndarray, z_live0: np.ndarray, record_ops: np.ndarray, record_qudit: np.ndarray, record_round: np.ndarray, measurement_rows: np.ndarray, noise_ops: np.ndarray):
         self.dimension = dimension
         self.n_qudits = n_qudits
@@ -4224,8 +4239,10 @@ class _FallbackArraySampler(_ArraySampler):
             return super().take(count)
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class SimulationOptions:
+    """SimulationOptions(shots: 'int' = 1, show_measurement: 'bool' = False, record_tableau: 'bool' = False, force_tableau: 'bool' = False, verbose: 'bool' = False, show_gate: 'bool' = False, exact: 'bool' = False, raw_detector_output: 'bool' = False)"""
+
     shots: int = 1
     show_measurement: bool = False
     record_tableau: bool = False
@@ -4235,7 +4252,7 @@ class SimulationOptions:
     exact: bool = False
     raw_detector_output : bool = False
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, shots: int = 1, show_measurement: bool = False, record_tableau: bool = False, force_tableau: bool = False, verbose: bool = False, show_gate: bool = False, exact: bool = False, raw_detector_output: bool = False):
         self.shots = shots
         self.show_measurement = show_measurement

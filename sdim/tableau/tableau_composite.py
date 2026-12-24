@@ -22,7 +22,6 @@ Conventions (checked against an exact statevector simulator):
 A stabilizer group of n qudits can need up to 2n generators when q is composite, so the number
 of columns of the blocks varies between n and 2n.
 """
-from dataclasses import dataclass
 from math import gcd
 from typing import List, Optional, Tuple
 
@@ -30,6 +29,7 @@ import numpy as np
 
 from sdim.tableau._draws import outcome_generator
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
+from sdim._records import _as_dataclass, _dataclass_repr
 
 # A generator while measuring: (phase as a Python int mod q, vector [z..., x...] mod the order).
 _Generator = Tuple[int, np.ndarray]
@@ -78,7 +78,7 @@ def _extended_gcd(a: int, b: int) -> Tuple[int, int, int]:
 
 
 # eq=False keeps Tableau.__eq__, since the one that @dataclass makes fails on arrays.
-@dataclass(eq=False)
+@_as_dataclass(eq=False)
 class WeylTableau(Tableau):
     """
     Stabilizer tableau for any qudit dimension (used for composite q).
@@ -91,6 +91,20 @@ class WeylTableau(Tableau):
             are always exact now, so it has no effect.
     """
     exact: bool = False
+
+    def __init__(self, num_qudits: int = 1, dimension: int = 2, phase_vector: Optional[np.ndarray] = None,
+                 z_block: Optional[np.ndarray] = None, x_block: Optional[np.ndarray] = None,
+                 exact: bool = False) -> None:
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+        self.phase_vector = phase_vector
+        self.z_block = z_block
+        self.x_block = x_block
+        self.exact = exact
+        self.__post_init__()
+
+    __repr__ = _dataclass_repr("WeylTableau", ("num_qudits", "dimension", "phase_vector", "z_block", "x_block",
+                                              "exact"), generated=True)
 
     def modulo(self):
         """
