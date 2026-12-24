@@ -4,6 +4,7 @@ product give the bytes of the numba kernels, on every instruction set, and a cac
 uses its model without numba.
 """
 
+import os
 import subprocess
 import sys
 
@@ -224,6 +225,12 @@ def test_arrays_that_do_not_fit_are_refused_mod_q():
         native.reference_groups(np.zeros((3, 2), dtype=np.int32), base)
 
 
+def in_a_child(code):
+    """The words that `code` prints in a new process, with the JIT on, since no model is made without it."""
+    env = {name: value for name, value in os.environ.items() if name != "NUMBA_DISABLE_JIT"}
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env).stdout.split()
+
+
 @pytest.mark.parametrize("q", (2, 3, 2147483629))
 def test_a_program_makes_and_uses_its_model_without_numba(q):
     code = f"q = {q}" + """
@@ -244,7 +251,7 @@ for k in range(5):
     assert np.array_equal(got, Program(copy.deepcopy(c)).sample_measurements(7))
 print(bool(p._frame_cache.affine), "numba" in sys.modules)
 """
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    out = in_a_child(code)
     assert out == ["True", "False"]
 
 
@@ -276,5 +283,5 @@ for call in range(1, 60):
         came = call
 print(came, "numba" in sys.modules)
 """
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    out = in_a_child(code)
     assert out[1] == "False" and int(out[0]) <= (3 if read else 30)
