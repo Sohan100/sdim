@@ -1,0 +1,258 @@
+"""
+The "pymatching" decoder loads the pymatching package, with networkx, scipy and matplotlib, only when a
+shot needs one of its graphs. Each script here runs in a process of its own.
+"""
+
+import importlib.util
+import subprocess
+import sys
+
+import pytest
+
+from sdim import _backend
+
+pytestmark = pytest.mark.skipif(importlib.util.find_spec("pymatching") is None, reason="needs PyMatching")
+native = pytest.mark.skipif(_backend._native() is None, reason="needs the C++ extension")
+
+_MODEL = """
+import pickle, sys
+import numpy as np
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+from shepherd import Decoder
+
+def model(q, weights=(0.01, 0.013, 0.017), n=12):
+    chain = [ErrorMechanism(weights[i % len(weights)], [{i: 1, i + 1: q - 1}]) for i in range(n - 1)]
+    return DetectorErrorModel(q, n, 1, chain + [ErrorMechanism(0.01, [{0: 1, n: 1}]), ErrorMechanism(0.01, [{n - 1: 1}])])
+
+def compiled(dem):
+    return Decoder.create("pymatching").compile_decoder_for_dem(dem)
+
+def loaded():
+    return "pymatching" in sys.modules
+
+def sparse(decoder, shots):
+    rows, columns = np.nonzero(shots)
+    offsets = np.concatenate([[0], np.cumsum(np.bincount(rows, minlength=len(shots)))])
+    return decoder.decode_shots_sparse(offsets, columns, shots[rows, columns])
+"""
+
+
+def _run(script):
+    done = subprocess.run([sys.executable, "-P", "-c", _MODEL + script], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+
+
+@native
+def test_certain_shots_do_not_load_it():
+    _run("""
+decoder = compiled(model(2))
+shots = np.zeros((4, 12), dtype=np.uint8)
+shots[1, 0] = shots[2, 11] = shots[3, 4] = shots[3, 5] = 1
+found = [decoder.decode_shots(shots), sparse(decoder, shots), np.concatenate([decoder.decode_shots(s[None]) for s in shots])]
+again = pickle.loads(pickle.dumps(decoder))
+found.append(again.decode_shots(shots))
+assert not loaded() and not {"scipy", "networkx", "matplotlib"} & set(sys.modules)
+import pymatching
+want = compiled(model(2))
+assert "_matching" in want.__dict__
+assert all(np.array_equal(f, want.decode_shots(shots)) for f in found) and want.decode_shots(shots)[:, 0].tolist() == [0, 1, 0, 0]
+""")
+
+
+@native
+def test_many_single_shots_do_not_load_it():
+    # Also past the point where the decoder makes the full tables, and with equal weights.
+    _run("""
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+matching._SHORT_RUN_SECONDS = 0.0
+for weights, n in (((0.01, 0.013, 0.017), 12), ((0.01,), 12), ((0.01, 0.013, 0.017), 400)):
+    decoder = compiled(model(2, weights, n))
+    shot = np.zeros((1, n), dtype=np.uint8)
+    for i in range(20000):
+        shot[0, i % 5] = 1
+        assert decoder.decode_shots(shot)[0, 0] == 1, i
+        shot[0, i % 5] = 0
+        if decoder._certified:
+            break
+    assert decoder._certified and not loaded()
+    shots = np.zeros((300, n), dtype=np.uint8)
+    shots[:, 0] = 1
+    assert decoder.decode_shots(shots).all() and not loaded()
+""")
+
+
+@native
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("call", ("lambda d, s: d.decode_shots(s)", "sparse",
+                                  "lambda d, s: np.concatenate([d.decode_shots(r[None]) for r in s])"))
+def test_a_shot_that_needs_it_loads_it(q, call):
+    # With equal weights and a chain of 11 detectors, the middle one is as far from both ends.
+    _run(f"""
+call = {call}
+dem = model({q}, (0.01,), 11)
+shots = np.random.default_rng(1).integers(0, {q}, (3000, 11)) * (np.random.default_rng(2).random((3000, 11)) < 0.2)
+shots[0] = 0
+shots[0, 5] = 1
+shots = shots.astype(np.uint8)
+decoder = compiled(dem)
+assert not loaded()
+found = call(decoder, shots)
+assert loaded()
+want = compiled(dem)
+assert "_matching" in want.__dict__
+assert np.array_equal(found, want.decode_shots(shots))
+""")
+
+
+@native
+def test_a_long_call_loads_it():
+    _run("""
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+matching._ALONE_SECONDS = 0.0
+matching._FEW_SHOTS = matching._MORE_SHOTS = 0      # calls of up to 4096 shots have a way of their own
+shots = np.zeros((1000, 12), dtype=np.uint8)
+shots[:, 0] = 1
+decoder = compiled(model(2))
+assert decoder.decode_shots(shots).all() and loaded() and decoder._first[2] == 256
+""")
+
+
+def test_without_the_package_the_decoder_is_refused():
+    _run("""
+sys.modules["pymatching"] = None
+try:
+    Decoder.create("pymatching")
+except ImportError as e:
+    assert "needs PyMatching. Install it with" in str(e)
+else:
+    raise AssertionError("no error")
+""")
+
+
+@native
+@pytest.mark.parametrize("error", ("ImportError('libfoo.so is missing')", "ValueError('numpy.dtype size changed')"))
+def test_a_broken_package_says_what_is_wrong(error, tmp_path):
+    (tmp_path / "pymatching").mkdir()
+    (tmp_path / "pymatching" / "__init__.py").write_text(f"raise {error}\n")
+    _run(f"""
+sys.path.insert(0, {str(tmp_path)!r})
+decoder = compiled(model(2, (0.01,), 11))
+sure, tie = np.zeros((2, 1, 11), dtype=np.uint8)
+sure[0, 0] = tie[0, 5] = 1
+assert decoder.decode_shots(sure)[0, 0] == 1
+for _ in range(2):
+    try:
+        decoder.decode_shots(tie)
+    except ImportError as e:
+        cause = {error}
+        assert "installed but failed to load: " + type(cause).__name__ + ": " + str(cause) in str(e), e
+        assert type(e.__cause__) is type(cause) and str(e.__cause__) == str(cause)
+    else:
+        raise AssertionError("no error")
+assert decoder.decode_shots(sure)[0, 0] == 1
+""")
+
+
+_COMPARED = """
+import os, threading
+from shepherd.decoders import _threads
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+dem = model(Q, WEIGHTS, 40)
+rng = np.random.default_rng(3)
+fired = rng.random((1200, 40)) < rng.choice([0.02, 0.1, 0.3], (1200, 1))
+shots = (rng.integers(1, Q, (1200, 40)) * fired).astype(np.uint8)
+late = [compiled(dem) for _ in range(8)]
+packed = [pickle.dumps(d) for d in late[:2]]
+
+def split(decoder, order, size, call=lambda d, s: d.decode_shots(s)):
+    out = np.empty((len(shots), 1), dtype=np.int64)
+    for at in range(0, len(order), size):
+        rows = order[at:at + size]
+        out[rows] = call(decoder, shots[rows])
+    return out
+
+def orders():
+    forward = np.arange(len(shots))
+    yield from (forward, forward[::-1], rng.permutation(len(shots)), np.argsort(fired.sum(axis=1), kind="stable"))
+
+def fresh(f):
+    # f() in a forked child that has not loaded PyMatching, as bytes.
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        try:
+            assert not loaded()
+            data = f().tobytes()
+            assert loaded()
+            with os.fdopen(w, "wb") as to:
+                to.write(data)
+        except BaseException:
+            import traceback
+            traceback.print_exc()
+            os._exit(1)
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r, "rb") as out:
+        data = out.read()
+    assert os.waitpid(pid, 0)[1] == 0
+    return np.frombuffer(data, dtype=np.int64).reshape(-1, 1)
+
+def on_threads():
+    decoder = late[2]
+    out = np.empty((len(shots), 1), dtype=np.int64)
+    errors = []
+    def run(k):
+        try:
+            for at in range(k * 7, len(shots), 42):
+                out[at:at + 7] = decoder.decode_shots(shots[at:at + 7])
+        except BaseException as e:
+            errors.append(e)
+    workers = [threading.Thread(target=run, args=(k,)) for k in range(6)]
+    sys.setswitchinterval(1e-5)
+    [t.start() for t in workers]
+    [t.join() for t in workers]
+    assert not errors, errors
+    return out
+
+def own_threads():
+    _threads._SECONDS_PER_THREAD = 0
+    return late[3]._decode_shots_threads(shots, 3)
+
+found = []
+for order in orders():
+    for size in (1, 7, 300, 1200):
+        found.append(fresh(lambda: split(late[4], order, size)))
+    found.append(fresh(lambda: split(late[4], order, 300, sparse)))
+found.append(fresh(on_threads))
+found.append(fresh(own_threads))
+found.append(fresh(lambda: split(pickle.loads(packed[0]), np.arange(len(shots)), 50)))
+
+def after_a_few():
+    # A decoder that is pickled between its first shots and PyMatching's.
+    decoder = late[5]
+    few = np.argsort(fired.sum(axis=1), kind="stable")[:20]
+    decoder.decode_shots(shots[few])
+    return split(pickle.loads(pickle.dumps(decoder)), np.arange(len(shots)), 50)
+found.append(fresh(after_a_few))
+
+assert not loaded()
+import pymatching
+start = compiled(dem)
+assert "_matching" in start.__dict__
+want = start.decode_shots(shots)
+assert 0 < want.astype(bool).mean() < 1
+assert np.array_equal(split(start, np.arange(len(shots)), 1), want)
+for k, f in enumerate(found):
+    assert np.array_equal(f, want), k
+# A decoder that was made before the package was loaded and used after.
+assert np.array_equal(late[6].decode_shots(shots), want)
+"""
+
+
+@native
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks")
+@pytest.mark.parametrize("q, weights", ((2, "(0.01, 0.013, 0.017)"), (2, "(0.01,)"), (3, "(0.01, 0.013)")))
+def test_a_late_package_changes_no_prediction(q, weights):
+    _run(_COMPARED.replace("Q", str(q)).replace("WEIGHTS", weights))

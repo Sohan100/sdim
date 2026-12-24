@@ -119,6 +119,11 @@ def _compile_dimension(q: int) -> None:
     hyperedge = DetectorErrorModel(q, 4, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}]),
                                              ErrorMechanism(0.01, [{2: 1, 3: 1}]),
                                              ErrorMechanism(0.01, [{0: 1, 1: 1, 2: 1, 3: 1, 4: 1}])])
+    try:
+        # The matching decoder runs other kernels while pymatching is not loaded.
+        importlib.import_module("pymatching")
+    except ImportError:
+        pass
     models = [(dem, ("auto",)), (hyperedge, ("auto", "lines", "generators"))]
     for name in _DECODERS:
         for model, edge_settings in models:
@@ -132,10 +137,10 @@ def _compile_dimension(q: int) -> None:
             for edges in edge_settings:
                 try:
                     decoder = decoder_module.Decoder.create(name, edges=edges)
+                    decoder.compile_decoder_for_dem(model).decode_shots(detectors)
                 except ImportError:
-                    # A decoder whose optional dependency (pymatching) is missing.
+                    # A decoder whose optional dependency (pymatching) is missing or fails to load.
                     break
-                decoder.compile_decoder_for_dem(model).decode_shots(detectors)
 
 
 def _compile_in_subprocess(dimensions: list) -> None:
