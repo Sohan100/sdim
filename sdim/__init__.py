@@ -104,11 +104,7 @@ def _snapshot(folder):
                             pass                     # Python cannot import it either
             except FileNotFoundError:
                 pass
-    except OSError as caught:
-        from ._signals import raised_by_signal_handler
-
-        if raised_by_signal_handler(caught):
-            raise
+    except OSError:
         return False
     return sorted(found)
 

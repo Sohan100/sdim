@@ -25,9 +25,29 @@ def raised_by_signal_handler(error: BaseException) -> bool:
             code = getattr(getattr(function, "__func__", function), "__code__", None)
             if code is not None:
                 codes.add(code)
-    traceback = error.__traceback__
-    while traceback is not None:
-        if traceback.tb_frame.f_code in codes:
-            return True
-        traceback = traceback.tb_next
+    # Also the errors that `error` was made from: numba raises a SystemError from what a handler raised.
+    left, seen = [error], set()
+    while left:
+        error = left.pop()
+        if error is None or id(error) in seen:
+            continue
+        seen.add(id(error))
+        traceback = error.__traceback__
+        while traceback is not None:
+            if traceback.tb_frame.f_code in codes:
+                return True
+            traceback = traceback.tb_next
+        left += error.__cause__, error.__context__
     return False
+
+
+def interrupt_behind(error: BaseException):
+    """
+    The interrupt that `error` stands for, or None. A function compiled by numba that a signal handler
+    interrupts can raise a SystemError whose cause is what the handler raised.
+    """
+    cause = error.__cause__
+    if type(error) is SystemError and cause is not None:
+        if isinstance(cause, KeyboardInterrupt) or raised_by_signal_handler(cause):
+            return cause
+    return None

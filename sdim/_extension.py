@@ -9,6 +9,8 @@ same without the extension, so nothing would show that a whole run is slower.
 
 import os
 
+from ._signals import raised_by_signal_handler
+
 _TRUE = ("1", "true", "yes", "on")
 
 # After an error the import is tried again at the 2nd, 4th, 8th, ... question after it, at most this many times.
@@ -41,8 +43,6 @@ def load():
     try:
         _module = import_module("._native", __package__)
     except (ImportError, OSError, MemoryError) as caught:
-        from ._signals import raised_by_signal_handler
-
         if raised_by_signal_handler(caught):
             raise
         error = f"{type(caught).__name__}: {caught}"

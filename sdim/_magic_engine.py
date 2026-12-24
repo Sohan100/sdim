@@ -35,6 +35,7 @@ import numpy as np
 from . import _backend
 from . import _magic_order as _order
 from . import _magic_state as _state
+from ._signals import interrupt_behind
 from ._workers import run_on_threads
 
 __all__: list = []
@@ -1086,7 +1087,7 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
         if stop is not None:
             stop()
     if error is not None:
-        raise error
+        raise interrupt_behind(error) or error
 
 
 # The samplers of this process. A child that is forked during a call finds its lock held by a thread that it lacks.

@@ -130,8 +130,6 @@ def _mark_cache_file(cache_file, module: str) -> bool:
     try:
         marks = _cache_marks(module)
     except OSError as caught:
-        from ._signals import raised_by_signal_handler
-
         if raised_by_signal_handler(caught):
             raise
         return False
@@ -158,8 +156,6 @@ def _drop_other_marks(cache_file) -> None:
             if data.fullmatch(name) and not name.startswith(current):
                 _os.unlink(_os.path.join(cache_file._cache_path, name))
     except (OSError, AttributeError) as caught:  # another process removed one, or the folder cannot be written
-        from ._signals import raised_by_signal_handler
-
         if raised_by_signal_handler(caught):
             raise
         pass

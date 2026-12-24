@@ -15,8 +15,8 @@ included: an interrupt can leave a lock held.
 
 A second interrupt can still pass by the handling of the first. So everything runs inside a `with`
 block whose exit, in the extension, waits for the threads where no signal handler runs. Without the
-extension that last wait is missing: two interrupts within microseconds of each other can then
-leave the call while a thread still runs.
+extension that last wait is missing: two interrupts in quick succession, milliseconds apart, can
+then leave the call while a thread still runs.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ from __future__ import annotations
 import _thread
 import contextlib
 import time
+import weakref
 
 # What a start raises when there are no more threads. Any other error of it is raised.
 _NO_MORE_THREADS = ("can't start new thread", "can't create new thread at interpreter shutdown")
@@ -84,10 +85,26 @@ def _last_wait(team, failures, stop):
     """A context whose exit returns only when no thread of `team` runs, however many interrupts come."""
     from ._backend import _native
 
-    native = _native()
-    if native is None:
+    # An interrupt during the first load of the extension can leave a module that lacks some of its names.
+    wait = getattr(_native(), "WorkerWait", None)
+    if wait is None:
         return contextlib.nullcontext()
-    return native.WorkerWait(team.ended, team.state, team.begun, team.finished, failures, stop)
+    return wait(team.ended, team.state, team.begun, team.finished, team.gone, failures, stop)
+
+
+class _Alive:
+    """Only the thread that it is given to holds one, so that a dead weak reference says that the thread is gone."""
+
+
+def _start_checked(function, k):
+    """
+    Starts function(k, alive). Returns what `_start` returns and a call that says True or None when the thread
+    is gone, also when it never ran `function`: a thread without the memory for its first frame dies like that.
+    """
+    alive = _Alive()
+    gone = weakref.ref(alive)
+    handle = _start(function, (k, alive))
+    return handle, gone if handle is None else handle.is_done
 
 
 class _Team:
@@ -99,8 +116,10 @@ class _Team:
         self.begun, self.finished = bytearray(more), bytearray(more)
         self.locks, self.handles = [], []   # one of each for every thread; a lock is held until its thread ends
         self.state = bytearray(more)        # 0, _STARTING_UP or _STARTED for each thread
+        self.gone = []                      # for every started thread, see `_start_checked`
+        self.until = {}                     # the one limit of the wait for a thread whose start raised
 
-    def _run(self, k):
+    def _run(self, k, alive):
         self.begun[k] = 1
         try:
             if not self.ended[0]:
@@ -116,7 +135,9 @@ class _Team:
             self.locks.append(lock)
             self.state[k] = _STARTING_UP
             try:
-                self.handles.append(_start(self._run, (k,)))
+                handle, gone = _start_checked(self._run, k)
+                self.handles.append(handle)
+                self.gone.append(gone)
             except RuntimeError as refused:
                 if str(refused) not in _NO_MORE_THREADS:
                     raise
@@ -126,9 +147,13 @@ class _Team:
         self.work(self.ended)
         for k in range(self.state.count(_STARTED)):
             # The lock only wakes the caller. After an interrupt here the bytes are read instead.
-            while not self.finished[k] and not (self.ended[0] and step is not None):
-                if self.locks[k].acquire(True, -1 if step is None else step):
+            while not self.finished[k] and not (self.ended[0] and step is not None) and not self._is_gone(k):
+                if self.locks[k].acquire(True, _STARTING if step is None else step):
                     break
+
+    def _is_gone(self, k) -> bool:
+        said = self.gone[k]()
+        return said is None or said is True
 
     def wait(self) -> None:
         self.ended[0] = 1
@@ -136,12 +161,12 @@ class _Team:
             if not self.state[k]:
                 continue
             if self.state[k] != _STARTED:   # its start raised: it may or may not exist
-                until = time.monotonic() + _STARTING
+                until = self.until.setdefault(k, time.monotonic() + _STARTING)
                 while not self.begun[k] and time.monotonic() < until:
                     time.sleep(_POLL)
                 if not self.begun[k]:
                     continue                # if it comes up later, it sees `ended` and does nothing
-            while not self.finished[k]:
+            while not self.finished[k] and not (self.state[k] == _STARTED and self._is_gone(k)):
                 time.sleep(_POLL)
         for handle in self.handles:
             if handle is not None:

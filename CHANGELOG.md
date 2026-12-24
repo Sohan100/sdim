@@ -1205,13 +1205,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   and the call returns or raises only when its threads have stopped. Before, the exception could be dropped,
   leaving a result that was not filled in, or threads could still write into the caller's arrays afterwards.
   Also in 2.0.0 to 2.0.2. This holds for further interrupts too, except without the C++ extension, where a
-  second one within microseconds of the first can still leave a thread running. A second Ctrl+C
+  second one a few milliseconds after the first can still leave a thread running. A second Ctrl+C
   no longer returns at once: each thread first finishes the one task it has.
 - What a signal handler raises, such as the `TimeoutError` of an alarm, is no longer caught by a fallback
   to the slower way of doing the work, after which the call went on as if nothing had happened. When an error
   model was built, or a shot file written, Ctrl+C could be lost the same way.
 - With NumPy before 2.1 and Python 3.13 or older, a Ctrl+C during a short call that the C++ kernels answer
   was often lost while the kernel took its arrays.
+- A call that uses several threads no longer waits forever for a thread that had no memory to run, and no
+  longer returns unfilled rows when there was none to keep a thread's error.
+- An interrupt that comes out of numba's code as a `SystemError` is raised as itself by the threaded calls and by
+  `MagicSampler`.
 - With Python 3.11, a magic sampler that ran out of memory at the end of a call could keep its lock, so that
   other threads waited forever, and leave its stream past rows that the call never returned.
 - The truncated shortest error search with `max_degree` 2 at odd q finds sets that use one outcome of a mechanism adding up several of its generators, which it could miss, returning a larger set or none

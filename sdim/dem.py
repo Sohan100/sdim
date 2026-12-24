@@ -412,7 +412,7 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
                       _detector_caches, _refuse_non_clifford_gates, _store_detectors,
                       _store_ir)
 from . import program as _program_module
-from ._signals import raised_by_signal_handler
+from ._signals import interrupt_behind, raised_by_signal_handler
 from ._arrays import same_array
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
@@ -484,9 +484,16 @@ def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
     """
     n_threads = min(n_threads, n_tasks)
     if n_threads <= 1:
-        for i in range(n_tasks):
-            task(i)
+        try:
+            for i in range(n_tasks):
+                task(i)
+        except SystemError as caught:
+            interrupt = interrupt_behind(caught)
+            if interrupt is None:
+                raise
+            raise interrupt from None
         return
+    done = bytearray(n_tasks)
     todo = deque(range(n_tasks))    # popleft and append need no lock, see `sdim._workers`
     failures = []
 
@@ -498,12 +505,15 @@ def _run_tasks(task, n_tasks: int, n_threads: int) -> None:
                 except IndexError:
                     return
                 task(i)
+                done[i] = 1
         except BaseException as e:
             failures.append(e)
 
     run_on_threads(work, n_threads - 1, failures)
     if failures:
-        raise failures[0]
+        raise interrupt_behind(failures[0]) or failures[0]
+    if done.find(0) >= 0:
+        raise MemoryError("a task of the call did not run, and there was no memory to keep its error")
 
 
 def _padded_labels(labels, count) -> list:

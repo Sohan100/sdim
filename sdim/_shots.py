@@ -35,6 +35,7 @@ import uuid
 
 import numpy as np
 
+from ._signals import raised_by_signal_handler
 from . import _backend
 from ._sampling import _sample_dtype
 
@@ -679,8 +680,6 @@ def _status(file):
     try:
         return os.fstat(file.fileno())
     except (AttributeError, OSError) as caught:
-        from ._signals import raised_by_signal_handler
-
         if raised_by_signal_handler(caught):
             raise
         return None

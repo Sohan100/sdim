@@ -380,7 +380,11 @@ def _rotating(model) -> list:
 
         rows_of = _mechanism_rows(model)
         return [rows_of(m)[1] for m in range(model.num_mechanisms)]
-    except Exception:  # a model whose axes are not in chain form: every row with a tau entry rotates
+    except Exception as caught:  # a model whose axes are not in chain form: every row with a tau entry rotates
+        from ._signals import raised_by_signal_handler
+
+        if raised_by_signal_handler(caught):
+            raise
         tau_ptr = np.asarray(model.tau_ptr)
         gptr = np.asarray(model.generator_ptr)
         out = []

@@ -4,6 +4,9 @@ interrupt is not lost. Interrupts are planted right after a thread is started, w
 `threading.Thread.start` lost them, and sent as real signals.
 """
 
+import _thread
+import functools
+from sdim import _workers
 import gc
 import pathlib
 import random
@@ -423,3 +426,67 @@ def test_only_the_workers_module_starts_threads():
     found = {path.name for path in package.rglob("*.py")
              if path.name != "_workers.py" and any(s in path.read_text(encoding="utf-8") for s in starts)}
     assert not found
+
+
+@pytest.mark.parametrize("extension", [True, False])
+def test_a_thread_without_memory_for_its_first_frame(monkeypatch, extension):
+    # Such a thread starts and ends without running anything: `int` stands for it, which needs no Python frame.
+    def dead_start(function, args):
+        joinable = getattr(_thread, "start_joinable_thread", None)
+        if joinable is None:
+            _thread.start_new_thread(int, args)
+            return None
+        return joinable(functools.partial(int, *args), daemon=True)
+
+    if not extension:
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+    monkeypatch.setattr(sys, "unraisablehook", lambda unraisable: None)
+    monkeypatch.setattr(_workers, "_start", dead_start)
+    done = []
+    began = time.monotonic()
+    dem._run_tasks(done.append, 8, 4)
+    assert sorted(done) == list(range(8))
+    assert time.monotonic() - began < 10
+
+
+def test_a_lost_error_of_a_task_is_not_a_result(monkeypatch):
+    real = dem.run_on_threads
+
+    def forgets(work, more, failures, **kwargs):
+        real(work, more, failures, **kwargs)
+        failures.clear()                        # as if there had been no memory to add to it
+
+    def task(i):
+        if i == 3:
+            raise ValueError("lost")
+
+    monkeypatch.setattr(dem, "run_on_threads", forgets)
+    with pytest.raises(MemoryError, match="did not run"):
+        dem._run_tasks(task, 8, 4)
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+def test_an_interrupt_inside_a_system_error_comes_out_as_itself(threads):
+    def task(i):
+        raise SystemError("returned a result with an exception set") from KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        dem._run_tasks(task, 4, threads)
+
+
+def test_a_held_interrupt_does_not_restart_the_wait_for_a_start(monkeypatch):
+    team = _workers._Team(lambda ended: None, 1)
+    team.state[0] = _workers._STARTING_UP       # its start raised, and it never comes up
+
+    def interrupted(seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_workers.time, "sleep", interrupted)
+    began = time.monotonic()
+    while time.monotonic() - began < 10:
+        try:
+            team.wait()
+            break
+        except KeyboardInterrupt:
+            pass
+    assert time.monotonic() - began < 1

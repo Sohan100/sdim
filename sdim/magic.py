@@ -216,6 +216,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._signals import interrupt_behind
 from ._lazy_jit import _kernel, njit
 from ._random import unread_draws
 from . import _backend, _magic_qubit
@@ -5305,11 +5306,14 @@ class MagicSampler:
             block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
             try:
                 return draw(*args)
-            except BaseException:
+            except BaseException as caught:
                 # One by one, which needs no memory. To unpack a tuple can take an iterator.
                 self._next_block = block
                 self._rest = rest
                 self._rest_fired = rest_fired
+                interrupt = interrupt_behind(caught)
+                if interrupt is not None:
+                    raise interrupt from None
                 raise
         finally:
             if not outer:

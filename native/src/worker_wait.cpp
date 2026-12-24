@@ -21,8 +21,22 @@ constexpr char kStarting = 1;
 
 struct WorkerWait {
     // state[k] as above, written by the caller. ended[0] tells the workers to take no more tasks. begun[k] and
-    // finished[k] are written by thread k alone. All are bytearrays that keep their size.
-    nb::object ended, state, begun, finished, failures, stop;
+    // finished[k] are written by thread k alone. All are bytearrays that keep their size. gone[k], for the threads
+    // whose start returned, is a call of sdim._workers._start_checked.
+    nb::object ended, state, begun, finished, gone, failures, stop;
+
+    // Whether thread k ended without setting finished[k].
+    bool is_gone(size_t k) const {
+        if (at(state, k) == kStarting || k >= static_cast<size_t>(PyList_GET_SIZE(gone.ptr()))) return false;
+        PyObject* said = PyObject_CallNoArgs(PyList_GET_ITEM(gone.ptr(), static_cast<Py_ssize_t>(k)));
+        if (!said) {
+            PyErr_WriteUnraisable(gone.ptr());
+            return false;
+        }
+        const bool result = said == Py_None || said == Py_True;
+        Py_DECREF(said);
+        return result;
+    }
 
     static char at(const nb::object& bytes, size_t k) { return PyByteArray_AS_STRING(bytes.ptr())[k]; }
 
@@ -54,7 +68,7 @@ struct WorkerWait {
                 while (!at(begun, k) && std::chrono::steady_clock::now() < until) pause();
                 if (!at(begun, k)) continue;  // if it comes up later, it sees `ended` and does nothing
             }
-            while (!at(finished, k)) pause();
+            while (!at(finished, k) && !is_gone(k)) pause();
         }
     }
 };
@@ -65,13 +79,13 @@ void bind_worker_wait(nb::module_& m) {
     nb::class_<WorkerWait>(m, "WorkerWait")
         .def("__init__",
              [](WorkerWait* self, nb::bytearray ended, nb::bytearray state, nb::bytearray begun, nb::bytearray finished,
-                nb::object failures, nb::object stop) {
+                nb::list gone, nb::object failures, nb::object stop) {
                  if (ended.size() < 1 || begun.size() != state.size() || finished.size() != state.size())
                      throw nb::value_error("WorkerWait: the bytearrays do not fit together");
                  new (self) WorkerWait{std::move(ended), std::move(state), std::move(begun), std::move(finished),
-                                       std::move(failures), std::move(stop)};
+                                       std::move(gone), std::move(failures), std::move(stop)};
              },
-             nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg().none())
+             nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg().none())
         .def("__enter__", [](nb::handle) {})
         .def("__exit__",
              [](const WorkerWait& self, nb::handle type, nb::handle, nb::handle) { self.wait(!type.is_none()); },

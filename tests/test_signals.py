@@ -4,6 +4,8 @@ What a signal handler raises reaches the caller, also where a fallback catches e
 The handler runs at chosen Python lines of a call, so also inside the functions that sdim._native
 calls back into, without depending on timing.
 """
+import time
+from sdim._signals import interrupt_behind, raised_by_signal_handler
 import gc
 import linecache
 import os
@@ -204,3 +206,22 @@ def test_no_interrupt_is_lost_while_a_kernel_takes_its_arrays():
                           env={**os.environ, "NUMBA_NUM_THREADS": "1"}, input=circuit.read_text())
     assert done.returncode == 0, done.stderr[-2000:]
     assert int(done.stdout) == 0
+
+
+def test_a_handler_is_found_through_the_cause_of_an_error():
+    def handler(number, frame):
+        raise TimeoutError
+
+    old = signal.signal(signal.SIGALRM, handler)
+    try:
+        try:
+            try:
+                signal.raise_signal(signal.SIGALRM)
+                time.sleep(0.01)
+            except TimeoutError as timeout:
+                raise SystemError("as numba makes it") from timeout
+        except SystemError as error:
+            assert raised_by_signal_handler(error)
+            assert type(interrupt_behind(error)) is TimeoutError
+    finally:
+        signal.signal(signal.SIGALRM, old)
