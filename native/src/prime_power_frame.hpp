@@ -31,6 +31,9 @@ public:
     // tau^(k^2), the P of WeylTableau.
     virtual void phase(std::int64_t a, bool inverse) = 0;
     virtual void cnot(std::int64_t control, std::int64_t target, bool inverse) = 0;
+    // w^(j k), and the exchange of two qudits.
+    virtual void cz(std::int64_t a, std::int64_t b, bool inverse) = 0;
+    virtual void swap(std::int64_t a, std::int64_t b) = 0;
     // X^x Z^z, for x and z in [0, p^e).
     virtual void pauli(std::int64_t a, std::uint64_t x, std::uint64_t z) = 0;
     // |j> to |k j>, for k mod 2 p^e at p = 2 and mod p^e else, with its inverse there.

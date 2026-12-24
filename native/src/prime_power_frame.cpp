@@ -422,6 +422,14 @@ public:
         add(target, control, inverse);
         add(n_ + control, n_ + target, !inverse);
     }
+    void cz(I64 a, I64 b, bool inverse) override {
+        add(n_ + a, b, !inverse);
+        add(n_ + b, a, !inverse);
+    }
+    void swap(I64 a, I64 b) override {
+        std::swap(strings_[a], strings_[b]);
+        std::swap(strings_[n_ + a], strings_[n_ + b]);
+    }
     void pauli(I64 a, U64 x, U64 z) override {
         strings_[a].r = (strings_[a].r + q_ - x) % q_;
         strings_[n_ + a].r = (strings_[n_ + a].r + z) % q_;
