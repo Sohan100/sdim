@@ -74,6 +74,7 @@ def _source_digest(package: str):
     if sources is False:
         return None
     root = _os.path.dirname(module.__file__)
+    # A copy with only .pyc files has no sources to list, so such copies of one release share a mark.
     digest = hashlib.sha256()
     for path, size, *_ in sources:
         try:

@@ -94,6 +94,9 @@ def _check_source(name: str) -> None:
     package were recorded at the package's import; where this file is another one by now, the module
     holds other code than they say, and no kernel that depends on the package is loaded or saved.
     """
+    # Only modules that declare a kernel come here. A module that holds only constants, such as
+    # _poisson_rates.py, is not compared again: after an edit between the first kernel and its first
+    # import, this process can load a kernel with the old constants, and the next one is right again.
     if name in _checked_modules:
         return
     _checked_modules.add(name)
