@@ -1097,7 +1097,8 @@ def test_a_child_forked_during_a_call_can_draw():
 
     thread = threading.Thread(target=call)
     thread.start()
-    while not sampler._lock.locked():
+    while sampler._lock.acquire(blocking=False):     # until the call holds it; an RLock has no locked() before 3.14
+        sampler._lock.release()
         time.sleep(0.001)
     time.sleep(0.1)
     child = os.fork()

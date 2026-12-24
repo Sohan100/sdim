@@ -1096,7 +1096,7 @@ _samplers: weakref.WeakSet = weakref.WeakSet()
 
 def _after_fork_in_child():
     for sampler in _samplers:
-        sampler._lock = threading.Lock()
+        sampler._lock = threading.RLock()
 
 
 if hasattr(os, "register_at_fork"):
@@ -1169,7 +1169,7 @@ class StateSampler:
                                         else seed)
         self._next = 0
         self._block = None  # (number, state after the faults, faults) of the last block with shots left
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         _samplers.add(self)
 
     def _whole(self, number: int) -> tuple:
@@ -1197,7 +1197,13 @@ class StateSampler:
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
         observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
-        with self._lock:
+        # No `with`: from Python 3.14 a signal handler can run between its __enter__ and its block, and the lock
+        # would stay held.
+        lock = self._lock
+        outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
+        try:
+            if not outer:
+                lock.acquire()          # in the `try`, for a signal handler that raises right after it
             first, last = self._next, self._next + shots
             low, high = first // _SHOTS, -(-last // _SHOTS)
             if shots:
@@ -1239,6 +1245,12 @@ class StateSampler:
             if shots:
                 # The last step, so a call that raised leaves the stream as it was.
                 self._next, self._block = last, block if last % _SHOTS else None
+        finally:
+            if not outer:
+                try:
+                    lock.release()
+                except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
+                    pass
         if self.num_decisions is None:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]

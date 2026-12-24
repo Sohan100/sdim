@@ -1216,6 +1216,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   longer returns unfilled rows when there was none to keep a thread's error.
 - An interrupt that comes out of numba's code as a `SystemError` is raised as itself by the threaded calls and by
   `MagicSampler`.
+- With Python 3.14, a Ctrl+C during `StateSampler.sample` of the state engine could leave its lock held, so that
+  the next call waited forever.
 - With Python 3.11, a magic sampler that ran out of memory at the end of a call could keep its lock, so that
   other threads waited forever, and leave its stream past rows that the call never returned.
 - The truncated shortest error search with `max_degree` 2 at odd q finds sets that use one outcome of a mechanism adding up several of its generators, which it could miss, returning a larger set or none

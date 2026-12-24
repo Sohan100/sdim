@@ -365,6 +365,8 @@ def test_interrupted_calls_of_a_sampler_that_keeps_a_block(monkeypatch, kind):
                     armed[0] = False
                     failed += 1
                 assert not running()
+                # The next call would wait for ever for a lock that was left held.
+                assert not sampler._lock._is_owned()
             # A call that raised has left the stream where it was, or had drawn its rows already. Few rows can
             # equal those a call further on, so every place where the stream can be is kept.
             fits = {at + j * n for at in places for j in range(failed + 1)}
