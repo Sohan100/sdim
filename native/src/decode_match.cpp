@@ -35,6 +35,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <queue>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -311,6 +312,60 @@ class Matcher {
         return weight >= 0;
     }
 
+    // What `MatchSlider` needs beside `solve`: the duals of the events ev[0 .. k), then the parts
+    // that tight edges join, each with its own prediction. 0, or why it fails.
+    // No dual grows above the even cap[i], as if a boundary were there.
+    int64_t solve_parts(int32_t k, const int32_t* ev, const int64_t* cap) {
+        if (static_cast<std::size_t>(k) > vertices_.size()) grow_to(k);
+        k_ = k;
+        ev_ = ev;
+        cap_ = cap;
+        for (int32_t i = 0; i < k; ++i) {
+            const int32_t x = ev[i];
+            fired_[x >> 6] |= uint64_t(1) << (x & 63);
+            slot_[x] = static_cast<int16_t>(i);
+        }
+        int64_t failed = start<true>() ? 0 : kNoPartner;
+        for (int32_t i = 0; i < k && failed == 0; ++i)
+            if (mate_[i].to == kNone) failed = search(i);
+        for (int32_t i = 0; i < k && failed == 0; ++i)
+            while (2 * vertices_[i].y >= vertices_[i].reach)
+                if (!read(i)) {
+                    failed = kPastLists;
+                    break;
+                }
+        for (int32_t i = 0; i < k; ++i) fired_[ev[i] >> 6] = 0;
+        if (failed == 0) join_parts();
+        return failed;
+    }
+    int64_t dual(int32_t i) const { return vertices_[i].y; }
+    // The part of event i, named by one of its events.
+    int32_t part(int32_t i) { return find(i); }
+    // Whether every correction of least weight of part r moves the observables `mask`.
+    bool part_prediction(int32_t r, uint64_t& mask) const {
+        mask = part_mask_[r];
+        return part_sure_[r] != 0;
+    }
+
+    // Calls f(node, distance) for the nodes no further than `upto` from x, but for pairs further
+    // apart than their two paths to the boundary. False when the longest list ends before.
+    template <class F>
+    bool each_near(int32_t x, int64_t upto, F&& f) {
+        const Entry* at = T.near.data() + T.nodes[x].begin;
+        const Entry* end = at + T.nodes[x].size;
+        if (T.nodes[x].reach <= upto) {
+            if (longer_->lists.empty()) longer_->lists.resize(static_cast<std::size_t>(T.n));
+            while (longer_->lists[x].level == 0 || longer_->lists[x].reach <= upto) {
+                if (longer_->lists[x].level >= kLevels) return false;
+                make_longer(x, longer_->lists[x].level + 1);
+            }
+            at = longer_->near.data() + longer_->lists[x].begin;
+            end = at + longer_->lists[x].size;
+        }
+        for (; at != end && at->dist <= upto; ++at) f(static_cast<int32_t>(at->node), static_cast<int64_t>(at->dist));
+        return true;
+    }
+
   private:
     static constexpr int32_t kNone = -1;
     static constexpr int32_t kBoundary = -2;
@@ -356,6 +411,7 @@ class Matcher {
     std::unique_ptr<Longer> longer_;
     int32_t k_ = 0;
     const int32_t* ev_ = nullptr;
+    const int64_t* cap_ = nullptr;
     std::vector<Vertex> vertices_;
     std::vector<Link> links_;
     // By event, then by blossom: the matched edge (from inside, to outside), the edge to the
@@ -370,6 +426,8 @@ class Matcher {
     std::vector<int32_t> root_;
     std::vector<uint64_t> phase_, wall_;
     std::vector<int8_t> odd_, walled_;
+    std::vector<uint64_t> part_mask_;
+    std::vector<uint8_t> part_sure_;
     int64_t total_ = 0;
 
     void grow_to(int32_t k) {
@@ -587,6 +645,7 @@ class Matcher {
 
     // Gives each event half the distance to its nearest one, raises the free ones as far as their
     // links allow, and matches along the tight links.
+    template <bool kCap = false>
     bool start() {
         const std::size_t k = static_cast<std::size_t>(k_);
         if (longer_->near.size() > kLongest) {
@@ -609,6 +668,7 @@ class Matcher {
             const Node& x = T.nodes[ev_[i]];
             Vertex& v = vertices_[i];
             v.m1 = x.m1;
+            if constexpr (kCap) v.m1 = std::min(v.m1, cap_[i]);
             v.at = T.near.data() + x.begin;
             v.end = v.at + x.size;
             if (!T.coboundary) v.label = T.labels.data() + x.begin;
@@ -978,6 +1038,54 @@ class Matcher {
         return r;
     }
 
+    // As `prediction`, for each part on its own.
+    void join_parts() {
+        const std::size_t k = static_cast<std::size_t>(k_);
+        part_mask_.assign(k, 0);
+        part_sure_.assign(k, 1);
+        for (int32_t i = 0; i < k_; ++i) {
+            root_[i] = i;
+            phase_[i] = 0;
+            walled_[i] = 0;
+            odd_[i] = 0;
+        }
+        for (int32_t i = 0; i < k_; ++i) {
+            const Vertex& v = vertices_[i];
+            for (int32_t e = v.links; e >= 0; e = links_[e].next) {
+                const Link& l = links_[e];
+                if (l.j < i || l.dist > v.y + vertices_[l.j].y) continue;
+                const uint64_t label = T.coboundary ? T.nodes[ev_[i]].p ^ T.nodes[ev_[l.j]].p : l.label;
+                const int32_t a = find(i), b = find(l.j);
+                const uint64_t phase = (a == i ? 0 : phase_[i]) ^ (b == l.j ? 0 : phase_[l.j]) ^ label;
+                if (a == b) {
+                    if (phase != 0 || l.tied) part_sure_[a] = 0;
+                    continue;
+                }
+                root_[a] = b;
+                phase_[a] = phase;
+                if (l.tied || !part_sure_[a]) part_sure_[b] = 0;
+            }
+        }
+        for (int32_t i = 0; i < k_; ++i) {
+            const int32_t r = find(i);
+            const uint64_t phase = r == i ? 0 : phase_[i];
+            part_mask_[r] ^= phase;
+            odd_[r] ^= 1;
+            const Vertex& v = vertices_[i];
+            if (v.y != v.m1) continue;
+            const Node& x = T.nodes[ev_[i]];
+            const uint64_t wall = x.label ^ phase;
+            if (x.tie || (walled_[r] && wall_[r] != wall)) part_sure_[r] = 0;
+            walled_[r] = 1;
+            wall_[r] = wall;
+        }
+        for (int32_t i = 0; i < k_; ++i) {
+            if (root_[i] != i || !odd_[i]) continue;
+            if (walled_[i]) part_mask_[i] ^= wall_[i];
+            else part_sure_[i] = 0;
+        }
+    }
+
     // The observables that every correction made of tight edges moves, if they agree.
     bool prediction(uint64_t& mask) {
         for (int32_t i = 0; i < k_; ++i) {
@@ -1155,6 +1263,454 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
     return left;
 }
 
+// Exact matching of a model with many equal passes on the graph of a few of them, q = 2.
+//
+// The events are cut into parts, each with duals y of its own linear program. The parts are of least
+// weight together when y(x) + y(z) < dist(x, z) for all x and z of two parts, as their duals are then
+// feasible for all events. No tight edge joins two such parts, so they keep their predictions, too.
+//
+// A window of the events is solved on the short graph, moved by whole passes. Of an event x the
+// solution uses distances up to 2 * y(x) only (of a pair the larger dual is at least half of it), so
+// they are those of the whole graph when the detectors that do not repeat are further away. A part
+// that comes too near to the end of its window waits for the next one. Parts that do not hold
+// against each other are taken back and solved together, on a longer graph if they need it.
+struct MatchLevel {
+    const MatchTables* tables;
+    int64_t passes;
+    int64_t lo, hi;                 // the detectors whose edges are those of every pass
+    std::vector<int64_t> below;     // twice the distance to the detectors before lo
+    std::vector<int64_t> above;     // and to those from hi on
+    int64_t least = kInf;           // twice the least weight
+
+    MatchLevel(const MatchTables& t, int64_t k, int64_t from, int64_t to)
+        : tables(&t), passes(k), lo(from), hi(to), below(away(t, 0, from)), above(away(t, to, t.n)) {
+        for (const Arc& arc : t.arcs) least = std::min<int64_t>(least, arc.dist);
+    }
+
+    static std::vector<int64_t> away(const MatchTables& t, int64_t begin, int64_t end) {
+        std::vector<int64_t> dist(static_cast<std::size_t>(t.n), kInf);
+        using At = std::pair<int64_t, int32_t>;
+        std::priority_queue<At, std::vector<At>, std::greater<At>> heap;
+        for (int64_t x = begin; x < std::min(end, t.n); ++x) {
+            dist[x] = 0;
+            heap.push({0, static_cast<int32_t>(x)});
+        }
+        while (!heap.empty()) {
+            const auto [d, x] = heap.top();
+            heap.pop();
+            if (d != dist[x]) continue;
+            for (int64_t a = t.arc_start[x]; a < t.arc_start[x + 1]; ++a) {
+                const Arc& arc = t.arcs[a];
+                if (d + arc.dist >= dist[arc.node]) continue;
+                dist[arc.node] = d + arc.dist;
+                heap.push({dist[arc.node], arc.node});
+            }
+        }
+        return dist;
+    }
+};
+
+struct MatchFold {
+    int64_t passes, detectors, size;   // of the whole model: passes, detectors of one, all detectors
+    int64_t reach;                     // the furthest apart that an edge joins two detectors
+    int64_t margin;                    // passes before the first event of a window
+};
+
+class MatchSlider {
+  public:
+    // Parts left to PyMatching: (shot, level) and events in the detectors of that level.
+    struct Pending {
+        std::vector<int64_t> shot, level, ptr{0}, det;
+    };
+    enum Status { kDone = 0, kLongerGraph = 1, kOther = 2 };
+
+    MatchSlider(const MatchFold& fold, const std::vector<MatchLevel>& levels) : F(fold), levels_(levels) {
+        for (const MatchLevel& level : levels) {
+            matchers_.push_back(std::make_unique<Matcher>(*level.tables));
+            slots_.emplace_back(static_cast<std::size_t>(level.tables->n), -1);
+        }
+    }
+
+    Status decode(const int64_t* det, int64_t count, int64_t shot, uint64_t& mask, Pending& pending) {
+        det_.clear();
+        for (int64_t e = 0; e < count; ++e)
+            if (matchable(det[e])) det_.push_back(det[e]);
+        const std::size_t n = det_.size();
+        if (n >= static_cast<std::size_t>(INT32_MAX)) return kOther;
+        dual_.assign(n, 0);
+        record_.assign(n, -1);
+        records_.clear();
+        held_.clear();
+        highest_ = -1;
+        largest_ = 0;
+        const Status status = run();
+        if (status != kDone) return status;
+        mask = 0;
+        for (const Record& record : records_) {
+            if (!record.alive) continue;
+            if (record.sure) mask ^= record.mask;
+            else leave(record, shot, pending);
+        }
+        return kDone;
+    }
+
+    int64_t taken_back() const { return taken_back_; }
+    int64_t windows() const { return windows_; }
+    int64_t again() const { return again_; }
+
+  private:
+    struct Record {
+        bool alive, sure;
+        int32_t level;
+        int32_t begin, end;      // its events, in held_
+        int64_t offset;
+        uint64_t mask;
+    };
+    struct Part {
+        bool low, high;          // whether it keeps away from the detectors that do not repeat
+        bool meets;
+        std::vector<int32_t> events;
+    };
+
+    const MatchFold F;
+    const std::vector<MatchLevel>& levels_;
+    std::vector<std::unique_ptr<Matcher>> matchers_;
+    std::vector<std::vector<int32_t>> slots_;    // the place in group_ of a detector of a level, or -1
+    std::vector<int64_t> det_;
+    std::vector<int64_t> dual_;                  // by event, those of its record
+    std::vector<int32_t> record_;
+    std::vector<Record> records_;
+    std::vector<int32_t> held_;
+    std::vector<int32_t> group_, wait_, node_, name_;
+    std::vector<int64_t> cap_;
+    std::vector<Part> parts_;
+    int64_t highest_ = -1;       // the last detector of any record
+    int64_t largest_ = 0;        // the largest dual of any record
+    int32_t read_ = 0;           // the events before it have been in a window
+    int64_t taken_back_ = 0, windows_ = 0, again_ = 0;
+
+    int64_t last_offset(const MatchLevel& level) const { return F.passes - level.passes; }
+    int64_t low(const MatchLevel& level, int64_t offset) const {
+        return offset == 0 ? 0 : level.lo + offset * F.detectors;
+    }
+    int64_t high(const MatchLevel& level, int64_t offset) const {
+        return offset == last_offset(level) ? F.size : level.hi + offset * F.detectors;
+    }
+    // No path of length `dist` joins detectors further apart than this.
+    int64_t span(int64_t dist) const { return (dist / levels_[0].least + 1) * F.reach; }
+    int64_t middle(const MatchLevel& level, int64_t first, int64_t last) const {
+        const int64_t spare = first + last - level.lo - level.hi;
+        return spare <= 0 ? 0 : std::min(spare / (2 * F.detectors), last_offset(level));
+    }
+    bool clear_below(const MatchLevel& level, int64_t offset, int64_t node, int64_t dist) const {
+        return offset == 0 || dist < level.below[node];
+    }
+    bool clear_above(const MatchLevel& level, int64_t offset, int64_t node, int64_t dist) const {
+        return offset == last_offset(level) || dist < level.above[node];
+    }
+
+    // PyMatching has no node for a detector without edges, and leaves it out.
+    bool matchable(int64_t det) const {
+        const MatchLevel& level = levels_[0];
+        const int64_t node = det - middle(level, det, det) * F.detectors;
+        const MatchTables& T = *level.tables;
+        return node < T.n && (T.nodes[node].m1 < kFar || T.arc_start[node + 1] > T.arc_start[node]);
+    }
+
+    // Solves the events of group_ at one place of a level, and gives parts_ and dual_.
+    bool solve(int32_t at, int64_t offset) {
+        parts_.clear();
+        if (group_.size() > static_cast<std::size_t>(kMaxEvents)) return false;
+        const MatchLevel& level = levels_[at];
+        Matcher& matcher = *matchers_[at];
+        const int64_t shift = offset * F.detectors;
+        node_.clear();
+        cap_.clear();
+        for (const int32_t e : group_) {
+            const int64_t node = det_[e] - shift;
+            node_.push_back(static_cast<int32_t>(node));
+            // A dual of half the way to the detectors that do not repeat is not used anyway.
+            const int64_t half = std::min(offset == 0 ? kInf : level.below[node],
+                                          offset == last_offset(level) ? kInf : level.above[node]) / 2;
+            cap_.push_back(half + (half & 1));
+        }
+        const int32_t k = static_cast<int32_t>(group_.size());
+        if (matcher.solve_parts(k, node_.data(), cap_.data()) != 0) return false;
+        name_.assign(static_cast<std::size_t>(k), -1);
+        for (int32_t i = 0; i < k; ++i) {
+            int32_t& name = name_[matcher.part(i)];
+            if (name < 0) {
+                name = static_cast<int32_t>(parts_.size());
+                parts_.push_back({true, true, false, {}});
+            }
+            Part& part = parts_[name];
+            part.events.push_back(i);
+            const int64_t dual = matcher.dual(i);
+            dual_[group_[i]] = dual;
+            part.low = part.low && clear_below(level, offset, node_[i], 2 * dual);
+            part.high = part.high && clear_above(level, offset, node_[i], 2 * dual);
+        }
+        return true;
+    }
+
+    // Finds the pairs of an event of group_ and one of a living record whose duals do not hold
+    // against each other, and calls meet(i, r). The larger dual of such a pair reaches the other
+    // event. Where the graph at this place does not have all distances, it takes any near pair. The
+    // lists leave out pairs by their paths to the boundary, which are right within 4 * y(x).
+    template <class M>
+    void each_meeting(int32_t at, int64_t offset, M&& meet) {
+        if (highest_ < 0) return;
+        const MatchLevel& level = levels_[at];
+        const MatchTables& T = *level.tables;
+        Matcher& matcher = *matchers_[at];
+        std::vector<int32_t>& slots = slots_[at];
+        const int64_t shift = offset * F.detectors;
+        const int32_t k = static_cast<int32_t>(group_.size());
+        const int64_t first = det_[group_.front()], last = det_[group_.back()];
+        int64_t top = 0;
+        for (const int32_t e : group_) top = std::max(top, dual_[e]);
+        const int64_t around = span(2 * std::max(top, largest_));
+        if (first - around > highest_) return;
+        const auto begin = std::lower_bound(det_.begin(), det_.begin() + read_, first - around);
+        const int32_t from = static_cast<int32_t>(begin - det_.begin());
+        // The records near the group, at most `around` away, whose events have places in this graph.
+        // slots: i + 1 for an event of the group, and -e - 2 for one of a record.
+        for (int32_t i = 0; i < k; ++i) slots[node_[i]] = i + 1;
+        int32_t to = from;
+        for (; to < read_ && det_[to] <= std::min(last + around, highest_); ++to) {
+            const int64_t node = det_[to] - shift;
+            if (living(to) && node >= 0 && node < T.n) slots[node] = -to - 2;
+        }
+        for (int32_t i = 0; i < k; ++i) {
+            const int64_t dual = dual_[group_[i]], x = det_[group_[i]];
+            if (x - span(2 * dual) > highest_) continue;
+            const bool whole = clear_below(level, offset, node_[i], 4 * dual) &&
+                               clear_above(level, offset, node_[i], 4 * dual) &&
+                               matcher.each_near(node_[i], 2 * dual, [&](int32_t u, int64_t dist) {
+                                   if (slots[u] > -2) return;
+                                   const int32_t e = -slots[u] - 2;
+                                   if (dist <= dual + dual_[e]) meet(i, record_[e]);
+                               });
+            if (whole) continue;
+            for (int32_t e = from; e < to; ++e)
+                if (living(e) && std::abs(det_[e] - x) <= span(2 * dual)) meet(i, record_[e]);
+        }
+        for (int32_t e = from; e < to; ++e) {
+            if (!living(e)) continue;
+            const int64_t dual = dual_[e], z = det_[e], node = z - shift;
+            const int64_t wide = span(2 * dual);
+            if (z + wide < first || z - wide > last) continue;
+            const bool whole = node >= 0 && node < T.n && clear_below(level, offset, node, 4 * dual) &&
+                               clear_above(level, offset, node, 4 * dual) &&
+                               matcher.each_near(static_cast<int32_t>(node), 2 * dual, [&](int32_t u, int64_t dist) {
+                                   if (slots[u] < 1) return;
+                                   const int32_t i = slots[u] - 1;
+                                   if (dist <= dual + dual_[group_[i]]) meet(i, record_[e]);
+                               });
+            if (whole) continue;
+            for (int32_t i = 0; i < k; ++i)
+                if (std::abs(det_[group_[i]] - z) <= wide) meet(i, record_[e]);
+        }
+        for (int32_t i = 0; i < k; ++i) slots[node_[i]] = -1;
+        for (int32_t e = from; e < to; ++e) {
+            const int64_t node = det_[e] - shift;
+            if (node >= 0 && node < T.n) slots[node] = -1;
+        }
+    }
+
+    bool living(int32_t e) const { return record_[e] >= 0 && records_[record_[e]].alive; }
+
+    void keep(const Part& part, int32_t at, int64_t offset) {
+        Record record{true, true, at, static_cast<int32_t>(held_.size()), 0, offset, 0};
+        record.sure = matchers_[at]->part_prediction(matchers_[at]->part(part.events.front()), record.mask);
+        for (const int32_t i : part.events) {
+            const int32_t e = group_[i];
+            record_[e] = static_cast<int32_t>(records_.size());
+            held_.push_back(e);
+            highest_ = std::max(highest_, det_[e]);
+            largest_ = std::max(largest_, dual_[e]);
+        }
+        record.end = static_cast<int32_t>(held_.size());
+        records_.push_back(record);
+    }
+
+    // Solves group_ together with every record that it meets, and keeps the parts.
+    Status settle() {
+        while (true) {
+            std::sort(group_.begin(), group_.end());
+            again_ += static_cast<int64_t>(group_.size());
+            const int64_t first = det_[group_.front()], last = det_[group_.back()];
+            int32_t at = 0;
+            int64_t offset = 0;
+            for (;; ++at) {
+                if (at == static_cast<int32_t>(levels_.size()))
+                    return levels_.back().passes < F.passes ? kLongerGraph : kOther;
+                const MatchLevel& level = levels_[at];
+                offset = middle(level, first, last);
+                if (first < low(level, offset) || last >= high(level, offset)) continue;
+                if (!solve(at, offset)) continue;
+                bool inside = true;
+                for (const Part& part : parts_) inside = inside && part.low && part.high;
+                if (inside) break;
+            }
+            std::vector<int32_t> met;
+            each_meeting(at, offset, [&](int32_t, int32_t r) { met.push_back(r); });
+            if (met.empty()) {
+                for (const Part& part : parts_) keep(part, at, offset);
+                return kDone;
+            }
+            for (const int32_t r : met) {
+                if (!records_[r].alive) continue;
+                records_[r].alive = false;
+                ++taken_back_;
+                group_.insert(group_.end(), held_.begin() + records_[r].begin, held_.begin() + records_[r].end);
+            }
+        }
+    }
+
+    Status run() {
+        const MatchLevel& level = levels_[0];
+        const int32_t count = static_cast<int32_t>(det_.size());
+        auto offset_of = [&](int64_t u) {
+            const int64_t at = (u - level.lo) / F.detectors - F.margin;
+            return std::max<int64_t>(0, std::min(at, last_offset(level)));
+        };
+        std::vector<std::vector<int32_t>> again;
+        read_ = 0;
+        wait_.clear();
+        while (read_ < count || !wait_.empty()) {
+            const int64_t offset = offset_of(det_[wait_.empty() ? read_ : wait_.front()]);
+            const int64_t hi = high(level, offset);
+            group_.swap(wait_);
+            wait_.clear();
+            while (read_ < count && det_[read_] < hi) group_.push_back(read_++);
+            ++windows_;
+            if (!solve(0, offset)) return kOther;
+            each_meeting(0, offset, [&](int32_t i, int32_t) { parts_[name_[matchers_[0]->part(i)]].meets = true; });
+            again.clear();
+            for (const Part& part : parts_) {
+                // The next window has to start later than this one.
+                const bool waits = !part.high && offset_of(det_[group_[part.events.front()]]) > offset;
+                if (!waits && part.low && part.high && !part.meets) {
+                    keep(part, 0, offset);
+                    continue;
+                }
+                if (!waits) again.emplace_back();
+                std::vector<int32_t>& to = waits ? wait_ : again.back();
+                for (const int32_t i : part.events) to.push_back(group_[i]);
+            }
+            std::sort(wait_.begin(), wait_.end());
+            for (const std::vector<int32_t>& events : again) {
+                group_ = events;
+                const Status status = settle();
+                if (status != kDone) return status;
+            }
+        }
+        return kDone;
+    }
+
+    // Hands a part to PyMatching, at a place that depends on its events only if it fits there.
+    void leave(const Record& record, int64_t shot, Pending& pending) const {
+        std::vector<int32_t> events(held_.begin() + record.begin, held_.begin() + record.end);
+        std::sort(events.begin(), events.end());
+        int32_t to = record.level;
+        int64_t offset = record.offset;
+        for (std::size_t at = 0; at < levels_.size(); ++at) {
+            const MatchLevel& level = levels_[at];
+            const int64_t place = middle(level, det_[events.front()], det_[events.back()]);
+            bool inside = det_[events.front()] >= low(level, place) && det_[events.back()] < high(level, place);
+            for (std::size_t q = 0; q < events.size() && inside; ++q) {
+                const int64_t node = det_[events[q]] - place * F.detectors;
+                inside = clear_below(level, place, node, 2 * dual_[events[q]]) &&
+                         clear_above(level, place, node, 2 * dual_[events[q]]);
+            }
+            if (!inside) continue;
+            to = static_cast<int32_t>(at);
+            offset = place;
+            break;
+        }
+        for (const int32_t e : events) pending.det.push_back(det_[e] - offset * F.detectors);
+        pending.shot.push_back(shot);
+        pending.level.push_back(to);
+        pending.ptr.push_back(static_cast<int64_t>(pending.det.size()));
+    }
+};
+
+nb::ndarray<nb::numpy, int64_t, nb::ndim<1>> owned_match(std::vector<int64_t>&& values) {
+    auto* kept = new std::vector<int64_t>(std::move(values));
+    nb::capsule owner(kept, [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
+    return nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(kept->data(), {kept->size()}, owner);
+}
+
+// The levels of a folded graph, which every call reads.
+struct FoldedMatch {
+    MatchFold fold;
+    std::vector<MatchLevel> levels;
+    std::vector<nb::object> alive;
+};
+
+FoldedMatch* make_folded(nb::list tables, I64In2 levels, I64In1 layout) {
+    auto out = std::make_unique<FoldedMatch>();
+    const std::size_t count = tables.size();
+    if (count == 0 || levels.shape(0) != count || levels.shape(1) != 3 || layout.shape(0) != 5)
+        throw std::invalid_argument("folded_match: arrays of the wrong shape");
+    const int64_t* l = layout.data();
+    out->fold = {l[0], l[1], l[2], l[3], l[4]};
+    const MatchFold& F = out->fold;
+    if (F.passes < 1 || F.detectors < 1 || F.size < F.passes || F.reach < 0 || F.margin < 0)
+        throw std::invalid_argument("folded_match: no such model");
+    for (std::size_t at = 0; at < count; ++at) {
+        const MatchTables& T = nb::cast<const MatchTables&>(tables[at]);
+        const int64_t passes = levels.data()[3 * at], lo = levels.data()[3 * at + 1], hi = levels.data()[3 * at + 2];
+        const int64_t size = F.size - (F.passes - passes) * F.detectors;
+        if (!T.usable || T.arcs.empty() || passes < 1 || passes > F.passes || T.n > size || lo < 0 || hi <= lo ||
+            hi > size)
+            throw std::invalid_argument("folded_match: a level that does not fit the model");
+        // A window must move on: its first event is at most `margin` + 1 passes behind lo.
+        if (passes < F.passes && hi - lo < (F.margin + 2) * F.detectors + F.reach)
+            throw std::invalid_argument("folded_match: a level with too few passes");
+        out->levels.emplace_back(T, passes, lo, hi);
+        out->alive.push_back(nb::borrow(tables[at]));
+    }
+    return out.release();
+}
+
+// out: (shots, observables), status: 0 for a shot that is decoded but for its parts in the result, 1
+// for one that needs a longer graph and 2 for one that is left to the decoder of the whole graph.
+nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1 events, I64Out2 out, I64Out1 status) {
+    const int64_t shots = static_cast<int64_t>(status.shape(0)), no = static_cast<int64_t>(out.shape(1));
+    const int64_t count = static_cast<int64_t>(events.shape(0));
+    const int64_t* ptr = shot_ptr.data();
+    if (static_cast<int64_t>(shot_ptr.shape(0)) != shots + 1 || static_cast<int64_t>(out.shape(0)) != shots ||
+        no > 64 || ptr[0] != 0 || ptr[shots] != count)
+        throw std::invalid_argument("decode_match_folded: arrays of the wrong shape");
+    for (int64_t s = 0; s < shots; ++s) {
+        if (ptr[s + 1] < ptr[s] || ptr[s + 1] > count)
+            throw std::invalid_argument("decode_match_folded: invalid offsets");
+        for (int64_t e = ptr[s]; e < ptr[s + 1]; ++e)
+            if (events.data()[e] < (e > ptr[s] ? events.data()[e - 1] + 1 : 0) || events.data()[e] >= folded.fold.size)
+                throw std::invalid_argument("decode_match_folded: invalid event list");
+    }
+    MatchSlider::Pending pending;
+    int64_t taken_back = 0, windows = 0, again = 0;
+    {
+        nb::gil_scoped_release release;
+        MatchSlider slider(folded.fold, folded.levels);
+        for (int64_t s = 0; s < shots; ++s) {
+            uint64_t mask = 0;
+            const auto got = slider.decode(events.data() + ptr[s], ptr[s + 1] - ptr[s], s, mask, pending);
+            status.data()[s] = got;
+            for (int64_t o = 0; o < no; ++o) out.data()[s * no + o] = static_cast<int64_t>((mask >> o) & 1u);
+        }
+        taken_back = slider.taken_back();
+        windows = slider.windows();
+        again = slider.again();
+    }
+    return nb::make_tuple(owned_match(std::move(pending.shot)), owned_match(std::move(pending.level)),
+                          owned_match(std::move(pending.ptr)), owned_match(std::move(pending.det)), taken_back, windows,
+                          again);
+}
+
 }  // namespace
 
 namespace sdim_native {
@@ -1168,6 +1724,13 @@ void bind_decode_match(nb::module_& m) {
           "to_boundary"_a.noconvert(), "wint"_a.noconvert(), "masks"_a.noconvert(), "adj_start"_a.noconvert(),
           "adj_other"_a.noconvert(), "adj_edge"_a.noconvert(), nb::rv_policy::take_ownership,
           "The tables of decode_match, from those of shepherd's _certify.tables and the decoder's graph.");
+    nb::class_<FoldedMatch>(m, "FoldedMatch");
+    m.def("folded_match", &make_folded, "tables"_a, "levels"_a.noconvert(), "layout"_a.noconvert(),
+          nb::rv_policy::take_ownership, "The graphs of a few passes that decode_match_folded reads.");
+    m.def("decode_match_folded", &decode_match_folded, "folded"_a, "shot_ptr"_a.noconvert(), "events"_a.noconvert(),
+          "out"_a.noconvert(), "status"_a.noconvert(),
+          "Matches the shots of a model with many equal passes on graphs of a few of them; returns the parts "
+          "that are left to PyMatching.");
     m.def("decode_match_sparse", &decode_match_sparse, "tables"_a, "offsets"_a.noconvert(),
           "events"_a.noconvert(), "packed"_a.noconvert(), "out"_a.noconvert(), "rest"_a.noconvert(),
           "Solve sorted event lists and pack the unresolved shots for PyMatching.");
