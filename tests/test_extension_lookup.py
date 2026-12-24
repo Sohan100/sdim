@@ -128,6 +128,7 @@ assert len(circuit.operations) == 1
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
+@needs_native
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no limit on file descriptors to set")
 @pytest.mark.parametrize("moment", ["no file descriptor", "without native"])
 def test_one_moment_without_the_extension_is_not_kept(moment):
