@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, magic, write_circuit
+from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, magic, read_circuit, write_circuit
 from sdim._clifford_tableau import CliffordTableau
 from sdim._diagrams import circuit_text
 from sdim._feedback_rewrite import rewrite
@@ -98,6 +98,14 @@ def _object(circuit):
     return held and [np.asarray(x).tolist() for x in _circuit_core.frame_shots(held.core, 30, 5, np.int64, held.objects)]
 
 
+def _held(circuit):
+    """Frames of the object that a store keeps, or of the list if it can't answer any more."""
+    held = _circuit_core.held_core(circuit) if NATIVE else None
+    if held is None:
+        return _object(circuit)
+    return [np.asarray(x).tolist() for x in _circuit_core.frame_shots(held[0], 30, 5, np.int64, held[1])]
+
+
 PATHS = {
     "detectors": lambda c: _seeded(lambda: Program(c).sample_detectors(30)),
     "many detectors": lambda c: _seeded(lambda: Program(c).sample_detectors(700)),
@@ -116,6 +124,7 @@ PATHS = {
     "feedback": lambda c: str(rewrite(c).circuit),
     "observables": lambda c: has_parts(c),
     "object": lambda c: _object(c),
+    "held object": lambda c: _held(c),
     "periods": lambda c: find_periods(c, 2, 1) and None,
 }
 
@@ -325,3 +334,28 @@ def test_the_ancilla_of_circuits_that_could_share_their_arrays(monkeypatch):
         assert found[0] == found[1]
         assert found[0][0] == found[0][1]
         assert found[0][0] == _state(from_stim("\n".join(texts)))
+
+
+@pytest.mark.parametrize("used", (False, True))
+@pytest.mark.parametrize("join", JOINS)
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_circuit_from_a_file(q, join, used, monkeypatch, tmp_path):
+    """Its detector shots run on the object of the store, which has read no gates before the change."""
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setattr(_circuit_core, "takes_few", lambda store: True)
+    write_circuit(_body(q), "c.chp", directory=str(tmp_path))
+    for what in ("prob", "qudit"):
+        for first in (0, 1):
+            read = read_circuit(str(tmp_path / "c.chp"))
+            assert read.__dict__["operations"].unread is not None or not NATIVE
+            if used:
+                PATHS["one detector shot"](read)
+            pair = JOINS[join](read)
+            if used:
+                for circuit in pair:
+                    PATHS["one detector shot"](circuit)
+            _change(pair[first], what, q)
+            for circuit in (pair[1 - first], pair[first]):
+                plain = _listed(circuit)
+                for name in ("one detector shot", "detectors", "held object"):
+                    assert PATHS[name](circuit) == PATHS[name](plain), (what, first, name)
