@@ -70,7 +70,7 @@ public:
             rows(gate, index_.tables[static_cast<size_t>(gate.table)], f);
         } else {
             Powers powers{};
-            if (!solve(gate, powers)) return;
+            if (!solve(index_.coefs.data() + 4 * gate.first, wanted_.data(), wanted_.size(), gate.present, powers)) return;
             if (gate.table < 0) {
                 f(powers);
                 return;
@@ -95,6 +95,34 @@ public:
         }
     }
 
+    // The next gates are asked for with their detectors `det` lower than those of the error.
+    void move(I64 det) {
+        det_ = det;
+        sketched_ = false;
+    }
+
+    // Whether the sums of the gate leave a fault possible that causes the error. Few gates that have none pass.
+    bool possible(const Gate& gate) {
+        if (gate.sketch == Sketches::kNone) return true;
+        const size_t rows = index_.sketches.rows();
+        if (!sketched_) {
+            sums_.assign(rows, 0);
+            for (const auto& [target, value] : error) index_.sketches.add(sums_.data(), 1, target < index_.boundary ? target - det_ : target, value);
+            sketched_ = true;
+        }
+        const U64* columns = index_.sums.data() + gate.sketch;
+        if (d_ == 2) {
+            U64 sum[16] = {0};
+            for (U32 m = 1; m < 16; ++m) {
+                sum[m] = sum[m & (m - 1)] ^ columns[std::countr_zero(m)];
+                if (sum[m] == sums_[0]) return true;
+            }
+            return false;
+        }
+        Powers powers{};
+        return solve(columns, sums_.data(), rows, 15, powers);
+    }
+
     // The faults of a gate that add nothing, as a basis.
     std::vector<Powers> invisible(const Gate& gate) {
         std::vector<Powers> out;
@@ -102,7 +130,7 @@ public:
         wanted_.assign(gate.end - gate.first, 0);
         if (!index_.bits) {
             Powers powers{};
-            solve(gate, powers);
+            solve(index_.coefs.data() + 4 * gate.first, wanted_.data(), wanted_.size(), gate.present, powers);
             out.assign(null_, null_ + nulls_);
             return out;
         }
@@ -177,20 +205,20 @@ private:
         }
     }
 
-    // Gauss-Jordan elimination over the entries of the gate. The solution has 0 for the unknowns that are free, and null_ gets
-    // a vector for each of those.
-    bool solve(const Gate& gate, Powers& powers) {
+    // Gauss-Jordan elimination over `count` rows of 4 coefficients, for the unknowns in `present`. The solution has 0 for the
+    // unknowns that are free, and null_ gets a vector for each of those.
+    template <typename T>
+    bool solve(const T* c, const T* wanted, size_t count, unsigned present, Powers& powers) {
         size_t of[4], size = 0;
         for (size_t j = 0; j < 4; ++j)
-            if (gate.present >> j & 1) of[size++] = j;
+            if (present >> j & 1) of[size++] = j;
         // Rows are taken one by one into a reduced matrix of at most `size` rows.
         U64 matrix[4][5];
         size_t pivot[4], rank = 0;
-        const U32* c = index_.coefs.data() + 4 * gate.first;
-        for (size_t e = 0; e < wanted_.size(); ++e, c += 4) {
+        for (size_t e = 0; e < count; ++e, c += 4) {
             U64 row[5] = {0, 0, 0, 0, 0};
             for (size_t j = 0; j < size; ++j) row[j] = c[of[j]];
-            row[size] = wanted_[e];
+            row[size] = wanted[e];
             for (size_t i = 0; i < rank; ++i) {
                 const U64 factor = row[pivot[i]];
                 if (!factor) continue;
@@ -233,6 +261,9 @@ private:
     const ErrorIndex& index_;
     U64 d_;
     std::vector<U32> wanted_;       // of the error, for each entry of the gate
+    std::vector<U64> sums_;         // of the error, once a gate has asked for them
+    I64 det_ = 0;
+    bool sketched_ = false;
     Powers null_[4];
     size_t nulls_ = 0;
 };
@@ -333,6 +364,7 @@ void explain(Explained& out, bool one_location) {
             if (!total) break;
         }
         for (const Span& span : best) {
+            solver.move(span.det);
             U64 need = 0;
             for (const auto& [target, value] : solver.error)
                 need |= U64{1} << (static_cast<U64>(target < index.boundary ? target - span.det : target) & 63);
@@ -340,7 +372,7 @@ void explain(Explained& out, bool one_location) {
                 if ((++work & 4095) == 0) signals.check();
                 const U32 g = span.gates[k];
                 const Gate& gate = index.gates[g];
-                if (need & ~gate.seen) continue;
+                if ((need & ~gate.seen) || !solver.possible(gate)) continue;
                 solver.faults(gate, span.det, [&](const Powers& powers) {
                     // Once for each round of the blocks whose round doesn't matter.
                     const size_t from = found.size();
@@ -666,6 +698,7 @@ nb::object error_index(std::shared_ptr<const CircuitCore> core, const Walk& walk
         index = std::make_shared<ErrorIndex>(std::move(core), walk);
         index->tables = std::move(made);
         index->use_tables(by_kind);
+        index->sketch();
     }
     return nb::cast(IndexHandle{std::move(index)});
 }

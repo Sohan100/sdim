@@ -21,3 +21,5 @@ detectors is written out, since the reverse has all of its detectors behind it.
 
 The coefficients that a detector has for one record are added up before the measurement is reversed. A record whose coefficients
 cancel isn't needed afterwards, but the detector has named it, so its measurement can still become a reset. Stim does the same.
+`from_stim` cancels such terms while it reads the text, so a circuit from there doesn't name the record any more. Its reverse is
+right, but can have one more measurement where Stim has a reset.

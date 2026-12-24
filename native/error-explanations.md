@@ -15,6 +15,11 @@ says which rounds can reach it. An observable, or a detector that no round moves
 alike, so the gates are solved once and their locations are written for each round. The memory for locations therefore grows with the
 answer and not with the circuit.
 
+A gate with 32 entries or more also has a sketch, a few random sums mod q of each of its columns. An error that the gate causes is a
+combination of the columns, so its sums are the same combination of theirs. Nearly every gate that doesn't fit fails this, and its
+entries aren't looked at. A gate that passes is solved for as before, so the sketch never decides that a gate fits. Without it,
+errors that flip a detector in every later round took a time that grows with the cube of the rounds.
+
 ## The fault of a gate
 
 At q = 2 without a table, the fault is the first subset of the unit errors, counted in binary, that flips exactly the error. In all
@@ -35,6 +40,10 @@ writes the fields into their slots. Locations of one gate in one round share the
 the collector would look at all objects made so far, again and again.
 
 ## Limits
+
+Stim is faster for errors that flip a detector in thousands of later rounds, as an error on a qudit does that is never reset. With one
+such error in each of 4,000 rounds at q = 2, Stim takes 0.2 seconds and this code 1.2. On surface and repetition code memories this
+code is faster than Stim, apart from first calls on the smallest ones.
 
 Ctrl+C ends the search within 50 ms. The walk before it can take longer to stop when its sets fill gigabytes
 (see regions.md). Threads can share one result, and all of them get the same object for an error. A failed
