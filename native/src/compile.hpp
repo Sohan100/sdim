@@ -80,6 +80,8 @@ void bind_decode_growth(nanobind::module_& m);    // decode_growth.cpp
 void bind_decode_lift(nanobind::module_& m);      // decode_lift.cpp
 void bind_dem_fast(nanobind::module_& m);         // dem_fast.cpp
 void bind_decode_match(nanobind::module_& m);     // decode_match.cpp
+void bind_decode_match_folded(nanobind::module_& m);  // decode_match_folded.cpp
+void bind_match_reach(nanobind::module_& m);      // match_reach.cpp
 void bind_decode_presolve(nanobind::module_& m);  // decode_presolve.cpp
 void bind_decode_tables(nanobind::module_& m);    // decode_tables.cpp
 void bind_phase_space(nanobind::module_& m);     // phase_space.cpp

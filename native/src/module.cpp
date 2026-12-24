@@ -1127,6 +1127,8 @@ NB_MODULE(_native, m) {
     sdim_native::bind_decode_lift(m);
     sdim_native::bind_dem_fast(m);
     sdim_native::bind_decode_match(m);
+    sdim_native::bind_decode_match_folded(m);
+    sdim_native::bind_match_reach(m);
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_phase_space(m);

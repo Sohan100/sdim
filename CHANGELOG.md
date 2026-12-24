@@ -1106,6 +1106,15 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `sdim.magic.MagicSampler` at q = 2 prepares its fast way to draw whole blocks when it would have saved the time that this costs, in place of after 100 shots per mechanism. It estimates both from the size of the model. In our runs with 12 circuits a sampler never took more than twice the time of the better way, prepared at the start or never. A first call of 100,000 shots takes about half as long on xtim's `cultivation_d5` and 0.6 times as long on a surface code memory of distance 5 without T gates. Twelve calls of 1,000 shots on a new sampler take 0.7 to 0.9 times as long for small distillation, cultivation and memory circuits, 1.1 times as long for a memory of distance 5 with T gates, and 1.4 to 1.6 times as long for `cultivation_d5`, where the preparation falls into the last of these calls. The rows of a seed do not change
 - `sdim.magic.MagicSampler.sample` is faster at q = 2 with the C++ extension on a CPU with AVX-512 or AVX2. With AVX-512 the memory, magic state and cultivation circuits of `benchmarks/xtim_compare.py` take 0.4 to 0.9 times as long, once the sampler has prepared its fast way to draw blocks. A call reuses the memory of earlier results, which saves most for a million shots or more. Shots whose faults make the same set of T gate axes odd share the law of their rotation, so every shot of xtim's `cultivation_d5` takes 0.21 to 0.27 us on one core instead of 0.50 to 0.66 us in 2.0.0, with `dtype="auto"`. The first call of up to 256 shots on a new sampler takes 0.1 to 0.2 ms longer than in 2.0.0 on large circuits, for example surface code memories of distance 7 and 9, where `compile_sampler` right before it saves 0.7 to 1.7 ms. The rows of a seed do not change
 - `sdim.magic.MagicSampler.sample(shots, bit_packed=True, threads=n)` writes packed rows directly at q = 2 with the C++ extension on a CPU with AVX-512 or AVX2, once the sampler has prepared its fast way to draw blocks. Before, it made the full rows and packed them after that
+- Shepherd's `pymatching` and `union_find` decoders take less time for a call of `decode_shots` with one shot or a
+  few, with the C++ extension. One call of the extension reads the rows, decodes them and makes the result, with work
+  arrays that the decoder keeps between calls. One shot at p = 0.001 on one core of a 2.8 GHz Xeon takes, for the rotated
+  surface code of distance 3, 5 and 11, 0.6, 0.7 and 2.5 us at q = 2 (8.4, 8.8 and 12.6 before) where PyMatching takes 2.4,
+  3.0 and 11.5. At q = 3 `pymatching` takes 1.2 and 3.6 us at distance 3 and 5 (12 and 23 before). `union_find` takes 0.5,
+  0.9 and 5.3 us at q = 2 (7.9, 9.7 and 26.8 before). Predictions and errors are the same. At q = 2 the first shots of a new
+  decoder no longer wait for PyMatching's graph or for the matcher's full tables. Set-up and the first 100 single shots take
+  0.2 ms at distance 3 (1.3 before) and 3.6 ms at distance 11 (11.3 before).
+  `benchmarks/bench_single_decodes.py` gives the timings.
 - shepherd: the two numba kernels of the `pymatching` decoder's matching passes, `_distinct_events` and `_lift_pass`, have C++ versions, `sdim._native.decode_distinct_events` and `decode_lift_pass`, so a first decode at q > 2 imports no numba. Predictions, residuals and errors are the same, and the numba kernels stay the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`). On one core of a 2.3 GHz Xeon with AVX-512, decoder set-up and first call at q = 3, d = 5 fell from 125 ms to 2.7 ms, and the process's peak memory from 163 MiB to 83 MiB. Long batches take 2 to 7% less time per shot. Tested against the numba kernels at q = 2, 3, 5, 7, 65537 and 2147483629 in `shepherd/tests/test_lift_kernels.py`.
 - With the compiled part, the first frame sample of a circuit read by `from_stim` is faster: its
   detector expressions are read in one call. `from_stim` writes absolute record indices, so every
@@ -1270,6 +1279,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   longer loads it. Nobody can have seeded NumPy's generator then, so the seed of the sample comes from
   the system. `np.random.seed` works as before and gives the same rows.
 - shepherd: a task no longer makes the list `Circuit.operations` of its circuit to see whether it has a T gate, so the model of a circuit that `read_circuit` or `add_gate` made is built from the circuit's arrays.
+- shepherd: setting up `pymatching` and `union_find` for a large code takes less time and memory with sdim's native module, with the same edges and predictions. The lines of a model are merged into edges in one pass. At q = 2 the first shots of a `pymatching` decoder with more than 4,000 edges are solved without PyMatching's graph, which is made only when it is needed. From an error model file to the first prediction, the rotated surface code of distance 5 with 10,000 rounds takes 0.47 s and 297 MiB instead of 3.7 s and 1,141 MiB with `pymatching`, and 0.48 s and 354 MiB instead of 1.8 s and 526 MiB with `union_find`. At odd q `pymatching` still makes PyMatching's graphs, so it gains less time and hardly any memory. See `docs/shepherd.md`
+- shepherd: the `pymatching` decoder loads PyMatching, which brings networkx, scipy and matplotlib with it, only when a shot needs one of its graphs, with sdim's native module. A new process that reads the circuit of a distance-3 surface code from Stim text, builds its error model and decodes one shot takes 0.16 s instead of 0.49. A missing PyMatching is still an ImportError when the decoder is created
+- shepherd: a long call on a new `pymatching` decoder at q = 2 makes sdim's own matching tables without PyMatching's graph, which is made only for a shot that the tables leave to it. 1,000 shots at rotated distance 51 (51 rounds, p = 0.001) take 2.1 s with the set-up instead of 3.7. At distance 101 the process holds 3.2 GB after 500 shots instead of 10.2. The predictions are the same
+- `DetectorErrorModel.read_from_file` reads a large file in blocks with the C++ extension and keeps only the arrays of the model. A file of 138 MB takes 0.24 s instead of 1.05. Models and errors are the same
 
 ### Fixed
 
@@ -1308,6 +1321,18 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `DetectorErrorModel.sample(fast=True)` in C++ read the entry `*` of a `pauli_probs` table that mixes `*` with exponents
   as the exponent q - 1, which gave wrong samples at q > 2. Only the private switch for such tables could make one.
 - Ctrl+C or a `MemoryError` while a `Program` ran the reference shot that a sampling call had left for later lost that shot: `measurement_results` and `stabilizer_tableau` were `None` afterwards, and the next `sample_measurements` raised an `AttributeError`. The shot now stays until its values are there, and reading them again gives what they would have been. A `sample_measurements` or `sample_detectors` call that Ctrl+C stopped could leave a program without a tableau, whose next use raised an `AttributeError` too. It always has one now
+- Shepherd's matching and union-find decoders count an entry of a boolean array as true whatever nonzero byte it holds,
+  as views of other arrays can. The union-find decoder, and the matching decoder once it had its tables, read such a byte
+  as an integer mod q, so 2 counted as 0 at q = 2. Integer arrays count mod q as before.
+- `pymatching` and `pymatching_keppens` could run forever on some shots of long codes without a boundary,
+  such as a toric code memory with d = 4 and more than about 95 rounds. Version 2.0.2 does this too. Now they
+  always return. PyMatching's 32-bit times could run over on such a shot, so it is matched on rounded weights,
+  whatever was decoded before it. All other shots keep their predictions. A few shots past the limit did
+  return before, and in our tests nearly all of them kept their predictions as well. Only one of two
+  corrections whose weights differ by about 1e-7 can change. Without the native module, long strips with
+  1,000 and 3,000 rounds took up to 5 % longer than with the unrounded weights.
+- `pymatching` and `pymatching_keppens` could give wrong predictions after memory ran out in one of their calls.
+  They make PyMatching's graph again now.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the
