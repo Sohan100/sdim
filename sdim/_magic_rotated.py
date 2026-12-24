@@ -157,9 +157,9 @@ def _totals(faults: tuple, n_targets: int, units, coefficients, q: int) -> tuple
 MAX_TRIED = 31          # up to this q, `hold_products` takes every power of a declaration
 MAX_PRODUCTS = 4096     # how many products of the declarations that a fault ties `hold_products` compares with their columns
 # The work of `hold_products`, about one second. One unit is about 1 us. A fault with the totals T of an earlier one costs little.
-MAX_WORK = 1_000_000
-_WORK_PER_PRODUCT, _WORK_PER_PRODUCT_AND_UNIT = 700, 2
-_WORK_PER_ALTERNATIVE, _WORK_PER_FAULT, _WORK_PER_FAULT_AND_PRODUCT = 25, 400, 5
+MAX_WORK = 1_200_000
+_WORK_PER_PRODUCT, _WORK_PER_PRODUCT_AND_UNIT = 700, 0.6
+_WORK_PER_ALTERNATIVE, _WORK_PER_FAULT, _WORK_PER_FAULT_AND_PRODUCT = 10, 400, 5
 MAX_SUMS = 100_000      # the different sums of the Paulis of noise tables that `RotatedColumn` looks at
 
 
@@ -450,14 +450,19 @@ class RotatedColumn:
         keep, applied = [], []
         every_change, moved = _product_mod(self.faults.moves, self.per_axis.T, q), self.faults.moves.any(axis=1)
         of = np.repeat(np.arange(len(self.faults.gates)), np.diff(self.faults.first))
+        seen: dict = {}
         # A gate that does nothing to the axes of P has no row here, also not with its table.
         for gate in np.unique(of[moved]).tolist():
             rows = self._turns(gate)
-            change = every_change[self.faults.first[gate]:self.faults.first[gate + 1]]
-            if change.any():
+            alike = rows.tobytes()          # many gates of a circuit move the axes in the same way
+            if alike not in seen:
+                change = every_change[self.faults.first[gate]:self.faults.first[gate + 1]]
+                same_size = _product_mod(_null_rows(change.T, q), rows, q) if change.any() else rows
+                seen[alike] = bool(change.any()), [row for row in same_size if row.any()]
+            breaks, rows = seen[alike]
+            if breaks:
                 self.broken.add(gate)
-                rows = _product_mod(_null_rows(change.T, q), rows, q)
-            keep.extend((gate, row) for row in rows if row.any())
+            keep.extend((gate, row) for row in rows)
             every = self.faults.applied[gate]
             if every is not None:
                 rows = _product_mod(every, self.faults.turns[self.faults.gates[gate][0]], q)
@@ -994,7 +999,7 @@ def hold_products(em, records: RecordColumns, start: int, nodes: list, names: li
     n_units = int(em._groups[0].faults[0].probe_start[-1])
     out: list = []
     named: list = []
-    limited, work = False, 0
+    limited, compared, spent, work = False, 0, 0, 0          # `spent` is the work for products, `work` that for faults
 
     def say(powers, why):
         members = {i for i, _ in powers}
@@ -1005,12 +1010,14 @@ def hold_products(em, records: RecordColumns, start: int, nodes: list, names: li
 
     def table(part):
         """The products of a part with a value without noise, with their powers as rows and their values per unit fault."""
-        nonlocal limited, work
+        nonlocal limited, spent, compared
         if part not in tables:
             each = _WORK_PER_PRODUCT + _WORK_PER_PRODUCT_AND_UNIT * n_units
-            found, every = products.of(part, min(MAX_PRODUCTS, max(0, MAX_WORK - work) // each))
+            # Half of the work is left for the faults.
+            found, every = products.of(part, min(MAX_PRODUCTS, int(max(0, MAX_WORK / 2 - spent) / each)))
             limited |= not every
-            work += len(found) * each
+            compared += len(found)
+            spent += len(found) * each
             kept = []
             at = {i: k for k, i in enumerate(part)}
             for powers, column in zip(found, products.columns(found)):
@@ -1087,7 +1094,7 @@ def hold_products(em, records: RecordColumns, start: int, nodes: list, names: li
             if same not in shared:
                 count = count_alternatives(model, m)
                 work += count * _WORK_PER_ALTERNATIVE
-                if work > MAX_WORK:
+                if work > MAX_WORK / 2:
                     stopped = True
                     break
                 laws = {}
@@ -1100,7 +1107,7 @@ def hold_products(em, records: RecordColumns, start: int, nodes: list, names: li
                     key = kind, tuple(sorted(chain.items()))
                     if key not in solved:
                         work += _WORK_PER_FAULT + size * _WORK_PER_FAULT_AND_PRODUCT
-                        if work > MAX_WORK:
+                        if work > MAX_WORK / 2:
                             stopped = True
                             break
                         solved[key] = one(m, gate, parts, rows, alternative, (shift, chain)), shift
@@ -1117,7 +1124,7 @@ def hold_products(em, records: RecordColumns, start: int, nodes: list, names: li
             break
     if limited:
         out.append("Only products of two and three declarations"
-                   + (f" with small powers, at most {MAX_PRODUCTS} of them," if q > MAX_TRIED else f", at most {MAX_PRODUCTS} of them,")
+                   + (" with small powers," if q > MAX_TRIED else ",") + f" {compared} in all,"
                    + " were compared with their columns")
     if stopped:
         out.append(f"The noise has too many different faults for a check of all products. It stopped at {model.source(m)}, and after "
