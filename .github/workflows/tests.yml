@@ -112,6 +112,8 @@ jobs:
     timeout-minutes: 360
     env:
       SDIM_REQUIRE_NATIVE: "1"
+      # For the processes that tests start: they do not inherit -P, and must not import the checkout either.
+      PYTHONSAFEPATH: "1"
     defaults:
       run:
         shell: bash
@@ -184,6 +186,7 @@ jobs:
     # The build fails rather than fall back to pure Python, and test_native.py requires the extension.
     env:
       SDIM_REQUIRE_NATIVE: "1"
+      PYTHONSAFEPATH: "1"   # as in windows-floors
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

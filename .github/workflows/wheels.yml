@@ -88,6 +88,8 @@ jobs:
     env:
       TESTS: tests/test_native.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
       MATRIX_OS: ${{ matrix.os }}
+      # For the processes that tests start: they do not inherit -P, and must not import the checkout either.
+      PYTHONSAFEPATH: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -127,6 +129,7 @@ jobs:
     timeout-minutes: 360
     env:
       TESTS: tests/test_native.py tests/test_program.py tests/test_circuit.py tests/test_dem_compact.py
+      PYTHONSAFEPATH: "1"   # as in source
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -169,6 +172,8 @@ jobs:
     runs-on: ubuntu-latest
     container: python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
     timeout-minutes: 360
+    env:
+      PYTHONSAFEPATH: "1"   # as in source
     # The image's sh has no `time`.
     defaults:
       run:
