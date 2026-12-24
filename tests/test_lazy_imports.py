@@ -758,3 +758,22 @@ def test_patterns_are_compiled_at_their_first_use():
             lines.append(f"p.search(''); assert type(m.{name}).__name__ == 'Pattern', '{name}'")
             lines.append(f"assert p.pattern == m.{name}.pattern and p.flags == m.{name}.flags, '{name}'")
     _run("\n".join(lines))
+
+
+def test_a_first_frame_shot_needs_no_fractions(monkeypatch):
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    monkeypatch.setenv("SDIM_DEM_EVENTS", "1")
+    lines = _run("\n".join([
+        "import sys, numpy",
+        "loaded = 'fractions' in sys.modules",
+        "from sdim import Circuit, Program",
+        "c = Circuit(2, 3)",
+        "c.add_gate('N1', 0, prob=0.1)",
+        "c.add_gate('N1', 0, prob=0.9)",       # above the share of a uniform Pauli: first events
+        "c.add_gate('N2', 0, 1, prob=1.0)",
+        "c.add_gate('M', [0, 1])",
+        "c.add_gate('DETECTOR', [-1])",
+        "Program(c).sample_detectors(3)",
+        "print(loaded or 'fractions' not in sys.modules)",
+    ]))
+    assert lines == ["True"]

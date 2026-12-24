@@ -14,7 +14,6 @@ import random
 import sys
 import re
 import threading
-from fractions import Fraction
 from functools import lru_cache
 from itertools import groupby
 from math import lcm
@@ -79,7 +78,7 @@ class Kind(NamedTuple):
     weights: tuple = ()
 
 
-def _first_rate(s: Fraction) -> int | None:
+def _first_rate(s) -> int | None:
     """The rate of first events of total probability s, None for s of 1 or more."""
     return neg_log_ratio(s.denominator - s.numerator, s.denominator) if s < 1 else None
 
@@ -92,10 +91,14 @@ def _uniform_kind(channel: str, p: float, q: int) -> Kind | None:
     form, rank = forms[channel]
     if p <= 0:
         return None
-    exact = Fraction(min(p, 2.0) if p == p else 2.0) / (1 - Fraction(1, q ** rank))
-    pi = exact.numerator / exact.denominator        # rounded to the nearest binary64 number
+    # min(p, 2) / (1 - q**-rank) in integers, without `fractions`, which a first shot need not load.
+    n, d = (min(p, 2.0) if p == p else 2.0).as_integer_ratio()
+    count = q ** rank
+    pi = n * count / (d * (count - 1))              # rounded to the nearest binary64 number
     if pi > 1:
-        return Kind(rules.FIRST + 1 + rank, _first_rate(Fraction(p)) if p < 1 else None, rank, channel == "p")
+        if p < 1:
+            n, d = p.as_integer_ratio()
+        return Kind(rules.FIRST + 1 + rank, neg_log_ratio(d - n, d) if p < 1 else None, rank, channel == "p")
     rate = subgroup_rate(pi)
     if rate is not None and rank == 1:
         rate = rate // 2 if q == 2 else rate * (q - 1) // q
@@ -130,6 +133,7 @@ def _digits(q: int) -> tuple:
 
 
 def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
+    from fractions import Fraction
     from .pauli_channel import MixedTableError, pauli_table_sampler
 
     stars = False
@@ -192,12 +196,15 @@ def _counter(means: list):
 
 
 # The types of parameters that nobody can change in place.
-_FIXED = (int, float, str, type(None), Fraction, np.generic)
+_FIXED = (int, float, str, type(None), np.generic)
 
 
 def _can_change(params: dict) -> bool:
     """Whether a parameter could be changed in place, as a table or an array with one number can."""
-    return not all(isinstance(value, _FIXED) for value in params.values())
+    # A Fraction is fixed too. Where `fractions` is not loaded, nobody has made one.
+    fraction = getattr(sys.modules.get("fractions"), "Fraction", None)
+    fixed = _FIXED if fraction is None else (*_FIXED, fraction)
+    return not all(isinstance(value, fixed) for value in params.values())
 
 
 class _Kinds:
