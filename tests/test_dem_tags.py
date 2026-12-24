@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+import sdim.gatedata as gatedata
 from sdim import Circuit
 from sdim.dem import DetectorErrorModel
 from sdim._tags import TaggedModel
@@ -19,6 +20,13 @@ DETECTOR[e] rec[-1]
 DETECTOR[quiet] rec[-1] rec[-1]
 OBSERVABLE_INCLUDE[o](0) rec[-1]
 """
+
+
+@pytest.fixture(autouse=True)
+def switches_on(monkeypatch):
+    """Sweep values and tags are off in the library. These tests turn them on."""
+    monkeypatch.setattr(gatedata, "_SWEEP_VALUES", True)
+    monkeypatch.setattr(gatedata, "_TAGS", True)
 
 
 def _facts(dem):

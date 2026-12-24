@@ -51,11 +51,13 @@ else (unreadable files, usage errors).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 from pathlib import Path
 
 import numpy as np
 
+from . import gatedata
 from ._shots import ShotFileError
 
 _USAGE = 1
@@ -355,6 +357,23 @@ def _cutoff(text: str):
     return value
 
 
+@contextlib.contextmanager
+def _switches(args):
+    """
+    Sweep values and tags are off in the library (`gatedata._SWEEP_VALUES`, `gatedata._TAGS`). The verbs that work
+    on shot files, and analyze_errors --keep_tags, turn them on while they run.
+    """
+    if args.verb not in ("sample", "m2d", "convert") and not getattr(args, "keep_tags", False):
+        yield
+        return
+    before = gatedata._SWEEP_VALUES, gatedata._TAGS
+    gatedata._SWEEP_VALUES = gatedata._TAGS = True
+    try:
+        yield
+    finally:
+        gatedata._SWEEP_VALUES, gatedata._TAGS = before
+
+
 def main(argv=None) -> int:
     """Runs the command line on argv (sys.argv[1:] by default) and returns the exit code."""
     parser = _Parser(prog="python -m sdim", description="Sampling and detector error models of sdim circuits.")
@@ -397,7 +416,8 @@ def main(argv=None) -> int:
     verbs.update(detect=_detect, analyze_errors=_analyze)
     args = parser.parse_args(argv)
     try:
-        verbs[args.verb](args)
+        with _switches(args):
+            verbs[args.verb](args)
     except _Exit as error:
         print(str(error), file=sys.stderr)
         return error.code

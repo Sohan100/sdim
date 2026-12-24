@@ -9,12 +9,20 @@ import sys
 import numpy as np
 import pytest
 
+import sdim.gatedata as gatedata
 from sdim import Circuit
 from sdim.__main__ import main
 from sdim._dem_files import read_model
 from sdim._shots import FORMATS, ShotFileError, read_shots, write_shots
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.stim_io import from_stim
+
+@pytest.fixture(autouse=True)
+def switches_on(monkeypatch):
+    """Sweep values and tags are off in the library. These tests turn them on."""
+    monkeypatch.setattr(gatedata, "_SWEEP_VALUES", True)
+    monkeypatch.setattr(gatedata, "_TAGS", True)
+
 
 CIRCUIT = """
 R 0 1 2
@@ -342,3 +350,40 @@ def test_sample_equals_stim_without_noise(tmp_path):
         for tool, run in (("stim", lambda *a: _stim_main(stim, *a)), ("sdim", _run)):
             run("sample", "--in", tmp_path / "c.stim", "--shots", 64, "--out", tmp_path / tool, "--out_format", fmt)
         assert (tmp_path / "sdim").read_bytes() == (tmp_path / "stim").read_bytes(), fmt
+
+
+def _off(monkeypatch):
+    monkeypatch.setattr(gatedata, "_SWEEP_VALUES", False)
+    monkeypatch.setattr(gatedata, "_TAGS", False)
+
+
+def test_the_library_refuses_sweeps_and_drops_tags_by_default(monkeypatch):
+    _off(monkeypatch)
+    with pytest.raises(ValueError, match="sweep"):
+        from_stim("CX sweep[0] 0")
+    assert from_stim("X[a] 0").operations[0].tag == ""
+    with pytest.raises(ValueError):
+        Circuit(1, 2).add_gate("SWEEP", 0, index=0, pauli="X")
+
+
+@pytest.mark.parametrize("verb", ["sample", "m2d", "convert", "analyze_errors"])
+def test_the_commands_turn_sweeps_and_tags_on_and_off_again(verb, tmp_path, monkeypatch):
+    _off(monkeypatch)
+    circuit, out = tmp_path / "c.stim", tmp_path / "out"
+    circuit.write_text("R 0\nCX sweep[0] 0\nX_ERROR[a](0.1) 0\nM 0\nDETECTOR[d] rec[-1]\n", encoding="utf-8")
+    (tmp_path / "m").write_bytes(b"1\n")
+    argv = {"sample": ["--in", circuit], "m2d": ["--circuit", circuit, "--in", tmp_path / "m", "--sweep",
+                                                 tmp_path / "m"],
+            "convert": ["--circuit", circuit, "--types", "M", "--in", tmp_path / "m"],
+            "analyze_errors": ["--in", circuit, "--keep_tags"]}[verb]
+    assert main([verb, *map(str, argv), "--out", str(out)]) == 0
+    expected = {"sample": (b"0\n", b"1\n"), "m2d": (b"0\n",), "convert": (b"1\n",)}.get(verb)
+    assert out.read_bytes() in expected if expected else b"error[a](0.1" in out.read_bytes()
+    assert gatedata._SWEEP_VALUES is False and gatedata._TAGS is False
+
+
+def test_detect_stays_as_it_was(tmp_path, monkeypatch):
+    _off(monkeypatch)
+    path = tmp_path / "c.stim"
+    path.write_text("CX sweep[0] 0\nM 0\nDETECTOR rec[-1]\n", encoding="utf-8")
+    assert main(["detect", "--in", str(path), "--shots", "1", "--out", str(tmp_path / "out")]) != 0

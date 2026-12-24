@@ -8,6 +8,7 @@ import random
 import numpy as np
 import pytest
 
+import sdim.gatedata as gatedata
 from sdim import Circuit, Program, _backend, _m2d, _shots
 from sdim._feedback_rewrite import FeedbackProgram
 from sdim._m2d import compile_m2d_converter
@@ -15,6 +16,13 @@ from sdim._shots import ShotFileError, read_shots, write_shots
 from sdim.stim_io import from_stim
 
 PAULIS = ("X", "X_INV", "Z", "Z_INV")
+
+
+@pytest.fixture(autouse=True)
+def switches_on(monkeypatch):
+    """Sweep values and tags are off in the library. These tests turn them on."""
+    monkeypatch.setattr(gatedata, "_SWEEP_VALUES", True)
+    monkeypatch.setattr(gatedata, "_TAGS", True)
 
 
 @pytest.fixture(params=["native", "python"])
