@@ -5,7 +5,7 @@
 #   .github/scripts/bump_version.sh 1.5.0 --date 2026-12-20
 #   .github/scripts/bump_version.sh --check [--pypi]      # only check the checkout as it is
 #
-# The version is written in five files:
+# The version is written in five files, and shepherd's cache mark in a sixth:
 #   pyproject.toml           [project] version
 #   CITATION.cff             version and date-released (the file has CRLF line ends; kept)
 #   CHANGELOG.md             "## Unreleased" becomes "## [X] - DATE"; the link "[X]: https://pypi.org/project/sdim/X/"
@@ -15,11 +15,12 @@
 #   sdim/_jit.py             _CACHE_MARK, so that no release loads the numba kernels another one saved
 #   shepherd/pyproject.toml  the sdim pin, ">=X.Y,<X.(Y+1)" (">=X,<X.(Y+1)" for a pre-release such as 1.5.0rc1,
 #                            which ">=X.Y" would exclude), and the comment above it
+#   shepherd/src/shepherd/__init__.py  _CACHE_MARK, shepherd's own version from its pyproject.toml
 # Bumping requires a clean Git checkout. --check can also inspect a pending version patch.
 # The installed sdim version comes from distribution metadata.  The mark is the one version written
 # into code, since reading the metadata would slow the first kernel call.
 #
-# --check exits 1 when: the five files disagree; CHANGELOG has more than one "## Unreleased" section,
+# --check exits 1 when: the files disagree; CHANGELOG has more than one "## Unreleased" section,
 # or one anywhere but after the newest release (where the next bump releases it from); the shepherd
 # pin excludes the version; or the previous release's version string appears anywhere outside the
 # historical records listed in ALLOW below. An "## Unreleased" section after the newest release is
@@ -81,6 +82,9 @@ def sub1(pattern, repl, text, what, flags=re.M):
 def project_version():
     return re.search(r'^version = "([^"]+)"', read("pyproject.toml"), re.M).group(1)
 
+def shepherd_version():
+    return re.search(r'^version = "([^"]+)"', read("shepherd/pyproject.toml"), re.M).group(1)
+
 def pin_for(v):
     lower = "%d.%d" % v.release[:2] if not v.is_prerelease else str(v)
     return ">=%s,<%d.%d" % (lower, v.release[0], v.release[1] + 1)
@@ -90,7 +94,7 @@ def releases():
     return re.findall(r"^## \[([^\]]+)\] - (\d{4}-\d{2}-\d{2})", read("CHANGELOG.md"), re.M)
 
 def bump(new, date):
-    """Compute all five files first and write them only if every edit applies (no partial bump)."""
+    """Compute all six files first and write them only if every edit applies (no partial bump)."""
     old = project_version()
     if Version(new) <= Version(old):
         sys.exit("bump_version: %s is not newer than the current %s" % (new, old))
@@ -130,6 +134,9 @@ def bump(new, date):
     sp = read("shepherd/pyproject.toml")
     sp = sub1(r"^(# sdim is pinned to )\S+?(:)", r"\g<1>%d.%d.x\2" % v.release[:2], sp, "the pin comment in shepherd/pyproject.toml")
     out["shepherd/pyproject.toml"] = sub1(r'"sdim>=[^"]*"', '"sdim%s"' % pin_for(v), sp, "the sdim pin in shepherd/pyproject.toml")
+    init = "shepherd/src/shepherd/__init__.py"
+    out[init] = sub1(r'^_CACHE_MARK = "[^"]*"', '_CACHE_MARK = "%s"' % shepherd_version(), read(init),
+                     "_CACHE_MARK in " + init)
     for rel, text in out.items():
         write(rel, text)
     print("bump_version: %s -> %s (date %s)" % (old, new, date))
@@ -166,6 +173,10 @@ def check(pypi):
     mark = re.search(r'^_CACHE_MARK = "([^"]*)"', read("sdim/_jit.py"), re.M)
     if not mark or mark.group(1) != v:
         bad.append("sdim/_jit.py _CACHE_MARK %s, pyproject.toml %s" % (mark and mark.group(1), v))
+    mark = re.search(r'^_CACHE_MARK = "([^"]*)"', read("shepherd/src/shepherd/__init__.py"), re.M)
+    if not mark or mark.group(1) != shepherd_version():
+        bad.append("shepherd/src/shepherd/__init__.py _CACHE_MARK %s, shepherd/pyproject.toml %s"
+                   % (mark and mark.group(1), shepherd_version()))
     pin = re.search(r'"sdim(>=[^"]*)"', read("shepherd/pyproject.toml")).group(1)
     if not SpecifierSet(pin).contains(ver, prereleases=True):
         bad.append("shepherd/pyproject.toml pin sdim%s excludes %s (tests.yml's shepherd job fails)" % (pin, v))

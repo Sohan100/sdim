@@ -47,7 +47,10 @@ def checkout(tmp_path, version="1.1.0", changelog=RELEASED):
     (root / "pyproject.toml").write_text(f'[project]\nname = "sdim"\nversion = "{version}"\n')
     (root / "CITATION.cff").write_text(f'version: "{version}"\r\ndate-released: "2026-02-02"\r\n')
     (root / "CHANGELOG.md").write_text(changelog)
-    (root / "shepherd" / "pyproject.toml").write_text('# sdim is pinned to 1.1.x: x\ndependencies = ["sdim>=1.1,<1.2"]\n')
+    (root / "shepherd" / "pyproject.toml").write_text(
+        '# sdim is pinned to 1.1.x: x\nversion = "0.1.0"\ndependencies = ["sdim>=1.1,<1.2"]\n')
+    (root / "shepherd" / "src" / "shepherd").mkdir(parents=True)
+    (root / "shepherd" / "src" / "shepherd" / "__init__.py").write_text('_CACHE_MARK = "0.1.0"\n')
     return root
 
 
@@ -83,6 +86,13 @@ def test_an_old_cache_mark_fails(tmp_path):
     (root / "sdim" / "_jit.py").write_text('_CACHE_MARK = "1.0.0"\n')
     code, out = check(root)
     assert code == 1 and "FAIL sdim/_jit.py _CACHE_MARK 1.0.0, pyproject.toml 1.1.0" in out, out
+
+
+def test_an_old_cache_mark_of_shepherd_fails(tmp_path):
+    root = checkout(tmp_path)
+    (root / "shepherd" / "src" / "shepherd" / "__init__.py").write_text('_CACHE_MARK = "0.0.9"\n')
+    code, out = check(root)
+    assert code == 1 and "_CACHE_MARK 0.0.9, shepherd/pyproject.toml 0.1.0" in out, out
 
 
 def test_an_unreleased_section_before_a_release_fails(tmp_path):

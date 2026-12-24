@@ -163,51 +163,125 @@ def test_a_cache_file_of_another_shape_is_not_used(tmp_path, change):
     assert {path: path.read_bytes() for path in (tmp_path / "cache").rglob("*") if path.is_file()} == before
 
 
-# Imports a copy of sdim, writes one of its source files, then compiles its first kernel.
-WRITTEN_AFTER_IMPORT = """import os, time
-import sdim._jit
-time.sleep(0.2)
-with open(os.path.join(os.path.dirname(sdim.__file__), "_primes.py"), "a") as source:
-    source.write("# written after the import\\n")
+# A helper of a copy of sdim, and a kernel of another file that compiles it in. Neither loads
+# sdim._jit at its import, so the edits below fall between the import and the first kernel.
+PROBE = """from sdim._lazy_jit import _kernel
+
+
+@_kernel
+def step(x):
+    return x + {step}
+"""
+
+LAZY_KERNEL = """from sdim._lazy_jit import _kernel
+from sdim._probe import step
+
+
+@_kernel
+def answer(x):
+    return step(x)
+
+
+@_kernel
+def later(x):
+    return step(x)
+"""
+
+EDIT_AFTER_IMPORT = """import os, sys
 import marked
+assert "sdim._jit" not in sys.modules
+path = os.path.join(os.path.dirname(sys.modules["sdim"].__file__), "_probe.py")
+with open(path) as source:
+    new = source.read().replace("x + 1", "x + 2")
+with open(path, "w") as source:
+    source.write(new)
+{times}
 print(marked.answer(0))
 """
 
+EDIT_AFTER_FIRST_USE = """import os, sys
+import marked
+print(marked.answer(0))
+path = os.path.join(os.path.dirname(sys.modules["sdim"].__file__), "_probe.py")
+with open(path, "a") as source:
+    source.write("# changed")
+marked.later(0)
+"""
 
-@needs_saved_kernels
-def test_no_kernel_is_cached_after_a_source_file_is_written(tmp_path):
-    """The modules in memory may then be older than the files, whose mark they must not be saved under."""
-    copy = tmp_path / "copy"
+HIT = "import marked; print(marked.answer(0), sum(marked.answer.stats.cache_hits.values()))"
+
+
+def _copy_of_sdim(folder):
+    """A copy of sdim with the helper `_probe`, and the module `marked` that compiles it in."""
+    copy = folder / "copy"
     shutil.copytree(Path(sdim.__file__).resolve().parent, copy / "sdim",
                     ignore=shutil.ignore_patterns("__pycache__", "*.so", "*.pyd"))
-    (tmp_path / "helper.py").write_text(HELPER.format(step=1))
-    (tmp_path / "marked.py").write_text(KERNEL)
-    time.sleep(0.2)    # the copy is older than the import
-    done = _python(tmp_path, "-c", WRITTEN_AFTER_IMPORT, package=copy)
+    (copy / "sdim" / "_probe.py").write_text(PROBE.format(step=1))
+    (folder / "marked.py").write_text(LAZY_KERNEL)
+    return copy
+
+
+@needs_saved_kernels
+@pytest.mark.parametrize("times", ["", "os.utime(path, ns=(10 ** 18, 10 ** 18))"], ids=["new time", "old time"])
+def test_a_source_file_changed_after_the_import_is_not_cached(tmp_path, times):
+    """The process runs the code from before the change, which the next process must not load."""
+    copy = _copy_of_sdim(tmp_path)
+    done = _python(tmp_path, "-c", EDIT_AFTER_IMPORT.format(times=times), package=copy)
     assert done.stdout.split() == ["1"], done.stderr
     assert not list((tmp_path / "cache").rglob("*.nb?"))
-    # A process that imports the written files caches as usual.
-    assert _python(tmp_path, "-c", "import marked; marked.answer(0)", package=copy).returncode == 0
+    assert _python(tmp_path, "-c", HIT, package=copy).stdout.split() == ["2", "0"]
+    assert _python(tmp_path, "-c", HIT, package=copy).stdout.split() == ["2", "1"]
+
+
+@needs_saved_kernels
+def test_no_kernel_is_saved_after_a_later_change(tmp_path):
+    copy = _copy_of_sdim(tmp_path)
+    assert _python(tmp_path, "-c", EDIT_AFTER_FIRST_USE, package=copy).stdout.split() == ["1"]
     assert list((tmp_path / "cache").rglob("marked.answer*.nbc"))
+    assert not list((tmp_path / "cache").rglob("marked.later*.nbc"))
 
 
-def test_the_source_digest_follows_names_sizes_and_times(tmp_path, monkeypatch):
+@needs_saved_kernels
+def test_the_same_files_with_new_times_keep_their_kernels(tmp_path):
+    if tuple(int(part) for part in numba.__version__.split(".")[:2]) < (0, 68):
+        pytest.skip("this numba compares the time of a kernel's own file")
+    copy = _copy_of_sdim(tmp_path)
+    assert _python(tmp_path, "-c", HIT, package=copy).stdout.split() == ["1", "0"]
+    for path in [tmp_path / "marked.py", *copy.rglob("*.py")]:
+        os.utime(path, ns=(10 ** 18, 10 ** 18))
+    assert _python(tmp_path, "-c", HIT, package=copy).stdout.split() == ["1", "1"]
+
+
+@needs_saved_kernels
+def test_sdim_in_a_zip_keeps_its_kernels(tmp_path):
+    copy = _copy_of_sdim(tmp_path)
+    archive = shutil.make_archive(str(tmp_path / "sdim"), "zip", copy)
+    script = "from sdim._probe import step; print(step(0), sum(step.stats.cache_hits.values()))"
+    assert _python(tmp_path, "-c", script, package=archive).stdout.split() == ["1", "0"]
+    assert _python(tmp_path, "-c", script, package=archive).stdout.split() == ["1", "1"]
+
+
+def test_the_digest_follows_names_and_contents_and_not_times(tmp_path, monkeypatch):
     package = tmp_path / "digested"
     package.mkdir()
     (package / "__init__.py").write_text("")
     monkeypatch.syspath_prepend(str(tmp_path))
-    importlib.import_module("digested")
-    monkeypatch.setattr(sdim, "_IMPORTED_NS", 2 ** 63)    # the files below are written after the import
+    module = importlib.import_module("digested")
+    module._snapshot = sdim._snapshot
     digest = sdim._jit._source_digest.__wrapped__
-    seen = {digest("digested")}
+
+    def now():
+        module._SOURCES = sdim._snapshot(str(package))    # as a new process would find them
+        return digest("digested")
+
+    first = now()
+    os.utime(package / "__init__.py", ns=(1, 1))
+    assert digest("digested") is None, "a file changed since the import"
+    assert now() == first
     (package / "a.py").write_text("x = 1\n")
-    seen.add(digest("digested"))
-    os.utime(package / "a.py", ns=(1, 1))
-    seen.add(digest("digested"))
-    (package / "a.py").write_text("x = 10\n")
-    os.utime(package / "a.py", ns=(1, 1))
-    seen.add(digest("digested"))
-    assert len(seen) == 4
+    second = now()
+    (package / "a.py").write_text("x = 2\n")
+    assert len({first, second, now()}) == 3
     assert digest("sys") == ""
 
 

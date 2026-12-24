@@ -12,8 +12,8 @@ See README.md, or `python -m shepherd --help`.
 from __future__ import annotations
 
 import importlib
+import os as _os
 import sys
-import time
 import types
 
 # public name -> module that defines it
@@ -42,8 +42,32 @@ __all__ = sorted(_EXPORTS) + ["__version__"]
 # The release, part of the mark under which sdim saves shepherd's numba kernels. Reading it from the
 # package metadata would slow the first kernel call. It is that of pyproject.toml.
 _CACHE_MARK = "0.1.0"
-# When this process imported shepherd: after a later write of a source file, sdim caches no kernel.
-_IMPORTED_NS = time.time_ns()
+
+
+def _snapshot(folder):
+    """
+    (path, size, modification time, change time) of every Python file below `folder`, or None where
+    it cannot be listed, as in a zip.
+    """
+    found, folders = [], [folder]
+    try:
+        while folders:
+            with _os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir():
+                        if entry.name != "__pycache__":
+                            folders.append(entry.path)
+                    elif entry.name.endswith(".py"):
+                        status = entry.stat()
+                        found.append((entry.path, status.st_size, status.st_mtime_ns, status.st_ctime_ns))
+    except OSError:
+        return None
+    return sorted(found)
+
+
+# The source files as this process found them, before it read a module with a kernel: sdim caches
+# shepherd's kernels under a digest of their contents only while they are still these.
+_SOURCES = _snapshot(_os.path.dirname(__file__))
 
 
 def _package_version() -> str:

@@ -49,46 +49,59 @@ except (ImportError, AttributeError):  # a numba without this JIT code library l
 _CACHE_MARK = "2.0.1"
 
 
+def _sources_unchanged(package: str) -> bool:
+    """Whether the source files of an imported package are those that `package._SOURCES` recorded."""
+    module = sys.modules.get(package)
+    sources = getattr(module, "_SOURCES", None)
+    return sources is None or module._snapshot(os.path.dirname(module.__file__)) == sources
+
+
 @functools.cache
-def _source_digest(package: str) -> str:
+def _source_digest(package: str):
     """
-    A digest of the name, size and modification time of every Python file of an imported package,
-    so that two states of a checkout with one version number do not share saved kernels.  "" for a
-    module that is not a package.  Raises OSError where the files cannot be listed, and where one
-    was written or replaced since the import: the modules in memory may hold the code from before,
-    which must not be saved under the mark of the new files.
+    A digest of the names and contents of the source files of an imported package, so that two states
+    of a checkout with one version number do not share saved kernels.  "" for a module without
+    `_SOURCES`, and for a package that cannot be listed (a zip), whose release is then its only mark.
+    None if a file is not the one the import found: the modules in memory may hold the code from
+    before, which must not be saved under the mark of the new files.
     """
-    imported = [getattr(sys.modules.get(name), "_IMPORTED_NS", None) for name in ("sdim", package)]
-    # A file time can lag the clock by a tick of the kernel, at most 10 ms.
-    since = min(time for time in imported if time is not None) - 10_000_000
-    entries = []
+    module = sys.modules.get(package)
+    sources = getattr(module, "_SOURCES", None)
+    if sources is None:
+        return ""
+    root = os.path.dirname(module.__file__)
+    digest = hashlib.sha256()
+    for path, size, *_ in sources:
+        try:
+            with open(path, "rb") as source:
+                contents = source.read()
+        except FileNotFoundError:
+            return None
+        digest.update(f"{os.path.relpath(path, root)}\0{len(contents)}\0".encode())
+        digest.update(contents)
+    # Looked at after the reading, so that a change during it is seen too.
+    return digest.hexdigest()[:16] if _sources_unchanged(package) else None
 
-    def fail(error):
-        raise error
 
-    for root in getattr(sys.modules.get(package), "__path__", ()):
-        for folder, folders, files in os.walk(root, onerror=fail):
-            folders[:] = [name for name in folders if name != "__pycache__"]
-            for name in files:
-                if name.endswith(".py"):
-                    path = os.path.join(folder, name)
-                    status = os.stat(path)
-                    # The change time too: a copy can keep an older modification time.
-                    if max(status.st_mtime_ns, status.st_ctime_ns) > since:
-                        raise OSError(f"{path} changed after {package} was imported")
-                    entries.append(f"{os.path.relpath(path, root)}\0{status.st_size}\0{status.st_mtime_ns}")
-    return hashlib.sha256("\n".join(sorted(entries)).encode()).hexdigest()[:16] if entries else ""
+def _packages(module: str) -> tuple:
+    """The packages whose sources a kernel of `module` depends on."""
+    package = module.partition(".")[0]
+    return ("sdim",) if package == "sdim" else ("sdim", package)
 
 
 def _cache_marks(module: str) -> tuple:
     """
     What a saved kernel of `module` must have been saved under: sdim's release and files, and for a
     kernel of another package (shepherd) that package's release (its `_CACHE_MARK`) and files.
+    Raises OSError if a source file has changed since the import.
     """
-    marks = (_CACHE_MARK, _source_digest("sdim"))
-    package = module.partition(".")[0]
-    if package != "sdim":
-        marks += (getattr(sys.modules.get(package), "_CACHE_MARK", ""), _source_digest(package))
+    marks = ()
+    for package in _packages(module):
+        digest = _source_digest(package)
+        if digest is None:
+            raise OSError(f"a source file of {package} changed after its import")
+        release = _CACHE_MARK if package == "sdim" else getattr(sys.modules.get(package), "_CACHE_MARK", "")
+        marks += (release, digest)
     return marks
 
 
@@ -354,7 +367,8 @@ class _QuickLoadCache(FunctionCache):
     Its index and the names of its data files hold the marks of `_cache_marks`, so a kernel that
     another sdim release or another state of the sources saved reads as missing.  They are made
     when the cache is first asked.  Where numba's cache file cannot take them, or a source file
-    was written after the import, nothing is loaded or saved.
+    has changed since the import, nothing is loaded or saved, and no kernel is saved after a later
+    change either.
 
     It saves only kernels whose functions all have random ids (`_RandomIds`), so no name in a saved
     kernel is the name of another function in the process that loads it.  A kernel that links a
@@ -374,7 +388,9 @@ class _QuickLoadCache(FunctionCache):
         return self._marked
 
     def save_overload(self, sig, data):
-        if self._usable() and _has_only_random_ids(data.library):
+        # The sources once more: a module read after the first use of the cache holds the code of then.
+        if (self._usable() and all(map(_sources_unchanged, _packages(self._module)))
+                and _has_only_random_ids(data.library)):
             super().save_overload(sig, data)
             _drop_other_marks(self._cache_file)
 

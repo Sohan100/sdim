@@ -74,11 +74,33 @@ Measured qudit (3) as (1) and was deterministic
 # inspect), and that thread then loads an uninitialized source copy of importlib._bootstrap. A private
 # name keeps dir(sdim) and `from sdim import *` as they were.
 import importlib as _importlib
-import time as _time
+import os as _os
 
-# When this process imported sdim. A source file written later may not be the code that runs, so
-# then no numba kernel is loaded or saved (see sdim._jit._source_digest).
-_IMPORTED_NS = _time.time_ns()
+
+def _snapshot(folder):
+    """
+    (path, size, modification time, change time) of every Python file below `folder`, or None where
+    it cannot be listed, as in a zip.
+    """
+    found, folders = [], [folder]
+    try:
+        while folders:
+            with _os.scandir(folders.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir():
+                        if entry.name != "__pycache__":
+                            folders.append(entry.path)
+                    elif entry.name.endswith(".py"):
+                        status = entry.stat()
+                        found.append((entry.path, status.st_size, status.st_mtime_ns, status.st_ctime_ns))
+    except OSError:
+        return None
+    return sorted(found)
+
+
+# The source files as this process found them, before it read a module with a numba kernel. A kernel
+# is cached under a digest of their contents only while they are still these (see sdim._jit).
+_SOURCES = _snapshot(_os.path.dirname(__file__))
 
 # Import the defining module, not a proxy for a class or function. The import machinery
 # serializes its initialization; only a successful lookup is published on the package.
