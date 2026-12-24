@@ -15,6 +15,7 @@ import pytest
 
 import sdim.dem as dem_module
 import sdim.fault_count as fc
+from sdim import _streams
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.fault_count import FaultCountEstimate, stratified_logical_error_rate
 from tests.test_dem_fast_paths import _exact_distribution
@@ -1238,7 +1239,7 @@ def _ring_model(q):
 @pytest.fixture(params=["default", "chain", "event"])
 def _stream_of_rows(request, monkeypatch):
     monkeypatch.setattr(dem_module, "_CHAIN_STREAM", request.param == "chain")
-    monkeypatch.setattr(dem_module, "_EVENT_STREAM", request.param == "event")
+    monkeypatch.setattr(_streams, "EVENTS", request.param == "event")
 
 
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
