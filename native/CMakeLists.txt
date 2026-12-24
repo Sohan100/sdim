@@ -177,6 +177,7 @@ nanobind_add_module(_native NB_STATIC NOMINSIZE PROTECT_STACK ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
 # Every source loads an array argument as array_args.hpp says, so that with NumPy before 2.1 what a
 # signal handler raises while it loads is not lost.
+target_compile_definitions(_native PRIVATE SDIM_FORCES_ARRAY_ARGS)
 if(MSVC)
   target_compile_options(_native PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/array_args.hpp")
 else()
