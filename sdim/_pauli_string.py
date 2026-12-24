@@ -240,8 +240,10 @@ def _integers(values, name):
 
 def _reduce(values, q, name):
     values = _integers(values, name)
-    if values.dtype in (object, np.uint64):
+    if values.dtype == object:
         return np.asarray(values % q).astype(np.int64)      # one Python integer has no astype
+    if values.dtype == np.uint64:
+        return np.asarray(values % np.uint64(q)).astype(np.int64)   # NumPy before 2 makes a float of uint64 % int
     return values.astype(np.int64) % q
 
 
@@ -833,7 +835,7 @@ class PauliString(_Core, PauliItems):
         q, n = v.dimension, v.shape[-1]
         if q ** n > 4096:
             raise ValueError(f"a matrix of {q}^{n} rows is too large.")
-        k = np.arange(q)
+        k = np.arange(q, dtype=np.int64)
         matrix = np.exp(2j * np.pi * int(v.phase) / v.phase_order) * np.ones((1, 1))
         for a, b in zip(v.x.tolist(), v.z.tolist()):
             one = np.zeros((q, q), dtype=complex)
