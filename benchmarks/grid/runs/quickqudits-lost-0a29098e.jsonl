@@ -3,3 +3,990 @@
 {"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one_sample", "first": 0.13470347199836397, "rss_mb": 219.44140625, "second": 0.003526964999764459, "warm": 0.00306380599795375, "calls": 98, "status": "ok", "wall": 1.04, "pass": 0}
 {"tool": "sdim", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.006448537002142984, "rss_mb": 49.7734375, "second": 0.0059798080001201015, "warm": 0.005776588001026539, "calls": 52, "status": "ok", "wall": 0.45, "pass": 0}
 {"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.13517362299899105, "rss_mb": 219.234375, "second": 0.0031701459993200842, "warm": 0.00297046999912709, "calls": 101, "status": "ok", "wall": 1.02, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one_sample", "first": 0.13141501800055266, "rss_mb": 219.27734375, "second": 0.0031881710019661114, "warm": 0.003006494000146631, "calls": 98, "status": "ok", "wall": 1.04, "pass": 0}
+{"tool": "sdim", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.006527003999508452, "rss_mb": 49.671875, "second": 0.006521121998957824, "warm": 0.005942381001659669, "calls": 50, "status": "ok", "wall": 0.45, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.13297823600078118, "rss_mb": 219.19140625, "second": 0.003308175000711344, "warm": 0.0031145370012382045, "calls": 97, "status": "ok", "wall": 1.03, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one_sample", "first": 0.13500208199911867, "rss_mb": 219.10546875, "second": 0.003278637999756029, "warm": 0.0031281559968192596, "calls": 94, "status": "ok", "wall": 1.04, "pass": 0}
+{"tool": "sdim", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.005964997999399202, "rss_mb": 49.7734375, "second": 0.005538650002563372, "warm": 0.005207771999266697, "calls": 58, "status": "ok", "wall": 0.45, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.13189425699965796, "rss_mb": 219.59375, "second": 0.0032686890008335467, "warm": 0.003047411002626177, "calls": 98, "status": "ok", "wall": 1.03, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one_sample", "first": 0.13302027700046892, "rss_mb": 219.5703125, "second": 0.0032298080004693475, "warm": 0.003060831000766484, "calls": 97, "status": "ok", "wall": 1.02, "pass": 0}
+{"tool": "sdim", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.0066698010014079046, "rss_mb": 49.921875, "second": 0.005962333998468239, "warm": 0.005724549999285955, "calls": 53, "status": "ok", "wall": 0.45, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.13059727099971497, "rss_mb": 219.5859375, "second": 0.003227459001209354, "warm": 0.003021518001332879, "calls": 98, "status": "ok", "wall": 1.02, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one_sample", "first": 0.13051778900262434, "rss_mb": 219.578125, "second": 0.0032301179999194574, "warm": 0.003028125000128057, "calls": 98, "status": "ok", "wall": 1.02, "pass": 0}
+{"tool": "sdim", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.006631694002862787, "rss_mb": 49.66015625, "second": 0.005917541002418147, "warm": 0.005880381002498325, "calls": 50, "status": "ok", "wall": 0.45, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.13290789799793856, "rss_mb": 219.56640625, "second": 0.0032202099973801523, "warm": 0.0030626419975305907, "calls": 97, "status": "ok", "wall": 1.03, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one_sample", "first": 0.13463683100053458, "rss_mb": 219.29296875, "second": 0.003457396996964235, "warm": 0.0030941049990360625, "calls": 96, "status": "ok", "wall": 1.03, "pass": 0}
+{"tool": "sdim", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.0011983789991063531, "rss_mb": 50.953125, "second": 0.0011870750022353604, "warm": 0.0009969330021704081, "calls": 200, "status": "ok", "wall": 0.36, "pass": 0}
+{"tool": "qq", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.006302836001850665, "rss_mb": 208.06640625, "second": 0.003924568998627365, "warm": 0.0032913489994825795, "calls": 79, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.0012246670012245886, "rss_mb": 50.7578125, "second": 0.0010563030009507202, "warm": 0.000982036999630509, "calls": 200, "status": "ok", "wall": 0.35, "pass": 0}
+{"tool": "qq", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.006410160000086762, "rss_mb": 208.15625, "second": 0.00358234099985566, "warm": 0.0033797680007410236, "calls": 76, "status": "ok", "wall": 0.98, "pass": 0}
+{"tool": "sdim", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.001218633999087615, "rss_mb": 50.70703125, "second": 0.00106466199940769, "warm": 0.000999192001472693, "calls": 200, "status": "ok", "wall": 0.35, "pass": 0}
+{"tool": "qq", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.006256852997466922, "rss_mb": 208.41796875, "second": 0.0037021600001025945, "warm": 0.0034352869988651946, "calls": 75, "status": "ok", "wall": 0.98, "pass": 0}
+{"tool": "sdim", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.001244633000169415, "rss_mb": 50.8984375, "second": 0.0011713780004356522, "warm": 0.0009828910006035585, "calls": 200, "status": "ok", "wall": 0.35, "pass": 0}
+{"tool": "qq", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.006351784002617933, "rss_mb": 208.41796875, "second": 0.003787514997384278, "warm": 0.003351645998918684, "calls": 78, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.0011840309998660814, "rss_mb": 50.53125, "second": 0.0010504099991521798, "warm": 0.0009822459978749976, "calls": 200, "status": "ok", "wall": 0.35, "pass": 0}
+{"tool": "qq", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.006079358998249518, "rss_mb": 208.29296875, "second": 0.0035655040010169614, "warm": 0.0033778739998524543, "calls": 76, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.0011933389978366904, "rss_mb": 50.578125, "second": 0.0011186299998371396, "warm": 0.000980545002676081, "calls": 200, "status": "ok", "wall": 0.35, "pass": 0}
+{"tool": "qq", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.006291587000305299, "rss_mb": 208.0546875, "second": 0.003531012000166811, "warm": 0.0033455350021540653, "calls": 77, "status": "ok", "wall": 0.98, "pass": 0}
+{"tool": "sdim", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.0033117099992523436, "rss_mb": 53.0234375, "second": 0.003214845000911737, "warm": 0.003171681000821991, "calls": 94, "status": "ok", "wall": 0.47, "pass": 0}
+{"tool": "qq", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.013094703997921897, "rss_mb": 215.6875, "second": 0.05624340400026995, "warm": 0.01165672299975995, "calls": 23, "status": "ok", "wall": 1.06, "pass": 0}
+{"tool": "sdim", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.0031713570024294313, "rss_mb": 52.88671875, "second": 0.003210729999409523, "warm": 0.003074947999266442, "calls": 98, "status": "ok", "wall": 0.47, "pass": 0}
+{"tool": "qq", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.013135143999534193, "rss_mb": 215.19921875, "second": 0.05880578700089245, "warm": 0.011681750998832285, "calls": 23, "status": "ok", "wall": 1.04, "pass": 0}
+{"tool": "sdim", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.003158569998049643, "rss_mb": 52.91015625, "second": 0.003168440998706501, "warm": 0.003108955999778118, "calls": 97, "status": "ok", "wall": 0.47, "pass": 0}
+{"tool": "qq", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.013241427001048578, "rss_mb": 215.109375, "second": 0.05499939099900075, "warm": 0.01154538499758928, "calls": 23, "status": "ok", "wall": 1.06, "pass": 0}
+{"tool": "sdim", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.003207208999810973, "rss_mb": 52.65625, "second": 0.003294258000096306, "warm": 0.0031231609973474406, "calls": 96, "status": "ok", "wall": 0.47, "pass": 0}
+{"tool": "qq", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.012847164001868805, "rss_mb": 214.09375, "second": 0.055682269998214906, "warm": 0.01159548799842014, "calls": 22, "status": "ok", "wall": 1.05, "pass": 0}
+{"tool": "sdim", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.0031190709996735677, "rss_mb": 52.94140625, "second": 0.0031704380016890354, "warm": 0.0030632230009359773, "calls": 98, "status": "ok", "wall": 0.46, "pass": 0}
+{"tool": "qq", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.013083222998830024, "rss_mb": 215.5703125, "second": 0.05295596799987834, "warm": 0.011516853999637533, "calls": 23, "status": "ok", "wall": 1.04, "pass": 0}
+{"tool": "sdim", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.0031550370003969874, "rss_mb": 52.76953125, "second": 0.0033507520020066295, "warm": 0.0031097760002012365, "calls": 96, "status": "ok", "wall": 0.47, "pass": 0}
+{"tool": "qq", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.01293883199832635, "rss_mb": 215.4609375, "second": 0.053916079999908106, "warm": 0.011488463998830412, "calls": 23, "status": "ok", "wall": 1.04, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0005974169980618171, "rss_mb": 49.953125, "second": 0.0005364399985410273, "warm": 0.0004322909990150947, "calls": 200, "status": "ok", "wall": 0.23, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0026232099990011193, "rss_mb": 206.22265625, "second": 0.0018604139986564405, "warm": 0.0017186740005854517, "calls": 152, "status": "ok", "wall": 0.93, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.000593608998315176, "rss_mb": 50.0859375, "second": 0.0005009850028727669, "warm": 0.00043361899952287786, "calls": 200, "status": "ok", "wall": 0.23, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0026988409990735818, "rss_mb": 206.23828125, "second": 0.001874505000159843, "warm": 0.0017375120005453937, "calls": 150, "status": "ok", "wall": 0.94, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.0005937850000918843, "rss_mb": 50.046875, "second": 0.0006093999982113019, "warm": 0.0004355469973233994, "calls": 200, "status": "ok", "wall": 0.23, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.0026551219998509623, "rss_mb": 206.10546875, "second": 0.0018669790006242692, "warm": 0.001711264001642121, "calls": 155, "status": "ok", "wall": 0.93, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0005871399989700876, "rss_mb": 50.12890625, "second": 0.0004935130018566269, "warm": 0.00043312400157446973, "calls": 200, "status": "ok", "wall": 0.23, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0027419420002843253, "rss_mb": 206.09765625, "second": 0.0018692980011110194, "warm": 0.0017273020021093544, "calls": 153, "status": "ok", "wall": 0.94, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0006050789997971151, "rss_mb": 50.16796875, "second": 0.0004873629986832384, "warm": 0.00043595900206128135, "calls": 200, "status": "ok", "wall": 0.22, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.002729324001847999, "rss_mb": 206.140625, "second": 0.0018893679989560042, "warm": 0.001710509997792542, "calls": 155, "status": "ok", "wall": 0.93, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0006310999997367617, "rss_mb": 50.078125, "second": 0.0004854420003539417, "warm": 0.00043415400068624876, "calls": 200, "status": "ok", "wall": 0.23, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0027198269999644253, "rss_mb": 206.0859375, "second": 0.0018388630014669616, "warm": 0.0017374369999743067, "calls": 152, "status": "ok", "wall": 0.94, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0005943770011072047, "rss_mb": 50.00390625, "second": 0.0006034580001141876, "warm": 0.0004329900002630893, "calls": 200, "status": "ok", "wall": 0.23, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.002687318999960553, "rss_mb": 206.19921875, "second": 0.0019190489983884618, "warm": 0.0017166029974760022, "calls": 151, "status": "ok", "wall": 0.93, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0005987599979562219, "rss_mb": 50.07421875, "second": 0.0004944790016452316, "warm": 0.00043200400250498205, "calls": 200, "status": "ok", "wall": 0.22, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0026597219984978437, "rss_mb": 206.140625, "second": 0.0018994640013261233, "warm": 0.0017172069965454284, "calls": 154, "status": "ok", "wall": 0.93, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0005870239983778447, "rss_mb": 50.015625, "second": 0.0004907469992758706, "warm": 0.0004294030004530214, "calls": 200, "status": "ok", "wall": 0.22, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.002730514999711886, "rss_mb": 206.453125, "second": 0.0018474819989933167, "warm": 0.0017110790031438228, "calls": 154, "status": "ok", "wall": 0.93, "pass": 0}
+{"tool": "sdim", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0006061970016162377, "rss_mb": 50.2578125, "second": 0.0004865729970333632, "warm": 0.0004390159992908593, "calls": 200, "status": "ok", "wall": 0.23, "pass": 0}
+{"tool": "qq", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0027659160004986916, "rss_mb": 206.34375, "second": 0.0019308109986013733, "warm": 0.0017849790019681677, "calls": 147, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0008800060022622347, "rss_mb": 50.23828125, "second": 0.0007342370008700527, "warm": 0.0006533919986395631, "calls": 200, "status": "ok", "wall": 0.27, "pass": 0}
+{"tool": "qq", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0025005690004036296, "rss_mb": 206.21484375, "second": 0.001817120999476174, "warm": 0.0016235129987762775, "calls": 160, "status": "ok", "wall": 0.94, "pass": 0}
+{"tool": "sdim", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0008806389996607322, "rss_mb": 50.1484375, "second": 0.0006949999988137279, "warm": 0.0006550479993165936, "calls": 200, "status": "ok", "wall": 0.27, "pass": 0}
+{"tool": "qq", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0025437029980821535, "rss_mb": 206.3828125, "second": 0.0017711159998725634, "warm": 0.0015934189977997448, "calls": 165, "status": "ok", "wall": 0.93, "pass": 0}
+{"tool": "sdim", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0008650540003145579, "rss_mb": 50.2890625, "second": 0.0007445859992003534, "warm": 0.0006650640025327448, "calls": 200, "status": "ok", "wall": 0.28, "pass": 0}
+{"tool": "qq", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0025139540011878125, "rss_mb": 206.13671875, "second": 0.0018077240019920282, "warm": 0.0016309829989040736, "calls": 160, "status": "ok", "wall": 0.95, "pass": 0}
+{"tool": "sdim", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0008631929995317478, "rss_mb": 50.234375, "second": 0.0007371899991994724, "warm": 0.0006580959998245817, "calls": 200, "status": "ok", "wall": 0.27, "pass": 0}
+{"tool": "qq", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.002556264997110702, "rss_mb": 206.3203125, "second": 0.00180686100065941, "warm": 0.0016137079983309377, "calls": 163, "status": "ok", "wall": 0.95, "pass": 0}
+{"tool": "sdim", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.0008835080006974749, "rss_mb": 50.19921875, "second": 0.0007446669987984933, "warm": 0.0006678360005025752, "calls": 200, "status": "ok", "wall": 0.28, "pass": 0}
+{"tool": "qq", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.002633742002217332, "rss_mb": 206.2265625, "second": 0.0018386359988653567, "warm": 0.0016184110027097631, "calls": 155, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0008996600008686073, "rss_mb": 50.1953125, "second": 0.0007300289980776142, "warm": 0.0006722360012645368, "calls": 200, "status": "ok", "wall": 0.28, "pass": 0}
+{"tool": "qq", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0024961439994513057, "rss_mb": 206.109375, "second": 0.0017093520000344142, "warm": 0.0016251460001512896, "calls": 157, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.002768104001006577, "rss_mb": 51.5, "second": 0.0025963210027839523, "warm": 0.0023712740003247745, "calls": 124, "status": "ok", "wall": 0.46, "pass": 0}
+{"tool": "qq", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.007128725002985448, "rss_mb": 209.89453125, "second": 0.005178964998776792, "warm": 0.004932562998874346, "calls": 51, "status": "ok", "wall": 0.99, "pass": 0}
+{"tool": "sdim", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.00263725699915085, "rss_mb": 51.7421875, "second": 0.0026395140012027696, "warm": 0.0023627379996469244, "calls": 127, "status": "ok", "wall": 0.45, "pass": 0}
+{"tool": "qq", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.007303988000785466, "rss_mb": 209.78515625, "second": 0.005429962002381217, "warm": 0.005042134998802794, "calls": 51, "status": "ok", "wall": 1.01, "pass": 0}
+{"tool": "sdim", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0027331359997333493, "rss_mb": 51.74609375, "second": 0.0025974179989134427, "warm": 0.002391615998931229, "calls": 125, "status": "ok", "wall": 0.46, "pass": 0}
+{"tool": "qq", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.007398786998237483, "rss_mb": 209.75390625, "second": 0.005299221000313992, "warm": 0.005107916000270052, "calls": 50, "status": "ok", "wall": 0.98, "pass": 0}
+{"tool": "sdim", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.0026236619996780064, "rss_mb": 51.58984375, "second": 0.002571127999544842, "warm": 0.0023222439995151944, "calls": 129, "status": "ok", "wall": 0.45, "pass": 0}
+{"tool": "qq", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.007291451998753473, "rss_mb": 209.60546875, "second": 0.005399749999924097, "warm": 0.005037803999584867, "calls": 50, "status": "ok", "wall": 0.98, "pass": 0}
+{"tool": "sdim", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.0026299889977963176, "rss_mb": 51.57421875, "second": 0.0026873759998125024, "warm": 0.002332898999156896, "calls": 129, "status": "ok", "wall": 0.46, "pass": 0}
+{"tool": "qq", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.007358041999395937, "rss_mb": 209.81640625, "second": 0.005702153997845016, "warm": 0.0051387429994065315, "calls": 51, "status": "ok", "wall": 1.02, "pass": 0}
+{"tool": "sdim", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.0026368920007371344, "rss_mb": 51.7734375, "second": 0.0025522770010866225, "warm": 0.0023660780025238637, "calls": 127, "status": "ok", "wall": 0.45, "pass": 0}
+{"tool": "qq", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.007206477999716299, "rss_mb": 209.78515625, "second": 0.005283878999762237, "warm": 0.004958976998750586, "calls": 51, "status": "ok", "wall": 0.99, "pass": 0}
+{"tool": "sdim", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.011398766000638716, "rss_mb": 58.50390625, "second": 0.011757291002140846, "warm": 0.011362509001628496, "calls": 27, "status": "ok", "wall": 0.49, "pass": 0}
+{"tool": "qq", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.035581946998718195, "rss_mb": 229.21484375, "second": 0.0334329590004927, "warm": 0.0352720959999715, "calls": 8, "status": "ok", "wall": 1.17, "pass": 0}
+{"tool": "sdim", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.012120079998567235, "rss_mb": 58.4921875, "second": 0.01190998799938825, "warm": 0.011702677002176642, "calls": 26, "status": "ok", "wall": 0.49, "pass": 0}
+{"tool": "qq", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.034372384998277994, "rss_mb": 226.73046875, "second": 0.033142781001515687, "warm": 0.03341466399797355, "calls": 8, "status": "ok", "wall": 1.15, "pass": 0}
+{"tool": "sdim", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.011457067001174437, "rss_mb": 58.5234375, "second": 0.011836980000225594, "warm": 0.011560820999875432, "calls": 26, "status": "ok", "wall": 0.48, "pass": 0}
+{"tool": "qq", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.0356381550009246, "rss_mb": 228.859375, "second": 0.032869547001610044, "warm": 0.03273353499753284, "calls": 8, "status": "ok", "wall": 1.14, "pass": 0}
+{"tool": "sdim", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.011551347000931855, "rss_mb": 58.69140625, "second": 0.01187574499999755, "warm": 0.011337289000948658, "calls": 27, "status": "ok", "wall": 0.49, "pass": 0}
+{"tool": "qq", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.03425117699953262, "rss_mb": 228.83984375, "second": 0.03201191799962544, "warm": 0.032755385000200476, "calls": 8, "status": "ok", "wall": 1.12, "pass": 0}
+{"tool": "sdim", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.011313769999105716, "rss_mb": 58.46484375, "second": 0.011689450999256223, "warm": 0.011401636998925824, "calls": 27, "status": "ok", "wall": 0.49, "pass": 0}
+{"tool": "qq", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.034817190000467235, "rss_mb": 229.12890625, "second": 0.032213952003075974, "warm": 0.03318876000048476, "calls": 8, "status": "ok", "wall": 1.12, "pass": 0}
+{"tool": "sdim", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.011261786999966716, "rss_mb": 58.49609375, "second": 0.012200021999888122, "warm": 0.011299829002382467, "calls": 27, "status": "ok", "wall": 0.49, "pass": 0}
+{"tool": "qq", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.03503453899975284, "rss_mb": 229.07421875, "second": 0.032777491996967, "warm": 0.033604079002543585, "calls": 8, "status": "ok", "wall": 1.13, "pass": 0}
+{"tool": "sdim", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.08220608999909018, "rss_mb": 112.08984375, "second": 0.09117816599973594, "warm": 0.09178116899784072, "calls": 7, "status": "ok", "wall": 1.07, "pass": 0}
+{"tool": "qq", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.4231377350006369, "rss_mb": 339.03515625, "second": 0.4104399989992089, "warm": 0.42134652999811806, "calls": 7, "status": "ok", "wall": 5.52, "pass": 0}
+{"tool": "sdim", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.08263613800227176, "rss_mb": 111.93359375, "second": 0.09097681599814678, "warm": 0.091239878001943, "calls": 7, "status": "ok", "wall": 1.07, "pass": 0}
+{"tool": "qq", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.4198793369978375, "rss_mb": 339.21484375, "second": 0.394469778999337, "warm": 0.4138578839992988, "calls": 7, "status": "ok", "wall": 5.36, "pass": 0}
+{"tool": "sdim", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.0004043970002385322, "rss_mb": 49.89453125, "second": 0.000366960000974359, "warm": 0.00023411999791278504, "calls": 200, "status": "ok", "wall": 0.19, "pass": 0}
+{"tool": "qq", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.0016732980002416298, "rss_mb": 205.734375, "second": 0.0010650629992596805, "warm": 0.0008937379971030168, "calls": 200, "status": "ok", "wall": 0.83, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.0011892080001416616, "rss_mb": 50.6484375, "second": 0.001114161997975316, "warm": 0.0009873900016827974, "calls": 200, "status": "ok", "wall": 0.34, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.0037974920014676172, "rss_mb": 207.33984375, "second": 0.0025957479992939625, "warm": 0.002499151996744331, "calls": 104, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0011932979978155345, "rss_mb": 50.44140625, "second": 0.0010745189974841196, "warm": 0.0009777569975994993, "calls": 200, "status": "ok", "wall": 0.34, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0035782369996013585, "rss_mb": 207.22265625, "second": 0.0026204099995084107, "warm": 0.002438621002511354, "calls": 105, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.0011806820002675522, "rss_mb": 50.4375, "second": 0.0010473170004843269, "warm": 0.0009633589979785029, "calls": 200, "status": "ok", "wall": 0.34, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.003582261000701692, "rss_mb": 207.328125, "second": 0.002628936999826692, "warm": 0.0024081880001176614, "calls": 110, "status": "ok", "wall": 0.95, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.001243529000930721, "rss_mb": 50.65625, "second": 0.0011570979986572638, "warm": 0.0009726700009196065, "calls": 200, "status": "ok", "wall": 0.34, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0036664770013885573, "rss_mb": 207.37890625, "second": 0.002588018000096781, "warm": 0.0025115919997915626, "calls": 104, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0011880400015797932, "rss_mb": 50.3359375, "second": 0.0010285030002705753, "warm": 0.0009660770010668784, "calls": 200, "status": "ok", "wall": 0.34, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.003735878002771642, "rss_mb": 207.41796875, "second": 0.002597325001261197, "warm": 0.0024302570018335246, "calls": 106, "status": "ok", "wall": 0.95, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.0013878179997846019, "rss_mb": 50.5859375, "second": 0.0012300820017117076, "warm": 0.0010083609995490406, "calls": 200, "status": "ok", "wall": 0.36, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.003697262000059709, "rss_mb": 207.35546875, "second": 0.0026470320008229464, "warm": 0.0024842150014592335, "calls": 103, "status": "ok", "wall": 0.98, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0012044370014336891, "rss_mb": 50.74609375, "second": 0.0010856219996639993, "warm": 0.0009717240027384833, "calls": 200, "status": "ok", "wall": 0.34, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0036075899988645688, "rss_mb": 207.171875, "second": 0.0026774270008900203, "warm": 0.002433179997751722, "calls": 105, "status": "ok", "wall": 0.96, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.001370648002193775, "rss_mb": 50.5625, "second": 0.0010828049998963252, "warm": 0.00098660400180961, "calls": 200, "status": "ok", "wall": 0.35, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.0038075879965617787, "rss_mb": 207.25390625, "second": 0.0026116900007764343, "warm": 0.0024873369984561577, "calls": 98, "status": "ok", "wall": 0.97, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.0011749119985324796, "rss_mb": 50.6171875, "second": 0.0010695580022002105, "warm": 0.0009641979995649308, "calls": 200, "status": "ok", "wall": 0.34, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.004119478002394317, "rss_mb": 207.29296875, "second": 0.0026639309980964754, "warm": 0.002500367998436559, "calls": 103, "status": "ok", "wall": 0.97, "pass": 0}
+{"tool": "sdim", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0012010430000373162, "rss_mb": 50.6796875, "second": 0.0012532420005300082, "warm": 0.000993095000012545, "calls": 200, "status": "ok", "wall": 0.35, "pass": 0}
+{"tool": "qq", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.003810083999269409, "rss_mb": 207.42578125, "second": 0.0028486659975897055, "warm": 0.002547529998992104, "calls": 99, "status": "ok", "wall": 0.98, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.13029146900225896, "rss_mb": 219.265625, "second": 0.003193723998265341, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "sdim", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.0062638399977004156, "rss_mb": 49.76953125, "second": 0.005652545998600544, "status": "ok", "wall": 0.15, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one_sample", "first": 0.1342743640016124, "rss_mb": 219.32421875, "second": 0.0031334449995483737, "status": "ok", "wall": 0.73, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.13215966999996454, "rss_mb": 219.21484375, "second": 0.003135848997771973, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "sdim", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.006472299999586539, "rss_mb": 49.6484375, "second": 0.0057814219981082715, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one_sample", "first": 0.13183513800322544, "rss_mb": 219.30859375, "second": 0.0033259720003115945, "status": "ok", "wall": 0.73, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.13255198000115342, "rss_mb": 219.14453125, "second": 0.0033896179993462283, "status": "ok", "wall": 0.73, "pass": 1}
+{"tool": "sdim", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.006846905998827424, "rss_mb": 49.5703125, "second": 0.006087723999371519, "status": "ok", "wall": 0.15, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one_sample", "first": 0.13209695699697477, "rss_mb": 219.03515625, "second": 0.003286946997832274, "status": "ok", "wall": 0.73, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.13038511899867444, "rss_mb": 219.49609375, "second": 0.003303567998955259, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "sdim", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.00596092699925066, "rss_mb": 49.67578125, "second": 0.005237729001237312, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one_sample", "first": 0.13215716400009114, "rss_mb": 219.29296875, "second": 0.0033963940004468895, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.1310776940008509, "rss_mb": 219.5625, "second": 0.003192337000655243, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "sdim", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.006529702000989346, "rss_mb": 49.6953125, "second": 0.0057679199999256525, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one_sample", "first": 0.13235503299802076, "rss_mb": 219.53125, "second": 0.0033257889990636613, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.13431814000068698, "rss_mb": 219.375, "second": 0.0034468789999664295, "status": "ok", "wall": 0.73, "pass": 1}
+{"tool": "sdim", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.006603005000215489, "rss_mb": 49.6640625, "second": 0.005877777002751827, "status": "ok", "wall": 0.15, "pass": 1}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one_sample", "first": 0.1351947850016586, "rss_mb": 219.58984375, "second": 0.0032488719989487436, "status": "ok", "wall": 0.75, "pass": 1}
+{"tool": "qq", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.006283159000304295, "rss_mb": 208.12890625, "second": 0.0035397640021983534, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.0011899679993803147, "rss_mb": 50.68359375, "second": 0.001087381002434995, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.00617848399997456, "rss_mb": 208.2578125, "second": 0.0035044959986407775, "status": "ok", "wall": 0.64, "pass": 1}
+{"tool": "sdim", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.0012204049999127164, "rss_mb": 50.56640625, "second": 0.0010643339992384426, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.006210354000359075, "rss_mb": 208.11328125, "second": 0.003537612999934936, "status": "ok", "wall": 0.66, "pass": 1}
+{"tool": "sdim", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.0012105169989808928, "rss_mb": 50.671875, "second": 0.0011043580016121268, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.006088586000259966, "rss_mb": 208.19921875, "second": 0.0035198570003558416, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.0012177249991509598, "rss_mb": 50.56640625, "second": 0.0011358689989720006, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.006098221001593629, "rss_mb": 208.19921875, "second": 0.0034824920003302395, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.001203952997457236, "rss_mb": 50.71484375, "second": 0.0010960779982269742, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.006192815002577845, "rss_mb": 208.1953125, "second": 0.0036185300014039967, "status": "ok", "wall": 0.66, "pass": 1}
+{"tool": "sdim", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.0012082859975635074, "rss_mb": 50.68359375, "second": 0.001059701000485802, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.013835351001034724, "rss_mb": 215.203125, "second": 0.057524686999386176, "status": "ok", "wall": 0.73, "pass": 1}
+{"tool": "sdim", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.0032441440016555134, "rss_mb": 52.93359375, "second": 0.003252709997468628, "status": "ok", "wall": 0.16, "pass": 1}
+{"tool": "qq", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.013555215999076609, "rss_mb": 215.046875, "second": 0.05601585099793738, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "sdim", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.0033728779999364633, "rss_mb": 52.78125, "second": 0.0032470790029037744, "status": "ok", "wall": 0.16, "pass": 1}
+{"tool": "qq", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.012793155998224393, "rss_mb": 213.9140625, "second": 0.05802432499694987, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "sdim", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.003184790999512188, "rss_mb": 52.80078125, "second": 0.0032494139995833393, "status": "ok", "wall": 0.16, "pass": 1}
+{"tool": "qq", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.013270138999359915, "rss_mb": 215.01953125, "second": 0.05558392300008563, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "sdim", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.003134695998596726, "rss_mb": 52.734375, "second": 0.0033441140003560577, "status": "ok", "wall": 0.16, "pass": 1}
+{"tool": "qq", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.013530983000237029, "rss_mb": 215.15625, "second": 0.056626934001542395, "status": "ok", "wall": 0.72, "pass": 1}
+{"tool": "sdim", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.0032574119977653027, "rss_mb": 53.00390625, "second": 0.003154481000819942, "status": "ok", "wall": 0.16, "pass": 1}
+{"tool": "qq", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.013257554001029348, "rss_mb": 214.9921875, "second": 0.0546799169969745, "status": "ok", "wall": 0.73, "pass": 1}
+{"tool": "sdim", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.003148117997625377, "rss_mb": 52.84765625, "second": 0.0031892360020719934, "status": "ok", "wall": 0.16, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.002669711997441482, "rss_mb": 205.921875, "second": 0.001867294002295239, "status": "ok", "wall": 0.64, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0005984179988445248, "rss_mb": 49.91015625, "second": 0.000513994997163536, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0027755200026149396, "rss_mb": 206.2890625, "second": 0.0019459750001260545, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.000617248999333242, "rss_mb": 50.015625, "second": 0.0005103190014779102, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.002724532001593616, "rss_mb": 206.23046875, "second": 0.0018717800012382213, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.0006047919996490236, "rss_mb": 49.88671875, "second": 0.0005239809979684651, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0027372420008759946, "rss_mb": 206.015625, "second": 0.0018429000010655727, "status": "ok", "wall": 0.63, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0005996969994157553, "rss_mb": 49.9453125, "second": 0.0005970239981252234, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0026786310008901637, "rss_mb": 205.953125, "second": 0.0018574770001578145, "status": "ok", "wall": 0.66, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0007819040001777466, "rss_mb": 50.0390625, "second": 0.0007998520013643429, "status": "ok", "wall": 0.19, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0027053570011048578, "rss_mb": 206.20703125, "second": 0.0020678660002886318, "status": "ok", "wall": 0.71, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0005956160021014512, "rss_mb": 49.9140625, "second": 0.0005119819979881868, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.002715757000260055, "rss_mb": 206.1328125, "second": 0.0019263729991507716, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0005940559967712034, "rss_mb": 49.99609375, "second": 0.000476664998132037, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.002905418001319049, "rss_mb": 205.96484375, "second": 0.0019494449988997076, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0006208880004123785, "rss_mb": 50.03515625, "second": 0.000624680000328226, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0027658010003506206, "rss_mb": 206.26171875, "second": 0.0019281040003988892, "status": "ok", "wall": 0.89, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0005869330016139429, "rss_mb": 49.94140625, "second": 0.0005608100000245031, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.002770787999907043, "rss_mb": 206.15625, "second": 0.0018959379995067138, "status": "ok", "wall": 0.64, "pass": 1}
+{"tool": "sdim", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0005898429990338627, "rss_mb": 49.8125, "second": 0.0005804450011055451, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0030616689982707612, "rss_mb": 206.35546875, "second": 0.001820476998545928, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.000923846000659978, "rss_mb": 50.265625, "second": 0.0007563130020571407, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.002693031998205697, "rss_mb": 206.10546875, "second": 0.0024774379999144003, "status": "ok", "wall": 0.7, "pass": 1}
+{"tool": "sdim", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.000878396000189241, "rss_mb": 50.15234375, "second": 0.0008342550027009565, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.002509707999706734, "rss_mb": 206.23046875, "second": 0.0016784639992692973, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0008896389990695752, "rss_mb": 50.3046875, "second": 0.0007459059997927397, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.002447471000778023, "rss_mb": 206.32421875, "second": 0.001814146999095101, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.000916754001082154, "rss_mb": 50.15625, "second": 0.0008335109996551182, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.002517220000299858, "rss_mb": 206.390625, "second": 0.001771431001543533, "status": "ok", "wall": 0.64, "pass": 1}
+{"tool": "sdim", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.0009141949994955212, "rss_mb": 50.32421875, "second": 0.0008460370008833706, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.002731471999140922, "rss_mb": 206.19140625, "second": 0.0018561780016170815, "status": "ok", "wall": 0.64, "pass": 1}
+{"tool": "sdim", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0008831360028125346, "rss_mb": 50.27734375, "second": 0.0007351169988396578, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.006983064999076305, "rss_mb": 209.78125, "second": 0.0055028469978424255, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.0027048849988204893, "rss_mb": 51.796875, "second": 0.002715289003390353, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.007015031998889754, "rss_mb": 209.6015625, "second": 0.005422828999144258, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.0026214820027234964, "rss_mb": 51.7265625, "second": 0.002774358003080124, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0071069990008254535, "rss_mb": 209.5, "second": 0.005310543001542101, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0026175230013905093, "rss_mb": 51.71875, "second": 0.0025581539994163904, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.007150797999202041, "rss_mb": 209.828125, "second": 0.005285691997414688, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.002647807999892393, "rss_mb": 51.671875, "second": 0.0026711500031524338, "status": "ok", "wall": 0.15, "pass": 1}
+{"tool": "qq", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.007176931998401415, "rss_mb": 209.66796875, "second": 0.005318793002516031, "status": "ok", "wall": 0.64, "pass": 1}
+{"tool": "sdim", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.0026227880007354543, "rss_mb": 51.5078125, "second": 0.0026674789987737313, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.007018339998467127, "rss_mb": 209.6875, "second": 0.0052884750002704095, "status": "ok", "wall": 0.65, "pass": 1}
+{"tool": "sdim", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.0026691759994719177, "rss_mb": 51.671875, "second": 0.0025764479978533927, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.03421271099796286, "rss_mb": 223.86328125, "second": 0.03164325899706455, "status": "ok", "wall": 0.79, "pass": 1}
+{"tool": "sdim", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.011498919000587193, "rss_mb": 58.33203125, "second": 0.01181362300121691, "status": "ok", "wall": 0.17, "pass": 1}
+{"tool": "qq", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.033346842999890214, "rss_mb": 224.23828125, "second": 0.0313789399988309, "status": "ok", "wall": 0.78, "pass": 1}
+{"tool": "sdim", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.011503634999826318, "rss_mb": 58.4921875, "second": 0.011656434002361493, "status": "ok", "wall": 0.17, "pass": 1}
+{"tool": "qq", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.03458213100020657, "rss_mb": 223.72265625, "second": 0.03218848599863122, "status": "ok", "wall": 0.79, "pass": 1}
+{"tool": "sdim", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.0116164060018491, "rss_mb": 58.3046875, "second": 0.011766974999773083, "status": "ok", "wall": 0.17, "pass": 1}
+{"tool": "qq", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.03308028399987961, "rss_mb": 223.81640625, "second": 0.031452110000827815, "status": "ok", "wall": 0.79, "pass": 1}
+{"tool": "sdim", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.011201120003534015, "rss_mb": 58.296875, "second": 0.011635047001618659, "status": "ok", "wall": 0.17, "pass": 1}
+{"tool": "qq", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.03462990800107946, "rss_mb": 227.0546875, "second": 0.03228109200063045, "status": "ok", "wall": 0.79, "pass": 1}
+{"tool": "sdim", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.011196145998837892, "rss_mb": 58.52734375, "second": 0.011596785003348486, "status": "ok", "wall": 0.17, "pass": 1}
+{"tool": "qq", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.03384503100096481, "rss_mb": 223.9609375, "second": 0.03128681499947561, "status": "ok", "wall": 0.79, "pass": 1}
+{"tool": "sdim", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.011193957001523813, "rss_mb": 58.51171875, "second": 0.011593936000281246, "status": "ok", "wall": 0.17, "pass": 1}
+{"tool": "qq", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.38883162799902493, "rss_mb": 339.109375, "second": 0.3793822910010931, "status": "ok", "wall": 2.03, "pass": 1}
+{"tool": "sdim", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.08141887999954633, "rss_mb": 110.73828125, "second": 0.08882529500260716, "status": "ok", "wall": 0.38, "pass": 1}
+{"tool": "qq", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.40539056499983417, "rss_mb": 338.89453125, "second": 0.3923984540015226, "status": "ok", "wall": 2.08, "pass": 1}
+{"tool": "sdim", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.07868317600150476, "rss_mb": 110.60546875, "second": 0.08770679699955508, "status": "ok", "wall": 0.38, "pass": 1}
+{"tool": "qq", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.0015979329982656054, "rss_mb": 205.5234375, "second": 0.0010253190012008417, "status": "ok", "wall": 0.62, "pass": 1}
+{"tool": "sdim", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.00038268999924184754, "rss_mb": 49.76953125, "second": 0.0003202090010745451, "status": "ok", "wall": 0.13, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.003644799999165116, "rss_mb": 207.5234375, "second": 0.0025380119986948557, "status": "ok", "wall": 0.64, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.0011675070018100087, "rss_mb": 50.44921875, "second": 0.0011911549991054926, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0037654869993275497, "rss_mb": 207.375, "second": 0.0026352899985795375, "status": "ok", "wall": 0.63, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0011875000018335413, "rss_mb": 50.42578125, "second": 0.0010756890005723108, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.003600756001105765, "rss_mb": 207.1796875, "second": 0.0026081729993165936, "status": "ok", "wall": 0.61, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.0011870400012412574, "rss_mb": 50.4453125, "second": 0.0010346460003347602, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.003559380002116086, "rss_mb": 207.23828125, "second": 0.0026068499973916914, "status": "ok", "wall": 0.62, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.001156551003077766, "rss_mb": 50.375, "second": 0.0011450989986769855, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.003654466003354173, "rss_mb": 207.3046875, "second": 0.002589707997685764, "status": "ok", "wall": 0.62, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0011903610029548872, "rss_mb": 50.40625, "second": 0.0010055090024252422, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.0035857119983120356, "rss_mb": 207.26171875, "second": 0.002464145996782463, "status": "ok", "wall": 0.62, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.0011796530015999451, "rss_mb": 50.20703125, "second": 0.0010285079988534562, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0036256980019970797, "rss_mb": 207.0546875, "second": 0.0026061520002258476, "status": "ok", "wall": 0.63, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0011751409983844496, "rss_mb": 50.44921875, "second": 0.001096419000532478, "status": "ok", "wall": 0.13, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.0036379829980432987, "rss_mb": 207.2578125, "second": 0.0025529019985697232, "status": "ok", "wall": 0.62, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.0012649620002775919, "rss_mb": 50.65234375, "second": 0.0010758050011645537, "status": "ok", "wall": 0.13, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.003671982998639578, "rss_mb": 207.3203125, "second": 0.0025566330004949123, "status": "ok", "wall": 0.64, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.0011971500025538262, "rss_mb": 50.43359375, "second": 0.0010543450007389765, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "qq", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0035907050005334895, "rss_mb": 207.19140625, "second": 0.0025537959991197567, "status": "ok", "wall": 0.63, "pass": 1}
+{"tool": "sdim", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0012365780021355022, "rss_mb": 50.6640625, "second": 0.0010425349973957054, "status": "ok", "wall": 0.14, "pass": 1}
+{"tool": "sdim", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.006046587997843744, "rss_mb": 49.85546875, "second": 0.0055777679990569595, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.12892910099981236, "rss_mb": 219.20703125, "second": 0.0032588239992037416, "status": "ok", "wall": 0.71, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one_sample", "first": 0.13326136199975736, "rss_mb": 219.08203125, "second": 0.003450340998824686, "status": "ok", "wall": 0.73, "pass": 2}
+{"tool": "sdim", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.0063424979998671915, "rss_mb": 49.55078125, "second": 0.005720455999835394, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.12888248700255645, "rss_mb": 219.140625, "second": 0.003112731999863172, "status": "ok", "wall": 0.7, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one_sample", "first": 0.130452655001136, "rss_mb": 219.23828125, "second": 0.0031869949998508673, "status": "ok", "wall": 0.72, "pass": 2}
+{"tool": "sdim", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.006666687000688398, "rss_mb": 49.71875, "second": 0.0058172970020677894, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.1283558079994691, "rss_mb": 219.1328125, "second": 0.0032138320020749234, "status": "ok", "wall": 0.7, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one_sample", "first": 0.13077764099944034, "rss_mb": 219.13671875, "second": 0.003139610002108384, "status": "ok", "wall": 0.71, "pass": 2}
+{"tool": "sdim", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.006053121996956179, "rss_mb": 49.62890625, "second": 0.005738096999266418, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.13050756299708155, "rss_mb": 219.6484375, "second": 0.003237269000237575, "status": "ok", "wall": 0.71, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one_sample", "first": 0.1298879419991863, "rss_mb": 219.33203125, "second": 0.0032061709971458185, "status": "ok", "wall": 0.71, "pass": 2}
+{"tool": "sdim", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.006533823001518613, "rss_mb": 49.65625, "second": 0.00583557600111817, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.13250342899846146, "rss_mb": 219.3125, "second": 0.0034260690008522943, "status": "ok", "wall": 0.72, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one_sample", "first": 0.13855951799996546, "rss_mb": 219.484375, "second": 0.003476951998891309, "status": "ok", "wall": 0.74, "pass": 2}
+{"tool": "sdim", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.006847995999123668, "rss_mb": 49.63671875, "second": 0.005868526997801382, "status": "ok", "wall": 0.15, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.13273630999901798, "rss_mb": 219.3828125, "second": 0.003254604001995176, "status": "ok", "wall": 0.72, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one_sample", "first": 0.13253514300231473, "rss_mb": 219.375, "second": 0.0033831319997261744, "status": "ok", "wall": 0.72, "pass": 2}
+{"tool": "sdim", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.0011880160018336028, "rss_mb": 50.640625, "second": 0.0010639119973347988, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.006165733000671025, "rss_mb": 208.0078125, "second": 0.0036446919984882697, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.001208558001962956, "rss_mb": 50.64453125, "second": 0.0011020799975085538, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.006013072001223918, "rss_mb": 208.2578125, "second": 0.003540969999448862, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.0011662719989544712, "rss_mb": 50.609375, "second": 0.001096838001103606, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.006212691998371156, "rss_mb": 208.21484375, "second": 0.003694405000715051, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.0012204019985802006, "rss_mb": 50.71875, "second": 0.0011191019984835293, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.006079512997530401, "rss_mb": 208.109375, "second": 0.003583639998396393, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.0013307970002642833, "rss_mb": 50.74609375, "second": 0.0011064780010201503, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.006110955000622198, "rss_mb": 208.0625, "second": 0.003521667000313755, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.0011888640001416206, "rss_mb": 50.8515625, "second": 0.001080865000403719, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.0059236839988443535, "rss_mb": 208.1796875, "second": 0.0034701320000749547, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.0031383729983645026, "rss_mb": 52.70703125, "second": 0.0031338479966507293, "status": "ok", "wall": 0.15, "pass": 2}
+{"tool": "qq", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.013182042999687837, "rss_mb": 215.1953125, "second": 0.050733626001601806, "status": "ok", "wall": 0.71, "pass": 2}
+{"tool": "sdim", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.003234209998481674, "rss_mb": 52.8828125, "second": 0.003301364999060752, "status": "ok", "wall": 0.16, "pass": 2}
+{"tool": "qq", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.012780536002537701, "rss_mb": 214.02734375, "second": 0.05345867100186297, "status": "ok", "wall": 0.71, "pass": 2}
+{"tool": "sdim", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.0031430749986611772, "rss_mb": 52.93359375, "second": 0.0031262340016837697, "status": "ok", "wall": 0.16, "pass": 2}
+{"tool": "qq", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.013093453999317717, "rss_mb": 215.0234375, "second": 0.05607241600228008, "status": "ok", "wall": 0.71, "pass": 2}
+{"tool": "sdim", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.0031476320000365376, "rss_mb": 52.8515625, "second": 0.0032617369979561772, "status": "ok", "wall": 0.15, "pass": 2}
+{"tool": "qq", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.013053841998043936, "rss_mb": 215.2265625, "second": 0.05089380600111326, "status": "ok", "wall": 0.71, "pass": 2}
+{"tool": "sdim", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.0031614479994459543, "rss_mb": 52.8984375, "second": 0.003199861999746645, "status": "ok", "wall": 0.16, "pass": 2}
+{"tool": "qq", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.013233421999757411, "rss_mb": 215.203125, "second": 0.06210495699997409, "status": "ok", "wall": 0.74, "pass": 2}
+{"tool": "sdim", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.0031065779985510744, "rss_mb": 52.88671875, "second": 0.0031774510025570635, "status": "ok", "wall": 0.16, "pass": 2}
+{"tool": "qq", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.013386668000748614, "rss_mb": 215.109375, "second": 0.05114229500031797, "status": "ok", "wall": 0.71, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0006428529995901044, "rss_mb": 49.8671875, "second": 0.0004967099994246382, "status": "ok", "wall": 0.13, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.002678840002772631, "rss_mb": 206.1171875, "second": 0.0019261400011600927, "status": "ok", "wall": 0.62, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0005887970000912901, "rss_mb": 49.7421875, "second": 0.0005045680009061471, "status": "ok", "wall": 0.13, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0027265380012977403, "rss_mb": 206.078125, "second": 0.0019366810010978952, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.0006002119989716448, "rss_mb": 49.9765625, "second": 0.0004891610005870461, "status": "ok", "wall": 0.13, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.002698415999475401, "rss_mb": 205.953125, "second": 0.0018594909997773357, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0005692710001312662, "rss_mb": 49.921875, "second": 0.0005173350000404753, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0026446619995112997, "rss_mb": 206.06640625, "second": 0.00190954400022747, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0005873480004083831, "rss_mb": 49.921875, "second": 0.0005055269975855481, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.002689455999643542, "rss_mb": 206.046875, "second": 0.0017961870034923777, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.000576028000068618, "rss_mb": 50.07421875, "second": 0.0004954809992341325, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0027859739966515917, "rss_mb": 206.09375, "second": 0.001914157001010608, "status": "ok", "wall": 0.65, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0005803260028187651, "rss_mb": 50.14453125, "second": 0.0004871400014963001, "status": "ok", "wall": 0.13, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0026028280008176807, "rss_mb": 206.203125, "second": 0.0018076640008075628, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0006146289997559506, "rss_mb": 49.98046875, "second": 0.0005155979997653048, "status": "ok", "wall": 0.13, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0027305000003252644, "rss_mb": 206.171875, "second": 0.0018823250029527117, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0006093650008551776, "rss_mb": 49.76953125, "second": 0.000564051002584165, "status": "ok", "wall": 0.13, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.002746655998635106, "rss_mb": 206.16796875, "second": 0.001834613001847174, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0006046689995855559, "rss_mb": 49.9609375, "second": 0.0004958989993610885, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.002721438999287784, "rss_mb": 206.21875, "second": 0.0019030769981327467, "status": "ok", "wall": 0.62, "pass": 2}
+{"tool": "sdim", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0008345730020664632, "rss_mb": 50.34765625, "second": 0.0007575239978905302, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0024395700020249933, "rss_mb": 206.22265625, "second": 0.0017221350026375148, "status": "ok", "wall": 0.61, "pass": 2}
+{"tool": "sdim", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0008230089988501277, "rss_mb": 50.1328125, "second": 0.0007539210018876474, "status": "ok", "wall": 0.13, "pass": 2}
+{"tool": "qq", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0024900989992602263, "rss_mb": 205.94140625, "second": 0.001699066000583116, "status": "ok", "wall": 0.62, "pass": 2}
+{"tool": "sdim", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0008688689995324239, "rss_mb": 50.23828125, "second": 0.0007319500000448897, "status": "ok", "wall": 0.13, "pass": 2}
+{"tool": "qq", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0025341210020997096, "rss_mb": 206.31640625, "second": 0.0017129590014519636, "status": "ok", "wall": 0.62, "pass": 2}
+{"tool": "sdim", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0008561030008422676, "rss_mb": 50.21875, "second": 0.0007321399971260689, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0025438770026084967, "rss_mb": 206.1953125, "second": 0.0016775490003055893, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.0009482210007263348, "rss_mb": 50.14453125, "second": 0.0007588369990116917, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.0025587650015950203, "rss_mb": 206.04296875, "second": 0.0018143199995392933, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0008560099995520432, "rss_mb": 50.21875, "second": 0.0007089799983077683, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.002444727000693092, "rss_mb": 206.21484375, "second": 0.0017010539995681029, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.002809140001772903, "rss_mb": 51.7578125, "second": 0.002541884998208843, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.0068865710018144455, "rss_mb": 209.7578125, "second": 0.00515347099644714, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.0025811140003497712, "rss_mb": 51.5390625, "second": 0.002528285996959312, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.007073152999510057, "rss_mb": 209.65625, "second": 0.005178609000722645, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0025854490013443865, "rss_mb": 51.66796875, "second": 0.002578027000708971, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.006963347997952951, "rss_mb": 209.6640625, "second": 0.005269862998829922, "status": "ok", "wall": 0.65, "pass": 2}
+{"tool": "sdim", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.002564417998655699, "rss_mb": 51.61328125, "second": 0.002524767998693278, "status": "ok", "wall": 0.15, "pass": 2}
+{"tool": "qq", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.007387112000287743, "rss_mb": 209.53515625, "second": 0.005217076999542769, "status": "ok", "wall": 0.66, "pass": 2}
+{"tool": "sdim", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.0026013189999503084, "rss_mb": 51.640625, "second": 0.0025792390006245114, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.007080473998939851, "rss_mb": 209.62109375, "second": 0.005245177999313455, "status": "ok", "wall": 0.65, "pass": 2}
+{"tool": "sdim", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.0026330869986850303, "rss_mb": 51.8125, "second": 0.0025601800007279962, "status": "ok", "wall": 0.15, "pass": 2}
+{"tool": "qq", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.007117766002920689, "rss_mb": 209.58984375, "second": 0.005054967998148641, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.011211844001081772, "rss_mb": 58.31640625, "second": 0.011656384001980769, "status": "ok", "wall": 0.17, "pass": 2}
+{"tool": "qq", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.03406473499853746, "rss_mb": 223.6796875, "second": 0.03141098799824249, "status": "ok", "wall": 0.79, "pass": 2}
+{"tool": "sdim", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.01151770700016641, "rss_mb": 58.35546875, "second": 0.012201974997879006, "status": "ok", "wall": 0.17, "pass": 2}
+{"tool": "qq", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.036782667997613316, "rss_mb": 224.12109375, "second": 0.03218751299937139, "status": "ok", "wall": 0.81, "pass": 2}
+{"tool": "sdim", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.011295370000880212, "rss_mb": 58.29296875, "second": 0.011570368998945924, "status": "ok", "wall": 0.17, "pass": 2}
+{"tool": "qq", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.03424339599951054, "rss_mb": 223.7890625, "second": 0.0323646649994771, "status": "ok", "wall": 0.8, "pass": 2}
+{"tool": "sdim", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.011489710002933862, "rss_mb": 58.39453125, "second": 0.011823896002169931, "status": "ok", "wall": 0.17, "pass": 2}
+{"tool": "qq", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.0331367520011554, "rss_mb": 223.94140625, "second": 0.030999040001916, "status": "ok", "wall": 0.78, "pass": 2}
+{"tool": "sdim", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.011471888999949442, "rss_mb": 58.48828125, "second": 0.011715611999534303, "status": "ok", "wall": 0.17, "pass": 2}
+{"tool": "qq", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.033082890997320646, "rss_mb": 223.921875, "second": 0.03071098200234701, "status": "ok", "wall": 0.78, "pass": 2}
+{"tool": "sdim", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.011275417000433663, "rss_mb": 58.4765625, "second": 0.011641507997410372, "status": "ok", "wall": 0.17, "pass": 2}
+{"tool": "qq", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.0328756130002148, "rss_mb": 223.8984375, "second": 0.03196810400186223, "status": "ok", "wall": 0.77, "pass": 2}
+{"tool": "sdim", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.08009564300300553, "rss_mb": 110.66015625, "second": 0.08922444699783227, "status": "ok", "wall": 0.38, "pass": 2}
+{"tool": "qq", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.3639013950014487, "rss_mb": 339.1875, "second": 0.372520198001439, "status": "ok", "wall": 1.97, "pass": 2}
+{"tool": "sdim", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.07971485100279097, "rss_mb": 110.60546875, "second": 0.08781829500003369, "status": "ok", "wall": 0.38, "pass": 2}
+{"tool": "qq", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.40100687199810636, "rss_mb": 339.17578125, "second": 0.3790585179995105, "status": "ok", "wall": 2.07, "pass": 2}
+{"tool": "sdim", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.0003743150009540841, "rss_mb": 49.90234375, "second": 0.0003581139972084202, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.0019961200014222413, "rss_mb": 205.37109375, "second": 0.0011643979996733833, "status": "ok", "wall": 0.65, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.0012004269992758054, "rss_mb": 50.34375, "second": 0.0010616629988362547, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.003647918998467503, "rss_mb": 207.171875, "second": 0.0026500819985812996, "status": "ok", "wall": 0.65, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0012332590013102163, "rss_mb": 50.3359375, "second": 0.001049069000146119, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0036248600008548237, "rss_mb": 207.07421875, "second": 0.0025396640012331773, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.001223236002260819, "rss_mb": 50.28125, "second": 0.0010433169991301838, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.003778170001169201, "rss_mb": 207.3671875, "second": 0.0026198969972028863, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0012792369998351205, "rss_mb": 50.62109375, "second": 0.001048038997396361, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0036790530029975343, "rss_mb": 207.2109375, "second": 0.0025325579990749247, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0012106819995096885, "rss_mb": 50.453125, "second": 0.0010238159993605223, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.003583486999559682, "rss_mb": 207.22265625, "second": 0.0025577829983376432, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.001188124999316642, "rss_mb": 50.33984375, "second": 0.0010757660020317417, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.003680950998386834, "rss_mb": 207.1640625, "second": 0.0026179069973295555, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0011936709997826256, "rss_mb": 50.421875, "second": 0.001136806000431534, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.003526281998347258, "rss_mb": 207.34765625, "second": 0.002549288998125121, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.001183587999548763, "rss_mb": 50.4296875, "second": 0.001047811998432735, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.00356857099905028, "rss_mb": 207.19140625, "second": 0.002578652998636244, "status": "ok", "wall": 0.65, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.0011793310004577506, "rss_mb": 50.37109375, "second": 0.001025962999847252, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.003562665999197634, "rss_mb": 207.40234375, "second": 0.0025733709990163334, "status": "ok", "wall": 0.64, "pass": 2}
+{"tool": "sdim", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0011831190022348892, "rss_mb": 50.45703125, "second": 0.0010851959996216465, "status": "ok", "wall": 0.14, "pass": 2}
+{"tool": "qq", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0036356900018290617, "rss_mb": 207.2109375, "second": 0.002614952998555964, "status": "ok", "wall": 0.63, "pass": 2}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.13776145299925702, "rss_mb": 219.2109375, "second": 0.003425852002692409, "status": "ok", "wall": 0.78, "pass": 3}
+{"tool": "sdim", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.006258405999687966, "rss_mb": 49.79296875, "second": 0.005708698998205364, "status": "ok", "wall": 0.16, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one_sample", "first": 0.14158390000011423, "rss_mb": 219.08984375, "second": 0.0035242949998064432, "status": "ok", "wall": 0.8, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.13160875199901056, "rss_mb": 219.2109375, "second": 0.003158368999720551, "status": "ok", "wall": 0.73, "pass": 3}
+{"tool": "sdim", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.0064263099993695505, "rss_mb": 49.78125, "second": 0.005765183999756118, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one_sample", "first": 0.13199448700106586, "rss_mb": 219.1484375, "second": 0.00331509099851246, "status": "ok", "wall": 0.73, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.13173113300217665, "rss_mb": 219.30859375, "second": 0.0032576819976384286, "status": "ok", "wall": 0.73, "pass": 3}
+{"tool": "sdim", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.006631273998209508, "rss_mb": 49.90234375, "second": 0.006072605003282661, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one_sample", "first": 0.13245656700019026, "rss_mb": 219.35546875, "second": 0.003385924999747658, "status": "ok", "wall": 0.74, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.1355811729990819, "rss_mb": 219.578125, "second": 0.003955934000259731, "status": "ok", "wall": 0.74, "pass": 3}
+{"tool": "sdim", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.006415209998522187, "rss_mb": 49.77734375, "second": 0.005402748000051361, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one_sample", "first": 0.13491458999851602, "rss_mb": 219.58203125, "second": 0.003433057998336153, "status": "ok", "wall": 0.74, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.13507770300202537, "rss_mb": 219.4140625, "second": 0.0034631240014277864, "status": "ok", "wall": 0.74, "pass": 3}
+{"tool": "sdim", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.006599099997401936, "rss_mb": 49.6484375, "second": 0.005913129996770294, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one_sample", "first": 0.13410486900102114, "rss_mb": 219.53515625, "second": 0.003392187998542795, "status": "ok", "wall": 0.76, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.13376259299911908, "rss_mb": 219.42578125, "second": 0.0034649440021894407, "status": "ok", "wall": 0.74, "pass": 3}
+{"tool": "sdim", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.010009372999775223, "rss_mb": 49.63671875, "second": 0.006108219000452664, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one_sample", "first": 0.14319324499956565, "rss_mb": 219.3515625, "second": 0.0034515839979576413, "status": "ok", "wall": 0.79, "pass": 3}
+{"tool": "qq", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.006312765002803644, "rss_mb": 208.19921875, "second": 0.0035744140004680958, "status": "ok", "wall": 0.68, "pass": 3}
+{"tool": "sdim", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.0012096199970983434, "rss_mb": 50.76953125, "second": 0.0010682939973776229, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.006183588000567397, "rss_mb": 208.05078125, "second": 0.0036614499986171722, "status": "ok", "wall": 0.68, "pass": 3}
+{"tool": "sdim", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.0012445499996829312, "rss_mb": 50.703125, "second": 0.00107056900014868, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.006437621002987726, "rss_mb": 208.14453125, "second": 0.00368193199756206, "status": "ok", "wall": 0.68, "pass": 3}
+{"tool": "sdim", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.0012948180010425858, "rss_mb": 50.80078125, "second": 0.0011256129982939456, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.006388961999618914, "rss_mb": 208.11328125, "second": 0.0035627590004878584, "status": "ok", "wall": 0.67, "pass": 3}
+{"tool": "sdim", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.0011832100026367698, "rss_mb": 50.83203125, "second": 0.001070422000339022, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.0064880419995461125, "rss_mb": 208.21484375, "second": 0.0036066380016563926, "status": "ok", "wall": 0.67, "pass": 3}
+{"tool": "sdim", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.0012012150000373367, "rss_mb": 50.8984375, "second": 0.0011999650014331564, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.00614165000297362, "rss_mb": 208.09375, "second": 0.0035427879993221723, "status": "ok", "wall": 0.66, "pass": 3}
+{"tool": "sdim", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.0012714910008071456, "rss_mb": 50.82421875, "second": 0.0010678350008674897, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.013398795999819413, "rss_mb": 214.9609375, "second": 0.05545792100019753, "status": "ok", "wall": 0.72, "pass": 3}
+{"tool": "sdim", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.0031788640008016955, "rss_mb": 52.8046875, "second": 0.0033364959999744315, "status": "ok", "wall": 0.16, "pass": 3}
+{"tool": "qq", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.013360445998841897, "rss_mb": 215.0, "second": 0.057626552999863634, "status": "ok", "wall": 0.75, "pass": 3}
+{"tool": "sdim", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.0031181349986582063, "rss_mb": 52.88671875, "second": 0.003235576001316076, "status": "ok", "wall": 0.16, "pass": 3}
+{"tool": "qq", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.01308449499993003, "rss_mb": 215.06640625, "second": 0.05975895200026571, "status": "ok", "wall": 0.74, "pass": 3}
+{"tool": "sdim", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.003270316999987699, "rss_mb": 52.73828125, "second": 0.0032453979983984027, "status": "ok", "wall": 0.17, "pass": 3}
+{"tool": "qq", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.013294255997607252, "rss_mb": 214.91015625, "second": 0.05932729699998163, "status": "ok", "wall": 0.73, "pass": 3}
+{"tool": "sdim", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.003171298001689138, "rss_mb": 52.85546875, "second": 0.0032624080013192724, "status": "ok", "wall": 0.16, "pass": 3}
+{"tool": "qq", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.013248973998997826, "rss_mb": 215.28125, "second": 0.05433275500035961, "status": "ok", "wall": 0.72, "pass": 3}
+{"tool": "sdim", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.003123292997770477, "rss_mb": 52.796875, "second": 0.0031985119967430364, "status": "ok", "wall": 0.16, "pass": 3}
+{"tool": "qq", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.012932598998304456, "rss_mb": 215.16015625, "second": 0.059082417999889, "status": "ok", "wall": 0.73, "pass": 3}
+{"tool": "sdim", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.0033629860008659307, "rss_mb": 52.734375, "second": 0.003356647001055535, "status": "ok", "wall": 0.16, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.002706389997911174, "rss_mb": 206.109375, "second": 0.0019634380005300045, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0005735289996664505, "rss_mb": 49.96484375, "second": 0.0006148880020191427, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0027906700015591923, "rss_mb": 206.21875, "second": 0.0019298170009278692, "status": "ok", "wall": 0.65, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0006077839971112553, "rss_mb": 49.90234375, "second": 0.0006286870011535939, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.002670455000043148, "rss_mb": 206.25, "second": 0.0020707709991256706, "status": "ok", "wall": 0.65, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.000606645000516437, "rss_mb": 49.953125, "second": 0.0005562609985645395, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0036783680006919894, "rss_mb": 206.10546875, "second": 0.0024048999985097907, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0005627120008284692, "rss_mb": 49.921875, "second": 0.0005132229998707771, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0027402509986131918, "rss_mb": 206.0703125, "second": 0.001834616999985883, "status": "ok", "wall": 0.66, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.000563749999855645, "rss_mb": 49.9609375, "second": 0.0005230219976510853, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.002894673998525832, "rss_mb": 206.28125, "second": 0.0020577779978339095, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0005988420016365126, "rss_mb": 49.890625, "second": 0.0005896729999221861, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0027268019985058345, "rss_mb": 206.06640625, "second": 0.0019671459995151963, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.000601646002905909, "rss_mb": 49.82421875, "second": 0.0005116629981785081, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.002723468998738099, "rss_mb": 206.19921875, "second": 0.0018686180010263342, "status": "ok", "wall": 0.65, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.000598105998506071, "rss_mb": 49.87109375, "second": 0.000545946997590363, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.002759185001195874, "rss_mb": 206.359375, "second": 0.001997128998482367, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0005671279977832455, "rss_mb": 49.98046875, "second": 0.0005090239974379074, "status": "ok", "wall": 0.13, "pass": 3}
+{"tool": "qq", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0028234290002728812, "rss_mb": 205.9609375, "second": 0.002017953996983124, "status": "ok", "wall": 0.65, "pass": 3}
+{"tool": "sdim", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0005753490004281048, "rss_mb": 49.98828125, "second": 0.0005970499987597577, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.002619830000185175, "rss_mb": 206.09765625, "second": 0.0018698809981287923, "status": "ok", "wall": 0.69, "pass": 3}
+{"tool": "sdim", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.000909130998479668, "rss_mb": 50.43359375, "second": 0.0009889870016195346, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0024607359991932753, "rss_mb": 206.3515625, "second": 0.0017687019972072449, "status": "ok", "wall": 0.67, "pass": 3}
+{"tool": "sdim", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0008702359991730191, "rss_mb": 49.98828125, "second": 0.0007354680019489024, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0026273170005879365, "rss_mb": 206.08984375, "second": 0.0018837530005839653, "status": "ok", "wall": 0.66, "pass": 3}
+{"tool": "sdim", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0009130239996011369, "rss_mb": 50.36328125, "second": 0.0008781120013736654, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0027517709968378767, "rss_mb": 206.12109375, "second": 0.001991563000046881, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0008663910011819098, "rss_mb": 50.1953125, "second": 0.0007543179999629501, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.0025868640004773624, "rss_mb": 206.1015625, "second": 0.0017480759997852147, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.0009117189983953722, "rss_mb": 50.33984375, "second": 0.0010575400010566227, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0027747339991037734, "rss_mb": 206.07421875, "second": 0.002003075001994148, "status": "ok", "wall": 0.66, "pass": 3}
+{"tool": "sdim", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0009323069971287623, "rss_mb": 50.28125, "second": 0.0007527489979111124, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.007024143997114152, "rss_mb": 209.61328125, "second": 0.005138906002684962, "status": "ok", "wall": 0.65, "pass": 3}
+{"tool": "sdim", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.0028299699988565408, "rss_mb": 51.69921875, "second": 0.0027244729972153436, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.006833459003246389, "rss_mb": 209.84375, "second": 0.005171169999812264, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.002690093002456706, "rss_mb": 51.85546875, "second": 0.0025520109993522055, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.007054713001707569, "rss_mb": 209.65234375, "second": 0.0051960949967906345, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.002639548998558894, "rss_mb": 51.6015625, "second": 0.0025528969999868423, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.007121313003153773, "rss_mb": 209.99609375, "second": 0.005608925999695202, "status": "ok", "wall": 0.65, "pass": 3}
+{"tool": "sdim", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.002691084999241866, "rss_mb": 51.65625, "second": 0.002654856001754524, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.007395496999379247, "rss_mb": 209.61328125, "second": 0.0052738720005436335, "status": "ok", "wall": 0.67, "pass": 3}
+{"tool": "sdim", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.002600492000055965, "rss_mb": 51.609375, "second": 0.0027318639986333437, "status": "ok", "wall": 0.15, "pass": 3}
+{"tool": "qq", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.00733737900009146, "rss_mb": 209.58203125, "second": 0.005382074999943143, "status": "ok", "wall": 0.67, "pass": 3}
+{"tool": "sdim", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.002656660999491578, "rss_mb": 51.5625, "second": 0.002515279997169273, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.033851502998004435, "rss_mb": 227.0234375, "second": 0.03279987800124218, "status": "ok", "wall": 0.8, "pass": 3}
+{"tool": "sdim", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.011528563998581376, "rss_mb": 58.5, "second": 0.011764287999540102, "status": "ok", "wall": 0.18, "pass": 3}
+{"tool": "qq", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.03647104300034698, "rss_mb": 223.921875, "second": 0.03226329999961308, "status": "ok", "wall": 0.8, "pass": 3}
+{"tool": "sdim", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.0114309790005791, "rss_mb": 58.5703125, "second": 0.01183894399946439, "status": "ok", "wall": 0.17, "pass": 3}
+{"tool": "qq", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.03488251499948092, "rss_mb": 223.89453125, "second": 0.031755949999933364, "status": "ok", "wall": 0.8, "pass": 3}
+{"tool": "sdim", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.01142239500040887, "rss_mb": 58.2421875, "second": 0.020741948999784654, "status": "ok", "wall": 0.19, "pass": 3}
+{"tool": "qq", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.03363349199935328, "rss_mb": 224.01171875, "second": 0.031903718001558445, "status": "ok", "wall": 0.81, "pass": 3}
+{"tool": "sdim", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.011668864000967005, "rss_mb": 58.44140625, "second": 0.012123067001084564, "status": "ok", "wall": 0.17, "pass": 3}
+{"tool": "qq", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.03405788300005952, "rss_mb": 223.88671875, "second": 0.03194469099980779, "status": "ok", "wall": 0.79, "pass": 3}
+{"tool": "sdim", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.011521844000526471, "rss_mb": 58.26953125, "second": 0.011777697000070475, "status": "ok", "wall": 0.18, "pass": 3}
+{"tool": "qq", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.03537465100089321, "rss_mb": 223.8125, "second": 0.03210399399904418, "status": "ok", "wall": 0.85, "pass": 3}
+{"tool": "sdim", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.011387938997359015, "rss_mb": 58.3359375, "second": 0.012026532996969763, "status": "ok", "wall": 0.17, "pass": 3}
+{"tool": "qq", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.41640642800120986, "rss_mb": 338.97265625, "second": 0.4021396749994892, "status": "ok", "wall": 2.15, "pass": 3}
+{"tool": "sdim", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.08065748300214182, "rss_mb": 110.69140625, "second": 0.08939593999821227, "status": "ok", "wall": 0.39, "pass": 3}
+{"tool": "qq", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.4021989000029862, "rss_mb": 339.0859375, "second": 0.39281612200284144, "status": "ok", "wall": 2.09, "pass": 3}
+{"tool": "sdim", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.08133904300120776, "rss_mb": 110.640625, "second": 0.08990843600258813, "status": "ok", "wall": 0.39, "pass": 3}
+{"tool": "qq", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.001878309001767775, "rss_mb": 205.46875, "second": 0.001022833999741124, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.00036395400093169883, "rss_mb": 49.71484375, "second": 0.0002939160003734287, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.003628091002610745, "rss_mb": 207.21484375, "second": 0.0026216779988317285, "status": "ok", "wall": 0.63, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.0011798920022556558, "rss_mb": 50.37890625, "second": 0.0010811989996000193, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0036775260014110245, "rss_mb": 207.31640625, "second": 0.002650862999871606, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0012312920007389039, "rss_mb": 50.32421875, "second": 0.0010802100005093962, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.003593665001972113, "rss_mb": 207.1640625, "second": 0.002624362001370173, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.0012729170011880342, "rss_mb": 50.26953125, "second": 0.0010734100033005234, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.003651426999567775, "rss_mb": 207.17578125, "second": 0.002535750998504227, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0011732809980458114, "rss_mb": 50.54296875, "second": 0.001049369002430467, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.003615705001720926, "rss_mb": 207.140625, "second": 0.002773639000224648, "status": "ok", "wall": 0.63, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0012198740005260333, "rss_mb": 50.50390625, "second": 0.0011509200012369547, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.0035955189996457193, "rss_mb": 207.18359375, "second": 0.002720638000027975, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.0013334920004126616, "rss_mb": 50.1640625, "second": 0.0011417959976824932, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.003615751997131156, "rss_mb": 207.31640625, "second": 0.002755183002591366, "status": "ok", "wall": 0.66, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0012399960032780655, "rss_mb": 50.234375, "second": 0.0010443230021337513, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.0035580349976953585, "rss_mb": 207.19140625, "second": 0.0025983689993154258, "status": "ok", "wall": 0.67, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.0012288190009712707, "rss_mb": 50.5, "second": 0.0010580959969956893, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.003624730001320131, "rss_mb": 207.203125, "second": 0.002579109997896012, "status": "ok", "wall": 0.65, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.001248784003109904, "rss_mb": 50.5234375, "second": 0.0010947510018013418, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "qq", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.003636591998656513, "rss_mb": 207.390625, "second": 0.0026497030012251344, "status": "ok", "wall": 0.64, "pass": 3}
+{"tool": "sdim", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0013797730025544297, "rss_mb": 50.24609375, "second": 0.0011024230007024016, "status": "ok", "wall": 0.14, "pass": 3}
+{"tool": "sdim", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.0061182200006442145, "rss_mb": 49.703125, "second": 0.005429417000414105, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.13402485500046168, "rss_mb": 219.1328125, "second": 0.003397340999072185, "status": "ok", "wall": 0.74, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one_sample", "first": 0.13205125899912673, "rss_mb": 219.17578125, "second": 0.0032585900007688906, "status": "ok", "wall": 0.73, "pass": 4}
+{"tool": "sdim", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.006565711002622265, "rss_mb": 49.73828125, "second": 0.006068036000215216, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.1330753040019772, "rss_mb": 219.32421875, "second": 0.003411631998460507, "status": "ok", "wall": 0.72, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one_sample", "first": 0.13143460799983586, "rss_mb": 219.078125, "second": 0.0033415619982406497, "status": "ok", "wall": 0.73, "pass": 4}
+{"tool": "sdim", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.006628764000197407, "rss_mb": 49.578125, "second": 0.006111703001806745, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.13397927500045625, "rss_mb": 219.14453125, "second": 0.003573304999008542, "status": "ok", "wall": 0.74, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one_sample", "first": 0.13190689299881342, "rss_mb": 219.27734375, "second": 0.0037233260009088553, "status": "ok", "wall": 0.74, "pass": 4}
+{"tool": "sdim", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.006108659999881638, "rss_mb": 49.78125, "second": 0.005610498003079556, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.13768816399897332, "rss_mb": 219.56640625, "second": 0.0035807889980787877, "status": "ok", "wall": 0.76, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one_sample", "first": 0.13497636600004626, "rss_mb": 219.296875, "second": 0.003271353998570703, "status": "ok", "wall": 0.75, "pass": 4}
+{"tool": "sdim", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.0064972699983627535, "rss_mb": 49.66796875, "second": 0.005838791999849491, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.13238158199965255, "rss_mb": 219.61328125, "second": 0.0033652109996182844, "status": "ok", "wall": 0.73, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one_sample", "first": 0.1354486239979451, "rss_mb": 219.30859375, "second": 0.0033696280006552115, "status": "ok", "wall": 0.74, "pass": 4}
+{"tool": "sdim", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.006433607999497326, "rss_mb": 49.69921875, "second": 0.005856223997398047, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.13368760500088683, "rss_mb": 219.4921875, "second": 0.0033130420015368145, "status": "ok", "wall": 0.74, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one_sample", "first": 0.13338645600015298, "rss_mb": 219.34375, "second": 0.00337933199989493, "status": "ok", "wall": 0.74, "pass": 4}
+{"tool": "sdim", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.001183590000437107, "rss_mb": 50.57421875, "second": 0.0010815220011863858, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.006164993999846047, "rss_mb": 208.28125, "second": 0.003537081000104081, "status": "ok", "wall": 0.64, "pass": 4}
+{"tool": "sdim", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.0012039389985147864, "rss_mb": 50.71484375, "second": 0.0010925550013780594, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.00609763000102248, "rss_mb": 208.25390625, "second": 0.0036147739992884453, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.0012309260018810164, "rss_mb": 50.5625, "second": 0.0010479100019438192, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.006058810999093112, "rss_mb": 208.2890625, "second": 0.0036202929986757226, "status": "ok", "wall": 0.64, "pass": 4}
+{"tool": "sdim", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.0012940699998580385, "rss_mb": 50.6953125, "second": 0.0010615510000206996, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.006301842000539182, "rss_mb": 208.08203125, "second": 0.003770887000428047, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.001196748999063857, "rss_mb": 50.7578125, "second": 0.0010934000019915402, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.006018423002387863, "rss_mb": 208.35546875, "second": 0.003559921999112703, "status": "ok", "wall": 0.64, "pass": 4}
+{"tool": "sdim", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.0012146349981776439, "rss_mb": 50.76171875, "second": 0.0010765010010800324, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.006766362999769626, "rss_mb": 208.3125, "second": 0.004190454001218313, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.0031599550020473544, "rss_mb": 52.9296875, "second": 0.0033109069991041906, "status": "ok", "wall": 0.16, "pass": 4}
+{"tool": "qq", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.013053697999566793, "rss_mb": 214.96875, "second": 0.05313488200044958, "status": "ok", "wall": 0.72, "pass": 4}
+{"tool": "sdim", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.003172212000208674, "rss_mb": 52.75, "second": 0.0032577940000919625, "status": "ok", "wall": 0.16, "pass": 4}
+{"tool": "qq", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.012841832998674363, "rss_mb": 215.01953125, "second": 0.051259636999020586, "status": "ok", "wall": 0.7, "pass": 4}
+{"tool": "sdim", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.003161541997542372, "rss_mb": 52.9296875, "second": 0.00321892099964316, "status": "ok", "wall": 0.16, "pass": 4}
+{"tool": "qq", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.012989376999030355, "rss_mb": 214.86328125, "second": 0.05464644399762619, "status": "ok", "wall": 0.72, "pass": 4}
+{"tool": "sdim", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.0030917770018277224, "rss_mb": 52.984375, "second": 0.0031976219979696907, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.012723458999971626, "rss_mb": 213.76953125, "second": 0.05282552700009546, "status": "ok", "wall": 0.7, "pass": 4}
+{"tool": "sdim", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.0036199549977027345, "rss_mb": 52.8125, "second": 0.003568346000974998, "status": "ok", "wall": 0.16, "pass": 4}
+{"tool": "qq", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.01326894799785805, "rss_mb": 215.07421875, "second": 0.05418137000015122, "status": "ok", "wall": 0.71, "pass": 4}
+{"tool": "sdim", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.0031296310007746797, "rss_mb": 52.90625, "second": 0.0032801019988255575, "status": "ok", "wall": 0.16, "pass": 4}
+{"tool": "qq", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.013926318999438081, "rss_mb": 215.04296875, "second": 0.05654571799823316, "status": "ok", "wall": 0.71, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0006008179989294149, "rss_mb": 50.0234375, "second": 0.0005042970005888492, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.002770102997601498, "rss_mb": 206.1328125, "second": 0.0018723040011536796, "status": "ok", "wall": 0.63, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0006540720023622271, "rss_mb": 50.046875, "second": 0.0005367220001062378, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.002708432999497745, "rss_mb": 206.0234375, "second": 0.0018512629976612516, "status": "ok", "wall": 0.63, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.0006044619985914323, "rss_mb": 50.09375, "second": 0.0004911200012429617, "status": "ok", "wall": 0.13, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.002694325001357356, "rss_mb": 206.23046875, "second": 0.0020160569984000176, "status": "ok", "wall": 0.62, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0005816789998789318, "rss_mb": 49.9140625, "second": 0.0005232069997873623, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0027006119998986833, "rss_mb": 206.08984375, "second": 0.001990032000321662, "status": "ok", "wall": 0.63, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0006208960003277753, "rss_mb": 50.07421875, "second": 0.0005142580012034159, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0028074379988538567, "rss_mb": 206.05078125, "second": 0.0019509049998305272, "status": "ok", "wall": 0.63, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0006096079996495973, "rss_mb": 49.890625, "second": 0.0005068070022389293, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0037667150027118623, "rss_mb": 206.03515625, "second": 0.0022189100018294994, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0005722930000047199, "rss_mb": 49.93359375, "second": 0.0005380149996199179, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0027280630019959062, "rss_mb": 206.19140625, "second": 0.001866495000285795, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0005724720031139441, "rss_mb": 49.890625, "second": 0.0005023829980927985, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.002726209997490514, "rss_mb": 206.01171875, "second": 0.002117661999363918, "status": "ok", "wall": 0.63, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0005830320005770773, "rss_mb": 49.8125, "second": 0.0005815459990117233, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0027730879992304835, "rss_mb": 206.2578125, "second": 0.0018672600017453078, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0005887910010642372, "rss_mb": 50.03515625, "second": 0.0005667160003213212, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0027692299991031177, "rss_mb": 206.41015625, "second": 0.002012037999520544, "status": "ok", "wall": 0.64, "pass": 4}
+{"tool": "sdim", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0008727380009077024, "rss_mb": 50.24609375, "second": 0.0008219660012400709, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0024662169998919126, "rss_mb": 206.14453125, "second": 0.0018432140022923704, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0008846370001265313, "rss_mb": 49.98046875, "second": 0.0007551009985036217, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.002586952999990899, "rss_mb": 206.2578125, "second": 0.0018882269978348631, "status": "ok", "wall": 0.66, "pass": 4}
+{"tool": "sdim", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.000889683000423247, "rss_mb": 50.2890625, "second": 0.0007205740002973471, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0027056690014433116, "rss_mb": 206.01171875, "second": 0.0018322719988645986, "status": "ok", "wall": 0.66, "pass": 4}
+{"tool": "sdim", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0010487370018381625, "rss_mb": 50.1171875, "second": 0.0008733930008020252, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0026437820015416946, "rss_mb": 206.03515625, "second": 0.001813152000977425, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.0008598300009907689, "rss_mb": 50.19921875, "second": 0.0007510479990742169, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.002479236998624401, "rss_mb": 206.01171875, "second": 0.0018785219981509726, "status": "ok", "wall": 0.64, "pass": 4}
+{"tool": "sdim", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0008855150008457713, "rss_mb": 50.31640625, "second": 0.0008154210008797236, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.002618834001623327, "rss_mb": 206.140625, "second": 0.0017157389993371908, "status": "ok", "wall": 0.66, "pass": 4}
+{"tool": "sdim", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.0026580490011838265, "rss_mb": 51.5078125, "second": 0.0026501550019020215, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.007848178000131156, "rss_mb": 209.64453125, "second": 0.005205030996876303, "status": "ok", "wall": 0.68, "pass": 4}
+{"tool": "sdim", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.00263690399879124, "rss_mb": 51.68359375, "second": 0.002816690001054667, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.007548257999587804, "rss_mb": 209.609375, "second": 0.005453967001812998, "status": "ok", "wall": 0.69, "pass": 4}
+{"tool": "sdim", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0026148760007345118, "rss_mb": 51.56640625, "second": 0.0027197780000278726, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.007440374996804167, "rss_mb": 209.9296875, "second": 0.005646585999784293, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.0026778850005939603, "rss_mb": 51.41796875, "second": 0.002538801996706752, "status": "ok", "wall": 0.16, "pass": 4}
+{"tool": "qq", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.007157693002227461, "rss_mb": 209.578125, "second": 0.0052707089998875745, "status": "ok", "wall": 0.67, "pass": 4}
+{"tool": "sdim", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.0026146729978790972, "rss_mb": 51.66015625, "second": 0.002684044997295132, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.008034307000343688, "rss_mb": 209.82421875, "second": 0.005155336002644617, "status": "ok", "wall": 0.69, "pass": 4}
+{"tool": "sdim", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.002666450000106124, "rss_mb": 51.8203125, "second": 0.0026134300023841206, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.007035482998617226, "rss_mb": 209.6171875, "second": 0.0053045280001242645, "status": "ok", "wall": 0.66, "pass": 4}
+{"tool": "sdim", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.011382687000150327, "rss_mb": 58.4453125, "second": 0.011818072998721618, "status": "ok", "wall": 0.17, "pass": 4}
+{"tool": "qq", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.03420677699978114, "rss_mb": 224.1484375, "second": 0.03156403799948748, "status": "ok", "wall": 0.81, "pass": 4}
+{"tool": "sdim", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.011455502000899287, "rss_mb": 58.5, "second": 0.011557802001334494, "status": "ok", "wall": 0.17, "pass": 4}
+{"tool": "qq", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.03431612400163431, "rss_mb": 223.98828125, "second": 0.032361705001676455, "status": "ok", "wall": 0.82, "pass": 4}
+{"tool": "sdim", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.012084235000656918, "rss_mb": 58.32421875, "second": 0.012249732000782387, "status": "ok", "wall": 0.18, "pass": 4}
+{"tool": "qq", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.03831461899972055, "rss_mb": 223.64453125, "second": 0.03247855899826391, "status": "ok", "wall": 0.85, "pass": 4}
+{"tool": "sdim", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.012007921999611426, "rss_mb": 58.421875, "second": 0.012127510002756026, "status": "ok", "wall": 0.18, "pass": 4}
+{"tool": "qq", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.03466313100216212, "rss_mb": 224.12109375, "second": 0.032825245998537866, "status": "ok", "wall": 0.84, "pass": 4}
+{"tool": "sdim", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.011489800999697763, "rss_mb": 58.140625, "second": 0.011922074998437893, "status": "ok", "wall": 0.18, "pass": 4}
+{"tool": "qq", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.03720192499895347, "rss_mb": 227.06640625, "second": 0.03359444599846029, "status": "ok", "wall": 0.82, "pass": 4}
+{"tool": "sdim", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.011443744999269256, "rss_mb": 58.5546875, "second": 0.011893362003320362, "status": "ok", "wall": 0.18, "pass": 4}
+{"tool": "qq", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.034057298998959595, "rss_mb": 224.0234375, "second": 0.03149252099683508, "status": "ok", "wall": 0.84, "pass": 4}
+{"tool": "sdim", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.08267755800261511, "rss_mb": 110.8203125, "second": 0.09064860099897487, "status": "ok", "wall": 0.39, "pass": 4}
+{"tool": "qq", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.40204256899960455, "rss_mb": 339.23046875, "second": 0.3897474379991763, "status": "ok", "wall": 2.09, "pass": 4}
+{"tool": "sdim", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.08073361000060686, "rss_mb": 110.53515625, "second": 0.09086376300183474, "status": "ok", "wall": 0.39, "pass": 4}
+{"tool": "qq", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.42151869400186115, "rss_mb": 339.26171875, "second": 0.4587112449989945, "status": "ok", "wall": 2.19, "pass": 4}
+{"tool": "sdim", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.00041504500040900894, "rss_mb": 49.76953125, "second": 0.0003803139989031479, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.00184094699943671, "rss_mb": 205.48828125, "second": 0.0011305379994155373, "status": "ok", "wall": 0.66, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.0012460760008252691, "rss_mb": 50.17578125, "second": 0.0011742690003302414, "status": "ok", "wall": 0.16, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.003772830998059362, "rss_mb": 207.4140625, "second": 0.0027209580002818257, "status": "ok", "wall": 0.67, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0012062319983670022, "rss_mb": 50.171875, "second": 0.0010769200016511604, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0036873690005450044, "rss_mb": 207.375, "second": 0.0027152080001542345, "status": "ok", "wall": 0.67, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.0011951570013479795, "rss_mb": 50.546875, "second": 0.0011618610005825758, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.0038450459978776053, "rss_mb": 207.5390625, "second": 0.002712446999794338, "status": "ok", "wall": 0.67, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0012828180006181356, "rss_mb": 50.5703125, "second": 0.0011770900018746033, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0035252099987701513, "rss_mb": 207.30078125, "second": 0.0026268239998898935, "status": "ok", "wall": 0.66, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0012049239994667005, "rss_mb": 50.26171875, "second": 0.0012061489978805184, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0036496259999694303, "rss_mb": 207.34765625, "second": 0.002693808997719316, "status": "ok", "wall": 0.65, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.0012170230002084281, "rss_mb": 50.5, "second": 0.0010354869991715532, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.003768454000237398, "rss_mb": 207.25390625, "second": 0.0027079930005129427, "status": "ok", "wall": 0.67, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0014017979992786422, "rss_mb": 50.19921875, "second": 0.001524169998447178, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0035844459998770617, "rss_mb": 207.234375, "second": 0.0026031830020656344, "status": "ok", "wall": 0.66, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.001205860997288255, "rss_mb": 50.20703125, "second": 0.0010279969974362757, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.0036531369987642393, "rss_mb": 207.21484375, "second": 0.0025492389977443963, "status": "ok", "wall": 0.64, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.0012393809993227478, "rss_mb": 50.4453125, "second": 0.0010322230009478517, "status": "ok", "wall": 0.14, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.0036483600015344564, "rss_mb": 207.18359375, "second": 0.0026990750011464115, "status": "ok", "wall": 0.69, "pass": 4}
+{"tool": "sdim", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0012834610024583526, "rss_mb": 50.43359375, "second": 0.0010894210026890505, "status": "ok", "wall": 0.15, "pass": 4}
+{"tool": "qq", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.003736500999366399, "rss_mb": 207.24609375, "second": 0.0026940479983750265, "status": "ok", "wall": 0.66, "pass": 4}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.12778350000007777, "rss_mb": 219.2109375, "second": 0.003888945000653621, "status": "ok", "wall": 0.72, "pass": 5}
+{"tool": "sdim", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.006350476000079652, "rss_mb": 49.8359375, "second": 0.005586169998423429, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one_sample", "first": 0.12952719399982016, "rss_mb": 219.35546875, "second": 0.003310364998469595, "status": "ok", "wall": 0.7, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.12625248200129136, "rss_mb": 219.1796875, "second": 0.0031734859985590447, "status": "ok", "wall": 0.7, "pass": 5}
+{"tool": "sdim", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.006624982997891493, "rss_mb": 49.5859375, "second": 0.006276351999986218, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one_sample", "first": 0.127938441997685, "rss_mb": 219.00390625, "second": 0.003035633002582472, "status": "ok", "wall": 0.71, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.12823446699985652, "rss_mb": 219.2890625, "second": 0.0030696989997522905, "status": "ok", "wall": 0.7, "pass": 5}
+{"tool": "sdim", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.006353895998472581, "rss_mb": 49.7421875, "second": 0.0056444880028720945, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one_sample", "first": 0.12662947599892505, "rss_mb": 219.234375, "second": 0.003355308999744011, "status": "ok", "wall": 0.7, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.12598840400096378, "rss_mb": 219.59765625, "second": 0.003124861999822315, "status": "ok", "wall": 0.68, "pass": 5}
+{"tool": "sdim", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.005908140999963507, "rss_mb": 49.51171875, "second": 0.005262222999590449, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one_sample", "first": 0.12878066999837756, "rss_mb": 219.47265625, "second": 0.0033693570003379136, "status": "ok", "wall": 0.7, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.12898267100172234, "rss_mb": 219.49609375, "second": 0.003139232998364605, "status": "ok", "wall": 0.7, "pass": 5}
+{"tool": "sdim", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.006582226000318769, "rss_mb": 49.6171875, "second": 0.006222414001967991, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one_sample", "first": 0.13298555899746134, "rss_mb": 219.38671875, "second": 0.003424716000154149, "status": "ok", "wall": 0.73, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.12928538000051049, "rss_mb": 219.44921875, "second": 0.0031622099995729513, "status": "ok", "wall": 0.75, "pass": 5}
+{"tool": "sdim", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.006509078997623874, "rss_mb": 49.78125, "second": 0.005664157000865089, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one_sample", "first": 0.12970291900273878, "rss_mb": 219.44921875, "second": 0.003194590000930475, "status": "ok", "wall": 0.71, "pass": 5}
+{"tool": "qq", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.006090552997193299, "rss_mb": 208.1875, "second": 0.0035374469989619683, "status": "ok", "wall": 0.66, "pass": 5}
+{"tool": "sdim", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.0012499399999796879, "rss_mb": 50.66796875, "second": 0.0011972219981544185, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.006255352996959118, "rss_mb": 208.3671875, "second": 0.0035741259998758323, "status": "ok", "wall": 0.64, "pass": 5}
+{"tool": "sdim", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.0011441480019129813, "rss_mb": 50.625, "second": 0.0013984130018798169, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.006365723002090817, "rss_mb": 208.25390625, "second": 0.0035938310029450804, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.0012643039990507532, "rss_mb": 50.64453125, "second": 0.0010962439991999418, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.006054040000890382, "rss_mb": 208.22265625, "second": 0.0034837090024666395, "status": "ok", "wall": 0.63, "pass": 5}
+{"tool": "sdim", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.0011399499999242835, "rss_mb": 50.78125, "second": 0.0011447010001575109, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.005871830999240046, "rss_mb": 208.12890625, "second": 0.0033309369973721914, "status": "ok", "wall": 0.63, "pass": 5}
+{"tool": "sdim", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.0012741069986077491, "rss_mb": 50.671875, "second": 0.0011570970018510707, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.006302402998699108, "rss_mb": 208.04296875, "second": 0.003644521999376593, "status": "ok", "wall": 0.64, "pass": 5}
+{"tool": "sdim", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.0011349440028425306, "rss_mb": 50.8203125, "second": 0.0011489530006656423, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.012636548999580555, "rss_mb": 215.23828125, "second": 0.05167098800302483, "status": "ok", "wall": 0.69, "pass": 5}
+{"tool": "sdim", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.0032783150018076412, "rss_mb": 52.9921875, "second": 0.0033042029972421005, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.012264174001757056, "rss_mb": 213.80078125, "second": 0.0554204860018217, "status": "ok", "wall": 0.71, "pass": 5}
+{"tool": "sdim", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.0031425259985553566, "rss_mb": 52.9765625, "second": 0.0034168790007242933, "status": "ok", "wall": 0.16, "pass": 5}
+{"tool": "qq", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.01265860399871599, "rss_mb": 215.17578125, "second": 0.05620909799836227, "status": "ok", "wall": 0.69, "pass": 5}
+{"tool": "sdim", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.0031854179978836328, "rss_mb": 52.921875, "second": 0.0031609460020263214, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.01381964200118091, "rss_mb": 215.11328125, "second": 0.054579791001742706, "status": "ok", "wall": 0.71, "pass": 5}
+{"tool": "sdim", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.0031066060000739526, "rss_mb": 52.90625, "second": 0.0031945729970175307, "status": "ok", "wall": 0.16, "pass": 5}
+{"tool": "qq", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.012966553000296699, "rss_mb": 215.015625, "second": 0.05232559800060699, "status": "ok", "wall": 0.7, "pass": 5}
+{"tool": "sdim", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.0030905969979357906, "rss_mb": 52.90234375, "second": 0.0031820270014577545, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.012640568002098007, "rss_mb": 214.93359375, "second": 0.05469644300319487, "status": "ok", "wall": 0.7, "pass": 5}
+{"tool": "sdim", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.003500049999274779, "rss_mb": 52.8828125, "second": 0.00461038400317193, "status": "ok", "wall": 0.17, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0026690779995988123, "rss_mb": 206.0859375, "second": 0.0018613339998410083, "status": "ok", "wall": 0.62, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0005804729989904445, "rss_mb": 50.140625, "second": 0.00048009199963416904, "status": "ok", "wall": 0.13, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0026926740029011853, "rss_mb": 206.15625, "second": 0.0018318059992452618, "status": "ok", "wall": 0.66, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0006419839992304333, "rss_mb": 49.8984375, "second": 0.000549104002857348, "status": "ok", "wall": 0.13, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.002737609000178054, "rss_mb": 206.34375, "second": 0.0018863910008803941, "status": "ok", "wall": 0.68, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.000580258001718903, "rss_mb": 49.9375, "second": 0.0005382180024753325, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0031141170002229046, "rss_mb": 205.9453125, "second": 0.00191793200065149, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0005729970034735743, "rss_mb": 49.90234375, "second": 0.0004850650002481416, "status": "ok", "wall": 0.13, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.002763997999863932, "rss_mb": 206.140625, "second": 0.0018666480027604848, "status": "ok", "wall": 0.64, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0005526499990082812, "rss_mb": 49.93359375, "second": 0.00046404699969571084, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.002760671999567421, "rss_mb": 206.08984375, "second": 0.002010585001698928, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0006222569973033387, "rss_mb": 49.94140625, "second": 0.0005123489972902462, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.00264171799790347, "rss_mb": 206.18359375, "second": 0.0019401090030441992, "status": "ok", "wall": 0.66, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0006432990012399387, "rss_mb": 49.98828125, "second": 0.0005971290011075325, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.002817758002493065, "rss_mb": 206.140625, "second": 0.0018358540000917856, "status": "ok", "wall": 0.64, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0006373540018103085, "rss_mb": 50.19140625, "second": 0.0005912489978072699, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.002709695996600203, "rss_mb": 206.078125, "second": 0.0018545980019553099, "status": "ok", "wall": 0.64, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0005534279989660718, "rss_mb": 49.76171875, "second": 0.0005765099995187484, "status": "ok", "wall": 0.13, "pass": 5}
+{"tool": "qq", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0035189539994462393, "rss_mb": 206.3828125, "second": 0.0020690490018751007, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0005857910000486299, "rss_mb": 49.92578125, "second": 0.0005781969994131941, "status": "ok", "wall": 0.13, "pass": 5}
+{"tool": "qq", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0025187569990521297, "rss_mb": 205.94921875, "second": 0.0017981420023716055, "status": "ok", "wall": 0.66, "pass": 5}
+{"tool": "sdim", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0009210789976350497, "rss_mb": 50.12109375, "second": 0.0007713730010436848, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.002503376999811735, "rss_mb": 206.27734375, "second": 0.0018045040014840197, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0008641250024084002, "rss_mb": 50.19921875, "second": 0.0008081699998001568, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0025852899998426437, "rss_mb": 206.2109375, "second": 0.0018049569989671, "status": "ok", "wall": 0.67, "pass": 5}
+{"tool": "sdim", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0009636800023145042, "rss_mb": 50.015625, "second": 0.0007989549994817935, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0025795079964154866, "rss_mb": 206.28515625, "second": 0.0017109450018324424, "status": "ok", "wall": 0.67, "pass": 5}
+{"tool": "sdim", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0008047049996093847, "rss_mb": 50.1953125, "second": 0.0007545209991803858, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.002528842000174336, "rss_mb": 206.359375, "second": 0.001789744997950038, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.000930287002120167, "rss_mb": 50.3984375, "second": 0.000888889997440856, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0024992489998112433, "rss_mb": 206.15234375, "second": 0.0019106569998257328, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0009873479975794908, "rss_mb": 50.1953125, "second": 0.0008044829992286395, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.007547314999101218, "rss_mb": 209.94140625, "second": 0.005372379997425014, "status": "ok", "wall": 0.67, "pass": 5}
+{"tool": "sdim", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.0025409249974472914, "rss_mb": 51.5078125, "second": 0.002447849001327995, "status": "ok", "wall": 0.16, "pass": 5}
+{"tool": "qq", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.007140649999200832, "rss_mb": 209.59375, "second": 0.005092570001579588, "status": "ok", "wall": 0.67, "pass": 5}
+{"tool": "sdim", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.0025440009994781576, "rss_mb": 51.80078125, "second": 0.0025638340011937544, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.00720458500290988, "rss_mb": 209.64453125, "second": 0.005186413000046741, "status": "ok", "wall": 0.67, "pass": 5}
+{"tool": "sdim", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0027399589998822194, "rss_mb": 51.7265625, "second": 0.002722936998907244, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.0073450859999866225, "rss_mb": 209.66796875, "second": 0.0053112380010134075, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.002579895000963006, "rss_mb": 51.59765625, "second": 0.002543954000429949, "status": "ok", "wall": 0.15, "pass": 5}
+{"tool": "qq", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.0070487819975824095, "rss_mb": 209.64453125, "second": 0.005080855000414886, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.0026155379964620806, "rss_mb": 51.54296875, "second": 0.002430354998068651, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.0069685219968960155, "rss_mb": 209.8046875, "second": 0.005042067001340911, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.0025512979991617613, "rss_mb": 51.671875, "second": 0.002438715000607772, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.033986045000347076, "rss_mb": 223.69140625, "second": 0.03073953900093329, "status": "ok", "wall": 0.79, "pass": 5}
+{"tool": "sdim", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.011755439001717605, "rss_mb": 58.35546875, "second": 0.011949702999118017, "status": "ok", "wall": 0.17, "pass": 5}
+{"tool": "qq", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.03472439200049848, "rss_mb": 224.171875, "second": 0.03199613000106183, "status": "ok", "wall": 0.8, "pass": 5}
+{"tool": "sdim", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.01099265000084415, "rss_mb": 58.3828125, "second": 0.011727979999704985, "status": "ok", "wall": 0.17, "pass": 5}
+{"tool": "qq", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.03411468199919909, "rss_mb": 223.9140625, "second": 0.031496753999817884, "status": "ok", "wall": 0.81, "pass": 5}
+{"tool": "sdim", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.010959327999444213, "rss_mb": 58.22265625, "second": 0.011959281997405924, "status": "ok", "wall": 0.18, "pass": 5}
+{"tool": "qq", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.033729071998095606, "rss_mb": 224.859375, "second": 0.030941211996832862, "status": "ok", "wall": 0.82, "pass": 5}
+{"tool": "sdim", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.011500412998429965, "rss_mb": 58.5078125, "second": 0.012352198002190562, "status": "ok", "wall": 0.17, "pass": 5}
+{"tool": "qq", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.04030323099868838, "rss_mb": 223.96484375, "second": 0.0335012879986607, "status": "ok", "wall": 0.85, "pass": 5}
+{"tool": "sdim", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.011104098997748224, "rss_mb": 58.37109375, "second": 0.011027483000361826, "status": "ok", "wall": 0.17, "pass": 5}
+{"tool": "qq", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.03415561799920397, "rss_mb": 223.94921875, "second": 0.031521565000730334, "status": "ok", "wall": 0.83, "pass": 5}
+{"tool": "sdim", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.011408434002078138, "rss_mb": 58.36328125, "second": 0.01289326700134552, "status": "ok", "wall": 0.18, "pass": 5}
+{"tool": "qq", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.3870450560025347, "rss_mb": 339.0078125, "second": 0.36955990199930966, "status": "ok", "wall": 2.02, "pass": 5}
+{"tool": "sdim", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.09058687899960205, "rss_mb": 110.80859375, "second": 0.08938086299895076, "status": "ok", "wall": 0.39, "pass": 5}
+{"tool": "qq", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.39117159899979015, "rss_mb": 338.984375, "second": 0.38269167599719367, "status": "ok", "wall": 2.04, "pass": 5}
+{"tool": "sdim", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.0800057710002875, "rss_mb": 110.71875, "second": 0.08858070300266263, "status": "ok", "wall": 0.38, "pass": 5}
+{"tool": "qq", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.0016388379990530666, "rss_mb": 205.453125, "second": 0.0011599559984460939, "status": "ok", "wall": 0.64, "pass": 5}
+{"tool": "sdim", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.00037508999957935885, "rss_mb": 49.7421875, "second": 0.00043182799709029496, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.003613762000895804, "rss_mb": 207.2890625, "second": 0.002605524001410231, "status": "ok", "wall": 0.64, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.0012577240013342816, "rss_mb": 50.5078125, "second": 0.0011458599983598106, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.00358409199907328, "rss_mb": 207.41796875, "second": 0.0025101089995587245, "status": "ok", "wall": 0.66, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0011959340008615982, "rss_mb": 50.359375, "second": 0.0011463970004115254, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.0035552229965105653, "rss_mb": 207.45703125, "second": 0.002830695997545263, "status": "ok", "wall": 0.67, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.001289856998482719, "rss_mb": 50.33203125, "second": 0.0012163620012870524, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0037581370015686844, "rss_mb": 207.2890625, "second": 0.0028151869992143475, "status": "ok", "wall": 0.63, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0011974710032518487, "rss_mb": 50.13671875, "second": 0.0010879789988393895, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.003764521999983117, "rss_mb": 207.37109375, "second": 0.0026591979985823855, "status": "ok", "wall": 0.63, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0011090260013588704, "rss_mb": 50.40625, "second": 0.0011062949997722171, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.0035780870020971633, "rss_mb": 207.39453125, "second": 0.0026624329984770156, "status": "ok", "wall": 0.63, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.0011223660003452096, "rss_mb": 50.46875, "second": 0.0009800509978958871, "status": "ok", "wall": 0.13, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.00369200899876887, "rss_mb": 207.25, "second": 0.002643081999849528, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.001154830002633389, "rss_mb": 50.390625, "second": 0.0011494310019770637, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.0036100360011914745, "rss_mb": 207.3671875, "second": 0.0028848809997725766, "status": "ok", "wall": 0.65, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.001220114001625916, "rss_mb": 50.359375, "second": 0.0011250269999436568, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.003691967998747714, "rss_mb": 207.2265625, "second": 0.002628129001095658, "status": "ok", "wall": 0.64, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.0012491099987528287, "rss_mb": 50.640625, "second": 0.001202155999635579, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "qq", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0037696110011893325, "rss_mb": 207.43359375, "second": 0.002746004000073299, "status": "ok", "wall": 0.66, "pass": 5}
+{"tool": "sdim", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0012016290020255838, "rss_mb": 50.5, "second": 0.0010036610001407098, "status": "ok", "wall": 0.14, "pass": 5}
+{"tool": "sdim", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.006315642000117805, "rss_mb": 49.80859375, "second": 0.005373478001274634, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.1394557320018066, "rss_mb": 219.2109375, "second": 0.003280152999650454, "status": "ok", "wall": 0.74, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one_sample", "first": 0.13573966400144855, "rss_mb": 219.078125, "second": 0.0031665089991292916, "status": "ok", "wall": 0.74, "pass": 6}
+{"tool": "sdim", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.006585745999473147, "rss_mb": 49.61328125, "second": 0.00588529300148366, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.12944698299907031, "rss_mb": 219.0859375, "second": 0.0031065309995028656, "status": "ok", "wall": 0.72, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one_sample", "first": 0.12900003799950355, "rss_mb": 219.109375, "second": 0.003267494001192972, "status": "ok", "wall": 0.73, "pass": 6}
+{"tool": "sdim", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.007102801999280928, "rss_mb": 49.80078125, "second": 0.00622995199955767, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.14003266299914685, "rss_mb": 219.21484375, "second": 0.003518310000799829, "status": "ok", "wall": 0.8, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one_sample", "first": 0.16030773700185819, "rss_mb": 219.34375, "second": 0.0034474160020181444, "status": "ok", "wall": 0.78, "pass": 6}
+{"tool": "sdim", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.006155704999400768, "rss_mb": 49.8046875, "second": 0.005214512999373255, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.12844065600074828, "rss_mb": 219.46484375, "second": 0.0034069600005750544, "status": "ok", "wall": 0.73, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one_sample", "first": 0.12966776599932928, "rss_mb": 219.3671875, "second": 0.0033798830008890945, "status": "ok", "wall": 0.74, "pass": 6}
+{"tool": "sdim", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.006364668999594869, "rss_mb": 49.51953125, "second": 0.005821630002174061, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.13499251600296702, "rss_mb": 219.46484375, "second": 0.003450790998613229, "status": "ok", "wall": 0.75, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one_sample", "first": 0.13052094900194788, "rss_mb": 219.34375, "second": 0.0032657510018907487, "status": "ok", "wall": 0.73, "pass": 6}
+{"tool": "sdim", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.006860315002995776, "rss_mb": 49.5546875, "second": 0.005953186999249738, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.13350511000317056, "rss_mb": 219.40234375, "second": 0.0033257410032092594, "status": "ok", "wall": 0.73, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one_sample", "first": 0.1350081450000289, "rss_mb": 219.46875, "second": 0.003454865000094287, "status": "ok", "wall": 0.73, "pass": 6}
+{"tool": "sdim", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.0011376660004316363, "rss_mb": 50.88671875, "second": 0.001214736999827437, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.005857506002939772, "rss_mb": 208.34375, "second": 0.003426958002819447, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.001323869000771083, "rss_mb": 50.83203125, "second": 0.001135878002969548, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.006354156997986138, "rss_mb": 208.26953125, "second": 0.0036979729993618093, "status": "ok", "wall": 0.65, "pass": 6}
+{"tool": "sdim", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.0012071400014974643, "rss_mb": 50.84765625, "second": 0.0011150939972139895, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.006791910000174539, "rss_mb": 207.98828125, "second": 0.003637282999989111, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.0012324939998507034, "rss_mb": 50.78515625, "second": 0.0010140520025743172, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.0061935630001244135, "rss_mb": 208.04296875, "second": 0.003641755996795837, "status": "ok", "wall": 0.65, "pass": 6}
+{"tool": "sdim", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.0012984780005353969, "rss_mb": 50.765625, "second": 0.0011324379993311595, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.0063007060016389005, "rss_mb": 208.14453125, "second": 0.003511638999043498, "status": "ok", "wall": 0.65, "pass": 6}
+{"tool": "sdim", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.0012081180029781535, "rss_mb": 50.8125, "second": 0.0011299949983367696, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.005979178000416141, "rss_mb": 208.2421875, "second": 0.003496580000501126, "status": "ok", "wall": 0.63, "pass": 6}
+{"tool": "sdim", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.0030043769984331448, "rss_mb": 52.8203125, "second": 0.0030992920001153834, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.01259083300101338, "rss_mb": 213.875, "second": 0.04873831599979894, "status": "ok", "wall": 0.69, "pass": 6}
+{"tool": "sdim", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.0030186730000423267, "rss_mb": 52.98046875, "second": 0.0033727600020938553, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.012724050000542775, "rss_mb": 214.96484375, "second": 0.05212939299963182, "status": "ok", "wall": 0.69, "pass": 6}
+{"tool": "sdim", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.0031098569997993764, "rss_mb": 52.87109375, "second": 0.003101597998465877, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.013043744998867624, "rss_mb": 215.0390625, "second": 0.05480405900016194, "status": "ok", "wall": 0.71, "pass": 6}
+{"tool": "sdim", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.0032555840007262304, "rss_mb": 52.90234375, "second": 0.003007340001204284, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.012691576997895027, "rss_mb": 215.25390625, "second": 0.05502404300204944, "status": "ok", "wall": 0.69, "pass": 6}
+{"tool": "sdim", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.0031099200023163576, "rss_mb": 52.92578125, "second": 0.0032162489987968, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.012856110999564407, "rss_mb": 214.984375, "second": 0.05821058699802961, "status": "ok", "wall": 0.73, "pass": 6}
+{"tool": "sdim", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.003116197996860137, "rss_mb": 52.96484375, "second": 0.0031496640003751963, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.013087314000586048, "rss_mb": 215.12890625, "second": 0.055029299001034815, "status": "ok", "wall": 0.71, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0007750270015094429, "rss_mb": 49.8828125, "second": 0.0005615730005956721, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0027531129999260884, "rss_mb": 206.09765625, "second": 0.0018564460006018635, "status": "ok", "wall": 0.62, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.000574507997953333, "rss_mb": 49.87890625, "second": 0.0005073110005469061, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0025753920017450582, "rss_mb": 206.046875, "second": 0.0018559029995230958, "status": "ok", "wall": 0.62, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.000591013998928247, "rss_mb": 49.94140625, "second": 0.0005608100000245031, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.0027334709993738215, "rss_mb": 206.28515625, "second": 0.001994235000893241, "status": "ok", "wall": 0.62, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0005920529983995948, "rss_mb": 50.04296875, "second": 0.0005350470019038767, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0028646749997278675, "rss_mb": 206.28515625, "second": 0.0018975970015162602, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0006149439977889415, "rss_mb": 49.90234375, "second": 0.0005199200022616424, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.003570443001081003, "rss_mb": 205.9921875, "second": 0.0020747759990626946, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0006023989990353584, "rss_mb": 49.921875, "second": 0.0006126640000729822, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0026101149996975437, "rss_mb": 205.9921875, "second": 0.0018413450015941635, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0006413180017261766, "rss_mb": 50.0703125, "second": 0.0005133759987074882, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0025797630005399697, "rss_mb": 205.87890625, "second": 0.0018238410011690576, "status": "ok", "wall": 0.65, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0005614170004264452, "rss_mb": 50.1328125, "second": 0.000492603998281993, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0025953779986593872, "rss_mb": 206.13671875, "second": 0.0017763670002750587, "status": "ok", "wall": 0.62, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.00056882399803726, "rss_mb": 49.78515625, "second": 0.00045029200191493146, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0027175570030522067, "rss_mb": 206.3515625, "second": 0.00189722899813205, "status": "ok", "wall": 0.66, "pass": 6}
+{"tool": "sdim", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0005958760011708364, "rss_mb": 49.77734375, "second": 0.0005654199994751252, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0027526820013008546, "rss_mb": 206.32421875, "second": 0.0019275270024081692, "status": "ok", "wall": 0.68, "pass": 6}
+{"tool": "sdim", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0008502819982822984, "rss_mb": 50.19921875, "second": 0.0007262489998538513, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0023925979985506274, "rss_mb": 206.10546875, "second": 0.001965938998182537, "status": "ok", "wall": 0.66, "pass": 6}
+{"tool": "sdim", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0008680360006110277, "rss_mb": 50.3125, "second": 0.0007228009999380447, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.002492089999577729, "rss_mb": 206.25, "second": 0.0018768410009215586, "status": "ok", "wall": 0.66, "pass": 6}
+{"tool": "sdim", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0008865800009516533, "rss_mb": 50.16796875, "second": 0.0007409099998767488, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.002555772000050638, "rss_mb": 206.3046875, "second": 0.0017634190007811412, "status": "ok", "wall": 0.65, "pass": 6}
+{"tool": "sdim", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0008436169991909992, "rss_mb": 50.25390625, "second": 0.0007269580019055866, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0026062590004585218, "rss_mb": 206.2734375, "second": 0.0017031640018103644, "status": "ok", "wall": 0.66, "pass": 6}
+{"tool": "sdim", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.0008821500014164485, "rss_mb": 50.09765625, "second": 0.0007169300006353296, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.00248647500120569, "rss_mb": 206.0, "second": 0.0019238920031057205, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0008829860016703606, "rss_mb": 50.09765625, "second": 0.0008753719994274434, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.002493697000318207, "rss_mb": 206.1875, "second": 0.0018847040009859484, "status": "ok", "wall": 0.63, "pass": 6}
+{"tool": "sdim", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.002868589999707183, "rss_mb": 51.69921875, "second": 0.002674698996997904, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.007058112998493016, "rss_mb": 209.578125, "second": 0.005222422001679661, "status": "ok", "wall": 0.66, "pass": 6}
+{"tool": "sdim", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.0026355560003139544, "rss_mb": 51.76171875, "second": 0.0025587250020180363, "status": "ok", "wall": 0.15, "pass": 6}
+{"tool": "qq", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.00699326399990241, "rss_mb": 209.7421875, "second": 0.005239837999397423, "status": "ok", "wall": 0.66, "pass": 6}
+{"tool": "sdim", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0025423549996048678, "rss_mb": 51.72265625, "second": 0.0025717620010254905, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0072493400002713315, "rss_mb": 209.56640625, "second": 0.0053666479980165605, "status": "ok", "wall": 0.68, "pass": 6}
+{"tool": "sdim", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.002457398000842659, "rss_mb": 51.421875, "second": 0.002372431001276709, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.007048757001030026, "rss_mb": 209.6875, "second": 0.004990856999938842, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.0027303520000714343, "rss_mb": 51.484375, "second": 0.002712105997488834, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.00697239399960381, "rss_mb": 209.50390625, "second": 0.004984012000932125, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.002586729002359789, "rss_mb": 51.74609375, "second": 0.0025899109969031997, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.007831697999790777, "rss_mb": 209.80859375, "second": 0.0054677580010320526, "status": "ok", "wall": 0.67, "pass": 6}
+{"tool": "sdim", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.011033222999685677, "rss_mb": 58.40234375, "second": 0.011276768000243464, "status": "ok", "wall": 0.17, "pass": 6}
+{"tool": "qq", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.03397438699903432, "rss_mb": 223.8046875, "second": 0.031474029001401505, "status": "ok", "wall": 0.81, "pass": 6}
+{"tool": "sdim", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.010786284998175688, "rss_mb": 58.39453125, "second": 0.011229374998947605, "status": "ok", "wall": 0.17, "pass": 6}
+{"tool": "qq", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.033635907999268966, "rss_mb": 224.0234375, "second": 0.031283751999581, "status": "ok", "wall": 0.79, "pass": 6}
+{"tool": "sdim", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.010654377001628745, "rss_mb": 58.37890625, "second": 0.011698785001499346, "status": "ok", "wall": 0.17, "pass": 6}
+{"tool": "qq", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.035008371000003535, "rss_mb": 223.94921875, "second": 0.033900467002240475, "status": "ok", "wall": 0.8, "pass": 6}
+{"tool": "sdim", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.010884629999054596, "rss_mb": 58.390625, "second": 0.011488805001135916, "status": "ok", "wall": 0.17, "pass": 6}
+{"tool": "qq", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.033169236998219276, "rss_mb": 223.6796875, "second": 0.03135170000314247, "status": "ok", "wall": 0.79, "pass": 6}
+{"tool": "sdim", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.01131974600139074, "rss_mb": 58.48828125, "second": 0.011433738996856846, "status": "ok", "wall": 0.17, "pass": 6}
+{"tool": "qq", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.032046904998424, "rss_mb": 224.01171875, "second": 0.029474748000211548, "status": "ok", "wall": 0.77, "pass": 6}
+{"tool": "sdim", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.011261912000918528, "rss_mb": 58.28125, "second": 0.011309620000247378, "status": "ok", "wall": 0.17, "pass": 6}
+{"tool": "qq", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.033807463998527965, "rss_mb": 223.9609375, "second": 0.03048046199910459, "status": "ok", "wall": 0.77, "pass": 6}
+{"tool": "sdim", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.07915256299747853, "rss_mb": 110.68359375, "second": 0.08569725999768707, "status": "ok", "wall": 0.38, "pass": 6}
+{"tool": "qq", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.40520176899735816, "rss_mb": 339.0859375, "second": 0.3841749189996335, "status": "ok", "wall": 2.06, "pass": 6}
+{"tool": "sdim", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.07606139100244036, "rss_mb": 110.6796875, "second": 0.08618105400091736, "status": "ok", "wall": 0.37, "pass": 6}
+{"tool": "qq", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.38566858999911346, "rss_mb": 339.2265625, "second": 0.3777310879995639, "status": "ok", "wall": 2.02, "pass": 6}
+{"tool": "sdim", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.0004293550009606406, "rss_mb": 49.77734375, "second": 0.0002895950019592419, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.001704750000499189, "rss_mb": 205.640625, "second": 0.0011484259994176682, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.0011808830022346228, "rss_mb": 50.546875, "second": 0.0010718530029407702, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.003653829000541009, "rss_mb": 207.07421875, "second": 0.0026301630023226608, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0012482759993872605, "rss_mb": 50.34765625, "second": 0.0010663050015864428, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.003515299998980481, "rss_mb": 207.296875, "second": 0.002572659999714233, "status": "ok", "wall": 0.65, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.0011936930022784509, "rss_mb": 50.37109375, "second": 0.0010296639993612189, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.0036025379995408002, "rss_mb": 207.234375, "second": 0.002586185000836849, "status": "ok", "wall": 0.65, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.001181826002721209, "rss_mb": 50.6328125, "second": 0.0011593580020416994, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0034433649998391047, "rss_mb": 207.328125, "second": 0.0026591070018184837, "status": "ok", "wall": 0.63, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0011428130019339733, "rss_mb": 50.25, "second": 0.0009444440001971088, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0033238479991268832, "rss_mb": 207.21875, "second": 0.002607477999845287, "status": "ok", "wall": 0.63, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.001156627000455046, "rss_mb": 50.3125, "second": 0.0010107729976880364, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.003662138002255233, "rss_mb": 207.1328125, "second": 0.002630078997754026, "status": "ok", "wall": 0.63, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0011376299989933614, "rss_mb": 50.3125, "second": 0.0009619580014259554, "status": "ok", "wall": 0.13, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0034842850000131875, "rss_mb": 207.2109375, "second": 0.002750874999037478, "status": "ok", "wall": 0.62, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.001298205999773927, "rss_mb": 50.43359375, "second": 0.001099438999517588, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.003547898002580041, "rss_mb": 207.18359375, "second": 0.0025959280028473586, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.001174328997876728, "rss_mb": 50.49609375, "second": 0.0011320459998387378, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.0035274939982627984, "rss_mb": 207.15234375, "second": 0.0027123920008307323, "status": "ok", "wall": 0.64, "pass": 6}
+{"tool": "sdim", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.00118697899961262, "rss_mb": 50.59375, "second": 0.0010128930007340387, "status": "ok", "wall": 0.14, "pass": 6}
+{"tool": "qq", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.003542573998856824, "rss_mb": 207.09765625, "second": 0.0025477739982306957, "status": "ok", "wall": 0.63, "pass": 6}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.12461598500158289, "rss_mb": 219.1171875, "second": 0.0032814330006658565, "status": "ok", "wall": 0.69, "pass": 7}
+{"tool": "sdim", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.006059775998437544, "rss_mb": 49.75, "second": 0.005551734000619035, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one_sample", "first": 0.12689413100088132, "rss_mb": 219.23046875, "second": 0.003132103996904334, "status": "ok", "wall": 0.68, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.12537356100074248, "rss_mb": 219.03515625, "second": 0.003081196999119129, "status": "ok", "wall": 0.68, "pass": 7}
+{"tool": "sdim", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.006416348001948791, "rss_mb": 49.59765625, "second": 0.0058532120019663125, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one_sample", "first": 0.12674753700048313, "rss_mb": 219.2421875, "second": 0.0031613680002919864, "status": "ok", "wall": 0.7, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.12762030799785862, "rss_mb": 219.265625, "second": 0.0030193019993021153, "status": "ok", "wall": 0.7, "pass": 7}
+{"tool": "sdim", "circuit": "rand-10", "q": 8, "step": "one", "first": 0.006144171999039827, "rss_mb": 49.6171875, "second": 0.005774758999905316, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 8, "step": "one_sample", "first": 0.1255189990006329, "rss_mb": 219.0703125, "second": 0.003110178000497399, "status": "ok", "wall": 0.68, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.12895848699918133, "rss_mb": 219.515625, "second": 0.0033251700006076135, "status": "ok", "wall": 0.7, "pass": 7}
+{"tool": "sdim", "circuit": "rand-10", "q": 9, "step": "one", "first": 0.00626765500055626, "rss_mb": 49.66796875, "second": 0.006235838998691179, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 9, "step": "one_sample", "first": 0.12838851700144005, "rss_mb": 219.515625, "second": 0.003107928001554683, "status": "ok", "wall": 0.7, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.12726979499711888, "rss_mb": 219.453125, "second": 0.00327195399950142, "status": "ok", "wall": 0.71, "pass": 7}
+{"tool": "sdim", "circuit": "rand-10", "q": 12, "step": "one", "first": 0.006378246001986554, "rss_mb": 49.7578125, "second": 0.005914567002037074, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 12, "step": "one_sample", "first": 0.12935757000013837, "rss_mb": 219.546875, "second": 0.0033100020009442233, "status": "ok", "wall": 0.72, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.12848034299895517, "rss_mb": 219.57421875, "second": 0.003430696000577882, "status": "ok", "wall": 0.71, "pass": 7}
+{"tool": "sdim", "circuit": "rand-10", "q": 36, "step": "one", "first": 0.006260384998313384, "rss_mb": 49.69140625, "second": 0.005773556000349345, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-10", "q": 36, "step": "one_sample", "first": 0.12996211200152175, "rss_mb": 219.59375, "second": 0.003567236002709251, "status": "ok", "wall": 0.72, "pass": 7}
+{"tool": "qq", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.008381522999115987, "rss_mb": 208.40625, "second": 0.0045193609985290095, "status": "ok", "wall": 0.72, "pass": 7}
+{"tool": "sdim", "circuit": "rand-100", "q": 3, "step": "read", "first": 0.0014844079996692017, "rss_mb": 50.78515625, "second": 0.0025803019998420496, "status": "ok", "wall": 0.18, "pass": 7}
+{"tool": "qq", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.006189403997268528, "rss_mb": 208.42578125, "second": 0.003392028000234859, "status": "ok", "wall": 0.65, "pass": 7}
+{"tool": "sdim", "circuit": "rand-100", "q": 4, "step": "read", "first": 0.0012640630011446774, "rss_mb": 50.5859375, "second": 0.0011478819978947286, "status": "ok", "wall": 0.16, "pass": 7}
+{"tool": "qq", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.006110332000389462, "rss_mb": 208.30078125, "second": 0.0035560529977374244, "status": "ok", "wall": 0.66, "pass": 7}
+{"tool": "sdim", "circuit": "rand-100", "q": 5, "step": "read", "first": 0.00117024599967408, "rss_mb": 50.7265625, "second": 0.0010641129993018694, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.006267904998821905, "rss_mb": 208.265625, "second": 0.0035670379984367173, "status": "ok", "wall": 0.65, "pass": 7}
+{"tool": "sdim", "circuit": "rand-100", "q": 6, "step": "read", "first": 0.001215921998664271, "rss_mb": 50.59375, "second": 0.0010656609993020538, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.0062577210010204, "rss_mb": 208.09765625, "second": 0.0035624049996840768, "status": "ok", "wall": 0.66, "pass": 7}
+{"tool": "sdim", "circuit": "rand-100", "q": 7, "step": "read", "first": 0.001201628998387605, "rss_mb": 50.859375, "second": 0.0011405530021875165, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.006069009003113024, "rss_mb": 208.265625, "second": 0.003702705002069706, "status": "ok", "wall": 0.64, "pass": 7}
+{"tool": "sdim", "circuit": "rand-100", "q": 9, "step": "read", "first": 0.0011838820028060582, "rss_mb": 50.8984375, "second": 0.0010202570010733325, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.01310620000003837, "rss_mb": 215.0, "second": 0.05706132100021932, "status": "ok", "wall": 0.74, "pass": 7}
+{"tool": "sdim", "circuit": "rand-300", "q": 3, "step": "read", "first": 0.0033040790003724396, "rss_mb": 52.8671875, "second": 0.0033360300003550947, "status": "ok", "wall": 0.16, "pass": 7}
+{"tool": "qq", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.013024890999076888, "rss_mb": 215.02734375, "second": 0.05632834399875719, "status": "ok", "wall": 0.7, "pass": 7}
+{"tool": "sdim", "circuit": "rand-300", "q": 4, "step": "read", "first": 0.0031720499973744154, "rss_mb": 52.85546875, "second": 0.003151625001919456, "status": "ok", "wall": 0.15, "pass": 7}
+{"tool": "qq", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.01255554000090342, "rss_mb": 214.984375, "second": 0.053904555999906734, "status": "ok", "wall": 0.71, "pass": 7}
+{"tool": "sdim", "circuit": "rand-300", "q": 5, "step": "read", "first": 0.002982854002766544, "rss_mb": 52.875, "second": 0.0030606239997723605, "status": "ok", "wall": 0.16, "pass": 7}
+{"tool": "qq", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.0125062999977672, "rss_mb": 213.9921875, "second": 0.05703101400285959, "status": "ok", "wall": 0.71, "pass": 7}
+{"tool": "sdim", "circuit": "rand-300", "q": 6, "step": "read", "first": 0.0031156859986367635, "rss_mb": 52.8359375, "second": 0.0031761940008436795, "status": "ok", "wall": 0.15, "pass": 7}
+{"tool": "qq", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.012640357999771368, "rss_mb": 215.1953125, "second": 0.056154447000153596, "status": "ok", "wall": 0.7, "pass": 7}
+{"tool": "sdim", "circuit": "rand-300", "q": 7, "step": "read", "first": 0.0030980359988461714, "rss_mb": 52.88671875, "second": 0.0031859570008236915, "status": "ok", "wall": 0.16, "pass": 7}
+{"tool": "qq", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.01257174800048233, "rss_mb": 215.30078125, "second": 0.0539507590001449, "status": "ok", "wall": 0.7, "pass": 7}
+{"tool": "sdim", "circuit": "rand-300", "q": 9, "step": "read", "first": 0.0030157059991324786, "rss_mb": 52.84375, "second": 0.0032561470034124795, "status": "ok", "wall": 0.15, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.002626486002554884, "rss_mb": 206.12109375, "second": 0.0018799719982780516, "status": "ok", "wall": 0.6, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 2, "step": "read", "first": 0.0006253930005186703, "rss_mb": 49.91015625, "second": 0.0004911169999104459, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.002582031000201823, "rss_mb": 206.09765625, "second": 0.0018199669975729194, "status": "ok", "wall": 0.61, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 3, "step": "read", "first": 0.0005396470005507581, "rss_mb": 50.03125, "second": 0.0005347410005924758, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.0024350329986191355, "rss_mb": 206.265625, "second": 0.0018379499997536186, "status": "ok", "wall": 0.61, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 4, "step": "read", "first": 0.000550591001228895, "rss_mb": 50.078125, "second": 0.0005582480007433333, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0026275419986632187, "rss_mb": 206.20703125, "second": 0.0018475529977877159, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 5, "step": "read", "first": 0.0006005809991620481, "rss_mb": 49.8828125, "second": 0.00048588699792162515, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.002683505001186859, "rss_mb": 206.203125, "second": 0.002006972998060519, "status": "ok", "wall": 0.61, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 6, "step": "read", "first": 0.0005879830023332033, "rss_mb": 49.94140625, "second": 0.0006035669975972269, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.00261032799971872, "rss_mb": 206.26953125, "second": 0.001965474999451544, "status": "ok", "wall": 0.62, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 7, "step": "read", "first": 0.0005902739976590965, "rss_mb": 49.8828125, "second": 0.0005042070006311405, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.002778023997962009, "rss_mb": 206.0, "second": 0.0019143009994877502, "status": "ok", "wall": 0.62, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 8, "step": "read", "first": 0.0006586470008187462, "rss_mb": 49.99609375, "second": 0.00059135000265087, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.0025596019986551255, "rss_mb": 206.25, "second": 0.001941993999935221, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 9, "step": "read", "first": 0.00070036900069681, "rss_mb": 49.75390625, "second": 0.0004999730008421466, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.002698633001273265, "rss_mb": 206.27734375, "second": 0.0018677010011742823, "status": "ok", "wall": 0.65, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 12, "step": "read", "first": 0.0005669249985658098, "rss_mb": 50.0, "second": 0.0004950900001858827, "status": "ok", "wall": 0.18, "pass": 7}
+{"tool": "qq", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.002673778999451315, "rss_mb": 206.11328125, "second": 0.0018496679986128584, "status": "ok", "wall": 0.62, "pass": 7}
+{"tool": "sdim", "circuit": "rand-40", "q": 36, "step": "read", "first": 0.0005887139996048063, "rss_mb": 49.94140625, "second": 0.0005686969998350833, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0025787079975998495, "rss_mb": 206.08984375, "second": 0.001710925000224961, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rep-11", "q": 3, "step": "read", "first": 0.0008235239984060172, "rss_mb": 50.33203125, "second": 0.0007611159999214578, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.002477032001479529, "rss_mb": 206.08984375, "second": 0.0017278429986617994, "status": "ok", "wall": 0.6, "pass": 7}
+{"tool": "sdim", "circuit": "rep-11", "q": 4, "step": "read", "first": 0.0008480880023853388, "rss_mb": 50.28515625, "second": 0.0007785950001562014, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.002407676998700481, "rss_mb": 206.39453125, "second": 0.0018015790010394994, "status": "ok", "wall": 0.64, "pass": 7}
+{"tool": "sdim", "circuit": "rep-11", "q": 5, "step": "read", "first": 0.0009172799982479773, "rss_mb": 50.00390625, "second": 0.0009200220010825433, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.0025377149977430236, "rss_mb": 206.17578125, "second": 0.0018982050023623742, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rep-11", "q": 6, "step": "read", "first": 0.000861881002492737, "rss_mb": 50.28125, "second": 0.0007863150021876208, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.002579754000180401, "rss_mb": 206.09765625, "second": 0.0018415699996694457, "status": "ok", "wall": 0.64, "pass": 7}
+{"tool": "sdim", "circuit": "rep-11", "q": 7, "step": "read", "first": 0.000888120001036441, "rss_mb": 50.0234375, "second": 0.0008523689975845627, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0024747960014792625, "rss_mb": 206.34765625, "second": 0.0019350039983692113, "status": "ok", "wall": 0.66, "pass": 7}
+{"tool": "sdim", "circuit": "rep-11", "q": 9, "step": "read", "first": 0.0008388850001210812, "rss_mb": 50.3828125, "second": 0.0008001950009202119, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.007154879996960517, "rss_mb": 209.62109375, "second": 0.0052464969994616695, "status": "ok", "wall": 0.68, "pass": 7}
+{"tool": "sdim", "circuit": "rep-21", "q": 3, "step": "read", "first": 0.0025415190029889345, "rss_mb": 51.3828125, "second": 0.002557144998718286, "status": "ok", "wall": 0.15, "pass": 7}
+{"tool": "qq", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.007069388000672916, "rss_mb": 209.89453125, "second": 0.005074921999039361, "status": "ok", "wall": 0.68, "pass": 7}
+{"tool": "sdim", "circuit": "rep-21", "q": 4, "step": "read", "first": 0.0026010090005001985, "rss_mb": 51.63671875, "second": 0.0025293590006185696, "status": "ok", "wall": 0.16, "pass": 7}
+{"tool": "qq", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0071985249996942, "rss_mb": 209.984375, "second": 0.0051529259981180076, "status": "ok", "wall": 0.66, "pass": 7}
+{"tool": "sdim", "circuit": "rep-21", "q": 5, "step": "read", "first": 0.0027532239982974716, "rss_mb": 51.63671875, "second": 0.002559954002208542, "status": "ok", "wall": 0.15, "pass": 7}
+{"tool": "qq", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.007198591996711912, "rss_mb": 209.90234375, "second": 0.005263830000330927, "status": "ok", "wall": 0.68, "pass": 7}
+{"tool": "sdim", "circuit": "rep-21", "q": 6, "step": "read", "first": 0.002643193998665083, "rss_mb": 51.5859375, "second": 0.002527630997064989, "status": "ok", "wall": 0.15, "pass": 7}
+{"tool": "qq", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.007093552998412633, "rss_mb": 209.55078125, "second": 0.0050520730001153424, "status": "ok", "wall": 0.65, "pass": 7}
+{"tool": "sdim", "circuit": "rep-21", "q": 7, "step": "read", "first": 0.0025807659985730425, "rss_mb": 51.5703125, "second": 0.002485373999661533, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.007108117999450769, "rss_mb": 209.7890625, "second": 0.00525995199859608, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rep-21", "q": 9, "step": "read", "first": 0.002920623002864886, "rss_mb": 51.796875, "second": 0.0030546819980372675, "status": "ok", "wall": 0.15, "pass": 7}
+{"tool": "qq", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.03486514500036719, "rss_mb": 223.65234375, "second": 0.03164587100036442, "status": "ok", "wall": 0.81, "pass": 7}
+{"tool": "sdim", "circuit": "rot-11", "q": 3, "step": "read", "first": 0.011472014000901254, "rss_mb": 58.48828125, "second": 0.011942236000322737, "status": "ok", "wall": 0.17, "pass": 7}
+{"tool": "qq", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.031733859999803826, "rss_mb": 223.97265625, "second": 0.03000588999930187, "status": "ok", "wall": 0.78, "pass": 7}
+{"tool": "sdim", "circuit": "rot-11", "q": 4, "step": "read", "first": 0.010893476999626728, "rss_mb": 58.44921875, "second": 0.011778222997236298, "status": "ok", "wall": 0.17, "pass": 7}
+{"tool": "qq", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.03325867400053539, "rss_mb": 223.80859375, "second": 0.0298165929998504, "status": "ok", "wall": 0.79, "pass": 7}
+{"tool": "sdim", "circuit": "rot-11", "q": 5, "step": "read", "first": 0.0117028519998712, "rss_mb": 58.33984375, "second": 0.012011652001092443, "status": "ok", "wall": 0.17, "pass": 7}
+{"tool": "qq", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.03305621699837502, "rss_mb": 224.0546875, "second": 0.03085978899980546, "status": "ok", "wall": 0.78, "pass": 7}
+{"tool": "sdim", "circuit": "rot-11", "q": 6, "step": "read", "first": 0.011106783000286669, "rss_mb": 58.53515625, "second": 0.011205072998563992, "status": "ok", "wall": 0.17, "pass": 7}
+{"tool": "qq", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.032968662002531346, "rss_mb": 223.9609375, "second": 0.03022492499803775, "status": "ok", "wall": 0.78, "pass": 7}
+{"tool": "sdim", "circuit": "rot-11", "q": 7, "step": "read", "first": 0.010955783000099473, "rss_mb": 58.3125, "second": 0.011335793999023736, "status": "ok", "wall": 0.17, "pass": 7}
+{"tool": "qq", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.03427250300228479, "rss_mb": 223.69921875, "second": 0.030764747003559023, "status": "ok", "wall": 0.79, "pass": 7}
+{"tool": "sdim", "circuit": "rot-11", "q": 9, "step": "read", "first": 0.01137467300213757, "rss_mb": 58.37109375, "second": 0.012500289998570224, "status": "ok", "wall": 0.17, "pass": 7}
+{"tool": "qq", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.3833994939996046, "rss_mb": 338.9453125, "second": 0.3689995880013157, "status": "ok", "wall": 2.0, "pass": 7}
+{"tool": "sdim", "circuit": "rot-21", "q": 3, "step": "read", "first": 0.07585260099949664, "rss_mb": 110.703125, "second": 0.08535953599857748, "status": "ok", "wall": 0.37, "pass": 7}
+{"tool": "qq", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.37312158099666703, "rss_mb": 339.046875, "second": 0.362679511999886, "status": "ok", "wall": 1.95, "pass": 7}
+{"tool": "sdim", "circuit": "rot-21", "q": 7, "step": "read", "first": 0.07601818200055277, "rss_mb": 110.48828125, "second": 0.08522440700107836, "status": "ok", "wall": 0.37, "pass": 7}
+{"tool": "qq", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.001644572002987843, "rss_mb": 205.49609375, "second": 0.0009880770012387075, "status": "ok", "wall": 0.61, "pass": 7}
+{"tool": "sdim", "circuit": "rot-3", "q": 6, "step": "read", "first": 0.00040933600030257367, "rss_mb": 49.9140625, "second": 0.0002849550000973977, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.003568339001503773, "rss_mb": 207.1484375, "second": 0.002557517000241205, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 2, "step": "read", "first": 0.0012601079979503993, "rss_mb": 50.30078125, "second": 0.001139010000770213, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0034439400005794596, "rss_mb": 207.19140625, "second": 0.002538603999710176, "status": "ok", "wall": 0.64, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 3, "step": "read", "first": 0.0012537379989225883, "rss_mb": 50.38671875, "second": 0.0010920159984380007, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.003387794000445865, "rss_mb": 207.21875, "second": 0.00254761399992276, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 4, "step": "read", "first": 0.0011863780018757097, "rss_mb": 50.42578125, "second": 0.0010202579978795256, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0034659069970075507, "rss_mb": 207.06640625, "second": 0.002413767000689404, "status": "ok", "wall": 0.62, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 5, "step": "read", "first": 0.0011385700017854106, "rss_mb": 50.1875, "second": 0.001073999002983328, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0036699499978567474, "rss_mb": 207.0078125, "second": 0.002740466999966884, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 6, "step": "read", "first": 0.0011140219976368826, "rss_mb": 50.48046875, "second": 0.0011072990018874407, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.003371663999132579, "rss_mb": 207.0859375, "second": 0.002585744998214068, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 7, "step": "read", "first": 0.0013151530001778156, "rss_mb": 50.40625, "second": 0.0011522749991854653, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0035656639993248973, "rss_mb": 207.37890625, "second": 0.002633596999658039, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 8, "step": "read", "first": 0.0011630240005615633, "rss_mb": 50.41015625, "second": 0.0011389160026737954, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.0035182940009690356, "rss_mb": 207.3828125, "second": 0.0026048239997180644, "status": "ok", "wall": 0.61, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 9, "step": "read", "first": 0.0011138699992443435, "rss_mb": 50.4609375, "second": 0.0011050169996451586, "status": "ok", "wall": 0.14, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.0035071510028501507, "rss_mb": 207.2734375, "second": 0.002559497999754967, "status": "ok", "wall": 0.63, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 12, "step": "read", "first": 0.0011801709988503717, "rss_mb": 50.3203125, "second": 0.0010044119990197942, "status": "ok", "wall": 0.13, "pass": 7}
+{"tool": "qq", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0034882599975389894, "rss_mb": 207.6015625, "second": 0.0024662979994900525, "status": "ok", "wall": 0.6, "pass": 7}
+{"tool": "sdim", "circuit": "rot-5", "q": 36, "step": "read", "first": 0.0011684620003507007, "rss_mb": 50.26953125, "second": 0.000983333000476705, "status": "ok", "wall": 0.13, "pass": 7}
