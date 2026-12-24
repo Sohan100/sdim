@@ -508,3 +508,162 @@
 {"tool": "core", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "shot_clean", "first": 0.0203604, "base_mb": 42.0, "peak_mb": 75.0, "chunk": null, "calls": 10, "later": 0.0199019}
 {"machine": {"cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz", "cores": 4, "python": "3.13.18"}, "commit": "495ad40c", "time": 1798108597.8827908}
 {"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "shot_clean", "first": 0.3874539, "base_mb": 482.0, "peak_mb": 535.0, "chunk": null, "calls": 1, "later": null}
+{"machine": {"cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz", "cores": 4, "python": "3.13.18"}, "commit": "495ad40c", "time": 1798109383.5814154}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "shot_noisy", "first": 41.5021895, "base_mb": 41.0, "peak_mb": 2290.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "shot_noisy", "first": 0.059642, "base_mb": 42.0, "peak_mb": 97.0, "chunk": null, "calls": 6, "later": 0.0527449}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "det_1", "first": 0.0924877, "base_mb": 42.0, "peak_mb": 87.0, "chunk": 1, "calls": 6, "later": 0.0866987}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "det_1", "first": 0.2989783, "base_mb": 41.0, "peak_mb": 570.0, "chunk": null, "calls": 6, "later": 0.0808578}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "det_1", "first": 1.1953935, "base_mb": 41.0, "peak_mb": 2270.0, "chunk": null, "calls": 6, "later": 0.3320253}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "det_1024", "first": 9.5493627, "base_mb": 41.0, "peak_mb": 3668.0, "chunk": 894, "calls": 1, "later": null}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "det_1024", "first": 4.052154, "base_mb": 41.0, "peak_mb": 2679.0, "chunk": 894, "calls": 1, "later": null}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "det_1024", "first": 3.6452897, "base_mb": 42.0, "peak_mb": 2145.0, "chunk": 894, "calls": 1, "later": null}
+{"machine": {"cpu": "Intel(R) Xeon(R) Processor @ 2.60GHz", "cores": 4, "python": "3.13.18"}, "commit": "495ad40c", "time": 1798109829.9199898}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "det_100000", "stopped": "time limit"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "det_100000", "stopped": "time limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "det_100000", "first": 263.9010009, "base_mb": 41.0, "peak_mb": 7306.0, "chunk": 894, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "rec_1", "first": 2.5950975, "base_mb": 41.0, "peak_mb": 2165.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "rec_1024", "first": 12.1617701, "base_mb": 41.0, "peak_mb": 4862.0, "chunk": 894, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "rec_100000", "stopped": "time limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_build", "first": 6.1889364, "base_mb": 39.0, "peak_mb": 6003.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_write", "first": 3.1905636, "base_mb": 2274.0, "peak_mb": 3807.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_read", "first": 4.8259282, "base_mb": 91.0, "peak_mb": 2975.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_setup", "first": 1.3226246, "base_mb": 2238.0, "peak_mb": 3450.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_setup", "first": 0.9241391, "base_mb": 2274.0, "peak_mb": 3365.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_sample_1", "first": 0.0034535, "base_mb": 3362.0, "peak_mb": 3364.0, "chunk": 1, "calls": 6, "later": 0.0001483}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_sample_1", "first": 0.0028281, "base_mb": 2766.0, "peak_mb": 2768.0, "chunk": 1, "calls": 134, "later": 0.0022189}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_sample_1024", "first": 2.5757571, "base_mb": 2766.0, "peak_mb": 3790.0, "chunk": 894, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_sample_1024", "first": 2.3698944, "base_mb": 3362.0, "peak_mb": 4680.0, "chunk": 894, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_sample_100000", "first": 238.308563, "base_mb": 3362.0, "peak_mb": 5026.0, "chunk": 894, "calls": 1, "later": null}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "dem_sample_100000", "first": 107.2795841, "base_mb": 2762.0, "peak_mb": 4101.0, "chunk": 894, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "union_find_setup", "first": 3.8975964, "base_mb": 2273.0, "peak_mb": 3721.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "union_find_1", "first": 0.3442238, "base_mb": 2777.0, "peak_mb": 3177.0, "chunk": null, "calls": 6, "later": 0.0703043}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 10000, "q": 3, "threads": 1, "step": "union_find_1000", "first": 25.4937441, "base_mb": 3887.0, "peak_mb": 4698.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "build", "first": 0.0085841, "base_mb": 34.0, "peak_mb": 39.0, "chunk": null, "calls": 200, "later": 0.0005883}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "read_chp", "stopped": "not run, memory limit at a smaller size"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "write_chp", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "copy", "first": 0.0001441, "base_mb": 39.0, "peak_mb": 39.0, "chunk": null, "calls": 200, "later": 6.29e-05}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "copy", "first": 3.25e-05, "base_mb": 42.0, "peak_mb": 42.0, "chunk": null, "calls": 39, "later": 1.59e-05}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "join", "first": 0.0003862, "base_mb": 39.0, "peak_mb": 39.0, "chunk": null, "calls": 200, "later": 0.0001732}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "pickle", "stopped": "not run, memory limit at a smaller size"}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "shot_clean", "first": 0.2338076, "base_mb": 42.0, "peak_mb": 363.0, "chunk": null, "calls": 6, "later": 0.2180199}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "shot_clean", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "shot_noisy", "stopped": "memory limit"}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "shot_noisy", "first": 0.6641795, "base_mb": 42.0, "peak_mb": 549.0, "chunk": null, "calls": 6, "later": 0.634438}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "det_1", "first": 0.9823956, "base_mb": 42.0, "peak_mb": 493.0, "chunk": 1, "calls": 4, "later": 0.8849708}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "det_1", "first": 3.2761325, "base_mb": 41.0, "peak_mb": 5326.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "det_1", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "det_1024", "stopped": "memory limit"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "det_1024", "stopped": "memory limit"}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "det_1024", "first": 116.3926932, "base_mb": 42.0, "peak_mb": 2298.0, "chunk": 89, "calls": 1, "later": null}
+{"tool": "core", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "det_100000", "stopped": "not run, time limit at a smaller size"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "det_100000", "stopped": "not run, time limit at a smaller size"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "det_100000", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "rec_1", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "rec_1024", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "rec_100000", "stopped": "not run, time limit at a smaller size"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_build", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_write", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_read", "stopped": "memory limit in the input"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_setup", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_setup", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_sample_1", "stopped": "memory limit in the input"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_sample_1", "stopped": "memory limit in the input"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_sample_1024", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_sample_1024", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_sample_100000", "stopped": "memory limit in the input"}
+{"tool": "events", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "dem_sample_100000", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "union_find_setup", "stopped": "memory limit"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "union_find_1", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "rotated", "d": 11, "rounds": 100000, "q": 3, "threads": 1, "step": "union_find_1000", "stopped": "memory limit in the input"}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "build", "first": 0.0079025, "base_mb": 33.0, "peak_mb": 39.0, "chunk": null, "calls": 200, "later": 0.0002349}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "read_chp", "first": 0.2575784, "base_mb": 42.0, "peak_mb": 134.0, "chunk": null, "calls": 6, "later": 0.2593048}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "write_chp", "first": 0.1555943, "base_mb": 39.0, "peak_mb": 61.0, "chunk": null, "calls": 6, "later": 0.1556746}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "copy", "first": 0.0001434, "base_mb": 39.0, "peak_mb": 39.0, "chunk": null, "calls": 200, "later": 6.06e-05}
+{"tool": "core", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "copy", "first": 3.5e-05, "base_mb": 42.0, "peak_mb": 42.0, "chunk": null, "calls": 39, "later": 1.63e-05}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "join", "first": 0.0003478, "base_mb": 39.0, "peak_mb": 39.0, "chunk": null, "calls": 200, "later": 0.0001902}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "pickle", "first": 0.2786675, "base_mb": 39.0, "peak_mb": 118.0, "chunk": null, "calls": 6, "later": 0.2741582}
+{"tool": "core", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "shot_clean", "first": 0.0005309, "base_mb": 42.0, "peak_mb": 43.0, "chunk": null, "calls": 37, "later": 0.0001948}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "shot_clean", "first": 0.0032674, "base_mb": 51.0, "peak_mb": 51.0, "chunk": null, "calls": 6, "later": 0.0020482}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "shot_noisy", "first": 0.2070715, "base_mb": 41.0, "peak_mb": 57.0, "chunk": null, "calls": 6, "later": 0.2008662}
+{"tool": "core", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "shot_noisy", "first": 0.0007502, "base_mb": 42.0, "peak_mb": 43.0, "chunk": null, "calls": 37, "later": 0.000352}
+{"tool": "core", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_1", "first": 0.0011268, "base_mb": 42.0, "peak_mb": 43.0, "chunk": 1, "calls": 200, "later": 7.1e-06}
+{"tool": "events", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_1", "first": 0.006534, "base_mb": 41.0, "peak_mb": 45.0, "chunk": null, "calls": 200, "later": 0.0005711}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_1", "first": 0.0159508, "base_mb": 41.0, "peak_mb": 56.0, "chunk": null, "calls": 182, "later": 0.0015665}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_1024", "first": 0.0421718, "base_mb": 41.0, "peak_mb": 85.0, "chunk": null, "calls": 32, "later": 0.0082389}
+{"tool": "events", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_1024", "first": 0.0282349, "base_mb": 41.0, "peak_mb": 63.0, "chunk": null, "calls": 35, "later": 0.007794}
+{"tool": "core", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_1024", "first": 0.0129921, "base_mb": 42.0, "peak_mb": 60.0, "chunk": 1024, "calls": 45, "later": 0.0064886}
+{"tool": "core", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_100000", "first": 0.850546, "base_mb": 42.0, "peak_mb": 1023.0, "chunk": 100000, "calls": 4, "later": 0.8993933}
+{"tool": "events", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_100000", "first": 0.8862727, "base_mb": 41.0, "peak_mb": 1027.0, "chunk": null, "calls": 4, "later": 0.9487214}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "det_100000", "first": 0.6580362, "base_mb": 41.0, "peak_mb": 1060.0, "chunk": null, "calls": 6, "later": 0.5796291}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "rec_1", "first": 0.0137963, "base_mb": 41.0, "peak_mb": 56.0, "chunk": null, "calls": 200, "later": 0.0011332}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "rec_1024", "first": 0.2573856, "base_mb": 41.0, "peak_mb": 144.0, "chunk": null, "calls": 6, "later": 0.0532317}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "rec_100000", "first": 5.533408, "base_mb": 41.0, "peak_mb": 2087.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_build", "first": 0.0532228, "base_mb": 39.0, "peak_mb": 87.0, "chunk": null, "calls": 11, "later": 0.0233867}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_write", "first": 0.0102756, "base_mb": 84.0, "peak_mb": 87.0, "chunk": null, "calls": 30, "later": 0.0099156}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_read", "first": 0.0162095, "base_mb": 80.0, "peak_mb": 82.0, "chunk": null, "calls": 22, "later": 0.0138908}
+{"tool": "events", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_setup", "first": 0.0095706, "base_mb": 84.0, "peak_mb": 85.0, "chunk": null, "calls": 18, "later": 0.0043004}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_setup", "first": 0.0041291, "base_mb": 85.0, "peak_mb": 87.0, "chunk": null, "calls": 19, "later": 0.0041961}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_sample_1", "first": 0.0001539, "base_mb": 87.0, "peak_mb": 87.0, "chunk": 1, "calls": 200, "later": 3.2e-06}
+{"tool": "events", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_sample_1", "first": 0.0001122, "base_mb": 85.0, "peak_mb": 85.0, "chunk": 1, "calls": 200, "later": 4.6e-06}
+{"tool": "events", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_sample_1024", "first": 0.0072687, "base_mb": 85.0, "peak_mb": 95.0, "chunk": 1024, "calls": 171, "later": 0.0016922}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_sample_1024", "first": 0.0061298, "base_mb": 87.0, "peak_mb": 97.0, "chunk": 1024, "calls": 39, "later": 0.0079079}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_sample_100000", "first": 0.6942136, "base_mb": 87.0, "peak_mb": 1062.0, "chunk": 100000, "calls": 5, "later": 0.7382141}
+{"tool": "events", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "dem_sample_100000", "first": 0.4411379, "base_mb": 85.0, "peak_mb": 1059.0, "chunk": 100000, "calls": 6, "later": 0.4338839}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "union_find_setup", "first": 0.0099492, "base_mb": 85.0, "peak_mb": 87.0, "chunk": null, "calls": 13, "later": 0.0094593}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "union_find_1", "first": 0.001581, "base_mb": 87.0, "peak_mb": 87.0, "chunk": null, "calls": 200, "later": 0.0001016}
+{"tool": "sdim", "family": "repetition", "d": 101, "rounds": 101, "q": 3, "threads": 1, "step": "union_find_1000", "first": 0.0211796, "base_mb": 97.0, "peak_mb": 97.0, "chunk": null, "calls": 16, "later": 0.0195507}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "build", "first": 0.0094169, "base_mb": 34.0, "peak_mb": 39.0, "chunk": null, "calls": 200, "later": 0.0006526}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "read_chp", "first": 2.5615454, "base_mb": 49.0, "peak_mb": 904.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "write_chp", "first": 1.4460416, "base_mb": 39.0, "peak_mb": 249.0, "chunk": null, "calls": 2, "later": 1.4534638}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "copy", "first": 0.0003383, "base_mb": 39.0, "peak_mb": 39.0, "chunk": null, "calls": 200, "later": 0.0002235}
+{"tool": "core", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "copy", "first": 5.41e-05, "base_mb": 43.0, "peak_mb": 43.0, "chunk": null, "calls": 13, "later": 3.08e-05}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "join", "first": 0.0007736, "base_mb": 39.0, "peak_mb": 40.0, "chunk": null, "calls": 137, "later": 0.0005834}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "pickle", "first": 2.6458627, "base_mb": 39.0, "peak_mb": 773.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "core", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "shot_clean", "first": 0.0014358, "base_mb": 43.0, "peak_mb": 45.0, "chunk": null, "calls": 12, "later": 0.0015451}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "shot_clean", "first": 0.0181368, "base_mb": 84.0, "peak_mb": 84.0, "chunk": null, "calls": 6, "later": 0.0173793}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "shot_noisy", "first": 2.612436, "base_mb": 41.0, "peak_mb": 185.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "core", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "shot_noisy", "first": 0.0041086, "base_mb": 42.0, "peak_mb": 46.0, "chunk": null, "calls": 11, "later": 0.0035139}
+{"tool": "core", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "det_1", "first": 0.0066334, "base_mb": 43.0, "peak_mb": 46.0, "chunk": 1, "calls": 53, "later": 0.0056169}
+{"tool": "events", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "det_1", "first": 0.0259085, "base_mb": 41.0, "peak_mb": 72.0, "chunk": null, "calls": 50, "later": 0.0055834}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "det_1", "first": 0.1235153, "base_mb": 41.0, "peak_mb": 151.0, "chunk": null, "calls": 7, "later": 0.0139936}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "det_1024", "first": 0.6909855, "base_mb": 41.0, "peak_mb": 326.0, "chunk": null, "calls": 6, "later": 0.3438409}
+{"tool": "events", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "det_1024", "first": 0.2063117, "base_mb": 41.0, "peak_mb": 221.0, "chunk": null, "calls": 6, "later": 0.1532475}
+{"tool": "core", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "det_1024", "first": 0.1876252, "base_mb": 43.0, "peak_mb": 202.0, "chunk": 1024, "calls": 6, "later": 0.1611835}
+{"tool": "core", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "det_100000", "first": 15.6403019, "base_mb": 42.0, "peak_mb": 1137.0, "chunk": 11851, "calls": 1, "later": null}
+{"tool": "events", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "det_100000", "first": 16.7645784, "base_mb": 41.0, "peak_mb": 2271.0, "chunk": 11851, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "det_100000", "first": 9.5819765, "base_mb": 41.0, "peak_mb": 2380.0, "chunk": 11851, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "rec_1", "first": 0.1391698, "base_mb": 41.0, "peak_mb": 150.0, "chunk": null, "calls": 6, "later": 0.0164964}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "rec_1024", "first": 1.0318084, "base_mb": 41.0, "peak_mb": 404.0, "chunk": null, "calls": 5, "later": 0.6254776}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "rec_100000", "first": 57.9370202, "base_mb": 41.0, "peak_mb": 4378.0, "chunk": 11851, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_build", "first": 0.4282041, "base_mb": 39.0, "peak_mb": 332.0, "chunk": null, "calls": 6, "later": 0.3168316}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_write", "first": 0.159742, "base_mb": 243.0, "peak_mb": 321.0, "chunk": null, "calls": 6, "later": 0.1224366}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_read", "first": 0.1757965, "base_mb": 189.0, "peak_mb": 254.0, "chunk": null, "calls": 6, "later": 0.1678022}
+{"tool": "events", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_setup", "first": 0.0562071, "base_mb": 241.0, "peak_mb": 270.0, "chunk": null, "calls": 6, "later": 0.0425131}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_setup", "first": 0.0374144, "base_mb": 243.0, "peak_mb": 283.0, "chunk": null, "calls": 6, "later": 0.0298862}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_sample_1", "first": 0.0003358, "base_mb": 281.0, "peak_mb": 281.0, "chunk": 1, "calls": 200, "later": 1.02e-05}
+{"tool": "events", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_sample_1", "first": 0.0003026, "base_mb": 273.0, "peak_mb": 273.0, "chunk": 1, "calls": 200, "later": 9.7e-06}
+{"tool": "events", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_sample_1024", "first": 0.0765583, "base_mb": 272.0, "peak_mb": 363.0, "chunk": 1024, "calls": 8, "later": 0.0294458}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_sample_1024", "first": 0.094931, "base_mb": 281.0, "peak_mb": 370.0, "chunk": 1024, "calls": 6, "later": 0.0964011}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_sample_100000", "first": 10.1125775, "base_mb": 283.0, "peak_mb": 1351.0, "chunk": 11851, "calls": 1, "later": null}
+{"tool": "events", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "dem_sample_100000", "first": 5.2949122, "base_mb": 272.0, "peak_mb": 1296.0, "chunk": 11851, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "union_find_setup", "first": 0.1181014, "base_mb": 245.0, "peak_mb": 276.0, "chunk": null, "calls": 6, "later": 0.1170147}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "union_find_1", "first": 0.0152902, "base_mb": 305.0, "peak_mb": 305.0, "chunk": null, "calls": 119, "later": 0.0023605}
+{"tool": "sdim", "family": "repetition", "d": 301, "rounds": 301, "q": 3, "threads": 1, "step": "union_find_1000", "first": 0.4244811, "base_mb": 358.0, "peak_mb": 375.0, "chunk": null, "calls": 6, "later": 0.4024614}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "build", "first": 0.0111758, "base_mb": 33.0, "peak_mb": 40.0, "chunk": null, "calls": 118, "later": 0.0023501}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "read_chp", "first": 29.4935516, "base_mb": 104.0, "peak_mb": 9534.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "write_chp", "first": 24.2898895, "base_mb": 40.0, "peak_mb": 2464.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "copy", "first": 0.0008685, "base_mb": 40.0, "peak_mb": 41.0, "chunk": null, "calls": 86, "later": 0.0008533}
+{"tool": "core", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "copy", "first": 0.0001114, "base_mb": 45.0, "peak_mb": 45.0, "chunk": null, "calls": 6, "later": 0.0001076}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "join", "first": 0.0027488, "base_mb": 41.0, "peak_mb": 43.0, "chunk": null, "calls": 39, "later": 0.0019087}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "pickle", "first": 33.8493505, "base_mb": 40.0, "peak_mb": 8429.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "core", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "shot_clean", "first": 0.0223308, "base_mb": 45.0, "peak_mb": 69.0, "chunk": null, "calls": 6, "later": 0.0213457}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "shot_clean", "first": 0.2204663, "base_mb": 322.0, "peak_mb": 337.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "shot_noisy", "first": 39.2908988, "base_mb": 42.0, "peak_mb": 1540.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "core", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "shot_noisy", "first": 0.0393183, "base_mb": 45.0, "peak_mb": 79.0, "chunk": null, "calls": 6, "later": 0.0342836}
+{"tool": "core", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "det_1", "first": 0.0641616, "base_mb": 45.0, "peak_mb": 77.0, "chunk": 1, "calls": 6, "later": 0.0728169}
+{"tool": "events", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "det_1", "first": 0.2225707, "base_mb": 42.0, "peak_mb": 354.0, "chunk": null, "calls": 6, "later": 0.0577155}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "det_1", "first": 2.2544728, "base_mb": 42.0, "peak_mb": 2096.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "sdim", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "det_1024", "first": 7.7868472, "base_mb": 42.0, "peak_mb": 2974.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "events", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "det_1024", "first": 2.1696623, "base_mb": 42.0, "peak_mb": 1981.0, "chunk": null, "calls": 1, "later": null}
+{"tool": "core", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "det_1024", "first": 2.0618286, "base_mb": 45.0, "peak_mb": 1789.0, "chunk": 1024, "calls": 1, "later": null}
+{"tool": "core", "family": "repetition", "d": 1001, "rounds": 1001, "q": 3, "threads": 1, "step": "det_100000", "first": 169.9904236, "base_mb": 45.0, "peak_mb": 1834.0, "chunk": 1071, "calls": 1, "later": null}
