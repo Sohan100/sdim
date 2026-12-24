@@ -26,6 +26,7 @@
 #include "held_store.hpp"
 #include "numpy_out.hpp"
 #include "repeated_rows.hpp"
+#include "signals.hpp"
 #include "symbol_digit_panel.hpp"
 #include "symbol_draws.hpp"
 #include "symbol_panel.hpp"
@@ -74,6 +75,7 @@ struct SymbolCircuit {
     const CoreRun* runs = nullptr;
     const CoreKind* kinds = nullptr;
     OutcomeSource* source = nullptr;        // in place of draws, which then only has to be there
+    bool handles_signals = false;   // the caller catches Raised, and holds nothing that a handler could wait for
 };
 
 // The operation k of a run: its gate, and its qudits. An M and a RESET take turns in a kMeasureReset.
@@ -818,6 +820,7 @@ public:
                     }
                 }
                 if (static_cast<I64>(out_.symbol.size()) > c_.most_terms) return SymbolError::terms;
+                if (c_.handles_signals) signals_.work(std::exchange(updates_, 0));
             }
             start = end;
         }
@@ -916,6 +919,7 @@ private:
 
     // Column d times column e or its inverse.  Both commute, except for the P gate, which adds its phase.
     void multiply(U32 d, U32 e, bool minus) {
+        ++updates_;
         touch(d);
         touch(e);
         if constexpr (kFlat && Row::kQubits) {
@@ -1295,6 +1299,7 @@ private:
     }
 
     void flush() {
+        updates_ += 2 * static_cast<std::size_t>(n_);
         if constexpr (kFlat) {
             // A panel is worth its tables once the columns take this many outcomes one by one.
             constexpr I64 kSingles = 600;
@@ -1511,6 +1516,7 @@ private:
 
     // Leaves the outcome in outcome() and constant_.
     void measure(U32 z, U32 x, bool keep, bool numbered) {
+        updates_ += static_cast<std::size_t>(n_) / 4;      // for the forms
         const U32 d = slot_[z];
         touch(d);
         I64 p = columns_.first(alpha(d));
@@ -1640,6 +1646,8 @@ private:
     I64 applies_ = 0;               // since the last flush
     I64 flat_part_ = kFlatPart;
     bool stopped_ = false;
+    std::size_t updates_ = 0;       // of columns, by the operation that runs
+    Signals signals_{4096};
     std::vector<U8> hidden_;        // by symbol
     bool any_hidden_ = false;
     I64 in_hidden_ = 0;             // how many of them no record has shown
@@ -1712,15 +1720,18 @@ nb::object symbol_run(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits,
     Isa isa;
     SymbolCircuit circuit = checked_circuit(n, q, ends, gates, qudits, targets, first, second, resets, isa_name, isa);
     circuit.most_terms = most_terms;
+    circuit.handles_signals = true;
     SymbolForms out;
     I64 where = 0;
     SymbolError error;
     std::vector<I64> constant, coef;
-    {
+    try {
         nb::gil_scoped_release release;
         error = run_circuit(circuit, out, where, isa);
         constant.assign(out.constant.begin(), out.constant.end());
         coef.assign(out.coef.begin(), out.coef.end());
+    } catch (const Raised&) {
+        throw nb::python_error();
     }
     return nb::make_tuple(static_cast<I64>(error), where, numpy_array(std::move(constant)),
                           numpy_array(std::move(out.start)), numpy_array(std::move(out.symbol)),
@@ -1737,6 +1748,17 @@ std::vector<U8> bytes_of(const std::vector<U32>& values) {
     return bytes;
 }
 
+// Runs a shot with its draws.  Where the symbols fill more than one block, the shots from 64 on depend on the number of
+// blocks, which the first run finds.
+template <class Run>
+void run_shot(I64 q, U64 seed, I64 shot, Run&& run) {
+    SymbolDraws draws(static_cast<U32>(q), seed, shot);
+    run(draws);
+    if (shot < 64 || draws.blocks() < 2) return;
+    SymbolDraws again(static_cast<U32>(q), seed, shot, draws.blocks());
+    run(again);
+}
+
 // The records of one shot, or an error at operation `where`.
 struct ShotValues {
     SymbolError error;
@@ -1747,13 +1769,15 @@ struct ShotValues {
     // Runs without the GIL.
     ShotValues(SymbolCircuit circuit, Isa isa, U64 seed, I64 shot) {
         const I64 q = circuit.q;
-        SymbolDraws draws(static_cast<U32>(q), seed, shot);
-        circuit.draws = &draws;
         const RepeatedRows repeated({circuit.list, circuit.qudits, circuit.targets, circuit.first,
                                      circuit.second, circuit.rows});
         if (!repeated.stretches().empty()) circuit.repeated = &repeated;
         SymbolForms out;
-        error = run_circuit(circuit, out, where, isa);
+        run_shot(q, seed, shot, [&](SymbolDraws& draws) {
+            circuit.draws = &draws;
+            out = SymbolForms{};
+            error = run_circuit(circuit, out, where, isa);
+        });
         bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
                 : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
                             : bytes_of<std::uint32_t>(out.constant);
@@ -1840,9 +1864,13 @@ static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDra
 
 bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot, std::vector<U8>& bytes) {
     const I64 q = core.dimension();
-    SymbolDraws draws(static_cast<U32>(q), seed, shot);
     SymbolForms out;
-    if (!core_values(core, resets, isa, draws, nullptr, out)) return false;
+    bool done = false;
+    run_shot(q, seed, shot, [&](SymbolDraws& draws) {
+        out = SymbolForms{};
+        done = core_values(core, resets, isa, draws, nullptr, out);
+    });
+    if (!done) return false;
     bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
             : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
                         : bytes_of<std::uint32_t>(out.constant);

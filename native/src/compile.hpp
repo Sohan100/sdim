@@ -89,6 +89,7 @@ void bind_circuit_core(nanobind::module_& m);    // circuit_core_calls.cpp
 void bind_kept_rows(nanobind::module_& m);       // kept_rows.cpp
 void bind_record_relations(nanobind::module_& m);  // record_relations.cpp
 void bind_record_rows(nanobind::module_& m);     // record_rows.cpp
+void bind_record_spread(nanobind::module_& m);   // record_spread.cpp
 void bind_m2d(nanobind::module_& m);             // m2d.cpp
 void bind_shot_text(nanobind::module_& m);       // shot_text.cpp
 void bind_graphlike_split(nanobind::module_& m);  // graphlike_split.cpp

@@ -113,6 +113,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/symbol_run.cpp
     src/symbol_shots.cpp
     src/tableau_algebra.cpp
+    src/state_values.cpp
     src/phase_space.cpp src/xdem_one.cpp src/xdem_read.cpp
     src/xdem_shots.cpp src/xdem_write.cpp
     src/magic_compile.cpp src/magic_shots.cpp
@@ -144,7 +145,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/kept_rows.cpp
     src/circuit_loops.cpp src/state_echelon.cpp src/store_detectors.cpp src/loop_prep.cpp
     src/feedback_rewrite.cpp
-    src/record_relations.cpp src/record_rows.cpp
+    src/record_relations.cpp src/record_rows.cpp src/record_spread.cpp
     src/m2d.cpp src/shot_text.cpp
     src/graphlike_split.cpp
     src/poisson_sparse.cpp src/poisson_marks.cpp

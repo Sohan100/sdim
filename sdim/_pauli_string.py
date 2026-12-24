@@ -11,6 +11,7 @@ Names that Stim's PauliString has mean the same here.
 
 from __future__ import annotations
 
+import itertools
 import re
 
 import numpy as np
@@ -55,7 +56,9 @@ def matmul(a, b, q: int):
 
 
 def _integers(values, name):
-    values = np.asarray(values)
+    given, values = values, np.asarray(values)
+    if values.dtype.kind == "f" and values.size and not isinstance(given, (np.ndarray, np.generic, float)):
+        values = np.asarray(given, dtype=object)        # NumPy makes floats of a list like [2**64 - 1, 1]
     if values.dtype.kind not in "iub" and not (values.size == 0 or values.dtype == object):
         raise ValueError(f"{name} must hold integers, not {values.dtype}.")
     if values.dtype == object:
@@ -67,7 +70,9 @@ def _integers(values, name):
 
 def _reduce(values, q, name):
     values = _integers(values, name)
-    return (values % q if values.dtype in (object, np.uint64) else values.astype(np.int64) % q).astype(np.int64)
+    if values.dtype in (object, np.uint64):
+        return np.asarray(values % q).astype(np.int64)      # one Python integer has no astype
+    return values.astype(np.int64) % q
 
 
 class PauliString:
@@ -193,6 +198,34 @@ class PauliString:
         for qudit, (a, b) in factors.items():
             x[qudit], z[qudit] = _reduce((a, b), q, f"the factor of qudit {qudit}")
         return cls.weyl(x, z, q, int(phase) % q * (2 if q == 2 else 1))
+
+    @classmethod
+    def iter_all(cls, num_qudits: int, dimension: int = 2, *, min_weight: int = 0, max_weight: int | None = None,
+                 allowed=None):
+        """
+        The Weyl operators on n qudits, one at a time, by weight, then by their qudits, then by their factors.
+
+        Args:
+            num_qudits, dimension (int): n and q.
+            min_weight, max_weight (int): On how many qudits a string is not the identity, both included.
+            allowed (sequence of (int, int)): The factors (x, z) that a string may have on a qudit, and their order.
+                At q = 2 also a text such as "XZ", as in Stim.  By default all, X, Y and then Z at q = 2.
+        """
+        q, n = check_dimension(dimension), num_qudits
+        letters = {"X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
+        if allowed is None:
+            allowed = letters.values() if q == 2 else (pair for pair in itertools.product(range(q), repeat=2) if any(pair))
+        elif isinstance(allowed, str):
+            if q != 2 or set(allowed) - set(letters):
+                raise ValueError(f"a text names the letters X, Y and Z at dimension 2, not {allowed!r} at {q}.")
+            allowed = [pair for letter, pair in letters.items() if letter in allowed]
+        factors = [(int(x) % q, int(z) % q) for x, z in allowed]
+        if (0, 0) in factors or len(set(factors)) != len(factors):
+            raise ValueError("each allowed factor must be there once, and none may be the identity.")
+        last = n if max_weight is None else min(max_weight, n)
+        return (cls.from_factors(dict(zip(qudits, chosen)), q, n) for weight in range(max(min_weight, 0), last + 1)
+                for qudits in itertools.combinations(range(n), weight)
+                for chosen in itertools.product(factors, repeat=weight))
 
     @classmethod
     def random(cls, num_qudits: int, dimension: int = 2, shape: tuple = (), *, rng=None) -> PauliString:
@@ -329,6 +362,13 @@ class PauliString:
         """The qudits on which a single string is not the identity."""
         self._single("pauli_indices")
         return np.flatnonzero(self.x | self.z).tolist()
+
+    @property
+    def is_hermitian(self):
+        """Whether a string is its own adjoint.  At odd q only the identity is."""
+        if self.dimension == 2:
+            return (self.weyl_phase & 1) == 0
+        return (self.weight == 0) & (self.phase == 0)
 
     def _single(self, what):
         if self.shape:

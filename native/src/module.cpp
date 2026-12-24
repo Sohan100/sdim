@@ -66,6 +66,7 @@ void bind_symbol_run(nb::module_& m);   // symbol_run.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
 void bind_feedback_rewrite(nb::module_& m); // feedback_rewrite.cpp
 void bind_tableau_algebra(nb::module_& m);  // tableau_algebra.cpp
+void bind_state_values(nb::module_& m);  // state_values.cpp
 }
 
 namespace {
@@ -1120,6 +1121,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_symbol_shots(m);
     sdim_native::bind_feedback_rewrite(m);
     sdim_native::bind_tableau_algebra(m);
+    sdim_native::bind_state_values(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_text_write(m);
     sdim_native::bind_periods(m);
@@ -1140,6 +1142,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_kept_rows(m);
     sdim_native::bind_record_relations(m);
     sdim_native::bind_record_rows(m);
+    sdim_native::bind_record_spread(m);
     sdim_native::bind_m2d(m);
     sdim_native::bind_shot_text(m);
     sdim_native::bind_poisson_sparse(m);
