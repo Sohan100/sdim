@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import itertools
 import pickle
 import random
 from concurrent.futures import ThreadPoolExecutor
@@ -917,3 +918,44 @@ def test_a_gate_added_while_the_plan_is_made(method, as_list, after, monkeypatch
     assert reads
     for _ in range(3):
         assert_as_new(program, circuit, method)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("way", ("events", "without the extension", "simulate"))
+def test_the_law_of_products_that_are_random_without_noise(q, way, monkeypatch):
+    """
+    The joint counts of two products and a linear detector against their exact probabilities. Outcomes 0 and 1 are uniform,
+    outcome 2 is outcome 0 plus the shifts that the noise puts on qudits 0 and 2.
+    """
+    prob, shots = 0.3, 60000
+    circuit = Circuit(3, q)
+    circuit.add_gates("H", [0, 1])
+    circuit.add_gate("CNOT", 0, 2)
+    circuit.add_gates("N1", [0, 1, 2], noise_channel="d", prob=prob)
+    circuit.add_gates("M", [0, 1, 2])
+    for expr in ("rec[-1] * rec[-2]", "rec[-3] ** 2 + rec[-2]", "rec[-1] - rec[-3]"):
+        circuit.add_gate("DETECTOR", expr=expr)
+    # q of the q^2 - 1 errors have a given shift other than 0.
+    one = np.full(q, prob * q / (q * q - 1))
+    one[0] = 1 - one[1:].sum()
+    law = np.zeros((q, q, q))
+    for first, second, x0, x2 in itertools.product(range(q), repeat=4):
+        third = (first + x2) % q
+        noisy = (first + x0) % q
+        law[third * second % q, (noisy * noisy + second) % q, (third - noisy) % q] += one[x0] * one[x2] / q ** 2
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "0" if way == "simulate" else "1")
+    with _backend._without_native() if way == "without the extension" else contextlib.nullcontext():
+        seeded(12)
+        if way == "simulate":
+            _, (det, _) = Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)
+            det = np.asarray(det).T
+        else:
+            det, _ = Program(circuit).sample_detectors(shots)
+    assert det.shape == (shots, 3)
+    counts = np.bincount(det @ [q * q, q, 1], minlength=q ** 3).reshape(law.shape)
+    assert not counts[law == 0].any()
+    want = law[law > 0] * len(det)
+    assert want.min() > 5
+    chi = ((counts[law > 0] - want) ** 2 / want).sum()
+    free = want.size - 1
+    assert abs(chi - free) < 5 * np.sqrt(2 * free) + 5
