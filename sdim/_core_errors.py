@@ -6,9 +6,22 @@ from __future__ import annotations
 from functools import partial
 from types import SimpleNamespace
 
+from ._circuit_core import held_of
 from .dem import (_CLASS_NAME_LIST, _LINEAR_SOURCE, _N1, _N1_TABLE, _N2, _N2_TABLE, _PROBE_COUNT, _PROBE_KIND_FLAT,
                   _PROBE_QUDIT_FLAT, DetectorErrorModel, _Compiled, _linear_terms, _ModelStore, _noise_rows, _padded_labels)
 from .gatedata import _is_prime_dimension
+
+
+def _one_observable_in_several_lines(circuit) -> bool:
+    """
+    Whether lines of the circuit share a Stim observable index, which makes them one observable.  The circuit object does not
+    hold the index, so the walk would give each line a column of its own.  Without sdim._observable_sums no circuit has one.
+    """
+    try:
+        from ._observable_sums import repeat
+    except ImportError:
+        return False
+    return repeat([circuit])
 
 
 def _text_terms(q: int, params):
@@ -64,6 +77,14 @@ class FoldedErrorModel:
     def __init__(self, walk, q: int, objects: list, tables: list):
         self._walk, self._objects, self._tables = walk, objects, tables
         self.dimension = q
+
+    @classmethod
+    def from_circuit(cls, circuit, fold: bool = True) -> FoldedErrorModel | None:
+        """The folded model of a circuit, or None for one that `DetectorErrorModel.from_circuit` has to read."""
+        if _one_observable_in_several_lines(circuit):
+            return None
+        held = held_of(circuit)
+        return None if held is None else cls.from_core(held.core, held.objects, fold)
 
     @classmethod
     def from_core(cls, core, objects=(), fold: bool = True) -> FoldedErrorModel | None:

@@ -393,6 +393,22 @@ def test_noise_above_full_mixing(probability):
     assert check(circuit) is None
 
 
+@pytest.mark.parametrize("join", [lambda c: c + c, lambda c: c * 3, lambda c: c + c.copy()])
+def test_lines_of_one_stim_observable(join):
+    """
+    Joined circuits from Stim text can write one observable in several lines. The object does not hold their index, so
+    the model of the circuit is either refused or that of `from_circuit`, which has one column for the observable.
+    """
+    circuit = join(from_stim("X_ERROR(0.1) 0\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\nDETECTOR rec[-1]"))
+    _held(circuit)
+    folded = FoldedErrorModel.from_circuit(circuit)
+    expected = DetectorErrorModel.from_circuit(circuit)
+    if folded is not None:
+        made = folded.unroll()
+        assert made.num_observables == expected.num_observables
+        _same_mechanisms(made, expected)
+
+
 def test_what_the_walk_leaves_to_from_circuit():
     for build in (lambda c: c.add_gate("T", 0), lambda c: c.add_gate("DETECTOR", expr="rec[-1] * rec[-1]")):
         circuit = Circuit(1, 2)

@@ -38,5 +38,8 @@ not lines: a line can merge gates of different rounds, and one that names only o
 A dimension that isn't prime, T gates, FEEDBACK, heralds, detectors that are not sums of
 records counted from their place, and every error.
 
+Lines that share a Stim observable index are one observable, and the circuit object does not hold the index yet.
+`FoldedErrorModel.from_circuit` refuses such a circuit. `from_core` can't tell, so its caller has to.
+
 For a gate with `pauli_probs` or `prob_dist` the tables are read by `sdim.dem._noise_rows` in one call, and `sdim.dem` makes the
 mechanisms from the arrays of the walk.
