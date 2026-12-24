@@ -93,7 +93,7 @@ except ImportError as e:
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder, _reduce_uint64, checked_sparse_rows
-from shepherd.decoders import _threads
+from shepherd.decoders import _clock, _threads
 from shepherd.decoders._jit import _kernel, jit_enabled
 from shepherd.decoders.edges import AUTO_MAX_LINES_PER_MECHANISM, check_edges, edge_model, has_tables
 from shepherd.decoders.edges import resolve_edges, resolved_settings
@@ -194,6 +194,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         older version gets them too. `columns`: what `graph_columns` gives for these edges, when
         the caller has it (`compile_decoder_for_dem`).
         """
+        # `_clock.guard` of the graph: None until a shot goes to PyMatching, False when no shot can
+        # pass the limit of PyMatching's times.
+        self._clock = None
         if not self._build_native(columns):
             self._batch = _batch_applies(self)
             self._matching = _matching_graph(self)
@@ -288,6 +291,28 @@ class CompiledMatchingDecoder(CompiledDecoder):
         found = self._native_columns()
         made = _matching_graph(self) if found is None else self._columns_matching(found)
         return self.__dict__.setdefault("_matching", made)
+
+    def _guard(self):
+        """The `_clock.Guard` that every shot has to pass before PyMatching gets it, or False."""
+        if self._clock is None:
+            self._clock = _clock.guard(self._num_nodes, self.edge_u, self.edge_v, self.edge_weight) or False
+        return self._clock
+
+    def _by_guard(self, fired: np.ndarray, graph) -> np.ndarray:
+        """
+        The predictions at q = 2 on a graph with a guard, from `graph` (`_matching` or
+        `_decode_certified`'s) for the shots that stay below the limit. A refused shot predicts no
+        shift, as in the lift.
+        """
+        no = self.num_observables
+        out = np.zeros((len(fired), no), dtype=np.int64)
+        kinds, past = self._guard().rows(fired)
+        below = np.flatnonzero(kinds == _clock.RETURNS)
+        if len(below):
+            out[below] = graph.decode_batch(fired[below])[:, :no]
+        for row, edges in past.items():
+            out[row] = np.asarray(self.edge_obs)[edges].reshape(len(edges), no).sum(axis=0) % 2
+        return out
 
     def __getattr__(self, name: str):
         # Only called for a missing attribute: the lift's arrays and a large decoder's graph
@@ -572,6 +597,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     def _predict_packed(self, packed):
         """Use the original graph for ties. Isolate an unmatchable shot on refusal."""
+        if self._guard():
+            return self._by_guard(np.unpackbits(packed, axis=1, count=self._num_nodes, bitorder="little"),
+                                  self._matching)
         try:
             return self._matching.decode_batch(packed, bit_packed_shots=True)[:, :self.num_observables]
         except ValueError:
@@ -693,6 +721,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 decodes the block shot by shot, which predicts no shift for such a shot.
         """
         no = self.num_observables
+        if self._guard():
+            out[:] = self._by_guard(fired, self._matching)
+            return True
         try:
             predictions = self._matching.decode_batch(fired)
         except ValueError:
@@ -905,7 +936,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
             left = presolve(src, keep, packed, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle,
                             p, to_boundary, predicted, rest, stats)
         again = 0
-        if left:
+        if left and self._guard():
+            rows = np.unpackbits(packed[:left].view(np.uint8), axis=1, count=n, bitorder="little")
+            predicted[rest[:left]] = self._by_guard(rows, self._matching)
+            again = left
+        elif left:
             # The same detection events, in the same order, as the uint8 syndromes would give.
             matched = packed[:left].view(np.uint8)[:, :width]
             try:
@@ -1016,6 +1051,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
             ValueError: an edge coefficient has no inverse mod q (q is not prime).
         """
         decode = _edges_call(self._matching)
+        guard = self._guard()
+        if guard:
+            own = decode
+            decode = lambda events: guard.decode(events, own)
         # sdim._native's kernels where it has them, else numba's (the same results).
         native = _sdim_native()
         distinct_events = getattr(native, "decode_distinct_events", None) or _distinct_events
@@ -1623,7 +1662,7 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
          "_inv_v", "_obs")
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
-_DERIVED = ("_batch", "_matching", "_certified", "_near", "_costs", "_first", "_num_nodes", "_matchable") + _LIFT
+_DERIVED = ("_batch", "_matching", "_clock", "_certified", "_near", "_costs", "_first", "_num_nodes", "_matchable") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
 # block where `_decode_certified` decoded more than this fraction of the shots again.

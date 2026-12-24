@@ -1,0 +1,280 @@
+"""Shots on which a region of PyMatching would grow past the limit of its 32-bit times (`_clock`)."""
+
+import os
+import signal
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+pytest.importorskip("pymatching")
+
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+from sdim import _backend
+from shepherd.decoder import Decoder
+from shepherd.decoders import _clock
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+NAMES = ("pymatching", "pymatching_keppens")
+
+
+@pytest.fixture(autouse=True)
+def no_hang():
+    """A call that does not return ends the process, since PyMatching does not listen to signals."""
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+    before = signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(100)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, before)
+
+
+def chain(n, ends, weight=1.1, q=2, ring=False, passes=4):
+    """
+    A chain of n detectors, with a boundary edge at the first `ends` of its two ends, or a closed one.
+    Observable k is moved by edge k of the first three, observable 3 by the boundary edges.
+    """
+    w = np.broadcast_to(np.asarray(weight, dtype=float), (n + 2,))
+    u, v, size = list(range(n - 1)), list(range(1, n)), list(w[:n - 1])
+    if ring:
+        u, v, size = u + [n - 1], v + [0], size + [w[n - 1]]
+    for x in (0, n - 1)[:ends]:
+        u, v, size = u + [x], v + [-1], size + [w[n]]
+    obs = np.zeros((len(u), 4), dtype=np.int64)
+    obs[np.arange(3), np.arange(3)] = 1
+    obs[np.array(v) < 0, 3] = 1
+    one = np.ones(len(u), dtype=np.int64)
+    return matching.CompiledMatchingDecoder(
+        dimension=q, num_detectors=n, num_observables=4, edge_u=np.array(u, dtype=np.int64), edge_cu=one,
+        edge_v=np.array(v, dtype=np.int64), edge_cv=(q - 1) * one, edge_obs=obs, edge_weight=np.array(size),
+        matching_passes=passes)
+
+
+def shot(n, events, values=None):
+    det = np.zeros((1, n), dtype=np.int64)
+    det[0, list(events)] = 1 if values is None else values
+    return det
+
+
+def test_ordinary_graphs_have_no_guard():
+    for made in (chain(60, 1), chain(120, 2), chain(60, 0), chain(60, 0, ring=True), chain(5000, 1, weight=2.0)):
+        made.decode_shots(np.ones((2, made.num_detectors), dtype=np.int64))
+        assert made._guard() is False
+
+
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("weight", (1.1, 5.7, 4.59511985013459, 0.1, 1.0, 6.0))
+def test_an_event_far_from_the_boundary(q, weight):
+    """An event k edges from the boundary, on both sides of PyMatching's last returning case at 65."""
+    made = chain(400, 1, weight, q)
+    for k in (1, 2, 50, 64, 65, 66, 68, 100, 170, 400):
+        got = made.decode_shots(shot(400, [k - 1]))
+        want = np.array([[k > 1, k > 2, k > 3, True]])
+        assert np.array_equal(got % q > 0, want), (k, got)
+
+
+@pytest.mark.parametrize("sizes", ("equal", "one lower", "low and high"))
+@pytest.mark.parametrize("q", (2, 3))
+def test_chains_around_the_limit(q, sizes):
+    """The cases of the last returning and the first hanging sizes, and longer ones."""
+    for n in (64, 65, 66, 67, 87, 88, 129, 131, 171, 173, 400):
+        weight = np.full(n + 2, 1.1)
+        if sizes == "one lower":
+            weight[n // 2] -= 1.1 / 2 ** 24
+        elif sizes == "low and high":
+            weight[::2] = 0.5
+        for ends in (1, 2):
+            made = chain(n, ends, weight, q)
+            # One event in the middle, whose shorter way ends at the first detector.
+            x = n // 2 - 1 if ends == 2 else n - 1
+            got = made.decode_shots(shot(n, [x]))
+            assert got[0, 3] % q != 0 and got[0, 0] % q != 0, (n, ends)
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_closed_chains(q):
+    for n in (100, 130, 131, 135, 145, 262, 264, 300, 1000):
+        made = chain(n, 0, q=q, ring=True)
+        # Two events with an opposite value. The shorter way holds the first three edges.
+        a, b = 0, n // 2 - 1
+        got = made.decode_shots(shot(n, [a, b], [1, q - 1]))
+        assert (got[0, :3] % q != 0).all(), n
+        # An odd number of events has no matching, which predicts no shift.
+        for events in ([5], [n // 2 - 1, n // 2, n // 2 + 1]):
+            assert not made.decode_shots(shot(n, events)).any()
+
+
+def test_a_refused_shot_leaves_the_others_of_its_block():
+    n = 400
+    made, short = chain(n, 0, ring=True), chain(60, 0, ring=True)
+    det = np.concatenate([shot(n, [5]), shot(n, [0, 1]), shot(n, [0, 199]), shot(n, [])])
+    want = np.array([[0, 0, 0, 0], [1, 0, 0, 0], [1, 1, 1, 0], [0, 0, 0, 0]])
+    assert np.array_equal(made.decode_shots(det), want)
+    small = np.concatenate([shot(60, [5]), shot(60, [0, 1]), shot(60, [0, 29]), shot(60, [])])
+    assert np.array_equal(short.decode_shots(small), want)
+
+
+def grid(length, q, equal=False, width=6, closed=False):
+    """A strip with random weights, with boundaries at its two narrow sides or without any."""
+    rng = np.random.default_rng(3)
+    at = np.arange(length * width).reshape(length, width)
+    u, v = [at[:, :-1].ravel(), at[:-1].ravel()], [at[:, 1:].ravel(), at[1:].ravel()]
+    if not closed:
+        u, v = u + [at[0], at[-1]], v + [np.full(2 * width, -1)]
+    u, v = np.concatenate(u), np.concatenate(v)
+    one = np.ones(len(u), dtype=np.int64)
+    weight = np.full(len(u), 1.1) if equal else rng.uniform(3, 7, len(u))
+    obs = rng.integers(0, q, (len(u), 2)) * (rng.random((len(u), 1)) < 0.3)
+    return matching.CompiledMatchingDecoder(
+        dimension=q, num_detectors=length * width, num_observables=2, edge_u=u, edge_cu=one, edge_v=v,
+        edge_cv=(q - 1) * one, edge_obs=obs, edge_weight=weight)
+
+
+def noise(made, shots, rate, seed):
+    rng = np.random.default_rng(seed)
+    power = (rng.random((shots, len(made.edge_u))) < rate) * rng.integers(1, made.dimension, (shots, len(made.edge_u)))
+    out = np.zeros((shots, made.num_detectors + 1), dtype=np.int64)
+    for i in range(shots):
+        np.add.at(out[i], made.edge_u, power[i] * made.edge_cu)
+        np.add.at(out[i], np.where(made.edge_v < 0, made.num_detectors, made.edge_v), power[i] * made.edge_cv)
+    return out[:, :-1] % made.dimension
+
+
+@pytest.mark.parametrize("closed", (False, True))
+@pytest.mark.parametrize("equal", (False, True))
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_predictions_below_the_limit_do_not_change(q, equal, closed):
+    """Shots with a guard against the same decoder without one, where every call stays below the limit."""
+    made, plain = grid(300, q, equal, closed=closed), grid(300, q, equal, closed=closed)
+    guard = made._guard()
+    assert guard and not guard._parity_only
+    plain._clock = False
+    det = noise(made, 300, 0.01, 7)
+    kinds = guard.rows(det != 0)[0]
+    # q > 2 has later passes, whose events need not stay below the limit.
+    det = det[kinds == _clock.RETURNS]
+    assert len(det) > 100
+    if q > 2:
+        made.matching_passes = plain.matching_passes = 1
+    want = plain.decode_shots(det)
+    assert np.array_equal(made.decode_shots(det), want)
+    for i in range(0, 60, 7):
+        assert np.array_equal(made.decode_shots(det[i:i + 1]), want[i:i + 1])
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_second_and_third_graph(q):
+    """A shot past the limit gets a matching of the least weight up to the rounding."""
+    made = grid(400, q)
+    guard, weight = made._guard(), made.edge_weight
+    rng = np.random.default_rng(1)
+    import networkx as nx
+    graph = nx.Graph()
+    graph.add_weighted_edges_from((u, v, w) for u, v, w in
+                                  zip(made.edge_u.tolist(), made.edge_v.tolist(), weight.tolist()))
+    seen = 0
+    for _ in range(12):
+        x = np.sort(rng.choice(np.arange(900, 1500), 2, replace=False))
+        assert guard.kind(x) in (_clock.RETURNS, _clock.PAST)
+        if guard.kind(x) == _clock.PAST:
+            seen += 1
+        far = nx.single_source_dijkstra_path_length(graph, -1)
+        both = nx.dijkstra_path_length(nx.subgraph_view(graph, filter_node=lambda a: a != -1), int(x[0]), int(x[1]))
+        least = min(far[int(x[0])] + far[int(x[1])], both)
+        got = weight[guard._numbers(guard.edges_past(x))].sum()
+        assert abs(got - least) < 1e-3
+    far = [int(a) for a in (6 * 200 + 2,)]
+    assert guard.kind(np.array(far)) == _clock.PAST
+
+
+@pytest.mark.parametrize("edges", (3000, 40000))
+def test_many_short_edges_around_the_limit(edges):
+    """A path of short edges, whose rounding in the second graph adds up, next to one heavy edge."""
+    for share, kind in ((0.985, _clock.RETURNS), (0.99, _clock.RETURNS), (1.0001, _clock.PAST), (1.003, _clock.PAST),
+                        (1.01, _clock.PAST), (1.2, _clock.PAST)):
+        # The integer weights are twice these, so the path is `share` times the limit long.
+        short = np.round(share * 2 ** 30 / edges) if share < 1 else np.ceil(share * 2 ** 30 / edges)
+        weight = np.full(edges + 3, short / (2 ** 24 - 1))
+        weight[edges - 1] = 1.0                       # beyond the event, at the last node
+        made = chain(edges + 1, 1, weight)
+        x = edges - 1                                 # `edges` short edges from the boundary
+        size = matching.integer_weights(made.edge_weight)[0]
+        assert (size == 2 * short).sum() == edges
+        guard = made._guard()
+        assert guard and guard.kind(np.array([x])) == kind, share
+        assert made.decode_shots(shot(edges + 1, [x])).tolist() == [[1, 1, 1, 1]]
+
+
+def test_the_bound_without_the_native_kernel():
+    for made in (grid(100, 2), grid(300, 2), grid(200, 2, closed=True), chain(300, 0), chain(300, 0, ring=True),
+                 chain(90, 1), chain(90, 2)):
+        size = np.abs(matching.integer_weights(made.edge_weight)[0])
+        args = (made.num_detectors, made.edge_u, made.edge_v, size, 1)     # the limit 1 asks for the distances
+        reach, half, part, closed = _clock._reach(*args)
+        with _backend._without_native():
+            other = _clock._reach(*args)
+        assert abs(reach - other[0]) <= made.num_detectors and abs(half - other[1]) <= 0.01 * max(half, 1)
+        assert np.array_equal(part, other[2]) and np.array_equal(closed, other[3])
+        limited = _clock._reach(*args[:4], _clock.LIMIT)
+        assert limited[0] >= reach and limited[1] >= half - 1
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("native", (True, False))
+def test_registered_decoders(name, q, native):
+    """The model on which `pymatching_keppens` first hung: 400 detectors with one boundary line."""
+    lines = [ErrorMechanism(0.01, [{0: 1, 400: 1}])]
+    lines += [ErrorMechanism(0.01, [{t: 1, t + 1: q - 1}]) for t in range(399)]
+    model = DetectorErrorModel(q, 400, 1, lines)
+
+    def decode():
+        made = Decoder.create(name).compile_decoder_for_dem(model)
+        det = np.concatenate([shot(400, [k], [q - 1]) for k in (0, 10, 169, 399)])
+        single = [made.decode_shots(row[None]) for row in det]
+        assert np.array_equal(made.decode_shots(det), np.concatenate(single))
+        return np.concatenate(single)
+    if native:
+        got = decode()
+    else:
+        with _backend._without_native():
+            got = decode()
+    assert (got % q != 0).all()
+
+
+def test_sparse_and_first_shots():
+    """The first shots of a large decoder and shots given by their events take the same way."""
+    n = 6000
+    lines = [ErrorMechanism(0.01, [{0: 1, n: 1}])] + [ErrorMechanism(0.01, [{t: 1, t + 1: 1}]) for t in range(n - 1)]
+    model = DetectorErrorModel(2, n, 1, lines)
+    for k in (67, 1000, 5999):
+        made = Decoder.create("pymatching").compile_decoder_for_dem(model)
+        assert made.decode_shots(shot(n, [k])).item() == 1
+        made = Decoder.create("pymatching").compile_decoder_for_dem(model)
+        got = made.decode_shots_sparse(np.array([0, 1, 3]), np.array([k, 5, k]), np.array([1, 1, 1]))
+        assert got.tolist() == [[1], [0]]
+
+
+def test_a_very_long_chain():
+    made = chain(100_000, 1)
+    for x in ([99_999], [40_000, 99_000], [3, 50_000, 99_999]):
+        got = made.decode_shots(shot(100_000, x))
+        assert got[0, 3] == len(x) % 2
+
+
+def test_pickle_and_threads():
+    import pickle
+    from concurrent.futures import ThreadPoolExecutor
+    made = chain(400, 1, q=3)
+    det = np.concatenate([shot(400, [k]) for k in range(60, 80)])
+    want = made.decode_shots(det)
+    assert np.array_equal(pickle.loads(pickle.dumps(made)).decode_shots(det), want)
+    for _ in range(5):
+        fresh = chain(400, 1, q=3)
+        with ThreadPoolExecutor(4) as pool:
+            for got in pool.map(lambda _: fresh.decode_shots(det), range(8)):
+                assert np.array_equal(got, want)

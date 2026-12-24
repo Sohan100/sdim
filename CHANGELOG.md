@@ -1185,6 +1185,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- `pymatching` and `pymatching_keppens` no longer hang on very long graphs, such as a toric code memory
+  with d = 4 and more than about 95 rounds. PyMatching's 32-bit times could run over there. A shot that
+  would pass this limit is now matched on rounded weights, so the decoder may choose another correction of
+  nearly the same weight. All other shots keep their predictions.
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the

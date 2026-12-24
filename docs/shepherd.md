@@ -71,6 +71,14 @@ The correction it picks has the same total weight. On a shot with two or more mi
 
 The setting changes nothing at q >= 3, where every pass lifts the matched edges to powers in Z_q and only `decode_to_edges_array` returns them. It also changes nothing with more than 64 observables, for a graph with an edge weight that PyMatching rounds to 0, and with `correction="exact"`. Since q >= 3 and more than 64 observables structurally prevent the fast path, those models omit `"fast"` from their resolved `decoder_settings`, so this option does not make their settings conflict with the default. For other cases where decoding falls back to the default, such as a zero-weight edge or `correction="exact"`, the explicitly selected setting remains recorded. Its predictions are deterministic, and a shot's prediction does not depend on the other shots of its block.
 
+## Very long graphs
+
+PyMatching keeps its times in 32 bits. Up to 2.0.2 the decoders `pymatching` and `pymatching_keppens` could hang on a shot when a region had to grow over more than about 64 of the heaviest edges. This happened in memories of codes without a boundary, such as a toric code with d = 4, from about 95 rounds on, and for an event that far from the boundary of its graph.
+
+Now the decoder checks its graph once. When no shot can come to this limit, nothing changes. On the other graphs it looks at each set of events first. An odd number of events in a part without a boundary has no matching, so PyMatching doesn't get it, and the shot gets the prediction that a refused shot always got. A shot that would pass the limit is matched on a graph with rounded weights, which are divided by the smallest power of two that keeps every time below the limit. So the decoder may choose another one of two corrections of nearly the same weight there. All other shots go to the same graph as before and keep their predictions.
+
+The check takes time on these long graphs, up to about as long as the matching itself. A shot past the limit ends, but it can be slow, since a region really has to grow that far. The slowest of 12 shots on a toric code with d = 4, q = 3, p = .001 and 10,000 rounds took about 30 s.
+
 ## Set-up of large decoders
 With sdim's native module, `pymatching` and `union_find` merge the lines of an error model into edges in one pass over its flat arrays. At q = 2 the first shots of a `pymatching` decoder with more than 4,000 edges are solved without PyMatching's graph. The decoder makes that graph when a shot is left to PyMatching, when more than an eighth of a shot's detectors fired (a fiftieth on a graph with only one or two edge weights), or once the first shots have taken about as long as making it. Graphs without a boundary, such as those of toric codes, and very wide ones use PyMatching from the first shot. The edges, their weights and order, and the predictions are the same as before.
 

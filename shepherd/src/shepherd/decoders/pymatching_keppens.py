@@ -73,6 +73,7 @@ except ImportError as e:
 from sdim.dem import merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoders import _clock
 from shepherd.decoders._jit import _kernel
 from shepherd.decoders.edges import has_tables
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
@@ -132,12 +133,13 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         self._matchable = has_edge[:self._num_nodes]
         # The observable shifts as the int64 (edges, num_observables) array that
         # _observable_shifts reads.
+        self._clock = None          # as in `pymatching`: None until the first shot, False without a limit
         self._obs = np.ascontiguousarray(np.asarray(self.edge_obs, dtype=np.int64)
                                          .reshape(len(self.edge_a), self.num_observables))
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
-        for k in ("_matching", "_num_nodes", "_matchable", "_obs"):
+        for k in ("_matching", "_num_nodes", "_matchable", "_obs", "_clock"):
             state.pop(k, None)
         return state
 
@@ -159,6 +161,17 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         nodes = nodes[:, :self._num_nodes]
         nodes[:, ~self._matchable] = 0     # nodes without edges can never be matched
         return nodes
+
+    def _by_guard(self, syndromes: np.ndarray) -> np.ndarray:
+        """`Matching.decode_batch` on a graph where PyMatching may not return (see `_clock`)."""
+        chosen = np.zeros((len(syndromes), len(self.edge_a)), dtype=np.uint8)
+        kinds, past = self._clock.rows(syndromes)
+        below = np.flatnonzero(kinds == _clock.RETURNS)
+        if len(below):
+            chosen[below] = self._matching.decode_batch(syndromes[below])
+        for row, edges in past.items():
+            chosen[row, edges] = 1
+        return chosen
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
@@ -182,9 +195,15 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         if self._num_nodes == 0 or self.num_observables == 0 or shots == 0:
             return out
+        if self._clock is None:
+            self._clock = _clock.guard(self._num_nodes, self.edge_a, self.edge_b, self.edge_weight) or False
         step = max(1, _BLOCK_ENTRIES // max(1, len(self.edge_a), self._num_nodes))
         for start in range(0, shots, step):
             syndromes = self.fired_nodes(detections[start:start + step])
+            if self._clock:
+                chosen = self._by_guard(syndromes)
+                out[start:start + step] = _observable_shifts(chosen, self._obs, self.dimension)
+                continue
             try:
                 chosen = self._matching.decode_batch(syndromes)
             except ValueError:
