@@ -2559,11 +2559,53 @@ class Circuit:
         self.gate_data = self.gate_data or GateData(self.dimension)
 
     def __getstate__(self):
-        # The pickle holds the list of instructions, as it always has.
+        # The pickle holds the list of instructions, as it always has, but for the large circuits of __reduce_ex__.
         self.operations
         return self.__dict__
 
+    def __reduce_ex__(self, protocol):
+        """
+        For pickle and copy.deepcopy.  A circuit of many operations whose list has not been made is saved as its
+        arrays with their loops (see sdim._circuit_pickle), which sdim 2.0.2 and older cannot load.
+        """
+        cls, store = type(self), _open_store(self)
+        if (store is not None and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
+                and cls.__reduce__ is object.__reduce__ and cls.operations is Circuit.operations
+                and (store.folded or store.short is not None
+                     or (len(store.qudits) >> 3) + sum([len(block[0]) for block in store.pending]) >= 65536)):
+            from . import _circuit_pickle
+
+            fields = {**self.__dict__}
+            form = _circuit_pickle.form_of(store)
+            if form is not None and fields.get("operations") is store:
+                try:
+                    # What cannot be loaded again is saved as the list.
+                    _circuit_pickle.store_of(form, self.dimension)
+                except ValueError:
+                    form = None
+            if form is not None:
+                fields["operations"] = form
+                return _circuit_saved_by_sdim_2_1, (cls,), fields
+        return super().__reduce_ex__(protocol)
+
+    def __copy__(self):
+        # As copy.copy makes it from the list: both circuits have the same list of instructions.
+        cls = type(self)
+        reduced = (super() if cls.__reduce_ex__ is Circuit.__reduce_ex__ else self).__reduce_ex__(4)
+        if type(reduced) is str:
+            return self
+        made = reduced[0](*reduced[1])
+        if len(reduced) > 2 and reduced[2] is not None:
+            made.__setstate__(reduced[2])
+        return made
+
     def __setstate__(self, state):
+        operations = state.get("operations")
+        if type(operations) is tuple and operations and type(operations[0]) is int:
+            from . import _circuit_pickle
+
+            _circuit_pickle.check_circuit(state)
+            state = {**state, "operations": _circuit_pickle.store_of(operations, state["dimension"])}
         # Interned names, as pickle sets them without a __setstate__ (a loaded circuit pickles again
         # to the bytes it did at daa2041, whose Circuit had none).
         self.__dict__.update((sys.intern(k) if type(k) is str else k, v) for k, v in state.items())
@@ -3506,6 +3548,19 @@ class Circuit:
             else:
                 raise ValueError(f"Unsupported operation type: {type(op)}")
         return circuit
+
+
+_OWN_STATE = (Circuit.__getstate__, Circuit.__setstate__)
+
+
+def _circuit_saved_by_sdim_2_1(cls):
+    """
+    The circuit that a pickle then fills with __setstate__.  Older versions of sdim do not have this function, so they
+    stop at its name.  They can read such a circuit from the text of to_stim or write_circuit.
+    """
+    if not (isinstance(cls, type) and issubclass(cls, Circuit)):
+        raise ValueError("the pickle of a circuit is damaged: it is of another class")
+    return object.__new__(cls)
 
 
 def _get_operations(self) -> list:
