@@ -4,6 +4,7 @@ product give the bytes of the numba kernels, on every instruction set, and a cac
 uses its model without numba.
 """
 
+import os
 import subprocess
 import sys
 
@@ -123,5 +124,7 @@ for k in range(5):
     assert np.array_equal(got, Program(copy.deepcopy(c)).sample_measurements(7))
 print(bool(p._frame_cache.affine), "numba" in sys.modules)
 """
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    # There is no model with numba's compiler off, so the child does not take that from a run without it.
+    env = {name: value for name, value in os.environ.items() if name != "NUMBA_DISABLE_JIT"}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env).stdout.split()
     assert out == ["True", "False"]
