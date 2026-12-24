@@ -5,6 +5,7 @@
 #include "poisson_lanes.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <type_traits>
 #include <vector>
@@ -597,8 +598,9 @@ int64_t grid_tiles(const EventPlanQ& p, int64_t rows) {
             events += (static_cast<double>(m[2]) + static_cast<double>(m[1]) * 0x1p-64) * static_cast<double>(p.shots);
         }
     }
-    // The time to make the matrix of a source, in units of what they save for one event. Measured on surface codes.
-    const double pay = p.q <= kSmallResidue ? 2.5 : 6.0;
+    // The time to make the matrix of a source, in units of what they save for one event. Measured on surface codes with
+    // 6,000 to 650,000 sources. The lists of many sources are not in the caches, so there the matrices save more.
+    const double pay = (p.q <= kSmallResidue ? 2.5 : 6.0) * std::min(1.0, std::sqrt(12000.0 / std::max(sources, 1.0)));
     return sources == 0 ? INT64_MAX : static_cast<int64_t>(std::min(pay * sources / std::max(events, 1e-9), 1e15));
 }
 

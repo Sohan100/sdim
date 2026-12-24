@@ -1203,6 +1203,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - With `SDIM_RECORD_FILLS=1` a `Program` that had sampled records returned those of the old circuit after a dict of gate parameters, which its circuit had given out, was changed in place. It now reads the circuit again
 - With `SDIM_FRAME_EVENTS=1`, `sample_detectors` and `iter_detectors` draw detectors and observables that are not linear in the records, such as `rec[-1] * rec[-2]`, from noise events too. One that is random without noise has other values in `simulate` for the same seed, with the same law
 - The event samplers ask for the rows of a round of events before they use them when a block of noise sources is larger than the caches. Packed samples at q = 2 of error models with 360,000 to 1,200,000 detectors take 0.4 to 0.6 times as long, and the rows are the same
+- The event samplers at q > 2 make the matrices of the noise sources after fewer shots when a model has many of them. The first 3,000 shots of a rotated surface code of distance 51 at q = 3 take 0.2 instead of 0.5 seconds, and the rows are the same
 - Shepherd's matching and union-find decoders now reduce dense unsigned 64-bit detector values
   before signed conversion too. At odd q, values from `2**63` through `2**64 - 1` now give the
   same predictions as their residues modulo q.
