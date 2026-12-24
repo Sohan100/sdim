@@ -389,6 +389,8 @@ def _lines(dem, resolved: str):
 
 _HYPER_MODE = {"decompose": 0, "drop": 1, "raise": 2}
 _FORM = {"lines": 0, "auto": 1, "generators": 2}     # matching_graph's `form`
+# PyMatching's graph of a decoder with more edges than this is made when a shot first needs it.
+_MOST_COLUMNS = 4000
 
 
 def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_max_lines: int,
@@ -404,7 +406,9 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
 
     With a `max_weight`, returns (the edges, the decoder's check-matrix columns of them, the
     resolved setting) instead, the columns as `graph_columns` in dem_edges.cpp gives them (None
-    where it refuses the edges), but for their array of ones, which may be longer. There `edges`
+    where it refuses the edges), but for their array of ones, which may be longer. With more than
+    `_MOST_COLUMNS` edges they are only (whether `_batch_applies`, the matching nodes, the detectors
+    with an edge), and the decoder makes the rest when it needs PyMatching. There `edges`
     may also resolve to "generators": the edges of `matching_edge_arrays(dem, "generators", ...)`.
     """
     global _SDIM
@@ -442,7 +446,7 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
                                       _HYPER_MODE[hyperedges], min_q, max_weight)
         return None if found is None else (*found, "lines")
     found = packed(native_input(dem), d, nd, no, max_lines, _line_probability, _HYPER_MODE[hyperedges], min_q,
-                   max_weight, _FORM[edges])
+                   max_weight, _FORM[edges], _MOST_COLUMNS)
     if found is None:
         return None
     # The same arrays as matching_edges gives, as views of the three that matching_graph packs
@@ -455,6 +459,8 @@ def native_matching_edges(dem, edges: str, hyperedges: str, min_q: float, auto_m
              dropped)
     if info is None:
         return edges, None, resolved
+    if len(info) == 2:
+        return edges, (*info, flags.view(np.bool_)), resolved
     batch, nodes, rows, ni, nf = info
     b = a + ni
     c = b + m + 1

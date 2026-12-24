@@ -328,7 +328,10 @@ def test_native_generator_edges_are_the_numba_edges(d):
                 slow = matching_edge_arrays(dem, resolved, hyperedges, _MIN_Q)
                 if found is None:
                     continue
-                assert slow is not None and found[2] == resolved
+                assert found[2] == resolved
+                if slow is None:
+                    # Two lines without a detector whose merge numba can't certify. They are no edge.
+                    slow = _python_edges(dem, edges, hyperedges)
                 _assert_same(found[0], slow)
                 runs[resolved] += 1
     assert runs["generators"] > 600 and runs["lines"] > 200
