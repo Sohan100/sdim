@@ -506,13 +506,29 @@ def _read_gate_line(line: str, filename, prob_dist_cache: dict) -> tuple:
     """
     if line.split(None, 1)[0].upper() == "OUTPUT_QUBITS":
         # The name may hold any character but a space, so the line is not split like a gate line.
-        words = line.split()[1:]
+        text, tagged = line, {}
+        # With tags on, tag="..." may follow the name and the qudits.
+        found = re.match(r'(\s*\S+\s+\S+.*?)\s(tag=".*)', line.rstrip("\n")) if gatedata._TAGS else None
+        if found:
+            text = found[1]
+            tagged = _line_params(_tokens("OUTPUT_QUBITS " + found[2], filename), filename, line, prob_dist_cache)
+            if set(tagged) != {"tag"}:
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: only tag= may follow the qudits")
+        words = text.split()[1:]
         end = next((i for i, word in enumerate(words) if i and word[0] == "#"), len(words))
         if not words or not all(_INDEX.fullmatch(word) for word in words[1:end]):
             raise ValueError(f"{filename}: gate line {line.strip()!r}: expected OUTPUT_QUBITS <name> <qudit> ...")
-        return ("OUTPUT_QUBITS", [], {"name": words[0], "qudits": [int(w) for w in words[1:end]]}, line.strip())
+        return ("OUTPUT_QUBITS", [], {"name": words[0], "qudits": [int(w) for w in words[1:end]], **tagged},
+                line.strip())
     tokens = _tokens(line, filename)
     gate_name = tokens[0][0].upper()
+    tagged = {}
+    if gatedata._TAGS and (gate_name in IDENTITY_ERRORS or gate_name == "DECISION"):
+        # These two take their words as parameters, so tag= is set apart first.
+        apart = [token for token in tokens[1:] if token[0] == "tag" and token[1] is not None]
+        if apart:
+            tagged = _line_params([tokens[0], *apart], filename, line, prob_dist_cache)
+            tokens = [token for token in tokens if token not in apart]
     if gate_name in IDENTITY_ERRORS and gatedata._IDENTITY_ERRORS:
         # I_ERROR 0 1 args="0.1 0.2": any number of qudits, which are parameters.
         words = [word for word, value, _ in tokens[1:] if value is None]
@@ -520,12 +536,12 @@ def _read_gate_line(line: str, filename, prob_dist_cache: dict) -> tuple:
         if not all(_INDEX.fullmatch(word) for word in words) or set(named) - {"args"}:
             raise ValueError(f"{filename}: gate line {line.strip()!r}: expected {gate_name} <qudit> ... args=\"p ...\"")
         return (gate_name, [], {"qudits": [int(word) for word in words],
-                                "args": [float(p) for p in named.get("args", "").split()]}, line.strip())
+                                "args": [float(p) for p in named.get("args", "").split()], **tagged}, line.strip())
     if gate_name == "DECISION":
         # DECISION <index> rec[k]: an annotation whose words are parameters.
         words = [word for word, value, _ in tokens[1:] if value is None]
         if len(words) == 2 and len(tokens) == 3 and _INDEX.fullmatch(words[0]):
-            params = {"index": int(words[0]), "rec": words[1]}
+            params = {"index": int(words[0]), "rec": words[1], **tagged}
         else:
             raise ValueError(f"{filename}: gate line {line.strip()!r}: expected DECISION <index> rec[k]")
         return (gate_name, [], params, line.strip())
@@ -723,6 +739,9 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
         gate_str = gate.gate_name
         special = _magic_gate_words(gate)
         if special is not None:
+            # A LOGICAL_OBSERVABLE part writes all its parameters, the others none but those in their words.
+            if gatedata._TAGS and gate.name != OBSERVABLE_PART and "tag" in gate.params:
+                special += " " + _format_param("tag", gate.params["tag"], pauli_texts)
             chp_content += f"{special}\n"
             continue
         if gate.target_index is not None:
