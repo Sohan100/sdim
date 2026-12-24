@@ -797,12 +797,16 @@ def used():
         return int(f.read().split()[0]) * resource.getpagesize()
 resource.setrlimit(resource.RLIMIT_AS, (used() + (1000 << 20), resource.RLIM_INFINITY))
 for make in (_backend.output_empty, _backend.output_zeros):     # from the pool and from NumPy
+    pool._output_pool_configure(spare=2 << 30)      # forgets that memory was refused
     a = _backend.output_empty((600 << 20,), np.uint8)
     del a
     assert pool._output_pool_stats()["spare_bytes"] > 0
     b = make((800 << 20,), np.uint8)            # there is no room for both
     assert b.shape == (800 << 20,) and pool._output_pool_stats()["spare_bytes"] == 0
     del b
+    a = _backend.output_empty((600 << 20,), np.uint8)
+    del a
+    assert pool._output_pool_stats()["spare_bytes"] == 0        # none is kept after that
     try:
         make((1200 << 20,), np.uint8)
     except MemoryError:
@@ -819,6 +823,62 @@ def test_a_failed_allocation_drops_the_kept_buffers_and_tries_again(pool):
     if "asan" in os.environ.get("LD_PRELOAD", ""):
         pytest.skip("AddressSanitizer needs more address space than the test allows")
     done = subprocess.run([sys.executable, "-c", _FAILED_ALLOCATION], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout == "passed\n", done.stderr
+
+
+@pytest.mark.parametrize("make", (_backend.output_empty, _backend.output_zeros))
+def test_kept_buffers_go_when_the_system_has_no_memory(pool, make):
+    """With small buffers, so that it runs on every system."""
+    size = 1 << 20
+    held = _backend.output_empty((size,), np.uint8)
+    held[:] = 7
+    del held
+    assert pool._output_pool_stats()["retained_buffers"] == 1
+    try:
+        pool._output_pool_fail(1)
+        a = make((3 * size,), np.uint8)
+        a[:] = 3
+        assert (a == 3).all() and pool._output_pool_stats()["retained_buffers"] == 0
+        del a
+        # The pool works as before, and NumPy gives an array when the second try fails too.
+        assert pool._output_pool_stats()["retained_buffers"] == 1
+        pool._output_pool_fail(2)
+        a = make((5 * size,), np.uint8)
+        a[:] = 5
+        assert (a == 5).all() and pool._output_pool_stats()["retained_buffers"] == 0
+    finally:
+        pool._output_pool_fail(0)
+
+
+_ADDRESS_LIMIT = """
+import resource
+import numpy as np
+from sdim import _backend
+pool = _backend._native()
+def keeps():
+    a = _backend.output_empty((600 << 20,), np.uint8)
+    del a
+    return pool._output_pool_stats()["spare_bytes"] > 0
+if pool._output_pool_stats()["spare_most"] >= 700 << 20:
+    assert keeps()
+_, hard = resource.getrlimit(resource.RLIMIT_AS)
+with open("/proc/self/statm") as f:
+    used = int(f.read().split()[0]) * resource.getpagesize()
+pool._output_pool_configure(cap=0)                 # lets go of the buffers
+pool._output_pool_configure(cap=512 << 20)
+resource.setrlimit(resource.RLIMIT_AS, (2000 << 20, hard))
+if used < 1200 << 20:
+    assert not keeps()
+print("passed")
+"""
+
+
+def test_a_limit_on_the_address_space_counts(pool):
+    if not sys.platform.startswith("linux"):
+        pytest.skip("other systems keep no buffer of this size")
+    if "asan" in os.environ.get("LD_PRELOAD", ""):
+        pytest.skip("AddressSanitizer needs more address space than the test allows")
+    done = subprocess.run([sys.executable, "-c", _ADDRESS_LIMIT], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0 and done.stdout == "passed\n", done.stderr
 
 

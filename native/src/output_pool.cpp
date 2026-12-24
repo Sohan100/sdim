@@ -27,6 +27,7 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -58,7 +59,11 @@ namespace {
 // ---------------------------------------------------------------------------------------------
 // Memory from the operating system: whole pages, zero-filled, the first touch of each faulting it in.
 
+// For tests: how many of the next calls of map_fresh find no memory.
+std::atomic<int> failing{0};
+
 void* map_fresh(size_t bytes) {
+    if (failing.load(std::memory_order_relaxed) > 0 && failing.fetch_sub(1) > 0) return nullptr;
 #if defined(_WIN32)
     return VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 #else
@@ -146,6 +151,18 @@ size_t spare_most() {
 #endif
 }
 
+// A quarter of the limit on the address space of this process (ulimit -v), or SIZE_MAX without one. A kept buffer counts
+// there even after the system has taken its pages. Read each time, since a process can set the limit itself.
+size_t address_share() {
+#if defined(__linux__)
+    rlimit limit{};
+    if (getrlimit(RLIMIT_AS, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY) {
+        return static_cast<size_t>(std::min<unsigned long long>(limit.rlim_cur / 4, SIZE_MAX));
+    }
+#endif
+    return SIZE_MAX;
+}
+
 // The size class of a buffer of `bytes` bytes: the bytes rounded up to a multiple of 64 KiB (the
 // allocation granularity of Windows, four pages of macOS on ARM), then, from 512 KiB on, to one
 // of 8 sizes per doubling, so that a buffer is at most 1/8 larger than its array.  0 when that
@@ -187,6 +204,8 @@ struct State {
     std::vector<Entry> entries;  // at most one per size class
     Entry spare{};               // the last released buffer above kCapBytes, whose pages are on offer. Not in `retained`
     size_t spare_most = output_pool::spare_most();   // its largest size
+    bool spare_set = false;      // a test has set spare_most, so the limit on the address space does not count
+    bool refused = false;        // the system had no memory once, so no buffer is kept as `spare` any more
     uint64_t hits = 0, misses = 0, kept = 0, replaced = 0, evicted = 0, dropped = 0;
     // For tests: a byte that fills every buffer handed out for output_empty, -1 for none.
     std::atomic<int> poison{-1};
@@ -229,7 +248,8 @@ bool release_all();
 
 // Whether a released buffer of this class becomes the spare one. Call with the lock held.
 bool spare_locked(State& s, size_t cls) {
-    return mode_locked(s) == kOn && s.cap >= kCapBytes && cls > s.cap && cls <= s.spare_most;
+    return mode_locked(s) == kOn && s.cap >= kCapBytes && cls > s.cap && cls <= s.spare_most && !s.refused &&
+           (s.spare_set || cls <= address_share());
 }
 
 // A buffer of at least `bytes` bytes, whose size class goes to *cls: the pool's buffer of that
@@ -387,7 +407,8 @@ void trim(size_t limit) {
     for (const auto& v : victims) unmap(v.ptr, v.bytes);
 }
 
-// Gives all kept buffers back to the system, after an allocation failed. Whether there was one. Call without the lock.
+// Gives all kept buffers back to the system, after an allocation failed, and keeps no large one from then on. Whether
+// there was a buffer. Call without the lock.
 bool release_all() {
     State& s = state();
     std::vector<Entry> entries;
@@ -396,6 +417,7 @@ bool release_all() {
         std::lock_guard<std::mutex> lock(*s.mu);
         entries.swap(s.entries);
         std::swap(spare, s.spare);
+        s.refused = true;
         s.retained = 0;
         s.evicted += entries.size();
     }
@@ -885,7 +907,11 @@ void bind_output_pool_impl(nb::module_& m) {
             cap_before = s.cap;
             if (chosen >= 0) s.mode = chosen;
             if (new_cap) s.cap = cap_bytes;
-            if (new_spare) s.spare_most = spare_bytes;
+            if (new_spare) {
+                s.spare_most = spare_bytes;
+                s.spare_set = true;
+                s.refused = false;
+            }
             if (s.mode != mode_before || s.cap != cap_before) s.high_water = 0;
             limit = s.mode == kOn ? s.cap : 0;
         }
@@ -894,6 +920,9 @@ void bind_output_pool_impl(nb::module_& m) {
     }, "mode"_a = nb::none(), "cap"_a = nb::none(), "spare"_a = nb::none(),
        "For tests: sets the mode (\"on\", \"off\" or \"fresh\", as SDIM_OUTPUT_POOL picks) the cap in bytes and "
        "the size of the largest buffer kept above it (None keeps any of them), releasing what no longer fits; returns the (mode, cap) before.");
+
+    m.def("_output_pool_fail", [](int times) { failing.store(times); }, "times"_a,
+          "For tests: the next `times` mappings of new pages find no memory.");
 
     m.def("_output_pool_poison", [](int byte) {
         if (byte < -1 || byte > 255) throw nb::value_error("byte must be in -1 .. 255");
