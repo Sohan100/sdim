@@ -4,6 +4,7 @@ product give the bytes of the numba kernels, on every instruction set, and a cac
 uses its model without numba.
 """
 
+import os
 import subprocess
 import sys
 
@@ -11,7 +12,6 @@ import numpy as np
 import pytest
 
 from sdim import _backend, _reference_affine
-from sdim._lazy_jit import jit_enabled
 
 native = _backend._native()
 pytestmark = pytest.mark.skipif(native is None, reason="needs sdim._native")
@@ -124,6 +124,7 @@ for k in range(5):
     assert np.array_equal(got, Program(copy.deepcopy(c)).sample_measurements(7))
 print(bool(p._frame_cache.affine), "numba" in sys.modules)
 """
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
-    # With numba's JIT off sdim makes no model; the rows above are compared all the same.
-    assert out == [str(jit_enabled()), "False"]
+    # There is no model with numba's compiler off, so the child does not take that from a run without it.
+    env = {name: value for name, value in os.environ.items() if name != "NUMBA_DISABLE_JIT"}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, env=env).stdout.split()
+    assert out == ["True", "False"]

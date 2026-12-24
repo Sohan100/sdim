@@ -452,7 +452,6 @@ def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> Affine
     if _too_large(n, k, k):
         return None
     r0 = ref0[rows]
-    first, index = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
     for attempt in range(_MAX_TRIES):
         made = _grouped_shifts(plan, noise, m, _SEED + attempt)
         if made is None:
