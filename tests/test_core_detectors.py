@@ -149,3 +149,71 @@ def test_the_first_shot_imports_no_error_model(tmp_path):
     root = str(pathlib.Path(_backend.__file__).parents[1])
     env = {**os.environ, "SDIM_FRAME_EVENTS": "1", "PYTHONPATH": root}
     subprocess.run([sys.executable, "-c", code], check=True, env=env)
+
+
+def rows_of(plan, isa, first, count, threads, dtype, packed=False):
+    widths = [(w + 7) // 8 if packed else w for w in plan.widths]
+    out = [np.full((count, w), 77, dtype) for w in widths]
+    source = _frame_forward.ForwardShots(plan, 5, 3000, isa=isa, from_table=False)
+    source.fill((first, count), tuple(out), packed, threads)
+    return out
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 257, 65537, 2147483629])
+def test_every_width_of_a_run(q, monkeypatch):
+    """Detectors in blocks, with the records dropped that no lookback reaches, are those of the arrays."""
+    # The forward frame sampler only knows the factor of MUL as a=.
+    factor = _frame_forward._Kinds.factor
+    monkeypatch.setattr(_frame_forward._Kinds, "factor", lambda self, params: factor(self, {"a": params.get("scalar"), **params}))
+    monkeypatch.setattr(_circuit_core, "_MOST_WRITTEN", 0)
+    rng = random.Random(q)
+    text = ("R 0 1 2\nH 0\nREPEAT 900 {\nCX 0 1\nREPEAT 3 {\nDEPOLARIZE2(0.01) 0 1\nMR 1 2\nDETECTOR rec[-1] rec[-2]\n}\nM 1\n"
+            "DETECTOR rec[-1]\nDETECTOR rec[-6] rec[-1] rec[-7]\nOBSERVABLE_INCLUDE(1) rec[-2]\n}\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1] rec[-6000]\n")
+    circuit = random_circuit(rng, q, 5, 60, False)
+    add_sums(circuit, rng, q, held_of(circuit).core.totals()[1], False)
+    for n, c in (3, from_stim(text, q)), (5, circuit * 40):
+        core, plan = _circuit_core.object_plan(c, n, True)
+        old = _frame_forward.plan_of([c], n, q)
+        assert plan.of_core and tuple(plan.widths) == tuple(old.widths) and plan.shots == old.shots
+        want = rows_of(old, None, 0, 2100, 1, np.uint32)
+        for isa in _backend.native_supported_isas():
+            for most in 1, 1 << 40:
+                monkeypatch.setattr(_frame_forward, "_MOST_EVENTS", most)
+                for first, count, threads in (0, 2100, 2), (5, 3, 1), (63, 130, 1), (512, 1000, 1):
+                    for a, b in zip(rows_of(plan, isa, first, count, threads, np.uint32), want):
+                        assert (a == b[first:first + count]).all()
+                    if q == 2:
+                        for a, b in zip(rows_of(plan, isa, first, count, threads, np.uint8, True), want):
+                            assert (a == np.packbits(b[first:first + count].astype(np.uint8), axis=1, bitorder="little")).all()
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_calls_of_many_shots(q, monkeypatch):
+    text = "R 0 1\nREPEAT 50 {\nDEPOLARIZE2(0.1) 0 1\nMR 1\nDETECTOR rec[-1]\n}\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    calls, results, used = [(1000, {}), (300, {"dtype": np.int64})] + [(1000, {"bit_packed": True})] * (q == 2), [], []
+    plan = _circuit_core.object_plan
+    monkeypatch.setattr(_circuit_core, "object_plan", lambda *args: used.append(plan(*args)) or used[-1])
+    for most in 0, 1 << 26:
+        monkeypatch.setattr(_circuit_core, "_MOST_WRITTEN", most)
+        used.clear()
+        results.append(told(Program(from_stim(text, q)), calls))
+        assert used and all((x is not None) == (most == 0) for x in used)
+    assert results[0] == results[1]
+
+
+def test_a_few_shots_of_a_long_circuit(monkeypatch):
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    circuit = from_stim("R 0\nREPEAT 600000 {\nDEPOLARIZE1(0.001) 0\nMR 0\nDETECTOR rec[-1]\n}\n", 2)
+    store = circuit.__dict__["operations"]
+    assert store.unread is None and _frame_forward.takes_few(store)
+    assert Program(circuit).sample_detectors(1, bit_packed=True)[0].shape == (1, 75000)
+    short = from_stim("R 0\nREPEAT 600 {\nMR 0\n}\n", 2)
+    assert not _frame_forward.takes_few(short.__dict__["operations"])
+
+
+def test_loops_stay_loops():
+    """The runs of a round are held once, however many rounds there are."""
+    circuit = from_stim("R 0\nREPEAT 4000000 {\nDEPOLARIZE1(0.001) 0\nMR 0\n}\n", 2)
+    core, plan = _circuit_core.object_plan(circuit, 1, False)
+    assert plan.records == 8000001 and plan.native.bytes() < 1 << 20

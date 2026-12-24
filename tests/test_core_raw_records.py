@@ -41,17 +41,17 @@ def told(make, shots, options):
 
 def both(make, shots, options, monkeypatch):
     """`told` with the object, with its reference shot alone and without it, and how many calls it took."""
-    given, kept = [], _circuit_core.record_plan
+    given, kept = [], _circuit_core.object_plan
 
     def counted(*args):
         given.append(kept(*args))
         return given[-1]
 
     with monkeypatch.context() as m:
-        m.setattr(_circuit_core, "record_plan", counted)
+        m.setattr(_circuit_core, "object_plan", counted)
         new = told(make, shots, options)
     with monkeypatch.context() as m:
-        m.setattr(_circuit_core, "record_plan", lambda *_: None)
+        m.setattr(_circuit_core, "object_plan", lambda *_: None)
         half = told(make, shots, options)
         m.setattr(_frame_forward, "_reference_of", lambda *_: None)
         old = told(make, shots, options)
@@ -159,7 +159,7 @@ def test_every_width_of_a_run(monkeypatch, tmp_path):
         monkeypatch.setattr("sdim.circuit_io._SMALL_TEXT", 0)
         write_circuit(random_circuit(random.Random(q), q, 6, 400, True), str(tmp_path / "c.chp"))
         circuit = read_circuit(str(tmp_path / "c.chp"))         # whose tables nobody can change
-        core, plan = _circuit_core.record_plan(circuit, 6)
+        core, plan = _circuit_core.object_plan(circuit, 6, False)
         old = _frame_forward.plan_of([circuit], 6, q, records=True)
         assert plan.of_core and plan.shots == old.shots and plan.records == old.records
         want = np.empty((2100, plan.records), np.uint32)

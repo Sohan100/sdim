@@ -37,6 +37,8 @@ _DETECTOR, _OBSERVABLE = 19, 20
 # Outputs of this size are written around the caches.
 # A run of raw records takes fewer shots together when they have more events than this.
 _MOST_EVENTS = 1 << 22
+# A looped circuit with more operations than this isn't written out for a few shots.
+_MOST_WRITTEN_FOR_FEW = 1 << 20
 _STREAM_BYTES = 1 << 22
 _ONE = 1 << RATE_BITS      # the rate 1
 _NO_CELLS, _NO_CHOICES = np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.int64)
@@ -279,7 +281,7 @@ class ForwardPlan:
             one that does nothing now.
     """
 
-    of_core = False         # if True, the plan has the object of a circuit in place of its gates, and gives raw records
+    of_core = False         # if True, the plan has the object of a circuit in place of its gates
     of_records = False      # if True, a fault reaches every later record of a check, so the sets would be long
     has_tables = False
     arrays = None
@@ -438,7 +440,7 @@ class ForwardPlan:
         Whether a call of this many shots uses the table. The rows are the same either way, so this rule only has to be
         fast. It uses nothing but the circuit, q and the number of shots.
         """
-        return shots >= _TABLE_SHOTS[self.q > 2] and not self.of_records and self.make_table()
+        return shots >= _TABLE_SHOTS[self.q > 2] and not self.of_records and not self.of_core and self.make_table()
 
     def gates(self) -> list:
         """The gates as (gate id, qudits, targets) for each run of equal ones. The target of a MUL is its number."""
@@ -766,7 +768,8 @@ class ForwardShots:
                 return
             if plan.of_core:
                 words = int(min(_MOST_EVENTS / (64 * plan.expected + 1), 8))
-                plan.native.sample_records(*self.key, first + lo, hi - lo, det[lo:hi], packed, words, self.isa)
+                plan.native.sample_object(*self.key, first + lo, hi - lo, det[lo:hi], None if plan.of_records else obs[lo:hi], packed,
+                                          words, self.isa)
             else:
                 plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table, stream)
             if reference is not None:
@@ -839,7 +842,14 @@ def takes_few(store) -> bool:
     Whether few_detectors of _circuit_core is the faster way for an open store. FrameForward reads the arrays about as fast, but it writes loops
     out, and there are no arrays yet for a text that has only been read as an object.
     """
-    return store.unread is not None or store.folded and len(store.rows) >= 32 * 512
+    if store.unread is not None:
+        return True
+    if not store.folded:
+        return False
+    # Written out, a long circuit takes more memory than time.
+    if len(store.rows) >= 32 * 512:
+        return True
+    return not store.odd and not store.pending and not 0 <= _backend._native().store_length(store) <= _MOST_WRITTEN_FOR_FEW
 
 
 def few_detectors(program, shots: int, dtype, bit_packed: bool):
@@ -923,8 +933,8 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
         return None
     initial = program._shot_initial()
     made = None
-    if not detectors and len(circuits) == 1 and type(initial) is PendingIdentity and _runs_objects():
-        made = _circuit_core().record_plan(circuits[0], n)
+    if len(circuits) == 1 and type(initial) is PendingIdentity and _runs_objects():
+        made = _circuit_core().object_plan(circuits[0], n, detectors)
     if made is not None:
         core, plan = made
         seed = _draw_seed()
