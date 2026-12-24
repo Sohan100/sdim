@@ -64,19 +64,23 @@ def check(model, dtype="auto", sizes=SIZES, threads=(None,)):
             # A call without a mask goes on from the same place.
             for a, b in zip(sampler.sample(300), reference.sample(300)):
                 np.testing.assert_array_equal(a, b)
+            if sampler._shot_walk() is not None:
+                kinds.add("shots")
+                continue
             plan = sampler._kept_plan(mask)
             kinds.add("rows" if isinstance(plan, np.ndarray) else "none" if plan is None else "native")
     return kinds
 
 
-@pytest.fixture(params=["native", "python"])
+@pytest.fixture(params=["native", "shots", "python"])
 def walk(request, monkeypatch):
-    """Runs a test with the extension's walk and with the compiled Python walk."""
-    if request.param == "native":
-        if not _backend.native_available():
-            pytest.skip("needs sdim._native")
-    else:
+    """Runs a test with the extension's walk of small models, with its walk of any model and with the Python walk."""
+    if request.param != "python" and not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    if request.param != "native":
         monkeypatch.setattr(magic, "_native_magic_walk", lambda *args: None)
+    if request.param == "python":
+        monkeypatch.setattr(magic.MagicSampler, "_shot_walk", lambda self: None)
     return request.param
 
 
@@ -85,14 +89,14 @@ def walk(request, monkeypatch):
 def test_kept_rows_are_the_filtered_rows(d, dtype):
     kinds = check(magic.model(noisy_memory(d, 5, 4)), dtype) | check(magic.model(noisy_protocol(d)), dtype)
     if d > 2:
-        assert "rows" in kinds
+        assert ("shots" if _backend.native_available() else "rows") in kinds
 
 
 @pytest.mark.parametrize("name", ["cultivation_d5", "color5_cultivation", "ch_cultivation"])
 def test_kept_rows_of_the_cultivation_circuits(name, walk):
     kinds = check(magic.model(cultivation(name)), sizes=(100, 9000, 256, 3000), threads=(None, 1, 3))
     # An axis touches every detector of ch_cultivation, so the Python walk has no shot to reject early.
-    assert ("native" if walk == "native" else "none" if name == "ch_cultivation" else "rows") in kinds
+    assert (walk if walk != "python" else "none" if name == "ch_cultivation" else "rows") in kinds
 
 
 @pytest.mark.parametrize("isa", ["scalar", "avx2", "avx512"])
@@ -112,7 +116,7 @@ def test_kept_rows_with_many_chain_positions(pairs, walk):
             "Z_ERROR(0.1) 2\nMX 0 1 2\nDETECTOR rec[-1]\nDETECTOR rec[-3]\nOBSERVABLE_INCLUDE(0) rec[-2]\n")
     model = magic.model(from_stim(text), merge=False)
     assert len(magic.compile_sampler(model)._arrays.axes[3]) >= 2 * pairs
-    assert ("native" if walk == "native" else "rows") in check(model)
+    assert ("rows" if walk == "python" else walk) in check(model)
 
 
 @pytest.mark.parametrize("gauges", [3, 9])
@@ -128,7 +132,7 @@ def test_a_rejected_shot_takes_its_coins(gauges, walk):
     model = magic.model(from_stim(text), merge=False)
     coins = magic.compile_sampler(model, seed=17).sample(2000, return_coins=True)[2]
     assert np.diff(coins.offsets).max() >= gauges
-    assert ("native" if walk == "native" else "rows") in check(model)
+    assert ("rows" if walk == "python" else walk) in check(model)
 
 
 @pytest.mark.parametrize("d", [2, 3])
@@ -173,6 +177,7 @@ def test_a_failed_call_leaves_the_stream(walk, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr("sdim._magic_sample.draw_kept", fail)
         patch.setattr("sdim._magic_sample.draw_kept_rows", fail)
+        patch.setattr("sdim._magic_sample.draw_walk_kept", fail)
         with pytest.raises(MemoryError):
             sampler.sample(3000, postselect=mask)
     assert_same(sampler.sample(3000, postselect=mask), filtered(reference.sample(3000), mask))
@@ -207,7 +212,7 @@ def test_law_of_the_kept_shots_is_that_of_the_state_vector(d):
     shots = 200_000
     det, obs, gone = sampler.sample(shots, postselect=[0, 1])
     # A walk that leaves out the rejected shots made these rows.
-    assert (sampler._odd_walk() is not None or sampler._kept[1] is not None) and not det.any()
+    assert (sampler._shot_walk() is not None or sampler._kept[1] is not None) and not det.any()
     reference = np.asarray(sampler._model.analysis.reference)
     assert not reference.any()
     want = np.append(law[0, 0], 1 - law[0, 0].sum()) * shots

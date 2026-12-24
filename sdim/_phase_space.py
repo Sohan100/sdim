@@ -37,6 +37,7 @@ import numpy as np
 from . import _backend
 from ._geometric import _skip_unit
 from ._lazy_jit import _kernel
+from ._primes import isprime
 
 # Shots in a block at q = 3 and at the other q.  Part of what a seed means: changing one changes the shots.
 BLOCK_BITS = 512
@@ -265,7 +266,7 @@ def _lower_noise(coord, c, part, refs, free, noisy, cnt, steps, gates):
 
 
 @_kernel
-def _lower(gid, qa, qb, pa, pb, flags, modes, q, start, lx, lz, coord, refs, free, noisy, steps, records, gates, cnt):
+def _lower(gid, qa, qb, pa, pb, flags, modes, q, start, half, lx, lz, coord, refs, free, noisy, steps, records, gates, cnt):
     """
     Writes the steps of a circuit (see _liveness for flags, lx and lz).
 
@@ -275,6 +276,8 @@ def _lower(gid, qa, qb, pa, pb, flags, modes, q, start, lx, lz, coord, refs, fre
         modes: The mode of each noise gate (see sdim.program.NoiseModel).
         start (bool): Whether the shots start from an initial tableau, with its constants in
             coord[:, 2], and not from |0...0>.
+        half: The offset of P, which maps (x, z) to (x, z + x - half): 0 for the WeylTableau's
+            P and (q + 1) // 2 for the ExtendedTableau's.
         coord: (2n, 3) int64, the row, sign and constant of x and z of each qudit.  On return, those
             of the last point.
         refs, free, noisy: Scratch, zeros, one int64 for each possible row (2n + records).
@@ -286,7 +289,6 @@ def _lower(gid, qa, qb, pa, pb, flags, modes, q, start, lx, lz, coord, refs, fre
         cnt: The counters, zeros but for -1 in _PENDING.
     """
     n = lx.shape[0]
-    half = (q + 1) // 2
     if start:
         for c in range(2 * n):
             coord[c, 0] = _new_row(refs, free, cnt)
@@ -814,8 +816,8 @@ def _run(q, seed, first, last, shots, block, ints, planes, steps, gates, class_o
                 point[c] = _value(ints, planes, bits, coord, c, width - 1, q)
 
 
-def _compile(q, n, gid, qa, qb, pa, pb, kinds, modes, log_q, start, coord, steps, records, gates, class_of,
-             class_log, class_start, members) -> tuple:
+def _compile(q, n, gid, qa, qb, pa, pb, kinds, modes, log_q, start, half, coord, steps, records, gates,
+             class_of, class_log, class_start, members) -> tuple:
     """
     Compiles a circuit into arrays with room for it (see PointPlan), and returns the number of steps,
     rows, noise gates and groups in them.  sdim._native's point_compile fills the same arrays.
@@ -827,7 +829,7 @@ def _compile(q, n, gid, qa, qb, pa, pb, kinds, modes, log_q, start, coord, steps
     refs, free, noisy = np.zeros((3, 2 * n + records.shape[0]), dtype=np.int64)
     cnt = np.zeros(6, dtype=np.int64)
     cnt[_PENDING] = -1
-    _lower(gid, qa, qb, pa, pb, flags, modes, q, start, lx, lz, coord, refs, free, noisy, steps, records, gates, cnt)
+    _lower(gid, qa, qb, pa, pb, flags, modes, q, start, half, lx, lz, coord, refs, free, noisy, steps, records, gates, cnt)
     count = int(cnt[_GATES])
     table = np.full(1 << (2 * count).bit_length(), -1, dtype=np.int64)
     with np.errstate(over="ignore"):
@@ -852,12 +854,18 @@ class PointPlan:
             table_cdf, table_exponents) of the noise gates, as in sdim.program.NoiseModel.
         start (tuple | None): (stabilizers, constants) of the initial state, from `tableau_points`,
             or None for |0...0>.
+        weyl (bool | None): Whether P is the WeylTableau's, tau^(k^2), and not the ExtendedTableau's,
+            w^(k (k - 1) / 2).  It is the class of the initial tableau that decides.  None takes the
+            class Program makes by default: the WeylTableau at composite q.
     """
 
-    def __init__(self, q, n, gid, qa, qb, pa, pb, noise=None, start=None):
+    def __init__(self, q, n, gid, qa, qb, pa, pb, noise=None, start=None, weyl=None):
         if not 2 < q < 2 ** 31 or q % 2 == 0:
             raise ValueError(f"The phase space method needs an odd dimension from 3 to 2**31 - 1, not {q}.")
         self.q, self.n = int(q), int(n)
+        if weyl is None:
+            weyl = not isprime(self.q)
+        half = 0 if weyl else (self.q + 1) // 2
         gid, qa, qb, pa, pb = (_as(column) for column in (gid, qa, qb, pa, pb))
         if noise is None:
             i, f = np.zeros(0, dtype=np.int64), np.zeros(0)
@@ -883,8 +891,8 @@ class PointPlan:
         native = _backend._native()
         compiled = _compile if native is None else native.point_compile
         num_steps, self.rows, count, groups = compiled(
-            self.q, self.n, gid, qa, qb, pa, pb, self.kinds, self.modes, log_q, start is not None, self.coord, steps,
-            self.records, gates, class_of, class_log, class_start, members)
+            self.q, self.n, gid, qa, qb, pa, pb, self.kinds, self.modes, log_q, start is not None, half, self.coord,
+            steps, self.records, gates, class_of, class_log, class_start, members)
         # Copies, so that a kept plan doesn't hold the room for the largest one.
         self.steps = steps[:num_steps].copy()
         self.gates = gates[:count].copy()
@@ -1001,7 +1009,7 @@ def tableau_phases(x_block, z_block, point, q: int):
     return (_half_products(a, b, q) - _dot(b, point[0::2], q) + _dot(a, point[1::2], q)) % q
 
 
-def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None) -> PointPlan:
+def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None, weyl=None) -> PointPlan:
     """
     The PointPlan of the IR and the noise model of sdim.program.Program._build_ir, whose checks of
     the gates and the noise it repeats, since the kernels don't check.  Its columns also take FEEDBACK
@@ -1013,12 +1021,14 @@ def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None) -> PointP
             PHASE_SPACE.md, a scalar has no inverse mod q or the noise model is not valid.
         IndexError: If a gate is on a qudit outside [-n, n), or the noise model is too short.
     """
-    from .program import _table_arrays
+    from .pauli_channel import MixedTableError
+    from .program import _NOISE_PAULI_MIXED, _table_arrays
 
     q, n = int(q), int(n)
     gid = np.asarray(ir_array["gate_id"], dtype=np.int64)
-    # Annotations (19 - 21, 34 - 36) and I do nothing.
-    keep = np.flatnonzero((gid != 0) & ((gid < 19) | (gid > 21)) & ((gid < 34) | (gid > 36)))
+    # Annotations (19 - 21, 34, 35, 37, 38, 40) and I do nothing.
+    keep = np.flatnonzero((gid != 0) & ((gid < 19) | (gid > 21)) & (gid != 34) & (gid != 35)
+                          & (gid != 37) & (gid != 38) & (gid != 40))
     gid = gid[keep]
     known = ((gid >= 1) & (gid <= 18)) | (gid == 22) | (gid == 33)
     if not known.all():
@@ -1056,6 +1066,8 @@ def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None) -> PointP
             raise IndexError(f"The noise model describes {len(noise_model.kind)} noise gates, "
                              f"but the circuit has {count}.")
         kinds, modes = _as(noise_model.kind), _as(noise_model.mode)
+        if (kinds == _NOISE_PAULI_MIXED).any():
+            raise MixedTableError("The phase space method")
         noise = (kinds, modes, _as(noise_model.log_q, np.float64), _as(noise_model.cdf_offset),
                  _as(noise_model.cdf_data, np.float64), *_table_arrays(noise_model, kinds, modes, q))
-    return PointPlan(q, n, gid, qa, qb, pa, pb, noise, start)
+    return PointPlan(q, n, gid, qa, qb, pa, pb, noise, start, weyl)

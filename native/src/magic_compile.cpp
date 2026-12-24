@@ -585,7 +585,8 @@ nb::object magic_chains(int64_t d, In sign, In phase, In img_ptr, In img_tgt, In
 // value[g] += value[parent[g]] mod d in order, the prefix sums along the chains.
 nb::object magic_chain_sums(int64_t d, In value, In parent) {
     const size_t n = value.shape(0);
-    if (d < 2 || d >= int64_t{1} << 31 || parent.shape(0) != n) return nb::none();
+    constexpr int64_t kMost = int64_t{1} << 62;     // so that no sum passes 2^63
+    if (d < 2 || d >= int64_t{1} << 31 || parent.shape(0) != n || !within(value, -kMost, kMost)) return nb::none();
     I64 out(value.data(), value.data() + n);
     for (size_t g = 0; g < n; ++g) {
         if (parent(g) >= static_cast<int64_t>(g)) return nb::none();
@@ -1365,7 +1366,11 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
                        Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
                        nb::handle expand, nb::tuple names) {
     I64 ends, ids, kinds, qudits, targets;
-    nb::object params = block_columns(blocks, ends, ids, kinds, qudits, targets, true);
+    // The operations of a circuit as (list, class, names), see instruction_columns, or its store.
+    const bool listed = PyTuple_CheckExact(blocks.ptr()) && PyTuple_GET_SIZE(blocks.ptr()) == 3;
+    const nb::object params = listed
+        ? instruction_columns(blocks[0], blocks[1], blocks[2], ends, ids, kinds, qudits, targets)
+        : block_columns(blocks, ends, ids, kinds, qudits, targets, true);
     if (params.is_none()) return params;
     const size_t n_blocks = ends.size(), count = qudits.size();
     if (ids.size() != n_blocks || kinds.size() != n_blocks || targets.size() != count) return nb::none();
@@ -1391,6 +1396,7 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
     I64 noise_gid(n_noise), noise_q(n_noise), noise_t(n_noise), block_of(n_noise), noise(3 * n_noise);
     for (size_t k = 0; k < n_noise; ++k) {
         const size_t i = at(split.noise_at[k]);
+        if (none[i] || (gates[i] != n1_id && none[count + i])) return nb::none();
         noise_gid[k] = gates[i];
         noise_q[k] = qudits[i];
         noise_t[k] = targets[i];
@@ -1412,7 +1418,7 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
         return nb::none();
     // The IR holds every gate but the identity.
     I64 gid, qa, qb, scalar, instruction, t_op, t_sign, t_qudit, t_parent, last(at(n_qudits), -1);
-    nb::list sources;
+    nb::list sources = made_or_throw<nb::list>(PyList_New(0));
     const auto push = [&](int64_t g, int64_t a, int64_t b, int64_t c, size_t from) {
         gid.push_back(g);
         qa.push_back(a);
@@ -1456,7 +1462,7 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
         } else if (g == kT || g == kTInv) {
             if (!inside) return nb::none();
             push_t(q, g == kT ? 1 : -1, names[g == kT ? 0 : 1], i);
-        } else if (g <= kTInv || (g >= 34 && g <= 36)) {
+        } else if (g <= kTInv || g == 34 || g == 35 || g == 37 || g == 38 || g == 40) {
             if (g == kReset) {
                 if (!inside) return nb::none();
                 last[at(q)] = -1;
@@ -1591,7 +1597,8 @@ bool magic_check_model(int64_t d, int64_t n_real, int64_t n_gauge, int64_t modul
                        const Csr& img, const Csr& kappa, Floats probability, In table_index, int64_t n_tables,
                        In generator_ptr, const Csr& f, const Csr& tau) {
     const size_t n_axes = sign.shape(0), n_mech = probability.shape(0);
-    if (phase.shape(0) != n_axes || parent.shape(0) != n_axes || table_index.shape(0) != n_mech ||
+    if (d < 2 || d >= int64_t{1} << 31 || modulus < 1 || modulus >= int64_t{1} << 31 || phase.shape(0) != n_axes ||
+        parent.shape(0) != n_axes || table_index.shape(0) != n_mech ||
         generator_ptr.shape(0) != n_mech + 1)
         return false;
     for (size_t m = 0; m < n_mech; ++m)
@@ -1801,7 +1808,7 @@ nb::object magic_compile(nb::handle blocks, int64_t n_qudits, nb::handle dimensi
     const size_t n_ops = gid.shape(0), n_axes = t_op.shape(0);
     const int64_t axes = static_cast<int64_t>(n_axes);
 
-    nb::list parents;
+    nb::list parents = made_or_throw<nb::list>(PyList_New(0));
     for (size_t g = 0; g < n_axes; ++g) parents.append(t_parent(g));
     const Stage records{magic_records(gid, nb::make_tuple(n_real, store[17], store[18], store[19]), parents, d)};
     if (!records) return leave(false);
@@ -1810,6 +1817,7 @@ nb::object magic_compile(nb::handle blocks, int64_t n_qudits, nb::handle dimensi
     I64 code = list_ints(rows[5]), q0 = list_ints(rows[2]), q1 = list_ints(rows[3]);
     const I64 gate_row = list_ints(rows[9]);
     const size_t n_gates = code.size(), n_kinds = probe_count.shape(0), wide = n_kinds ? probe_kind.shape(0) / n_kinds : 0;
+    if (probe_qudit.shape(0) != probe_kind.shape(0)) return leave(false);
     const auto noise = nb::cast<nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>>(store[11]);
     I64 probe_start(1, 0), probe_gate, noise_qudit, noise_kind, noise_op, from(n_gates), pairs(2 * n_gates);
     for (size_t i = 0; i < n_gates; ++i) {
@@ -1817,7 +1825,9 @@ nb::object magic_compile(nb::handle blocks, int64_t n_qudits, nb::handle dimensi
         from[i] = noise(at(gate_row[i]), 0);
         pairs[2 * i] = q0[i];
         pairs[2 * i + 1] = q1[i];
-        for (size_t k = 0; k < at(probe_count(at(code[i]))); ++k) {
+        const int64_t probes = probe_count(at(code[i]));
+        if (probes < 0 || at(probes) > wide) return leave(false);
+        for (size_t k = 0; k < at(probes); ++k) {
             const size_t cell = at(code[i]) * wide + k;
             probe_gate.push_back(static_cast<int64_t>(i));
             noise_qudit.push_back(probe_qudit(cell) == 0 ? q0[i] : q1[i]);

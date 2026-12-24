@@ -19,7 +19,7 @@ What it supports:
     - DETECTOR and LOGICAL_OBSERVABLE with sdim's semantics (see `detector_law`);
     - forced Pauli faults X^x Z^z at any location (see `Fault`);
     - the noise gates N1 ('d', 'f' and 'p' with prob) and N2 (prob, or an explicit prob_dist over
-      the q**4 Paulis in sdim's (x1, z1, x2, z2) order).  They are enumerated exactly: each one
+      the q**4 Paulis in sdim's (x1, z1, x2, z2) order), and pauli_probs tables of both.  They are enumerated exactly: each one
       branches into the Paulis it applies, with their probabilities, so the law is the exact
       mixture.  A circuit whose branch tree grows past `max_branches` leaves is refused with a
       ValueError, so this is for small circuits only.
@@ -47,6 +47,8 @@ import re
 from collections import namedtuple
 
 import numpy as np
+
+from sdim.unitary import generate_tau, isprime
 
 # A forced Pauli fault: X^x Z^z on `qudit`, applied right after the instruction circuit.operations[after].
 # after = -1 places it before the first instruction.  Several faults at one place apply in list order.
@@ -109,7 +111,7 @@ def t_matrix(d: int) -> np.ndarray:
     return np.diag([w ** (k ** 3 * inverse_six % d) for k in range(d)]).astype(complex)
 
 
-def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
+def gate_matrix(name: str, d: int, params: dict | None = None, weyl: bool | None = None) -> np.ndarray:
     """
     The matrix of one sdim gate (by its canonical name) at prime dimension q.
 
@@ -117,13 +119,15 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
     with a the control (first) qudit: index a * q + b.
 
     Conventions (sdim's): X|k> = |k + 1>, Z = diag(w^k), H[j, k] = w^(j k) / sqrt(q),
-    P = diag(w^(k (k - 1) / 2)) for odd q and diag(i^(k^2)) = diag(1, i) at q = 2, CNOT|a, b> = |a, b + a>,
+    P = diag(w^(k (k - 1) / 2)) for odd prime q, diag(tau^(k^2)) for odd composite q (see `gate_matrix`) and diag(i^(k^2)) = diag(1, i) at q = 2, CNOT|a, b> = |a, b + a>,
     CZ = diag(w^(a b)), MUL|k> = |a k>, and each _INV gate is the inverse.
 
     Args:
         name (str): The canonical gate name (CircuitInstruction.name).
         d (int): The dimension, a prime.
         params (dict, optional): The gate's parameters (MUL's a or scalar).
+        weyl (bool, optional): Whether P is the WeylTableau's, tau^(k^2), and not the
+            ExtendedTableau's.  None takes sdim's default tableau: the WeylTableau at composite d.
 
     Returns:
         np.ndarray: The complex matrix.
@@ -150,6 +154,8 @@ def gate_matrix(name: str, d: int, params: dict | None = None) -> np.ndarray:
     if name in ("P", "P_INV"):
         if d == 2:
             p = np.diag([1, 1j])
+        elif weyl if weyl is not None else not isprime(d):
+            p = np.diag(generate_tau(d) ** (k * k % (2 * d))).astype(complex)
         else:
             p = np.diag(w ** (k * (k - 1) // 2)).astype(complex)
         return p if name == "P" else p.conj().T
@@ -335,10 +341,20 @@ def _noise_terms(instruction, d: int) -> list:
     N1 'd': a uniformly random non-identity X^a Z^b with probability prob.  'f': X^a, a uniform in
     1..q-1, with probability prob.  'p': Z^b likewise.  N2 with prob: a uniformly random non-identity
     two-qudit Pauli; with prob_dist: entry i is the Pauli (x1, z1, x2, z2) at position i of
-    itertools.product(range(d), repeat=4).
+    itertools.product(range(d), repeat=4).  A gate with pauli_probs: each key (x, z) or
+    (x1, z1, x2, z2) with its probability, a '*' being an exponent of its own, uniform on 1..q-1.
     """
     params = instruction.params or {}
     _check_size(d ** (2 if instruction.name == "N1" else 4), f"the Pauli list of {instruction.name} at d = {d}")
+    table = params.get("pauli_probs")
+    if table is not None:
+        terms = []
+        for key, probability in table.items():
+            choices = [range(1, d) if e == "*" else (int(e),) for e in key]
+            paulis = list(itertools.product(*choices))
+            terms += [(float(probability) / len(paulis), [(j // 2, e[j], e[j + 1]) for j in range(0, len(e), 2)])
+                      for e in paulis]
+        return [(pr, paulis) for pr, paulis in [(1.0 - sum(pr for pr, _ in terms), [])] + terms if pr > 1e-15]
     if instruction.name == "N1":
         channel = params.get("noise_channel", params.get("channel", "d"))
         p = float(params.get("prob", 0.0))

@@ -236,8 +236,8 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
         }
         if (i < 0 || stopped) break;
         const auto g = gid(i), b = qb(i);
-        // OUTPUT_QUBITS, DECISION and PAULI_EXPECTATION have no qubit operand (SKIPPED_ANNOTATION_IDS).
-        if (g == 0 || (g >= 17 && g <= 22) || (g >= 34 && g <= 36)) continue;
+        // OUTPUT_QUBITS, DECISION, I_ERROR, II_ERROR and PAULI_EXPECTATION have no qubit operand (sdim.gatedata).
+        if (g == 0 || (g >= 17 && g <= 22) || g == 34 || g == 35 || g == 37 || g == 38 || g == 40) continue;
         if (qa(i) < 0 || qa(i) >= nq) throw nb::value_error("invalid sweep qubit");
         Row& x = maps[2 * qa(i)];
         Row& z = maps[2 * qa(i) + 1];

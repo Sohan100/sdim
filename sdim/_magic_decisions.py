@@ -1638,7 +1638,7 @@ class DecisionSampler:
 
 def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Sequence[int] | np.random.SeedSequence
                              | None = None, dtype=np.int64, *, merge: bool = True,
-                             compress: bool = True) -> DecisionSampler:
+                             compress: bool = True, _state: bool = False) -> DecisionSampler:
     """
     Compiles an exact sampler of the detectors, observables and decisions of a noisy Clifford+T circuit.
 
@@ -1661,4 +1661,13 @@ def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Seque
     Raises:
         MagicCircuitError: As `decision_model`.
     """
-    return decision_model(circuit, decisions, merge=merge, compress=compress).compile_sampler(seed=seed, dtype=dtype)
+    decisions = None if decisions is None else tuple(decisions)
+    try:
+        return decision_model(circuit, decisions, merge=merge, compress=compress).compile_sampler(seed=seed, dtype=dtype)
+    except MagicCircuitError as error:
+        # `_state` is private: a refused circuit then goes to the state engine.
+        from . import _magic_engine
+        if not _state or error.code not in _magic_engine.CODES:
+            raise
+    plain, exprs = _decision_expressions(circuit, decisions)
+    return _magic_engine.StateSampler(plain, seed, dtype, decisions=exprs, strict=True)

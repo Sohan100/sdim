@@ -1,0 +1,322 @@
+"""
+Small calls of `sdim.magic.MagicSampler`: threads that the C++ walk starts itself, and the last block drawn with the others.
+
+No row may depend on either. Every test compares with the rows of one thread and whole blocks.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+
+import numpy as np
+import pytest
+
+from sdim import _backend, _magic_sample, magic
+
+from .test_magic_blocks import MODELS, cultivation
+from .test_magic_postselect import XDEM
+from .test_magic_sampler_options import PythonWalk, noisy_protocol
+
+native = _backend._native()
+
+
+@pytest.fixture(scope="module", params=["four words", "cultivation_d5", "distillation", "no axes", "q = 3"])
+def model(request):
+    if request.param == "distillation":  # no observables
+        return magic.model(cultivation("distillation_15_1_3_gatenoise"))
+    return magic.model(noisy_protocol(3)) if request.param == "q = 3" else MODELS[request.param]()
+
+
+def whole(model, seed, shots, dtype=np.int64):
+    """The first `shots` rows of a seed: blocks of 256 shots, one call each, on one thread, without the extension."""
+    sampler = PythonWalk(model, seed=seed, dtype=dtype)
+    parts = [sampler.sample(256, threads=1) for _ in range(-(-shots // 256))]
+    return tuple(np.concatenate([p[k] for p in parts])[:shots] for k in (0, 1))
+
+
+@pytest.fixture(params=["as it is", "always a team", "never a team"])
+def team(request, monkeypatch):
+    if request.param != "as it is":
+        monkeypatch.setattr(_magic_sample, "_TEAM_NS", (0.0, 1e30) if "always" in request.param else (1e30, 1e30))
+        monkeypatch.setattr(_magic_sample, "thread_count", lambda: 4)
+    return request.param
+
+
+@pytest.mark.parametrize("dtype", [np.int64, "auto"])
+@pytest.mark.parametrize("lanes", [False, True])
+def test_rows_do_not_depend_on_the_calls(model, team, lanes, dtype, monkeypatch):
+    monkeypatch.setattr(magic, "_LANE_SHOTS", 0 if lanes else 1 << 40)
+    want = whole(model, 5, 40_000, dtype)
+    assert want[0].any() and not want[0].all()
+    rng = np.random.default_rng(3)
+    for trial in range(2):
+        sampler, at = magic.MagicSampler(model, seed=5, dtype=dtype), 0
+        while at < 30_000:
+            n = int(rng.choice([1, 24, 232, 255, 256, 257, 511, 512, 513, 1000, 1024, 2048, 5000]))
+            threads = [None, 1, 2, 7][int(rng.integers(4))]
+            det, obs = sampler.sample(n, threads=threads)
+            assert det.dtype == want[0].dtype and det.shape == (n, want[0].shape[1])
+            assert np.array_equal(det, want[0][at:at + n]) and np.array_equal(obs, want[1][at:at + n]), (trial, at, n)
+            assert det.flags.c_contiguous and det.flags.writeable and det.flags.aligned
+            det[...], obs[...] = 1, 1  # the caller's own arrays
+            at += n
+
+
+def test_rows_do_not_depend_on_what_the_calls_return(model, team):
+    want = whole(model, 8, 30_000)
+    mask = np.arange(0, want[0].shape[1], 3)
+    rng = np.random.default_rng(4)
+    sampler, at = magic.MagicSampler(model, seed=8), 0
+    while at < 25_000:
+        n, kind = int(rng.choice([3, 255, 300, 1000, 1024, 2000])), int(rng.integers(4))
+        det, obs = want[0][at:at + n], want[1][at:at + n]
+        if kind == 0:
+            got = sampler.sample(n)
+        elif kind == 1:
+            got = sampler.sample(n, return_fired=True)
+        elif kind == 2:
+            got = sampler.sample(n, postselect=mask)
+            keep = ~det[:, mask].any(1)
+            det, obs = det[keep], obs[keep]
+        elif model.dimension == 2:
+            got = sampler.sample(n, bit_packed=True)
+            det, obs = (np.packbits(x != 0, axis=1, bitorder="little") for x in (det, obs))
+        else:
+            got = sampler.sample(n, threads=2)
+        assert np.array_equal(got[0], det) and np.array_equal(got[1], obs), (at, n, kind)
+        at += n
+
+
+def test_a_sampler_shared_by_threads_gives_each_row_once(model, team):
+    want = whole(model, 9, 24 * 700)
+    sampler, parts = magic.MagicSampler(model, seed=9), []
+
+    def work():
+        for _ in range(4):
+            parts.append(sampler.sample(700)[0])
+    workers = [threading.Thread(target=work) for _ in range(6)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        w.join()
+    # A call takes a run of consecutive shots.
+    left = {i: want[0][700 * i:700 * (i + 1)].tobytes() for i in range(24)}
+    for part in parts:
+        left.pop(next(i for i, rows in left.items() if rows == part.tobytes()))
+    assert not left
+
+
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+def test_a_call_with_a_partial_block_draws_it_with_the_others(monkeypatch):
+    made = MODELS["cultivation_d5"]()
+    calls = []
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(native, name)
+
+        def magic_walk(self, *args):
+            calls.append((args[2] - args[1], args[15] if len(args) > 15 else 1))
+            return native.magic_walk(*args)
+    monkeypatch.setattr("sdim.dem._native_walk", lambda: Counted())
+    monkeypatch.setattr(_magic_sample, "_TEAM_NS", (0.0, 1e30))
+    sampler = magic.MagicSampler(made, seed=1)
+    sampler.sample(1000, threads=3)
+    assert calls == [(4, 3)]
+    sampler.sample(1000, threads=3)  # 24 shots of the last block first
+    assert calls[1:] == [(4, 3)]
+    sampler.sample(200, threads=3)
+    assert calls[2:] == [(1, 1)]
+
+
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+@pytest.mark.parametrize("dtype", [np.uint8, np.int64])
+@pytest.mark.parametrize("isa", [i for i in ("scalar", "avx2", "avx512") if i in _backend.native_supported_isas()])
+@pytest.mark.parametrize("name", ["cultivation_d5", "distillation"])
+def test_the_rows_of_one_call_of_the_extension(name, isa, dtype, monkeypatch):
+    monkeypatch.setattr(magic, "_LANE_SHOTS", 0)
+    monkeypatch.setenv("SDIM_NATIVE_ISA", "avx512")
+    made = MODELS[name]() if name in MODELS else magic.model(cultivation("distillation_15_1_3_gatenoise"))
+    sampler = magic.MagicSampler(made, seed=6, dtype=dtype)
+    plan, nd = sampler._lane_plan(1 << 30), sampler.num_detectors
+    if plan is None:
+        pytest.skip("no plan on this machine")
+    want = whole(made, 6, 40 * 256, dtype)
+    item, states = np.dtype(dtype).itemsize, sampler._stream.states(0, 40)
+    for threads in (1, 3):
+        at, rest, block = 0, None, 0
+        for shots in (1, 254, 2, 255, 256, 300, 212, 512, 1000, 1024, 24, 5000, 1):
+            used = at % 256
+            det, obs, more = native.magic_lane_call(plan, states[block:], shots, rest, used, nd, item, isa, threads)
+            assert det.dtype == dtype and np.array_equal(det[:shots], want[0][at:at + shots])
+            assert (obs is None) == (sampler.num_observables == 0)
+            assert obs is None or np.array_equal(obs[:shots], want[1][at:at + shots])
+            new = max(0, -(-(at + shots) // 256) - block)
+            at, block = at + shots, block + new
+            assert (more is not None) == (new > 0 and at % 256 > 0)
+            if new:
+                rest = more
+            elif at % 256 == 0:
+                rest = None
+            if more is not None:
+                assert np.array_equal(more[0], want[0][256 * (block - 1):256 * block])
+
+
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+def test_one_call_of_the_extension_refuses_wrong_sizes(monkeypatch):
+    monkeypatch.setattr(magic, "_LANE_SHOTS", 0)
+    sampler = magic.MagicSampler(MODELS["cultivation_d5"](), seed=6, dtype=np.uint8)
+    plan, nd = sampler._lane_plan(1 << 30), sampler.num_detectors
+    if plan is None:
+        pytest.skip("no plan on this machine")
+    states, no = sampler._stream.states(0, 4), sampler.num_observables
+    good = dict(states=states, shots=1024, rest=None, used=0, nd=nd, item=1, isa="scalar", threads=1)
+    native.magic_lane_call(plan, **good)
+    short = np.zeros((9, nd), np.uint8), np.zeros((9, no), np.uint8)
+    for wrong in (dict(shots=0), dict(shots=1025), dict(states=states[:, :3].copy()), dict(used=257), dict(used=-1),
+                  dict(nd=0), dict(nd=nd + no + 1), dict(item=2), dict(rest=short, used=8), dict(rest=(), used=8),
+                  dict(rest=short[:1], used=8), dict(shots=2 ** 63 - 1)):
+        with pytest.raises(ValueError):
+            native.magic_lane_call(plan, **{**good, **wrong})
+
+
+@pytest.mark.parametrize("dense", [False, True])
+def test_kept_shots_do_not_depend_on_the_calls(model, team, dense):
+    """The rows and the number of dropped shots of calls that begin and end inside blocks, with other calls between."""
+    want = whole(model, 12, 60_000)
+    n_det = want[0].shape[1]
+    masks = [np.arange(n_det) if dense else np.arange(0, n_det, 3), np.arange(min(2, n_det))]
+    rng = np.random.default_rng(7)
+    sampler, at = magic.MagicSampler(model, seed=12), 0
+    while at < 55_000:
+        n = int(rng.choice([1, 100, 255, 256, 257, 300, 511, 512, 700, 1000, 1024, 3000]))
+        det, obs = want[0][at:at + n], want[1][at:at + n]
+        if rng.integers(5) == 0:
+            got = sampler.sample(n, threads=[None, 2][int(rng.integers(2))])
+            assert np.array_equal(got[0], det) and np.array_equal(got[1], obs), (at, n)
+        else:
+            mask = masks[int(rng.integers(5) == 0)]
+            keep = ~(det[:, mask] != 0).any(1)
+            got = sampler.sample(n, postselect=mask, threads=[None, 1, 3][int(rng.integers(3))])
+            assert got[2] == n - keep.sum(), (at, n)
+            assert np.array_equal(got[0], det[keep]) and np.array_equal(got[1], obs[keep]), (at, n)
+        at += n
+
+
+def test_a_rest_that_was_not_drawn_can_give_its_fired_mechanisms(model):
+    """`return_fired` after a call with a mask reads the other shots of a block that no call has made."""
+    mask = np.arange(1)
+    one, two = magic.MagicSampler(model, seed=13), magic.MagicSampler(model, seed=13)
+    one.sample(1000, postselect=mask)
+    two.sample(1000)
+    a, b = one.sample(700, return_fired=True), two.sample(700, return_fired=True)
+    assert np.array_equal(a[0], b[0]) and np.array_equal(a[1], b[1])
+    assert all(np.array_equal(getattr(a[2], k), getattr(b[2], k)) for k in ("offsets", "mechanism_index", "coefficient_offsets", "coefficients"))
+
+
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+@pytest.mark.parametrize("threads", [1, 2, 4, 9])
+@pytest.mark.parametrize("fail_start", [0, 1, 2, 3])
+def test_a_team_does_its_work_when_a_thread_does_not_start(threads, fail_start):
+    for n in (0, 1, 3, 40):
+        assert native.team_test(n, threads, fail_start, -1) == [1] * n
+        if n:
+            with pytest.raises(RuntimeError, match="the task fails"):
+                native.team_test(n, threads, fail_start, n // 2)
+
+
+def test_a_cache_without_memory_for_one_table_works_later():
+    """A cache whose second table finds no memory has none of the two, and the next call makes both."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs the extension")
+    assert native.turn_cache_test() == (True, True)
+
+
+CALLS = [dict(), dict(threads=2), dict(bit_packed=True), dict(return_fired=True), dict(return_coins=True),
+         dict(append_observables=True), dict(postselect=[0]), dict(postselect=[0], counts=True, threads=1)]
+
+
+def same(a, b):
+    """Whether two results of a call hold the same rows, before the lists and counts."""
+    return all(np.array_equal(x, y) for x, y in zip(a, b) if isinstance(x, np.ndarray))
+
+
+@pytest.mark.parametrize("name", ["_first_rows", "_postselected", "_pack_magic_rows", "_fired_rows"])
+def test_a_call_that_raises_after_its_draws_leaves_the_stream(model, name, monkeypatch):
+    def fail(*args):
+        raise MemoryError(name)
+    for call in CALLS:
+        if model.dimension != 2 and call.get("bit_packed"):
+            continue
+        a, b = magic.MagicSampler(model, seed=3), magic.MagicSampler(model, seed=3)
+        assert same(a.sample(300), b.sample(300))
+        with monkeypatch.context() as patch:
+            patch.setattr(magic, name, fail)
+            try:
+                got = a.sample(1000, **call)
+            except MemoryError:
+                got = a.counters()
+                assert got == magic.MagicSampler(model, seed=3).counters()
+                got = None
+        if got is None:
+            got = a.sample(1000, **call)
+        assert same(got, b.sample(1000, **call)), call
+        assert same(a.sample(700), b.sample(700)), call
+
+
+NO_MEMORY = """
+import os, resource, sys
+import _testcapi
+import numpy as np
+from sdim import magic
+from sdim.stim_io import from_stim
+
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+magic._LANE_SHOTS = int(sys.argv[1])
+made = magic.model(from_stim("".join(x for x in sys.stdin.readlines() if not x.startswith("OUTPUT_QUBITS"))))
+raised = 0
+mask = np.arange(magic.MagicSampler(made).num_detectors) == 0
+for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=True)):
+    a, b = magic.MagicSampler(made, seed=3), magic.MagicSampler(made, seed=3)
+    a.sample(1000, **call)
+    b.sample(1000, **call)
+    want = b.sample(1000, **call)
+    for k in range(1, 260, 2):
+        child = os.fork()
+        if child == 0:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            _testcapi.set_nomemory(k, k + 1)
+            try:
+                a.sample(1000, **call)
+                code = 0
+            except MemoryError:
+                code = 1
+            _testcapi.remove_mem_hooks()
+            if code:
+                got = a.sample(1000, **call)
+                code = 1 if all(np.array_equal(x, y) for x, y in zip(got[:2], want)) else 2
+            os._exit(code)
+        status = os.waitpid(child, 0)[1]
+        if os.WIFSIGNALED(status):
+            # nanobind ends the process when it has no memory for the arguments of a call, and NumPy 1.23 does not
+            # check every allocation of its own. Such a call says nothing about the stream.
+            continue
+        code = os.WEXITSTATUS(status)
+        assert code < 2, (call, k)
+        raised += code
+print(raised)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.parametrize("lanes", [False, True])
+def test_a_call_without_memory_leaves_the_stream(lanes):
+    testcapi = pytest.importorskip("_testcapi")
+    if not hasattr(testcapi, "set_nomemory"):
+        pytest.skip("this Python has no set_nomemory")
+    done = subprocess.run([sys.executable, "-c", NO_MEMORY, "0" if lanes else str(1 << 40)], capture_output=True,
+                          input=(XDEM / "distillation_15_1_3_gatenoise.stim").read_text(), text=True, env={**os.environ, "NUMBA_NUM_THREADS": "1"})
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert int(done.stdout) > 20

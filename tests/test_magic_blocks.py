@@ -109,6 +109,7 @@ def lanes(monkeypatch):
 def python_rows(model, dtype, sizes, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(magic, "_native_magic_walk", lambda *args: None)
+        patch.setattr(magic.MagicSampler, "_shot_walk", lambda self: None)
         patch.setattr(magic.MagicSampler, "_lane_plan", lambda self, shots: None)
         sampler = magic.compile_sampler(model, seed=11, dtype=dtype)
         return [sampler.sample(shots) for shots in sizes]
@@ -248,3 +249,47 @@ def test_rows_of_every_width(nd, no, monkeypatch):
     assert det.any(axis=0).all() and obs.any(axis=0).all()
     for isa, (d, o) in rows.items():
         assert d.tobytes() == det.tobytes() and o.tobytes() == obs.tobytes(), isa
+
+
+@pytest.mark.parametrize("word", [0, 1])
+@pytest.mark.parametrize("shift", [0, 16, 32, 48])
+def test_tables_tell_keys_apart_that_differ_in_sixteen_bits(word, shift):
+    """A collision changes no row, only the time. Keys that differed in the top 16 bits alone shared an entry."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(5)
+    base = [int(v) for v in rng.integers(1, 1 << 63, size=2)]
+    keys = []
+    for part in rng.choice(1 << 16, size=2000, replace=False).tolist():
+        key = list(base)
+        key[word] = key[word] & ~(0xFFFF << shift) | part << shift
+        keys.append(native.magic_table_hashes(*key))
+    for hashes in zip(*keys):
+        # 2000 random keys leave about 1970 of the 65536 places of a table taken.
+        assert len({h & 0xFFFF for h in hashes}) > 1900
+
+
+def test_a_small_call_starts_no_threads(monkeypatch):
+    """The estimate of a shot at q = 2 follows its fault candidates, not the size of its rotations."""
+    from pathlib import Path
+
+    from sdim import _magic_sample
+    from sdim.stim_io import from_stim
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    text = (Path(__file__).parent / "testdata" / "xtim" / "xdem" / "cultivation_d5.stim").read_text()
+    text = "\n".join(line for line in text.splitlines() if not line.startswith("OUTPUT_QUBITS"))
+    sampler, one = [magic.compile_sampler(from_stim(text), seed=2) for _ in range(2)]
+    if sampler._lane_plan(1 << 20) is None:
+        pytest.skip("this CPU has no plan")
+    used, run = [], _magic_sample._run_tasks
+    monkeypatch.setattr(_magic_sample, "_run_tasks", lambda task, n, threads: used.append(threads) or run(task, n, threads))
+    mask = np.arange(sampler.num_detectors)
+    for options in ({}, {"postselect": mask}):
+        for shots, threads in ((1024, 1), (2048, 1), (1 << 18, 4)):
+            used.clear()
+            got = sampler.sample(shots, threads=4, **options)
+            assert max(used, default=1) == threads
+            for a, b in zip(got, one.sample(shots, threads=1, **options), strict=True):
+                np.testing.assert_array_equal(a, b)

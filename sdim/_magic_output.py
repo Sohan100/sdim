@@ -52,12 +52,13 @@ import numpy as np
 
 from .circuit import Circuit, _own_operations
 from .circuit_io import Snapshot
-from .gatedata import parse_pauli_product
+from .gatedata import IDENTITY_ERRORS, parse_pauli_product
 
 _M_GATES = ("M", "M_X")
 # Build the extended model from a real circuit at odd q too (it always is at q = 2).
 _CIRCUIT_ROUTE = False
-_ANNOTATIONS = ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION", "I")
+_ANNOTATIONS = ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION", "I",
+                *IDENTITY_ERRORS)
 
 
 def _magic():

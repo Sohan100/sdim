@@ -168,6 +168,21 @@ def _bits(indices) -> int:
     return v
 
 
+def _in_use(sets) -> list:
+    """
+    The index sets with each index replaced by its place among all indices in use.
+
+    The order stays, so an elimination finds the same pivots, and a bitset is only as wide as the
+    number of indices in use. A negative index stays as it is, for `_bits` to refuse.
+    """
+    sets = [[operator.index(i) for i in s] for s in sets]
+    used = sorted({i for s in sets for i in s})
+    if not used or used[0] < 0 or used[-1] == len(used) - 1:
+        return sets
+    place = {i: j for j, i in enumerate(used)}
+    return [[place[i] for i in s] for s in sets]
+
+
 class _CompactColumns(tuple):
     """Mark columns from the compact reader without revisiting the model during admission."""
 
@@ -452,13 +467,17 @@ class XdemModel:
         words = max(1, (n + 63) // 64)
         n_axes = self.num_axes
         img = np.zeros((n_axes, words), dtype=np.uint64)
-        gw = max(1, (operator.index(self.num_gauge) + 63) // 64)
+        num_gauge, gauge_sets = operator.index(self.num_gauge), [ax.gauge for ax in self.axes]
+        most = len(set().union(*gauge_sets))
+        if num_gauge > max(64, most) and max(map(max, filter(None, gauge_sets)), default=0) < num_gauge:
+            num_gauge, gauge_sets = most, _in_use(gauge_sets)
+        gw = max(1, (num_gauge + 63) // 64)
         gauge = np.zeros((n_axes, gw), dtype=np.uint64)
         sign = np.zeros(n_axes, dtype=np.int64)
         for a, ax in enumerate(self.axes):
             for j in ax.img:
                 img[a, j >> 6] |= np.uint64(1) << np.uint64(j & 63)
-            for k in ax.gauge:
+            for k in gauge_sets[a]:
                 gauge[a, k >> 6] |= np.uint64(1) << np.uint64(k & 63)
             sign[a] = ax.sign
         n_lines = len(lines)
@@ -570,7 +589,7 @@ class XdemModel:
         memo = self.__dict__.get("_memo")
         if memo is None or memo["key"] != key:
             memo = {"key": key, "img": [_bits(ax.img) for ax in self.axes],
-                    "gauge": [_bits(ax.gauge) for ax in self.axes], "odd": {}}
+                    "gauge": [_bits(row) for row in _in_use([ax.gauge for ax in self.axes])], "odd": {}}
             self.__dict__["_memo"] = memo
         return memo
 
@@ -2227,9 +2246,10 @@ class _Reader:
         kernel = []
         # Gauge pivots come before every hidden pivot. Carry the hidden
         # bits through the rank check, then reduce only the residual.
+        gauge_sets, hidden_sets = _in_use([ax.gauge for ax in self.axes]), _in_use([ax.hidden for ax in self.axes])
         for a, ax in enumerate(self.axes):
-            key, carried, comb = _bits(ax.gauge), _bits(ax.img), 1 << a
-            hidden = _bits(ax.hidden)
+            key, carried, comb = _bits(gauge_sets[a]), _bits(ax.img), 1 << a
+            hidden = _bits(hidden_sets[a])
             while key:
                 low = key & -key
                 row = rows.get(low)

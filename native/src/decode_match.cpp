@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -66,13 +67,14 @@ constexpr int64_t kAmbiguous = -3;    // tight edges whose observables do not ag
 constexpr int64_t kTooLarge = -4;     // too many events, or tables that cannot be used
 
 struct Entry {
-    uint32_t node;
+    uint32_t node : 31;   // usable tables have fewer than 2**31 nodes
+    uint32_t tied : 1;    // shortest paths differ on at least one observable
     uint32_t dist;     // twice the distance
 };
 
 struct Node {
     int64_t m1;        // twice the distance to the boundary
-    int64_t reach;     // every node that is not listed is at least half this far away
+    int64_t reach;     // twice the search radius, prior to filtering by boundary distances
     uint64_t label;    // the observables of a shortest path to the boundary
     uint64_t p;        // with a coboundary: a path from x to y moves p(x) ^ p(y)
     int64_t begin;     // the node's part of `near`
@@ -99,15 +101,21 @@ struct Longer {
     std::vector<uint64_t> labels;
     std::vector<int64_t> dist;
     std::vector<uint64_t> label;
+    std::vector<uint8_t> tied;
     std::vector<int32_t> touched;
     std::vector<std::pair<int64_t, int32_t>> heap;
 };
 
+struct Correction {
+    int64_t weight = -1;
+    uint64_t mask = 0;
+};
+
 struct MatchTables {
     int64_t n = 0;
-    int64_t cycle = 0;    // twice a pair's distance has to stay below this for one label
     bool coboundary = true;
     bool usable = false;
+    std::vector<Correction> small;
     std::vector<Node> nodes;
     std::vector<Entry> near;
     std::vector<uint64_t> labels;    // those of `near`, without a coboundary
@@ -115,6 +123,35 @@ struct MatchTables {
     std::vector<Arc> arcs;
     mutable std::mutex lock;
     mutable std::vector<std::unique_ptr<Longer>> spare;
+
+    // On small graphs an entire row of pair responses fits in a few
+    // cache lines. A missing or ambiguous response keeps the general solver.
+    void prepare_small() {
+        if (n > 64) return;
+        small.resize(static_cast<std::size_t>(n * n));
+        for (int32_t i = 0; i < n; ++i) {
+            const Node& x = nodes[i];
+            Correction* row = small.data() + i * n;
+            for (int32_t j = 0; j < n; ++j) {
+                const Node& z = nodes[j];
+                const int64_t apart = x.m1 + z.m1;
+                if (!x.tie && !z.tie && apart < kFar && apart < x.reach)
+                    row[j] = {apart, x.label ^ z.label};
+            }
+            for (int32_t j = 0; j < x.size; ++j) {
+                const auto& e = near[x.begin + j];
+                const auto& z = nodes[e.node];
+                const uint64_t mask = coboundary ? x.p ^ z.p : labels[x.begin + j];
+                const bool equal = e.dist == x.m1 + z.m1;
+                if (e.tied || (equal && (x.tie || z.tie || (x.label ^ z.label) != mask)))
+                    row[e.node] = {};
+                else
+                    row[e.node] = {e.dist, mask};
+            }
+            // A diagonal element represents one path to the boundary.
+            row[i] = !x.tie && x.m1 < kFar ? Correction{x.m1, x.label} : Correction{};
+        }
+    }
 
     std::unique_ptr<Longer> borrow() const {
         std::lock_guard<std::mutex> guard(lock);
@@ -160,7 +197,6 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
 
     auto out = std::make_unique<MatchTables>();
     out->n = n;
-    out->cycle = cycle;
     out->coboundary = cycle >= kInf;
     if (n >= (int64_t(1) << 31)) return out.release();
     for (int64_t e = 0; e < edges; ++e)
@@ -168,9 +204,13 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
     for (int64_t e = 0; e < entries; ++e)
         if (bd[e] < 0 || bd[e] >= kFarthest) return out.release();
 
+    const int64_t cols = static_cast<int64_t>(wide.shape(1));
+    auto m1 = [&](int64_t x) { return wide.data()[x * cols]; };
     out->arc_start.resize(static_cast<std::size_t>(n) + 1);
     out->arcs.reserve(static_cast<std::size_t>(arcs));
     for (int64_t x = 0; x < n; ++x) {
+        // Check all boundary distances before adding those of any pair.
+        if (m1(x) < 0 || m1(x) > kInf || radius.data()[x] < 0) return out.release();
         out->arc_start[x] = static_cast<int64_t>(out->arcs.size());
         for (int64_t a = as[x]; a < as[x + 1]; ++a)
             if (ao[a] >= 0)
@@ -179,10 +219,9 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
     }
     out->arc_start[n] = static_cast<int64_t>(out->arcs.size());
 
-    const int64_t cols = static_cast<int64_t>(wide.shape(1));
-    auto m1 = [&](int64_t x) { return wide.data()[x * cols]; };
     std::vector<uint64_t> label(static_cast<std::size_t>(n), 0);
     std::vector<int64_t> dist(static_cast<std::size_t>(n), -1);
+    std::vector<uint8_t> tied(static_cast<std::size_t>(n), 0);
     out->near.reserve(static_cast<std::size_t>(entries));
     if (!out->coboundary) out->labels.reserve(static_cast<std::size_t>(entries));
     out->nodes.resize(static_cast<std::size_t>(n));
@@ -194,14 +233,20 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
             if (e > bp[x] && bd[e] < bd[e - 1])
                 throw std::invalid_argument("match_tables: a ball that is not in order of distance");
             if (!out->coboundary) {
-                // A node before y in the ball is the last one of a shortest path to y.
+                // Positive weights put every shortest predecessor before y. Below half
+                // the cycle bound one suffices. Otherwise check all shortest paths:
+                // a difference at a predecessor also survives the final edge.
                 bool found = y == x;
+                tied[y] = 0;
                 uint64_t mask = 0;
-                for (int64_t a = out->arc_start[y]; a < out->arc_start[y + 1] && !found; ++a) {
+                for (int64_t a = out->arc_start[y]; a < out->arc_start[y + 1]; ++a) {
                     const Arc& arc = out->arcs[a];
                     if (dist[arc.node] < 0 || dist[arc.node] + arc.dist != 2 * bd[e]) continue;
-                    mask = label[arc.node] ^ arc.mask;
+                    const uint64_t next = label[arc.node] ^ arc.mask;
+                    if (tied[arc.node] || (found && mask != next)) tied[y] = 1;
+                    if (!found) mask = next;
                     found = true;
+                    if (2 * bd[e] < cycle || tied[y]) break;
                 }
                 if (!found) throw std::invalid_argument("match_tables: a ball without shortest paths");
                 label[y] = mask;
@@ -210,15 +255,16 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
             // Two paths to the boundary are shorter than the path between a pair left out here,
             // and the ball holds only some of the nodes at the distance r.
             if (y == x || bd[e] >= r || bd[e] > m1(x) + m1(y)) continue;
-            out->near.push_back({static_cast<uint32_t>(y), static_cast<uint32_t>(2 * bd[e])});
+            out->near.push_back({static_cast<uint32_t>(y), tied[y], static_cast<uint32_t>(2 * bd[e])});
             if (!out->coboundary) out->labels.push_back(label[y]);
         }
         if (!out->coboundary)
             for (int64_t e = bp[x]; e < bp[x + 1]; ++e) dist[bn[e]] = -1;
-        out->nodes[x] = {2 * std::min(m1(x), kInf), 2 * std::min(r, kInf), to_boundary.data()[x], p.data()[x], begin,
+        out->nodes[x] = {2 * m1(x), 2 * std::min(r, kInf), to_boundary.data()[x], p.data()[x], begin,
                          static_cast<int32_t>(static_cast<int64_t>(out->near.size()) - begin),
                          wide.data()[x * cols + 1] <= m1(x)};
     }
+    out->prepare_small();
     out->usable = true;
     return out.release();
 }
@@ -240,7 +286,18 @@ class Matcher {
             weight = 0;
             return true;
         }
-        if (k <= 2 && few(k, ev, mask, weight)) return true;
+        if (k <= 4) {
+            if (!T.small.empty()) {
+                const Correction result = small(k, ev);
+                if (result.weight >= 0) {
+                    weight = result.weight;
+                    mask = result.mask;
+                    return true;
+                }
+            } else if (k <= 2 && few(k, ev, mask, weight)) {
+                return true;
+            }
+        }
         if (static_cast<std::size_t>(k) > vertices_.size()) grow_to(k);
         k_ = k;
         ev_ = ev;
@@ -249,8 +306,7 @@ class Matcher {
             fired_[x >> 6] |= uint64_t(1) << (x & 63);
             slot_[x] = static_cast<int16_t>(i);
         }
-        weight = match();
-        if (weight >= 0 && !prediction(mask)) weight = kAmbiguous;
+        weight = match(mask);
         for (int32_t i = 0; i < k; ++i) fired_[ev[i] >> 6] = 0;
         return weight >= 0;
     }
@@ -263,13 +319,21 @@ class Matcher {
     struct Link {
         int64_t dist;
         uint64_t label;
-        int32_t j;
+        // j indexes the fired events of a shot. Its unused bits leave room for tied.
+        static_assert(kMaxEvents <= (1 << 15));
+        int16_t j;
+        bool tied;
         int32_t next;
     };
+    struct Cursor {
+        int32_t vertex;
+        std::ptrdiff_t at, remaining;
+    };
+    std::vector<Cursor> cursors_;
     struct Vertex {
         int64_t y;
         int64_t m1;
-        int64_t reach;           // every event that is not linked is at least this far away
+        int64_t reach;           // lower bound for unlinked pairs competitive with two boundary paths
         const Entry* at;         // the part of its list that it has not read
         const Entry* end;
         const uint64_t* label;   // the label of `at`, without a coboundary
@@ -318,6 +382,36 @@ class Matcher {
         walled_.resize(size);
     }
 
+    // Pair responses already include the two separate paths to the
+    // boundary. For four events test the three pairings. For three events
+    // the diagonal supplies the remaining singleton in each pairing.
+    Correction small(int32_t k, const int32_t* ev) const {
+        const Correction* a = T.small.data() + ev[0] * T.n;
+        if (k <= 2) return a[ev[k - 1]];
+        const int32_t i = ev[0], j = ev[1], p = ev[2];
+        const Correction* b = T.small.data() + j * T.n;
+        const Correction* c = T.small.data() + p * T.n;
+        const int32_t last = k == 3 ? p : ev[3];
+        Correction best;
+        bool tied = false;
+        auto take = [&](Correction x, Correction y) {
+            if (x.weight < 0 || y.weight < 0) return false;
+            const int64_t cost = x.weight + y.weight;
+            const uint64_t mask = x.mask ^ y.mask;
+            if (best.weight < 0 || cost < best.weight) {
+                best = {cost, mask};
+                tied = false;
+            } else if (cost == best.weight && mask != best.mask) {
+                tied = true;
+            }
+            return true;
+        };
+        if (!take(a[j], c[last]) || !take(a[p], b[k == 3 ? j : last]) ||
+            !take(a[k == 3 ? i : last], b[p]) || tied)
+            return {};
+        return best;
+    }
+
     // One or two events, when the first one's list settles it.
     bool few(int32_t k, const int32_t* ev, uint64_t& mask, int64_t& weight) const {
         const Node& x = T.nodes[ev[0]];
@@ -334,7 +428,7 @@ class Matcher {
         for (int32_t e = 0; e < x.size; ++e) {
             if (at[e].node != other) continue;
             const int64_t dist = at[e].dist;
-            if (dist >= apart || dist >= T.cycle) return false;
+            if (dist >= apart || at[e].tied) return false;
             mask = T.coboundary ? x.p ^ z.p : T.labels[x.begin + e];
             weight = dist;
             return true;
@@ -346,18 +440,19 @@ class Matcher {
         return true;
     }
 
-    int64_t match() {
-        start();
+    int64_t match(uint64_t& mask) {
+        if (!start()) return kNoPartner;
         for (int32_t i = 0; i < k_; ++i) {
             if (mate_[i].to != kNone) continue;
             const int64_t failed = search(i);
             if (failed != 0) return failed;
         }
+        if (T.coboundary) return boundary_prediction(mask);
         // A pair at the distance 2 * y may be tight as well.
         for (int32_t i = 0; i < k_; ++i)
             while (2 * vertices_[i].y >= vertices_[i].reach)
                 if (!read(i)) return kPastLists;
-        return total_;
+        return prediction(mask) ? total_ : kAmbiguous;
     }
 
     // Reads the nodes at the next distance of event i's list and links the events among them,
@@ -374,10 +469,10 @@ class Matcher {
                 Vertex& w = vertices_[j];
                 // An event that has read past this distance has made the link.
                 if (w.reach <= dist) {
-                    const uint64_t label = T.coboundary ? T.nodes[ev_[i]].p ^ T.nodes[y].p : *v.label;
-                    links_.push_back({dist, label, j, v.links});
+                    const uint64_t label = T.coboundary ? 0 : *v.label;
+                    links_.push_back({dist, label, static_cast<int16_t>(j), bool(v.at->tied), v.links});
                     v.links = static_cast<int32_t>(links_.size()) - 1;
-                    links_.push_back({dist, label, i, w.links});
+                    links_.push_back({dist, label, static_cast<int16_t>(i), bool(v.at->tied), w.links});
                     w.links = static_cast<int32_t>(links_.size()) - 1;
                 }
             }
@@ -399,16 +494,20 @@ class Matcher {
         const int32_t x = ev_[i];
         if (longer_->lists.empty()) longer_->lists.resize(static_cast<std::size_t>(T.n));
         if (longer_->lists[x].level <= v.level) {
-            // Making a list moves the others.
-            const Entry* old = longer_->near.data();
-            const uint64_t* old_label = longer_->labels.data();
-            make_longer(x, v.level + 1);
+            // A longer list can move the storage behind every other cursor.
+            // Save each offset while the original pointers are still valid.
+            cursors_.clear();
             for (int32_t j = 0; j < k_; ++j) {
-                Vertex& w = vertices_[j];
+                const Vertex& w = vertices_[j];
                 if (w.level == 0 || j == i) continue;
-                w.at = longer_->near.data() + (w.at - old);
-                w.end = longer_->near.data() + (w.end - old);
-                if (!T.coboundary) w.label = longer_->labels.data() + (w.label - old_label);
+                cursors_.push_back({j, w.at - longer_->near.data(), w.end - w.at});
+            }
+            make_longer(x, v.level + 1);
+            for (auto [j, at, remaining] : cursors_) {
+                Vertex& w = vertices_[j];
+                w.at = longer_->near.data() + at;
+                w.end = w.at + remaining;
+                if (!T.coboundary) w.label = longer_->labels.data() + at;
             }
         }
         const Longer::List& list = longer_->lists[x];
@@ -427,6 +526,7 @@ class Matcher {
         if (L.dist.empty()) {
             L.dist.assign(static_cast<std::size_t>(T.n), -1);
             L.label.assign(static_cast<std::size_t>(T.n), 0);
+            L.tied.assign(static_cast<std::size_t>(T.n), 0);
         }
         const int64_t size = int64_t(48) << (2 * level);
         const int64_t limit = std::min(2 * T.nodes[x].m1, 2 * kFarthest);
@@ -439,6 +539,7 @@ class Matcher {
         L.heap.push_back({0, x});
         L.dist[x] = 0;
         L.label[x] = 0;
+        L.tied[x] = 0;
         L.touched.push_back(x);
         const auto later = std::greater<std::pair<int64_t, int32_t>>();
         int64_t taken = 0;
@@ -454,16 +555,22 @@ class Matcher {
             }
             ++taken;
             if (y != x && d <= T.nodes[x].m1 + T.nodes[y].m1) {
-                L.near.push_back({static_cast<uint32_t>(y), static_cast<uint32_t>(d)});
+                L.near.push_back({static_cast<uint32_t>(y), L.tied[y], static_cast<uint32_t>(d)});
                 if (!T.coboundary) L.labels.push_back(L.label[y]);
             }
             for (int64_t a = T.arc_start[y]; a < T.arc_start[y + 1]; ++a) {
                 const Arc& arc = T.arcs[a];
                 const int64_t to = d + arc.dist;
-                if (L.dist[arc.node] >= 0 && L.dist[arc.node] <= to) continue;
+                // Equal-distance alternatives arrive before their target leaves the heap.
+                if (L.dist[arc.node] == to) {
+                    if (L.tied[y] || (L.label[y] ^ arc.mask) != L.label[arc.node]) L.tied[arc.node] = 1;
+                    continue;
+                }
+                if (L.dist[arc.node] >= 0 && L.dist[arc.node] < to) continue;
                 if (L.dist[arc.node] < 0) L.touched.push_back(arc.node);
                 L.dist[arc.node] = to;
                 L.label[arc.node] = L.label[y] ^ arc.mask;
+                L.tied[arc.node] = L.tied[y];
                 L.heap.push_back({to, arc.node});
                 std::push_heap(L.heap.begin(), L.heap.end(), later);
             }
@@ -480,7 +587,7 @@ class Matcher {
 
     // Gives each event half the distance to its nearest one, raises the free ones as far as their
     // links allow, and matches along the tight links.
-    void start() {
+    bool start() {
         const std::size_t k = static_cast<std::size_t>(k_);
         if (longer_->near.size() > kLongest) {
             longer_->near.clear();
@@ -546,8 +653,12 @@ class Matcher {
                     mate_[i] = {i, kBoundary};
                 }
             }
+            // An isolated event can have half the infinite reach as its price.
+            // Adding 8192 such markers would overflow before the first search.
+            if (v.y >= kFar) return false;
             total_ += v.y;
         }
+        return true;
     }
 
     template <class F>
@@ -620,7 +731,9 @@ class Matcher {
                 });
                 if (past) return kPastLists;
             }
-            if (least >= kFar || work > limit) return kNoPartner;
+            // One raise changes at most k_ active terms by less than kFar each.
+            // Keep that much room for the intermediate sums as well.
+            if (least >= kFar || work > limit || total_ >= kMaxEvents * kFar) return kNoPartner;
             if (least > 0) raise(least);
             if (at.to == kNone) {
                 expand(at.from);
@@ -780,6 +893,72 @@ class Matcher {
         }
     }
 
+    // With detector potentials p, a pair contributes p(x) ^ p(y) on every
+    // shortest path. Start with the XOR over all events. Only a tight boundary
+    // path can add a further term, its label ^ p(x). If that term is constant,
+    // just the parity of the number of boundary paths matters.
+    int64_t boundary_prediction(uint64_t& mask) {
+        int32_t first = kNone;
+        uint64_t wall = 0;
+        bool same = true;
+        mask = 0;
+        for (int32_t i = 0; i < k_; ++i) {
+            Vertex& v = vertices_[i];
+            const Node& x = T.nodes[ev_[i]];
+            mask ^= x.p;
+            // The search caps every dual at half its unexplored distance.
+            // Equality can only hide another tight pair.
+            if (2 * v.y > v.reach) return kPastLists;
+            if (v.y != v.m1) continue;
+            if (x.tie) return kAmbiguous;
+            const uint64_t term = x.label ^ x.p;
+            if (first == kNone) {
+                first = i;
+                wall = term;
+            } else if (wall != term) {
+                same = false;
+            }
+        }
+        if (same) {
+            if (k_ & 1) {
+                if (first == kNone) return kAmbiguous;
+                mask ^= wall;
+            }
+            return total_;
+        }
+
+        // Traverse only components meeting a tight boundary. Every unlinked
+        // tight pair i,j must have 2*y(i) == reach(i) == 2*y(j) == reach(j),
+        // so reading the last distance at the visited endpoint suffices.
+        std::fill_n(walled_.begin(), k_, 0);
+        for (int32_t i = first; i < k_; ++i) {
+            if (vertices_[i].y != vertices_[i].m1 || walled_[i]) continue;
+            const Node& start = T.nodes[ev_[i]];
+            const uint64_t term = start.label ^ start.p;
+            int32_t count = 1;
+            root_[0] = i;
+            walled_[i] = 1;
+            for (int32_t at = 0; at < count; ++at) {
+                const int32_t j = root_[at];
+                const Vertex& v = vertices_[j];
+                if (v.y == v.m1) {
+                    const Node& x = T.nodes[ev_[j]];
+                    if ((x.label ^ x.p) != term) return kAmbiguous;
+                }
+                while (2 * v.y >= v.reach)
+                    if (!read(j)) return kPastLists;
+                for (int32_t e = v.links; e >= 0; e = links_[e].next) {
+                    const Link& l = links_[e];
+                    if (walled_[l.j] || l.dist > v.y + vertices_[l.j].y) continue;
+                    root_[count++] = l.j;
+                    walled_[l.j] = 1;
+                }
+            }
+            if (count & 1) mask ^= term;
+        }
+        return total_;
+    }
+
     int32_t find(int32_t i) {
         // Path compression in two passes, with the phase of each event against its root.
         int32_t r = i;
@@ -813,7 +992,7 @@ class Matcher {
                 const Link& l = links_[e];
                 // Inside a blossom this takes in some pairs that are not tight, which is safe.
                 if (l.j < i || l.dist > v.y + vertices_[l.j].y) continue;
-                if (l.dist >= T.cycle) return false;    // twice the pair's distance
+                if (l.tied) return false;
                 const int32_t a = find(i), b = find(l.j);
                 const uint64_t phase = (a == i ? 0 : phase_[i]) ^ (b == l.j ? 0 : phase_[l.j]) ^ l.label;
                 if (a == b) {
@@ -899,6 +1078,11 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
         for (; w < words; ++w) take(w);
         uint64_t mask = 0;
         int64_t weight = kTooLarge;
+        if (tables.usable && k == 0) {
+            for (int64_t o = 0; o < no; ++o) out.data()[s * no + o] = 0;
+            if (weigh) weights.data()[s] = 0;
+            continue;
+        }
         if (tables.usable && k <= kMaxEvents && matcher.solve(static_cast<int32_t>(k), ev.data(), mask, weight)) {
             for (int64_t o = 0; o < no; ++o) out.data()[s * no + o] = static_cast<int64_t>((mask >> o) & 1u);
             if (weigh) weights.data()[s] = weight;
@@ -952,7 +1136,9 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
         }
         uint64_t mask = 0;
         int64_t weight = 0;
-        if (k <= kMaxEvents && matcher.solve(static_cast<int32_t>(k), ev.data(), mask, weight)) {
+        if (!k) {
+            for (std::size_t o = 0; o < no; ++o) out.data()[s * no + o] = 0;
+        } else if (k <= kMaxEvents && matcher.solve(static_cast<int32_t>(k), ev.data(), mask, weight)) {
             for (std::size_t o = 0; o < no; ++o) out.data()[s * no + o] = static_cast<int64_t>((mask >> o) & 1u);
         } else {
             auto* row = packed.data() + left * width;

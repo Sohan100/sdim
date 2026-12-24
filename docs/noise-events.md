@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../README.md).
 
-This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. No public sampler uses it yet, so seeded output is what it was.
+This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it with `SDIM_DEM_EVENTS=1` (`sdim/_dem_event_sampler.py`). Without the switch their seeded output is what it was. The option is experimental, and its seeded rows can change in any release.
 
 Today's samplers ask of every mechanism in which shots it fires. The event sampler takes a block of many mechanisms and a tile of many shots together. It draws how many events fall into the block and tile, and then the mechanism and the shot of each event. The cost follows the number of events. It does not depend on q, or on how many different probabilities the model has.
 
@@ -69,6 +69,18 @@ Proof. A shot has at least one event with probability $1 - e^{\ln(1-s)} = s$, an
 
 So every model that `sdim.dem` accepts can be sampled from events, and only gates that the model refuses need the present route.
 
+### Rows with a star
+
+A table may hold rows such as $X, X^*$, which fix some exponents and leave others open. This form is internal and off for now. Row $k$ with $m$ stars stands for $(q-1)^m$ Paulis, each with probability $p_k / (q-1)^m$. Every star draws a number of its own, so $X, X^* Z^*$ has two independent ones. A heralded erasure needs such rows, since its Paulis with the ancilla are not a class.
+
+**Lemma 3a.** Let the first event of a channel choose row $k$ with probability $p_k / s$ as in Lemma 3, and let it then draw one number for each star of the row, independent and uniform on $1, \dots, q-1$. This is the law of the channel.
+
+Proof. A Pauli $P$ of row $k$ is chosen with probability $(p_k / s) (q-1)^{-m}$ given an event, and rows add up for a Pauli that is in several. So this is Lemma 3 for the table with every Pauli written out. $\square$
+
+The cost has no $q$ in it. For the events, the word that picks the row comes first, and the stars take the value words after it, in the order $x_1, z_1, x_2, z_2$ of the coordinates. A block reserves as many value words as its row with the most stars needs, so that the place of a word does not depend on the row.
+
+The event samplers do not draw these rows yet. The chain walk and the event frame decline a model or circuit with one, and the default walk, the fast walk and the plain frame kernel draw it by Lemma 3a. In a list of fired mechanisms, a table with a star gives its row and then one number per coordinate, 0 where the row has no star.
+
 ## How exact the rates are
 
 `event_sources` works in integers in units of $2^{-128}$. A logarithm is the floor of the exact value, decided by an enclosure that is refined until it is certain, so every platform finds the same integer. The rate of a source is within 2 units of the exact one. In a table at $q = 2$ a rate within $2^{-128}$ of 0 counts as 0, and any rate below that makes the table use first events.
@@ -83,7 +95,7 @@ Rates are integers in units of $2^{-128}$, as above. A block has sources $0 .. k
 
 **Count table.** It belongs to a mean $M = T\Lambda$, an exact integer in the same units. Let $c_n = \lfloor 2^{64} \, \mathrm{Prob}(\mathrm{Poisson}(M) \le n) \rfloor$. Let $n_0$ be the first $n$ with $c_n > 0$, and $n_1$ the first with $c_n = 2^{64} - 1$. The table is $n_0$ and the list $c_{n_0}, \dots, c_{n_1}$. A word $u$ gives the count $n_0 + \#\{n : c_n \le u\}$. Every probability is within $2^{-64}$ of the Poisson one.
 
-**A count without its table.** A call for a few shots can find $N$ from a sum in doubles. Let $m = \lfloor M \rfloor$ and $t_n = \mathrm{Prob}(N = n) / \mathrm{Prob}(N = m)$, so $t_m = 1$. The program makes $t_n$ from its neighbour on both sides of $m$, up to the first term below $2^{-60}$, and gives up if a side needs more than 2,500 steps. Let $S$ be the sum of all exact terms and $S_n$ that of the terms up to $n$, so $\mathrm{Prob}(N \le n) = S_n / S$. The program compares sums $\hat S_n$ with $\hat x$, its value of $u \hat S / 2^{64}$. It takes $n$ only if $\hat S_n - \hat x$ and, for $n > 0$, $\hat x - \hat S_{n-1}$ are both above $10^{-10} \hat S$. Otherwise the count table decides.
+**A count without its table.** A call for a few shots, or for the first few tiles, can find $N$ from a sum in doubles. Let $m = \lfloor M \rfloor$ and $t_n = \mathrm{Prob}(N = n) / \mathrm{Prob}(N = m)$, so $t_m = 1$. The program makes $t_n$ from its neighbour on both sides of $m$, up to the first term below $2^{-60}$, and gives up if a side needs more than 2,500 steps. Let $S$ be the sum of all exact terms and $S_n$ that of the terms up to $n$, so $\mathrm{Prob}(N \le n) = S_n / S$. The program compares sums $\hat S_n$ with $\hat x$, its value of $u \hat S / 2^{64}$. It takes $n$ only if $\hat S_n - \hat x$ and, for $n > 0$, $\hat x - \hat S_{n-1}$ are both above $10^{-10} \hat S$. Otherwise the count table decides.
 
 **Lemma 1a.** A number that the program takes is the one of the count table, for any rounding of the single operations, and with or without fused multiply-add.
 
@@ -117,8 +129,10 @@ These rules fix every random bit. A row depends on the model, the seed and the n
 
 - as dense, sparse and bit-packed rows, and in every `dtype`,
 - for every `chunk_size`, every number of threads and every way to split the shots over calls,
-- with and without `return_fired`, and with and without post-selection, which only leaves rows out,
+- with and without post-selection, which only leaves rows out,
 - on every instruction set, and in compiled C++, numba and plain Python.
+
+Lists of fired mechanisms are the exception. The events do not give them yet. A call with `return_fired` for the shots $a$ to $b$ of a stream returns the rows and lists that the default sampler has for its shots $a$ to $b$, and the stream moves on by as many shots. So its rows differ from those of the same call without `return_fired`. They still do not depend on how the shots are split over calls.
 
 ### 1. Tiles
 
@@ -155,7 +169,7 @@ A block is a run of sources that agree in keys 1 to 4. A new block starts when t
 Each pair of a tile $j$ and a block $b$ has its own generator. So tiles and blocks can run in any order and on any thread.
 
 - `_stream_key(seed)` gives the 64-bit words `start` and `gamma`, as for today's samplers. Word $n$ of the seeding sequence is `mix(start + (n + 1) * gamma)` mod $2^{64}$, with the output function `mix` of SplitMix64. `gamma` is odd and `mix` is one to one, so all $2^{64}$ words differ.
-- The generator of $(j, b)$ has eight lanes. Lane $l$ is a xoshiro256++ generator whose state is the four words from $2^{63} + 2^{61} D + 32 (jB + b) + 4l$ on. $D$ is 0 for the DEM sampler, 1 for the frame sampler, 2 for circuits with T gates, and 3 for the lists of fired mechanisms.
+- The generator of $(j, b)$ has eight lanes. Lane $l$ is a xoshiro256++ generator whose state is the four words from $2^{63} + 2^{61} D + 32 (jB + b) + 4l$ on. $D$ is 0 for the DEM sampler, 1 for the frame sampler, 2 for circuits with T gates and for the fills of [measurement records](measurement-records.md), and 3 for the lists of fired mechanisms.
 - $jB + b$ has to stay below $2^{56}$, and a call that would pass this raises an error.
 - A step advances all eight lanes once. Step $r$ gives the words $8r + l$, $l = 0 .. 7$.
 

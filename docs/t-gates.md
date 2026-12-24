@@ -462,7 +462,8 @@ A decoder compiled on these lines ignores how the lines of a rotating fault are 
 
 - `lossy` marks shots whose readout the hypothesis and the syndrome do not determine. Every point of the coset is then equally likely, and the point whose difference from a reference prediction is lexicographically least, observable 0 first, is returned. The reference is `first_order`, the decoder's own prediction, when it is given, so the decoder's prediction is kept whenever it is in the coset.
 - `outside` marks shots whose syndrome the hypothesis cannot produce. The reference prediction is kept there.
-- Without T gates, and on every shot whose hypothesis rotates no axis that reaches a detector or observable, the result is the decoder's prediction, unless the reading drops a part of a fired line (along the quadratic or coin directions B and w of section 14.4 of `MAGIC.md`) that touches an observable. That did not happen on any shot measured.
+- Without T gates, and on every shot whose hypothesis rotates no axis that reaches a detector or observable, the result is the decoder's prediction (Proposition 14.4 of `MAGIC.md`).
+- A fired line can name no fault. On one qutrit with `H`, `T`, `N1` with `noise_channel="f"`, `T_INV` and `M_X`, the fault acts through a coin only, and the line doesn't say which power fired. Such a line is kept as a plain shift of its detectors and observables. The rotation of the fault is then not in the prediction, so the shot is approximate, and `MagicLoop.counters()["lines_approximate"]` counts it. At q = 2 a mechanism with one fault has no such line, because the line names the fault. Up to 2.0.1 these lines were read as no fault, and `"r2b"`, `"optimal"` and `"frame"` without `first_order` predicted 0. On this circuit at p = 0.2 `"optimal"` then failed on 13% of the shots, where the first-order prediction never fails.
 
 shepherd's `union_find` and `pymatching` decoders return their lines with `decode_shots_with_lines`:
 
@@ -631,17 +632,17 @@ The first-order lines of a mechanism with r rows come from the laws of its fault
 
 The laws of sdim equal xtim's `XdemSampler.law` on every line set of ten stored circuits, 6330 sets in all, with `cultivation_d3_faithful` and `ch_cultivation` among them. Samples of `compile_sampler` pass statistical tests against xtim's `compile_twirl_sampler` and `XdemSampler.sample`. xtim's results are stored under `tests/testdata/xtim/` with the scripts that made them, and with `SDIM_XTIM_PYTHON` set to the Python of an xtim install the tests also run xtim on new random circuits (`tests/test_magic_qubit_xtim.py`).
 
-Sampling time per shot, the median of three interleaved runs of 100,000 shots, each the best of three calls, on one pinned core. The surface memories have d rounds at p = 0.001 with a layer of `T`, a depolarizing gate and `T_DAG` on the data qubits halfway.
+Sampling time per shot, the median of four interleaved runs of 100,000 shots, each the best of three calls, on one pinned core of a Xeon at 2.1 GHz with AVX-512. The surface memories have d rounds at p = 0.001 with a layer of `T`, a depolarizing gate and `T_DAG` on the data qubits halfway.
 
 | Circuit | sdim `compile_sampler` | xtim `compile_twirl_sampler` | xtim `XdemSampler` |
 |---|---|---|---|
-| `cultivation_d3_faithful` | 0.139 us | 0.032 us | 0.023 us |
-| surface memory, d = 3 | 0.023 us | 0.017 us | 0.008 us |
-| surface memory, d = 5 | 0.092 us | 0.043 us | 0.022 us |
-| surface memory, d = 7 | 0.255 us | 0.110 us | 0.050 us |
-| surface memory, d = 11 | 0.926 us | 1.624 us | 0.183 us |
+| `cultivation_d3_faithful` | 0.023 us | 0.046 us | 0.036 us |
+| surface memory, d = 3 | 0.011 us | 0.026 us | 0.016 us |
+| surface memory, d = 5 | 0.048 us | 0.075 us | 0.049 us |
+| surface memory, d = 7 | 0.24 us | 0.16 us | 0.11 us |
+| surface memory, d = 11 | 0.95 us | 2.2 us | 0.38 us |
 
-sdim is 2.7 to 6 times slower than `XdemSampler` here. Part of the gap is the output. xtim returns bit-packed rows, and `MagicSampler` writes one byte per detector, which takes most of a shot of the d = 11 memory. On the cultivation circuit about 8% of the shots need the elimination of the offsets.
+sdim is faster than `XdemSampler` on the first two circuits, equal at d = 5, and 2 to 2.6 times slower at d = 7 and 11. The models of the last two have more than 128 detectors and observables and go to a slower walk. `MagicSampler` returns one byte per detector and xtim bit-packed rows. With `bit_packed=True` sdim takes 0.28 us at d = 7 and 1.1 us at d = 11.
 
 ## Exact output fidelity
 
@@ -744,6 +745,8 @@ At q = 2, for circuits without decisions, the compiler checks that the random lo
 - `"r2b"`: the hypothesis' rotation of the T gates after t_c, the point after the last detector record, is undone by one Pauli at t_c, and it is applied only when it does not leave an observable open that the hypothesis' law fixes (xtim's guard). It is defined when no fault after t_c shifts a detector or rotates those T gates. A fault in front of a `T` and a `T_INV` that undo each other rotates nothing.
 - `"optimal"`: a diagonal Clifford before the readout that undoes the hypothesis' rotation of every observable readout that a combination of detectors can fix, with a Pauli frame. With the true hypothesis and no lossy readout, every shot passes. In the circuit it measures `O_L prod_g Q_g^(-e_g)` in place of each observable `O_L`, `Q_g` the axes and `e_g` the exponents it exports.
 
+Both corrections need the right faults from the decoder and not only the right flips. Two fault sets can flip the same detectors and observables and rotate different T gates. The first-order prediction is then right for either of them, and a correction built from the wrong one can fail. This happens with a matching decoder when one fault flips four detectors, since matching names two faults of two detectors each.
+
 The last two need the operator model of the circuit (`operator_model(circuit)`, section 5.4 of `MAGIC.md`): the reduced model of the paper with its gauge and hidden qudits, and per fault the X string that every axis sees, the axes of the earlier T gates included. Its `canonical` and `r2b_available` say whether the circuit has its detectors first and a noiseless non-Clifford readout after them, and whether `"r2b"` is defined. `operator_model(read_xdem(text))` builds the same model from one of xtim's xdem files at q = 2, so the corrections and the loop below also run on a file. This magic state protocol has its noise before t_c:
 
 ```python
@@ -790,7 +793,7 @@ print(int(result.applied.sum()), int(result.lossy.any(axis=1).sum()))  # 1026 0
 
 A shot in which neither the faults nor the hypothesis rotate an axis that reaches a detector or an observable is scored on arrays. The others run the per-shot code of section 20, whose cost follows the rotated axes and does not depend on q. shepherd runs the same loop: `Task(circuit, decoder, correction="r2b")` or `"optimal"` samples the operator model in its workers, decodes on its first-order lines (the genie takes the fired faults), and draws whether each kept shot fails from its pass (see [Circuits with T gates](shepherd.md#circuits-with-t-gates)).
 
-`MagicSampler.sample` also takes `return_fired=True` (the fired faults of each shot), `return_coins=True` (the coins each shot drew for its rotation terms, a `MagicCoins` of gauge columns in the coordinates of section 15.4 of `MAGIC.md` and their values, which with the fired faults give the shot's values exactly), `counts=True` with `postselect` (the dict of attempted, passed and discarded shots and those whose faults alone rejected them, xtim's `early`), `threads` (the rows do not depend on it), `append_observables=True` (one array with the observables after the detectors, Stim's layout) and, at q = 2, `bit_packed`. With the extension the other calls draw their shots in C++ at every odd q. At q = 2 they do so for a model with at most 128 detectors and observables, 64 gauge columns and 256 axes that a fault can rotate, and without general channels (`pauli_probs`, `prob_dist`). Calls with `return_fired` or `return_coins`, and those with `counts` and a mask, run the numba walk at every q and take longer. Their rows are the same. `MagicSampler.seed` and `MagicLoop.seed` report the seed of the stream, also one drawn from the operating system with `seed=None`, so that a run can be repeated. `law(faults, postselect=mask)` adds the acceptance of the mask, the probability that each observable is not 0 given acceptance and the probability that all are 0, as xtim's `XdemLaw`.
+`MagicSampler.sample` also takes `return_fired=True` (the fired faults of each shot), `return_coins=True` (the coins each shot drew for its rotation terms, a `MagicCoins` of gauge columns in the coordinates of section 15.4 of `MAGIC.md` and their values, which with the fired faults give the shot's values exactly), `counts=True` with `postselect` (the dict of attempted, passed and discarded shots and those whose faults alone rejected them, xtim's `early`), `threads` (the rows do not depend on it), `append_observables=True` (one array with the observables after the detectors, Stim's layout) and, at q = 2, `bit_packed`. With the extension the other calls draw their shots in C++ at every q. At q = 2 a model with at most 128 detectors and observables, 64 gauge columns and 256 axes that a fault can rotate, and without general channels (`pauli_probs`, `prob_dist`), takes a faster walk that draws several blocks at a time. Just above 128 detectors and observables a shot takes 1.1 times as long at a noise of 0.001 per qudit and 1.4 times as long at 0.005. With every detector masked it takes 1.4 and 2 times as long. The other limits cost at most 1.3 times at 0.001. Calls with `return_fired` or `return_coins`, and those with `counts` and a mask, run the numba walk at every q and take longer. Their rows are the same. `MagicSampler.seed` and `MagicLoop.seed` report the seed of the stream, also one drawn from the operating system with `seed=None`, so that a run can be repeated. `law(faults, postselect=mask)` adds the acceptance of the mask, the probability that each observable is not 0 given acceptance and the probability that all are 0, as xtim's `XdemLaw`.
 
 ## Decisions, expectations and partitioned circuits
 

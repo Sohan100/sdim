@@ -23,6 +23,9 @@
 // The shots of a block (sdim.dem._SAMPLE_CHUNK).
 constexpr int64_t kKeptChunk = 256;
 
+// Takes the last product of a hash. A table reads the low bits of what this returns, and they depend on the whole key.
+inline uint64_t spread(uint64_t h) { return (h ^ h >> 32) * 0x9e3779b97f4a7c15ull >> 32; }
+
 // The most bins. A lane keeps the least key of bins 8 .. 15 until one of them is read, since few models have
 // more than 8 bins with many candidates.
 constexpr int kKeptBins = 16;
@@ -183,7 +186,7 @@ struct Turn {
         uint64_t h = 0;
         for (int w = 0; w < 4; ++w)
             h = (std::rotl(h, 29) ^ v.value[w] ^ std::rotl(v.touched[w], 23)) * 0x9e3779b97f4a7c15ull;
-        return (h ^ h >> 32) * 0x9e3779b97f4a7c15ull >> 32;  // so that the low bits depend on the whole key
+        return spread(h);
     }
 };
 
@@ -196,8 +199,8 @@ struct OddLaw {
     uint64_t odd[2]{};  // empty for no law
     sdim_magic::Image shift;
     int draws = 0, rank = 0;
-    std::array<uint32_t, kRank> mask;
-    std::array<sdim_magic::Image, kRank> row;
+    std::array<uint32_t, kRank> mask{};
+    std::array<sdim_magic::Image, kRank> row{};
 };
 
 // The rotations of shots with several faults that came up lately. One thread uses it at a time. What it holds
@@ -231,6 +234,15 @@ public:
         return laws[hash & (laws.size() - 1)];
     }
 
+    // Makes both tables or, when there is no memory for one of them, none. `between` runs between the two, for a test.
+    template <typename Between>
+    void make_tables(Between&& between) {
+        std::vector<Place> new_places(kPlaces);
+        between();
+        std::vector<uint32_t> new_seen(kSeen);
+        places.swap(new_places);
+        seen.swap(new_seen);
+    }
 
     // The rotation, or null when the shot has to work it out.
     const Turn* find(const sdim_magic::Axes& axes, const EntryView& v, uint64_t hash) {
@@ -240,10 +252,7 @@ public:
             off = hits < looks / 3;
             looks = hits = 0;
         }
-        if (places.empty()) {
-            places.resize(kPlaces);
-            seen.resize(kSeen);
-        }
+        if (places.empty()) make_tables([] {});
         Place& at = places[hash % kPlaces];
         if (at.turn.is(v)) {
             ++hits;
@@ -442,6 +451,7 @@ struct OddMap {
         std::array<sdim_magic::Image, OddLaw::kDraws> column;
         for (int c = 0; c < n; ++c) column[c] = sum[order[c]];
         law.rank = 0;
+        law.mask.fill(0);
         for (int c = 0; c < n; ++c) {
             const sdim_magic::Image v = column[c];
             if (!v) continue;
@@ -464,7 +474,7 @@ struct OddMap {
 
     static uint64_t hash(const uint64_t* odd) {
         const uint64_t h = (odd[0] ^ std::rotl(odd[1] * 0xBF58476D1CE4E5B9ull, 31)) * 0x9E3779B97F4A7C15ull;
-        return (h ^ h >> 32) * 0x9e3779b97f4a7c15ull >> 32;  // so that the low bits depend on the whole key
+        return spread(h);
     }
 };
 
@@ -685,6 +695,20 @@ struct KeptStreams {
     }
 };
 
+#if SDIM_WALK_X86
+// The top bits of eight words, the first in the lowest bit.
+SDIM_WALK_TARGET("avx512f,avx512dq") inline uint32_t top_bits_avx512(const uint64_t* r) {
+    return _mm512_movepi64_mask(_mm512_loadu_si512(r));
+}
+
+SDIM_WALK_TARGET("avx2") inline uint32_t top_bits_avx2(const uint64_t* r) {
+    const auto four = [&](int at) SDIM_WALK_TARGET("avx2") {
+        return static_cast<uint32_t>(_mm256_movemask_pd(_mm256_loadu_pd(reinterpret_cast<const double*>(r + at))));
+    };
+    return four(0) | four(4) << 4;
+}
+#endif
+
 // The next `count` coins of lane l, at most OddLaw::kDraws, the first in the lowest bit.
 template <int Level>
 [[gnu::always_inline]] inline uint32_t take_coins(const GeoTables& g, KeptStreams& st, int l, int count) {
@@ -695,6 +719,14 @@ template <int Level>
     }
     const uint64_t* const r = st.buf[l] + st.i[l];
     st.i[l] += count;
+#if SDIM_WALK_X86
+    // Most shots draw at most eight coins, and how many is hard to predict. The words after the last one are of the
+    // same object.
+    if constexpr (Level >= kLevelAvx2) {
+        if (count <= 8) [[likely]]
+            return (Level == kLevelAvx512 ? top_bits_avx512(r) : top_bits_avx2(r)) & ((uint32_t{1} << count) - 1);
+    }
+#endif
     for (int c = 0; c < count; ++c) coins |= static_cast<uint32_t>(r[c] >> 63) << c;
     return coins;
 }
@@ -731,9 +763,13 @@ template <int Level>
         }
         if (law.rank != OddLaw::kNone) [[likely]] {
             const uint32_t coins = take_coins<Level>(g, st, l, law.draws);
-            if (law.rank == OddLaw::kLong) image ^= p.odd.once<Level>(law, coins);
             image ^= law.shift;
-            for (int j = 0; j < law.rank; ++j) {
+            if (law.rank == OddLaw::kLong) [[unlikely]] {
+                image ^= p.odd.once<Level>(law, coins);
+                return image;
+            }
+            // The masks after the last vector are 0, so most shots take the same number of steps.
+            for (int j = 0; j < (law.rank <= 4 ? 4 : OddLaw::kRank); ++j) {
                 const uint64_t on = uint64_t{0} - (std::popcount(coins & law.mask[j]) & 1);
                 image.word[0] ^= law.row[j].word[0] & on;
                 image.word[1] ^= law.row[j].word[1] & on;
@@ -1514,18 +1550,22 @@ void walk_kept_lanes_avx2(const GeoTables& g, const KeptPlan& p, int64_t chunk, 
 }
 #endif
 
+// Draws the first `chunk` shots of each block. A block's shots come in order, so they are the same for every `chunk`.
 template <int Words, typename Out>
-void walk_kept_words(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level) {
+void walk_kept_words(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level, int64_t chunk) {
+    // One or two blocks leave most lanes of a register empty. With many candidates two blocks are faster in lanes.
+    if (n_blocks == 1 || (n_blocks == 2 && p.candidates < 400)) level = kLevelScalar;
 #if SDIM_WALK_X86
-    if (level == kLevelAvx512) return walk_kept_lanes<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
-    if (level == kLevelAvx2 && lanes_avx2(p, kKeptChunk))
-        return walk_kept_lanes_avx2<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
+    if (level == kLevelAvx512) return walk_kept_lanes<Words>(g_tables, p, chunk, states, n_blocks, out);
+    if (level == kLevelAvx2 && lanes_avx2(p, chunk))
+        return walk_kept_lanes_avx2<Words>(g_tables, p, chunk, states, n_blocks, out);
 #endif
-    walk_kept_scalar<Words>(g_tables, p, kKeptChunk, states, n_blocks, out);
+    walk_kept_scalar<Words>(g_tables, p, chunk, states, n_blocks, out);
 }
 
 template <typename Out>
-void walk_kept(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level) {
-    if (p.pos_words == 2) walk_kept_words<2>(p, states, n_blocks, out, level);
-    else walk_kept_words<4>(p, states, n_blocks, out, level);
+void walk_kept(const KeptPlan& p, const uint64_t* states, int64_t n_blocks, const Out& out, int level,
+               int64_t chunk = kKeptChunk) {
+    if (p.pos_words == 2) walk_kept_words<2>(p, states, n_blocks, out, level, chunk);
+    else walk_kept_words<4>(p, states, n_blocks, out, level, chunk);
 }
