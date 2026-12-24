@@ -821,3 +821,31 @@ def test_ends_of_packed_rows():
                 plan.rows.sample(3, 5, 0, count, det, out, True, isa, False)
                 np.testing.assert_array_equal(out[:count], expected)
                 assert (out[count] == 0xA5).all()
+
+
+@pytest.mark.parametrize("q", (2, 3, 7, 2147483629))
+def test_a_large_table_gives_the_same_relations(q):
+    """The search holds a large table as lists of entries. A limit of 0 bytes makes it do so for these circuits, and rows that fill
+    up get all of their columns, so both forms and the changes between them come up."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs the extension")
+    rng = np.random.default_rng(q)
+    longest = count = 0
+    for n, rounds, per in ((1, 3, 4), (5, 4, 10), (40, 6, 40), (90, 4, 400), (200, 3, 1200), (300, 5, 300)):
+        gates = []
+        for _ in range(rounds):
+            code = rng.integers(1, 14, per)
+            a = rng.integers(0, n, per)
+            b = (a + 1 + rng.integers(0, max(n - 1, 1), per)) % n
+            two = (code >= 9) & (code <= 13)
+            keep = ~two | (a != b)
+            gates.append(np.stack([code, a, np.where(two, b, 0)], axis=1)[keep])
+            own = rng.permutation(n)[:max(1, n // 2)]
+            gates.append(np.stack([rng.choice([14, 15, 16], len(own), p=[.7, .15, .15]), own, 0 * own], axis=1))
+        arguments = n, q, np.concatenate(gates).astype(np.int64).reshape(-1), np.zeros(0, np.int64), 1 << 40, 1 << 28
+        small, lists = native.record_relations(*arguments), native.record_relations(*arguments, large=0)
+        assert all(np.array_equal(x, y) for x, y in zip(small, lists, strict=True))
+        longest = max(longest, int(np.diff(small[0]).max(initial=0)))
+        count += len(small[0]) - 1
+    assert longest > 4 and count > 100
