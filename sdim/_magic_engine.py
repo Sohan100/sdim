@@ -1107,7 +1107,7 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
 # What it takes to start the threads of one call and each of them, in ns, and the longest work for threads of the
 # extension. Python starts them for longer work, since it can leave them behind when a signal ends the call.
 _TEAM_START, _TEAM_THREAD, _TEAM_MOST = 150_000, 50_000, 40_000_000
-_TEAM_LEAST = 2_000_000         # shorter work ends about as soon on one thread
+_TEAM_LEAST = 5_000_000         # shorter work ends about as soon on one thread, and a first look can take it for twice as long
 _TEAM_LOOK = 200_000            # the time of a first look at the pace, in ns by the count of `_work`
 
 
