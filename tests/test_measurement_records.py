@@ -466,6 +466,33 @@ def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
     assert 10 < sum(left) < len(left) - 10
 
 
+def ladder_circuit(q, n, rounds, noise=0.01):
+    """CNOTs down all qudits and a measurement of each, where a record depends on most of those before it."""
+    circuit = Circuit(n, q)
+    for _ in range(rounds):
+        for a in range(n - 1):
+            circuit.add_gate("CNOT", a, a + 1)
+        for a in range(n if noise else 0):
+            circuit.add_gate("N1", a, noise_channel="d", prob=noise)
+        circuit.add_gates("H", list(range(0, n, 3)))
+        circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+@pytest.mark.skipif(not NATIVE, reason="there is one search only")
+@pytest.mark.parametrize("q", (2, 3, 5, 257, LARGE))
+def test_long_sums_give_the_same_relations_and_the_same_stop(q, monkeypatch):
+    """The sums of a ladder grow by a record for each measurement, and are finished many at a time."""
+    circuit = ladder_circuit(q, 90, 4)
+    one, other = searches(circuit, q)
+    assert all(map(np.array_equal, one[:3], other[:3]))
+    terms = len(one[1])
+    assert terms > 4 * 360
+    for most in (0, 1, 50, 1000, terms // 2, terms - 1, terms):
+        monkeypatch.setattr(records, "_MOST_TERMS", (most, 0))
+        assert [found is None for found in searches(circuit, q)] == [most < terms] * 2
+
+
 @pytest.mark.parametrize("q", (2, 3, 5, LARGE))
 @pytest.mark.parametrize("kind", ("store", "table", "list", "start"))
 def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
@@ -572,6 +599,11 @@ def test_the_limit_on_clearing_is_exact(q):
             if high:
                 assert search(*arguments, high - 1) == ()
             assert len(search(*arguments, high)) >= 3
+        # Of two limits, the same one ends both searches.
+        for most in (0, 5, 40, 300):
+            for limit in (0, high // 4, high // 2, high - 1, high):
+                ends = [search(*arguments[:4], most, arguments[5], max(limit, 0)) for search in both]
+                assert len({end if end is None else len(end) > 0 for end in ends}) == 1
     assert cleared > 1000
 
 

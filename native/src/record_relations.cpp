@@ -543,7 +543,7 @@ public:
                 seen_ = records_ - --records;
                 measure(code, static_cast<size_t>(a), records);
                 measuring = true;
-                if (done_terms_.size() > most_terms_ || costly()) return false;
+                if (too_long() || costly()) return false;
                 continue;
             }
             if (measuring) {
@@ -552,6 +552,7 @@ public:
                 for (const size_t a : touched_) fresh_[a] = kNone;
                 touched_.clear();
                 if (4 * added_ >= std::max<size_t>(live_ + 32, 192)) settle();
+                if (too_long()) return false;
             }
             gate(code, a, b, factors);
         }
@@ -565,8 +566,11 @@ public:
         for (size_t r = 0; r < n_; ++r) clear_row(r);
         settle();
         solve(n_, 2 * n_);
-        return done_terms_.size() <= most_terms_;
+        return !too_long();
     }
+
+    // Whether the relations have too many terms. Their number only grows, so the run can stop at any point after that.
+    bool too_long() const { return done_terms_.size() > most_terms_; }
 
     // Whether the run stopped since its fills cleared more than `most_clearing` entries.
     bool costly() const { return clearing_ > most_clearing_; }
@@ -830,10 +834,13 @@ private:
             return;
         }
         for (const auto& [record, factor] : from.terms) to.terms.emplace_back(record, times(factor, c));
-        if (to.terms.size() > 2 * to.tidy + 64) {
-            tidy(to);
-            if (kDense * to.terms.size() >= static_cast<size_t>(seen_) / Ring::kEntries) make_dense(to);
-        }
+        shorten(to);
+    }
+    // Puts equal records of a list together once it has grown to twice its size, and makes a row of a long one.
+    void shorten(Sum& sum) {
+        if (sum.terms.size() <= 2 * sum.tidy + 64) return;
+        tidy(sum);
+        if (kDense * sum.terms.size() >= static_cast<size_t>(seen_) / Ring::kEntries) make_dense(sum);
     }
 
     // The sum is a relation. Its column must be 0 already.
@@ -1316,6 +1323,7 @@ private:
                     add_record(sum, record, minus(v));
                 } else {
                     sum.terms.emplace_back(record, minus(v));
+                    shorten(sum);
                 }
                 // A sum with one part, made since the last gate, is a relation now. No fill that waits has reached it.
                 if (code == kM && fresh_[a] == s) finish(s);
@@ -1584,7 +1592,10 @@ private:
         }
         for (const size_t s : table_) dirty |= s != kNone && sums_[s].dirty;
         if (any) drop_columns();
-        for (const size_t s : ready_) finish(s);
+        for (const size_t s : ready_) {
+            if (too_long()) return;
+            finish(s);
+        }
         if (dirty) solve(0, 2 * n_);
     }
 
@@ -1835,7 +1846,10 @@ private:
             Ring::set(mask_.data(), order[i], 1);
         }
         drop_columns();
-        for (const size_t i : solved) finish(order[i]);
+        for (const size_t i : solved) {
+            if (too_long()) return;
+            finish(order[i]);
+        }
     }
 
     Signals signals_;

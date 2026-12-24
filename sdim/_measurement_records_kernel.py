@@ -260,6 +260,8 @@ def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, mos
         at = int(measured[record])
         if at + 1 < end:
             search.pause()
+            if search.size > most:
+                return None
             search.back(gates, at + 1, end, factors)
         search.measure(int(gates[at, 0]), int(gates[at, 1]), record)
         if search.clearing > most_clearing:
