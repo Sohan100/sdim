@@ -782,11 +782,12 @@ def test_a_noisy_circuit_with_many_gates_has_one_plan(q, monkeypatch):
     plan_of = _measurement_records.plan_of
     monkeypatch.setattr(_measurement_records, "plan_of", lambda *args: made.append(1) or plan_of(*args))
     program = Program(circuit)
-    store = circuit.__dict__["operations"]
-    before = len(store.params)
+    # A list without the extension.
+    store = circuit.__dict__["operations"] if _backend._native() is not None else None
+    before = None if store is None else len(store.params)
     for shots in (1, 100, 1, 700):
         program.sample_measurements(shots)
-    assert len(made) == 1 and (_backend._native() is None or len(store.params) == before)
+    assert len(made) == 1 and (store is None or len(store.params) == before)
     # A changed table is still seen.
     circuit.operations[0].params["prob"] = 1.0
     program.sample_measurements(1)
