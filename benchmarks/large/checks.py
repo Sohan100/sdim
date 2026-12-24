@@ -107,7 +107,8 @@ def last_detector_model(q, rounds):
 def wide_model(q, n):
     """A model with few mechanisms on n detectors: which detectors fire together, how often and by how much."""
     from sdim.dem import DetectorErrorModel, ErrorMechanism
-    places = [0, 77, (1 << 24) - 1, 1 << 24, n // 2, n - 2, n - 1]
+    middle = min(1 << 24, n // 3)
+    places = [0, 77, middle - 1, middle, n // 2, n - 2, n - 1]
     pairs = [(places[k], places[-1 - k]) for k in range(3)]
     half = 0.5
     model = DetectorErrorModel(q, n, 1, [ErrorMechanism(half, [{a: 1, b: q - 1, n: 1}]) for a, b in pairs])
