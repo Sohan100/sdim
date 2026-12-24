@@ -100,7 +100,10 @@ class FoldedErrorModel:
         return self._walk.nbytes()
 
     def unroll(self, merge: bool = True) -> DetectorErrorModel | None:
-        """The written-out model, or None where `from_circuit` has to make it."""
+        """
+        The written-out model, or None where `from_circuit` has to make it, or where it has more than 2**25 detectors or
+        2**27 operations.
+        """
         out = self._walk.columns(self._objects, _CLASS_NAME_LIST, merge)
         if out is None:
             return None

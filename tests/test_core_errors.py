@@ -6,6 +6,7 @@ import random
 
 import pytest
 
+import sdim.circuit as sdim_circuit
 from sdim import Circuit
 from sdim._circuit_core import held_of
 from sdim._core_errors import FoldedErrorModel, error_model
@@ -358,6 +359,14 @@ def test_folded_model_of_a_long_loop_is_small(table):
     _same_mechanisms(small.unroll(), DetectorErrorModel.from_circuit(_long_loop(100, table)))
 
 
+def test_a_loop_too_long_to_write_out_is_still_folded():
+    """2**30 operations: kept folded, not written out. A loop whose rounds differ that long is refused."""
+    held = _held(_long_loop(2 ** 29, {"prob": 0.001, "noise_channel": "f"}))
+    folded = FoldedErrorModel.from_core(held.core, held.objects)
+    assert folded.walked < 10 and folded.unroll() is None
+    assert FoldedErrorModel.from_core(held.core, held.objects, fold=False) is None
+
+
 _CODES = [("repetition_code:memory", 9, 25), ("surface_code:rotated_memory_x", 3, 3), ("surface_code:rotated_memory_z", 5, 7),
           ("surface_code:unrotated_memory_z", 3, 4), ("color_code:memory_xyz", 5, 4)]
 
@@ -392,3 +401,59 @@ def test_what_the_walk_leaves_to_from_circuit():
     composite = Circuit(1, 4)
     held = _held(composite)
     assert error_model(held.core, held.objects) is None
+
+
+# A circuit, and the circuits made from it that share its instructions, as in test_shared_edits.py.
+_JOINS = {
+    "copy": lambda a: (a, a.copy()),
+    "copy of a product": lambda a: (lambda x: (x, x * 1))(a * 50),
+    "add": lambda a: (a, a + a),
+    "iadd": lambda a: (a, _added_to_itself(a)),
+    "mul": lambda a: (a, a * 3),
+}
+
+
+def _added_to_itself(a):
+    out = a.copy()
+    out += a
+    return out
+
+
+@pytest.mark.parametrize("join", _JOINS)
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_a_changed_shared_instruction_counts(q, join, monkeypatch):
+    """The reviewer's cases of a changed instruction: noise, a qudit and a gate, in each circuit that shares them."""
+    monkeypatch.setattr(sdim_circuit, "_SMALL_CALLS", -1)
+
+    def body():
+        circuit = Circuit(2, q)
+        circuit.add_gate("I", 1)
+        circuit.add_gate("N1", 0, prob=0.1, noise_channel="f")
+        circuit.add_gate("X", 0)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("RESET", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+        return circuit
+
+    hadamard = Circuit(1, q)
+    hadamard.add_gate("H", 0)
+    gate = hadamard.operations[0]
+    for what in ("prob", "qudit", "gate"):
+        for compiled_before in (False, True):
+            for first in (0, 1):
+                pair = _JOINS[join](body())
+                if compiled_before:
+                    for circuit in pair:
+                        check(circuit)
+                before = str(DetectorErrorModel.from_circuit(pair[first])) if compiled_before else None
+                if what == "prob":
+                    pair[first].operations[1].params["prob"] = 0.4
+                elif what == "qudit":
+                    pair[first].operations[1].qudit_index = 1
+                else:
+                    op = pair[first].operations[2]
+                    op.gate_id, op.gate_name, op.name = gate.gate_id, gate.gate_name, gate.name
+                for circuit in (pair[1 - first], pair[first]):
+                    check(circuit)
+                if before is not None and what != "gate":
+                    assert str(DetectorErrorModel.from_circuit(pair[first])) != before
