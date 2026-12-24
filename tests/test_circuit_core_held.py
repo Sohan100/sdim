@@ -9,7 +9,9 @@ import pytest
 
 from sdim import Circuit, Program, _backend
 from sdim._circuit_core import HeldCircuit, circuit_of, core_of_text, frame_shots, held_of, new_core, noiseless_shot
+from sdim._flows import flow_generators
 from sdim._frame_forward import plan_of
+from sdim._regions import detecting_regions
 from sdim._symbol_run import one_shot
 from sdim.circuit_io import write_circuit
 from sdim.dem import DetectorErrorModel
@@ -455,3 +457,24 @@ def test_frames_refuse_an_observable_of_several_lines(q):
         assert noiseless_shot(held.core, 5).shape == (1, held.core.totals()[2])     # which reads no observable
         # The lines add up before the frames of the library run.
         assert Program(circuit).sample_detectors(4)[1].shape == (4, len(set(indices(circuit)) - {None}) + indices(circuit).count(None))
+
+
+class Letter(str):
+    pass
+
+
+@pytest.mark.parametrize("letter", [np.str_, Letter])
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_noise_channel_of_another_class_of_strings(q, letter):
+    def circuit(kind):
+        c = Circuit(2, q)
+        for name in "dfp":
+            c.add_gate("N1", 0, noise_channel=kind(name), prob=0.1)
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        return c
+    assert repr(detecting_regions(circuit(letter))) == repr(detecting_regions(circuit(str)))
+    assert repr(flow_generators(circuit(letter))) == repr(flow_generators(circuit(str)))
+    want, made = circuit(letter), circuit_of(held_of(circuit(letter)))
+    assert fields(made) == fields(want)
+    assert [type(op.params["noise_channel"]) for op in made.operations if op.gate_id == 17] == [letter] * 3
