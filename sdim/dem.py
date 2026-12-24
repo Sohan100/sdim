@@ -2381,7 +2381,7 @@ class DetectorErrorModel:
         try:
             tables, names = self._tables()
             text = native.dem_text(self.mechanisms, nd, names, ErrorMechanism)
-        except Exception:
+        except (ValueError, OverflowError):
             return None
         return None if text is None else (tables, names, text)
 

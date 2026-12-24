@@ -1163,8 +1163,8 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
         with _gc_paused():
             read = native.read_stim(text, dimension, tables, ids, int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES), make,
                                     circuit_module._reuse_or_canonical, parse_pauli_product, want_info)
-    except Exception:
-        # Python reads the text again and raises its own error.
+    except (ValueError, OverflowError):
+        # A circuit that cannot be made. Python reads the text again and raises its own error.
         return None
     if read is None:
         return None
