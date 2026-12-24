@@ -133,7 +133,7 @@ private:
 
 // Reads Stim's text for a prime q. Returns null for text that the reader of sdim.stim_io has to look at, which also words the
 // errors.
-std::shared_ptr<CircuitCore> read_core(std::string_view text, std::int64_t q);
+std::shared_ptr<CircuitCore> read_core(std::string_view text, std::int64_t q, std::int64_t most);
 
 // A row as an engine runs it, or several that follow each other with the same kind. A loop gives the rows of its body again for each round, with the same pointers.
 struct CoreRun {

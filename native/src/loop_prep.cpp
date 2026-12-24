@@ -76,13 +76,13 @@ struct Rows {
 };
 
 // The sum of row i, a detector or observable. False for one that the caller reads one by one.
-bool read_sum(nb::handle store, const StoreView& view, int64_t i, bool shared, nb::handle sum_of, Rows& out) {
+bool read_sum(nb::handle store, const StoreView& view, int64_t i, nb::handle sum_of, Rows& out) {
     static PyObject* expr = PyUnicode_InternFromString("expr");
     const StoreRow& row = view.rows[i];
     Sum sum{0, static_cast<int64_t>(out.records.size()), 0, row.gate == 20};
     if (row.param <= -2) {
         const int64_t block = -2 - row.param;
-        if (shared || block >= view.term_blocks || row.head >= PyList_GET_SIZE(view.heads)) return false;
+        if (block >= view.term_blocks || row.head >= PyList_GET_SIZE(view.heads)) return false;
         PyObject* head = PyList_GET_ITEM(view.heads, row.head);
         PyObject* keys = PyTuple_GET_ITEM(head, 4);
         if (PyTuple_GET_SIZE(keys) != 1 || PyTuple_GET_ITEM(keys, 0) != expr
@@ -92,6 +92,7 @@ bool read_sum(nb::handle store, const StoreView& view, int64_t i, bool shared, n
         if (first < 0 || last <= first || last > view.term_ends[view.term_blocks - 1]) return false;
         std::vector<int64_t> coefs;
         for (int64_t t = first; t < last; ++t) {
+            // A lookback, so it is the same distance from each round.
             out.records.push_back(view.terms[2 * t]);
             coefs.push_back(view.terms[2 * t + 1]);
         }
@@ -123,7 +124,7 @@ bool read_sum(nb::handle store, const StoreView& view, int64_t i, bool shared, n
     return true;
 }
 
-bool read_rows(nb::handle store, StoreView& view, int64_t from, int64_t to, bool shared, nb::handle sum_of, Rows& out,
+bool read_rows(nb::handle store, StoreView& view, int64_t from, int64_t to, nb::handle sum_of, Rows& out,
                std::vector<Part>& parts) {
     for (int64_t i = from; i < to; ++i) {
         const StoreRow row = view.rows[i];
@@ -131,7 +132,7 @@ bool read_rows(nb::handle store, StoreView& view, int64_t from, int64_t to, bool
             if (row.param < 1 || row.body < 0 || row.body >= to - i) return false;
             Part loop;
             loop.times = row.param;
-            if (!read_rows(store, view, i + 1, i + 1 + row.body, shared || (row.kind & kSharedRounds), sum_of, out,
+            if (!read_rows(store, view, i + 1, i + 1 + row.body, sum_of, out,
                            loop.body))
                 return false;
             parts.push_back(std::move(loop));
@@ -160,7 +161,7 @@ bool read_rows(nb::handle store, StoreView& view, int64_t from, int64_t to, bool
         out.gates.push_back(row.gate);
         out.kinds.push_back(row.kind & (kHasQudits | kHasTargets));
         if (row.gate == 19 || row.gate == 20) {
-            if (size != 1 || !read_sum(store, view, i, shared, sum_of, out)) return false;
+            if (size != 1 || !read_sum(store, view, i, sum_of, out)) return false;
             out.params.append(nb::none());
         } else {
             out.params.append(row_params_to_read(store, i));
@@ -370,7 +371,7 @@ nb::object loop_reference_prep(nb::handle store, int64_t n, int64_t d, nb::handl
     if (!view.read(store.ptr())) throw nb::python_error();
     if (!PyLong_CheckExact(dimension.ptr())) return nb::none();
     Rows rows;
-    if (!read_rows(store, view, 0, view.count, false, sum_of, rows, rows.parts)) return nb::none();
+    if (!read_rows(store, view, 0, view.count, sum_of, rows, rows.parts)) return nb::none();
     for (const int64_t g : rows.gates)
         if (static_cast<uint64_t>(g) < non_clifford.shape(0) && non_clifford.data()[g]) return nb::none();
     const PartsInt64 ends = span_of(rows.ends), gates = span_of(rows.gates), kinds = span_of(rows.kinds),

@@ -1,5 +1,5 @@
 """
-The circuit object of the extension (native/circuit-core.md) for tests and timings. Nothing in the library uses it yet.
+The circuit object of the extension (native/circuit-core.md). The library takes it for .chp files and for calls of a few shots.
 
 `HeldCircuit` holds the object with the Python values that go with it, makes the list of instructions, and keeps track of
 what other circuits share. `held_of` reads a circuit into it and `circuit_of` goes back. `noiseless_shot` and `frame_shots`
@@ -18,10 +18,12 @@ import numpy as np
 from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
-from ._frame_forward import _GATE_NS, _THREAD_NS, ForwardPlan, _digits, _Kinds, _plain_rate, _slow_count, _Unusual
+from . import gatedata
 from ._lazy_jit import thread_count
+from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
-from .gatedata import GateData, _is_prime_dimension, _pauli_product, parse_pauli_product
+from .gatedata import GateData, _held_params, _is_prime_dimension, _pauli_product, parse_pauli_product
+from .tableau import tableau_runner
 from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
 
 _GATE_IDS = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9, "CNOT_INV": 10,
@@ -45,8 +47,12 @@ def new_core(num_qudits: int, dimension: int):
 
 def core_of_text(text: str, dimension: int = 2):
     """Stim's text as a circuit object, or None for text that `sdim.stim_io.from_stim` has to read."""
+    from . import stim_io       # which takes long to import
     native = _backend._native()
-    return None if native is None else native._CircuitCore.from_text(text, dimension)
+    if (native is None or gatedata._TAGS or stim_io._INDEX_EVERY_TEXT or isinstance(dimension, bool)
+            or not _is_prime_dimension(int(dimension))):
+        return None
+    return native._CircuitCore.from_text(text, dimension, min(int(stim_io.MAX_INSTRUCTIONS), 2 ** 61))
 
 
 def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
@@ -115,6 +121,23 @@ def noisy_records(core, objects=()):
     return core.noisy_shot(_PYTHON_BYTES, _NUMPY_BYTES, tables, _backend.native_isa())
 
 
+def tableau_shot(circuit, initial):
+    """
+    (LazyTableau, records) of a shot of `noisy_records` from the default tableau `initial`, for a circuit whose gates have been
+    checked. None, with nothing drawn, where the older ways have to run.
+    """
+    if not (tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED and tableau_runner._BIT_ROWS):
+        return None
+    held = held_core(circuit)
+    if held is None or (held[0].num_qudits, held[0].dimension) != (initial.num_qudits, initial.dimension):
+        return None
+    lazy = tableau_runner.LazyTableau.after(initial)
+    if lazy is None or (records := noisy_records(*held[:2])) is None:
+        return None
+    lazy.records = records
+    return lazy, records
+
+
 def noisy_shot(core, objects=()):
     records = noisy_records(core, objects)
     return None if records is None else records.row()
@@ -140,6 +163,8 @@ def _plan_of(core, objects, frames: bool):
     The ForwardPlan of the object for noise with tables and large rates, whose first events need tables that Python makes. Without
     `frames` it is for the errors alone. None if ForwardPlan refuses the noise.
     """
+    from ._frame_forward import ForwardPlan, _Kinds, _Unusual
+
     kinds = _Kinds(core.dimension)
 
     def kind_of(gate, channel, p, slot):
@@ -169,11 +194,13 @@ _MOST_WRITTEN = 1 << 26
 
 def _share_shots(draw, count: int, size: int, columns: int, events: float) -> None:
     """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill."""
-    from .dem import _run_tasks
+    from ._frame_forward import _GATE_NS, _THREAD_NS
+
     threads = min(thread_count(), max(1, int((count / 64 * _GATE_NS * columns + 20 * count * events) / _THREAD_NS)))
     if threads <= 1:
         draw(0, count)
         return
+    from .dem import _run_tasks     # which takes long to import
     groups = -(-count // size)
     parts = min(4 * threads, groups)
     edges = [min(count, groups * i // parts * size) for i in range(parts + 1)]
@@ -182,19 +209,22 @@ def _share_shots(draw, count: int, size: int, columns: int, events: float) -> No
 
 @lru_cache(maxsize=64)
 def _facts(q: int, dtype) -> tuple:
-    from .dem import _sample_dtype
+    from ._frame_forward import _digits, _plain_rate, _slow_count
+
     dtype = _sample_dtype(dtype, q)
     return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 
 
-def frame_shots(core, shots: int, seed: int, dtype="auto", objects=()):
+def frame_shots(core, shots: int, seed: int, dtype="auto", objects=(), fixed: bool = False):
     """
     (detectors, observables) of shots 0 .. shots - 1, the rows of FrameForward for this seed. `objects` are those of the
-    HeldCircuit, for noise with a table. None where FrameForward gives up too, or for a detector that isn't a sum of records.
+    HeldCircuit, for noise with a table, and `fixed` says that nobody can change them. None where FrameForward gives up too, or for a detector that isn't a sum of records.
     """
     if not _is_prime_dimension(core.dimension):
         return None
     facts = _facts(core.dimension, dtype)
+    if objects and not fixed:
+        core = core.copy()      # which keeps the plan of this call, as the tables can be others at the next one
     out = core.frame_shots(shots, seed, *facts, _backend.native_isa(), None, 0.0)
     if out is not False:
         return out
@@ -514,6 +544,167 @@ class HeldCircuit:
             self.core.join_rows(core, 0, core.rows(), times, base)
             self.nodes += nodes if times == 1 else [(nodes, times)]
             self.covered = self.core.rows()
+
+
+def _engine_kind(gate: int, params: dict, q: int, objects: list):
+    """(channel, p, factor, inverse, slot) of an N1, N2 or MUL. The params of a table go to `objects`. None for other values."""
+    if gate == 22:
+        factor = params.get("a", params.get("scalar"))
+        if type(factor) is not int:
+            return None
+        factor %= q
+        return "", 0.0, factor, pow(factor, -1, q), -1
+    if params.get("pauli_probs") is not None or params.get("prob_dist") is not None:
+        objects.append(params)
+        return "t", 0.0, 0, 0, len(objects) - 1
+    if gate not in (17, 18):
+        return _other_kind(gate, params, q, objects)
+    p, channel = params["prob"], params["noise_channel"] if gate == 17 else ""
+    return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
+
+
+def _other_kind(gate: int, params: dict, q: int, objects: list):
+    """
+    _engine_kind and (shape, words, tag) for a gate that no engine runs and for a detector whose text isn't a sum. The params go
+    to `objects` where the rest doesn't say them. The words of a gate with qudits of its own aren't these.
+    """
+    two = gate in (25, 26, 28)
+    if gate in (19, 20):
+        row = _NONE, [], "", 0.0, 0, 0, ""
+    else:
+        row = _row_of(gate, (0,) if two or gate in (23, 24, 33) else (None,), (0,) if two else None, params, q)
+    if row is None:
+        return None
+    shape, words, channel, p, factor, inverse, tag = row
+    slot = -1
+    if gate in (19, 20) or not _same(params, _params_of(gate, shape, words, channel, p, factor, tag, q)):
+        objects.append(params)
+        slot = len(objects) - 1
+    return channel, p, factor, inverse, slot, shape, words, tag
+
+
+_ENGINE_PARAMS = {"prob", "noise_channel", "pauli_probs", "prob_dist", "a", "scalar", "expr"}
+
+
+def core_of_chp(text: str, skip: int, declared: int, dimension: int, read_line):
+    """
+    (core, objects) of the text of a .chp file behind its first `skip` lines, as core_of_store gives them. `declared` is the
+    number of qudits in its header, or 0. read_line(line) gives (gate name, qudits, params or None, line), and is called once
+    for each kind of line, as are the checks of add_gate. None for a file that has anything else than the engines can run, such
+    as a line that is refused. The way through a circuit then raises the error.
+    """
+    native = _backend._native()
+    if native is None:
+        return None
+    objects: list = []
+
+    def kind_of(line):
+        name, qudits, params, _ = read_line(line)
+        one = _circuit.Circuit(2, dimension)
+        one.add_gate(name, *range(len(qudits)), **(params or {}))
+        operations = one.operations
+        if len(operations) != 1:
+            return None
+        op, count = operations[0], len(qudits)
+        params = op.params or {}
+        if not params.keys() <= _ENGINE_PARAMS:
+            return None         # a tag, say, which a switch allows
+        if (op.qudit_index, op.target_index) != ((None, None), (0, None), (0, 1))[count]:
+            return None
+        if op.gate_id in (17, 18, 22):
+            kind = _engine_kind(op.gate_id, params, dimension, objects)
+            return kind and (op.gate_id, kind, count)
+        if op.gate_id > 22 or params.keys() - ({"expr"} if op.gate_id in (19, 20) else set()):
+            return None
+        return op.gate_id, ("", 0.0, 0, 0, -1), count
+
+    try:
+        core, _ = native._CircuitCore.from_chp(text, skip, declared, dimension, kind_of)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    return None if core is None else (core, objects)
+
+
+def core_of_store(store, num_qudits: int, dimension: int):
+    """
+    (core, objects) of an open store, or None if an object can't hold it. `objects` has the params that the fields of a row don't
+    say, such as those of noise gates with a table. They are the ones of the store, so a call sees a change of them. The object
+    has nothing else for the instructions. An engine refuses an object with gates that it doesn't know, such as T.
+    """
+    native = _backend._native()
+    if native is None or type(num_qudits) is not int or type(dimension) is not int:
+        return None
+    objects: list = []
+
+    def kind_of(gate, head, value):
+        return _engine_kind(gate, _held_params(head, value), dimension, objects)
+
+    try:
+        core = native._CircuitCore.from_store(store.folded_store(), num_qudits, dimension, kind_of)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None if core is None else (core, objects)
+
+
+def held_core(circuit):
+    """
+    (core, objects, known) of core_of_store or core_of_chp for a circuit as it is now, or None. The store keeps it until it changes,
+    and a circuit that has only been read from a text has it already. `known` is a dict for what is found out about the object.
+    """
+    n, q = circuit.num_qudits, circuit.dimension
+    while True:
+        store = _circuit.operations_of(circuit)
+        if type(store) is not _circuit._OperationStore or store.closed:
+            return None
+        unread = store.unread
+        if unread is not None:
+            core = unread[1][0]
+            if core.num_qudits == n and core.dimension == q:
+                return unread[1]
+            store._read_in()
+        kept = store.kept_core
+        if kept is not None and kept[:2] == (store.version, len(store.rows)) and not store.pending:
+            found = kept[2]
+            if found is None or found[0].num_qudits == n and found[0].dimension == q:
+                return found
+        seen = store.version, len(store.rows)
+        if store.pending:
+            store._pack()
+            continue
+        found = core_of_store(store, n, q)
+        if found is not None:
+            found = *found, {}
+        if seen == (store.version, len(store.rows)) and not store.pending:
+            store.kept_core = *seen, found
+            return found
+
+
+def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool):
+    """
+    (detectors, observables, pending reference) of sdim._frame_forward.few_detectors from the object of the circuit, after a draw
+    from NumPy's and from Python's generator. None, with nothing drawn, for a circuit that the object or its frames can't take.
+    """
+    held = held_core(circuit)
+    if held is None:
+        return None
+    core, objects, known = held
+    if core.num_qudits != n:
+        return None
+    # The other way keeps its plan of tables that somebody could change, and compares them.
+    if objects and circuit.__dict__["operations"].unread is None:
+        return None
+    if (ready := known.get("frames")) is None:
+        # Whether the frames can run doesn't depend on the seed. What this shot prepares stays with the object.
+        ready = known["frames"] = frame_shots(core, 1, 0, dtype, objects, True) is not None
+    if not ready:
+        return None
+    from ._core_reference import PendingShot
+    from ._frame_forward import _draw_seed
+
+    rows = frame_shots(core, shots, _draw_seed(), dtype, objects, True)
+    if bit_packed:
+        rows = tuple(np.packbits(part, axis=1, bitorder="little") for part in rows)
+    return *rows, PendingShot(core, random.getrandbits(64))
 
 
 def held_of(circuit):

@@ -1,0 +1,47 @@
+"""
+Loads the optional C++ extension `sdim._native` for the three places that use it: sdim._backend for the
+kernels, sdim.circuit for its store and sdim.gatedata for the copies of the gate table.
+
+Only two answers are for good: the extension was not built, or SDIM_NO_NATIVE switches it off.  Any other
+error can pass, for example when the process has no file descriptor left at that moment.  The results are the
+same without the extension, so nothing would show that a whole run is slower.
+"""
+
+import os
+
+_TRUE = ("1", "true", "yes", "on")
+
+# After an error the import is tried again at the 2nd, 4th, 8th, ... question after it, at most this many times.
+_MAX_TRIES = 16
+
+# The extension, None before it has been loaded, False when it is missing or all tries have failed.
+_module = None
+_tries = _asked = 0
+# Why there is none.
+error = None
+
+
+def switched_off() -> bool:
+    return os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE
+
+
+def load():
+    """`sdim._native`, False if it is not to be asked for again, or None if a later call can get it."""
+    global _module, _tries, _asked, error
+    if switched_off():
+        error = "SDIM_NO_NATIVE is set"
+        return False
+    if _module is not None:
+        return _module
+    _asked += 1
+    if _asked < 1 << _tries:
+        return None
+    _tries += 1
+    from importlib import import_module
+    try:
+        _module = import_module("._native", __package__)
+    except (ImportError, OSError, MemoryError) as raised:
+        error = f"{type(raised).__name__}: {raised}"
+        if isinstance(raised, ModuleNotFoundError) or _tries >= _MAX_TRIES:
+            _module = False
+    return _module

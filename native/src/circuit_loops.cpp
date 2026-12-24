@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -921,6 +922,58 @@ bool store_behind(PyObject* x, PyObject* y, std::int64_t made, PyObject* shared)
     return true;
 }
 
+struct {
+    PyObject *acquire = nullptr, *release = nullptr;
+} names_of_locks;
+
+// One more or one less of what reads a store while its lock is held.  Small ints need no memory.
+void count_reader(PyObject* store, long by) {
+    PyObject*& readers = store_slot(store, store_slots.readers);
+    PyObject* before = readers;
+    const long now = PyLong_AsLong(before) + by;
+    if (now < 0) return;
+    if (PyObject* made = PyLong_FromLong(now)) {
+        readers = made;
+        Py_DECREF(before);
+    }
+}
+
+// The `with` of _OperationStore and of sdim.program._CircuitLocks: all locks and readers in one call, between whose
+// steps no signal handler of Python runs.
+void take_locks(const nb::tuple& stores, const nb::tuple& locks) {
+    for (const nb::handle store : stores) check_store(store);
+    const std::size_t count = nb::len(locks);
+    for (std::size_t i = 0; i < count; ++i) {
+        PyObject* got = PyObject_CallMethodNoArgs(locks[i].ptr(), names_of_locks.acquire);
+        if (got != nullptr) {
+            Py_DECREF(got);
+            continue;
+        }
+        // A handler has raised while this one waited.
+        nb::python_error error;
+        while (i-- > 0) {
+            Py_XDECREF(PyObject_CallMethodNoArgs(locks[i].ptr(), names_of_locks.release));
+            PyErr_Clear();
+        }
+        throw error;
+    }
+    for (const nb::handle store : stores) count_reader(store.ptr(), 1);
+}
+
+void release_locks(const nb::tuple& stores, const nb::tuple& locks, nb::handle, nb::handle, nb::handle) {
+    for (const nb::handle store : stores) count_reader(store.ptr(), -1);
+    bool failed = false;
+    for (std::size_t i = nb::len(locks); i-- > 0;) {
+        PyObject* gone = PyObject_CallMethodNoArgs(locks[i].ptr(), names_of_locks.release);
+        failed = failed || gone == nullptr;
+        if (gone == nullptr && i > 0) PyErr_Clear();
+        Py_XDECREF(gone);
+    }
+    if (!failed) return;
+    if (PyErr_Occurred()) throw nb::python_error();
+    throw std::runtime_error("cannot release un-acquired lock");
+}
+
 PyObject* interned(const char* text) { return take(PyUnicode_InternFromString(text)).release().ptr(); }
 
 // store_again or else store_behind for two circuits given by their __dict__: also what Circuit.__iadd__ checks
@@ -960,6 +1013,9 @@ void bind_circuit_loops(nb::module_& m) {
     m.def("store_again", &store_again, "store"_a, "more"_a, "made"_a);
     m.def("circuit_again", &circuit_again, "circuit"_a, "more"_a, "made"_a, "shared"_a);
     m.def("store_heads_compared", [] { return heads_compared; }, "How many pairs of heads the joins have compared, for the tests.");
+    names_of_locks = {interned("acquire"), interned("release")};
+    m.def("take_locks", &take_locks);
+    m.def("release_locks", &release_locks, nb::arg(), nb::arg(), nb::arg().none(), nb::arg().none(), nb::arg().none());
     m.def("store_cut", [](nb::handle store, std::int64_t nodes, std::int64_t rows) {
         check_store(store);
         if (nodes < 0 || rows < 0) throw nb::value_error("a negative number of nodes or rows");
