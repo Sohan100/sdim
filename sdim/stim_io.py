@@ -116,6 +116,7 @@ from __future__ import annotations
 import math
 import re
 import warnings
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from . import _ancilla, _backend, _tags, circuit as circuit_module, gatedata, pauli_channel as _pauli_channel
@@ -1195,6 +1196,35 @@ def _read_tables() -> list:
     return _READ_TABLES[0]
 
 
+def _read_arrays(native, text: str, dimension: int, most: tuple, make, want_info: bool):
+    """What the native reader that fills the arrays of a store gives for a text, or None."""
+    if circuit_module._append_known is circuit_module._first_append_known:
+        # The first append sets up the store's C++ side.
+        circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
+    tables, ids = _read_tables()
+    with _gc_paused():
+        return native.read_stim(text, dimension, tables, ids, *most, make, circuit_module._reuse_or_canonical,
+                                gatedata.parse_pauli_product, want_info)
+
+
+def _store_of_text(native, core, text: str, dimension: int, most: tuple, gate_data):
+    """The store of a text that has been read as the object `core`, for the circuit whose gate table is `gate_data`."""
+    def make(num_qudits):
+        # The native readers only put the table into the store, so it doesn't matter if somebody has changed it since.
+        return Circuit(num_qudits, dimension, None, gate_data)
+
+    if circuit_module._append_known is not circuit_module._first_append_known:
+        with _gc_paused():
+            circuit = native.read_core_arrays(core, *_read_tables(), make, circuit_module._reuse_or_canonical, gatedata.parse_pauli_product)
+        if circuit is not None:
+            return circuit.__dict__["operations"]
+    read = _read_arrays(native, text, dimension, most, make, False)
+    if read is not None:
+        return read[0].__dict__["operations"]
+    circuit = _from_stim_python(text, dimension)
+    return circuit.__dict__["operations"]._with_table(circuit.gate_data, gate_data)
+
+
 def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     """
     (circuit, info) from the native reader, which keeps REPEAT blocks as loops of the circuit's store,
@@ -1208,6 +1238,19 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     if _python_reader() != _PYTHON_READER or circuit_module._make_instructions is not circuit_module._new_instructions:
         return None
 
+    most = int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES)
+    # The object leaves every text with an observable from index 4096 on to the other readers.
+    if not want_info and not gatedata._TAGS and not _INDEX_EVERY_TEXT and most[1] >= 4096:
+        core = native._CircuitCore.from_text(text, dimension, min(most[0], 2 ** 61))
+        if core is not None:
+            circuit = Circuit(core.num_qudits, dimension)
+            gate_data = circuit.gate_data
+            if type(gate_data) is gatedata.GateData and not circuit_module._lookups_replaced(gate_data):
+                # The engines run the object. The arrays for all other code are read when it asks for them.
+                circuit.__dict__["operations"] = circuit_module._OperationStore.of_text(
+                    partial(_store_of_text, native, core, text, dimension, most, gate_data), (core, [], {}))
+                return circuit, None
+
     def make(num_qudits):
         circuit = Circuit(num_qudits, dimension)
         gate_data = circuit.gate_data
@@ -1215,16 +1258,10 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
             return None
         return circuit
 
-    if circuit_module._append_known is circuit_module._first_append_known:
-        # The first append sets up the store's C++ side.
-        circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
-    tables, ids = _read_tables()
     try:
         # The coordinates of the detectors are tuples made one after another, which would set the collector
         # off again and again.
-        with _gc_paused():
-            read = native.read_stim(text, dimension, tables, ids, int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES), make,
-                                    circuit_module._reuse_or_canonical, gatedata.parse_pauli_product, want_info)
+        read = _read_arrays(native, text, dimension, most, make, want_info)
     except (ValueError, OverflowError) as caught:
         if raised_by_signal_handler(caught):
             raise
@@ -1270,6 +1307,11 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
             else _from_stim_native(text, int(dimension), bool(return_info)))
     if read is not None:
         return read if return_info else read[0]
+    return _from_stim_python(text, int(dimension), return_info)
+
+
+def _from_stim_python(text: str, dimension: int, return_info: bool = False):
+    """from_stim with the reader in Python."""
     reader = _Reader(int(dimension))
     if gatedata._TAGS and "[" in text:
         text, reader.tags = _tags.split_tags(text)

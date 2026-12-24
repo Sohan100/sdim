@@ -6,6 +6,8 @@ import ast
 import pathlib
 import re
 
+from types import SimpleNamespace
+
 import pytest
 
 from sdim import Circuit, _backend, stim_io
@@ -107,9 +109,13 @@ def test_a_defect_of_the_readers_and_writers_is_not_hidden(monkeypatch):
         raise RuntimeError("a defect")
 
     native = _backend._native()
+    with monkeypatch.context() as patch:
+        patch.setattr(native, "_CircuitCore", SimpleNamespace(from_text=broken))
+        with pytest.raises(RuntimeError, match="a defect"):
+            from_stim("H 0\n")
     monkeypatch.setattr(native, "read_stim", broken)
     with pytest.raises(RuntimeError, match="a defect"):
-        from_stim("H 0\n")
+        from_stim("H 0\n", return_info=True)
     circuit = Circuit(1)
     circuit.add_gate("X", 0)
     monkeypatch.setattr(native, "stim_text", broken)

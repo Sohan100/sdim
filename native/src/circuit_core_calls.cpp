@@ -454,6 +454,8 @@ nb::object core_object(std::shared_ptr<CircuitCore> core) {
     return nb::cast(Handle{std::move(core)});
 }
 
+std::shared_ptr<const CircuitCore> core_of(nb::handle object) { return nb::cast<const Handle&>(object).core; }
+
 HeldCore held_core(nb::handle circuit) {
     const nb::object found = nb::module_::import_("sdim._circuit_core").attr("held_core")(circuit);
     if (found.is_none()) return {};
@@ -477,6 +479,13 @@ void bind_circuit_core(nb::module_& m) {
         .def("bytes", [](const Handle& h) { return h.core->bytes(); })
         .def("table_bytes", [](const Handle& h) { return h.frame ? core_frame_bytes(*h.frame) : 0; })
         .def("totals", &totals)
+        .def("has_gate", [](const Handle& h, const nb::bytes& gates) {      // one byte for each gate id, not 0 for those asked for
+            const auto* asked = static_cast<const std::uint8_t*>(gates.data());
+            for (const CoreKind& kind : h.core->kinds()) {
+                if (kind.gate >= 0 && static_cast<std::size_t>(kind.gate) < gates.size() && asked[kind.gate]) return true;
+            }
+            return false;
+        })
         .def("append", &append, nb::arg("gate"), nb::arg("control").none() = nb::none(), nb::arg("target").none() = nb::none(),
              nb::arg("channel") = "", nb::arg("p") = 0.0)
         .def("append_sum", &append_sum)

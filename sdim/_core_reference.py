@@ -4,6 +4,7 @@ from __future__ import annotations
 from ._frame_forward import _NAMES, PendingFrame
 from .circuit import Circuit
 
+MEASURE_RESET = 1000        # the row of MR in circuit_core.hpp, an M and a RESET for each qudit in turn
 
 class PendingShot(PendingFrame):
     """The reference shot of a call on an object, which later changes of the circuit don't reach."""
@@ -30,6 +31,10 @@ class PendingShot(PendingFrame):
                     for _ in range(rounds):
                         to += one
                     first += body
+                elif gate == MEASURE_RESET:
+                    for qudit in rest[1]:
+                        to.add_gate("M", qudit)
+                        to.add_gate("RESET", qudit)
                 elif 1 <= gate <= 16:
                     words = rest[1]
                     to.add_gates(_NAMES[gate], *((words[::2], words[1::2]) if 9 <= gate <= 13 else (words,)))

@@ -6,6 +6,7 @@ import pytest
 
 from sdim import Circuit, Program, _backend, _circuit_core, read_circuit, write_circuit
 from sdim.circuit import operations_of
+from sdim.stim_io import from_stim
 
 pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
 
@@ -35,12 +36,18 @@ def circuit_of(q, loops):
     return circuit
 
 
-def chp(circuit, tmp_path):
-    write_circuit(circuit, str(tmp_path / "c.chp"))
+def chp(q, loops, tmp_path):
+    write_circuit(circuit_of(q, loops), str(tmp_path / "c.chp"))
     return lambda: read_circuit(str(tmp_path / "c.chp"))
 
 
-TEXTS = {"chp": chp}
+def stim(q, loops, tmp_path):
+    body = "DEPOLARIZE1(0.05) 0 1 2\nCX 0 1 2 3\nM 1\nR 3\nM 3\nDETECTOR rec[-1]\n"
+    text = "H 0\n" + (f"REPEAT 60 {{\n{body}}}\n" if loops else body * 60)
+    return lambda: from_stim(text, q)
+
+
+TEXTS = {"chp": chp, "stim": stim}
 CALLS = {
     "detectors": lambda p, shots: p.sample_detectors(shots),
     "small detectors": lambda p, shots: p.sample_detectors(shots, dtype="uint8"),
@@ -59,7 +66,7 @@ CALLS = {
 def test_the_first_shots_leave_the_text_unread(text, q, call, shots, loops, tmp_path):
     if "packed" in call and q > 2 or call == "simulate" and shots > 1:
         pytest.skip("no such call")
-    read = TEXTS[text](circuit_of(q, loops), tmp_path)
+    read = TEXTS[text](q, loops, tmp_path)
 
     def rows(circuit):
         random.seed(2)

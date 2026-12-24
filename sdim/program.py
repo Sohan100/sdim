@@ -4551,8 +4551,14 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
 
 
 def _checked_by_reading(circuits) -> bool:
-    """Whether this is one circuit whose text was read as an object, which has only Clifford gates and sums of records that are there."""
-    return type(circuits) is list and len(circuits) == 1 and (store := _open_store(circuits[0])) is not None and store.unread is not None
+    """Whether this is one circuit whose text was read as an object, with only Clifford gates. Its sums are of records that are there."""
+    return type(circuits) is list and len(circuits) == 1 and (store := _open_store(circuits[0])) is not None and _read_as_clifford(store)
+
+
+def _read_as_clifford(store) -> bool:
+    """Whether the store is that of a text that was read as an object, with only gates that a Program runs."""
+    unread = store.unread       # which another thread may take away
+    return unread is not None and not unread[1][0].has_gate(_NON_CLIFFORD_BYTES)
 
 
 def _store_blocks(store) -> int:
@@ -5550,7 +5556,7 @@ class Program:
         # The native scan of an open store runs no Python code, so it needs no lock.
         native = _backend._native()
         store = None if native is None else _open_store(circuit)
-        if store is None or store.unread is None and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
+        if store is None or not _read_as_clifford(store) and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
             with _circuit_lock(circuit):
                 _refuse_unknown_gates([circuit])
         if tableau is None and type(self) is Program:

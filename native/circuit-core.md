@@ -4,7 +4,7 @@ The names are private. `native/src/circuit_core.hpp` has the class, `circuit_cor
 
 ## Which public calls use it
 
-- `read_circuit` reads a `.chp` file into an object. `from_stim` still fills the arrays of the store. The store of a circuit from a file keeps the text and the object, and it has no arrays yet. The first use of the instructions reads the text with the reader of the store, so messages and results stay the same. Text that the object can't hold goes to that reader at once.
+- `read_circuit` reads a `.chp` file into an object. `from_stim` does the same for Stim text without tags. The store of such a circuit keeps the text and the object, and it has no arrays yet. The first use of the instructions reads the text with the reader of the store, so messages and results stay the same. Text that the object can't hold goes to that reader at once.
 - `sample_detectors` for few shots runs on the object when the samplers draw noise events (`EVENTS` in `sdim/_streams.py`) and the circuit has not been read further, or has loops and at least 512 rows. From 2^20 operations on, and for packed rows with more than 2^20 entries, these calls draw blocks of columns from the object, as calls of many shots do. Calls of at least 256 shots at q = 2, or 64 above, do that when the circuit has more than 2^26 operations. In other cases `FrameForward` reads the arrays, as it is as fast there. The store keeps an object made from its arrays until the circuit changes.
 - `simulate(1)` and `sample_measurements(1, method="tableau")` run `tableau_shot` in `sdim/_circuit_core.py` for a circuit with noise, with loops, or fresh from a file. The draws, the rows, the results, the tableau and both generators are those of the shot without the object. Circuits without noise or loops keep the shot that reads the arrays, and so does a `Program` with its own gates or its own start. At q = 2 and d = 21 a later call went from 199 to 3.0 ms, at q = 3 from 914 to 63 ms, and at d = 3 from 0.61 to 0.03 ms.
 - `sample_measurements` with `EVENTS` runs on the object at prime q for circuits with more than 2^20 operations, for any number of shots. Shorter ones go to `sdim/_measurement_records.py`, whose tables are faster for many shots. The rule only counts operations, since the two ways draw other rows for a seed (`is_long` in `sdim/_frame_forward.py`). `object_plan` in `sdim/_circuit_core.py` makes the plan, which stays with the object. `reference_records` gives the outcomes of the reference shot as an array, with the draws of the tableau, and the results and the tableau wait until somebody reads them. The records come out in blocks of 4,096 columns, so a run holds no more than that and the events of its shots. Detectors come out in the same way. The rows and both generators are those of `FrameForward` on the arrays. A circuit made in Python with a table in its noise keeps that way, since the table can change.
@@ -221,6 +221,30 @@ A RESET of a qudit in a state of its own has a random outcome that only its reco
 | 3 | now | 82 | 295 | 490 | 2,015 | 2,588 | 15,316 |
 | 5 | with a random outcome in each round | 68 | 669 | 1,524 | 11,155 | 29,848 | |
 | 5 | now | 67 | 456 | 768 | 2,526 | 3,190 | 16,268 |
+
+## A script from Stim text
+
+`from_stim` and one call, in µs, with `EVENTS` off. "Before" is the commit before the engines took objects (`44f58080`). Rotated surface codes with d rounds and the repetition code with 9 rounds at d = 9, q = 2, with noise of 0.001 on every step, best of two runs.
+
+| Circuit | `Program` | `simulate(1)` | `sample_detectors(1)` | `sample_measurements(1)` | error model |
+| --- | --- | --- | --- | --- | --- |
+| repetition, d = 9 | 43 to 21 | 1381 to 86 | 372 to 369 | 338 to 335 | 269 to 255 |
+| d = 3 | 53 to 24 | 760 to 79 | 345 to 319 | 324 to 301 | 137 to 124 |
+| d = 5 | 78 to 34 | 3265 to 148 | 536 to 506 | 521 to 480 | 534 to 499 |
+| d = 11 | 233 to 98 | 35549 to 1022 | 3167 to 3003 | 3144 to 2948 | 4107 to 4009 |
+| d = 21 | 793 to 318 | 258592 to 6354 | 14237 to 13036 | 13420 to 13288 | not measured |
+
+The last three calls still need the arrays, and `read_core_arrays` fills them from the object. Object and arrays together take about 35 µs for the repetition code and 153 µs at d = 11, where the reader that fills the arrays from the text takes 27 and 220. The text is read again only for tags, Pauli products, registers, decisions and detectors that name a record twice.
+
+The same sums in 2.0.2 and now, best of four processes each:
+
+| Circuit | `simulate(1)` | `sample_detectors(1)` | `sample_measurements(1)` | error model |
+| --- | --- | --- | --- | --- |
+| repetition, d = 3 | 603 to 54 | 461 to 231 | 434 to 210 | 313 to 74 |
+| repetition, d = 9 | 3159 to 84 | 2103 to 340 | 2084 to 316 | 2086 to 251 |
+| d = 3 | 2269 to 77 | 1181 to 311 | 1156 to 288 | 1093 to 122 |
+| d = 5 | 6948 to 147 | 4045 to 473 | 4016 to 450 | 4381 to 474 |
+| d = 11 | 81441 to 979 | 44493 to 2881 | 44985 to 2868 | 48367 to 3843 |
 
 ## Order of work
 
