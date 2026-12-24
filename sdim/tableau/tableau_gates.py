@@ -456,11 +456,12 @@ def apply_single_qudit_noise(tableau : Tableau, qudit_index: int, _, params: dic
         tableau (Tableau): The quantum tableau.
         qudit_index (int): The index of the qudit on which to apply noise.
         _ : Unused target index.
-        noise_channel ((named) str): The type of noise applied to the target qudit.  Flip, phase, and depolarizing errors are "f", "p", and "d", respectively.
-        prob ((named) float): The probability that a non-identity Pauli gate is applied to the target qudit.
-        pauli_probs ((named) Mapping): A table of Paulis (a, b) and their probabilities, as Circuit.add_gate stores it.  It replaces noise_channel and prob.
+        params (dict): The gate's parameters, with these keys:
+        "noise_channel" (str) is the type of noise applied to the target qudit.  Flip, phase, and depolarizing errors are "f", "p", and "d", respectively.
+        "prob" (float) is the probability that a non-identity Pauli gate is applied to the target qudit.
+        "pauli_probs" (Mapping) is a table of Paulis (a, b) and their probabilities, as Circuit.add_gate stores it.  It replaces noise_channel and prob.
 
-    Returns:
+Returns:
         None  
 
     Raises:

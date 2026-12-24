@@ -1266,6 +1266,8 @@ class DecisionSampler:
                 rows added. A shot whose frame only another model of the circuit serves
                 (`DecisionModel.for_frame`) is drawn from that model, on a stream of its own.
                 `return_fired` and `return_coins` refuse such a frame.
+            return_fired (bool, optional): Also return the fired faults. Defaults to False.
+            return_coins (bool, optional): Also return the gauge values read. Defaults to False.
 
         Returns:
             tuple: detectors (shots, num_detectors), observables (shots, num_observables) and

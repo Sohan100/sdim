@@ -3288,6 +3288,8 @@ class CompiledDemSampler:
             entropy is used if None.
         dtype (optional): Integer dtype of the arrays `sample` returns, or
             "auto", as for `DetectorErrorModel.sample`. Defaults to np.int64.
+        fast (bool, optional): Whether to draw with the fast walk, as for
+            `DetectorErrorModel.compile_sampler`. Defaults to False.
 
     Attributes:
         num_detectors (int): Number of detectors of the model (read-only).

@@ -1189,6 +1189,8 @@ class ChainWalk:
         mech (np.ndarray): The mechanism of every block, binned ones then always-on ones (the
             info_mech and always_mech of the fired arrays, put together).
         num_detectors, num_observables (int): Of the model.
+        num_coefficients (int or callable, optional): The number of coefficients of the model,
+            or a function that returns it, for `draw_fired`.
     """
 
     @classmethod
