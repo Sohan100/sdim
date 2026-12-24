@@ -1,6 +1,7 @@
 """sample_detectors for few shots from the object of a circuit gives what the forward frame sampler gives without it."""
 import os
 import pathlib
+import pickle
 import random
 import subprocess
 import sys
@@ -8,7 +9,8 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, _frame_forward, write_circuit
+from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, _frame_forward, read_circuit, write_circuit
+from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
@@ -149,3 +151,59 @@ def test_the_first_shot_imports_no_error_model(tmp_path):
     root = str(pathlib.Path(_backend.__file__).parents[1])
     env = {**os.environ, "SDIM_FRAME_EVENTS": "1", "PYTHONPATH": root}
     subprocess.run([sys.executable, "-c", code], check=True, env=env)
+
+
+ROUND = ("R 0 1 2\nH 0\nCNOT 0 1\nDEPOLARIZE1(0.2) 0 1 2\nX_ERROR(0.3) 2\nM 0 1 2\nDETECTOR rec[-1]\n"
+         "OBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(1) rec[-3] rec[-1]\n")
+FORMS = "plus", "list", "text", "chp", "chp plus text", "copy"
+
+
+def joined(form, q, path, text=ROUND):
+    one, name = from_stim(text, q), str(path / "c.chp")
+    if form == "text":
+        # Its second round has the same records as those of the other forms.
+        return from_stim(text * 2, q)
+    if form == "chp":
+        write_circuit(one + one, name)
+        return read_circuit(name)
+    if form == "chp plus text":
+        start = Circuit(3, q)
+        start.add_gate("I", 0)
+        write_circuit(start, name)
+        return read_circuit(name) + one + one
+    both = one + one
+    return pickle.loads(pickle.dumps(both)) if form == "list" else both.copy() if form == "copy" else both
+
+
+def by_hand(form, q, text=ROUND):
+    """The circuit with each observable written as one line."""
+    start = "I 0\n" if form == "chp plus text" else ""
+    c = from_stim(start + "".join([line + "\n" for line in text.splitlines() if "OBSERVABLE" not in line]) * 2, q)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-4] + rec[-1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-6] + rec[-4] + rec[-3] + rec[-1]")
+    return c
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("events", (False, True))
+def test_joined_circuits_count_an_observable_once_in_every_form(q, form, events, tmp_path, monkeypatch):
+    """Detectors, observables, one shot, raw records and the error model, against a circuit without joins."""
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", str(int(events)))
+    monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
+    calls = [lambda p, n=n: [x.tolist() for x in p.sample_detectors(n)] for n in (1, 3, 200)]
+    calls += [lambda p, n=n, m=m: p.sample_measurements(n, method=m).tolist() for n, m in ((1, "tableau"), (3, "frame"), (3, "tableau"))]
+    calls.append(lambda p: repr(p.simulate(shots=1)))
+    calls.append(lambda p: repr(p.simulate(shots=3, raw_detector_output=True)))
+
+    def told_of(circuit, call):
+        random.seed(3)
+        np.random.seed(3)
+        return call(Program(circuit)), random.random(), np.random.random()
+    for call in calls:
+        assert told_of(joined(form, q, tmp_path), call) == told_of(by_hand(form, q), call)
+    fixed = ROUND.replace("H 0\n", "")      # a model needs detectors and observables that are not random without noise
+    # Behind each # are positions in the user's circuit, which has other lines here.
+    models = [[line.split(" #")[0] for line in str(DetectorErrorModel.from_circuit(c)).splitlines()]
+              for c in (joined(form, q, tmp_path, fixed), by_hand(form, q, fixed))]
+    assert models[0] == models[1] and "OBSERVABLES 2" in models[0]

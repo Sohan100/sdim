@@ -431,7 +431,7 @@ def test_observables_keep_their_index(q):
     want = indices(from_stim(JOINED, q)) * 2 + [None] + [0, 1, 2, 3] * 3
     held = held_of(c)
     assert indices(circuit_of(held)) == want
-    assert pickle.dumps(circuit_of(held)) == pickle.dumps(c)
+    assert fields(circuit_of(held)) == fields(c)
     assert indices(circuit_of(held.copy())) == want
     loaded = pickle.loads(pickle.dumps(c))          # a list of instructions
     assert indices(circuit_of(held_of(loaded))) == indices(c) == want
