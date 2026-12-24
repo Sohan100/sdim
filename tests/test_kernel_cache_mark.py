@@ -311,9 +311,15 @@ def _link(target, path):
         pytest.skip("cannot make a symbolic link here")
 
 
+def _package(name):
+    """The package. Without an installed shepherd, the folder shepherd/ of the checkout can be imported as an empty one."""
+    if name == "shepherd":
+        pytest.importorskip("shepherd.decoders")
+    return importlib.import_module(name)
+
+
 def _package_snapshot(package):
-    module = sdim if package == "sdim" else pytest.importorskip(package)
-    return module._snapshot
+    return _package(package)._snapshot
 
 
 @pytest.mark.parametrize("package", ["sdim", "shepherd"])
@@ -363,7 +369,7 @@ def test_a_module_read_after_a_change_loads_nothing(tmp_path):
 
 @pytest.mark.parametrize("package", ["sdim", "shepherd"])
 def test_a_first_kernel_of_a_changed_file_stops_the_cache(monkeypatch, package):
-    module = sys.modules.get(package) or pytest.importorskip(package)
+    module = _package(package)
     monkeypatch.setattr(sdim._lazy_jit, "_checked_modules", set())
     name = {"sdim": "sdim._geometric", "shepherd": "shepherd.decoders._jit"}[package]
     path = importlib.import_module(name).__file__
