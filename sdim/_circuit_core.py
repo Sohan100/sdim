@@ -152,6 +152,17 @@ def composite_records(core, seed: int, objects=()):
     return None if plan is None else core.parted_shot(seed, facts, plan.native, parts, _backend.native_isa())
 
 
+def composite_reference(circuit):
+    """
+    The records of a shot without noise whose random outcomes are those of sdim._prime_powers.least_outcomes, from |0...0>.
+    None if the tableau has to run it.
+    """
+    if _backend._native() is None or (held := held_of(circuit)) is None:
+        return None
+    parts = [(p, e, 0, 0) for p, e in prime_powers(circuit.dimension)]
+    return held.core.parted_reference(parts, _backend.native_isa())
+
+
 def _plan_of(core, objects, frames: bool):
     """
     The ForwardPlan of the object for noise with tables and large rates, whose first events need tables that Python makes. Without

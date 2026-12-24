@@ -57,6 +57,14 @@ def outcome_by_parts(q: int, s: int, kappa: int, draw: Callable[[int, int], int]
     return m % q
 
 
+def least_outcomes(q: int) -> Callable[[int, int], int]:
+    """
+    A chooser for sdim.tableau._draws.chosen_outcomes that draws nothing.  Each part has its least allowed outcome, which is
+    not always the least one mod q: kappa = 3 with eta = 6 at q = 12 gives 9.
+    """
+    return lambda s, kappa: outcome_by_parts(q, s, kappa, lambda i, part: 0)
+
+
 _MASK = (1 << 64) - 1
 _BLOCK = 1024
 

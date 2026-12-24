@@ -4,6 +4,7 @@
 #include "core_engines.hpp"
 #include "prime_power_frame.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
@@ -24,14 +25,14 @@ void run_part(const CircuitCore& core, const std::vector<CoreRun>& runs, const s
     const U64 D = part.p == 2 ? 2 * q : q;
     const std::unique_ptr<PrimePowerFrame> made = PrimePowerFrame::make(core.qudits(), part.p, part.e, isa);
     PrimePowerFrame& frame = *made;
-    CounterDraws draws({}, part.start, part.gamma, part.words);
+    CounterDraws draws({}, part.start, part.gamma, std::max<I64>(part.words, 1));
     values.reserve(static_cast<std::size_t>(core.totals().records));
     const auto measure = [&](I64 a) {
         const PrimePowerFrame::Values v = frame.values(a);
         U64 m = v.kappa;
         if (v.s > 1) {
             fixed.at(values.size()) = 0;
-            m += q / v.s * (draws.outcome(static_cast<U32>(q)) % v.s);
+            if (part.words) m += q / v.s * (draws.outcome(static_cast<U32>(q)) % v.s);
             frame.collapse(a, m);
         }
         values.push_back(static_cast<U32>(m));

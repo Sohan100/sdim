@@ -31,7 +31,7 @@ public:
 bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<std::uint32_t>& records, std::int64_t& left_out);
 
 // composite_shot.cpp: a prime power p^e of q, with the stream of its random outcomes. `words` hold the 64 values of a fill, see
-// CounterDraws.
+// CounterDraws. With `words` 0 every random outcome is the least one that its part allows.
 struct CompositePart {
     std::uint32_t p;
     int e;
