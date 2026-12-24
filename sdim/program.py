@@ -158,6 +158,10 @@ class _DetectorEntries:
 # TODO: Clean up typing to expose the now hidden structure of detector_data
 @dataclass
 class DetectorData:
+    """
+    The detector definitions that Program collects from a circuit's DETECTOR and LOGICAL_OBSERVABLE
+    lines, and the counts of measurements, detectors and observables.
+    """
     detector_data : np.ndarray | None = _DetectorEntries() # Format is (unique_detector_function_index, label, arguments, is_logical)
     detector_functions : list = None
     total_measurements : int = 1
@@ -170,6 +174,13 @@ class DetectorData:
 
 @dataclass(init=False, repr=False, eq=False)
 class DetectorResults:
+    """
+    The detector values and observable shifts of a simulation.
+
+    Args:
+        detection_events (np.ndarray): The detector values.
+        logical_operator_shifts (np.ndarray): The observable values.
+    """
     detection_events : np.ndarray = None
     logical_operator_shifts : np.ndarray = None
 
@@ -4219,6 +4230,7 @@ class _FallbackArraySampler(_ArraySampler):
 
 @dataclass(init=False, repr=False, eq=False)
 class SimulationOptions:
+    """The options of one Program.simulate call, under the names of its arguments."""
     shots: int = 1
     show_measurement: bool = False
     record_tableau: bool = False
@@ -5445,6 +5457,10 @@ class Program:
     # frame sampler call left out (see _FrameCache) runs when one of them is read.
     @property
     def stabilizer_tableau(self):
+        """
+        The tableau as the last simulation left it. Reading it may first run a reference shot that a
+        sampler put off.
+        """
         with self._lock:
             pending = self.__dict__.get("_pending_reference")
             if pending is not None and pending.tableau:
@@ -5463,6 +5479,10 @@ class Program:
 
     @property
     def measurement_results(self):
+        """
+        The measurement results of the last simulation, or of a sampler's reference shot. Reading them
+        may first run a reference shot that a sampler put off.
+        """
         with self._lock:
             pending = self.__dict__.get("_pending_reference")
             if pending is not None and pending.results:
@@ -5526,6 +5546,12 @@ class Program:
     # one of them is first read (a PendingIdentity under both names until then; see _make_identity).
     @property
     def initial_tableau(self):
+        """
+        The tableau that each shot starts from.
+
+        Raises:
+            AttributeError: If it was deleted.
+        """
         with self._lock:
             state = self.__dict__
             try:

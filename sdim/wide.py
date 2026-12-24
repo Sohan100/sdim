@@ -355,14 +355,17 @@ class WideSampler:
 
     @property
     def dimension(self) -> int:
+        """The dimension q of the sampled circuit."""
         return self._dimension
 
     @property
     def num_detectors(self) -> int:
+        """The number of detectors, the columns of the detector arrays."""
         return self._num_detectors
 
     @property
     def num_observables(self) -> int:
+        """The number of logical observables."""
         return self._num_observables
 
     def iter_sparse(self, shots: int):

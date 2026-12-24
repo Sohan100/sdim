@@ -288,7 +288,7 @@ def main(argv=None) -> int:
 
     dp = sub.add_parser("detect", help="sample detectors (and observables)")
     common(dp)
-    dp.add_argument("--shots", type=int, required=True)
+    dp.add_argument("--shots", type=int, required=True, help="number of shots")
     dp.add_argument("--seed", type=_seed, default=None, help="a non-negative integer (default: a random seed)")
     dp.add_argument("--out_format", choices=("01", "b8", "dets", "r8", "txt"), default=None,
                     help="01 (default at q = 2), b8, dets, r8 or txt (default at q > 2)")

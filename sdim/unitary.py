@@ -315,6 +315,12 @@ def generate_ch_matrix(d):
 
 
 class GeneralizedHadamardGate(cirq.Gate):
+    """
+    sdim's H gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedHadamardGate, self).__init__()
         self.d = d
@@ -341,6 +347,12 @@ class GeneralizedHadamardGate(cirq.Gate):
         return f"H_{self.d}"
     
 class GeneralizedHadamardGateInverse(cirq.Gate):
+    """
+    sdim's H_INV gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedHadamardGateInverse, self).__init__()
         self.d = d
@@ -368,6 +380,12 @@ class GeneralizedHadamardGateInverse(cirq.Gate):
     
 
 class GeneralizedPhaseShiftGate(cirq.Gate):
+    """
+    sdim's P gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedPhaseShiftGate, self).__init__()
         self.d = d
@@ -394,6 +412,12 @@ class GeneralizedPhaseShiftGate(cirq.Gate):
         return f"P_{self.d}"
     
 class GeneralizedPhaseShiftGateInverse(cirq.Gate):
+    """
+    sdim's P_INV gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedPhaseShiftGateInverse, self).__init__()
         self.d = d
@@ -420,6 +444,13 @@ class GeneralizedPhaseShiftGateInverse(cirq.Gate):
         return f"P_{self.d}†"
 
 class GeneralizedMultiplicationGate(cirq.Gate):
+    """
+    sdim's MUL gate, |j> to |a j mod d>, as a Cirq gate on a qudit of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+        a (int): The scalar, coprime to d.
+    """
     def __init__(self, d, a):
         super(GeneralizedMultiplicationGate, self).__init__()
         self.d = d
@@ -449,6 +480,12 @@ class GeneralizedMultiplicationGate(cirq.Gate):
         return f"MUL_{self.a}"
 
 class GeneralizedXPauliGate(cirq.Gate):
+    """
+    sdim's X gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedXPauliGate, self).__init__()
         self.d = d
@@ -475,6 +512,12 @@ class GeneralizedXPauliGate(cirq.Gate):
         return f"X_{self.d}"
     
 class GeneralizedXPauliGateInverse(cirq.Gate):
+    """
+    sdim's X_INV gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedXPauliGateInverse, self).__init__()
         self.d = d
@@ -501,6 +544,12 @@ class GeneralizedXPauliGateInverse(cirq.Gate):
         return f"X_{self.d}†"
     
 class GeneralizedZPauliGate(cirq.Gate):
+    """
+    sdim's Z gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedZPauliGate, self).__init__()
         self.d = d
@@ -527,6 +576,12 @@ class GeneralizedZPauliGate(cirq.Gate):
         return f"Z_{self.d}"
     
 class GeneralizedZPauliGateInverse(cirq.Gate):
+    """
+    sdim's Z_INV gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedZPauliGateInverse, self).__init__()
         self.d = d
@@ -553,6 +608,12 @@ class GeneralizedZPauliGateInverse(cirq.Gate):
         return f"Z_{self.d}†"
     
 class GeneralizedCNOTGate(cirq.Gate):
+    """
+    sdim's CNOT gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedCNOTGate, self).__init__()
         self.d = d
@@ -577,6 +638,12 @@ class GeneralizedCNOTGate(cirq.Gate):
         return (f"CNOT_{self.d}_control", f"CNOT_{self.d}_target")
     
 class GeneralizedCNOTGateInverse(cirq.Gate):
+    """
+    sdim's CNOT_INV gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedCNOTGateInverse, self).__init__()
         self.d = d
@@ -601,6 +668,12 @@ class GeneralizedCNOTGateInverse(cirq.Gate):
         return (f"CNOT_{self.d}_control†", f"CNOT_{self.d}_target†")
     
 class GeneralizedCZGate(cirq.Gate):
+    """
+    sdim's CZ gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedCZGate, self).__init__()
         self.d = d
@@ -626,6 +699,12 @@ class GeneralizedCZGate(cirq.Gate):
     
 
 class GeneralizedCZGateInverse(cirq.Gate):
+    """
+    sdim's CZ_INV gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(GeneralizedCZGateInverse, self).__init__()
         self.d = d
@@ -650,6 +729,12 @@ class GeneralizedCZGateInverse(cirq.Gate):
         return (f"CZ_{self.d}_control†", f"CZ_{self.d}_target†")
 
 class IdentityGate(cirq.Gate):
+    """
+    sdim's I gate as a Cirq gate on qudits of dimension d.
+
+    Args:
+        d (int): The qudit dimension.
+    """
     def __init__(self, d):
         super(IdentityGate, self).__init__()
         self.d = d

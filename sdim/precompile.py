@@ -199,6 +199,12 @@ def precompile(dimensions=DIMENSIONS, processes: int | None = None) -> None:
 
 
 def main(argv=None) -> None:
+    """
+    The command `python -m sdim.precompile`.
+
+    Args:
+        argv (list[str]): The arguments, by default those of the process.
+    """
     parser = argparse.ArgumentParser(prog="python -m sdim.precompile", description=__doc__.split("\n\n")[0])
     parser.add_argument("--dimensions", type=int, nargs="+", default=list(DIMENSIONS),
                         help="dimensions whose kernels to compile (default: %(default)s)")
