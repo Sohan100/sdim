@@ -35,17 +35,30 @@ Differences from Stim:
 | `M2DConverter.num_sweep_bits`, `repr(converter)` | sweep values per shot | the same |
 | `CompiledDemSampler.sample_write(...)` | writes detectors, observables and errors to files, or replays errors | the same |
 | `Circuit.num_sweep_bits` | one more than the largest sweep index | the same |
-| `CircuitInstruction.tag` | the tag of an instruction, `""` for none | the same |
+| `CircuitInstruction.tag` | the tag of an instruction, `""` for none and when tags are off | the same |
 
 `sdim._tags.TaggedModel` stays private. It has the new fields `detector_tags` and `observable_tags` and the new
 methods `from_stim` and `to_stim` (q = 2).
 
-## Sweep values and tags are on
+## Sweep values and tags stay off in the library
 
-`gatedata._SWEEP_VALUES` and `gatedata._TAGS` are now True. `add_gate` knows the gate `SWEEP`, `from_stim` reads
-`sweep[k]` and tags, and `to_stim` writes them. At q > 2 a sweep value is a digit mod q.
+`gatedata._SWEEP_VALUES` and `gatedata._TAGS` stay False. So `add_gate` has no gate `SWEEP`, `from_stim` refuses
+`sweep[k]` and drops tags, and a `tag=` is what it was. `sample`, `m2d`, `convert` and `analyze_errors
+--keep_tags` turn both on while they run, and `detect` leaves them off. Python code that needs sweep values or
+tags sets the same two switches.
 
-One call that worked before now raises. `add_gate("H", 0, tag=3)` stored the number unread. A tag must be text now.
+Turning them on for everyone is your decision. It makes `SWEEP`, `tag=` and more Stim text public. These inputs
+would then raise, although they work today:
+
+- `add_gate("H", 0, tag=3)`, which stores the number unread. A tag must be text.
+- `from_stim` on a tag on `REPEAT`, since it unrolls the block.
+- `from_stim` on two different tags in one `ELSE_CORRELATED_ERROR` chain, or on the lines of one observable,
+  since each becomes one instruction.
+
+## Internal reader of error models
+
+`sdim._dem_files.read_model(text)` is not public. It reads Stim's `.dem` text at q = 2, with `repeat` blocks,
+`shift_detectors`, `^`, coordinates and tags, and sdim's own text. `sample_dem` uses it.
 
 ## Files
 
