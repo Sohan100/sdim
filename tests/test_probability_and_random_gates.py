@@ -88,3 +88,8 @@ def test_random_gates_over_blocks():
                 lambda: gates.conjugate(PauliString.random(2, 3, rng=1))):
         with pytest.raises(ValueError):
             bad()
+
+
+def test_the_blocks_of_a_stream_differ():
+    gates = RandomGates(50, 2 * BLOCK_GATES, seed=1)
+    assert not np.array_equal(gates.block(0)[1], gates.block(1)[1])

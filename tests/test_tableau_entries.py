@@ -123,3 +123,14 @@ def test_direct_sum_in_place(q):
     assert a is alias and a == both + both
     with pytest.raises((ValueError, TypeError)):
         a += 1
+
+
+@pytest.mark.parametrize("vector, q", [
+    ([1, 0.3], 2), ([1, 0.3, 0], 3),                        # a small amplitude
+    ([1, 1, 1, 0], 2), ([1, 1, 0], 3),                      # not on a subspace
+    ([1, 1, 1, 1, 1, 1, 1, -1], 2),                         # the phases of CCZ
+    (np.exp(2j * np.pi * np.arange(5) ** 3 / 5), 5),        # cubic phases
+])
+def test_vectors_that_are_no_stabilizer_state(vector, q):
+    with pytest.raises(ValueError, match="not a stabilizer state"):
+        CliffordTableau.from_state_vector(vector, dimension=q, endian="big")

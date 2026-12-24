@@ -366,3 +366,68 @@ def test_the_forms_and_their_products_against_formulas_written_here(q, monkeypat
 
         with pytest.raises(ValueError):
             CliffordString("(X -> X0; Z -> X0)", q)
+
+
+# --------------------------------------------------------------------------------------------
+# Integers outside 64 bits
+
+
+@pytest.mark.parametrize("q", PRIMES)
+@pytest.mark.parametrize("big", (10 ** 20, -10 ** 20, 2 ** 64 - 1, 3 ** 90 + 1))
+def test_pauli_strings_take_any_integer(q, big):
+    p = PauliString([1, q - 1, 2], [1, 1, q - 2], q, 1)
+    order = p.phase_order
+    moved = p.times_phase(big)
+    assert int(moved.phase) == (1 + big) % order and np.array_equal(moved.x, p.x) and np.array_equal(moved.z, p.z)
+    assert int(PauliString([1], [1], q, big).phase) == big % order
+    assert PauliString([big, 1], [0, big], q) == PauliString([big % q, 1], [0, big % q], q)
+    # The power by squaring, from products only.
+    base, power, left = p if big > 0 else p.inverse(), PauliString([0] * 3, [0] * 3, q), abs(big)
+    while left:
+        if left & 1:
+            power = power * base
+        base, left = base * base, left >> 1
+    assert p ** big == power
+    # Arrays with such an integer.
+    several = p.times_phase([big, 1])
+    assert several.phase.tolist() == [(1 + big) % order, 2 % order]
+    powers = p ** np.array([big, 1], dtype=object)
+    assert np.array_equal(powers.x, [power.x, p.x]) and np.array_equal(powers.z, [power.z, p.z])
+    assert powers.phase.tolist() == [int(power.phase), int(p.phase)]
+
+
+@pytest.mark.parametrize("wrong", (1.0, [1.0, 2], [2 ** 64 - 1, 1.5], np.array([1.0]), np.float64(1), ["1"]))
+def test_pauli_strings_refuse_what_is_no_integer(wrong):
+    p = PauliString([1], [1], 3)
+    with pytest.raises(ValueError, match="must hold integers"):
+        p.times_phase(wrong)
+    with pytest.raises(ValueError, match="must hold integers"):
+        p ** wrong
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_powers_of_every_operation_are_repeated_products(q):
+    string = CliffordString.random(100, q, rng=1) if q == 5 else CliffordString.all_cliffords_string(q)
+    want = CliffordString(len(string), q)
+    for exponent in range(80):
+        assert string ** exponent == want
+        want = want * string
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_a_string_made_from_another_has_its_own_operations(q):
+    names = ["H", "X", "P", "Z"]
+    string = CliffordString(names, q)
+    for made in (CliffordString(string), string ** 1, string * 1, string[:], string.copy()):
+        view = string[:]
+        made[0] = "X"
+        made[1:] = made[:-1]
+        assert string == view == CliffordString(names, q)
+        assert made == CliffordString(["X", "X", "X", "P"], q)
+
+
+def test_an_operation_that_is_read_can_be_changed():
+    string = CliffordString("H,H", 5)
+    one = string[0]
+    one.append(one, [0])
+    assert string[0] == string[1] != one
