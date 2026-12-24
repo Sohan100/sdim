@@ -496,3 +496,16 @@ def test_special_arrays_of_another_count_are_refused(length):
     none = np.zeros(1, np.int64)
     with pytest.raises(ValueError, match="seven arrays"):
         _backend._native().xdem_law([], np.zeros(0), none, none[:0], special, b"", 1, 0)
+
+
+@pytest.mark.parametrize("length", [0, 6, 8])
+def test_the_readers_and_the_writer_refuse_special_arrays_of_another_count(length):
+    native = _backend._native()
+    none, ptr = np.zeros(0, np.int64), np.zeros(1, np.int64)
+    special = (none,) * length
+    with pytest.raises(ValueError, match="seven arrays"):
+        native.xdem_lines(np.zeros(0), ptr, none, special, mx.XdemLine, True)
+    with pytest.raises(ValueError, match="seven arrays"):
+        native.xdem_exponents(0, special)
+    with pytest.raises(ValueError, match="seven arrays"):
+        native.xdem_write(0, [], (np.zeros(0), ptr, none, special), mx.XdemLine, None)
