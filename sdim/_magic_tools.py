@@ -80,6 +80,8 @@ def scale_noise(circuit: Circuit, p: float, p0: float = _DEFAULT_P0) -> Circuit:
     `prob_dist` scaled (the identity entry of a `prob_dist` is then 1 minus the others). This is xtim's
     `scale_noise(text, p, p0)` for sdim circuits. `p = 0` gives probabilities 0, which `add_gate`
     keeps. The cost is linear in the instructions and table entries, and does not depend on q.
+    Repeated rounds are scaled once and stay repeated. Without the C++ extension they can be written
+    out, and the cost then grows with the number of rounds.
 
     Args:
         circuit (Circuit): The circuit, at any dimension.

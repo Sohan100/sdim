@@ -4,12 +4,13 @@ import os
 import pickle
 import random
 import signal
+import struct
 import threading
 
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _circuit_pickle, circuit
+from sdim import Circuit, Program, _circuit_equal, _circuit_pickle, circuit, read_circuit
 from sdim._magic_tools import scale_noise
 from sdim.stim_io import from_stim, to_stim
 
@@ -54,8 +55,15 @@ def _made(rng, q):
     """A circuit of random gates, tables and loops, made in several ways."""
     c = Circuit(5, q)
     for _ in range(rng.randint(1, 4)):
-        kind = rng.randrange(5)
-        if kind == 0:
+        kind = rng.randrange(7)
+        if kind == 5:
+            c.add_gate("OUTPUT_QUBITS", name=f"out{len(c.__dict__)}", qudits=[0, 2])
+            c.add_gate("DECISION", index=0, rec="rec[-1]") if rng.random() < 0.3 else c.add_gate("X", [0, 1])
+        elif kind == 6 and q < 10:
+            flat = [0.9] + [0.0] * (q ** 4 - 2) + [0.1]
+            c.add_gate("N2", [0, 1], [2, 3], prob_dist=flat)
+            c.add_gate("N2", 0, 4, prob_dist=flat)
+        elif kind == 0:
             table = {"X": 0.01, "Z": 0.02}
             c.add_gate("N1", [0, 3], pauli_probs=table)
             c.add_gate("N1", 1, pauli_probs=c.__dict__["operations"] and table)
@@ -89,8 +97,8 @@ def _all(c):
     numbers = {}
     sharing = []
     for op in c.operations:
-        table = (op.params or {}).get("pauli_probs")
-        sharing.append([numbers.setdefault(id(x), len(numbers)) for x in (op, op.params, table)])
+        inner = [value for value in (op.params or {}).values() if type(value) in (dict, list)]
+        sharing.append([numbers.setdefault(id(x), len(numbers)) for x in (op, op.params, *inner)])
     return [(op.gate_name, op.name, op.gate_id, op.qudit_index, op.target_index, op.params) for op in c.operations], sharing
 
 
@@ -366,7 +374,7 @@ def test_loops_cut_in_other_ways_are_equal_without_writing_them_out(monkeypatch)
     assert short != many(("H 0\nM 0\nH 0\nM 1", 30000000), ("X 0", 1))
 
 
-@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("seed", range(200))
 def test_noise_changes_are_those_of_the_lists(arrays, seed):
     kept, read = _circuit(seed), _circuit(seed)
     loops = _loops(kept)
@@ -379,8 +387,10 @@ def test_noise_changes_are_those_of_the_lists(arrays, seed):
         assert (a.num_qudits, a.dimension, a.gate_data) == (b.num_qudits, b.dimension, b.gate_data)
         assert vars(a).keys() == vars(b).keys()
         assert _all(a)[0] == _all(b)[0]
-        # The params dicts of two gates are two, as those of add_gate are.
-        assert len({id(op.params) for op in a.operations}) == len(a.operations)
+        # No two gates share a dict, a list or a table that they do not share after a change of the list.
+        known = {}
+        for left, right in zip(_all(a)[1], _all(b)[1]):
+            assert len(left) == len(right) and all(known.setdefault(x, y) == y for x, y in zip(left, right))
 
 
 def test_reading_calls_leave_the_loops():
@@ -461,3 +471,92 @@ def test_pickles_of_released_versions_load(version):
     assert (_all(one), _all(three)) == (_all(c), _all(c * 3))
     one.add_gate("X", 0)
     Program(three).sample_measurements(2)
+
+
+def test_loops_out_of_step_are_compared_once(monkeypatch):
+    monkeypatch.setattr(circuit, "_SMALL_CALLS", -1)
+
+    def made(*parts):
+        c = Circuit(1, 2)
+        for gates, times in parts:
+            part = Circuit(1, 2)
+            for gate in gates:
+                part.add_gate(gate, 0)
+            c += part * times
+        return c
+
+    taken = []
+    skip = _circuit_equal._Place.skip
+    monkeypatch.setattr(_circuit_equal._Place, "skip", lambda self, count: taken.append(count) or skip(self, count))
+    times = 10 ** 8
+    one = made(("MHX", times))
+    assert one == made(("M", 1), ("HXM", times - 1), ("HX", 1))
+    assert one == made(("MH", 1), ("XMHXMH", times // 2 - 1), ("XMHX", 1))
+    assert one != made(("M", 1), ("HXM", times - 1), ("HZ", 1))
+    assert one != made(("M", 1), ("HXMHXX", times // 2 - 1), ("HXMHX", 1))
+    assert len(taken) < 100
+
+
+@pytest.mark.parametrize("q", [2, 3, 4])
+@pytest.mark.parametrize("times", [1, 5])
+def test_scaled_gates_have_a_prob_dist_each(arrays, q, times):
+    def made():
+        c = Circuit(5, q)
+        c.add_gate("H", 0)
+        c.add_gate("N2", [0, 2], [1, 3], prob_dist=[0.9] + [0.0] * (q ** 4 - 2) + [0.1])
+        c.add_gate("N2", 1, 4, prob_dist=[0.8, 0.2] + [0.0] * (q ** 4 - 2))
+        return scale_noise(c * times, 5e-4)
+
+    scaled = made()
+    assert times == 1 or scaled.__dict__["operations"].folded
+    # The circuit itself, and what a pickle, both copies, * and + make of it. The last two are read from the source.
+    joined = Circuit(5, q)
+    joined += made()
+    for c in (scaled, pickle.loads(pickle.dumps(made())), copy.deepcopy(made()), copy.copy(made()), joined, made() * 1):
+        gates = [op for op in c.operations if op.name == "N2"]
+        assert len(gates) == 3 * times
+        assert len({id(op.params["prob_dist"]) for op in gates}) == len({id(op.params) for op in gates}) == 3 * times
+        before = [[*op.params["prob_dist"]] for op in gates]
+        gates[-3].params["prob_dist"][1] = 5.0
+        before[-3][1] = 5.0
+        assert [op.params["prob_dist"] for op in gates] == before
+
+
+def test_a_list_that_gates_share_stays_shared(arrays, tmp_path):
+    path = tmp_path / "shared.chp"
+    path.write_text("c\n#\nd 2\n" + "".join(f'N2 {i} {i + 4} prob_dist="0.9{" 0" * 14} 0.1"\n' for i in range(4)))
+
+    def groups(c):
+        ids = [id(op.params["prob_dist"]) for op in c.operations]
+        return [ids.index(i) for i in ids]
+
+    expected = groups(read_circuit(str(path)))
+    assert groups(pickle.loads(pickle.dumps(read_circuit(str(path))))) == expected
+    assert groups(copy.deepcopy(read_circuit(str(path)))) == expected
+
+
+def test_a_form_that_is_none_is_refused(arrays):
+    c = from_stim("REPEAT 5 {\nH 0\nM 0\n}")
+    make, args, state = c.__reduce_ex__(4)
+    form = state["operations"]
+    for changed in ((None, *form[1:]), ("1", *form[1:]), (True, *form[1:]), (), None, [], c.operations, 7):
+        with pytest.raises(ValueError, match="damaged"):
+            make(*args).__setstate__({**state, "operations": changed})
+    with pytest.raises(ValueError, match="damaged"):
+        make(*args).__setstate__({k: state[k] for k in state if k != "operations"})
+    with pytest.raises(ValueError, match="damaged"):
+        Circuit.__new__(Circuit).__setstate__({**state, "operations": (None, *form[1:])})
+    # A circuit whose operations were set to a tuple is pickled and loaded with it, as before.
+    c.operations = tuple(c.operations)
+    assert type(pickle.loads(pickle.dumps(c)).operations) is tuple
+
+
+def test_too_many_loops_inside_each_other_say_so(arrays):
+    c = Circuit(1, 2)
+    c.add_gate("H", 0)
+    make, args, state = c.__reduce_ex__(4)
+    form, depth = [*state["operations"]], 257
+    loops = b"".join([struct.pack("<iiqqii", -1, 0, 0, 1, 0, depth - i) for i in range(depth)])
+    form[1], form[8] = loops + form[1], (1, b"")
+    with pytest.raises(ValueError, match="more than 256 loops"):
+        make(*args).__setstate__({**state, "operations": tuple(form)})

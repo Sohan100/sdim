@@ -882,7 +882,7 @@ nb::object store_tuples(nb::handle store, std::int64_t start, std::int64_t stop)
             nb::object targets = row.kind & kHasTargets ? int_list(view.targets, from, row.end) : nb::none();
             nb::object params = row_params(store.ptr(), b);
             nb::object upper = nb::steal(PyObject_CallMethod(PyTuple_GET_ITEM(head.ptr(), 3), "upper", nullptr));
-            nb::object kind = nb::steal(PyLong_FromLong(row.kind & (kHasQudits | kHasTargets | kOwnValues)));
+            nb::object kind = nb::steal(PyLong_FromLong(row.kind & (kHasQudits | kHasTargets | kOwnValues | kOwnLists)));
             if (!controls.is_valid() || !upper.is_valid() || !kind.is_valid()) throw nb::python_error();
             block = nb::steal(PyTuple_Pack(8, controls.ptr(), targets.ptr(), PyTuple_GET_ITEM(head.ptr(), 1), kind.ptr(),
                                            params.ptr(), PyTuple_GET_ITEM(head.ptr(), 0), upper.ptr(),
@@ -894,13 +894,19 @@ nb::object store_tuples(nb::handle store, std::int64_t start, std::int64_t stop)
     return out;
 }
 
-// The params of one operation of a row marked kOwnValues: a copy of the row's dict and of the dicts in it.
-nb::object own_params(PyObject* params) {
+// The params of one operation of a row marked kOwnValues: a copy of the row's dict and of the dicts in it,
+// and with kOwnLists of the lists in it too.
+nb::object own_params(PyObject* params, bool lists) {
     nb::object made = nb::steal(PyDict_Copy(params));
     if (!made.is_valid()) throw nb::python_error();
     PyObject *key, *value;
     Py_ssize_t at = 0;
     while (PyDict_Next(made.ptr(), &at, &key, &value)) {
+        if (lists && PyList_CheckExact(value)) {
+            nb::object copy = nb::steal(PyList_GetSlice(value, 0, PyList_GET_SIZE(value)));
+            if (!copy.is_valid() || PyDict_SetItem(made.ptr(), key, copy.ptr()) < 0) throw nb::python_error();
+            continue;
+        }
         if (!PyDict_CheckExact(value)) continue;
         // A table as add_gate makes one for each call: with key tuples of its own too.
         nb::object copy = nb::steal(PyDict_New());
@@ -967,7 +973,7 @@ nb::object store_instructions(nb::handle store, nb::handle cls, std::int64_t sta
                 upper = nb::steal(PyObject_CallMethod(PyTuple_GET_ITEM(head.ptr(), 3), "upper", nullptr));
                 if (!upper.is_valid()) throw nb::python_error();
             }
-            nb::object values_of = own ? own_params(params.ptr()) : params;
+            nb::object values_of = own ? own_params(params.ptr(), row.kind & kOwnLists) : params;
             nb::object made = nb::steal(type->tp_new(type, empty.ptr(), nullptr));
             nb::object q = row.kind & kHasQudits ? nb::steal(PyLong_FromLongLong(qudits[i])) : nb::none();
             nb::object t = row.kind & kHasTargets ? nb::steal(PyLong_FromLongLong(targets[i])) : nb::none();
