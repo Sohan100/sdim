@@ -4,7 +4,7 @@ Every test sdim does not win, from the newest rows, each with the group of work 
     python benchmarks/grid/lost.py > lost.md
     python benchmarks/grid/lost.py a.jsonl b.jsonl --stages stages.jsonl
 
-Without arguments it reads every results file in runs/ and every runs/stages-*.jsonl. A row is one
+Without arguments it reads every results file in runs/, and the stages of runs/memory-*.jsonl and then runs/stages-*.jsonl. A row is one
 cell of sdim against one rival, for one mode, and the newest file that holds both sides gives it.
 Files of runs with SDIM_ switches are left out, since the rows are about the defaults. A tie counts
 as not won. It ends with status 1 when a lost row belongs to no group.
@@ -153,7 +153,8 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     runs = HERE / "runs"
     paths = args.results or sorted(p for p in runs.glob("*.jsonl") if not p.name.startswith("stages-"))
-    stages = read_stages(args.stages if args.stages is not None else sorted(runs.glob("stages-*.jsonl")))
+    found = sorted(runs.glob("memory-*.jsonl")) + sorted(runs.glob("stages-*.jsonl"))
+    stages = read_stages(args.stages if args.stages is not None else found)
     text, orphans = report(newest_rows(paths), stages)
     sys.stdout.write(text)
     for row in orphans:

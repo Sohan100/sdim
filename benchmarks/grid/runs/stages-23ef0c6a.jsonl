@@ -1,0 +1,200 @@
+{"key": ["fresh-rot-d11", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.41015625, "b": 0.11328125, "c": 11.0859375, "d": 1.69921875, "total": 42.30859375, "numba": false}
+{"key": ["fresh-rot-d11", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 28.80078125, "b": 4.75, "c": 1.24609375, "d": 1.63671875, "total": 36.43359375, "numba": false}
+{"key": ["fresh-rot-d11", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 28.8359375, "b": 6.421875, "c": 0.9453125, "d": 4.65234375, "total": 40.85546875, "numba": false}
+{"key": ["fresh-rot-d11", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.85546875, "b": 0.11328125, "c": 13.65625, "d": 3.609375, "total": 47.234375, "numba": false}
+{"key": ["fresh-rot-d11", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 28.875, "b": 4.76953125, "c": 1.75390625, "d": 3.21875, "total": 38.6171875, "numba": false}
+{"key": ["fresh-rot-d11", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.87109375, "b": 0.109375, "c": 13.66015625, "d": 3.23046875, "total": 46.87109375, "numba": false}
+{"key": ["fresh-rot-d11", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 28.93359375, "b": 4.80078125, "c": 1.66796875, "d": 3.18359375, "total": 38.5859375, "numba": false}
+{"key": ["fresh-rot-d11-q3", "one_shot", null, null], "tool": "sdim", "lost_to": [], "a": 29.8828125, "b": 0.11328125, "c": 13.546875, "d": 3.65234375, "total": 47.1953125, "numba": false}
+{"key": ["fresh-rot-d11-q3", "one_shot_again", null, null], "tool": "sdim", "lost_to": [], "a": 29.921875, "b": 0.11328125, "c": 13.515625, "d": 3.265625, "total": 46.81640625, "numba": false}
+{"key": ["fresh-rot-d5", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.97265625, "b": 0.109375, "c": 11.32421875, "d": 0.18359375, "total": 41.58984375, "numba": false}
+{"key": ["fresh-rot-d5", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 28.9765625, "b": 4.8046875, "c": 1.22265625, "d": 0.1015625, "total": 35.10546875, "numba": false}
+{"key": ["fresh-rot-d5", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.08203125, "b": 6.3203125, "c": 1.04296875, "d": 0.3359375, "total": 36.78125, "numba": false}
+{"key": ["fresh-rot-d5", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.93359375, "b": 0.109375, "c": 13.60546875, "d": 0.44140625, "total": 44.08984375, "numba": false}
+{"key": ["fresh-rot-d5", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 28.9453125, "b": 4.78125, "c": 1.7421875, "d": 0.09765625, "total": 35.56640625, "numba": false}
+{"key": ["fresh-rot-d5", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.921875, "b": 0.109375, "c": 13.69921875, "d": 0.43359375, "total": 44.1640625, "numba": false}
+{"key": ["fresh-rot-d5", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 28.91015625, "b": 4.79296875, "c": 1.67578125, "d": 0.11328125, "total": 35.4921875, "numba": false}
+{"key": ["fresh-rot-d5-q3", "one_shot", null, null], "tool": "sdim", "lost_to": [], "a": 29.9609375, "b": 0.11328125, "c": 13.66796875, "d": 0.4375, "total": 44.1796875, "numba": false}
+{"key": ["fresh-rot-d5-q3", "one_shot_again", null, null], "tool": "sdim", "lost_to": [], "a": 29.96875, "b": 0.109375, "c": 13.53125, "d": 0.4296875, "total": 44.0390625, "numba": false}
+{"key": ["rep-d81", "build", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 29.96875, "b": 0.11328125, "c": 11.203125, "d": 5.59765625, "total": 46.8828125, "numba": false}
+{"key": ["rep-d81", "build", null, null], "tool": "stim", "lost_to": ["stim"], "a": 28.9375, "b": 4.79296875, "c": 1.2421875, "d": 6.49609375, "total": 41.46875, "numba": false}
+{"key": ["rep-d81", "build", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 28.96875, "b": 6.5, "c": 0.96484375, "d": 17.09375, "total": 53.52734375, "numba": false}
+{"key": ["rep-d81", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 29.94921875, "b": 0.11328125, "c": 51.62109375, "d": 32.33203125, "total": 114.015625, "numba": false}
+{"key": ["rep-d81", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.02734375, "b": 44.203125, "c": 0.7109375, "d": 13.01171875, "total": 86.953125, "numba": false}
+{"key": ["rep-d81", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.05859375, "b": 0.13671875, "c": 15.30859375, "d": 32.4375, "total": 77.94140625, "numba": false}
+{"key": ["rep-d81", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.02734375, "b": 4.84765625, "c": 1.34765625, "d": 11.1875, "total": 46.41015625, "numba": false}
+{"key": ["rep-d81", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.06640625, "b": 6.53125, "c": 3.01171875, "d": 36.6171875, "total": 75.2265625, "numba": false}
+{"key": ["rep-d81", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.07421875, "b": 0.13671875, "c": 15.8359375, "d": 32.47265625, "total": 78.51953125, "numba": false}
+{"key": ["rep-d81", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.125, "b": 4.85546875, "c": 1.5703125, "d": 13.45703125, "total": 49.0078125, "numba": false}
+{"key": ["rep-d81", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.1484375, "b": 6.4921875, "c": 4.1484375, "d": 37.41015625, "total": 77.19921875, "numba": false}
+{"key": ["rep-d81", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.015625, "b": 0.13671875, "c": 13.640625, "d": 10.50390625, "total": 54.296875, "numba": false}
+{"key": ["rep-d81", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.015625, "b": 4.859375, "c": 1.71484375, "d": 8.33984375, "total": 43.9296875, "numba": false}
+{"key": ["rep-d81", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.02734375, "b": 0.1328125, "c": 13.65234375, "d": 8.23828125, "total": 52.05078125, "numba": false}
+{"key": ["rep-d81", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 28.99609375, "b": 4.8671875, "c": 1.68359375, "d": 8.4453125, "total": 43.9921875, "numba": false}
+{"key": ["rep-d9", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.02734375, "b": 0.13671875, "c": 11.41015625, "d": 0.078125, "total": 41.65234375, "numba": false}
+{"key": ["rep-d9", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.01953125, "b": 4.84375, "c": 1.234375, "d": 0.0546875, "total": 35.15234375, "numba": false}
+{"key": ["rep-d9", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.0625, "b": 6.52734375, "c": 1.01953125, "d": 0.12109375, "total": 36.73046875, "numba": false}
+{"key": ["rep-d9", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.03125, "b": 0.13671875, "c": 51.671875, "d": 0.296875, "total": 82.13671875, "numba": false}
+{"key": ["rep-d9", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.0546875, "b": 44.4140625, "c": 0.65234375, "d": 0.09375, "total": 74.21484375, "numba": false}
+{"key": ["rep-d9", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 29.97265625, "b": 0.13671875, "c": 15.515625, "d": 0.3125, "total": 45.9375, "numba": false}
+{"key": ["rep-d9", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.0390625, "b": 4.86328125, "c": 1.33203125, "d": 0.0546875, "total": 35.2890625, "numba": false}
+{"key": ["rep-d9", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.0078125, "b": 6.515625, "c": 3.13671875, "d": 0.41015625, "total": 39.0703125, "numba": false}
+{"key": ["rep-d9", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.05078125, "b": 0.13671875, "c": 15.82421875, "d": 0.31640625, "total": 46.328125, "numba": false}
+{"key": ["rep-d9", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1015625, "b": 4.8046875, "c": 1.6328125, "d": 0.0859375, "total": 35.625, "numba": false}
+{"key": ["rep-d9", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.11328125, "b": 6.546875, "c": 4.13671875, "d": 0.3984375, "total": 40.1953125, "numba": false}
+{"key": ["rep-d9", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.03515625, "b": 0.13671875, "c": 13.765625, "d": 0.16015625, "total": 44.09765625, "numba": false}
+{"key": ["rep-d9", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.03515625, "b": 4.83203125, "c": 1.703125, "d": 0.06640625, "total": 35.63671875, "numba": false}
+{"key": ["rep-d9", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.0546875, "b": 0.13671875, "c": 13.65234375, "d": 0.17578125, "total": 44.01953125, "numba": false}
+{"key": ["rep-d9", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.046875, "b": 4.8671875, "c": 1.7265625, "d": 0.06640625, "total": 35.70703125, "numba": false}
+{"key": ["rot-d11", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.015625, "b": 0.13671875, "c": 11.3125, "d": 1.375, "total": 42.83984375, "numba": false}
+{"key": ["rot-d11", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.0546875, "b": 4.87109375, "c": 1.2265625, "d": 1.453125, "total": 36.60546875, "numba": false}
+{"key": ["rot-d11", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.09375, "b": 6.515625, "c": 1.0078125, "d": 4.50390625, "total": 41.12109375, "numba": false}
+{"key": ["rot-d11", "decode", 1048576, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 29.99609375, "b": 0.14453125, "c": 21.84765625, "d": 4601.4296875, "total": 4653.41796875, "numba": false}
+{"key": ["rot-d11", "decode", 1048576, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.078125, "b": 44.55078125, "c": 1.0234375, "d": 4597.09765625, "total": 4671.75, "numba": false}
+{"key": ["rot-d11", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.078125, "b": 0.13671875, "c": 51.73828125, "d": 10.54296875, "total": 92.49609375, "numba": false}
+{"key": ["rot-d11", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.11328125, "b": 44.40234375, "c": 0.7109375, "d": 11.69921875, "total": 85.92578125, "numba": false}
+{"key": ["rot-d11", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.06640625, "b": 0.13671875, "c": 15.44921875, "d": 10.55078125, "total": 56.203125, "numba": false}
+{"key": ["rot-d11", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.10546875, "b": 4.7890625, "c": 1.40234375, "d": 7.71875, "total": 43.015625, "numba": false}
+{"key": ["rot-d11", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.04296875, "b": 6.52734375, "c": 3.10546875, "d": 14.33203125, "total": 53.0078125, "numba": false}
+{"key": ["rot-d11", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.0703125, "b": 0.13671875, "c": 16.03515625, "d": 10.32421875, "total": 56.56640625, "numba": false}
+{"key": ["rot-d11", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.0234375, "b": 4.87109375, "c": 1.58203125, "d": 11.2265625, "total": 46.703125, "numba": false}
+{"key": ["rot-d11", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.07421875, "b": 6.546875, "c": 4.140625, "d": 14.59375, "total": 54.35546875, "numba": false}
+{"key": ["rot-d11", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.046875, "b": 0.13671875, "c": 13.84765625, "d": 2.68359375, "total": 46.71484375, "numba": false}
+{"key": ["rot-d11", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0390625, "b": 4.83203125, "c": 1.734375, "d": 1.7578125, "total": 37.36328125, "numba": false}
+{"key": ["rot-d11", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.109375, "b": 0.13671875, "c": 13.69921875, "d": 2.30859375, "total": 46.25390625, "numba": false}
+{"key": ["rot-d11", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0703125, "b": 4.8671875, "c": 1.71875, "d": 1.89453125, "total": 37.55078125, "numba": false}
+{"key": ["rot-d11-biased", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.00390625, "b": 0.140625, "c": 11.4140625, "d": 1.5390625, "total": 43.09765625, "numba": false}
+{"key": ["rot-d11-biased", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.1015625, "b": 4.87109375, "c": 1.1640625, "d": 1.3828125, "total": 36.51953125, "numba": false}
+{"key": ["rot-d11-biased", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.09375, "b": 6.52734375, "c": 1.03125, "d": 4.58984375, "total": 41.2421875, "numba": false}
+{"key": ["rot-d11-biased", "decode", 1048576, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.015625, "b": 0.13671875, "c": 21.94921875, "d": 3354.5859375, "total": 3406.6875, "numba": false}
+{"key": ["rot-d11-biased", "decode", 1048576, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.02734375, "b": 44.56640625, "c": 1.02734375, "d": 3345.1640625, "total": 3419.78515625, "numba": false}
+{"key": ["rot-d11-biased", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.078125, "b": 0.1328125, "c": 51.8359375, "d": 16.80859375, "total": 98.85546875, "numba": false}
+{"key": ["rot-d11-biased", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.01953125, "b": 44.48046875, "c": 0.66796875, "d": 6.296875, "total": 80.46484375, "numba": false}
+{"key": ["rot-d11-biased", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.08984375, "b": 0.13671875, "c": 15.4453125, "d": 16.83203125, "total": 62.50390625, "numba": false}
+{"key": ["rot-d11-biased", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.01171875, "b": 4.86328125, "c": 1.30078125, "d": 5.015625, "total": 40.19140625, "numba": false}
+{"key": ["rot-d11-biased", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.05859375, "b": 6.5, "c": 3.11328125, "d": 14.09765625, "total": 52.76953125, "numba": false}
+{"key": ["rot-d11-biased", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.03515625, "b": 0.13671875, "c": 15.9375, "d": 16.93359375, "total": 63.04296875, "numba": false}
+{"key": ["rot-d11-biased", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.01171875, "b": 4.8359375, "c": 1.6015625, "d": 6.6328125, "total": 42.08203125, "numba": false}
+{"key": ["rot-d11-biased", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.140625, "b": 6.51953125, "c": 4.12109375, "d": 14.5546875, "total": 54.3359375, "numba": false}
+{"key": ["rot-d11-biased", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.0234375, "b": 0.13671875, "c": 13.84375, "d": 2.6875, "total": 46.69140625, "numba": false}
+{"key": ["rot-d11-biased", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0390625, "b": 4.8515625, "c": 1.68359375, "d": 1.77734375, "total": 37.3515625, "numba": false}
+{"key": ["rot-d11-biased", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.1015625, "b": 0.13671875, "c": 13.7578125, "d": 2.29296875, "total": 46.2890625, "numba": false}
+{"key": ["rot-d11-biased", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.02734375, "b": 4.83203125, "c": 1.70703125, "d": 1.76953125, "total": 37.3359375, "numba": false}
+{"key": ["rot-d11-p0.01", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.05859375, "b": 0.13671875, "c": 11.40234375, "d": 1.38671875, "total": 42.984375, "numba": false}
+{"key": ["rot-d11-p0.01", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.015625, "b": 4.84765625, "c": 1.23828125, "d": 1.6171875, "total": 36.71875, "numba": false}
+{"key": ["rot-d11-p0.01", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.01171875, "b": 6.5234375, "c": 1.00390625, "d": 4.46875, "total": 41.0078125, "numba": false}
+{"key": ["rot-d11-p0.01", "decode", 1024, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.015625, "b": 0.13671875, "c": 21.86328125, "d": 51.4609375, "total": 103.4765625, "numba": false}
+{"key": ["rot-d11-p0.01", "decode", 1024, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.0625, "b": 44.38671875, "c": 1.0234375, "d": 15.89453125, "total": 90.3671875, "numba": false}
+{"key": ["rot-d11-p0.01", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.03125, "b": 0.1328125, "c": 51.859375, "d": 10.5703125, "total": 92.59375, "numba": false}
+{"key": ["rot-d11-p0.01", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.11328125, "b": 44.5078125, "c": 0.64453125, "d": 11.265625, "total": 85.53125, "numba": false}
+{"key": ["rot-d11-p0.01", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.0078125, "b": 0.140625, "c": 15.44921875, "d": 10.54296875, "total": 56.140625, "numba": false}
+{"key": ["rot-d11-p0.01", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.0859375, "b": 4.86328125, "c": 1.37109375, "d": 7.76953125, "total": 43.08984375, "numba": false}
+{"key": ["rot-d11-p0.01", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.05078125, "b": 6.51953125, "c": 3.125, "d": 14.359375, "total": 53.0546875, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.06640625, "b": 0.13671875, "c": 15.96484375, "d": 10.48046875, "total": 56.6484375, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.09375, "b": 4.78515625, "c": 1.6484375, "d": 11.37109375, "total": 46.8984375, "numba": false}
+{"key": ["rot-d11-p0.01", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.03515625, "b": 6.51953125, "c": 4.1484375, "d": 14.4453125, "total": 54.1484375, "numba": false}
+{"key": ["rot-d11-p0.01", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.05078125, "b": 0.1328125, "c": 14.0390625, "d": 2.6796875, "total": 46.90234375, "numba": false}
+{"key": ["rot-d11-p0.01", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0234375, "b": 4.85546875, "c": 1.66796875, "d": 1.796875, "total": 37.34375, "numba": false}
+{"key": ["rot-d11-p0.01", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.12890625, "b": 0.1328125, "c": 13.75390625, "d": 2.3125, "total": 46.328125, "numba": false}
+{"key": ["rot-d11-p0.01", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0703125, "b": 4.8671875, "c": 1.6640625, "d": 1.75, "total": 37.3515625, "numba": false}
+{"key": ["rot-d11-q3", "one_shot", null, null], "tool": "sdim", "lost_to": [], "a": 30.08203125, "b": 0.13671875, "c": 13.89453125, "d": 2.7109375, "total": 46.82421875, "numba": false}
+{"key": ["rot-d11-q3", "one_shot_again", null, null], "tool": "sdim", "lost_to": [], "a": 30.03125, "b": 0.13671875, "c": 13.93359375, "d": 2.37109375, "total": 46.47265625, "numba": false}
+{"key": ["rot-d11-q5", "one_shot", null, null], "tool": "sdim", "lost_to": [], "a": 30.0078125, "b": 0.1328125, "c": 13.81640625, "d": 2.81640625, "total": 46.7734375, "numba": false}
+{"key": ["rot-d11-q5", "one_shot_again", null, null], "tool": "sdim", "lost_to": [], "a": 30.0234375, "b": 0.13671875, "c": 13.87890625, "d": 2.46484375, "total": 46.50390625, "numba": false}
+{"key": ["rot-d21", "build", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.125, "b": 0.13671875, "c": 11.37890625, "d": 9.72265625, "total": 51.36328125, "numba": false}
+{"key": ["rot-d21", "build", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.015625, "b": 4.86328125, "c": 1.296875, "d": 11.3046875, "total": 46.48046875, "numba": false}
+{"key": ["rot-d21", "build", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.109375, "b": 6.54296875, "c": 1.0234375, "d": 32.6796875, "total": 69.35546875, "numba": false}
+{"key": ["rot-d21", "decode", 65536, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.0703125, "b": 0.13671875, "c": 21.7578125, "d": 2244.69140625, "total": 2296.65625, "numba": false}
+{"key": ["rot-d21", "decode", 65536, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.15625, "b": 44.53515625, "c": 1.00390625, "d": 2240.28515625, "total": 2314.98046875, "numba": false}
+{"key": ["rot-d21", "dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.07421875, "b": 0.13671875, "c": 15.4609375, "d": 72.92578125, "total": 118.59765625, "numba": false}
+{"key": ["rot-d21", "dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.1484375, "b": 4.80859375, "c": 1.40234375, "d": 61.03515625, "total": 96.39453125, "numba": false}
+{"key": ["rot-d21", "dem", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.12890625, "b": 6.4921875, "c": 3.10546875, "d": 102.8046875, "total": 141.53125, "numba": false}
+{"key": ["rot-d21", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.10546875, "b": 0.1328125, "c": 15.9296875, "d": 72.99609375, "total": 119.1640625, "numba": false}
+{"key": ["rot-d21", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.09375, "b": 4.86328125, "c": 1.546875, "d": 89.2578125, "total": 124.76171875, "numba": false}
+{"key": ["rot-d21", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.09375, "b": 6.5703125, "c": 4.140625, "d": 104.72265625, "total": 144.52734375, "numba": false}
+{"key": ["rot-d21", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.10546875, "b": 0.13671875, "c": 13.8828125, "d": 17.51953125, "total": 61.64453125, "numba": false}
+{"key": ["rot-d21", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0546875, "b": 4.83984375, "c": 1.70703125, "d": 14.46484375, "total": 50.06640625, "numba": false}
+{"key": ["rot-d21", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.15625, "b": 0.13671875, "c": 13.75, "d": 14.58984375, "total": 58.6328125, "numba": false}
+{"key": ["rot-d21", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.11328125, "b": 4.86328125, "c": 1.68359375, "d": 14.44921875, "total": 50.109375, "numba": false}
+{"key": ["rot-d21-q3", "one_shot", null, null], "tool": "sdim", "lost_to": [], "a": 30.09765625, "b": 0.13671875, "c": 13.88671875, "d": 17.6171875, "total": 61.73828125, "numba": false}
+{"key": ["rot-d21-q3", "one_shot_again", null, null], "tool": "sdim", "lost_to": [], "a": 30.140625, "b": 0.13671875, "c": 13.6328125, "d": 15.41796875, "total": 59.328125, "numba": false}
+{"key": ["rot-d21-q65537", "one_shot", null, null], "tool": "sdim", "lost_to": [], "a": 30.05859375, "b": 0.1328125, "c": 13.87109375, "d": 23.1875, "total": 67.25, "numba": false}
+{"key": ["rot-d21-q65537", "one_shot_again", null, null], "tool": "sdim", "lost_to": [], "a": 30.078125, "b": 0.13671875, "c": 13.828125, "d": 21.37890625, "total": 65.421875, "numba": false}
+{"key": ["rot-d3", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.171875, "b": 0.13671875, "c": 11.390625, "d": 0.0390625, "total": 41.73828125, "numba": false}
+{"key": ["rot-d3", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.0625, "b": 4.8671875, "c": 1.28125, "d": 0.0, "total": 35.2109375, "numba": false}
+{"key": ["rot-d3", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.0703125, "b": 6.5546875, "c": 1.01953125, "d": 0.01953125, "total": 36.6640625, "numba": false}
+{"key": ["rot-d3", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.10546875, "b": 0.1328125, "c": 51.76171875, "d": 0.109375, "total": 82.109375, "numba": false}
+{"key": ["rot-d3", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.0546875, "b": 44.55078125, "c": 0.64453125, "d": 0.046875, "total": 74.296875, "numba": false}
+{"key": ["rot-d3", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.1015625, "b": 0.13671875, "c": 15.5859375, "d": 0.109375, "total": 45.93359375, "numba": false}
+{"key": ["rot-d3", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.0703125, "b": 4.85546875, "c": 1.41796875, "d": 0.0, "total": 35.34375, "numba": false}
+{"key": ["rot-d3", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.125, "b": 6.53125, "c": 3.11328125, "d": 0.2265625, "total": 38.99609375, "numba": false}
+{"key": ["rot-d3", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.14453125, "b": 0.1328125, "c": 15.953125, "d": 0.125, "total": 46.35546875, "numba": false}
+{"key": ["rot-d3", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.15234375, "b": 4.83984375, "c": 1.484375, "d": 0.046875, "total": 35.5234375, "numba": false}
+{"key": ["rot-d3", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.05078125, "b": 6.60546875, "c": 4.1484375, "d": 0.21875, "total": 40.0234375, "numba": false}
+{"key": ["rot-d3", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.1484375, "b": 0.13671875, "c": 13.73828125, "d": 0.03515625, "total": 44.05859375, "numba": false}
+{"key": ["rot-d3", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0859375, "b": 4.875, "c": 1.66796875, "d": 0.0, "total": 35.62890625, "numba": false}
+{"key": ["rot-d3", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.11328125, "b": 0.13671875, "c": 13.7890625, "d": 0.05078125, "total": 44.08984375, "numba": false}
+{"key": ["rot-d3", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0546875, "b": 4.87109375, "c": 1.68359375, "d": 0.0, "total": 35.609375, "numba": false}
+{"key": ["rot-d3-r5000", "build", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.171875, "b": 0.13671875, "c": 11.41015625, "d": 68.01953125, "total": 109.73828125, "numba": false}
+{"key": ["rot-d3-r5000", "build", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0546875, "b": 4.84375, "c": 1.23828125, "d": 68.40625, "total": 103.54296875, "numba": false}
+{"key": ["rot-d3-r5000", "build", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.11328125, "b": 6.5859375, "c": 1.03125, "d": 179.3515625, "total": 216.08203125, "numba": false}
+{"key": ["rot-d3-r5000", "decode", 1024, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.2265625, "b": 0.13671875, "c": 21.70703125, "d": 427.55859375, "total": 479.62890625, "numba": false}
+{"key": ["rot-d3-r5000", "decode", 1024, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.1328125, "b": 44.48828125, "c": 1.00390625, "d": 430.0859375, "total": 504.7109375, "numba": false}
+{"key": ["rot-d3-r5000", "dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.078125, "b": 0.13671875, "c": 15.47265625, "d": 265.8828125, "total": 311.5703125, "numba": false}
+{"key": ["rot-d3-r5000", "dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.125, "b": 4.85546875, "c": 1.31640625, "d": 210.53515625, "total": 245.83203125, "numba": false}
+{"key": ["rot-d3-r5000", "dem", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.140625, "b": 6.5703125, "c": 3.1015625, "d": 410.65234375, "total": 449.46484375, "numba": false}
+{"key": ["rot-d3-r5000", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.0546875, "b": 0.1328125, "c": 16.03515625, "d": 265.765625, "total": 311.98828125, "numba": false}
+{"key": ["rot-d3-r5000", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.03125, "b": 4.83984375, "c": 1.609375, "d": 265.16796875, "total": 300.6484375, "numba": false}
+{"key": ["rot-d3-r5000", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.12890625, "b": 6.55859375, "c": 4.1640625, "d": 431.98828125, "total": 471.83984375, "numba": false}
+{"key": ["rot-d3-r5000", "loop_dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.0859375, "b": 0.1328125, "c": 15.90625, "d": 229.71875, "total": 275.84375, "numba": false}
+{"key": ["rot-d3-r5000", "loop_dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.078125, "b": 4.83203125, "c": 1.4453125, "d": 108.3984375, "total": 143.75390625, "numba": false}
+{"key": ["rot-d3-r5000", "loop_dem", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.140625, "b": 6.55859375, "c": 3.11328125, "d": 400.7890625, "total": 439.6015625, "numba": false}
+{"key": ["rot-d3-r5000", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.16015625, "b": 0.1328125, "c": 13.828125, "d": 110.3515625, "total": 154.47265625, "numba": false}
+{"key": ["rot-d3-r5000", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.08984375, "b": 4.84765625, "c": 1.6796875, "d": 88.07421875, "total": 123.69140625, "numba": false}
+{"key": ["rot-d3-r5000", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.05078125, "b": 0.13671875, "c": 13.9453125, "d": 88.30078125, "total": 132.43359375, "numba": false}
+{"key": ["rot-d3-r5000", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.06640625, "b": 4.84375, "c": 1.70703125, "d": 87.94140625, "total": 123.55859375, "numba": false}
+{"key": ["rot-d3-r5000", "read", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.05078125, "b": 0.13671875, "c": 11.93359375, "d": 108.4296875, "total": 150.55078125, "numba": false}
+{"key": ["rot-d3-r5000", "read", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.15625, "b": 4.8671875, "c": 1.25390625, "d": 108.31640625, "total": 143.59375, "numba": false}
+{"key": ["rot-d3-r5000", "read", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.0703125, "b": 6.3984375, "c": 1.10546875, "d": 108.58984375, "total": 145.1640625, "numba": false}
+{"key": ["rot-d5", "build", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.1640625, "b": 0.13671875, "c": 11.42578125, "d": 0.171875, "total": 41.8984375, "numba": false}
+{"key": ["rot-d5", "build", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.109375, "b": 4.86328125, "c": 1.23046875, "d": 0.0859375, "total": 35.2890625, "numba": false}
+{"key": ["rot-d5", "build", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.0859375, "b": 6.609375, "c": 1.01953125, "d": 0.31640625, "total": 37.03125, "numba": false}
+{"key": ["rot-d5", "decoder_setup", null, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.046875, "b": 0.13671875, "c": 51.9453125, "d": 0.75, "total": 82.87890625, "numba": false}
+{"key": ["rot-d5", "decoder_setup", null, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.125, "b": 44.4375, "c": 0.6796875, "d": 0.72265625, "total": 74.96484375, "numba": false}
+{"key": ["rot-d5", "dem", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.10546875, "b": 0.13671875, "c": 15.5234375, "d": 0.7578125, "total": 46.5234375, "numba": false}
+{"key": ["rot-d5", "dem", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.08984375, "b": 4.80859375, "c": 1.44921875, "d": 0.375, "total": 35.72265625, "numba": false}
+{"key": ["rot-d5", "dem", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.15625, "b": 6.421875, "c": 3.19921875, "d": 1.1484375, "total": 39.92578125, "numba": false}
+{"key": ["rot-d5", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim", "xtim"], "a": 30.12890625, "b": 0.13671875, "c": 15.984375, "d": 0.74609375, "total": 46.99609375, "numba": false}
+{"key": ["rot-d5", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim", "xtim"], "a": 29.10546875, "b": 4.859375, "c": 1.5546875, "d": 0.68359375, "total": 36.203125, "numba": false}
+{"key": ["rot-d5", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim", "xtim"], "a": 29.125, "b": 6.57421875, "c": 4.140625, "d": 1.0859375, "total": 40.92578125, "numba": false}
+{"key": ["rot-d5", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.0703125, "b": 0.13671875, "c": 13.9375, "d": 0.1875, "total": 44.33203125, "numba": false}
+{"key": ["rot-d5", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0546875, "b": 4.84765625, "c": 1.7109375, "d": 0.1171875, "total": 35.73046875, "numba": false}
+{"key": ["rot-d5", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.05859375, "b": 0.13671875, "c": 13.83203125, "d": 0.19140625, "total": 44.21875, "numba": false}
+{"key": ["rot-d5", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0625, "b": 4.8671875, "c": 1.7265625, "d": 0.1171875, "total": 35.7734375, "numba": false}
+{"key": ["rot-d5-r1000", "build", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.0546875, "b": 0.13671875, "c": 11.44921875, "d": 28.4609375, "total": 70.1015625, "numba": false}
+{"key": ["rot-d5-r1000", "build", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.10546875, "b": 4.8671875, "c": 1.25390625, "d": 28.79296875, "total": 64.01953125, "numba": false}
+{"key": ["rot-d5-r1000", "build", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.1171875, "b": 6.56640625, "c": 1.06640625, "d": 88.73046875, "total": 125.48046875, "numba": false}
+{"key": ["rot-d5-r1000", "decode", 1, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.10546875, "b": 0.140625, "c": 21.80078125, "d": 323.328125, "total": 375.375, "numba": false}
+{"key": ["rot-d5-r1000", "decode", 1, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.08984375, "b": 44.60546875, "c": 0.98046875, "d": 308.8984375, "total": 383.57421875, "numba": false}
+{"key": ["rot-d5-r1000", "decode", 1024, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.03515625, "b": 0.13671875, "c": 21.9609375, "d": 323.33984375, "total": 375.47265625, "numba": false}
+{"key": ["rot-d5-r1000", "decode", 1024, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.13671875, "b": 44.453125, "c": 1.00390625, "d": 295.75390625, "total": 370.34765625, "numba": false}
+{"key": ["rot-d5-r1000", "decode", 64, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.046875, "b": 0.1328125, "c": 21.765625, "d": 305.96875, "total": 357.9140625, "numba": false}
+{"key": ["rot-d5-r1000", "decode", 64, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.109375, "b": 44.484375, "c": 1.00390625, "d": 285.3671875, "total": 359.96484375, "numba": false}
+{"key": ["rot-d5-r1000", "decode", 65536, null], "tool": "sdim", "lost_to": ["pymatching"], "a": 30.16796875, "b": 0.13671875, "c": 21.8046875, "d": 5122.96484375, "total": 5175.07421875, "numba": false}
+{"key": ["rot-d5-r1000", "decode", 65536, null], "tool": "pymatching", "lost_to": ["pymatching"], "a": 29.1015625, "b": 44.5703125, "c": 1.00390625, "d": 5093.57421875, "total": 5168.25, "numba": false}
+{"key": ["rot-d5-r1000", "dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.1015625, "b": 0.13671875, "c": 15.57421875, "d": 180.09375, "total": 225.90625, "numba": false}
+{"key": ["rot-d5-r1000", "dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.12890625, "b": 4.79296875, "c": 1.328125, "d": 132.69921875, "total": 167.94921875, "numba": false}
+{"key": ["rot-d5-r1000", "dem", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.0625, "b": 6.58984375, "c": 3.12890625, "d": 242.578125, "total": 281.359375, "numba": false}
+{"key": ["rot-d5-r1000", "dem_setup", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.08203125, "b": 0.13671875, "c": 16.08984375, "d": 179.46484375, "total": 225.7734375, "numba": false}
+{"key": ["rot-d5-r1000", "dem_setup", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.046875, "b": 4.86328125, "c": 1.58984375, "d": 187.94140625, "total": 223.44140625, "numba": false}
+{"key": ["rot-d5-r1000", "dem_setup", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.140625, "b": 6.578125, "c": 4.13671875, "d": 248.09375, "total": 287.94921875, "numba": false}
+{"key": ["rot-d5-r1000", "loop_dem", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.11328125, "b": 0.1328125, "c": 15.79296875, "d": 163.4375, "total": 209.4765625, "numba": false}
+{"key": ["rot-d5-r1000", "loop_dem", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.0546875, "b": 4.84375, "c": 1.36328125, "d": 43.5390625, "total": 78.80078125, "numba": false}
+{"key": ["rot-d5-r1000", "loop_dem", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.046875, "b": 6.56640625, "c": 3.12890625, "d": 238.3046875, "total": 277.046875, "numba": false}
+{"key": ["rot-d5-r1000", "one_shot", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.0546875, "b": 0.13671875, "c": 13.921875, "d": 48.4453125, "total": 92.55859375, "numba": false}
+{"key": ["rot-d5-r1000", "one_shot", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.13671875, "b": 4.86328125, "c": 1.69921875, "d": 37.3671875, "total": 73.06640625, "numba": false}
+{"key": ["rot-d5-r1000", "one_shot_again", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.11328125, "b": 0.1328125, "c": 13.765625, "d": 38.09765625, "total": 82.109375, "numba": false}
+{"key": ["rot-d5-r1000", "one_shot_again", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.13671875, "b": 4.86328125, "c": 1.6953125, "d": 37.203125, "total": 72.8984375, "numba": false}
+{"key": ["rot-d5-r1000", "read", null, null], "tool": "sdim", "lost_to": ["stim"], "a": 30.03125, "b": 0.1328125, "c": 12.0078125, "d": 43.875, "total": 86.046875, "numba": false}
+{"key": ["rot-d5-r1000", "read", null, null], "tool": "stim", "lost_to": ["stim"], "a": 29.08203125, "b": 4.85546875, "c": 1.30078125, "d": 43.5, "total": 78.73828125, "numba": false}
+{"key": ["rot-d5-r1000", "read", null, null], "tool": "xtim", "lost_to": ["stim"], "a": 29.140625, "b": 6.56640625, "c": 1.0390625, "d": 54.5546875, "total": 91.30078125, "numba": false}

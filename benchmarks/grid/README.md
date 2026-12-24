@@ -110,9 +110,16 @@ defaults included. The default table leaves those two out.
     python benchmarks/grid/stages.py first.jsonl --out stages.jsonl
     python benchmarks/grid/stages.py --table stages.jsonl
 
-For every cell of a first-call run that sdim loses on memory, this starts one process per tool and
+For every cell of a first-call run that sdim does not win on memory, this starts one process per tool and
 gives what the cell adds (`d`) next to the total, after everything it loads is loaded. The `(+N)`
 of the win table is not `d`, since it also counts what the call itself imports.
+
+## What is still lost
+
+    python benchmarks/grid/lost.py > lost.md
+
+Lists every row sdim does not win, from the newest results in `runs/`, each with the group of work that
+has to win it. It ends with status 1 and names the rows that no group covers.
 
 ## Slower than a base
 

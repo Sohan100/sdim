@@ -1,5 +1,5 @@
 """
-Peak memory of the cells the reference tool loses, in stages, one process per cell and tool.
+Peak memory of the cells the reference tool does not win, in stages, one process per cell and tool.
 
     python stages.py FIRST.jsonl --out stages.jsonl [--python TOOL=PATH] [--sdim-repo DIR]
     python stages.py --table stages.jsonl
@@ -69,7 +69,7 @@ def one(tool: str, circuit: str, step: str, batch: str, output: str, repo: str) 
 
 
 def lost_cells(path: str) -> dict:
-    """{cell: (tools the reference loses it to, {tool: peaks of both orders})} of a first-mode file."""
+    """{cell: (tools the reference does not win it against, {tool: peaks of both orders})} of a first-mode file."""
     from results import load
     from wins import _by_row, _peaks
     lost = {}
@@ -81,8 +81,8 @@ def lost_cells(path: str) -> dict:
         ours = peaks.get("sdim")
         if not ours or any(v is None for v in ours):
             continue
-        rivals = [name for name, v in peaks.items() if name != "sdim" and all(x is not None for x in v)
-                  and all(s / o > 1 + MARGIN for s, o in zip(ours, v))]
+        rivals = [name for name, v in peaks.items() if not name.startswith("sdim") and all(x is not None for x in v)
+                  and not all(s <= o * (1 - MARGIN) for s, o in zip(ours, v))]
         if rivals:
             lost[(circuit, step, batch, output)] = (rivals, peaks)
     return lost
@@ -126,10 +126,10 @@ def table(path: str) -> str:
             label = " ".join(str(v) for v in key if v not in (None, ""))
             rows.append(f"| {label} | {name} | {ours['total']:.0f} | {theirs['total']:.0f} | {ours['d']:.1f} "
                         f"| {theirs['d']:.1f} | {'yes' if only else 'no'} |")
-    head = ["# Peak memory of the lost cells, total and what the cell adds (MiB)", "",
+    head = ["# Peak memory of the cells not won, total and what the cell adds (MiB)", "",
             "d is what the cell's input and call add after everything they load is loaded. \"Only loading\" "
             "says that sdim's d is not above the other's by more than 3 % of the other's total.", ""]
-    head += [f"- {name}: {only} of {all_} lost cells are lost only by what is loaded" for name, (only, all_)
+    head += [f"- {name}: {only} of {all_} cells not won come only from what is loaded" for name, (only, all_)
              in sorted(count.items())]
     if any(key[1] == "measure_sample" for key in cells):
         head += ["", RESET_NOTE]
