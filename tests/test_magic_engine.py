@@ -1183,6 +1183,30 @@ def test_a_call_takes_the_threads_that_its_work_pays_for():
     assert slow.team(512, 2) == 2
 
 
+@native_only
+def test_a_pace_that_falls_slower_once_is_looked_at_again(monkeypatch):
+    """The shots get faster with the states that are there. One look that is hardly faster than the last must not end this."""
+    sampler, spent = engine.StateSampler(_open_layers(3, 3, 0.02), seed=8), iter([100, 99, 60, 59, 58] + [1] * 9)
+    add, team, looks = engine._Pace.add, engine._Pace.team, []
+
+    def timed(self, shots, took, threads):
+        looks.append(threads)
+        add(self, shots, 1000 * next(spent) * shots, threads)
+
+    def asked(self, shots, threads):
+        looks.append("team")
+        assert self.shot == 58_000
+        return team(self, shots, threads)
+
+    sampler._pace.look = 16
+    monkeypatch.setattr(engine._Pace, "add", timed)
+    monkeypatch.setattr(engine._Pace, "team", asked)
+    got = sampler.sample(9000, threads=2)
+    assert looks[:6] == [1] * 5 + ["team"]
+    want = engine.StateSampler(_open_layers(3, 3, 0.02), seed=8).sample(9000, threads=1)
+    assert all(map(np.array_equal, got, want))
+
+
 @pytest.mark.parametrize("team", [1, 2, 4])
 def test_rows_do_not_depend_on_the_team(team, monkeypatch):
     circuit = _open_layers(3, 3, 0.02)
@@ -1268,27 +1292,3 @@ def test_a_call_gives_the_lock_back_after_an_interrupt(name):
         assert first % 300 == 0
         want = engine.StateSampler(circuit, seed=8).sample(first + 300)
         assert all(np.array_equal(a, b[first:]) for a, b in zip(sampler.sample(300), want, strict=True))
-
-
-@native_only
-def test_a_pace_that_falls_slower_once_is_looked_at_again(monkeypatch):
-    """The shots get faster with the states that are there. One look that is hardly faster than the last must not end this."""
-    sampler, spent = engine.StateSampler(_open_layers(3, 3, 0.02), seed=8), iter([100, 99, 60, 59, 58] + [1] * 9)
-    add, team, looks = engine._Pace.add, engine._Pace.team, []
-
-    def timed(self, shots, took, threads):
-        looks.append(threads)
-        add(self, shots, 1000 * next(spent) * shots, threads)
-
-    def asked(self, shots, threads):
-        looks.append("team")
-        assert self.shot == 58_000
-        return team(self, shots, threads)
-
-    sampler._pace.look = 16
-    monkeypatch.setattr(engine._Pace, "add", timed)
-    monkeypatch.setattr(engine._Pace, "team", asked)
-    got = sampler.sample(9000, threads=2)
-    assert looks[:6] == [1] * 5 + ["team"]
-    want = engine.StateSampler(_open_layers(3, 3, 0.02), seed=8).sample(9000, threads=1)
-    assert all(map(np.array_equal, got, want))
