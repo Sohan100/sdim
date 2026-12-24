@@ -136,7 +136,7 @@ def test_the_length_follows_the_noise(name, q):
         fired = np.count_nonzero(dem.compile_sampler(3).sample(4000)[0][:, 84:-84]) / (4000 * (dem.num_detectors - 168))
         assert share == pytest.approx(fired, rel=0.1)
         lengths.append(short._levels[0].passes)
-    assert lengths[0] == _folded._SHORTEST or name == "pymatching" and q > 2
+    assert lengths[0] == cls._shortest or name == "pymatching" and q > 2
     assert lengths[1] > lengths[0]
     with pytest.raises(NotFolded, match="whole graph"):
         cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 7, q, k, 0.05)), 400)

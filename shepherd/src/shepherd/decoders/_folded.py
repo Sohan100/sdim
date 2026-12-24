@@ -158,9 +158,9 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
 
 
 # The passes of the graph of `fitted`. Three things ask for a longer window.
-# Every window costs as much as decoding some 16 passes: the passes that two windows share, and the call.
-# With this many passes that is a quarter, and longer graphs lose in the cache what they save here.
-_SHORTEST = 64
+# Every window costs as much as decoding some 16 passes: the passes that two windows share, and the start
+# of the kernel. No graph has fewer than `_shortest` passes, 64 for union-find, so that this is at most a
+# quarter. Matching at q = 2 decodes a pass faster and gets 80. Longer graphs lose in the cache what they save.
 # When more detectors fire the clusters reach further, and more of them meet the end of a window and are
 # decoded again. The passes per share of the detectors that fire.
 _PASSES_PER_SHARE = 1000
@@ -285,7 +285,7 @@ class _Folded:
     def fitted(cls, compile_passes, passes: int, short: int = 12, always: bool = False, as_whole: bool = False):
         """
         The decoder with a graph as long as the noise needs. One detector in a hundred that fires asks
-        for ten passes, and no graph has fewer than 64 (native/folded-decoder-graph.md has the runs). It
+        for ten passes, and no graph has fewer than `_shortest` (native/folded-decoder-graph.md has the runs). It
         depends on the model only, so equal rows get equal predictions in every batch.
 
         Raises:
@@ -316,7 +316,7 @@ class _Folded:
 
     def _room(self) -> int:
         """The fewest passes, however little noise there is."""
-        return max(_SHORTEST, -(-_SMALLEST_GRAPH // self.period.edges))
+        return max(self._shortest, -(-_SMALLEST_GRAPH // self.period.edges))
 
     def _level(self, compiled, passes: int) -> _Level:
         lo, hi = 0, compiled.num_detectors
@@ -512,6 +512,7 @@ class FoldedUnionFind(_Folded):
     """
 
     _kernel = "decode_growth_folded"
+    _shortest = 64
     _releases = True
 
     _edges_of = staticmethod(union_find_edges)
@@ -593,6 +594,7 @@ class FoldedMatching(_Folded):
     """
 
     _kernel = "decode_match_folded"
+    _shortest = 80
 
     _edges_of = staticmethod(matching_edges)
 

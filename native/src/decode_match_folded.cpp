@@ -101,7 +101,7 @@ class MatchSlider {
     MatchSlider(const MatchFold& fold, const std::vector<MatchLevel>& levels) : F(fold), levels_(levels) {
         for (const MatchLevel& level : levels) {
             matchers_.push_back(std::make_unique<Matcher>(*level.tables));
-            matchers_.back()->allow_all_nodes();
+            matchers_.back()->try_harder();
             slots_.emplace_back(static_cast<std::size_t>(level.tables->n), -1);
         }
     }
@@ -145,7 +145,7 @@ class MatchSlider {
     struct Part {
         bool low, high;          // whether it keeps away from the detectors that do not repeat
         bool meets;
-        bool past;               // whether a dual got as far as the lists go
+        bool past;               // whether a dual got as far as `solve` lets it
         std::vector<int32_t> events;
     };
 
@@ -199,8 +199,8 @@ class MatchSlider {
 
     // Solves the events of group_ at one place of a level, and gives parts_ and dual_. No failure of it
     // would end on a longer graph, whose ends the duals do not reach here either.
-    // No dual grows above `radius`.
-    Status solve(int32_t at, int64_t offset, int64_t radius = kFarthest) {
+    // No dual grows above kFarthest, half of the longest list, and without a boundary not above `radius`.
+    Status solve(int32_t at, int64_t offset, int64_t radius) {
         parts_.clear();
         if (group_.size() > static_cast<std::size_t>(kMaxEvents)) return kTooManyEvents;
         interrupt_(group_.size());
@@ -215,7 +215,8 @@ class MatchSlider {
             // A dual of half the way to the detectors that do not repeat is not used anyway.
             const int64_t half = std::min(offset == 0 ? kInf : level.below[node],
                                           offset == last_offset(level) ? kInf : level.above[node]) / 2;
-            cap_.push_back(std::min(half + (half & 1), radius));
+            const int64_t most = level.tables->nodes[node].m1 < kFar ? kFarthest : radius;
+            cap_.push_back(std::min(half + (half & 1), most));
         }
         const int32_t k = static_cast<int32_t>(group_.size());
         const int64_t failed = matcher.solve_parts(k, node_.data(), cap_.data());
@@ -231,7 +232,7 @@ class MatchSlider {
             part.events.push_back(i);
             const int64_t dual = matcher.dual(i);
             dual_[group_[i]] = dual;
-            part.past = part.past || dual >= kFarthest;
+            part.past = part.past || dual >= (level.tables->nodes[node_[i]].m1 < kFar ? kFarthest : radius);
             part.low = part.low && !part.past && clear_below(level, offset, node_[i], 2 * dual);
             part.high = part.high && !part.past && clear_above(level, offset, node_[i], 2 * dual);
         }
@@ -346,7 +347,7 @@ class MatchSlider {
                 const MatchLevel& level = levels_[at];
                 offset = middle(level, first, last);
                 if (first < low(level, offset) || last >= high(level, offset)) continue;
-                const Status status = solve(at, offset);
+                const Status status = solve(at, offset, kFarthest);
                 if (status != kDone) return status;
                 bool inside = true;
                 for (const Part& part : parts_) {
@@ -361,13 +362,15 @@ class MatchSlider {
         }
     }
 
+    int64_t first_radius() const { return std::min(4 * levels_[0].most, kFarthest); }
+
     // `settle` for events without a path to a boundary. An odd part of them has its partner elsewhere, and
     // its duals would grow until they reach the ends of the graph. So the duals stop at a radius. If a part
     // is odd then, it takes in what is near, and only if that is nothing the radius grows. `late(det)` says
     // whether a part that starts at a detector may wait for the next window.
     template <class L>
     Status settle_without_boundary(L&& late) {
-        int64_t radius = std::min(4 * levels_[0].most, kFarthest);
+        int64_t radius = first_radius();
         while (true) {
             std::sort(group_.begin(), group_.end());
             again_ += static_cast<int64_t>(group_.size());
@@ -456,7 +459,7 @@ class MatchSlider {
             group_.erase(behind, group_.end());
             while (read_ < count && det_[read_] < hi) group_.push_back(read_++);
             ++windows_;
-            const Status solved = solve(0, offset);
+            const Status solved = solve(0, offset, first_radius());
             if (solved != kDone) return solved;
             each_meeting(0, offset, [&](int32_t i, int32_t) { parts_[name_[matchers_[0]->part(i)]].meets = true; });
             again_groups_.clear();

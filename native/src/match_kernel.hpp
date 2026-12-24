@@ -195,9 +195,10 @@ class Matcher {
     Matcher(const Matcher&) = delete;
     Matcher& operator=(const Matcher&) = delete;
 
-    // Lets the longer lists grow until they have every node. A short graph has few of them, and for a
-    // shot that this refuses there may be no whole graph to go to.
-    void allow_all_nodes() {
+    // For the windows of a long shot, which has no cheap way out when this refuses it: the longer lists may
+    // grow until they have every node, of which a short graph has few, and a search may take longer.
+    void try_harder() {
+        work_ = 1 << 14;
         while ((T.size << (2 * levels_)) < T.n) ++levels_;
     }
 
@@ -327,6 +328,7 @@ class Matcher {
     std::vector<int32_t> slot_;
     std::unique_ptr<Longer> longer_;
     int32_t levels_;           // of the longer lists
+    int64_t work_ = 512;       // the steps of a search, for each event of the shot
     int32_t k_ = 0;
     const int32_t* ev_ = nullptr;
     const int64_t* cap_ = nullptr;
@@ -658,7 +660,7 @@ class Matcher {
         tree_.clear();
         enter(vertices_[event].top, kOuter);
         int64_t work = 0;
-        const int64_t limit = 4096 + 512 * static_cast<int64_t>(k_);
+        const int64_t limit = 4096 + work_ * static_cast<int64_t>(k_);
         while (true) {
             int64_t least = kInf;
             Edge at{kNone, kNone};
@@ -1037,8 +1039,8 @@ class Matcher {
             part_mask_[r] ^= phase;
             odd_[r] ^= 1;
             const Vertex& v = vertices_[i];
-            if (v.y != v.m1) continue;
             const Node& x = T.nodes[ev_[i]];
+            if (v.y != x.m1) continue;      // a dual that stops at its cap has no path to the boundary
             const uint64_t wall = x.label ^ phase;
             if (x.tie || (walled_[r] && wall_[r] != wall)) part_sure_[r] = 0;
             walled_[r] = 1;
