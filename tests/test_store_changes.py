@@ -225,6 +225,17 @@ def _act(handler, circuit):
     return None
 
 
+def free_module_locks(line):
+    """
+    Gives back a lock of sdim.circuit that an exception of a trace function has left held on the way out of its
+    `with`, where no signal handler runs.  This thread would not notice, and those of a later test would wait forever.
+    """
+    for lock in module._FORK_MODULE_LOCKS:
+        while lock._is_owned():
+            assert line.startswith("with ") or " with " in line, line
+            lock.release()
+
+
 def _at_line(number, act, work):
     """Runs work() with act() before the line `number` that circuit.py runs in it.  (the line or None, the result)"""
     seen, line = [0], [None]
@@ -245,6 +256,7 @@ def _at_line(number, act, work):
         made = work()
     finally:
         sys.settrace(old)
+        free_module_locks(line[0] or "")
     return line[0], made
 
 
