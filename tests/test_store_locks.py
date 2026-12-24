@@ -243,4 +243,7 @@ def test_a_program_of_two_circuits_runs(mode):
     made = Program(first)
     made.append_circuit(second)
     assert len(made.simulate(shots=2)) == 2
-    assert _after_store(second).readers == 0 and not _after_store(second).lock._is_owned()
+    for circuit in (first, second):
+        assert not module._run_lock_of(circuit)._is_owned()
+        if type(circuit.__dict__["operations"]) is _OperationStore:     # without the extension the run made a list
+            assert _after_store(circuit).readers == 0
