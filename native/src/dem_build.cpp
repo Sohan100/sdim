@@ -1121,6 +1121,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
         ints->gate.reserve(static_cast<size_t>(n));
         ints->prob.clear();
         ints->pi.clear();
+        ints->classes = false;
         if (ints->only) {
             ints->prob.reserve(static_cast<size_t>(n));
             ints->pi.reserve(static_cast<size_t>(n));
@@ -1208,6 +1209,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
             if (!n1 && q1 < 0 && q1 >= -n_qudits) q1 += n_qudits;
             if (q0 < 0 && q0 >= -n_qudits) q0 += n_qudits;
             if (!n1 && q0 == q1) return nb::none();
+            if (numbers) ints->classes = true;
             for (const SplitRow& row : parsed_split) {
                 if (ints != nullptr) {
                     ints->codes.push_back(row.code_int);

@@ -3961,12 +3961,12 @@ bool magic_lane_rows(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int6
 // call before, of which `used` are given out. The states are those of the blocks after it, as many as the call
 // starts. Returns (det, obs, rest), with `rest` the rows of the last block when the call ends in it, else None. The
 // arrays can have rows past the last shot, and None is in the place of an array without columns.
-template <typename T>
-nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb::object rest, int64_t used, int64_t nd,
-                     const std::string& isa, int64_t threads) {
+template <typename T, typename Draw>
+nb::object whole_call(int64_t width, const sdim_walk::U64_2& states, int64_t shots, nb::object rest, int64_t used, int64_t nd,
+                      const Draw& draw) {
     using Rows2 = nb::ndarray<T, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
     if (!g_tables_set.load()) throw nb::value_error("magic_lane_call: call dem_walk_tables first");
-    const int64_t no = plan.width - nd;
+    const int64_t no = width - nd;
     if (shots < 1 || nd < 1 || no < 0 || states.shape(1) != 4 || used < 0 || used > kKeptChunk)
         throw nb::value_error("magic_lane_call: wrong sizes");
     const size_t ds = static_cast<size_t>(nd) * sizeof(T), os = static_cast<size_t>(no) * sizeof(T);
@@ -4002,14 +4002,7 @@ nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb:
         to_d = buffer.get();
         to_o = to_d + rows_drawn * ds;
     }
-    if (n) {
-        const uint64_t* const st = states.data();
-        const int level = walk_level(isa);
-        const RowsOut out{to_d, to_o, static_cast<int>(nd), plan.width, static_cast<int>(sizeof(T)), static_cast<int64_t>(ds),
-                          static_cast<int64_t>(os), nullptr};
-        nb::gil_scoped_release release;
-        lane_blocks(plan, st, n, out, level, threads);
-    }
+    if (n && !draw(n, to_d, to_o, ds, os)) return nb::none();
     if (!left) return nb::make_tuple(det, obs, nb::none());
     if (buffered) {
         std::memcpy(d + static_cast<size_t>(done) * ds, to_d, static_cast<size_t>(shots - done) * ds);
@@ -4020,6 +4013,20 @@ nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb:
         sdim_native::numpy_copy<T>(to_d + last * ds, static_cast<size_t>(kKeptChunk), static_cast<size_t>(nd)),
         no ? sdim_native::numpy_copy<T>(to_o + last * os, static_cast<size_t>(kKeptChunk), static_cast<size_t>(no)) : nb::none());
     return nb::make_tuple(det, obs, more);
+}
+
+template <typename T>
+nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb::object rest, int64_t used, int64_t nd,
+                     const std::string& isa, int64_t threads) {
+    const auto given = sdim_walk::span_of<const uint64_t, 2>(states);
+    return whole_call<T>(plan.width, given, shots, rest, used, nd, [&](int64_t n, uint8_t* det, uint8_t* obs, size_t ds, size_t os) {
+        const int level = walk_level(isa);
+        const RowsOut out{det, obs, static_cast<int>(nd), plan.width, static_cast<int>(sizeof(T)), static_cast<int64_t>(ds),
+                          static_cast<int64_t>(os), nullptr};
+        nb::gil_scoped_release release;
+        lane_blocks(plan, given.data(), n, out, level, threads);
+        return true;
+    });
 }
 
 nb::object magic_lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb::object rest, int64_t used, int64_t nd,
@@ -4089,6 +4096,36 @@ nb::object plan(const I64_2& info, const Pack& pack, const I64_2& tab_info, cons
 }
 
 bool tables_set() { return g_tables_set.load(); }
+
+nb::object magic_call(nb::handle dem, const sdim_magic::Axes* axes, int64_t dim, int64_t width, const I64_1& bin_ptr, const F64_1& bin_pmax,
+                      const F64_1& bin_log_keep, const I64_1& always_off, const Pack& pack, const U64_2& states,
+                      int64_t shots, nb::object rest, int64_t used, int64_t nd, int item, const std::string& isa) {
+    const Plan& plan = nb::cast<const Plan&>(dem);
+    if (item != 1 && item != 8) return nb::none();
+    if (axes != nullptr && (!plan.masked || dim != 2 || plan.d != 2 || plan.pack_bits != 32 || !plan.tab_info.empty() ||
+                            plan.has_zero_entry || width > 128 || plan.max_target >= width + axes->size))
+        return nb::none();
+    // The constants of sdim.magic._packed_arrays: 2**32 mod d, and -1 / d mod 2**32 for odd d.
+    uint32_t inverse = 1;
+    for (int k = 0; k < 5; ++k) inverse *= 2 - static_cast<uint32_t>(dim) * inverse;
+    const uint64_t thresh = (uint64_t{1} << 32) % static_cast<uint64_t>(dim), nprime = dim % 2 ? uint32_t{0} - inverse : 0;
+    const auto draw = [&](int64_t n, uint8_t* det, uint8_t* obs, size_t ds, size_t os) {
+        const size_t shape = static_cast<size_t>(n * kKeptChunk);
+        std::memset(det, 0, shape * ds);
+        std::memset(obs, 0, shape * os);
+        const nb::dlpack::dtype type = item == 1 ? nb::dtype<uint8_t>() : nb::dtype<int64_t>();
+        const Rows d{det, {shape, static_cast<size_t>(nd)}, {nd, 1}, type};
+        const Rows o{obs, {shape, static_cast<size_t>(width - nd)}, {width - nd, 1}, type};
+        if (axes == nullptr)
+            return walk_of(plan, 0, n, d, o, kKeptChunk, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack, dim, thresh, nprime,
+                           I64_2{nullptr, {0, 5}}, {}, {}, {}, -1, isa);
+        MagicOut out{*axes, det, obs, static_cast<int>(nd), static_cast<int>(width), item, static_cast<int64_t>(ds), static_cast<int64_t>(os), {}};
+        return walk_of(plan, 0, n, d, o, kKeptChunk, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack, 2, 0, 0, {}, {}, {},
+                       {}, -1, isa, &out, false, 1);
+    };
+    if (item == 1) return whole_call<uint8_t>(width, states, shots, rest, used, nd, draw);
+    return whole_call<int64_t>(width, states, shots, rest, used, nd, draw);
+}
 
 std::shared_ptr<const void> wide_plan(nb::handle dem, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
                                       int64_t n_always, const WideAxes& axes, int64_t nd, int64_t n_real) {

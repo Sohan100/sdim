@@ -500,11 +500,15 @@ double bin_keep(double pmax, nb::handle cache, nb::handle log_keep) {
     return v;
 }
 
+}  // namespace
+
 std::vector<double> bins_keep(const double* pmax, size_t n_bins, nb::handle cache, nb::handle log_keep) {
     std::vector<double> keep(n_bins);
     for (size_t b = 0; b < n_bins; ++b) keep[b] = bin_keep(pmax[b], cache, log_keep);
     return keep;
 }
+
+namespace {
 
 // sdim.dem._sampler_arrays of a model that dem_sampler_plan packs, in one call: (cost, args), with
 // args (bin_ptr, bin_pmax, bin_log_keep, info, info.view(float64), always_off, pack, d, thresh,

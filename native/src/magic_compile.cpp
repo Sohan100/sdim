@@ -1,11 +1,14 @@
 // The stages of sdim.magic's compile in C++, for every prime q below 2^31.  Each returns the arrays of
 // its Python counterpart, or None for input it does not take, which then goes to the counterpart.
 #include "dem_parts.hpp"
+#include "dem_walk.hpp"
+#include "magic_walk.hpp"
 #include "numpy_out.hpp"
 #include "qubit_sweep.hpp"
 #include "stage_arrays.hpp"
 
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/unordered_map.h>
 #include <nanobind/stl/vector.h>
@@ -1362,12 +1365,71 @@ std::optional<GaugeRows> magic_gauge_rows(int64_t d, int64_t n_real, int64_t n_a
              std::move(from), std::move(qudit)}};
 }
 
+std::vector<int64_t> list_ints(const nb::object& list) {
+    I64 out(nb::len(list));
+    for (size_t i = 0; i < out.size(); ++i) out[i] = nb::cast<int64_t>(nb::handle(PyList_GET_ITEM(list.ptr(), static_cast<Py_ssize_t>(i))));
+    return out;
+}
+
+std::vector<double> list_doubles(const nb::object& list) {
+    std::vector<double> out(nb::len(list));
+    for (size_t i = 0; i < out.size(); ++i) out[i] = nb::cast<double>(nb::handle(PyList_GET_ITEM(list.ptr(), static_cast<Py_ssize_t>(i))));
+    return out;
+}
+
+// The rows of sdim.dem._noise_rows, a gate in each.
+struct Noise {
+    NoiseRowInts row;
+    I64 gate_id, ir_index;      // of each gate
+    nb::object lists;           // the rows themselves when a gate has class keys
+
+    nb::object python() const;
+};
+
+nb::object Noise::python() const {
+    if (lists.is_valid()) return lists;
+    static const char* const names[4] = {"d", "f", "p", "d2"};
+    const size_t n = row.codes.size();
+    nb::object channel[4], code[4], lists[10];
+    for (int c = 0; c < 4; ++c) {
+        channel[c] = nb::steal(PyUnicode_InternFromString(names[c]));
+        code[c] = nb::steal(PyLong_FromLong(c));
+        if (!channel[c].is_valid() || !code[c].is_valid()) throw nb::python_error();
+    }
+    for (nb::object& list : lists) {
+        list = nb::steal(PyList_New(static_cast<Py_ssize_t>(n)));
+        if (!list.is_valid()) throw nb::python_error();
+    }
+    const auto put = [&](int c, size_t r, PyObject* value) {
+        if (value == nullptr) throw nb::python_error();
+        PyList_SET_ITEM(lists[c].ptr(), static_cast<Py_ssize_t>(r), value);
+    };
+    for (size_t r = 0; r < n; ++r) {
+        const size_t gate = at(row.gate[r]), kind = at(row.codes[r]);
+        put(0, r, PyLong_FromLongLong(ir_index[gate]));
+        put(1, r, PyLong_FromLongLong(gate_id[gate]));
+        put(2, r, PyLong_FromLongLong(row.q0[r]));
+        put(3, r, PyLong_FromLongLong(row.q1[r]));
+        put(4, r, channel[kind].inc_ref().ptr());
+        put(5, r, code[kind].inc_ref().ptr());
+        put(6, r, PyFloat_FromDouble(row.prob[r]));
+        put(7, r, PyFloat_FromDouble(row.pi[r]));
+        put(8, r, nb::none().release().ptr());
+        put(9, r, PyLong_FromLongLong(row.gate[r]));
+    }
+    nb::object made = nb::steal(PyTuple_New(10));
+    if (!made.is_valid()) throw nb::python_error();
+    for (int c = 0; c < 10; ++c) PyTuple_SET_ITEM(made.ptr(), c, lists[c].release().ptr());
+    return made;
+}
+
 // A circuit as read_store gives it.
 struct Store {
     I64 gid, qa, qb, mul_a, mul_inv, instruction, t_op, t_sign, t_qudit, t_parent;
     I64 noise;                      // rows of three
     I64 record, target, coef;
-    nb::object sources, rows;       // the names of the T gates, and the rows of sdim.dem._noise_rows
+    nb::object sources;             // the names of the T gates
+    Noise rows;
     int64_t n_det, n_obs;
     nb::object det_labels, obs_labels;
 };
@@ -1421,9 +1483,27 @@ std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle 
         noise[3 * k] = split.noise_at[k];       // the ops before it follow below
         noise[3 * k + 2] = split.ir_index[k];
     }
-    nb::object rows = noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
-                                      span(split.ir_index), n1_id, n_qudits, den1, den2, den4, nullptr, class_rows.ptr());
-    if (rows.is_none()) return {};
+    Noise rows;
+    const auto noise_rows = [&](NoiseRowInts* numbers) {
+        return noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
+                               span(split.ir_index), n1_id, n_qudits, den1, den2, den4, numbers, class_rows.ptr());
+    };
+    rows.row.only = true;
+    const bool plain = !noise_rows(&rows.row).is_none();
+    if (rows.row.classes) {
+        rows.lists = noise_rows(nullptr);
+        if (rows.lists.is_none()) return {};
+        rows.row.q0 = list_ints(rows.lists[2]);
+        rows.row.q1 = list_ints(rows.lists[3]);
+        rows.row.codes = list_ints(rows.lists[5]);
+        rows.row.prob = list_doubles(rows.lists[6]);
+        rows.row.pi = list_doubles(rows.lists[7]);
+        rows.row.gate = list_ints(rows.lists[9]);
+    } else if (!plain) {
+        return {};
+    }
+    rows.gate_id = std::move(noise_gid);
+    rows.ir_index = std::move(split.ir_index);
     StoreIr ir;
     StoreTerms terms;
     if (!store_ir_core(span(ends), span(ids), span(kinds), params.ptr(), span(qudits), span(targets), n_qudits, dimension,
@@ -1553,13 +1633,12 @@ std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle 
                  terms.n_det, terms.n_obs, std::move(terms.det_labels), std::move(terms.obs_labels)};
 }
 
-nb::object python_store(Store&& s) {
-    const size_t n_noise = s.noise.size() / 3;
+// The arrays of a store in the order of sdim.magic._written.
+nb::object python_store(const Store& s, const Lent& lent) {
     return python_tuple(std::tuple(
-        std::move(s.gid), std::move(s.qa), std::move(s.qb), std::move(s.mul_a), std::move(s.mul_inv), std::move(s.instruction),
-        std::move(s.t_op), std::move(s.t_sign), std::move(s.sources), std::move(s.t_qudit), std::move(s.t_parent),
-        numpy_array<int64_t>(std::move(s.noise), n_noise, 3), std::move(s.rows), s.n_det, s.n_obs, std::move(s.det_labels),
-        std::move(s.obs_labels), std::move(s.record), std::move(s.target), std::move(s.coef)));
+        lent(s.gid), lent(s.qa), lent(s.qb), lent(s.mul_a), lent(s.mul_inv), lent(s.instruction), lent(s.t_op), lent(s.t_sign),
+        s.sources, lent(s.t_qudit), lent(s.t_parent), lent(s.noise, s.noise.size() / 3, 3), s.rows.python(), s.n_det, s.n_obs,
+        s.det_labels, s.obs_labels, lent(s.record), lent(s.target), lent(s.coef)));
 }
 
 nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
@@ -1567,7 +1646,9 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
                        nb::handle expand, nb::tuple names) {
     std::optional<Store> made = read_store(blocks, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows,
                                            expand, names);
-    return made ? python_store(std::move(*made)) : nb::none();
+    if (!made) return nb::none();
+    const auto kept = std::make_shared<const Store>(std::move(*made));
+    return python_store(*kept, Lent(kept));
 }
 
 void append(std::string& out, int64_t x) {
@@ -1775,18 +1856,6 @@ nb::object magic_text(int64_t n_det, int64_t n_real, In sign, In phase, In paren
     return made;
 }
 
-std::vector<int64_t> list_ints(const nb::object& list) {
-    I64 out(nb::len(list));
-    for (size_t i = 0; i < out.size(); ++i) out[i] = nb::cast<int64_t>(nb::handle(PyList_GET_ITEM(list.ptr(), static_cast<Py_ssize_t>(i))));
-    return out;
-}
-
-std::vector<double> list_doubles(const nb::object& list) {
-    std::vector<double> out(nb::len(list));
-    for (size_t i = 0; i < out.size(); ++i) out[i] = nb::cast<double>(nb::handle(PyList_GET_ITEM(list.ptr(), static_cast<Py_ssize_t>(i))));
-    return out;
-}
-
 // One backward sweep in the order of _Sweep.run and _magic_qubit.run_sweep, or nothing.
 Made<I64, I64, I64, I64, I64> run_sweep(int64_t d, const Store& store, const In& rec_of_op, const In& rptr, const In& rtgt,
                                         const In& rcoef, const I64& probe_op, const I64& probe_qudit, const I64& probe_kind,
@@ -1807,19 +1876,73 @@ Made<I64, I64, I64, I64, I64> run_sweep(int64_t d, const Store& store, const In&
                  probe_qudit, probe_kind, dedupe, n_qudits, n_targets, stop_probes, stop_target, 1);
 }
 
-// sdim.magic.model of a circuit held as an _OperationStore, by the stages above.  The first arguments are those
-// of magic_store, and probe_count, probe_qudit and probe_kind are the tables of sdim.dem._noise_probes, the last
-// two flat.  Returns None where magic_store does, and otherwise (its arrays, whether two T gates do not commute,
-// the rest).  The rest is None where the Python code has to go on from the arrays of the store, or to raise.
-nb::object magic_compile(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+// What sdim.magic._sampler_arrays makes of a model without tables: the rows of magic_chain_rows, the rows that are
+// generators, the parts of the work per shot (always, binned and on the axes) and the layout of sdim.dem._sample_plan.
+struct Layout {
+    std::tuple<I64, I64, I64, Flag8> rows;
+    I64 gens;
+    int64_t always_work = 0;
+    double binned = 0, turns = 0;
+    std::vector<int32_t> pack;
+    I64 info, always_off, bin_ptr;
+    std::vector<double> bin_pmax;
+    I64 order;
+};
+
+using Records = std::tuple<I64, I64, I64, I64, I64, I64, I64>;
+
+// The model of a circuit as the stages above make it.  A MagicSampler draws from it, and its arrays are made for Python
+// when somebody reads them.
+struct Compiled {
+    int64_t d = 0;
+    Store store;
+    bool clash = false;         // two T gates do not commute as written
+    // The rest, or nothing where the Python code has to go on from the store, or to raise.
+    struct Rest {
+        Records records;
+        GaugeRows gauge;
+        Chains chains;
+        Model model;
+        std::tuple<I64, I64, I64, I64, I64, I64> faults;        // gate, qudit and kind of the rows, then of the noise gates
+        I64 pairs;                                              // their qudits, in rows of two
+        int64_t n_shifts;
+        std::tuple<I64, I64, I64, I64, I64, I64> axes;          // the rows img, the phases and the reference
+    };
+    std::optional<Rest> rest;
+
+    // For a sampler, made by `prepare`: the layout, log(1 - p) of its bins and the work per shot.
+    std::optional<Layout> layout;
+    std::vector<double> keep;
+    double cost = 0;
+    // For its first calls, made by the first one.
+    nb::object walk;
+    std::unique_ptr<sdim_magic::Axes> chain;
+
+    int64_t n_real() const { return store.n_det + store.n_obs; }
+    size_t n_mech() const { return std::get<0>(rest->model).size(); }
+    bool prepare(nb::handle cache, nb::handle log_keep);
+    nb::object call(nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> states, int64_t shots, nb::object rest,
+                    int64_t used, int item, const std::string& isa);
+};
+
+// sdim.magic.model of a circuit held as an _OperationStore.  The first arguments are those of magic_store, and
+// probe_count, probe_qudit and probe_kind are the tables of sdim.dem._noise_probes, the last two flat.  Nothing
+// where magic_store gives None.
+std::shared_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                          Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
                          nb::handle expand, nb::tuple names, In probe_count, In probe_qudit, In probe_kind,
                          std::array<int64_t, 3> kinds, bool compress, bool merge) {
     std::optional<Store> read = read_store(blocks, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4,
                                            class_rows, expand, names);
-    if (!read) return nb::none();
-    Store& store = *read;
-    const auto leave = [&](bool clash) { return nb::make_tuple(python_store(std::move(store)), clash, nb::none()); };
+    if (!read) return nullptr;
+    auto made = std::make_shared<Compiled>();
+    made->d = d;
+    made->store = std::move(*read);
+    const Store& store = made->store;
+    const auto leave = [&](bool clash) {
+        made->clash = clash;
+        return made;
+    };
     const In gid = store.gid, qa = store.qa, t_op = store.t_op, t_sign = store.t_sign, t_parent = store.t_parent;
     const int64_t n_real = store.n_det + store.n_obs;
     const size_t n_ops = gid.shape(0), n_axes = t_op.shape(0);
@@ -1830,9 +1953,8 @@ nb::object magic_compile(nb::handle blocks, int64_t n_qudits, nb::handle dimensi
     const In rec_of_op = std::get<0>(*records);
 
     // sdim.dem._noise_probes and sdim.magic._read_noise.
-    const nb::tuple rows = nb::borrow<nb::tuple>(store.rows);
-    I64 code = list_ints(rows[5]), q0 = list_ints(rows[2]), q1 = list_ints(rows[3]);
-    const I64 gate_row = list_ints(rows[9]);
+    const NoiseRowInts& rows = store.rows.row;
+    const I64 &code = rows.codes, &q0 = rows.q0, &q1 = rows.q1, &gate_row = rows.gate;
     const size_t n_gates = code.size(), n_kinds = probe_count.shape(0), wide = n_kinds ? probe_kind.shape(0) / n_kinds : 0;
     if (probe_qudit.shape(0) != probe_kind.shape(0)) return leave(false);
     const I64& noise = store.noise;
@@ -1945,8 +2067,7 @@ nb::object magic_compile(nb::handle blocks, int64_t n_qudits, nb::handle dimensi
         live[k] = row_ptr[k + 1] > row_ptr[k] && !(*shifted)[k];
     }
     const I64 table(n_gates, -1);
-    const std::vector<double> prob = list_doubles(rows[6]), pi = list_doubles(rows[7]);
-    std::optional<Model> model = magic_model(d, n_real, probe_start, row_ptr, row_tgt, row_val, live, *shifted, prob, pi, table,
+    std::optional<Model> model = magic_model(d, n_real, probe_start, row_ptr, row_tgt, row_val, live, *shifted, rows.prob, rows.pi, table,
                                              unread, merge, from, INT64_MAX);
     if (!model) return leave(false);
     const I64& row_probe = std::get<10>(*model);
@@ -1955,20 +2076,34 @@ nb::object magic_compile(nb::handle blocks, int64_t n_qudits, nb::handle dimensi
         for (size_t r = 0; r < out.size(); ++r) out[r] = a[at(row_probe[r])];
         return out;
     };
-    nb::object faults = python_tuple(std::tuple(taken(probe_gate), taken(noise_qudit), taken(noise_kind), std::move(from),
-                                                list_ints(rows[0]), std::move(code),
-                                                numpy_array<int64_t>(std::move(pairs), n_gates, 2), n_shifts));
-    nb::object axis_rows = python_tuple(std::tuple(std::move(img_ptr), std::move(img_tgt), std::move(img_val), std::move(*b),
-                                                   std::move(value), std::move(std::get<1>(*test))));
-    return nb::make_tuple(python_store(std::move(store)), false,
-                          nb::make_tuple(python_value(std::move(records)), python_value(std::move(gauge)),
-                                         python_value(std::move(chains)), python_value(std::move(model)), faults, axis_rows));
+    I64 ir_index(n_gates);
+    for (size_t i = 0; i < n_gates; ++i) ir_index[i] = store.rows.ir_index[at(gate_row[i])];
+    std::tuple faults(taken(probe_gate), taken(noise_qudit), taken(noise_kind), std::move(from), std::move(ir_index), I64(code));
+    made->rest.emplace(Compiled::Rest{
+        std::move(*records), std::move(*gauge), std::move(*chains), std::move(*model), std::move(faults), std::move(pairs), n_shifts,
+        {std::move(img_ptr), std::move(img_tgt), std::move(img_val), std::move(*b), std::move(value),
+         std::move(std::get<1>(*test))}});
+    return made;
 }
 
-// The arrays of sdim.magic._sampler_arrays for a model without tables: the rows of magic_chain_rows, the rows
-// that are generators, the parts of the work per shot (always, binned and on the axes), and the layout of
-// sdim.dem._sample_plan as (pack, info, always_off, bin_ptr, bin_pmax, order).  Rows go to 32-bit blocks.
-nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In generator_ptr, In table_index, const Csr& f,
+// The arrays of a compiled circuit for sdim.magic._native_model: (those of the store, whether two T gates do not
+// commute, the rest or None).
+nb::object python_compiled(const std::shared_ptr<Compiled>& made) {
+    const Lent lent(made);
+    nb::object rest = nb::none();
+    if (made->rest) {
+        const Compiled::Rest& r = *made->rest;
+        const auto& [gate, qudit, kind, from, ir_index, code] = r.faults;
+        rest = nb::make_tuple(lent(r.records), lent(r.gauge), lent(r.chains), lent(r.model),
+                              python_tuple(std::tuple(lent(gate), lent(qudit), lent(kind), lent(from), lent(ir_index), lent(code),
+                                                      lent(r.pairs, r.pairs.size() / 2, 2), r.n_shifts)),
+                              lent(r.axes));
+    }
+    return nb::make_tuple(python_store(made->store, lent), made->clash, rest);
+}
+
+// The layout of a model without tables, or nothing where the Python code has to make it.  Rows go to 32-bit blocks.
+std::optional<Layout> sampler_layout(int64_t d, int64_t n_real, Floats probability, In generator_ptr, In table_index, const Csr& f,
                          const Csr& tau, In position, In ch_end, In useful_end, In live_prefix, In run_of, In img_ptr,
                          In kap_ptr) {
     const size_t n_mech = probability.shape(0), n_pos = position.shape(0);
@@ -1976,14 +2111,14 @@ nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In gener
     if (generator_ptr.shape(0) != n_mech + 1 || n_runs < 0 || kap_ptr.shape(0) != img_ptr.shape(0) ||
         run_of.shape(0) != n_pos || !within(run_of, 0, n_runs) || n_real < 0 ||
         n_real + static_cast<int64_t>(n_pos) > INT32_MAX || !within(f[1], 0, n_real))
-        return nb::none();
+        return {};
     for (size_t m = 0; m < n_mech; ++m)
-        if (probability(m) != probability(m) || table_index(m) >= 0) return nb::none();
+        if (probability(m) != probability(m) || table_index(m) >= 0) return {};
     auto rows = magic_chain_rows(d, n_real, f[0], f[1], f[2], tau[0], tau[1], tau[2], position, ch_end, useful_end, live_prefix);
-    if (!rows) return nb::none();
+    if (!rows) return {};
     auto parts = magic_generators(generator_ptr, table_index, f[0], std::get<3>(*rows), std::get<0>(*rows), std::get<1>(*rows),
                                   std::get<2>(*rows));
-    if (!parts) return nb::none();
+    if (!parts) return {};
     const In n_gens = std::get<1>(*parts), sizes = std::get<2>(*parts), tgt = std::get<3>(*parts), val = std::get<4>(*parts),
              owner = std::get<5>(*parts);
     const size_t n_gen = sizes.shape(0), n_ent = tgt.shape(0);
@@ -2051,10 +2186,68 @@ nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In gener
         turns[e] = std::min(probability(at(owner(e))), 1.0) *
                    static_cast<double>(1 + img_ptr(run + 1) - img_ptr(run) + kap_ptr(run + 1) - kap_ptr(run));
     }
-    return nb::make_tuple(python_value(std::move(rows)), python_value(std::move(std::get<0>(*parts))), always_work, numpy_sum(terms), numpy_sum(turns),
-                          nb::make_tuple(numpy_array(std::move(pack)), numpy_array<int64_t>(std::move(info), n_live, 2),
-                                         numpy_array(std::move(always_off)), numpy_array(std::move(bin_ptr)),
-                                         numpy_array(std::move(bin_pmax)), numpy_array(std::move(order))));
+    return Layout{std::move(*rows), std::move(std::get<0>(*parts)), always_work, numpy_sum(terms), numpy_sum(turns),
+                  std::move(pack), std::move(info), std::move(always_off), std::move(bin_ptr), std::move(bin_pmax),
+                  std::move(order)};
+}
+
+nb::object python_layout(const Layout& a, const Lent& lent) {
+    return nb::make_tuple(lent(a.rows), lent(a.gens), a.always_work, a.binned, a.turns,
+                          nb::make_tuple(lent(a.pack), lent(a.info, a.info.size() / 2, 2), lent(a.always_off), lent(a.bin_ptr),
+                                         lent(a.bin_pmax), lent(a.order)));
+}
+
+nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In generator_ptr, In table_index, const Csr& f,
+                         const Csr& tau, In position, In ch_end, In useful_end, In live_prefix, In run_of, In img_ptr,
+                         In kap_ptr) {
+    auto made = sampler_layout(d, n_real, probability, generator_ptr, table_index, f, tau, position, ch_end, useful_end, live_prefix,
+                               run_of, img_ptr, kap_ptr);
+    if (!made) return nb::none();
+    const auto kept = std::make_shared<const Layout>(std::move(*made));
+    return python_layout(*kept, Lent(kept));
+}
+
+bool Compiled::prepare(nb::handle cache, nb::handle log_keep) {
+    if (!rest || layout) return layout.has_value();
+    const auto& [probability, generator_ptr, table_index, shift, f_ptr, f_target, f_value, tau_ptr, tau_axis, tau_value, row_probe,
+                 source_ptr, source_gate] = rest->model;
+    const Chains& ch = rest->chains;
+    std::optional<Layout> made = sampler_layout(d, n_real(), probability, generator_ptr, table_index, {f_ptr, f_target, f_value},
+                                                {tau_ptr, tau_axis, tau_value}, ch[1], ch[3], ch[19], ch[18], ch[4], ch[12], ch[15]);
+    if (!made) return false;
+    keep = bins_keep(made->bin_pmax.data(), made->bin_pmax.size(), cache, log_keep);
+    cost = static_cast<double>(made->always_work) + made->binned + made->turns;
+    layout = std::move(made);
+    return true;
+}
+
+// The next rows of a sampler, see sdim_walk::magic_call, or None for a model that is not for magic_walk.
+nb::object Compiled::call(nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> states, int64_t shots,
+                          nb::object before, int64_t used, int item, const std::string& isa) {
+    if (!layout) return nb::none();
+    const Layout& a = *layout;
+    const auto view = [](const auto& x) {
+        using T = typename std::decay_t<decltype(x)>::value_type;
+        return sdim_walk::Span<const T, 1>{x.data(), {x.size()}};
+    };
+    const sdim_walk::I64_1 always = view(a.always_off), bin_ptr = view(a.bin_ptr);
+    const sdim_walk::Pack pack{a.pack.data(), {a.pack.size()}, nb::dtype<int32_t>()};
+    const I64& target = std::get<1>(a.rows);
+    const bool turns = std::any_of(target.begin(), target.end(), [this](int64_t t) { return t >= n_real(); });
+    if (turns && (d != 2 || n_real() > 128)) return nb::none();
+    if (!walk.is_valid()) {
+        const Chains& ch = rest->chains;
+        const In tables[17] = {In(), In(), In(), ch[3], ch[4], ch[5], ch[6], ch[7], ch[8], ch[9], ch[11], ch[12], ch[13], ch[14],
+                               ch[15], ch[16], ch[17]};
+        auto made = std::make_unique<sdim_magic::Axes>();
+        if (turns && !made->read(tables, static_cast<int64_t>(std::get<10>(rest->gauge).size()), static_cast<int>(n_real())))
+            return nb::none();
+        walk = sdim_walk::plan({a.info.data(), {a.info.size() / 2, 2}}, pack, {a.info.data(), {0, 5}}, always, bin_ptr, d);
+        if (turns) chain = std::move(made);
+    }
+    if (walk.is_none()) return nb::none();
+    return sdim_walk::magic_call(walk, chain.get(), d, n_real(), bin_ptr, view(a.bin_pmax), view(keep), always, pack,
+                                 sdim_walk::span_of<const uint64_t, 2>(states), shots, std::move(before), used, store.n_det, item, isa);
 }
 
 }  // namespace
@@ -2067,7 +2260,20 @@ void bind_magic_compile(nb::module_& m) {
           "stop_probes"_a = 0, "stop_target"_a = 0, "class_limit"_a = 1,
           "The arrays of sdim.magic._magic_kernel, or None for arguments it does not take.");
     m.def("magic_store", &magic_store);
-    m.def("magic_compile", &magic_compile);
+    nb::class_<Compiled>(m, "MagicCompiled")
+        .def("arrays", &python_compiled)
+        .def("prepare", &Compiled::prepare)
+        .def("layout", [](const std::shared_ptr<Compiled>& c) { return python_layout(*c->layout, Lent(c)); })
+        .def("call", &Compiled::call, "states"_a.noconvert(), "shots"_a, "rest"_a.none(), "used"_a, "item"_a, "isa"_a)
+        .def("sizes", [](const Compiled& c) {
+            // (detectors, observables, mechanisms, work per shot, bins, whether a row reaches a chain)
+            const Layout& a = *c.layout;
+            const I64& tgt = std::get<1>(a.rows);
+            return nb::make_tuple(c.store.n_det, c.store.n_obs, c.n_mech(), c.cost, a.bin_pmax.size(),
+                                  std::any_of(tgt.begin(), tgt.end(), [&](int64_t t) { return t >= c.n_real(); }));
+        })
+        .def_prop_ro("complete", [](const Compiled& c) { return c.rest.has_value(); });
+    m.def("magic_compile", &compile_circuit);
     m.def("magic_sampler", &magic_sampler);
     m.def("magic_check_model", &magic_check_model);
     m.def("magic_sources", &magic_sources);

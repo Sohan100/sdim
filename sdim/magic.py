@@ -225,7 +225,7 @@ from .circuit import Circuit, CircuitInstruction, operations_of
 from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _PROBE_COUNT, _PROBE_KIND_FLAT,
                   _PROBE_QUDIT_FLAT, _RESET, _SAMPLE_CHUNK,
                   _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
-                  _BlockStream, _cached_log_keep, _canonical_line, _class_rows, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
+                  _BlockStream, _LOG_KEEP_CACHE, _cached_log_keep, _log_keep, _canonical_line, _class_rows, _detector_coefficients, _draw_blocks, _forced_shot, _frame_qudits,
                   _gc_paused, _hypothesis_terms, _is_prime, _line_groups, _line_hashes, _merge_pair, _mod_inverse,
                   _noise_probes, _noise_rows, _noise_source, _padded_labels, _pairwise_sum, _plain_int, _plain_noise_gate,
                   _postselect_indices, _postselected, _read_probability, _sample_dtype, _sample_plan, _sample_threads, _scale_lines,
@@ -233,7 +233,7 @@ from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES
 from ._magic_feedback import read as _feedback_ops
 from ._magic_feedback import splice as _splice_feedback
 from ._magic_feedback import insert_ops as _insert_ops
-from .dem import _fired_rows, _join_fired, _native_magic_walk, _native_walk_plan, _no_fired
+from .dem import _fired_rows, _join_fired, _native_magic_walk, _native_walk, _native_walk_plan, _no_fired
 from ._sampling import _bit_packed_rows
 from .program import Program
 
@@ -3658,39 +3658,78 @@ def _model_of(analysis: MagicAnalysis, merge: bool, arrays: tuple, tables: list,
         noise_code=code, noise_qudits=qudits, num_gauge_shifts=num_gauge_shifts)
 
 
-def _native_model(circuit: Circuit, compress: bool, merge: bool) -> tuple:
+class _CompiledCircuit:
     """
-    `model` of a circuit from one call of the C++ extension.
+    A circuit that the C++ extension has compiled in one call. Its arrays are made for Python when somebody reads them.
 
-    Returns:
-        tuple: (model, written, clash). The model is None where the Python code has to go on or to raise. `written`
-            is then the `_Sweep._parse` of the circuit, or None, and `clash` says that two of its T gates do not
-            commute as written, so that `_analyze` can start with `merge=True`.
+    `held` is the MagicCompiled of native/src/magic_compile.cpp. A `MagicSampler` made from it draws its first
+    rows without any array of the model.
     """
+
+    __slots__ = ("held", "dimension", "num_qudits", "compress", "merge", "sizes", "_found")
+
+    def __init__(self, held, dimension: int, num_qudits: int, compress: bool, merge: bool):
+        self.held, self.dimension, self.num_qudits, self.compress, self.merge = held, dimension, num_qudits, compress, merge
+        self.sizes = self._found = None
+
+    def prepare(self) -> bool:
+        """Lays the model out for a sampler and sets `sizes`. False where `_sampler_arrays` has to do it."""
+        if not self.held.complete or not self.held.prepare(_LOG_KEEP_CACHE, _log_keep):
+            return False
+        self.sizes = self.held.sizes()
+        return True
+
+    def parts(self) -> tuple:
+        """
+        What the compile found.
+
+        Returns:
+            tuple: (model, written, clash). The model is None where the Python code has to go on or to raise.
+                `written` is the `_Sweep._parse` of the circuit, and `clash` says that two of its T gates do not
+                commute as written, so that `_analyze` can start with `merge=True`.
+        """
+        if self._found is None:
+            self._found = self._read()
+        return self._found
+
+    def _read(self) -> tuple:
+        store, clash, made = self.held.arrays()
+        written = _written(store, self.dimension, self.num_qudits)
+        if made is None:
+            return None, written, clash
+        records, gauge, chains, arrays, faults, axes = made
+        sweep = _Sweep(None, written=written, records=records)
+        img_ptr, img_tgt, img_val, b, target_phase, reference = axes
+        _, _, _, num_events, *zeta_kappa, gauge_kind, gauge_instruction, gauge_qudit = gauge
+        analysis = _analysis_of(sweep, b, (img_ptr, img_tgt, img_val), zeta_kappa, target_phase, reference,
+                                (gauge_kind, gauge_instruction, gauge_qudit), num_events, self.compress,
+                                sweep.axis_parent, _Chains(*chains))
+        return _model_of(analysis, self.merge, arrays, [], faults), written, False
+
+    def arrays(self) -> "_SamplerArrays":
+        """The `_SamplerArrays` of the model, after `prepare`."""
+        return _layout_arrays(self.held.layout(), self.parts()[0]._axes)
+
+
+def _native_compile(circuit: Circuit, compress: bool, merge: bool) -> _CompiledCircuit | None:
+    """The circuit compiled by one call of the C++ extension, or None where the Python code has to compile it or to raise."""
     if not isinstance(circuit, Circuit):
-        return None, None, False
+        return None
     d, n_qudits = getattr(circuit, "dimension", None), getattr(circuit, "num_qudits", None)
     if type(d) is not int:
-        return None, None, False
+        return None
     _check_dimension(d)
     args = _store_arguments(circuit, d, n_qudits)
-    found = None if args is None else _native_stage(
+    held = None if args is None else _native_stage(
         "magic_compile", *args, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT,
         (GAUGE_START, GAUGE_RESET, GAUGE_RECORD), bool(compress), bool(merge))
-    if found is None:
-        return None, None, False
-    store, clash, made = found
-    written = _written(store, d, n_qudits)
-    if made is None:
-        return None, written, clash
-    records, gauge, chains, arrays, faults, axes = made
-    sweep = _Sweep(circuit, written=written, records=records)
-    img_ptr, img_tgt, img_val, b, target_phase, reference = axes
-    _, _, _, num_events, *zeta_kappa, gauge_kind, gauge_instruction, gauge_qudit = gauge
-    analysis = _analysis_of(sweep, b, (img_ptr, img_tgt, img_val), zeta_kappa, target_phase, reference,
-                            (gauge_kind, gauge_instruction, gauge_qudit), num_events, compress, sweep.axis_parent,
-                            _Chains(*chains))
-    return _model_of(analysis, merge, arrays, [], faults), written, False
+    return None if held is None else _CompiledCircuit(held, d, n_qudits, bool(compress), bool(merge))
+
+
+def _native_model(circuit: Circuit, compress: bool, merge: bool) -> tuple:
+    """`_CompiledCircuit.parts` of a circuit, or (None, None, False) where the Python code has to compile it."""
+    compiled = _native_compile(circuit, compress, merge)
+    return (None, None, False) if compiled is None else compiled.parts()
 
 
 def model(circuit: Circuit, *, merge: bool = True, compress: bool = True, drop_gates: bool = False) -> MagicModel:
@@ -3736,8 +3775,13 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True, drop_g
         IndexError: If a gate acts on a qudit outside the circuit.
         TypeError: If `circuit` is not a `Circuit`.
     """
+    return _model(circuit, merge, compress, drop_gates, None if drop_gates else _native_compile(circuit, compress, merge))
+
+
+def _model(circuit: Circuit, merge: bool, compress: bool, drop_gates: bool, compiled: _CompiledCircuit | None) -> MagicModel:
+    """`model` of a circuit that `_native_compile` has tried."""
     with _gc_paused():
-        made, written, clash = (None, None, False) if drop_gates else _native_model(circuit, compress, merge)
+        made, written, clash = (None, None, False) if compiled is None else compiled.parts()
         if made is not None:
             return made
         analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written, drop=bool(drop_gates))
@@ -4761,12 +4805,7 @@ def _sampler_arrays(model, keep=None) -> _SamplerArrays:
                               (model.tau_ptr, model.tau_axis, model.tau_value), ch.position, ch.ch_end, ch.useful_end,
                               ch.live_prefix, ch.run_of, ch.img_ptr, ch.kap_ptr)
         if found is not None:
-            (row_ptr, row_tgt, row_val, _), gens, always, binned, turns, layout = found
-            pack, info, always_off, bin_ptr, bin_pmax, order = layout
-            bin_log_keep = np.array([_cached_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
-            return _packed_arrays(d, float(always) + binned + turns, (bin_ptr, bin_pmax, bin_log_keep, info, always_off),
-                                  pack, _NO_TABLES, (n_real, (d + 1) // 2) + _chain_arrays(an) + (an.num_gauge_columns,),
-                                  row_ptr, row_tgt, row_val, order, gens)
+            return _layout_arrays(found, an)
 
     row_ptr, row_tgt, row_val, rotates = _chain_rows(model)
     f_len = np.diff(model.f_ptr)
@@ -4822,6 +4861,16 @@ def _sampler_arrays(model, keep=None) -> _SamplerArrays:
     cost += _pairwise_sum(np.nan_to_num(prob[ent_mech]) * weight[ent_tgt])
     return _packed_arrays(d, cost, (bin_ptr, bin_pmax, bin_log_keep, info, always_off), pack, tab, axes, row_ptr, row_tgt,
                           row_val, order, gens)
+
+
+def _layout_arrays(layout: tuple, an) -> _SamplerArrays:
+    """The `_SamplerArrays` of a layout of the C++ extension, for the axes `an` of its model."""
+    (row_ptr, row_tgt, row_val, _), gens, always, binned, turns, (pack, info, always_off, bin_ptr, bin_pmax, order) = layout
+    d = int(an.dimension)
+    bin_log_keep = np.array([_cached_log_keep(p) for p in bin_pmax.tolist()], dtype=np.float64)
+    return _packed_arrays(d, float(always) + binned + turns, (bin_ptr, bin_pmax, bin_log_keep, info, always_off), pack,
+                          _NO_TABLES, (an.num_targets, (d + 1) // 2) + _chain_arrays(an) + (an.num_gauge_columns,), row_ptr,
+                          row_tgt, row_val, order, gens)
 
 
 def _packed_arrays(d: int, cost: float, bins: tuple, pack, tables: tuple, axes: tuple, row_ptr, row_tgt, row_val, order,
@@ -4969,19 +5018,35 @@ class MagicSampler:
 
     def __init__(self, model: MagicModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64):
-        if not isinstance(model, _FaultTable):
-            raise TypeError(f"MagicSampler takes a MagicModel or a MagicDetectorErrorModel, not "
-                            f"{type(model).__name__}; use sdim.magic.compile_sampler(circuit) for a circuit")
-        an = model._axes
-        self._dimension = int(an.dimension)
-        self._dtype = _sample_dtype(dtype, self._dimension)
-        self._num_detectors = an.num_detectors
-        self._num_observables = an.num_observables
-        self._arrays = _sampler_arrays(model, self._keep_rows(model))
+        # The `_CompiledCircuit` that draws the first small calls, with `_model` and `_arrays` made when somebody
+        # reads them (`__getattr__`).
+        self._compiled = compiled = model if type(model) is _CompiledCircuit and model.prepare() else None
+        if compiled is not None:
+            self._dimension = compiled.dimension
+            self._dtype = _sample_dtype(dtype, self._dimension)
+            (self._num_detectors, self._num_observables, self._num_mechanisms, cost, n_bins,
+             rotates) = compiled.sizes
+            cost += n_bins / _SAMPLE_CHUNK
+        else:
+            if type(model) is _CompiledCircuit:
+                model = model.parts()[0]
+            if not isinstance(model, _FaultTable):
+                raise TypeError(f"MagicSampler takes a MagicModel or a MagicDetectorErrorModel, not "
+                                f"{type(model).__name__}; use sdim.magic.compile_sampler(circuit) for a circuit")
+            an = model._axes
+            self._dimension = int(an.dimension)
+            self._dtype = _sample_dtype(dtype, self._dimension)
+            self._num_detectors = an.num_detectors
+            self._num_observables = an.num_observables
+            self._num_mechanisms = model.num_mechanisms
+            self._model = model
+            self._arrays = _sampler_arrays(model, self._keep_rows(model))
+            cost, n_bins = self._arrays.cost, len(self._arrays.bins[1])
+            rotates = bool((self._arrays.row_tgt >= self._arrays.axes[0]).any())
         # No row reaches a chain position: no fault rotates an axis with a non-empty row img, and the
         # blocks are those of the walk of sdim.dem, which `_draw` then runs (natively when it can), with
         # its plan kept here.
-        self._axis_free = not bool((self._arrays.row_tgt >= self._arrays.axes[0]).any())
+        self._axis_free = not rotates
         self._walk_plan = [None]
         # (mask, MagicKeptPlan or None) of the last post-selected call, and the plan of the calls without a mask:
         # None before the first try, False when there is none.
@@ -4992,11 +5057,17 @@ class MagicSampler:
         self._wide = None  # whether it has lanes, None until calls have paid for them
         self._wide_work = 0.0  # the fault candidates of the calls so far that lanes would have drawn
         self._free_shots = None  # that of masked draws from a large model without axes at q = 2, False when there is none
-        self._has_mechanisms = model.num_mechanisms > 0
-        self._generator_ptr = model.generator_ptr
-        seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
-        self._seed_sequence = _kept_seed(seed)
-        self._stream = _BlockStream(seed, ahead=64)
+        self._has_mechanisms = self._num_mechanisms > 0
+        self._first = compiled is not None and self._has_mechanisms      # whether `_first_call` may still draw
+        native = _backend._native() if type(seed) is int else None
+        key = None if native is None else native.seed_stream_key(seed)
+        if key is None:
+            seed = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+            self._seed_sequence = _kept_seed(seed)
+            self._stream = _BlockStream(seed, ahead=64)
+        else:
+            self._seed_sequence = seed      # the int itself, read by `seed`
+            self._stream = _BlockStream._keyed(key, ahead=64)
         self._next_block = 0
         # The last block drawn, while the calls have returned only its first rows: (det, obs, rows returned), with
         # None for the arrays where a call with a mask has not made them (`_make_rest`).
@@ -5004,16 +5075,26 @@ class MagicSampler:
         self._lane_item, self._lane_ns = 0, 0.0  # of `_lane_call`, set with the plan
         # What a plan saves in us per draw and per shot, what it would have saved so far, and the most shots of a call
         # that it draws.
-        few = self._axis_free and len(self._arrays.bins[1]) <= _LANE_BINS
-        self._lane_terms = _LANE_DRAW, 0.0 if few else _LANE_SHOT[0] + _LANE_SHOT[1] * self._arrays.cost
+        few = self._axis_free and n_bins <= _LANE_BINS
+        self._lane_terms = _LANE_DRAW, 0.0 if few else _LANE_SHOT[0] + _LANE_SHOT[1] * cost
         self._lane_saved = 0.0
         self._lane_most = _LANE_FREE_SHOTS if few else math.inf
         # (block, fired lists of the whole block) for the block of `_rest`, when a call with return_fired drew it.
         self._rest_fired = None
-        self._model = model
         self._fired_layout = None
         self._counters = {"shots": 0, "fired_shots": 0, "postselected": 0, "discarded": 0}
         self._lock = threading.RLock()  # `_or_go_back` takes it, also inside itself, and nothing below that does
+
+    def __getattr__(self, name):
+        # Only for what `__init__` has not set: the model and the arrays of a circuit that C++ holds.
+        if name == "_model":
+            value = self._compiled.parts()[0]
+        elif name == "_arrays":
+            value = self._compiled.arrays()
+        else:
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}", name=name, obj=self)
+        self.__dict__[name] = value
+        return value
 
     @staticmethod
     def _keep_rows(model):
@@ -5034,7 +5115,10 @@ class MagicSampler:
         a spawn key is returned itself, since its entropy alone does not give its stream. A list or an
         array, alone or in a SeedSequence, is returned as a copy with the values it had when the sampler was made.
         """
-        ss = _kept_seed(self._seed_sequence)
+        ss = self._seed_sequence
+        if type(ss) is int:
+            return ss
+        ss = _kept_seed(ss)
         return ss if ss.spawn_key else ss.entropy
 
     @property
@@ -5065,7 +5149,7 @@ class MagicSampler:
     @property
     def num_lines(self) -> int:
         """Number of mechanisms of the model, xtim's error lines."""
-        return int(self._model.num_mechanisms)
+        return int(self._num_mechanisms)
 
     @property
     def num_rotating(self) -> int:
@@ -5369,6 +5453,10 @@ class MagicSampler:
             rows = self._lane_call(shots, threads)
             if rows is not None:
                 return rows
+        if self._first and not fired and not packed and 0 < shots <= _TOGETHER_SHOTS:
+            rows = self._first_call(shots, threads)
+            if rows is not None:
+                return rows
         rest = self._rest
         if rest is not None and rest[0] is not None and 0 < shots <= _SAMPLE_CHUNK - rest[2] and not fired and not packed:
             # All rows are of the block drawn last.
@@ -5498,6 +5586,34 @@ class MagicSampler:
             return det, obs, _join_fired([p[0] for p in parts]), join_coins([p[1] for p in parts])
         return det, obs
 
+    def _first_call(self, shots: int, threads):
+        """
+        `_draw` of the rows of a call from the compiled circuit in C++, or None without it.
+
+        It draws the calls that `magic_walk` would, as long as nobody has read the arrays of the model.
+        """
+        item = {"|u1": 1, "<i8": 8}.get(self._dtype.str, 0)
+        compiled = self._compiled
+        blocks = -(-shots // _SAMPLE_CHUNK)
+        if (self._dimension != 2 and not self._axis_free or not self._num_detectors or not item
+                or (threads or _sample_threads(blocks, shots, compiled.sizes[3])) > 1
+                or self._lane_plan(shots) is not None or "_arrays" in self.__dict__ or _native_walk() is None):
+            self._first = False
+            return None
+        self._make_rest()
+        block, rest, used = self._next_block, None, 0
+        if self._rest is not None:
+            rest_det, rest_obs, used = self._rest
+            rest = rest_det, rest_obs
+        n = (shots + used - 1) // _SAMPLE_CHUNK if used else -(-shots // _SAMPLE_CHUNK)
+        found = compiled.held.call(self._stream.states(block, n), shots, rest, used, item, _backend.native_isa())
+        if found is None:
+            self._first = False
+            return None
+        if self._lanes is None:
+            self._lane_saved += self._lane_saves(shots)
+        return self._given(*found, shots, n, used)
+
     def _lane_call(self, shots: int, threads):
         """`_draw` of rows from the plan in one call of the extension, or None without it."""
         native = _backend._native()
@@ -5517,16 +5633,20 @@ class MagicSampler:
             team = team_size(n, ns, threads)
         det, obs, last = native.magic_lane_call(self._lanes, self._stream.states(block, n), shots, rest, used,
                                                 self._num_detectors, self._lane_item, _backend.native_isa(), team)
+        return self._given(det, obs, last, shots, n, used)
+
+    def _given(self, det, obs, last, shots: int, n: int, used: int) -> tuple:
+        """The rows of a call that C++ has drawn from the next `n` blocks, after `used` rows of the block before."""
         if obs is None:
             obs = np.empty((len(det), 0), dtype=self._dtype)
             if last is not None:
                 last = last[0], np.empty((_SAMPLE_CHUNK, 0), dtype=self._dtype)
         # The stream moves on only here, as in `_draw`.
-        self._next_block = block + n
+        self._next_block += n
         if last is not None:
             self._rest = (*last, (shots + used) % _SAMPLE_CHUNK)
         elif n == 0 and used + shots < _SAMPLE_CHUNK:
-            self._rest = rest_det, rest_obs, used + shots
+            self._rest = (*self._rest[:2], used + shots)
         else:
             self._rest = self._rest_fired = None
         return (det, obs) if len(det) == shots else (det[:shots], obs[:shots])
@@ -5570,7 +5690,7 @@ class MagicSampler:
 
     def _lane_costs(self) -> tuple:
         """The estimates (time to make the plan, saved per draw, saved per shot) in us, from counts of the model."""
-        entries = int((1 << np.minimum(np.diff(self._generator_ptr), 20)).sum())
+        entries = int((1 << np.minimum(np.diff(self._model.generator_ptr), 20)).sum())
         once, entry, turn = _LANE_BUILD
         return once + entries * (entry + turn * len(self._arrays.axes[3])), *self._lane_terms
 
@@ -5597,11 +5717,11 @@ class MagicSampler:
                 return None
             # A mechanism has two entries or more, so most first calls end without the count of the entries.
             saved = self._lane_saved + self._lane_saves(shots)
-            if saved < _LANE_BUILD[0] + 2 * _LANE_BUILD[1] * self._model.num_mechanisms or saved < self._lane_costs()[0]:
+            if saved < _LANE_BUILD[0] + 2 * _LANE_BUILD[1] * self._num_mechanisms or saved < self._lane_costs()[0]:
                 return None
             # `magic_walk` stays faster for a small model with one or two bins and more than one candidate per shot.
             bin_ptr, bin_pmax = self._arrays.bins[:2]
-            fits = (len(bin_pmax) > 2 or self._model.num_mechanisms > 64
+            fits = (len(bin_pmax) > 2 or self._num_mechanisms > 64
                     or float(np.dot(bin_pmax, np.diff(bin_ptr))) <= 1)
             plan = self._make_kept_plan(np.zeros(0, dtype=np.int64)) if fits else None
             self._lane_ns = 10.0 * self._draw_cost()
@@ -5785,12 +5905,12 @@ class MagicSampler:
     def _fault_rows(self, faults) -> tuple:
         """The rows and coefficients of fault pairs (mechanism, coefficients), as `MagicModel.fault` reads them."""
         rows, coefs = [], []
-        n_mech = len(self._generator_ptr) - 1
+        n_mech = len(self._model.generator_ptr) - 1
         for m, coefficients in faults:
             m = operator.index(m)
             if not 0 <= m < n_mech:
                 raise IndexError(f"mechanism {m} is out of range: the model has {n_mech} mechanisms")
-            a, b = int(self._generator_ptr[m]), int(self._generator_ptr[m + 1])
+            a, b = int(self._model.generator_ptr[m]), int(self._model.generator_ptr[m + 1])
             if len(coefficients) != b - a:
                 raise ValueError(f"mechanism {m} has {b - a} rows, but {len(coefficients)} coefficients were given")
             rows.extend(range(a, b))
@@ -5901,6 +6021,11 @@ def compile_sampler(source, seed: int | Sequence[int] | np.random.SeedSequence |
         raise TypeError(f"compile_sampler takes a Circuit or a MagicModel, or the MagicDetectorErrorModel of one, "
                         f"not {type(source).__name__}")
     _sample_dtype(dtype, source.dimension)
+    if not _state:
+        with _gc_paused():
+            compiled = _native_compile(source, True, merge)
+        return MagicSampler(compiled if compiled is not None and compiled.held.complete else
+                            _model(source, merge, True, False, compiled), seed, dtype)
     made = None
     if _state:
         # When two T gates do not commute even after every merge, `model` refuses the circuit for sure.

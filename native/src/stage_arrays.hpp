@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -66,6 +67,38 @@ template <typename T>
 nanobind::object python_value(std::optional<T>&& x) {
     return x ? python_value(std::move(*x)) : nanobind::none();
 }
+
+// The arrays of an object that C++ keeps, for Python: a copy of a small one, and a large one itself, which then
+// keeps the object.
+class Lent {
+public:
+    explicit Lent(std::shared_ptr<const void> all)
+        : owner_(new std::shared_ptr<const void>(std::move(all)),
+                 [](void* p) noexcept { delete static_cast<std::shared_ptr<const void>*>(p); }) {}
+
+    template <typename T>
+    nanobind::object operator()(const std::vector<T>& x, size_t rows, size_t cols = 0) const {
+        return numpy_wrap<T>(const_cast<T*>(x.data()), rows, cols, owner_);
+    }
+    template <typename T>
+    nanobind::object operator()(const std::vector<T>& x) const { return (*this)(x, x.size()); }
+    nanobind::object operator()(const Flag8& x) const {
+        return numpy_wrap<bool>(reinterpret_cast<bool*>(const_cast<uint8_t*>(x.data())), x.size(), 0, owner_);
+    }
+    nanobind::object operator()(int64_t x) const { return nanobind::int_(x); }
+    nanobind::object operator()(const nanobind::object& x) const { return x; }
+    template <typename... T>
+    nanobind::object operator()(const std::tuple<T...>& x) const {
+        return std::apply([this](const auto&... one) { return python_tuple(std::tuple((*this)(one)...)); }, x);
+    }
+    template <size_t N>
+    nanobind::object operator()(const std::array<std::vector<int64_t>, N>& x) const {
+        return std::apply([this](const auto&... one) { return python_tuple(std::tuple((*this)(one)...)); }, x);
+    }
+
+private:
+    nanobind::capsule owner_;
+};
 
 template <auto Stage>
 struct Bound;

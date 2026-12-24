@@ -778,7 +778,7 @@ def test_the_compile_in_one_call_gives_the_same_parts(d, native, monkeypatch):
     def counted(name, *args):
         result = stage(name, *args)
         if name == "magic_compile" and result is not None:
-            calls.append("clash" if result[1] else "left" if result[2] is None else "done")
+            calls.append("clash" if result.arrays()[1] else "left" if result.arrays()[2] is None else "done")
         return result
     monkeypatch.setattr(magic, "_native_stage", counted)
     done = 0
@@ -903,7 +903,7 @@ def test_arrays_out_of_range_are_left_to_python(native, monkeypatch):
         assert not native.magic_check_model(*good[:3], modulus, *good[4:])
     args = list(named["magic_compile"])
     at = next(i for i, a in enumerate(args) if a is magic._PROBE_COUNT)
-    assert native.magic_compile(*args)[2] is not None
+    assert native.magic_compile(*args).complete
     for count in (-1, 5, 1000):
         args[at] = np.full_like(magic._PROBE_COUNT, count)
-        assert native.magic_compile(*args)[2] is None
+        assert not native.magic_compile(*args).complete
