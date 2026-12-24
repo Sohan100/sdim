@@ -201,10 +201,12 @@ _FIXED = (int, float, str, type(None), np.generic)
 
 def _can_change(params: dict) -> bool:
     """Whether a parameter could be changed in place, as a table or an array with one number can."""
-    # A Fraction is fixed too. Where `fractions` is not loaded, nobody has made one.
-    fraction = getattr(sys.modules.get("fractions"), "Fraction", None)
-    fixed = _FIXED if fraction is None else (*_FIXED, fraction)
-    return not all(isinstance(value, fixed) for value in params.values())
+    for value in params.values():           # one call for each noise gate: no generator, and nothing made
+        if not isinstance(value, _FIXED):
+            # A Fraction is fixed too. Where `fractions` is not loaded, nobody has made one.
+            if not isinstance(value, getattr(sys.modules.get("fractions"), "Fraction", ())):
+                return True
+    return False
 
 
 class _Kinds:
