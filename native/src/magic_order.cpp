@@ -34,11 +34,15 @@ using std::vector;
 
 // The parity of a word. std::popcount is a call where the compiler may not take the instruction for granted.
 inline uint32_t parity(uint64_t x) {
+#if defined(__GNUC__)
+    return static_cast<uint32_t>(__builtin_parityll(x));
+#else
     x ^= x >> 32;
     x ^= x >> 16;
     x ^= x >> 8;
     x ^= x >> 4;
     return 0x6996u >> (x & 15) & 1;
+#endif
 }
 
 struct Bits {
@@ -157,6 +161,37 @@ struct Algebra {
     vector<int> reduce(M& a, int cols, bool keep = false) const {
         vector<int> pivots;
         int r = 0;
+        if constexpr (F::kPerWord == 64) {
+            const size_t w = a.w;
+            for (size_t k = 0; k < F::words(cols) && r < a.n; k++) {
+                const int left = cols - static_cast<int>(k) * 64;
+                T open = left < 64 ? (T(1) << left) - 1 : ~T(0);  // the columns of this word still to look at
+                while (r < a.n) {
+                    T some = 0;
+                    for (int i = r; i < a.n; i++) some |= a[i][k];
+                    some &= open;
+                    if (!some) break;
+                    const int b = std::countr_zero(some);
+                    open &= ~T(1) << b;
+                    int p = r;
+                    while (!(a[p][k] >> b & 1)) p++;
+                    if (p != r) std::swap_ranges(a[p], a[p] + w, a[r]);
+                    const T* const pivot = a[r];
+                    for (int i = 0; i < a.n; i++) {
+                        T* const row = a[i];
+                        if (i != r && (row[k] >> b & 1))
+                            for (size_t j = 0; j < w; j++) row[j] ^= pivot[j];
+                    }
+                    pivots.push_back(static_cast<int>(k) * 64 + b);
+                    r++;
+                }
+            }
+            if (!keep) {
+                a.d.resize(static_cast<size_t>(r) * w);
+                a.n = r;
+            }
+            return pivots;
+        }
         for (int c = 0; c < cols && r < a.n; c++) {
             int p = r;
             while (p < a.n && !F::get(a[p], c)) p++;
@@ -1319,8 +1354,11 @@ struct Setup {
         for (int i = 0; i < plain.n; i++) join({combine(plain[i]), vector<T>(value_words, 0)});
         M meets(span.n + given, span.n);
         for (int a = 0; a < span.n; a++)
-            for (int b = 0; b < meets.n; b++)
-                F::set(meets[b], a, static_cast<uint32_t>(this->form(spanning[a], b < span.n ? spanning[b] : added[b - span.n])));
+            for (int b = a; b < meets.n; b++) {
+                const uint32_t v = static_cast<uint32_t>(this->form(spanning[a], b < span.n ? spanning[b] : added[b - span.n]));
+                F::set(meets[b], a, v);
+                if (b < span.n) F::set(meets[a], b, f.neg(v));
+            }
         const M centre = algebra.kernel(meets, span.n);
         for (int i = 0; i < centre.n; i++) {
             const Pauli p = combine(centre[i]);
