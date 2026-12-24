@@ -5034,8 +5034,8 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
         from ._reference_affine import build
         try:
             model = build(cache.plan, noise, rows, cache.reference)
-        except Exception:
-            model = None
+        except MemoryError:
+            model = None        # anything else, such as the exception of a signal handler, is the caller's
     if model is None:
         return False
     rng = random.Random()

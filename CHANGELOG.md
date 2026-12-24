@@ -1126,6 +1126,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   tableaus, whose shot is slow, now get one. 300 calls of `sample_measurements(1)` take 3 s instead of 5 s at q = 3
   and 4 s instead of 13 s at q = 2147483629 on that circuit, and 1.1 s instead of 60 s on a scrambled one of 1,000
   qudits at q = 2147483629. The call that makes the model is slower than its neighbours, by up to 0.5 s there.
+- An exception that a signal handler raises while a `Program` makes the model of its reference shot, such as the one
+  of a timeout, now leaves the call. It was lost before. The call has drawn nothing by then and can be repeated.
 - A tableau shot of a circuit whose `REPEAT` blocks are still loops, as `sdim.stim_io` reads them, runs straight
   from the circuit's arrays like any other. The first shot of a d = 21 surface code over 21 rounds takes 6 ms
   instead of 56 ms, and a later one 1.6 ms instead of 4.2 ms.
