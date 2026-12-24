@@ -15,8 +15,6 @@ import numbers
 
 import numpy as np
 
-# The attributes that hold a string, see sdim._pauli_string.  Anything else in its __dict__ is a subclass's own.
-_OWN = ("dimension", "phase", "_ints", "_words", "_labels_shape", "_letters")
 _CODE = np.array([0, 3, 1, 2], dtype=np.int64)          # by 2 x + z
 _CODE_X, _CODE_Z = np.array([0, 1, 1, 0]), np.array([0, 0, 1, 1])
 _LETTER_LABELS = {"I": (0, 0), "_": (0, 0), "X": (1, 0), "Y": (1, 1), "Z": (0, 1)}
@@ -42,12 +40,13 @@ class PauliItems:
         self._single("indexing by qudit")
         if isinstance(index, (bool, np.bool_)):
             raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
-        x, z = self.x[index], self.z[index]
+        v = self._read()
+        x, z = (part[index] for part in v.labels())
         if isinstance(index, slice):
-            return self.weyl(x, z, self.dimension)
+            return self.weyl(x, z, v.dimension)
         if x.ndim:
             raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
-        return int(_CODE[2 * x + z]) if self.dimension == 2 else (int(x), int(z))
+        return int(_CODE[2 * x + z]) if v.dimension == 2 else (int(x), int(z))
 
     def _setitem_python(self, index, value):
         """
@@ -68,7 +67,8 @@ class PauliItems:
         if q == 2 and isinstance(index, (int, np.integer)) and not isinstance(value, PauliItems):
             self._set_qubit(index, *_label(value, q))
             return
-        x, z = self.x.copy(), self.z.copy()
+        v = self._read()
+        x, z = (part.copy() for part in v.labels())
         if isinstance(index, (int, np.integer)):
             if isinstance(value, PauliItems):
                 raise ValueError("one qudit takes a Pauli, not a string.")
@@ -77,40 +77,45 @@ class PauliItems:
             half = 1 if q == 2 else (q + 1) // 2
             change = (a * b - int(x[index]) * int(z[index])) * half
             x[index], z[index] = a, b
-            self._take(self._of(x, z, np.int64((int(self.phase) + change) % self.phase_order), q))
+            self._take(self._of(x, z, np.int64((int(v.phase) + change) % (4 if q == 2 else q)), q))
             return
         if not isinstance(index, slice):
             raise TypeError(f"a qudit index is an int or a slice, not {index!r}.")
         if isinstance(value, PauliItems):
-            count = len(range(len(self))[index])
+            count = len(range(v.shape[-1])[index])
             if value.dimension != q or value.shape or len(value) != count:
                 raise ValueError(f"the slice takes a string of {count} qudits of dimension {q}.")
             x[index], z[index] = value.x, value.z
         else:
             x[index], z[index] = _label(value, q)
-        self._take(self.weyl(x, z, q, self.weyl_phase))
+        self._take(self.weyl(x, z, q, v.weyl_phase()))
 
     def _set_qubit(self, index, a, b):
-        """One qubit on the rows of bits.  The rows are copied, which other strings may share."""
-        n = self._labels_shape[-1]
+        """One qubit on the rows of bits, without the extension.  The rows are copied, which others may share."""
+        v = self._read()
+        n = v.shape[-1]
         if not -n <= index < n:
             raise IndexError(f"qudit {index} is not one of {n}.")
         word, bit = divmod(int(index) % n, 64)
-        x, z = (row.copy() for row in self._as_words())
+        x, z = (row.copy() for row in v.as_words())
         was = (int(x[word]) >> bit & 1) & (int(z[word]) >> bit & 1)
         mask = np.uint64(1 << bit)
         for row, one in ((x, a), (z, b)):
             row[word] = row[word] | mask if one else row[word] & ~mask
             row.flags.writeable = False
-        self._set_phase(int(self.phase) + (a & b) - was)
-        self._ints, self._words = None, (x, z)
+        phase = np.array((int(v.phase) + (a & b) - was) % 4, dtype=np.int64)
+        phase.flags.writeable = False
+        self._put(type(v)(2, phase, v.shape, None, (x, z), None))
 
-    def _set_phase(self, phase):
-        """A new phase for this string.  The old array, which other strings may share, stays."""
-        made = np.array(phase % self.phase_order, dtype=np.int64)
-        self._thaw()
-        made.flags.writeable = False
-        self.__dict__["phase"], self._letters = made, None
+    def _turn(self, exponent):
+        """zeta^exponent times this single string, in place."""
+        exponent %= self.phase_order
+        if self._add_phase(exponent):
+            return
+        v = self._read()
+        phase = np.array((int(v.phase) + exponent) % self.phase_order, dtype=np.int64)
+        phase.flags.writeable = False
+        self._put(type(v)(v.dimension, phase, v.shape, v.ints, v.words, None))
 
     @classmethod
     def from_codes(cls, codes, dimension: int = 2, phase=0):
@@ -158,9 +163,7 @@ class PauliItems:
         return self.times_phase(-phase_exponent(value, self.phase_order))
 
     def _take(self, other):
-        other._thaw()
-        self._thaw()
-        self.__dict__.update((name, other.__dict__[name]) for name in _OWN)
+        self._put(other._read())
 
     def _in_place(self, made):
         """
@@ -178,7 +181,7 @@ class PauliItems:
     def __itruediv__(self, value):
         if self.shape or not isinstance(value, numbers.Complex):
             return self._in_place(self.__truediv__(value))
-        self._set_phase(int(self.phase) - phase_exponent(value, self.phase_order))
+        self._turn(-phase_exponent(value, self.phase_order))
         return self
 
     def __iadd__(self, other):

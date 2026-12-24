@@ -11,6 +11,7 @@ Names that Stim's PauliString has mean the same here.
 
 from __future__ import annotations
 
+import copyreg
 import itertools
 import re
 
@@ -18,7 +19,7 @@ import numpy as np
 
 from . import _backend
 from ._pauli_direct import through_once
-from ._pauli_items import _OWN, PauliItems
+from ._pauli_items import PauliItems
 from ._pauli_rows import _pack, _state_type, _unpack, run_rows
 from ._pauli_run import PauliRun
 from ._primes import isprime
@@ -38,12 +39,93 @@ for _phase in _PHASES:
 del _phase
 
 
+class _Value:
+    """
+    What a string is: dimension, phase, shape (that of x), its labels as `ints` (x and z, int64) or `words` (the form
+    of _of_words), and `letters`, which is None or weyl_phase.  Strings may share one, so none of this changes: a
+    write makes a new _Value.  Only `ints` and `words` are made from each other when first read, and then stored.
+    """
+
+    __slots__ = ("dimension", "phase", "shape", "ints", "words", "letters")
+
+    def __init__(self, dimension, phase, shape, ints, words, letters=None):
+        self.dimension, self.phase, self.shape = dimension, phase, shape
+        self.ints, self.words, self.letters = ints, words, letters
+
+    def as_words(self):
+        """(x, z) in the form that _of_words takes, at q = 2 as rows of bits."""
+        if self.words is None:
+            q, (*shape, n) = self.dimension, self.shape
+            module = _backend._native() if q == 2 and not shape else None
+            if module is not None:
+                words = np.empty((2, (n + 63) // 64), dtype=np.uint64)
+                module.pauli_bits_pack(*self.ints, words)
+            else:
+                words = np.empty((2, *shape, (n + 63) // 64 if q == 2 else n), dtype=_state_type(q))
+                for part, row in zip(self.ints, words):
+                    if q == 2:
+                        _pack(part.astype(np.uint8), row)
+                    else:
+                        row[...] = part
+            words.flags.writeable = False
+            self.words = words[0], words[1]
+        return self.words
+
+    def labels(self):
+        """(x, z) as int64."""
+        if self.ints is None:
+            q, n = self.dimension, self.shape[-1]
+            module = _backend._native() if q == 2 and len(self.shape) == 1 else None
+            if module is not None:
+                made = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
+                for row, part in zip(self.words, made):
+                    module.pauli_bits_unpack(row, part)
+            else:
+                made = tuple((_unpack(part, n) if q == 2 else part).astype(np.int64) for part in self.words)
+            for part in made:
+                part.flags.writeable = False
+            self.ints = made
+        return self.ints
+
+    def weyl_offset(self):
+        q = self.dimension
+        if q == 2 and self.ints is None and _POPCOUNT is not None:
+            return _POPCOUNT(self.words[0] & self.words[1]).sum(axis=-1, dtype=np.int64) & 3
+        x, z = self.labels()
+        if q == 2:
+            return (x & z).sum(axis=-1) & 3
+        return dot(x, z, q) * ((q + 1) // 2) % q
+
+    def weyl_phase(self):
+        if self.letters is not None:
+            return self.letters.copy()[()]
+        return (self.phase - self.weyl_offset()) % (4 if self.dimension == 2 else self.dimension)
+
+
 class _PlainCore:
-    """What the extension's PauliCore does for a single string, for the way without it."""
+    """
+    What the extension's PauliCore does, for the way without it.  A string is the _Value under "_value" in its
+    __dict__.  A read takes it once and a write puts a new one there, so that a string is never half written.
+    """
+
+    def _read(self):
+        try:
+            return self.__dict__["_value"]
+        except KeyError:
+            raise AttributeError("this PauliString was not made.") from None
+
+    def _put(self, value):
+        self.__dict__["_value"] = value
+
+    def _add_phase(self, exponent):
+        return False
+
+    def _held(self):
+        return False
 
     def __len__(self) -> int:
         """The number of qudits, as in Stim.  For the number of strings see `shape`."""
-        return self._labels_shape[-1]
+        return self._read().shape[-1]
 
     def __mul__(self, other):
         return self._mul_python(other)
@@ -66,7 +148,7 @@ class _PlainCore:
 
     @property
     def dimension(self) -> int:
-        return self.__dict__["dimension"]
+        return self._read().dimension
 
     @dimension.setter
     def dimension(self, value):
@@ -74,17 +156,11 @@ class _PlainCore:
 
     @property
     def phase(self) -> np.ndarray:
-        return self.__dict__["phase"]
+        return self._read().phase
 
     @phase.setter
     def phase(self, value):
         raise AttributeError("a PauliString's phase cannot be assigned; use p *= -1 or p /= 1j, or p.times_phase(k).")
-
-    def _state(self):
-        return None
-
-    def _forget(self):
-        pass
 
     _dense = None
 
@@ -93,19 +169,6 @@ class _PlainCore:
 _native = _backend._native()
 _Core = getattr(_native, "PauliCore", _PlainCore)
 del _native
-
-
-class _Held:
-    """An attribute of a string that the extension may hold alone: it is read from there when first asked for."""
-
-    def __set_name__(self, owner, name):
-        self.name = name
-
-    def __get__(self, string, owner=None):
-        if string is None:
-            return self
-        string._fill()
-        return string.__dict__[self.name]
 
 
 def check_dimension(q) -> int:
@@ -176,7 +239,6 @@ class PauliString(_Core, PauliItems):
     # The operators *, *=, ==, len, p[k], p[k] = v and commutes are those of the base class, which takes single strings in
     # the extension and calls the methods _..._python here for the rest.
     # `dimension` and `phase` are properties of the base class, which refuse assignment.
-    _ints, _words, _labels_shape, _letters = (_Held() for _ in range(4))
 
     def __init__(self, x, z, dimension: int = 2, phase=0):
         """
@@ -191,62 +253,44 @@ class PauliString(_Core, PauliItems):
             raise ValueError(f"x and z must have the same shape (..., n), not {x.shape} and {z.shape}.")
         order = 4 if q == 2 else q
         phase = np.broadcast_to(_reduce(phase, order, "phase"), x.shape[:-1])
-        self._forget()      # __init__ may be called again
         self._set(x, z, phase, q)
 
-    # A string is `dimension`, `phase`, `_labels_shape` and its labels, as `_ints` (x and z) or `_words` (the form of
-    # _of_words).  Each of these two is made from the other when it is first read, and depends on the labels only.
-    # `_letters` is None or weyl_phase, so it depends on the labels and on `phase`.  Who makes a string from the
-    # attributes of another must drop it when either changes.  _set, _of_words and times_phase make strings, and all
-    # others go through them.
+    # A string is one _Value, which the base class keeps: `_read()` gives it and `_put(value)` replaces it.  A method
+    # that needs more than one part of a string takes the value once.  _set, _of_words and times_phase make strings,
+    # and all others go through them.
     def _set_in_base(self, index, label):
         _Core.__setitem__(self, index, label)
 
-    def _fill(self):
-        """The attributes of a string that the extension holds."""
-        state = self._state()
-        if state is None:
-            raise AttributeError("this PauliString was not made.")
-        q, n, phase, x, z = state
+    @staticmethod
+    def _value_of(q, n, phase, x, z):
+        """The value of a string that the extension holds, from bytes of its words."""
         words = tuple(np.frombuffer(part, dtype=_state_type(q)) for part in (x, z))
         phase = _PHASES[phase] if q == 2 else np.array(phase, dtype=np.int64)
         phase.flags.writeable = False
-        for name, value in (("dimension", q), ("phase", phase), ("_ints", None), ("_words", words),
-                            ("_labels_shape", (n,)), ("_letters", None)):
-            self.__dict__.setdefault(name, value)
-
-    def _thaw(self):
-        """The attributes become the only place of the string, before Python changes them."""
-        if "phase" not in self.__dict__:
-            self._fill()
-        self._forget()
-
-    def _for_core(self):
-        """What the extension holds of a single string, None for an array of them."""
-        if len(self._labels_shape) != 1:
-            return None
-        q = self.dimension
-        words = (np.ascontiguousarray(part, dtype=_state_type(q)) for part in self._as_words())
-        return q, self._labels_shape[0], int(self.phase), *words
+        return _Value(q, phase, (n,), None, words)
 
     def __reduce__(self):
-        own = {name: value for name, value in self.__dict__.items() if name not in _OWN}
-        parts = np.array(self.x), np.array(self.z), np.array(self.phase), self.dimension
-        return type(self)._of, parts, own or None
+        v = self._read()
+        x, z = v.labels()
+        parts = np.array(x), np.array(z), np.array(v.phase), v.dimension
+        # A subclass's own attributes, those of __dict__ and those in slots, as object.__reduce__ gives them.
+        own = {name: value for name, value in dict(self.__dict__).items() if name != "_value"} or None
+        slots = {name: getattr(self, name) for name in copyreg._slotnames(type(self)) if hasattr(self, name)}
+        return type(self)._of, parts, (own, slots) if slots else own
 
     def _set(self, x, z, phase, q):
-        # Into __dict__ directly, which is quicker than through the class, and `dimension` and `phase` refuse.
         x, z, phase = x.view(), z.view(), np.asarray(phase).view()
-        made = self.__dict__
-        made["dimension"], made["phase"], made["_labels_shape"] = q, phase, x.shape
-        made["_ints"], made["_words"], made["_letters"] = (x, z), None, None
         x.flags.writeable = z.flags.writeable = phase.flags.writeable = False
+        self._put(_Value(q, phase, x.shape, (x, z), None, None))
 
     @classmethod
     def _of(cls, x, z, phase, q):
         """From reduced int64 arrays."""
-        made = cls.__new__(cls)
-        made._set(x, z, phase, q)
+        x, z, phase = x.view(), z.view(), np.asarray(phase).view()
+        x.flags.writeable = z.flags.writeable = phase.flags.writeable = False
+        # Without __new__ and __init__ of a subclass, which may need arguments.
+        made = _Core.__new__(cls)
+        made.__dict__["_value"] = _Value(q, phase, x.shape, (x, z), None, None)
         return made
 
     @classmethod
@@ -256,55 +300,28 @@ class PauliString(_Core, PauliItems):
         else (..., n) of the smallest type.  x and z are made when they are read.
         letters is weyl_phase, if it is known.
         """
-        made = cls.__new__(cls)
         phase = np.asarray(phase, dtype=np.int64).view()
-        into = made.__dict__
-        into["dimension"], into["phase"], into["_labels_shape"] = q, phase, (*phase.shape, n)
-        into["_ints"], into["_words"], into["_letters"] = None, (x, z), letters
         for part in (x, z, phase):
             part.flags.writeable = False
+        made = _Core.__new__(cls)
+        made.__dict__["_value"] = _Value(q, phase, (*phase.shape, n), None, (x, z), letters)
         return made
 
     def _as_words(self):
         """(x, z) in the form that _of_words takes, at q = 2 as rows of bits."""
-        if self._words is None:
-            q, (*shape, n) = self.dimension, self._labels_shape
-            module = _backend._native() if q == 2 and not shape else None
-            if module is not None:
-                words = np.empty((2, (n + 63) // 64), dtype=np.uint64)
-                module.pauli_bits_pack(*self._ints, words)
-                words.flags.writeable = False
-                self._words = words[0], words[1]
-                return self._words
-            words = np.empty((2, *shape, (n + 63) // 64 if q == 2 else n), dtype=_state_type(q))
-            for part, row in zip(self._ints, words):
-                if q == 2:
-                    _pack(part.astype(np.uint8), row)
-                else:
-                    row[...] = part
-            words.flags.writeable = False
-            self._words = words[0], words[1]
-        return self._words
+        return self._read().as_words()
 
     def _labels(self):
-        if self._ints is None and self.dimension == 2 and len(self._labels_shape) == 1:
-            module = _backend._native()
-            if module is not None:
-                made = np.empty(self._labels_shape[0], dtype=np.int64), np.empty(self._labels_shape[0], dtype=np.int64)
-                for row, part in zip(self._words, made):
-                    module.pauli_bits_unpack(row, part)
-                    part.flags.writeable = False
-                self._ints = made
-        if self._ints is None:
-            self._ints = tuple((_unpack(part, self._labels_shape[-1]) if self.dimension == 2 else part).astype(np.int64)
-                               for part in self._words)
-            for part in self._ints:
-                part.flags.writeable = False
-        return self._ints
+        return self._read().labels()
+
+    @property
+    def _ints(self):
+        """x and z as int64, or None while the string has not made them."""
+        return self._read().ints
 
     @property
     def x(self) -> np.ndarray:
-        return self._labels()[0]
+        return self._read().labels()[0]
 
     @x.setter
     def x(self, value):
@@ -312,7 +329,7 @@ class PauliString(_Core, PauliItems):
 
     @property
     def z(self) -> np.ndarray:
-        return self._labels()[1]
+        return self._read().labels()[1]
 
     @z.setter
     def z(self, value):
@@ -451,12 +468,14 @@ class PauliString(_Core, PauliItems):
 
     @property
     def num_qudits(self) -> int:
-        return self._labels_shape[-1]
+        return len(self)
 
     @property
     def shape(self) -> tuple:
         """The shape of the array of strings, () for a single one."""
-        return self._labels_shape[:-1]
+        if self._held():        # without making a value of it
+            return ()
+        return self._read().shape[:-1]
 
     @property
     def phase_order(self) -> int:
@@ -464,19 +483,12 @@ class PauliString(_Core, PauliItems):
         return 4 if self.dimension == 2 else self.dimension
 
     def _weyl_offset(self):
-        q = self.dimension
-        if q == 2 and self._ints is None and hasattr(np, "bitwise_count"):
-            return np.bitwise_count(self._words[0] & self._words[1]).sum(axis=-1, dtype=np.int64) & 3
-        if q == 2:
-            return (self.x & self.z).sum(axis=-1) & 3
-        return dot(self.x, self.z, q) * ((q + 1) // 2) % q
+        return self._read().weyl_offset()
 
     @property
     def weyl_phase(self) -> np.ndarray:
         """The exponent of zeta in front of the Weyl operator, at q = 2 of i in front of the letters."""
-        if self._letters is not None:
-            return self._letters.copy()[()]
-        return (self.phase - self._weyl_offset()) % self.phase_order
+        return self._read().weyl_phase()
 
     @property
     def exponent(self):
@@ -505,9 +517,11 @@ class PauliString(_Core, PauliItems):
     @property
     def weight(self):
         """On how many qudits a string is not the identity."""
-        if self._ints is None and self.dimension == 2 and _POPCOUNT is not None:
-            return _POPCOUNT(self._words[0] | self._words[1]).sum(axis=-1, dtype=np.int64)[()]
-        return ((self.x | self.z) != 0).sum(axis=-1)[()]
+        v = self._read()
+        if v.ints is None and v.dimension == 2 and _POPCOUNT is not None:
+            return _POPCOUNT(v.words[0] | v.words[1]).sum(axis=-1, dtype=np.int64)[()]
+        x, z = v.labels()
+        return ((x | z) != 0).sum(axis=-1)[()]
 
     def pauli_indices(self) -> list:
         """The qudits on which a single string is not the identity."""
@@ -527,16 +541,17 @@ class PauliString(_Core, PauliItems):
 
     def row(self, index) -> PauliString:
         """The string, or strings, at an index of the array."""
-        if not self.shape:
+        v = self._read()
+        if len(v.shape) == 1:
             raise IndexError("a single string has no rows.")
         index = index if isinstance(index, tuple) else (index,)
-        phase = self.phase[index]
-        if self._ints is None:
-            return self._of_words(*(np.ascontiguousarray(part[(*index, Ellipsis, slice(None))]) for part in self._words),
-                                  phase, len(self), self.dimension,
-                                  None if self._letters is None else np.asarray(self._letters[index]))
-        x = self.x[(*index, Ellipsis, slice(None))]
-        return self._of(x, self.z[(*index, Ellipsis, slice(None))], phase, self.dimension)
+        phase = v.phase[index]
+        if v.ints is None:
+            return self._of_words(*(np.ascontiguousarray(part[(*index, Ellipsis, slice(None))]) for part in v.words),
+                                  phase, v.shape[-1], v.dimension,
+                                  None if v.letters is None else np.asarray(v.letters[index]))
+        x, z = (part[(*index, Ellipsis, slice(None))] for part in v.ints)
+        return self._of(x, z, phase, v.dimension)
 
     def __iter__(self):
         """The strings of an array.  (A single string is not a sequence of its qudits.)"""
@@ -545,11 +560,14 @@ class PauliString(_Core, PauliItems):
         return (self.row(k) for k in range(self.shape[0]))
 
     def _text(self):
-        phase, q = int(self.weyl_phase), self.dimension
+        v = self._read()
+        phase, q = int(v.weyl_phase()), v.dimension
+        x, z = v.labels()
         if q == 2:
-            return _SIGN_TEXT[phase] + "".join(_LETTERS[a + 2 * b] for a, b in zip(self.x.tolist(), self.z.tolist()))
+            return _SIGN_TEXT[phase] + "".join(_LETTERS[a + 2 * b] for a, b in zip(x.tolist(), z.tolist()))
         factors = [f"w^{phase}"] if phase else []
-        for qudit, (a, b) in self.factors.items():
+        for qudit in np.flatnonzero(x | z).tolist():
+            a, b = int(x[qudit]), int(z[qudit])
             for letter, power in (("Y", a),) if a == b else (("X", a), ("Z", b)):
                 if power:
                     factors.append(f"{letter}{qudit}" + (f"^{power}" if power != 1 else ""))
@@ -568,12 +586,12 @@ class PauliString(_Core, PauliItems):
         """Whether all strings are equal, with their phases."""
         if not isinstance(other, PauliString):
             return NotImplemented
-        if self._words is not None and other._words is not None:
-            return (self.dimension == other.dimension and self._labels_shape == other._labels_shape
-                    and np.array_equal(self.phase, other.phase)
-                    and all(map(np.array_equal, self._words, other._words)))
-        return (self.dimension == other.dimension and np.array_equal(self.x, other.x)
-                and np.array_equal(self.z, other.z) and np.array_equal(self.phase, other.phase))
+        a, b = self._read(), other._read()
+        if a.words is not None and b.words is not None:
+            return (a.dimension == b.dimension and a.shape == b.shape and np.array_equal(a.phase, b.phase)
+                    and all(map(np.array_equal, a.words, b.words)))
+        return (a.dimension == b.dimension and all(map(np.array_equal, a.labels(), b.labels()))
+                and np.array_equal(a.phase, b.phase))
 
     def __hash__(self):
         return hash((self.dimension, self.x.shape, self.x.tobytes(), self.z.tobytes(), self.phase.tobytes()))
@@ -605,13 +623,13 @@ class PauliString(_Core, PauliItems):
         (the kernels or None, x, z of self, x, z of other) as rows of bits at q = 2, or None where the int64 arrays
         are the way: without the extension, if a string has no bits yet.
         """
-        ours, theirs = self._words, other._words
-        if ours is None and theirs is None and self._labels_shape[-1] < _BITS_FROM:
+        a, b = self._read(), other._read()
+        if a.words is None and b.words is None and a.shape[-1] < _BITS_FROM:
             return None
         module = _backend._native()
-        if module is None and (_POPCOUNT is None or ours is None or theirs is None):
+        if module is None and (_POPCOUNT is None or a.words is None or b.words is None):
             return None
-        return module, *(self._words or self._as_words()), *(other._words or other._as_words())
+        return module, *a.as_words(), *b.as_words()
 
     def _product_of_bits(self, other):
         bits = self._bits_of_both(other)
@@ -621,20 +639,22 @@ class PauliString(_Core, PauliItems):
         if _POPCOUNT is None:
             return None
         phase = (self.phase + other.phase + 2 * _POPCOUNT(z1 & x2).sum(axis=-1, dtype=np.int64)) % 4
-        return self._of_words(np.asarray(x1 ^ x2), np.asarray(z1 ^ z2), phase, self._labels_shape[-1])
+        return self._of_words(np.asarray(x1 ^ x2), np.asarray(z1 ^ z2), phase, len(self))
 
     def times_phase(self, exponent) -> PauliString:
         """zeta^exponent times each string."""
-        phase = (self.phase + _reduce(exponent, self.phase_order, "exponent")) % self.phase_order    # fills __dict__
-        if "phase" not in self.__dict__:
-            self._fill()
-        if phase.shape == self.shape:
-            made = PauliString.__new__(PauliString)
-            made.__dict__.update(self.__dict__, phase=np.asarray(phase), _letters=None)
-            made.phase.flags.writeable = False
+        v = self._read()
+        order = 4 if v.dimension == 2 else v.dimension
+        phase = (v.phase + _reduce(exponent, order, "exponent")) % order
+        if phase.shape == v.shape[:-1]:
+            phase = np.asarray(phase)
+            phase.flags.writeable = False
+            made = _Core.__new__(PauliString)
+            made.__dict__["_value"] = _Value(v.dimension, phase, v.shape, v.ints, v.words, None)
             return made
-        shape = (*phase.shape, len(self))
-        return self._of(np.broadcast_to(self.x, shape), np.broadcast_to(self.z, shape), phase, self.dimension)
+        shape = (*phase.shape, v.shape[-1])
+        x, z = (np.broadcast_to(part, shape) for part in v.labels())
+        return self._of(x, z, phase, v.dimension)
 
     def __neg__(self) -> PauliString:
         if self.dimension != 2:

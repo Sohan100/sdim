@@ -4,6 +4,8 @@
 
 #include "u128.hpp"
 
+#include "held.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
@@ -115,6 +117,7 @@ struct Clifford {
     U64 q = 2;
     std::size_t n = 0;
     std::shared_ptr<std::vector<U64>> data;   // null until held; q = 3 has its bytes in the words
+    bool holds() const { return static_cast<bool>(data); }
     std::size_t words() const { return (n + 63) / 64; }
     std::size_t item() const { return q == 3 ? 1 : 8; }
     std::size_t bytes() const { return q == 2 ? 48 * words() : q == 3 ? n : 48 * n; }
@@ -129,42 +132,52 @@ bool all_codes(const U8* codes, std::size_t n) {
     return largest < 216;
 }
 
-// The string of self as it is now: a snapshot.  As in pauli_string.cpp, any call into Python may let another thread
-// give a string new data, so an operator first does all that may run Python code, then takes snapshots, whose memory
-// lives as long as they do, and calls nothing of Python until it has computed.
-Clifford hold(nb::handle self) {
-    Clifford& c = *nb::inst_ptr<Clifford>(self);
-    if (c.data) return c;
-    const nb::tuple t = nb::borrow<nb::tuple>(self.attr("_for_core")());
-    Clifford made;
-    made.q = nb::cast<U64>(t[0]);
-    made.n = nb::cast<std::size_t>(t[1]);
-    made.allocate();
-    Py_buffer view;
-    if (PyObject_GetBuffer(t[2].ptr(), &view, PyBUF_C_CONTIGUOUS) != 0) throw nb::python_error();
-    const bool good = static_cast<std::size_t>(view.len) == made.bytes() &&
-                      static_cast<std::size_t>(view.itemsize) == made.item();
-    if (good && view.len) std::memcpy(made.data->data(), view.buf, view.len);
-    PyBuffer_Release(&view);
-    need(good);
-    // Another thread may have stored one while Python ran.
-    if (!c.data) {
-        c = made;
-        // Python's next read is a view of the memory here.
-        PyObject* dict = PyObject_GenericGetDict(self.ptr(), nullptr);
-        if (!dict) throw nb::python_error();
-        if (PyDict_DelItemString(dict, "_array") != 0) PyErr_Clear();
-        Py_DECREF(dict);
-    }
-    return made;
+using Object = Held<Clifford>;
+
+// The memory of core as the array of the value (q, n, data), which is read-only.  Writers copy the memory while this
+// array or a part of it is alive.
+nb::object value_of(nb::handle, const Clifford& c) {
+    auto* keep = new std::shared_ptr<std::vector<U64>>(c.data);
+    const nb::capsule owner(keep, [](void* p) noexcept { delete static_cast<std::shared_ptr<std::vector<U64>>*>(p); });
+    const void* at = c.data->data();
+    using Read = nb::ndarray<nb::numpy, nb::ro>;
+    const std::size_t width = c.q == 2 ? c.words() : c.n;
+    const nb::object made =
+        c.q == 3 ? Read(at, {c.n}, owner, {}, nb::dtype<U8>()).cast()
+                 : Read(at, {6, width}, owner, {}, c.q == 2 ? nb::dtype<U64>() : nb::dtype<I64>()).cast();
+    return nb::make_tuple(c.q, c.n, made);
 }
 
-// A new held string of type, to be filled.  Made before any snapshot, as making an object may run Python code.
-nb::object blank(nb::handle type) {
-    nb::object made = nb::inst_alloc(type);
-    new (nb::inst_ptr<Clifford>(made)) Clifford{};
-    nb::inst_mark_ready(made);
-    return made;
+nb::object value(nb::handle self) { return read<Clifford>(self, value_of); }
+
+// Holds the string of self.  No Python code runs.
+void hold(nb::handle self) {
+    Object& object = *nb::inst_ptr<Object>(self);
+    if (object.core.data) return;
+    const Dict dict(self);
+    const nb::object found = python_value(dict);
+    if (!found.is_valid()) throw nb::attribute_error("this CliffordString was not made.");
+    need(PyTuple_CheckExact(found.ptr()) && PyTuple_GET_SIZE(found.ptr()) == 3);
+    Clifford made;
+    made.q = PyLong_AsUnsignedLongLong(PyTuple_GET_ITEM(found.ptr(), 0));
+    made.n = PyLong_AsSize_t(PyTuple_GET_ITEM(found.ptr(), 1));
+    made.allocate();
+    Py_buffer view;
+    if (PyObject_GetBuffer(PyTuple_GET_ITEM(found.ptr(), 2), &view, PyBUF_FULL_RO) != 0) throw nb::python_error();
+    bool good = static_cast<std::size_t>(view.len) == made.bytes() &&
+                static_cast<std::size_t>(view.itemsize) == made.item();
+    if (good && view.len) good = PyBuffer_ToContiguous(made.data->data(), &view, view.len, 'C') == 0;
+    PyBuffer_Release(&view);
+    need(good);
+    object.core = made;
+    object.value = found;           // it says what the core says
+    if (PyDict_DelItem(dict.object, value_key()) != 0) throw nb::python_error();
+}
+
+// A snapshot of self.
+Clifford snapshot(nb::handle self) {
+    hold(self);
+    return nb::inst_ptr<Object>(self)->core;
 }
 
 // A string of the shape of like, with memory of its own.
@@ -195,21 +208,18 @@ void compose(const Clifford& f, const Clifford& g, Clifford& out) {
 
 // Snapshots of self and other if they are strings of one shape, else false.
 bool both(nb::handle self, nb::handle other, Clifford& a, Clifford& b) {
-    if (!nb::isinstance<Clifford>(other)) return false;
-    // Both are held first, which may run Python code, and then read with none in between.
-    hold(self);
-    hold(other);
-    a = *nb::inst_ptr<Clifford>(self);
-    b = *nb::inst_ptr<Clifford>(other);
+    if (!nb::isinstance<Object>(other)) return false;
+    a = snapshot(self);
+    b = snapshot(other);
     return a.data && b.data && a.q == b.q && a.n == b.n;
 }
 
 nb::object product_of(nb::handle self, nb::handle other) {
-    if (nb::isinstance<Clifford>(other)) {
-        const nb::object made = blank(self.type());
+    if (nb::isinstance<Object>(other)) {
+        const nb::object made = blank<Clifford>(self.type());   // first, as making an object may run Python code
         Clifford a, b;
         if (both(self, other, a, b)) {
-            Clifford& out = *nb::inst_ptr<Clifford>(made);
+            Clifford& out = nb::inst_ptr<Object>(made)->core;
             out = empty_like(a);
             compose(a, b, out);
             return made;
@@ -220,7 +230,7 @@ nb::object product_of(nb::handle self, nb::handle other) {
 
 // self ** exponent at q = 2 and 3, where the order of every operation divides 12 and 72.
 nb::object power(nb::handle self, nb::handle exponent) {
-    const std::uint64_t q = hold(self).q;
+    const std::uint64_t q = snapshot(self).q;
     if (q > 3 || !PyLong_CheckExact(exponent.ptr())) return self.attr("_pow_python")(exponent);
     int overflow = 0;
     long long e = PyLong_AsLongLongAndOverflow(exponent.ptr(), &overflow);
@@ -228,11 +238,10 @@ nb::object power(nb::handle self, nb::handle exponent) {
     const long long order = q == 2 ? 12 : 72;
     e %= order;
     if (e < 0) e += order;
-    const nb::object made = blank(self.type());
-    hold(self);
-    const Clifford c = *nb::inst_ptr<Clifford>(self);
+    const nb::object made = blank<Clifford>(self.type());
+    const Clifford c = snapshot(self);
     need(c.data && c.q == q);
-    Clifford& out = *nb::inst_ptr<Clifford>(made);
+    Clifford& out = nb::inst_ptr<Object>(made)->core;
     out = empty_like(c);
     Clifford base = empty_like(c);
     if (c.bytes()) std::memcpy(base.data->data(), c.data->data(), c.bytes());
@@ -252,34 +261,24 @@ nb::object power(nb::handle self, nb::handle exponent) {
     return made;
 }
 
-void forget_array(nb::handle self) {
-    PyObject* dict = PyObject_GenericGetDict(self.ptr(), nullptr);
-    if (!dict) throw nb::python_error();
-    if (PyDict_DelItemString(dict, "_array") != 0) PyErr_Clear();
-    Py_DECREF(dict);
-}
-
 // self *= other writes into the memory of self if nothing else holds it, such as an array that was read.
 nb::object product_in_place(nb::object self, nb::handle other) {
     Clifford a, b;
     if (!both(self, other, a, b)) return self.attr("_imul_python")(other);
-    forget_array(self);                                 // may run Python code, so the snapshots are taken again
-    if (!both(self, other, a, b)) return self.attr("_imul_python")(other);
-    Clifford& real = *nb::inst_ptr<Clifford>(self);
-    const bool alone = real.data.use_count() == 2;      // real and a
-    Clifford out = alone ? a : empty_like(a);
-    compose(a, b, out);
-    real.data = out.data;
+    Object& object = *nb::inst_ptr<Object>(self);
+    a = Clifford{};                             // so that only b may share the memory, where other is self
+    written(object);                            // drops the array made of the string
+    writable(object.core.data);
+    compose(object.core, b, object.core);
     return self;
 }
 
 nb::object inverse(nb::handle self) {
-    if (hold(self).q > 3) return self.attr("_inverse_python")();
-    const nb::object made = blank(self.type());
-    hold(self);
-    const Clifford c = *nb::inst_ptr<Clifford>(self);
+    if (snapshot(self).q > 3) return self.attr("_inverse_python")();
+    const nb::object made = blank<Clifford>(self.type());
+    const Clifford c = snapshot(self);
     need(c.data && c.q <= 3);
-    Clifford& out = *nb::inst_ptr<Clifford>(made);
+    Clifford& out = nb::inst_ptr<Object>(made)->core;
     out = empty_like(c);
     if (c.q == 2) {
         const std::size_t words = c.words();
@@ -319,21 +318,21 @@ long long position(nb::handle index, std::size_t n) {
 void set_item(nb::handle self, nb::handle index, nb::handle value, nb::handle bits_of, nb::handle codes_of) {
     if (PyLong_CheckExact(index.ptr()) && PyUnicode_CheckExact(value.ptr())) {
         hold(self);
-        const Clifford held = *nb::inst_ptr<Clifford>(self);    // no Python code from here on
-        const Clifford* c = &held;
-        PyObject* found = c->data && c->q <= 3
-                              ? PyDict_GetItem(c->q == 2 ? bits_of.ptr() : codes_of.ptr(), value.ptr())
-                              : nullptr;
-        const long long k = found ? position(index, c->n) : -1;
+        Object& object = *nb::inst_ptr<Object>(self);
+        Clifford& c = object.core;                  // no Python code from here on
+        PyObject* found = c.q <= 3 ? PyDict_GetItem(c.q == 2 ? bits_of.ptr() : codes_of.ptr(), value.ptr()) : nullptr;
+        const long long k = found ? position(index, c.n) : -1;
         if (k >= 0) {
             const long given = PyLong_AsLong(found);
-            if (c->q == 3) {
-                c->codes()[k] = static_cast<U8>(given);
+            written(object);
+            writable(c.data);
+            if (c.q == 3) {
+                c.codes()[k] = static_cast<U8>(given);
                 return;
             }
             const U64 bit = U64{1} << (k % 64);
-            U64* at = c->data->data() + k / 64;
-            for (int row = 0; row < 6; ++row, at += c->words())
+            U64* at = c.data->data() + k / 64;
+            for (int row = 0; row < 6; ++row, at += c.words())
                 *at = (given >> row) & 1 ? *at | bit : *at & ~bit;
             return;
         }
@@ -341,17 +340,32 @@ void set_item(nb::handle self, nb::handle index, nb::handle value, nb::handle bi
     self.attr("_setitem_python")(index, value);
 }
 
-// An empty string of type, whatever the arguments, which are those of the Python class's __init__.
-PyObject* core_new(PyTypeObject* type, PyObject*, PyObject*) {
-    try {
-        return blank(reinterpret_cast<PyObject*>(type)).release().ptr();
-    } catch (const std::exception& error) {
-        PyErr_SetString(PyExc_MemoryError, error.what());
-        return nullptr;
+// Sets operation k, in range, to its parts (a, b, c, d, r, s), or at q = 3 to its code, all ints in range, which
+// Python made of a name or a tableau.
+void write_part(nb::handle self, std::size_t k, nb::tuple part) {
+    U64 six[6] = {};
+    const std::size_t count = part.size();
+    need(count <= 6);
+    for (std::size_t row = 0; row < count; ++row) six[row] = nb::cast<U64>(part[row]);
+    hold(self);
+    Object& object = *nb::inst_ptr<Object>(self);
+    Clifford& c = object.core;                      // no Python code from here on
+    need(k < c.n && count == (c.q == 3 ? 1 : 6));
+    written(object);
+    writable(c.data);
+    if (c.q == 3) {
+        need(six[0] < 216);
+        c.codes()[k] = static_cast<U8>(six[0]);
+    } else if (c.q == 2) {
+        const U64 bit = U64{1} << (k % 64);
+        U64* at = c.data->data() + k / 64;
+        for (int row = 0; row < 6; ++row, at += c.words()) *at = six[row] ? *at | bit : *at & ~bit;
+    } else {
+        for (std::size_t row = 0; row < 6; ++row) c.data->data()[row * c.n + k] = six[row];
     }
 }
 
-const PyType_Slot core_slots[] = {{Py_tp_new, reinterpret_cast<void*>(&core_new)}, {0, nullptr}};
+const PyType_Slot core_slots[] = {{Py_tp_new, reinterpret_cast<void*>(&core_new<Clifford>)}, {0, nullptr}};
 
 }  // namespace
 
@@ -375,68 +389,64 @@ void bind_clifford_string(nb::module_& m) {
     static PyObject* codes3 = PyDict_New();
     m.attr("clifford_codes3") = nb::borrow(codes3);
 
-    nb::class_<Clifford>(m, "CliffordCore", nb::type_slots(core_slots))
+    nb::class_<Object>(m, "CliffordCore", nb::type_slots(core_slots))
         .def("__mul__", &product_of, nb::is_operator())
         .def("__imul__", &product_in_place, nb::is_operator())
         .def("__eq__", [](nb::handle self, nb::handle other) -> nb::object {
-            if (!nb::isinstance<Clifford>(other)) return nb::borrow(Py_NotImplemented);
+            if (!nb::isinstance<Object>(other)) return nb::borrow(Py_NotImplemented);
             Clifford a, b;
             if (!both(self, other, a, b)) return nb::bool_(false);
             return nb::bool_(!a.bytes() || !std::memcmp(a.data->data(), b.data->data(), a.bytes()));
         }, nb::is_operator())
-        .def("__len__", [](nb::handle self) {
-            const Clifford& c = *nb::inst_ptr<Clifford>(self);
-            return c.data ? c.n : nb::cast<std::size_t>(self.attr("_n"));
+        .def("__len__", [](nb::handle self) -> std::size_t {
+            const Object& object = *nb::inst_ptr<Object>(self);
+            if (object.core.data) return object.core.n;
+            return nb::cast<std::size_t>(value(self)[1]);
         })
+        .def_prop_rw("dimension", [](nb::handle self) -> nb::object {
+                         const Object& object = *nb::inst_ptr<Object>(self);
+                         if (object.core.data) return nb::int_(object.core.q);
+                         return value(self)[0];
+                     },
+                     [](nb::handle, nb::handle) {
+                         throw nb::attribute_error("a CliffordString's dimension cannot be assigned; make a new string.");
+                     },
+                     nb::for_setter(nb::arg("value").none()))
         .def("__setitem__", [](nb::handle self, nb::handle index, nb::handle value) {
             set_item(self, index, value, names, codes3);
         }, nb::arg("index"), nb::arg("value").none())
         .def("copy", [](nb::handle self) {
-            const nb::object made = blank(self.type());
-            hold(self);
-            const Clifford c = *nb::inst_ptr<Clifford>(self);
-            need(static_cast<bool>(c.data));
-            Clifford& out = *nb::inst_ptr<Clifford>(made);
+            const nb::object made = blank<Clifford>(self.type());
+            const Clifford c = snapshot(self);
+            Clifford& out = nb::inst_ptr<Object>(made)->core;
             out = empty_like(c);
             if (c.bytes()) std::memcpy(out.data->data(), c.data->data(), c.bytes());
             return made;
         })
         .def("inverse", &inverse, "The inverse of each operation.")
         .def("__pow__", [](nb::handle self, nb::handle exponent) { return power(self, exponent); }, nb::is_operator())
-        // (a, b, c, d, r, s) of operation k, which is in range, at q != 3.
-        .def("_part", [](nb::handle self, std::size_t k) {
-            hold(self);
-            const Clifford c = *nb::inst_ptr<Clifford>(self);
-            need(c.data && c.q != 3 && k < c.n);
+        // (a, b, c, d, r, s) of operation k, which is in range, at q = 2 and above 3, and its code at q = 3.
+        .def("_part", [](nb::handle self, std::size_t k) -> nb::object {
+            const Clifford c = snapshot(self);
+            need(c.data && k < c.n);
+            if (c.q == 3) return nb::int_(c.codes()[k]);
             U64 six[6];
             for (std::size_t row = 0; row < 6; ++row)
                 six[row] = c.q == 2 ? (c.data->data()[row * c.words() + k / 64] >> (k % 64)) & 1
                                     : c.data->data()[row * c.n + k];
             nb::list made;
             for (const U64 one : six) made.append(one);
+            return std::move(made);
+        })
+        .def("_write_part", &write_part)
+        // A new string that shares the memory of this one, which either copies before it writes.
+        .def("_shared", [](nb::handle self) {
+            const nb::object made = blank<Clifford>(self.type());
+            nb::inst_ptr<Object>(made)->core = snapshot(self);
             return made;
         })
-        // (q, n), or None for a string that is not held.
-        .def("_state", [](const Clifford& c) -> nb::object {
-            if (!c.data) return nb::none();
-            return nb::make_tuple(c.q, c.n);
-        })
-        // The memory as the array that the Python class holds.
-        .def("_view", [](nb::handle self) {
-            const Clifford c = *nb::inst_ptr<Clifford>(self);
-            need(static_cast<bool>(c.data));
-            auto* keep = new std::shared_ptr<std::vector<U64>>(c.data);
-            const nb::capsule owner(keep, [](void* p) noexcept {
-                delete static_cast<std::shared_ptr<std::vector<U64>>*>(p);
-            });
-            void* at = c.data->data();
-            if (c.q == 3)
-                return nb::ndarray<nb::numpy>(at, {c.n}, owner, {}, nb::dtype<U8>()).cast();
-            const std::size_t width = c.q == 2 ? c.words() : c.n;
-            return nb::ndarray<nb::numpy>(at, {6, width}, owner, {},
-                                          c.q == 2 ? nb::dtype<U64>() : nb::dtype<I64>()).cast();
-        })
-        .def("_forget", [](Clifford& c) { c.data.reset(); });
+        .def("_read", &value)
+        .def("_put", [](nb::handle self, nb::handle made) { put<Clifford>(self, made); });
 }
 
 }  // namespace sdim_native

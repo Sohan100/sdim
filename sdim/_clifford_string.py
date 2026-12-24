@@ -18,6 +18,7 @@ The products of the three forms are in native/src/clifford_string.cpp, and here 
 
 from __future__ import annotations
 
+import copyreg
 import functools
 import operator
 import re
@@ -220,10 +221,35 @@ def _then(first, second, q):
 
 
 class _PlainCore:
-    """What the extension's CliffordCore does, for the way without it."""
+    """
+    What the extension's CliffordCore does, for the way without it.  A string is the tuple (q, n, data) under "_value"
+    in its __dict__, data read-only.  A read takes it once and a write puts a new one there.
+    """
+
+    def _read(self):
+        try:
+            return self.__dict__["_value"]
+        except KeyError:
+            raise AttributeError("this CliffordString was not made.") from None
+
+    def _put(self, value):
+        self.__dict__["_value"] = value
+
+    def _shared(self):
+        made = _PlainCore.__new__(type(self))
+        made.__dict__["_value"] = self._read()
+        return made
+
+    @property
+    def dimension(self) -> int:
+        return self._read()[0]
+
+    @dimension.setter
+    def dimension(self, value):
+        raise AttributeError("a CliffordString's dimension cannot be assigned; make a new string.")
 
     def __len__(self) -> int:
-        return self._n
+        return self._read()[1]
 
     def __mul__(self, other):
         return self._mul_python(other)
@@ -234,14 +260,15 @@ class _PlainCore:
     def __eq__(self, other):
         if not isinstance(other, CliffordString):
             return NotImplemented
-        return (self.dimension == other.dimension and self._n == other._n
-                and np.array_equal(self._data, other._data))
+        (q, n, data), (other_q, other_n, other_data) = self._read(), other._read()
+        return q == other_q and n == other_n and np.array_equal(data, other_data)
 
     def __setitem__(self, index, value) -> None:
         self._setitem_python(index, value)
 
     def copy(self):
-        return self._of(self._data.copy(), self._n, self.dimension)
+        q, n, data = self._read()
+        return self._of(data.copy(), n, q)
 
     def inverse(self):
         """The inverse of each operation."""
@@ -252,16 +279,11 @@ class _PlainCore:
         return self._pow_python(exponent)
 
     def _part(self, k):
-        """(a, b, c, d, r, s) of operation k, in range, at q != 3."""
-        if self.dimension == 2:
-            return [int(word) >> (k & 63) & 1 for word in self._data[:, k >> 6].tolist()]
-        return self._data[:, k].tolist()
-
-    def _state(self):
-        return None
-
-    def _forget(self):
-        pass
+        """(a, b, c, d, r, s) of operation k, in range, at q = 2 and above 3, and its code at q = 3."""
+        q, _, data = self._read()
+        if q == 2:
+            return [int(word) >> (k & 63) & 1 for word in data[:, k >> 6].tolist()]
+        return int(data[k]) if q == 3 else data[:, k].tolist()
 
 
 # Chosen once: a string cannot change its base class.
@@ -269,33 +291,23 @@ _native = _backend._native()
 _Core = getattr(_native, "CliffordCore", _PlainCore)
 
 
-class _Held:
-    """An attribute of a string that the extension may hold alone."""
-
-    def __set_name__(self, owner, name):
-        self.name = name
-
-    def __get__(self, string, owner=None):
-        if string is None:
-            return self
-        state = string._state()
-        if state is None:
-            raise AttributeError("this CliffordString was not made.")
-        string.__dict__["dimension"], string.__dict__["_n"] = state
-        return string.__dict__[self.name]
+# The dimensions for which the extension has all that it needs.
+_prepared = set()
 
 
-class _Fixed(_Held):
-    """The dimension, which only this module writes, into the string's __dict__."""
-
-    def __get__(self, string, owner=None):
-        if string is None:
-            return self
-        made = string.__dict__.get(self.name)
-        return made if made is not None else super().__get__(string, owner)
-
-    def __set__(self, string, value):
-        raise AttributeError("a CliffordString's dimension cannot be assigned; make a new string.")
+def _prepare(q):
+    """Gives the extension what it needs for strings of dimension q."""
+    if _native is None:
+        _prepared.add(q)
+        return
+    if not _native.clifford_names:
+        codes3 = {name: int(_codes3()[1][_numbers(np.array(part), 3)]) for name, part in _named(3).items()}
+        _native.clifford_codes3.update(codes3)
+        _native.clifford_names.update(
+            (name, sum(bit << row for row, bit in enumerate(part))) for name, part in _named(2).items())
+    if q == 3:
+        _native.clifford_tables(*_codes3()[2:])
+    _prepared.add(q)
 
 
 class CliffordString(_Core):
@@ -316,7 +328,7 @@ class CliffordString(_Core):
             dimension (int): q.  A string, a circuit and a tableau have their own.
         """
         if isinstance(operations, CliffordString):
-            self._set(operations._data.copy(), len(operations), operations.dimension)
+            self._put(operations._read())
         elif isinstance(operations, PauliString):
             operations._single("CliffordString")
             q, x, z = operations.dimension, operations.x, operations.z
@@ -340,46 +352,40 @@ class CliffordString(_Core):
             self._from_parts(_of_items(operations, q), q)
 
     # The operators *, *=, ==, len, c[k] = name, copy and inverse are those of the base class.  In the extension it
-    # holds the data and calls the methods _..._python here for what it does not take.
-    dimension, _n = _Fixed(), _Held()
+    # holds the data and calls the methods _..._python here for what it does not take.  Either way a string is one
+    # value (q, n, data), which `_read()` gives and `_put(value)` replaces, and whose data is never changed.
+    @property
+    def _n(self) -> int:
+        return len(self)
 
     @property
     def _data(self) -> np.ndarray:
-        made = self.__dict__.get("_array")
-        if made is None:
-            made = self.__dict__["_array"] = self._view()
-        return made
-
-    @_data.setter
-    def _data(self, data):
-        self._forget()
-        self.__dict__["_array"] = data
-
-    def _for_core(self):
-        if _native is not None:
-            if not _native.clifford_names:
-                _native.clifford_names.update(
-                    (name, sum(bit << row for row, bit in enumerate(part))) for name, part in _named(2).items())
-                _native.clifford_codes3.update(
-                    (name, int(_codes3()[1][_numbers(np.array(part), 3)])) for name, part in _named(3).items())
-            if self.dimension == 3:
-                _native.clifford_tables(*_codes3()[2:])
-        return self.dimension, self._n, self._data
+        return self._read()[2]
 
     def __reduce__(self):
-        own = {name: value for name, value in self.__dict__.items() if name not in ("dimension", "_n", "_array")}
-        return type(self)._of, (self._data.copy(), self._n, self.dimension), own or None
+        q, n, data = self._read()
+        # A subclass's own attributes, those of __dict__ and those in slots, as object.__reduce__ gives them.
+        own = {name: value for name, value in dict(self.__dict__).items() if name != "_value"} or None
+        slots = {name: getattr(self, name) for name in copyreg._slotnames(type(self)) if hasattr(self, name)}
+        return type(self)._of, (data.copy(), n, q), (own, slots) if slots else own
 
     def _set(self, data, n, q):
-        self.__dict__["dimension"], self.__dict__["_n"], self._data = q, n, data
+        if q not in _prepared:
+            _prepare(q)
+        data.flags.writeable = False
+        self._put((q, n, data))
 
     def _from_parts(self, parts, q):
         self._set(_encode(parts, q), parts.shape[1], q)
 
     @classmethod
     def _of(cls, data, n, q):
-        made = cls.__new__(cls)
-        made._set(data, n, q)
+        # Without __new__ and __init__ of a subclass, which may need arguments.
+        made = _Core.__new__(cls)
+        if q not in _prepared:
+            _prepare(q)
+        data.flags.writeable = False
+        made.__dict__["_value"] = (q, n, data)
         return made
 
     @classmethod
@@ -388,7 +394,8 @@ class CliffordString(_Core):
 
     def _parts(self):
         """(a, b, c, d, r, s) of all operations, int64 (6, n), not to be written to."""
-        return _decode(self._data, self._n, self.dimension)
+        q, n, data = self._read()
+        return _decode(data, n, q)
 
     def _images_of_generator(self, k):
         """The images of X (k = 0) or Z (k = 1) as an array of strings on one qudit."""
@@ -433,17 +440,18 @@ class CliffordString(_Core):
 
     def __getitem__(self, index):
         """A CliffordTableau on one qudit for an int, and a CliffordString for a slice."""
-        q = self.dimension
         if isinstance(index, slice):
+            q, n, data = self._read()
             if q > 2:
-                data = self._data[..., index].copy()
+                data = data[..., index].copy()
                 return self._of(data, data.shape[-1], q)
-            return self._of_parts(self._parts()[:, index], q)
+            return self._of_parts(_decode(data, n, q)[:, index], q)
+        q = self.dimension
         return _operation(tuple(self._one_part(self._index(index))), q).copy()
 
     def _one_part(self, k):
         if self.dimension == 3:
-            return _codes3()[0][:, self._data[k]].tolist()
+            return _codes3()[0][:, self._part(k)].tolist()
         return self._part(k)
 
     def _index(self, index) -> int:
@@ -454,26 +462,34 @@ class CliffordString(_Core):
 
     def _setitem_python(self, index, value) -> None:
         """Sets one operation, or those of a slice, to one name or tableau for all or to a string of as many."""
-        q = self.dimension
         single = not isinstance(index, slice)
+        if single and isinstance(value, (str, CliffordTableau)) and _native is not None:
+            q = self.dimension
+            part = _one(value, q)
+            k = self._index(index)
+            self._write_part(k, (int(_codes3()[1][_numbers(np.array(part), q)]),) if q == 3 else part)
+            return
+        q, n, data = self._read()
         if isinstance(value, str) or isinstance(value, CliffordTableau):
             part = _one(value, q)
             if single:
                 k = self._index(index)
+                data = data.copy()
                 if q == 2:
                     word, bit = k >> 6, np.uint64(1 << (k & 63))
                     for row, one in enumerate(part):
-                        self._data[row, word] = self._data[row, word] | bit if one else self._data[row, word] & ~bit
+                        data[row, word] = data[row, word] | bit if one else data[row, word] & ~bit
                 elif q == 3:
-                    self._data[k] = _codes3()[1][_numbers(np.array(part), q)]
+                    data[k] = _codes3()[1][_numbers(np.array(part), q)]
                 else:
-                    self._data[:, k] = part
+                    data[:, k] = part
+                self._set(data, n, q)
                 return
-            count = len(range(self._n)[index])
+            count = len(range(n)[index])
             new = np.repeat(np.array(part, dtype=np.int64)[:, None], count, axis=1)
         elif isinstance(value, (CliffordString, PauliString)):
             made = value if isinstance(value, CliffordString) else CliffordString(value)
-            count = 1 if single else len(range(self._n)[index])
+            count = 1 if single else len(range(n)[index])
             if made.dimension != q:
                 raise ValueError(f"the operations have dimension {q}, not {made.dimension}.")
             if len(made) != count:
@@ -481,9 +497,9 @@ class CliffordString(_Core):
             new = made._parts()
         else:
             raise TypeError(f"an operation is a name, a tableau or a string, not {type(value).__name__}.")
-        parts = self._parts().copy()
-        parts[:, np.arange(self._n)[index] if not single else [self._index(index)]] = new
-        self._data = _encode(parts, q)
+        parts = _decode(data, n, q).copy()
+        parts[:, np.arange(n)[index] if not single else [self._index(index)]] = new
+        self._set(_encode(parts, q), n, q)
 
     def __add__(self, other) -> CliffordString:
         """The operations of self and then those of other, on the qudits after."""
@@ -496,10 +512,11 @@ class CliffordString(_Core):
         q = strings[0].dimension
         if any(string.dimension != q for string in strings):
             raise ValueError("the strings have different dimensions.")
-        n = sum(map(len, strings))
+        values = [string._read() for string in strings]
+        n = sum(length for _, length, _ in values)
         if q > 2:
-            return cls._of(np.concatenate([string._data for string in strings], axis=-1), n, q)
-        bits = np.concatenate([_unpack(string._data, len(string)) for string in strings], axis=1)
+            return cls._of(np.concatenate([data for _, _, data in values], axis=-1), n, q)
+        bits = np.concatenate([_unpack(data, length) for _, length, data in values], axis=1)
         return cls._of(_encode(bits, q), n, q)
 
     # ----------------------------------------------------------------------------------------
@@ -519,7 +536,8 @@ class CliffordString(_Core):
         """With a CliffordString the operator products, self after other, and with an int that many repetitions."""
         if type(other) is CliffordString or isinstance(other, CliffordString):
             self._match(other)
-            return self._of(_then(self._data, other._data, self.dimension), self._n, self.dimension)
+            q, n, data = self._read()
+            return self._of(_then(data, other._data, q), n, q)
         if isinstance(other, (int, np.integer)):
             if other < 0:
                 raise ValueError(f"a string cannot be repeated {other} times.")
@@ -540,27 +558,30 @@ class CliffordString(_Core):
         return self._become(self ** exponent)
 
     def _become(self, other):
-        self._set(other._data.copy(), other._n, other.dimension)
+        self._put(other._read())
         return self
 
     def _inverse_python(self) -> CliffordString:
-        q, data = self.dimension, self._data
+        q, n, data = self._read()
         if q == 2:
             a, b, c, d, r, s = data
             y = (b | c) & ~(a ^ d)
             made = np.stack([d, b, c, a, (r & d) ^ (s & c) ^ (y & d & c), (r & b) ^ (s & a) ^ (y & b & a)])
         else:
             made = _codes3()[3][data] if q == 3 else _inverse(data, q)
-        return self._of(made, self._n, q)
+        return self._of(made, n, q)
 
     def _pow_python(self, exponent: int) -> CliffordString:
         exponent, q = operator.index(exponent), self.dimension
-        base = self if exponent >= 0 else self.inverse()
+        if exponent >= 0:
+            base = self._shared()                   # of the string as it is now, which no write changes
+        else:
+            base = self.inverse()
         # The order of each operation divides that of the group, and at q = 2 and 3 it divides 12 and 72.
         order = 12 if q == 2 else 72 if q == 3 else q ** 3 * (q * q - 1)
         exponent = abs(exponent) % order
         if not exponent:
-            return CliffordString(self._n, q)
+            return CliffordString(len(base), q)
         made = None
         while exponent:
             if exponent & 1:
@@ -572,29 +593,29 @@ class CliffordString(_Core):
 
     def __call__(self, strings: PauliString) -> PauliString:
         """U P U^dagger for a string or an array of them, and U all operations together."""
-        if strings.dimension != self.dimension or strings.num_qudits != self._n:
-            raise ValueError(f"{self._n} operations of dimension {self.dimension} do not act on strings of "
+        q, n, data = self._read()
+        if strings.dimension != q or strings.num_qudits != n:
+            raise ValueError(f"{n} operations of dimension {q} do not act on strings of "
                              f"{strings.num_qudits} qudits of dimension {strings.dimension}.")
-        q = self.dimension
-        x, z, phase = _image(self._parts(), strings.x, strings.z, q)
+        x, z, phase = _image(_decode(data, n, q), strings.x, strings.z, q)
         made = PauliString._of(x, z, np.zeros(strings.shape, dtype=np.int64), q)
         unit = 2 if q == 2 else 1
         return made.times_phase(made._weyl_offset() + strings.weyl_phase + unit * (phase.sum(axis=-1) % q))
 
     def _outputs(self, x, z):
         """The images of W(x, z) as one Weyl operator over all qudits, and the power of w that each has too."""
-        q = self.dimension
+        q, n, data = self._read()
         if q == 2:
-            a, b, c, d, r, s = self._data
+            a, b, c, d, r, s = data
             if x and z:
                 labels, signs = (a ^ b, c ^ d), r ^ s ^ ((b | c) & ~(a ^ d))
             else:
                 labels, signs = ((a.copy(), c.copy()), r) if x else ((b.copy(), d.copy()), s)
-            bare = PauliString._of_words(*labels, np.int64(0), self._n)
-            return (PauliString._of_words(*bare._as_words(), bare._weyl_offset(), self._n, 2, np.int64(0)),
-                    _unpack(signs, self._n).astype(np.int64))
-        a, c, phase = _image(self._parts(), x, z, q)
-        return PauliString.weyl(a, c, q), np.array(np.broadcast_to(phase, (self._n,)), dtype=np.int64)
+            bare = PauliString._of_words(*labels, np.int64(0), n)
+            return (PauliString._of_words(*bare._as_words(), bare._weyl_offset(), n, 2, np.int64(0)),
+                    _unpack(signs, n).astype(np.int64))
+        a, c, phase = _image(_decode(data, n, q), x, z, q)
+        return PauliString.weyl(a, c, q), np.array(np.broadcast_to(phase, (n,)), dtype=np.int64)
 
     def x_outputs(self) -> tuple:
         """The images of X on every qudit, as a PauliString without a phase and an int64 array of powers of w."""
@@ -610,10 +631,10 @@ class CliffordString(_Core):
 
     def to_tableau(self) -> CliffordTableau:
         """All operations as one on n qudits."""
-        n, q = self._n, self.dimension
+        q, n, data = self._read()
         if not n:
             return CliffordTableau(0, q)
-        a, b, c, d, r, s = self._parts()
+        a, b, c, d, r, s = _decode(data, n, q)
         unit = 2 if q == 2 else 1
         return CliffordTableau._of(*(PauliString.weyl(np.diag(x), np.diag(z), q, phase * unit)
                                      for x, z, phase in ((a, c, r), (b, d, s))))
@@ -627,9 +648,9 @@ class CliffordString(_Core):
 
     def names(self) -> list:
         """The name of each operation, or the images of X and Z for one that has none, which is only so at odd q."""
-        q, data = self.dimension, self._data
+        q, n, data = self._read()
         if q == 2:
-            data = _numbers(self._parts(), q)
+            data = _numbers(_decode(data, n, q), q)
             different, where = np.unique(data, return_inverse=True)
             columns = different[None] >> np.arange(6)[:, None] & 1
         elif q == 3:

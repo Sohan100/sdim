@@ -72,7 +72,6 @@ def test_changing_a_string_leaves_those_made_from_it(q):
         assert labels(other) == before
     assert np.array_equal(words[0], others[0]._as_words()[0])
     want = (as_rows(others[0]) * as_rows(b)).row(0)
-    want._thaw()
     want._setitem_python(0, "Y")
     want._setitem_python(-1, (0, 1))
     assert labels(a) == labels(want.times_phase(-1))
@@ -87,7 +86,6 @@ def test_one_qudit_at_a_time(q):
         for value in values:
             mine, theirs = a * a, a * a
             mine[k] = value
-            theirs._thaw()
             theirs._setitem_python(k, value)
             assert labels(mine) == labels(theirs), (k, value)
     for k, value, error in ((66, "X", IndexError), (-67, "X", IndexError), (10 ** 30, "X", IndexError),
@@ -166,24 +164,6 @@ def test_a_subclass_keeps_its_own_attributes(q):
         assert type(made) is Named and made.name == "mine" and made == p
 
 
-def test_another_thread_that_changes_a_string_while_it_is_being_held():
-    """The second string's preparation runs Python code, in which the first one is let go of."""
-    n = 130
-    p = PauliString([1] * n, [0] * n)
-    p * PauliString.identity(n)
-
-    class Meddling(PauliString):
-        def _for_core(self):
-            p._thaw()
-            return super()._for_core()
-
-    made = p * Meddling([0] * n, [1] * n)
-    assert made == PauliString([1] * n, [0] * n) * PauliString([0] * n, [1] * n)
-    for operator in (lambda a, b: a.commutes(b), lambda a, b: a == b, lambda a, b: a.__imul__(b)):
-        p * p
-        operator(p, Meddling([0] * n, [1] * n))
-
-
 def test_threads_on_one_string_do_not_crash():
     """In a process of its own.  A read while another thread writes may raise."""
     script = """if True:
@@ -238,3 +218,28 @@ def test_the_kernels_refuse_arrays_of_the_wrong_type_or_alignment():
     planes = np.zeros((6, 2), dtype=np.uint64)
     with pytest.raises((ValueError, TypeError)):
         native.clifford_then_qubits(shifted(planes), planes, planes.copy())
+
+
+class Asking(PauliString):
+    """A subclass whose __new__ needs an argument, and with a slot."""
+
+    __slots__ = ("tag",)
+
+    def __new__(cls, x, z, dimension=2, tag="here"):
+        return super().__new__(cls)
+
+    def __init__(self, x, z, dimension=2, tag="here"):
+        super().__init__(x, z, dimension)
+        self.tag = tag
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_subclass_with_a_new_of_its_own_and_slots(q):
+    p = Asking([1, 0, 1], [0, 1, 1], q, "mine")
+    for made in (p[0:2], p * 1, p + p, p.times_phase(1), p * p):
+        assert isinstance(made, PauliString)
+    for made in (copy.copy(p), copy.deepcopy(p), pickle.loads(pickle.dumps(p))):
+        assert type(made) is Asking and made.tag == "mine" and made == p
+    empty = Asking.__new__(Asking, [], [])
+    with pytest.raises(AttributeError, match="not made"):
+        empty.x

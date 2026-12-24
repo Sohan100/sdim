@@ -1,6 +1,8 @@
-// The base class of sdim/_pauli_string.py's PauliString for one string: the operators that Python's own time would
-// dominate.  An object holds nothing until it is first used here (ensure), and arrays of strings are never held, so
-// that everything else goes to the methods of the Python class.  Without the extension a Python base stands in.
+// The base class of sdim/_pauli_string.py's PauliString: it holds one string from the first time that one of the
+// operators here takes it, and runs those that Python's own time would dominate.  See held.hpp for where a string is.
+// Arrays of strings are never held.  Without the extension a Python base stands in.
+
+#include "held.hpp"
 
 #include <nanobind/nanobind.h>
 
@@ -13,55 +15,29 @@
 #include <string>
 #include <vector>
 
-namespace nb = nanobind;
-
 namespace sdim_native {
 namespace {
 
 using U64 = std::uint64_t;
 
-// One string: d is x then z, at q = 2 as words of 64 qubits with zeros after the last, else one entry per qudit.
-//
-// Threads: any call into Python, the making of an object included, may let another thread change or drop a held
-// string.  So an operator first does all that may run Python code, then takes a Core by value (a snapshot, whose
-// data lives as long as the snapshot) for every string it reads, and calls nothing of Python until it has computed.
-// The length of d is fixed by q and n when it is made.
+// One string: d is x then z, at q = 2 as words of 64 qubits with zeros after the last, else one entry per qudit.  The
+// length of d is fixed by q and n.
 struct Core {
     U64 q = 2, phase = 0;
     std::size_t n = 0;
     std::shared_ptr<std::vector<U64>> d;      // null until held
+    bool holds() const { return static_cast<bool>(d); }
     std::size_t half() const { return d->size() / 2; }
     static std::size_t half_of(U64 q, std::size_t n) { return q == 2 ? (n + 63) / 64 : n; }
 };
+using Object = Held<Core>;
 
 std::size_t width(U64 q) { return q == 2 ? 8 : q < 128 ? 1 : q < (1u << 15) ? 2 : 4; }
-
-template <typename T>
-void widen(const void* from, U64* to, std::size_t count) {
-    const T* at = static_cast<const T*>(from);
-    for (std::size_t k = 0; k < count; ++k) to[k] = at[k];
-}
 
 template <typename T>
 void narrow(const U64* from, char* to, std::size_t count) {
     T* at = reinterpret_cast<T*>(to);
     for (std::size_t k = 0; k < count; ++k) at[k] = static_cast<T>(from[k]);
-}
-
-void read_row(nb::handle array, U64 q, U64* to, std::size_t count) {
-    Py_buffer view;
-    if (PyObject_GetBuffer(array.ptr(), &view, PyBUF_C_CONTIGUOUS) != 0) throw nb::python_error();
-    const bool good = static_cast<std::size_t>(view.len) == count * width(q);
-    if (good) {
-        switch (width(q)) {
-            case 1: widen<std::uint8_t>(view.buf, to, count); break;
-            case 2: widen<std::uint16_t>(view.buf, to, count); break;
-            case 4: widen<std::uint32_t>(view.buf, to, count); break;
-            default: widen<U64>(view.buf, to, count);
-        }
-    }
-    PyBuffer_Release(&view);
-    if (!good) throw nb::value_error("the rows of a Pauli string have the wrong lengths");
 }
 
 nb::bytes row_bytes(U64 q, const U64* from, std::size_t count) {
@@ -76,50 +52,41 @@ nb::bytes row_bytes(U64 q, const U64* from, std::size_t count) {
     return nb::bytes(to, count * width(q));
 }
 
-// The int64 entries of one axis of the string whose __dict__ this is, where it has them: x, z and their length.
-// Nothing here runs Python code.
-struct Labels {
-    Py_buffer x{}, z{};
-    int held = 0;
-    explicit Labels(PyObject* dict) {
-        PyObject* ints = PyDict_GetItemString(dict, "_ints");
-        if (!ints || !PyTuple_CheckExact(ints) || PyTuple_GET_SIZE(ints) != 2) return;
-        for (Py_buffer* view : {&x, &z}) {
-            if (PyObject_GetBuffer(PyTuple_GET_ITEM(ints, held), view, PyBUF_STRIDES) != 0) {
-                PyErr_Clear();
-                return;
-            }
-            ++held;
-        }
+// The entries of a buffer of unsigned integers, or of int64 that are not negative, with any stride.
+struct View {
+    Py_buffer view{};
+    bool held = false;
+    explicit View(nb::handle array) {
+        held = PyObject_GetBuffer(array.ptr(), &view, PyBUF_STRIDES) == 0;
+        if (!held) PyErr_Clear();
     }
-    ~Labels() {
-        if (held > 0) PyBuffer_Release(&x);
-        if (held > 1) PyBuffer_Release(&z);
+    ~View() {
+        if (held) PyBuffer_Release(&view);
     }
-    Labels(const Labels&) = delete;
-    Labels& operator=(const Labels&) = delete;
-    bool single() const { return held == 2 && x.ndim == 1 && z.ndim == 1 && x.itemsize == 8 && z.itemsize == 8 &&
-                                 x.shape[0] == z.shape[0]; }
-    static U64 at(const Py_buffer& view, Py_ssize_t k) {
-        U64 made;
-        std::memcpy(&made, static_cast<const char*>(view.buf) + k * view.strides[0], 8);
+    View(const View&) = delete;
+    View& operator=(const View&) = delete;
+    U64 at(Py_ssize_t k) const {
+        const char* from = static_cast<const char*>(view.buf) + (view.ndim ? k * view.strides[0] : 0);
+        U64 made = 0;
+        std::memcpy(&made, from, view.itemsize < 8 ? view.itemsize : 8);      // little-endian
         return made;
     }
 };
 
 // The low bits of the entries into words: as bytes, which compilers do a vector at a time where the entries are
 // contiguous, then eight bytes at once, as the product puts bit 0 of byte k at bit 56 + k.
-void pack_bits(const Py_buffer& from, U64* to) {
+void pack_bits(const View& view, U64* to) {
+    const Py_buffer& from = view.view;
     const std::size_t n = static_cast<std::size_t>(from.shape[0]);
     for (std::size_t first = 0; first < n; first += 64) {
         const std::size_t count = n - first < 64 ? n - first : 64;
         std::uint8_t low[64] = {};
-        if (from.strides[0] == 8) {
+        if (from.strides[0] == 8 && from.itemsize == 8) {
             const char* at = static_cast<const char*>(from.buf) + 8 * first;
             for (std::size_t k = 0; k < count; ++k) low[k] = static_cast<std::uint8_t>(at[8 * k] & 1);
         } else {
             for (std::size_t k = 0; k < count; ++k)
-                low[k] = static_cast<std::uint8_t>(Labels::at(from, first + k) & 1);
+                low[k] = static_cast<std::uint8_t>(view.at(first + k) & 1);
         }
         U64 made = 0;
         for (std::size_t byte = 0; byte < 8; ++byte) {
@@ -129,96 +96,6 @@ void pack_bits(const Py_buffer& from, U64* to) {
         }
         to[first / 64] = made;
     }
-}
-
-struct Dict {
-    PyObject* object;
-    explicit Dict(nb::handle self) : object(PyObject_GenericGetDict(self.ptr(), nullptr)) {
-        if (!object) throw nb::python_error();
-    }
-    ~Dict() { Py_DECREF(object); }
-    Dict(const Dict&) = delete;
-    Dict& operator=(const Dict&) = delete;
-};
-
-// A single string with int64 entries, taken from them with no Python code, or false.
-bool from_labels(nb::handle self, Core& made) {
-    const Dict dict(self);
-    const Labels labels(dict.object);
-    PyObject* dimension = PyDict_GetItemString(dict.object, "dimension");
-    PyObject* phase = PyDict_GetItemString(dict.object, "phase");
-    if (!labels.single() || !dimension || !PyLong_CheckExact(dimension) || !phase) return false;
-    Py_buffer view;
-    if (PyObject_GetBuffer(phase, &view, PyBUF_STRIDES) != 0) {
-        PyErr_Clear();
-        return false;
-    }
-    const bool good = view.ndim == 0 && view.itemsize == 8;
-    if (good) std::memcpy(&made.phase, view.buf, 8);
-    PyBuffer_Release(&view);
-    if (!good) return false;
-    made.q = PyLong_AsUnsignedLongLong(dimension);
-    made.n = static_cast<std::size_t>(labels.x.shape[0]);
-    const std::size_t len = Core::half_of(made.q, made.n);
-    made.d = std::make_shared<std::vector<U64>>();
-    std::vector<U64>& d = *made.d;
-    if (made.q == 2) {
-        d.resize(2 * len);
-        pack_bits(labels.x, d.data());
-        pack_bits(labels.z, d.data() + len);
-    } else {
-        d.reserve(2 * len);
-        for (const Py_buffer* part : {&labels.x, &labels.z}) {
-            if (part->strides[0] == 8 && reinterpret_cast<std::uintptr_t>(part->buf) % 8 == 0) {
-                const U64* from = static_cast<const U64*>(part->buf);
-                d.insert(d.end(), from, from + len);
-            } else {
-                for (std::size_t k = 0; k < len; ++k) d.push_back(Labels::at(*part, k));
-            }
-        }
-    }
-    return true;
-}
-
-// The string of self as it is now, if it is a single one: a snapshot, or one without data for an array.
-Core hold(nb::handle self) {
-    Core& c = *nb::inst_ptr<Core>(self);
-    if (c.d) return c;
-    Core direct;
-    if (from_labels(self, direct)) return c = direct;
-    const nb::object got = self.attr("_for_core")();
-    if (got.is_none()) return Core{};
-    const nb::tuple t = nb::borrow<nb::tuple>(got);
-    Core made;
-    made.q = nb::cast<U64>(t[0]);
-    made.n = nb::cast<std::size_t>(t[1]);
-    made.phase = nb::cast<U64>(t[2]);
-    const std::size_t len = Core::half_of(made.q, made.n);
-    made.d = std::make_shared<std::vector<U64>>(2 * len);
-    read_row(t[3], made.q, made.d->data(), len);
-    read_row(t[4], made.q, made.d->data() + len, len);
-    // Another thread may have stored one while Python ran.
-    if (!c.d) c = made;
-    return c;
-}
-
-// Snapshots of self and other if both are single strings of one shape, else false.
-bool pair(nb::handle self, nb::handle other, Core& a, Core& b) {
-    if (!nb::isinstance<Core>(other)) return false;
-    // Both are held first, which may run Python code, and then read with none in between.
-    if (!hold(self).d || !hold(other).d) return false;
-    a = *nb::inst_ptr<Core>(self);
-    b = *nb::inst_ptr<Core>(other);
-    return a.d && b.d && a.q == b.q && a.n == b.n;
-}
-
-// The attributes of the Python class that were read from the string.  A subclass's own stay.
-void forget_attributes(nb::handle self) {
-    PyObject* dict = PyObject_GenericGetDict(self.ptr(), nullptr);
-    if (!dict) throw nb::python_error();
-    for (const char* name : {"dimension", "phase", "_ints", "_words", "_labels_shape", "_letters"})
-        if (PyDict_DelItemString(dict, name) != 0) PyErr_Clear();
-    Py_DECREF(dict);
 }
 
 // out = a * b.  out may be a or b.
@@ -275,20 +152,99 @@ bool commuting(const Core& a, const Core& b) {
     return one % q == two % q;
 }
 
-// A new held string of type, to be filled.  Made before any snapshot, as making an object may run Python code.
-nb::object blank(nb::handle type) {
-    nb::object made = nb::inst_alloc(type);
-    new (nb::inst_ptr<Core>(made)) Core{};
-    nb::inst_mark_ready(made);
-    return made;
+// The names of the slots, interned once.
+enum Slot { kDimension, kPhase, kShape, kInts, kWords };
+nb::object get(nb::handle value, Slot slot) {
+    static PyObject* const names[] = {
+        PyUnicode_InternFromString("dimension"), PyUnicode_InternFromString("phase"),
+        PyUnicode_InternFromString("shape"), PyUnicode_InternFromString("ints"),
+        PyUnicode_InternFromString("words")};
+    PyObject* found = PyObject_GetAttr(value.ptr(), names[slot]);      // a slot, which runs no Python code
+    if (!found) throw nb::python_error();
+    return nb::steal(found);
 }
 
+// The number of qudits of the value of a single string, or -1.
+Py_ssize_t length_of(nb::handle value) {
+    const nb::object shape = get(value, kShape);
+    if (!PyTuple_CheckExact(shape.ptr()) || PyTuple_GET_SIZE(shape.ptr()) != 1) return -1;
+    return PyLong_AsSsize_t(PyTuple_GET_ITEM(shape.ptr(), 0));
+}
+
+// Holds the string of self, if it is a single one, and says whether it does.  No Python code runs.
+bool hold(nb::handle self) {
+    Object& object = *nb::inst_ptr<Object>(self);
+    if (object.core.d) return true;
+    const Dict dict(self);
+    const nb::object value = python_value(dict);
+    if (!value.is_valid()) return false;
+    const Py_ssize_t n = length_of(value);
+    if (n < 0) return false;
+    Core made;
+    made.q = PyLong_AsUnsignedLongLong(get(value, kDimension).ptr());
+    made.n = static_cast<std::size_t>(n);
+    {
+        const nb::object phase = get(value, kPhase);
+        const View view(phase);
+        if (!view.held) return false;
+        made.phase = view.at(0);
+    }
+    const std::size_t len = Core::half_of(made.q, made.n);
+    nb::object parts = get(value, kInts);
+    const bool ints = !parts.is_none();
+    made.d = std::make_shared<std::vector<U64>>();
+    if (!ints) parts = get(value, kWords);
+    if (!PyTuple_CheckExact(parts.ptr()) || PyTuple_GET_SIZE(parts.ptr()) != 2) return false;
+    std::vector<U64>& d = *made.d;
+    d.reserve(2 * len);                             // and no zeros written first where the entries are copied
+    for (int part = 0; part < 2; ++part) {
+        const View view(PyTuple_GET_ITEM(parts.ptr(), part));
+        const std::size_t count = ints ? made.n : len;
+        if (!view.held || view.view.ndim != 1 || static_cast<std::size_t>(view.view.shape[0]) != count)
+            throw nb::value_error("the rows of a Pauli string have the wrong lengths");
+        if (count && view.view.itemsize == 8 && view.view.strides[0] == 8 && (!ints || made.q != 2) &&
+            reinterpret_cast<std::uintptr_t>(view.view.buf) % 8 == 0) {
+            const U64* from = static_cast<const U64*>(view.view.buf);
+            d.insert(d.end(), from, from + count);
+            continue;
+        }
+        d.resize((part + 1) * len);
+        U64* to = d.data() + part * len;
+        if (ints && made.q == 2) {
+            pack_bits(view, to);
+        } else {
+            for (std::size_t k = 0; k < count; ++k) to[k] = view.at(k);
+        }
+    }
+    object.core = made;
+    object.value = value;           // it says what the core says
+    if (PyDict_DelItem(dict.object, value_key()) != 0) throw nb::python_error();
+    return true;
+}
+
+// Snapshots of self and other if both are single strings of one shape, else false.
+bool pair(nb::handle self, nb::handle other, Core& a, Core& b) {
+    if (!nb::isinstance<Object>(other) || !hold(self) || !hold(other)) return false;
+    a = nb::inst_ptr<Object>(self)->core;
+    b = nb::inst_ptr<Object>(other)->core;
+    return a.d && b.d && a.q == b.q && a.n == b.n;
+}
+
+// The value of a held string, made by Python of copies.
+nb::object value_of(nb::handle self, const Core& core) {
+    const std::size_t len = core.half();
+    const nb::bytes x = row_bytes(core.q, core.d->data(), len), z = row_bytes(core.q, core.d->data() + len, len);
+    return self.attr("_value_of")(core.q, core.n, core.phase, x, z);
+}
+
+nb::object value(nb::handle self) { return read<Core>(self, value_of); }
+
 nb::object multiply(nb::handle self, nb::handle other) {
-    if (nb::isinstance<Core>(other)) {
-        const nb::object made = blank(self.type());
+    if (nb::isinstance<Object>(other)) {
+        const nb::object made = blank<Core>(self.type());      // first, as making an object may run Python code
         Core a, b;
         if (pair(self, other, a, b)) {
-            Core& out = *nb::inst_ptr<Core>(made);
+            Core& out = nb::inst_ptr<Object>(made)->core;
             out = Core{a.q, 0, a.n, std::make_shared<std::vector<U64>>(a.d->size())};
             product(a, b, out);
             return made;
@@ -300,10 +256,21 @@ nb::object multiply(nb::handle self, nb::handle other) {
 nb::object multiply_in_place(nb::object self, nb::handle other) {
     Core a, b;
     if (!pair(self, other, a, b)) return self.attr("_imul_python")(other);
-    product(a, b, a);                                   // in the data of self
-    nb::inst_ptr<Core>(self)->phase = a.phase;
-    forget_attributes(self);
+    Object& object = *nb::inst_ptr<Object>(self);
+    a = Core{};                                 // so that only b may share the memory, where other is self
+    written(object);
+    writable(object.core.d);
+    product(object.core, b, object.core);
     return self;
+}
+
+// Adds k to the phase of a single string, and says whether it is one.
+bool add_phase(nb::handle self, U64 k) {
+    if (!hold(self)) return false;
+    Object& object = *nb::inst_ptr<Object>(self);
+    object.core.phase = (object.core.phase + k) % (object.core.q == 2 ? 4 : object.core.q);
+    written(object);
+    return true;
 }
 
 // (x, z) of a letter, a label (x, z) of two ints, or at q = 2 a code, false for anything that the Python method reads.
@@ -351,12 +318,14 @@ long long position(nb::handle index, std::size_t n) {
 }
 
 void set_item(nb::handle self, nb::handle index, nb::handle value) {
-    if (PyLong_CheckExact(index.ptr()) && hold(self).d) {
-        Core& real = *nb::inst_ptr<Core>(self);
-        const Core c = real;                            // no Python code from here on
+    if (PyLong_CheckExact(index.ptr()) && hold(self)) {
+        Object& object = *nb::inst_ptr<Object>(self);
+        Core& c = object.core;
         U64 x, z;
-        const long long k = c.d && factor(value, c.q, x, z) ? position(index, c.n) : -1;
+        const long long k = factor(value, c.q, x, z) ? position(index, c.n) : -1;
         if (k >= 0) {
+            written(object);
+            writable(c.d);
             U64* d = c.d->data();
             const std::size_t len = c.half();
             const U64 q = c.q;
@@ -366,46 +335,48 @@ void set_item(nb::handle self, nb::handle index, nb::handle value) {
                 const U64 before = (wx & wz & bit) != 0;
                 wx = x ? wx | bit : wx & ~bit;
                 wz = z ? wz | bit : wz & ~bit;
-                real.phase = (c.phase + 4 - before + (x & z)) & 3;
+                c.phase = (c.phase + 4 - before + (x & z)) & 3;
             } else {
                 // The factor in front of the Weyl operator stays: X^x Z^z = w^(x z / 2) W(x, z).
                 const U64 before = d[k] * d[len + k] % q;
                 d[k] = x, d[len + k] = z;
-                real.phase = (c.phase + (x * z + q - before) % q * ((q + 1) / 2)) % q;
+                c.phase = (c.phase + (x * z + q - before) % q * ((q + 1) / 2)) % q;
             }
-            forget_attributes(self);
             return;
         }
     }
     self.attr("_setitem_python")(index, value);
 }
 
-// The factor of one qudit, at q = 2 its code 0 to 3, else (x, z), from the held string or from its int64 entries.
-// Python reads the rest.
+// The factor of one qudit, at q = 2 its code 0 to 3, else (x, z), from the held string or from the int64 entries of
+// its value.  Python reads the rest.
 nb::object get_item(nb::handle self, nb::handle index) {
-    const Core c = *nb::inst_ptr<Core>(self);
-    if (c.d && PyLong_CheckExact(index.ptr())) {
-        const long long k = position(index, c.n);
-        if (k >= 0) {
-            const U64* d = c.d->data();
-            const std::size_t len = c.half();
-            if (c.q != 2) return nb::make_tuple(d[k], d[len + k]);
-            const U64 x = (d[k / 64] >> (k % 64)) & 1, z = (d[len + k / 64] >> (k % 64)) & 1;
-            return nb::int_(z ? 3 - x : x);
-        }
-    }
-    if (!c.d && PyLong_CheckExact(index.ptr())) {
+    const Object& object = *nb::inst_ptr<Object>(self);
+    if (PyLong_CheckExact(index.ptr())) {
         U64 x = 0, z = 0, q = 0;
-        {
+        if (object.core.d) {
+            const Core& c = object.core;
+            const long long k = position(index, c.n);
+            if (k >= 0) {
+                const U64* d = c.d->data();
+                const std::size_t len = c.half();
+                q = c.q;
+                x = q == 2 ? (d[k / 64] >> (k % 64)) & 1 : d[k];
+                z = q == 2 ? (d[len + k / 64] >> (k % 64)) & 1 : d[len + k];
+            }
+        } else {
             const Dict dict(self);
-            const Labels labels(dict.object);
-            PyObject* dimension = PyDict_GetItemString(dict.object, "dimension");
-            if (labels.single() && dimension && PyLong_CheckExact(dimension)) {
-                const long long k = position(index, static_cast<std::size_t>(labels.x.shape[0]));
-                if (k >= 0) {
-                    q = PyLong_AsUnsignedLongLong(dimension);
-                    x = Labels::at(labels.x, k);
-                    z = Labels::at(labels.z, k);
+            const nb::object value = python_value(dict);
+            const Py_ssize_t n = value.is_valid() ? length_of(value) : -1;
+            const long long k = n < 0 ? -1 : position(index, static_cast<std::size_t>(n));
+            if (k >= 0) {
+                const nb::object ints = get(value, kInts);
+                if (!ints.is_none()) {
+                    const View xs(PyTuple_GET_ITEM(ints.ptr(), 0)), zs(PyTuple_GET_ITEM(ints.ptr(), 1));
+                    if (xs.held && zs.held) {
+                        x = xs.at(k), z = zs.at(k);
+                        q = PyLong_AsUnsignedLongLong(get(value, kDimension).ptr());
+                    }
                 }
             }
         }
@@ -413,21 +384,6 @@ nb::object get_item(nb::handle self, nb::handle index) {
         if (q) return nb::make_tuple(x, z);
     }
     return self.attr("_getitem_python")(index);
-}
-
-// The attribute that Python's class holds in its __dict__, made from the held string if it is not there.
-nb::object attribute(nb::handle self, const char* name) {
-    PyObject* dict = PyObject_GenericGetDict(self.ptr(), nullptr);
-    if (!dict) throw nb::python_error();
-    PyObject* found = PyDict_GetItemString(dict, name);
-    nb::object made = nb::borrow(found);
-    if (!found) {
-        self.attr("_fill")();
-        made = nb::borrow(PyDict_GetItemString(dict, name));
-    }
-    Py_DECREF(dict);
-    if (!made.is_valid()) throw nb::attribute_error("the PauliString changed while it was being read");
-    return made;
 }
 
 [[noreturn]] void refuse(const char* name, const char* way) {
@@ -459,8 +415,8 @@ nb::object dense(nb::handle type, nb::str text) {
         d[k / 64] |= x << (k % 64);
         d[len + k / 64] |= z << (k % 64);
     }
-    nb::object made = blank(type);
-    *nb::inst_ptr<Core>(made) = Core{2, (phase + ys) & 3, n, std::make_shared<std::vector<U64>>(std::move(d))};
+    nb::object made = blank<Core>(type);
+    nb::inst_ptr<Object>(made)->core = Core{2, (phase + ys) & 3, n, std::make_shared<std::vector<U64>>(std::move(d))};
     return made;
 }
 
@@ -501,26 +457,16 @@ int sign_of_row(nb::handle bits, nb::handle phases, Py_ssize_t row) {
     return made;
 }
 
-// An empty string of type, whatever the arguments, which are those of the Python class's __init__.
-PyObject* core_new(PyTypeObject* type, PyObject*, PyObject*) {
-    try {
-        return blank(reinterpret_cast<PyObject*>(type)).release().ptr();
-    } catch (const std::exception& error) {
-        PyErr_SetString(PyExc_MemoryError, error.what());
-        return nullptr;
-    }
-}
-
-const PyType_Slot core_slots[] = {{Py_tp_new, reinterpret_cast<void*>(&core_new)}, {0, nullptr}};
+const PyType_Slot core_slots[] = {{Py_tp_new, reinterpret_cast<void*>(&core_new<Core>)}, {0, nullptr}};
 
 }  // namespace
 
 void bind_pauli_string(nb::module_& m) {
-    nb::class_<Core>(m, "PauliCore", nb::type_slots(core_slots))
+    nb::class_<Object>(m, "PauliCore", nb::type_slots(core_slots))
         .def("__mul__", &multiply, nb::is_operator())
         .def("__imul__", &multiply_in_place, nb::is_operator())
         .def("__eq__", [](nb::handle self, nb::handle other) -> nb::object {
-            if (!nb::isinstance<Core>(other)) return nb::borrow(Py_NotImplemented);
+            if (!nb::isinstance<Object>(other)) return nb::borrow(Py_NotImplemented);
             Core a, b;
             if (!pair(self, other, a, b)) return self.attr("_eq_python")(other);
             return nb::bool_(a.phase == b.phase && *a.d == *b.d);
@@ -530,29 +476,29 @@ void bind_pauli_string(nb::module_& m) {
             if (!pair(self, other, a, b)) return self.attr("_commutes_python")(other);
             return nb::bool_(commuting(a, b));
         }, nb::arg("other"), "Whether the two commute, string by string.")
-        .def("__len__", [](nb::handle self) {
-            const Core& c = *nb::inst_ptr<Core>(self);
-            if (c.d) return c.n;
-            const nb::object shape = self.attr("_labels_shape");
-            return nb::cast<std::size_t>(shape[nb::len(shape) - 1]);
+        .def("__len__", [](nb::handle self) -> Py_ssize_t {
+            const Object& object = *nb::inst_ptr<Object>(self);
+            if (object.core.d) return static_cast<Py_ssize_t>(object.core.n);
+            const nb::object held = value(self), shape = get(held, kShape);
+            return nb::cast<Py_ssize_t>(shape[nb::len(shape) - 1]);
         })
-        .def_prop_rw("dimension", [](nb::handle self) { return attribute(self, "dimension"); },
+        .def_prop_rw("dimension", [](nb::handle self) -> nb::object {
+                         const Object& object = *nb::inst_ptr<Object>(self);
+                         if (object.core.d) return nb::int_(object.core.q);
+                         return get(value(self), kDimension);
+                     },
                      [](nb::handle, nb::handle) { refuse("dimension", "make a new string"); },
                      nb::for_setter(nb::arg("value").none()))
-        .def_prop_rw("phase", [](nb::handle self) { return attribute(self, "phase"); },
+        .def_prop_rw("phase", [](nb::handle self) { return get(value(self), kPhase); },
                      [](nb::handle, nb::handle) { refuse("phase", "use p *= -1 or p /= 1j, or p.times_phase(k)"); },
                      nb::for_setter(nb::arg("value").none()))
         .def("__getitem__", &get_item, nb::arg("index").none())
         .def("__setitem__", &set_item, nb::arg("index").none(), nb::arg("value").none())
-        // (q, n, phase, x, z), x and z as bytes of the words that the Python class holds, or None.
-        .def("_state", [](nb::handle self) -> nb::object {
-            const Core c = *nb::inst_ptr<Core>(self);
-            if (!c.d) return nb::none();
-            const std::size_t len = c.half();
-            return nb::make_tuple(c.q, c.n, c.phase, row_bytes(c.q, c.d->data(), len),
-                                  row_bytes(c.q, c.d->data() + len, len));
-        })
-        .def("_forget", [](Core& c) { c.d.reset(); })
+        .def("_read", &value)
+        .def("_put", [](nb::handle self, nb::handle made) { put<Core>(self, made); })
+        .def("_add_phase", &add_phase)
+        // Whether the string is here, and so a single one.
+        .def("_held", [](nb::handle self) { return nb::inst_ptr<Object>(self)->core.holds(); })
         .def_static("_dense", &dense);
     m.def("pauli_sign_of_row", &sign_of_row);
 }

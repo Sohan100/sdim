@@ -11,6 +11,7 @@ import sys
 import numpy as np
 import pytest
 
+from sdim import _backend
 from sdim._clifford_string import CliffordString
 from sdim._clifford_tableau import CliffordTableau
 
@@ -80,27 +81,14 @@ def test_the_product_in_place_writes_over_memory_that_nothing_else_reads(q):
     address = held._data.ctypes.data
     held *= b
     assert held == (a * b)._mul_python(b)
-    in_place = hasattr(CliffordString, "_view")         # only the extension holds the memory
+    in_place = _backend._native() is not None          # only the extension holds the memory
+    assert not held._data.flags.writeable
     assert not in_place or held._data.ctypes.data == address
     read = held._data[..., ::2]          # a part of the memory, which now stays as it is
     before = read.copy()
     held *= held
     assert np.array_equal(read, before)
     assert not in_place or held._data.ctypes.data != address
-
-
-def test_another_thread_that_changes_a_string_while_it_is_being_held():
-    a = CliffordString.random(130, rng=1)
-    a * a
-
-    class Meddling(CliffordString):
-        def _for_core(self):
-            a._data = a._data.copy()         # the string lets go of what it held
-            return super()._for_core()
-
-    for q_string in (CliffordString.random(130, rng=2),):
-        b = Meddling(q_string)
-        assert a * b == a._mul_python(q_string)
 
 
 @pytest.mark.parametrize("q", (2, 3, 5))
@@ -134,3 +122,27 @@ def test_threads_on_one_string_do_not_crash(q):
         """ % q
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stderr
+
+
+class Asking(CliffordString):
+    """A subclass whose __new__ needs an argument, and with a slot."""
+
+    __slots__ = ("tag",)
+
+    def __new__(cls, operations, dimension=2, tag="here"):
+        return super().__new__(cls)
+
+    def __init__(self, operations, dimension=2, tag="here"):
+        super().__init__(operations, dimension)
+        self.tag = tag
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_a_subclass_with_a_new_of_its_own_and_slots(q):
+    string = Asking(70, q, "mine")
+    for made in (string[:1], string * 2, string + string, string * string, string.copy(), string ** 3):
+        assert isinstance(made, CliffordString)
+    for made in (copy.copy(string), copy.deepcopy(string), pickle.loads(pickle.dumps(string))):
+        assert type(made) is Asking and made.tag == "mine" and made == string
+    with pytest.raises(AttributeError, match="not made"):
+        Asking.__new__(Asking, 0).dimension
