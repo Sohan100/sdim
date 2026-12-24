@@ -11,7 +11,8 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _circuit, _circuit_pickle, _observable_sums, magic
+from sdim import Circuit, Program, _circuit_pickle, _observable_sums, magic
+from sdim import circuit as _circuit
 from sdim.dem import DetectorErrorModel
 from sdim.magic import scale_noise
 from sdim.program import _linear_form, _resolve_record_references
