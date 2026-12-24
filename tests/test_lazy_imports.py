@@ -595,8 +595,7 @@ _START_SDIM = {
     "sdim._tls", "sdim.circuit", "sdim.circuit_io", "sdim.dem_fast", "sdim.frame_packed", "sdim.gatedata",
     "sdim.pauli_channel", "sdim.program", "sdim.tableau", "sdim.tableau._draws", "sdim.tableau.dataclasses",
     "sdim.tableau.tableau_composite", "sdim.tableau.tableau_gates", "sdim.tableau.tableau_optimized",
-    "sdim.tableau.tableau_prime", "sdim.tableau.tableau_runner",
-}
+    "sdim.tableau.tableau_prime", "sdim.tableau.tableau_runner", "sdim._streams"}
 # Standard library modules that sdim itself asks for at the start. Which of the others NumPy has
 # already loaded differs between its releases.
 _START_STDLIB = {
