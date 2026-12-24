@@ -37,6 +37,20 @@ _LONGEST = 2 ** 24 - 1          # the largest weight that PyMatching does not sc
 RETURNS, REFUSED, PAST = 0, 1, 2
 
 
+def _timed_limit(n: int) -> int:
+    """The length of the additional edges of the second graph of `Guard`, for n nodes."""
+    # Rounding moves each edge by at most one step. A matching is a forest of fewer than n edges,
+    # and the time that a shot needs is half the difference of the weights of two matchings, one of
+    # them with two events left out. So the time is wrong by at most n steps. The limit is lower by
+    # as much, and no shot can pass it unnoticed.
+    return max(_LONGEST - n, _LONGEST // 2)
+
+
+def least_past(n: int) -> int:
+    """No part of a smaller weight, in PyMatching's integer weights, is PAST on a graph with n nodes."""
+    return (_timed_limit(n) - n) << (_STEPS + 1)
+
+
 def _reach(n: int, u: np.ndarray, v: np.ndarray, size: np.ndarray, limit: int) -> tuple:
     """`match_reach`, or the same from scipy without sdim's native module."""
     from shepherd.decoders.pymatching_binarized_qudit_syndromes import _sdim_native
@@ -133,12 +147,7 @@ class Guard:
             nodes[self._u] = True
             nodes[self._v[self._v >= 0]] = True
             nodes = np.flatnonzero(nodes & ~self._ends)
-            # Rounding moves each edge by at most one step. A matching is a forest of fewer than n edges,
-            # and the time that a shot needs is half the difference of the weights of two matchings, one of
-            # them with two events left out. So the time is wrong by at most n steps. The limit is lower by
-            # as much, and no shot can pass it unnoticed.
-            limit = max(_LONGEST - self._n, _LONGEST // 2)
-            size = np.concatenate([self._rounded(_STEPS), np.full(len(nodes), limit)])
+            size = np.concatenate([self._rounded(_STEPS), np.full(len(nodes), _timed_limit(self._n))])
             self._timed = self._graph(np.concatenate([self._u, nodes]),
                                       np.concatenate([self._v, np.full(len(nodes), -1)]), size)
         pairs = np.asarray(self._timed(events))

@@ -209,7 +209,24 @@ q = 2 with equal weights. The first matching pass has the weight of the flat one
   model and the events only, and not on the batch or the number of threads.
 - A flat model has to keep its predictions bit for bit (`as_whole=True`). Union-find does. Matching at
   q = 2 does when the kernel proves one class of least weight. For a tie it builds the flat graph once and
-  takes its answer. Matching at q > 2 refuses, and stays on the flat graph.
+  takes its answer. So it does for events so far apart that either decoder may round its weights
+  ([below](#clusters-that-are-too-long-for-the-integers)). Matching at q > 2 refuses, and stays on the flat graph.
+
+### Which detectors stand for the passes
+
+A shot is decoded on the short graph moved by some passes, so we have to know which of its detectors are the same in
+every pass. We take the longest stretch of detectors whose edges come again one pass later. An earlier version counted
+detectors and not edges. Detectors without any edge all look the same, and a long block of them before or behind the
+passes was taken for the passes. The events in the real passes were then lost without an error.
+
+Now every choice is checked before a decoder uses it. The model of one more pass has to be the short one with one period
+more, bit for bit. On that longer model, each detector before the end of the stretch must have the edges that it has on
+the short graph, and each detector from its start on must have them again one pass later. From this the same follows for
+any number of passes. If no stretch passes, there is no short graph and the caller gets `NotFolded`. The check looks at
+each edge of the short graph a few times and does not depend on the number of rounds.
+
+What it can't see is a model that changes only at some number of rounds that nobody built. The caller promises that all
+passes are equal, as a `REPEAT` block does.
 
 ### Clusters that are too long for the integers
 
