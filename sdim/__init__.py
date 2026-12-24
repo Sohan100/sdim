@@ -152,7 +152,7 @@ if TYPE_CHECKING:
     from .tableau.tableau_composite import WeylTableau as WeylTableau
     from .tableau.tableau_prime import ExtendedTableau as ExtendedTableau
 
-    __version__: str
+    __version__ = ""             # not annotated: an annotation would add __annotations__ to dir(sdim)
 del TYPE_CHECKING
 
 
