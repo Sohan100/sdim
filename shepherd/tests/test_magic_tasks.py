@@ -40,6 +40,8 @@ import pytest
 
 magic = pytest.importorskip("sdim.magic")
 from sdim import Circuit  # noqa: E402
+from sdim._backend import _native  # noqa: E402
+from sdim.circuit import _OperationStore  # noqa: E402
 from sdim.dem import DetectorErrorModel  # noqa: E402
 
 import shepherd.worker as worker  # noqa: E402
@@ -88,6 +90,37 @@ def noiseless_verification(q: int, rounds: int, t_gates: bool = True) -> Circuit
     c.add_gate("M_X", 0)
     c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
     return c
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_a_task_makes_no_list_of_operations(q, monkeypatch):
+    def noisy():
+        # NoiseModel.apply reads and makes lists, so the noise is written here.
+        c = Circuit(2, q)
+        for r in range(3):
+            c.add_gate("N1", [0, 1], noise_channel="d", prob=0.01)
+            c.add_gate("CNOT", 0, 1)
+            c.add_gate("M", 1)
+            c.add_gate("RESET", 1)
+            c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]" if r else "rec[-1]")
+        c.add_gate("M", 0)
+        c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+        return c
+
+    made = []
+    materialize = _OperationStore.materialize
+    monkeypatch.setattr(_OperationStore, "materialize", lambda store, fields: made.append(1) or materialize(store, fields))
+    circuit = noisy()
+    task = Task(circuit, "none")
+    assert not has_t_gates(circuit) and not made
+    text = str(task.dem())
+    # Without the extension the model is built from the list.
+    if _native() is not None:
+        assert not made and type(circuit.__dict__["operations"]) is _OperationStore
+    read = noisy()
+    assert read.operations and made
+    assert str(Task(read, "none").dem()) == text
+    assert Task(circuit, "none").strong_id() == Task(read, "none").strong_id()
 
 
 @pytest.mark.parametrize("q", [3, 65537, 1000003])

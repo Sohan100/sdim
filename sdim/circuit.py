@@ -2394,6 +2394,27 @@ def _circuit_of_nodes(num_qudits, dimension, nodes, gate_data=None):
     return made if store.join(nodes) else None
 
 
+def has_gate(circuit, names) -> bool:
+    """
+    Whether an operation of the circuit has one of these gate names (`CircuitInstruction.name`).
+
+    A circuit whose list of operations has not been made yet keeps it unmade if the answer is no: its
+    store has each gate name once for all calls that share it, however many calls and loops there are.
+    """
+    operations = getattr(circuit, "__dict__", {}).get("operations")
+    if type(operations) is _OperationStore:
+        with operations.lock:
+            # An instruction that joined circuits share can have another name by now, which its object alone has.
+            if not operations.closed and not operations.exposed():
+                held = [head[2] for head in operations.heads]
+                for block in (*operations.odd.values(), *operations.pending):
+                    held.append(block[7] if type(block) is tuple and len(block) == 8 else None)
+                if all(type(name) is str and name not in names for name in held):
+                    return False
+    # Also after a match in the store, which can be in a loop of no rounds.
+    return any(op.name in names for op in circuit.operations)
+
+
 # Attribute lookups can re-enter here.  A fork releases it in the child (see _after_fork_in_child).
 _RUN_LOCK_MADE = RLock()
 
