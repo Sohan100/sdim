@@ -794,7 +794,7 @@ def _shot_totals(fired, shots: int, rows, d: int, n_keys: int) -> tuple:
                           rptr, rkey, rval, gen_ptr, tab_flat, tab_off, tab_nc, table_of, d, n_keys, shots)
 
 
-@_kernel()
+@_kernel(inline="always")
 def _group_kernel(ptr, key, val, shots, gid):
     """
     Writes the group of every shot to gid and returns the first shot of each group.
