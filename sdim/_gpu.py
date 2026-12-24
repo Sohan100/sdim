@@ -40,7 +40,7 @@ _FUNCTIONS = {
     "cuDevicePrimaryCtxRetain": (_HANDLE, c_int),
     "cuCtxPushCurrent_v2": (c_void_p,),
     "cuCtxPopCurrent_v2": (_HANDLE,),
-    "cuModuleLoadData": (_HANDLE, ctypes.c_char_p),
+    "cuModuleLoadDataEx": (_HANDLE, ctypes.c_char_p, c_uint, ctypes.POINTER(c_int), ctypes.POINTER(c_void_p)),
     "cuModuleGetFunction": (_HANDLE, c_void_p, ctypes.c_char_p),
     "cuMemGetInfo_v2": (ctypes.POINTER(c_size_t), ctypes.POINTER(c_size_t)),
     "cuMemAlloc_v2": (ctypes.POINTER(c_uint64), c_size_t),
@@ -147,12 +147,22 @@ class Device:
             loaded = self._modules.get(module)
             if loaded is None:
                 text = (_KERNELS / f"{module}.ptx").read_bytes()
-                loaded = self.driver.number(self.driver.cuModuleLoadData, c_void_p, text), {}
+                loaded = self._load(module, text), {}
                 self._modules[module] = loaded
             handle, kernels = loaded
             if name not in kernels:
                 kernels[name] = self.driver.number(self.driver.cuModuleGetFunction, c_void_p, handle, name.encode())
             return kernels[name]
+
+    def _load(self, module: str, text: bytes) -> int:
+        log = ctypes.create_string_buffer(8192)
+        # CU_JIT_ERROR_LOG_BUFFER and CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES
+        options, values = (c_int * 2)(5, 6), (c_void_p * 2)(ctypes.addressof(log), len(log))
+        try:
+            return self.driver.number(self.driver.cuModuleLoadDataEx, c_void_p, text, 2, options, values)
+        except GpuError as error:
+            said = log.value.decode(errors="replace").strip()
+            raise type(error)(f"{error}, for {module}.ptx" + (f". The driver says: {said}" if said else "")) from None
 
     def free_memory(self) -> int:
         free, total = c_size_t(), c_size_t()

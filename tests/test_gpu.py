@@ -5,6 +5,7 @@ Each test of rows runs twice, with the kernels compiled as C++ and with the PTX 
 turns into C. What is left for a real GPU is its own compiler and its memory. benchmarks/gpu/perlmutter.sh looks at those.
 """
 
+import importlib.util
 import json
 import multiprocessing
 import os
@@ -362,6 +363,25 @@ def test_errors_of_the_driver_have_their_name(driver):
         driver.delenv("SDIM_TEST_GPU_FAIL")
         assert np.array_equal(drawn.tiles(0, 2), EventStream(dem, 4).tiles(0, 2))
     drawn.close()
+
+
+def test_a_refused_module_gives_the_log_of_the_driver(driver):
+    device = _gpu.device()
+    device._modules.clear()
+    driver.setenv("SDIM_TEST_GPU_FAIL", "cuModuleLoadDataEx")
+    with device.current(), pytest.raises(_gpu.GpuError, match=r"for events.ptx. The driver says: line 7: a test error"):
+        device.kernel("events", "sdim_event_counts")
+
+
+def test_the_result_file_has_no_paths_and_no_names():
+    spec = importlib.util.spec_from_file_location("report", ROOT / "benchmarks/gpu/report.py")
+    report = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(report)
+    names = {"jdoe", "m9999_g", "m9999", "ab"}
+    dirty = 'File "/pscratch/sd/j/jdoe/sdim-gpu/x/compare.py", line 3: ~/.nv/a.db /global/homes/a/ab nid001234 login07 m9999_g ab able'
+    assert report.clean(dirty, names) == 'File "compare.py", line 3: a.db ... ... ... ... ... able'
+    table = "  q=2 d=3, 262144 shots: cpu 0.00115 / 3.69, 3/4, https://example.org"
+    assert report.clean(table, names) == table
 
 
 def test_without_a_driver(monkeypatch):

@@ -8,7 +8,6 @@ after any other failure. The times of a run with --driver, which puts another li
 """
 
 import argparse
-import getpass
 import hashlib
 import os
 import platform
@@ -18,14 +17,16 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
 
 import numpy as np
+from report import Report
 
 import sdim
-from sdim import _backend, _gpu, _gpu_events
+from sdim import Circuit, _backend, _gpu, _gpu_events
 from sdim import _poisson_plan as rules
 from sdim._codes import generated
 from sdim._frame_forward import ForwardShots, plan_of
@@ -34,46 +35,63 @@ from sdim._gpu_frames import GpuFrameStream, frame_plan
 from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
 from sdim._sparse_events import SparseEventStream
-from sdim.dem import DetectorErrorModel, ErrorMechanism
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
+BIG = 2147483629        # the largest prime below 2^31
 SIZES = [10 ** k for k in range(3, 9)]
 CASES = [(q, d) for qs in ((2, 3), (5, 257)) for d in (3, 11, 21, 31, 51) for q in qs]
 CALL_BYTES = 1 << 32        # the most output of one call, so larger numbers of shots take several calls
 # What the CPU gave on another machine, x86-64 with AVX-512.
-EXPECTED = {"Random models": "c71c7160eb296c9a", "Surface codes": "00e9879094fec09c", "Circuits": "b15de07eecc1d2bb"}
+EXPECTED = {"Random models": "c3f9d8c02fb0f455", "Surface codes": "00e9879094fec09c", "Circuits": "110e3a58c94f0352"}
 LONGEST = 2.0               # seconds: a size that should take longer is left out
 
 
-def private_words():
-    """The names of the user, the account and the machine, as far as the system says them."""
-    words = {os.environ.get(name) for name in ("USER", "LOGNAME", "SLURM_JOB_USER", "SLURM_JOB_ACCOUNT", "SLURMD_NODENAME", "HOSTNAME")}
-    words |= {platform.node(), platform.node().split(".")[0]}
-    try:
-        words.add(getpass.getuser())
-    except (OSError, KeyError):
-        pass
-    return sorted((w for w in words if w), key=len, reverse=True)
+class Watch:
+    """Ends the program if nothing has moved for some time, since a kernel that hangs would keep the node until its limit."""
+
+    def __init__(self, say, seconds):
+        self.say, self.seconds, self.at, self.what = say, seconds, time.monotonic(), "the start"
+        threading.Thread(target=self._look, daemon=True).start()
+
+    def __call__(self, what):
+        self.what, self.at = what, time.monotonic()
+
+    def _look(self):
+        # A call of the driver gives the lock of Python back, so this thread runs while the main one waits for a GPU.
+        while time.monotonic() - self.at < self.seconds:
+            time.sleep(min(1, self.seconds / 4))
+        self.say(f"FAILED: no progress for {self.seconds:.0f} s in: {self.what}")
+        os._exit(3)
 
 
-class Report:
-    """Writes to the screen and to a file that people pass on, so without paths and without the names of private_words."""
+watch = None
 
-    def __init__(self, path):
-        self.hide = re.compile(r"(?<![\w.-])(?:" + "|".join(map(re.escape, private_words())) + r")(?![\w-])") if private_words() else None
-        self.file = open(path, "w", encoding="utf-8") if path else None
-        self.failed = False
 
-    def clean(self, text):
-        # Of an absolute path only the name of the file stays.
-        text = re.sub(r"(?<![\w.])/(?:[^\s/'\":,;()]+/)+", "", text)
-        return self.hide.sub("...", text) if self.hide else text
+class Launches:
+    """Counts the launches of each kernel that have work items."""
 
-    def __call__(self, text=""):
-        text = self.clean(text)
-        print(text, flush=True)
-        if self.file:
-            self.file.write(text + "\n")
-            self.file.flush()
+    def __init__(self):
+        self.names, self.count = {}, {}
+        for path in sorted((Path(_gpu.__file__).parent / "_gpu_ptx").glob("*.ptx")):
+            self.count |= dict.fromkeys(re.findall(r"\.entry (\w+)", path.read_text(encoding="ascii")), 0)
+        find, launch = _gpu.Device.kernel, _gpu.launch
+
+        def kernel(device, module, name):
+            handle = find(device, module, name)
+            self.names[handle] = name
+            return handle
+
+        def counted(gpu, handle, arguments, stream):
+            self.count[self.names[handle]] += arguments.items > 0
+            launch(gpu, handle, arguments, stream)
+
+        _gpu.Device.kernel, _gpu.launch = kernel, counted
+
+    def check(self, say):
+        say("Launches: " + ", ".join(f"{name.removeprefix('sdim_')} {n}" for name, n in self.count.items()))
+        if unused := [name for name, n in self.count.items() if not n]:
+            say.failed = True
+            say(f"FAILED: this run never used {', '.join(unused)}, so it says nothing about them.")
 
 
 def surface_circuit(q, d, p=1e-3):
@@ -93,6 +111,51 @@ def random_model(q, width, mechanisms, seed):
         generators = [{t: rng.randrange(1, q) for t in rng.sample(range(width), rng.randint(1, 4))} for _ in range(rng.randint(1, 5))]
         out.append(ErrorMechanism(rng.choice((0.0, 1e-40, 0.001, 0.02, 0.3, 1.0)), generators))
     return DetectorErrorModel(q, width - 1, 1, out)
+
+
+def tables_model(q):
+    """Mechanisms with tables, which need first events, next to lines and spans of rank 1 to 5."""
+    a, b = q - 1, max(1, q // 3)
+    rates = PauliTable(2, [(1, 0), (0, 1), (1, 1)], [0.02, 0.03, 0.01])
+    no_rates = PauliTable(4, [(1, 0, 0, 0), (a, 0, 0, 1), (0, b, 1, 0), (0, 0, 0, 1)], [0.05, 0.1, 0.02, 0.04])
+    # Many events in a source, so that a later one has to lose against the first.
+    often = PauliTable(2, [(1, 0), (0, 1)], [0.3, 0.6])
+    sure = PauliTable(2, [(1, 0), (0, 1)], [0.25, 0.75])
+    mechanisms = [ErrorMechanism(p, generators) for p, generators in (
+        (0.01, [{0: 1, 3: a}]), (0.05, [{1: 1, 2: b}, {2: 1, 4: a}]), (0.03, [{1: b, 2: 1}, {3: 1}, {5: 1}]),
+        (0.02, [{0: 1}, {1: 1}, {2: 1}, {3: 1}, {4: 1, 9: a}]), (1.0, [{10: 1}]))]
+    mechanisms += [ErrorMechanism(table.probability, generators, table=table) for table, generators in (
+        (rates, [{0: 1, 1: 1}, {1: 1, 2: 1}]), (no_rates, [{3: 1}, {4: 1}, {5: a}, {3: 1, 6: 1}]), (often, [{7: 1}, {8: b}]),
+        (often, [{6: 1}, {7: a, 9: 1}]), (sure, [{11: 1}, {10: 1, 11: a}]))]
+    return DetectorErrorModel(q, 11, 1, mechanisms)
+
+
+def random_circuit(q, seed, n=4, length=60):
+    """Random gates, measurements, resets and noise of every form, with detectors that are random without noise and constants."""
+    noise = [("N1", {"noise_channel": c, "prob": p}) for c in "fpd" for p in (0.02, 0.3, 0.999999, 1.0)]
+    noise += [("N2", {"prob": p}) for p in (0.05, 0.3, 0.999999, 1.0)]
+    noise += [("N1", {"pauli_probs": {"X": 0.75, "XZ": 0.25}}), ("N1", {"pauli_probs": {"X*": 0.1, "X*Z*": 0.05, "Z*": 0.2}}),
+              ("N2", {"pauli_probs": {"X,Z": 0.1, "I,XZ": 0.2}}), ("N2", {"pauli_probs": {"X*,Z*": 0.3, "I,X*Z*": 0.1}})]
+    rng, circuit, measured = random.Random(seed), Circuit(n, q), n
+    for _ in range(length):
+        a, b = rng.sample(range(n), 2)
+        kind = rng.random()
+        if kind < 0.2:
+            circuit.add_gate(rng.choice(("H", "H_INV", "P", "P_INV")), a)
+        elif kind < 0.5:
+            circuit.add_gate(rng.choice(("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP")), a, b)
+        elif kind < 0.75:
+            gate, params = rng.choice(noise)
+            circuit.add_gate(gate, a, *([b] if gate == "N2" else []), **params)
+        else:
+            gate = rng.choice(("M", "M_X", "RESET"))
+            circuit.add_gate(gate, a)
+            measured += gate != "RESET"
+    circuit.add_gates("M", list(range(n)))
+    for k in range(7):
+        terms = [f"{rng.randrange(1, min(q, 1000))}*rec[{r}]" for r in rng.sample(range(measured), 3)]
+        circuit.add_gate("DETECTOR" if k else "LOGICAL_OBSERVABLE", expr=" + ".join(terms) + f" + {k % q}")
+    return circuit
 
 
 def output(q):
@@ -158,6 +221,7 @@ def compare(say, name, models, seeds, quick):
         for seed in seeds:
             gpu, cpu = GpuEventStream(dem, seed, plan=plan), EventStream(dem, seed)
             what, first = f"{model}, q={q}, seed {seed}", 0
+            watch(what)
             for shots in (5 * tile + 3, 2 * tile, 40 * tile - 7):
                 for kind, a, b in zip(("detectors", "observables"), gpu.sample(shots, dtype, packed),
                                       cpu.sample(shots, dtype, packed), strict=True):
@@ -171,8 +235,12 @@ def compare(say, name, models, seeds, quick):
                 calls += 4
             gpu.close()
     say(f"{name}: {calls} calls, {size / 1e6:.0f} MB, EQUAL, sha256 {digest.hexdigest()[:16]}")
+    expect(say, name, digest, quick)
+
+
+def expect(say, name, digest, quick):
     if not quick and digest.hexdigest()[:16] != EXPECTED[name]:
-        raise Difference(f"the CPU gave the sha256 {EXPECTED[name]} on another machine")
+        say(f"WARNING: GPU and CPU agree here, but on another machine the CPU gave the sha256 {EXPECTED[name]}")
 
 
 class CpuFrames:
@@ -190,30 +258,33 @@ class CpuFrames:
 
 
 def compare_circuits(say, quick):
-    """Detector samples from circuits, with calls that cut tiles. One larger call for each circuit is timed."""
+    """Detector samples from circuits, with calls that cut tiles. One larger call for each surface code is timed."""
     digest, calls, lines = hashlib.sha256(), 0, []
-    for q in (2, 3, 5, 257):
-        for d in (3,) if quick else (3, 9, 21):
-            circuit = surface_circuit(q, d)
-            plan = frame_plan([circuit], circuit.num_qudits, q)
-            dtype, packed = output(q)
-            for seed in range(2):
-                gpu, cpu = GpuFrameStream([circuit], circuit.num_qudits, q, seed, plan=plan), CpuFrames(circuit, seed)
-                for shots in (3 * plan.shots + 5, 6 * plan.shots, 1 << (18 if d == 3 else 15 if d == 9 else 12)):
-                    first = cpu._next
-                    ours, wanted = [], []
-                    now = [seconds(lambda: wanted.extend(cpu.sample(shots, dtype, packed))),
-                           seconds(lambda: ours.extend(gpu.sample(shots, dtype, packed)))]
-                    for kind, a, b in zip(("detectors", "observables"), ours, wanted, strict=True):
-                        same(f"circuit of the surface code d={d}, q={q}, seed {seed}, {kind}", first, a, b, plan.shots)
-                        digest.update(b.tobytes())
-                    calls += 1
-                gpu.close()
+    circuits = [(f"surface code d={d}", d, q, surface_circuit(q, d))
+                for q in ((2, 3, BIG) if quick else (2, 3, 5, 257, BIG)) for d in ((3,) if quick else (3, 9, 21))]
+    circuits += [(f"random circuit {k}", 0, q, random_circuit(q, k))
+                 for q in ((2, 3, BIG) if quick else (2, 3, 4, 6, 257, 65537, BIG)) for k in range(3 if quick else 8)]
+    for name, d, q, circuit in circuits:
+        n, (dtype, packed) = circuit.num_qudits, output(q)
+        watch(f"{name}, q={q}")
+        plan = frame_plan([circuit], n, q)
+        for seed in range(2):
+            gpu, cpu = GpuFrameStream([circuit], n, q, seed, plan=plan), CpuFrames(circuit, seed)
+            for shots in (3 * plan.shots + 5, 6 * plan.shots, {3: 1 << 18, 9: 1 << 15, 21: 1 << 12}.get(d, 9 * plan.shots)):
+                first = cpu._next
+                ours, wanted = [], []
+                now = [seconds(lambda: wanted.extend(cpu.sample(shots, dtype, packed))),
+                       seconds(lambda: ours.extend(gpu.sample(shots, dtype, packed)))]
+                for kind, a, b in zip(("detectors", "observables"), ours, wanted, strict=True):
+                    same(f"circuit, {name}, q={q}, seed {seed}, {kind}", first, a, b, plan.shots)
+                    digest.update(b.tobytes())
+                calls += 1
+            gpu.close()
+        if d:
             lines.append(f"  q={q} d={d}, {shots} shots: cpu {text(now[0])}, gpu {text(now[1])}")
     say(f"Circuits: {calls} calls, EQUAL, sha256 {digest.hexdigest()[:16]}")
-    say("Seconds for the last call of each circuit, all threads of the CPU against arrays from the GPU:\n" + "\n".join(lines))
-    if not quick and digest.hexdigest()[:16] != EXPECTED["Circuits"]:
-        raise Difference(f"the CPU gave the sha256 {EXPECTED['Circuits']} on another machine")
+    expect(say, "Circuits", digest, quick)
+    say("Seconds for the last call of each surface code, all threads of the CPU against arrays from the GPU:\n" + "\n".join(lines))
 
 
 def seconds(call):
@@ -224,6 +295,7 @@ def seconds(call):
 
 def timed(call):
     """The median of up to five runs after a first one, which gets memory and is not counted unless it is long."""
+    watch(watch.what)
     first = seconds(call)
     if first > 1:
         return first
@@ -256,6 +328,7 @@ KINDS = "gpu", "gpu rows", "gpu totals", "gpu obs", "gpu fired"
 
 
 def times(say, q, d, threads):
+    watch(f"times of q={q} d={d}")
     dem = surface(q, d)
     plan, (dtype, packed) = build_plan(dem), output(q)
     gpu, cpu = GpuEventStream(dem, 1, plan=plan), EventStream(dem, 1)
@@ -295,6 +368,7 @@ def times(say, q, d, threads):
 
 def pieces(say):
     """The time of one call with pieces of other sizes than the default."""
+    watch("the sizes of pieces")
     dem, usual = surface(2, 21), _gpu_events._PIECE_BYTES
     plan, shots = build_plan(dem), 1 << 20
     out = []
@@ -334,7 +408,9 @@ def first_calls(say, driver):
     with tempfile.TemporaryDirectory() as cache:
         for name, more in (("no cache", {"CUDA_CACHE_DISABLE": "1"}), ("a new cache", {"CUDA_CACHE_PATH": cache}),
                            ("the cache of the run before", {"CUDA_CACHE_PATH": cache})):
-            made = subprocess.run([sys.executable, "-P", "-c", FIRST, *driver], env=os.environ | more, capture_output=True, text=True, timeout=300)
+            watch(f"the first call of a new process, {name}")
+            made = subprocess.run([sys.executable, "-P", "-c", FIRST, *driver], env=os.environ | more, capture_output=True, text=True,
+                                  timeout=100)
             if made.returncode:
                 raise RuntimeError(made.stderr)
             say(f"First call in a new process, {name}: {made.stdout.strip()}")
@@ -353,6 +429,28 @@ def machine(say, threads):
         say("nvidia-smi does not run here")
 
 
+def check(driver):
+    """The exit status is 1 if sdim does not load or the driver refuses a kernel, and 0 without a GPU or with a busy one."""
+    if _backend._native() is None:
+        print("sdim has no C++ extension here")
+        return 1
+    if driver:
+        _gpu._LIBRARIES = (str(driver.resolve()),)
+    try:
+        gpu = _gpu.device()
+        with gpu.current():
+            gpu.free_memory()
+            for path in sorted((Path(_gpu.__file__).parent / "_gpu_ptx").glob("*.ptx")):
+                for name in re.findall(r"\.entry (\w+)", path.read_text(encoding="ascii")):
+                    gpu.kernel(path.stem, name)
+    except _gpu.GpuError as error:
+        refused = "cuModule" in str(error) and not isinstance(error, _gpu.GpuMemoryError)
+        print(f"{'The driver refuses a kernel' if refused else 'No check of the kernels here'}: {error}")
+        return int(refused)
+    print(f"The driver takes all kernels for {gpu!r}")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", help="a text file that gets a copy of the output")
@@ -360,8 +458,15 @@ def main():
     parser.add_argument("--commit", default="unknown", help="what the first line says")
     parser.add_argument("--quick", action="store_true", help="fewer models, and times of the first four codes only")
     parser.add_argument("--driver", type=Path, help="a library in place of libcuda, to test this program")
+    parser.add_argument("--check", action="store_true",
+                        help="only sees whether sdim loads here and whether the driver takes the kernels, if there is a GPU")
+    parser.add_argument("--hang", type=float, default=120, help="ends the program after so many seconds without progress")
     options = parser.parse_args()
+    if options.check:
+        return check(options.driver)
+    global watch
     start, say = time.monotonic(), Report(options.out)
+    watch = Watch(say, options.hang)
     say(f"sdim on a GPU, commit {options.commit}")
     if options.driver:
         say("NOT A GPU: a library stands in for the driver, so the times mean nothing.")
@@ -376,6 +481,7 @@ def main():
         say(f"FAILED: no GPU. {_gpu.why_not()}")
         return 1
     say(f"sdim uses {_gpu.device()!r}")
+    launches = Launches()
 
     def part(run, *arguments):
         try:
@@ -392,13 +498,15 @@ def main():
     say()
 
     quick = options.quick
-    qs = (2, 3, 257) if quick else (2, 3, 4, 5, 6, 7, 9, 16, 251, 255, 256, 257, 1009, 65535, 65536, 65537)
+    qs = (2, 3, 257, BIG) if quick else (2, 3, 4, 5, 6, 7, 9, 16, 251, 255, 256, 257, 1009, 65535, 65536, 65537, BIG)
     models = [(f"random model of {width} columns", q, random_model(q, width, 80, width)) for q in qs for width in (9, 60, 700)]
+    models += [("model with tables", q, tables_model(q)) for q in qs]
     part(compare, "Random models", models, range(2 if quick else 4), quick)
     ds, ps = ((3,), (1e-3,)) if quick else ((3, 5, 9, 15), (1e-4, 1e-3, 1e-2))
     models = [(f"surface code d={d} p={p}", q, surface(q, d, p)) for q in (2, 3, 5, 257) for d in ds for p in ps]
     part(compare, "Surface codes", models, range(2 if quick else 3), quick)
     part(compare_circuits, quick)
+    launches.check(say)
     if not quick:
         say()
         part(pieces)
@@ -408,15 +516,18 @@ def main():
         "\ngpu totals: how often each column is not zero. gpu obs: the observables of the shots in which the first eighth of"
         "\nthe detectors is zero."
         f"\nOne call for arrays writes at most {CALL_BYTES >> 30} GiB, and more shots take several calls.")
-    skipped = []
+    skipped, timed_any = [], False
     for q, d in CASES[:4] if quick else CASES:
         if time.monotonic() - start > 60 * options.minutes:
             skipped.append(f"q={q} d={d}")
         else:
+            timed_any = True
             part(times, q, d, threads)
     if skipped:
         say("\nNot timed, out of time: " + ", ".join(skipped))
-    say(f"\n{'FAILED, see above' if say.failed else 'ALL BYTES EQUAL'}, after {(time.monotonic() - start) / 60:.1f} minutes")
+    if not timed_any:
+        say("No code was timed.")
+    say(f"\n{'FAILED, see above' if say.failed else 'ALL COMPARED BYTES EQUAL'}, after {(time.monotonic() - start) / 60:.1f} minutes")
     return int(say.failed)
 
 

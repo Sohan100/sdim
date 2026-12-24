@@ -109,8 +109,11 @@ int cuDeviceTotalMem_v2(size_t* n, int) { NEEDS("cuDeviceTotalMem_v2"); return *
 int cuDevicePrimaryCtxRetain(void** c, int) { NEEDS("cuDevicePrimaryCtxRetain"); return *c = &context, 0; }
 int cuCtxPushCurrent_v2(void* c) { NEEDS("cuCtxPushCurrent_v2"); return c == &context ? (++pushed, 0) : kNoContext; }
 int cuCtxPopCurrent_v2(void** c) { NEEDS_CONTEXT("cuCtxPopCurrent_v2"); return --pushed, *c = &context, 0; }
-int cuModuleLoadData(void** m, const char* text) {
-    NEEDS_CONTEXT("cuModuleLoadData");
+int cuModuleLoadDataEx(void** m, const char* text, unsigned n, const int* options, void** values) {
+    if (fails("cuModuleLoadDataEx") && n == 2 && options[0] == 5 && options[1] == 6) {
+        std::snprintf(static_cast<char*>(values[0]), reinterpret_cast<size_t>(values[1]), "line 7: a test error");
+    }
+    NEEDS_CONTEXT("cuModuleLoadDataEx");
     if (!std::strstr(text, ".version")) return 218;
     return *m = &context, 0;
 }
