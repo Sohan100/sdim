@@ -33,7 +33,7 @@ import sdim
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGES = ["README.md", "docs/dem.md", "docs/noise.md", "docs/phase-space.md", "docs/shepherd.md",
-         "docs/proposed-analysis-names.md"]
+         "docs/proposed-analysis-names.md", "docs/stim-circuits.md"]
 # Pages with no python block. A new block in one of them fails test_every_page_with_python_is_run.
 OTHER_PAGES = ["shepherd/README.md", "docs/installation.md", "docs/frame-events.md",
                "docs/measurement-records.md", "docs/noise-events.md", "docs/shot-files.md",

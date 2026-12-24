@@ -74,7 +74,7 @@ The setting changes nothing at q >= 3, where every pass lifts the matched edges 
 ## Calls with few shots
 With sdim's native module, a call of `decode_shots` with one shot or a few is one call of that module. At q = 2 a new `pymatching` decoder solves its first shots with small tables that take one pass over the edges. It makes a node's list of near nodes when an event first touches the node. The full tables, which make later calls faster, follow when decoding has paid for them. Calls of up to 256 shots get them once decoding has taken twice their estimated cost, and larger calls once it has taken that cost. So a new decoder gets faster over its first calls. Every table gives the same predictions. Until the full tables are there, PyMatching decodes graphs without a boundary, and, on a graph with only one or two edge weights, the shots in which more than a fiftieth of the detectors fired.
 
-The table is for q = 2 and p = 0.001 on one core of a 2.8 GHz Xeon, with one shot in each call. We made 15 new decoders for each circuit (5 for the surface code at distance 21) and took the median time of each call. The four numbers are microseconds per call for shot 1, shots 2 to 10, shots 11 to 100 and shots 101 to 1,000. PyMatching 2.4 is its `decode` on the same graph. Making the Python object of the graph is not in its times.
+The table is for q = 2 and p = 0.001 on one core of a 2.8 GHz Xeon, with one shot in each call. We made 15 new decoders for each circuit (5 for the surface code at distance 21) and took the median time of each call. The four numbers are microseconds per call for shot 1, shots 2 to 10, shots 11 to 100 and shots 101 to 1,000. PyMatching 2.4 is its `decode` on the same graph. Making the Python object of the graph is not in its times. `benchmarks/bench_single_decodes.py` times single calls.
 
 | circuit | sdim | PyMatching | sdim calls that are slower, of the first 1,000 |
 |---|---|---|---|
@@ -103,7 +103,7 @@ While a process hasn't loaded PyMatching, a decoder of any size starts this way,
 
 One call on a new decoder, with its set-up from the error model, on rotated surface codes with d rounds at p = 0.001 and q = 2 (medians, one thread of the same machine, PyMatching already loaded):
 
-| distance | shots | 495ad40c | now |
+| distance | shots | before | now |
 |---|---|---|---|
 | 21 | 1 | 91 ms | 9 ms |
 | 21 | 1,000 | 185 ms | 106 ms |
@@ -114,9 +114,9 @@ One call on a new decoder, with its set-up from the error model, on rotated surf
 | 71 | 1 | 5.84 s | 0.51 s |
 | 71 | 1,000 | 11.9 s | 6.4 s |
 
-At distance 101 the process holds 1.5 GB after set-up and 3.2 GB after 500 shots (495ad40c: 2.7 and 10.2 GB), without the shots themselves.
+At distance 101 the process holds 1.5 GB after set-up and 3.2 GB after 500 shots (before: 2.7 and 10.2 GB), without the shots themselves.
 
-The table gives the time and the peak memory from an error model file (`DetectorErrorModel.read_from_file`) to the prediction of the first shot, on rotated surface code memories at p = 0.001. "Before" is commit 495ad40c. The last column is Stim 1.16.0 with PyMatching 2.4.0 on a circuit with the same distance and rounds: `detector_error_model(decompose_errors=True)`, the matching graph and the first shot. We used one thread of a 2.1 GHz Xeon with AVX-512, a fresh process for every run after a warm-up on a small code, and the median of three runs. The distance-11 row is a single run.
+The table gives the time and the peak memory from an error model file (`DetectorErrorModel.read_from_file`) to the prediction of the first shot, on rotated surface code memories at p = 0.001. "Before" is sdim without the faster set-up. The last column is Stim 1.16.0 with PyMatching 2.4.0 on a circuit with the same distance and rounds: `detector_error_model(decompose_errors=True)`, the matching graph and the first shot. We used one thread of a 2.1 GHz Xeon with AVX-512, a fresh process for every run after a warm-up on a small code, and the median of three runs. The distance-11 row is a single run.
 
 | distance, rounds, q | `pymatching` before | `pymatching` now | `union_find` before | `union_find` now | Stim and PyMatching |
 |---|---|---|---|---|---|
@@ -138,7 +138,7 @@ This is faster than Stim with PyMatching at q = 2, but it needs about two to two
 
 At odd q the `pymatching` decoder still makes PyMatching's graphs for its first shot, so it gains time in the set-up only and hardly any memory. Many shots leave a residual after the first matching there, and the correction then depends on the pairs that PyMatching picks.
 
-We compared the predictions of the new first-shot path with those of commit 495ad40c on 605,400 shots at q = 2, and none differs. It leaves a shot to PyMatching when corrections of the same least weight move the observables differently, or when it can't solve the shot:
+We compared the predictions of the new first-shot path with those of sdim without the faster set-up on 605,400 shots at q = 2, and none differs. It leaves a shot to PyMatching when corrections of the same least weight move the observables differently, or when it can't solve the shot:
 
 | model | shots | left to PyMatching |
 |---|---|---|
