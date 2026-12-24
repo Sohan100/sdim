@@ -11,6 +11,7 @@ somebody first asks for them.
 
 import reprlib
 import sys
+from typing import TYPE_CHECKING
 
 # (class, attribute) -> the value dataclasses made. setdefault is atomic, so threads that ask at the
 # same time get one object, and no lock can be held across a fork or an interrupted import.
@@ -45,7 +46,7 @@ class _Factory:
 _FACTORY = _Factory()
 
 
-def _as_dataclass(*, init: bool = True, repr: bool = True, eq: bool = True, factories: dict = None):
+def _as_dataclass_at_run_time(*, init: bool = True, repr: bool = True, eq: bool = True, factories: dict = None):
     """
     What `@dataclass(init=init, repr=repr, eq=eq)` leaves on a class that writes its methods
     itself. The first three are only what `__dataclass_params__` then holds, and `factories` maps each
@@ -86,6 +87,13 @@ def _as_dataclass(*, init: bool = True, repr: bool = True, eq: bool = True, fact
     return decorate
 
 
+# Type checkers have to see dataclasses: the package ships py.typed.
+if TYPE_CHECKING:
+    from dataclasses import dataclass as _as_dataclass
+else:
+    _as_dataclass = _as_dataclass_at_run_time
+
+
 # The __repr__ and __eq__ that @dataclass would make for a class and its fields.
 def _dataclass_repr(qualname: str, names: tuple, generated: bool = False):
     """
@@ -99,6 +107,7 @@ def _dataclass_repr(qualname: str, names: tuple, generated: bool = False):
             [f"{name}={getattr(self, name)!r}" for name in names]) + ")"
     __repr__.__qualname__ = "__create_fn__.<locals>.__repr__" if generated else f"{qualname}.__repr__"
     wrapped = reprlib.recursive_repr()(__repr__)
+    wrapped.__wrapped__ = __repr__        # pprint asks for it; recursive_repr sets it from 3.13 on
     wrapped.__qualname__ = f"{qualname}.__repr__"
     return wrapped
 

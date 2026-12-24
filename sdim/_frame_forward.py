@@ -794,8 +794,10 @@ class ForwardShots:
 def _draw_seed() -> int:
     """_random.draw_seed, without the arrays that randint makes."""
     native = _backend._native()
-    # Looked at first: np.random.anything loads numpy.random (see draw_seed).
-    if native is not None and "numpy.random" in sys.modules:
+    # Looked at first: np.random.anything loads numpy.random (see draw_seed). numpy.random is an attribute of numpy
+    # only once it has loaded in full, while sys.modules has it from the start of its load: a signal handler that
+    # samples then would ask numpy's __getattr__ for it, which asks itself again.
+    if native is not None and "random" in vars(np):
         bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
         if bit_generator is not None:
             generator = bit_generator()
@@ -815,14 +817,14 @@ _made_calls: tuple = (None, None)      # the extension and its SmallCalls
 
 def _small_generator():
     """NumPy's global bit generator, for SmallCalls to draw from, or the drawn 64 bits while it is not loaded."""
-    if "numpy.random" in sys.modules:
+    if "random" in vars(np):
         return np.random.get_bit_generator()
     return draw_seed()
 
 
 # What SmallCalls draws from, or None before NumPy 1.24, which brought get_bit_generator. Those releases load
 # numpy.random with `import numpy`, so a process without it is not one of them.
-_bit_generator = (None if "numpy.random" in sys.modules and not hasattr(np.random, "get_bit_generator")
+_bit_generator = (None if "random" in vars(np) and not hasattr(np.random, "get_bit_generator")
                   else _small_generator)
 
 

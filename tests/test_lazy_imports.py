@@ -687,6 +687,10 @@ _SHOTS = "\n".join([
 _SWITCHES = [{}, {"SDIM_DEM_EVENTS": "1", "SDIM_FRAME_EVENTS": "1"}]
 
 
+def _without_extension() -> bool:
+    return _run("from sdim import _backend; print(_backend._native() is None)") == ["True"]
+
+
 def _numpy_loads_random() -> bool:
     return _run("import numpy, sys; print('numpy.random' in sys.modules)") == ["True"]
 
@@ -733,6 +737,8 @@ def test_a_numpy_seed_gives_the_same_rows_however_late_numpy_random_loads(monkey
 def test_the_start_leaves_numpy_random_unloaded():
     if _numpy_loads_random():
         pytest.skip("this NumPy loads numpy.random with `import numpy`")
+    if _without_extension():
+        pytest.skip("without the extension the start loads numpy.random")
     assert _run("\n".join([
         "import sys",
         "from sdim import Circuit, Program, read_circuit",
@@ -777,3 +783,26 @@ def test_a_first_frame_shot_needs_no_fractions(monkeypatch):
         "print(loaded or 'fractions' not in sys.modules)",
     ]))
     assert lines == ["True"]
+
+
+@pytest.mark.skipif(_numpy_loads_random(), reason="this NumPy loads numpy.random with `import numpy`")
+@pytest.mark.parametrize("switches", _SWITCHES)
+def test_a_handler_may_sample_while_numpy_random_is_loading(monkeypatch, switches):
+    # numpy.random is in sys.modules from the start of its load, and an attribute of numpy only at the end.
+    if _without_extension():
+        assert _run("import sys; from sdim import Program; print('numpy.random' in sys.modules)") == ["True"]
+        return
+    for name, value in switches.items():
+        monkeypatch.setenv(name, value)
+    assert _run("\n".join([
+        _SHOTS,
+        "done = []",
+        "class Handler:",
+        "    def find_spec(self, name, path=None, target=None):",
+        "        if name.startswith('numpy.random.') and not done:",
+        "            done.append('in the load' if 'numpy.random' in sys.modules else name)",
+        "            done.append(len(shot('frame', 2)))",
+        "sys.meta_path.insert(0, Handler())",
+        "np.random",
+        "print(*done)",
+    ])) == ["in the load 2"]

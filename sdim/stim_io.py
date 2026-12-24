@@ -109,6 +109,7 @@ from __future__ import annotations
 import math
 import re
 import warnings
+from typing import TYPE_CHECKING, Any
 
 from . import _ancilla, _tags, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
@@ -116,6 +117,9 @@ from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr
 from ._observables import has_parts, lowered
 from .pauli_channel import _LazyPattern
 from .circuit import Circuit, _identity_error
+
+if TYPE_CHECKING:
+    from dataclasses import field
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
 
@@ -275,7 +279,12 @@ def _multiply(factors):
 
 
 
-@_as_dataclass(factories={"qubit_coords": dict, "detector_coords": list, "output_qubits": dict, "decisions": dict})
+# Not an argument of dataclass, which is what type checkers take _as_dataclass for.
+_STIM_INFO_FACTORIES: Any = {"factories": {"qubit_coords": dict, "detector_coords": list, "output_qubits": dict,
+                                           "decisions": dict}}
+
+
+@_as_dataclass(**_STIM_INFO_FACTORIES)
 class StimInfo:
     """
     What a Stim circuit holds besides the sdim circuit.
@@ -295,10 +304,16 @@ class StimInfo:
     """
     num_qubits: int = 0
     ancilla: int | None = None
-    qubit_coords: dict
-    detector_coords: list
-    output_qubits: dict
-    decisions: dict
+    if TYPE_CHECKING:
+        qubit_coords: dict = field(default_factory=dict)
+        detector_coords: list = field(default_factory=list)
+        output_qubits: dict = field(default_factory=dict)
+        decisions: dict = field(default_factory=dict)
+    else:
+        qubit_coords: dict
+        detector_coords: list
+        output_qubits: dict
+        decisions: dict
     num_measurements: int = 0
     num_detectors: int = 0
     num_observables: int = 0
