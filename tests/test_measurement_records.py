@@ -708,6 +708,53 @@ def test_a_repeated_circuit_is_seen(q, shots, shared_arrays):
         rounds = 2 * rounds + 1
 
 
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("asked", ("before", "between", "after"))
+@pytest.mark.parametrize("shots", (1, 50, 1500))
+def test_params_that_somebody_asked_for_are_seen(q, asked, shots):
+    """The owner of a circuit can change a dict of params that its store has given out, at any time."""
+    circuit = Circuit(2, q)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.3)
+    circuit.add_gate("M", [0, 1])
+    program = Program(circuit)
+
+    def same():
+        seeded(3)
+        rows = program.sample_measurements(shots)
+        seeded(3)
+        assert (rows == Program(circuit).sample_measurements(shots)).all()
+        return rows
+
+    def ask():
+        with _backend.shared_instruction_fields():
+            store = circuit.__dict__["operations"]
+            return next(block[4] for block in store.blocks if block[2] == 17) if _backend.is_store(store) else store[0].params
+    noise = ask() if asked == "before" else None
+    same()
+    if asked == "between":
+        noise = ask()
+    for _ in range(2):
+        same()
+    noise = noise or ask()
+    for prob in (1.0, 0.0, 1.0):
+        noise["prob"] = prob
+        for _ in range(3):
+            assert same()[:, 0].all() == (prob == 1.0)
+
+
+@pytest.mark.parametrize("noise", (False, True))
+@pytest.mark.parametrize("qudit", (7, 3, -4))
+def test_an_identity_outside_the_qudits_is_refused(noise, qudit):
+    circuit = Circuit(3, 3)
+    if noise:
+        circuit.add_gate("N1", 0, noise_channel="d", prob=0.1)
+    circuit.add_gate("I", qudit)
+    circuit.add_gate("M", 0)
+    for shots in (1, 600):
+        with pytest.raises(IndexError, match=f"I acts on qudit {qudit}, but the program has 3 qudits"):
+            Program(circuit).sample_measurements(shots)
+
+
 @pytest.mark.parametrize("shots", (1, 9, 600))
 def test_a_factor_changed_in_place_is_seen(shots):
     factor = np.array(1)

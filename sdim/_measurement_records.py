@@ -361,7 +361,8 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
                 or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
                 or circuit.__dict__.get("operations") is not store or store.closed
                 or store.folded or store.nodes and store.exposed()
-                or len(store.rows) != key[1] or len(store.pending) != key[2] or circuit.dimension != plan.q
+                or len(store.rows) != key[1] or len(store.pending) != key[2] or len(store.params) != key[3]
+                or circuit.dimension != plan.q
                 or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
             return None
         native = _backend._native()
@@ -445,19 +446,25 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan |
         return plan_of(circuits, n, q, initial)
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
-        key = store, len(store.rows), len(store.pending), n, q
+        # So can that of any dict of params that somebody has asked for. The store adds those to its params.
+        # The sizes are read before the plan is made, since making it can ask for params too.
+        if store.pending:
+            with store:
+                store._packed()
+        key = store, len(store.rows), len(store.pending), len(store.params), n, q
         # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
         if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
                 and kept[1].same_noise()):
             return kept[1]
-        plan = first_plan(circuits, n, q)
-        if plan is not None and plan.tables is not None and not store.closed:
-            program.__dict__["_record_plan"] = (store, len(store.rows), len(store.pending), n, q), plan
-            return plan
-    elif kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
+        if not store.odd and dict not in map(type, store.params):
+            plan = first_plan(circuits, n, q)
+            if plan is not None and plan.tables is not None and not store.closed:
+                program.__dict__["_record_plan"] = key, plan
+                return plan
+    if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
-    else:
-        plan = first_plan(circuits, n, q)
-    program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, frame._snapshot(circuits))
+    copy_of = frame._snapshot(circuits)
+    plan = first_plan(circuits, n, q)
+    program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, copy_of)
     return plan
 
