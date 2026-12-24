@@ -24,8 +24,8 @@ program = Program(circuit) # Must be given an initial circuit as a constructor a
 result = program.simulate(show_measurement=True) # Runs the program and prints the measurement results. Also returns the results as a list of MeasurementResult objects.
 ```
 
-Output:
-```plaintext
+It prints the following, or the same with 0 in place of each 1, since the outcome of qudit 0 is random:
+```text
 Measurement results for shot 1:
 Measured qudit (0) as (1) and was random
 Measured qudit (1) as (1) and was deterministic
