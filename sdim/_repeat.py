@@ -18,8 +18,8 @@ from copy import deepcopy
 import numpy as np
 
 from . import _ancilla
-from .circuit import (_LOOP_GATE, _MAX_ROWS, _ROW, _SHARED_ROUNDS, _AGAIN, Circuit, CircuitInstruction,
-                      _OperationStore, _Shared)
+from .circuit import (_LOOP_GATE, _MAX_ROWS, _OWN_LISTS, _OWN_VALUES, _ROW, _ROW_TYPE, _SHARED_ROUNDS, _AGAIN,
+                      Circuit, CircuitInstruction, _OperationStore, _Shared)
 from .program import _circuit_lock
 
 
@@ -143,10 +143,31 @@ def _fill(circuit: Circuit, items) -> None:
             store.append(_tuple_of(item))
 
 
+def _holds_list(value) -> bool:
+    """Whether a slot of params (see _OperationStore.params) is a list or has one among its values."""
+    if type(value) is dict:
+        value = tuple(value.values())
+    return type(value) is list or type(value) is tuple and any(type(x) is list for x in value)
+
+
+def _give_own_lists(view: _OperationStore) -> None:
+    """
+    Has each gate of a store that will be the body of a loop get its own copy of the lists in its params
+    (kind bit _OWN_LISTS), so that the rounds do not share a prob_dist.
+    """
+    slots = [slot for slot, value in enumerate(view.params) if _holds_list(value)]
+    if slots:
+        rows = np.frombuffer(bytes(view.rows), dtype=_ROW_TYPE).copy()
+        calls = (rows["gate"] != _LOOP_GATE) & np.isin(rows["param"], slots)
+        rows["kind"][calls] |= _OWN_VALUES | _OWN_LISTS
+        view.rows = bytearray(rows.tobytes())
+
+
 def _snapshot(private: Circuit) -> _OperationStore:
-    """The rows of a private body with their loops, with params of their own."""
+    """The rows of a private body with their loops, with params of their own, to be repeated."""
     view = private.__dict__["operations"].folded_store()
     _private_params(view)
+    _give_own_lists(view)
     return view
 
 

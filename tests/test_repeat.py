@@ -554,6 +554,22 @@ def test_other_values_in_params_are_copied():
     assert circuit.operations[0].params["box"].held == [1] and circuit.operations[0].params["seen"] == {1}
 
 
+@pytest.mark.parametrize("made", (False, True))
+@pytest.mark.parametrize("qudits", ((0, 1), ([0, 2], [1, 3])))
+def test_the_rounds_of_an_appended_loop_have_their_own_lists(qudits, made):
+    body = Circuit(4, 2)
+    body.add_gate("N2", *qudits, prob_dist=[1 / 16] * 16)
+    circuit = Circuit(4, 2)
+    circuit.add_gate("H", 0)
+    if made:
+        circuit.operations
+    append_repeat(circuit, CircuitRepeatBlock(3, body))
+    first, *others = circuit.operations[1:]
+    first.params["prob_dist"][3] = 9
+    assert [op.params["prob_dist"][3] for op in others if op.qudit_index == first.qudit_index] == [1 / 16] * 2
+    assert body.operations[0].params["prob_dist"][3] == 1 / 16
+
+
 # Stim agreement.
 
 GATES = {"H": "H", "S": "P", "CX": "CNOT", "CZ": "CZ", "M": "M", "TICK": "TICK", "DETECTOR": "DETECTOR"}
