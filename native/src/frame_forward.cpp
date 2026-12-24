@@ -38,6 +38,9 @@
 #define SDIM_FF_INLINE inline __attribute__((always_inline))
 // GCC compiles a lambda without the target of the function around it, unless it is inlined there.
 #define SDIM_FF_INLINE_LAMBDA __attribute__((always_inline))
+// Asks for the cache line of p, to read it or to write it. A hint, so other compilers go without.
+#define SDIM_FF_FETCH(p) __builtin_prefetch(p)
+#define SDIM_FF_FETCH_TO(p) __builtin_prefetch(p, 1)
 #if defined(__x86_64__)
 #define SDIM_FF_X86 1
 #define SDIM_FF_TARGET(x) __attribute__((target(x)))
@@ -45,6 +48,8 @@
 #else
 #define SDIM_FF_INLINE __forceinline
 #define SDIM_FF_INLINE_LAMBDA
+#define SDIM_FF_FETCH(p) static_cast<void>(p)
+#define SDIM_FF_FETCH_TO(p) static_cast<void>(p)
 #endif
 
 namespace nb = nanobind;
@@ -1497,16 +1502,16 @@ public:
                 row[n] = rows + one.at;
                 set[n] = one.sets[k];
                 by[n] = static_cast<uint32_t>(uint64_t{one.v[k]} * one.scales[k] % q);
-                __builtin_prefetch(ends + set[n]);
+                SDIM_FF_FETCH(ends + set[n]);
                 n += (one.v[k] != 0) & (set[n] != 0);
             }
         }
         for (int i = 0; i < n; ++i) {
-            __builtin_prefetch(places + ends[set[i]]);
-            __builtin_prefetch(coefs + ends[set[i]]);
+            SDIM_FF_FETCH(places + ends[set[i]]);
+            SDIM_FF_FETCH(coefs + ends[set[i]]);
         }
         for (int i = 0; i < n; ++i) {
-            for (uint32_t k = ends[set[i]]; k < ends[set[i] + 1]; ++k) __builtin_prefetch(row[i] + places[k], 1);
+            for (uint32_t k = ends[set[i]]; k < ends[set[i] + 1]; ++k) SDIM_FF_FETCH_TO(row[i] + places[k]);
         }
         for (int i = 0; i < n; ++i) {
             const uint64_t v = by[i];
@@ -1557,8 +1562,8 @@ public:
                     Waiting& one = waiting[held++];
                     one.at = (shot - from) * stride, one.sets = s.sets.data() + at, one.scales = s.scales.data() + at;
                     for (int k = 0; k < rank; ++k) one.v[k] = v[k];
-                    __builtin_prefetch(one.sets);
-                    __builtin_prefetch(one.scales);
+                    SDIM_FF_FETCH(one.sets);
+                    SDIM_FF_FETCH(one.scales);
                     return;
                 }
             }
@@ -1842,8 +1847,8 @@ private:
         // For rows or tables beyond the caches each step fetches what the next one reads, for all events.
         const bool ahead = !table.words && p_.shots * stride * 8 > kFarBytes;
         if (ahead) {
-            for (size_t i = 0; i < n; ++i) __builtin_prefetch(ends + set[i]);
-            for (size_t i = 0; i < n; ++i) __builtin_prefetch(places + ends[set[i]]);
+            for (size_t i = 0; i < n; ++i) SDIM_FF_FETCH(ends + set[i]);
+            for (size_t i = 0; i < n; ++i) SDIM_FF_FETCH(places + ends[set[i]]);
         }
         if (table.words) {
             for (size_t i = 0; i < n; ++i) {
@@ -1867,7 +1872,7 @@ private:
         }
         const uint64_t* to = targets_.data();
         if (ahead) {
-            for (size_t i = 0; i < m; ++i) __builtin_prefetch(rows + (to[i] >> 6), 1);
+            for (size_t i = 0; i < m; ++i) SDIM_FF_FETCH_TO(rows + (to[i] >> 6));
         }
         for (size_t i = 0; i < m; ++i) rows[to[i] >> 6] ^= uint64_t{1} << (to[i] & 63);
     }
