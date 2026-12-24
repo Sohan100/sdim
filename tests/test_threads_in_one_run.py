@@ -305,3 +305,38 @@ def test_a_forked_process_runs_with_threads_of_its_own():
         print("same")
         """)
     assert out == ["same"]
+
+
+@needs_native
+@pytest.mark.skipif(not hasattr(os, "fork") or not hasattr(signal, "setitimer"), reason="needs fork and a timer")
+@pytest.mark.parametrize("raises", (False, True))
+def test_a_signal_handler_forks(raises):
+    """The new process goes on in the middle of the run, without the threads that the run had."""
+    out = in_new_process(f"""
+        import warnings
+        warnings.simplefilter("ignore")
+        c = layers(3, 5000, 8, 1)
+        threads(3)
+        expected, child = one_shot(c, 3), []
+        def handler(*_):
+            child.append(os.fork())
+            if child[0] == 0:
+                signal.signal(signal.SIGALRM, signal.SIG_DFL)
+                signal.alarm(60)        # ends a process that hangs
+                if {raises}:
+                    raise KeyboardInterrupt
+        signal.signal(signal.SIGALRM, handler)
+        signal.setitimer(signal.ITIMER_REAL, 0.15)
+        code = 1
+        try:
+            code = 0 if np.array_equal(one_shot(c, 3), expected) and not {raises} else 1
+        except KeyboardInterrupt:
+            code = 0 if {raises} and np.array_equal(one_shot(c, 3), expected) else 1
+        finally:
+            if child == [0]:
+                os._exit(code)
+        assert len(child) == 1
+        assert os.waitstatus_to_exitcode(os.waitpid(child[0], 0)[1]) == 0
+        print("same" if code == {int(raises)} else "other")
+        """)
+    assert out == ["same"]

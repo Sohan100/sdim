@@ -48,6 +48,9 @@
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 #include <utility>
 #include <vector>
 
@@ -82,6 +85,14 @@ struct SymbolCircuit {
 
 // Python has a signal to handle, and its exception is set.
 struct Interrupted {};
+
+auto process_id() {
+#ifdef _WIN32
+    return 0;       // no fork there
+#else
+    return getpid();
+#endif
+}
 
 // The records as affine forms: constant, then (symbol, coefficient) for the terms start[r] .. start[r + 1],
 // by symbol.  random[r] is the symbol that record r is, or -1.
@@ -1631,7 +1642,12 @@ private:
         if (now - looked_ < std::chrono::milliseconds(100)) return;
         looked_ = now;
         const nb::gil_scoped_acquire acquire;
-        if (PyErr_CheckSignals() != 0) throw Interrupted{};
+        const auto process = process_id();
+        const bool raised = PyErr_CheckSignals() != 0;
+        // A handler may call os.fork().  The new process doesn't have the threads of the team, so nobody can end
+        // them there.  It leaves the old team in memory, and share() makes a new one.
+        if (process_id() != process) static_cast<void>(team_.release());
+        if (raised) throw Interrupted{};
     }
 
     // The outcome is the symbol s, or the value v if s < 0.  `last`: nobody reads the partner again.

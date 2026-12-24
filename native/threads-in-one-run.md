@@ -83,7 +83,8 @@ caller ever asks for memory. A new thread that runs out of it would end the proc
 needs some.
 
 The caller looks for signals every 0.1 s when n is 1,000 or more, with one thread too. Ctrl+C then ends the run at the
-next pass.
+next pass. A Python signal handler can also call `os.fork()` there. The new process doesn't have the threads, so it
+leaves the old team alone and starts its own.
 
 A column gets the same changes in the same order from whichever thread has it, and one thread draws all outcomes. So the
 bytes are the same for any number of threads. `tests/test_threads_in_one_run.py` checks this for 1, 2, 3, 4 and 7
