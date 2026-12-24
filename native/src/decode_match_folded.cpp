@@ -106,8 +106,8 @@ class MatchSlider {
         }
     }
 
-    // With `every`, all parts are left to PyMatching.
-    Status decode(const int64_t* det, int64_t count, int64_t shot, bool every, uint64_t& mask, Pending& pending) {
+    // Parts of the weight `leaves` or more are left to the caller even if one class is proven. 0 leaves all of them.
+    Status decode(const int64_t* det, int64_t count, int64_t shot, int64_t leaves, uint64_t& mask, Pending& pending) {
         det_.clear();
         for (int64_t e = 0; e < count; ++e)
             if (matchable(det[e])) det_.push_back(det[e]);
@@ -124,7 +124,7 @@ class MatchSlider {
         mask = 0;
         for (const Record& record : records_) {
             if (!record.alive) continue;
-            if (record.sure && !every) mask ^= record.mask;
+            if (record.sure && !weighs(record, leaves)) mask ^= record.mask;
             else leave(record, shot, pending);
         }
         return kDone;
@@ -320,6 +320,13 @@ class MatchSlider {
             const int64_t node = det_[e] - shift;
             if (node >= 0 && node < T.n) slots[node] = -1;
         }
+    }
+
+    bool weighs(const Record& record, int64_t least) const {
+        if (least == INT64_MAX) return false;
+        int64_t weight = 0;
+        for (int32_t k = record.begin; k < record.end; ++k) weight += dual_[held_[k]];
+        return weight >= least;
     }
 
     bool living(int32_t e) const { return record_[e] >= 0 && records_[record_[e]].alive; }
@@ -595,7 +602,7 @@ FoldedMatch* make_folded(nb::list tables, I64In2 levels, I64In1 layout) {
 
 // out: (shots, observables), status: 0 for a shot that is decoded but for its parts in the result, and
 // `MatchSlider::Status` for the others.
-nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1 events, bool every, I64Out2 out,
+nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1 events, int64_t leaves, I64Out2 out,
                              I64Out1 status) {
     const int64_t shots = static_cast<int64_t>(status.shape(0)), no = static_cast<int64_t>(out.shape(1));
     const int64_t count = static_cast<int64_t>(events.shape(0));
@@ -617,7 +624,7 @@ nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1
         MatchSlider slider(folded.fold, folded.levels);
         for (int64_t s = 0; s < shots; ++s) {
             uint64_t mask = 0;
-            const auto got = slider.decode(events.data() + ptr[s], ptr[s + 1] - ptr[s], s, every, mask, pending);
+            const auto got = slider.decode(events.data() + ptr[s], ptr[s + 1] - ptr[s], s, leaves, mask, pending);
             status.data()[s] = got;
             for (int64_t o = 0; o < no; ++o) out.data()[s * no + o] = static_cast<int64_t>((mask >> o) & 1u);
         }
@@ -641,7 +648,7 @@ void bind_decode_match_folded(nb::module_& m) {
     m.def("folded_match", &make_folded, "tables"_a, "levels"_a.noconvert(), "layout"_a.noconvert(),
           nb::rv_policy::take_ownership, "The graphs of a few passes that decode_match_folded reads.");
     m.def("decode_match_folded", &decode_match_folded, "folded"_a, "shot_ptr"_a.noconvert(), "events"_a.noconvert(),
-          "every"_a, "out"_a.noconvert(), "status"_a.noconvert(),
+          "leaves"_a, "out"_a.noconvert(), "status"_a.noconvert(),
           "Matches the shots of a model with many equal passes on graphs of a few of them; returns the parts "
           "that are left to PyMatching.");
 }

@@ -21,7 +21,7 @@ from typing import NamedTuple
 import numpy as np
 
 from shepherd.decoder import _reduce_uint64, checked_sparse_rows
-from shepherd.decoders import _threads, union_find
+from shepherd.decoders import _clock, _threads, union_find
 from shepherd.decoders._certify import _INF
 from shepherd.decoders._jit import sdim_native
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
@@ -74,10 +74,6 @@ def _runs(good: np.ndarray) -> list[tuple[int, int]]:
     return [(int(change[2 * k]), int(change[2 * k + 1])) for k in order]
 
 
-def _longest_run(good: np.ndarray) -> tuple[int, int]:
-    return next(iter(_runs(good)), (0, 0))
-
-
 class Period(NamedTuple):
     """
     Edges [first, first + edges) are one pass, and another pass adds `edges` edges and `detectors`
@@ -88,23 +84,28 @@ class Period(NamedTuple):
     detectors: int
 
 
-def _repeats(edges: Edges, m: int, s: int) -> np.ndarray:
-    """Whether edge e + m is edge e moved by s detectors, for every e."""
-    n = len(edges)
-    sizes = np.diff(edges.ptr)
-    good = np.zeros(n, dtype=bool)
-    if not 0 < m < n:
+def _moved(edges: Edges, other: Edges, m: int, s: int) -> np.ndarray:
+    """Whether edge e + m of `other` is edge e of `edges` moved by s detectors, for every e."""
+    n = min(len(edges), len(other) - m)
+    good = np.zeros(len(edges), dtype=bool)
+    if n <= 0:
         return good
-    good[:-m] = ((sizes[m:] == sizes[:-m]) & (edges.obs[m:] == edges.obs[:-m]).all(axis=1)
-                 & (edges.value[m:] == edges.value[:-m]))
+    sizes, to = np.diff(edges.ptr)[:n], slice(m, m + n)
+    good[:n] = ((np.diff(other.ptr)[to] == sizes) & (other.obs[to] == edges.obs[:n]).all(axis=1)
+                & (other.value[to] == edges.value[:n]))
     e = np.repeat(np.arange(n), sizes)
     inside = good[e]
     e = e[inside]
     here = np.flatnonzero(inside)
-    there = here - edges.ptr[e] + edges.ptr[e + m]
-    differs = (edges.det[there] != edges.det[here] + s) | (edges.coef[there] != edges.coef[here])
+    there = here - edges.ptr[e] + other.ptr[e + m]
+    differs = (other.det[there] != edges.det[here] + s) | (other.coef[there] != edges.coef[here])
     good[e[differs]] = False
     return good
+
+
+def _repeats(edges: Edges, m: int, s: int) -> np.ndarray:
+    """Whether edge e + m is edge e moved by s detectors, for every e."""
+    return _moved(edges, edges, m, s) if m > 0 else np.zeros(len(edges), dtype=bool)
 
 
 def find_period(short: Edges, longer: Edges) -> Period:
@@ -156,8 +157,49 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
     there = here - det_ptr[t] + det_ptr[t + s]
     bad = (det_edge[there] != det_edge[here] + m) | ~good_edge[det_edge[here]]
     good[t[bad]] = False
-    lo, end = _longest_run(good)
-    return lo, end + s
+    # Detectors without edges all have the same lists, so the longest stretch may be one of these.
+    amount = np.concatenate([[0], np.cumsum(sizes)])
+    for lo, end in sorted(_runs(good), key=lambda run: amount[run[0]] - amount[run[1]]):
+        if amount[lo] < amount[end] and certified(edges, period, lo, end + s):
+            return lo, end + s
+    return 0, 0
+
+
+def _lines_by_detector(edges: Edges) -> tuple[np.ndarray, np.ndarray]:
+    """(ptr, edge): the edges of detector t are edge[ptr[t]:ptr[t + 1]], in their order."""
+    ptr = np.zeros(edges.num_detectors + 1, dtype=np.int64)
+    np.cumsum(np.bincount(edges.det, minlength=edges.num_detectors), out=ptr[1:])
+    return ptr, np.repeat(np.arange(len(edges)), np.diff(edges.ptr))[np.argsort(edges.det, kind="stable")]
+
+
+def certified(edges: Edges, period: Period, lo: int, hi: int) -> bool:
+    """
+    Whether every detector of a longer model has its place on the graph of `edges`, with all of its edges.
+
+    A shot is decoded on this graph moved by some passes. There [lo, hi) stands for the detectors of these
+    passes, everything before for the start of the model, and everything behind for its end. This is right
+    when the following holds for the model with one more pass:
+
+    1. Each detector before `hi` has the edges that it has on this graph.
+    2. Each detector from `lo` on has its edges again one pass later, moved by one pass.
+
+    Then it holds for any number of passes. Another pass is put in at the same place, so 2 does not depend on
+    how many there are, and 1 follows for the next pass from 1 and 2. It takes the time of one look at the edges.
+    """
+    _, m, s = period
+    more = with_more_passes(edges, period, 1)
+    n = edges.num_detectors
+    if not 0 <= lo < hi <= n or s <= 0 or more.num_detectors != n + s or (more.det >= n + s).any():
+        return False
+    ptr, edge = _lines_by_detector(edges)
+    more_ptr, more_edge = _lines_by_detector(more)
+
+    def same(a: int, b: int, lines: int, detectors: int) -> bool:
+        here, there = slice(ptr[a], ptr[b]), slice(more_ptr[a + detectors], more_ptr[b + detectors])
+        return (np.array_equal(np.diff(ptr[a:b + 1]), np.diff(more_ptr[a + detectors:b + detectors + 1]))
+                and np.array_equal(edge[here] + lines, more_edge[there])
+                and bool(_moved(edges, more, lines, detectors)[edge[here]].all()))
+    return same(0, hi, 0, 0) and same(lo, n, m, s)
 
 
 # The passes of the graph of `fitted`. Three things ask for a longer window.
@@ -254,8 +296,9 @@ class _Folded:
             margin: The passes before the first event of a window, for clusters that grow backwards. Two
                 by default, or a fifth of the repeated part if that is less.
             always: With `length` 0, take the short graph where the whole one may be as fast too.
-            as_whole: Give the predictions of the whole graph's decoder bit for bit. Matching then
-                decodes a shot with a tie on the whole graph, which is built for the first of them.
+            as_whole: Give the predictions of the whole graph's decoder bit for bit. Matching then decodes a
+                shot on the whole graph if it has a tie, or events so far apart that weights may be rounded. That
+                graph is built for the first of them, and TooLong says when there is no memory for it.
 
         Raises:
             NotFolded: The model does not repeat as it must, or a kernel that this needs is missing.
@@ -765,18 +808,23 @@ class FoldedMatching(_Folded):
             edge_cv=np.where(inner, edges.coef[second], 0), edge_obs=edges.obs, edge_weight=edges.value,
             **self._settings)
 
+    def _most_alike(self) -> int:
+        """The weight from which on the guard of the whole graph may round, so that `as_whole` needs that graph."""
+        return max(0, _clock.least_past(self.num_detectors))
+
     def _call(self, levels, part, every, found, status) -> tuple:
         ptr, det, val = part
         masks = found[:, :0] if self._lifts else found
+        leaves = 0 if every else self._most_alike() if self._as_whole else np.iinfo(np.int64).max
         shot, at, offset, weight, mask, left_ptr, left_det, *moved = sdim_native().decode_match_folded(
-            self._folded(levels), ptr, det, every, np.ascontiguousarray(masks), status)
+            self._folded(levels), ptr, det, leaves, np.ascontiguousarray(masks), status)
         for row in np.flatnonzero(status == 5):
             # An event without a boundary found no partner on the whole graph. If there is none, the whole graph's
             # decoder predicts no shift. Otherwise it is too far away.
             name = self._components(levels[-1].compiled)[det[ptr[row]:ptr[row + 1]]]
             _, count = np.unique(name[name >= 0], return_counts=True)
             status[row] = 2 if (count % 2).any() else 3
-        if not (self._lifts or every):
+        if not (self._lifts or every or self._as_whole):
             # A tie that is too heavy for PyMatching keeps the matching that sdim's kernel found.
             heavy = weight >= self._heaviest
             if heavy.any():
@@ -798,7 +846,7 @@ class FoldedMatching(_Folded):
         if self._lifts or record is not None:
             return self._decode_lifted(ptr, det, val, record)
         out, whole, far, parts, counts = self._parts(ptr, det, val, False)
-        if self._as_whole and parts:           # a tie: today's answer is that of the whole graph
+        if self._as_whole and parts:           # a tie or a heavy part: today's answer is that of the whole graph
             ties = np.setdiff1d(np.concatenate([shot for _, _, shot, *_ in parts]), whole)
             whole, far = np.concatenate([whole, ties]), np.concatenate([far, np.zeros(ties.size, dtype=bool)])
             parts = []
@@ -812,8 +860,11 @@ class FoldedMatching(_Folded):
     def _decode_refused(self, whole, far, ptr, det, val, record: list | None) -> np.ndarray:
         """
         The shots that sdim's kernel refuses. Those `far` have a distance past its integers, and past those of
-        PyMatching, and are decoded with rounded weights. The others are decoded on the whole graph.
+        PyMatching, and are decoded with rounded weights. The others are decoded on the whole graph, and
+        with `as_whole` all of them.
         """
+        if self._as_whole:
+            far = np.zeros_like(far)
         out = np.zeros((whole.size, self.num_observables), dtype=np.int64)
         for these, decode in ((np.flatnonzero(far), self._decode_far), (np.flatnonzero(~far), self._decode_whole)):
             if these.size:
