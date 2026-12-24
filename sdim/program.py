@@ -21,7 +21,7 @@ from .tableau._draws import private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
-from ._random import randint as _randint
+from ._random import draw_seed as _draw_seed, randint as _randint
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _ancilla, _backend
 from itertools import chain, product, repeat
@@ -29,7 +29,6 @@ from ._primes import isprime
 from ._gc import _gc_paused
 import numpy as np
 # NumPy loads its random module on first use; load it here so that no first call pays for it.
-import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 import ast
 import contextlib
 import copy
@@ -1325,7 +1324,7 @@ class _FrameStream:
         else:
             self._make_noise(plan, noise_model)
         # One draw from NumPy's global generator seeds the kernel's generator.
-        seed = np.random.randint(0, 2 ** 64, dtype=np.uint64)
+        seed = np.uint64(_draw_seed())
         self.plan = plan
         self.position = 0
         # Memoised on the plan, whose arrays do not change; a cached plan's copies share it.
@@ -6535,7 +6534,7 @@ class Program:
         if cache is None or cache.switched != (_CHAIN_STREAM, _EVENT_STREAM) or not cache.matches(self):
             self._dem_cache = None
             cache = self._new_dem_cache(size)
-        seed = int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+        seed = _draw_seed()
         walk = cache.arrays
         on_events = hasattr(walk, "rows")
         if on_events:

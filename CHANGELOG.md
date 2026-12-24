@@ -1194,6 +1194,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   longer imported at the start, and the classes that a start loads are still dataclasses. On a Xeon with
   4 cores, sdim's own part of the import, without NumPy's, fell from 31 to 27 ms for `read_circuit` and
   from 42 to 33 ms for `from_stim`.
+- A first frame sample in a process where `numpy.random` is not loaded no longer loads it. Nobody can have
+  seeded NumPy's generator then, so the seed of the sample comes from the system. `np.random.seed` works as
+  before and gives the same rows.
 
 ### Fixed
 

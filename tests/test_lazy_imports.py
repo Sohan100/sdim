@@ -671,3 +671,69 @@ def test_a_child_forked_right_after_the_import_runs():
         "    os._exit(0)",
         "assert os.waitpid(pid, 0)[1] == 0",
     ]))
+
+
+# A first shot with no seed set draws its seed from the system and leaves numpy.random unloaded. Once it is
+# loaded, every shot draws from NumPy's global generator, as it always did.
+_SHOTS = "\n".join([
+    "import os, sys",
+    "from sdim import Program",
+    "from sdim.stim_io import from_stim",
+    "import numpy as np",
+    "text = 'R 0 1\\nX_ERROR(0.3) 0\\nDEPOLARIZE2(0.2) 0 1\\nM 0 1\\nDETECTOR rec[-1]\\nDETECTOR rec[-2]\\n'",
+    "program = Program(from_stim(text))",
+    "def shot(method, shots):",
+    "    return program.sample_detectors(shots, method=method)[0].tolist()",
+])
+_SWITCHES = [{}, {"SDIM_DEM_EVENTS": "1", "SDIM_FRAME_EVENTS": "1"}]
+
+
+def _numpy_loads_random() -> bool:
+    return _run("import numpy, sys; print('numpy.random' in sys.modules)") == ["True"]
+
+
+@pytest.mark.skipif(_numpy_loads_random(), reason="this NumPy loads numpy.random with `import numpy`")
+@pytest.mark.parametrize("switches", _SWITCHES)
+@pytest.mark.parametrize("method", ["frame", "dem"])
+def test_shots_without_a_seed_do_not_load_numpy_random(monkeypatch, switches, method):
+    for name, value in switches.items():
+        monkeypatch.setenv(name, value)
+    lines = _run("\n".join([
+        _SHOTS,
+        f"rows = [shot({method!r}, shots) for shots in (1, 64, 64)]",
+        "print('numpy.random' in sys.modules)",
+        "print(rows[1] != rows[2])",
+    ]))
+    # sdim.dem loads numpy.random itself, for the draws of a DetectorErrorModel.
+    assert lines == [str(method == "dem"), "True"]
+
+
+@pytest.mark.parametrize("switches", _SWITCHES)
+@pytest.mark.parametrize("method", ["frame", "dem"])
+def test_a_numpy_seed_gives_the_same_rows_however_late_numpy_random_loads(monkeypatch, switches, method):
+    for name, value in switches.items():
+        monkeypatch.setenv(name, value)
+
+    def rows(load_first: bool, shots_before: int) -> list[str]:
+        return _run("\n".join([
+            "import numpy.random" if load_first else "",
+            _SHOTS,
+            *[f"shot({method!r}, 3)"] * shots_before,
+            "np.random.seed(5)",
+            f"print(shot({method!r}, 1), shot({method!r}, 100))",
+            "print(np.random.randint(10 ** 9))",        # The shots left the generator where they did.
+        ]))
+
+    for shots_before in (0, 1, 2):
+        assert rows(False, shots_before) == rows(True, shots_before), shots_before
+
+
+def test_the_start_leaves_numpy_random_unloaded():
+    if _numpy_loads_random():
+        pytest.skip("this NumPy loads numpy.random with `import numpy`")
+    assert _run("\n".join([
+        "import sys",
+        "from sdim import Circuit, Program, read_circuit",
+        "from sdim.stim_io import from_stim",
+        "print('numpy.random' in sys.modules)",
+    ])) == ["False"]

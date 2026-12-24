@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import random
+import sys
 import re
 import threading
 from fractions import Fraction
@@ -26,6 +27,7 @@ from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._poisson_tables import choice_table, count_table
+from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _OperationStore, operations_of
 from .tableau.tableau_prime import PendingIdentity
@@ -782,17 +784,17 @@ class ForwardShots:
         _run_tasks(lambda i: task(edges[i], edges[i + 1]) if edges[i] < edges[i + 1] else None, parts, threads)
 
 
-_bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
-
-
 def _draw_seed() -> int:
-    """int(np.random.randint(0, 2 ** 64, dtype=np.uint64)), without the arrays that randint makes."""
+    """_random.draw_seed, without the arrays that randint makes."""
     native = _backend._native()
-    if native is not None and _bit_generator is not None:
-        generator = _bit_generator()
-        with generator.lock:
-            return native.next_uint64(generator.capsule)
-    return int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+    # Looked at first: np.random.anything loads numpy.random (see draw_seed).
+    if native is not None and "numpy.random" in sys.modules:
+        bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
+        if bit_generator is not None:
+            generator = bit_generator()
+            with generator.lock:
+                return native.next_uint64(generator.capsule)
+    return draw_seed()
 
 
 @lru_cache(maxsize=64)
@@ -802,6 +804,19 @@ def _small_facts(q: int) -> tuple:
 
 
 _made_calls: tuple = (None, None)      # the extension and its SmallCalls
+
+
+def _small_generator():
+    """NumPy's global bit generator, for SmallCalls to draw from, or the drawn 64 bits while it is not loaded."""
+    if "numpy.random" in sys.modules:
+        return np.random.get_bit_generator()
+    return draw_seed()
+
+
+# What SmallCalls draws from, or None before NumPy 1.24, which brought get_bit_generator. Those releases load
+# numpy.random with `import numpy`, so a process without it is not one of them.
+_bit_generator = (None if "numpy.random" in sys.modules and not hasattr(np.random, "get_bit_generator")
+                  else _small_generator)
 
 
 def _small_calls():

@@ -60,18 +60,20 @@ def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
     return core.noiseless_shot(seed, shot, resets, _backend.native_isa())
 
 
-_PYTHON_BYTES, _NUMPY_BYTES = random._inst.randbytes, np.random.bytes
+_PYTHON_BYTES = random._inst.randbytes
 _PYTHON_DRAWS = tuple((name, getattr(random, name)) for name in ("random", "uniform", "randint", "getrandbits"))
-_NUMPY_DRAWS = tuple((name, getattr(np.random, name)) for name in ("uniform", "randint"))
 
 
 def _own_generators() -> bool:
     """Whether the noise of a tableau shot comes from Python's and NumPy's own global generators, and nobody replaced them."""
+    # NumPy's own functions are those of its global RandomState. (They are compared here and not kept at
+    # import, which would load numpy.random for every process that builds a circuit.)
+    own = np.random.mtrand._rand
     # Before get_bit_generator there was no way to set another one.
     kind = getattr(np.random, "get_bit_generator", None)
     return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
             and all(getattr(random, name) == call for name, call in _PYTHON_DRAWS)
-            and all(getattr(np.random, name) == call for name, call in _NUMPY_DRAWS)
+            and all(getattr(np.random, name) == getattr(own, name) for name in ("uniform", "randint"))
             and (kind is None or type(kind()) is np.random.MT19937))
 
 
@@ -117,7 +119,7 @@ def noisy_records(core, objects=()):
         tables = [None] * len(objects)
         for slot, qudits in core.tables():
             tables[slot] = _table_of(objects[slot], qudits, core.dimension)
-    return core.noisy_shot(_PYTHON_BYTES, _NUMPY_BYTES, tables, _backend.native_isa())
+    return core.noisy_shot(_PYTHON_BYTES, np.random.mtrand._rand.bytes, tables, _backend.native_isa())
 
 
 def noisy_shot(core, objects=()):
