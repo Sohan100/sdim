@@ -1027,9 +1027,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   `--no-expectations` leave them out. A declaration whose noiseless value changes with the outcomes
   has no column: `dropped_expectation_columns` lists it, and a `sdim.magic.DemWarning` names the
   frame that it needs. A declaration that reads a rotated T axis, such as X on T|+>, has a column with the phase
-  of each fault, and a fault that makes its expectation 0 is a Clifford record. Two commuting declarations share the coin
-  of such a record when the fault keeps the expectation of their product. When two columns cannot hold their
-  product, a `DemWarning` names the two declarations and says how to get the product. What a column cannot hold is
+  of each fault, and a fault that makes its expectation 0 is a Clifford record. After each fault every
+  product of commuting declarations has the value that their columns add up to. So two declarations share the coin of
+  a record when the fault keeps their product, and three can share two coins. When no columns can hold a product,
+  each column stays right by itself, and a `DemWarning` names the declarations and says how to get the product. What a column cannot hold is
   refused with `ROTATED_EXPECTATION`, which names the faults and the sizes.
 - `ExpectationModel.value` gives the exact expectation at q = 2 of random declarations that read a T axis.
   It refused them before (`QUBIT_ROTATED_EXPECTATION`).

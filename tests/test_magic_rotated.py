@@ -248,28 +248,59 @@ def _pairs(q, seed):
     return c, declared
 
 
+def _sets(q, seed):
+    """A circuit as in `_pairs` with 2 to 5 declarations, products of commuting ones among them so that larger relations occur."""
+    c, _ = _pairs(q, seed)
+    r = np.random.default_rng([q, seed, 78])
+    n, records = c.num_qudits - 1, sum(op.name in ("M", "M_X") for op in c.operations)
+    base = []
+    for _ in range(12):
+        pauli = {a: (int(r.integers(q)), int(r.integers(q)) * int(r.random() < 0.6)) for a in range(n)}
+        pauli = {a: p for a, p in pauli.items() if any(p)}
+        if pauli and len(base) < 3 and all(_commute(pauli, other, q) for other, _ in base):
+            base.append((pauli, int(r.integers(q)) if records and r.random() < 0.3 else 0))
+    declared = list(base)
+    for _ in range(int(r.integers(3))):
+        powers = r.integers(q, size=len(base)).tolist()
+        pauli = {a: tuple(sum(k * p.get(a, (0, 0))[x] for k, (p, _) in zip(powers, base)) % q for x in (0, 1)) for a in range(n)}
+        pauli = {a: p for a, p in pauli.items() if any(p)}
+        if pauli:
+            declared.append((pauli, sum(k * f for k, (_, f) in zip(powers, base)) % q))
+    declared = [declared[k] for k in r.permutation(len(declared))]
+    return c, [("*".join(f"{name}{a}^{v}" for a, pair in p.items() for name, v in zip("XZ", pair) if v), f"{f}*rec[0]" if f else "")
+               for p, f in declared]
+
+
 def _some_law_holds(q, factors) -> bool:
-    """Whether an offset and a coin space of two columns give the factors {(a, b): k, or None for 0} of P^a R^b."""
-    lines = [(1, x) for x in range(q)] + [(0, 1)]
-    for space in [[], *([v] for v in lines), [(1, 0), (0, 1)]]:
-        for x, y in itertools.product(range(q), repeat=2):
-            if all((k is None) == any((a * u + b * v) % q for u, v in space) and (k is None or (a * x + b * y) % q == k)
-                   for (a, b), k in factors.items()):
-                return True
-    return False
-
-
-@pytest.mark.parametrize("q, seeds", ((2, 600), (3, 1500), (5, 100)))
-def test_two_columns_share_their_coins(q, seeds):
     """
-    After every single fault, the products of two commuting declarations have the factor that their columns
-    give, unless no law of two columns gives them all. That happens at q = 3 here, and `Columns.unheld` then names
-    the two, and only then.
+    Whether an offset and a coin space of the columns give the factors {powers: k, or None for 0}.
+
+    The products with a phase k must have linear phases, and no product that the fault makes 0 is in their span.
+    """
+    span = {(0,) * len(next(iter(factors))): 0}
+    for powers, k in factors.items():
+        if k is None:
+            continue
+        if powers in span:
+            if span[powers] != k:
+                return False
+            continue
+        span = {tuple((a + t * b) % q for a, b in zip(row, powers)): (v + t * k) % q for row, v in span.items() for t in range(q)}
+    return all(k is None or span[powers] == k for powers, k in factors.items()) and \
+        not any(k is None and powers in span for powers, k in factors.items())
+
+
+@pytest.mark.parametrize("q, make, seeds", ((2, "pairs", 600), (3, "pairs", 1500), (5, "pairs", 100),
+                                            (2, "sets", 600), (3, "sets", 300), (5, "sets", 40)))
+def test_the_products_of_the_columns(q, make, seeds):
+    """
+    After every single fault, every product of commuting declarations that is not 0 without noise has the factor that
+    the columns give. Where no columns can do that `Columns.unheld` says so, and the declarations are right alone.
     """
     seen: Counter = Counter()
     w = np.exp(2j * np.pi / q)
     for seed in range(seeds):
-        c, declared = _pairs(q, seed)
+        c, declared = (_pairs if make == "pairs" else _sets)(q, seed)
         full = Circuit(c.num_qudits, q)
         full.operations.extend(c.operations)
         for i, (p, f) in enumerate(declared):
@@ -280,47 +311,61 @@ def test_two_columns_share_their_coins(q, seeds):
         except MagicCircuitError:
             continue
         model = columns.model
-        first = int(model._axes.num_targets) - 3
+        first = int(model._axes.num_targets) - len(declared)
         dropped = {i for i, _ in columns.dropped}
-        kept = [i for i in range(3) if i not in dropped and not em.value(i).zero]
-        named = {tuple(int(k) for k in re.findall(r"PAULI_EXPECTATION (\d+)", text)) for text in columns.unheld}
-        wrong = set()
-        for i, j in itertools.combinations(kept, 2):
-            if not _commute(em.paulis[i], em.paulis[j], q):
+        kept = [i for i in range(len(declared)) if i not in dropped]
+        weyl = [_weyl(q, pauli, c.num_qudits) for pauli in em.paulis]
+        frames = [_frame_fn(f, q) for _, f in declared]
+        products = {}
+        for powers in itertools.product(range(q), repeat=len(kept)):
+            on = [(i, a) for i, a in zip(kept, powers) if a]
+            if not on or on[0][1] != 1 or not all(_commute(em.paulis[i], em.paulis[j], q) for i, _ in on for j, _ in on):
                 continue
-            U, V = (_weyl(q, em.paulis[k], c.num_qudits) for k in (i, j))
-            f, g = (_frame_fn(declared[k][1], q) for k in (i, j))
-            products = {(a, b): (np.linalg.matrix_power(U, a) @ np.linalg.matrix_power(V, b),
-                                 lambda rec, a=a, b=b: (a * f(rec) + b * g(rec)) % q)
-                        for a, b in [(1, 0), (0, 1), *((1, b) for b in range(1, q))]}
-            clean = {key: _truth(c, [], *product, []).flat[0] for key, product in products.items()}
-            for m in range(model.num_mechanisms):
-                for alternative, law in _alternative_laws(model, m, model.rows(m)):
-                    if columns.records is not None and m in columns.records.mechanisms:
-                        law = columns.records.extend(m, alternative, law)
-                    fault = _faults(model, [(m, alternative.coefficients)])
-                    true, mine = {}, {}
-                    for (a, b), product in products.items():
-                        if abs(clean[a, b]) < 1e-9:
-                            continue
-                        ratio = _truth(c, fault, *product, []).flat[0] / clean[a, b]
-                        k = int(round(np.angle(ratio) * q / (2 * np.pi))) % q
-                        true[a, b] = None if abs(ratio) < 1e-9 else k if abs(ratio - w ** k) < 1e-9 else "no power of w"
+            operator = np.eye(q ** c.num_qudits)
+            for i, a in on:
+                operator = operator @ np.linalg.matrix_power(weyl[i], a)
+            products[powers] = operator, lambda rec, on=on: sum(a * frames[i](rec) for i, a in on) % q
+        leaves = list(sv.branches(c, [], with_noise=False))
 
-                        def dot(row, a=a, b=b):
-                            return (a * row.get(first + i, 0) + b * row.get(first + j, 0)) % q
-                        mine[a, b] = None if any(dot(row) for row in law.basis) else dot(law.offset)
-                    assert all(true[key] == mine[key] for key in ((1, 0), (0, 1))), (seed, i, j)
-                    if mine != true:
-                        assert not _some_law_holds(q, true), (seed, i, j, true, mine)
-                        seen["no law"] += 1
-                        wrong.add((i, j))
-                    elif true[1, 0] is None and true[0, 1] is None:
-                        seen["one coin" if any(k is not None for k in true.values()) else "two coins"] += 1
-                    seen["one is 0"] += (true[1, 0] is None) != (true[0, 1] is None)
-        assert named == wrong, (seed, columns.unheld)
-    assert seen["one coin"] > 10 and seen["one is 0"] > 10, seen
-    assert (seen["no law"] > 0) == (q == 3), seen
+        def values(leaves):
+            return {key: sum(p * np.vdot(psi.reshape(-1), operator @ psi.reshape(-1)) * w ** frame(rec) for p, rec, psi in leaves)
+                    for key, (operator, frame) in products.items()}
+
+        # The phases of these products do not add up when two faults act, which no column can hold.
+        apart = [{int(k) for k in re.findall(r"PAULI_EXPECTATION (\d+)", text)} for text in columns.unheld if "two faults together" in text]
+        clean = {key: value for key, value in values(leaves).items() if abs(value) > 1e-9
+                 and not any(some <= {i for i, a in zip(kept, key) if a} for some in apart)}
+        products = {key: products[key] for key in clean}
+        if not products:
+            continue
+        lawless = False
+        for m in range(model.num_mechanisms):
+            for alternative, law in _alternative_laws(model, m, model.rows(m)):
+                if columns.records is not None and m in columns.records.mechanisms:
+                    law = columns.records.extend(m, alternative, law)
+                after = values(list(sv.branches(c, _faults(model, [(m, alternative.coefficients)]), with_noise=False)))
+                true, given = {}, {}
+                for powers in products:
+                    ratio = after[powers] / clean[powers]
+                    true[powers] = None if abs(ratio) < 1e-9 else round(np.angle(ratio) * q / (2 * np.pi)) % q
+                    assert true[powers] is None or abs(ratio - w ** true[powers]) < 1e-9
+                    row = [sum(a * line.get(first + i, 0) for i, a in zip(kept, powers)) % q for line in (law.offset, *law.basis)]
+                    given[powers] = None if any(row[1:]) else row[0]
+                    if sum(a > 0 for a in powers) == 1:
+                        assert true[powers] == given[powers], (seed, powers, alternative)
+                holds = _some_law_holds(q, true)
+                lawless |= not holds
+                assert (true == given) == holds, (seed, alternative, true, given)
+                kinds = {sum(a > 0 for a in powers) for powers, k in true.items() if k is not None}
+                seen["triple alone" if kinds and min(kinds) > 2 else "no law" if not holds else
+                     "record" if None in true.values() else "phases"] += 1
+        # A sentence can also be on two faults at a time.
+        assert lawless <= bool(columns.unheld), (seed, declared)
+        assert lawless or all("two faults together" in text for text in columns.unheld), (seed, columns.unheld)
+        seen["warned"] += lawless
+    assert seen["phases"] > 10 and seen["record"] + seen["triple alone"] > 10, seen
+    assert seen["no law"] or (q, make) != (3, "pairs"), seen
+    assert seen["triple alone"] > 20 or make == "pairs", seen
 
 
 @pytest.mark.parametrize("q", (2, 3, 5) + LARGE)
@@ -348,6 +393,80 @@ def test_a_fault_on_two_axes_gives_two_coins(q):
     assert apart.value(0, [(0, model.table(0).coefficients[0].tolist())]).zero
 
 
+def _products_only(q):
+    """One fault makes the expectations of X0*X2, X1*X2 and X0*X1*X2^(q - 1) 0 and keeps one product of all three."""
+    c = Circuit(3, q)
+    for a in range(3):
+        c.add_gate("H", a)
+    for a in (0, 1):
+        c.add_gate("T", a)
+    c.add_gate("N2", 0, 1, pauli_probs={(1, 0, 1, 0): 0.1})
+    for a in (0, 1):
+        c.add_gate("T_INV", a)
+    c.add_gate("T", 2)
+    return c, ("X0*X2", "X1*X2", f"X0*X1*X2^{q - 1}")
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_three_columns_share_two_coins(q):
+    """The product P R S^-1 of the three is X2^(3 - q), which the fault does not touch, so its column is 0 on every line."""
+    c, declared = _products_only(q)
+    powers = (1, 1, q - 1)
+    for k, pauli in enumerate(declared):
+        c.add_gate("PAULI_EXPECTATION", index=k, pauli=pauli)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        columns = expectation_columns(c)
+        form = magic.pattern_lines(c, clifford_cutoff=None)
+    model = columns.model
+    ((alternative, law),) = _alternative_laws(model, 0, model.rows(0))
+    law = columns.records.extend(0, alternative, law)
+    assert len(law.basis) == 2
+    for line in (law.offset, *law.basis, *(form.line(k) for k in range(form.num_lines))):
+        assert sum(a * line.get(k, 0) for k, a in enumerate(powers)) % q == 0
+    assert form.num_lines > 1
+
+
+def test_a_column_that_is_always_0_follows_the_others():
+    """X0*X1 and Z0*Z1 are 0 on average, Y0*Y1 is not and is their product up to a sign. The columns add up."""
+    c = Circuit(2, 2)
+    c.add_gate("H", 0)
+    c.add_gate("H", 1)
+    c.add_gate("N2", 0, 1, pauli_probs={(1, 1, 0, 1): 0.1})
+    c.add_gate("CZ", 0, 1)
+    c.add_gate("T_INV", 0)
+    c.add_gate("T_INV", 1)
+    declared = ("Y0*Y1", "X0*X1", "Z0*Z1")
+    em = expectation_model(c, declared)
+    fault = [(0, em.mechanisms().table(0).coefficients[0].tolist())]
+    assert [em.value(k).zero for k in range(3)] == [False, False, True] and em.value(0, fault).value == em.value(0).value
+    for k, pauli in enumerate(declared):
+        c.add_gate("PAULI_EXPECTATION", index=k, pauli=pauli)
+    columns = expectation_columns(c)
+    model = columns.model
+    ((alternative, law),) = _alternative_laws(model, 0, model.rows(0))
+    law = columns.records.extend(0, alternative, law)
+    assert not columns.unheld and not law.basis and law.offset.get(0, 0) == 0
+    assert sum(law.offset.get(k, 0) for k in range(3)) % 2 == 0
+
+
+def test_too_many_products_are_named():
+    """Above the limit the columns of three declarations at a time are compared, and the warning says so."""
+    import sdim._magic_rotated as rotated
+
+    c, declared = _products_only(2)
+    for k, pauli in enumerate((*declared, "X0", "X1")):
+        c.add_gate("PAULI_EXPECTATION", index=k, pauli=pauli)
+    limit = rotated.MAX_PRODUCTS
+    try:
+        rotated.MAX_PRODUCTS = 26
+        columns = expectation_columns(c)
+    finally:
+        rotated.MAX_PRODUCTS = limit
+    assert len(columns.unheld) == 1 and columns.unheld[0].startswith("Only products of two and three declarations")
+    assert not expectation_columns(c).unheld
+
+
 def _related(extra=()):
     """X0*X1 and X0 at q = 3, where one fault turns X0^2*X1 and keeps the other two."""
     c = Circuit(2, 3)
@@ -361,8 +480,8 @@ def _related(extra=()):
 
 def test_a_product_that_two_columns_do_not_hold_is_named():
     """The line models warn once, with the pair and the product. With every product declared nothing is left to say."""
-    with pytest.warns(magic.DemWarning, match=r"PAULI_EXPECTATION 0 \(X0\*X1\) and PAULI_EXPECTATION 1 \(X0\): .* changes the "
-                                              r"expectation of X0\^2\*X1 .* declare this product") as seen:
+    with pytest.warns(magic.DemWarning, match=r"PAULI_EXPECTATION 0 \(X0\*X1\) and PAULI_EXPECTATION 1 \(X0\): after .* no "
+                                              r"columns hold the expectation of X0\^2\*X1 .* declare this product") as seen:
         form = magic.pattern_lines(_related())
     assert len(seen) == 1 and form.expectation_columns == [0, 1] and seen[0].filename == __file__
     with warnings.catch_warnings():

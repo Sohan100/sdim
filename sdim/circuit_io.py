@@ -753,7 +753,12 @@ class Snapshot:
         return copies, made
 
     def circuit(self) -> Circuit:
-        """The circuit, the same object every time. Callers only read it."""
+        """
+        The circuit. Callers only read it.
+
+        The first call makes it and later calls return the same object. Threads that make the first call at
+        the same time can get different objects with equal contents.
+        """
         parts = self._parts             # before the test: another thread sets it to None after `_circuit`
         if self._circuit is None:
             made = Circuit(self.num_qudits, self.dimension, [], self._gate_data)

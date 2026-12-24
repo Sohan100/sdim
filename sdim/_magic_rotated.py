@@ -109,8 +109,8 @@ def _totals(faults: tuple, n_targets: int, units, coefficients, q: int) -> tuple
     return F, chain
 
 
-MAX_TRIED = 31          # up to this q, `SharedCoins` tries every ratio of two columns
-MAX_PRODUCTS = 2000     # how many products of two declarations `unheld_products` compares with their columns
+MAX_TRIED = 31          # up to this q, `hold_products` takes every power of a declaration
+MAX_PRODUCTS = 4096     # how many products of the declarations that a fault ties `hold_products` compares with their columns
 MAX_SUMS = 100_000      # the different sums of the Paulis of noise tables that `RotatedColumn` looks at
 
 
@@ -271,7 +271,7 @@ class RotatedColumn:
                 self.always_zero = True
                 return
             if exact == "unknown":
-                raise self.refuse("its expectation is 0 without noise and can have another size after faults: "
+                raise self.refuse("its expectation is 0 without noise, and we can't tell whether faults give it another size: "
                                   f"the Pauli tables of its noise gates have more than {MAX_SUMS} different sums, too many to look at")
             used, turns = exact
         names = " with ".join(self._source(gate) for gate in sorted(used))
@@ -512,17 +512,6 @@ class RotatedColumn:
         c = _solve(left[chosen], rest % q, q)
         return _product_mod(c[None, :], relations, q)[0]
 
-    def factor(self, gate: int, units, coefficients) -> int | None:
-        """The power of w by which a fault of a noise gate multiplies E, which is not 0 without it, or None when it makes E 0."""
-        q = self.q
-        c = np.asarray(coefficients, dtype=np.int64)[None, :] % q
-        if gate not in self.broken and gate not in self.curved:
-            return int(_product_mod(c, self.values[units][:, None], q)[0, 0])
-        turns = _product_mod(c, self.faults.turns[units], q)
-        if self._defect(turns).any():
-            return None
-        return (int(_product_mod(c, self.faults.shift[units][:, None], q)[0, 0]) + self._phase(turns[0])) % q
-
     # ---------------------------------------------------------------- faults that make E 0
     def record(self, gate: int, units, coefficients, law, column: int, text: str):
         """
@@ -628,100 +617,6 @@ def _factor(em, start, units, coefficients) -> int | None:
     return (value.omega - start.omega) % em.dimension
 
 
-class SharedCoins:
-    """
-    Which declarations keep one coin after a fault that makes both 0.
-
-    If the fault multiplies the expectation of P R^-a by a phase, the column of P is a times the column of R plus that
-    phase. We ask this of two declarations at a time.
-    """
-
-    def __init__(self, em):
-        self.em, self._pairs, self._products = em, {}, {}
-
-    def relation(self, i: int, j: int, units, coefficients) -> tuple | None:
-        """(a, phase) for declarations i and j, or None."""
-        from ._magic_expectations import ExpectationModel, _commute
-
-        em, q = self.em, self.em.dimension
-        mine, theirs = em._decl[i], em._decl[j]
-        if not _commute(mine.pauli, theirs.pauli, q):
-            return None
-        if (i, j) not in self._pairs:
-            self._pairs[i, j] = ExpectationModel(em._circuit, [mine, theirs], keep_faults=True)._groups[0]
-        pair = self._pairs[i, j]
-        for a in self._ratios(pair, units, coefficients):
-            product, start = self._product(i, j, a, pair)
-            phase = None if start.zero else _factor(product, start, units, coefficients)
-            if phase is not None:
-                return a, phase
-        return None
-
-    def _product(self, i: int, j: int, a: int, pair) -> tuple:
-        """The model of P R^-a and its value without noise."""
-        from ._magic_expectations import ExpectationModel, _Declaration
-
-        em, q = self.em, self.em.dimension
-        if (i, j, a) not in self._products:
-            mine, theirs = em._decl[i], em._decl[j]
-            pauli = {v: tuple((x - a * y) % q for x, y in zip(mine.pauli.get(v, (0, 0)), theirs.pauli.get(v, (0, 0))))
-                     for v in sorted({*mine.pauli, *theirs.pauli})}
-            first, second = (_reads(pair, pair.n_real + t) for t in (0, 1))
-            frame = {r: (first.get(r, 0) - a * second.get(r, 0)) % q for r in sorted({*first, *second})}
-            text = " + ".join(f"{v}*rec[{r}]" for r, v in frame.items() if v)
-            product = ExpectationModel(em._circuit, [_Declaration({v: p for v, p in pauli.items() if any(p)}, text, 0)],
-                                       keep_faults=True)
-            self._products[i, j, a] = product, product._value_at(0, {}, {})
-        return self._products[i, j, a]
-
-    @staticmethod
-    def _ratios(pair, units, coefficients):
-        """
-        The a, 1 <= a < q, for which the fault keeps an expectation of P R^-a that is not 0 without it.
-
-        The condition is that of `RotatedColumn._defects` with the entries of P minus a times those of R. On a
-        direction in the radicals of both forms it is linear in a. Without one we try every a up to q = MAX_TRIED,
-        and above it only 1 and -1.
-        """
-        an, q = pair.analysis, int(pair.analysis.dimension)
-        if q == 2:
-            return [1]
-        _, chain = _totals(pair.faults, int(an.num_targets), units, coefficients, q)
-        turned = _expand(an, chain)
-        first, second = (dict(pair.entries[pair.n_real + t]) for t in (0, 1))
-        axes = sorted({*first, *second})
-        rows = [pair.kappa(g) for g in axes]
-        columns = sorted(set().union(*rows))
-        kappa = np.array([[row.get(c, 0) % q for c in columns] for row in rows], dtype=np.int64).reshape(len(axes), len(columns))
-        turns = np.array([turned.get(g, 0) % q for g in axes], dtype=np.int64)
-        weight = np.array([-int(an.lam) * int(an.axis_sign[g]) % q for g in axes], dtype=np.int64)
-        mine, theirs = (weight * np.array([entries.get(g, 0) % q for g in axes], dtype=np.int64) % q
-                        for entries in (first, second))
-
-        def form(scale):
-            return _product_mod(kappa.T * scale[None, :] % q, kappa, q)
-
-        def defect(radical, scale):
-            return _product_mod(_product_mod(radical, kappa.T, q) * scale[None, :] % q, turns[:, None], q)[:, 0]
-
-        both = _null_rows(np.concatenate((form(mine), form(theirs))), q)
-        x, y = defect(both, mine), defect(both, theirs)
-        fixed = np.flatnonzero(y)
-        if len(fixed):
-            i = int(fixed[0])
-            tried = [int(x[i]) * pow(int(y[i]), -1, q) % q]
-        elif x.any():
-            tried = []
-        else:
-            tried = [1, q - 1, *range(2, q - 1)] if q <= MAX_TRIED else [1, q - 1]
-        kept = []
-        for a in tried:
-            scale = (mine - a * theirs % q) % q
-            if a and not defect(_null_rows(form(scale), q), scale).any():
-                kept.append(a)
-        return kept
-
-
 def add_columns(faults: tuple, columns: dict) -> tuple:
     """The unit faults with the entries {target: value per unit fault} added, and every fault with one of them kept."""
     noise, row_ptr, row_target, row_value, shift = faults
@@ -744,55 +639,30 @@ def add_columns(faults: tuple, columns: dict) -> tuple:
 class RecordColumns:
     """The columns that some faults of a model change in a way that needs a record. `split_records` reads it."""
 
-    def __init__(self, model, columns: list, fixed: list):
-        """`columns` holds pairs (target, RotatedColumn), and `fixed` pairs (target, declaration) of those with one value."""
+    def __init__(self, model, columns: list, noise):
+        """`columns` holds pairs (target, RotatedColumn)."""
         self.model = model
         self.columns = columns
-        self.fixed = fixed
-        self._shared = SharedCoins(columns[0][1].em)
-        noise = columns[0][1].group.faults[0]
         unit = {key: r for r, key in enumerate(zip(noise.probe_gate.tolist(), noise.probe_qudit.tolist(),
                                                    noise.probe_kind.tolist()))}
         self._unit = [unit[key] for key in zip(model.fault_gate.tolist(), model.fault_qudit.tolist(),
                                                model.fault_kind.tolist())]
         special = set().union(*(column.broken | column.curved for _, column in columns))
-        self._gate = model.source_gate[model.source_ptr[:-1]].tolist()
-        self.mechanisms = {m for m in range(model.num_mechanisms)
-                           if self._gate[m] in special}
+        self.gate = model.source_gate[model.source_ptr[:-1]].tolist()
+        self.mechanisms = {m for m in range(model.num_mechanisms) if self.gate[m] in special}
+        self.joint: dict = {}                   # (mechanism, coefficients) -> the law that `hold_products` chose
+
+    def units(self, m: int) -> list:
+        return [self._unit[r] for r in self.model.rows(m)]
 
     def extend(self, m: int, alternative, law):
         """The law of an alternative of mechanism m with these columns."""
-        units = [self._unit[r] for r in self.model.rows(m)]
-        partners = list(self.fixed)                              # the columns whose coin a later one can share
+        found = self.joint.get((m, tuple(int(c) for c in alternative.coefficients)))
+        if found is not None:
+            return found
         for target, column in self.columns:
-            law = column.record(self._gate[m], units, alternative.coefficients, law, target,
+            law = column.record(self.gate[m], self.units(m), alternative.coefficients, law, target,
                                 f"{alternative.name} of {self.model.source(m)}")
-            if {target: 1} in law.basis:
-                law = self._share(column.k, target, partners, units, alternative.coefficients, law)
-            partners.append((target, column.k))
-        return law
-
-    def _share(self, k: int, target: int, partners: list, units, coefficients, law):
-        """The law with the own coin of a column replaced by that of an earlier one, if their product keeps its size."""
-        q = self.model.dimension
-        for earlier, other in partners:
-            if not any(earlier in row for row in law.basis):
-                continue
-            found = self._shared.relation(k, other, units, coefficients)
-            if found is None:
-                continue
-            a, phase = found
-            basis = []
-            for row in law.basis:
-                if row == {target: 1}:
-                    continue
-                value = a * row.get(earlier, 0) % q
-                basis.append(dict(sorted({**row, target: value}.items())) if value else row)
-            offset = {t: v for t, v in law.offset.items() if t != target}
-            value = (phase + a * offset.get(earlier, 0)) % q
-            if value:
-                offset[target] = value
-            return CosetLaw(dict(sorted(offset.items())), basis)
         return law
 
 
@@ -805,130 +675,468 @@ def _reads(group, target: int) -> dict:
     return {r: coef[e] % q for r in range(records) for e in range(ptr[r], ptr[r + 1]) if tgt[e] == target and coef[e] % q}
 
 
-def _up_to_a_power(pauli: dict, frame: dict, q: int) -> tuple:
-    """A key that a declaration shares with its powers."""
-    entries = [((0, *key), v % q) for key, v in (((a, kind), pair[kind]) for a, pair in pauli.items() for kind in (0, 1))]
-    entries = sorted([(key, v) for key, v in entries if v] + [((1, record, 0), v % q) for record, v in frame.items() if v % q])
+def _up_to_a_power(key: tuple, q: int) -> tuple:
+    """A key that a product shares with its powers. `key` is that of `_Products.key`."""
+    pauli, frame = key
+    entries = [v for _, pair in pauli for v in pair if v] + [v for _, v in frame]
     if not entries:
-        return ()
-    scale = pow(entries[0][1], -1, q)
-    return tuple((key, v * scale % q) for key, v in entries)
+        return key
+    scale = pow(entries[0], -1, q)
+    return (tuple((a, tuple(v * scale % q for v in pair)) for a, pair in pauli), tuple((r, v * scale % q) for r, v in frame))
 
 
-def unheld_products(em, model, start: int, kept: list, records, names: list, source) -> list:
+class _Products:
+    """The products of the declarations with a column, and what the noise does to each of them."""
+
+    def __init__(self, em, nodes: list, source):
+        from ._magic_expectations import _commute
+
+        self.em, self.q, self.nodes, self._source = em, em.dimension, nodes, source
+        self.paulis = {i: em._decl[i].pauli for i in nodes}
+        where = {i: (em._groups[em._where[i][0]], em._where[i][1]) for i in nodes}
+        self.frames = {i: _reads(*where[i]) for i in nodes}
+        self.commute = {(i, j) for i in nodes for j in nodes if _commute(self.paulis[i], self.paulis[j], self.q)}
+        self._columns: dict = {}
+        self._pairs: dict = {}
+
+    def key(self, powers: tuple) -> tuple:
+        """The Pauli and the frame of the product of the declarations i to the powers a, for the pairs (i, a)."""
+        q, pauli, frame = self.q, {}, {}
+        for i, a in powers:
+            for v, (x, z) in self.paulis[i].items():
+                x0, z0 = pauli.get(v, (0, 0))
+                pauli[v] = ((x0 + a * x) % q, (z0 + a * z) % q)
+            for r, c in self.frames[i].items():
+                frame[r] = (frame.get(r, 0) + a * c) % q
+        return (tuple(sorted((v, pair) for v, pair in pauli.items() if any(pair))),
+                tuple(sorted((r, c) for r, c in frame.items() if c)))
+
+    def text(self, powers: tuple) -> str:
+        from ._magic_columns import _product_text
+
+        pauli, frame = self.key(powers)
+        return _product_text(dict(pauli)) + (" with the frame " + " + ".join(f"{c}*rec[{r}]" for r, c in frame) if frame else "")
+
+    def columns(self, products: list) -> list:
+        """
+        Per product its `RotatedColumn`, "zero" when its expectation is 0 without noise, or None when its phases
+        under two faults do not add up.
+        """
+        from ._magic_expectations import ExpectationModel, _Declaration
+
+        keys = [self.key(powers) for powers in products]
+        new = [key for key in dict.fromkeys(keys) if key not in self._columns]
+        for at in range(0, len(new), 64):
+            part = new[at:at + 64]
+            em = ExpectationModel(self.em._circuit, [
+                _Declaration(dict(pauli), " + ".join(f"{c}*rec[{r}]" for r, c in frame), 0) for pauli, frame in part],
+                keep_faults=True)
+            for k, key in enumerate(part):
+                if em._value_at(k, {}, {}).zero:
+                    self._columns[key] = "zero"
+                    continue
+                try:
+                    self._columns[key] = RotatedColumn(em, k, "", self._source)
+                except MagicCircuitError:
+                    self._columns[key] = None
+        return [self._columns[key] for key in keys]
+
+    def of(self, nodes: tuple) -> tuple:
+        """
+        The products of pairwise commuting declarations among `nodes`, up to a power, and whether these are all of them.
+
+        Above MAX_PRODUCTS only those of two and three declarations, and for q > MAX_TRIED only small powers.
+        """
+        def grow(largest, powers):
+            found, level = [], [((i, 1),) for i in nodes]
+            place = {i: k for k, i in enumerate(nodes)}
+            while level:
+                found += level
+                if len(found) > MAX_PRODUCTS:
+                    return found[:MAX_PRODUCTS], False
+                if len(level[0]) == largest:
+                    break
+                after = []
+                for product in level:
+                    for j in nodes[place[product[-1][0]] + 1:]:
+                        if all((i, j) in self.commute for i, _ in product):
+                            after += [(*product, (j, a)) for a in powers]
+                    if len(found) + len(after) > MAX_PRODUCTS:
+                        break
+                level = after
+            return found, True
+
+        q = self.q
+        if q <= MAX_TRIED:
+            found, every = grow(len(nodes), range(1, q))
+            return (found, True) if every else (grow(3, range(1, q))[0], False)
+        return grow(3, (1, q - 1, 2, q - 2))[0], False
+
+    def ratios(self, i: int, j: int, units, coefficients) -> list:
+        """
+        The a, 1 <= a < q, for which a fault can keep an expectation of P_i P_j^a that is not 0 without it, for large q.
+
+        The condition is that of `RotatedColumn._defects` with the entries of P_i plus a times those of P_j. On a
+        direction in the radicals of both forms it is linear in a. Without one this gives none.
+        """
+        from ._magic_expectations import ExpectationModel
+
+        q = self.q
+        if (i, j) not in self._pairs:
+            self._pairs[i, j] = ExpectationModel(self.em._circuit, [self.em._decl[i], self.em._decl[j]], keep_faults=True)._groups[0]
+        pair = self._pairs[i, j]
+        an = pair.analysis
+        _, chain = _totals(pair.faults, int(an.num_targets), units, coefficients, q)
+        turned = _expand(an, chain)
+        first, second = (dict(pair.entries[pair.n_real + t]) for t in (0, 1))
+        axes = sorted({*first, *second})
+        rows = [pair.kappa(g) for g in axes]
+        columns = sorted(set().union(*rows))
+        kappa = np.array([[row.get(c, 0) % q for c in columns] for row in rows], dtype=np.int64).reshape(len(axes), len(columns))
+        turns = np.array([turned.get(g, 0) % q for g in axes], dtype=np.int64)
+        weight = np.array([-int(an.lam) * int(an.axis_sign[g]) % q for g in axes], dtype=np.int64)
+        mine, theirs = (weight * np.array([entries.get(g, 0) % q for g in axes], dtype=np.int64) % q
+                        for entries in (first, second))
+        both = _null_rows(np.concatenate([_product_mod(kappa.T * scale[None, :] % q, kappa, q) for scale in (mine, theirs)]), q)
+        x, y = (_product_mod(_product_mod(both, kappa.T, q) * scale[None, :] % q, turns[:, None], q)[:, 0]
+                for scale in (mine, theirs))
+        fixed = np.flatnonzero(y)
+        if not len(fixed):
+            return []
+        a = -int(x[fixed[0]]) * pow(int(y[fixed[0]]), -1, q) % q
+        return [a] if a else []
+
+
+class _Links:
     """
-    The products P R^b of two declarations whose value after a fault is not what their two columns give.
+    Which declarations a fault ties together.
 
-    Each column is exact by itself. But P and R can both keep their size after a fault that makes P R^b 0 or gives it another
-    phase, and at q = 3 a fault that makes both 0 can keep P R and P R^-1. Then no law of two columns gives all products.
+    The expectation of a product is a product of two factors when no gauge column of one part is one of the other,
+    also with the detectors and observables that the fault gives a coin. So we compare the columns of each part alone.
+    """
+
+    def __init__(self, em, nodes: list):
+        self.q = q = em.dimension
+        self.group = em._groups[0]
+        plain = _plain_columns(em)
+        self.nodes, self.reads, self.axes = nodes, {}, {}
+        for i in nodes:
+            at, target = em._where[i]
+            group = em._groups[at]
+            self.axes[i] = {g for g, _ in group.entries[target]}
+            columns = {c for c, v in group.analysis.zeta(target).items() if v % q}.union(*(group.kappa(g) for g in self.axes[i]))
+            # The columns after those of the circuit come from the measurements of the declarations of a group. In another
+            # group they can stand for any combination of the columns of the circuit.
+            if len(em._groups) > 1 and any(c >= plain for c in columns):
+                columns = {-1, *range(plain)}
+            self.reads[i] = columns
+        self._entries = _unit_rows(self.group.faults)
+        self.n_targets = int(self.group.analysis.num_targets)
+
+    def parts(self, units) -> list:
+        """The sets of two or more declarations that the unit faults of a gate tie, as tuples."""
+        an, n_real = self.group.analysis, self.group.n_real
+        turned = set()
+        for r in units:
+            chain = {t - self.n_targets: v for t, v in self._entries(int(r)) if t >= self.n_targets}
+            if chain:
+                turned.update(g for g, v in _expand(an, chain).items() if v % self.q)
+        sets = []
+        for g in turned:
+            seen = [t for t in an.img_target[int(an.img_ptr[g]):int(an.img_ptr[g + 1])].tolist() if t < n_real]
+            if seen:
+                sets.append({*(("t", t) for t in seen), *self.group.kappa(g)})
+        sets += [{("d", i), *self.reads[i]} for i in self.nodes]
+        joined: list = []
+        for one in sets:
+            apart = []
+            for other in joined:
+                if one & other:
+                    one = one | other
+                else:
+                    apart.append(other)
+            joined = [*apart, one]
+        found = [tuple(sorted(x[1] for x in one if isinstance(x, tuple) and x[0] == "d")) for one in joined]
+        return sorted(part for part in found if len(part) > 1)
+
+
+def _plain_columns(em) -> int:
+    """The number of gauge columns of the circuit without the declarations."""
+    from .magic import _analyze
+
+    return int(_analyze(em._circuit, True, check=False).num_gauge_columns)
+
+
+class _Joint(NamedTuple):
+    """The columns of some declarations after a fault: rows (offset, coins of the detectors, coins of their own) of x."""
+
+    known: np.ndarray           # int64[declarations, 1 + coins of the detectors]
+    own: np.ndarray             # int64[declarations, coins of their own]
+
+
+class _Values(NamedTuple):
+    """What a fault does to some products, one row each."""
+
+    powers: np.ndarray          # int64[products, declarations]
+    lost: np.ndarray            # bool[products]: the product gets a coin of its own
+    known: np.ndarray           # int64[products, 1 + coins of the detectors]: its row as in `_Joint.known` when it does not
+
+    def wrong(self, columns: _Joint, q: int) -> np.ndarray:
+        """bool[products]: whether the columns do not add up to this."""
+        coin = _product_mod(self.powers, columns.own, q).any(axis=1)
+        other = (_product_mod(self.powers, columns.known, q) != self.known).any(axis=1)
+        return np.where(self.lost, ~coin, coin | other)
+
+
+def _joint_columns(now: _Joint, products: _Values, free: np.ndarray, q: int) -> _Joint:
+    """
+    Columns that give every product its value, or as many as we find when none give all of them.
+
+    The products with a value fix the columns up to their annihilator, which is the space of the coins. A column of `free`
+    is 0 on average with and without the fault, so it changes first and gets a coin only when it has to.
+
+    Args:
+        now (_Joint): The columns that each declaration has by itself. They stay when they are right.
+        products (_Values): The products, with smaller ones first.
+    """
+    if not products.wrong(now, q).any():
+        return now
+    n = len(free)
+    order = np.concatenate((np.flatnonzero(free), np.flatnonzero(~free)))
+    units = np.eye(n, dtype=np.int64)
+    kept = np.flatnonzero(~products.lost)
+
+    def solve(chosen):
+        rows = products.powers[chosen]
+        change = (products.known[chosen] - _product_mod(rows, now.known, q)) % q
+        reduced, pivots = _reduce(np.concatenate((rows[:, order], change), axis=1), q)
+        if pivots and pivots[-1] >= n:
+            return None
+        known = now.known.copy()
+        known[order[pivots]] = (known[order[pivots]] + reduced[:, n:]) % q
+        still = free.copy()                 # the ones of `free` without a coin
+        while True:
+            columns = _Joint(known, _null_rows(np.concatenate((rows, units[still])), q).T)
+            lost = np.flatnonzero(products.lost & products.wrong(columns, q) & (products.powers[:, still] != 0).any(axis=1))
+            if not len(lost):
+                return columns
+            still[np.flatnonzero(still & (products.powers[lost[0]] != 0))[0]] = False
+
+    best = solve(kept)
+    if best is not None and not products.wrong(best, q).any():
+        return best
+    # No columns give all of them. We add one product after the other while the declarations stay right.
+    best, chosen = now, []
+    single = (products.powers != 0).sum(axis=1) == 1
+    for k in kept.tolist():
+        if len(_reduce(products.powers[[*chosen, k]], q)[1]) == len(chosen):
+            continue
+        columns = solve([*chosen, k])
+        if columns is not None:
+            wrong = products.wrong(columns, q)
+            if not wrong[single].any() and not wrong[[*chosen, k]].any():
+                best = columns
+                chosen.append(k)
+        if len(chosen) == n:
+            break
+    return best
+
+
+def hold_products(em, records: RecordColumns, start: int, nodes: list, names: list, source) -> list:
+    """
+    Makes the products of the columns right after each single fault, where columns can do that.
+
+    Each column is exact by itself. For a product of declarations the fault gives a phase or 0 as for a declaration, and
+    the columns must add up to that. A law that is not that of the columns alone goes into `records.joint`.
 
     Args:
         em (ExpectationModel): The declarations.
-        model (MagicModel): The model with the columns, unmerged. Declaration i is its target start + i.
-        kept (list): The declarations with a column.
-        records (RecordColumns): The columns that some faults change by a record, or None.
+        records (RecordColumns): The columns with the model, unmerged. Declaration i is its target start + i.
+        nodes (list): The declarations with a column.
         names (list): The name of each declaration.
         source: Gives the name of a noise gate.
 
     Returns:
-        list: One sentence per pair of declarations, which names the pair, a fault and the product.
+        list: One sentence per set of declarations with a product that no columns hold, with the fault and the product.
     """
-    from ._magic_columns import _product_text
-    from ._magic_expectations import ExpectationModel, _commute, _Declaration
     from ._magic_lines import _alternative_laws
 
-    q = em.dimension
-    where = {i: (em._groups[em._where[i][0]], em._where[i][1]) for i in kept}
-    kept = [i for i in kept if where[i][0].entries[where[i][1]] and not em._value_at(i, {}, {}).zero]
-    if len(kept) < 2:
-        return []
-    frames = {i: _reads(*where[i]) for i in kept}
-    declared = {_up_to_a_power(em._decl[i].pauli, frames[i], q) for i in kept}
-    powers = range(1, q) if q <= MAX_TRIED else (1, q - 1, 2, q - 2)
-    products, pairs, more = [], [], False
-    for n, i in enumerate(kept):
-        for j in kept[n + 1:]:
-            first, second = em._decl[i].pauli, em._decl[j].pauli
-            if not _commute(first, second, q):
-                continue
-            for b in powers:
-                pauli = {a: tuple((x + b * y) % q for x, y in zip(first.get(a, (0, 0)), second.get(a, (0, 0))))
-                         for a in sorted({*first, *second})}
-                pauli = {a: pair for a, pair in pauli.items() if any(pair)}
-                frame = {t: v for t in sorted({*frames[i], *frames[j]})
-                         if (v := (frames[i].get(t, 0) + b * frames[j].get(t, 0)) % q)}
-                if not pauli or _up_to_a_power(pauli, frame, q) in declared:
-                    continue
-                if len(products) == MAX_PRODUCTS:
-                    more = True
-                    break
-                products.append(_Declaration(pauli, " + ".join(f"{v}*rec[{t}]" for t, v in frame.items()), 0))
-                pairs.append((i, j, b))
-    if not products:
-        return []
-    joint = ExpectationModel(em._circuit, products, keep_faults=True)
-    alone: dict = {}
-
-    def column(of, k: int):
-        """The column of declaration k of a model, or None when its phases under two faults do not add up."""
-        try:
-            return RotatedColumn(of, k, "", source)
-        except MagicCircuitError:
-            return None
-
-    noise = joint._groups[0].faults[0]
-    number = {key: r for r, key in enumerate(zip(noise.probe_gate.tolist(), noise.probe_qudit.tolist(), noise.probe_kind.tolist()))}
-    unit = [number[key] for key in zip(model.fault_gate.tolist(), model.fault_qudit.tolist(), model.fault_kind.tolist())]
+    q, model = em.dimension, records.model
+    products, links = _Products(em, nodes, source), _Links(em, nodes)
+    declared = {_up_to_a_power(products.key(((i, 1),)), q) for i in nodes}
     mechanisms: dict = {}
-    for m, gate in enumerate(model.source_gate[model.source_ptr[:-1]].tolist()):
+    for m, gate in enumerate(records.gate):
         mechanisms.setdefault(gate, []).append(m)
-    laws: dict = {}
+    tables: dict = {}
+    out: list = []
+    named: list = []
+    limited = False
 
-    def alternatives(m: int) -> list:
-        if m not in laws:
-            extend = records is not None and m in records.mechanisms
-            laws[m] = [(alt, records.extend(m, alt, law) if extend else law)
-                       for alt, law in _alternative_laws(model, m, model.rows(m))]
-        return laws[m]
+    def say(powers, why):
+        members = {i for i, _ in powers}
+        if any(other <= members for other in named):
+            return
+        named.append(members)
+        out.append(" and ".join(names[i] for i in sorted(members)) + f": {why}")
 
-    def differs(k: int, text: str) -> str | None:
-        """What shows that the columns do not hold product k, and what to do, or None."""
-        i, j, b = pairs[k]
-        product = column(joint, k)
-        if product is None:
-            return (f"two faults together change the expectation of {text} in a way that no column holds, so "
-                    "read this product with ExpectationModel.value")
-        for x in (i, j):
-            if x not in alone:
-                alone[x] = column(em, x)
-        parts = [alone[i], alone[j]]
-        special = product.broken | product.curved
-        if None in parts:
-            gates = range(len(product.faults.gates))
-        else:
-            special = special.union(*(part.broken | part.curved for part in parts))
-            gap = (product.values - parts[0].values - b * parts[1].values) % q
-            gates = [gate for gate, (units, rows) in enumerate(product.faults.gates)
-                     if gate in special or _product_mod(rows, gap[units][:, None], q).any()]
-        for gate in gates:
-            for m in mechanisms.get(gate, ()):
-                units = [unit[r] for r in model.rows(m)]
-                for alternative, law in alternatives(m):
-                    row = [(line.get(start + i, 0) + b * line.get(start + j, 0)) % q for line in (law.offset, *law.basis)]
-                    if product.factor(gate, units, alternative.coefficients) != (None if any(row[1:]) else row[0]):
-                        return (f"{alternative.name} of {model.source(m)} changes the expectation of {text} in another way than "
-                                "the product of the two columns says, so declare this product as well and read its own column")
-        return None
+    def table(part):
+        """The products of a part with a value without noise, with their powers as rows and their values per unit fault."""
+        nonlocal limited
+        if part not in tables:
+            found, every = products.of(part)
+            limited |= not every
+            kept = []
+            at = {i: k for k, i in enumerate(part)}
+            for powers, column in zip(found, products.columns(found)):
+                if column is None:
+                    if _up_to_a_power(products.key(powers), q) not in declared:
+                        say(powers, f"two faults together change the expectation of {products.text(powers)} in a way that no column "
+                                    "holds, so read this product with ExpectationModel.value")
+                elif column != "zero":
+                    row = np.zeros(len(part), dtype=np.int64)
+                    for i, a in powers:
+                        row[at[i]] = a
+                    kept.append((powers, row, column))
+            free = np.ones(len(part), dtype=bool)
+            for powers, _, column in kept:
+                if len(powers) == 1:
+                    free[at[powers[0][0]]] = False
+            alone = np.array([_shift_of(em, i) if free[k] else
+                              next(c for p, _, c in kept if p == ((i, 1),)).values for k, i in enumerate(part)], dtype=np.int64)
+            rows = np.array([row for _, row, _ in kept], dtype=np.int64).reshape(len(kept), len(part))
+            values = np.array([c.values for _, _, c in kept], dtype=np.int64).reshape(len(kept), alone.shape[1])
+            gap = (values - _product_mod(rows, alone, q)) % q
+            special = set().union(*(c.broken | c.curved for _, _, c in kept))
+            tables[part] = kept, free, gap, special, rows, values
+        return tables[part]
 
-    out, done = [], set()
-    for k, (i, j, _) in enumerate(pairs):
-        if (i, j) in done or joint._value_at(k, {}, {}).zero:
-            continue
-        frame = products[k].frame
-        found = differs(k, _product_text(products[k].pauli) + (f" with the frame {frame}" if frame else ""))
-        if found:
-            done.add((i, j))
-            out.append(f"{names[i]} and {names[j]}: {found}")
-    if more:
-        out.append(f"Only the first {MAX_PRODUCTS} products of two declarations were compared")
+    noise = em._groups[0].faults[0]
+    first = noise.probe_start.tolist()
+    for gate, members in sorted(mechanisms.items()):
+        units = np.arange(first[gate], first[gate + 1])
+        for part in links.parts(units):
+            kept, free, gap, special, matrix, values = table(part)
+            if not kept or gate not in special and not gap[:, units].any():
+                continue
+            for m in members:
+                rows = records.units(m)
+                laws = list(_alternative_laws(model, m, model.rows(m)))
+                every = np.array([alternative.coefficients for alternative, _ in laws], dtype=np.int64).reshape(len(laws), len(rows)) % q
+                shift = _product_mod(every, values[:, rows].T, q)
+                lost, curved = np.zeros(shift.shape, dtype=bool), np.zeros(len(kept), dtype=bool)
+                for k, (_, _, column) in enumerate(kept):
+                    if gate in column.broken:
+                        lost[:, k] = column._defect(_product_mod(every, column.faults.turns[rows], q)).any(axis=1)
+                    curved[k] = gate in column.curved
+                for at, (alternative, plain) in enumerate(laws):
+                    law = records.extend(m, alternative, plain)
+                    coefficients = every[at].tolist()
+                    law, bad = _one_fault(products, part, kept, free, law, start, gate, rows, coefficients,
+                                          matrix, shift[at], lost[at], curved)
+                    if law is not None:
+                        records.joint[m, tuple(coefficients)] = law
+                        records.mechanisms.add(m)
+                    for powers in bad:
+                        key = products.key(powers)
+                        whole = any(free[part.index(i)] for i, _ in powers)
+                        if (key[0] or key[1]) and _up_to_a_power(key, q) in declared or not (key[0] or key[1] or whole):
+                            continue        # the product is itself a declaration, with a column that holds it
+                        text = products.text(powers) if key[0] or key[1] else "their product, which is 1,"
+                        say(powers, f"after {alternative.name} of {model.source(m)} no columns hold the expectation of "
+                                    f"{text} together with those of the others"
+                                    + (", so declare this product as well and read its own column" if key[0] or key[1] else ""))
+    if limited:
+        out.append("Only products of two and three declarations"
+                   + (f" with small powers, at most {MAX_PRODUCTS} of them," if q > MAX_TRIED else f", at most {MAX_PRODUCTS} of them,")
+                   + " were compared with their columns")
     return out
+
+
+def _shift_of(em, i: int) -> np.ndarray:
+    """int64[unit faults]: F_P of declaration i."""
+    at, target = em._where[i]
+    _, ptr, tgt, val, _ = em._groups[at].faults
+    out = np.zeros(len(ptr) - 1, dtype=np.int64)
+    hit = np.flatnonzero(tgt == target)
+    out[np.searchsorted(ptr, hit, side="right") - 1] = val[hit] % em.dimension
+    return out
+
+
+def _one_fault(products, part: tuple, kept: list, free: np.ndarray, law, start: int, gate: int, units, coefficients,
+               powers: np.ndarray, shift: np.ndarray, lost: np.ndarray, curved: np.ndarray) -> tuple:
+    """
+    The law of a fault with the columns of `part` chosen by `_joint_columns`, or None when it stays, and the wrong products.
+
+    Per product of `kept`, `shift` is what its column says, `lost` whether the fault makes its expectation 0, and `curved`
+    whether its column does not hold for this gate.
+    """
+    from .magic import _add_row, _row_reduce
+
+    q = products.q
+    shared = [row for row in law.basis if min(row) < start]     # the coins that a detector or an observable reads
+    own = [row for row in law.basis if min(row) >= start]
+    targets = [start + i for i in part]
+    now = _Joint(np.array([[law.offset.get(t, 0), *(row.get(t, 0) for row in shared)] for t in targets], dtype=np.int64),
+                 np.array([[row.get(t, 0) for row in own] for t in targets], dtype=np.int64).reshape(len(part), len(own)))
+    bare = CosetLaw({t: v for t, v in law.offset.items() if t < start}, [{t: v for t, v in row.items() if t < start} for row in shared])
+
+    def recorded(column, shift):
+        """The row of a product as in `_Joint.known`, None for a coin of its own, or "none" when it has no such law."""
+        try:
+            found = column.record(gate, units, coefficients, CosetLaw({**bare.offset, start: shift} if shift else bare.offset, bare.basis),
+                                  start, "")
+        except MagicCircuitError:
+            return "none"
+        if {start: 1} in found.basis:
+            return None
+        return [found.offset.get(start, 0), *(row.get(start, 0) for row in found.basis)]
+
+    names = [p for p, _, _ in kept]
+    known = np.zeros((len(kept), 1 + len(shared)), dtype=np.int64)
+    known[:, 0] = shift
+    lost, bad = lost.copy(), []
+    # Without a coin of the detectors, a product that the fault makes 0 is 0 with every combination of them.
+    for k in np.flatnonzero(curved | (lost if shared else False)).tolist():
+        row = recorded(kept[k][2], int(shift[k]))
+        lost[k] = row is None
+        if isinstance(row, str):
+            bad.append(k)
+        elif row is not None:
+            known[k] = row
+    if q > MAX_TRIED:
+        gone = [p[0][0] for k, p in enumerate(names) if len(p) == 1 and lost[k]]
+        more = [((i, 1), (j, a)) for k, i in enumerate(gone) for j in gone[k + 1:] if (i, j) in products.commute
+                for a in products.ratios(i, j, units, coefficients)]
+        for p, column in zip(more, products.columns(more)):
+            if p in names or column is None or column == "zero":
+                continue
+            row = recorded(column, int(np.dot(coefficients, column.values[units]) % q))
+            line = np.zeros((1, len(part)), dtype=np.int64)
+            for i, a in p:
+                line[0, part.index(i)] = a
+            names.append(p)
+            powers = np.concatenate((powers, line))
+            lost = np.append(lost, row is None)
+            known = np.concatenate((known, np.zeros((1, known.shape[1]), dtype=np.int64)))
+            if isinstance(row, str):
+                bad.append(len(names) - 1)
+            elif row is not None:
+                known[-1] = row
+    asked = np.setdiff1d(np.arange(len(names)), np.array(bad, dtype=np.int64))
+    wanted = _Values(powers[asked], lost[asked], known[asked])
+    chosen = _joint_columns(now, wanted, free, q)
+    bad = [names[k] for k in sorted([*bad, *asked[wanted.wrong(chosen, q)].tolist()])]
+    if chosen is now:
+        return None, bad
+    offset = {t: v for t, v in law.offset.items() if t not in targets}
+    offset.update({t: int(row[0]) for t, row in zip(targets, chosen.known) if row[0]})
+    basis = [{**{t: v for t, v in line.items() if t not in targets},
+              **{t: int(v) for t, v in zip(targets, chosen.known[:, 1 + k]) if v}} for k, line in enumerate(shared)]
+    basis += [{t: v for t, v in line.items() if t not in targets} for line in own]
+    basis += [{t: int(v) for t, v in zip(targets, line) if v} for line in chosen.own.T]
+    basis = _row_reduce([row for row in basis if row], q)
+    for row in basis:
+        pivot = min(row)
+        if pivot in offset:
+            _add_row(offset, row, -offset[pivot], q)
+    return CosetLaw(dict(sorted(offset.items())), [dict(sorted(row.items())) for row in basis]), bad

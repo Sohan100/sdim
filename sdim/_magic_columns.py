@@ -48,7 +48,7 @@ class Columns(NamedTuple):
         dropped (list): Pairs (i, reason) of the declarations without a column.
         empty (list): The observable indices of the dropped declarations.
         records (RecordColumns): The columns that some faults change by a Clifford record, or None.
-        unheld (list): Sentences on the pairs of declarations whose product the two columns do not hold.
+        unheld (list): Sentences on the declarations with a product that no columns hold.
     """
     model: object
     columns: list
@@ -172,21 +172,23 @@ def expectation_columns(circuit: Circuit) -> Columns:
         shift[np.repeat(np.arange(len(row_ptr) - 1), np.diff(row_ptr))[hit]] = False
         faults = (noise, row_ptr, row_target, row_value, shift)
     if rotated:
-        from ._magic_rotated import RecordColumns, add_columns
+        from ._magic_rotated import add_columns
 
         faults = add_columns(faults, {start + i: column.values for i, column in rotated.items()})
     model = _build_model(analysis, faults, False)
-    fixed = [(start + i, i) for kind, i in measured if not kind]
     broken = [(start + i, column) for i, column in rotated.items() if column.broken or column.curved]
-    records = RecordColumns(model, broken, fixed) if broken else None
-    kept = [i for i in range(len(names)) if i in rotated or (0, i) in measured]
-    unheld = []
-    if len(kept) > 1 and any(em._groups[em._where[i][0]].entries[em._where[i][1]] for i in kept):
-        from ._magic_rotated import unheld_products
+    kept = [i for i in range(len(names)) if i in rotated or (0, i) in measured or (1, i) in measured]
+    records, unheld = None, []
+    if any(em._groups[em._where[i][0]].entries[em._where[i][1]] for i in kept):
+        from ._magic_rotated import RecordColumns, hold_products
 
-        unheld = unheld_products(em, model, start, kept, records,
-                                 [f"PAULI_EXPECTATION {k} ({_product_text(d.pauli)})" for k, d in zip(names, declarations)],
-                                 _gate_name(em._groups[0].faults[0]))
+        records = RecordColumns(model, broken, em._groups[0].faults[0])
+        if len(kept) > 1:
+            unheld = hold_products(em, records, start, kept,
+                                   [f"PAULI_EXPECTATION {k} ({_product_text(d.pauli)})" for k, d in zip(names, declarations)],
+                                   _gate_name(em._groups[0].faults[0]))
+        if not records.mechanisms:
+            records = None
     return Columns(model, [em.num_observables + i for i in range(len(names))], dropped,
                    [em.num_observables + i for i, _ in dropped], records, unheld)
 
@@ -217,7 +219,7 @@ def warn_dropped(dropped: list, stacklevel: int) -> None:
 
 
 def warn_unheld(unheld: list, stacklevel: int) -> None:
-    """One `DemWarning` for the pairs of declarations whose product is not the product of their columns."""
+    """One `DemWarning` for the declarations with a product that is not the product of their columns."""
     if unheld:
-        warnings.warn("each column of the detector error model is right by itself, but the product of two is not the product "
-                      "of these declarations. " + ". ".join(unheld), DemWarning, stacklevel=stacklevel)
+        warnings.warn("each column of the detector error model is right by itself, but the products of these "
+                      "declarations are not all products of their columns. " + ". ".join(unheld), DemWarning, stacklevel=stacklevel)
