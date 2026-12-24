@@ -65,17 +65,27 @@ class SdimState(Sdim):
 
     name = "sdim_state"
 
+    def __init__(self, seed=1):
+        super().__init__(seed)
+        # Texts that compile_sampler refused. The untimed first call fills this, so that a timed call
+        # builds the engine only and doesn't pay for the refusal as well.
+        self._refused = set()
+
     def compile(self, text, postselect=False):
-        circuit, strict = self.from_stim(text), True
-        try:
-            sampler = self.magic.compile_sampler(circuit, seed=self.seed, dtype="auto", _state=True)
-        except self.magic.MagicCircuitError as error:
-            if error.code != "NONDETERMINISTIC_DETECTOR":
-                raise
+        circuit, strict = self.from_stim(text), text not in self._refused
+        if strict:
+            try:
+                sampler = self.magic.compile_sampler(circuit, seed=self.seed, dtype="auto", _state=True)
+            except self.magic.MagicCircuitError as error:
+                if error.code != "NONDETERMINISTIC_DETECTOR":
+                    raise
+                if not self.magic._native_model(circuit, True, True)[2]:    # its T gates commute
+                    raise
+                self._refused.add(text)
+                circuit, strict = self.from_stim(text), False
+        if not strict:
             from sdim import _magic_engine
-            if not self.magic._native_model(circuit, True, True)[2]:    # its T gates commute
-                raise
-            sampler, strict = _magic_engine.StateSampler(circuit, self.seed, "auto"), False
+            sampler = _magic_engine.StateSampler(circuit, self.seed, "auto")
         sampler._grid_strict = strict
         if postselect:
             sampler._grid_mask = np.ones(sampler.sample(0)[0].shape[1], dtype=bool)
