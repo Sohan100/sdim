@@ -444,6 +444,11 @@ def _read_circuit(filename) -> Circuit:
     return circuit
 
 
+# A shorter text goes into the arrays of the store at once, unless the frames that run on an object are switched on. The default
+# sampler reads the arrays for its first shot, and up to here two readings and one more module take longer than they save.
+_SMALL_TEXT = 12_000
+
+
 def _read_native(native, text: str, filename) -> Circuit:
     """
     read_circuit's work on the text of a file, with sdim.native holding the plain lines as records and
@@ -493,7 +498,8 @@ def _read_native(native, text: str, filename) -> Circuit:
         with _gc_paused():
             return in_full().__dict__["operations"]
 
-    if Circuit.add_gate is _ADD_GATE and circuit_module._make_instructions is circuit_module._new_instructions:
+    if ((len(text) >= _SMALL_TEXT or os.environ.get("SDIM_FRAME_EVENTS") == "1") and Circuit.add_gate is _ADD_GATE
+            and circuit_module._make_instructions is circuit_module._new_instructions):
         from ._circuit_core import core_of_chp
 
         found = core_of_chp(text, skip, declared_qudits, dimension, lambda line: _read_gate_line(line, filename, prob_dist_cache))

@@ -24,6 +24,13 @@ from sdim.dem import DetectorErrorModel
 from sdim.program import _sample_row
 from sdim.stim_io import from_stim, to_stim
 
+
+@pytest.fixture(autouse=True)
+def short_texts_too(monkeypatch):
+    """Files of any length are read into an object, as long ones are."""
+    monkeypatch.setattr("sdim.circuit_io._SMALL_TEXT", 0)
+
+
 NATIVE = _backend._native() is not None
 NOISE, FLIP = 1, 2      # the places of the N1 and the X in _body
 

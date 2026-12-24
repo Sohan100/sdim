@@ -15,6 +15,12 @@ from test_noisy_core_shot import LONG, PRIMES, bytes_of, random_circuit, seed, s
 
 pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
 
+
+@pytest.fixture(autouse=True)
+def short_texts_too(monkeypatch):
+    """Files of any length are read into an object, as long ones are."""
+    monkeypatch.setattr("sdim.circuit_io._SMALL_TEXT", 0)
+
 CALLS = {
     "simulate": lambda p: p.simulate(1),
     "row": lambda p: p.sample_measurements(1, method="tableau"),

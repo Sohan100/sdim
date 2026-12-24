@@ -20,6 +20,12 @@ from test_noisy_core_shot import random_circuit  # noqa: E402
 pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
 
 
+@pytest.fixture(autouse=True)
+def short_texts_too(monkeypatch):
+    """Files of any length are read into an object, as long ones are."""
+    monkeypatch.setattr("sdim.circuit_io._SMALL_TEXT", 0)
+
+
 def unread(circuit):
     store = circuit.__dict__["operations"]
     return type(store) is _OperationStore and store.unread is not None
@@ -241,3 +247,18 @@ def test_other_files_are_read_at_once(tmp_path, monkeypatch):
     monkeypatch.setattr(Circuit, "add_gate", lambda *args, **params: (calls.append(1), add_gate(*args, **params))[1])
     assert not unread(read_circuit(str(path)))
     assert circuit_io._ADD_GATE is add_gate
+
+
+def test_a_short_file_goes_into_the_arrays(monkeypatch, tmp_path):
+    monkeypatch.undo()
+    monkeypatch.delenv("SDIM_FRAME_EVENTS", raising=False)
+    path = tmp_path / "c.chp"
+
+    def unread(lines):
+        path.write_text("#\n" + "H 0\n" * lines)
+        return read_circuit(str(path)).__dict__["operations"].unread is not None
+
+    enough = circuit_io._SMALL_TEXT // 4 + 1
+    assert not unread(5) and unread(enough)
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    assert unread(5) and unread(enough)

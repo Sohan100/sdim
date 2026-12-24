@@ -17,6 +17,12 @@ from test_noisy_core_shot import PRIMES, random_circuit  # noqa: E402
 pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
 
 
+@pytest.fixture(autouse=True)
+def short_texts_too(monkeypatch):
+    """Files of any length are read into an object, as long ones are."""
+    monkeypatch.setattr("sdim.circuit_io._SMALL_TEXT", 0)
+
+
 def core_of(text, q, declared=0, skip=2):
     return core_of_chp(text, skip, declared, q, lambda line: circuit_io._read_gate_line(line, "x", {}))
 
