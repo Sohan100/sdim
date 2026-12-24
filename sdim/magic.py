@@ -775,14 +775,18 @@ class _Sweep:
     """
 
     @staticmethod
-    def _parse(circuit: Circuit) -> tuple:
-        """The op list of the circuit as written, its T gates, its noise gates and its targets."""
+    def _parse(circuit: Circuit, native: bool = True) -> tuple:
+        """
+        The op list of the circuit as written, its T gates, its noise gates and its targets.
+
+        With `native=False` the C++ extension has passed on the circuit and is not asked again.
+        """
         if not isinstance(circuit, Circuit):
             raise TypeError(f"sdim.magic.analyze needs a Circuit, not {type(circuit).__name__}")
         d = _plain_int(circuit.dimension)
         _check_dimension(d)
         n_qudits = circuit.num_qudits
-        read = _parse_store(circuit, d, n_qudits)
+        read = _parse_store(circuit, d, n_qudits) if native else None
         if read is not None:
             return read
         lo = -n_qudits
@@ -908,8 +912,8 @@ class _Sweep:
     def __init__(self, circuit: Circuit, merge: bool = False, fires=frozenset(), across=frozenset(), frame=None,
                  written: tuple | None = None, records: tuple | None = None):
         # `written` is the `_parse` of the circuit, when the caller has it: the retry with merging
-        # starts from the op list of the sweep as written.
-        self.written = written if written is not None else self._parse(circuit)
+        # starts from the op list of the sweep as written. It is () when the C++ extension has passed on the circuit.
+        self.written = written if written else self._parse(circuit, written is None)
         (d, n_qudits, gid, qa, qb, mul_a, mul_inv, instruction, t_qudit, t_sign, t_instr, t_source, t_parent, noise,
          self.noise_rows, self.num_detectors, self.num_observables, targets, det_labels, obs_labels) = self.written
         n_axes = len(t_sign)
@@ -3800,7 +3804,7 @@ def model(circuit: Circuit, *, merge: bool = True, compress: bool = True, drop_g
 def _model(circuit: Circuit, merge: bool, compress: bool, drop_gates: bool, compiled: _CompiledCircuit | None) -> MagicModel:
     """`model` of a circuit that `_native_compile` has tried."""
     with _gc_paused():
-        made, written, clash = (None, None, False) if compiled is None else compiled.parts()
+        made, written, clash = (None, None if drop_gates else (), False) if compiled is None else compiled.parts()
         if made is not None:
             return made
         analysis, faults = _analyze(circuit, compress, noise=True, merge=clash, written=written, drop=bool(drop_gates))

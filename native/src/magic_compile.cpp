@@ -1671,9 +1671,11 @@ std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle 
                  terms.n_det, terms.n_obs, std::move(terms.det_labels), std::move(terms.obs_labels)};
 }
 
-// The same of the circuit object, which needs no params for most gates.  Nothing where read_store has to take the circuit.
+// The same of the circuit object, which needs no params for most gates.  Nothing where read_store has to take the circuit, or
+// where that would pass on its noise too, and then `passed` is set.
 std::optional<Store> read_circuit_core(const HeldCore& held, int64_t n_qudits, int64_t d, nb::handle resolve, int64_t n1_id, double den1,
-                                       double den2, double den4, nb::handle class_rows, nb::handle expand, nb::tuple names) {
+                                       double den2, double den4, nb::handle class_rows, nb::handle expand, nb::tuple names,
+                                       bool& passed) {
     const CircuitCore& core = *held.core;
     if (core.qudits() != n_qudits || core.dimension() != d || core.totals().operations >= kMostRuns) return {};
     const Mod mod(static_cast<uint64_t>(d));
@@ -2005,7 +2007,10 @@ std::optional<Store> read_circuit_core(const HeldCore& held, int64_t n_qudits, i
         return noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), noise_params.ptr(), span(ir_index), n1_id,
                                n_qudits, den1, den2, den4, numbers, class_rows.ptr());
     };
-    if (!rows.read(noise_rows)) return {};
+    if (!rows.read(noise_rows)) {
+        passed = true;
+        return {};
+    }
     rows.gate_id = std::move(noise_gid);
     rows.ir_index = std::move(ir_index);
     return Store{std::move(gid), std::move(qa), std::move(qb), std::move(mul_a), std::move(mul_inv), std::move(instruction),
@@ -2035,8 +2040,10 @@ std::optional<Store> read_circuit(nb::handle blocks, int64_t n_qudits, nb::handl
         }
         if (store) return read_store(gates, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows, expand, names);
         if (const HeldCore held = held_core(blocks); held.core) {
-            std::optional<Store> made = read_circuit_core(held, n_qudits, d, resolve, n1_id, den1, den2, den4, class_rows, expand, names);
-            if (made) return made;
+            bool passed = false;
+            std::optional<Store> made = read_circuit_core(held, n_qudits, d, resolve, n1_id, den1, den2, den4, class_rows, expand, names,
+                                                          passed);
+            if (made || passed) return made;
         }
         gates = nb::module_::import_("sdim.magic").attr("_store_gates")(blocks);
         if (gates.is_none()) return {};
