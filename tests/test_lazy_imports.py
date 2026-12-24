@@ -604,6 +604,7 @@ _START_STDLIB = {
     "contextlib", "copy", "copyreg", "enum", "functools", "gc", "importlib", "itertools", "keyword", "math",
     "numbers", "operator", "os", "random", "re", "re._casefix", "re._compiler", "re._constants", "re._parser",
     "reprlib", "shlex", "struct", "typing", "types", "warnings", "weakref",
+    "typing.io", "typing.re",       # typing adds these two itself before Python 3.13
 }
 
 
