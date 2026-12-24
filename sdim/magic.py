@@ -5295,22 +5295,13 @@ class MagicSampler:
 
     def _or_go_back(self, draw, *args):
         """`draw(*args)` under the lock. When it raises, also after it has moved the stream, the stream is where it was."""
-        before = None
-        try:
-            with self._lock:
-                before = self._next_block, self._rest, self._rest_fired
-                try:
-                    result = draw(*args)
-                except BaseException:
-                    self._next_block, self._rest, self._rest_fired = before  # needs no memory
-                    before = None
-                    raise
-            return result
-        except BaseException:
-            # The draw went through and there was no memory to give the lock back. This thread still holds it.
-            if before is not None:
-                self._next_block, self._rest, self._rest_fired = before
-            raise
+        with self._lock:
+            before = self._next_block, self._rest, self._rest_fired
+            try:
+                return draw(*args)
+            except BaseException:
+                self._next_block, self._rest, self._rest_fired = before  # needs no memory
+                raise
 
     def _draw_rows(self, shots: int, fired: bool, threads, packed):
         """`_draw` without the way back."""
