@@ -815,7 +815,7 @@ class _OperationStore:
     __slots__ = ("version", "layout", "behind", "nodes", "starts", "covered", "leaves", "joined", "short", "_checked", "_exposed",
                  "rows", "qudits", "targets", "heads", "params", "odd", "pending", "terms", "term_ends", "folded", "open_loops", "item_size",
                  "lock", "readers", "closed", "made", "taken", "_cache", "_bare", "_derived", "_known_heads", "_head_table",
-                 "indexed", "unread", "kept_core")
+                 "indexed", "unread", "kept_core", "shot_forms")
 
     @classmethod
     def of_text(cls, read, core):
@@ -826,7 +826,7 @@ class _OperationStore:
         """
         store = cls.__new__(cls)
         store.version = store.layout = store.readers = store.taken = 0
-        store.lock, store.closed, store.made, store.kept_core = RLock(), False, None, None
+        store.lock, store.closed, store.made, store.kept_core, store.shot_forms = RLock(), False, None, None, None
         store.unread = read, core
         return store
 
@@ -894,6 +894,7 @@ class _OperationStore:
         self.joined = {}            # id of a _Shared: where its heads, params and terms are here
         self.short = None
         self._checked, self._exposed = -1, False
+        self.shot_forms = None      # what sdim._symbol_run.one_shot keeps for later calls
         for block in blocks:
             self._append_block(block)
 

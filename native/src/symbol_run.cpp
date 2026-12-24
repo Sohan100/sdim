@@ -26,6 +26,7 @@
 #include "core_engines.hpp"
 #include "frame_events_shared.hpp"
 #include "held_store.hpp"
+#include "kept_shots.hpp"
 #include "numpy_out.hpp"
 #include "repeated_rows.hpp"
 #include "run_team.hpp"
@@ -2193,6 +2194,69 @@ nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudi
 // The gates that a run reads from the store: I, the Clifford gates without a parameter, M, M_X, RESET and annotations.
 constexpr U64 kPlainGates = ((U64{1} << 17) - 1) | U64{7} << 19 | U64{3} << 34;
 
+// Whether a run can read all rows from the store.
+bool plain_rows(const StoreView& view) {
+    bool plain = true;
+    for (I64 i = 0; i < view.count; ++i) {
+        const std::int32_t gate = view.rows[i].gate;
+        plain &= gate >= 0 && gate < 64 && (kPlainGates >> (gate & 63) & 1);
+    }
+    return plain;
+}
+
+// The forms of a circuit's records in a capsule for symbol_kept_shot, or None for a circuit that
+// symbol_values_of_store does not take and for records with more terms than most_terms.
+nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, I64 most_terms,
+                             int threads) {
+    check_store(store);
+    const Isa isa = checked_isa(n, q, isa_name);
+    threads = checked_threads(threads);
+    const HeldStore held(store.ptr());
+    const StoreView& view = held.view;
+    auto kept = std::make_unique<KeptShots>();
+    bool good = false;
+    unless_interrupted([&] {
+        nb::gil_scoped_release release;
+        if (!plain_rows(view)) return;
+        SymbolCircuit circuit{n, q, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
+                              view.count, resets, std::min<I64>(most_terms, std::numeric_limits<U32>::max())};
+        circuit.handles_signals = true;
+        circuit.threads = threads;
+        SymbolForms out;
+        I64 where = 0;
+        if (run_circuit(circuit, out, where, isa) != SymbolError::none) return;
+        kept->q = static_cast<U32>(q);
+        kept->constant.assign(out.constant.begin(), out.constant.end());
+        kept->start.assign(out.start.begin(), out.start.end());
+        kept->symbol.assign(out.symbol.begin(), out.symbol.end());
+        if (q > 2) kept->coef.assign(out.coef.begin(), out.coef.end());
+        for (const auto s : out.random) kept->symbols += s >= 0;
+        good = true;
+    });
+    if (!good) return nb::none();
+    nb::capsule made(kept.get(), "sdim kept shots", [](void* p) noexcept { delete static_cast<KeptShots*>(p); });
+    static_cast<void>(kept.release());
+    return made;
+}
+
+// The records of symbol_values, from the forms.
+nb::object symbol_kept_shot(nb::capsule forms, U64 seed, I64 shot) {
+    const auto* kept = static_cast<const KeptShots*>(PyCapsule_GetPointer(forms.ptr(), "sdim kept shots"));
+    if (kept == nullptr) throw nb::python_error();
+    if (shot < 0) throw nb::value_error("shot out of range");
+    PyObject* bytes = PyByteArray_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(kept->records() * kept->width()));
+    if (bytes == nullptr) throw nb::python_error();
+    nb::object made = nb::steal(bytes);
+    auto* const out = reinterpret_cast<unsigned char*>(PyByteArray_AS_STRING(bytes));
+    if (kept->work() < 20000) {         // some 10 us
+        kept->write(seed, shot, out);
+    } else {
+        nb::gil_scoped_release release;
+        kept->write(seed, shot, out);
+    }
+    return made;
+}
+
 // The records of symbol_values, straight from the flat arrays of a circuit.  None for a circuit with a loop, with
 // any other gate or with an error, which sdim/_symbol_run.py takes from there.
 nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, U64 seed,
@@ -2206,13 +2270,7 @@ nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, c
     std::optional<ShotValues> made;
     unless_interrupted([&] {
         nb::gil_scoped_release release;
-        const std::size_t rows = static_cast<std::size_t>(view.count);
-        bool plain = true;
-        for (std::size_t i = 0; i < rows; ++i) {
-            const std::int32_t gate = view.rows[i].gate;
-            plain &= gate >= 0 && gate < 64 && (kPlainGates >> (gate & 63) & 1);
-        }
-        if (plain) {
+        if (plain_rows(view)) {
             SymbolCircuit circuit{n, q, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
                                   view.count, resets, std::numeric_limits<I64>::max()};
             circuit.handles_signals = true;
@@ -2284,6 +2342,8 @@ void bind_symbol_run(nb::module_& m) {
     m.def("symbol_run", &symbol_run);
     m.def("symbol_values", &symbol_values);
     m.def("symbol_values_of_store", &symbol_values_of_store);
+    m.def("symbol_kept_shots", &symbol_kept_shots);
+    m.def("symbol_kept_shot", &symbol_kept_shot);
     // For tests: with 0 threads share all that they can.  Returns the number of ns before.
     m.def("symbol_shared_work", [](double ns) { return shared_work.exchange(ns); });
     // For tests: how many runs of this process share work now.

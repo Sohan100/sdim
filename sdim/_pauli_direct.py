@@ -45,7 +45,8 @@ def store_words(circuit, n: int, q: int, backend: str = "auto"):
     return made and (made[0], made[1], None, made[2])
 
 
-def string_through(circuit, state: np.ndarray, *, inverse: bool = False, backend: str = "auto"):
+def string_through(circuit, state: np.ndarray, *, inverse: bool = False, letters: bool = False,
+                   backend: str = "auto"):
     """
     Takes one string through a circuit in place and returns the phase it gains.
 
@@ -53,6 +54,7 @@ def string_through(circuit, state: np.ndarray, *, inverse: bool = False, backend
         circuit (Circuit): Of prime dimension and at most PauliRun's number of qudits, which is not checked here.
         state (np.ndarray): As in PauliRun.run.
         inverse (bool): U^dagger P U instead of U P U^dagger.
+        letters (bool): At q = 2, the phase that the string of letters I, X, Y and Z gains, as a power of i.
         backend (str): As in PauliRun.
 
     Returns:
@@ -62,7 +64,7 @@ def string_through(circuit, state: np.ndarray, *, inverse: bool = False, backend
     if module is None:
         return None
     if circuit.dimension == 2:
-        phase = module.pauli_store_string_qubits(store, state, inverse)
+        phase = module.pauli_store_string_qubits(store, state, inverse, letters)
     else:
         phase = module.pauli_store_string_qudits(store, state, circuit.dimension, inverse)
     return None if phase < 0 else phase
