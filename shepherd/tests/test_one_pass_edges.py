@@ -4,8 +4,11 @@ The edges of large models are merged in one pass over the mechanisms, and the fi
 in Python and the predictions with PyMatching's.
 """
 
+import ast
+import os
 import pickle
 import random
+import shutil
 import subprocess
 import sys
 
@@ -33,6 +36,9 @@ def every_model_is_large(monkeypatch):
     monkeypatch.setattr(_matching_edges, "_FEWEST_ONE_PASS", 0)
     monkeypatch.setattr(_matching_edges, "_MOST_COLUMNS", 0)
     monkeypatch.setattr(union_find, "_FEWEST_ONE_PASS", 0)
+    monkeypatch.setattr(matching, "_DENSEST_FIRST", 1)
+    monkeypatch.setattr(matching, "_DENSEST_TIED", 1)
+    monkeypatch.setattr(matching, "_DEEPEST_FIRST", np.inf)
 
 
 def _model(rng, q):
@@ -206,6 +212,62 @@ def test_shots_that_pymatching_refuses(monkeypatch):
             assert np.array_equal(lazy.decode_shots(shot[None]), ready.decode_shots(shot[None]))
 
 
+def test_another_thread_ends_the_first_shots(monkeypatch):
+    dem = _repetition(5, 40, p=0.001)
+    shots = np.asarray(dem.compile_sampler(4).sample(200)[0])
+    rows, columns = np.nonzero(shots)
+    offsets = np.concatenate([[0], np.cumsum(np.bincount(rows, minlength=len(shots)))])
+    lazy, ready = _both(dem, monkeypatch)
+    tables = matching.CompiledMatchingDecoder._first_tables
+    ended = []
+
+    def ends(self):
+        """What a thread sees when another one makes PyMatching's graph right after its check."""
+        found = tables(self)
+        if found is not None:
+            self._matching
+            assert tables(self) is None and self._first[0] is False
+            ended.append(self)
+        return found
+
+    monkeypatch.setattr(matching.CompiledMatchingDecoder, "_first_tables", ends)
+    want = ready.decode_shots(shots)
+    assert np.array_equal(lazy.decode_shots(shots), want)
+    lazy = _both(dem, monkeypatch)[0]
+    assert np.array_equal(lazy.decode_shots_sparse(offsets, columns, shots[rows, columns]), want)
+    assert len(ended) == 2
+
+
+@pytest.mark.parametrize("weights, share", ((1, 50), (2, 50), (3, 8), (7, 8)))
+def test_dense_first_shots_go_to_pymatching(weights, share, monkeypatch):
+    monkeypatch.setattr(matching, "_DENSEST_FIRST", 1 / 8)
+    monkeypatch.setattr(matching, "_DENSEST_TIED", 1 / 50)
+    n = 400
+    dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(0.01 + 0.003 * (i % weights), [{i: 1, n: i % 2}])
+                                       for i in range(n)])
+    for fired, first in ((n // share, True), (n // share + 1, False)):
+        shots = np.zeros((2, n), dtype=np.uint8)
+        shots[1, :fired] = 1
+        lazy, ready = _both(dem, monkeypatch)
+        assert np.array_equal(lazy.decode_shots(shots), ready.decode_shots(shots))
+        assert ("_matching" not in lazy.__dict__) == (lazy._first[1] > 0) == first
+
+
+@pytest.mark.parametrize("n, ends, depth", ((81, (0, 80), 41), (81, (0,), 81), (81, (), np.inf), (101, (0, 100), 51)))
+def test_wide_graphs_start_with_pymatching(n, ends, depth, monkeypatch):
+    monkeypatch.setattr(matching, "_DEEPEST_FIRST", 45.0)
+    # Detector n has no edge, which does not count.
+    dem = DetectorErrorModel(2, n + 1, 1, [ErrorMechanism(0.01, [{i: 1, i + 1: 1, n + 1: i % 2}]) for i in range(n - 1)]
+                             + [ErrorMechanism(0.01, [{i: 1}]) for i in ends])
+    shots = np.zeros((1, n + 1), dtype=np.uint8)
+    shots[0, 5:7] = 1
+    lazy, ready = _both(dem, monkeypatch)
+    tables = _backend._native().match_tables_local(n, lazy.edge_u, lazy.edge_v, lazy.edge_weight, lazy.edge_obs)
+    assert tables.depth == pytest.approx(depth) and tables.weights == 1
+    assert np.array_equal(lazy.decode_shots(shots), ready.decode_shots(shots))
+    assert ("_matching" in lazy.__dict__) == (depth > 45)
+
+
 @pytest.mark.parametrize("q", (2, 3))
 def test_first_shots_on_threads(q, monkeypatch):
     from shepherd.decoders import _threads
@@ -277,6 +339,156 @@ print("failed" if failed else "none")
 def test_too_little_memory_is_a_memory_error(name):
     done = subprocess.run([sys.executable, "-P", "-c", _LITTLE_MEMORY, name], capture_output=True, text=True, timeout=120)
     assert (done.returncode, done.stdout.strip()) == (0, "failed"), done.stderr
+
+
+_LITTLE_MEMORY_IN_A_SHOT = """
+import resource
+import numpy as np
+from sdim import _native
+
+def used():
+    with open("/proc/self/status") as status:
+        return next(int(line.split()[1]) for line in status if line.startswith("VmSize:")) * 1024
+
+n = 200000                     # malloc then maps each array over the nodes anew
+rng = np.random.default_rng(1)
+u = np.concatenate([np.arange(n - 1), np.arange(n)])
+v = np.concatenate([np.arange(1, n), np.full(n, -1)])
+weight = np.concatenate([np.full(n - 1, 1.0), rng.integers(3, 6, n).astype(float)])
+obs = np.zeros((len(u), 1), dtype=np.int64)
+obs[n - 1:, 0] = rng.integers(0, 2, n)
+def decode(tables, events):
+    out, rest = np.zeros((1, 1), dtype=np.int64), np.empty(1, dtype=np.int64)
+    left = _native.decode_match_sparse(tables, np.array([0, len(events)]), events, packed, out, rest)
+    return -1 if left else int(out[0, 0])
+packed = np.empty((1, (n + 7) // 8), dtype=np.uint8)
+shots = [np.sort(rng.choice(2000, 60, replace=False)) for _ in range(8)]
+fresh = lambda: _native.match_tables_local(n, u, v, weight, obs)
+want = [decode(fresh(), events) for events in shots]
+hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+failed = 0
+for room in range(0, 20 << 20, 1 << 18):
+    tables = fresh()
+    resource.setrlimit(resource.RLIMIT_AS, (used() + room, hard))
+    try:
+        decode(tables, shots[0])
+    except MemoryError:
+        failed += 1
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, (hard, hard))
+    assert [decode(tables, events) for events in shots] == want, room
+print("failed" if failed > 5 else failed)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc and sets RLIMIT_AS")
+def test_a_decoder_still_works_after_too_little_memory():
+    done = subprocess.run([sys.executable, "-P", "-c", _LITTLE_MEMORY_IN_A_SHOT], capture_output=True, text=True,
+                          timeout=120, env={**os.environ, "MALLOC_MMAP_THRESHOLD_": "65536"})
+    assert (done.returncode, done.stdout.strip()) == (0, "failed"), done.stderr
+
+
+# operator new for the whole process. After arm(n, all) request n of this thread fails, with `all` also every later one.
+_FAILING_NEW = """
+#include <cstdlib>
+#include <new>
+static thread_local long left_ = -1, seen_ = 0;
+static thread_local bool all_ = false;
+extern "C" void arm(long n, int all) { left_ = n; all_ = all; seen_ = 0; }
+extern "C" long disarm() { left_ = -1; return seen_; }
+static void* get(std::size_t n) {
+    if (left_ >= 0) {
+        const long now = seen_++;
+        if (now == left_ || (all_ && now > left_)) throw std::bad_alloc();
+    }
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new(std::size_t n) { return get(n); }
+void* operator new[](std::size_t n) { return get(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+"""
+
+_ONE_REQUEST_FAILS = """
+import collections, ctypes, os, sys
+import numpy as np
+from sdim import _native
+from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+
+new = ctypes.PyDLL(os.environ["LD_PRELOAD"])
+new.arm.argtypes, new.disarm.restype = (ctypes.c_long, ctypes.c_int), ctypes.c_long
+rng = np.random.default_rng(5)
+certified = sys.argv[1] == "certified"
+W = 40 if certified else 20
+n = W * W
+at = np.arange(n).reshape(W, W)
+u = np.concatenate([at[:, :-1].ravel(), at[:-1].ravel(), at[:, 0], at[:, -1]])
+v = np.concatenate([at[:, 1:].ravel(), at[1:].ravel(), np.full(2 * W, -1)])
+weight = rng.integers(1, 60, len(u)).astype(float)
+obs = np.zeros((len(u), 1), dtype=np.int64)
+obs[-2 * W:-W] = 1
+
+def fresh():
+    if not certified:
+        return _native.match_tables_local(n, u, v, weight, obs)
+    ones = np.ones(len(u), dtype=np.int64)
+    decoder = matching.CompiledMatchingDecoder(dimension=2, num_detectors=n, num_observables=1, edge_u=u, edge_cu=ones,
+                                               edge_v=v, edge_cv=ones, edge_obs=obs, edge_weight=weight)
+    decoder._build_lift()
+    return matching._match_tables(decoder, matching._masks_and_tables(decoder)[1])
+
+def decode(tables, events):
+    out, rest, packed = np.zeros((1, 1), np.int64), np.empty(1, np.int64), np.empty((1, (n + 7) // 8), np.uint8)
+    left = _native.decode_match_sparse(tables, np.array([0, len(events)]), events, packed, out, rest)
+    return -1 if left else int(out[0, 0])
+
+# Few events far apart need the longer lists of the certified tables.
+count = (5, 12) if certified else (20, 80)
+shots = [np.sort(rng.choice(n, int(rng.integers(*count)), replace=False)) for _ in range(31)]
+want = [decode(fresh(), events) for events in shots]
+seen = collections.Counter()
+for first in range(2):
+    new.arm(10 ** 9, 0)
+    tables = fresh()
+    new.disarm()
+    new.arm(10 ** 9, 0)
+    decode(tables, shots[first])
+    for k in range(new.disarm()):
+        for every in (0, 1):
+            tables = fresh()
+            pid = os.fork()
+            if pid == 0:
+                os.close(2)
+                failed = got = None
+                new.arm(k, every)
+                try:
+                    got = decode(tables, shots[first])
+                except MemoryError:
+                    failed = True
+                new.disarm()
+                right = (failed or got == want[first]) and [decode(tables, events) for events in shots] == want
+                os._exit(1 if not right else 0 if failed else 2)
+            status = os.waitpid(pid, 0)[1]
+            seen["signal" if os.WIFSIGNALED(status) else ("failed", "WRONG", "no failure")[os.WEXITSTATUS(status)]] += 1
+print(dict(seen))
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or shutil.which("c++") is None,
+                    reason="needs LD_PRELOAD and a compiler")
+@pytest.mark.parametrize("tables", ("local", "certified"))
+def test_every_failing_request_of_a_shot_leaves_the_tables_usable(tables, tmp_path):
+    source, library = tmp_path / "new.cpp", tmp_path / "new.so"
+    source.write_text(_FAILING_NEW)
+    subprocess.run(["c++", "-O1", "-shared", "-fPIC", "-o", str(library), str(source)], check=True, timeout=60)
+    done = subprocess.run([sys.executable, "-P", "-c", _ONE_REQUEST_FAILS, tables], capture_output=True, text=True,
+                          timeout=200, env={**os.environ, "LD_PRELOAD": str(library)})
+    assert done.returncode == 0, done.stderr
+    seen = ast.literal_eval(done.stdout)
+    assert set(seen) == {"failed"} and seen["failed"] > 50, seen
 
 
 @pytest.mark.parametrize("q", (2, 3))

@@ -540,7 +540,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 self._certified[2] = left / len(target)
                 if left:
                     target[rest[:left]] = self._predict_packed(packed[:left])
-            elif self._first_applies() and self._decode_first_events(offsets, events, target, self._predict_packed):
+            elif (self._first[0] is not False
+                    and self._decode_first_events(offsets, events, target, self._predict_packed)):
                 continue
             else:
                 packed = np.zeros((len(target), width), dtype=np.uint8)
@@ -584,23 +585,26 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     pass
             return predictions
 
-    def _first_applies(self) -> bool:
+    def _first_tables(self):
         """
-        Whether `_decode_first` may take the next block: while no shot has needed PyMatching's
-        graph, which a large decoder makes when it is first read, and until the shots have taken
-        about as long as that graph would.
+        The tables with which `_decode_first` may take the next block, or None. It takes blocks
+        while no shot has needed PyMatching's graph, which a large decoder makes when it is first
+        read, and until the shots have taken about as long as that graph would. Another thread may
+        end this at any time, so the caller uses the tables it got and does not read `_first` again.
         """
-        if self._first[0] is False or not self._batch:
-            return False
+        tables = self._first[0]
+        if tables is False or not self._batch:
+            return None
         if "_matching" in self.__dict__ or self._first[1] > _GRAPH_SECONDS_PER_EDGE * len(self.edge_u):
-            self._first[0] = False
-        elif self._first[0] is None:
+            self._first[0] = tables = False
+        elif tables is None:
             make = getattr(_sdim_native(), "match_tables_local", None)
             made = None
             if make is not None and 0 < self.num_observables <= 64:
                 made = make(self._num_nodes, self.edge_u, self.edge_v, self.edge_weight, self.edge_obs)
-            self._first[0] = made if made is not None and made.usable else False
-        return self._first[0] is not False
+            self._first[0] = tables = (made if made is not None and made.usable
+                                       and made.depth <= _DEEPEST_FIRST else False)
+        return None if tables is False else tables
 
     def _decode_first(self, fired: np.ndarray, out: np.ndarray) -> bool:
         """
@@ -609,10 +613,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         (`match_tables_local` in native/src/decode_match.cpp), which takes one pass over the edges.
         PyMatching's graph takes some twenty times as long, and it is made only when a shot has
         corrections of least weight that move different observables. False, with `out` untouched,
-        when it does not apply or PyMatching refused one of those shots.
+        when it does not apply (`_decode_first_events`) or PyMatching refused one of those shots.
         """
-        if not self._first_applies():
-            return False
         offsets = np.zeros(fired.shape[0] + 1, dtype=np.int64)
         flat = np.flatnonzero(fired)
         np.cumsum(np.bincount(flat // fired.shape[1], minlength=fired.shape[0]), out=offsets[1:])
@@ -628,14 +630,21 @@ class CompiledMatchingDecoder(CompiledDecoder):
     def _decode_first_events(self, offsets, events, out: np.ndarray, rest_of) -> bool:
         """
         `_decode_first` from the events of each shot. `rest_of(packed)`: the predictions of the
-        shots that are left to PyMatching, from their bit-packed rows, or None.
+        shots that are left to PyMatching, from their bit-packed rows, or None. A block with a
+        dense shot goes to PyMatching (see `_DENSEST_FIRST`).
         """
+        tables = self._first_tables()
+        if tables is None:
+            return False
+        densest = _DENSEST_FIRST if tables.weights > 2 else _DENSEST_TIED
+        if np.diff(offsets).max(initial=0) > densest * self._num_nodes:
+            return False
         began = time.perf_counter()
         shots = out.shape[0]
         predicted = np.zeros(out.shape, dtype=np.int64)
         packed = np.empty((shots, (self._num_nodes + 7) // 8), dtype=np.uint8)
         rest = np.empty(shots, dtype=np.int64)
-        left = _sdim_native().decode_match_sparse(self._first[0], offsets, events, packed, predicted, rest)
+        left = _sdim_native().decode_match_sparse(tables, offsets, events, packed, predicted, rest)
         self._first[1] += time.perf_counter() - began
         if left:
             found = rest_of(packed[:left])
@@ -1579,8 +1588,22 @@ def _csc(data, indices, indptr, shape):
     return csc_matrix((data, indices, indptr), shape=shape)
 
 
-# What PyMatching's graph takes per edge, with its first shot (`_first_applies`).
+# What PyMatching's graph takes per edge, with its first shot (`_first_tables`).
 _GRAPH_SECONDS_PER_EDGE = 1.5e-6
+# When `_decode_first` leaves a block to PyMatching. We measured the mean time of a first shot with
+# `decode_match`, and with PyMatching where that leaves it the shot, over the time with PyMatching
+# alone, on 6,000 to 180,000 edges:
+# - Rotated surface codes of distance 3 to 31: 0.03 to 0.30 with up to a quarter of the nodes fired.
+# - Grids 10 to 70 wide between two boundaries, with random weights: 0.04 to 0.8 with up to an eighth
+#   fired, up to 1.5 with half and 4.4 with all of them.
+# - Grids 100 to 300 wide: up to 1.1 with equal weights, up to 1.6 at 200 and 2.4 at 300 with random
+#   ones, with up to an eighth fired. A search goes further there.
+# - Toric codes, without a boundary: 0.8 to 2.1, since nearly every shot is left to PyMatching.
+# - Grids with one or two weights: up to 1.1 with a fiftieth fired and 1.3 with an eighth. Most of the
+#   denser shots have ties, which are PyMatching's.
+_DENSEST_FIRST = 1 / 8     # the largest share of the nodes that fired in a shot
+_DENSEST_TIED = 1 / 50     # the same for a graph with one or two different weights
+_DEEPEST_FIRST = 45.0      # the longest distance from the boundary, in mean edge weights
 
 # The fewest edges for which `_matching_graph` builds from a check matrix, made in numba
 # (`_graph_from_columns`) or with numpy (`_graph_from_check_matrix`).
