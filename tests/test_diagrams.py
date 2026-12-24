@@ -5,7 +5,7 @@ import xml.dom.minidom
 import numpy as np
 import pytest
 
-from sdim import Circuit
+from sdim import Circuit, gatedata
 from sdim._diagrams import _PAIRS, _label, circuit_svg, circuit_text, matchgraph_svg, matchgraph_text
 from sdim.dem import DetectorErrorModel
 
@@ -123,3 +123,20 @@ def test_each_wire_reads_as_the_circuit(q, shots):
         lines = circuit_text(circuit).splitlines()[::2]
         got = [[word for word in line.split(" ", 1)[1].split("-") if word not in ("", "|", ":")] for line in lines]
         assert got == expected, circuit_text(circuit)
+
+
+def test_sweeps_and_identity_errors_are_drawn(monkeypatch):
+    for switch in ("_SWEEP_VALUES", "_IDENTITY_ERRORS", "_OBSERVABLE_PARTS"):
+        monkeypatch.setattr(gatedata, switch, True)
+    circuit = Circuit(3, 2)
+    circuit.add_gate("SWEEP", 1, index=0, pauli="X")
+    circuit.add_gate("I_ERROR", qudits=[0, 0])
+    circuit.add_gate("II_ERROR", qudits=[0, 2])
+    circuit.add_gate("M", 0)
+    lines = circuit_text(circuit).split("\n")
+    assert [lines[0].count("I_ERROR"), lines[0].count("II_ERROR"), lines[2].count("SWEEP")] == [2, 1, 1]
+    assert "II_ERROR" in lines[4] and "SWEEP" in circuit_svg(circuit)
+    circuit.add_gate("LOGICAL_OBSERVABLE", index=0, expr="rec[-1]")
+    for draw in (circuit_text, circuit_svg):
+        with pytest.raises(ValueError, match="A diagram does not support LOGICAL_OBSERVABLE with index"):
+            draw(circuit)

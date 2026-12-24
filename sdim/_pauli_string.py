@@ -15,7 +15,7 @@ import re
 
 import numpy as np
 
-from ._pauli_rows import rows_after, rows_before
+from ._pauli_rows import _pack, rows_after, rows_before
 from ._pauli_run import PauliRun
 from ._primes import isprime
 from .gatedata import parse_pauli_product
@@ -26,7 +26,13 @@ _SIGN_TEXT = ("+", "+i", "-", "-i")
 
 
 def check_dimension(q) -> int:
-    q = int(q)
+    given = q
+    try:
+        q = int(q)
+    except OverflowError:       # infinity
+        q = None
+    if q != given:
+        raise ValueError(f"the dimension must be an integer, not {given}.")
     if not (2 <= q < 2 ** 31 and isprime(q)):
         raise ValueError(f"Pauli strings need a prime dimension below 2**31 here, not {q}.")
     return q
@@ -39,8 +45,10 @@ def dot(a, b, q: int):
 
 def matmul(a, b, q: int):
     """a @ b mod q, for int64 matrices with entries in [0, q)."""
-    if a.shape[-1] * (q - 1) ** 2 < 2 ** 53:
-        return (a.astype(np.float64) @ b.astype(np.float64)).astype(np.int64) % q
+    largest = a.shape[-1] * (q - 1) ** 2
+    if largest < 2 ** 53:
+        kind = np.float32 if largest < 2 ** 24 else np.float64
+        return (a.astype(kind) @ b.astype(kind)).astype(np.int64) % q
     # Halves of b keep each sum below 2**63.
     return ((a @ (b >> 16)) % q * (2 ** 16 % q) + a @ (b & 0xFFFF)) % q
 
@@ -49,6 +57,10 @@ def _integers(values, name):
     values = np.asarray(values)
     if values.dtype.kind not in "iub" and not (values.size == 0 or values.dtype == object):
         raise ValueError(f"{name} must hold integers, not {values.dtype}.")
+    if values.dtype == object:
+        for v in values.flat:
+            if not isinstance(v, (int, np.integer, np.bool_)):
+                raise ValueError(f"{name} must hold integers, not {v!r}.")
     return values
 
 
@@ -88,8 +100,9 @@ class PauliString:
         self._set(x, z, phase, q)
 
     def _set(self, x, z, phase, q):
-        self.dimension, self.x, self.z, self.phase = q, x.view(), z.view(), np.asarray(phase).view()
-        for part in (self.x, self.z, self.phase):
+        self.dimension, self.phase = q, np.asarray(phase).view()
+        self._ints, self._words, self._labels_shape = (x.view(), z.view()), None, x.shape
+        for part in (*self._ints, self.phase):
             part.flags.writeable = False
 
     @classmethod
@@ -98,6 +111,44 @@ class PauliString:
         made = object.__new__(cls)
         made._set(x, z, phase, q)
         return made
+
+    @classmethod
+    def _of_words(cls, x, z, phase, n):
+        """From rows of bits, uint64 of shape (k, ceil(n / 64)), at q = 2.  x and z are made when they are read."""
+        made = object.__new__(cls)
+        made.dimension, made.phase = 2, np.asarray(phase, dtype=np.int64).view()
+        made._ints, made._words, made._labels_shape = None, (x, z), (len(x), n)
+        for part in (x, z, made.phase):
+            part.flags.writeable = False
+        return made
+
+    def _as_words(self):
+        """(x, z) as rows of bits, for an array with one axis at q = 2."""
+        if self._words is None:
+            k, n = self._labels_shape
+            words = np.empty((2, k, (n + 63) // 64), dtype=np.uint64)
+            for part, row in zip(self._ints, words):
+                _pack(part.astype(np.uint8), row)
+            words.flags.writeable = False
+            self._words = words[0], words[1]
+        return self._words
+
+    def _labels(self):
+        if self._ints is None:
+            n = self._labels_shape[-1]
+            self._ints = tuple(np.unpackbits(part.astype("<u8", copy=False).view(np.uint8), axis=1, count=n,
+                                             bitorder="little").astype(np.int64) for part in self._words)
+            for part in self._ints:
+                part.flags.writeable = False
+        return self._ints
+
+    @property
+    def x(self) -> np.ndarray:
+        return self._labels()[0]
+
+    @property
+    def z(self) -> np.ndarray:
+        return self._labels()[1]
 
     # ----------------------------------------------------------------------------------------
     # Making strings
@@ -126,7 +177,7 @@ class PauliString:
             raise ValueError(f"qudit {wrong[0]} is not one of {n}.")
         x, z = np.zeros((2, n), dtype=np.int64)
         for qudit, (a, b) in factors.items():
-            x[qudit], z[qudit] = a % q, b % q
+            x[qudit], z[qudit] = _reduce((a, b), q, f"the factor of qudit {qudit}")
         return cls.weyl(x, z, q, int(phase) % q * (2 if q == 2 else 1))
 
     @classmethod
@@ -200,16 +251,16 @@ class PauliString:
 
     @property
     def num_qudits(self) -> int:
-        return self.x.shape[-1]
+        return self._labels_shape[-1]
 
     def __len__(self) -> int:
         """The number of qudits, as in Stim.  For the number of strings see `shape`."""
-        return self.x.shape[-1]
+        return self._labels_shape[-1]
 
     @property
     def shape(self) -> tuple:
         """The shape of the array of strings, () for a single one."""
-        return self.x.shape[:-1]
+        return self._labels_shape[:-1]
 
     @property
     def phase_order(self) -> int:
@@ -218,6 +269,8 @@ class PauliString:
 
     def _weyl_offset(self):
         q = self.dimension
+        if q == 2 and self._ints is None and hasattr(np, "bitwise_count"):
+            return np.bitwise_count(self._words[0] & self._words[1]).sum(axis=-1, dtype=np.int64) & 3
         if q == 2:
             return (self.x & self.z).sum(axis=-1) & 3
         return dot(self.x, self.z, q) * ((q + 1) // 2) % q
@@ -304,6 +357,9 @@ class PauliString:
         """Whether all strings are equal, with their phases."""
         if not isinstance(other, PauliString):
             return NotImplemented
+        if self._words is not None and other._words is not None:
+            return (self._labels_shape == other._labels_shape and np.array_equal(self.phase, other.phase)
+                    and all(map(np.array_equal, self._words, other._words)))
         return (self.dimension == other.dimension and np.array_equal(self.x, other.x)
                 and np.array_equal(self.z, other.z) and np.array_equal(self.phase, other.phase))
 
@@ -331,6 +387,11 @@ class PauliString:
     def times_phase(self, exponent) -> PauliString:
         """zeta^exponent times each string."""
         phase = (self.phase + _reduce(exponent, self.phase_order, "exponent")) % self.phase_order
+        if phase.shape == self.shape:
+            made = object.__new__(PauliString)
+            made.__dict__.update(self.__dict__, phase=np.asarray(phase))
+            made.phase.flags.writeable = False
+            return made
         shape = (*phase.shape, len(self))
         return self._of(np.broadcast_to(self.x, shape), np.broadcast_to(self.z, shape), phase, self.dimension)
 

@@ -247,19 +247,23 @@ bool plain_items(PyObject* value) {
     return true;
 }
 
+// Whether the keys of a dict are strings and its values plain.  Another object is not looked into.
+bool plain_params(PyObject* params, bool indices) {
+    Py_ssize_t pos = 0;
+    PyObject *key, *value;
+    while (PyDict_CheckExact(params) && PyDict_Next(params, &pos, &key, &value))
+        if (!PyUnicode_CheckExact(key) || !(plain_value(value) || (indices && plain_items(value)))) return false;
+    return true;
+}
+
 // flat_columns for a store whose params are all plain, as store_columns reads blocks with
 // plain_only: params lookup and table conversion can run user code, which a try must not. Else None.
 nb::object plain_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
                          std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
                          bool indices) {
     nb::object params = flat_columns(store, ends, ids, kinds, qudits, targets, true);
-    for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b) {
-        Py_ssize_t pos = 0;
-        PyObject *key, *value;
-        PyObject* p = PyList_GET_ITEM(params.ptr(), b);
-        while (PyDict_CheckExact(p) && PyDict_Next(p, &pos, &key, &value))
-            if (!PyUnicode_CheckExact(key) || !(plain_value(value) || (indices && plain_items(value)))) return nb::none();
-    }
+    for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b)
+        if (!plain_params(PyList_GET_ITEM(params.ptr(), b), indices)) return nb::none();
     return params;
 }
 
@@ -271,6 +275,72 @@ nb::object block_columns(nb::handle blocks, std::vector<int64_t>& ends, std::vec
     return PyList_CheckExact(blocks.ptr())
         ? store_columns(nb::borrow<nb::list>(blocks), PyList_GET_SIZE(blocks.ptr()), ends, ids, kinds, qudits, targets, true)
         : plain_columns(blocks, ends, ids, kinds, qudits, targets, indices);
+}
+
+nb::object instruction_columns(nb::handle operations, nb::handle cls, nb::handle names, std::vector<int64_t>& ends,
+                               std::vector<int64_t>& ids, std::vector<int64_t>& kinds, std::vector<int64_t>& qudits,
+                               std::vector<int64_t>& targets) {
+    enum { kId, kQudit, kTarget, kParams, kFields };
+    static PyObject* const* const fields = [] {
+        static PyObject* made[kFields + 1];
+        const char* const names[kFields + 1] = {"gate_id", "qudit_index", "target_index", "params", "name"};
+        for (int f = 0; f <= kFields; ++f) made[f] = PyUnicode_InternFromString(names[f]);
+        return made;
+    }();
+    // After an attribute that did not read: Python then meets the same error, but another one goes on from here.
+    const auto unread = [] {
+        if (!PyErr_ExceptionMatches(PyExc_AttributeError) && !PyErr_ExceptionMatches(PyExc_TypeError)) throw nb::python_error();
+        PyErr_Clear();
+    };
+    if (!PyList_CheckExact(operations.ptr()) || !PyDict_CheckExact(names.ptr())) return nb::none();
+    nb::list params;
+    PyObject* last_params = nullptr;  // of the last block, which `params` keeps alive
+    bool named = false;               // whether the gate of the last block is one of `names`
+    const Py_ssize_t count = PyList_GET_SIZE(operations.ptr());
+    qudits.reserve(static_cast<size_t>(count));
+    targets.reserve(static_cast<size_t>(count));
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        // Reading an attribute can run Python code, which could change the list.
+        if (PyList_GET_SIZE(operations.ptr()) != count) return nb::none();
+        const nb::object item = nb::borrow(PyList_GET_ITEM(operations.ptr(), i));
+        if (reinterpret_cast<PyObject*>(Py_TYPE(item.ptr())) != cls.ptr()) return nb::none();
+        nb::object value[kFields];
+        for (int f = 0; f < kFields; ++f) {
+            value[f] = nb::steal(PyObject_GetAttr(item.ptr(), fields[f]));
+            if (!value[f].is_valid()) {
+                unread();
+                return nb::none();
+            }
+        }
+        int64_t id, qudit = 0, target = 0;
+        const bool on = !value[kQudit].is_none(), two = !value[kTarget].is_none();
+        if (!instruction_int64(value[kId].ptr(), id) || (on && !instruction_int64(value[kQudit].ptr(), qudit)) ||
+            (two && !instruction_int64(value[kTarget].ptr(), target)))
+            return nb::none();
+        const int64_t kind = static_cast<int64_t>(on) | static_cast<int64_t>(two) << 1;
+        if (!i || named || id != ids.back() || kind != kinds.back() || value[kParams].ptr() != last_params) {
+            if (!PyDict_CheckExact(value[kParams].ptr()) || !plain_params(value[kParams].ptr(), true)) return nb::none();
+            PyObject* const wanted = PyDict_GetItemWithError(names.ptr(), value[kId].ptr());
+            if (!wanted && PyErr_Occurred()) throw nb::python_error();
+            named = wanted != nullptr;
+            if (named) {
+                const nb::object name = nb::steal(PyObject_GetAttr(item.ptr(), fields[kFields]));
+                if (!name.is_valid()) unread();
+                if ((on && !two) || !name.is_valid() || !PyUnicode_CheckExact(name.ptr()) ||
+                    PyUnicode_Compare(wanted, name.ptr()) != 0)
+                    return nb::none();
+            }
+            ids.push_back(id);
+            kinds.push_back(kind);
+            ends.push_back(i);
+            params.append(value[kParams]);
+            last_params = value[kParams].ptr();
+        }
+        ends.back() = static_cast<int64_t>(i) + 1;
+        qudits.push_back(qudit);
+        targets.push_back(target);
+    }
+    return params;
 }
 
 namespace {

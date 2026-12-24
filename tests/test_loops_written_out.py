@@ -8,8 +8,9 @@ import threading
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit
+from sdim import Circuit, _ancilla
 from sdim.circuit import _OperationStore
+from sdim.stim_io import from_stim
 
 # The first append stores the extension in the list that a test here replaces.
 Circuit(1, 2).add_gate("H", 0)
@@ -56,17 +57,17 @@ def _calls(circuit):
     return [(op.gate_name, op.qudit_index, op.target_index, op.params) for op in store.instructions()]
 
 
-def _at_line(number, act, work):
-    """Runs work() with act() before the line `number` that circuit.py runs in it.  The line, or None after the last."""
+def _at_line(number, act, work, files=(module.__file__,)):
+    """Runs work() with act() before the line `number` that circuit.py (or one of `files`) runs in it.  The line, or None after the last."""
     seen, line = [0], [None]
 
     def trace(frame, event, _):
-        if frame.f_code.co_filename != module.__file__:
+        if frame.f_code.co_filename not in files:
             return None
         if event == "line":
             seen[0] += 1
             if seen[0] == number:
-                line[0] = linecache.getline(module.__file__, frame.f_lineno).strip()
+                line[0] = linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip()
                 sys.settrace(None)
                 act()
         return trace
@@ -154,3 +155,45 @@ def test_a_row_gets_its_dict(mode, monkeypatch):
     assert max(slots) < len(store.params)
     copy = circuit.copy()
     assert _calls(copy) == listed and _calls(circuit) == listed
+
+
+def _with_ancilla():
+    """A circuit with loops, whose last qudit is the ancilla of from_stim."""
+    circuit = from_stim("REPEAT 5 {\nH 0\nMPP X0*X1\nM(0.1) 1\nDETECTOR rec[-1] rec[-2]\n}\nM 0\n")
+    assert circuit._ancilla == 2
+    return circuit
+
+
+def _marked(circuit):
+    return ([(op.gate_name, op.qudit_index, op.target_index, op.params) for op in circuit.operations],
+            circuit.num_qudits, circuit.__dict__.get("_ancilla"), (circuit.__dict__.get("_ancilla_uses") or (None,))[0])
+
+
+WIDE = "M 2 3\nREPEAT 3 {\nX 2\nMZZ 1 2\n}\n"
+JOINS = {"copy": lambda circuit: circuit.copy(), "product": lambda circuit: circuit * 2,
+         "sum": lambda circuit: circuit + from_stim(WIDE), "sum of itself": lambda circuit: circuit + circuit,
+         "in place": lambda circuit: _in_place(circuit.copy(), from_stim(WIDE))}
+
+
+def _in_place(circuit, other):
+    circuit += other
+    circuit *= 2
+    return circuit
+
+
+@pytest.mark.parametrize("use", JOINS)
+def test_a_read_leaves_the_ancilla_with_its_calls(use):
+    """The mark of from_stim's ancilla and the calls belong together, whenever a signal handler reads the circuit."""
+    want, before, number = _marked(JOINS[use](_with_ancilla())), _marked(_with_ancilla()), 0
+    assert want[2] is not None
+    while True:
+        number += 1
+        circuit, made = _with_ancilla(), []
+
+        def read():
+            circuit.copy()
+            _marked(circuit)
+        if _at_line(number, read, lambda: made.append(JOINS[use](circuit)), (module.__file__, _ancilla.__file__)) is None:
+            break
+        assert _marked(made[0]) == want and _marked(circuit) == before, number
+    assert number > 3

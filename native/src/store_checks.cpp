@@ -1,6 +1,7 @@
 // The detector expressions of a circuit's operation store, for the cached record-reference check of
 // sdim/program.py's _check_record_references.
 #include "compile.hpp"
+#include "numpy_out.hpp"
 
 #include <Python.h>
 #include <nanobind/ndarray.h>
@@ -8,7 +9,9 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -44,6 +47,131 @@ int64_t relative_records_needed(nb::handle source) {
         text.remove_prefix(static_cast<size_t>(parsed.ptr + 1 - text.data()));
     }
     return needed;
+}
+
+// One record reference of a plain detector expression: text[begin:end] is "rec[k]", k being the
+// decimal index without sign, leading zero or spaces.
+struct Reference {
+    size_t begin, end;
+    int64_t index;
+    bool negative;
+};
+
+// The references of a plain expression, one of spaces, "+-()*", digits and rec[k] or rec[-k],
+// k < 2**62. False for every other spelling, which the regexes of sdim.program read.
+bool plain_references(PyObject* source, std::string_view& text, std::vector<Reference>& out) {
+    if (!PyUnicode_CheckExact(source) || !PyUnicode_IS_ASCII(source)) return false;
+    Py_ssize_t size;
+    const char* data = PyUnicode_AsUTF8AndSize(source, &size);
+    if (!data) throw nb::python_error();
+    text = std::string_view(data, static_cast<size_t>(size));
+    out.clear();
+    size_t at = 0;
+    while (true) {
+        const size_t pos = text.find_first_not_of(" +-()*0123456789", at);
+        if (pos == std::string_view::npos) return true;
+        if (pos && text[pos - 1] >= '0' && text[pos - 1] <= '9') return false;
+        if (text.compare(pos, 4, "rec[") != 0) return false;
+        size_t i = pos + 4;
+        const bool negative = i < text.size() && text[i] == '-';
+        if (negative) ++i;
+        if (i >= text.size() || text[i] < '0' || text[i] > '9') return false;
+        if (text[i] == '0' && (negative || i + 1 >= text.size() || text[i + 1] != ']')) return false;
+        int64_t k;
+        const auto parsed = std::from_chars(text.data() + i, text.data() + text.size(), k);
+        if (parsed.ec != std::errc{} || parsed.ptr == text.data() + text.size() || *parsed.ptr != ']' ||
+            k >= (int64_t(1) << 62))
+            return false;
+        at = static_cast<size_t>(parsed.ptr + 1 - text.data());
+        out.push_back({pos, at, k, negative});
+    }
+}
+
+int64_t records_for(const Reference& r) { return r.negative ? r.index : r.index + 1; }
+
+// sdim.program._records_needed of each expression, or None where one is not plain.
+nb::object plain_records_needed(nb::list expressions) {
+    const Py_ssize_t n = PyList_GET_SIZE(expressions.ptr());
+    std::vector<int64_t> needs(static_cast<size_t>(n));
+    std::vector<Reference> refs;
+    std::string_view text;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        if (!plain_references(PyList_GET_ITEM(expressions.ptr(), i), text, refs)) return nb::none();
+        int64_t needed = 0;
+        for (const Reference& r : refs) needed = std::max(needed, records_for(r));
+        needs[static_cast<size_t>(i)] = needed;
+    }
+    return numpy_array<int64_t>(std::move(needs));
+}
+
+// sdim.program._record_template of each of the distinct `expressions`, in order, as columns: (distinct
+// rewritten sources as (source, argument count), source of each expression, needed, shift,
+// argument count, the arguments of all of them in a row). None where one is not plain or where
+// _record_template would give None for it. A batch that fits in the cache of templates, `cache`
+// of at most `limit` entries, is also put there as sdim.program._detector_batch keeps them.
+nb::object plain_record_templates(nb::list expressions, nb::dict cache, int64_t limit) {
+    const size_t n = static_cast<size_t>(PyList_GET_SIZE(expressions.ptr()));
+    std::vector<int64_t> source_of, needs, shifts, counts, arguments;
+    source_of.reserve(n);
+    needs.reserve(n);
+    shifts.reserve(n);
+    counts.reserve(n);
+    nb::list sources;
+    std::unordered_map<std::string, int64_t> source_ids;
+    std::unordered_map<int64_t, int64_t> places;
+    std::vector<Reference> refs;
+    std::string rewritten;
+    std::string_view text;
+    for (size_t e = 0; e < n; ++e) {
+        PyObject* expression = PyList_GET_ITEM(expressions.ptr(), static_cast<Py_ssize_t>(e));
+        if (!plain_references(expression, text, refs) || refs.empty()) return nb::none();
+        const bool negative = refs.front().negative;
+        int64_t needed = 0;
+        for (const Reference& r : refs) {
+            if (r.negative != negative) return nb::none();
+            needed = std::max(needed, records_for(r));
+        }
+        const size_t first = arguments.size();
+        places.clear();
+        rewritten.clear();
+        size_t done = 0;
+        for (const Reference& r : refs) {
+            const int64_t record = negative ? needed - r.index : r.index;
+            const auto [it, inserted] = places.try_emplace(record, static_cast<int64_t>(arguments.size() - first));
+            if (inserted) arguments.push_back(record);
+            rewritten.append(text.substr(done, r.begin - done));
+            rewritten.append("rec[").append(std::to_string(it->second)).push_back(']');
+            done = r.end;
+        }
+        rewritten.append(text.substr(done));
+        const int64_t count = static_cast<int64_t>(arguments.size() - first);
+        const auto [it, inserted] = source_ids.try_emplace(rewritten, static_cast<int64_t>(source_ids.size()));
+        if (inserted) sources.append(nb::make_tuple(nb::str(rewritten.data(), rewritten.size()), count));
+        if (static_cast<int64_t>(n) <= limit) {
+            const int held = PyDict_Contains(cache.ptr(), expression);
+            if (held < 0) throw nb::python_error();
+            if (!held) {
+                if (PyDict_GET_SIZE(cache.ptr()) >= limit) PyDict_Clear(cache.ptr());
+                nb::object places_of = nb::steal(PyTuple_New(static_cast<Py_ssize_t>(count)));
+                if (!places_of.is_valid()) throw nb::python_error();
+                for (int64_t j = 0; j < count; ++j) {
+                    PyObject* argument = PyLong_FromLongLong(arguments[first + static_cast<size_t>(j)]);
+                    if (!argument) throw nb::python_error();
+                    PyTuple_SET_ITEM(places_of.ptr(), j, argument);
+                }
+                nb::tuple entry = nb::make_tuple(nb::str(rewritten.data(), rewritten.size()), places_of, needed,
+                                                 negative ? 1 : 0);
+                if (PyDict_SetItem(cache.ptr(), expression, entry.ptr()) < 0) throw nb::python_error();
+            }
+        }
+        source_of.push_back(it->second);
+        needs.push_back(needed);
+        shifts.push_back(negative ? 1 : 0);
+        counts.push_back(count);
+    }
+    return nb::make_tuple(sources, numpy_array<int64_t>(std::move(source_of)),
+                          numpy_array<int64_t>(std::move(needs)), numpy_array<int64_t>(std::move(shifts)),
+                          numpy_array<int64_t>(std::move(counts)), numpy_array<int64_t>(std::move(arguments)));
 }
 
 // Changes to the params dicts of detector blocks that store_detector_exprs_watched read.  A dict
@@ -426,6 +554,8 @@ void bind_store_checks(nb::module_& m) {
     m.def("store_params_same", &store_params_same, "blocks"_a, "count"_a, "snapshot"_a,
           "Whether the params of the first count blocks of a store equal a store_params_snapshot of them.");
     m.def("relative_records_needed", &relative_records_needed);
+    m.def("plain_records_needed", &plain_records_needed);
+    m.def("plain_record_templates", &plain_record_templates);
     m.def("store_record_check", [](ConstInt64Vector ends, ConstInt64Vector ids, nb::list params, nb::dict needs) {
         return read_detector_exprs(ends, ids, params, needs.ptr());
     }, "ends"_a.noconvert(), "block_gid"_a.noconvert(), "params"_a, "needs"_a);

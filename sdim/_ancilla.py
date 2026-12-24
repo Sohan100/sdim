@@ -25,9 +25,9 @@ def _named_qudits(op, q: int) -> tuple:
     params = op.params
     if not params:
         return ()
-    if op.name in ("CCZ", "OUTPUT_QUBITS"):
+    if op.name in ("CCZ", "OUTPUT_QUBITS", "I_ERROR", "II_ERROR"):
         return tuple(params["qudits"])
-    if op.name in ("TPP", "TPP_INV", "SPP", "SPP_INV"):
+    if op.name in ("TPP", "TPP_INV", "SPP", "SPP_INV", "LOGICAL_OBSERVABLE_PART") and "pauli" in params:
         from .gatedata import parse_pauli_product
         return tuple(qudit for qudit, _, _ in parse_pauli_product(params["pauli"], q)[0])
     return ()

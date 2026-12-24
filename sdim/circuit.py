@@ -1,4 +1,5 @@
-from .gatedata import (GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
+from . import gatedata
+from .gatedata import (IDENTITY_ERROR_IDS, IDENTITY_ERRORS, OBSERVABLE_PART, SWEEP, GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
                        _dataclass_eq, _dataclass_repr, parse_pauli_product)
 from . import _ancilla
@@ -32,15 +33,41 @@ _GATE_PARAMS = {
     "FEEDBACK": {"rec", "pauli"},
     "OUTPUT_QUBITS": {"name", "qudits"},
     "DECISION": {"index", "rec"},
+    "I_ERROR": {"qudits", "args"},
+    "II_ERROR": {"qudits", "args"},
+    "SWEEP": {"index", "pauli"},
 }
 # The gates that only sdim.magic runs (see sdim.gatedata): their checks read the dimension or
 # their parameters, so add_gate never remembers their calls (see _remember_call).
 _MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
 # OUTPUT_QUBITS and DECISION: annotations with parameters that every simulator skips.
-_SKIPPED_ANNOTATIONS = frozenset(("OUTPUT_QUBITS", "DECISION"))
+_SKIPPED_ANNOTATIONS = frozenset(("OUTPUT_QUBITS", "DECISION", *IDENTITY_ERRORS))
 # A measurement record as a control: rec[k], with k >= 0 the record k and k < 0 counting back
 # from the records before the gate, as in a DETECTOR expression.
 _RECORD = re.compile(r"\s*rec\s*\[\s*([+-]?\s*[0-9]+)\s*\]\s*")
+
+
+def _identity_error(name: str, qudits, args, n: int) -> dict:
+    """
+    The parameters of an I_ERROR or II_ERROR on n qudits, with the checks of Stim: qudits of the circuit,
+    pairs of two different ones for II_ERROR, and any number of probabilities that add up to 1 at most.
+
+    Raises:
+        ValueError: For anything else.
+    """
+    try:
+        numbers = tuple(map(float, args))
+        qudits = tuple(map(operator.index, qudits))
+    except TypeError:
+        raise ValueError(f"{name} takes qudit indices and probabilities, not {qudits!r} and {args!r}.") from None
+    if any(not -n <= q < n for q in qudits):
+        raise ValueError(f"{name} qudits must be qudits of the circuit's {n} qudits, not {qudits}.")
+    qudits = tuple(q + n if q < 0 else q for q in qudits)
+    if name == "II_ERROR" and (len(qudits) % 2 or any(a == b for a, b in zip(qudits[::2], qudits[1::2]))):
+        raise ValueError(f"II_ERROR acts on pairs of two different qudits, not {qudits}.")
+    if any(not 0 <= p <= 1 for p in numbers) or sum(numbers) > 1 + 1e-7:
+        raise ValueError(f"{name} takes probabilities that add up to 1 at most, not {numbers}.")
+    return {"qudits": qudits, "args": numbers}
 
 
 def _record_index(text: str):
@@ -66,6 +93,8 @@ def _magic_instruction_text(gate_id, qudit, target, params):
         return f"{gate_id} {params['name']} " + " ".join(str(q) for q in params["qudits"])
     if gate_id == 35 and type(params) is dict and "rec" in params:
         return f"{gate_id} {params['index']} rec[{params['rec']}]"
+    if gate_id in IDENTITY_ERROR_IDS and type(params) is dict and "qudits" in params:
+        return f"{gate_id} " + " ".join(str(q) for q in params["qudits"])
     return None
 
 _index = operator.index
@@ -284,12 +313,14 @@ def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name
     Records in _KNOWN_CALLS what _check_gate made of a call that passed it, `before` being its
     parameters as given and kwargs as _check_gate left them.  Only for a call where _check_gate
     added the gate's defaults and changed nothing else, on a GateData, and not for T, T_INV and
-    MUL, whose checks read the dimension; for N1 and N2 only with parameter values of the types
+    MUL, whose checks read the dimension, nor with a tag, whose value is checked; for N1 and N2 only with parameter values of the types
     in _KNOWN_VALUE_TYPES (not a prob_dist, whose checks read the dimension), or with a dict given
     as pauli_probs alone (see _known_call).
     """
     if (type(gate_data) is not GateData or primary_name in _MAGIC_GATES or primary_name in _SKIPPED_ANNOTATIONS
-            or primary_name == "MUL"):
+            or primary_name in ("MUL", OBSERVABLE_PART, SWEEP)
+            or primary_name == "LOGICAL_OBSERVABLE" and ("index" in kwargs or "pauli" in kwargs)
+            or "tag" in kwargs):
         return
     gate = gate_data.gateMap.get(primary_name)
     if gate is None or gate.gate_id != gate_id:
@@ -401,7 +432,7 @@ def _own_operations(circuit) -> list:
     n = circuit.num_qudits
     out = []
     for op in circuit.operations:
-        if op.name not in ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK"):
+        if op.name not in ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", OBSERVABLE_PART):
             q, t = _own_index(op.qudit_index, n), _own_index(op.target_index, n)
             if q != op.qudit_index or t != op.target_index:
                 op = CircuitInstruction(op.gate_data, op.gate_name, q, t, params=op.params)
@@ -2615,7 +2646,7 @@ class Circuit:
         gate_name_upper, primary_name = self._check_gate(gate_name, has_control, has_target, kwargs)
         if primary_name == "CCZ" and has_control:
             # CCZ a b c: the qudits in groups of three, one gate per group (see _add_ccz).
-            self._add_ccz(gate_name, control)
+            self._add_ccz(gate_name, control, **kwargs)
             return
 
         if not has_control:
@@ -2695,9 +2726,27 @@ class Circuit:
             ValueError: As add_gate, for the arity of the gate, T or T_INV at a dimension that is
                 not an odd prime, and unknown or invalid parameters.
         """
+        if gatedata._TAGS and "tag" in kwargs:
+            tag = kwargs.pop("tag")
+            if type(tag) is not str:
+                raise ValueError(f"{gate_name} tag must be text, not {tag!r}.")
+            names = self._check_gate(gate_name, has_control, has_target, kwargs)
+            if tag:
+                kwargs["tag"] = tag
+            return names
         gate_name_upper = gate_name.upper()
         primary_name = self.gate_data.aliasMap.get(gate_name_upper, gate_name_upper)
         gate = self.gate_data.gateMap.get(primary_name)
+        if primary_name == OBSERVABLE_PART or primary_name == "LOGICAL_OBSERVABLE":
+            if gatedata._OBSERVABLE_PARTS and not (has_control or has_target) and (
+                    primary_name == OBSERVABLE_PART or "index" in kwargs or "pauli" in kwargs):
+                from ._observables import part_params
+                params = part_params(self, kwargs)
+                kwargs.clear()
+                kwargs.update(params)
+                return OBSERVABLE_PART, OBSERVABLE_PART
+            if primary_name == OBSERVABLE_PART:
+                raise ValueError(f"Gate {gate_name_upper} not found")
 
         # A missing qudit used to be stored as None, which the frame sampler read as the last
         # qudit and the tableau could not apply.  A target given to a one-qudit gate was silently
@@ -2717,6 +2766,14 @@ class Circuit:
             _check_t_dimension(self.dimension, primary_name)
             if gate and gate.arg_count != 1 and primary_name in _GATE_PARAMS:
                 self._check_magic_gate(primary_name, has_control, has_target, kwargs)
+        elif primary_name in IDENTITY_ERRORS:
+            if not gatedata._IDENTITY_ERRORS:
+                raise ValueError(f"Gate {gate_name_upper} not found")
+            self._check_identity_error(primary_name, has_control, has_target, kwargs)
+        elif primary_name == SWEEP:
+            if not gatedata._SWEEP_VALUES:
+                raise ValueError(f"Gate {gate_name_upper} not found")
+            self._check_sweep(has_control, has_target, kwargs)
         elif primary_name in _SKIPPED_ANNOTATIONS:
             self._check_annotation(primary_name, has_control, has_target, kwargs)
 
@@ -2848,6 +2905,28 @@ class Circuit:
                              f"add_gate('{primary_name}', 'X0*Y1*Z2') or add_gate('{primary_name}', pauli='X0*Y1*Z2').")
         kwargs["pauli"] = parse_pauli_product(kwargs["pauli"], self.dimension, self.num_qudits).text
 
+    def _check_sweep(self, has_control: bool, has_target: bool, kwargs: dict) -> None:
+        """The checks of SWEEP: "index" counts the sweep values from 0, and "pauli" is one of FEEDBACK's."""
+        from ._sweep import MAX_SWEEP
+        if not has_control or has_target or set(kwargs) != _GATE_PARAMS[SWEEP]:
+            raise ValueError("SWEEP takes the index of its sweep value and its Pauli: "
+                             "add_gate('SWEEP', qudit, index=0, pauli='X').")
+        index, pauli = kwargs["index"], kwargs["pauli"]
+        if _is_bool(index) or not hasattr(index, "__index__") or not 0 <= _index(index) < MAX_SWEEP:
+            raise ValueError(f"SWEEP index must be an integer in 0 .. {MAX_SWEEP - 1}, not {index!r}.")
+        if pauli not in FEEDBACK_PAULI_NAMES.values():
+            raise ValueError(f"SWEEP pauli must be one of {list(FEEDBACK_PAULI_NAMES.values())}, not {pauli!r}.")
+        kwargs["index"] = _index(index)
+
+    def _check_identity_error(self, name: str, has_control: bool, has_target: bool, kwargs: dict) -> None:
+        """The checks of I_ERROR and II_ERROR (see _identity_error), which store the parameters in place."""
+        if has_control or has_target or "qudits" not in kwargs or set(kwargs) - _GATE_PARAMS[name]:
+            raise ValueError(f"{name} takes its qudits and numbers as parameters: "
+                             f"add_gate('{name}', qudits=[0, 1], args=[0.1]).")
+        params = _identity_error(name, kwargs["qudits"], kwargs.get("args") or (), self.num_qudits)
+        kwargs.clear()
+        kwargs.update(params)
+
     def _check_annotation(self, primary_name: str, has_control: bool, has_target: bool, kwargs: dict) -> None:
         """
         The checks of OUTPUT_QUBITS (params "name", a word, and "qudits", distinct qudits of the
@@ -2896,12 +2975,12 @@ class Circuit:
             raise ValueError(f"DECISION rec must be a record index or rec[k], not {record!r}.")
         kwargs["rec"] = _index(record)
 
-    def _add_ccz(self, gate_name: str, qudits: list) -> None:
+    def _add_ccz(self, gate_name: str, qudits: list, **tag) -> None:
         """Adds CCZ on each group of three of the qudits, in order, as add_gate('CCZ', qudits=group)."""
         if len(qudits) % 3:
             raise ValueError(f"CCZ acts on three qudits, and {len(qudits)} qudits do not split into groups of three.")
         for i in range(0, len(qudits), 3):
-            self.add_gate(gate_name, qudits=tuple(qudits[i:i + 3]))
+            self.add_gate(gate_name, qudits=tuple(qudits[i:i + 3]), **tag)
 
     def _takes_text(self, gate_name) -> bool:
         """
@@ -2965,6 +3044,7 @@ class Circuit:
                              "A measurement record controls CNOT, CNOT_INV, CZ, CZ_INV and CY only "
                              "(add_gate('CNOT', 'rec[-1]', 3)), and text names the Pauli product of TPP and SPP.")
         pauli_gate = primary if primary in FEEDBACK_PAULIS else name_upper
+        tag = {"tag": kwargs.pop("tag")} if gatedata._TAGS and "tag" in kwargs else {}
         if kwargs:
             raise ValueError(f"{pauli_gate} with a measurement record takes no parameters, not {sorted(kwargs)}.")
         if control_records is not None and target_records is not None:
@@ -2992,7 +3072,7 @@ class Circuit:
             end = start + 1
             while end < len(records) and records[end] == records[start]:
                 end += 1
-            self.add_gate("FEEDBACK", qudits[start:end], rec=records[start], pauli=pauli)
+            self.add_gate("FEEDBACK", qudits[start:end], rec=records[start], pauli=pauli, **tag)
             start = end
 
     @contextmanager

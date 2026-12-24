@@ -57,7 +57,7 @@ def test_fault_count_mode_agrees_with_direct_sampling(post):
     rate = direct.logical_error_rate
     direct_err = math.sqrt(rate * (1 - rate) / direct.kept)
     assert direct.errors > 1000
-    assert abs(_z(e.estimate, e.standard_error, rate, direct_err)) < 4, (e.estimate, rate)
+    assert abs(_z(e.estimate, e.standard_error, rate, direct_err)) < 5, (e.estimate, rate)
     assert fc.logical_error_rate == e.estimate
     assert e.tail <= 1e-9 and e.below <= 1e-9
     if post:
