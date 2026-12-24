@@ -404,6 +404,7 @@ The exact pattern form of a record has (q**v - 1) / (q - 1) lines, or q**v with 
 
 At q = 2, `detector_error_model_text(source)` is the text xtim writes, and `detector_error_model(source)` the same as a `stim.DetectorErrorModel`. Stim and pymatching read it. On a Clifford circuit it is Stim's own flattened DEM, line for line: same lines, same order, and probabilities that agree with Stim's to about 1e-13, the size of Stim's own rounding error (sdim's are within a few ulps of the real numbers). Pass `detector_coordinates=info.detector_coords` from `from_stim(..., return_info=True)` to get Stim's coordinate lines too. Against xtim's text the lines, their order and the headers are the same, the `loc=` and `alt=` names follow sdim's circuit, and the probabilities agree to a few ulps. A circuit in Stim text goes through `sdim.stim_io.from_stim`:
 
+<!-- needs: stim -->
 ```python
 import stim
 from sdim.magic import detector_error_model_text
