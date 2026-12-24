@@ -210,7 +210,7 @@ def _share_shots(draw, count: int, size: int, columns: int, events: float) -> No
 
 @lru_cache(maxsize=64)
 def _facts(q: int, dtype) -> tuple:
-    from .dem import _sample_dtype
+    from ._sampling import _sample_dtype
     dtype = _sample_dtype(dtype, q)
     return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 

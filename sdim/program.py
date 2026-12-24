@@ -4019,6 +4019,22 @@ class _FlatShotRecords:
         return groups
 
 
+class _LazyWeyl:
+    """The tableau after a shot of Program._parted_shot, made from its records when it is first read."""
+
+    __slots__ = ("num_qudits", "dimension", "records")
+
+    def __init__(self, num_qudits: int, dimension: int, records):
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+        self.records = records
+
+    def materialize(self) -> WeylTableau:
+        tableau = WeylTableau(self.num_qudits, self.dimension)
+        tableau.z_block, tableau.x_block, tableau.phase_vector = self.records.weyl_blocks()
+        return tableau
+
+
 class _FrameShots:
     """The records of the frame shots after the reference shot, piece by piece, for the array samplers."""
 
@@ -5830,7 +5846,7 @@ class Program:
         # built) and checks the detector record references up front, before simulating anything.
         if (type(options) is _SIMULATION_OPTIONS and type(options.shots) is int and options.shots == 1
                 and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement)):
-            records = self._flat_shot()
+            records = self._flat_shot() or self._parted_shot()
             if records is not None:
                 groups = [[] for _ in range(self.__dict__["initial_tableau"].num_qudits)]
                 flat = records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, True)
@@ -6352,6 +6368,34 @@ class Program:
         state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)
         return records
 
+    def _parted_shot(self):
+        """
+        _flat_shot at composite q, by the prime powers of q (sdim._circuit_core.composite_records), while _FIXED_REFERENCE is
+        set. The shot takes one draw of 64 bits from `random` as the key of its noise and its outcomes, and none from NumPy.
+        None for a circuit or a program that the tableau has to run. After the checks of the circuit, that can be after the draw.
+        """
+        initial, circuits = self.__dict__.get("initial_tableau"), self.circuits
+        if (not _FIXED_REFERENCE or type(initial) not in (PendingWeyl, WeylTableau) or type(self) is not Program or not self._tableau_noise_enabled
+                or Program.measurement_results is not _PROGRAM_RESULTS or Program.stabilizer_tableau is not _PROGRAM_TABLEAU
+                or type(circuits) is not list or len(circuits) != 1 or type(circuits[0]) is not Circuit
+                or (circuits[0].num_qudits, circuits[0].dimension) != (initial.num_qudits, initial.dimension)
+                or _backend._native() is None
+                or type(initial) is WeylTableau and not _sdim_module("_frame_forward")._is_default(initial)):
+            return None
+        _check_simulation(circuits)
+        core = _sdim_module("_circuit_core")
+        held = core.held_of(circuits[0])
+        if held is None:
+            return None
+        records = core.composite_records(held.core, random.getrandbits(64), held.objects)
+        if records is None:
+            return None
+        state = self.__dict__
+        state["_pending_reference"] = state["_stabilizer_tableau"] = state["_measurement_results"] = None
+        state["_lazy_tableau"] = _LazyWeyl(initial.num_qudits, initial.dimension, records)
+        state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)
+        return records
+
     def _lazy_array_shot(self):
         """
         simulate's checks, then the outcomes mod q of
@@ -6368,7 +6412,7 @@ class Program:
         first, and the caller runs _simulate_tableau, which does the same steps again and
         compiles as before.
         """
-        records = self._flat_shot()
+        records = self._flat_shot() or self._parted_shot()
         if records is not None:
             return records.row()
         _check_simulation(self.circuits)
