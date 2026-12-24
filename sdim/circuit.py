@@ -390,6 +390,11 @@ class CircuitInstruction:
     __eq__ = _dataclass_eq("CircuitInstruction", ("gate_data", "gate_name", "qudit_index", "target_index",
                                                   "gate_id", "name", "params"))
 
+    @property
+    def tag(self) -> str:
+        """The tag of the instruction, as in Stim's `X[tag] 0`, "" without one. It is params["tag"]."""
+        return (self.params or {}).get("tag", "")
+
     def __post_init__(self):
         self.gate_id = self.gate_data.get_gate_id(self.gate_name)
         if self.gate_id is None:
@@ -2443,6 +2448,13 @@ class Circuit:
     dimension: int = 2
     operations: list = None
     gate_data: GateData = None
+
+    @property
+    def num_sweep_bits(self) -> int:
+        """The sweep values a shot of the circuit takes: one more than the largest index of a SWEEP gate."""
+        from ._sweep import num_sweep_values
+
+        return num_sweep_values(self)
 
     # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
     def __init__(self, num_qudits: int, dimension: int = 2, operations: list = None, gate_data: GateData = None) -> None:
