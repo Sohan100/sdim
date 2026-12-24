@@ -49,6 +49,7 @@ constexpr int64_t kInf = int64_t(1) << 50;       // `_certify._INF`
 constexpr int64_t kFar = int64_t(1) << 40;       // no sum of a shot's lengths below it overflows
 constexpr int64_t kFarthest = int64_t(1) << 30;  // the longest distance of a list
 constexpr int64_t kMaxEvents = 8192;             // the most events of a shot that is tried
+constexpr std::size_t kMostKept = std::size_t(1) << 23;  // the entries of longer lists that a solve starts with
 constexpr int32_t kLevels = 3;                   // a longer list has up to 48 * 4^level nodes
 constexpr std::size_t kLongest = std::size_t(1) << 22;    // the most entries of the longer lists
 constexpr uint64_t kPackMul = 0x0102040810204080ULL;
@@ -279,6 +280,12 @@ class Matcher {
     Matcher(const Matcher&) = delete;
     Matcher& operator=(const Matcher&) = delete;
 
+    // Lets the longer lists grow until they have every node. A short graph has few of them, and for a
+    // shot that this refuses there may be no whole graph to go to.
+    void allow_all_nodes() {
+        while ((int64_t(48) << (2 * most_levels_)) < T.n) ++most_levels_;
+    }
+
     // The prediction of the events ev[0 .. k), or false when it is left to PyMatching. `weight`
     // is then twice the minimum weight.
     bool solve(int32_t k, const int32_t* ev, uint64_t& mask, int64_t& weight) {
@@ -316,6 +323,12 @@ class Matcher {
     // that tight edges join, each with its own prediction. 0, or why it fails.
     // No dual grows above the even cap[i], as if a boundary were there.
     int64_t solve_parts(int32_t k, const int32_t* ev, const int64_t* cap) {
+        // The lists of earlier solves only save time.
+        if (longer_->near.size() > kMostKept) {
+            longer_->near.clear();
+            longer_->labels.clear();
+            longer_->lists.clear();
+        }
         if (static_cast<std::size_t>(k) > vertices_.size()) grow_to(k);
         k_ = k;
         ev_ = ev;
@@ -356,7 +369,7 @@ class Matcher {
         if (T.nodes[x].reach <= upto) {
             if (longer_->lists.empty()) longer_->lists.resize(static_cast<std::size_t>(T.n));
             while (longer_->lists[x].level == 0 || longer_->lists[x].reach <= upto) {
-                if (longer_->lists[x].level >= kLevels) return false;
+                if (longer_->lists[x].level >= most_levels_) return false;
                 make_longer(x, longer_->lists[x].level + 1);
             }
             at = longer_->near.data() + longer_->lists[x].begin;
@@ -367,6 +380,7 @@ class Matcher {
     }
 
   private:
+    int32_t most_levels_ = kLevels;
     static constexpr int32_t kNone = -1;
     static constexpr int32_t kBoundary = -2;
     static constexpr int8_t kFree = 0, kOuter = 1, kInner = 2, kInside = 3;
@@ -548,7 +562,7 @@ class Matcher {
     // Goes on with the next longer list of event i, from the distance that it has read.
     bool lengthen(int32_t i) {
         Vertex& v = vertices_[i];
-        if (v.level >= kLevels) return false;
+        if (v.level >= most_levels_) return false;
         const int32_t x = ev_[i];
         if (longer_->lists.empty()) longer_->lists.resize(static_cast<std::size_t>(T.n));
         if (longer_->lists[x].level <= v.level) {
@@ -1329,6 +1343,7 @@ class MatchSlider {
     MatchSlider(const MatchFold& fold, const std::vector<MatchLevel>& levels) : F(fold), levels_(levels) {
         for (const MatchLevel& level : levels) {
             matchers_.push_back(std::make_unique<Matcher>(*level.tables));
+            matchers_.back()->allow_all_nodes();
             slots_.emplace_back(static_cast<std::size_t>(level.tables->n), -1);
         }
     }
@@ -1551,7 +1566,7 @@ class MatchSlider {
                 const MatchLevel& level = levels_[at];
                 offset = middle(level, first, last);
                 if (first < low(level, offset) || last >= high(level, offset)) continue;
-                if (!solve(at, offset)) continue;
+                if (!solve(at, offset)) return kOther;  // a longer graph would not help
                 bool inside = true;
                 for (const Part& part : parts_) inside = inside && part.low && part.high;
                 if (inside) break;
