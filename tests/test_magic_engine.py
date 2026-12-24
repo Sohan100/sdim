@@ -1207,6 +1207,28 @@ def test_a_pace_that_falls_slower_once_is_looked_at_again(monkeypatch):
     assert all(map(np.array_equal, got, want))
 
 
+@native_only
+def test_one_thread_draws_the_blocks_of_a_call_together():
+    """The extension sees a signal itself, so a call of up to 64 whole blocks is one call of it."""
+    circuit = _open_layers(3, 3, 0.02)
+    sampler, calls = engine.StateSampler(circuit, seed=8), []
+    real = sampler._engine
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def rows(self, states, first, last, *args):
+            calls.append((first, last))
+            return real.rows(states, first, last, *args)
+
+    sampler._engine = Counted()
+    rows = [np.hstack(sampler.sample(n, threads=1)) for n in (1024, 1024, 64 * 256, 300, 212)]
+    assert calls == [(0, 1024), (0, 1024), (0, 64 * 256), (0, 44), (0, 256), (44, 256)]
+    want = np.hstack(engine.StateSampler(circuit, seed=8).sample(18944, threads=2))
+    np.testing.assert_array_equal(np.vstack(rows), want)
+
+
 @pytest.mark.parametrize("team", [1, 2, 4])
 def test_rows_do_not_depend_on_the_team(team, monkeypatch):
     circuit = _open_layers(3, 3, 0.02)

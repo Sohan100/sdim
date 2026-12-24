@@ -1271,6 +1271,9 @@ class StateSampler:
             if threads == 1 or pace.shot * (end - done) <= _TEAM_MOST:
                 pace.add(end - done, draw(done, end, threads), threads)
                 return
+        if threads == 1 and end <= 64 * _SHOTS and not isinstance(engine, Engine):
+            pace.add(end, draw(0, end), 1)      # which sees a signal itself
+            return
         spent = []
         size = max(1, min(64, -(-(high - low) // (4 * threads)))) * _SHOTS
         cuts = [done, *range((done // size + 1) * size, end, size), end]
@@ -1300,14 +1303,17 @@ class StateSampler:
 
     def _fill(self, detectors, observables, threads: int | None) -> tuple:
         """The two arrays with the next rows of the stream, in the dtype of the sampler. The caller holds the lock."""
-        from . import dem
-
         shots = len(detectors)
         first, last = self._next, self._next + shots
         low, high = first // _SHOTS, -(-last // _SHOTS)
         if shots:
             if threads is None:
-                threads = dem._thread_count() if high - low > 1 else 1
+                # About the time without shared states. `_Pace.team` gives no threads for less than `_TEAM_LEAST`.
+                threads = 1
+                if high - low > 1 and self._cost * shots >= _TEAM_LEAST:
+                    from . import dem
+
+                    threads = dem._thread_count()
             threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit,
                                          self._clean)
             block = None
@@ -1329,7 +1335,8 @@ class StateSampler:
             if high > low:
                 self._draw_whole(low, high, threads, keep, tight, detectors[low * _SHOTS - first:],
                                  observables[low * _SHOTS - first:])
-        detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
+        if detectors.dtype != self.dtype:
+            detectors, observables = detectors.astype(self.dtype), observables.astype(self.dtype)
         if shots and tight and hasattr(self._engine, "trim"):
             self._engine.trim(1 << 23)
         if shots:
