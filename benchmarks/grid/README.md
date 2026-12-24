@@ -93,7 +93,8 @@ A cell is called slower only after it is timed again, base and new in turns (ABB
 for each, six pairs, and only if the new side is more than 3 percent above the base in both halves.
 Comparing two grid runs is not enough for this. In one comparison of 251 cells the files put 43 on
 the list and 6 stayed. With one shot a call, the same code timed against itself can be 15 percent
-apart in one half, so look again at a cell that just passes the limit.
+apart in one half, so look again at a cell that just passes the limit. `--new-env NAME=VALUE` sets a variable for the
+new side only, to hold a sampler switch against the base's default.
 
 ## The speed check
 

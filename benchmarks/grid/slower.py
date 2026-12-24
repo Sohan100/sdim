@@ -75,7 +75,7 @@ def judge(turns: str, values: list) -> dict:
     return {"slower": min(halves) > 1 + MARGIN, "halves": halves, "ratio": b / a, "base": a, "new": b}
 
 
-def time_once(key, what: str, tool: str, repo: str, python: str) -> float | None:
+def time_once(key, what: str, tool: str, repo: str, python: str, extra: dict | None = None) -> float | None:
     """One process of one side: the median of the cell's samples, or of its peaks."""
     circuit, step, batch, output, mode, threads = key
     with tempfile.TemporaryDirectory() as tmp:
@@ -86,7 +86,7 @@ def time_once(key, what: str, tool: str, repo: str, python: str) -> float | None
             args += ["--batches", str(batch)]
         if output is not None:
             args += ["--outputs", output]
-        env = dict(os.environ, **{f"GRID_PYTHON_{tool.split('_')[0].upper()}": python})
+        env = dict(os.environ, **{f"GRID_PYTHON_{tool.split('_')[0].upper()}": python}, **(extra or {}))
         subprocess.run(args, env=env, cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if not os.path.exists(out):
             return None
@@ -97,7 +97,10 @@ def time_once(key, what: str, tool: str, repo: str, python: str) -> float | None
 
 
 def repeat(cells: list, sides: dict, tool: str = "sdim", run=time_once) -> list:
-    """(key, what, judgement) for every cell, timed in turns. `sides` is {"A"|"B": (repo, python)}."""
+    """
+    (key, what, judgement) for every cell, timed in turns. `sides` is {"A"|"B": (repo, python)},
+    with a third entry for variables that only that side runs with.
+    """
     return [(key, what, judge(TURNS, [run(key, what, tool, *sides[t]) for t in TURNS])) for _, key, what in cells]
 
 
@@ -155,12 +158,15 @@ def main(argv=None) -> int:
     ap.add_argument("--new-repo")
     ap.add_argument("--base-python", default=sys.executable)
     ap.add_argument("--new-python", default=sys.executable)
+    ap.add_argument("--new-env", action="append", default=[], metavar="NAME=VALUE",
+                    help="a variable that only the new side runs with, such as a sampler switch")
     args = ap.parse_args(argv)
     cells, compared = candidates(load(args.base), load(args.new), args.tool)
     judged = None
     if args.base_repo and args.new_repo:
         sides = {"A": (str(Path(args.base_repo).resolve()), args.base_python),
-                 "B": (str(Path(args.new_repo).resolve()), args.new_python)}
+                 "B": (str(Path(args.new_repo).resolve()), args.new_python,
+                       dict(item.split("=", 1) for item in args.new_env))}
         judged = repeat(cells, sides, args.tool)
     sys.stdout.write(report(cells, compared, judged, args.tool))
     return 0
