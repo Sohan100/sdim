@@ -702,9 +702,12 @@ def test_shots_without_a_seed_do_not_load_numpy_random(monkeypatch, switches, me
         f"rows = [shot({method!r}, shots) for shots in (1, 64, 64)]",
         "print('numpy.random' in sys.modules)",
         "print(rows[1] != rows[2])",
+        "from sdim import _backend",
+        "print(_backend._native() is None)",
     ]))
-    # sdim.dem loads numpy.random itself, for the draws of a DetectorErrorModel.
-    assert lines == [str(method == "dem"), "True"]
+    # sdim.dem loads numpy.random itself, for the draws of a DetectorErrorModel, and without the extension the
+    # frame sampler draws with it too.
+    assert lines[:2] == [str(method == "dem" or lines[2] == "True"), "True"]
 
 
 @pytest.mark.parametrize("switches", _SWITCHES)
