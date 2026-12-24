@@ -1148,6 +1148,7 @@ void keep(std::vector<Resolved>& list, PyObject* gate_name, bool has_control, bo
     r.defaults = Py_NewRef(defaults);
     r.last_given = nullptr;
     ++resolved_generation;
+    list.push_back(r);      // it has the room
 }
 
 // The pristine copy that gate_data is, or nullptr.
