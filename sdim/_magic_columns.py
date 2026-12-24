@@ -219,7 +219,7 @@ def warn_dropped(dropped: list, stacklevel: int) -> None:
 
 
 def warn_unheld(unheld: list, stacklevel: int) -> None:
-    """One `DemWarning` for the declarations with a product that is not the product of their columns."""
+    """One `DemWarning` for the declarations with a product that may not be the product of their columns."""
     if unheld:
         warnings.warn("each column of the detector error model is right by itself, but the products of these "
-                      "declarations are not all products of their columns. " + ". ".join(unheld), DemWarning, stacklevel=stacklevel)
+                      "declarations may not be the products of their columns. " + ". ".join(unheld), DemWarning, stacklevel=stacklevel)

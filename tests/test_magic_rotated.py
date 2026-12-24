@@ -699,3 +699,60 @@ def test_live_columns_of_rotated_declarations_are_xtims():
             continue
         seen[kind] += 1
     assert seen["phase"] > 150 and seen["dropped"] > 40 and seen["refused"] > 5, seen
+
+
+def _in_a_row(q, n, layers, declared):
+    c = Circuit(n, q)
+    for name in ("H", "T"):
+        for i in range(n):
+            c.add_gate(name, i)
+    for layer in range(layers):
+        for i in range(layer % 2, n - 1, 2):
+            c.add_gate("N2", i, i + 1, prob=0.001)
+    for i in range(n):
+        c.add_gate("T_INV", i)
+    c.add_gate("T", 0)
+    for i in range(declared):
+        c.add_gate("PAULI_EXPECTATION", index=i, pauli=f"X0*X{i + 1}")
+    return c
+
+
+@pytest.mark.parametrize("q, n, declared", ((2, 4, 3), (3, 4, 3), (5, 3, 2)))
+def test_equal_faults_are_solved_once(q, n, declared, monkeypatch):
+    """The products are compared once per set of axis totals. Every fault still has the law that it gets alone."""
+    import sdim._magic_rotated as rotated
+
+    solved, solve = [], rotated._one_fault
+    monkeypatch.setattr(rotated, "_one_fault", lambda *a: solved.append(0) or solve(*a))
+    few = expectation_columns(_in_a_row(q, n, 2, declared))
+    first = len(solved)
+    assert first <= (n - 1) * q ** 2 * max(1, declared)
+    many = expectation_columns(_in_a_row(q, n, 20, declared))
+    assert len(solved) == 2 * first and not few.unheld and not many.unheld
+    em = expectation_model(_in_a_row(q, n, 2, 0), [f"X0*X{i + 1}" for i in range(declared)])
+    model, records = few.model, few.records
+    rng = np.random.default_rng(q)
+    for m in range(model.num_mechanisms):
+        laws = list(_alternative_laws(model, m, model.rows(m)))
+        for k in rng.permutation(len(laws))[:40].tolist():
+            alternative, law = laws[k]
+            law = records.extend(m, alternative, law) if m in records.mechanisms else law
+            for i in range(declared):
+                value = em.value(i, [(m, list(alternative.coefficients))])
+                if any(row.get(i) for row in law.basis):
+                    assert value.zero
+                else:
+                    assert not value.zero and (value.omega - em.value(i).omega - law.offset.get(i, 0)) % q == 0
+
+
+def test_a_check_that_would_take_too_long_stops(monkeypatch):
+    """Beyond the budget of work each column stays right alone, and the warning says what was not compared."""
+    import sdim._magic_rotated as rotated
+
+    c = _in_a_row(3, 5, 4, 4)
+    assert not expectation_columns(c).unheld
+    for work, start in ((45_000, "The noise has too many different faults"), (20_000, "Only products of two and three declarations")):
+        monkeypatch.setattr(rotated, "MAX_WORK", work)
+        assert any(text.startswith(start) for text in expectation_columns(c).unheld), work
+    with pytest.warns(magic.DemWarning, match="may not be the products of their columns"):
+        magic.pattern_lines(c)

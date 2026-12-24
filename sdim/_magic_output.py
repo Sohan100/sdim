@@ -856,7 +856,9 @@ def _sqrt_mod(a: int, d: int) -> int:
 
 
 def _product_mod(a: np.ndarray, b: np.ndarray, d: int) -> np.ndarray:
-    """a @ b mod d for int64 matrices of residues mod d. Each product is reduced, since three of them can pass 2**63."""
+    """a @ b mod d for int64 matrices of residues mod d. Each product is reduced when their sum could pass 2**63."""
+    if b.shape[0] * (d - 1) ** 2 < 1 << 62:
+        return a @ b % d
     out = np.zeros((a.shape[0], b.shape[1]), dtype=np.int64)
     for k in range(b.shape[0]):
         out = (out + a[:, k:k + 1] * b[k:k + 1] % d) % d

@@ -662,9 +662,7 @@ def _born_decisions(an, n_real: int, coin: list, forms: list, noise: bool) -> li
                 span = _row_reduce([*fixed, *(kappa[g] for g in axes)], d)
             else:
                 image: dict = {}
-                for (a, b), y in form.items():
-                    # The form counts a pair of columns once, so its matrix has half of y there.
-                    y = y if a == b else y * ((d + 1) // 2) % d
+                for (a, b), y in form.items():      # the entries of the symmetric matrix A_c with a before b
                     image.setdefault(a, {})[b] = y
                     image.setdefault(b, {})[a] = y
                 span = _row_reduce(image.values(), d)

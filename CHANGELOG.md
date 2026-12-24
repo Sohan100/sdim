@@ -1030,7 +1030,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   of each fault, and a fault that makes its expectation 0 is a Clifford record. After each fault every
   product of commuting declarations has the value that their columns add up to. So two declarations share the coin of
   a record when the fault keeps their product, and three can share two coins. When no columns can hold a product,
-  each column stays right by itself, and a `DemWarning` names the declarations and says how to get the product. What a column cannot hold is
+  each column stays right by itself, and a `DemWarning` names the declarations and says how to get the product. The check
+  of the products has a fixed budget of work, about a second, and the warning says when it was not enough. What a column cannot hold is
   refused with `ROTATED_EXPECTATION`, which names the faults and the sizes.
 - `ExpectationModel.value` gives the exact expectation at q = 2 of random declarations that read a T axis.
   It refused them before (`QUBIT_ROTATED_EXPECTATION`).
