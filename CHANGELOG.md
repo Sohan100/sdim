@@ -1194,6 +1194,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   longer imported at the start, and the classes that a start loads are still dataclasses. On a Xeon with
   4 cores, sdim's own part of the import, without NumPy's and `numpy.random`'s, fell from 16 to 12 ms
   for `read_circuit` and from 24 to 13 ms for `from_stim`.
+  `python -m sdim` also exits sooner: it freezes its objects for the garbage collector once its work
+  is done, which took a `detect` of a small circuit from 164 to 149 ms.
   A first frame sample of gates without tables of probabilities no longer imports `fractions` either.
 - With the C++ extension, a first frame sample in a process where `numpy.random` is not loaded no
   longer loads it. Nobody can have seeded NumPy's generator then, so the seed of the sample comes from

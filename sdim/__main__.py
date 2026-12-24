@@ -45,6 +45,7 @@ else (unreadable files, usage errors).
 from __future__ import annotations
 
 import argparse
+import gc
 import sys
 from pathlib import Path
 
@@ -321,4 +322,8 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    # This process ends here, and main has closed what it wrote. Frozen objects are left out of Python's last
+    # collections, which otherwise take longer than a short command's own work.
+    gc.freeze()
+    sys.exit(code)
