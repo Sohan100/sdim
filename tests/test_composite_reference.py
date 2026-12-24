@@ -12,7 +12,7 @@ from sdim import Circuit, Program, _backend, _frame_forward, program
 from sdim._circuit_core import composite_reference
 from sdim._prime_powers import least_outcomes, outcome_by_parts
 from sdim.tableau._draws import chosen_outcomes
-from sdim.tableau.tableau_composite import WeylTableau
+from sdim.tableau.tableau_composite import PendingWeyl, WeylTableau
 
 
 @pytest.fixture(autouse=True)
@@ -356,3 +356,36 @@ def test_a_basis_state_for_the_event_sampler(monkeypatch):
     assert p.sample_measurements(3).tolist() == want * 3 and any(want[0])
     tableau.phase_vector[:] = 0
     assert outcomes(p, c) == want[0]
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+@pytest.mark.parametrize("events", ["0", "1"])
+def test_the_default_tableau_waits_until_it_is_read(events, fixed, monkeypatch):
+    """Rows, generators and tableaus are those of a program that got its default tableau as an object."""
+    monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    for k, q in enumerate((4, 6, 9, 12)):
+        c = random_circuit(q, 4, 40, random.Random(k), detectors=True)
+        for call in (lambda p: np.concatenate(p.sample_detectors(5), axis=1), lambda p: p.sample_detectors(700)[0],
+                     lambda p: p.sample_measurements(5), lambda p: p.simulate(shots=3), lambda p: p.simulate()):
+            seen = []
+            for tableau in (None, WeylTableau(4, q)):
+                p = Program(c, tableau)
+                assert (type(p.__dict__["initial_tableau"]) is PendingWeyl) == (tableau is None)
+                for _ in range(2):
+                    np.random.seed(k)
+                    random.seed(k)
+                    out = call(p)
+                    out = out.tolist() if isinstance(out, np.ndarray) else repr(out)
+                    seen.append((out, random.getstate(), np.random.get_state()[1].tolist(), outcomes(p, c),
+                                 *(getattr(t, name).tolist() for t in (p.stabilizer_tableau, p.initial_tableau)
+                                   for name in ("z_block", "x_block", "phase_vector"))))
+            assert all(one == seen[0] for one in seen)
+    p = Program(Circuit(3, 6))
+    assert p._tableau_size() == (3, 6) and p._starts_in_basis_state() and type(p.__dict__["initial_tableau"]) is PendingWeyl
+    other = pickle.loads(pickle.dumps(p))
+    for one in (p, other, copy.deepcopy(p)):
+        assert type(one.initial_tableau) is type(one.stabilizer_tableau) is WeylTableau
+        assert np.array_equal(one.initial_tableau.z_block, np.eye(3))
+    assert p.initial_tableau is p.initial_tableau is not p.stabilizer_tableau
+    assert np.shares_memory(p.initial_tableau.z_block, p.stabilizer_tableau.z_block)      # as before

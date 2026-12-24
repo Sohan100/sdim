@@ -6,7 +6,7 @@ import weakref
 from .circuit import CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
 from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS
 from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
-from .tableau.tableau_composite import WeylTableau
+from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
 from .tableau.tableau_gates import *
@@ -2513,6 +2513,8 @@ _PROGRAM_REFUSAL = "Program (the stabilizer tableau and the Pauli frame simulato
 # blocks (8 TiB each at 2**20) fail to allocate there at once, while a pending one is made only after
 # a shot has built its per-qudit result lists, which take all memory from about 2**31 qudits on.
 _PENDING_MAX_QUDITS = 1 << 20
+# What stands for a default tableau that nobody has read.
+_PENDING_TABLEAUS = (PendingIdentity, PendingWeyl)
 _NON_CLIFFORD_ID_SET = frozenset(_REFUSED_GATE_IDS)
 # Up to this many gate ids, _refuse_non_clifford_gates looks them up in the set above.
 _SMALL_ID_SCAN = 256
@@ -4735,7 +4737,7 @@ class _FrameCache:
         """
         initial = self._initial
         if initial is None:
-            tableau = _default_tableau(*self.pending_size)
+            tableau = (_default_tableau if isprime(self.pending_size[1]) else WeylTableau)(*self.pending_size)
             initial = (tableau, _compact_tableau(_tableau_arrays(tableau)))
             self._initial = initial
         return initial
@@ -4830,6 +4832,8 @@ class _FrameCache:
             # The default tableau of (n, q) is made the same every time (see Program._make_identity), so
             # it is left pending rather than made and compared.  Under a copyreg entry or a copy hook on
             # the class set since, it is made (through them, as an uncached call copies it) and compared.
+            return True
+        if type(initial) is PendingWeyl and (initial.num_qudits, initial.dimension) == self.pending_size:
             return True
         return _same_tableau(_tableau_arrays(program.initial_tableau), self.initial[1])
 
@@ -5370,7 +5374,7 @@ def _after_fork_settle(program) -> None:
     if state.get("_pending_reference") is None:
         if state.get("_stabilizer_tableau") is None and "_lazy_tableau" not in state:
             initial = state.get("initial_tableau")
-            state["_stabilizer_tableau"] = initial if type(initial) is PendingIdentity else copy.copy(initial)
+            state["_stabilizer_tableau"] = initial if type(initial) in _PENDING_TABLEAUS else copy.copy(initial)
         if state.get("_measurement_results") is None and state.get("_reference_records") is None:
             state["_measurement_results"] = []
 
@@ -5455,6 +5459,9 @@ class Program:
                     self.stabilizer_tableau = pending
                 else:
                     self.stabilizer_tableau = ExtendedTableau(n, d)
+            elif type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS and 4 <= d < 1 << 31:
+                pending = PendingWeyl(n, d)
+                self.stabilizer_tableau = pending
             else:
                 self.stabilizer_tableau = WeylTableau(circuit.num_qudits, circuit.dimension)
         else:
@@ -5556,7 +5563,7 @@ class Program:
             tableau = state["_stabilizer_tableau"]
         except KeyError:
             raise AttributeError("'Program' object has no attribute '_stabilizer_tableau'") from None
-        if type(tableau) is PendingIdentity:
+        if type(tableau) in _PENDING_TABLEAUS:
             self._make_identity(tableau)
             tableau = state["_stabilizer_tableau"]
         return tableau
@@ -5576,7 +5583,7 @@ class Program:
                 tableau = state["initial_tableau"]
             except KeyError:
                 raise AttributeError(f"'{type(self).__name__}' object has no attribute 'initial_tableau'") from None
-            if type(tableau) is PendingIdentity:
+            if type(tableau) in _PENDING_TABLEAUS:
                 self._make_identity(tableau)
                 tableau = state["initial_tableau"]
             return tableau
@@ -5597,11 +5604,12 @@ class Program:
     def _make_identity(self, pending) -> None:
         """
         Makes the default tableau that __init__ left pending, as __init__ made it before: the
-        tableau, ExtendedTableau(n, d), and the initial tableau, its shallow copy (which shares its
+        tableau, ExtendedTableau(n, d) or WeylTableau(n, d), and the initial tableau, its shallow copy (which shares its
         arrays), both at once, under whichever of the two names still holds `pending`.
         """
         state = self.__dict__
-        tableau = _default_tableau(pending.num_qudits, pending.dimension)
+        make = _default_tableau if type(pending) is PendingIdentity else WeylTableau
+        tableau = make(pending.num_qudits, pending.dimension)
         if state.get("_stabilizer_tableau") is pending:
             state["_stabilizer_tableau"] = tableau
         if state.get("initial_tableau") is pending:
@@ -5625,7 +5633,7 @@ class Program:
             self._stabilizer_tableau        # the tableau, from private native storage
         for name in ("_stabilizer_tableau", "initial_tableau"):
             pending = self.__dict__.get(name)
-            if type(pending) is PendingIdentity:
+            if type(pending) in _PENDING_TABLEAUS:
                 self._make_identity(pending)
         state = self.__dict__.copy()
         state.pop("_reference_records", None)
@@ -5659,7 +5667,7 @@ class Program:
             lazy = self.__dict__["_lazy_tableau"]
             return lazy.num_qudits, lazy.dimension
         tableau = self.__dict__.get("_stabilizer_tableau")
-        if type(tableau) is not PendingIdentity:
+        if type(tableau) not in _PENDING_TABLEAUS:
             tableau = self._stabilizer_tableau
         return tableau.num_qudits, tableau.dimension
 
@@ -6869,7 +6877,8 @@ class Program:
         and random draws are those of a call that keeps nothing.
         """
         size = self._tableau_size()
-        if _FIXED_REFERENCE and type(self) is Program and type(self._shot_initial()) is WeylTableau:
+        if _FIXED_REFERENCE and type(self) is Program and (
+                type(self.__dict__.get("initial_tableau")) is PendingWeyl or type(self._shot_initial()) is WeylTableau):
             return self._composite_frame_shots(shots, size)
         signature = (tuple(map(id, self.circuits)), tuple(map(_operation_count, self.circuits)))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
@@ -6955,11 +6964,14 @@ class Program:
         element of that group and gets one more after each measurement, which moves the outcome uniformly over
         all allowed values.  So the call draws nothing here, and the cache keeps the outcomes of its first call.
         """
-        initial, dimension = self.initial_tableau, size[1]
+        initial, dimension = self.__dict__.get("initial_tableau"), size[1]
+        pending = type(initial) is PendingWeyl and (initial.num_qudits, initial.dimension) == size
+        if not pending:
+            initial = self.initial_tableau
         records = None
         _check_simulation(self.circuits)
         # The default tableau, whose generators are the Z of each qudit.
-        if (len(self.circuits) == 1 and (initial.num_qudits, initial.dimension) == size
+        if len(self.circuits) == 1 and (pending or (initial.num_qudits, initial.dimension) == size
                 and not initial.x_block.any() and not initial.phase_vector.any()
                 and np.array_equal(initial.z_block, np.eye(size[0], dtype=initial.z_block.dtype))):
             records = _sdim_module("_circuit_core").composite_reference(self.circuits[0])
@@ -6981,14 +6993,15 @@ class Program:
             raise RuntimeError("the reference shot has other records than the frame plan")
         try:
             entries, fields, params, copies, plain, store_params = _FrameCache.snapshot_and_kind(self.circuits, True)
-            kept = copy.deepcopy(initial)
+            kept = None if pending else copy.deepcopy(initial)
         except Exception:
             cache = None                # params that cannot be copied
             if records is not None:
                 self._run_fixed_reference()
         else:
-            cache = _FrameCache(entries, fields, params, copies, (kept, _compact_tableau(_tableau_arrays(kept))), size,
-                                ir_array, detector_info, noise_model, plan, 0, None, values, plain)
+            cache = _FrameCache(entries, fields, params, copies, None if pending else (kept, _compact_tableau(_tableau_arrays(kept))),
+                                size, ir_array, detector_info, noise_model, plan, 0, None, values, plain)
+            cache.pending_size = size if pending else None
             cache.store_params = store_params
             cache.fixed = True
             cache.stream_noise = stream.noise
@@ -7698,7 +7711,7 @@ class Program:
         states are unchanged by that.  A stabilizer state is one exactly when no generator has an
         X part mod q.
         """
-        if type(self.__dict__.get("initial_tableau")) is PendingIdentity:
+        if type(self.__dict__.get("initial_tableau")) in _PENDING_TABLEAUS:
             return True
         initial = self.initial_tableau
         x_block = initial.x_block

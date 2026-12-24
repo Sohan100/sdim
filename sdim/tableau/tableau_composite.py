@@ -642,3 +642,14 @@ class WeylTableau(Tableau):
     
 
 
+class PendingWeyl:
+    """
+    The default tableau of a Program at composite q, WeylTableau(num_qudits, dimension), before it is made. Program makes it when
+    its tableau or initial tableau is first read, as it does with a sdim.tableau.tableau_prime.PendingIdentity at a prime q.
+    """
+
+    __slots__ = ("num_qudits", "dimension")
+
+    def __init__(self, num_qudits: int, dimension: int):
+        self.num_qudits = num_qudits
+        self.dimension = dimension
