@@ -793,3 +793,31 @@ def test_a_noisy_circuit_with_many_gates_has_one_plan(q, monkeypatch):
     circuit.operations[0].params["prob"] = 1.0
     program.sample_measurements(1)
     assert len(made) == 2
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="the loops are those of the extension")
+def test_ends_of_packed_rows():
+    """Rows of every length up to nine bytes and around a cache line, and no byte after the last one."""
+    from sdim import _measurement_records_kernel as twin
+    from sdim._measurement_records import plan_of
+
+    for records in (*range(1, 73), 503, 512, 513, 520, 577, 641):
+        circuit = Circuit(2, 2)
+        for k in range(records):
+            circuit.add_gate("N1", 0, noise_channel="f", prob=0.4)
+            if k % 3 == 0:
+                circuit.add_gate("H", 0)
+            circuit.add_gate("M", 0)
+        plan = plan_of([circuit], 2, 2)
+        width, rng = plan.packed_width, np.random.default_rng(records)
+        for count in (5, 8, 9, 64, 70, 200):
+            det = rng.integers(0, 256, (count, (plan.rows.detectors() + 7) // 8), np.uint8)
+            if plan.rows.detectors() % 8:
+                det[:, -1] &= (1 << plan.rows.detectors() % 8) - 1
+            expected = np.empty((count, width), np.uint8)
+            twin.record_rows(plan, (3, 5), 0, det, expected, True)
+            for isa in _backend.native_supported_isas():
+                out = np.full((count + 1, width), 0xA5, np.uint8)
+                plan.rows.sample(3, 5, 0, count, det, out, True, isa, False)
+                np.testing.assert_array_equal(out[:count], expected)
+                assert (out[count] == 0xA5).all()
