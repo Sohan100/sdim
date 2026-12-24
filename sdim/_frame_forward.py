@@ -12,9 +12,9 @@ from __future__ import annotations
 import copy
 import operator
 import random
+import sys
 import re
 import threading
-from fractions import Fraction
 from functools import lru_cache, partial
 from itertools import groupby
 from math import lcm
@@ -27,6 +27,7 @@ from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._poisson_tables import choice_table, count_table
+from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _OperationStore, operations_of
 from .gatedata import _held_params
@@ -86,7 +87,7 @@ class Kind(NamedTuple):
     weights: tuple = ()
 
 
-def _first_rate(s: Fraction) -> int | None:
+def _first_rate(s) -> int | None:
     """The rate of first events of total probability s, None for s of 1 or more."""
     return neg_log_ratio(s.denominator - s.numerator, s.denominator) if s < 1 else None
 
@@ -99,11 +100,14 @@ def _uniform_kind(channel: str, p: float, q: int) -> Kind | None:
     form, rank = forms[channel]
     if p <= 0:
         return None
-    top, bottom = (min(p, 2.0) if p == p else 2.0).as_integer_ratio()
-    paulis = q ** rank
-    pi = top * paulis / (bottom * (paulis - 1))     # rounded to the nearest binary64 number
+    # min(p, 2) / (1 - q**-rank) in integers, without `fractions`, which a first shot need not load.
+    n, d = (min(p, 2.0) if p == p else 2.0).as_integer_ratio()
+    count = q ** rank
+    pi = n * count / (d * (count - 1))              # rounded to the nearest binary64 number
     if pi > 1:
-        return Kind(rules.FIRST + 1 + rank, _first_rate(Fraction(p)) if p < 1 else None, rank, channel == "p")
+        if p < 1:
+            n, d = p.as_integer_ratio()
+        return Kind(rules.FIRST + 1 + rank, neg_log_ratio(d - n, d) if p < 1 else None, rank, channel == "p")
     rate = subgroup_rate(pi)
     if rate is not None and rank == 1:
         rate = rate // 2 if q == 2 else rate * (q - 1) // q
@@ -138,6 +142,7 @@ def _digits(q: int) -> tuple:
 
 
 def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
+    from fractions import Fraction
     from .pauli_channel import MixedTableError, pauli_table_sampler
 
     stars = False
@@ -202,14 +207,24 @@ def _counter(means: list):
     return count
 
 
+# The types of parameters that nobody can change in place.
+_FIXED = frozenset((int, float, str, bool, type(None)))
+
+
 def _is_fixed(value) -> bool:
     """Whether the owner of this value of a param cannot change it in place."""
-    return value is None or type(value) in (str, int, float, bool, Fraction) or isinstance(value, np.generic)
+    if type(value) in _FIXED or isinstance(value, np.generic):
+        return True
+    # A Fraction is fixed too. Where `fractions` is not loaded, nobody has made one.
+    return type(value) is getattr(sys.modules.get("fractions"), "Fraction", None)
 
 
 def _can_change(params: dict) -> bool:
     """Whether a parameter could be changed in place, as a table or an array with one number can."""
-    return not all(map(_is_fixed, params.values()))
+    for value in params.values():           # called for each noise gate: no generator, and nothing made
+        if type(value) not in _FIXED and not _is_fixed(value):
+            return True
+    return False
 
 
 class _Kinds:
@@ -1008,17 +1023,19 @@ class ForwardShots:
         _run_tasks(lambda i: task(edges[i], edges[i + 1]) if edges[i] < edges[i + 1] else None, parts, threads)
 
 
-_bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
-
-
 def _draw_seed() -> int:
-    """int(np.random.randint(0, 2 ** 64, dtype=np.uint64)), without the arrays that randint makes."""
+    """_random.draw_seed, without the arrays that randint makes."""
     native = _backend._native()
-    if native is not None and _bit_generator is not None:
-        generator = _bit_generator()
-        with generator.lock:
-            return native.next_uint64(generator.capsule)
-    return int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+    # Looked at first: np.random.anything loads numpy.random (see draw_seed). numpy.random is an attribute of numpy
+    # only once it has loaded in full, while sys.modules has it from the start of its load: a signal handler that
+    # samples then would ask numpy's __getattr__ for it, which asks itself again.
+    if native is not None and "random" in vars(np):
+        bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
+        if bit_generator is not None:
+            generator = bit_generator()
+            with generator.lock:
+                return native.next_uint64(generator.capsule)
+    return draw_seed()
 
 
 @lru_cache(maxsize=64)
@@ -1028,6 +1045,19 @@ def _small_facts(q: int) -> tuple:
 
 
 _made_calls: tuple = (None, None)      # the extension and its SmallCalls
+
+
+def _small_generator():
+    """NumPy's global bit generator, for SmallCalls to draw from, or the drawn 64 bits while it is not loaded."""
+    if "random" in vars(np):
+        return np.random.get_bit_generator()
+    return draw_seed()
+
+
+# What SmallCalls draws from, or None before NumPy 1.24, which brought get_bit_generator. Those releases load
+# numpy.random with `import numpy`, so a process without it is not one of them.
+_bit_generator = (None if "random" in vars(np) and not hasattr(np.random, "get_bit_generator")
+                  else _small_generator)
 
 
 def _small_calls():

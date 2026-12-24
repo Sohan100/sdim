@@ -16,11 +16,12 @@ merges as always and has no tags.
 """
 from __future__ import annotations
 
-import json
 import re
 from typing import NamedTuple
 
-_TAGGED = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\[([^\]\r\n]*)\](?=[\s(#{]|$)", re.MULTILINE)
+from .pauli_channel import _LazyPattern
+
+_TAGGED = _LazyPattern(globals(), "_TAGGED", r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\[([^\]\r\n]*)\](?=[\s(#{]|$)", re.MULTILINE)
 _ESCAPES = {"n": "\n", "r": "\r", "B": "\\", "C": "]"}
 
 
@@ -214,6 +215,8 @@ class TaggedModel(NamedTuple):
 
     def _label_lines(self, lines: list):
         """Puts the tags of detectors and observables in front of their label lines, adding the lines missing."""
+        import json
+
         missing = []
         for word, letter, tags in (("DETECTOR", "D", self.detector_tags or {}),
                                    ("LOGICAL_OBSERVABLE", "L", self.observable_tags or {})):
@@ -230,6 +233,7 @@ class TaggedModel(NamedTuple):
 
     def __str__(self) -> str:
         """The text of `without_tags`, with `TAG "a"` in front of the lines of tag a."""
+        import json
         text = str(self.without_tags())
         tags = [tag for tag, part in self.parts.items() for _ in part.mechanisms]
         lines, at = text.split("\n"), 0
@@ -244,6 +248,7 @@ class TaggedModel(NamedTuple):
     @classmethod
     def read_from_file(cls, path) -> TaggedModel:
         """Reads the text of a tagged model, or of any error model (UTF-8)."""
+        import json
         import os
         import tempfile
 

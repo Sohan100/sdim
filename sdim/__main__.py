@@ -52,13 +52,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gc
 import sys
 from pathlib import Path
 
-import numpy as np
-
 from . import gatedata
-from ._shots import ShotFileError
+from ._shots import ShotFileError, np
 
 _USAGE = 1
 _PARSE = 2
@@ -116,9 +115,8 @@ def _read(path: str, stim_text: bool, dimension):
 
 
 def _has_magic(circuit) -> bool:
-    from .gatedata import _MAGIC_ONLY_GATE_IDS
-
     from .circuit import _open_store
+    from .gatedata import _MAGIC_ONLY_GATE_IDS
 
     # SPP and record-controlled Paulis are Clifford, but only sdim.magic samples them.
     store = _open_store(circuit)
@@ -450,4 +448,11 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The verbs import sdim.__main__ for _Exit and _read. Without this they get a second copy of this module,
+    # whose _Exit main() does not catch.
+    sys.modules.setdefault("sdim.__main__", sys.modules["__main__"])
+    code = main()
+    # This process ends here, and main has closed what it wrote. Frozen objects are left out of Python's last
+    # collections, which otherwise take longer than a short command's own work.
+    gc.freeze()
+    sys.exit(code)

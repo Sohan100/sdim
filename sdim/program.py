@@ -5,7 +5,8 @@ from _thread import RLock
 import weakref
 from .circuit import _open_store, CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
 from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS, _NATIVE_STORE, _load_store
-from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error, _dataclass_eq, _dataclass_repr
+from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error
+from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
 from .tableau import tableau_prime as _tableau_prime
@@ -20,7 +21,7 @@ from .tableau._draws import chosen_outcomes, private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
-from ._random import randint as _randint
+from ._random import draw_seed as _draw_seed, randint as _randint
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _ancilla, _backend
 from itertools import chain, product, repeat
@@ -28,12 +29,9 @@ from ._primes import isprime
 from ._gc import _gc_paused
 from . import _observable_sums
 import numpy as np
-# NumPy loads its random module on first use; load it here so that no first call pays for it.
-import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 import ast
 import contextlib
 import copy
-import dataclasses
 import functools
 import math
 import operator
@@ -157,24 +155,39 @@ class _DetectorEntries:
 
 
 # TODO: Clean up typing to expose the now hidden structure of detector_data
-@dataclass
+@_as_dataclass()
 class DetectorData:
+    """DetectorData(detector_data: 'np.ndarray | None' = None, detector_functions: 'list' = None, total_measurements: 'int' = 1, num_detector_events: 'int' = 0, num_logical_operators: 'int' = 0)"""
     detector_data : np.ndarray | None = _DetectorEntries() # Format is (unique_detector_function_index, label, arguments, is_logical)
     detector_functions : list = None
     total_measurements : int = 1
     num_detector_events : int = 0
     num_logical_operators : int = 0
 
+    def __init__(self, detector_data: np.ndarray | None = None, detector_functions: list = None, total_measurements: int = 1, num_detector_events: int = 0, num_logical_operators: int = 0):
+        self.detector_data = detector_data
+        self.detector_functions = detector_functions
+        self.total_measurements = total_measurements
+        self.num_detector_events = num_detector_events
+        self.num_logical_operators = num_logical_operators
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("DetectorData", ("detector_data", "detector_functions", "total_measurements", "num_detector_events", "num_logical_operators"), generated=True)
+    __eq__ = _dataclass_eq("DetectorData", ("detector_data", "detector_functions", "total_measurements", "num_detector_events", "num_logical_operators"))
+
     def __getstate__(self):
         self.detector_data      # pending entries are made first: a copy or pickle holds the list
         return self.__dict__
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class DetectorResults:
+    """DetectorResults(detection_events: 'np.ndarray' = None, logical_operator_shifts: 'np.ndarray' = None)"""
+
     detection_events : np.ndarray = None
     logical_operator_shifts : np.ndarray = None
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, detection_events: np.ndarray = None, logical_operator_shifts: np.ndarray = None):
         self.detection_events = detection_events
         self.logical_operator_shifts = logical_operator_shifts
@@ -185,7 +198,7 @@ class DetectorResults:
     __eq__ = _dataclass_eq("DetectorResults", ("detection_events", "logical_operator_shifts"))
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class NoiseModel:
     """
     Per-noise-gate parameters for sampling noise inside the frame simulation.
@@ -230,7 +243,7 @@ class NoiseModel:
     table_exponents: np.ndarray | None = None
     table_probs: np.ndarray | None = None
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, kind: np.ndarray, mode: np.ndarray, log_q: np.ndarray, cdf_offset: np.ndarray, cdf_data: np.ndarray, table_offset: np.ndarray | None = None, table_size: np.ndarray | None = None, table_cdf: np.ndarray | None = None, table_exponents: np.ndarray | None = None, table_probs: np.ndarray | None = None):
         self.kind = kind
         self.mode = mode
@@ -1119,7 +1132,7 @@ def _table_arrays(noise_model: NoiseModel, kinds: np.ndarray, modes: np.ndarray,
     return table_offset, table_size, table_cdf, table_exponents
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class _FrameRun:
     """Raw output of the frame simulation, before it is turned into result objects."""
     records: np.ndarray            # (num_records, shots) int32: x mod q at each M / M_X / RESET, in circuit order
@@ -1127,7 +1140,7 @@ class _FrameRun:
     record_round: np.ndarray       # measurement round of each record on its qudit
     detector_results: DetectorResults
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, records: np.ndarray, record_qudit: np.ndarray, record_round: np.ndarray, detector_results: DetectorResults):
         self.records = records
         self.record_qudit = record_qudit
@@ -1140,7 +1153,7 @@ class _FrameRun:
     __eq__ = _dataclass_eq("_FrameRun", ("records", "record_qudit", "record_round", "detector_results"))
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class _FramePlan:
     """The arrays the frame kernel runs on, prepared once from the IR (see _prepare_frame)."""
     dimension: int
@@ -1160,7 +1173,7 @@ class _FramePlan:
     measurement_rows: np.ndarray   # the record rows of the M and M_X records, which detectors read
     noise_ops: np.ndarray          # the op index of each noise gate
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, dimension: int, n_qudits: int, shots: int, gate_ids: np.ndarray, op: np.ndarray, qa: np.ndarray, qb: np.ndarray, pa: np.ndarray, pb: np.ndarray, zf: np.ndarray, z_live0: np.ndarray, record_ops: np.ndarray, record_qudit: np.ndarray, record_round: np.ndarray, measurement_rows: np.ndarray, noise_ops: np.ndarray):
         self.dimension = dimension
         self.n_qudits = n_qudits
@@ -1311,7 +1324,7 @@ class _FrameStream:
         else:
             self._make_noise(plan, noise_model)
         # One draw from NumPy's global generator seeds the kernel's generator.
-        seed = np.random.randint(0, 2 ** 64, dtype=np.uint64)
+        seed = np.uint64(_draw_seed())
         self.plan = plan
         self.position = 0
         # Memoised on the plan, whose arrays do not change; a cached plan's copies share it.
@@ -1549,12 +1562,31 @@ def _pow_mod(base, exponent: int, d: int):
         base = _detector_mod(base * base, d)
 
 
+class _LazyPattern:
+    """
+    A regular expression compiled at its first use, which then takes the place of this object under
+    `name` in this module: the patterns that only some detector sources need are not compiled when
+    sdim.program loads.
+    """
+
+    __slots__ = ("_name", "_args")
+
+    def __init__(self, name: str, *args):
+        self._name = name
+        self._args = args
+
+    def __getattr__(self, attribute):
+        pattern = re.compile(*self._args)
+        globals()[self._name] = pattern
+        return getattr(pattern, attribute)
+
+
 # A measurement record reference in a detector or observable expression: rec indexed by an
 # integer literal with an optional sign, written rec[-1], rec[0], rec[+1], rec[ - 1], rec [2], ...
 # Brackets that do not index rec (a list literal [5, 7][1], ...) are left as they are.
-_RECORD_REFERENCE = re.compile(r"\brec\s*\[\s*([+-]?)\s*(\d+)\s*\]")
+_RECORD_REFERENCE = _LazyPattern("_RECORD_REFERENCE", r"\brec\s*\[\s*([+-]?)\s*(\d+)\s*\]")
 # Any indexing of rec, to catch references that are not integer literals (rec[i], rec[-1 - 1], ...)
-_REC_INDEXING = re.compile(r"\brec\s*\[")
+_REC_INDEXING = _LazyPattern("_REC_INDEXING", r"\brec\s*\[")
 
 
 def _resolve_record_references(source: str, num_records: int, name: str) -> tuple[str, list[int]]:
@@ -2832,25 +2864,6 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
 _INT64_MAX = 2 ** 63 - 1
 
 
-class _LazyPattern:
-    """
-    A regular expression compiled at its first use, which then takes the place of this object under
-    `name` in this module: the patterns that only some detector sources need are not compiled when
-    sdim.program loads.
-    """
-
-    __slots__ = ("_name", "_args")
-
-    def __init__(self, name: str, *args):
-        self._name = name
-        self._args = args
-
-    def __getattr__(self, attribute):
-        pattern = re.compile(*self._args)
-        globals()[self._name] = pattern
-        return getattr(pattern, attribute)
-
-
 # A sum of terms c * rec[j], c * c', rec[j] and c with c, c' < 10**4, with any signs.  Each term is
 # below 10**4 * 2**31 < 2**45, and a source shorter than 2**17 characters has fewer than 2**16
 # terms, so evaluating it stays inside int64.  The quantifiers are possessive, which is faster: no
@@ -3479,8 +3492,8 @@ def _cached_linear_form(source: str, d: int):
 
 # Sources that are rec[j] terms (j a decimal literal) joined by + and -, with spaces and tabs: the
 # rewritten sources of most detectors.  _linear_form reads them without a syntax tree.
-_PLAIN_SUM = re.compile(r"[ \t]*rec\[(?:0|[1-9][0-9]*)\](?:[ \t]*[-+][ \t]*rec\[(?:0|[1-9][0-9]*)\])*[ \t]*")
-_PLAIN_SUM_TERM = re.compile(r"([-+]?)[ \t]*rec\[(0|[1-9][0-9]*)\]")
+_PLAIN_SUM = _LazyPattern("_PLAIN_SUM", r"[ \t]*rec\[(?:0|[1-9][0-9]*)\](?:[ \t]*[-+][ \t]*rec\[(?:0|[1-9][0-9]*)\])*[ \t]*")
+_PLAIN_SUM_TERM = _LazyPattern("_PLAIN_SUM_TERM", r"([-+]?)[ \t]*rec\[(0|[1-9][0-9]*)\]")
 
 
 def _linear_form(source: str, d: int):
@@ -4258,8 +4271,10 @@ class _FallbackArraySampler(_ArraySampler):
             return super().take(count)
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class SimulationOptions:
+    """SimulationOptions(shots: 'int' = 1, show_measurement: 'bool' = False, record_tableau: 'bool' = False, force_tableau: 'bool' = False, verbose: 'bool' = False, show_gate: 'bool' = False, exact: 'bool' = False, raw_detector_output: 'bool' = False)"""
+
     shots: int = 1
     show_measurement: bool = False
     record_tableau: bool = False
@@ -4269,7 +4284,7 @@ class SimulationOptions:
     exact: bool = False
     raw_detector_output : bool = False
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, shots: int = 1, show_measurement: bool = False, record_tableau: bool = False, force_tableau: bool = False, verbose: bool = False, show_gate: bool = False, exact: bool = False, raw_detector_output: bool = False):
         self.shots = shots
         self.show_measurement = show_measurement
@@ -6647,7 +6662,7 @@ class Program:
             self._dem_cache = None
             _observable_sums.refuse(self.circuits, "This way of sampling")
             cache = self._new_dem_cache(size)
-        seed = int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+        seed = _draw_seed()
         walk = cache.arrays
         on_events = hasattr(walk, "rows")
         if on_events:

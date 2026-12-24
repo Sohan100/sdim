@@ -1223,6 +1223,21 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - shepherd: the `pymatching` and `union_find` decoders are set up from the flat arrays of a model with sdim's native module, and no longer make its list of mechanisms. Edges and predictions are the same as before. A pickle holds the same content as before, but for a `union_find` decoder with many edges not the same bytes. `union_find` finds its edges in a native call instead of a Python loop. `CompiledUnionFind.edge_dets` and `edge_coefs` are made when they are first read. For the rotated surface code of distance 21 with 21 rounds at q = 2 (54,182 mechanisms), the set-up of `pymatching` takes 29 ms instead of 61, and that of `union_find` 23 ms instead of 745. A model whose `mechanisms` have been read is set up from the list, as before
 - shepherd: the `mwpm` extra asks for PyMatching 2.1 or newer. The decoders call `decode_batch` and `decode_to_edges_array`, which 2.0 does not have.
 - shepherd: the `union_find` decoder is about 3 times faster with sdim's native module where every edge touches at most two detectors, as generator edges on surface and repetition codes do, and predicts the same as before. A new kernel, `sdim._native.decode_growth`, grows the same clusters in the same order, but tests and solves each one on its spanning forest instead of eliminating a matrix mod q. On the rotated surface code at p = 0.001 and d = 11 a shot takes 7.0 us at q = 3 (23.4 before), 10.1 us at q = 7 (34.4) and 10.5 us at q = 2147483629 (31.8), and the differences between the q follow the number of fired detectors. At p = 0.01, where most shots have a cluster above `max_cluster_cells`, it takes 318 us at q = 3 and d = 11 (1,920 before). `last_sparse_rows` and the `sparse_path_shots` of the results keep their values, and `last_sparse_fill` and `last_dense_fallbacks` are worked out when they are read. Edges on three or more detectors, `decode_shots_with_lines` and clusters above `DENSE_FALLBACK_MAX_CELLS` still use the numba kernel, as does everything without the native module. Tests are in `shepherd/tests/test_growth_kernel.py`, and `benchmarks/bench_union_find_kernels.py` gives the timings
+- Type checkers now see the types of the names imported from `sdim`, such as `Circuit` and `Program`.
+  Before, they were `Any`, so a checker may now report mistakes that it missed.
+- `python -m sdim convert` no longer imports NumPy for a small input file (up to 4 MiB and about a
+  million values), with the C++ extension. Files, messages and exit codes are as before. Converting a
+  small file fell from 109 to 45 ms on a Xeon with 4 cores.
+- A new process imports sdim sooner. `dataclasses`, `fractions`, `pathlib` and `json` are no
+  longer imported at the start, and the classes that a start loads are still dataclasses. On a Xeon with
+  4 cores, sdim's own part of the import, without NumPy's and `numpy.random`'s, fell from 16 to 12 ms
+  for `read_circuit` and from 24 to 13 ms for `from_stim`.
+  `python -m sdim` also exits sooner: it freezes its objects for the garbage collector once its work
+  is done, which took a `detect` of a small circuit from 164 to 149 ms.
+  A first frame sample of gates without tables of probabilities no longer imports `fractions` either.
+- With the C++ extension, a first frame sample in a process where `numpy.random` is not loaded no
+  longer loads it. Nobody can have seeded NumPy's generator then, so the seed of the sample comes from
+  the system. `np.random.seed` works as before and gives the same rows.
 - shepherd: a task no longer makes the list `Circuit.operations` of its circuit to see whether it has a T gate, so the model of a circuit that `read_circuit` or `add_gate` made is built from the circuit's arrays.
 
 ### Fixed

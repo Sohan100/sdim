@@ -1,10 +1,10 @@
 from . import gatedata
 from .gatedata import (IDENTITY_ERROR_IDS, IDENTITY_ERRORS, OBSERVABLE_PART, SWEEP, GateData, NON_CLIFFORD_GATES, MAGIC_ONLY_CLIFFORD_GATES, PAULI_PRODUCT_GATES, FEEDBACK_PAULIS,
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
-                       _dataclass_eq, _dataclass_repr, parse_pauli_product)
+                       parse_pauli_product)
 from . import _ancilla
-from .pauli_channel import _is_bool, _numpy_type, _reuse_or_canonical
-from dataclasses import dataclass
+from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
+from .pauli_channel import _LazyPattern, _is_bool, _numpy_type, _reuse_or_canonical
 from typing import Union, Optional, List
 from contextlib import contextmanager
 from functools import partial, wraps
@@ -45,7 +45,7 @@ _MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
 _SKIPPED_ANNOTATIONS = frozenset(("OUTPUT_QUBITS", "DECISION", *IDENTITY_ERRORS))
 # A measurement record as a control: rec[k], with k >= 0 the record k and k < 0 counting back
 # from the records before the gate, as in a DETECTOR expression.
-_RECORD = re.compile(r"\s*rec\s*\[\s*([+-]?\s*[0-9]+)\s*\]\s*")
+_RECORD = _LazyPattern(globals(), "_RECORD", r"\s*rec\s*\[\s*([+-]?\s*[0-9]+)\s*\]\s*")
 
 
 def _identity_error(name: str, qudits, args, n: int) -> dict:
@@ -355,7 +355,7 @@ def _remember_call(key, before, kwargs, gate_data, gate_name_upper, primary_name
         _KNOWN_CALLS.clear()
     _KNOWN_CALLS[key] = entry
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class CircuitInstruction:
     """
     Represents a single instruction in a quantum circuit.
@@ -383,7 +383,7 @@ class CircuitInstruction:
     name: str = None
     params: Optional[dict] = None
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, gate_data: GateData, gate_name: str, qudit_index: int = None, target_index: int = None,
                  gate_id: int = None, name: str = None, params: Optional[dict] = None) -> None:
         self.gate_data = gate_data
@@ -2678,7 +2678,7 @@ def _run_lock_of(circuit):
             return lock
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class Circuit:
     """
     Represents a quantum circuit.
@@ -2711,7 +2711,7 @@ class Circuit:
 
         return num_sweep_values(self)
 
-    # The methods @dataclass made (see sdim.gatedata._dataclass_repr).
+    # The methods @dataclass made (see sdim._records).
     def __init__(self, num_qudits: int, dimension: int = 2, operations: list = None, gate_data: GateData = None) -> None:
         self.num_qudits = num_qudits
         self.dimension = dimension

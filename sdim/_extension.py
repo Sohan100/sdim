@@ -8,6 +8,7 @@ same without the extension, so nothing would show that a whole run is slower.
 """
 
 import os
+import sys
 
 _TRUE = ("1", "true", "yes", "on")
 
@@ -23,6 +24,18 @@ error = None
 
 def switched_off() -> bool:
     return os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE
+
+
+def absent() -> bool:
+    """Whether this process runs without the extension, as far as can be told without loading it."""
+    if switched_off():
+        return True
+    path = sys.modules[__package__].__path__
+    try:
+        return all(getattr(finder, "find_spec", lambda *_: None)(f"{__package__}._native", path) is None
+                   for finder in list(sys.meta_path))
+    except (ImportError, OSError):
+        return False
 
 
 def load():
