@@ -806,3 +806,22 @@ def test_a_handler_may_sample_while_numpy_random_is_loading(monkeypatch, switche
         "np.random",
         "print(*done)",
     ])) == ["in the load 2"]
+
+
+def test_type_checkers_get_every_lazy_name_from_the_module_that_has_it():
+    with open(sdim.__file__, encoding="utf-8") as file:
+        tree = ast.parse(file.read())
+    block = next(n for n in tree.body if isinstance(n, ast.If) and getattr(n.test, "id", None) == "TYPE_CHECKING")
+    found = {}
+    for node in block.body:
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                assert alias.asname == alias.name          # the form that checkers take as a re-export
+                found[alias.name] = node.module            # None for `from . import x`
+    public = {name: None for name in sdim._LAZY_SUBMODULES if not name.startswith("_")}
+    assert found == {**public, **sdim._LAZY_NAMES}
+
+
+def test_the_block_for_type_checkers_does_not_run():
+    assert _run("import sys, sdim; print('TYPE_CHECKING' in dir(sdim), "
+                "sorted(m for m in sys.modules if m.startswith('sdim.')))") == ["False []"]
