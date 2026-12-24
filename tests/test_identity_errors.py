@@ -31,6 +31,18 @@ def test_off_both_lines_are_read_over():
         Circuit(1, 2).add_gate("I_ERROR", qudits=[0])
 
 
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("line", ["I_ERROR 0", 'I_ERROR 0 args="0.1"', "II_ERROR 0 1", 'ii_error 0 1 args="0.1 0.2"', "I_ERROR"])
+def test_off_a_file_with_these_lines_is_refused_by_name(line, native, tmp_path, monkeypatch):
+    if not native:
+        monkeypatch.setattr(_backend, "_native", lambda *args: None)
+    path = tmp_path / "c.chp"
+    path.write_text(f"a file\n#\nd 2\nH 0\n{line}\nM 0\n", encoding="utf-8")
+    with pytest.raises(ValueError) as error:
+        read_circuit(str(path))
+    assert str(error.value) == f"{path}: gate line {line!r}: Gate {line.split()[0].upper()} not found"
+
+
 def test_the_same_lines_as_stim_are_read_and_written_back(kept):
     stim = pytest.importorskip("stim")
     for line in LINES:
