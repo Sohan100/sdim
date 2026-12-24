@@ -1,7 +1,8 @@
 """
-Matching at q = 2 on the graph of a few passes (`FoldedMatching`) against the decoder of the whole
+Matching on the graph of a few passes (`FoldedMatching`) against the decoder of the whole
 graph: equal predictions wherever the least weight belongs to one class of corrections, and
-otherwise the prediction of some correction of least weight.
+otherwise the prediction of some correction of least weight. At q > 2, where the matched edges matter
+themselves, the matchings of the parts of a shot have the weight of the whole graph's matching together.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ class Periods:
     `weights`: "any", or the number of different weights, which gives ties.
     """
 
-    def __init__(self, rng, detectors, span=1, boundary=0.3, weights="any", crossing=True, edges=6):
+    def __init__(self, rng, detectors, span=1, boundary=0.3, weights="any", crossing=True, edges=6, q=2):
+        self.q = q
         self.s, self.head, self.tail = detectors, int(rng.integers(0, 5)), int(rng.integers(0, 5))
         self.crossing = crossing
         ends = {((0, a), (1, a)) for a in range(detectors)}
@@ -33,16 +35,17 @@ class Periods:
             if (0, a) != (far, b) and not (far == 0 and ((0, b), (0, a)) in ends):
                 ends.add(((0, a), (far, b)))
         ends = sorted(ends) + [((0, a),) for a in range(detectors) if rng.random() < boundary]
-        self.body = [(ends[i], self.weight(rng, weights), self.masks(rng)) for i in rng.permutation(len(ends))]
-        self.ends = [(self.weight(rng, weights), self.masks(rng)) for _ in range(self.head + self.tail + 2)]
+        self.body = [(ends[i], self.weight(rng, weights), self.row(rng)) for i in rng.permutation(len(ends))]
+        self.ends = [(self.weight(rng, weights), self.row(rng)) for _ in range(self.head + self.tail + 2)]
 
     @staticmethod
     def weight(rng, weights):
         return float(rng.uniform(2, 9)) if weights == "any" else float(rng.integers(1, weights + 1))
 
-    def masks(self, rng):
-        # With `crossing` an observable is the parity of edges in every pass.
-        return rng.integers(0, 2, size=2) if self.crossing else np.zeros(2, dtype=np.int64)
+    def row(self, rng):
+        """The two coefficients of an edge, then its two observables, which cross every pass or are 0."""
+        top = self.q if self.crossing else 1
+        return np.concatenate([rng.integers(1, self.q, size=2), rng.integers(0, top, size=2)])
 
     def compiled(self, passes, nudge=None):
         head, s = self.head, self.s
@@ -63,9 +66,10 @@ class Periods:
         w = np.array([row[0] for row in merged.values()])
         if nudge is not None:
             w = w + nudge.uniform(0, 1e-3, size=w.size)
+        rest = np.array([row[1] for row in merged.values()])
         return matching.CompiledMatchingDecoder(
-            dimension=2, num_detectors=size, num_observables=2, edge_u=u, edge_cu=np.ones_like(u), edge_v=v,
-            edge_cv=(v >= 0).astype(np.int64), edge_obs=np.array([row[1] for row in merged.values()]), edge_weight=w)
+            dimension=self.q, num_detectors=size, num_observables=2, edge_u=u, edge_cu=rest[:, 0], edge_v=v,
+            edge_cv=np.where(v >= 0, rest[:, 1], 0), edge_obs=rest[:, 2:], edge_weight=w)
 
 
 def syndromes(rng, compiled, shots, rate, spots=3):
@@ -77,9 +81,10 @@ def syndromes(rng, compiled, shots, rate, spots=3):
         for _ in range(spots):
             p[np.abs(u - rng.integers(nd)) < max(4, nd // 20)] = min(0.5, 10 * rate)
         fired = np.flatnonzero(rng.random(u.size) < p)
-        np.add.at(det[s], u[fired], 1)
-        np.add.at(det[s], v[fired], 1)
-    return det[:, :nd] % 2
+        power = rng.integers(1, compiled.dimension, size=fired.size)
+        np.add.at(det[s], u[fired], power * compiled.edge_cu[fired] % compiled.dimension)
+        np.add.at(det[s], v[fired], power * compiled.edge_cv[fired] % compiled.dimension)
+    return det[:, :nd] % compiled.dimension
 
 
 def proven(compiled, det):
@@ -95,11 +100,14 @@ def proven(compiled, det):
     return out
 
 
-def random_case(rng, weights):
+def random_case(rng, weights, q=2):
     while True:
         model = Periods(rng, int(rng.integers(1, 9)), span=int(rng.integers(1, 4)), weights=weights,
-                        boundary=float(rng.choice([0, 0.1, 0.4])), edges=int(rng.integers(0, 12)))
-        passes = int(rng.integers(30, 90))
+                        boundary=float(rng.choice([0, 0.1, 0.4, 1, 1])), edges=int(rng.integers(0, 12)), q=q)
+        # PyMatching does not return when an event is more than about 64 of the heaviest edges away
+        # from every partner, so only a model with a boundary everywhere may be long.
+        bounded = sum(len(ends) == 1 for ends, _, _ in model.body) == model.s
+        passes = int(rng.integers(30, 90 if bounded else 45))
         try:
             folded = FoldedMatching(model.compiled, passes, int(rng.integers(20, 28)), margin=int(rng.integers(0, 4)))
         except NotFolded:              # the kernel's tables do not take distances above 2**30
@@ -139,3 +147,44 @@ def test_ties(seed):
         np.testing.assert_array_equal(folded.decode_shots(det[order]), got[order])
         np.testing.assert_array_equal(np.concatenate([folded.decode_shots(row[None]) for row in det]), got)
     assert ties > 0
+
+
+def matched_weight(weights, events, call) -> float:
+    pairs = np.sort(np.asarray(call(events)).reshape(-1, 2), axis=1)
+    return sum(weights[u, v] for u, v in pairs.tolist())
+
+
+def weight_of_pairs(compiled) -> dict:
+    ends = np.sort(np.stack([compiled.edge_u, compiled.edge_v], axis=1), axis=1)
+    return {(u, v): w for (u, v), w in zip(ends.tolist(), compiled.edge_weight.tolist())}
+
+
+@pytest.mark.parametrize("q", (3, 5, 2147483629))
+def test_lifted(q):
+    """
+    Edges of the same kind in other passes have one weight, so even random weights leave ties, and the
+    order in which PyMatching lists the edges of a tree decides which detector keeps its residual.
+    """
+    rng = np.random.default_rng([9, q])
+    shots = differ = 0
+    for case in range(24):
+        _, _, whole, folded, det = random_case(rng, "any", q)
+        got, want = folded.decode_shots(det), whole.decode_shots(det)
+        order = rng.permutation(len(det))
+        np.testing.assert_array_equal(folded.decode_shots(det[order]), got[order])
+        shots += len(det)
+        differ += np.count_nonzero((got != want).any(axis=1))
+        ptr, idx, _ = sdim_native().fired_detectors(det, q)
+        _, left, parts = folded._parts(ptr, idx)
+        total = np.zeros(len(det))
+        for k, row, _, part_ptr, part_det in parts:
+            compiled = folded._levels[k].compiled
+            weights, call = weight_of_pairs(compiled), matching._edges_call(compiled._matching)
+            for i, s in enumerate(row.tolist()):
+                total[s] += matched_weight(weights, part_det[part_ptr[i]:part_ptr[i + 1]], call)
+        weights, call = weight_of_pairs(whole), matching._edges_call(whole._matching)
+        for s in np.setdiff1d(np.arange(len(det)), left).tolist():
+            events = np.flatnonzero(det[s, :whole._num_nodes] * whole._matchable)
+            if events.size:
+                assert total[s] == pytest.approx(matched_weight(weights, events, call), abs=1e-4), (case, s)
+    assert differ < 0.1 * shots

@@ -296,12 +296,14 @@ def matching_edges(compiled: CompiledMatchingDecoder) -> Edges:
 
 class FoldedMatching:
     """
-    The matching decoder of a model with many equal passes at q = 2.
+    The matching decoder of a model with many equal passes.
 
-    A prediction is that of a correction of least weight, and it is the one of the whole graph's
-    decoder wherever all corrections of least weight move the same observables. Where they do not,
-    PyMatching chooses on the short graph, for the events that the tie is about. The same row always
-    gets the same prediction, whatever rows come with it.
+    At q = 2 a prediction is that of a correction of least weight, and it is the one of the whole
+    graph's decoder wherever all corrections of least weight move the same observables. Where they do
+    not, PyMatching chooses on the short graph, for the events that the tie is about. At q > 2 every
+    matching pass cuts the residuals into parts whose matchings of least weight are one of the whole
+    shot together, and PyMatching matches and lifts each part on the short graph. The same row
+    always gets the same prediction, whatever rows come with it.
 
     Args and Raises: as `FoldedUnionFind`, with a `CompiledMatchingDecoder` from compile_passes.
     """
@@ -312,12 +314,11 @@ class FoldedMatching:
         if not 1 <= short < passes:
             raise NotFolded("the model has too few passes")
         compiled = compile_passes(short)
-        if compiled.dimension != 2 or compiled.num_observables > 64:
-            raise NotFolded("only for q = 2 and up to 64 observables")
         self._edges = matching_edges(compiled)
         self.period = find_period(self._edges, matching_edges(compile_passes(short + 1)))
         self.passes, self.short = passes, short
-        self.dimension, self.num_observables = 2, compiled.num_observables
+        self.dimension, self.num_observables = compiled.dimension, compiled.num_observables
+        self._lifts = not compiled._batch or compiled.num_observables > 64
         self.num_detectors = compiled.num_detectors + (passes - short) * self.period.detectors
         self._settings = {"matching_passes": compiled.matching_passes, "fast": compiled.fast}
         ptr, det = self._edges.ptr, self._edges.det
@@ -342,7 +343,7 @@ class FoldedMatching:
         return _Level(compiled, passes, lo, hi)
 
     def _fold(self, levels: list):
-        tables = [_match_tables(level.compiled) for level in levels]
+        tables = [_match_tables(level.compiled, not self._lifts) for level in levels]
         layout = np.array([self.passes, self.period.detectors, self.num_detectors, self._reach, self.margin],
                           dtype=np.int64)
         return sdim_native().folded_match(tables, np.array([level[1:] for level in levels], dtype=np.int64), layout)
@@ -358,17 +359,17 @@ class FoldedMatching:
         self._levels = levels
         return True
 
-    def _decode_whole(self, rows, ptr, det) -> np.ndarray:
+    def _decode_whole(self, rows, ptr, det, val) -> np.ndarray:
         if self._whole is None:
             self._whole = self._compiled(self.passes)
-        return self._whole.decode_shots_sparse(*union_find._take_shots(rows, ptr, det, np.ones_like(det)))
+        return self._whole.decode_shots_sparse(*union_find._take_shots(rows, ptr, det, val))
 
     def _compiled(self, passes: int) -> CompiledMatchingDecoder:
         edges = with_more_passes(self._edges, self.period, passes - self.short)
         first, second = edges.ptr[:-1], edges.ptr[1:] - 1
         inner = second > first
         return CompiledMatchingDecoder(
-            dimension=2, num_detectors=edges.num_detectors, num_observables=self.num_observables,
+            dimension=self.dimension, num_detectors=edges.num_detectors, num_observables=self.num_observables,
             edge_u=edges.det[first], edge_cu=edges.coef[first], edge_v=np.where(inner, edges.det[second], -1),
             edge_cv=np.where(inner, edges.coef[second], 0), edge_obs=edges.obs, edge_weight=edges.value,
             **self._settings)
@@ -378,49 +379,114 @@ class FoldedMatching:
         detections = np.asarray(detections)
         if detections.ndim != 2 or detections.shape[1] != self.num_detectors:
             raise ValueError(f"detections must have shape (shots, {self.num_detectors}), not {detections.shape}")
-        ptr, det, _ = sdim_native().fired_detectors(np.ascontiguousarray(detections), 2)
-        return self._decode(ptr, det)
+        return self._decode(*sdim_native().fired_detectors(np.ascontiguousarray(detections), self.dimension))
 
     def decode_shots_sparse(self, shot_ptr, detectors, values) -> np.ndarray:
         """`CompiledMatchingDecoder.decode_shots_sparse` of the whole model, but for ties."""
-        ptr, det, _ = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, 2)
-        return self._decode(ptr, det)
+        return self._decode(*checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension))
 
-    def _decode(self, ptr, det) -> np.ndarray:
+    def _decode(self, ptr, det, val) -> np.ndarray:
+        self.last_counts = (0, 0, 0)
+        if self._lifts:
+            return self._decode_lifted(ptr, det, val)
+        out, whole, parts = self._parts(ptr, det)
+        for k, shot, _, part_ptr, part_det in parts:
+            np.add.at(out, shot, self._levels[k].compiled.decode_shots_sparse(part_ptr, part_det,
+                                                                              np.ones_like(part_det)))
+        out %= 2
+        if whole.size:
+            out[whole] = self._decode_whole(whole, ptr, det, val)
+        return out
+
+    def _parts(self, ptr, det) -> tuple:
+        """
+        (out, whole, parts): the predictions of the parts that the kernel decodes, the shots that need the
+        whole graph's decoder, and (level, shots, offsets, ptr, detectors of the level) of the other parts.
+        """
         shots = ptr.size - 1
-        out = np.zeros((shots, self.num_observables), dtype=np.int64)
+        out = np.zeros((shots, 0 if self._lifts else self.num_observables), dtype=np.int64)
+        whole, parts = np.zeros(0, dtype=np.int64), []
         rows = np.arange(shots)
-        counts = np.zeros(3, dtype=np.int64)
         while rows.size:
             levels, folded = self._levels, self._folded
             part = (ptr, det) if rows.size == shots else union_find._take_shots(rows, ptr, det, det)[:2]
-            found = np.zeros((rows.size, self.num_observables), dtype=np.int64)
+            found = np.zeros((rows.size, out.shape[1]), dtype=np.int64)
             status = np.zeros(rows.size, dtype=np.int64)
-            shot, at, left_ptr, left_det, *moved = sdim_native().decode_match_folded(folded, *part, found, status)
-            counts += moved
+            shot, at, offset, left_ptr, left_det, *moved = sdim_native().decode_match_folded(
+                folded, *part, self._lifts, found, status)
+            self.last_counts = tuple(a + b for a, b in zip(self.last_counts, moved))
             for k in np.unique(at).tolist():
                 these = np.flatnonzero(at == k)
-                tied, events, _ = union_find._take_shots(these, left_ptr, left_det, left_det)
-                found_here = levels[k].compiled.decode_shots_sparse(tied, events, np.ones_like(events))
-                np.add.at(found, shot[these], found_here)
-            out[rows[status == 0]] = found[status == 0] % 2
-            other = rows[status == 2]
-            if other.size:                     # duals that the native kernel does not find
-                out[other] = self._decode_whole(other, ptr, det)
+                parts.append((k, rows[shot[these]], offset[these],
+                              *union_find._take_shots(these, left_ptr, left_det, left_det)[:2]))
+            out[rows[status == 0]] = found[status == 0]
+            whole = np.concatenate([whole, rows[status == 2]])      # duals that the kernel does not find
             rows = rows[status == 1]
             if rows.size and self._levels is levels and not self._longer():
-                out[rows] = self._decode_whole(rows, ptr, det)
+                whole = np.concatenate([whole, rows])
                 break
-        self.last_counts = tuple(counts.tolist())
+        return out, whole, parts
+
+    def _decode_lifted(self, ptr, det, val) -> np.ndarray:
+        """The matching passes of `CompiledMatchingDecoder._match_and_lift`, each on the parts of a shot."""
+        shots, q, s, size = ptr.size - 1, self.dimension, self.period.detectors, self.num_detectors
+        out = np.zeros((shots, self.num_observables), dtype=np.int64)
+        done = np.zeros(shots, dtype=bool)
+        given = ptr, det, val
+        shot = np.repeat(np.arange(shots), np.diff(ptr))
+        for _ in range(self._settings["matching_passes"]):
+            if det.size == 0:
+                break
+            _, whole, parts = self._parts(ptr, det)
+            if whole.size:
+                out[whole] = self._decode_whole(whole, *given)
+                done[whole] = True
+            key = shot * size + det                          # in order, as the shots and their events are
+            left = []
+            for k, row, offset, part_ptr, part_det in parts:
+                compiled = self._levels[k].compiled
+                step = max(1, matching._BLOCK_ENTRIES // compiled.num_detectors)
+                for a in range(0, row.size, step):
+                    b = min(a + step, row.size)
+                    part = np.repeat(np.arange(b - a), np.diff(part_ptr[a:b + 1]))
+                    at = part_det[part_ptr[a]:part_ptr[b]]
+                    here, moved = row[a:b], offset[a:b] * s
+                    residuals = np.zeros((b - a, compiled.num_detectors), dtype=np.int64)
+                    residuals[part, at] = val[np.searchsorted(key, here[part] * size + at + moved[part])]
+                    found = np.zeros((b - a, self.num_observables), dtype=np.int64)
+                    compiled._match_and_lift(residuals, found, 1)
+                    np.add.at(out, here, found)
+                    part, at = np.nonzero(residuals)
+                    left.append((here[part] * size + at + moved[part], residuals[part, at]))
+            if not left:
+                break
+            key, back = np.unique(np.concatenate([k for k, _ in left]), return_inverse=True)
+            total = np.zeros(key.size, dtype=np.int64)
+            np.add.at(total, back, np.concatenate([v for _, v in left]))
+            total %= q
+            keep = (total != 0) & ~done[key // size]
+            key, val = key[keep], total[keep]
+            shot, det = key // size, key % size
+            ptr = np.zeros(shots + 1, dtype=np.int64)
+            np.cumsum(np.bincount(shot, minlength=shots), out=ptr[1:])
+        out[~done] %= q
         return out
 
 
-def _match_tables(compiled: CompiledMatchingDecoder):
-    """The tables of sdim's exact matching for a graph."""
+def _match_tables(compiled: CompiledMatchingDecoder, predicts: bool = True):
+    """The tables of sdim's exact matching for a graph, with the observables if it `predicts` them."""
+    no = compiled.num_observables if predicts else 0
+    obs = compiled.edge_obs[:, :no]
     found = matching.tables(
-        compiled._num_nodes, compiled._edge_u, compiled._edge_v, compiled.edge_weight, compiled.edge_obs,
-        compiled.num_observables, compiled._adj_start, compiled._adj_other, compiled._adj_edge)
-    tables = None if found is None else matching._match_tables(compiled, found)
-    if tables is None:
+        compiled._num_nodes, compiled._edge_u, compiled._edge_v, compiled.edge_weight, obs, no,
+        compiled._adj_start, compiled._adj_other, compiled._adj_edge)
+    if found is None:
+        raise NotFolded("the exact matching does not take this graph")
+    n, _, _, wide, _, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary, _ = found
+    tables = sdim_native().match_tables(
+        n, wide, ball_ptr, ball_node, ball_dist, radius, int(cycle), p, to_boundary,
+        matching.integer_weights(compiled.edge_weight)[0], matching._masks(obs, len(obs), no),
+        compiled._adj_start, compiled._adj_other, compiled._adj_edge)
+    if not tables.usable:
         raise NotFolded("the exact matching does not take this graph")
     return tables

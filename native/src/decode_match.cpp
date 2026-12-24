@@ -1263,7 +1263,8 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
     return left;
 }
 
-// Exact matching of a model with many equal passes on the graph of a few of them, q = 2.
+// Exact matching of a model with many equal passes on the graph of a few of them. At q > 2 it only
+// cuts the events into parts, which PyMatching then matches on the short graph.
 //
 // The events are cut into parts, each with duals y of its own linear program. The parts are of least
 // weight together when y(x) + y(z) < dist(x, z) for all x and z of two parts, as their duals are then
@@ -1318,9 +1319,9 @@ struct MatchFold {
 
 class MatchSlider {
   public:
-    // Parts left to PyMatching: (shot, level) and events in the detectors of that level.
+    // Parts left to PyMatching: (shot, level, offset) and events in the detectors of that level.
     struct Pending {
-        std::vector<int64_t> shot, level, ptr{0}, det;
+        std::vector<int64_t> shot, level, offset, ptr{0}, det;
     };
     enum Status { kDone = 0, kLongerGraph = 1, kOther = 2 };
 
@@ -1331,7 +1332,8 @@ class MatchSlider {
         }
     }
 
-    Status decode(const int64_t* det, int64_t count, int64_t shot, uint64_t& mask, Pending& pending) {
+    // With `every`, all parts are left to PyMatching.
+    Status decode(const int64_t* det, int64_t count, int64_t shot, bool every, uint64_t& mask, Pending& pending) {
         det_.clear();
         for (int64_t e = 0; e < count; ++e)
             if (matchable(det[e])) det_.push_back(det[e]);
@@ -1348,7 +1350,7 @@ class MatchSlider {
         mask = 0;
         for (const Record& record : records_) {
             if (!record.alive) continue;
-            if (record.sure) mask ^= record.mask;
+            if (record.sure && !every) mask ^= record.mask;
             else leave(record, shot, pending);
         }
         return kDone;
@@ -1632,6 +1634,7 @@ class MatchSlider {
         for (const int32_t e : events) pending.det.push_back(det_[e] - offset * F.detectors);
         pending.shot.push_back(shot);
         pending.level.push_back(to);
+        pending.offset.push_back(offset);
         pending.ptr.push_back(static_cast<int64_t>(pending.det.size()));
     }
 };
@@ -1677,7 +1680,8 @@ FoldedMatch* make_folded(nb::list tables, I64In2 levels, I64In1 layout) {
 
 // out: (shots, observables), status: 0 for a shot that is decoded but for its parts in the result, 1
 // for one that needs a longer graph and 2 for one that is left to the decoder of the whole graph.
-nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1 events, I64Out2 out, I64Out1 status) {
+nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1 events, bool every, I64Out2 out,
+                             I64Out1 status) {
     const int64_t shots = static_cast<int64_t>(status.shape(0)), no = static_cast<int64_t>(out.shape(1));
     const int64_t count = static_cast<int64_t>(events.shape(0));
     const int64_t* ptr = shot_ptr.data();
@@ -1698,7 +1702,7 @@ nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1
         MatchSlider slider(folded.fold, folded.levels);
         for (int64_t s = 0; s < shots; ++s) {
             uint64_t mask = 0;
-            const auto got = slider.decode(events.data() + ptr[s], ptr[s + 1] - ptr[s], s, mask, pending);
+            const auto got = slider.decode(events.data() + ptr[s], ptr[s + 1] - ptr[s], s, every, mask, pending);
             status.data()[s] = got;
             for (int64_t o = 0; o < no; ++o) out.data()[s * no + o] = static_cast<int64_t>((mask >> o) & 1u);
         }
@@ -1707,6 +1711,7 @@ nb::tuple decode_match_folded(const FoldedMatch& folded, I64In1 shot_ptr, I64In1
         again = slider.again();
     }
     return nb::make_tuple(owned_match(std::move(pending.shot)), owned_match(std::move(pending.level)),
+                          owned_match(std::move(pending.offset)),
                           owned_match(std::move(pending.ptr)), owned_match(std::move(pending.det)), taken_back, windows,
                           again);
 }
@@ -1728,7 +1733,7 @@ void bind_decode_match(nb::module_& m) {
     m.def("folded_match", &make_folded, "tables"_a, "levels"_a.noconvert(), "layout"_a.noconvert(),
           nb::rv_policy::take_ownership, "The graphs of a few passes that decode_match_folded reads.");
     m.def("decode_match_folded", &decode_match_folded, "folded"_a, "shot_ptr"_a.noconvert(), "events"_a.noconvert(),
-          "out"_a.noconvert(), "status"_a.noconvert(),
+          "every"_a, "out"_a.noconvert(), "status"_a.noconvert(),
           "Matches the shots of a model with many equal passes on graphs of a few of them; returns the parts "
           "that are left to PyMatching.");
     m.def("decode_match_sparse", &decode_match_sparse, "tables"_a, "offsets"_a.noconvert(),
