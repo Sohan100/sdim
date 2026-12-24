@@ -405,6 +405,7 @@ constexpr int64_t kFixMax = 8;
 
 // What `dem_walk_plan` makes of a sampler's arrays, once per sampler.
 struct Plan {
+    sdim_native::Pace pace;  // of a block of magic_walk
     std::vector<uint32_t> meta;
     // Bins whose mechanisms all take the masked fast path with at most 4 probabilities: a byte a
     // mechanism (its number of generators, and the index of its probability in bin_pm[4 b ..]
@@ -3568,7 +3569,7 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
             const int64_t blocks = c_hi - c_lo, tasks = std::min(blocks, 4 * threads);
             if (threads > 1 && blocks > 1) {
                 nb::gil_scoped_release release;
-                sdim_native::on_team(tasks, threads, [&](int64_t i) {
+                sdim_native::on_team_if_paid(tasks, threads, static_cast<double>(blocks), plan.pace, [&](int64_t i) {
                     MagicOut own = *magic;
                     walk<P, true>(g_tables, m, own, shots, chunk, st, c_lo + blocks * i / tasks,
                                   c_lo + blocks * (i + 1) / tasks, level);
@@ -3914,8 +3915,9 @@ constexpr int64_t kLaneTask = 4;
 // Draws n blocks into the rows of `out`, which starts at the first of them. The lanes take blocks side by side, so a
 // task has at least kLaneTask of them. Without the GIL.
 void lane_blocks(const KeptPlan& plan, const uint64_t* st, int64_t n, const RowsOut& out, int level, int64_t threads) {
-    const int64_t tasks = std::clamp<int64_t>(n / kLaneTask, 1, std::max<int64_t>(threads, 1));
-    sdim_native::on_team(tasks, threads, [&](int64_t i) {
+    // Several for each thread only when they are long.
+    const int64_t tasks = threads > 1 ? std::max<int64_t>({1, std::min(n / kLaneTask, threads), std::min(n / (4 * kLaneTask), 4 * threads)}) : 1;
+    sdim_native::on_team_if_paid(tasks, threads, static_cast<double>(n), plan.pace, [&](int64_t i) {
         const int64_t lo = n * i / tasks, hi = n * (i + 1) / tasks;
         const TurnLease lease(plan);
         RowsOut own = out;
@@ -4228,8 +4230,9 @@ void wide_rows(const void* made, const uint64_t* states, int64_t n, const WideRo
         list[l].resize(plan.walk.info.size() + static_cast<size_t>(2 * plan.walk.candidates) + 64);
         at[l] = list[l].data();
     }
+    uint64_t turned[kKeptGroups * kKeptLanes][4];
     const auto draw = [&](const auto& sink) {
-        walk_kept_words<2>(plan.walk, states, n, WideOut<std::decay_t<decltype(sink)>>{&plan, sink, rows.det, rows.obs, rows.ds, rows.os, &turn, list, at},
+        walk_kept_words<2>(plan.walk, states, n, WideOut<std::decay_t<decltype(sink)>>{&plan, sink, rows.det, rows.obs, rows.ds, rows.os, &turn, list, at, turned},
                            level, kKeptChunk);
     };
     const auto dense = [&](auto zero) {
@@ -4296,7 +4299,7 @@ std::pair<bool, bool> turn_cache_test() {
     TurnCache cache;
     bool failed = false;
     try {
-        cache.make_tables([] { throw std::bad_alloc(); });
+        cache.make_tables(64, [] { throw std::bad_alloc(); });
     } catch (const std::bad_alloc&) {
         failed = true;
     }

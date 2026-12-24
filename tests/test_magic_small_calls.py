@@ -507,3 +507,10 @@ def test_calls_served_from_the_drawn_block(d):
     again = sampler.sample(20, return_fired=True)
     start, end = fired.offsets[4], fired.offsets[24]
     assert np.array_equal(again[0], det[4:24]) and np.array_equal(again[2].mechanism_index, fired.mechanism_index[start:end])
+
+
+@pytest.mark.parametrize("blocks, tasks", [(3, 1), (17, 2), (40, 4), (100, 6), (4000, 32)])
+def test_tasks_in_lanes_have_enough_blocks(blocks, tasks):
+    bounds, threads = _magic_sample._lane_tasks(blocks, 1e6, 4, True)
+    assert threads == 4 and len(bounds) == tasks + 1 and bounds[0] == 0 and bounds[-1] == blocks
+    assert min(np.diff(bounds)) >= min(blocks, 8)

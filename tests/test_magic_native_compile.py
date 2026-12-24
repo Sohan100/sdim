@@ -12,6 +12,7 @@ import itertools
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -937,17 +938,21 @@ def test_a_signal_ends_the_compile(native, monkeypatch):
     magic._native_compile(circuit, True, True)
     name, *args = calls[0]
     assert name == "magic_compile"
-    # No Python code runs between these calls, so only the extension can see the signal before the last one ends.
-    left = itertools.repeat(args, 300)
+    begin = time.perf_counter()
+    native.magic_compile(*args)
+    took = time.perf_counter() - begin
+    # No Python code runs between the end of the compile and `append`, so only the extension can stop it before.
+    done = []
     old = signal.signal(signal.SIGALRM, stop)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.05)
+        signal.setitimer(signal.ITIMER_REAL, 0.4 * took)
         with pytest.raises(Stop):
-            collections.deque(itertools.starmap(native.magic_compile, left), maxlen=0)
+            collections.deque(map(done.append, itertools.starmap(native.magic_compile, [args])), maxlen=0)
+            time.sleep(1)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
-    assert next(left, None) is not None
+    assert not done
     got = magic.compile_sampler(circuit, seed=1).sample(500)
     monkeypatch.setattr(magic, "_native_stage", lambda *args: None)
     want = magic.compile_sampler(circuit, seed=1).sample(500)

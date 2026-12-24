@@ -2288,11 +2288,13 @@ void bind_magic_compile(nb::module_& m) {
         .def("layout", [](const std::shared_ptr<Compiled>& c) { return python_layout(*c->layout, Lent(c)); })
         .def("call", &Compiled::call, "states"_a.noconvert(), "shots"_a, "rest"_a.none(), "used"_a, "item"_a, "isa"_a)
         .def("sizes", [](const Compiled& c) {
-            // (detectors, observables, mechanisms, work per shot, bins, whether a row reaches a chain)
+            // (detectors, observables, mechanisms, work per shot, bins, whether a row reaches a chain, rows of the fault
+            // table, chain positions)
             const Layout& a = *c.layout;
             const I64& tgt = std::get<1>(a.rows);
             return nb::make_tuple(c.store.n_det, c.store.n_obs, c.n_mech(), c.cost, a.bin_pmax.size(),
-                                  std::any_of(tgt.begin(), tgt.end(), [&](int64_t t) { return t >= c.n_real(); }));
+                                  std::any_of(tgt.begin(), tgt.end(), [&](int64_t t) { return t >= c.n_real(); }),
+                                  std::get<10>(c.rest->model).size(), c.rest->chains[3].size());
         })
         .def_prop_ro("complete", [](const Compiled& c) { return c.rest.has_value(); });
     m.def("magic_compile", &compile_circuit);

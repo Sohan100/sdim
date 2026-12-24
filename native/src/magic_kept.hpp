@@ -20,6 +20,8 @@
 #include <mutex>
 #include <vector>
 
+#include "team.hpp"
+
 // The shots of a block (sdim.dem._SAMPLE_CHUNK).
 constexpr int64_t kKeptChunk = 256;
 
@@ -182,7 +184,8 @@ struct Turn {
         return map.prepare(axes, shot);
     }
 
-    static uint64_t hash(const EntryView& v) {
+    template <typename View>  // an EntryView or a Turn
+    static uint64_t hash(const View& v) {
         uint64_t h = 0;
         for (int w = 0; w < 4; ++w)
             h = (std::rotl(h, 29) ^ v.value[w] ^ std::rotl(v.touched[w], 23)) * 0x9e3779b97f4a7c15ull;
@@ -206,20 +209,21 @@ struct OddLaw {
 // The rotations of shots with several faults that came up lately. One thread uses it at a time. What it holds
 // changes the time of a shot, never its image or its draws.
 class TurnCache {
-    static constexpr size_t kPlaces = 4096, kSeen = 65536, kLaws = 65536;
+    static constexpr size_t kPlaces = 4096, kLaws = 65536;
     struct Place {
         Turn turn;
         int credit = 0;  // the misses it outlives
         bool fits = false;
     };
     std::vector<Place> places;
-    std::vector<uint32_t> seen;  // hashes of rotations that came up once
+    std::vector<uint32_t> seen;  // hashes of rotations that came up once, 16 for each place
+    size_t made = 0;             // the maps since the tables have this size
     int looks = 0, hits = 0;
     bool off = false;
 
 public:
     // The laws of the plan's OddMap, the last one of each place. The table grows with the laws it has to replace.
-    std::vector<OddLaw> laws = std::vector<OddLaw>(1024);
+    std::vector<OddLaw> laws = std::vector<OddLaw>(64);
     size_t fresh = 0;
 
     template <typename Hash>
@@ -234,14 +238,18 @@ public:
         return laws[hash & (laws.size() - 1)];
     }
 
-    // Makes both tables or, when there is no memory for one of them, none. `between` runs between the two, for a test.
+    // Makes both tables with this many places or, when there is no memory for one of them, changes none. The maps
+    // stay. `between` runs between the two, for a test.
     template <typename Between>
-    void make_tables(Between&& between) {
-        std::vector<Place> new_places(kPlaces);
+    void make_tables(size_t size, Between&& between) {
+        std::vector<Place> new_places(size);
         between();
-        std::vector<uint32_t> new_seen(kSeen);
+        std::vector<uint32_t> new_seen(16 * size);
+        for (const Place& p : places)
+            if (!p.turn.free()) new_places[Turn::hash(p.turn) % size] = p;
         places.swap(new_places);
         seen.swap(new_seen);
+        made = 0;
     }
 
     // The rotation, or null when the shot has to work it out.
@@ -252,8 +260,8 @@ public:
             off = hits < looks / 3;
             looks = hits = 0;
         }
-        if (places.empty()) make_tables([] {});
-        Place& at = places[hash % kPlaces];
+        if (places.empty()) make_tables(64, [] {});
+        Place& at = places[hash % places.size()];
         if (at.turn.is(v)) {
             ++hits;
             at.credit = std::min(at.credit + 1, 3);
@@ -264,7 +272,7 @@ public:
             return nullptr;
         }
         // A map costs a few rotations, so only the second time is worth it.
-        uint32_t& last = seen[hash % kSeen];
+        uint32_t& last = seen[hash % seen.size()];
         const uint32_t tag = static_cast<uint32_t>(hash >> 32) | 1;
         if (last != tag) {
             last = tag;
@@ -272,6 +280,11 @@ public:
         }
         at.fits = at.turn.make(axes, v);
         at.credit = 1;
+        // The tables grow with the maps, so that a sampler of a few shots does not pay for large ones.
+        if (++made > places.size() / 4 && places.size() < kPlaces) [[unlikely]] {
+            make_tables(8 * places.size(), [] {});
+            return nullptr;
+        }
         return at.fits ? &at.turn : nullptr;
     }
 };
@@ -485,6 +498,7 @@ struct KeptPlan {
     int width = 0;
     int pos_words = 2;
     double candidates = 0;  // of a block, on average
+    sdim_native::Pace pace;  // of a block
     LaneBin bins[kKeptBins];
     std::vector<uint8_t> meta8;
     std::vector<uint32_t> offsets;
