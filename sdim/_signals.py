@@ -25,7 +25,8 @@ def raised_by_signal_handler(error: BaseException) -> bool:
             code = getattr(getattr(function, "__func__", function), "__code__", None)
             if code is not None:
                 codes.add(code)
-    # Also the errors that `error` was made from: numba raises a SystemError from what a handler raised.
+    # Also the errors that `error` was made from: numba raises a SystemError from what a handler raised. Not its
+    # context, which is also whatever the caller of sdim is handling at the time.
     left, seen = [error], set()
     while left:
         error = left.pop()
@@ -37,7 +38,7 @@ def raised_by_signal_handler(error: BaseException) -> bool:
             if traceback.tb_frame.f_code in codes:
                 return True
             traceback = traceback.tb_next
-        left += error.__cause__, error.__context__
+        left.append(error.__cause__)
     return False
 
 

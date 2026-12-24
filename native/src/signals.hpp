@@ -17,12 +17,10 @@ inline bool drop_expected_error() {
     if (type == nullptr) return true;
     bool keep = !PyErr_GivenExceptionMatches(type, PyExc_Exception);
     if (!keep) PyErr_NormalizeException(&type, &value, &traceback);
-    // Without a traceback, a cause and a context no Python frame, and so no handler, was on the way.
+    // Without a traceback and a cause no Python frame, and so no handler, was on the way.
     PyObject* cause = keep ? nullptr : PyException_GetCause(value);
-    PyObject* context = keep ? nullptr : PyException_GetContext(value);
-    const bool looked_at = traceback != nullptr || cause != nullptr || context != nullptr;
+    const bool looked_at = traceback != nullptr || cause != nullptr;
     Py_XDECREF(cause);
-    Py_XDECREF(context);
     if (!keep && looked_at) {
         if (traceback != nullptr) PyException_SetTraceback(value, traceback);
         PyObject* module = PyImport_ImportModule("sdim._signals");

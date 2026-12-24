@@ -225,3 +225,21 @@ def test_a_handler_is_found_through_the_cause_of_an_error():
             assert type(interrupt_behind(error)) is TimeoutError
     finally:
         signal.signal(signal.SIGALRM, old)
+
+
+def test_an_error_raised_while_the_caller_handles_a_handlers_error_is_not_one():
+    def handler(number, frame):
+        raise TimeoutError
+
+    old = signal.signal(signal.SIGALRM, handler)
+    try:
+        try:
+            signal.raise_signal(signal.SIGALRM)
+            time.sleep(0.01)
+        except TimeoutError:
+            try:
+                raise OSError("expected")
+            except OSError as error:
+                assert not raised_by_signal_handler(error)
+    finally:
+        signal.signal(signal.SIGALRM, old)
