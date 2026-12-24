@@ -677,7 +677,7 @@ def _check_sections(circuit):
     expected = DetectorErrorModel.from_circuit(circuit)
     assert sections[0].num_detectors == expected.num_detectors
     assert _added_up(sections) == collections.Counter(_lines(expected))
-    return folded, any(part.count > 8 for part in sections[1::2])
+    return folded, any(part.count > 1 for part in sections[1::2])
 
 
 @pytest.mark.parametrize("tables", [False, True])
@@ -783,6 +783,106 @@ def test_passes_repeat_from_the_span_on(q):
                 assert _passes_that_repeat(models, s)
                 checked += 1
     assert checked >= 30
+
+
+def _chain(seed, q, nested):
+    """
+    Rounds that move the qudits along a chain, so that an error is measured several rounds after it happens. Returns the
+    circuit with `rounds` rounds, some of which have a first and a last round that differ from the others.
+    """
+    rng = random.Random(seed)
+    n = rng.randint(3, 9)
+    chain = rng.sample(range(n), rng.randint(2, n))
+    head, body, inner, first, last, tail = (Circuit(n, q) for _ in range(6))
+    # SWAPs in the order of the chain take a value to its end in one round, and then back by one place a round. So where
+    # the noise and the measurement are decides how many rounds pass between them: none in half of the circuits.
+    far = rng.random() < 0.5
+    if far:
+        chain = rng.sample(range(n), n)
+    source, probe = (rng.choice(chain), rng.choice(chain)) if far else (chain[0], chain[-1])
+
+    def noisy(circuit, qudit):
+        if far:
+            circuit.add_gate("N1", source, prob=0.01, channel="f")
+            return
+        pick = rng.randrange(3)
+        if pick == 0:
+            circuit.add_gate("N1", qudit, prob=0.01, channel="f")
+        elif pick == 1:
+            circuit.add_gate("N1", qudit, prob=0.02, channel="d")
+        else:
+            circuit.add_gate("N2", qudit, (qudit + 1) % n, prob=0.015)
+
+    def round_(circuit, extra=0):
+        for a, b in zip(chain, chain[1:]):
+            circuit.add_gate("SWAP" if far or rng.random() < 0.85 else "CNOT", a, b)
+        for _ in range(rng.randint(1, 2) + extra):
+            noisy(circuit, chain[0] if rng.random() < 0.7 else rng.randrange(n))
+        circuit.add_gate("M", probe)
+        if far or rng.random() < 0.7:
+            circuit.add_gate("RESET", probe)
+        back = rng.randint(1, 2)
+        circuit.add_gate("DETECTOR", expr=f"rec[-1] + {rng.randrange(1, q)}*rec[-{1 + back}]")
+
+    # An error from in front of the loop that arrives rounds later has the detectors of a line of a later round.
+    for qudit in rng.sample(chain, rng.randint(1, len(chain))):
+        head.add_gate("N1", qudit, prob=0.2, channel="f")
+    for i in range(4):
+        head.add_gate("M", i % n)
+    round_(body)
+    if nested:
+        round_(inner)
+    round_(first, 1)
+    round_(last, 1)
+    # Without a measurement behind the loop, what is still on its way at the end is never seen.
+    if rng.random() < 0.5:
+        for qudit in chain:
+            tail.add_gate("M", qudit)
+        tail.add_gate("DETECTOR", expr="rec[-1]")
+        tail.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-{rng.randint(1, len(chain))}]")
+    times, ends = rng.choice((2, 9, 12)), rng.random() < 0.3
+
+    def made(rounds):
+        loop = body + inner * times if nested else body
+        out = head + first if ends else head
+        out = out + loop * rounds
+        return (out + last if ends else out) + tail
+
+    return made
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_line_sections_of_every_number_of_rounds(q, nested):
+    """From one round to well past where the walk starts to skip, errors reaching up to eight rounds ahead."""
+    _held(Circuit(1, 2))     # skips without the extension
+    far = folded_at_all = 0
+    for seed in range(24 if nested else 40):
+        made = _chain(seed, q, nested)
+        for rounds in range(1, 25 if nested else 41):
+            folded, repeats = _check_sections(made(rounds))
+            folded_at_all += repeats
+            far = max(far, *folded.spans, 0)
+    assert far >= 5 and folded_at_all >= 20
+
+
+def test_line_sections_of_errors_that_travel_for_many_rounds():
+    """Eight written passes don't show that a line repeats where an error is measured seven rounds later."""
+    _held(Circuit(1, 2))     # skips before the loop is built, which without the extension is a list of all its rounds
+    head, body = Circuit(20, 2), Circuit(20, 2)
+    head.add_gate("N2", 13, 17, prob=0.01)
+    head.add_gate("N1", 18, prob=0.2, channel="f")
+    for qudit in (1, 18, 0, 16, 3, 16, 9):
+        head.add_gate("M", qudit)
+    for qudit in (14, 15, 16, 17):
+        body.add_gate("SWAP", qudit, qudit + 1)
+    body.add_gate("N1", 14, prob=0.001, channel="f")
+    body.add_gate("M", 14)
+    body.add_gate("RESET", 14)
+    body.add_gate("DETECTOR", expr="rec[-3] + rec[-1]")
+    folded, _ = _check_sections(head + body * 200)
+    assert folded.spans == (7,) and folded.line_sections()[1].count == 186
+    assert len(folded.line_sections()[1].lines.mechanisms) > 0
 
 
 def _needs_part(part):

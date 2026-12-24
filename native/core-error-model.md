@@ -51,12 +51,12 @@ ValueError for more than 2^25 detectors and observables or 2^27 operations.
 the next block, and lines behind. Each is an ordinary `DetectorErrorModel` with the detector numbers of the whole model, and
 together they are the lines of `unroll()` in another order.
 
-It writes out a few passes of each block (8, then twice as many while that is too few) and merges them into lines as always. A
-line of one block whose gates and targets come back one pass later, over most of the written passes, belongs to the block, and
-is kept once. Every other line stays in front of the block or behind it, moved by the passes that were not written. A rank-1 line
-that every pass of a block adds to, which has only observables or a block without detectors, gets its probability for the real
-number of passes. Top-level loops are blocks. A loop inside a loop is written out within its round. None comes back where the
-passes can't be told apart or are too large to write.
+It writes out w + 1 passes of each block, w being its `spans` entry (all passes where there are no more), and merges them
+into lines as always. Each line with a detector goes where its lowest detector lies: in front of the first w passes, into the
+block for the pass after them, and behind for the rest, moved by the passes that were not written. A rank-1 line that every
+pass of a block adds to, which has only observables or a block without detectors, gets its probability for the real number of
+passes. A mechanism of rank 2 or more that every pass repeats goes into the block. Top-level loops are blocks. A loop inside a
+loop is written out within its pass. None comes back where w + 1 passes of the blocks are too large to write.
 
 `with_passes(block, k)` is the written-out walk with another number of passes of one block, lines in the order of
 `from_circuit`.
@@ -152,8 +152,11 @@ Two kinds of lines don't follow the law at any K:
 - A block with s = 0 has no detector of its own. Its gates reach the same targets from every pass, so every one of their
   lines changes with K. There is nothing to repeat.
 
-`line_sections()` does not rest on this argument. It reads the lines of a few written-out passes and keeps what repeats among
-them. The tests compare it with the written-out model.
+`line_sections()` is this law read off the circuit with K = w + 1 passes. A line with a detector is in front of the block if
+its lowest detector is, or lies in a pass below w. The lines with their lowest detector in pass w are the block, K' - w times
+in a circuit with K' passes, each time one shift further. The rest lies behind, moved by K' - w - 1 shifts. No pass is
+compared with another, so nothing is guessed. With several blocks the law holds for one block whatever the number of passes of
+the others, as long as each has one. The two kinds of lines above don't follow it, and are handled as "Lines of a folded model" says.
 
 ### 5. Where the states don't become equal
 

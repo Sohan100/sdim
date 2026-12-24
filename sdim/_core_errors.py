@@ -176,8 +176,7 @@ class FoldedErrorModel:
     def line_sections(self) -> tuple | None:
         """
         The lines of the model as (lines before, LineBlock, lines between, LineBlock, ..., lines behind), each a
-        DetectorErrorModel with the detector numbers of the whole model, or None where the blocks are too intricate or too
-        large for it. A LineBlock stands for its lines `count` times, the detectors of pass p moved by p * shift.
+        DetectorErrorModel with the detector numbers of the whole model, or None where that is too large. A LineBlock stands for its lines `count` times, the detectors of pass p moved by p * shift.
         Together they are the lines of `unroll()`, in another order.
         """
         out = self._walk.sections(_CLASS_NAME_LIST)
