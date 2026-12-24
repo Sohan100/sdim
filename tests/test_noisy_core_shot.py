@@ -2,6 +2,7 @@
 import math
 import random
 import threading
+import time
 from fractions import Fraction
 
 import numpy as np
@@ -427,3 +428,25 @@ def test_how_many_operations_are_left_out(q):
     for text in CHECK_ROUNDS, CHECK_ROUNDS.replace("    H 2\n    M 1 2", "    M 1\n    MX 2"):
         assert left_out(text) > 300
         compare(from_stim(text, q), core_of_text(text, q), (1, 2))
+
+
+@pytest.mark.parametrize("q", (3, 5, 257, 2147483629))
+def test_one_round_with_another_scalar(q):
+    for rounds in 7, 12, 24:
+        for odd in range(rounds):
+            for factor in q - 1, 2:
+                c = Circuit(2, q)
+                c.add_gate("X", 0)
+                for r in range(rounds):
+                    c.add_gate("MUL", 0, a=factor if r == odd else 1)
+                    c.add_gate("M", 1)
+                c.add_gate("M", 0)
+                compare(c, held_of(c).core, (1,))
+
+
+def test_many_equal_loops_in_a_row():
+    """A loop looks back at the rounds before it, but not at those of the loop before, or this would take 14 s instead of 0.1."""
+    core = core_of_text("REPEAT 8 {\nX 0 1 2 3\nM 1\n}\n" * 20000)
+    start = time.perf_counter()
+    assert noisy_shot(core).shape == (1, 160000)
+    assert time.perf_counter() - start < 5

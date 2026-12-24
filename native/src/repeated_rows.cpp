@@ -60,6 +60,7 @@ RepeatedRows::RepeatedRows(const CoreRuns& runs, const I64* ends)
     : a_{RowList(ends, nullptr), {}, {}, nullptr, nullptr, static_cast<I64>(runs.runs.size())}, runs_(runs.runs.data()) {
     for (const CoreRuns::Rounds& r : runs.rounds) {
         // With the rounds before the loop that are the same, such as the first one of a memory.
+        // Not further back than the last stretch, since many equal loops in a row would then all be compared again for each.
         const I64 from = stretches_.empty() ? 0 : stretches_.back().end;
         I64 first = r.first;
         while (first - r.size >= from && same(first, first + r.size, r.size) == r.size) first -= r.size;

@@ -165,6 +165,23 @@ The kernel leaves out rounds that repeat (native/pauli-tiles.md), and takes them
 
 Without a number the columns have d rounds. A round with a random outcome that anything else depends on is never left out. At odd q a stretch needs 6 rounds. 
 
+The first noisy shot of a circuit at q = 2 and p = 0.001 against `TableauSimulator` of Stim 1.16, in µs. Stim's surface code memory, each number the median of five new processes by turns. A process first runs 20 shots at d = 3 and then times one. The wheel of Stim is built for SSE2.
+
+| d | rounds | circuit | object, SSE2 | object, AVX-512 | Stim |
+| --- | --- | --- | --- | --- | --- |
+| 5 | 5 | built | 61 | 57 | 45 |
+| 5 | 5 | from text | 90 | 80 | 88 |
+| 11 | 11 | built | 256 | 259 | 437 |
+| 11 | 11 | from text | 377 | 335 | 617 |
+| 21 | 21 | built | 1,538 | 1,534 | 4,504 |
+| 21 | 21 | from text | 1,856 | 1,873 | 5,037 |
+| 21 | 60 | built | 2,299 | 1,945 | 8,938 |
+| 21 | 60 | from text | 2,635 | 2,125 | 9,598 |
+| 21 | 1,000 | built | 17,023 | 16,792 | 117,227 |
+| 21 | 1,000 | from text | 17,478 | 14,697 | 118,008 |
+
+At d = 5 Stim is faster for the first shot of a circuit of this size in a process. From the fifth on the object takes 32 to 40 with SSE2, and Stim 40.
+
 A RESET of a qudit in a state of its own has a random outcome that only its record shows, as after an `M_X` of the same ancilla. The run then goes on as after a 0, and draws the value for the record all the same. In rounds that it leaves out it draws the values of these records anew, in their order, so the rows are those of a run through every round. With `M_X` instead of `H_INV` and `M` for the X checks, in µs:
 
 | q | | d = 5 | 9 | 11 | 21 | 21, 60 rounds | 21, 1,000 rounds |
