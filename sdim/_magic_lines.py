@@ -38,7 +38,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .dem import DetectorErrorModel, ErrorMechanism, line_probability, merge_subgroup_probabilities
+from .dem import (DetectorErrorModel, ErrorMechanism, _held_mechanisms, line_probability,
+                  merge_subgroup_probabilities)
 
 __all__ = ["CliffordRecord", "LineForm", "pattern_lines", "erasure_lines", "detector_error_model_text",
            "detector_error_model", "DEFAULT_MAX_LINES"]
@@ -1338,7 +1339,7 @@ class _CliffordModel:
     def __init__(self, dem: DetectorErrorModel):
         self.dem = dem
         self.dimension = dem.dimension
-        self.num_mechanisms = len(dem.mechanisms)
+        self.num_mechanisms = len(_held_mechanisms(dem))
         self._axes = self
         self.num_detectors = dem.num_detectors
         self.num_observables = dem.num_observables

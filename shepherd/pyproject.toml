@@ -13,7 +13,7 @@ requires-python = ">=3.11"
 dependencies = ["sdim>=2.0,<2.1", "numpy"]
 
 [project.optional-dependencies]
-mwpm = ["pymatching"]
+mwpm = ["pymatching>=2.1"]
 plot = ["matplotlib"]
 test = ["pytest", "matplotlib"]
 

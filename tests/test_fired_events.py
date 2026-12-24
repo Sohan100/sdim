@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from sdim._backend import _native, _without_native, native_supported_isas
+from sdim._model_store import ModelStore
 from sdim._poisson_fired import FiredLists
 from sdim._poisson_kernel import EventStream
 from sdim._poisson_rates import FIXED, LINE, ONCE, RATE_BITS, subgroup_rate
@@ -17,6 +18,7 @@ from . import _fired_reference as fired
 from . import _law
 from . import _poisson_reference as reference
 from .test_dem_fired import random_model
+from .test_model_store import noisy_circuit
 from .testdata.make_event_vectors import mixed_model
 
 
@@ -365,3 +367,19 @@ def test_the_native_lists_check_their_arguments():
         lists._rows.write(part, np.empty(index + 1, np.int64), np.empty(index, np.int64), np.empty(numbers, np.int64), 0)
     with pytest.raises(ValueError, match="between 2"):
         FiredLists(DetectorErrorModel((1 << 31) + 11, 1, 0, []), p._replace(dimension=(1 << 31) + 11))
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_model_of_arrays_keeps_them(q):
+    """Lists from a model that holds arrays don't make its list of mechanisms, and are those of the same list."""
+    circuit = noisy_circuit(q, 0)
+    dem = DetectorErrorModel.from_circuit(circuit)
+    if type(dem.__dict__["mechanisms"]) is not ModelStore:
+        pytest.skip("from_circuit made a list")
+    stream = EventStream(dem, 3)
+    made = stream.sample_fired(500, FiredLists(dem, stream.plan))
+    assert type(dem.__dict__["mechanisms"]) is ModelStore
+    listed = DetectorErrorModel(q, dem.num_detectors, dem.num_observables, list(dem.mechanisms))
+    stream = EventStream(listed, 3)
+    for a, b in zip(made, stream.sample_fired(500, FiredLists(listed, stream.plan))):
+        assert_same(a, b) if isinstance(a, tuple) else np.testing.assert_array_equal(a, b)

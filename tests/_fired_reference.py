@@ -6,6 +6,7 @@ model. It reads the events of `_poisson_reference` and draws what they leave ope
 """
 
 from fractions import Fraction
+from typing import NamedTuple
 
 from sdim import _poisson_plan as plan
 from sdim._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, Source, _add_row, event_sources, neg_log_ratio,
@@ -139,45 +140,42 @@ class Mechanism:
                                                        rest.numerator * (rest - zero).denominator)
 
 
+class ZeroSource(NamedTuple):
+    """The zero events of a mechanism."""
+
+    mechanism: Mechanism
+    rate: int | None
+    steps: int
+
+
 def zero_blocks(mechanisms, shots, q):
-    """The mechanisms with zero events, as blocks of (mechanism, rate, value steps)."""
+    """The zero events in blocks, cut as those of the first draw."""
     found = []
     for m in mechanisms:
         rate = m.zero_rate()
-        if rate == 0:
-            continue
-        steps = m.steps() if m.table is None else int(len(m.effects[()]) > 1)
-        found.append(((rate is None, m.table is not None, steps), m, rate))
-    out, last, mean = [], None, 0
-    for key, m, rate in sorted(found, key=lambda item: item[0]):
-        full = rate is None or len(out[-1] if out else ()) == plan.MAX_BLOCK_WORK // shots
-        if key != last or full or (mean + rate) * shots > plan.MAX_BLOCK_EVENTS << RATE_BITS:
-            out.append([])
-            mean = 0
-        out[-1].append((m, rate, key[2]))
-        mean += rate or 0
-        last = key
-    return out
+        if rate != 0:
+            found.append(ZeroSource(m, rate, m.steps() if m.table is None else int(len(m.effects[()]) > 1)))
+    return reference.blocks(found, shots, q, lambda s, _: (s.rate is None, s.mechanism.table is not None, s.steps))
 
 
 def zero_events(block, generator, shots):
     """The events of a block of `zero_blocks` in a tile, as (mechanism, shot, words)."""
-    every, steps = block[0][1] is None, block[0][2]
     word = generator.step()[0]
     n = shots
-    if not every:
-        counts = count_table(shots * sum(rate for _, rate, _ in block))
+    if not block.every:
+        counts = count_table(shots * block.mean)
         n = counts.first + sum(int(c) <= word for c in counts.thresholds)
-        table = choice_table([rate for _, rate, _ in block])
     for i in range(0, n, 8):
         batch = i // 8
         if batch % 4 == 0:
             where = generator.step()
         picks = generator.step()
-        values = [generator.step() for _ in range(steps)]
+        values = [generator.step() for _ in range(block.sources[0].steps)]
         for lane in range(min(8, n - i)):
-            shot = i + lane if every else (where[lane] >> 16 * (batch % 4)) % shots
-            yield block[0 if every else choose(table, picks[lane])][0], shot, [v[lane] for v in values]
+            shot = i + lane if block.every else (where[lane] >> 16 * (batch % 4)) % shots
+            index = 0 if block.every else block.pick(picks[lane])
+            if index is not None:
+                yield block.sources[index].mechanism, shot, [v[lane] for v in values]
 
 
 def tile(mechanisms, sources, key, stream, number, n, q):
@@ -188,7 +186,7 @@ def tile(mechanisms, sources, key, stream, number, n, q):
     drawn = [{} for _ in range(shots)]      # the coefficients of a mechanism
     tables = [{} for _ in range(shots)]     # what the events of a table added, and the words of its first event
     for b, block in enumerate(parts):
-        steps = max(mechanisms[s.mechanism].steps() for s in block)
+        steps = max(mechanisms[s.mechanism].steps() for s in block.sources)
         marks = Generator(key, plan.FIRED_STREAM, number * each + b)
         first = Generator(key, stream, number * len(parts) + b)
         words, batch = [], -1

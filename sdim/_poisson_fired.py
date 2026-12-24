@@ -16,12 +16,13 @@ import numpy as np
 from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit, thread_count
-from ._poisson_build import (B_BITS, B_CELL, B_COUNT, B_EVERY, B_FIRST, B_KIND, B_ROOM, B_THRESHOLD, B_VALUES,
-                             BLOCK_FIELDS, C_BITS, C_CELL, GUIDE_BITS, _cut_blocks, _fill_choices, _limbs,
+from ._model_store import ModelStore
+from ._poisson_build import (B_CELL, B_COUNT, B_EVERY, B_FIRST, B_KIND, B_MANY, B_ROOM, B_THRESHOLD, B_VALUES,
+                             BLOCK_FIELDS, C_BITS, C_CELL, GUIDE_BITS, _class_order, _fill_cells, _limbs,
                              _listed_sources, _prime_sources, _reduce_mechanisms, _set_counts, _source_order)
 from ._poisson_kept import KeptLists
 from ._poisson_kernel import _fill_words, _high, _seed_lanes
-from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, event_sources, neg_log_ratio, subgroup_rate, table_choices,
+from ._poisson_rates import (FIXED, LINE, ONCE, event_sources, neg_log_ratio, subgroup_rates, table_choices,
                              table_rates)
 from ._poisson_tables import choice_table
 from ._primes import isprime
@@ -283,7 +284,7 @@ def _coordinates(flat, q: int, prime: bool) -> tuple:
     return mech_ent, n_gens, rank, coord_ptr, coord
 
 
-def _ordered_origin(dem, flat, q: int, width: int, prime: bool) -> tuple:
+def _ordered_origin(dem, flat, q: int, width: int, shots: int, prime: bool) -> tuple:
     """The mechanism and the element of each source, in the order of `build_plan`."""
     if prime:
         source = _prime_sources(dem, q, flat)
@@ -293,7 +294,7 @@ def _ordered_origin(dem, flat, q: int, width: int, prime: bool) -> tuple:
         source = _listed_sources([s for sources in each for s in sources], q, width)
         origin = np.repeat(np.arange(len(each)), [len(sources) for sources in each])
         element = np.zeros(len(origin), dtype=np.int64)
-    order = _source_order(source, q, width)[1]
+    order = _source_order(source, q, shots)[-1]
     return origin[order].astype(np.int32), element[order].astype(np.int32)
 
 
@@ -313,11 +314,14 @@ def build_fired_plan(dem, plan) -> FiredPlan:
     if not 1 < q < 1 << 31:
         raise ValueError(f"lists of fired mechanisms need a dimension between 2 and 2**31 - 1, not {q}")
     prime = isprime(q)
-    mechanisms = dem.mechanisms
-    n = len(mechanisms)
     flat = dem._flatten()
+    n = len(flat[0])
+    # A model that holds arrays has no tables, and it doesn't need its list of mechanisms for this.
+    mechanisms = None if type(dem.__dict__.get("mechanisms")) is ModelStore else dem.mechanisms
     entries, n_gens, rank, coord_ptr, coord = _coordinates(flat, q, prime)
-    tabled = np.array([m.table is not None for m in mechanisms], dtype=np.bool_)
+    tabled = np.zeros(n, dtype=np.bool_)
+    if mechanisms is not None:
+        tabled[:] = [m.table is not None for m in mechanisms]
     form = np.zeros(n, dtype=np.int32)
     sizes = n_gens[~tabled] ** 2
     forms = np.empty((int((~tabled).sum()), 4), dtype=np.int64)
@@ -348,7 +352,7 @@ def build_fired_plan(dem, plan) -> FiredPlan:
     for low in (0, 1):
         mine = np.flatnonzero(listed & ~tabled & (rank == low) & (probability > 0))
         values, which = np.unique(probability[mine], return_inverse=True)
-        rates = [subgroup_rate(p) for p in values.tolist()]
+        rates = subgroup_rates(values)
         every[mine] = np.array([r is None and low == 0 for r in rates], dtype=np.bool_)[which]
         zero_rate[mine] = np.array([_limbs((r or 0) // q ** low) for r in rates], dtype=np.uint64).reshape(-1, 3)[which]
     mine = np.flatnonzero(listed & tabled)
@@ -356,7 +360,7 @@ def build_fired_plan(dem, plan) -> FiredPlan:
     every[mine] = np.array([r is None for r in effects.zero], dtype=np.bool_)[which]
     zero_rate[mine] = np.array([_limbs(r or 0) for r in effects.zero], dtype=np.uint64).reshape(-1, 3)[which]
 
-    origin, element = _ordered_origin(dem, flat, q, width, prime)
+    origin, element = _ordered_origin(dem, flat, q, width, shots, prime)
     ends = np.concatenate((plan.blocks[:, B_FIRST], [len(origin)]))
     marks = np.zeros(len(plan.blocks), dtype=np.int64)
     np.maximum.at(marks, np.repeat(np.arange(len(marks)), np.diff(ends)), steps[origin])
@@ -370,29 +374,18 @@ def build_fired_plan(dem, plan) -> FiredPlan:
 
 def _zero_blocks(rate, every, tabled, steps, shots: int) -> tuple:
     """The blocks of zero events, the mechanisms of their sources, and their tables."""
-    keys = (every.astype(np.int64) << 1 | tabled) << 40 | steps
-    order = np.flatnonzero(every | rate.any(axis=1))
-    order = order[np.argsort(keys[order], kind="stable")]
-    first = np.empty(len(order) + 1, dtype=np.int64)
-    mean = np.zeros((len(order), 3), dtype=np.uint64)
-    limit = (rules.MAX_BLOCK_EVENTS << RATE_BITS) // shots
-    nb = _cut_blocks(order, keys, every, rate, rules.MAX_BLOCK_WORK // shots, np.uint64(limit >> 128), first, mean)
-    first, mean = first[:nb + 1], mean[:nb]
+    mine = np.flatnonzero(every | rate.any(axis=1))
+    # Keys as those of the first draw, with whether every shot has one event in the same bit.
+    keys = every[mine].astype(np.int64) << 50 | tabled[mine].astype(np.int64) << 40 | steps[mine]
+    cut, first, order = _class_order(keys, every[mine], rate[mine], shots)
+    order = mine[order]
     lead = order[first[:-1]]
-    blocks = np.zeros((nb, BLOCK_FIELDS), dtype=np.int64)
+    blocks = np.zeros((len(cut), BLOCK_FIELDS), dtype=np.int64)
     blocks[:, B_EVERY] = every[lead]
     blocks[:, B_VALUES] = steps[lead]
     blocks[:, B_FIRST] = first[:-1]
-    bits = np.array([0 if e else max(1, (k - 1).bit_length()) for e, k in zip(every[lead].tolist(),
-                                                                              np.diff(first).tolist())], dtype=np.int64)
-    sizes = np.where(bits > 0, np.int64(1) << bits, 0)
-    cell = np.concatenate(([0], np.cumsum(sizes))).astype(np.int64)
-    blocks[:, B_BITS] = bits
-    blocks[:, B_CELL] = cell[:-1]
-    cells = np.empty((int(cell[-1]), 2), dtype=np.uint64)
-    most = int(sizes.max(initial=0))
-    _fill_choices(order, rate, first, mean, bits, cell, cells, np.empty(most, dtype=np.uint64),
-                  np.empty(most, dtype=np.int64), np.empty(most, dtype=np.int64))
+    cells = _fill_cells(blocks, cut, first, order, rate)
+    mean = np.array([_limbs(block[1]) for block in cut], dtype=np.uint64).reshape(-1, 3)
     counts, guide = _set_counts(blocks, mean, shots)
     return blocks, order.astype(np.int32), cells, counts, guide
 
@@ -416,6 +409,31 @@ def _open_block(state, words, start, gamma, first, b, blocks, counts, guide, sho
         _seed_lanes(state, start, gamma, first, 0, min(n, _LANES))
         _fill_words(state, words, 1, min(n, _LANES))
     return n
+
+
+@njit(inline="always")
+def _locate(cells, cell, many, x):
+    """
+    The source that the word x of a candidate chooses in its block, or -1 if the candidate doesn't stay. `cell` and `many`
+    are the columns B_CELL and B_MANY of the block.
+    """
+    if cell < 0:
+        return np.int64(_high(x, np.uint64(many)))
+    size = np.uint64(many & 0xFFFFFFFF)
+    in_table = np.uint64(many >> 32)
+    before = np.uint64(0)
+    if in_table:
+        found = _word(cells, np.uint64(cell) + size + (size & np.uint64(1)) + _high(x, in_table))
+        x *= in_table
+        size = found >> np.uint64(32)
+        before = found & np.uint64(0xFFFFFFFF)
+    source = before + _high(x, size)
+    return np.int64(source) if x * size <= _word(cells, np.uint64(cell) + source) else np.int64(-1)
+
+
+@njit(inline="always")
+def _word(cells, at):
+    return cells[at >> np.uint64(1), at & np.uint64(1)]
 
 
 @njit(inline="always")
@@ -498,7 +516,7 @@ def _draw_lists(first_tile, n_tiles, shot_lo, shot_hi, start, gamma, stream, q, 
                 n = _open_block(state, words, start, gamma, mark_first, k, zeros, zero_counts, zero_guide, shots)
                 every = zeros[k, B_EVERY] != 0
                 source0 = zeros[k, B_FIRST]
-                bits = zeros[k, B_BITS]
+                many = zeros[k, B_MANY]
                 cell0 = zeros[k, B_CELL]
                 values = zeros[k, B_VALUES]
                 more = 0
@@ -509,7 +527,7 @@ def _draw_lists(first_tile, n_tiles, shot_lo, shot_hi, start, gamma, stream, q, 
                 n = _open_block(state, words, start, gamma, first, b, blocks, counts, guide, shots)
                 every = blocks[b, B_EVERY] != 0
                 source0 = blocks[b, B_FIRST]
-                bits = blocks[b, B_BITS]
+                many = blocks[b, B_MANY]
                 cell0 = blocks[b, B_CELL]
                 values = blocks[b, B_VALUES]
                 more = steps[b]
@@ -538,7 +556,12 @@ def _draw_lists(first_tile, n_tiles, shot_lo, shot_hi, start, gamma, stream, q, 
                     if shot < lo or shot >= hi:
                         continue
                     at += 8 * (1 + (batch & 3) * (1 + values))
-                    s = source0 if every else source0 + _pick(cells if not zero else zero_cells, cell0, bits, words[at])
+                    s = source0
+                    if not every:
+                        k = _locate(zero_cells if zero else cells, cell0, many, words[at])
+                        if k < 0:
+                            continue
+                        s += k
                     at += 8
                     m = np.int64(zero_origin[s] if zero else origin[s])
                     keys[nr] = np.uint64(shot) << np.uint64(32) | np.uint64(m)

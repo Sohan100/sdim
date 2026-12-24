@@ -133,7 +133,14 @@ for sparse, observables in sampler.iter_sample_sparse(10**6, chunk_size=10_000):
     ...                                                              # one chunk in memory at a time
 ```
 
-It reads the same random numbers as `sample`, so its rows are the non-zero entries of `sample`'s rows for the same seed, and calls of either kind continue one stream. It takes `return_fired` and `postselect` as `sample` does, and the post-selection check reads only the listed detectors of a shot. A shot costs its fired mechanisms and a sort of the detectors they touched, not the number of detectors. The CSR arrays use 8 bytes per shot plus one final 8-byte offset, and 8 bytes and one value per non-zero detector. The observables are dense. On the q = 3 surface code with p = 0.003 and 4 threads, at d = 7, 21, 31 and 41, it takes 0.24, 9.7, 39 and 112 us per shot, against 0.47, 19, 110 and 598 us for dense int64 and 0.21, 7.9, 36 and 92 us for dense `dtype="auto"`, and it returns 119, 3,435, 11,290 and 26,350 bytes per shot, against 2,696, 73,930, 238,100 and 551,000 for dense int64. Both forms draw the same random numbers, and those draws dominate the time. So when speed alone matters, dense output with dtype uint8 (`dtype="auto"` up to q = 256) is faster. Use `sample_sparse` for its memory, which follows the non-zero count, and for decoders that take sparse syndromes. `sampler.iter_sample(shots, chunk_size=...)` does the same chunking for dense rows. shepherd's worker uses the sparse form for decoders that have `decode_shots_sparse`, such as `union_find`.
+It reads the same random numbers as `sample`, so its rows are the non-zero entries of `sample`'s rows for the same seed, and calls of either kind continue one stream. It takes `return_fired` and `postselect` as `sample` does, and the post-selection check reads only the listed detectors of a shot. A shot costs its fired mechanisms and a sort of the detectors they touched, not the number of detectors. The CSR arrays use 8 bytes per shot plus one final 8-byte offset, and 8 bytes and one value per non-zero detector. The observables are dense. On the q = 3 surface code with p = 0.003 and 4 threads, at d = 7, 21, 31 and 41, it takes 0.24, 9.7, 39 and 112 us per shot, against 0.47, 19, 110 and 598 us for dense int64 and 0.21, 7.9, 36 and 92 us for dense `dtype="auto"`, and it returns 119, 3,435, 11,290 and 26,350 bytes per shot, against 2,696, 73,930, 238,100 and 551,000 for dense int64. Both forms draw the same random numbers, and those draws dominate the time. So when speed alone matters, dense output with dtype uint8 (`dtype="auto"` up to q = 256) is faster. Use `sample_sparse` for its memory, which follows the non-zero count, and for decoders that take sparse syndromes. `sampler.iter_sample(shots, chunk_size=...)` does the same chunking for dense rows. Shepherd's worker uses sparse rows for `union_find`. It keeps the dense sampler for `pymatching` because that sampler is faster on small matching problems.
+
+If you already have sparse rows, pass them to either compiled decoder with
+`predictions = decoder.decode_shots_sparse(*sparse)`. At q = 2 the matching decoder can read the
+detector indices directly on graphs with positive rounded edge weights and invertible coefficients.
+It sends unresolved shots to PyMatching as packed bits. Without the native solver it packs the
+events directly. For graphs that require lifting, including q > 2, it expands one block at a time.
+Both forms give the same predictions.
 
 ## Bit-packed rows, the fast walk and dtypes
 At q = 2, `dem.sample`, `sampler.sample` and the frame samplers below take `bit_packed=True`, which returns the rows packed as stim's `bit_packed=True` does: uint8 rows of ceil(n / 8) bytes for n columns, column c in bit c % 8 of byte c // 8 (least significant bit first), so `np.unpackbits(rows, axis=1, bitorder="little", count=n)` gives the values back. The values and the random stream are those of the same call without it, so calls with and without it continue one stream. At any other q it raises a `ValueError`.
@@ -223,6 +230,24 @@ np.random.seed(1)
 outcomes = Program(circuit).sample_measurements(1000, method='phase_space')
 assert (outcomes[:, 0] == outcomes[:, 1]).all()
 ```
+
+## Observables with a number and Pauli products
+
+This form is internal and off for now (`sdim.gatedata._OBSERVABLE_PARTS`), so its names can still change. A `LOGICAL_OBSERVABLE` can have an `index`, and lines with the same index add up over the whole circuit, also when circuits are joined or repeated. Lines without an index follow after the largest index, in their order. A line with an index can also read a Pauli product at its place in the circuit, without measuring it.
+
+A product $\prod_j X_j^{a_j} Z_j^{b_j}$ has the eigenvalues $\omega^s$. An error $\prod_j X_j^{x_j} Z_j^{z_j}$ moves $s$ by $\sum_j (b_j x_j - a_j z_j)$ mod $q$, and the line adds this shift. The signs match the records as follows.
+
+| Line | It adds |
+|---|---|
+| `expr="rec[-1]"` after `M` on qudit 0 | the shift of the record |
+| `expr="rec[-1]"` after `M_X` on qudit 0 | the shift of the record |
+| `pauli="Z0"` | the shift that the record of `M` would have |
+| `pauli="X0"` | minus the shift that the record of `M_X` would have |
+| `pauli="X0*Z1"` | the sum of the lines `X0` and `Z1` |
+
+At $q = 2$ the signs vanish. For the difference of end and start, a memory experiment reads the inverse product at the start, such as `X0^-1`.
+
+The detector samplers and the error model read these lines. Measurement samplers leave a Pauli product out, since it moves no record. Every other part of sdim refuses the lines by name.
 
 ## Threads, forks and iterators
 Threads sharing a `Program` take turns running it and reading its results or tableau. Each read sees the last completed state, not necessarily the reading thread's own shot. Calls to `Circuit.add_gate` and `add_gates` on a program's circuits can run between simulations, not midway through a run. Programs using the same circuit also take turns. For parallel simulations use separate circuits and programs. Python and NumPy still use their process-wide random streams: thread scheduling determines draw order, so serialize calls and seeding for reproducibility.

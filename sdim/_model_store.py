@@ -1,0 +1,170 @@
+"""
+A detector error model held as flat arrays, before anyone reads its list of mechanisms.
+
+`DetectorErrorModel.from_circuit` and the methods that make a model of lines put a `ModelStore` in the
+model's __dict__ in place of the list. `DetectorErrorModel.mechanisms` makes the list when it is first
+read, and from then on the list is the model. A store never changes, so its arrays are read-only.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from . import _backend
+from ._gc import _gc_paused
+
+
+# Fewer mechanisms than this are made without pausing the garbage collector, which costs more than it saves.
+_FEW = 400
+
+
+class ModelSources:
+    """
+    The sources of the mechanisms of a ModelStore, whose texts are made with the list.
+
+    Text k joins the gates first[k] .. first[k + 1] - 1 with "+". A gate is four numbers of rows: an
+    index into names, the gate's row in the circuit's IR, its qudit and its second qudit. names[j] is
+    "N1[...]@" or "N2[...]@", and the second qudit is part of the text for N2 only. Without names
+    (None), as `DetectorErrorModel.read_from_file` makes them, rows holds uint8 numbers instead and text k
+    is the UTF-8 bytes first[k] .. first[k + 1] - 1 of it, which have no line break.
+
+    Mechanism i has text i, or, with picks, the texts pick[pick_first[i]] .. pick[pick_first[i + 1] - 1]
+    joined with "+". Mechanisms with the same picks share one str within each run of `share` mechanisms
+    (0 for none, as `sdim.dem._merge_groups` makes them), and those of one text always share it.
+    """
+
+    __slots__ = ("first", "rows", "names", "pick_first", "pick", "share")
+
+    def __init__(self, first, rows, names, pick_first=None, pick=None, share: int = 0):
+        _read_only(first, rows, *(() if pick is None else (pick_first, pick)))
+        self.first = first
+        self.rows = rows
+        self.names = names
+        self.pick_first = pick_first
+        self.pick = pick
+        self.share = share
+
+    def picked(self, pick_first, pick, share: int = 0) -> ModelSources:
+        """The sources of a model whose mechanism i joins those of the mechanisms pick[pick_first[i]] .. of this one."""
+        if self.pick is not None:
+            # The texts under the picks of each mechanism picked.
+            start = self.pick_first[pick]
+            sizes = self.pick_first[pick + 1] - start
+            ends = np.zeros(len(pick) + 1, dtype=np.int64)
+            np.cumsum(sizes, out=ends[1:])
+            pick = self.pick[np.repeat(start - ends[:-1], sizes) + np.arange(ends[-1], dtype=np.int64)]
+            pick_first = ends[pick_first]
+            share = share or self.share
+        return ModelSources(self.first, self.rows, self.names, pick_first, pick, share)
+
+
+class ModelStore:
+    """
+    The mechanisms of a model.
+
+    Mechanism i has probability[i] and the generators first[i] .. first[i + 1] - 1. Generator g has
+    the entries offset[g] .. offset[g + 1] - 1 of target and coefficient, in the order of its dict.
+    No mechanism has a table.
+    """
+
+    __slots__ = ("probability", "first", "offset", "target", "coefficient", "sources", "made", "_ranges")
+
+    def __init__(self, probability, first, offset, target, coefficient, sources: ModelSources):
+        _read_only(probability, first, offset, target, coefficient)
+        self.probability = probability
+        self.first = first
+        self.offset = offset
+        self.target = target
+        self.coefficient = coefficient
+        self.sources = sources
+        self.made = {}
+        self._ranges = None
+
+    @classmethod
+    def built(cls, probability, first, offset, target, coefficient, source_first, source_rows, names) -> ModelStore:
+        """The store of what sdim._native's dem_mechanisms and dem_from_blocks return."""
+        return cls(probability, first, offset, target, coefficient, ModelSources(source_first, source_rows, names))
+
+    @classmethod
+    def read(cls, probability, first, offset, target, coefficient, source_first, source_text) -> ModelStore:
+        """The store of what sdim._native's read_dem returns."""
+        return cls(probability, first, offset, target, coefficient, ModelSources(source_first, source_text, None))
+
+    @classmethod
+    def copied(cls, columns: tuple) -> ModelStore:
+        """The store of the arrays of sdim._native's unpacked_columns. Its mechanisms have an empty source."""
+        first = np.zeros(len(columns[0]) + 1, dtype=np.int64)
+        return cls(*columns, ModelSources(first, np.zeros(0, dtype=np.uint8), None))
+
+    def __len__(self) -> int:
+        return len(self.probability)
+
+    def columns(self) -> tuple:
+        """The arrays that sdim._native's sampler set-up reads."""
+        return self.probability, self.first, self.offset, self.target, self.coefficient
+
+    def materialize(self, fields: dict, cls: type) -> list:
+        """
+        Puts the list of mechanisms, instances of `cls`, in fields["mechanisms"] (a model's __dict__), in
+        place of this store, and returns it. Threads that read it at the same time get one list: each
+        may make one, and dict.setdefault, which is atomic, picks it. So there is no lock for a fork
+        to leave held.
+        """
+        made = self.made.get("list")
+        if made is None:
+            if len(self.probability) < _FEW:
+                made = self._list(cls)
+            else:
+                with _gc_paused():
+                    made = self._list(cls)
+            made = self.made.setdefault("list", made)
+        # In one step: another thread can assign `mechanisms`, and its list stays.
+        from . import _native
+        _native.replace_held(fields, "mechanisms", self, made)
+        return made
+
+    def text(self, num_detectors: int) -> str | None:
+        """The ERROR lines of `str` of the model, each ending in a line break."""
+        sources = self.sources
+        return _backend._native().dem_text_columns(
+            *self.columns(), num_detectors, sources.first, sources.rows, sources.names, sources.pick_first,
+            sources.pick)
+
+    def _list(self, cls: type) -> list:
+        sources = self.sources
+        # The extension that made this store, also where `_backend._native` is told to give none.
+        from . import _native
+        return _native.model_mechanisms(
+            cls, self.probability, self.first, self.offset, self.target, self.coefficient,
+            sources.first, sources.rows, sources.names, sources.pick_first, sources.pick, sources.share)
+
+    def merged(self, d: int) -> ModelStore | None:
+        """The store of `DetectorErrorModel.merge_lines` at dimension q (`d`), or None where it needs the list."""
+        native = _backend._native()
+        out = None if native is None else native.model_merge_lines(d, *self.columns())
+        if out is None:
+            return None
+        *columns, pick_first, pick = out
+        return ModelStore(*columns, self.sources.picked(pick_first, pick))
+
+    def flat(self) -> tuple:
+        """
+        (n_gens, sizes, targets, coefficients) as `sdim.dem._flat_generators` gives them: arrays of the
+        caller's own, since it reduces them in place and numba compiles a kernel anew for read-only ones.
+        """
+        return np.diff(self.first), np.diff(self.offset), self.target.copy(), self.coefficient.copy()
+
+    def ranges(self) -> tuple:
+        """The largest target, and the smallest and largest coefficient (-1, 0 and 0 without entries)."""
+        found = self._ranges
+        if found is None:
+            if len(self.target):
+                found = int(self.target.max()), int(self.coefficient.min()), int(self.coefficient.max())
+            else:
+                found = -1, 0, 0
+            self._ranges = found
+        return found
+
+
+def _read_only(*arrays) -> None:
+    for array in arrays:
+        array.setflags(False)           # its first argument is `write`; by name it takes twice as long

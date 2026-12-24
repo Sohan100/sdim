@@ -716,3 +716,67 @@ def test_configure_reads_its_arguments_outside_the_lock(pool):
     run = subprocess.run([sys.executable, "-P", "-c", _CONFIGURE_FREES, package_root], env=environ,
                          capture_output=True, text=True, timeout=120)
     assert run.returncode == 0 and run.stdout.split() == ["done"], run.stderr
+
+
+def test_one_buffer_above_the_cap_is_kept_for_the_system_to_take(pool):
+    """A buffer of more than 512 MiB keeps its pages until the system needs them. No test here touches them all."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("only Linux takes the pages back by itself")
+
+    def take(mib):
+        return pool.output_array_pages((mib << 20,), np.uint8)
+
+    stats = pool._output_pool_stats
+    a, warm, zeros = take(600)
+    assert (warm, zeros) == (False, True) and not a[::1 << 26].any()
+    a[-1] = 7
+    where = a.ctypes.data
+    del a
+    held = pool._output_pool_class(600 << 20)
+    assert stats()["spare_bytes"] == held and stats()["retained_bytes"] == 0
+    b, warm, zeros = take(599)
+    assert (warm, zeros) == (True, False) and b.ctypes.data == where and stats()["spare_bytes"] == 0
+    c, warm, _ = take(600)      # b still lives
+    assert not warm and c.ctypes.data != where
+    # The last one released stays, small buffers do not push it out, and one above 2 GiB is not kept.
+    del b, c
+    assert stats()["spare_bytes"] == held
+    small = _backend.output_empty((64 * MIN,), np.uint8)
+    del small
+    assert stats()["spare_bytes"] == held and stats()["retained_buffers"] == 1
+    d, warm, _ = take(1100)
+    assert not warm
+    del d
+    assert stats()["spare_bytes"] == pool._output_pool_class(1100 << 20)
+    e, *_ = take(2300)
+    del e
+    assert stats()["spare_bytes"] == pool._output_pool_class(1100 << 20)
+    # Another cap, and the pool off, let it go.
+    pool._output_pool_configure(cap=16 * MIN)
+    assert stats()["spare_bytes"] == 0
+    f, *_ = take(600)
+    del f
+    assert stats()["spare_bytes"] == 0
+    pool._output_pool_configure(cap=512 << 20)
+    f, *_ = take(600)
+    del f
+    assert stats()["spare_bytes"] == held
+    pool._output_pool_configure(mode="off")
+    assert stats()["spare_bytes"] == 0
+    assert take(1)[1:] == (False, False)
+
+
+def test_new_pages_are_known_to_be_zero(pool):
+    pool._output_pool_poison(5)
+    try:
+        a, warm, zeros = _backend.output_empty_pages((MIN, 7), np.uint8)
+        assert (warm, zeros) == (False, False) and (a == 5).all()
+    finally:
+        pool._output_pool_poison(-1)
+    a, warm, zeros = _backend.output_empty_pages((MIN, 3), np.int16)
+    assert (warm, zeros) == (False, True) and not a.any()
+    a[:] = 1
+    del a
+    a, warm, zeros = _backend.output_empty_pages((MIN, 3), np.int16)
+    assert (warm, zeros) == (True, False)
+    assert _backend.output_empty_pages((3, 3), np.int16)[1:] == (False, False)

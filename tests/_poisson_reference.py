@@ -61,29 +61,96 @@ def in_field(source, q):
 
 
 def sort_key(source, q):
-    targets = [t for row in source.rows for t, _ in row]
+    entries = [t for row in source.rows for t, _ in row]
     if in_field(source, q):
-        rank, entries = 0, len(set(targets))
+        rank, size = 0, len(set(entries))
     else:
-        rank, entries = len(source.rows) if source.kind in (SPAN, ONCE) else 0, len(targets)
-    return (source.rate is None, source.kind, rank, plan.size_class(entries), min(targets))
+        rank, size = len(source.rows) if source.kind in (SPAN, ONCE) else 0, len(entries)
+    return (source.rate is None, source.kind, rank, plan.size_class(size))
 
 
-def blocks(sources, shots, q):
-    """The sources in blocks, as a list of lists."""
+class Block:
+    """
+    Sources that share a generator, from one class of rates or from several, each a list of sources.
+
+    `largest` has the largest rate of each class in the whole model. `cells` has the cells of each of several classes,
+    `cell` the rate that a cell stands for, and `mean` the rate of the candidates in one shot.
+    """
+
+    def __init__(self, classes, largest):
+        self.classes, self.largest = classes, largest
+        self.sources = [source for members in classes for source in members]
+        self.every = self.sources[0].rate is None
+        self.cells = self.cell = None
+        if self.every:
+            self.mean = 0
+        elif len(classes) == 1:
+            self.mean = len(self.sources) * largest[0]
+        else:
+            loads = [len(members) * most for members, most in zip(classes, largest)]
+            self.cell = max(1, sum(loads) // (plan.CLASS_CELLS * len(classes)))
+            self.cells = [-(-load // self.cell) for load in loads]
+            self.mean = sum(self.cells) * self.cell
+
+    def bound(self, number, source):
+        """A candidate for this source of class `number` stays if the rest of its word is below this."""
+        most = self.largest[number]
+        if self.cells is None:
+            if source.rate == most:
+                return 1 << 64
+            above, below = 1, most
+        else:
+            above, below = len(self.classes[number]), self.cells[number] * self.cell
+        bits = most.bit_length()
+        scale = min(MASK, (above << 63 + bits) // below)
+        return max(1, min(MASK, ((source.rate << 64 >> bits) * scale) >> 63))
+
+    def pick(self, word):
+        """The number of the source that a word chooses, or None if the candidate does not stay."""
+        number = before = 0
+        if self.cells is not None:
+            cell, word = word * sum(self.cells) >> 64, word * sum(self.cells) & MASK
+            while cell >= self.cells[number]:
+                cell -= self.cells[number]
+                before += len(self.classes[number])
+                number += 1
+        members = self.classes[number]
+        i, rest = word * len(members) >> 64, word * len(members) & MASK
+        return before + i if rest < self.bound(number, members[i]) else None
+
+
+def blocks(sources, shots, q, sort_key=sort_key):
+    """The sources in blocks."""
     out = []
-    last = None
-    mean = 0
-    for source in sorted(sources, key=lambda source: sort_key(source, q)):
-        key = sort_key(source, q)[:4]
-        rate = source.rate or 0
-        if (key != last or source.rate is None or len(out[-1]) == plan.MAX_BLOCK_WORK // shots
-                or (mean + rate) * shots > plan.MAX_BLOCK_EVENTS << RATE_BITS):
-            out.append([])
-            mean = 0
-        out[-1].append(source)
-        mean += rate
-        last = key
+    events, most_sources = plan.MAX_BLOCK_EVENTS << RATE_BITS, plan.MAX_BLOCK_WORK // shots
+    for key in sorted({sort_key(source, q) for source in sources}):
+        group = [source for source in sources if sort_key(source, q) == key]
+        if key[0]:
+            out += [Block([[source]], None) for source in group]
+            continue
+        classes = {}
+        for source in group:
+            # e with 2**(e - 1) < rate <= 2**e.
+            classes.setdefault((source.rate - 1).bit_length(), []).append(source)
+        shared = []
+        for _, members in sorted(classes.items(), reverse=True):
+            largest = max(source.rate for source in members)
+            if shots * len(members) * largest > events or len(members) > most_sources:
+                step = max(1, min(most_sources, events // (shots * largest)))
+                out += [Block([members[i:i + step]], [largest]) for i in range(0, len(members), step)]
+            else:
+                shared.append((members, largest))
+        while shared:
+            n = load = count = 0
+            for members, largest in shared:
+                n += len(members)
+                if count and (shots * (load + len(members) * largest) > events or n > most_sources
+                              or largest << plan.RATE_SPAN_BITS < load):
+                    break
+                load += len(members) * largest
+                count += 1
+            out.append(Block([members for members, _ in shared[:count]], [largest for _, largest in shared[:count]]))
+            del shared[:count]
     return out
 
 
@@ -121,17 +188,14 @@ def events(block, generator, shots, q):
 
 
 def numbered_events(block, generator, shots, q):
-    """`events` with the number of each event in front."""
-    every = block[0].rate is None
+    """`events` with the number of the candidate in front."""
     first = generator.step()
-    if every:
+    if block.every:
         n = shots
-        table = None
     else:
-        counts = count_table(shots * sum(s.rate for s in block))
+        counts = count_table(shots * block.mean)
         n = counts.first + sum(int(c) <= first[0] for c in counts.thresholds)
-        table = choice_table([s.rate for s in block])
-    steps = value_steps(block[0], q)
+    steps = value_steps(block.sources[0], q)
     seen = set()
     for i in range(0, n, 8):
         batch = i // 8
@@ -141,13 +205,16 @@ def numbered_events(block, generator, shots, q):
         values = [generator.step() for _ in range(steps)]
         for lane in range(min(8, n - i)):
             field = where[lane] >> 16 * (batch % 4) & 0xFFFF
-            shot = i + lane if every else field % shots
-            index = 0 if every else choose(table, picks[lane])
-            if block[index].kind == ONCE:
+            shot = i + lane if block.every else field % shots
+            index = 0 if block.every else block.pick(picks[lane])
+            if index is None:
+                continue
+            source = block.sources[index]
+            if source.kind == ONCE:
                 if (index, shot) in seen:
                     continue
                 seen.add((index, shot))
-            yield i + lane, block[index], shot, coefficients(block[index], field, [v[lane] for v in values], q)
+            yield i + lane, source, shot, coefficients(source, field, [v[lane] for v in values], q)
 
 
 def tile(sources, key, stream, number, n, q):

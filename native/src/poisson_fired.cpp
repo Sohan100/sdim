@@ -218,7 +218,7 @@ SDIM_PR_INLINE bool draw_records(const Plan& p, int64_t tile, uint64_t lo, uint6
     space.records.clear();
     space.wide.clear();
     space.draws.clear();
-    State st, mark_state;
+    State st{}, mark_state{};     // V::fill reads all lanes, also those that are not seeded
     Round at;
     const int64_t pairs = p.events.n + p.zeros.n;
     const uint64_t size = hi - lo;
@@ -254,12 +254,17 @@ SDIM_PR_INLINE bool draw_records(const Plan& p, int64_t tile, uint64_t lo, uint6
         const int32_t* origin = (zero ? p.zero_origin : p.origin) + f[kFirst];
         const int64_t values = f[kValues];
         Where w;
-        w.cells = from.cells + 2 * f[kCell];
+        w.all_stay = f[kCell] < 0;
+        w.cells = from.cells + (w.all_stay ? 0 : f[kCell]);
+        w.many = static_cast<uint64_t>(f[kMany]) & 0xFFFFFFFFu;
+        w.in_table = static_cast<uint64_t>(f[kMany]) >> 32;
+        w.table = w.cells + w.many + (w.many & 1);
         w.base = 0;
         w.stride = 1;       // so that the row of an event is its shot
         w.shot_mask = static_cast<uint64_t>(p.shots - 1);
-        w.rest = static_cast<int>(64 - f[kBits]);
-        w.always = kind == kFixed;
+        // A bit above the coefficients, so that an event whose coefficients are all 0 differs from one that is dropped.
+        // A fixed row is always taken.
+        w.always = kind == kFixed ? 17 : 16;
         w.batch = kLanes * (1 + values);
         w.group = kLanes + kBatches * w.batch;
         for (int64_t done = 0; done < n; done += kEvents) {
@@ -272,7 +277,7 @@ SDIM_PR_INLINE bool draw_records(const Plan& p, int64_t tile, uint64_t lo, uint6
                 for (int i = 0; i < now; ++i) {
                     at.source[i] = 0;
                     at.base[i] = static_cast<uint64_t>(done + i);
-                    at.pick[i] = (words[(i >> 5) * w.group + (i & 7)] >> (16 * ((i >> 3) & 3) + kCoefficientBit)) & 15;
+                    at.pick[i] = ((words[(i >> 5) * w.group + (i & 7)] >> (16 * ((i >> 3) & 3) + kCoefficientBit)) & 15) | 16;
                 }
             } else {
                 V::locate(w, words, now, at);
@@ -282,7 +287,7 @@ SDIM_PR_INLINE bool draw_records(const Plan& p, int64_t tile, uint64_t lo, uint6
             Record* to = space.records.data() + before;
             for (int i = 0; i < now; ++i) {
                 const uint64_t shot = at.base[i];
-                if (shot - lo >= size) {
+                if (shot - lo >= size || !at.pick[i]) {
                     continue;
                 }
                 const uint32_t s = at.source[i];

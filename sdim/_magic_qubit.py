@@ -23,10 +23,11 @@ from .dem import _segments
 
 
 def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
-                  probe_dedupe, n_qudits, n_targets):
+                  probe_dedupe, n_qudits, n_targets, stop_probes=0, stop_target=0,
+                  class_limit=1):
     """Use bit planes for small sweeps and bounded sparse rows for larger native sweeps."""
     args = (gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
-            probe_dedupe, n_qudits, n_targets)
+            probe_dedupe, n_qudits, n_targets, stop_probes, stop_target, class_limit)
     if n_targets <= 32768 and n_qudits <= 4096 and len(gid) <= 65536 and len(visit) <= 65536:
         from ._backend import _native
         if n_targets <= 256 and n_qudits <= 128 and len(gid) <= 4096 and len(visit) <= 8192:
@@ -43,7 +44,7 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
 
 @_kernel(nogil=True)
 def _qubit_kernel_jit(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit,
-                      probe_kind, probe_dedupe, n_qudits, n_targets):
+                      probe_kind, probe_dedupe, n_qudits, n_targets, stop_probes, stop_target, class_limit):
     """
     One backward sweep over a qubit Clifford+T circuit, on labels lifted to Z_4 (section 19.2 of `MAGIC.md`).
 
@@ -79,7 +80,8 @@ def _qubit_kernel_jit(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef,
     A probe reads its map just before the sweep goes back over op probe_op, as in `_magic_kernel`,
     and its response is the set of targets with an odd value (the values mod 2). With
     probe_dedupe set, a probe whose response equals the response of an earlier such probe is not
-    stored, and rep names that probe.
+    stored, and rep names that probe. Probe classes (probe_dedupe >= 2) and the checks k < stop_probes
+    are as in `_magic_kernel`.
 
     Returns:
         tuple: (ptr, tgt, val, phase, rep) as `_magic_kernel` returns them, with val all 1 and
@@ -115,7 +117,14 @@ def _qubit_kernel_jit(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef,
     w = 0
     scratch = np.empty(1024, dtype=np.int64)
     act = np.empty((2, 3), dtype=np.int64)
+    n_classes = 1
+    for k in range(n_probes):
+        if probe_dedupe[k] - 1 > n_classes:
+            n_classes = probe_dedupe[k] - 1
+    first_op = np.full((n_classes, n_targets), -2, dtype=np.int64)
+    class_count = np.zeros((n_classes, n_targets), dtype=np.int64)
     v = 0
+    stopped = False
     op = n_ops - 1
     while True:
         while v < n_probes and probe_op[visit[v]] >= op:
@@ -129,7 +138,22 @@ def _qubit_kernel_jit(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef,
                 if pool_v[s + i] & 1:
                     scratch[n] = pool_t[s + i]
                     n += 1
-            if probe_dedupe[pr] != 0:
+            if probe_dedupe[pr] >= 2:
+                # Only the targets that probes of the class have read at fewer than
+                # class_limit later ops.
+                c = probe_dedupe[pr] - 2
+                p = probe_op[pr]
+                kept = 0
+                for i in range(n):
+                    t = scratch[i]
+                    if first_op[c, t] != p and class_count[c, t] < class_limit:
+                        first_op[c, t] = p
+                        class_count[c, t] += 1
+                    if first_op[c, t] == p:
+                        scratch[kept] = t
+                        kept += 1
+                n = kept
+            if probe_dedupe[pr] == 1:
                 if n == 0:
                     v += 1
                     continue
@@ -189,7 +213,13 @@ def _qubit_kernel_jit(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef,
             res_len[pr] = n
             w += n
             v += 1
-        if op < 0:
+            if pr < stop_probes:
+                for i in range(w - n, w):
+                    if out_t[i] >= stop_target:
+                        stopped = True
+                if stopped:
+                    break
+        if op < 0 or stopped:
             break
         g = gid[op]
         n_act = 0
@@ -403,7 +433,8 @@ def _record_phase(rtgt, rcoef, a, b, pool_t, pool_v, ms, mn, phase, sign):
             j += 1
 
 
-def run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chains: bool = False):
+def run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chains: bool = False, stop_probes: int = 0,
+              stop_target: int = 0):
     """`sdim.magic._Sweep.run` at q = 2: the same probes, read by `_qubit_kernel`."""
     if probe_dedupe is None:
         probe_dedupe = np.zeros(len(probe_op), dtype=np.int64)
@@ -415,7 +446,8 @@ def run_sweep(sweep, probe_op, probe_qudit, probe_kind, probe_dedupe=None, chain
                          rcoef, visit, probe_op,
                          np.ascontiguousarray(probe_qudit, dtype=np.int64),
                          np.ascontiguousarray(probe_kind, dtype=np.int64),
-                         np.ascontiguousarray(probe_dedupe, dtype=np.int64), sweep.num_qudits, n_targets)
+                         np.ascontiguousarray(probe_dedupe, dtype=np.int64), sweep.num_qudits, n_targets,
+                         stop_probes, stop_target, 1)
 
 
 # ------------------------------------------------------------------------------ signs (section 19.4)
@@ -443,7 +475,23 @@ def signs(sweep, parent, kappa_ptr, kappa_col, zeta_ptr, zeta_col, phase, n_real
         tuple: (btilde, cprime): btilde the sign of each chain target (0 or 1), cprime the Clifford
             value of each target mod 4.
     """
+    from .magic import _native_stage
+
     n_axes = len(parent)
+    found = _native_stage("magic_sign_queries", parent, kappa_ptr, kappa_col, zeta_ptr, zeta_col, sweep.rptr,
+                          sweep.rtgt, sweep.rcoef)
+    if found is not None:
+        index, detector, rptr, rtgt, rcoef = found
+        btilde = np.zeros(n_axes, dtype=np.int64)
+        cprime = np.asarray(phase[:n_real], dtype=np.int64) & 3
+        if len(index):
+            result = _query_sweep(sweep, rptr, rtgt, rcoef, len(index))
+            axis = detector < 0
+            if (result[axis] & 1).any():
+                raise RuntimeError("a product of commuting axes that is a stabilizer up to a phase has an odd phase")
+            btilde[index[axis]] = result[axis] >> 1
+            cprime[index[~axis]] = result[~axis]
+        return btilde, cprime
     kp, kc = kappa_ptr.tolist(), kappa_col.tolist()
     zp, zc = zeta_ptr.tolist(), zeta_col.tolist()
     parent_l = parent.tolist()
@@ -539,18 +587,23 @@ def query_phases(sweep, queries) -> np.ndarray:
     np.cumsum(np.bincount(rec, minlength=n_records), out=rptr[1:])
     rtgt = np.ascontiguousarray(np.array(tgt, dtype=np.int64)[order])
     rcoef = np.ascontiguousarray(np.array(coef, dtype=np.int64)[order])
+    return _query_sweep(sweep, rptr, rtgt, rcoef, len(queries))
+
+
+def _query_sweep(sweep, rptr, rtgt, rcoef, n_queries: int) -> np.ndarray:
+    """The phases of the query targets that read the records by the rows rptr, rtgt, rcoef."""
     empty = np.zeros(0, dtype=np.int64)
     _, _, _, out, _ = _qubit_kernel(sweep.gid, sweep.qa, sweep.qb, sweep.mul_a, sweep.mul_inv, sweep.rec_of_op, rptr,
-                                    rtgt, rcoef, empty, empty, empty, empty, empty, sweep.num_qudits, len(queries))
+                                    rtgt, rcoef, empty, empty, empty, empty, empty, sweep.num_qudits, n_queries, 0, 0,
+                                    1)
     return out
 
 
 def axis_signs(btilde, parent) -> np.ndarray:
     """b_g, the prefix sum of the chain signs along the chain of g (section 19.8 of `MAGIC.md`)."""
-    b = np.asarray(btilde, dtype=np.int64).copy()
-    for g in np.flatnonzero(np.asarray(parent) >= 0).tolist():
-        b[g] ^= b[parent[g]]
-    return b
+    from .magic import _chain_sums
+
+    return _chain_sums(np.asarray(btilde, dtype=np.int64), np.asarray(parent, dtype=np.int64), 2)
 
 
 # ------------------------------------------------------------------------------ determinism (section 19.6)
@@ -568,6 +621,16 @@ def determinism(n_real, weight, b, cprime, img_ptr, img_tgt, zeta_ptr, zeta_col,
         tuple: (random, reference): a bool array marking the targets that fail (D1) or (D2), and
             r_j for the others (0 where the test fails).
     """
+    from .magic import _native_determinism
+
+    ones = np.ones(max(len(img_tgt), len(zeta_col)), dtype=np.int64)
+    found = _native_determinism(2, weight, b, cprime, img_ptr, img_tgt, ones[:len(img_tgt)], zeta_ptr, zeta_col,
+                                ones[:len(zeta_col)], chains, net_kappa, n_cols)
+    if found is not None:
+        random, reference, exact = found
+        if not exact:
+            raise RuntimeError("a deterministic target has a value that is not a fourth root of unity")
+        return random, reference
     random = np.zeros(n_real, dtype=bool)
     n_axes = len(weight)
     w8 = np.asarray(weight, dtype=np.int64) % 8

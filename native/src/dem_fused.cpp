@@ -40,7 +40,8 @@ struct FusedScratch {
     void trim() {
         trim_vectors(kScratchBound, gid, noise_gid, noise_q, noise_t, block_of, op_gid, op_qa, op_qb, op_scalar,
                      order, rptr, rtgt, rcoef, gate_op, recs, tgts, coefs, split.noise_at, split.ir_index,
-                     split.kept_before, row_ints.codes, row_ints.q0, row_ints.q1, row_ints.gate, ir.ir,
+                     split.kept_before, row_ints.codes, row_ints.q0, row_ints.q1, row_ints.gate,
+                     row_ints.prob, row_ints.pi, ir.ir,
                      ir.noise_kind, ir.noise_mode, ir.detector_at, ir.detector_seen, ir.noise_log_q, prep.qb,
                      prep.mul_a, prep.mul_inv, prep.rec_of_op, drop);
         if (none_size > kScratchBound) {
@@ -71,7 +72,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                              int64_t n1_id, double den1,
                              double den2, double den4, DemInt64 probe_count, DemInt64 probe_qudit,
                              DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
-                             nb::handle cls, nb::handle names, bool merge) {
+                             nb::handle names, bool merge) {
     const size_t blocks = ends.size();
     const size_t count = qudits.size();
     if (gate_ids.size() != blocks || kinds.size() != blocks || targets.size() != count ||
@@ -128,6 +129,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
         block_of[k] = std::upper_bound(ends.data(), ends.data() + blocks, at) - ends.data();
     }
     NoiseRowInts& row_ints = sc.row_ints;
+    row_ints.only = !names.is_none();
     nb::object rows = noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
                                       span(ir_index), n1_id, n_qudits, den1, den2, den4, &row_ints,
                                       class_rows.ptr());
@@ -225,12 +227,11 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                            span(row_ints.q0), span(row_ints.q1), span(gate_op), span(probe_count), span(probe_qudit),
                            span(probe_kind), span(code_two_qudit), d, n_qudits, out) != 0)
         return nb::none();
-    if (!cls.is_none()) {
-        nb::object mechanisms = mechanisms_core(cls, names, d, merge, rows[5], rows[4], rows[0], rows[2], rows[3],
-                                                rows[6], rows[7], span(out.probe_start), span(out.ptr),
-                                                span(out.tgt), span(out.val));
-        if (!mechanisms.is_none())
-            return nb::make_tuple(terms.n_det, terms.n_obs, terms.det_labels, terms.obs_labels, mechanisms);
+    if (row_ints.only) {
+        nb::object columns = model_columns_of_rows(row_ints, span(ir_index), names.ptr(), d, merge,
+                                                   span(out.probe_start), span(out.ptr), span(out.tgt), span(out.val));
+        if (columns.is_none()) return columns;
+        return nb::make_tuple(terms.n_det, terms.n_obs, terms.det_labels, terms.obs_labels, columns);
     }
     return nb::make_tuple(n_det_obj(terms.n_det), n_det_obj(terms.n_obs), terms.det_labels, terms.obs_labels,
                           rows[0], rows[1], rows[5], rows[4], rows[2], rows[3], rows[6], rows[7], rows[8],
@@ -238,36 +239,125 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                           to_numpy(std::move(out.tgt)), to_numpy(std::move(out.val)));
 }
 
+// Whether value is a list or tuple of plain values.
+bool plain_items(PyObject* value) {
+    if (!PyList_CheckExact(value) && !PyTuple_CheckExact(value)) return false;
+    for (Py_ssize_t i = 0; i < PySequence_Fast_GET_SIZE(value); ++i)
+        if (!plain_value(PySequence_Fast_GET_ITEM(value, i))) return false;
+    return true;
+}
+
+// Whether the keys of a dict are strings and its values plain.  Another object is not looked into.
+bool plain_params(PyObject* params, bool indices) {
+    Py_ssize_t pos = 0;
+    PyObject *key, *value;
+    while (PyDict_CheckExact(params) && PyDict_Next(params, &pos, &key, &value))
+        if (!PyUnicode_CheckExact(key) || !(plain_value(value) || (indices && plain_items(value)))) return false;
+    return true;
+}
+
 // flat_columns for a store whose params are all plain, as store_columns reads blocks with
 // plain_only: params lookup and table conversion can run user code, which a try must not. Else None.
 nb::object plain_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
-                         std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets) {
+                         std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
+                         bool indices) {
     nb::object params = flat_columns(store, ends, ids, kinds, qudits, targets, true);
-    for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b) {
-        Py_ssize_t pos = 0;
-        PyObject *key, *value;
-        PyObject* p = PyList_GET_ITEM(params.ptr(), b);
-        while (PyDict_CheckExact(p) && PyDict_Next(p, &pos, &key, &value))
-            if (!PyUnicode_CheckExact(key) || !plain_value(value)) return nb::none();
+    for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b)
+        if (!plain_params(PyList_GET_ITEM(params.ptr(), b), indices)) return nb::none();
+    return params;
+}
+
+}  // namespace
+
+nb::object block_columns(nb::handle blocks, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
+                         std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
+                         bool indices) {
+    return PyList_CheckExact(blocks.ptr())
+        ? store_columns(nb::borrow<nb::list>(blocks), PyList_GET_SIZE(blocks.ptr()), ends, ids, kinds, qudits, targets, true)
+        : plain_columns(blocks, ends, ids, kinds, qudits, targets, indices);
+}
+
+nb::object instruction_columns(nb::handle operations, nb::handle cls, nb::handle names, std::vector<int64_t>& ends,
+                               std::vector<int64_t>& ids, std::vector<int64_t>& kinds, std::vector<int64_t>& qudits,
+                               std::vector<int64_t>& targets) {
+    enum { kId, kQudit, kTarget, kParams, kFields };
+    static PyObject* const* const fields = [] {
+        static PyObject* made[kFields + 1];
+        const char* const names[kFields + 1] = {"gate_id", "qudit_index", "target_index", "params", "name"};
+        for (int f = 0; f <= kFields; ++f) made[f] = PyUnicode_InternFromString(names[f]);
+        return made;
+    }();
+    // After an attribute that did not read: Python then meets the same error, but another one goes on from here.
+    const auto unread = [] {
+        if (!PyErr_ExceptionMatches(PyExc_AttributeError) && !PyErr_ExceptionMatches(PyExc_TypeError)) throw nb::python_error();
+        PyErr_Clear();
+    };
+    if (!PyList_CheckExact(operations.ptr()) || !PyDict_CheckExact(names.ptr())) return nb::none();
+    nb::list params;
+    PyObject* last_params = nullptr;  // of the last block, which `params` keeps alive
+    bool named = false;               // whether the gate of the last block is one of `names`
+    const Py_ssize_t count = PyList_GET_SIZE(operations.ptr());
+    qudits.reserve(static_cast<size_t>(count));
+    targets.reserve(static_cast<size_t>(count));
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        // Reading an attribute can run Python code, which could change the list.
+        if (PyList_GET_SIZE(operations.ptr()) != count) return nb::none();
+        const nb::object item = nb::borrow(PyList_GET_ITEM(operations.ptr(), i));
+        if (reinterpret_cast<PyObject*>(Py_TYPE(item.ptr())) != cls.ptr()) return nb::none();
+        nb::object value[kFields];
+        for (int f = 0; f < kFields; ++f) {
+            value[f] = nb::steal(PyObject_GetAttr(item.ptr(), fields[f]));
+            if (!value[f].is_valid()) {
+                unread();
+                return nb::none();
+            }
+        }
+        int64_t id, qudit = 0, target = 0;
+        const bool on = !value[kQudit].is_none(), two = !value[kTarget].is_none();
+        if (!instruction_int64(value[kId].ptr(), id) || (on && !instruction_int64(value[kQudit].ptr(), qudit)) ||
+            (two && !instruction_int64(value[kTarget].ptr(), target)))
+            return nb::none();
+        const int64_t kind = static_cast<int64_t>(on) | static_cast<int64_t>(two) << 1;
+        if (!i || named || id != ids.back() || kind != kinds.back() || value[kParams].ptr() != last_params) {
+            if (!PyDict_CheckExact(value[kParams].ptr()) || !plain_params(value[kParams].ptr(), true)) return nb::none();
+            PyObject* const wanted = PyDict_GetItemWithError(names.ptr(), value[kId].ptr());
+            if (!wanted && PyErr_Occurred()) throw nb::python_error();
+            named = wanted != nullptr;
+            if (named) {
+                const nb::object name = nb::steal(PyObject_GetAttr(item.ptr(), fields[kFields]));
+                if (!name.is_valid()) unread();
+                if ((on && !two) || !name.is_valid() || !PyUnicode_CheckExact(name.ptr()) ||
+                    PyUnicode_Compare(wanted, name.ptr()) != 0)
+                    return nb::none();
+            }
+            ids.push_back(id);
+            kinds.push_back(kind);
+            ends.push_back(i);
+            params.append(value[kParams]);
+            last_params = value[kParams].ptr();
+        }
+        ends.back() = static_cast<int64_t>(i) + 1;
+        qudits.push_back(qudit);
+        targets.push_back(target);
     }
     return params;
 }
+
+namespace {
 
 // blocks is an _OperationStore without odd rows and loops, or a list of tuples of calls.
 nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                            int64_t n1_id, double den1, double den2, double den4, DemInt64 probe_count,
                            DemInt64 probe_qudit, DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
-                           nb::handle cls, nb::handle names, bool merge, DemBool forbidden) {
+                           nb::handle names, bool merge, DemBool forbidden) {
     std::vector<int64_t> ends, ids, kinds, qudits, targets;
-    nb::object params = PyList_CheckExact(blocks.ptr())
-        ? store_columns(nb::borrow<nb::list>(blocks), PyList_GET_SIZE(blocks.ptr()), ends, ids, kinds, qudits, targets, true)
-        : plain_columns(blocks, ends, ids, kinds, qudits, targets);
+    nb::object params = block_columns(blocks, ends, ids, kinds, qudits, targets);
     if (params.is_none()) return params;
     for (int64_t id : ids)
         if (static_cast<size_t>(id) >= forbidden.shape(0) || forbidden.data()[id]) return nb::none();
     return dem_compile_store(ends, ids, kinds, nb::borrow<nb::list>(params), qudits, targets, n_qudits, dimension,
                              d, resolve, n1_id, den1, den2, den4, probe_count, probe_qudit, probe_kind, code_two_qudit,
-                             class_rows, cls, names, merge);
+                             class_rows, names, merge);
 }
 
 }  // namespace
@@ -280,7 +370,7 @@ void bind_dem_fused(nb::module_& m) {
           "dimension"_a, "d"_a, "resolve"_a, "n1_id"_a, "den1"_a, "den2"_a, "den4"_a,
           "probe_count"_a.noconvert(), "probe_qudit"_a.noconvert(), "probe_kind"_a.noconvert(),
           "code_two_qudit"_a.noconvert(), "class_rows"_a = nb::none(),
-          "cls"_a = nb::none(), "names"_a = nb::none(), "merge"_a = true,
+          "names"_a = nb::none(), "merge"_a = true,
           "The arguments of sdim.dem._Compiled after the dimension for a circuit held as a store, from its block "
           "arrays in one call, or None where sdim.dem._compile takes another path or raises.");
 }

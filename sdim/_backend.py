@@ -35,6 +35,8 @@ _TRUE = {"1", "true", "yes", "on"}
 _native_module = None
 # The extension whose chain walk has received the geometric tables.
 _chain_module = None
+# The extension whose fault-count kernels have received them.
+_fault_count_module = None
 # Why the extension is not used, once it has been looked up and is not.
 _native_error = None
 # The instruction set of `native_isa()`, read once from SDIM_NATIVE_ISA or the CPU.
@@ -59,6 +61,23 @@ def _native_chain():
     native.chain_walk_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
                              float(_LN2), float(_geometric._LN2_LO))
     _chain_module = native
+    return native
+
+
+def _fault_count_native():
+    """`_native()` with the logarithm tables of its fault-count kernels set, or None."""
+    global _fault_count_module
+    native = _native()
+    if native is None or native is _fault_count_module:
+        return native
+    if not hasattr(native, "group_pmfs"):
+        return None
+    from . import _geometric
+    from .dem_fast import _INV_C, _LN2, _LN_C
+
+    native.fault_count_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
+                              float(_LN2), float(_geometric._LN2_LO))
+    _fault_count_module = native
     return native
 
 
@@ -294,6 +313,25 @@ def _pool_module():
     return _native()
 
 
+# The size of the detectors from which the rows of a sample go around the caches. Measured on one machine only, a
+# Xeon with 2 MB of L2 for each core and 260 MB of L3, with uint8 and int64 on 1 and 4 threads:
+# - Going around the caches starts to pay between 8 and 24 MiB, depending on the model. At 1 MiB it took 1 to 5 times as
+#   long as a plain write.
+# - 8 and 24 MiB, the best limits of two rounds, made single cells 15 and 68 percent slower than a limit of 1 MiB.
+# - 4 MiB took 47 percent less time than 1 MiB on six models that neither round had used, and at most 6 percent more.
+# - With ten observables for each detector it took 19 percent less. Counting the observables too took 29 percent more
+#   there, because such samples then went around the caches from a smaller size than before.
+_STREAM_BYTES = 4 << 20
+# The same for rows of up to _SHARED_ROW bytes (kSharedRow in native/src/poisson_rows.hpp), which take a copy more. On a
+# Xeon with 2 MB of L2 for each core it paid between 32 and 96 MiB, and below that it took up to 1.6 times as long.
+_SHARED_ROW, _SHARED_STREAM_BYTES = 4096, 48 << 20
+
+
+def streams(row_bytes: int, size: int) -> bool:
+    """Whether a sample of `size` bytes in rows of `row_bytes`, on pages touched before, goes around the caches."""
+    return size >= (_SHARED_STREAM_BYTES if row_bytes <= _SHARED_ROW else _STREAM_BYTES)
+
+
 def output_empty(shape, dtype) -> np.ndarray:
     """
     np.empty(shape, dtype) for an array a sampler returns: its values are unspecified, so the
@@ -338,6 +376,17 @@ def output_empty_warm(shape, dtype) -> tuple[np.ndarray, bool]:
     if module is None:
         return np.empty(shape, dtype), False
     return module.output_array_warm(shape, dtype, False)
+
+
+def output_empty_pages(shape, dtype) -> tuple[np.ndarray, bool, bool]:
+    """
+    `output_empty_warm(shape, dtype)` and whether every value is known to be zero, as in pages that the system has
+    just given. A kernel can then write the other values only.
+    """
+    module = _pool_module()
+    if module is None:
+        return np.empty(shape, dtype), False, False
+    return module.output_array_pages(shape, dtype)
 
 
 def make_instructions(cls, gate_data, gate_name, controls, targets, gate_id, name, params):
@@ -390,7 +439,8 @@ def compile_operations(circuit):
     """
     operations = getattr(circuit, "__dict__", {}).get("operations")
     if (type(operations) is _OperationStore and _native() is not None
-            and operations.block_arrays() is not None):
+            and not (operations.nodes and operations.exposed())
+            and operations.block_arrays(False) is not None):
         return operations
     return circuit.operations
 

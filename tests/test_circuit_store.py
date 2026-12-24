@@ -19,7 +19,7 @@ import pytest
 
 import sdim.circuit as module
 from sdim import Circuit, Program
-from sdim.circuit import CircuitInstruction, _OperationStore, operations_of
+from sdim.circuit import CircuitInstruction, _OperationStore, has_gate, operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 
@@ -265,6 +265,50 @@ def test_the_rows_of_both_versions_are_the_layout_of_the_note():
                 (19, "DETECTOR", "DETECTOR", ("expr",) if native else (), ())]
 
 
+def test_a_changed_gate_table_is_read_again():
+    """Each call takes the name that GateData.get_gate_name finds now, whatever the calls before it found."""
+    def first_name(circuit, name):
+        table = circuit.gate_data
+        return table.get_gate_name(table.gateMap[name].gate_id)
+
+    def same_id(gates):
+        gates["X"].gate_id = gates["CNOT"].gate_id
+
+    def new_dict(gates):
+        gates["X"].__dict__ = dict(gates["X"].__dict__, gate_id=gates["CNOT"].gate_id)
+
+    def new_gate(gates):
+        gates["X"] = copy.copy(gates["CNOT"])
+
+    def moved(gates):
+        same_id(gates)
+        gates["X"] = gates.pop("X")         # now after CNOT
+
+    def new_class(gates):
+        same_id(gates)
+        gates["X"].__class__ = type("Changed", (type(gates["X"]),), {"gate_id": property(lambda gate: 1)})
+        assert gates["X"].gate_id == 1
+
+    names = set()
+    for change in (same_id, new_dict, new_gate, moved, new_class):
+        for calls_before in (0, 1, 3):
+            circuit = Circuit(2, 3)
+            for _ in range(calls_before):
+                circuit.add_gate("CNOT", 0, 1)
+                circuit.add_gate("H", 0)
+            change(circuit.gate_data.gateMap)
+            want = first_name(circuit, "CNOT")
+            circuit.add_gate("CNOT", 0, 1)
+            circuit.add_gate("CNOT", 1, 0)
+            assert [op.name for op in circuit.operations[-2:]] == [want] * 2, (change.__name__, calls_before)
+            names.add(want)
+            # Another circuit's table is as it was.
+            other = Circuit(2, 3)
+            other.add_gate("CNOT", 0, 1)
+            assert other.operations[0].name == "CNOT"
+    assert names == {"X", "CNOT"}
+
+
 def test_equal_values_share_a_slot():
     if module._append_known is module._no_append_known:
         pytest.skip("the known calls run in Python")
@@ -275,6 +319,24 @@ def test_equal_values_share_a_slot():
         circuit.add_gate("TICK")
     store = operations_of(circuit)
     assert len(store.heads) == 3 and len(store.params) <= 4
+
+
+def test_calls_that_take_turns_between_values_share_their_slots():
+    if module._append_known is module._no_append_known:
+        pytest.skip("the known calls run in Python")
+    circuit = Circuit(3, 3)
+    for i in range(20):
+        # Each line of a round has its own value, and two parameters take one slot together.
+        circuit.add_gate("N1", [0, 1], prob=float("0.25"), noise_channel="d")
+        circuit.add_gate("H", 0)
+        circuit.add_gate("N1", 2, prob=float("0.125"), noise_channel="f")
+        circuit.add_gate("CNOT", 0, 1)
+        circuit.add_gate("N1", [0, 2], prob=float("0.25"), noise_channel="d")
+    store = operations_of(circuit)
+    assert len(store.heads) == 3 and len(store.params) == 2
+    again = [(op.name, op.params) for op in circuit.operations if op.name == "N1"]
+    assert [p for _, p in again[:4]] == [{"prob": 0.25, "noise_channel": "d"}] * 2 + [
+        {"prob": 0.125, "noise_channel": "f"}, {"prob": 0.25, "noise_channel": "d"}]
 
 
 # Loops.
@@ -528,7 +590,7 @@ def test_the_same_bytes_with_and_without_the_extension():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     outs = []
     for off in ("", "1"):
-        env = dict(os.environ, SDIM_NO_NATIVE=off, PYTHONPATH=root)
+        env = dict(os.environ, SDIM_NO_NATIVE=off, PYTHONPATH=os.path.dirname(os.path.dirname(os.path.abspath(module.__file__))))
         done = subprocess.run([sys.executable, "-c", PICKLES], cwd=root, env=env, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
         outs.append(json.loads(done.stdout))
@@ -574,11 +636,11 @@ def append_record(circuit, name, given, keys, fixed, qudits, record, before):
 
 
 def terms_of(text):
-    return [(int(c or 1), int(k)) for c, k in re.findall(r"(?:(\d+)\*)?rec\[(\d+)\]", text)]
+    return [(int(c or 1), int(k)) for c, k in re.findall(r"(?:(\d+)\*)?rec\[(-\d+)\]", text)]
 
 
 def from_numbers(circuit, seed=0):
-    """The circuit with every sum of absolute records appended again from shuffled, split terms."""
+    """The circuit with every sum of records appended again from shuffled, split terms."""
     rng, q, before = random.Random(seed), circuit.dimension, 0
     out = Circuit(circuit.num_qudits, q)
     for block in operations_of(circuit)._tuples():
@@ -587,7 +649,7 @@ def from_numbers(circuit, seed=0):
             records, coefs = [], []
             for c, k in terms_of(params["expr"]):
                 part = rng.randrange(-3, 4)
-                records += [k - before, k - before]
+                records += [k, k]
                 coefs += [part, c - part + q * rng.randrange(-2, 3)]
             if before:
                 records += [-1, -1, -before]        # terms that cancel mod q
@@ -597,7 +659,7 @@ def from_numbers(circuit, seed=0):
         elif name in ("FEEDBACK", "DECISION"):
             fixed = tuple(None if key == "rec" else value for key, value in params.items())
             append_record(out, name, name_upper, tuple(params), fixed, controls if kind & 1 else None,
-                          params["rec"] - before, before)
+                          params["rec"], before)
         else:
             operations_of(out).append((controls, targets, block[2], kind, dict(params), out.gate_data, name_upper, name))
         before += len(controls) if name in ("M", "M_X") else 0
@@ -755,7 +817,7 @@ def test_terms_that_cancel_and_empty_sums(appends):
     for records, coefs in (([-3, -1], [1, 4]), ([], []), ([-1, -1], [2, 3]), ([-2, -1, -2], [4, -1, 1]), ([-1], [2 ** 62])):
         append_terms(circuit, "DETECTOR", records, coefs, 10)
     assert [b[4]["expr"] for b in operations_of(circuit)._tuples()[1:]] == [
-        "rec[7] + 4*rec[9]", "0", "0", "4*rec[9]", f"{2 ** 62 % 5}*rec[9]"]
+        "rec[-3] + 4*rec[-1]", "0", "0", "4*rec[-1]", f"{2 ** 62 % 5}*rec[-1]"]
 
 
 def test_compiling_terms_gives_what_the_text_gives(appends):
@@ -823,3 +885,260 @@ def test_a_first_error_model_makes_no_dict_for_a_detector(appends, q):
     assert str(model) == str(listed) and str(model).count("ERROR(") > 4
     assert model.detector_labels == listed.detector_labels and "last 3" in model.detector_labels
     assert read_instructions(circuit.operations) == read_instructions(want.operations)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_has_gate_is_the_answer_of_the_list(appends, q):
+    names = ["H", "P", "X_INV", "R", "M", "CNOT", "CZ_INV", "SWAP", "N1", "N2", "TICK", "T", "h", "sum"]
+    seen = set()
+    for seed in range(12):
+        for count in (0, 1, 3, 25):
+            def build():
+                circuit = Circuit(9, q)
+                for method, name, control, target, params in random_calls(random.Random(seed), q, count):
+                    try:
+                        getattr(circuit, method)(name, control, target, **params)
+                    except (TypeError, ValueError, IndexError):
+                        pass
+                return circuit
+
+            held = {op.name for op in build().operations}
+            for name in names:
+                circuit = build()
+                found = has_gate(circuit, frozenset([name, "CCZ"]))
+                assert found == (name in held)
+                seen.add(found)
+                # The list is made only for a circuit that has the gate.
+                assert (type(circuit.__dict__["operations"]) is _OperationStore) == (not found)
+                if found:
+                    assert has_gate(circuit, frozenset([name]))
+    assert seen == {True, False}
+
+
+@pytest.mark.parametrize("join", [lambda c: c * 3, lambda c: c * 2 + c, lambda c: c.copy()])
+def test_has_gate_sees_a_shared_instruction_that_got_another_name(appends, join):
+    """Joined circuits share their instructions. One changed through a circuit shows in the list of the other."""
+    circuit = Circuit(3, 3)
+    for k in range(80):
+        circuit.add_gate("H", k % 3)
+    joined = join(circuit)
+    assert type(operations_of(joined)) is _OperationStore
+    assert not has_gate(joined, frozenset(["T"])) and not has_gate(joined, frozenset(["P"]))
+    circuit.operations[7].name = "T"
+    assert has_gate(joined, frozenset(["T"])) and has_gate(circuit, frozenset(["T"]))
+    assert not has_gate(joined, frozenset(["P"]))
+
+
+@pytest.mark.parametrize("join", [lambda c: c * 3, lambda c: c * 2 + c, lambda c: c.copy()])
+@pytest.mark.parametrize("unfold", [False, True])
+def test_append_rows_to_a_joined_circuit(appends, join, unfold):
+    def build():
+        circuit = Circuit(3, 3)
+        for k in range(80):
+            circuit.add_gate("H" if k % 2 else "X", k % 3)
+        joined = join(circuit)
+        if unfold:
+            operations_of(joined)._unfold()
+        return circuit, joined
+
+    good = [("X", 0, None, None), (3, [("CNOT", 0, 1, None), ("M", [0, 1], None, None)])]
+    circuit, joined = build()
+    want = read_instructions(build()[1].operations)
+    with pytest.raises(ValueError):
+        joined._append_rows(good + [("NOPE", 0, None, None)])
+    joined._append_rows(good)
+    tail = Circuit(3, 3)
+    tail._append_rows(good)
+    assert read_instructions(joined.operations) == want + read_instructions(tail.operations)
+    assert read_instructions(circuit.operations) == read_instructions(build()[0].operations)
+
+
+def test_has_gate_reads_loops_and_odd_calls(appends):
+    circuit = Circuit(4, 3)
+    store = operations_of(circuit)
+    store._open_loop(10 ** 12)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("H", 2 ** 70)
+    store._close_loop()
+    # Ten million million rounds cannot be written out, so this reads the rows as they are.
+    assert not has_gate(circuit, frozenset(["T", "CS"])) and store.folded
+    circuit = Circuit(4, 3)
+    store = operations_of(circuit)
+    circuit.add_gate("H", 2 ** 70)
+    store._open_loop(0)
+    circuit.add_gate("T", 0)
+    store._close_loop()
+    assert not has_gate(circuit, frozenset(["T"]))          # in no round
+    assert has_gate(circuit, frozenset(["H"]))              # an odd call
+    circuit.operations.append(CircuitInstruction(circuit.gate_data, "T", 0, None))
+    assert has_gate(circuit, frozenset(["T"]))
+
+
+def nested_rows(rng, q, depth=0):
+    """Random items for Circuit._append_rows and the calls they stand for."""
+    rows, calls = [], []
+    for _ in range(rng.randint(1, 5)):
+        if depth < 3 and rng.random() < 0.3:
+            times = rng.choice([0, 1, 2, 3])
+            body, inner = nested_rows(rng, q, depth + 1)
+            rows.append((times, body))
+            calls += inner * times
+        else:
+            for _, *call in random_calls(rng, q, rng.randint(1, 4)):
+                rows.append((*call[:3], call[3] or None))
+                calls.append(("add_gates", *call))
+    return rows, calls
+
+
+def store_state(store):
+    """The rows and what only rows refer to by number."""
+    return bytes(store.rows), store.folded, list(store.open_loops), len(store.pending), sorted(store.odd)
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_append_rows_is_the_same_calls_one_by_one(appends, q, read):
+    rng = random.Random(q)
+    looped = False
+    for _ in range(30):
+        rows, calls = nested_rows(rng, q)
+        first = random_calls(rng, q, 3)
+        given = copy.deepcopy(rows)
+        circuit, expected = build(q, first), build(q, first + calls)
+        if read:
+            circuit.operations
+        circuit._append_rows(rows)
+        assert rows == given
+        if not read:
+            store = operations_of(circuit)
+            assert type(store) is _OperationStore and not store.open_loops
+            looped |= store.folded
+        assert circuit.operations == expected.operations
+        assert [op.params for op in circuit.operations] == [op.params for op in expected.operations]
+        # The circuit does not share the dicts of the rows.
+        assert not {id(op.params) for op in circuit.operations} & {id(r[3]) for r in rows if len(r) == 4 and r[3]}
+    assert looped or read
+
+
+@pytest.mark.parametrize("read", [False, True])
+@pytest.mark.parametrize("bad, error", [
+    (("NOT_A_GATE", [0], None, None), ValueError),
+    (("H", [0], [1], None), ValueError),
+    (("N1", [0], None, {"probability": 0.1}), ValueError),
+    (("CNOT", [0, 1], [1, 1], None), ValueError),
+    ((-1, []), ValueError),
+    ((1.5, []), TypeError),
+    (("H",), ValueError),
+])
+def test_append_rows_adds_all_rows_or_none(appends, bad, error, read):
+    good = [("H", [0, 1], None, None), ("H", 2 ** 70, None, None), ("DETECTOR", None, None, {"expr": "rec[-1]"}),
+            (2, [("M", 0, None, None)])]
+    for rows in (good + [bad], good + [(3, good + [(2, [good[0], bad])])]):
+        circuit = Circuit(4, 3)
+        circuit.add_gate("H", 3)
+        circuit.add_gate("H", 2 ** 71)
+        circuit._append_rows(good)
+        store = operations_of(circuit)
+        if read:
+            before = list(circuit.operations)
+        else:
+            if store.pending:
+                store._pack()
+            before = store_state(store)
+        with pytest.raises(error):
+            circuit._append_rows(rows)
+        assert (circuit.operations if read else store_state(store)) == before
+        # What comes next is as if the refused rows had never been given.
+        circuit._append_rows([("CNOT", 0, 1, None)])
+        expected = Circuit(4, 3)
+        expected.add_gate("H", 3)
+        expected.add_gate("H", 2 ** 71)
+        expected._append_rows(good)
+        expected.add_gate("CNOT", 0, 1)
+        assert circuit.operations == expected.operations
+
+
+def test_append_rows_with_a_loop_and_records_runs_like_the_written_rounds(appends):
+    body = [("CNOT", [0, 1], [3, 4], None), ("M", [3, 4], None, None), ("RESET", [3, 4], None, None),
+            ("N1", [0, 1], None, {"prob": 0.1, "noise_channel": "d"}),
+            ("DETECTOR", None, None, {"expr": "rec[-1]-rec[-3]"})]
+    start = [("M", [3, 4], None, None)]
+    end = [("M", [0, 1], None, None), ("LOGICAL_OBSERVABLE", None, None, {"expr": "rec[-1]"})]
+    looped, written = Circuit(5, 3), Circuit(5, 3)
+    looped._append_rows(start + [(7, body)] + end)
+    written._append_rows(start + body * 7 + end)
+    assert str(DetectorErrorModel.from_circuit(looped)) == str(DetectorErrorModel.from_circuit(written))
+    drawn = []
+    for circuit in (looped, written):
+        random.seed(5)
+        np.random.seed(5)
+        drawn.append(Program(circuit).sample_detectors(200))
+    assert drawn[0][0].any() and all(np.array_equal(a, b) for a, b in zip(*drawn))
+
+
+@pytest.mark.skipif(module._backend_module()._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_native_unfold_makes_the_buffers_of_the_python_code(monkeypatch, q):
+    rng = random.Random(q + 1)
+    names = ("rows", "qudits", "targets", "params", "terms", "term_ends", "folded", "odd")
+    looped = blocks = dicts = 0
+
+    def fill(store, circuit, script, native):
+        for step in script:
+            if step[0] == "loop":
+                store._open_loop(step[1])
+                fill(store, circuit, step[2], native)
+                store._close_loop()
+            elif step[0] == "terms":
+                native.store_terms_row(store, circuit.gate_data, circuit.gate_data.get_gate_id("DETECTOR"), "DETECTOR",
+                                       "DETECTOR", *step[1:], q, 0 if store.open_loops else records(store))
+            else:
+                getattr(circuit, step[1])(step[2], step[3], step[4], **step[5])
+
+    def records(store):
+        # Before the first loop only, where every row runs once.
+        ends = [0] + [r[2] for r in struct.iter_unpack("<iiqqii", bytes(store.rows))]
+        return sum(b - a for a, b, r in zip(ends, ends[1:], struct.iter_unpack("<iiqqii", bytes(store.rows)))
+                   if r[0] in (14, 15))
+
+    def script(depth):
+        steps = []
+        for _ in range(rng.randint(0, 4)):
+            pick = rng.random()
+            if depth < 3 and pick < 0.35:
+                steps.append(("loop", rng.choice([0, 1, 2, 3]), script(depth + 1)))
+            elif depth and pick < 0.6:
+                n = rng.randint(0, 3)
+                steps.append(("terms", [-rng.randint(1, 3) for _ in range(n)], [rng.randint(1, q) for _ in range(n)]))
+            else:
+                steps += [("call", *call) for call in random_calls(rng, q, 2)]
+        return steps
+
+    native = module._backend_module()._native()
+    for _ in range(60):
+        steps = [("call", "add_gate", "M", [0, 1, 2], None, {})] + script(0)
+        made = []
+        for use in (native, None):
+            circuit = Circuit(10, q)
+            circuit.add_gate("H", 0)
+            store = operations_of(circuit)
+            fill(store, circuit, steps, native)
+            if len(store.rows) and rng is not None:
+                # Rows whose dict has been handed out keep it, and later rounds get copies.
+                for row in range(0, len(store.rows) >> 5, 3):
+                    if struct.unpack_from("<iiqqii", store.rows, 32 * row)[0] >= 0:
+                        store._params(row)
+            looped += store.folded
+            with monkeypatch.context() as m:
+                if use is None:
+                    m.setattr(module, "_NATIVE_STORE", [None])
+                store._unfold()
+            made.append(store)
+        a, b = made
+        for name in names:
+            assert getattr(a, name) == getattr(b, name), name
+        blocks += len(a.term_ends) // 8
+        owned = [id(x) for x in a.params if type(x) is dict]
+        dicts += len(owned)
+        assert len(set(owned)) == len(owned)
+    assert looped > 40 and blocks > 20 and dicts > 100

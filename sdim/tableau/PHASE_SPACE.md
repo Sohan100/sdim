@@ -39,15 +39,18 @@ A Clifford gate $U$ maps points to points, $U A(u) U^\dagger = A(Su + t)$. For s
 | `Z`, `Z_INV` | $x$ | $z \pm 1$ |
 | `H` | $-z$ | $x$ |
 | `H_INV` | $z$ | $-x$ |
-| `P`, `P_INV` | $x$ | $z \pm (x - 1/2)$ |
+| `P`, `P_INV`, `ExtendedTableau` | $x$ | $z \pm (x - 1/2)$ |
+| `P`, `P_INV`, `WeylTableau` | $x$ | $z \pm x$ |
 | `MUL` $c$ | $c\,x$ | $c^{-1} z$ |
 | `CNOT`, `CNOT_INV` | $x_b \pm x_a$ | $z_a \mp z_b$ |
 | `CZ`, `CZ_INV` | $x_a$, $x_b$ | $z_a \pm x_b$, $z_b \pm x_a$ |
 | `SWAP` | $x_a \leftrightarrow x_b$ | $z_a \leftrightarrow z_b$ |
 
-The linear part $S$ is the rule of the Pauli frame. Only the Paulis and `P` have an offset $t$. The one of `P` comes from its phase $\omega^{k(k-1)/2} = \omega^{k^2/2}\,\omega^{-k/2}$, since the first factor maps $z$ to $z + x$ and the second is $Z^{-1/2}$.
+The linear part $S$ is the rule of the Pauli frame. Only the Paulis and one of the two `P` gates have an offset $t$.
 
-`SPP` and `SPP_INV` are `P` about a Pauli product $W(a, b)$ over several qudits. With $v = b\cdot x - a\cdot z$, the value of the product at the point, they map $(x, z)$ to $(x, z) \pm (v - 1/2)(a, b)$. Only `sdim.magic` runs these two gates.
+sdim has two `P` gates. The `ExtendedTableau`, the default at prime $q$, applies $\omega^{k(k-1)/2} = \omega^{k^2/2}\,\omega^{-k/2}$. The first factor maps $z$ to $z + x$ and the second is $Z^{-1/2}$, which is the offset. The `WeylTableau`, the default at composite $q$, applies $\tau^{k^2} = \omega^{k^2/2}$ with $\tau = e^{\pi i (q^2 + 1)/q}$, which is the first factor alone. The class of the initial tableau decides which one a shot takes, not $q$. An `ExtendedTableau` can be given at composite $q$, and a `WeylTableau` at prime $q$.
+
+`SPP` and `SPP_INV` are the `ExtendedTableau`'s `P` about a Pauli product $W(a, b)$ over several qudits. With $v = b\cdot x - a\cdot z$, the value of the product at the point, they map $(x, z)$ to $(x, z) \pm (v - 1/2)(a, b)$. Only `sdim.magic` runs these two gates.
 
 ### 3. Measurement and reset
 
@@ -106,4 +109,4 @@ The tableau draws a number only for a random measurement. This method never lear
 
 1. D. Gross, "Hudson's theorem for finite-dimensional quantum systems", J. Math. Phys. 47, 122107 (2006), [arXiv:quant-ph/0602001](https://arxiv.org/abs/quant-ph/0602001).
 2. V. Veitch, C. Ferrie, D. Gross and J. Emerson, "Negative quasi-probability as a resource for quantum computation", New J. Phys. 14, 113011 (2012), [arXiv:1201.1256](https://arxiv.org/abs/1201.1256).
-3. A. Mari and J. Eisert, "Positive Wigner functions render classical simulation of quantum computation efficient", Phys. Rev. Lett. 109, 230503 (2012), [arXiv:1208.3645](https://arxiv.org/abs/1208.3645).
+3. A. Mari and J. Eisert, "Positive Wigner functions render classical simulation of quantum computation efficient", Phys. Rev. Lett. 109, 230503 (2012), [arXiv:1208.3660](https://arxiv.org/abs/1208.3660).
