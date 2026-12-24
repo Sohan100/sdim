@@ -4688,6 +4688,8 @@ class _FrameCache:
         self.draws_held = None
         # Whether its outcomes are fixed and nothing was drawn (see Program._composite_frame_shots).
         self.fixed = False
+        # The native records of that shot, for its results and its tableau. None if it ran on the tableau.
+        self.records = None
         # Its _random_state_key, made when the cache is used (see Program._cached_frame_shots):
         # False until then, True after a first use that left _mt_reader unchecked.
         self.state_key = False
@@ -5671,6 +5673,16 @@ class Program:
                 self._measurement_results = helper._measurement_results
             if pending.tableau:
                 self._stabilizer_tableau = helper._stabilizer_tableau
+            return
+        if cache.fixed and cache.records is not None and (blocks := cache.records.weyl_blocks()) is not None:
+            if pending.results:
+                groups = [[] for _ in range(cache.size[0])]
+                cache.records.results(MeasurementResult, _fast_result_class(MeasurementResult), groups, False)
+                self._measurement_results = groups
+            if pending.tableau:
+                tableau = copy.copy(cache.initial[0])
+                tableau.z_block, tableau.x_block, tableau.phase_vector = blocks
+                self._stabilizer_tableau = tableau
             return
         # A shot of the phase space engine (sdim._phase_shots.PendingShot) gives the values itself.
         # The flags and the X and Z blocks come from the shot below, with any draws.
@@ -6964,6 +6976,7 @@ class Program:
             cache.fixed = True
             cache.stream_noise = stream.noise
             if records is not None:
+                cache.records = records
                 self._pending_reference = _PendingReference(cache, None, True, True)
                 self._measurement_results = self._stabilizer_tableau = None
             if len(self.circuits) == 1 and _SHARE_FRAME_CACHES and _open_store(self.circuits[0]) is not None:

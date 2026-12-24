@@ -1,4 +1,4 @@
-"""The shot of a circuit object by the prime powers of q, against the same shot on a WeylTableau."""
+"""The shot of a circuit object by the prime powers of q, against the same shot on a WeylTableau, and its tableau, column by column."""
 import random
 from math import gcd
 
@@ -268,3 +268,42 @@ def test_a_measurement_with_a_reset(q):
         one, two = composite_records(core, seed), counted_records(core, seed)
         assert one.errors() == two.errors() and np.any(one.arrays()[1])
         assert all(np.array_equal(a, b) for a, b in zip(one.arrays(), two.arrays()))
+
+
+def compare_columns(c, seed):
+    held = held_of(c)
+    records = composite_records(held.core, seed, held.objects)
+    want = composite_shot(c, seed, records.errors())[2]
+    for got, block in zip(records.weyl_blocks(), (want.z_block, want.x_block, want.phase_vector)):
+        assert got.dtype == np.int64 and np.array_equal(got, block)
+    return want.z_block.shape[1]
+
+
+@pytest.mark.parametrize("tables", [False, True])
+@pytest.mark.parametrize("q", [*DIMENSIONS, 16, 27, 32766, 32768, 32769])
+def test_the_columns_are_those_of_the_tableau(q, tables):
+    rng, wide = random.Random(q + tables), 0
+    for k in range(40):
+        c = random_circuit(q, 1 + k % 6, 40, rng, tables=tables)
+        wide += compare_columns(c, rng.getrandbits(64)) > c.num_qudits
+    assert wide > 2 or q not in (4, 8, 9, 12, 16, 27, 36)      # more than n generators
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_the_columns_of_wider_shots(q):
+    rng = random.Random(q)
+    compare_columns(random_circuit(q, 25, 150, rng), 7)
+
+
+def test_the_columns_after_every_gate():
+    for name in ("X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"):
+        for q in (6, 9, 2147483646):
+            c = Circuit(3, q)
+            for a in range(3):
+                c.add_gate("H", a)
+                c.add_gate("P", a)
+            c.add_gate("CNOT", 1, 2)
+            c.add_gate("M", 2)
+            for _ in range(3):
+                c.add_gate(name, 1, *([2] if name[0] in "CS" else []))
+            compare_columns(c, 5)

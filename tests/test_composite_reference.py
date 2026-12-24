@@ -66,6 +66,9 @@ def test_the_reference_is_that_of_the_tableau(q, monkeypatch):
         assert slow._pending_reference is None
         assert np.array_equal(one, two)
         assert outcomes(quick, c) == outcomes(slow, c) == composite_reference(c).arrays()[1].tolist()
+        assert quick.measurement_results == slow.measurement_results
+        assert type(quick.stabilizer_tableau) is WeylTableau and not np.shares_memory(
+            quick.stabilizer_tableau.z_block, quick.initial_tableau.z_block)
         for name in ("x_block", "z_block", "phase_vector"):
             assert np.array_equal(getattr(quick.stabilizer_tableau, name), getattr(slow.stabilizer_tableau, name))
 

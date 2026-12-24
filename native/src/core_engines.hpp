@@ -43,6 +43,10 @@ struct CompositePart {
 // The shot of out.core with out.errors, from the parts of its q. False for a circuit that the other ways have to take. Needs no GIL.
 bool composite_records(Isa isa, const std::vector<CompositePart>& parts, CoreRecords& out);
 
+// weyl_replay.cpp: (z_block, x_block, phase_vector) of the WeylTableau after this shot from |0...0>, int64. None for a circuit that
+// the other ways have to take. The caller holds the GIL.
+nanobind::object weyl_blocks(const CoreRecords& records);
+
 // frame_forward.cpp: a circuit ready for its detectors and observables. It holds the circuit, and never changes, so threads can
 // share it. rate_of and slow_count are sdim._frame_forward._plain_rate and _slow_count. With `table` it writes the loops out for the
 // table of a call of many shots, if that is at most `most_written` operations and the table isn't too large. Null for noise that
