@@ -321,3 +321,35 @@ def test_a_scalar_that_is_changed_in_place_is_seen(small, monkeypatch):
         assert (program.sample_measurements(3) == value).all()
         assert (program.sample_measurements(3) == value).all()
     assert (type(program._record_plan[1]) is FormPlan) == (small == 0)
+
+
+def test_only_noise_turns_a_circuit_away_before_the_forms():
+    from sdim.gatedata import GateData
+
+    for q in (2, 3):
+        gates = GateData(q).gateMap
+        assert (gates["N1"].gate_id, gates["N2"].gate_id) == (records._N1, records._N2)
+        circuit = parity(q, 600 if q == 3 else 2100)        # too many gates to look for relations first
+        circuit.add_gate("RESET", [0, 1])
+        circuit.add_gate("M", [0, 1])
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-2]")
+        assert not records.has_noise(circuit)
+        for name, qudits in ("N1", [0]), ("N2", [0, 1]):
+            noisy = circuit.copy()
+            noisy.add_gate(name, *qudits, prob=0.01)
+            stored = _backend.is_store(noisy.__dict__["operations"])     # the gates of a list are read later
+            assert records.has_noise(noisy) == stored and (stored or _backend._native() is None), name
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_detectors_leave_a_program_its_forms(q):
+    circuit = Circuit(300, q)       # too many qudits to look for relations first
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    program = Program(circuit)
+    assert not program.sample_detectors(5)[0].any()
+    program.sample_measurements(5)
+    assert type(program._record_plan[1]) is FormPlan

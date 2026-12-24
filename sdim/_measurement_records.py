@@ -19,7 +19,7 @@ from . import _backend
 from . import _frame_forward as frame
 from ._primes import isprime
 from ._sampling import _check_bit_packed, _sample_dtype
-from .circuit import _OperationStore, operations_of
+from .circuit import _ROW_TYPE, _OperationStore, operations_of
 from .tableau.tableau_prime import PendingIdentity
 
 # The relations of a circuit have at most this many terms, and this many more for each gate. A circuit with more is left to
@@ -436,10 +436,38 @@ def record_sampler(program, shots: int, bit_packed: bool):
     return source, compute, (plan.records,)
 
 
-def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan | None:
-    """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
+# The gate ids of the noise channels (sdim._symbol_run).
+_N1, _N2 = 17, 18
+
+
+def has_noise(circuit) -> bool:
+    """
+    Whether an open store without loops has a noise gate. Reading its gates in the usual way makes a dict for each noise
+    gate, which the store then lists as given out, so a kept plan would not be trusted. False for anything else, whose
+    gates are read.
+    """
+    store = operations_of(circuit)
+    if type(store) is not _OperationStore or store.closed or store.odd:
+        return False
+    with store:
+        store._packed()
+        if store.folded or store.closed:
+            return False
+        gates = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"]
+        return bool(((gates == _N1) | (gates == _N2)).any())
+
+
+def _first_plan(circuits: list, n: int, q: int) -> RecordPlan | None:
+    """`first_plan` of sdim._form_shots, which is only loaded for circuits without noise, those that forms can serve."""
+    if any(map(has_noise, circuits)):
+        return plan_of(circuits, n, q)
     from ._form_shots import first_plan
 
+    return first_plan(circuits, n, q)
+
+
+def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan | None:
+    """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_record_plan")
     if initial is not None:
@@ -457,14 +485,14 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan |
                 and kept[1].same_noise()):
             return kept[1]
         if not store.odd and dict not in map(type, store.params):
-            plan = first_plan(circuits, n, q)
+            plan = _first_plan(circuits, n, q)
             if plan is not None and plan.tables is not None and not store.closed:
                 program.__dict__["_record_plan"] = key, plan
                 return plan
     if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
     copy_of = frame._snapshot(circuits)
-    plan = first_plan(circuits, n, q)
+    plan = _first_plan(circuits, n, q)
     program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, copy_of)
     return plan
 
