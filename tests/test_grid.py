@@ -501,3 +501,24 @@ def test_compile_and_first_sample_run_for_the_circuit_and_the_model(name):
                                         _job(job, mode=mode, repeats=1), timeout=300)
             assert [r["status"] for r in records] == ["ok"] * len(job), records
             assert [r["shots"] for r in records] == [batch for _, batch, _ in job]
+
+
+def test_rows_stim_cannot_draw_are_drawn_once_and_kept(tmp_path, monkeypatch):
+    np = pytest.importorskip("numpy")
+    import shots
+    monkeypatch.setenv("GRID_ROWS_DIR", str(tmp_path / "rows"))
+    spec = Spec.from_dict(cells.CIRCUITS["rot-d11-q3"]["spec"])
+    drawn = []
+
+    def draw(n):
+        drawn.append(n)
+        return np.full((n, 3), len(drawn), dtype=np.uint8)
+
+    first = shots.saved_rows(spec, 1, 7, draw)
+    again = shots.saved_rows(spec, 1, 7, draw)
+    assert drawn == [shots.POOL] and np.array_equal(first, again) and first.dtype == np.uint8
+    # Another batch or seed has rows of its own.
+    assert len(shots.saved_rows(spec, 64, 7, draw)) == 64
+    shots.saved_rows(spec, 1, 8, draw)
+    assert drawn == [shots.POOL, 64, shots.POOL]
+    assert len(list((tmp_path / "rows").iterdir())) == 3

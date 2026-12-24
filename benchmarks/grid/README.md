@@ -71,7 +71,10 @@ A cell is (circuit, step, batch, output).
   the circuit of `one_shot_again`, are made once, before the clock.
 - `decode` gives every tool the same detector rows, drawn by Stim, each in its own format (bytes
   for sdim, bit-packed for PyMatching). At 1 shot the calls go through 1,024 rows in turn. This
-  needs Stim in sdim's Python. Without it sdim draws its own rows and the win table marks them.
+  needs Stim in sdim's Python. At q > 2, or without Stim, the first run draws the rows from its
+  own sampler and saves them in `GRID_ROWS_DIR` (by default a folder of the temporary directory),
+  and later runs load them. Compare two versions of sdim with the same folder, or the win table
+  marks the rows as different shots.
 - A shot step at 1 shot is timed call by call over 20,000 calls (`--one-shot-calls`), because some
   samplers draw ahead. The mean decides the verdict, and the win table marks a row where the
   median call gives another one.

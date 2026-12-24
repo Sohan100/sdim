@@ -154,13 +154,12 @@ class Runner:
 
     def decode(self, batch, output):
         decoder = self._get("decoder", lambda: self._make_decoder(self._dem()))
-        from shots import each_in_turn, info, stim_rows
-        rows = stim_rows(self.ir, batch, self.args.seed + 1)
+        from shots import each_in_turn, info, saved_rows, stim_rows
+        seed = self.args.seed + 1
+        rows = stim_rows(self.ir, batch, seed)
         if rows is None:
-            import numpy as np
-            detectors, _ = self._dem().compile_sampler(self.args.seed + 1, dtype="auto").sample(batch)
-            return Case(lambda: decoder.decode_shots(detectors),
-                        info={"fired_per_shot": float(np.count_nonzero(detectors)) / batch})
+            rows = saved_rows(self.spec, batch, seed,
+                              lambda shots: self._dem().compile_sampler(seed, dtype="auto").sample(shots)[0])
         if batch == 1:
             return Case(each_in_turn(decoder.decode_shots, [rows[i:i + 1] for i in range(len(rows))]),
                         info=info(rows, batch))

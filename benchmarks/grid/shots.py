@@ -1,16 +1,20 @@
 """
 The detector rows of the decoding cells, drawn by Stim, so that every tool decodes the same shots.
 
-A cell of one shot goes through `POOL` rows, one a call. A tool process without Stim gets None, and
-the tool draws its own shots, which the win table marks.
+A cell of one shot goes through `POOL` rows, one a call. Where Stim cannot draw them, at q > 2 or
+without Stim, `saved_rows` keeps the rows the first run drew, so that every later run of any version
+decodes the same ones.
 """
 
 from __future__ import annotations
 
 import hashlib
 import itertools
+import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 # The rows a cell of one shot goes through.
 POOL = 1024
@@ -29,6 +33,31 @@ def stim_rows(ir, batch: int, seed: int):
     dem = stim.Circuit(to_stim_text(ir)).detector_error_model()
     rows = dem.compile_sampler(seed=seed).sample(POOL if batch == 1 else batch)[0]
     return rows.astype("uint8")
+
+
+def rows_file(spec, batch: int, seed: int) -> Path:
+    """Where the rows of a cell are kept: GRID_ROWS_DIR, or a folder of the machine's temporary one."""
+    import circuits
+    # A change of the circuit generator makes new rows.
+    source = Path(circuits.__file__).read_bytes()
+    key = hashlib.sha1(source + repr((spec, batch, seed)).encode()).hexdigest()[:16]
+    folder = os.environ.get("GRID_ROWS_DIR") or os.path.join(tempfile.gettempdir(), "sdim-grid-rows")
+    return Path(folder) / f"{key}.npy"
+
+
+def saved_rows(spec, batch: int, seed: int, draw):
+    """
+    The detector rows of a cell that Stim cannot draw. `draw(shots)` gives them the first time, and
+    they are saved. Every later run reads that file, whichever version of the tool it times.
+    """
+    import numpy as np
+    path = rows_file(spec, batch, seed)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(f"{path.stem}.{os.getpid()}.npy")
+        np.save(part, draw(POOL if batch == 1 else batch))
+        os.replace(part, path)
+    return np.load(path)
 
 
 def info(rows, batch: int) -> dict:
