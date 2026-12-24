@@ -1785,6 +1785,7 @@ constexpr U64 kPlainGates = ((U64{1} << 17) - 1) | U64{7} << 19 | U64{3} << 34;
 // any other gate or with an error, which sdim/_symbol_run.py takes from there.
 nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, U64 seed,
                                   I64 shot) {
+    check_store(store);
     const Isa isa = checked_isa(n, q, isa_name);
     if (shot < 0) throw nb::value_error("shot out of range");
     const HeldStore held(store.ptr());

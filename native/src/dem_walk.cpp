@@ -24,6 +24,7 @@
 // do not depend on the order of their terms, so the rows are those of the kernel.
 #include "dem_walk.hpp"
 #include "magic_walk.hpp"
+#include "team.hpp"
 #include "numpy_out.hpp"
 
 #include "cpu.hpp"
@@ -62,18 +63,24 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -3487,7 +3494,7 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
          int64_t chunk, const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
          const I64_1& always_off, int64_t d, uint64_t thresh, uint64_t nprime, const I64_2& tab_info,
          const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef, int64_t bits_nd, int level,
-         MagicOut* magic, bool dirty) {
+         MagicOut* magic, bool dirty, int64_t threads) {
     const int64_t n_bins = static_cast<int64_t>(bin_pmax.shape(0));
     if (static_cast<int64_t>(bin_ptr.shape(0)) != n_bins + 1 || static_cast<int64_t>(bin_log_keep.shape(0)) != n_bins)
         return false;
@@ -3533,6 +3540,16 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
             if (n_bins > 2 && c_hi - c_lo >= (4096 + chunk - 1) / chunk)
                 magic->sparse = lane_bins(plan, m.bin_ptr, m.bin_pmax, m.bin_log_keep, n_bins, n_always, chunk,
                                           magic->bins);
+            const int64_t blocks = c_hi - c_lo, tasks = std::min(blocks, 4 * threads);
+            if (threads > 1 && blocks > 1) {
+                nb::gil_scoped_release release;
+                sdim_native::on_team(tasks, threads, [&](int64_t i) {
+                    MagicOut own = *magic;
+                    walk<P, true>(g_tables, m, own, shots, chunk, st, c_lo + blocks * i / tasks,
+                                  c_lo + blocks * (i + 1) / tasks, level);
+                });
+                return true;
+            }
             run_walk<P, true>(m, *magic, shots, chunk, st, c_lo, c_hi, level);
             return true;
         }
@@ -3636,7 +3653,7 @@ bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, cons
              const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
              const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,
              const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef,
-             int64_t bits_nd, const std::string& isa, MagicOut* magic = nullptr, bool dirty = false) {
+             int64_t bits_nd, const std::string& isa, MagicOut* magic = nullptr, bool dirty = false, int64_t threads = 1) {
     if (!g_tables_set.load()) throw nb::value_error("dem_walk: call dem_walk_tables first");
     if (det.dtype() != obs.dtype()) return false;
     if (static_cast<int64_t>(pack.shape(0)) != plan.pack_size) return false;
@@ -3650,16 +3667,19 @@ bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, cons
 #endif
     if (pack.dtype() == nb::dtype<int32_t>() && plan.pack_bits == 32)
         return run<int32_t>(plan, pack, c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
-                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, magic, dirty);
+                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, magic, dirty,
+                            threads);
     if (pack.dtype() == nb::dtype<int64_t>() && plan.pack_bits == 64)
         return run<int64_t>(plan, pack, c_lo, c_hi, det, obs, chunk, states, bin_ptr, bin_pmax, bin_log_keep,
-                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, nullptr, dirty);
+                            always_off, d, thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, bits_nd, level, nullptr, dirty,
+                            1);
     return false;
 }
 
 bool magic_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
                 ConstU64_2 states, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
-                ConstI64_1 always_off, AnyPack pack, nb::tuple axes, const std::string& isa, int bits_nd) {
+                ConstI64_1 always_off, AnyPack pack, nb::tuple axes, const std::string& isa, int bits_nd,
+                int64_t threads) {
     using sdim_walk::span_of;
     if (!plan.masked || plan.d != 2 || plan.pack_bits != 32 || !plan.tab_info.empty() || plan.has_zero_entry ||
         det.shape(1) > 128 || obs.shape(1) > 128 - det.shape(1))
@@ -3684,7 +3704,7 @@ bool magic_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRo
     return walk_of(plan, c_lo, c_hi, d, o, chunk, span_of<const uint64_t, 2>(states),
                    span_of<const int64_t, 1>(bin_ptr), span_of<const double, 1>(bin_pmax),
                    span_of<const double, 1>(bin_log_keep), span_of<const int64_t, 1>(always_off),
-                   sdim_walk::pack_of(pack), 2, 0, 0, {}, {}, {}, {}, -1, isa, &out);
+                   sdim_walk::pack_of(pack), 2, 0, 0, {}, {}, {}, {}, -1, isa, &out, false, threads);
 }
 
 int walk_level(const std::string& isa) {
@@ -3811,10 +3831,14 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
 // The kept shots of whole blocks with these random states: (kept, at, rows), the number of kept shots,
 // and those whose row is not zero, in shot order: at[i] the place of the shot among the kept ones, and
 // two words rows[i] (bit t of the row is target t).
-nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi, const std::string& isa) {
+// Of the first block it leaves out the first `skip` shots, and of the last block it takes the shots before `stop`.
+nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi, const std::string& isa,
+                           int64_t skip, int64_t stop) {
     if (!g_tables_set.load()) throw nb::value_error("magic_kept_draw: call dem_walk_tables first");
     if (states.shape(1) != 4 || c_lo < 0 || c_hi < c_lo || static_cast<int64_t>(states.shape(0)) < c_hi)
         throw nb::value_error("magic_kept_draw: the states do not cover the blocks");
+    if (skip < 0 || skip >= kKeptChunk || stop < 1 || stop > kKeptChunk || (c_hi - c_lo < 2 && skip >= stop))
+        throw nb::value_error("magic_kept_draw: wrong shots of a block");
     const int64_t n = c_hi - c_lo;
     const int level = walk_level(isa);
     const uint64_t* st = states.data() + 4 * c_lo;
@@ -3824,26 +3848,58 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
     {
         nb::gil_scoped_release release;
         const TurnLease lease(plan);
-        std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
-        std::vector<KeptBlock> blocks(static_cast<size_t>(n));
-        walk_kept(plan, st, n, KeptOut{rows, blocks.data(), lease.cache.get()}, level);
-        size_t total = 0;
-        for (const auto& r : rows) total += r.size();
-        at.reserve(total);
-        images.reserve(2 * total);
-        for (const auto& b : blocks) {
-            for (size_t i = b.from; i < b.to; ++i) {
-                const auto& row = rows[b.lane][i];
-                at.push_back(kept + row.at);
-                images.push_back(row.image.word[0]);
-                images.push_back(row.image.word[1]);
+        // Appends the kept shots of blocks lo .. hi - 1 before `chunk`, without the first `drop` ones.
+        const auto draw = [&](int64_t lo, int64_t hi, int64_t chunk, const KeptBlock& drop) {
+            std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
+            std::vector<KeptBlock> blocks(static_cast<size_t>(hi - lo));
+            walk_kept(plan, st + 4 * lo, hi - lo, KeptOut{rows, blocks.data(), lease.cache.get()}, level, chunk);
+            size_t total = at.size();
+            for (const auto& r : rows) total += r.size();
+            at.reserve(total);
+            images.reserve(2 * total);
+            size_t first = drop.to;  // the rows that are left out
+            kept -= drop.kept;
+            for (const auto& b : blocks) {
+                for (size_t i = b.from + first; i < b.to; ++i) {
+                    const auto& row = rows[b.lane][i];
+                    at.push_back(kept + row.at);
+                    images.push_back(row.image.word[0]);
+                    images.push_back(row.image.word[1]);
+                }
+                first = 0;
+                kept += b.kept;
             }
-            kept += b.kept;
+        };
+        KeptBlock drop{0, 0, 0, 0};
+        if (skip && n) {
+            std::vector<KeptRow> rows[kKeptGroups * kKeptLanes];
+            walk_kept(plan, st, 1, KeptOut{rows, &drop, lease.cache.get()}, level, skip);
+            drop.to -= drop.from;
         }
+        const int64_t whole = stop < kKeptChunk ? n - 1 : n;
+        if (whole > 0) draw(0, whole, kKeptChunk, drop);
+        if (n && whole < n) draw(whole, n, stop, whole ? KeptBlock{0, 0, 0, 0} : drop);
     }
     const size_t total = at.size();
     return nb::make_tuple(kept, sdim_native::numpy_array<int64_t>(std::move(at)),
                           sdim_native::numpy_array<uint64_t>(std::move(images), total, 2));
+}
+
+constexpr int64_t kLaneTask = 4;
+
+// Draws n blocks into the rows of `out`, which starts at the first of them. The lanes take blocks side by side, so a
+// task has at least kLaneTask of them. Without the GIL.
+void lane_blocks(const KeptPlan& plan, const uint64_t* st, int64_t n, const RowsOut& out, int level, int64_t threads) {
+    const int64_t tasks = std::clamp<int64_t>(n / kLaneTask, 1, std::max<int64_t>(threads, 1));
+    sdim_native::on_team(tasks, threads, [&](int64_t i) {
+        const int64_t lo = n * i / tasks, hi = n * (i + 1) / tasks;
+        const TurnLease lease(plan);
+        RowsOut own = out;
+        own.det += lo * kKeptChunk * own.ds;
+        own.obs += lo * kKeptChunk * own.os;
+        own.cache = lease.cache.get();
+        walk_kept(plan, st + 4 * lo, hi - lo, own, level);
+    });
 }
 
 // Writes the shots of whole blocks with these random states into arrays, rows 256 * c onwards for block c:
@@ -3851,7 +3907,8 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
 // nothing written, when the arrays do not fit.
 bool magic_lane_rows(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int64_t c_hi,
                      nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> det,
-                     nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> obs, const std::string& isa, int bits_nd) {
+                     nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu> obs, const std::string& isa, int bits_nd,
+                     int64_t threads) {
     if (!g_tables_set.load()) throw nb::value_error("magic_lane_rows: call dem_walk_tables first");
     const int64_t rows = static_cast<int64_t>(det.shape(0)), dc = static_cast<int64_t>(det.shape(1));
     const int64_t oc = static_cast<int64_t>(obs.shape(1));
@@ -3866,15 +3923,86 @@ bool magic_lane_rows(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo, int6
          type.code != static_cast<uint8_t>(nb::dlpack::dtype_code::Int)) || (packed && type.bits != 8))
         return false;
     const int item = type.bits / 8;
-    const TurnLease lease(plan);
-    RowsOut out{static_cast<uint8_t*>(det.data()), static_cast<uint8_t*>(obs.data()), static_cast<int>(nd), plan.width,
-                packed ? 0 : item, dc * item, oc * item, lease.cache.get()};
-    out.det += c_lo * kKeptChunk * out.ds;
-    out.obs += c_lo * kKeptChunk * out.os;
+    uint8_t *const d = static_cast<uint8_t*>(det.data()), *const o = static_cast<uint8_t*>(obs.data());
+    const uint64_t* const st = states.data();
     const int level = walk_level(isa);
     nb::gil_scoped_release release;
-    walk_kept(plan, states.data() + 4 * c_lo, c_hi - c_lo, out, level);
+    const RowsOut out{d + c_lo * kKeptChunk * dc * item, o + c_lo * kKeptChunk * oc * item, static_cast<int>(nd), plan.width,
+                      packed ? 0 : item, dc * item, oc * item, nullptr};
+    lane_blocks(plan, st + 4 * c_lo, c_hi - c_lo, out, level, threads);
     return true;
+}
+
+// A call of a sampler, with T the integers of its rows. `rest` is None or the rows (det, obs) of the last block of the
+// call before, of which `used` are given out. The states are those of the blocks after it, as many as the call
+// starts. Returns (det, obs, rest), with `rest` the rows of the last block when the call ends in it, else None. The
+// arrays can have rows past the last shot, and None is in the place of an array without columns.
+template <typename T>
+nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb::object rest, int64_t used, int64_t nd,
+                     const std::string& isa, int64_t threads) {
+    using Rows2 = nb::ndarray<T, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+    if (!g_tables_set.load()) throw nb::value_error("magic_lane_call: call dem_walk_tables first");
+    const int64_t no = plan.width - nd;
+    if (shots < 1 || nd < 1 || no < 0 || states.shape(1) != 4 || used < 0 || used > kKeptChunk)
+        throw nb::value_error("magic_lane_call: wrong sizes");
+    const size_t ds = static_cast<size_t>(nd) * sizeof(T), os = static_cast<size_t>(no) * sizeof(T);
+    const int64_t done = rest.is_none() ? 0 : std::min(shots, kKeptChunk - used);
+    const int64_t left = (shots - done) % kKeptChunk, n = (shots - done) / kKeptChunk + (left > 0);
+    if (static_cast<int64_t>(states.shape(0)) < n) throw nb::value_error("magic_lane_call: the states do not cover the blocks");
+    // With a part of a block at the end, a small call draws into a buffer and a large one into rows past the end.
+    const size_t drawn = static_cast<size_t>(done + n * kKeptChunk);
+    const bool buffered = left && drawn * (ds + os) <= size_t{1} << 16;
+    const size_t rows = left && !buffered ? drawn : static_cast<size_t>(shots);
+    nb::object det = sdim_native::numpy_output<T>(rows, static_cast<size_t>(nd), false);
+    nb::object obs = no ? sdim_native::numpy_output<T>(rows, static_cast<size_t>(no), false) : nb::none();
+    const auto bytes = [](nb::handle a) { return reinterpret_cast<uint8_t*>(nb::cast<Rows2>(a).data()); };
+    uint8_t none = 0;  // where the rows of no observables are
+    uint8_t *const d = bytes(det), *const o = no ? bytes(obs) : &none;
+    if (done) {
+        const auto give = [&](nb::handle from, int64_t width, uint8_t* to) {
+            const Rows2 part = nb::cast<Rows2>(from);
+            if (static_cast<int64_t>(part.shape(0)) != kKeptChunk || static_cast<int64_t>(part.shape(1)) != width)
+                throw nb::value_error("magic_lane_call: wrong sizes");
+            std::memcpy(to, part.data() + used * width, static_cast<size_t>(done * width) * sizeof(T));
+        };
+        const nb::tuple parts = nb::cast<nb::tuple>(rest);
+        if (parts.size() != 2) throw nb::value_error("magic_lane_call: rest is (det, obs) or None");
+        give(parts[0], nd, d);
+        if (no) give(parts[1], no, o);
+    }
+    std::unique_ptr<uint8_t[]> buffer;
+    uint8_t *to_d = d + static_cast<size_t>(done) * ds, *to_o = o + static_cast<size_t>(done) * os;
+    const size_t rows_drawn = static_cast<size_t>(n * kKeptChunk);
+    if (buffered) {
+        buffer.reset(new uint8_t[rows_drawn * (ds + os)]);
+        to_d = buffer.get();
+        to_o = to_d + rows_drawn * ds;
+    }
+    if (n) {
+        const uint64_t* const st = states.data();
+        const int level = walk_level(isa);
+        const RowsOut out{to_d, to_o, static_cast<int>(nd), plan.width, static_cast<int>(sizeof(T)), static_cast<int64_t>(ds),
+                          static_cast<int64_t>(os), nullptr};
+        nb::gil_scoped_release release;
+        lane_blocks(plan, st, n, out, level, threads);
+    }
+    if (!left) return nb::make_tuple(det, obs, nb::none());
+    if (buffered) {
+        std::memcpy(d + static_cast<size_t>(done) * ds, to_d, static_cast<size_t>(shots - done) * ds);
+        std::memcpy(o + static_cast<size_t>(done) * os, to_o, static_cast<size_t>(shots - done) * os);
+    }
+    const size_t last = static_cast<size_t>((n - 1) * kKeptChunk);
+    const nb::object more = nb::make_tuple(
+        sdim_native::numpy_copy<T>(to_d + last * ds, static_cast<size_t>(kKeptChunk), static_cast<size_t>(nd)),
+        no ? sdim_native::numpy_copy<T>(to_o + last * os, static_cast<size_t>(kKeptChunk), static_cast<size_t>(no)) : nb::none());
+    return nb::make_tuple(det, obs, more);
+}
+
+nb::object magic_lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb::object rest, int64_t used, int64_t nd,
+                           int item, const std::string& isa, int64_t threads) {
+    if (item == 1) return lane_call<uint8_t>(plan, states, shots, rest, used, nd, isa, threads);
+    if (item == 8) return lane_call<int64_t>(plan, states, shots, rest, used, nd, isa, threads);
+    throw nb::value_error("magic_lane_call: rows of uint8 or int64");
 }
 
 // Writes the rows of magic_kept_draw into zero arrays of an integer dtype.
@@ -3938,6 +4066,16 @@ nb::object plan(const I64_2& info, const Pack& pack, const I64_2& tab_info, cons
 
 bool tables_set() { return g_tables_set.load(); }
 
+Logs logs_with(const std::string& isa) {
+    if (!tables_set()) return nullptr;
+#if SDIM_WALK_X86
+    const int level = walk_level(isa);
+    if (level == kLevelAvx512) return [](const uint64_t* r, double* out, int64_t n) { ln_batch_avx512(g_tables, r, out, n); };
+    if (level == kLevelAvx2) return [](const uint64_t* r, double* out, int64_t n) { ln_batch_avx2(g_tables, r, out, n); };
+#endif
+    return [](const uint64_t* r, double* out, int64_t n) { ln_batch_scalar(g_tables, r, out, n); };
+}
+
 bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Rows& obs, int64_t chunk,
           const U64_2& states, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
           const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,
@@ -3949,7 +4087,53 @@ bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Ro
 
 }  // namespace sdim_walk
 
+// Test hook: how often on_team runs each of n tasks when the start of thread `fail_start` (from 1 on, 0 for none) throws
+// std::bad_alloc, and task `fail_task` (from 0 on, -1 for none) throws std::runtime_error.
+std::vector<int64_t> team_test(int64_t n, int64_t threads, int64_t fail_start, int64_t fail_task) {
+    if (n < 0) throw nb::value_error("team_test: n is negative");
+    std::vector<std::atomic<int64_t>> runs(static_cast<size_t>(n));
+    {
+        nb::gil_scoped_release release;
+        int64_t started = 0;
+        sdim_native::on_team(
+            n, threads,
+            [&](int64_t i) {
+                std::this_thread::sleep_for(std::chrono::microseconds(200));  // so that all threads take tasks
+                if (i == fail_task) throw std::runtime_error("team_test: the task fails");
+                ++runs[static_cast<size_t>(i)];
+            },
+            [&](std::vector<std::thread>& team, const auto& work) {
+                if (++started == fail_start) throw std::bad_alloc();
+                team.emplace_back(work);
+            });
+    }
+    return {runs.begin(), runs.end()};
+}
+
+// Looks up a rotation three times in a TurnCache that had no memory for its second table the first time, for the
+// tests. Returns whether that failed, and the third look-up found a rotation.
+std::pair<bool, bool> turn_cache_test() {
+    TurnCache cache;
+    bool failed = false;
+    try {
+        cache.make_tables([] { throw std::bad_alloc(); });
+    } catch (const std::bad_alloc&) {
+        failed = true;
+    }
+    const auto one = std::make_unique<sdim_magic::Axes>();  // a chain of one position
+    sdim_magic::Axes& axes = *one;
+    axes.size = axes.at[0].chain_end = axes.at[0].run_end = axes.at[0].span_end = 1;
+    EntryView v;
+    v.touched[0] = 1;
+    const uint64_t hash = Turn::hash(v);
+    const Turn* found = nullptr;
+    for (int i = 0; i < 3; ++i) found = cache.find(axes, v, hash);
+    return {failed, found != nullptr};
+}
+
 void register_dem_walk(nb::module_& m) {
+    m.def("turn_cache_test", &turn_cache_test);
+    m.def("team_test", &team_test, "n"_a, "threads"_a, "fail_start"_a, "fail_task"_a);
     nb::class_<Plan>(m, "DemWalkPlan", "What dem_walk reads of a DEM sampler's arrays, made once per sampler.");
     m.def("dem_walk_tables", &set_tables, "ln_c"_a.noconvert(), "ln_c_lo"_a.noconvert(), "inv_c"_a.noconvert(),
           "inv_k_hi"_a.noconvert(), "inv_k_lo"_a.noconvert(), "ln2"_a, "ln2_lo"_a,
@@ -3961,7 +4145,7 @@ void register_dem_walk(nb::module_& m) {
     m.def("magic_walk", &magic_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
           "chunk"_a, "states"_a.noconvert(), "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(),
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "pack"_a.noconvert(), "axes"_a, "isa"_a,
-          "bits_nd"_a = -1,
+          "bits_nd"_a = -1, "threads"_a = 1,
           "Draw bounded qubit rotations in shot order, or return False without touching either output.");
     nb::class_<KeptPlan>(m, "MagicKeptPlan", "What magic_kept_draw reads of a sampler's arrays and one mask.");
     m.def("magic_table_hashes", [](uint64_t low, uint64_t high) {
@@ -3975,11 +4159,15 @@ void register_dem_walk(nb::module_& m) {
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "axes"_a, "mask"_a.noconvert(),
           "The MagicKeptPlan of the masked detectors, or None when magic_kept_draw does not take the model.");
     m.def("magic_kept_draw", &magic_kept_draw, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "isa"_a,
-          "The shots of magic_walk on whole blocks of 256 shots in which every masked detector is 0: (their number, "
+          "skip"_a = 0, "stop"_a = kKeptChunk,
+          "The shots of magic_walk on blocks of 256 shots, from shot `skip` of the first to shot `stop` - 1 of the last, in which every masked detector is 0: (their number, "
           "the places among them of the rows that are not zero, those rows, two words each).");
     m.def("magic_lane_rows", &magic_lane_rows, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "det"_a.noconvert(),
-          "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1,
+          "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1, "threads"_a = 1,
           "Write the shots of magic_walk on whole blocks of 256 shots into arrays, or return False.");
+    m.def("magic_lane_call", &magic_lane_call, "plan"_a, "states"_a.noconvert(), "shots"_a, "rest"_a.none(), "used"_a,
+          "nd"_a, "item"_a, "isa"_a, "threads"_a,
+          "The rows (det, obs, rest) of the next shots of a sampler with a plan, after those left of its last block.");
     m.def("magic_kept_rows", &magic_kept_rows, "at"_a.noconvert(), "rows"_a.noconvert(), "det"_a.noconvert(), "obs"_a.noconvert(),
           "Write the rows of magic_kept_draw into zero arrays of detectors and observables.");
     m.def("dem_walk", &dem_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(), "chunk"_a,

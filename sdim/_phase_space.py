@@ -1021,12 +1021,14 @@ def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None, weyl=None
             PHASE_SPACE.md, a scalar has no inverse mod q or the noise model is not valid.
         IndexError: If a gate is on a qudit outside [-n, n), or the noise model is too short.
     """
-    from .program import _table_arrays
+    from .pauli_channel import MixedTableError
+    from .program import _NOISE_PAULI_MIXED, _table_arrays
 
     q, n = int(q), int(n)
     gid = np.asarray(ir_array["gate_id"], dtype=np.int64)
-    # Annotations (19 - 21, 34, 35) and I do nothing.
-    keep = np.flatnonzero((gid != 0) & ((gid < 19) | (gid > 21)) & (gid != 34) & (gid != 35))
+    # Annotations (19 - 21, 34, 35, 37, 38) and I do nothing.
+    keep = np.flatnonzero((gid != 0) & ((gid < 19) | (gid > 21)) & (gid != 34) & (gid != 35)
+                          & (gid != 37) & (gid != 38))
     gid = gid[keep]
     known = ((gid >= 1) & (gid <= 18)) | (gid == 22) | (gid == 33)
     if not known.all():
@@ -1064,6 +1066,8 @@ def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None, weyl=None
             raise IndexError(f"The noise model describes {len(noise_model.kind)} noise gates, "
                              f"but the circuit has {count}.")
         kinds, modes = _as(noise_model.kind), _as(noise_model.mode)
+        if (kinds == _NOISE_PAULI_MIXED).any():
+            raise MixedTableError("The phase space method")
         noise = (kinds, modes, _as(noise_model.log_q, np.float64), _as(noise_model.cdf_offset),
                  _as(noise_model.cdf_data, np.float64), *_table_arrays(noise_model, kinds, modes, q))
     return PointPlan(q, n, gid, qa, qb, pa, pb, noise, start, weyl)
