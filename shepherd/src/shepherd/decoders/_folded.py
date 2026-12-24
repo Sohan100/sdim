@@ -153,9 +153,12 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
     return lo, end + s
 
 
-# The passes of the graph of `fitted`: this many times the share of the detectors that fire, in these limits.
+# The passes of the graph of `fitted`: this many times the share of the detectors that fire, at least
+# those of `_room`, and at most `_LONGEST`.
 _PASSES_PER_SHARE = 1000
-_SHORTEST, _LONGEST = 20, 160
+_LONGEST = 160
+# A code with few edges per pass gets a graph of so many. Longer windows cost nothing there.
+_SMALLEST_GRAPH = 3500
 # The largest weight of a graph with rounded weights.
 _ROUNDED = 2 ** 18
 # `fitted` leaves smaller graphs than this whole. A whole graph decodes faster while it fits in a core's cache,
@@ -163,7 +166,7 @@ _ROUNDED = 2 ** 18
 _FEWEST_EDGES = 100_000
 _DENSE_SHARE = 0.11
 # The passes before a window whose clusters it can still meet. A shot that needs more begins again.
-_KEEP = 8
+_KEEP = 32
 # A call takes a further thread for each of so many events, about 5 ms of decoding.
 _EVENTS_PER_THREAD = 20_000
 
@@ -280,7 +283,7 @@ class _Folded:
         first, _ = repeated_detectors(self._edges, self.period, *self._lists(compiled))
         share = fired_share(dem, first, self.period.detectors)
         # Rounded first, so that the last digits of a platform's logarithm do not choose the length.
-        length = int(min(max(_SHORTEST, self._room(), np.ceil(round(self._passes_per_share * share, 6))), _LONGEST))
+        length = int(min(max(self._room(), np.ceil(round(self._passes_per_share * share, 6))), _LONGEST))
         dense = share > _DENSE_SHARE
         few = _FEWEST_EDGES * (10 if dense else 1)
         if not self._always and (3 * length > self.passes or self.passes * self.period.edges < few):
@@ -288,8 +291,8 @@ class _Folded:
         return length
 
     def _room(self) -> int:
-        """The passes that a cluster needs however little noise there is, when that is more than `_SHORTEST`."""
-        return 0
+        """The fewest passes, however little noise there is."""
+        return max(self._shortest, -(-_SMALLEST_GRAPH // self.period.edges))
 
     def _level(self, compiled, passes: int) -> _Level:
         lo, hi = 0, compiled.num_detectors
@@ -484,6 +487,7 @@ class FoldedUnionFind(_Folded):
     """
 
     _kernel = "decode_growth_folded"
+    _shortest = 40
     _releases = True
 
     _edges_of = staticmethod(union_find_edges)
@@ -565,6 +569,7 @@ class FoldedMatching(_Folded):
     """
 
     _kernel = "decode_match_folded"
+    _shortest = 56
 
     _edges_of = staticmethod(matching_edges)
 
@@ -586,9 +591,9 @@ class FoldedMatching(_Folded):
             self._passes_per_share = _PASSES_PER_SHARE * 0.4
 
     def _room(self) -> int:
-        """Sixteen passes for each edge between a detector and the boundary, where parts are lifted alone."""
+        """Where parts are lifted alone, twelve passes for each edge between a detector and the boundary."""
         if not self._lifts:
-            return 0
+            return super()._room()
         u, v = self._pair[0].edge_u, self._pair[0].edge_v
         inner = v >= 0
         near = np.zeros(self._edges.num_detectors, dtype=bool)
@@ -599,7 +604,7 @@ class FoldedMatching(_Folded):
             more[u[near[v]]] = True
             more[v[near[u]]] = True
             if np.array_equal(more, near):
-                return 16 * hops
+                return max(20, 12 * hops)
             near, hops = more, hops + 1
 
     def _ready(self) -> None:

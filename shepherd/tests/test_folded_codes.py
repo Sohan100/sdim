@@ -126,18 +126,19 @@ def test_threads_and_pickles(name, q, monkeypatch):
 def test_the_length_follows_the_noise(name, q):
     """The expected share of fired detectors is the measured one, and it sets the length of the graph."""
     lengths = []
-    for p in (0.002, 0.03):
+    for p in (0.002, 0.05):
         decoder = Decoder.create(name)
         cls = FoldedUnionFind if name == "union_find" else FoldedMatching
-        short = cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, q, k, p)), 10 ** 6)
-        dem = memory("surface", 3, q, 20, p)
-        share = fired_share(dem, 12 + short.period.detectors, short.period.detectors)
-        fired = np.count_nonzero(dem.compile_sampler(3).sample(4000)[0][:, 12:-12]) / (4000 * (dem.num_detectors - 24))
+        short = cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 7, q, k, p)), 10 ** 6)
+        dem = memory("surface", 7, q, 20, p)
+        share = fired_share(dem, 84 + short.period.detectors, short.period.detectors)
+        fired = np.count_nonzero(dem.compile_sampler(3).sample(4000)[0][:, 84:-84]) / (4000 * (dem.num_detectors - 168))
         assert share == pytest.approx(fired, rel=0.1)
         lengths.append(short._levels[0].passes)
-    assert lengths[0] == _folded._SHORTEST and lengths[1] > 2 * lengths[0]
+    assert lengths[0] == cls._shortest or name == "pymatching" and q > 2
+    assert lengths[1] > lengths[0]
     with pytest.raises(NotFolded, match="small enough"):
-        cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, q, k, 0.03)), 1000)
+        cls.fitted(lambda k: decoder.compile_decoder_for_dem(memory("surface", 7, q, k, 0.05)), 400)
 
 
 
@@ -170,8 +171,8 @@ def test_always():
         decoder = Decoder.create(name)
         compile_passes = lambda k: decoder.compile_decoder_for_dem(memory("surface", 3, 3, k, 0.01))  # noqa: E731
         with pytest.raises(NotFolded):
-            cls.fitted(compile_passes, 60)
-        assert cls.fitted(compile_passes, 60, always=True)._levels[0].passes < 60
+            cls.fitted(compile_passes, 200)
+        assert cls.fitted(compile_passes, 200, always=True)._levels[0].passes < 200
 
 
 LONG = """
@@ -267,7 +268,7 @@ def test_shots_that_differ(cell):
         np.testing.assert_array_equal(exact.decode_shots(detections), whole.decode_shots(detections))
 
 
-@pytest.mark.parametrize("name, q, p, want", (("union_find", 2, 0.002, 20), ("union_find", 2, 0.03, None),
+@pytest.mark.parametrize("name, q, p, want", (("union_find", 2, 0.002, 160), ("union_find", 2, 0.03, None),
                                               ("pymatching", 2, 0.03, None), ("pymatching", 3, 0.03, None)))
 def test_the_choice_of_graph_is_fixed_by_the_model(name, q, p, want):
     """No call changes the length: not its shots, their number or order, the threads or a pickle."""
@@ -288,3 +289,21 @@ def test_the_choice_of_graph_is_fixed_by_the_model(name, q, p, want):
     for decoder_ in (first, second, pickle.loads(pickle.dumps(second))):
         assert decoder_._levels[0].passes == length
         np.testing.assert_array_equal(np.concatenate([decoder_.decode_shots(row[None]) for row in detections]), out)
+
+
+def test_a_solve_that_fails_does_not_ask_for_longer_graphs():
+    """
+    At q = 3 two errors that share a detector leave three events, and the third is matched over many edges,
+    here 20 to the boundary. Its list of near detectors once ended too early, and every longer graph up to the
+    whole one was built in vain.
+    """
+    short = FoldedMatching.fitted(
+        lambda k: Decoder.create("pymatching").compile_decoder_for_dem(memory("repetition", 81, 3, k, 0.001)),
+        5000, always=True)
+    s = short.period.detectors
+    rows = np.zeros((2, short.num_detectors), dtype=np.int64)
+    rows[0, 2500 * s + 40] = 1
+    rows[1, [2500 * s + 40, 2501 * s + 40, 2502 * s + 41]] = 1
+    short.decode_shots(rows)
+    assert short._whole is None and (short._twin is None or short._twin._whole is None)
+    assert short._levels[-1].passes <= 640
