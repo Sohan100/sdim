@@ -16,7 +16,7 @@ from .tableau.tableau_gates import (
 )
 from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, _MEASUREMENT_RESULT_CODE
 from .pauli_channel import pauli_table_sampler
-from .tableau._draws import private_draws
+from .tableau._draws import with_private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
@@ -5689,20 +5689,16 @@ class Program:
         Runs the reference shot that a cached frame sampler call left out (see _FrameCache), from
         the state of `random` before that call, and keeps its results and final tableau where they
         are still the program's.  The shot draws from a private generator in that state
-        (sdim.tableau._draws.private_draws), so the module's generator is not touched.  The shot
+        (sdim.tableau._draws.with_private_draws), so the module's generator is not touched.  The shot
         runs on the circuits and initial tableau of the call: the program's circuits when they are
         unchanged, else the cache's snapshot of them, and the cache's copy of the initial tableau.
         """
+        # It waits until its values are there, so that an exception in the shot, such as Ctrl+C, loses nothing.
         pending = self._pending_reference
-        self._pending_reference = None
         cache = pending.cache
         if (shot := getattr(pending, "shot", None)) is not None:
             # The forward frame sampler has the gates of the call (see sdim._frame_forward.PendingFrame).
-            helper = shot()
-            if pending.results:
-                self._measurement_results = helper._measurement_results
-            if pending.tableau:
-                self._stabilizer_tableau = helper._stabilizer_tableau
+            self._take_reference(pending, shot())
             return
         # A shot of the phase space engine (sdim._phase_shots.PendingShot) gives the values itself.
         # The flags and the X and Z blocks come from the shot below, with any draws.
@@ -5718,15 +5714,23 @@ class Program:
         rng = random.Random(0 if point_shot is not None else None)
         if point_shot is None:
             rng.setstate(pending.state)
-        with _circuit_locks(self.circuits), private_draws(rng):
+        with _circuit_locks(self.circuits):
             helper.circuits = self.circuits if cache.same_circuits(self.circuits) else cache.frozen_circuits()
-            helper._simulate_tableau(SimulationOptions(shots=1))
+            with_private_draws(rng, lambda: helper._simulate_tableau(SimulationOptions(shots=1)))
         if point_shot is not None:
             point_shot.settle(helper)
-        if pending.results:
-            self._measurement_results = helper._measurement_results
-        if pending.tableau:
-            self._stabilizer_tableau = helper._stabilizer_tableau
+        self._take_reference(pending, helper)
+
+    def _take_reference(self, pending, helper) -> None:
+        """Keeps what still waits for `pending` from the Program that ran its shot, all of it or, after an exception, nothing."""
+        results = {"_reference_records": None, "_measurement_results": helper._measurement_results if pending.results else None}
+        tableau = {"_stabilizer_tableau": helper._stabilizer_tableau if pending.tableau else None}
+        kept = {(True, True): {**results, **tableau, "_pending_reference": None}, (True, False): {**results, "_pending_reference": None},
+                (False, True): {**tableau, "_pending_reference": None}}
+        state = self.__dict__
+        # A signal handler may have read or set the values during the shot. Each of these lines makes one call, at its end.
+        if state["_pending_reference"] is pending and pending.tableau: state.pop("_lazy_tableau", None)      # noqa: E701
+        if state["_pending_reference"] is pending: state.update(kept[pending.results, pending.tableau])      # noqa: E701
 
     # def enumerate_detector_shifts(self) -> dict[str, dict[str, str | np.ndarray]]:
 
@@ -6338,12 +6342,14 @@ class Program:
             ran = runner.flat_shot(store, initial, self._tableau_noise_enabled, _records_needed_cached)
         if ran is None:
             return None
-        state = self.__dict__
-        # The results and the tableau of an earlier reference shot that nobody has read are replaced too.
+        state, (lazy, records) = self.__dict__, ran
+        kept = _FlatShotRecords(initial.num_qudits, records)
+        # The results and the tableau of an earlier reference shot that nobody has read are replaced too. No call is
+        # made from here on, so no signal handler finds one without the other.
         state["_pending_reference"] = state["_stabilizer_tableau"] = None
-        state["_lazy_tableau"], records = ran
+        state["_lazy_tableau"] = lazy
         state["_measurement_results"] = None
-        state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)
+        state["_reference_records"] = kept
         return records
 
     def _lazy_array_shot(self):

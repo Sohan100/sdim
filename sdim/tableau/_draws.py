@@ -34,9 +34,22 @@ def outcome_generator():
 def private_draws(rng: random.Random):
     """Makes `measurement_outcome` draw from `rng` on this thread while the block runs."""
     previous = getattr(_local, "rng", None)
-    _local.rng = rng
     try:
+        _local.rng = rng
         yield
+    finally:
+        _local.rng = previous
+
+
+def with_private_draws(rng: random.Random, work):
+    """
+    work() with `private_draws`. A Ctrl+C that comes as the `with` of private_draws begins can leave the generator
+    set for as long as somebody keeps the traceback, and here it can't.
+    """
+    previous = getattr(_local, "rng", None)
+    try:
+        _local.rng = rng
+        return work()
     finally:
         _local.rng = previous
 
