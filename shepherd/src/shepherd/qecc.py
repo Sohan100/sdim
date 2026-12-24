@@ -150,7 +150,8 @@ class QECC(ABC):
 
         Args:
             name (str): The registered name.
-            dimension (int), **params: What the class's constructor takes.
+            dimension (int): The qudit dimension q.
+            **params: What else the class's constructor takes.
 
         Raises:
             KeyError: If no code has that name.
