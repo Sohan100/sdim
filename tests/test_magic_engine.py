@@ -1115,3 +1115,78 @@ def test_a_child_forked_during_a_call_can_draw():
         sampler._engine.stop()
         thread.join(0.05)
     assert status == 0 and ended == [1]
+
+
+LOOP = "RX 0\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+
+
+def test_a_call_gives_the_lock_back_without_memory(version, monkeypatch):
+    """`with lock:` leaves the lock held when it has no memory for its end, so no call uses it."""
+    circuit = _open_layers(3, 3, 0.02)
+    a, b = engine.StateSampler(circuit, seed=8), engine.StateSampler(circuit, seed=8)
+    a._lock = lock = _LockWithoutMemory()
+    fill = engine.StateSampler._fill
+
+    def failing(self, detectors, observables, threads):
+        raise MemoryError
+    for shots in (300, 1000, 1):
+        with monkeypatch.context() as patch:
+            patch.setattr(engine.StateSampler, "_fill", failing)
+            with pytest.raises(MemoryError):
+                a.sample(shots)
+        assert engine.StateSampler._fill is fill and _free(lock)
+        assert all(map(np.array_equal, a.sample(shots), b.sample(shots)))
+        assert _free(lock)
+    loop = magic.compile_loop(from_stim(LOOP), seed=3)
+    loop._lock = lock = _LockWithoutMemory()
+    counts = loop.counters()
+    loop._add_counts({"lines_shots": 2})
+    assert loop.counters() == counts | {"lines_shots": counts["lines_shots"] + 2} and _free(lock)
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")     # an interrupt in the callback of a weakref
+@pytest.mark.parametrize("name", ["state engine", "loop"])
+def test_a_call_gives_the_lock_back_after_an_interrupt(name):
+    """Wherever in a call a signal handler raises. The rows after it are those of the stream from its place on."""
+    if name == "loop":
+        sampler = magic.compile_loop(from_stim(LOOP), seed=3)
+
+        def call():
+            sampler._add_counts({"lines_shots": 1})
+            sampler.counters()
+    else:
+        circuit = _open_layers(3, 3, 0.02)
+        sampler = engine.StateSampler(circuit, seed=8)
+
+        def call():
+            sampler.sample(300, threads=1)
+    call()
+    calls = []
+
+    def interrupt(*args):
+        calls.append(None)
+        raise KeyboardInterrupt
+
+    def draw_until(count):
+        while len(calls) < count:
+            call()
+
+    old = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        for k in range(1000):
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 2e-5 + k % 100 * 1e-6)
+                draw_until(k + 1)
+            except KeyboardInterrupt:
+                pass
+            assert not sampler._lock._is_owned(), k
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert len(calls) == 1000 and _free(sampler._lock)
+    if name == "state engine":
+        first = sampler._next
+        assert first % 300 == 0
+        want = engine.StateSampler(circuit, seed=8).sample(first + 300)
+        assert all(np.array_equal(a, b[first:]) for a, b in zip(sampler.sample(300), want, strict=True))
