@@ -132,7 +132,34 @@ def _digits(q: int) -> tuple:
     return per_word, 1 if q == 2 else rules.fill_words(per_word)
 
 
+# The entries of a table whose kind _table_kind keeps.
+_KEPT_ENTRIES = 32
+
+
 def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
+    table = params.get("pauli_probs")
+    if type(table) is dict and len(table) <= _KEPT_ENTRIES:
+        # Many gates have equal tables. The contents are the key, so a table changed in place is another one.
+        items = tuple(table.items())
+        try:
+            return _known_table(items, tuple(map(_types, items)), two, q)
+        except TypeError:       # an entry without a hash
+            pass
+    return _new_table(params, two, q)
+
+
+def _types(item: tuple) -> tuple:
+    """The types in an entry of a table. 1, 1.0 and True are equal, but a table may hold only some of them."""
+    key, value = item
+    return type(key), tuple(map(type, key)) if type(key) is tuple else None, type(value)
+
+
+@lru_cache(maxsize=1024)
+def _known_table(items: tuple, types: tuple, two: bool, q: int) -> Kind | None:
+    return _new_table({"pauli_probs": dict(items)}, two, q)
+
+
+def _new_table(params: dict, two: bool, q: int) -> Kind | None:
     from .pauli_channel import MixedTableError, pauli_table_sampler
 
     stars = False
