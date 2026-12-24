@@ -26,7 +26,7 @@ What it supports:
 
 The gate matrices below are written out here and do not come from sdim.  The answers depend only on
 the Circuit container (gate names, qudits and parameters), not on sdim's tableau, frame simulator or
-detector code.  At composite dimensions `branches` and `record_law` take the Clifford gates of one and
+detector code.  At composite dimensions `branches` and `record_law` take, with any_dimension=True, the Clifford gates of one and
 two qudits, measurements, resets and noise (see `_ANY_DIMENSION`), and the rest is for prime ones.
 
 This is a small-q test tool and is dense by design: a state of n qudits holds q**n amplitudes and a
@@ -397,14 +397,12 @@ def _noise_terms(instruction, d: int) -> list:
     return [(pr, paulis) for pr, paulis in terms if pr > 0.0]
 
 
-@functools.lru_cache(maxsize=32)
-def _one_entry(name: str, d: int):
+def _one_entry(u: np.ndarray):
     """The matrix of a two-qudit gate as (rows, values) if it has one entry in each column, else the matrix."""
-    u = gate_matrix(name, d)
     if (np.count_nonzero(u, axis=0) != 1).any():
         return u
     rows = np.argmax(u != 0, axis=0)
-    return rows, u[rows, np.arange(d * d)]
+    return rows, u[rows, np.arange(len(u))]
 
 
 def _steps(circuit, faults, with_noise: bool) -> list:
@@ -456,7 +454,7 @@ def _steps(circuit, faults, with_noise: bool) -> list:
             q1, q2 = _qudit(instruction.qudit_index, n), _qudit(instruction.target_index, n)
             if q1 == q2:
                 raise ValueError(f"{name} at instruction {i} acts on qudit {q1} twice")
-            steps.append(("U2", q1, q2, _one_entry(name, d)))
+            steps.append(("U2", q1, q2, gate_matrix(name, d)))
         elif name == "M":
             steps.append(("M", _qudit(instruction.qudit_index, n)))
             records += 1
@@ -479,18 +477,19 @@ def _steps(circuit, faults, with_noise: bool) -> list:
     return steps
 
 
-def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 200_000):
+def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 200_000, any_dimension: bool = False):
     """
     Runs the circuit on |0...0> and yields every leaf of its branch tree.
 
     Args:
-        circuit (sdim.Circuit): The circuit, at a prime dimension or with gates of _ANY_DIMENSION only.
+        circuit (sdim.Circuit): The circuit, at a prime dimension.
         faults (iterable of Fault or (after, qudit, x, z)): Forced Pauli faults (see `Fault`).
         with_noise (bool): Enumerate the N1 / N2 gates (True), or leave them out, as sdim's
             noiseless reference shot does (False).  Defaults to True.
         max_branches (int): Refuse circuits with more leaves than this.  Defaults to 200000.  The
             noise gates alone are checked before anything runs; measurement branches are counted
             as they happen.
+        any_dimension (bool): Take a composite dimension too, with gates of _ANY_DIMENSION only.  Defaults to False.
 
     Yields:
         tuple: (probability, record, state) for each leaf: the probability of the branch, the
@@ -506,9 +505,10 @@ def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 20
     _check_size(d ** n, f"the state of {n} qudits at d = {d}")
     if any(op.name in _TWO_QUDIT for op in circuit.operations):
         _check_size(d ** 4, f"a two-qudit gate matrix at d = {d}")
-    if not _is_prime(d) and not all(op.name in _ANY_DIMENSION for op in circuit.operations):
-        raise ValueError(f"the statevector oracle needs a prime dimension for a gate of this circuit, not {d}")
+    if not _is_prime(d) and not (any_dimension and all(op.name in _ANY_DIMENSION for op in circuit.operations)):
+        raise ValueError(f"the statevector oracle needs a prime dimension for this circuit, not {d}")
     steps = _steps(circuit, faults, with_noise)
+    steps = [("U2", *step[1:3], _one_entry(step[3])) if step[0] == "U2" else step for step in steps]
     # Every noise term of positive probability makes at least one leaf (some outcome of each later
     # measurement has probability at least 1/q), so this product is a lower bound on the leaves.
     # Refuse up front when it is already too many; measurement branching is counted as it happens.
@@ -573,19 +573,19 @@ def branches(circuit, faults=(), with_noise: bool = True, max_branches: int = 20
         yield weight, record, sim.psi
 
 
-def record_law(circuit, faults=(), with_noise: bool = True, max_branches: int = 200_000) -> dict:
+def record_law(circuit, faults=(), with_noise: bool = True, max_branches: int = 200_000, any_dimension: bool = False) -> dict:
     """
     The exact law of the measurement record: the M and M_X outcomes in circuit order.
 
     Args:
-        circuit, faults, with_noise, max_branches: As for `branches`.
+        circuit, faults, with_noise, max_branches, any_dimension: As for `branches`.
 
     Returns:
         dict: {record tuple: probability}, with every record of probability above 1e-12 (and the
             probabilities summing to 1 up to rounding).
     """
     law = {}
-    for weight, record, _ in branches(circuit, faults, with_noise, max_branches):
+    for weight, record, _ in branches(circuit, faults, with_noise, max_branches, any_dimension):
         law[record] = law.get(record, 0.0) + weight
     return law
 

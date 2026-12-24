@@ -106,7 +106,7 @@ def test_whole_records_have_the_exact_law(q):
     for seed in range(60):
         circuit, twin = small_circuit(q, seed)
         try:
-            law = record_law(twin, max_branches=20_000)
+            law = record_law(twin, max_branches=20_000, any_dimension=True)
         except ValueError:
             continue
         seeded(1000 + seed)
