@@ -3242,8 +3242,11 @@ class Circuit:
         Returns:
             Circuit: A new circuit of the same dimension and qudit count.
         """
+        if _has_loops(self):
+            from ._repeat import _without_noise
+            return _without_noise(self)
         from ._magic_tools import without_noise
-        return without_noise(_unlooped(self))
+        return without_noise(self)
 
     def copy(self) -> "Circuit":
         """
@@ -3509,31 +3512,37 @@ Circuit.operations = property(_get_operations, _set_operations, _del_operations,
                               "list: The CircuitInstructions of the circuit, in order.")
 
 
-def _unlooped(circuit):
-    """
-    `circuit`, or a copy of one that has loops, for code that reads `operations`: making the list of the circuit itself
-    would end its loops (see sdim._repeat).
-    """
-    if type(circuit) is Circuit:
-        store = circuit.__dict__.get("operations")
-        if type(store) is _OperationStore and (store.folded or store.short is not None):
-            from ._repeat import _copy_circuit
-            return _copy_circuit(circuit)
-    return circuit
+def _has_loops(circuit) -> bool:
+    """Whether `circuit` is a Circuit that keeps loops, which making its list of instructions would end."""
+    if type(circuit) is not Circuit:
+        return False
+    store = circuit.__dict__.get("operations")
+    return type(store) is _OperationStore and (store.folded or store.short is not None)
 
 
-def _keeping_loops(method):
-    """__repr__ or __eq__ of Circuit, which leave the loops of the circuits that they read."""
+# repr and == of a circuit with loops go through its loops (see sdim._repeat) and leave it as it is.
+def _repr_keeping_loops(method):
     @wraps(method)
-    def call(self, *others):
-        if others and others[0] is self:
-            return True
-        return method(_unlooped(self), *map(_unlooped, others))
-    return call
+    def __repr__(self):
+        if _has_loops(self):
+            from ._repeat import _listed
+            return method(_listed(self))
+        return method(self)
+    return __repr__
 
 
-Circuit.__repr__ = _keeping_loops(Circuit.__repr__)
-Circuit.__eq__ = _keeping_loops(Circuit.__eq__)
+def _eq_keeping_loops(method):
+    @wraps(method)
+    def __eq__(self, other):
+        if other.__class__ is self.__class__ and (_has_loops(self) or _has_loops(other)):
+            from ._repeat import _equal
+            return _equal(self, other)
+        return method(self, other)
+    return __eq__
+
+
+Circuit.__repr__ = _repr_keeping_loops(Circuit.__repr__)
+Circuit.__eq__ = _eq_keeping_loops(Circuit.__eq__)
 
 
 # A forked child has only the thread that called fork, so a lock that another thread held at the

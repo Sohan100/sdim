@@ -14,11 +14,10 @@ from __future__ import annotations
 import operator
 import sys
 
-import numpy as np
-
 from . import _ancilla
+from ._magic_tools import _NOISE, without_noise
 from .circuit import (_LOOP_GATE, _MAX_ROWS, _ROW, _SHARED_ROUNDS, _AGAIN, Circuit, CircuitInstruction,
-                      _OperationStore, _Shared)
+                      _OperationStore, _Shared, _has_loops)
 from .program import _circuit_lock
 
 
@@ -30,7 +29,7 @@ def _own(value):
         return [_own(v) for v in value]
     if type(value) is tuple:
         return tuple(_own(v) for v in value)
-    return value.copy() if isinstance(value, np.ndarray) else value
+    return value
 
 
 def _copy_instruction(op) -> CircuitInstruction:
@@ -402,3 +401,85 @@ def append_repeat(circuit: Circuit, block: CircuitRepeatBlock) -> None:
             circuit.num_qudits = wide
         if marks is not None:
             circuit.__dict__.update(marks)
+
+
+# For Circuit.__repr__, __eq__ and without_noise of a circuit with loops, which go through the loops.
+
+def _items_of(circuit: Circuit) -> list:
+    """The instructions and blocks of a circuit with loops, else its list."""
+    return list(_walk(circuit)) if _has_loops(circuit) else circuit.operations
+
+
+def _written_out(items: list) -> list:
+    """The instructions of items, those of a block's body listed once per round as the same objects."""
+    out = []
+    for item in items:
+        if type(item) is CircuitRepeatBlock:
+            out += _written_out(item._items()) * item.repeat_count
+        else:
+            out.append(item)
+    return out
+
+
+def _length(items: list) -> int:
+    """len(_written_out(items)), without doing that."""
+    return sum(item.repeat_count * _length(item._items()) if type(item) is CircuitRepeatBlock else 1 for item in items)
+
+
+def _listed(circuit: Circuit) -> Circuit:
+    """A circuit that shows what `circuit` does, with a list, for repr."""
+    return Circuit(circuit.num_qudits, circuit.dimension, _written_out(_items_of(circuit)), circuit.gate_data)
+
+
+def _same(a: list, b: list):
+    """
+    Whether two lists of items are the same instructions, comparing the body of a block once.  None where their loops
+    differ, and they have to be written out.
+    """
+    for x, y in zip(a, b):
+        if type(x) is CircuitRepeatBlock and type(y) is CircuitRepeatBlock:
+            if x.repeat_count != y.repeat_count:
+                return None
+            same = _same(x._items(), y._items())
+            if not same:
+                return same
+        elif type(x) is CircuitRepeatBlock or type(y) is CircuitRepeatBlock:
+            return None
+        elif x != y:
+            return False
+    return True if len(a) == len(b) else None
+
+
+def _equal(a: Circuit, b: Circuit) -> bool:
+    if a is b:
+        return True
+    if a.num_qudits != b.num_qudits or a.dimension != b.dimension:
+        return False
+    mine, theirs = _items_of(a), _items_of(b)
+    same = _same(mine, theirs)
+    if same is None:
+        same = _length(mine) == _length(theirs) and _written_out(mine) == _written_out(theirs)
+    return same and a.gate_data == b.gate_data
+
+
+def _without_noise(circuit: Circuit) -> Circuit:
+    """`circuit.without_noise()` with the loops of the circuit."""
+    if "_ancilla" in circuit.__dict__:
+        # Where the ancilla goes is worked out from the list.
+        listed = _listed(circuit)
+        listed._ancilla, listed._ancilla_uses = circuit._ancilla, (circuit._ancilla_uses[0], None)
+        return without_noise(listed)
+    return _quiet(_walk(circuit), circuit.num_qudits, circuit.dimension)
+
+
+def _quiet(items, num_qudits: int, dimension: int) -> Circuit:
+    out = Circuit(num_qudits, dimension)
+    for item in items:
+        if type(item) is CircuitRepeatBlock:
+            body = item._body
+            quiet = _quiet(item._items(), body.num_qudits, body.dimension)
+            append_repeat(out, CircuitRepeatBlock._holding(item.repeat_count, quiet))
+        elif item.name not in _NOISE:
+            operands = [x for x in (item.qudit_index, item.target_index) if x is not None]
+            out.add_gate(item.name, *operands, **dict(item.params or {}))
+    return out

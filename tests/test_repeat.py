@@ -249,6 +249,33 @@ def test_repr_eq_and_without_noise_keep_the_loops():
     assert calls(looped.without_noise().operations) == calls(flat.without_noise().operations)
     looped.copy(), looped + looped, looped * 100, str(looped)
     assert [type(item) for item in walk(looped)][-1] is CircuitRepeatBlock
+    assert [type(item) for item in walk(looped.without_noise())][-1] is CircuitRepeatBlock
+
+
+def test_eq_of_circuits_with_loops():
+    def of(*counts):
+        circuit = Circuit(2, 3)
+        for count in counts:
+            append_repeat(circuit, CircuitRepeatBlock(count, round_of()))
+        return circuit
+    assert of(10 ** 9) == of(10 ** 9) == of(10 ** 9)
+    assert of(2, 3) == of(5) == of(1, 4)            # the same instructions in other loops
+    assert of(2, 3) != of(2, 2) and of(5) != of(4)
+    other = Circuit(2, 3)
+    body = round_of()
+    body.add_gate("H", 1)
+    append_repeat(other, CircuitRepeatBlock(10 ** 9, body))
+    changed_first = of(10 ** 9)
+    assert other != changed_first and operations_of(changed_first).folded
+
+
+def test_without_noise_of_a_stim_circuit():
+    for text in (MEMORY, "M 0 1\nREPEAT 3 {\n X_ERROR(0.1) 0\n MPP X0*X1\n}\n"):
+        looped, flat = from_stim(text), from_stim(text)
+        flat.operations
+        assert calls(looped.without_noise().operations) == calls(flat.without_noise().operations)
+        assert getattr(looped.without_noise(), "_ancilla", None) == getattr(flat.without_noise(), "_ancilla", None)
+        assert calls(looped.operations) == calls(flat.operations)
 
 
 def round_of(q=3):
