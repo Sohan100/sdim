@@ -4151,7 +4151,7 @@ def _measured_rows(circuits: list) -> np.ndarray:
         except forward._Unusual:
             fields = None
         gates = (np.array([op.gate_id for op in circuit.operations], dtype=np.int64) if fields is None
-                 else np.asarray(fields[0]))
+                 else np.asarray(fields[0][0]))
         kinds.append(gates[(gates >= 14) & (gates <= 16)])
     return np.flatnonzero(np.concatenate(kinds) != 16) if kinds else np.zeros(0, dtype=np.int64)
 
