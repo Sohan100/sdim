@@ -53,7 +53,9 @@ def _sources_unchanged(package: str) -> bool:
     """Whether the source files of an imported package are those that `package._SOURCES` recorded."""
     module = sys.modules.get(package)
     sources = getattr(module, "_SOURCES", None)
-    return sources is None or module._snapshot(_os.path.dirname(module.__file__)) == sources
+    if sources is None or sources is False:
+        return sources is None
+    return module._snapshot(_os.path.dirname(module.__file__)) == sources
 
 
 @functools.cache
@@ -62,13 +64,15 @@ def _source_digest(package: str):
     A digest of the names and contents of the source files of an imported package, so that two states
     of a checkout with one version number do not share saved kernels.  "" for a module without
     `_SOURCES`, and for a package that cannot be listed (a zip), whose release is then its only mark.
-    None if a file is not the one the import found: the modules in memory may hold the code from
-    before, which must not be saved under the mark of the new files.
+    None if a file cannot be looked at or is not the one the import found: the modules in memory may
+    hold the code from before, which must not be saved under the mark of the new files.
     """
     module = sys.modules.get(package)
     sources = getattr(module, "_SOURCES", None)
     if sources is None:
         return ""
+    if sources is False:
+        return None
     root = _os.path.dirname(module.__file__)
     digest = hashlib.sha256()
     for path, size, *_ in sources:
@@ -87,6 +91,11 @@ def _packages(module: str) -> tuple:
     """The packages whose sources a kernel of `module` depends on."""
     package = module.partition(".")[0]
     return ("sdim",) if package == "sdim" else ("sdim", package)
+
+
+def _modules_match_sources(module: str) -> bool:
+    """False once a module with kernels was found to be read from a changed file (see _lazy_jit)."""
+    return all(getattr(sys.modules.get(package), "_SOURCES", None) is not False for package in _packages(module))
 
 
 def _cache_marks(module: str) -> tuple:
@@ -395,7 +404,7 @@ class _QuickLoadCache(FunctionCache):
             _drop_other_marks(self._cache_file)
 
     def load_overload(self, sig, target_context):
-        if not self._usable():
+        if not (self._usable() and _modules_match_sources(self._module)):
             return None
         if not _QUICK_LOAD:
             return super().load_overload(sig, target_context)

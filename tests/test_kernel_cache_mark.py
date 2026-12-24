@@ -302,3 +302,77 @@ def test_the_mark_is_the_release():
     shepherd = root / "shepherd"
     mark = re.search(r'^_CACHE_MARK = "([^"]+)"', (shepherd / "src/shepherd/__init__.py").read_text(encoding="utf-8"), re.M)
     assert mark.group(1) == version(shepherd / "pyproject.toml")
+
+
+def _link(target, path):
+    try:
+        os.symlink(target, path)
+    except (OSError, NotImplementedError):
+        pytest.skip("cannot make a symbolic link here")
+
+
+def _package_snapshot(package):
+    module = sdim if package == "sdim" else pytest.importorskip(package)
+    return module._snapshot
+
+
+@pytest.mark.parametrize("package", ["sdim", "shepherd"])
+def test_a_link_without_target_is_left_out_and_other_errors_stop_the_cache(tmp_path, package):
+    snapshot = _package_snapshot(package)
+    (tmp_path / "a.py").write_text("")
+    _link("me@host.123:456", tmp_path / ".#a.py")    # what Emacs makes for an unsaved buffer
+    assert [os.path.basename(path) for path, *_ in snapshot(str(tmp_path))] == ["a.py"]
+    _link("loop.py", tmp_path / "loop.py")
+    assert snapshot(str(tmp_path)) is False
+    assert snapshot(str(tmp_path / "a.zip" / "package")) is None
+
+
+@needs_saved_kernels
+def test_a_link_without_target_does_not_hide_a_change(tmp_path):
+    copy = _copy_of_sdim(tmp_path)
+    _link("me@host.123:456", copy / "sdim" / ".#circuit.py")
+    assert _python(tmp_path, "-c", HIT, package=copy).stdout.split() == ["1", "0"]
+    assert _python(tmp_path, "-c", HIT, package=copy).stdout.split() == ["1", "1"]
+    (copy / "sdim" / "_probe.py").write_text(PROBE.format(step=22))
+    assert _python(tmp_path, "-c", HIT, package=copy).stdout.split() == ["22", "0"]
+
+
+# Runs a kernel, which opens the cache, then changes the helper and only then imports it.
+EDIT_BEFORE_MODULE = """import os, sys
+from sdim._other import other
+other(0)
+path = os.path.join(os.path.dirname(sys.modules["sdim"].__file__), "_probe.py")
+with open(path) as source:
+    new = source.read().replace("x + 1", "x + 22")
+with open(path, "w") as source:
+    source.write(new)
+import marked
+print(marked.answer(0), sum(marked.answer.stats.cache_hits.values()))
+"""
+
+
+@needs_saved_kernels
+def test_a_module_read_after_a_change_loads_nothing(tmp_path):
+    """The warm cache holds the old helper inside `answer`; this process imports the new one."""
+    copy = _copy_of_sdim(tmp_path)
+    (copy / "sdim" / "_other.py").write_text(PROBE.format(step=1).replace("def step", "def other"))
+    assert _python(tmp_path, "-c", HIT, package=copy).stdout.split() == ["1", "0"]
+    done = _python(tmp_path, "-c", EDIT_BEFORE_MODULE, package=copy)
+    assert done.stdout.split() == ["22", "0"], done.stderr
+
+
+@pytest.mark.parametrize("package", ["sdim", "shepherd"])
+def test_a_first_kernel_of_a_changed_file_stops_the_cache(monkeypatch, package):
+    module = sys.modules.get(package) or pytest.importorskip(package)
+    monkeypatch.setattr(sdim._lazy_jit, "_checked_modules", set())
+    name = {"sdim": "sdim._geometric", "shepherd": "shepherd.decoders._jit"}[package]
+    path = importlib.import_module(name).__file__
+    status = os.stat(path)
+    entry = (path, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+    monkeypatch.setattr(module, "_SOURCES", [entry])
+    sdim._lazy_jit._check_source(name)
+    assert module._SOURCES == [entry]
+    sdim._lazy_jit._checked_modules.clear()
+    module._SOURCES = [(path, status.st_size + 1, status.st_mtime_ns, status.st_ctime_ns)]
+    sdim._lazy_jit._check_source(name)
+    assert module._SOURCES is False

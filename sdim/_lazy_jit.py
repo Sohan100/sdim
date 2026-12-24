@@ -85,8 +85,35 @@ def thread_count():
     return max(1, int(numba.config.NUMBA_NUM_THREADS))
 
 
+_checked_modules = set()
+
+
+def _check_source(name: str) -> None:
+    """
+    Run when a module declares its first kernel, just after Python read its file. The sources of its
+    package were recorded at the package's import; where this file is another one by now, the module
+    holds other code than they say, and no kernel that depends on the package is loaded or saved.
+    """
+    if name in _checked_modules:
+        return
+    _checked_modules.add(name)
+    package = sys.modules.get(name.partition(".")[0])
+    sources = getattr(package, "_SOURCES", None)
+    path = getattr(sys.modules.get(name), "__file__", None)
+    if not sources or not path or not path.endswith(".py"):
+        return
+    try:
+        status = os.stat(path)
+        found = (path, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+    except OSError:
+        found = None
+    if found not in sources:
+        package._SOURCES = False
+
+
 class _Kernel:
     def __init__(self, func, options, cached):
+        _check_source(func.__module__)
         functools.update_wrapper(self, func)
         self._options = options
         self._cached = cached
