@@ -9,6 +9,7 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim._backend import _native
+from sdim import _repeat as repeat_module
 from sdim._repeat import CircuitRepeatBlock, append, append_repeat, walk
 from sdim.circuit import CircuitInstruction, operations_of
 from sdim.stim_io import from_stim, to_stim
@@ -663,6 +664,75 @@ def test_append_of_a_block_against_iadd_with_gates_on_the_ancilla():
                 added.add_gate("X", qudit)
         assert appended.num_qudits == added.num_qudits
         assert [str(op) for op in appended.operations] == [str(op) for op in added.operations]
+
+
+def test_append_of_a_block_against_iadd_with_negative_indices():
+    rng = random.Random(11)
+    texts = ("M(0.1) 0", "M 0\nM(0.1) 1", "REPEAT 2 {\n M(0.1) 0\n}\nH 0", "MPP(0.1) X0*X1", "H 0\nCX 0 1", "M 1")
+    for _ in range(300):
+        first = rng.choice(texts)
+        appended, added = from_stim(first, 2), from_stim(first, 2)
+
+        def gate(*circuits):
+            qudit = -rng.randint(1, circuits[0].num_qudits)
+            for circuit in circuits:
+                circuit.add_gate("X", qudit)
+
+        for _ in range(rng.randint(1, 3)):
+            if rng.random() < 0.6:
+                gate(appended, added)
+            other, count = from_stim(rng.choice(texts), 2), rng.randint(1, 3)
+            if rng.random() < 0.6:
+                gate(other)
+            if rng.random() < 0.3:
+                appended.operations
+            append_repeat(appended, CircuitRepeatBlock(count, other))
+            added += other * count
+            if rng.random() < 0.6:
+                gate(appended, added)
+        assert appended.num_qudits == added.num_qudits
+        assert [str(op) for op in appended.operations] == [str(op) for op in added.operations]
+
+
+def test_the_remembered_mark_with_joins_between_appends():
+    """`append` against itself with nothing remembered, with `+=` of each kind and gates of the caller in between."""
+    rng = random.Random(3)
+
+    def plain(length, qudit):
+        circuit = Circuit(2, 2)
+        for _ in range(length):
+            circuit.add_gate("H", qudit)
+        return circuit
+
+    for _ in range(150):
+        seed = rng.random()
+        made = []
+        for forget in (False, True):
+            steps = random.Random(seed)
+            circuit = Circuit(1, 2) if steps.random() < 0.3 else from_stim("M(0.1) 0", 2)
+            for _ in range(steps.randint(2, 7)):
+                kind = steps.choice(("item", "block", "gate", "small", "long", "same", "marked"))
+                if forget:
+                    repeat_module._HELD = (None, None, None)
+                if kind == "item":
+                    for item in walk(from_stim("M(0.1) 0", 2)):
+                        if forget:
+                            repeat_module._HELD = (None, None, None)
+                        append(circuit, item)
+                elif kind == "block":
+                    append(circuit, CircuitRepeatBlock(2, from_stim("M(0.1) 0", 2)))
+                elif kind == "gate":
+                    circuit.add_gate("X", steps.randrange(circuit.num_qudits))
+                elif kind == "small":
+                    circuit += plain(1, steps.randrange(2))
+                elif kind == "long":
+                    circuit += plain(20, steps.randrange(2))
+                elif kind == "same" and len(operations_of(circuit)) < 200:
+                    circuit += circuit
+                elif kind == "marked":
+                    circuit += from_stim("M(0.1) 0", 2)
+            made.append((circuit.num_qudits, [str(op) for op in circuit.operations]))
+        assert made[0] == made[1]
 
 
 # Stim agreement.

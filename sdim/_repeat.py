@@ -514,10 +514,18 @@ def _join_ancilla(circuit: Circuit, item, width: int, theirs, uses: int):
         mine = _held_mark(circuit)              # None where a gate of the caller's has made the qudit data
     if theirs is None and mine is None:
         return item, wide, {}
-    if theirs == mine:
+    # A negative index counts from the end, so in a wider circuit it can be another qudit, the ancilla's too.
+    same, narrow = theirs == mine, wide == circuit.num_qudits
+    if same and narrow and wide == width:
         return item, wide, {"_ancilla": mine, "_ancilla_uses": (circuit._ancilla_uses[0] + uses, None)}
     index = max(x for x in (mine, theirs) if x is not None)
-    free = ((mine == index or not _uses_of(circuit, index)) and (theirs == index or not in_item(index)))
+    if mine == index and narrow:
+        free = True
+    else:
+        there = _uses_of(circuit, index) if narrow else _uses_in_items(_walk(circuit, mark=False), index, wide, q)
+        free = there == (circuit._ancilla_uses[0] if mine == index else 0)
+    if free and not (theirs == index and wide == width):
+        free = in_item(index) == (uses if theirs == index else 0)
     total = None
     if not free:
         index = total = wide
@@ -525,11 +533,12 @@ def _join_ancilla(circuit: Circuit, item, width: int, theirs, uses: int):
     count = uses
     if mine is not None:
         count += circuit._ancilla_uses[0]
-        if mine != index or total is not None:
-            operations = circuit.operations
-            for at, op in _ancilla._moved(operations, mine, index, total).items():
-                operations[at] = op
-    if (theirs is not None and theirs != index) or total is not None:
+    # On a new qudit the gates of both sides keep their qudits: a negative index is first counted among the others.
+    if total is not None or mine not in (None, index):
+        operations = circuit.operations
+        for at, op in _ancilla._moved(operations, mine, index, total).items():
+            operations[at] = op
+    if total is not None or theirs not in (None, index):
         item, = _renamed((item,), width, theirs, index, total, wide)
     return item, wide, {"_ancilla": index, "_ancilla_uses": (count, None)}
 
