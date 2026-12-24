@@ -25,11 +25,11 @@ from .gatedata import _is_prime_dimension, parse_pauli_product
  _M, _M_X, _RESET, _N1, _N2, _DETECTOR, _OBSERVABLE, _TICK, _MUL) = range(23)
 _CCZ, _TPP, _TPP_INV, _SPP, _SPP_INV, _FEEDBACK = 27, 29, 30, 31, 32, 33
 _SWEEP = 39
-_GATE_IDS = 40
+_GATE_IDS = 41
 
 _NOISE = (_N1, _N2)
 # Annotations, which act on no qudit.  I_ERROR and II_ERROR (37, 38) are noise that does nothing.
-_ANNOTATIONS = (_DETECTOR, _OBSERVABLE, _TICK, 34, 35, 36, 37, 38)
+_ANNOTATIONS = (_DETECTOR, _OBSERVABLE, _TICK, 34, 35, 36, 37, 38, 40)
 # Gates whose qudits are in their params, so their rows have no operand.
 _PARAM_QUDITS = (_CCZ, _TPP, _TPP_INV, _SPP, _SPP_INV)
 _NOT_UNITARY = (_M, _M_X, _RESET, _N1, _N2, _FEEDBACK, _SWEEP)

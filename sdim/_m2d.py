@@ -46,7 +46,7 @@ __all__ = ["M2DConverter", "compile_m2d_converter"]
 
 _M, _M_X, _RESET, _DETECTOR, _OBSERVABLE, _FEEDBACK = 14, 15, 16, 19, 20, 33
 # Gates that change no state in a noiseless run: N1, N2, DETECTOR, LOGICAL_OBSERVABLE, TICK and annotations.
-_NO_EFFECT = frozenset((17, 18, 19, 20, 21, 34, 35))
+_NO_EFFECT = frozenset((17, 18, 19, 20, 21, 34, 35, 40))
 _FILE_CELLS = 1 << 22          # values of one block of convert_file
 
 

@@ -20,7 +20,8 @@ _NOT_CLIFFORD = ("T", "T_INV", "CS", "CS_INV", "CCZ", "CH", "TPP", "TPP_INV")
 # What the page follows: the gates of propagate, those that leave an error as it is, and annotations.
 _FOLLOWED = ("I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "MUL", "CNOT", "CNOT_INV", "CZ",
              "CZ_INV", "SWAP", "SPP", "SPP_INV", "M", "M_X", "RESET", "FEEDBACK", "N1", "N2", "I_ERROR",
-             "II_ERROR", "SWEEP", "TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION")
+             "II_ERROR", "SWEEP", "TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION",
+             "PAULI_EXPECTATION")
 
 
 def _marks(circuit: Circuit, coordinates, detector_coordinates, count: int) -> list:

@@ -419,8 +419,8 @@ bool read_plain(std::string_view line, Plain& out) {
             out.gate.assign(t.word);
             for (char& c : out.gate)
                 if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-            for (const char* other : {"OUTPUT_QUBITS", "DECISION", "D", "I_ERROR", "II_ERROR", "TPP", "TPP_INV", "TPP_DAG",
-                                      "SPP", "SPP_INV", "SPP_DAG"})
+            for (const char* other : {"OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION", "D", "I_ERROR", "II_ERROR",
+                                      "TPP", "TPP_INV", "TPP_DAG", "SPP", "SPP_INV", "SPP_DAG"})
                 if (out.gate == other) return false;
             first = false;
             continue;

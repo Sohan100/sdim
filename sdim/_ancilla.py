@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 # The gates that name qudits in their parameters: in "qudits", or in the Pauli product "pauli".
 _LISTING_GATES = frozenset(("CCZ", "OUTPUT_QUBITS", "I_ERROR", "II_ERROR"))
-_PRODUCT_GATES = frozenset(("TPP", "TPP_INV", "SPP", "SPP_INV", "LOGICAL_OBSERVABLE_PART"))
+_PRODUCT_GATES = frozenset(("TPP", "TPP_INV", "SPP", "SPP_INV", "LOGICAL_OBSERVABLE_PART", "PAULI_EXPECTATION"))
 _NAMING_GATES = _LISTING_GATES | _PRODUCT_GATES
 
 

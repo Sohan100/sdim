@@ -316,6 +316,11 @@ def _analyze(args) -> None:
             else:
                 text = str(TaggedModel.from_circuit(circuit))
         elif args.format == "qxdem":
+            from .circuit import has_gate
+
+            if not args.no_expectations and has_gate(circuit, ("PAULI_EXPECTATION",)):
+                raise ValueError("a qxdem file has no PAULI_EXPECTATION columns, and this circuit declares some. "
+                                 "Pass --no-expectations to write it without them")
             if _has_magic(circuit):
                 from .magic import to_dem
 
@@ -330,7 +335,8 @@ def _analyze(args) -> None:
             coords = info.detector_coords if info is not None and info.detector_coords else None
             text = detector_error_model_text(circuit, clifford_cutoff=cutoff, erasure=args.erasure,
                                              detector_coordinates=coords, format="stim" if args.format == "dem"
-                                             else "xdem", stim_info=info)
+                                             else "xdem", stim_info=info,
+                                             include_expectations=not args.no_expectations)
     except ValueError as error:
         raise _refusal(error) from None
     out, close = _open_out(args.out)
@@ -413,6 +419,8 @@ def main(argv=None) -> int:
                     help="keep the patterns of a Clifford fault that flip at most T detectors (default 2)")
     ap.add_argument("--erasure", action="store_true",
                     help="write each Clifford fault as one erasure line (read by no decoder)")
+    ap.add_argument("--no-expectations", dest="no_expectations", action="store_true",
+                    help="leave out the columns of the PAULI_EXPECTATION declarations (detectors and observables only)")
     ap.add_argument("--format", choices=("dem", "xdem", "qxdem"), default="dem",
                     help="dem (default): xtim's DEM text; xdem: xtim's extended file (q = 2); "
                          "qxdem: sdim's exact extended model")

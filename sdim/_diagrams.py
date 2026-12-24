@@ -42,9 +42,9 @@ def _label(name: str, params) -> str:
 # How an instruction is placed.
 _SKIP, _ONE, _TWO, _TICK, _SPAN = 0, 1, 2, 3, 4
 _REFERENCE = re.compile(r"rec\[\s*(-?\d+)\s*\]")
-_KINDS = np.array([_SKIP if g in (0, 19, 20, 34, 35) else _TICK if g == 21 else
+_KINDS = np.array([_SKIP if g in (0, 19, 20, 34, 35, 40) else _TICK if g == 21 else
                    _SPAN if g in (27, 29, 30, 31, 32, 37, 38) else _TWO if g in (9, 10, 11, 12, 13, 18, 25, 26, 28) else _ONE
-                   for g in range(40)], np.int64)
+                   for g in range(41)], np.int64)
 
 
 def _record_names(circuit: Circuit, operations, gate) -> dict:

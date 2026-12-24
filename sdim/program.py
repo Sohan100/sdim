@@ -81,6 +81,7 @@ GATE_FUNCTIONS: dict[int, Callable] = {
     35: apply_I, # DECISION, an annotation: do nothing.
     37: apply_I, # I_ERROR, an annotation: do nothing.
     38: apply_I, # II_ERROR, an annotation: do nothing.
+    40: apply_I, # PAULI_EXPECTATION, an annotation: do nothing.
 }
 
 MEASUREMENT_DTYPE = np.dtype([
@@ -2345,12 +2346,15 @@ def _noise_columns(segments: list) -> list:
 
 def _noise_gate_count(circuit) -> int:
     """The number of N1 and N2 gates of a circuit."""
-    from ._backend import compile_operations, is_store
+    from ._backend import compile_operations, is_store, shared_fields
     operations = compile_operations(circuit)
     if is_store(operations):
         ends, gate_ids, _, _, _, _, _, _ = operations.block_arrays()
         counts = np.diff(ends, prepend=0)
         return int(counts[(gate_ids == 17) | (gate_ids == 18)].sum())
+    fields = shared_fields(operations)
+    if fields is not None:
+        return int(np.count_nonzero((fields[0] == 17) | (fields[0] == 18)))
     return sum(1 for instruction in operations if instruction.gate_id in (17, 18))
 
 
@@ -8063,7 +8067,7 @@ class Program:
             ValueError: If both indices of a two-qudit gate are the same qudit.
         """
         positions = [instruc.qudit_index, instruc.target_index]
-        if instruc.gate_id in (19, 20, 21, 34, 35, 37, 38):
+        if instruc.gate_id in (19, 20, 21, 34, 35, 37, 38, 40):
             return tuple(positions)
         two_qudit = instruc.gate_id in (9, 10, 11, 12, 13, 18)
         for i in range(2 if two_qudit else 1):

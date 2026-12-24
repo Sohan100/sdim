@@ -985,6 +985,61 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Added
 
+- At q = 2, `decision_model` and `compile_decision_sampler` accept random decisions that read a T axis
+  or share a coin with one, when their law together with the detectors is uniform on a coset
+  under every set of faults. The law is Theorem 24.5 of `MAGIC.md`. Carried states and IF partitions
+  accept them too, and more input frames of a carried state are served. Circuits that were accepted
+  before give the same rows for a seed. Decisions with another law (xtim's `BORN`) are still refused
+  with `QUBIT_ROTATED_DECISION`.
+- At odd q the same holds for decisions that read a rotated T axis and are coins all the same, for example a Born value
+  plus an independent uniform digit. They were refused with `BORN_DECISION` before (Theorem 24.6 of `MAGIC.md`).
+- `sdim.port` with `Consume(decisions=True)` and `compile_attempts(..., decisions=True)` take decisions with any
+  other law too, xtim's `BORN` columns, at every q. A state vector draws their shots, and its size grows as a power of q.
+  `Segment.decision_table` calls them `"born"`, and `Result.counters` gives the size of the state as `state_qudits`
+  and `state_bytes`. `group_law` and `group_outcomes` raise a ValueError for such a segment, since the law of a
+  group is no coset there. `decision_model` and `compile_decision_sampler` refuse these decisions as before.
+- `sdim.port.Consume(decisions=True)` returns the raw values of the `DECISION` records per shot in
+  `Result.decisions` and for the first shot of each group in `Result.group_decisions`, and
+  `Segment.decision_table` says what each decision is without noise. `compile_attempts(...,
+  decisions=True)` gives a program whose sampler returns the decisions as a third array. With
+  decisions the rows come from another stream. Without them nothing changes.
+- `CliffordCorrection.arrays(q)` gives the correction of each shot as flat arrays under the names of xtim's
+  `XdemCorrection` (`axes`, `pivots`, `y`, `frame`, `lossy`, `late`, `late_tau`, `applied`, `c`), with coefficients
+  mod q. `MagicStatus.spaces()` gives the distinct coin spaces and the index of each shot's
+  space, and `XdemLaw.dim` the dimension of a coin space. The keys of
+  `CliffordCorrection.details` are as before.
+- Objects that read their circuit again after the compile read it as it was then. Before, an edit of the circuit
+  after the compile, by `add_gate`, on an instruction or in a params dict, could change what
+  `compile_partitioned_sampler`, `compile_fidelity` (with decisions), `RecordFidelity` and
+  `ExpectationModel.to_dem` returned later.
+- `sdim.port.Consume(output=True)` reads the `OUTPUT_QUBITS` register at every prime q. `Result.signs(paulis)`
+  and `Result.group_signs(paulis)` say whether the output state of a shot is an eigenstate of a Pauli,
+  given its faults and declared records, and with which exponent. `Result.group_prefix` is
+  the residual Pauli of each group on the register, and `Segment.plan_structure(key)` lists the axes
+  that a group rotates, with their exponents, their Paulis and the phases of these, which can depend on the shot's
+  records. `Result.group_outcomes(g)` gives the coins of
+  each shot of a group and needs no `output`.
+- `PAULI_EXPECTATION` is an annotation (`add_gate("PAULI_EXPECTATION", index=0, pauli="X0*Z1", expr="rec[-1]")`),
+  read and written by `sdim.stim_io` and .chp files. `from_stim` refused it before. `pattern_lines`,
+  `erasure_lines`, `detector_error_model_text`, `detector_error_model`,
+  `detector_error_model_with_reject` and `python -m sdim analyze_errors` give each one a column
+  after the observables, with xtim's numbers, at every prime q. `include_expectations=False` and
+  `--no-expectations` leave them out. A declaration whose noiseless value changes with the outcomes
+  has no column: `dropped_expectation_columns` lists it, and a `sdim.magic.DemWarning` names the
+  frame that it needs. A declaration that reads a rotated T axis, such as X on T|+>, has a column with the phase
+  of each fault, and a fault that makes its expectation 0 is a Clifford record. After each fault every
+  product of commuting declarations has the value that their columns add up to. So two declarations share the coin of
+  a record when the fault keeps their product, and three can share two coins. When no columns can hold a product,
+  each column stays right by itself, and a `DemWarning` names the declarations and says how to get the product. The check
+  of the products has a fixed budget of work, about a second, and the warning says when it was not enough. What a column cannot hold is
+  refused with `ROTATED_EXPECTATION`, which names the faults and the sizes.
+- `ExpectationModel.value` gives the exact expectation at q = 2 of random declarations that read a T axis.
+  It refused them before (`QUBIT_ROTATED_EXPECTATION`).
+- `PostselectedLER` has the fields `mode` (always "observable") and `p`, and `AttemptProgram` has
+  `p_factor` and `text_sha256`, the digest of the circuit it was compiled from.
+- Stim text + circuit gives a circuit, as in xtim: `"R 0 1" + circuit`.
+- `RecordFidelity` has `stats()`, `content_structures()` and `clear()`: the work that shots shared, the
+  patterns of rotations held, and a way to free them. `sdim.reports.report` takes a `PartitionedSampler`.
 - `from_stim` reads an `ELSE_CORRELATED_ERROR` chain on more than two qubits, with its exact law. It refuses
   a chain with more than 4 independent Paulis, or with 4 that all commute.
 - `from_stim` reads inverted targets of `E` and `ELSE_CORRELATED_ERROR`. `!X0` is the same error as `X0`.

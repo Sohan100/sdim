@@ -36,7 +36,7 @@ class _Writer:
         lines, begin, row = [], start, start
         while row < stop:
             gate = self.gates[row]
-            if gate not in (_LOOP_GATE, 19, 20, 33, 35):
+            if gate not in (_LOOP_GATE, 19, 20, 33, 35, 40):
                 if gate == 14 or gate == 15:
                     self.records += self.ends[row] - (self.ends[row - 1] if row else 0)
                 row += 1

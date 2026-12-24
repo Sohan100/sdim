@@ -920,8 +920,9 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
 
     Args:
         limit (int): The most bytes for the vectors of one shot.
-        reference (bool): Whether the engine subtracts the values that the circuit without faults fixes, so that the
-            outputs are shifts from them, as in every sampler of the package.
+        reference (bool or sequence): Whether the engine subtracts the values that the circuit without faults fixes, so
+            that the outputs are shifts from them, as in every sampler of the package. A caller that knows these values
+            gives them, without the last `raw` outputs.
         sweep (sdim.magic._Sweep, optional): The circuit, if it is at hand.
         work (int): The most time of one shot in ns, by the count of `_work`.
         raw (int): The last so many outputs keep their values with `reference`.
@@ -968,8 +969,11 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
             "STATE_TOO_LARGE", f"one shot of this circuit would take about {cost} ns with a state of {setup.width} open "
             f"qudits of dimension {q}, and the limit is {work}.")
     plain = build([])
-    if not reference:
+    if reference is False:
         return Prepared(plain, setup, cost)
+    if reference is not True:
+        fixed = [int(v) % q for v in reference] + [0] * raw
+        return Prepared(build(fixed) if any(fixed) else plain, setup, cost)
 
     # Without faults more T gates merge, and more outputs are fixed.
     if slow:
@@ -1147,7 +1151,7 @@ class StateSampler:
     """
 
     def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT, decisions=None,
-                 strict: bool = False, _sweep=None, _quiet=None):
+                 strict: bool = False, _sweep=None, _quiet=None, _reference=None):
         circuit = one_added_up(circuit)
         from . import dem
         from .magic import _Sweep
@@ -1165,19 +1169,15 @@ class StateSampler:
             faults = np.stack([gates.instruction, gates.qudit, gates.kind == 0, gates.kind != 0], axis=1).astype(np.int64)
         self.dimension = q = circuit.dimension
         self._limit = limit
-        prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep, raw=len(decisions or ()),
+        prepared = prepare(circuit, faults, limit, reference=True if _reference is None else _reference, sweep=sweep, raw=len(decisions or ()),
                            strict=strict, quiet=_quiet)
         self._clean = 1.0           # about the share of the shots without a fault
         self._engine, self.width, self._cost = prepared.engine, prepared.width, max(1, prepared.cost)
         if len(faults):
             self._clean = float(np.prod(1 - np.minimum(np.asarray(gates.walk[1]), 1)))
             columns = self._engine.fault_columns()
-            self._rows = columns[0]
-            native = _backend._native()
-            if isinstance(self._engine, Engine):
-                self._walk = _PythonWalk(gates.walk, columns)
-            else:
-                self._walk = native.FaultWalk(gates.walk, columns, _fault_block.skip_tables())
+            self._rows, self._gates = columns[0], gates.walk
+            self._walk = self._walk_over(columns)
         self.dtype = dem._sample_dtype(dtype, q)
         self.num_detectors, self.num_observables = sweep.num_detectors, sweep.num_observables - len(decisions or ())
         self._stream = dem._BlockStream(np.random.SeedSequence(seed) if not isinstance(seed, np.random.SeedSequence)
@@ -1186,6 +1186,14 @@ class StateSampler:
         self._block = None  # (number, state after the faults, faults) of the last block with shots left
         self._lock = threading.Lock()
         _samplers.add(self)
+
+    def _walk_over(self, columns):
+        """The walk over the noise gates that writes the rows of a matrix over the unit faults."""
+        from . import _fault_block
+
+        if isinstance(self._engine, Engine):
+            return _PythonWalk(self._gates, columns)
+        return _backend._native().FaultWalk(self._gates, columns, _fault_block.skip_tables())
 
     def _whole(self, number: int) -> tuple:
         """(state after the faults, faults) of one block, kept from the last call when that ended inside it."""

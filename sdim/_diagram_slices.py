@@ -19,7 +19,7 @@ from .circuit import Circuit
 from .gatedata import feedback_label, parse_pauli_product
 
 _ANNOTATIONS = ("DETECTOR", "LOGICAL_OBSERVABLE", "LOGICAL_OBSERVABLE_PART", "OUTPUT_QUBITS", "DECISION",
-                "I_ERROR", "II_ERROR")
+                "PAULI_EXPECTATION", "I_ERROR", "II_ERROR")
 _NOISE = ("N1", "N2", "I_ERROR", "II_ERROR")
 _PAULI_POWERS = {"X": (1, 0), "X_INV": (-1, 0), "Z": (0, 1), "Z_INV": (0, -1)}
 

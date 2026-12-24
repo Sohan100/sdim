@@ -39,6 +39,7 @@ from ._primes import isprime
 _MUL = 22
 _SKIPPED = (0, 19, 20, 21, 34, 35)      # I and the annotations
 _GATE_IDS = 36
+_DECISION, _PAULI_EXPECTATION = 35, 40
 # Words of zeros after the last one, which the native kernel's prefetches may read.
 PADDING = 16
 MAX_QUBITS = 1 << 27
@@ -319,6 +320,12 @@ def _run_qudits(words, count, scalars, state, q, inverse):
 # The class
 
 
+def _with_known_annotations(gates):
+    """The gate ids with PAULI_EXPECTATION, which lies past the kernels' tables, as DECISION: both do nothing."""
+    declared = gates == _PAULI_EXPECTATION
+    return np.where(declared, _DECISION, gates) if declared.any() else gates
+
+
 def _operations(circuit):
     """(ends, gate ids, qudits, targets) as int64 arrays, one end and id per row, and row -> params."""
     operations = operations_of(circuit)
@@ -326,13 +333,14 @@ def _operations(circuit):
         arrays = operations.block_arrays()
         if arrays is not None:
             ends, gates, _, params, _, qudits, targets, _ = arrays
-            return ends, gates, qudits, targets, params.__getitem__
+            return ends, _with_known_annotations(gates), qudits, targets, params.__getitem__
     operations = circuit.operations
     size = len(operations)
     gates = np.fromiter((op.gate_id for op in operations), np.int64, size)
     qudits = np.fromiter((op.qudit_index or 0 for op in operations), np.int64, size)
     targets = np.fromiter((op.target_index or 0 for op in operations), np.int64, size)
-    return np.arange(1, size + 1, dtype=np.int64), gates, qudits, targets, lambda i: operations[i].params
+    return (np.arange(1, size + 1, dtype=np.int64), _with_known_annotations(gates), qudits, targets,
+            lambda i: operations[i].params)
 
 
 def mul_scalar(params, q: int) -> int:

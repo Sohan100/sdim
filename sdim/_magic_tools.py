@@ -154,6 +154,8 @@ class PostselectedLER:
         errors (int): The kept shots with an observable that is not 0.
         warnings (list): Advisories, also given with `warnings.warn`: no noise in the circuit, no
             error seen, low acceptance.
+        mode (str): "observable", what is scored. xtim has the same field with the same one value.
+        p (float or None): The noise strength of the run, None for the circuit as it is.
     """
     value: float
     sem: float
@@ -163,6 +165,8 @@ class PostselectedLER:
     shots: int
     errors: int
     warnings: list = field(default_factory=list)
+    mode: str = "observable"
+    p: float | None = None
 
 
 def postselected_logical_error_rate(circuit: Circuit, *, p: float | None = _DEFAULT_P0, shots: int = 10 ** 6,
@@ -243,4 +247,4 @@ def postselected_logical_error_rate(circuit: Circuit, *, p: float | None = _DEFA
     for note in notes:
         warnings.warn(note, stacklevel=2)
     return PostselectedLER(value=value, sem=sem, upper_bound=upper, acceptance=kept / shots, kept=kept,
-                           shots=shots, errors=errors, warnings=notes)
+                           shots=shots, errors=errors, warnings=notes, p=None if p is None else float(p))

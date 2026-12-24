@@ -2,7 +2,7 @@
 Stim circuit text in and out of sdim.
 
 `from_stim` reads the circuit language of Stim, with the extra instructions of xtim (`T`, `T_DAG`, `CS`,
-`CS_DAG`, `CCZ`, `CH`, `TPP`, `TPP_DAG`, `OUTPUT_QUBITS`, `DECISION`), into an sdim `Circuit` at q = 2.
+`CS_DAG`, `CCZ`, `CH`, `TPP`, `TPP_DAG`, `OUTPUT_QUBITS`, `DECISION`, `PAULI_EXPECTATION`), into an sdim `Circuit` at q = 2.
 `to_stim` writes an sdim circuit at q = 2 as Stim text. Together they let one circuit run in sdim, Stim
 and xtim.
 
@@ -46,7 +46,7 @@ the same measurement records in the same order:
 - `TPP P` and `SPP P` (and `_DAG`) are sdim's gates `TPP`, `SPP` (and `_INV`) about the same product,
   `!` included, so `to_stim` writes them back as they were read and `sdim.magic` names them in its
   refusals.
-- `DETECTOR`, `OBSERVABLE_INCLUDE`, `DECISION` and Pauli feedback keep their records as Stim writes
+- `DETECTOR`, `OBSERVABLE_INCLUDE`, `DECISION`, `PAULI_EXPECTATION` and Pauli feedback keep their records as Stim writes
   them, `rec[-k]` counted back from the place of the instruction. Each detector is written where it
   stands. The observables are written at the end, observable k as the sum of every record any of its
   `OBSERVABLE_INCLUDE(k)` lines lists (a record listed twice cancels at q = 2), and an observable no
@@ -54,7 +54,8 @@ the same measurement records in the same order:
 - `REPEAT` blocks are unrolled. Coordinates (`QUBIT_COORDS`, `SHIFT_COORDS`, the arguments of
   `DETECTOR`) go to the `StimInfo` that `from_stim(..., return_info=True)` returns. xtim's
   `OUTPUT_QUBITS` and `DECISION` become sdim's annotations of the same names and are also listed in the
-  `StimInfo`, there with the decision's record as an absolute index. `TICK` is kept.
+  `StimInfo`, there with the decision's record as an absolute index. xtim's `PAULI_EXPECTATION` becomes the
+  annotation of the same name, with the records of its frame as an expression. `TICK` is kept.
 - `I_ERROR` and `II_ERROR` have no effect. Their probabilities and qubits are checked, and the qubits
   count as qubits of the circuit, as in Stim.
 - A tag, as in `H[tag] 0`, has no effect in Stim. The reader checks it and leaves it out, so
@@ -63,7 +64,7 @@ the same measurement records in the same order:
   `R_Z(`, `R_PAULI(` or `U3(`. Write a T gate as `T`, `T_DAG`, `TPP` or `TPP_DAG`.
 
 Refused by name, with a `ValueError` that gives the line: `sweep[k]` targets, `IF`
-blocks, `INPUT_QUBITS`, `PAULI_EXPECTATION`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
+blocks, `INPUT_QUBITS`, Pauli targets of `OBSERVABLE_INCLUDE`, a measurement-record
 control on anything but a Pauli feedback gate, and an `ELSE_CORRELATED_ERROR` chain on more than two
 qubits with more than 4 independent Paulis, or with 4 that all commute.
 
@@ -196,10 +197,9 @@ _MAGIC_TWO = {"CS": "CS", "CS_INV": "CS_INV", "CH": "CH"}
 # Instructions with a qudit meaning at odd q (see the module docstring).
 _QUDIT_OK = {"H", "S", "S_DAG", "CX", "CZ", "SWAP", "X", "Z", "I", "M", "MX", "R", "RX", "MR", "MRX", "X_ERROR",
              "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2", "T", "T_INV", "CS", "CS_INV", "CCZ", "CH", "DETECTOR",
-             "OBSERVABLE_INCLUDE", "REPEAT", "QUBIT_COORDS", "SHIFT_COORDS", "TICK", "I_ERROR", "II_ERROR"}
+             "OBSERVABLE_INCLUDE", "REPEAT", "PAULI_EXPECTATION", "QUBIT_COORDS", "SHIFT_COORDS", "TICK", "I_ERROR", "II_ERROR"}
 _REFUSED = {
     "INPUT_QUBITS": "sdim circuits start in |0...0>",
-    "PAULI_EXPECTATION": "sdim has no expectation columns",
     "IF": "sdim circuits have no IF blocks",
     "ELSE": "sdim circuits have no IF blocks",
 }
@@ -208,6 +208,7 @@ _MAX_QUBIT = 2 ** 24 - 1
 MAX_INSTRUCTIONS = 10 ** 8
 MAX_OBSERVABLES = 10 ** 6
 _PAULI_FACTOR = re.compile(r"(!?)([XYZ])(\d+)$")
+_EXPECTATION_FACTOR = re.compile(r"([XYZ])(\d+)$")
 _OBSERVABLE_PAULI = _LazyPattern(globals(), "_OBSERVABLE_PAULI", r"(!?)([XYZ])(\d+)(?:\^([+-]?\d+))?", re.ASCII)
 # Whether from_stim gives every observable its index, so that a circuit repeated or joined after
 # reading keeps one observable per index, as Stim does. False gives the index only to a text whose
@@ -352,6 +353,7 @@ class _Reader:
     def __init__(self, dimension: int):
         self.d = dimension
         self.ops = []                 # (name, control, target, params)
+        self.expectations = set()     # the indices k of the PAULI_EXPECTATION(k)
         self.max_qubit = -1
         self.uses_ancilla = False
         self.tags = {}          # line number -> tag
@@ -762,6 +764,25 @@ class _Reader:
             record = self.record(targets[0], line_no)
             self.info.decisions[int(args[0])] = self.records + record
             self.emit("DECISION", index=int(args[0]), rec=record)
+            return
+        if name == "PAULI_EXPECTATION":
+            if len(args) != 1 or args[0] < 0 or not args[0].is_integer():
+                self.fail(line_no, "the Pauli expectation PAULI_EXPECTATION(k) takes one non-negative integer k")
+            k = int(args[0])
+            if k in self.expectations:
+                self.fail(line_no, f"PAULI_EXPECTATION({k}) is declared twice")
+            self.expectations.add(k)
+            factors = [_EXPECTATION_FACTOR.match(f) for f in targets[0].split("*")] if targets else []
+            if not factors or not all(factors) or len({m[2] for m in factors}) != len(factors):
+                self.fail(line_no, "PAULI_EXPECTATION(k) takes a product of Paulis on different qubits, such as "
+                                   "X0*Z1, and then the records of its frame")
+            for m in factors:
+                self.qubit(m[2], line_no)
+            terms = {}
+            for t in targets[1:]:
+                r = self.record(t, line_no)
+                terms[r] = terms.get(r, 0) + 1
+            self.emit("PAULI_EXPECTATION", index=k, pauli=targets[0], expr=_expression(terms, d) if terms else "")
             return
         if name in ("I_ERROR", "II_ERROR"):
             if gatedata._IDENTITY_ERRORS:
@@ -1440,6 +1461,28 @@ def _to_stim_native(circuit: Circuit, info: StimInfo | None, ancilla: int | None
     return written[0] or "\n", written[1]
 
 
+_FRAME_TERM = re.compile(r"([+-]?)(?:(\d+)\*)?rec\[([+-]?\d+)\]")
+
+
+def _expectation_line(params: dict, records: int, n: int) -> str:
+    """xtim's line of a PAULI_EXPECTATION: X^a Z^b mod 2 per qubit, then the records of its frame with odd coefficients."""
+    from ._magic_expectations import parse_pauli
+
+    text = "".join(params["expr"].split())
+    terms: dict = {}
+    end = 0
+    while end < len(text) and text != "0":
+        m = _FRAME_TERM.match(text, end)
+        if m is None or (end and not m[1]):
+            raise ValueError(f"to_stim: the frame {params['expr']!r} of PAULI_EXPECTATION({params['index']}) is not a sum of records")
+        k = int(m[3])
+        terms[k if k >= 0 else k + records] = terms.get(k if k >= 0 else k + records, 0) + int(m[2] or 1)
+        end = m.end()
+    factors = "*".join("_XZY"[x + 2 * z] + str(q) for q, (x, z) in parse_pauli(params["pauli"], 2, n).items())
+    return " ".join([f"PAULI_EXPECTATION({params['index']})", factors,
+                     *(f"rec[{k - records}]" for k in sorted(terms) if terms[k] % 2)])
+
+
 def _warn_without_coords(detectors: int, det_coords) -> None:
     """The UserWarning of `to_stim` for detectors that its info does not describe."""
     if detectors > len(det_coords) and any(det_coords):
@@ -1574,6 +1617,8 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None, tags: list | None =
         elif name == "DECISION":
             k = int(params["rec"])
             lines.append(f"DECISION({int(params['index'])}) rec[{k if k < 0 else k - records}]")
+        elif name == "PAULI_EXPECTATION":
+            lines.append(_expectation_line(params, records, n))
         elif name == "FEEDBACK":
             k = int(params["rec"])
             rel = k if k < 0 else k - records

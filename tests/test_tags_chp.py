@@ -25,6 +25,7 @@ def _calls(q):
         "CCZ": (([0, 1, 2],), {}), "TPP": (("X0*Z1",), {}), "TPP_INV": (("X0*Z1",), {}), "SPP": (("X0*Z1",), {}),
         "SPP_INV": (("X0*Z1",), {}), "FEEDBACK": ((2,), {"rec": -1, "pauli": "X"}),
         "OUTPUT_QUBITS": ((), {"name": 'tag="n"', "qudits": [0, 2]}), "DECISION": ((), {"index": 0, "rec": "rec[-1]"}),
+        "PAULI_EXPECTATION": ((), {"index": 0, "pauli": "X0*Z1", "expr": "rec[-1]"}),
         "I_ERROR": ((), {"qudits": [0, 1], "args": [0.1, 0.2]}), "II_ERROR": ((), {"qudits": [0, 1], "args": []}),
         "SWEEP": ((0,), {"index": 1, "pauli": "X"}),
     })

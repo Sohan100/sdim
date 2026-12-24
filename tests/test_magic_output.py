@@ -690,6 +690,7 @@ def _check_records_against_statevector(noisy, out, rng):
           for c, r in zip(o.generators, o.generator_values)]
     phi = ref.noiseless_output(noisy, out)
     model = fid._magic_model
+    seen, patterns = 0, {}
     gates = [g for g in range(len(model.noise_instruction)) if model.noise_instruction[g] < len(noisy.operations)]
     singles = [((g, x, z),) for g in gates for x in range(d) for z in range(d) if x or z]
     checked = 0
@@ -717,6 +718,23 @@ def _check_records_against_statevector(noisy, out, rng):
                 got = rf.evaluate(shots, 0)
                 assert abs(got - f_sv) < 1e-9, (faults, rec, v, got, f_sv)
                 checked += 1
+                # The counters: one pattern of rotation totals per set of faults, with the fidelity of its shots.
+                totals: dict = {}
+                for r, y in zip(rows, coefs):
+                    for g, t in fid.model.tau(r).items():
+                        if g in rf._law.seen:
+                            totals[g] = (totals.get(g, 0) + t * y) % d
+                key = tuple(sorted((g, t) for g, t in totals.items() if t))
+                patterns.setdefault(key, set()).add(round(f_sv, 9))
+                seen += 1
+                stats = rf.stats()
+                assert (stats["shots"], stats["misses"], stats["memo_hits"], stats["plans"]) == (
+                    seen, len(patterns), seen - len(patterns), len(patterns))
+    contents = {tuple(zip(s["axes"], s["totals"])): s for s in rf.content_structures()}
+    assert contents.keys() == patterns.keys()
+    for key, values in patterns.items():
+        assert values - {0.0} <= {round(contents[key]["value"], 9)}
+        assert contents[key]["parities"] or 0.0 not in values
     return checked
 
 
@@ -735,6 +753,43 @@ def test_record_fidelity_matches_the_statevector_given_every_record(d, seed, cou
             assert e.code == "RF_BORN_RECORD"
             born += 1
     assert checked > 50 and random_records >= 2 and born < count
+
+
+@pytest.mark.parametrize("d", [2, 3, 65537])
+def test_counters_of_record_fidelity(d):
+    gates = [("H", 0), ("T", 0), ("N1", 0), ("T_INV", 0), ("H", 1), ("T", 1), ("N1", 1), ("T_INV", 1)]
+    c = _gates(d, 2, gates)
+    for op in c.operations:
+        if op.name == "N1":
+            op.params["prob"] = 0.3
+    fid = compile_fidelity(c, output=[0, 1])
+    shots = fid.sample(300, seed=1)
+    rf = RecordFidelity(fid)
+    assert rf.content_structures() == [] and set(rf.stats().values()) == {0}
+    first = rf.evaluate(shots)
+    # The patterns are the distinct totals (T_0, T_1) of the shots.
+    ptr, rows, coefs = shots.faults
+    patterns = set()
+    for i in range(300):
+        T: dict = {}
+        for r, y in zip(rows[ptr[i]:ptr[i + 1]].tolist(), coefs[ptr[i]:ptr[i + 1]].tolist()):
+            for g, v in fid.model.tau(r).items():
+                T[g] = (T.get(g, 0) + v * y) % d
+        patterns.add(tuple(sorted((g, v) for g, v in T.items() if v)))
+    stats = rf.stats()
+    assert (stats["shots"], stats["misses"], stats["memo_hits"], stats["plans"]) == (
+        300, len(patterns), 300 - len(patterns), len(patterns)) and stats["held_bytes"] > 0
+    contents = rf.content_structures()
+    assert {tuple(zip(s["axes"], s["totals"])) for s in contents} == patterns
+    # The undo leaves one coin per rotated axis: q^-1 for each, and one parity less.
+    assert all((s["parities"], s["value"]) == (2 - len(s["axes"]), float(d) ** -len(s["axes"])) for s in contents)
+    assert set(np.unique(first)) <= {0.0} | {s["value"] for s in contents}
+    rf.evaluate(shots, 3)
+    assert rf.stats()["shots"] == 301 and rf.stats()["misses"] == len(patterns)
+    rf.clear()
+    after = rf.stats()
+    assert (after["shots"], after["plans"], after["held_bytes"]) == (301, 0, 0) and rf.content_structures() == []
+    np.testing.assert_array_equal(rf.evaluate(shots), first)
 
 
 @pytest.mark.parametrize("d", [2, 3, 5])

@@ -93,6 +93,15 @@ def _cached(cache: dict, key, compute):
     return found
 
 
+class _Details(list):
+    """
+    `CliffordCorrection.details`, with what only `arrays` reads: the number of detectors, and for "r2b" per shot
+    the exponents of the late axes.
+    """
+    num_detectors = 0
+    exponents: dict = {}
+
+
 class CliffordCorrection(NamedTuple):
     """
     The corrections of a batch of shots under one rule, for a physical implementation.
@@ -130,6 +139,93 @@ class CliffordCorrection(NamedTuple):
     outside: np.ndarray
     applied: np.ndarray
     details: list
+
+    def arrays(self, dimension: int) -> CorrectionArrays:
+        """The correction as flat arrays, xtim's `XdemCorrection` at every prime q = `dimension`. Built on each call."""
+        shots, no = self.predictions.shape
+        d = int(dimension)
+        if self.rule == "r2b":
+            late, tau = [], []
+            for s, dt in enumerate(self.details):
+                late.append({g: -e % 4 if d == 2 else e for g, e in self.details.exponents[s].items()} if dt else {})
+                tau.append(dt["late"] if dt else {})
+            return CorrectionArrays(self.rule, None, None, None, None, None, _csr(late), _csr(tau),
+                                    self.applied, self.predictions)
+        axes, pivots = [], []
+        y = np.zeros((shots, no), dtype=np.int64)
+        for s, dt in enumerate(self.details):
+            for k in range(no):
+                axes.append((dt["axes"][k] if dt else None) or {})
+                pivots.append((dt["weights"][k] if dt else None) or {})
+            if dt:
+                # The diagonal of Gamma on the readouts of the observables.
+                n_det, gamma = self.details.num_detectors, dt["gamma"]
+                y[s] = [gamma.get(n_det + k, {}).get(n_det + k, 0) for k in range(no)]
+        return CorrectionArrays(self.rule, _csr(axes), _csr(pivots), y, -self.predictions % d, self.lossy,
+                                None, None, None, None)
+
+
+class CorrectionArrays(NamedTuple):
+    """
+    `CliffordCorrection.arrays`: the correction of each shot in flat arrays, for a physical implementation.
+
+    A triple (offsets, ids, values) holds rows of different lengths: row r is ids[offsets[r]:offsets[r + 1]]
+    in increasing order, with one value each in [1, q). The members of the other rule are None. At q = 2 these are the
+    members of xtim's `XdemCorrection`, whose pairs leave out the values, which are 1 there. Axes are
+    numbered as in the operator model (for a file, one axis per virtual gate, `XdemModel.virtual_gates`).
+
+    Attributes:
+        kind (str): "optimal" or "r2b".
+        axes (tuple): "optimal", row shot * num_observables + k: the axes of the corrected readout of
+            observable k, and their exponents. Empty for a lossy readout.
+        pivots (tuple): "optimal", the same rows: the detectors whose values the frame reads, and their coefficients.
+        y (np.ndarray): "optimal", int64[shots, num_observables]: the diagonal Gamma_kk of the
+            correction on observable k. At q = 2 it says whether the corrected readout has a factor i.
+        frame (np.ndarray): "optimal", int64[shots, num_observables]: the exponent of Z on observable k.
+        lossy (np.ndarray): "optimal", bool[shots, num_observables]. The phase c_k of a corrected readout, which its
+            predicted outcome needs, is `CliffordCorrection.details[shot]["phase"][k]`. xtim has no member for it.
+        late (tuple): "r2b", one row per shot: the late axes that the hypothesis rotates, with the
+            exponent eta_g of (4.1) at odd q, and at q = 2 the exponent of exp(i pi/4 Q_g), 1 to 3 as xtim
+            gives it, which is minus the eta_g of (19.5).
+        late_tau (tuple): "r2b", one row per shot: the late axes that the Pauli at t_c shifts, and the shifts.
+        applied (np.ndarray): "r2b", bool[shots]: whether the Pauli is applied.
+        c (np.ndarray): "r2b", int64[shots, num_observables]: the predicted observables.
+            An observable that the law leaves open has no prediction: `CliffordCorrection.lossy` says which, and
+            as in xtim there is no member for it here.
+    """
+
+    kind: str
+    axes: tuple | None
+    pivots: tuple | None
+    y: np.ndarray | None
+    frame: np.ndarray | None
+    lossy: np.ndarray | None
+    late: tuple | None
+    late_tau: tuple | None
+    applied: np.ndarray | None
+    c: np.ndarray | None
+
+
+class CoinSpaces(NamedTuple):
+    """
+    `MagicStatus.spaces`: the distinct spaces C of the shots, xtim's `cspace` and `cspaces`.
+
+    Attributes:
+        index (np.ndarray): int64[shots]: the space of each shot. 0 is the space of dimension 0.
+        spaces (tuple): Per space, int64[dim, num_observables]: its basis in reduced row echelon form, pivots
+            at the lowest observables (xtim's are at the highest, so its rows can differ and its spaces not).
+    """
+
+    index: np.ndarray
+    spaces: tuple
+
+
+def _csr(rows: list) -> tuple:
+    """(offsets int64[len(rows) + 1], ids int64, values int64) of a list of dicts, ids increasing in each row."""
+    offsets = np.zeros(len(rows) + 1, dtype=np.int64)
+    np.cumsum([len(r) for r in rows], out=offsets[1:])
+    flat = [item for r in rows for item in sorted(r.items())]
+    return (offsets, np.array([k for k, _ in flat], dtype=np.int64), np.array([v for _, v in flat], dtype=np.int64))
 
 
 class CliffordCorrector:
@@ -213,7 +309,8 @@ class CliffordCorrector:
         lossy = np.zeros((shots, no), dtype=bool)
         outside = base.outside.copy()
         applied = np.zeros(shots, dtype=bool)
-        details = [None] * shots
+        details = _Details([None] * shots)
+        exponents: dict = {}
         hyp_rot = _shot_any(hypothesis, self._rotates) & ~_keeps_decoder(hypothesis, base.outside)
         unread = _Unread(hypothesis, self.num_detectors, no)
         for shot in np.flatnonzero(hyp_rot).tolist():
@@ -235,6 +332,7 @@ class CliffordCorrector:
                 predictions[shot] = [(p + u) % self.dimension for p, u in zip(corr.prediction, u_obs)]
                 applied[shot] = corr.applied
                 details[shot] = {"late": corr.late}
+                exponents[shot] = corr.exponent
                 T = dict(hyp.T)
                 if corr.applied:
                     for g, t in corr.late.items():
@@ -244,6 +342,9 @@ class CliffordCorrector:
                     for k in row:
                         lossy[shot, k] = True
                 outside[shot] = g.outside
+        details.exponents = exponents
+        if hyp_rot.any():
+            details.num_detectors = self.data().n_det
         return CliffordCorrection(self.rule, predictions, lossy, outside, applied, details)
 
 
@@ -305,6 +406,16 @@ class MagicStatus(NamedTuple):
     @property
     def num_shots(self) -> int:
         return len(self.rank)
+
+    def spaces(self) -> CoinSpaces:
+        """The distinct spaces C of the shots and the index of each shot's space. Built on each call."""
+        no = np.asarray(self.observables).shape[1]
+        index = np.zeros(len(self.rank), dtype=np.int64)
+        found = {(): 0}
+        for shot, basis in enumerate(self.open):
+            key = tuple(sorted(tuple(row.get(k, 0) for k in range(no)) for row in basis or ()))[::-1]
+            index[shot] = found.setdefault(key, len(found))
+        return CoinSpaces(index, tuple(np.array(key, dtype=np.int64).reshape(len(key), no) for key in found))
 
 
 class InfidelityResult(NamedTuple):

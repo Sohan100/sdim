@@ -34,6 +34,7 @@ _GATE_PARAMS = {
     "FEEDBACK": {"rec", "pauli"},
     "OUTPUT_QUBITS": {"name", "qudits"},
     "DECISION": {"index", "rec"},
+    "PAULI_EXPECTATION": {"index", "pauli", "expr"},
     "I_ERROR": {"qudits", "args"},
     "II_ERROR": {"qudits", "args"},
     "SWEEP": {"index", "pauli"},
@@ -41,8 +42,8 @@ _GATE_PARAMS = {
 # The gates that only sdim.magic runs (see sdim.gatedata): their checks read the dimension or
 # their parameters, so add_gate never remembers their calls (see _remember_call).
 _MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
-# OUTPUT_QUBITS and DECISION: annotations with parameters that every simulator skips.
-_SKIPPED_ANNOTATIONS = frozenset(("OUTPUT_QUBITS", "DECISION", *IDENTITY_ERRORS))
+# OUTPUT_QUBITS, DECISION and PAULI_EXPECTATION: annotations with parameters that every simulator skips.
+_SKIPPED_ANNOTATIONS = frozenset(("OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION", *IDENTITY_ERRORS))
 # A measurement record as a control: rec[k], with k >= 0 the record k and k < 0 counting back
 # from the records before the gate, as in a DETECTOR expression.
 _RECORD = _LazyPattern(globals(), "_RECORD", r"\s*rec\s*\[\s*([+-]?\s*[0-9]+)\s*\]\s*")
@@ -94,6 +95,8 @@ def _magic_instruction_text(gate_id, qudit, target, params):
         return f"{gate_id} {params['name']} " + " ".join(str(q) for q in params["qudits"])
     if gate_id == 35 and type(params) is dict and "rec" in params:
         return f"{gate_id} {params['index']} rec[{params['rec']}]"
+    if gate_id == 40 and type(params) is dict and "pauli" in params:
+        return f"{gate_id} {params['index']} {params['pauli']} {params['expr']}".rstrip()
     if gate_id in IDENTITY_ERROR_IDS and type(params) is dict and "qudits" in params:
         return f"{gate_id} " + " ".join(str(q) for q in params["qudits"])
     return None
@@ -429,6 +432,21 @@ def _own_index(index, num_qudits: int):
     if not -num_qudits <= index < 0:
         raise IndexError(f"a gate acts on qudit {index}, but the circuit has {num_qudits} qudits")
     return index + num_qudits
+
+
+def _later_records(op, records: int):
+    """The instruction with every absolute record index moved up by `records`."""
+    params = op.params
+    if type(params) is not dict:
+        return op
+    moved = dict(params)
+    if type(params.get("rec")) is int and params["rec"] >= 0:
+        moved["rec"] = params["rec"] + records
+    if type(params.get("expr")) is str:
+        moved["expr"] = re.sub(r"rec\s*\[\s*\+?\s*([0-9]+)\s*\]", lambda m: f"rec[{int(m[1]) + records}]", params["expr"])
+    if moved == params:
+        return op
+    return CircuitInstruction(op.gate_data, op.gate_name, op.qudit_index, op.target_index, params=moved)
 
 
 def _own_operations(circuit) -> list:
@@ -3225,19 +3243,25 @@ class Circuit:
     def _check_annotation(self, primary_name: str, has_control: bool, has_target: bool, kwargs: dict) -> None:
         """
         The checks of OUTPUT_QUBITS (params "name", a word, and "qudits", distinct qudits of the
-        circuit, stored as a tuple of ints in [0, num_qudits)) and DECISION (params "index", a
-        non-negative int, and "rec", a record index or the text rec[k], stored as an int).
+        circuit, stored as a tuple of ints in [0, num_qudits)), DECISION (params "index", a
+        non-negative int, and "rec", a record index or the text rec[k], stored as an int) and
+        PAULI_EXPECTATION (params "index", "pauli", a product such as "X0*Z1^2", and "expr", a record
+        expression such as "rec[-1] + 2*rec[-2]", "" when it is left out).
 
         Raises:
             ValueError: For qudits given as arguments, a missing or unknown parameter, or an
                 invalid value.
         """
         allowed = _GATE_PARAMS[primary_name]
+        if primary_name == "PAULI_EXPECTATION":
+            kwargs.setdefault("expr", "")
         if has_control or has_target or set(kwargs) != allowed:
             raise ValueError(f"{primary_name} is an annotation without qudit arguments; give its parameters "
                              f"{sorted(allowed)}, as in " + ("add_gate('OUTPUT_QUBITS', name='out', qudits=[0, 1])."
                                                             if primary_name == "OUTPUT_QUBITS" else
-                                                            "add_gate('DECISION', index=0, rec=-1)."))
+                                                            "add_gate('DECISION', index=0, rec=-1)."
+                                                            if primary_name == "DECISION" else
+                                                            "add_gate('PAULI_EXPECTATION', index=0, pauli='X0*Z1')."))
         if primary_name == "OUTPUT_QUBITS":
             name = kwargs["name"]
             if type(name) is not str or not name or any(c.isspace() for c in name):
@@ -3257,10 +3281,20 @@ class Circuit:
                 raise ValueError(f"OUTPUT_QUBITS names a qudit twice: {qudits}.")
             kwargs["qudits"] = qudits
             return
-        index, record = kwargs["index"], kwargs["rec"]
+        index = kwargs["index"]
         if _is_bool(index) or not hasattr(index, "__index__") or _index(index) < 0:
-            raise ValueError(f"DECISION index must be a non-negative integer, not {index!r}.")
+            raise ValueError(f"{primary_name} index must be a non-negative integer, not {index!r}.")
         kwargs["index"] = _index(index)
+        if primary_name == "PAULI_EXPECTATION":
+            from ._magic_expectations import parse_pauli
+
+            if not parse_pauli(kwargs["pauli"], self.dimension, self.num_qudits):
+                raise ValueError(f"PAULI_EXPECTATION pauli {kwargs['pauli']!r} is the identity.")
+            kwargs["pauli"] = "".join(kwargs["pauli"].split())
+            if type(kwargs["expr"]) is not str:
+                raise ValueError(f"PAULI_EXPECTATION expr must be a record expression such as 'rec[-1]', not {kwargs['expr']!r}.")
+            return
+        record = kwargs["rec"]
         if type(record) is str:
             parsed = _record_index(record)
             if parsed is None:
@@ -3665,6 +3699,34 @@ class Circuit:
         operations = other.operations
         more, others_width = [*operations], other.num_qudits
         return Circuit(max(width, others_width), self.dimension, calls + more)
+
+    def __radd__(self, text):
+        """
+        Stim circuit text + circuit, as in xtim: the instructions of the text, then those of this circuit.
+
+        `sdim.stim_io.from_stim` reads the text at this circuit's dimension. This circuit's records
+        come after those of the text, so an absolute record index rec[k] with k >= 0 in it moves up by
+        their number and keeps its meaning. The observables of the text come first.
+
+        Args:
+            text (str): The Stim text to put first.
+
+        Returns:
+            Circuit: A new circuit.
+        """
+        if not isinstance(text, str):
+            return NotImplemented
+        from .stim_io import from_stim
+
+        # The identity on the last qudit keeps the ancilla of the text off the qudits of this circuit.
+        first = from_stim(f"I {self.num_qudits - 1}\n{text}", self.dimension)
+        records = sum(op.name in ("M", "M_X") for op in first.operations)
+        rest = self
+        if records:
+            rest = Circuit(self.num_qudits, self.dimension)
+            for op in self.operations:
+                rest.operations.append(_later_records(op, records))
+        return first + rest
 
     def __iadd__(self, other):
         """

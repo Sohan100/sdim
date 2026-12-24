@@ -558,7 +558,7 @@ def query_phases(sweep, queries) -> np.ndarray:
 
     Query q is (gates, j): the axes of the gates (each a virtual record of the sweep, read with
     coefficient 1) and the detector or observable j (its records, with their coefficients), or
-    -1 for none. The query targets are swept backward together by `_qubit_kernel` (equation
+    -1 for none. A tuple j is the product of its targets, whose records are read mod 2. The query targets are swept backward together by `_qubit_kernel` (equation
     (19.9) of `MAGIC.md`). The cost is that of one sweep with these targets.
     """
     n_recs = int(sweep.rptr.shape[0] - 1 - sweep.num_axes)
@@ -576,7 +576,17 @@ def query_phases(sweep, queries) -> np.ndarray:
             rec.append(n_recs + g)
             tgt.append(q)
             coef.append(1)
-        if j >= 0:
+        if isinstance(j, tuple):
+            total: dict = {}
+            for t in j:
+                for r, c in reads.get(t, ()):
+                    total[r] = (total.get(r, 0) + c) % 2
+            for r, c in total.items():
+                if c:
+                    rec.append(r)
+                    tgt.append(q)
+                    coef.append(1)
+        elif j >= 0:
             for r, c in reads.get(j, ()):
                 rec.append(r)
                 tgt.append(q)

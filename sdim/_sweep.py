@@ -97,7 +97,7 @@ def record_map(circuit, resets: bool = False, *, of_feedback: bool = False) -> t
     for op in reversed(operations):
         g = op.gate_id
         check_qudits(op, n)
-        if g <= 4 or 17 <= g <= 21 or g in (34, 35, 36, 37, 38):
+        if g <= 4 or 17 <= g <= 21 or g in (34, 35, 36, 37, 38, 40):
             continue            # Paulis, noise and annotations
         a = op.qudit_index % n
         if g == 5 or g == 6:    # H turns X into Z and Z into X^-1, H_INV the other way
