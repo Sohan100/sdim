@@ -546,7 +546,9 @@ class CliffordString(_Core):
 
     def then(self, second: CliffordString) -> CliffordString:
         """On each qudit the operation of self and then the one of second."""
-        self._match(second)
+        # Without their values, which the product reads: those of a held string would be made here for nothing.
+        if self.dimension != second.dimension or len(self) != len(second):
+            self._match(second)         # which says what differs
         return second * self
 
     def _match(self, other):

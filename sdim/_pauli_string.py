@@ -503,7 +503,9 @@ class PauliString(_Core, PauliItems):
     @classmethod
     def stack(cls, strings, *, dimension: int | None = None, num_qudits: int | None = None) -> PauliString:
         """An array of single strings, the shorter ones with the identity at the end."""
-        strings = [s._read() for s in strings]
+        strings = list(strings)
+        read = {}                       # a string that is there again is not read again
+        strings = [read[id(s)] if id(s) in read else read.setdefault(id(s), s._read()) for s in strings]
         dimensions = {s.dimension for s in strings} | ({dimension} if dimension else set())
         if len(dimensions) != 1:
             raise ValueError(f"The strings need one dimension, not {sorted(dimensions)}.")
