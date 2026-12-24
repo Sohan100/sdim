@@ -34,8 +34,6 @@ from .tableau.tableau_prime import PendingIdentity
 _N2 = 18
 _MUL = 22
 _DETECTOR, _OBSERVABLE = 19, 20
-# Outputs of this size are written around the caches.
-_STREAM_BYTES = 1 << 22
 _ONE = 1 << RATE_BITS      # the rate 1
 _NO_CELLS, _NO_CHOICES = np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.int64)
 # From this many shots on, at q = 2 and above, the table of ForwardPlan.make_table pays for itself. Its size is at most
@@ -777,7 +775,7 @@ class ForwardShots:
         plan = self.plan
         self._check_end(first + count)
         det, obs = outs
-        stream = det.nbytes + obs.nbytes >= _STREAM_BYTES
+        stream = _backend.streams(det.strides[0], det.nbytes + obs.nbytes)
 
         def task(lo, hi):
             if plan.native is None:

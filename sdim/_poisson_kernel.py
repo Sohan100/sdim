@@ -355,16 +355,7 @@ _SERIAL_NS = 1_000_000
 _THREAD_NS = 300_000
 # The time to write a byte of a dense sample.
 _BYTE_NS = 0.05
-# The size of the detectors from which the rows of a sample go around the caches. Measured on one machine only, a
-# Xeon with 2 MB of L2 for each core and 260 MB of L3, with uint8 and int64 on 1 and 4 threads:
-# - Going around the caches starts to pay between 8 and 24 MiB, depending on the model. At 1 MiB it took 1 to 5 times as
-#   long as a plain write.
-# - 8 and 24 MiB, the best limits of two rounds, made single cells 15 and 68 percent slower than a limit of 1 MiB.
-# - 4 MiB took 47 percent less time than 1 MiB on six models that neither round had used, and at most 6 percent more.
-# - With ten observables for each detector it took 19 percent less. Counting the observables too took 29 percent more
-#   there, because such samples then went around the caches from a smaller size than before.
-_STREAM_BYTES = 4 << 20
-# The most that the pool of output buffers keeps (native/src/output_pool.hpp).
+# From this size on, the first array of a size has the ones of wide types written to its new pages, which are zero.
 _POOL_BYTES = 512 << 20
 # A call for so few shots and bytes of detectors goes straight to one native call, if it needs one tile or two cheap ones.
 _SMALL_SHOTS, _SMALL_BYTES = 1024, 1 << 16
@@ -526,16 +517,18 @@ class EventStream:
                     self._next = stop
                     return det, obs
         shape, obs_shape = (shots, nd), (shots, no)
-        # An array too large for the pool of buffers has new pages, which are zero before the first write to them. To
-        # write only the ones pays for the wide types at q = 2. Small arrays never come from the pool.
+        # Small arrays never come from the pool of buffers.
         if shots * bytes_ < _SMALL_BYTES:
             det, obs, write = np.empty(shape, dtype), np.empty(obs_shape, dtype), _WRITE_ALL
-        elif shots * bytes_ > _POOL_BYTES and q == 2 and dtype.itemsize >= 4:
-            det, obs, write = np.zeros(shape, dtype), np.zeros(obs_shape, dtype), _WRITE_ONES
         else:
-            det, warm = _backend.output_empty_warm(shape, dtype)
-            obs = _backend.output_empty(obs_shape, dtype)
-            write = _WRITE_STREAM if warm and shots * bytes_ >= _STREAM_BYTES else _WRITE_ALL
+            det, warm, zeros = _backend.output_empty_pages(shape, dtype)
+            if not warm and shots * bytes_ > _POOL_BYTES and q == 2 and dtype.itemsize >= 4:
+                # New pages are zero before the first write to them, and to write only the ones pays for the wide types.
+                det = det if zeros else np.zeros(shape, dtype)
+                obs, write = np.zeros(obs_shape, dtype), _WRITE_ONES
+            else:
+                obs = _backend.output_empty(obs_shape, dtype)
+                write = _WRITE_STREAM if warm and _backend.streams(bytes_, shots * bytes_) else _WRITE_ALL
         with self._lock:
             first, stop = self._next, self._next + shots
             self._check(-(-stop // size))

@@ -684,10 +684,11 @@ def test_samples_mix_with_packed_rows_and_other_dimensions():
             assert np.array_equal(np.hstack(stream.sample(4400, np.uint16)), whole[1600:])
 
 
+@pytest.mark.parametrize("columns", [6, 9, 81, 700])
 @pytest.mark.parametrize("q", [2, 3, 257, 65537])
-def test_rows_go_around_the_caches_unchanged(q, monkeypatch):
-    monkeypatch.setattr("sdim._poisson_kernel._STREAM_BYTES", 0)
-    dem = _random_model(q, 700, 900, 4)
+def test_rows_go_around_the_caches_unchanged(q, columns, monkeypatch):
+    monkeypatch.setattr("sdim._backend.streams", lambda row_bytes, size: True)
+    dem = _random_model(q, columns, 900, 4)
     with _without_native():
         expected = EventStream(dem, 2).rows(1 << 14)
     for stream in _streams(dem, 2)[1:]:
@@ -698,25 +699,34 @@ def test_rows_go_around_the_caches_unchanged(q, monkeypatch):
                 assert np.array_equal(np.hstack(got), expected.astype(dtype))
                 del got
             with monkeypatch.context() as patch:
+                # The ones alone, to the new pages of a size that the pool does not have, and to those of NumPy.
                 patch.setattr("sdim._poisson_kernel._POOL_BYTES", 0)
-                stream._next = 0
-                assert np.array_equal(np.hstack(stream.sample((1 << 14) - 5, dtype)), expected[:-5].astype(dtype))
+                for shots in ((1 << 14) - 5, (1 << 13) - 5, (1 << 13) - 5):
+                    stream._next = 0
+                    assert np.array_equal(np.hstack(stream.sample(shots, dtype)), expected[:shots].astype(dtype))
+                    patch.setattr("sdim._backend._pool_module", lambda: None)
 
 
 def test_the_size_of_the_detectors_decides_how_a_sample_is_written(monkeypatch):
     if _native() is None:
         return
-    monkeypatch.setattr("sdim._backend.output_empty_warm", lambda shape, dtype: (np.empty(shape, dtype), True))
-    stream, ways = EventStream(DetectorErrorModel(2, 256, 1000, [ErrorMechanism(0.1, [{0: 1, 300: 1}])]), 1), []
+    warm = True
+    monkeypatch.setattr("sdim._backend.output_empty_pages", lambda shape, dtype: (np.empty(shape, dtype), warm, False))
+    ways = []
 
     class Rows:
         def sample(self, *args):
             ways.append(args[8])
 
-    stream._rows = Rows()
-    for shots, dtype in ((16_383, np.uint8), (16_384, np.uint8), (2_047, np.int64), (2_048, np.int64)):
-        stream.sample(shots, dtype, threads=1)
-        assert len(ways) == 1 and ways.pop() == (_WRITE_ALL if shots % 2 else _WRITE_STREAM)
+    # Rows of up to 4,096 bytes from 48 MiB on, and longer ones from 4 MiB on.
+    for columns, dtype, limit in ((4_096, np.uint8, 12_288), (512, np.int64, 12_288), (256, np.uint8, 196_608),
+                                  (8_192, np.uint8, 512), (1_024, np.int64, 512)):
+        stream = EventStream(DetectorErrorModel(2, columns, 1000, [ErrorMechanism(0.1, [{0: 1, columns + 9: 1}])]), 1)
+        stream._rows = Rows()
+        for warm in (True, False):
+            for shots in (limit - 1, limit):
+                stream.sample(shots, dtype, threads=1)
+                assert len(ways) == 1 and ways.pop() == (_WRITE_STREAM if warm and shots == limit else _WRITE_ALL)
 
 
 def test_the_native_writer_checks_its_arrays():

@@ -313,6 +313,25 @@ def _pool_module():
     return _native()
 
 
+# The size of the detectors from which the rows of a sample go around the caches. Measured on one machine only, a
+# Xeon with 2 MB of L2 for each core and 260 MB of L3, with uint8 and int64 on 1 and 4 threads:
+# - Going around the caches starts to pay between 8 and 24 MiB, depending on the model. At 1 MiB it took 1 to 5 times as
+#   long as a plain write.
+# - 8 and 24 MiB, the best limits of two rounds, made single cells 15 and 68 percent slower than a limit of 1 MiB.
+# - 4 MiB took 47 percent less time than 1 MiB on six models that neither round had used, and at most 6 percent more.
+# - With ten observables for each detector it took 19 percent less. Counting the observables too took 29 percent more
+#   there, because such samples then went around the caches from a smaller size than before.
+_STREAM_BYTES = 4 << 20
+# The same for rows of up to _SHARED_ROW bytes (kSharedRow in native/src/poisson_rows.hpp), which take a copy more. On a
+# Xeon with 2 MB of L2 for each core it paid between 32 and 96 MiB, and below that it took up to 1.6 times as long.
+_SHARED_ROW, _SHARED_STREAM_BYTES = 4096, 48 << 20
+
+
+def streams(row_bytes: int, size: int) -> bool:
+    """Whether a sample of `size` bytes in rows of `row_bytes`, on pages touched before, goes around the caches."""
+    return size >= (_SHARED_STREAM_BYTES if row_bytes <= _SHARED_ROW else _STREAM_BYTES)
+
+
 def output_empty(shape, dtype) -> np.ndarray:
     """
     np.empty(shape, dtype) for an array a sampler returns: its values are unspecified, so the
@@ -357,6 +376,17 @@ def output_empty_warm(shape, dtype) -> tuple[np.ndarray, bool]:
     if module is None:
         return np.empty(shape, dtype), False
     return module.output_array_warm(shape, dtype, False)
+
+
+def output_empty_pages(shape, dtype) -> tuple[np.ndarray, bool, bool]:
+    """
+    `output_empty_warm(shape, dtype)` and whether every value is known to be zero, as in pages that the system has
+    just given. A kernel can then write the other values only.
+    """
+    module = _pool_module()
+    if module is None:
+        return np.empty(shape, dtype), False, False
+    return module.output_array_pages(shape, dtype)
 
 
 def make_instructions(cls, gate_data, gate_name, controls, targets, gate_id, name, params):

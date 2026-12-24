@@ -294,6 +294,28 @@ void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin
                    Write how, Isa isa);
 void write_fence();
 
+// Rows of up to kSharedRow bytes go around the caches many at a time, through a block of kBlock bytes that stays in L1. A
+// line that two rows share would be read from memory if each wrote its part. Longer rows go one by one.
+constexpr int64_t kSharedRow = 4096, kBlock = 16384;
+
+// Copies n bytes around the caches, and the parts of a vector at the two ends through them. `from` and `to` have the same
+// place in a line of 64 bytes, and isa is avx2 or avx512.
+void stream_bytes(const uint8_t* from, uint8_t* to, int64_t n, Isa isa);
+
+// Writes n rows of row_bytes bytes to `out` that way. write(i, count, to) writes rows i .. i + count - 1 to `to`.
+template <class F>
+void stream_rows(int64_t n, int64_t row_bytes, uint8_t* out, Isa isa, const F& write) {
+    alignas(64) uint8_t block[kBlock + 64];
+    const int64_t most = kBlock / row_bytes;
+    for (int64_t i = 0; i < n; i += most) {
+        const int64_t now = i + most < n ? most : n - i;
+        uint8_t* const to = out + i * row_bytes;
+        uint8_t* const from = block + (reinterpret_cast<uintptr_t>(to) & 63);
+        write(i, now, from);
+        stream_bytes(from, to, now * row_bytes, isa);
+    }
+}
+
 // Columns begin .. begin + width - 1 of n rows of `stride` bytes with residues of `from` bytes, as values of `item` >= `from`
 // bytes (poisson_out_q.cpp). `ones` writes every value too.
 void write_residues(const uint8_t* rows, int from, int64_t stride, int64_t n, int64_t begin, int64_t width, int item,

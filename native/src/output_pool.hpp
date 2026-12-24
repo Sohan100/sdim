@@ -5,7 +5,9 @@
 //
 // A buffer goes back to the pool when the capsule that owns it dies, which is after the last array
 // and view on it are gone.  The pool keeps at most one buffer per size class and at most kCapBytes
-// in all (the oldest released buffers go first), and never one larger than the cap.
+// in all (the oldest released buffers go first).  On Linux it also keeps the last released buffer
+// above kCapBytes and up to kSpareBytes, and tells the system that it may take its pages whenever
+// memory is short (MADV_FREE).
 //
 // SDIM_OUTPUT_POOL, read when the pool is first used, can switch it: 0, false, no or off make every
 // array with numpy.empty or numpy.zeros, as before the pool, and fresh maps every buffer of
@@ -24,6 +26,8 @@ namespace output_pool {
 constexpr size_t kMinBytes = size_t{1} << 16;
 // The most bytes the pool keeps, by default.
 constexpr size_t kCapBytes = size_t{512} << 20;
+// The largest buffer that it keeps with its pages on offer to the system.
+constexpr size_t kSpareBytes = size_t{2} << 30;
 // The largest zero-filled array the pool serves.  A larger one comes from numpy.zeros: its fresh
 // pages are zeroed as they are first touched, just before the sampler writes them, while a reused
 // buffer larger than the caches would be cleared in a pass of its own and then read back from
@@ -33,9 +37,10 @@ constexpr size_t kZeroedMaxBytes = size_t{32} << 20;
 // A new C-contiguous, aligned and writeable NumPy array of `dtype` (a NumPy dtype) and shape
 // dims[0 .. nd), zero-filled when `zeroed`, else of unspecified values: on a buffer of the pool
 // when it holds kMinBytes or more of numbers or bools, else made by NumPy.  When `warm` is not null
-// it is set to whether every page of the buffer was touched before (a buffer from the pool).  A
-// new reference, or null with a Python error set.
-PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed, bool* warm);
+// it is set to whether every page of the buffer was touched before (a buffer from the pool), and
+// `zeros` to whether it is known that every byte is zero.  A new reference, or null with a Python
+// error set.
+PyObject* new_array(PyObject* dtype, int nd, const Py_ssize_t* dims, bool zeroed, bool* warm, bool* zeros = nullptr);
 
 }  // namespace output_pool
 

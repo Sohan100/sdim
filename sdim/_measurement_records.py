@@ -302,7 +302,7 @@ class RecordShots:
         """Writes the rows of the shots (first, count)."""
         first, count = records
         plan = self.plan
-        stream = out.nbytes >= frame._STREAM_BYTES
+        stream = _backend.streams(out.strides[0], out.nbytes)
         size = plan.piece
         if count > size:
             from ._lazy_jit import thread_count
