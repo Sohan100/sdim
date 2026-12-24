@@ -194,6 +194,7 @@ def _checked_heads(heads) -> list:
         gate_data, gate_id, name, gate_name, keys, fixed = head
         if (not isinstance(gate_data, GateData) or type(gate_id) is not int or not 0 <= gate_id < 2 ** 31
                 or type(name) is not str or type(gate_name) is not str or type(keys) is not tuple
+                or gate_data.gateMap.get(name) is None or gate_data.gateMap[name].gate_id != gate_id
                 or not all([type(key) is str for key in keys]) or len({*keys}) != len(keys) or type(fixed) is not tuple
                 or fixed and len(fixed) != len(keys)):
             _refuse("a gate of another kind")
@@ -231,6 +232,12 @@ def _check_rows(rows, num_qudits, num_targets, num_heads, num_params, num_blocks
         _refuse("a row whose terms are of another kind")
 
 
+def _pairs(heads, others, count) -> list:
+    """The different pairs of a head and a number below `count`."""
+    from ._tls import np
+    return [divmod(pair, count) for pair in np.unique(heads.astype(np.int64) * count + others).tolist()]
+
+
 def _check_params(rows, heads, params):
     """The rows of a gate have its id, and values for its parameter names."""
     from ._tls import np
@@ -245,8 +252,7 @@ def _check_params(rows, heads, params):
     if (names[head[param == _NO_PARAMS]] != 0).any():
         _refuse("a gate without its parameters")
     given = param >= 0
-    pairs = np.unique(np.stack([head[given].astype(np.int64), param[given]], axis=1), axis=0)
-    for number, slot in pairs.tolist():
+    for number, slot in _pairs(head[given], param[given], len(params)):
         value = params[slot]
         if type(value) is dict:
             if not all([type(key) is str for key in value]):
@@ -270,8 +276,7 @@ def _check_terms(rows, heads, terms, ends, dimension):
         _refuse("terms out of order")
     used = rows["gate"] >= 0
     used &= rows["param"] <= -2
-    for number, block in np.unique(np.stack([rows["head"][used].astype(np.int64), -2 - rows["param"][used]], axis=1),
-                                   axis=0).tolist():
+    for number, block in _pairs(rows["head"][used], -2 - rows["param"][used], len(ends)):
         keys, fixed = heads[number][4:]
         if len(fixed) != len(keys) or None not in fixed:
             _refuse("terms of a gate that takes none")

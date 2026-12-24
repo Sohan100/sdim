@@ -116,7 +116,7 @@ from pathlib import Path
 from . import _ancilla, _tags, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
 from ._observables import has_parts, lowered
-from .circuit import Circuit, _identity_error
+from .circuit import Circuit, _identity_error, _instructions_of
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
 
@@ -1381,7 +1381,7 @@ def _to_stim_native(circuit: Circuit, info: StimInfo | None, ancilla: int | None
             store = None
     tables = []
     try:
-        written = native.stim_text(circuit.operations if store is None else store, int(circuit.num_qudits),
+        written = native.stim_text(_instructions_of(circuit) if store is None else store, int(circuit.num_qudits),
                                    _native_gates(), det_coords, tables, -1 if ancilla is None else ancilla, head,
                                    blocks)
     except (TypeError, OverflowError):
@@ -1479,7 +1479,7 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None, tags: list | None =
     line_tags = [None] * len(lines)
     observable_tags = {}
     tag = None
-    for instr in circuit.operations:
+    for instr in _instructions_of(circuit):
         name = instr.name
         if tags is not None:
             line_tags += [tag] * (len(lines) - len(line_tags))
@@ -1611,7 +1611,7 @@ def _without_magic(circuit: Circuit) -> Circuit:
     # Gates that only sdim.magic runs add no records, so leaving them out keeps every record index.
     magic_only = getattr(gatedata, "_MAGIC_ONLY_GATE_IDS", gatedata.NON_CLIFFORD_GATE_IDS)
     out = copy.copy(circuit)
-    out.operations = [op for op in circuit.operations if op.gate_id not in magic_only]
+    out.operations = [op for op in _instructions_of(circuit) if op.gate_id not in magic_only]
     return out
 
 

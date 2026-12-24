@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .circuit import Circuit
+from .circuit import Circuit, _instructions_of, _open_store
 from .gatedata import FEEDBACK_GATE_OF_PAULI, FEEDBACK_PAULIS, SWEEP_ID, _non_clifford_gate_error
 
 # The largest number of sweep values that indices may ask for, that of Stim's text.
@@ -29,7 +29,10 @@ MAX_SWEEP = 1 << 24
 
 def num_sweep_values(circuit) -> int:
     """One more than the largest index of a SWEEP gate, 0 without one."""
-    return max((op.params["index"] for op in circuit.operations if op.gate_id == SWEEP_ID), default=-1) + 1
+    store = _open_store(circuit)
+    if store is not None and not store.runs_gate((SWEEP_ID,)):
+        return 0
+    return max((op.params["index"] for op in _instructions_of(circuit) if op.gate_id == SWEEP_ID), default=-1) + 1
 
 
 def without_sweep(circuit) -> Circuit:

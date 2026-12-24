@@ -17,6 +17,7 @@ import os
 import re
 import struct as _struct
 import sys
+import copy
 import operator
 
 # Keyword parameters accepted by gates that take any.  Catches typos such as probability=0.1,
@@ -1985,14 +1986,19 @@ class _OperationStore:
         """
         if self.made is None:
             return self._change(self._materialize_now, fields)
+        return self._made_for(fields)
+
+    def _made_for(self, fields) -> list:
+        """The list that has been made, which goes to a second circuit with this store too (see Circuit.__copy__)."""
         with self.lock:
+            if fields.get("operations") is self: fields["operations"] = self.made      # noqa: E701
             return fields.get("operations")
 
     def _materialize_now(self, seen, fields):
         # Not `closed`: a fork may have copied this store closed by a thread it left behind,
         # before that thread made the list (see _after_fork_in_child).
         if self.made is not None:
-            return fields.get("operations")
+            return self._made_for(fields)
         # Closed before the calls are counted: an append after that adds itself with late.
         self.closed = True
         try:
@@ -2017,7 +2023,7 @@ class _OperationStore:
             raise
         if self.made is None and self.layout == layout and whole and not self.rows[rows:] and not self.pending[waiting:]: self.version += 1; fields["operations"] = made; self.made, self.taken = made, count      # noqa: E701, E702
         elif self.made is None: return _AGAIN      # noqa: E701, E702
-        return fields.get("operations")
+        return self._made_for(fields)
 
     def instructions(self) -> list:
         """The CircuitInstructions, made as add_gate would have made them, sharing what it shares."""
@@ -2404,6 +2410,20 @@ def _open_store(circuit):
     return None
 
 
+def _is_large(store) -> bool:
+    """Whether a store, or None, holds loops or so many operations that its arrays are read faster than a list is made."""
+    return store is not None and (store.folded or store.short is not None
+                                  or len(store.rows) + len(store.qudits) + 32 * len(store.pending) >= 1 << 16)
+
+
+def _instructions_of(circuit) -> list:
+    """The instructions of a circuit, to read only: those of a large one are made anew, and its loops stay."""
+    store = _open_store(circuit)
+    if _is_large(store) and not store.open_loops:
+        return store.folded_store()._clone().instructions()
+    return circuit.operations
+
+
 def _is_small(circuit) -> bool:
     """Whether a Circuit has at most _SMALL_CALLS operations, and no list or loops yet."""
     store = circuit.__dict__.get("operations")
@@ -2530,7 +2550,26 @@ class Circuit:
         self.__post_init__()
 
     __repr__ = _dataclass_repr("Circuit", ("num_qudits", "dimension", "operations", "gate_data"))
-    __eq__ = _dataclass_eq("Circuit", ("num_qudits", "dimension", "operations", "gate_data"))
+    _eq_of_lists = _dataclass_eq("Circuit", ("num_qudits", "dimension", "operations", "gate_data"))
+
+    def __eq__(self, other):
+        if self is not other and other.__class__ is self.__class__ and type(self).operations is Circuit.operations:
+            # Large circuits and those with loops are compared without their instructions, and keep their loops.
+            large = [_is_large(_open_store(circuit)) for circuit in (self, other)]
+            if any(large):
+                if self.num_qudits != other.num_qudits or self.dimension != other.dimension:
+                    return False
+                same, one, two = None, _open_store(self), _open_store(other)
+                if one is not None and two is not None:
+                    from ._circuit_equal import equal_calls
+
+                    same = one is two or equal_calls(one.folded_store(), two.folded_store())
+                if same is None:
+                    same = _instructions_of(self) == _instructions_of(other)
+                return same and self.gate_data == other.gate_data
+        return self._eq_of_lists(other)
+
+    __hash__ = None
 
     def __post_init__(self):
         """
@@ -2571,8 +2610,7 @@ class Circuit:
         cls, store = type(self), _open_store(self)
         if (store is not None and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
                 and cls.__reduce__ is object.__reduce__ and cls.operations is Circuit.operations
-                and (store.folded or store.short is not None
-                     or (len(store.qudits) >> 3) + sum([len(block[0]) for block in store.pending]) >= 65536)):
+                and _is_large(store)):
             from . import _circuit_pickle
 
             fields = {**self.__dict__}
@@ -2589,15 +2627,19 @@ class Circuit:
         return super().__reduce_ex__(protocol)
 
     def __copy__(self):
-        # As copy.copy makes it from the list: both circuits have the same list of instructions.
-        cls = type(self)
-        reduced = (super() if cls.__reduce_ex__ is Circuit.__reduce_ex__ else self).__reduce_ex__(4)
-        if type(reduced) is str:
-            return self
-        made = reduced[0](*reduced[1])
-        if len(reduced) > 2 and reduced[2] is not None:
-            made.__setstate__(reduced[2])
-        return made
+        """
+        For copy.copy: a circuit with the same attributes, so both have one list of instructions, and what is appended
+        to one is in the other.  While the list has not been made both have the store, and its loops stay.
+        """
+        cls, fields = type(self), {**self.__dict__}
+        store = fields.get("operations")
+        if (type(store) is _OperationStore and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
+                and cls.__reduce_ex__ is Circuit.__reduce_ex__ and cls.__reduce__ is object.__reduce__):
+            made = cls.__new__(cls)
+            made.__dict__.update(fields)
+            made._run_lock = store.lock
+            return made
+        return copy._reconstruct(self, None, *self.__reduce_ex__(4))
 
     def __setstate__(self, state):
         operations = state.get("operations")

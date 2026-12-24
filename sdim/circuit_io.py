@@ -1,6 +1,6 @@
 from . import _backend, gatedata
 from . import circuit as circuit_module
-from .circuit import Circuit, _block_instructions, _open_store
+from .circuit import Circuit, _block_instructions, _instructions_of, _open_store
 from ._gc import _gc_paused
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import format_pauli_key as _format_pauli_key
@@ -792,7 +792,7 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     # All of it is made before the file is opened, so an error leaves an older file as it is.
     written = _write_native(circuit, pauli_texts)
     if written is None:
-        chp_content += "".join([_gate_line(gate, pauli_texts) + "\n" for gate in circuit.operations])
+        chp_content += "".join([_gate_line(gate, pauli_texts) + "\n" for gate in _instructions_of(circuit)])
 
     if directory is None:
         # Not next to the package, which for an installed sdim is inside site-packages.
