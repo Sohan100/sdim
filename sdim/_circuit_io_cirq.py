@@ -145,3 +145,12 @@ class GeneralizedMagicGate(cirq.Gate):
 
     def _circuit_diagram_info_(self, args):
         return tuple(f"{self.name}_{self.d}" for _ in range(self.num_qudits))
+
+
+# The classes name sdim.circuit_io as their module, and from Python 3.13 on inspect reads a class's
+# source at its __firstlineno__ in that module's file, where these line numbers hold other code.
+# Without the number it finds no source, as on older Pythons.
+for _gate in (GeneralizedSwapGate, GeneralizedTGate, GeneralizedTGateInverse, GeneralizedMagicGate):
+    if "__firstlineno__" in vars(_gate):
+        del _gate.__firstlineno__
+del _gate

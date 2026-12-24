@@ -17,6 +17,7 @@ import sdim.fault_count as fc
 
 from .test_dem_fired import RECORDED, SPLITS as FINGERPRINT_SPLITS, digest, lists_of, model_of
 from tests._streams import dem_chain_only, dem_default_only
+from tests._jit_mode import sized
 
 DIMENSIONS = [2, 3, 6, 65537, 1000003, 2147483629]
 SPLITS = (1, 7, 255, 256, 257, 513)
@@ -340,8 +341,9 @@ def test_many_detectors_take_the_radix_and_bitmap_sorts_through_the_sampler(p):
     mechs = [ErrorMechanism(p, [{int(t): int(rng.integers(1, 3)) for t in rng.choice(nd + 1, 3, replace=False)}])
              for _ in range(nd // 3)]
     dem = DetectorErrorModel(3, nd, 1, mechs)
-    rows, obs = dem.compile_sampler(seed=8, dtype="auto").sample(300)
-    sparse, sparse_obs = dem.compile_sampler(seed=8, dtype="auto").sample_sparse(300)
+    shots = sized(300, 30)
+    rows, obs = dem.compile_sampler(seed=8, dtype="auto").sample(shots)
+    sparse, sparse_obs = dem.compile_sampler(seed=8, dtype="auto").sample_sparse(shots)
     check_sparse(sparse, rows, 3, rows.dtype)
     assert np.array_equal(sparse_obs, obs)
     touched = np.diff(sparse.offsets).mean()

@@ -452,6 +452,8 @@ _CHAIN_STREAM = _os.environ.get("SDIM_DEM_CHAIN", "") == "1"
 # Whether the DEM samplers draw noise events (`sdim._dem_event_sampler`), another random stream for the same
 # law. Off unless SDIM_DEM_EVENTS is 1 when this module loads. The chain walk goes first.
 _EVENT_STREAM = _os.environ.get("SDIM_DEM_EVENTS", "") == "1"
+# `sdim._dem_event_sampler.start`, set on the first use, since that module imports this one.
+_EVENT_START = None
 
 
 def _sample_threads(blocks: int, shots: int, cost: float) -> int:
@@ -3293,6 +3295,7 @@ class CompiledDemSampler:
 
     def __init__(self, dem: DetectorErrorModel, seed: int | Sequence[int] | np.random.SeedSequence | None = None,
                  dtype=np.int64, *, fast: bool = False):
+        seed = _own_seed(seed)
         if (_CHAIN_STREAM and type(self) is CompiledDemSampler
                 and not _has_mixed_table(_held_mechanisms(dem))):
             from ._dem_chain_sampler import ChainDemSampler
@@ -3300,8 +3303,11 @@ class CompiledDemSampler:
             self.__init__(dem, seed, dtype, fast=fast)
             return
         if _EVENT_STREAM and not _CHAIN_STREAM and type(self) is CompiledDemSampler:
-            from ._dem_event_sampler import start
-            if start(self, dem, seed, dtype, fast):
+            global _EVENT_START
+            if _EVENT_START is None:
+                from ._dem_event_sampler import start as _EVENT_START
+            if _EVENT_START(self, dem, seed, dtype, fast):
+                self._model_ref = weakref.ref(dem)
                 return
         self._dtype = _sample_dtype(dtype, dem.dimension)
         # The packed targets are fixed, so the widths of the arrays the kernel writes into must be too.
@@ -3363,6 +3369,9 @@ class CompiledDemSampler:
         self._lock = threading.Lock()
         # Guards the making of `_fault_count` and `_scratch`, which may happen with `_lock` held.
         self._made_lock = threading.Lock()
+        # For `sample_write`, which reads the generators of mechanisms that never fire. Weak, so that the sampler
+        # keeps nothing of the model alive. Set last, as `_native_compiled_sampler` does.
+        self._model_ref = weakref.ref(dem)
 
     @property
     def _fault_count(self):
@@ -3719,6 +3728,47 @@ class CompiledDemSampler:
         detectors.fill(0)
         observables.fill(0)
         self._sample_rows(detectors, observables, None)
+
+    def sample_write(self, shots: int, *, det_out_file=None, det_out_format: str = "01", obs_out_file=None,
+                     obs_out_format: str = "01", err_out_file=None, err_out_format: str = "01",
+                     replay_err_in_file=None, replay_err_in_format: str = "01") -> None:
+        """
+        Samples shots into files, as Stim's `sample_write`, or computes them from the errors of a file.
+
+        The files are those of sdim._shots: Stim's formats 01, b8, r8, hits, dets and ptb64 at q = 2,
+        with a header and an end line at q > 2. They are written in blocks, so they can be larger than
+        memory. Without a replay the rows are the next `shots` rows of the sampler's stream, those of
+        `sample`, however the file formats and options are chosen.
+
+        An error record has one column per generator of each mechanism of the model, in the order of
+        `dem.mechanisms`, holding the coefficient that the shot applied (0 for a mechanism that did not
+        fire). This holds for a mechanism that flips nothing too: its columns are drawn from a separate
+        stream, which needs the model to be alive. dets writes these columns as M0, M1, ...
+
+        Args:
+            shots (int): Number of shots. A multiple of 64 for ptb64.
+            det_out_file, det_out_format: Where to write the detectors, if anywhere.
+            obs_out_file, obs_out_format: Where to write the observables, if anywhere.
+            err_out_file, err_out_format: Where to write the errors, if anywhere.
+            replay_err_in_file, replay_err_in_format: Take the errors from this file instead of sampling.
+                The detectors and observables are computed from the sampler's generators, and the stream
+                does not move. The file may hold more shots than asked for. A mechanism with probability
+                0 has no generators in the sampler, so a replay that sets one needs the model to be alive.
+
+        Each file may also be a binary file object.
+
+        Raises:
+            ValueError: For an unknown format, two outputs in one file, or a sampler with fast=True
+                asked for errors.
+            ShotFileError: If the replayed file is broken or has fewer shots. The outputs are then left
+                as they were, unless they are pipes or file objects.
+        """
+        from ._dem_files import sample_write
+
+        sample_write(self, shots, det_out_file=det_out_file, det_out_format=det_out_format,
+                     obs_out_file=obs_out_file, obs_out_format=obs_out_format, err_out_file=err_out_file,
+                     err_out_format=err_out_format, replay_err_in_file=replay_err_in_file,
+                     replay_err_in_format=replay_err_in_format)
 
     def _sample_rows(self, det, obs, packed) -> None:
         """Fill zeroed output rows, keeping only the unused part of the last block."""
@@ -4696,9 +4746,12 @@ def _native_compiled_sampler(dem: DetectorErrorModel, seed: int, dtype):
             _NATIVE_CHAIN_CONTEXT = ctx
         else:
             _NATIVE_SAMPLER_CONTEXT = ctx
-    return native.dem_sampler_new(ctx, mechs, d, num_detectors, num_observables,
-                                  num_detectors + num_observables <= _INT32_MAX, _MONTGOMERY.get(d) or _montgomery(d),
-                                  seed, dt, chain)
+    sampler = native.dem_sampler_new(ctx, mechs, d, num_detectors, num_observables,
+                                     num_detectors + num_observables <= _INT32_MAX,
+                                     _MONTGOMERY.get(d) or _montgomery(d), seed, dt, chain)
+    if sampler is not None:
+        sampler._model_ref = weakref.ref(dem)
+    return sampler
 
 
 _native_walk_module = None
@@ -8567,6 +8620,21 @@ _SKIP_FREE_BITS = 11
 _MIX_MULT_1 = np.uint64(0xBF58476D1CE4E5B9)
 _MIX_MULT_2 = np.uint64(0x94D049BB133111EB)
 _MIX_SHIFTS = (np.uint64(30), np.uint64(27), np.uint64(31))
+
+
+def _own_seed(seed):
+    """
+    `seed`, or a SeedSequence with copies of what the caller could change later. A SeedSequence keeps the
+    object it was made from as its `entropy`, and the fault-count draws read that on their first call. The
+    copy keeps the pool too. A seed that numpy refuses comes back as it is, for its error in the usual place.
+    """
+    if seed is None or type(seed) is int:
+        return seed
+    try:
+        seq = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+    except (TypeError, ValueError):
+        return seed
+    return seq if seq.entropy is None or type(seq.entropy) is int else copy.deepcopy(seq)
 
 
 def _stream_key(seed) -> tuple:

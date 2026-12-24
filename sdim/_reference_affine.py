@@ -54,6 +54,7 @@ import numpy as np
 
 from . import _backend
 from ._lazy_jit import _kernel, jit_enabled
+from ._primes import isprime
 
 # The frame shots' seed (any seed gives the same model) and the shots beyond the number of draws,
 # which make a shift space short of every column unlikely (about q**-slack) and check the model.
@@ -66,7 +67,7 @@ _MAX_TRIES = 3
 _MAX_STEPS = 4 * 10 ** 8
 _MAX_ENTRIES = 6 * 10 ** 7
 # The noiseless shots at q > 2 run in parts of at most this many record entries (int32), but at least 64 shots.
-_PART_ENTRIES = 1 << 24
+_PART_ENTRIES = 1 << 21
 # The shots that count the groups of equal records (see record_groups).
 _PROBE_SHOTS = 16
 
@@ -364,9 +365,12 @@ class AffineReference:
     def outcomes(self, draws) -> np.ndarray:
         """The reference outcomes mod q (int64) of the draws, one per random measurement in order."""
         r = np.asarray(draws, dtype=np.int64)
-        native = _backend._native() if self.q == 2 else None
-        if native is not None:
+        native = _backend._native()
+        if native is not None and self.q == 2:
             return native.reference_model_outcomes(self.columns, self.base, np.ascontiguousarray(r))
+        if native is not None and self.q < 1 << 31:
+            return native.reference_model_outcomes_mod(self.columns, self.index, self.base, np.ascontiguousarray(r), self.q,
+                                                       _backend.native_isa())
         out = np.empty(self.num_records, dtype=np.int64)
         if self.q == 2:
             _apply_rows(self.columns, self.base, r, np.zeros(self.columns.shape[1], dtype=np.uint64), out)
@@ -376,8 +380,11 @@ class AffineReference:
         return out
 
 
-def _noiseless_shifts(plan, noise, shots: int, seed: int) -> np.ndarray:
-    """The records (num_records, shots) of `shots` frame shots of the plan with every noise gate off."""
+def _noiseless_shifts(plan, noise, shots: int, seed: int, records=None) -> np.ndarray:
+    """
+    The records (num_records, shots) of `shots` frame shots of the plan with every noise gate off, in the
+    int32 array `records` if it has that shape.
+    """
     from .program import _frame_block_size, _run_frame_ops, _seed_sampled_noise
     kinds, modes, log_q, cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents = (
         noise[:10])
@@ -389,7 +396,8 @@ def _noiseless_shifts(plan, noise, shots: int, seed: int) -> np.ndarray:
     z = np.zeros((plan.n_qudits, width), dtype=np.int64)
     rng = np.zeros(4, dtype=np.uint64)
     _seed_sampled_noise(rng, np.uint64(seed), modes, log_q, shots, next_hit)
-    records = np.empty((plan.num_records, shots), dtype=np.int32)
+    if records is None or records.shape != (plan.num_records, shots):
+        records = np.empty((plan.num_records, shots), dtype=np.int32)
     _run_frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
                x, z, plan.z_live0, block, records, 0, shots, shots,
                np.zeros((0, 0, 4), dtype=np.int64), kinds, modes, log_q, next_hit,
@@ -452,24 +460,33 @@ def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> Affine
     if _too_large(n, k, k):
         return None
     r0 = ref0[rows]
-    first, index = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
+    native = _backend._native() if q < 1 << 31 and isprime(q) else None
     for attempt in range(_MAX_TRIES):
         made = _grouped_shifts(plan, noise, m, _SEED + attempt)
         if made is None:
             return None
         shots, index = made
-        if not _eliminate_mod(shots, index[rows], np.int64(q)):
+        if native is not None:
+            columns = native.reference_model_mod(shots, index[rows], q, _backend.native_isa())
+            if columns is None:
+                continue
+        elif _eliminate_mod(shots, index[rows], np.int64(q)):
+            columns = shots[:k].copy()
+        else:
             continue
-        columns = shots[:k].copy()
-        correction = np.empty(n, dtype=np.int64)
-        _apply_mod(columns, index, np.zeros(n, dtype=np.int64), r0, np.int64(q),
-                   np.zeros(columns.shape[1], dtype=np.int64), correction)
-        return AffineReference(q, n, columns, (ref0 - correction) % q, index)
+        model = AffineReference(q, n, columns, np.zeros(n, dtype=np.int64), index)
+        model.base = (ref0 - model.outcomes(r0)) % q
+        return model
     return None
 
 
-def _groups(records) -> tuple:
-    """(first, index) of _distinct for the rows of records (n, m), int32."""
+def _groups(records, old=None) -> tuple:
+    """(first, index) of _distinct for the rows of records (n, m), int32, each with its entry of `old` (int64) if given."""
+    native = _backend._native()
+    if native is not None:
+        return native.reference_groups(records, old)
+    if old is not None:
+        records = np.concatenate((records, old[:, None].astype(np.int32)), axis=1)
     n = records.shape[0]
     first, index = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
     count = _distinct(records, np.full(1 << (2 * n - 1).bit_length(), -1, dtype=np.int64), first, index)
@@ -485,20 +502,19 @@ def _grouped_shifts(plan, noise, m: int, seed: int):
     """
     n = int(plan.num_records)
     size = max(_PART_ENTRIES // n // 64 * 64, 64)
-    kept, index = [], None
+    kept, index, records = [], None, None
     for part, start in enumerate(range(0, m, size)):
-        records = _noiseless_shifts(plan, noise, min(size, m - start), seed + (part << 32))
+        records = _noiseless_shifts(plan, noise, min(size, m - start), seed + (part << 32), records)
         if index is None:
             first, index = _groups(records)
         else:
             # Records of one group so far stay together where they are equal in this part too.
             old = index
-            first, index = _groups(np.concatenate((records, old[:, None].astype(np.int32)), axis=1))
+            first, index = _groups(records, old)
             kept = [rows[old[first]] for rows in kept]
         if first.shape[0] * m > _MAX_ENTRIES:
             return None
         kept.append(records[first])
-        del records
     return np.concatenate(kept, axis=1).T.astype(np.int64, order="C"), index
 
 

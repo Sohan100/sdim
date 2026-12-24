@@ -53,11 +53,10 @@ class _Kinds(frame._Kinds):
                 self.tables = None      # nothing says when it changes
         return self.noise(params, gate == frame._N2)
 
-    def store_factor(self, head: tuple, value) -> tuple:
-        params = self.params(head, value)
+    def factor(self, params: dict) -> tuple:
         if frame._can_change(params):
-            self.tables = None
-        return self.factor(params)
+            self.tables = None          # as above, for the scalar of a MUL
+        return super().factor(params)
 
 
 class RecordPlan:
@@ -339,7 +338,8 @@ def same_records(program, shots: int, dtype, bit_packed: bool):
         store = key[0]
         if (pending.plan is not plan.noise or pending.initial is not None or not pending.results or not pending.tableau
                 or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
-                or operations_of(circuit) is not store or store.closed or store.folded
+                or circuit.__dict__.get("operations") is not store or store.closed
+                or store.folded or store.nodes and store.exposed()
                 or len(store.rows) != key[1] or len(store.pending) != key[2] or circuit.dimension != plan.q
                 or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
             return None
@@ -377,6 +377,12 @@ def few_records(program, shots: int, dtype, bit_packed: bool):
     if bit_packed:
         _check_bit_packed(q)
         dtype = np.dtype(np.uint8)
+    if shots == 1:
+        from ._form_shots import first_row
+
+        row = first_row(program, circuits[0], n, q)
+        if row is not None:
+            return row.astype(dtype, order="C")
     plan = _kept_plan(program, circuits, n, q, None)
     if plan is None:
         return None
@@ -415,24 +421,34 @@ def record_sampler(program, shots: int, bit_packed: bool):
 
 def _kept_plan(program, circuits: list, n: int, q: int, initial) -> RecordPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
+    from ._form_shots import dense_for, first_plan, form_plan
+
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_record_plan")
     if initial is not None:
-        return plan_of(circuits, n, q, initial)
+        # The same choice as first_plan's, so that a copy of a program, which has its start as a tableau, gives its rows.
+        if dense_for(program, circuits, n, q):
+            return None
+        plan = plan_of(circuits, n, q, initial)
+        if plan is None and (plan := form_plan(circuits, n, q)) is not None:
+            relations = plan.relations[:3]
+            plan = RecordPlan(n, q, plan.noise, relations, _shot_constants(circuits, initial, q, relations), plan.tables)
+        return plan
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         key = store, len(store.rows), len(store.pending), n, q
         # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
-        if kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:] and kept[1].same_noise():
+        if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
+                and kept[1].same_noise()):
             return kept[1]
-        plan = plan_of(circuits, n, q)
+        plan = first_plan(circuits, n, q, program)
         if plan is not None and plan.tables is not None and not store.closed:
             program.__dict__["_record_plan"] = (store, len(store.rows), len(store.pending), n, q), plan
             return plan
     elif kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
     else:
-        plan = plan_of(circuits, n, q)
+        plan = first_plan(circuits, n, q, program)
     program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, frame._snapshot(circuits))
     return plan
 

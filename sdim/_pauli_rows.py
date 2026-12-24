@@ -5,9 +5,10 @@ Many chosen Pauli strings through a Clifford circuit at once, each with its phas
 strings and no more: no tableau of 2 n rows, and no inverse of one.  To get the stabilizers of a state U|0>, for
 example, take Z_1, ..., Z_n through U.
 
-sdim._native (native/src/pauli_rows.cpp) runs tiles of 512 qubit strings, or of 64 to 128 qudit strings,
-each through the whole circuit, on as many threads as asked for.  Without the extension the strings go one by
-one through the numba kernels of sdim._pauli_run.  The results are equal.
+sdim._native runs tiles of 512 strings at q = 2 and 3 (native/src/pauli_tiles.cpp), or of 16 to 128 strings above
+(native/src/pauli_digits.cpp), each through the whole circuit, on as many threads as asked for.  Without the extension
+the strings go one by one through the numba kernels of sdim._pauli_run.  The results are equal, and the tests hold
+them against native/src/pauli_rows.cpp, the same in fewer lines.
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ from __future__ import annotations
 import numpy as np
 
 from . import _backend
-from ._pauli_run import PauliRun, _qubit_tables
+from ._pauli_direct import run_tiles
+from ._pauli_run import PauliRun
 
 # Strings per part of the work are a multiple of this, the largest tile.
 _TILE = 512
@@ -27,7 +29,7 @@ def _state_type(q: int):
 
 
 def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, inverse: bool = False,
-             threads: int = 1) -> None:
+             threads: int = 1, letters: np.ndarray | None = None) -> bool:
     """
     Takes k strings through a circuit in place.
 
@@ -39,6 +41,11 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
         phase (np.ndarray): The exponents of zeta, k of them, uint8 at q = 2 and else int64.
         inverse (bool): U^dagger P U instead of U P U^dagger.
         threads (int): At most this many at once.
+        letters (np.ndarray): If given, int64 of the shape of phase, for the phases in front of the Weyl operators
+            W(x, z), at q = 2 in front of the letters.  The extension has them at no cost.
+
+    Returns:
+        bool: Whether letters is filled.
     """
     n, q = run.num_qudits, run.dimension
     dtype, width = _state_type(q), (n + 63) // 64 if q == 2 else n
@@ -53,23 +60,20 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
     module = _backend._choose(run._backend)
     if module is None:
         _run_one_by_one(run, x, z, phase, inverse)
-        return
-    isa = _backend.native_isa()
+        return False
+    part = run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), letters=letters)
+    _in_parts(part, count, _TILE, threads)
+    return letters is not None
 
-    def part(first, last):
-        if q == 2:
-            tables = _qubit_tables()
-            module.pauli_rows_qubits(run.words, run.count, run.last, tables[4 if inverse else 3], x, z, phase, first,
-                                     last, inverse, isa)
-        else:
-            module.pauli_rows_qudits(run.words, run.count, run.scalars, x, z, phase, q, first, last, inverse, isa)
 
-    tiles = (count + _TILE - 1) // _TILE
+def _in_parts(part, count, tile, threads):
+    """part(first, end) for all of 0 .. count, in multiples of a tile, on at most this many threads."""
+    tiles = (count + tile - 1) // tile
     threads = min(threads, tiles)
     if threads <= 1:
         part(0, count)
         return
-    cuts = [min(count, tiles * i // threads * _TILE) for i in range(threads + 1)]
+    cuts = [min(count, tiles * i // threads * tile) for i in range(threads + 1)]
     from .dem import _run_tasks
 
     _run_tasks(lambda i: part(cuts[i], cuts[i + 1]), threads, threads)
@@ -100,6 +104,11 @@ def _pack(bits, words):
     words[...] = padded.view("<u8")
 
 
+def _unpack(words, n):
+    """The uint8 bits (..., n) of words (..., ceil(n / 64))."""
+    return np.unpackbits(words.astype("<u8").view(np.uint8), axis=-1, count=n, bitorder="little")
+
+
 def _conjugate(run, x, z, phase, inverse, threads):
     n, q = run.num_qudits, run.dimension
     x, z = np.asarray(x), np.asarray(z)
@@ -121,8 +130,7 @@ def _conjugate(run, x, z, phase, inverse, threads):
         states = tuple(np.ascontiguousarray(part, dtype=_state_type(q)) for part in (x, z))
     run_rows(run, *states, phase, inverse=inverse, threads=threads)
     if q == 2:
-        states = tuple(np.unpackbits(part.astype("<u8", copy=False).view(np.uint8), axis=1, count=n, bitorder="little")
-                       for part in states)
+        states = tuple(_unpack(part, n) for part in states)
     return *(part.astype(np.int64) for part in states), phase.astype(np.int64)
 
 

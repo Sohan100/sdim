@@ -435,7 +435,7 @@ class ShotReader:
     Reads a shot file in pieces.
 
     Args:
-        path: The file.
+        path: The file, or a binary file object to read from, which close() leaves open.
         format (str): One of FORMATS.
         num_measurements, num_detectors, num_observables (int): The columns of a shot.
         dimension (int, optional): 2 by default.  A file with q > 2 names q in its header, which this
@@ -451,8 +451,9 @@ class ShotReader:
         q = None if dimension is None else _check_dimension(dimension)
         if format not in FORMATS:
             raise ValueError(f"format must be one of {', '.join(FORMATS)}, not {format!r}.")
-        self.path = os.fspath(path)
-        self._file = open(self.path, "rb")
+        self._owned = not hasattr(path, "read")
+        self.path = os.fspath(path) if self._owned else str(getattr(path, "name", "<stream>"))
+        self._file = open(self.path, "rb") if self._owned else path
         self._data, self._at = b"", 0
         self._offset, self._lines = 0, 0          # of _data[0] in the file (b8: of the next record)
         self._pending = None
@@ -466,7 +467,7 @@ class ShotReader:
                 self._body = self._open_body()
             self._layout = _Layout(format, counts, q)
         except BaseException:
-            self._file.close()
+            self.close()
             raise
         self.dimension, self.columns, self.dtype = q, self._layout.columns, self._layout.values
 
@@ -494,8 +495,8 @@ class ShotReader:
         return q
 
     def _open_body(self):
-        status = os.fstat(self._file.fileno())
-        if not stat.S_ISREG(status.st_mode):
+        status = _status(self._file)
+        if status is None or not stat.S_ISREG(status.st_mode):
             return _Body(self._file, None)      # the marker is read when the file ends
         start = self._file.tell()
         end = max(start, status.st_size - _END_BYTES)
@@ -528,7 +529,8 @@ class ShotReader:
                                 f"{self._expected}.")
 
     def close(self):
-        self._file.close()
+        if self._owned:
+            self._file.close()
 
     def __enter__(self):
         return self
@@ -556,8 +558,8 @@ class ShotReader:
         record = (n + 7) // 8 if q == 2 else n * layout.width
         if not record:
             return self._empty_rows(shots)
-        status = os.fstat(self._file.fileno())
-        if stat.S_ISREG(status.st_mode):
+        status = _status(self._file)
+        if status is not None and stat.S_ISREG(status.st_mode):
             left = self._body.left if q != 2 else max(0, status.st_size - self._file.tell())
             rows = min(shots, -(-left // record))
         else:
@@ -672,6 +674,18 @@ class ShotReader:
         return ShotFileError(f"{self.path}: {where}: {what}.")
 
 
+def _status(file):
+    """os.fstat of a file object, or None for one without a file descriptor, such as io.BytesIO."""
+    try:
+        return os.fstat(file.fileno())
+    except (AttributeError, OSError) as caught:
+        from ._signals import raised_by_signal_handler
+
+        if raised_by_signal_handler(caught):
+            raise
+        return None
+
+
 def _default_chunk(layout: _Layout) -> int:
     return max(64, _CHUNK_BYTES // max(1, layout.columns * layout.width) // 64 * 64)
 
@@ -767,7 +781,8 @@ class ShotWriter:
     Writes a shot file in pieces.  Use it in a with block, or call close().
 
     Args:
-        path: The file, which is replaced.
+        path: The file, which is replaced, or a binary file object to write to, which close() flushes and
+            leaves open.
         format (str): One of FORMATS.
         num_measurements, num_detectors, num_observables (int): The columns of a shot.  Except for
             dets, all three may stay 0, and the first write then fixes the number of columns.
@@ -783,8 +798,10 @@ class ShotWriter:
         self._known = bool(self._layout.columns)
         self.shots = 0
         self._rest = None              # ptb64: shots that do not fill a group yet
-        self.path = os.fspath(path)
-        self._file = open(self.path, "wb")
+        self._owned = not hasattr(path, "write")
+        self.path = os.fspath(path) if self._owned else str(getattr(path, "name", "<stream>"))
+        self._file = open(self.path, "wb") if self._owned else path
+        self._closed = False
         self._headed = False               # the header waits for the number of columns
         if self._known:
             self._head()
@@ -838,7 +855,7 @@ class ShotWriter:
             whole = values.shape[0] // 64 * 64
             self._rest = values[whole:].copy() if whole < values.shape[0] else None
             values = values[:whole]
-        if layout.format == "b8" and layout.q > 2 and self._file.seekable():
+        if layout.format == "b8" and layout.q > 2 and self._owned and self._file.seekable():
             # The file holds the array as it is, so its buffer is written without a copy. Not with
             # tofile, which can turn an exception raised during it into a TypeError.
             self._file.write(values.astype(f"<u{layout.width}", copy=False).data)
@@ -847,15 +864,22 @@ class ShotWriter:
         for start in range(0, values.shape[0], piece):
             self._file.write(_encode(layout, values[start:start + piece]))
 
+    def _release(self):
+        self._closed = True
+        if self._owned:
+            self._file.close()
+        else:
+            self._file.flush()
+
     def close(self):
-        if self._file.closed:
+        if self._closed:
             return
         self._head()
         whole = self._rest is None or not self._layout.columns
         if whole and self._layout.q != 2:
             # Only a file that is complete gets its marker.
             self._file.write(b"sdim-end rows=%020d\n" % self.shots)
-        self._file.close()
+        self._release()
         if not whole:
             raise ValueError(f"ptb64 holds groups of 64 shots, and {self.shots} shots are not a multiple of 64.")
 
@@ -866,7 +890,7 @@ class ShotWriter:
         if kind is None:
             self.close()
         else:
-            self._file.close()
+            self._release()
 
 
 def write_shots(path, data, format: str, *, num_measurements: int = 0, num_detectors: int = 0,
@@ -906,29 +930,73 @@ def convert_shots(in_path, in_format: str, out_path, out_format: str, *, num_mea
         size = operator.index(chunk_shots) if chunk_shots is not None else _default_chunk(reader._layout)
         if size < 1:
             raise ValueError(f"chunk_shots must be at least 1, not {size}.")
-        target, temporary, mode = _replacement(out_path)
-        try:
-            if temporary:
-                # Private while it is written if it replaces a file, whose mode it gets at the end.
-                os.close(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600))
-            writer = ShotWriter(temporary or target, out_format, dimension=reader.dimension, **counts)
+        with _output(out_path) as target:
+            writer = ShotWriter(target, out_format, dimension=reader.dimension, **counts)
             with writer:
                 while True:
                     values = reader.read(size)
                     if not values.shape[0]:
                         break
                     writer.write(values)
-            if temporary:
-                if mode is not None:
-                    os.chmod(temporary, mode)
-                os.replace(temporary, target)
-        except FileExistsError:
-            raise                  # another file has the temporary name: it is not ours to remove
-        except BaseException:
-            if temporary and os.path.exists(temporary):
-                os.remove(temporary)
-            raise
     return writer.shots
+
+
+@contextlib.contextmanager
+def _output(out_path):
+    """
+    Where to write what is to be at out_path: a temporary file beside it that replaces it when the block
+    ends without an error, or out_path itself for a pipe, a device or a file object.
+    """
+    if hasattr(out_path, "write"):
+        yield out_path
+        return
+    target, temporary, mode = _replacement(out_path)
+    try:
+        if temporary:
+            # Private while it is written if it replaces a file, whose mode it gets at the end.
+            os.close(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else 0o600))
+        yield temporary or target
+        if temporary:
+            if mode is not None:
+                os.chmod(temporary, mode)
+            os.replace(temporary, target)
+    except FileExistsError:
+        raise                  # another file has the temporary name: it is not ours to remove
+    except BaseException:
+        if temporary and os.path.exists(temporary):
+            os.remove(temporary)
+        raise
+
+
+def _is_empty_record_file(source, format: str, q: int, columns: int) -> bool:
+    """
+    Whether source is a b8 or ptb64 file of no columns at q = 2. Such a file holds no bytes, so it cannot say
+    how many shots it has, and it stands for as many as the other files of a run have. It is read here.
+
+    Raises:
+        ShotFileError: If the file holds bytes.
+    """
+    if columns or q != 2 or format not in ("b8", "ptb64"):
+        return False
+    if hasattr(source, "read"):
+        data = source.read(1)
+    else:
+        with open(source, "rb") as file:
+            data = file.read(1)
+    if data:
+        raise ShotFileError(f"{getattr(source, 'name', source)}: a {format} file of no columns holds no bytes.")
+    return True
+
+
+def _same_file(a, b) -> bool:
+    """Whether two paths name one regular file, or one that is to be made.  File objects are never the same."""
+    if a is None or b is None or hasattr(a, "read") or hasattr(a, "write") or hasattr(b, "write"):
+        return False
+    if any(os.path.exists(path) and not os.path.isfile(path) for path in (a, b)):
+        return False               # a device or a pipe holds nothing that a second use could spoil
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
+    return os.path.exists(a) and os.path.exists(b) and os.path.samefile(a, b)
 
 
 def _replacement(out_path) -> tuple:
