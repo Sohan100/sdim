@@ -17,8 +17,9 @@ import pytest
 from sdim import Circuit
 from sdim import _diagram_3d as diagram_3d
 from sdim import _diagram_slices as slices
+from sdim import _diagrams as diagrams
 from sdim import _diagram_stepper as stepper
-from sdim.dem import DetectorErrorModel, ErrorMechanism
+from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 from sdim.gatedata import parse_pauli_product
 from sdim.stim_io import from_stim
 from tests._statevector import Fault, _product_rotation, detector_law, gate_matrix
@@ -491,10 +492,10 @@ def test_an_error_of_one_power_is_an_edge():
 @pytest.mark.parametrize("seed", range(40))
 def test_chances_against_every_outcome(seed):
     rng = random.Random(seed)
-    q, detectors, observables = rng.choice((2, 3, 5)), rng.randint(1, 4), rng.randint(0, 2)
+    q, detectors, observables = rng.choice((3, 5, 7, 2)), rng.randint(1, 4), rng.randint(0, 2)
     targets = range(detectors + observables)
     generators = [{t: rng.randrange(1, q) for t in rng.sample(targets, rng.randint(1, min(3, len(targets))))}
-                  for _ in range(rng.randint(1, 3))]
+                  for _ in range(rng.randint(1, 4 if q < 7 else 3))]
     probability = rng.random() / 2
     got, large, only = chances(DetectorErrorModel(q, detectors, observables, [ErrorMechanism(probability, generators)]))
     outcomes: dict = {}
@@ -531,7 +532,7 @@ def test_an_edge_of_any_powers_and_one_of_one_ratio():
     # move in 4 of the 9 outcomes.
     assert f"D0:* D1:* chance={0.19 * 4 / 9:g}" in names
     assert f"D0:1 D1:1 chance={0.3 * 2 / 3:g}" in names
-    assert "any nonzero power" in scene.note
+    assert "each by a power of its own" in scene.note
 
 
 def test_an_error_of_a_large_dimension_needs_no_list():
@@ -548,3 +549,45 @@ def test_only_the_page_of_a_graph_has_a_size_limit(monkeypatch):
     check_gltf(diagram_3d.matchgraph_3d_gltf(circuit))
     with pytest.raises(ValueError, match="matchgraph_3d_gltf"):
         diagram_3d.matchgraph_3d_html(circuit)
+
+
+def test_rows_of_one_power_and_several_errors_on_one_edge():
+    q = 5
+    table = PauliTable(2, [[1, 0], [2, 0], [0, 1]], [0.1, 0.05, 0.2])
+    # The first coordinate flips D0 and the second D1.
+    model = DetectorErrorModel(q, 2, 0, [ErrorMechanism(table.probability, [{0: 1}, {1: 1}], table=table),
+                                         ErrorMechanism(0.3, [{0: 1}])])
+    got, _, _ = chances(model)
+    other = 0.3 * 4 / 5
+    assert got[((0, 1),), ()] == pytest.approx(4 / 5 * (1 - (1 - 0.15 / 0.8) * (1 - other / 0.8)))
+    assert got[((1, 1),), ()] == pytest.approx(0.2)
+    lines = diagrams.matchgraph_text(model).splitlines()
+    assert any(line.startswith("D1:1 boundary") for line in lines)
+    assert any(line.startswith("D0:") for line in lines)
+
+
+def test_the_text_graph_holds_an_error_of_one_power():
+    circuit = Circuit(1, 3)
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("N1", 0, pauli_probs={(1, 0): 0.1})
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    assert diagrams.matchgraph_text(circuit) == "D0:1 boundary  p=0.1"
+
+
+def test_chances_at_the_largest_dimension():
+    q, p = 2147483647, 0.25
+    # Two generators: D0 alone and D1 with L0.  Each of D0 and D1 moves with chance (q - 1) / q.
+    model = DetectorErrorModel(q, 2, 1, [ErrorMechanism(p, [{0: 1}, {1: 1, 2: 1}]),
+                                         ErrorMechanism(p, [{0: 1, 1: 3}])])
+    got, large, only = chances(model)
+    share = (q - 1) / q
+    assert got[((0, 1), (1, 3)), ()] == pytest.approx(p * share)
+    assert got[((0, "*"), (1, "*")), ((0, "*"),)] == pytest.approx(p * share ** 2)
+    assert got[((0, 1),), ()] == pytest.approx(p * (q - 1) / q ** 2)
+    assert got[((1, 1),), ((0, 1),)] == pytest.approx(p * (q - 1) / q ** 2)
+    assert (large, only) == (0, 0)
+    # An observable that moves on its own has too many powers to name.
+    model = DetectorErrorModel(q, 1, 1, [ErrorMechanism(p, [{0: 1}, {1: 1}])])
+    got, large, only = chances(model)
+    assert got == {(((0, 1),), ((0, "*"),)): pytest.approx(p * share)} and (large, only) == (0, 1)

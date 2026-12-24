@@ -107,9 +107,7 @@ def _plus(a: dict, b: dict, factor: int, q: int) -> dict:
 
 
 def _variants(vector: dict, free: list, q: int) -> list:
-    """`vector` plus every sum of the observable flips `free`, or `vector` alone where they are too many."""
-    if q ** len(free) > 4096:
-        return [vector]
+    """`vector` plus every sum of the observable flips `free`."""
     made = [vector]
     for other in free:
         made = [_plus(v, other, a, q) for v in made for a in range(q)]
@@ -124,7 +122,11 @@ def _chance_edges(model: DetectorErrorModel) -> tuple:
     An error that happens is a uniform element of the span of its generators, or a row of its table.
     An edge is one or two detectors with the powers that they flip by, and its chance that of exactly
     those flips with any nonzero power.  At q > 2 an error that flips two detectors each on its own
-    makes one edge for both with whatever powers, whose powers are "*".
+    makes one edge for both with whatever powers, whose powers are "*": its chance is that both
+    detectors move.  Independent errors of one edge are combined by the product rule,
+    s (1 - prod(1 - c / s)) with s = (q - 1) / q, or its square for an edge of "*", which is exact
+    where each error moves the edge by every power equally often.  Observable flips too many to
+    name (more than 4096) are "*" too.
     """
     q, nd = int(model.dimension), int(model.num_detectors)
     if not _is_prime_dimension(q):
@@ -237,16 +239,25 @@ def _chance_edges(model: DetectorErrorModel) -> tuple:
                     continue
             else:
                 continue
+            share = probability * (q - 1) / q ** rank
+            if q ** len(free) > 4096:
+                # Too many observable flips to name one by one: one edge for all of them.
+                for vector in vectors:
+                    detectors = tuple((t, v) for t, v in line(vector) if t < nd)
+                    observables = sorted({k - nd for v in (vector, *free) for k in v if k >= nd})
+                    key = ("open", detectors, tuple(observables))
+                    chances.setdefault(key, []).append(share * q ** len(free))
+                continue
             for vector in vectors:
                 for flips in _variants(vector, free, q):
                     key = ("line", line(flips))
-                    chances.setdefault(key, []).append(probability * (q - 1) / q ** rank)
+                    chances.setdefault(key, []).append(share)
         large += q ** rank > few
 
     edges = []
     for (kind, *what), found in chances.items():
         # The share of the errors that are this edge when an error of the right span happens.
-        share = (q - 1) / q if kind == "line" else ((q - 1) / q) ** 2
+        share = ((q - 1) / q) ** 2 if kind == "pair" else (q - 1) / q
         left = 1.0
         for chance in found:
             left *= 1 - chance / share
@@ -254,6 +265,8 @@ def _chance_edges(model: DetectorErrorModel) -> tuple:
         if kind == "line":
             detectors = {t: v for t, v in what[0] if t < nd}
             observables = {t - nd: v for t, v in what[0] if t >= nd}
+        elif kind == "open":
+            detectors, observables = dict(what[0]), dict.fromkeys(what[1], "*")
         else:
             detectors = dict.fromkeys(what[0], "*")
             observables = dict.fromkeys(what[1], "*")
@@ -366,7 +379,8 @@ def _matchgraph_scene(model, coordinates) -> _Scene:
     scene.legend = [("#1f77b4", "detector"), ("#555555", "edge"), ("#d62728", "edge that flips an observable"),
                     ("#999999", "edge to the boundary, with a mark at its end")]
     scene.note = ("The chance of an edge is that of its flips, with a nonzero power"
-                  + (", and * is any nonzero power" if any("*" in d.values() for d, _, _ in edges) else "") + ". "
+                  + (". D0:* D1:* is both detectors moving, each by a power of its own"
+                     if any("*" in d.values() for d, _, _ in edges) else "") + ". "
                   f"{large} errors can flip more than two detectors and {only} can flip only an observable. "
                   "Those flips are not shown.")
     return scene

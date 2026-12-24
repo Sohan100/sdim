@@ -175,7 +175,8 @@ function show() {
   const result = propagate(data, errors), [x, z] = result.frames[step], view = byId("view");
   view.replaceChildren();
   // A detector can lie left of or above every qudit.
-  const left = Math.min(0, -most(0, -1) - margin), top = Math.min(0, -most(1, -1) - margin);
+  const least = axis => shown.reduce((a, p) => Math.min(a, p[axis] - margin), 0);
+  const left = least(0), top = least(1);
   const width = most(0, 1) + margin + 40 - left;
   const height = most(1, 1) + margin - top;
   view.setAttribute("width", width);

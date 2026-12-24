@@ -440,7 +440,12 @@ def _graph(model) -> tuple:
                 observables[k] = (observables.get(k, 0) + v) % errors.q
         observables = {k: v for k, v in observables.items() if v}
         edges.append((detectors, observables, model.mechanisms[int(errors.mechanism[i])].probability))
-    edges.sort(key=lambda edge: (sorted(edge[0]), sorted(edge[1])))
+    # A table row of one power only (q > 2) is in no element of _graph_edges, which searches can scale.
+    for i in np.flatnonzero(errors.fixed).tolist():
+        detectors, observables = errors.flips(i)
+        if 1 <= len(detectors) <= 2 and all(edge[:2] != (detectors, observables) for edge in edges):
+            edges.append((detectors, observables, model.mechanisms[int(errors.mechanism[i])].probability))
+    edges.sort(key=lambda edge: (sorted(edge[0].items()), sorted(edge[1].items())))
     return model, edges
 
 
