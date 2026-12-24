@@ -4,8 +4,7 @@ One shot, or a few, per call of `decode_shots`, against PyMatching's `decode_bat
     PYTHONPATH=.:shepherd/src OMP_NUM_THREADS=1 python benchmarks/bench_single_decodes.py
 
 Each row is one memory circuit at p = 0.001. The times are the best of --repeats passes over different sampled shots, in
-microseconds per call. "first calls" is the mean of a fresh decoder's first 100 single shots, before "pymatching" has its
-tables at q = 2. PyMatching decodes qubits only, so it has no time at q = 3.
+microseconds per call. "first calls" is the mean of a fresh decoder's first 100 single shots. PyMatching decodes qubits only, so it has no time at q = 3.
 """
 
 from __future__ import annotations

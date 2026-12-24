@@ -213,8 +213,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self._near = None
         # The native call that decodes a few shots with those tables, or None (`_few_rows`).
         self._few = None
-        # The one that hands them to PyMatching: False until it is made, None without the module.
+        # The one before that, with `_local_tables`: False until it is made, None without the module.
         self._packed = False
+        # `_local_tables`' result, False until it is made.
+        self._local = False
         # `_match_and_lift` for a few shots, with the graph it was made for (`_lift_few`).
         self._lift_rows = None, None
         # The seconds of `_decode_batch` at which a call of a few shots next asks `_certifies`.
@@ -437,7 +439,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
             ValueError: `detections` is not (shots, num_detectors), or an edge coefficient has
                 no inverse mod q (q is not prime).
         """
-        if type(detections) is np.ndarray and detections.ndim == 2 and len(detections) <= _FEW_SHOTS:
+        if type(detections) is np.ndarray and detections.ndim == 2 and (
+                len(detections) <= _FEW_SHOTS or (len(detections) <= _MORE_SHOTS and detections.size <= _BLOCK_ENTRIES)):
             predictions = self._decode_few(detections) if self._batch else self._lift_few(detections)
             if predictions is not None:
                 return predictions
@@ -475,10 +478,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
                         # A float array: `fast` must not fall back to the lift (see
                         # `_decode_batch`), so its values go through `_residuals` first.
                         fired = _fired_mod2(_residuals(block, 2), self._matchable)
-                    if (self._first[0] is not False and fired is not None
-                            and self._decode_first(fired, out[begin:stop])):
-                        continue
-                    done = fired is not None and self._decode_batch(fired, out[begin:stop])
+                    # Timed as `_decode_batch`, so that `_certifies`' tables come when they pay.
+                    done = fired is not None and (
+                        (self._first[0] is not False and self._decode_first(fired, out[begin:stop]))
+                        or self._decode_batch(fired, out[begin:stop]))
                 if done:
                     self._timed(certified, began, block.shape[0], begin == 0 or block.shape[0] == size)
                     continue
@@ -490,10 +493,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
 
     def _decode_few(self, detections: np.ndarray):
         """
-        `decode_shots` for at most `_FEW_SHOTS` shots at q = 2 with sdim's native module, where
+        `decode_shots` for at most `_MORE_SHOTS` shots at q = 2 with sdim's native module, where
         the checks and small arrays of the general way would take most of the time, or None when
         that way must decode them (see `DetectorRows` in native/src/decode_rows.hpp). The shots
-        go to `decode_match` once the decoder has its tables, else to `_decode_batch`'s graph.
+        go to `decode_match`, with `_certifies`' tables once the decoder has them, else with those
+        of `_local_tables`, which cost less than a call of `_decode_batch` on a small graph.
         """
         if self._few is not None and not self.fast:
             return self._few(detections, self)
@@ -501,19 +505,24 @@ class CompiledMatchingDecoder(CompiledDecoder):
             return None
         packed = self._packed
         if packed is False:
-            packed = self._packed = _few_rows(self)
+            packed = self._packed = _few_rows(self, None if self.fast else self._local_tables())
         if packed is None:
             return None
         shots = len(detections)
         costs = self._costs
-        if self._certified is None and (shots > _SINGLE_SHOTS or costs[5] >= self._few_due) and np.little_endian:
+        if self._certified is None and (shots > _FEW_SHOTS or costs[5] >= self._few_due) and np.little_endian:
             if self._certifies(shots, True):
                 return self._decode_few(detections)
-            self._few_due = self._build_cost(costs[6] is not False)
+            # The calls before this one must pay for them, as the shots of one call are too few.
+            self._few_due = max(_AMORTIZE * self._build_cost(costs[6] is not False), _SHORT_RUN_SECONDS)
         began = time.perf_counter()
         predictions = packed(detections, self)
         if predictions is not None:
-            self._timed(False, began, shots)
+            if self._local is None or self.fast:
+                self._timed(False, began, shots)
+            else:
+                # Not the seconds per shot of `_decode_batch`, but the tables of `_certifies` are faster still.
+                costs[5] += time.perf_counter() - began
         return predictions
 
     def _lift_few(self, detections: np.ndarray):
@@ -648,12 +657,25 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if "_matching" in self.__dict__ or self._first[1] > _GRAPH_SECONDS_PER_EDGE * len(self.edge_u):
             self._first[0] = False
         elif self._first[0] is None:
+            self._first[0] = self._local_tables() or False
+        return self._first[0] is not False
+
+    def _local_tables(self):
+        """
+        `match_tables_local`'s tables, made once in one pass over the edges, or None: no such
+        kernel, more than 64 observables, or edges that it does not take.
+        """
+        if self._local is False:
             make = getattr(_sdim_native(), "match_tables_local", None)
             made = None
-            if make is not None and 0 < self.num_observables <= 64:
-                made = make(self._num_nodes, self.edge_u, self.edge_v, self.edge_weight, self.edge_obs)
-            self._first[0] = made if made is not None and made.usable else False
-        return self._first[0] is not False
+            edges = self.edge_u, self.edge_v, self.edge_weight, self.edge_obs
+            if (make is not None and 0 < self.num_observables <= 64
+                    and all(isinstance(a, np.ndarray) and a.flags.c_contiguous and a.flags.aligned and a.dtype == t
+                            for a, t in zip(edges, (np.int64, np.int64, np.float64, np.int64)))
+                    and self.edge_obs.shape == (len(self.edge_u), self.num_observables)):
+                made = make(self._num_nodes, *edges)
+            self._local = made if made is not None and made.usable else None
+        return self._local
 
     def _decode_first(self, fired: np.ndarray, out: np.ndarray) -> bool:
         """
@@ -791,8 +813,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         decoder and `_NATIVE_BUILD_SECONDS_PER_EDGE` per edge, and saves some `_gain` of
         `_decode_batch`'s time per shot. They are made when
         the rest of this call saves that much, or, at the start of a call, when `_decode_batch`
-        has already taken `_AMORTIZE` times as long and at least `_SHORT_RUN_SECONDS`, or, with
-        `MatchRows` in a call of at most `_SINGLE_SHOTS` shots, as long as the tables. A first
+        has already taken `_AMORTIZE` times as long and at least `_SHORT_RUN_SECONDS`. With
+        `_local_tables` a call of more than `_FEW_SHOTS` shots gets them once decoding has taken as long
+        as they do. A first
         call so is never made slower by more than the estimate is off, and the cost is paid
         for many small calls, but not in a run whose decoding takes less than
         `_SHORT_RUN_SECONDS`, which the tables of a small decoder would make slower if it ended
@@ -807,15 +830,15 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if _BUILD_SCALE == 0:
             return True
         if per_shot is None:
-            return False
-
-        few = hasattr(_sdim_native(), "MatchRows")
+            if not first or costs[5] == 0:
+                return False
+            per_shot = 0.0
 
         def pays(cob: bool) -> bool:
             cost = self._build_cost(cob)
-            # Decoded with the tables, a call of a few shots saves nearly all of its time.
-            due = cost if remaining <= _SINGLE_SHOTS and few else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
-            return remaining * per_shot * _gain(cob) >= cost or (first and costs[5] >= due)
+            # A caller of batches goes on for longer than the short run that `_SHORT_RUN_SECONDS` is for.
+            least = cost if self._local and remaining > _FEW_SHOTS else max(_AMORTIZE * cost, _SHORT_RUN_SECONDS)
+            return remaining * per_shot * _gain(cob) >= cost or (first and costs[5] >= least)
 
         if not pays(True):
             return False
@@ -1590,6 +1613,8 @@ def _few_rows(decoder: CompiledMatchingDecoder, tables=None):
     make = getattr(_sdim_native(), "MatchRows", None)
     if make is None or decoder._num_nodes == 0 or decoder.num_observables == 0:
         return None
+    if tables is not None and _native_match() is None:
+        return None         # the tables are of no use without `decode_match`
     return make(tables, decoder._matchable.astype(np.uint8), decoder.num_detectors, decoder.num_observables)
 
 
@@ -1694,7 +1719,7 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
          "_inv_v", "_obs")
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
-_DERIVED = ("_batch", "_matching", "_certified", "_near", "_few", "_packed", "_few_due", "_lift_rows",
+_DERIVED = ("_batch", "_matching", "_certified", "_near", "_few", "_packed", "_local", "_few_due", "_lift_rows",
             "_costs", "_first", "_num_nodes", "_matchable") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
@@ -1723,10 +1748,11 @@ _AMORTIZE = 3
 _SHORT_RUN_SECONDS = 0.05
 # `_block_shots`' probes are blocks this many times smaller than a whole one.
 _PROBE_SHIFT = 4
-# `_decode_few` takes calls of at most `_FEW_SHOTS` shots, the most that its native call takes, and
-# `_lift_few` those of at most `_LIFT_SHOTS`, above which it saves nothing at high noise. Calls of at
-# most `_SINGLE_SHOTS` get the tables once `_decode_batch` has taken as long as making them.
+# `_decode_few` takes calls of at most `_FEW_SHOTS` shots, and of at most `_MORE_SHOTS`, the most that its
+# native call takes, when they are one block. `_lift_few` takes those of at most `_LIFT_SHOTS`, above which
+# it saves nothing at high noise.
 _FEW_SHOTS = 256
+_MORE_SHOTS = 4096
 _LIFT_SHOTS = 64
 _SINGLE_SHOTS = 16
 _BUILD_SCALE = 1.0

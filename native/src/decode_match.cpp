@@ -403,7 +403,7 @@ class MatchRows {
 
     // `owner` is the decoder. Its `_matching` is read only when a shot is left.
     nb::object decode(nb::handle detections, nb::handle owner) {
-        const sdim_native::DetectorRows rows(detections.ptr(), detectors_, sdim_native::kFewRows);
+        const sdim_native::DetectorRows rows(detections.ptr(), detectors_, sdim_native::kMoreRows);
         if (!rows.ok) return nb::none();
         const auto shots = static_cast<std::size_t>(rows.shots);
         auto& np = sdim_native::numpy_out_detail::numpy();

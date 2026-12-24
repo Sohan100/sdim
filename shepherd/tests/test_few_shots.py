@@ -43,11 +43,12 @@ def make(name: str, q: int, L: int = 3, p: float = 0.02, family: str = "surface"
 def general(decoder, detections) -> np.ndarray:
     """`decode_shots` without the calls for a few shots."""
     if isinstance(decoder, _matching.CompiledMatchingDecoder):
-        kept, _matching._FEW_SHOTS = _matching._FEW_SHOTS, 0
+        kept = _matching._FEW_SHOTS, _matching._MORE_SHOTS
+        _matching._FEW_SHOTS = _matching._MORE_SHOTS = 0
         try:
             return decoder.decode_shots(detections)
         finally:
-            _matching._FEW_SHOTS = kept
+            _matching._FEW_SHOTS, _matching._MORE_SHOTS = kept
     kept, decoder._few = decoder._few, None
     try:
         return decoder.decode_shots(detections)
@@ -66,6 +67,7 @@ def made_tables(decoder) -> None:
     """Makes the tables of the "pymatching" decoder at q = 2, where it can have some."""
     if isinstance(decoder, _matching.CompiledMatchingDecoder) and decoder._batch:
         kept, _matching._BUILD_SCALE = _matching._BUILD_SCALE, 0
+        decoder._few_due = 0.0
         try:
             decoder.decode_shots(np.zeros((1, decoder.num_detectors), dtype=np.uint8))
         finally:
@@ -271,8 +273,9 @@ def test_threads_that_decode_single_shots_with_one_decoder(name, q):
 
 @pytest.mark.parametrize("q", [2, 3])
 def test_an_interrupt_in_pymatching_leaves_a_decoder_that_works(q, monkeypatch):
-    monkeypatch.setattr(_matching, "_BUILD_SCALE", float("inf"))      # without tables PyMatching gets every shot
+    monkeypatch.setattr(_matching, "_BUILD_SCALE", float("inf"))
     decoder, detections = make("pymatching", q)
+    decoder._local = None       # without any tables PyMatching gets every shot
     expected = general(decoder, detections)
     matching = decoder._matching
     s = int(np.flatnonzero(detections.any(axis=1))[0])
@@ -353,19 +356,45 @@ def test_pymatching_is_not_asked_when_the_tables_settle_every_shot():
 
 
 @pytest.mark.skipif(not native_rows(), reason="sdim._native has no MatchRows")
-def test_single_shots_get_the_tables_once_they_took_as_long(monkeypatch):
-    """Calls of at most `_SINGLE_SHOTS` shots do not wait for `_SHORT_RUN_SECONDS`."""
+def test_first_shots_do_not_make_pymatchings_graph_or_the_full_tables():
+    """A new decoder decodes them with `_local_tables`. The graph of a large one is made when it is first read."""
+    decoder, detections = make("pymatching", 2, L=11, p=0.001)
+    assert "_matching" not in decoder.__dict__
+    got = [decoder.decode_shots(detections[s:s + 1]) for s in range(20)]
+    decoder.decode_shots(detections)
+    assert decoder._local and decoder._certified is None
+    assert "_matching" not in decoder.__dict__
+    same(np.concatenate(got), general(decoder, detections[:20]))
+
+
+@pytest.mark.skipif(not native_rows(), reason="sdim._native has no MatchRows")
+def test_calls_get_the_full_tables_once_they_pay(monkeypatch):
+    """After `_AMORTIZE` times their cost and `_SHORT_RUN_SECONDS`, or, for a batch, after their cost."""
     monkeypatch.setattr(_matching, "jit_enabled", lambda: True)
     monkeypatch.setattr(_matching, "_BUILD_SCALE", 1.0)
     decoder, detections = make("pymatching", 2, L=5)
-    decoder.decode_shots(detections[:1])
-    decoder.decode_shots(detections[:1])
-    assert decoder._certified is None
+    many = np.tile(detections, (2, 1))
+    expected = general(pickle.loads(pickle.dumps(decoder)), many)
     cost = decoder._build_cost(True)
-    assert cost < 0.1 * _matching._SHORT_RUN_SECONDS
-    decoder._costs[5] = 0.5 * cost
-    decoder.decode_shots(detections[:1])
-    assert decoder._certified is None
-    decoder._costs[5] = 1.01 * cost
-    decoder.decode_shots(detections[:_matching._SINGLE_SHOTS])
-    assert decoder._certified and decoder._few is not None
+    assert _matching._AMORTIZE * cost < 0.5 * _matching._SHORT_RUN_SECONDS
+    for rows, least in ((detections[:1], _matching._SHORT_RUN_SECONDS), (detections[:256], _matching._SHORT_RUN_SECONDS),
+                        (many, cost)):
+        fresh = pickle.loads(pickle.dumps(decoder))
+        same(fresh.decode_shots(rows), expected[:len(rows)])
+        fresh._costs[5] = 0.3 * least
+        same(fresh.decode_shots(rows), expected[:len(rows)])
+        assert fresh._certified is None
+        fresh._costs[5] = 1.01 * least
+        same(fresh.decode_shots(rows), expected[:len(rows)])
+        assert fresh._certified and fresh._few is not None
+
+
+@pytest.mark.parametrize("noise", ["dep", "biased"])
+def test_batches_up_to_the_most_shots_of_the_native_call(noise):
+    decoder, detections = make("pymatching", 2, L=3, noise=noise)
+    rows = np.tile(detections, (14, 1)).astype(np.uint8)
+    for tables in (False, True):
+        if tables:
+            made_tables(decoder)
+        for shots in (1024, 4096, 4097):
+            same(decoder.decode_shots(rows[:shots]), general(decoder, rows[:shots]))

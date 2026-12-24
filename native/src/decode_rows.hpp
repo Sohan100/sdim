@@ -150,6 +150,18 @@ inline void nonzero_residues(const V* row, bool boolean, int64_t nodes, int64_t 
         if (any == 0) continue;
         for (uint64_t mask = nonzero_mask(row + t); mask != 0; mask &= mask - 1) one(t + std::countr_zero(mask));
     }
+    constexpr int64_t kWord = 8 / static_cast<int64_t>(sizeof(V));
+    for (; t + kWord <= nodes; t += kWord) {
+        uint64_t word;
+        std::memcpy(&word, row + t, 8);
+        if (word == 0) continue;
+        if constexpr (sizeof(V) == 1 && std::endian::native == std::endian::little) {
+            for (word = nonzero_bytes(word); word != 0; word &= word - 1) one(t + (std::countr_zero(word) >> 3));
+        } else {
+            for (int64_t k = 0; k < kWord; ++k)
+                if (row[t + k] != 0) one(t + k);
+        }
+    }
     for (; t < nodes; ++t)
         if (row[t] != 0) one(t);
 }
@@ -181,5 +193,6 @@ constexpr int64_t kKeepGilBytes = 4096;
 
 // The most shots of a call that takes this way.
 constexpr int64_t kFewRows = 256;
+constexpr int64_t kMoreRows = 4096;    // of MatchRows, whose caller bounds the entries
 
 }  // namespace sdim_native
