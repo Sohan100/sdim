@@ -74,6 +74,21 @@ SDIM_PR_INLINE void flip_block(uint8_t* out, const Entry* entry, int64_t size, c
         }
     }
 }
+// A block with more entries than this has them beyond the L2 cache.
+constexpr size_t kFarEntries = size_t{1} << 19;
+
+// Asks for the entries of a round before the first of them is used, so that the reads from memory overlap.
+template <class Entry>
+SDIM_PR_INLINE void fetch_entries(const Entry* entry, int64_t size, uint64_t many, const Round& at, int n) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (many * static_cast<size_t>(size) * sizeof(Entry) > kFarEntries) {
+        for (int i = 0; i < n; ++i) {
+            __builtin_prefetch(entry + static_cast<size_t>(at.source[i]) * static_cast<size_t>(size));
+        }
+    }
+#endif
+}
+
 // Spans with value steps and first events, whose rows are lists. The events are number which[0], which[1], ... of the
 // round, or all of the first n.
 template <class Entry>
@@ -113,6 +128,7 @@ SDIM_PR_INLINE bool draw(const EventPlan2<Entry>& p, int64_t first, int64_t n, u
                          [&p](const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int events,
                               const int* which, Seen& seen, uint8_t* tile) {
                              if (f[kWidth]) {
+                                 fetch_entries(p.entry + f[kEntry], f[kWidth], w.many, at, events);
                                  flip_block<Entry, V>(tile, p.entry + f[kEntry], f[kWidth], at, events);
                              } else {
                                  flip_lists(p, f, w, words, at, events, which, seen, tile);
