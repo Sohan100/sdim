@@ -70,8 +70,8 @@
 | rep-d81 | decode | 1 |  | warm | 1 | pymatching | 20,191.1 ns (median 15,743.0 ns) / 22,409.0 ns (median 16,971.0 ns) | 15,974.3 ns (median 14,903.0 ns) / 16,638.3 ns (median 15,076.5 ns) | 1.26 / 1.35 | loss |
 | rep-d81 | dem_sample | 1024 | default | warm | 1 | xtim | 1,638.7 ns / 1,755.9 ns | 515.9 ns / 512.3 ns | 3.18 / 3.43 | loss |
 | rep-d81 | dem_sample | 1024 | packed | warm | 1 | xtim | 1,202.4 ns / 1,178.5 ns | 515.9 ns / 512.3 ns | 2.33 / 2.30 | loss |
-| rep-d81 | dem_sample | 1048576 | default | warm | 1 | stim | - / - | 49,121.4 ns / 48,924.9 ns |  | failed (too large: 6.9 GB, over 2.0 GB) |
-| rep-d81 | dem_sample | 1048576 | default | warm | 1 | xtim | - / - | 698.9 ns / 691.1 ns |  | failed (too large: 6.9 GB, over 2.0 GB) |
+| rep-d81 | dem_sample | 1048576 | default | warm | 1 | stim | - / - | 49,121.4 ns / 48,924.9 ns |  | failed (too large: 6.9 GB, over 2.0 GB, packed output runs here) |
+| rep-d81 | dem_sample | 1048576 | default | warm | 1 | xtim | - / - | 698.9 ns / 691.1 ns |  | failed (too large: 6.9 GB, over 2.0 GB, packed output runs here) |
 | rep-d81 | dem_sample | 65536 | default | warm | 1 | xtim | 1,693.0 ns / 1,899.9 ns | 656.5 ns / 658.2 ns | 2.58 / 2.89 | loss |
 | rep-d81 | dem_sample | 65536 | packed | warm | 1 | xtim | 598.8 ns / 729.2 ns | 656.5 ns / 658.2 ns | 0.91 / 1.11 | tie |
 | rep-d81 | dem_sample | grown | default | warm | 1 | xtim | 1,790.8 ns / 1,877.7 ns | 579.4 ns / 584.1 ns | 3.09 / 3.21 | loss |
@@ -80,15 +80,15 @@
 | rep-d81 | frame_sample | 1 | packed | warm | 1 | stim | 547,710.8 ns (median 541,268.5 ns) / 556,762.6 ns (median 545,547.5 ns) | 282,713.7 ns (median 281,019.0 ns) / 295,780.2 ns (median 285,410.0 ns) | 1.94 / 1.88 | loss |
 | rep-d81 | frame_sample | 1024 | default | warm | 1 | xtim | 2,595.6 ns / 2,623.2 ns | 2,514.4 ns / 2,278.5 ns | 1.03 / 1.15 | loss |
 | rep-d81 | frame_sample | 1024 | packed | warm | 1 | xtim | 2,208.4 ns / 2,332.7 ns | 2,514.4 ns / 2,278.5 ns | 0.88 / 1.02 | tie |
-| rep-d81 | frame_sample | 1048576 | default | warm | 1 | stim | - / - | 51,936.1 ns / 52,301.7 ns |  | failed (too large: 6.9 GB, over 2.0 GB) |
-| rep-d81 | frame_sample | 1048576 | default | warm | 1 | xtim | - / - | 1,149.6 ns / 1,156.1 ns |  | failed (too large: 6.9 GB, over 2.0 GB) |
+| rep-d81 | frame_sample | 1048576 | default | warm | 1 | stim | - / - | 51,936.1 ns / 52,301.7 ns |  | failed (too large: 6.9 GB, over 2.0 GB, packed output runs here) |
+| rep-d81 | frame_sample | 1048576 | default | warm | 1 | xtim | - / - | 1,149.6 ns / 1,156.1 ns |  | failed (too large: 6.9 GB, over 2.0 GB, packed output runs here) |
 | rep-d81 | frame_sample | 64 | default | warm | 1 | stim | 17,422.0 ns / 21,658.2 ns | 18,071.4 ns / 18,663.5 ns | 0.96 / 1.16 | tie |
 | rep-d81 | frame_sample | 65536 | default | warm | 1 | xtim | 1,120.7 ns / 1,148.6 ns | 1,308.7 ns / 1,152.1 ns | 0.86 / 1.00 | tie |
 | rep-d81 | frame_sample | grown | default | warm | 1 | xtim | 1,161.2 ns / 1,164.1 ns | 1,104.4 ns / 1,043.7 ns | 1.05 / 1.12 | loss |
 | rep-d81 | frame_setup |  |  | warm | 1 | stim | 7.52 ms / 7.29 ms | 0.596 ms / 0.642 ms | 12.62 / 11.36 | loss |
 | rep-d81 | measure_sample | 1 | default | warm | 1 | stim | 504,865.3 ns (median 497,288.0 ns) / 573,820.2 ns (median 521,209.5 ns) | 442,503.7 ns (median 437,374.0 ns) / 457,012.2 ns (median 448,233.0 ns) | 1.14 / 1.26 | loss |
 | rep-d81 | measure_sample | 1 | packed | warm | 1 | stim | 510,885.1 ns (median 500,153.5 ns) / 536,787.3 ns (median 513,951.5 ns) | 442,503.7 ns (median 437,374.0 ns) / 457,012.2 ns (median 448,233.0 ns) | 1.15 / 1.17 | loss |
-| rep-d81 | measure_sample | 1048576 | default | warm | 1 | stim | - / - | 52,654.5 ns / 49,478.1 ns |  | failed (too large: 6.9 GB, over 2.0 GB) |
+| rep-d81 | measure_sample | 1048576 | default | warm | 1 | stim | - / - | 52,654.5 ns / 49,478.1 ns |  | failed (too large: 6.9 GB, over 2.0 GB, packed output runs here) |
 | rep-d9 | decode | 1 |  | warm | 1 | pymatching | 9,153.6 ns (median 7,984.0 ns) / 8,946.3 ns (median 8,175.5 ns) | 2,301.6 ns (median 2,138.0 ns) / 2,350.7 ns (median 2,179.0 ns) | 3.98 / 3.81 | loss |
 | rep-d9 | decode | 64 |  | warm | 1 | pymatching | 157.7 ns / 138.8 ns | 160.8 ns / 163.3 ns | 0.98 / 0.85 | tie |
 | rep-d9 | dem_sample | 1024 | default | warm | 1 | xtim | 26.7 ns / 29.1 ns | 10.3 ns / 10.2 ns | 2.58 / 2.86 | loss |
@@ -162,12 +162,12 @@
 | rot-d11-p0.01 | measure_sample | 64 | packed | warm | 1 | stim | 12,587.4 ns / 13,772.3 ns | 8,504.6 ns / 8,354.9 ns | 1.48 / 1.65 | loss |
 | rot-d21 | dem_sample | 1024 | default | warm | 1 | xtim | 3,848.4 ns / 4,147.5 ns | 1,814.4 ns / 1,702.3 ns | 2.12 / 2.44 | loss |
 | rot-d21 | dem_sample | 1024 | packed | warm | 1 | xtim | 2,756.5 ns / 2,911.8 ns | 1,814.4 ns / 1,702.3 ns | 1.52 / 1.71 | loss |
-| rot-d21 | dem_sample | 1048576 | default | warm | 1 | xtim | - / - | 2,139.4 ns / 1,997.1 ns |  | failed (too large: 9.7 GB, over 2.0 GB) |
+| rot-d21 | dem_sample | 1048576 | default | warm | 1 | xtim | - / - | 2,139.4 ns / 1,997.1 ns |  | failed (too large: 9.7 GB, over 2.0 GB, packed output runs here) |
 | rot-d21 | dem_sample | 65536 | default | warm | 1 | xtim | 3,454.9 ns / 3,788.2 ns | 2,020.5 ns / 1,956.6 ns | 1.71 / 1.94 | loss |
 | rot-d21 | dem_sample | grown | default | warm | 1 | xtim | 3,754.0 ns / 3,999.2 ns | 1,922.7 ns / 1,873.9 ns | 1.95 / 2.13 | loss |
 | rot-d21 | frame_sample | 1 | default | warm | 1 | stim | 2,261,229.8 ns (median 2,220,899.5 ns) / 2,198,288.6 ns (median 2,169,235.5 ns) | 479,934.0 ns (median 470,386.5 ns) / 471,158.7 ns (median 467,775.5 ns) | 4.71 / 4.67 | loss |
 | rot-d21 | frame_sample | 1 | packed | warm | 1 | stim | 1,086,967.0 ns (median 1,081,747.5 ns) / 1,135,101.7 ns (median 1,106,339.0 ns) | 479,934.0 ns (median 470,386.5 ns) / 471,158.7 ns (median 467,775.5 ns) | 2.26 / 2.41 | loss |
-| rot-d21 | frame_sample | 1048576 | default | warm | 1 | xtim | - / - | 4,285.1 ns / 4,254.1 ns |  | failed (too large: 9.7 GB, over 2.0 GB) |
+| rot-d21 | frame_sample | 1048576 | default | warm | 1 | xtim | - / - | 4,285.1 ns / 4,254.1 ns |  | failed (too large: 9.7 GB, over 2.0 GB, packed output runs here) |
 | rot-d21 | frame_sample | 64 | default | warm | 1 | stim | 39,385.5 ns / 39,856.4 ns | 27,415.1 ns / 28,855.0 ns | 1.44 / 1.38 | loss |
 | rot-d21 | frame_sample | 65536 | default | warm | 1 | xtim | 4,153.0 ns / 4,913.0 ns | 4,088.1 ns / 3,808.8 ns | 1.02 / 1.29 | tie |
 | rot-d21 | frame_setup |  |  | warm | 1 | stim | 16.7 ms / 17.5 ms | 1.11 ms / 1.04 ms | 15.04 / 16.76 | loss |
@@ -201,19 +201,19 @@
 | rot-d3 | measure_sample | 64 | packed | warm | 1 | stim | 1,344.9 ns / 1,390.9 ns | 204.9 ns / 210.2 ns | 6.56 / 6.62 | loss |
 | rot-d3-r5000 | dem_sample | 1024 | default | warm | 1 | xtim | 23,932.2 ns / 22,652.7 ns | 9,839.7 ns / 8,520.1 ns | 2.43 / 2.66 | loss |
 | rot-d3-r5000 | dem_sample | 1024 | packed | warm | 1 | xtim | 12,667.4 ns / 11,338.4 ns | 9,839.7 ns / 8,520.1 ns | 1.29 / 1.33 | loss |
-| rot-d3-r5000 | dem_sample | 65536 | default | warm | 1 | stim | - / - | 510,038.1 ns / 461,739.1 ns |  | failed (too large: 2.6 GB, over 2.0 GB) |
-| rot-d3-r5000 | dem_sample | 65536 | default | warm | 1 | xtim | - / - | 10,060.0 ns / 9,312.8 ns |  | failed (too large: 2.6 GB, over 2.0 GB) |
+| rot-d3-r5000 | dem_sample | 65536 | default | warm | 1 | stim | - / - | 510,038.1 ns / 461,739.1 ns |  | failed (too large: 2.6 GB, over 2.0 GB, packed output runs here) |
+| rot-d3-r5000 | dem_sample | 65536 | default | warm | 1 | xtim | - / - | 10,060.0 ns / 9,312.8 ns |  | failed (too large: 2.6 GB, over 2.0 GB, packed output runs here) |
 | rot-d3-r5000 | dem_sample | grown | default | warm | 1 | xtim | 17,925.4 ns / 16,673.6 ns | 10,424.1 ns / 8,961.2 ns | 1.72 / 1.86 | loss |
 | rot-d3-r5000 | frame_sample | 1 | default | warm | 1 | stim | 14,308,427.9 ns (median 14,168,022.5 ns) / 13,567,280.0 ns (median 13,501,676.0 ns) | 3,795,100.9 ns (median 3,760,301.5 ns) / 3,919,551.9 ns (median 3,790,589.0 ns) | 3.77 / 3.46 | loss |
 | rot-d3-r5000 | frame_sample | 1 | packed | warm | 1 | stim | 4,880,433.6 ns (median 4,836,936.0 ns) / 4,785,432.1 ns (median 4,746,918.0 ns) | 3,795,100.9 ns (median 3,760,301.5 ns) / 3,919,551.9 ns (median 3,790,589.0 ns) | 1.29 / 1.22 | loss |
 | rot-d3-r5000 | frame_sample | 1024 | packed | warm | 1 | xtim | 51,342.6 ns / 50,531.9 ns | 58,467.7 ns / 38,346.1 ns | 0.88 / 1.32 | tie |
 | rot-d3-r5000 | frame_sample | 64 | default | warm | 1 | stim | 272,030.7 ns / 255,511.1 ns | 162,387.6 ns / 163,872.2 ns | 1.68 / 1.56 | loss |
 | rot-d3-r5000 | frame_sample | 64 | packed | warm | 1 | stim | 186,364.4 ns / 182,514.2 ns | 171,743.8 ns / 202,952.3 ns | 1.09 / 0.90 | tie |
-| rot-d3-r5000 | frame_sample | 65536 | default | warm | 1 | stim | - / - | 473,866.3 ns / 497,955.4 ns |  | failed (too large: 2.6 GB, over 2.0 GB) |
-| rot-d3-r5000 | frame_sample | 65536 | default | warm | 1 | xtim | - / - | 36,435.4 ns / 24,347.8 ns |  | failed (too large: 2.6 GB, over 2.0 GB) |
+| rot-d3-r5000 | frame_sample | 65536 | default | warm | 1 | stim | - / - | 473,866.3 ns / 497,955.4 ns |  | failed (too large: 2.6 GB, over 2.0 GB, packed output runs here) |
+| rot-d3-r5000 | frame_sample | 65536 | default | warm | 1 | xtim | - / - | 36,435.4 ns / 24,347.8 ns |  | failed (too large: 2.6 GB, over 2.0 GB, packed output runs here) |
 | rot-d3-r5000 | frame_setup |  |  | warm | 1 | stim | 85.4 ms / 91.4 ms | 8.8 ms / 8.6 ms | 9.71 / 10.62 | loss |
 | rot-d3-r5000 | loop_dem |  |  | warm | 1 | stim | 161 ms / 160 ms | 1.06 ms / 0.998 ms | 151.72 / 159.82 | loss |
-| rot-d3-r5000 | measure_sample | 65536 | default | warm | 1 | stim | - / - | 425,454.1 ns / 417,340.8 ns |  | failed (too large: 2.6 GB, over 2.0 GB) |
+| rot-d3-r5000 | measure_sample | 65536 | default | warm | 1 | stim | - / - | 425,454.1 ns / 417,340.8 ns |  | failed (too large: 2.6 GB, over 2.0 GB, packed output runs here) |
 | rot-d3-r5000 | read |  |  | warm | 1 | stim | 0.056 ms / 0.0533 ms | 0.0189 ms / 0.0188 ms | 2.96 / 2.83 | loss |
 | rot-d5 | decode | 1 |  | warm | 1 | pymatching | 9,544.4 ns (median 8,396.5 ns) / 10,810.5 ns (median 8,373.5 ns) | 2,741.4 ns (median 2,481.0 ns) / 2,866.0 ns (median 2,547.0 ns) | 3.48 / 3.77 | loss |
 | rot-d5 | dem_sample | 1024 | default | warm | 1 | xtim | 58.4 ns / 60.2 ns | 20.9 ns / 23.5 ns | 2.80 / 2.56 | loss |
