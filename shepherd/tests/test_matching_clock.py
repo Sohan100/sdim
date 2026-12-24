@@ -209,6 +209,23 @@ def test_many_short_edges_around_the_limit(edges):
         assert made.decode_shots(shot(edges + 1, [x])).tolist() == [[1, 1, 1, 1]]
 
 
+@pytest.mark.parametrize("long", (0, 200))
+def test_many_separate_parts_without_the_native_module(long, monkeypatch):
+    """Each part of 3 detectors is shorter than the limit, so the search looks only at the long one."""
+    from scipy.sparse import csgraph
+    u = np.arange(3 * 5000).reshape(-1, 3)[:, :2].ravel()
+    rest = 3 * 5000 + np.arange(max(long - 1, 0))
+    n, u = 3 * 5000 + long, np.concatenate([u, rest])
+    size = np.full(len(u), 2 ** 25)
+    native, searches, search = _clock._reach(n, u, u + 1, size, _clock.LIMIT), [], csgraph.dijkstra
+    monkeypatch.setattr(csgraph, "dijkstra", lambda *a, **k: searches.append(1) or search(*a, **k))
+    monkeypatch.setattr(matching, "_sdim_native", lambda: None)
+    reach, half, part, closed = _clock._reach(n, u, u + 1, size, _clock.LIMIT)
+    assert len(searches) == (4 if long else 0)
+    assert len(closed) == len(native[3]) == 5000 + (long > 0) and np.all(closed)
+    assert (2 * half > _clock.LIMIT) == (2 * native[1] > _clock.LIMIT) == (long > 0)
+
+
 def test_the_bound_without_the_native_kernel():
     for made in (grid(100, 2), grid(300, 2), grid(200, 2, closed=True), chain(300, 0), chain(300, 0, ring=True),
                  chain(90, 1), chain(90, 2)):

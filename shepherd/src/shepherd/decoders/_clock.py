@@ -53,7 +53,11 @@ def _reach(n: int, u: np.ndarray, v: np.ndarray, size: np.ndarray, limit: int) -
     closed = np.ones(count, dtype=np.uint8)
     closed[part[u[~inner]]] = 0
     roots = np.unique(part, return_index=True)[1][closed > 0]
-    reach = half = 0.0
+    # No distance in a component is longer than all its edges together, so most need no search.
+    total = np.bincount(part[u[inner]], weights=size[inner] + 1.0, minlength=count)[closed > 0]
+    near = total <= limit / 2
+    roots = roots[~near]
+    reach, half = 0.0, float(total[near].max(initial=0.0))
     if not inner.all():
         rows = np.concatenate([u[inner], u[~inner]])
         cols = np.concatenate([v[inner], np.full(int((~inner).sum()), n)])
