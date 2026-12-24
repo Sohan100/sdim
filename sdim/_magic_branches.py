@@ -35,7 +35,7 @@ from collections.abc import Iterator, Sequence
 import numpy as np
 
 from . import _ancilla
-from ._born_decisions import BornDecisions, BornSampler, port_decisions
+from ._born_decisions import BornDecisions, DrawnSampler, JoinedState, port_decisions
 from ._magic_decisions import DecisionModel, _decision_model
 from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
@@ -43,6 +43,7 @@ from ._observables import refuse_parts
 from .circuit import Circuit
 from .circuit_io import Snapshot
 from .dem import _gc_paused
+from .magic import MagicCircuitError
 from .gatedata import IDENTITY_ERRORS, PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
 
 _RECORD_TARGETS = ("DETECTOR", "LOGICAL_OBSERVABLE", "DECISION", "PAULI_EXPECTATION")
@@ -161,6 +162,19 @@ class BranchedCircuit:
             raise ValueError(f"a pattern has {self.num_inputs} digits, not {len(pattern)}")
         return [cond is None or pattern[cond[0]] == cond[1] for cond, _ in self.segments]
 
+    def _refuse_repeats(self, pattern) -> None:
+        """Raises a ValueError if a block that runs for `pattern` has a `DECISION` whose number comes twice."""
+        seen: dict = {}
+        for (cond, segment), take in zip(self.segments, self.taken(pattern)):
+            for op in segment.operations if take else ():
+                k = (op.params or {}).get("index") if op.name == "DECISION" else None
+                if k is None:
+                    continue
+                if k in seen and (cond is not None or seen[k]):
+                    raise ValueError(f"DECISION index {k} is declared twice, and one of the two is in a block that an input "
+                                     "digit guards. Which one counts would depend on the digit, so give each its own number.")
+                seen[k] = seen.get(k, False) or cond is not None
+
     def resolve(self, pattern) -> Circuit:
         """The ordinary circuit that the input digits `pattern` select."""
         # Placed over all segments, so that every pattern gives the same qudits.
@@ -188,9 +202,9 @@ class BranchedCircuit:
 
 
 def _sampler_of(model, seed, dtype):
-    """The sampler of a `DecisionModel` or of a `BornDecisions`."""
-    if isinstance(model, BornDecisions):
-        return BornSampler(model, seed, dtype)
+    """The sampler of a `DecisionModel` or of a `JoinedState`."""
+    if isinstance(model, JoinedState):
+        return DrawnSampler(model, seed, dtype)
     return model.compile_sampler(seed=seed, dtype=dtype)
 
 
@@ -259,6 +273,7 @@ class PartitionedSampler:
         found = self._cache.get(key)
         if found is None:
             seq = np.random.SeedSequence(self._seed.entropy, spawn_key=self._seed.spawn_key + key)
+            b._refuse_repeats(full)
             model = port_decisions(b.resolve(full), True, self._decisions)
             # Threads that make the same pattern at once keep one sampler, so no two read the same stream.
             found = self._cache.setdefault(key, (model, _sampler_of(model, seq, self._dtype), b.live(full)))
@@ -434,17 +449,24 @@ def compile_sampler_from_carried_state(consumer: Circuit, state: CarriedState, i
         decisions, seed, dtype, merge: As for `compile_decision_sampler`.
 
     Returns:
-        DecisionSampler: The sampler, with `num_ports` frame coordinates (2 per port qudit). A decision whose law with
-            the detectors is not uniform on a coset (xtim's `BORN`) is drawn with a state vector. The sampler then has the
-            same `sample`, serves every frame, and refuses `return_fired` and `return_coins`.
+        DecisionSampler: The sampler, with `num_ports` frame coordinates (2 per port qudit). When the T gates of the
+            composite do not commute, a fault stands between two that would have to merge, or a decision has a law that is
+            not uniform on a coset (xtim's `BORN`), a state vector gives the shots. The sampler then has the same `sample`,
+            serves every frame, and refuses `return_fired` and `return_coins`.
 
     Raises:
-        MagicCircuitError: As `decision_model` for the composite circuit, except for the law of a decision, and
-            STATE_TOO_LARGE when one shot with such a decision needs too much memory or work.
+        MagicCircuitError: As `decision_model` for the composite circuit, except for the reasons above, and
+            STATE_TOO_LARGE when the state vector of one shot needs too much memory or work.
     """
     with _gc_paused():
         comp, ports = _compose(state, consumer, input_qudits)
-        model = port_decisions(comp, merge, decisions, tuple(ports))
+        decisions = None if decisions is None else tuple(decisions)
+        try:
+            model = port_decisions(comp, merge, decisions, tuple(ports))
+        except MagicCircuitError as error:
+            if error.code not in ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES"):
+                raise
+            model = JoinedState(comp, error.with_traceback(None), decisions, tuple(ports))
     return _sampler_of(model, seed, dtype)
 
 

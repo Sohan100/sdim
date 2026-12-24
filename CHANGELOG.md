@@ -1009,8 +1009,14 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   every q, with the state vector that `sdim.port` uses for them. They refused them before with `QUBIT_ROTATED_DECISION` or
   `BORN_DECISION`, as `carried_model`, `model_for_pattern` and `decision_model` still do. Every input frame of such a
   sampler is served.
+- `compile_sampler_from_carried_state` takes a producer and a consumer whose T gates do not commute, or with a fault between two
+  that would have to merge, at every q. It draws the joined circuit with the same state vector. It refused them before with
+  `NONCOMMUTING_T_GATES` or `FAULT_BETWEEN_MERGED_GATES`, as `carried_model` still does. A state that takes too much memory
+  or time is refused with `STATE_TOO_LARGE`. This is also the code now for such a circuit at a large q.
+- `sample(input_frame=...)` of a carried state draws the frames that no model serves, which it refused before with
+  `FAULT_BETWEEN_MERGED_GATES`. The other shots of the call keep their rows.
 - A `DECISION` number may come twice in a circuit, for example in a loop. The later one counts, as in xtim. It was a
-  ValueError before.
+  ValueError before, and still is when one of the two is in an `IF` block that runs.
 - `CliffordCorrection.arrays(q)` gives the correction of each shot as flat arrays under the names of xtim's
   `XdemCorrection` (`axes`, `pivots`, `y`, `frame`, `lossy`, `late`, `late_tau`, `applied`, `c`), with coefficients
   mod q. `MagicStatus.spaces()` gives the distinct coin spaces and the index of each shot's

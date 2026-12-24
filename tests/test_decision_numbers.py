@@ -6,7 +6,8 @@ import random
 import numpy as np
 import pytest
 
-from sdim.magic import MagicCircuitError, compile_decision_sampler, compile_fidelity, decision_model
+from sdim.magic import BranchedCircuit, MagicCircuitError, compile_decision_sampler, compile_fidelity
+from sdim.magic import compile_partitioned_sampler, decision_model
 from sdim.port import Consume, compile_segment
 from sdim.stim_io import from_stim
 
@@ -52,6 +53,24 @@ def test_loops_and_the_output_of_a_circuit():
     c = from_stim("X 0\nM 0\nDECISION(0) rec[-1]\nM 1\nDECISION(0) rec[-1]\nH 2\nT 2\nOUTPUT_QUBITS out 2\n")
     fidelity = compile_fidelity(c)
     assert fidelity.num_decisions == 1 and fidelity.sample(3, seed=1).decisions.tolist() == [[0]] * 3
+
+
+def test_blocks_give_each_number_once():
+    """A number that comes again in a block is refused, as in xtim. Two blocks that exclude each other may share one."""
+    first, second = rp.circuit(3, 1, [("X", 0), ("M", 0), ("DECISION", [(1, 1)], 0)]), rp.circuit(3, 1, [("M", 0), ("DECISION", [(1, 1)], 0)])
+
+    def rows(*blocks, digit=1):
+        c = BranchedCircuit(1, 3, 1)
+        for on, block in blocks:
+            c.add(block) if on is None else c.add_if(0, block, on)
+        return compile_partitioned_sampler(c, seed=1).sample(np.array([[digit]]))[2].tolist()
+
+    assert rows((None, first), (None, second)) == [[1]]
+    assert rows((0, first), (1, second)) == [[0]] and rows((0, first), (1, second), digit=0) == [[1]]
+    for blocks in (((None, first), (1, second)), ((1, first), (None, second)), ((1, first), (1, second)), ((1, first * 2),)):
+        with pytest.raises(ValueError, match="DECISION index 0 is declared twice"):
+            rows(*blocks)
+        assert len(rows(*blocks, digit=2)[0]) <= 1      # the block does not run
 
 
 def test_live_xtim_has_the_same_laws():

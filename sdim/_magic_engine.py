@@ -1119,6 +1119,15 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
+def framed_rows(frame, rows, q: int) -> np.ndarray:
+    """frame @ rows mod q, reduced after every product, so that no q below 2**31 overflows."""
+    out = np.zeros((len(frame), rows.shape[1]), dtype=np.int64)
+    for c, row in enumerate(rows):
+        if row.any():
+            out = (out + frame[:, c, None] * row) % q
+    return out
+
+
 class StateSampler:
     """
     Draws the detectors and observables of a circuit whose T gates need not commute.
@@ -1219,7 +1228,7 @@ class StateSampler:
         """The faults of whole blocks with the Pauli of each shot, the shots of `frame` starting at `first`."""
         q = self.dimension
         digits = np.zeros((blocks * _SHOTS, self._rows), dtype=np.int64)
-        digits[first:first + len(frame)] = frame @ self._frame % q
+        digits[first:first + len(frame)] = framed_rows(frame, self._frame, q)
         digits = digits.reshape(blocks, _SHOTS, self._rows).transpose(0, 2, 1)
         if q == 2:
             bits = np.packbits(np.ascontiguousarray(digits, dtype=np.uint8), axis=2, bitorder="little")

@@ -167,6 +167,13 @@ assert matchgraph_text(circuit) == ""
 assert matchgraph_svg(circuit).startswith("<svg")
 ```
 
+## Samplers without a model
+
+`sdim._born_decisions.DrawnSampler`, proposed as `sdim.magic.StateDecisionSampler`. `compile_sampler_from_carried_state` and
+`PartitionedSampler.sampler_for_pattern` return it in place of a `DecisionSampler` when the circuit has no `DecisionModel` and a
+state vector draws the shots. It has `sample(shots, input_frame=None)`, `num_detectors`, `num_observables` and
+`num_decisions`. Users see the name only as the type of the result.
+
 ## Speed against Stim
 
 Measured at q = 2 on four cores of a 2.1 GHz Xeon against Stim 1.16, rotated surface code with

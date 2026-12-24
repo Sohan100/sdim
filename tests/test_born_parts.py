@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend
-from sdim._born_decisions import BornSampler
+from sdim._born_decisions import DrawnSampler
 from sdim.magic import BranchedCircuit, MagicCircuitError, carried_model, compile_partitioned_sampler
 from sdim.magic import compile_sampler_from_carried_state, input_state_of
 from sdim.reports import report
@@ -90,7 +90,7 @@ def test_born_decisions_on_a_carried_state(version, d):
         frames = [[0] * (2 * n), *rng.integers(d, size=(3, 2 * n)).tolist()]
         for frame in frames:
             law = _framed(d, n, producer, _quiet(body) + declared, frame)
-            if isinstance(still, BornSampler):
+            if isinstance(still, DrawnSampler):
                 rp.assert_same(_exact(still, frame), law)
                 seen["exact"] += 1
         # One call with another frame in every shot, and the noise.
@@ -131,7 +131,7 @@ def test_born_decisions_in_blocks(version, d):
             assert rp.p_value(rows[mine], rp.Run(d, n, program).law()) > 1e-7
             pattern = [conditions[1][1] if taken else 0]
             one = quiet.sampler_for_pattern(pattern)
-            if isinstance(one, BornSampler):
+            if isinstance(one, DrawnSampler):
                 rp.assert_same(_exact(one), rp.Run(d, n, _quiet(program)).law())
                 with pytest.raises(MagicCircuitError, match=CODE[d]):
                     quiet.model_for_pattern(pattern)

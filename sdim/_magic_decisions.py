@@ -1373,6 +1373,8 @@ class DecisionSampler:
         walk_seed, coin_seed = seq.spawn(2)
         self._seq = seq
         self._others = []  # the samplers of the frames that the model does not serve
+        self._engine = None  # the sampler of the frames that no model serves, and what `_look_up` keeps
+        self._axes, self._unserved = None, {}
         self._key = np.uint64(int(coin_seed.generate_state(1, dtype=np.uint64)[0]))
         mm = model.model
         an = mm.analysis
@@ -1498,7 +1500,8 @@ class DecisionSampler:
                 xtim's `input_pauli`. A zero row is the shot without a
                 frame. It acts as a fault at the port, so the law of each shot is (24.4) with its
                 rows added. A shot whose frame only another model of the circuit serves
-                (`DecisionModel.for_frame`) is drawn from that model, on a stream of its own.
+                (`DecisionModel.for_frame`) is drawn from that model, on a stream of its own. A state
+                vector gives a shot whose frame no model serves, on another stream of its own.
                 `return_fired` and `return_coins` refuse such a frame.
 
         Returns:
@@ -1685,10 +1688,12 @@ class DecisionSampler:
 
     def _route(self, frame: np.ndarray, alone: bool):
         """
-        Per shot, 0 for this sampler and i + 1 for `_others[i]`, or None when this one serves every frame.
+        Per shot, 0 for this sampler, i + 1 for `_others[i]` and -1 for `_engine`, or None when this one serves every
+        frame.
 
         Every sampler that a new frame needs is made here. A refused call makes none, so it does not
-        change the rows of the next one.
+        change the rows of the next one. The frames of `_engine` change nothing for the others: they are looked up last,
+        and its stream is no child that `spawn` gives.
         """
         left = np.flatnonzero(self._model._failed(frame) >= 0)
         if not len(left):
@@ -1699,7 +1704,15 @@ class DecisionSampler:
         while len(left):
             first = frame[left[0]].tolist()
             if at == len(models):
-                models.append(self._model.for_frame(first))
+                if alone:
+                    models.append(self._model.for_frame(first))
+                else:
+                    lost, found = self._look_up(frame[left])
+                    served[left[lost]] = -1
+                    left = left[~lost]
+                    if found is None:
+                        break
+                    models.append(found)
             if alone:
                 self._model._refuse(first, models[at])
             mine = models[at]._failed(frame[left]) < 0
@@ -1709,6 +1722,94 @@ class DecisionSampler:
         for model in models[len(self._others):]:
             self._others.append(DecisionSampler(model, seed=self._seq.spawn(1)[0], dtype=self._dtype))
         return served
+
+    def _look_up(self, frames: np.ndarray) -> tuple:
+        """
+        (whether each frame is known to have no model, the model of the first other one or None if there is none).
+
+        Merges across a port read a frame only by its commutators with the axes of the T gates, and by whether sums of
+        these are 0. So one refusal holds for every frame with the same row of commutators, up to a factor. Axes that
+        commute with all others of a group and differ from them change nothing for the merges of the group, so the row
+        needs only the group of the two gates that do not commute.
+        """
+        from ._magic_engine import framed_rows
+
+        d = self._dimension
+        if self._axes is None:
+            self._axes = self._port_axes()
+        rows, first, kind = np.unique(framed_rows(frames, self._axes[0], d), axis=0, return_index=True, return_inverse=True)
+        lost, found = np.zeros(len(rows), dtype=bool), None
+
+        def key(row):
+            scale = pow(next((v for v in row if v), 1), -1, d)
+            return tuple(v * scale % d for v in row)
+
+        for k in np.argsort(first).tolist():
+            row = rows[k].tolist()
+            lost[k] = any(key([row[i] for i in group]) in keys for group, keys in self._unserved.items())
+            if lost[k]:
+                continue
+            try:
+                found = self._model.for_frame(frames[first[k]].tolist())
+                break
+            except MagicCircuitError as error:
+                if self._engine is None:
+                    self._engine = self._drawn(error.with_traceback(None))
+                group = self._group_of(error.__context__)
+            self._unserved.setdefault(group, set()).add(key([row[i] for i in group]))
+            lost[k] = True
+        return lost[kind.reshape(-1)], found
+
+    def _port_axes(self) -> tuple:
+        """(commutators of each X and Z of the ports with the axis of each T gate, the instructions, groups of the axes)."""
+        from . import _magic_state
+        from ._magic_engine import framed_rows
+
+        d = self._dimension
+        circuit, decisions, _, ports, _ = self._model._source
+        plain, _ = _decision_expressions(circuit, decisions)
+        places = {id(op): i for i, op in enumerate(plain.operations)}
+        units = [(places[id(op)], op.qudit_index, 1 - kind, kind) for kind in (0, 1) for op in ports]
+        normal = _magic_state.normal_form(plain, units)
+        x, z = normal.axes[:, :normal.size] % d, normal.axes[:, normal.size:2 * normal.size] % d
+        # Two axes are in one group when they do not commute or are the same up to a power, and so on along a chain.
+        lines: dict = {}
+        for g, row in enumerate(np.concatenate([x, z], axis=1).tolist()):
+            scale = pow(next((v for v in row if v), 1), -1, d)
+            lines.setdefault(tuple(v * scale % d for v in row), []).append(g)
+        members = list(lines.values())
+        some = np.array([gates[0] for gates in members], dtype=np.int64)
+        group = np.arange(len(members))
+        for i, g in enumerate(some.tolist()):
+            form = framed_rows(x[g:g + 1], z[some].T, d)[0] - framed_rows(z[g:g + 1], x[some].T, d)[0]
+            near = np.flatnonzero(form % d)
+            if len(near):
+                group[np.isin(group, group[near])] = group[i]
+        of = np.zeros(len(x), dtype=np.int64)
+        for i, gates in enumerate(members):
+            of[gates] = group[i]
+        return np.asarray(normal.axis_faults, dtype=np.int64).T % d, normal.gates, of
+
+    def _group_of(self, error) -> tuple:
+        """The axes in the groups of the gates that an error names, or all axes."""
+        _, gates, of = self._axes
+        if getattr(error, "code", None) in ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES"):
+            named = np.isin(gates, error.gates)
+            if named.any():
+                return tuple(np.flatnonzero(np.isin(of, of[named])).tolist())
+        return tuple(range(len(of)))
+
+    def _drawn(self, refused):
+        """The sampler of the frames that no model serves, on a stream of its own."""
+        from ._born_decisions import DrawnSampler, JoinedState
+
+        circuit, decisions, _, ports, _ = self._model._source
+        reference = self._model.model.analysis.reference[:self._n_real]
+        seq = np.random.SeedSequence(self._seq.entropy, spawn_key=(*self._seq.spawn_key, 2**32 - 1), pool_size=self._seq.pool_size)
+        try:
+            return DrawnSampler(JoinedState(circuit, refused, decisions, ports, reference), seq, self._dtype)
+        except MagicCircuitError as error:
+            raise error from refused
 
     def _sample_routed(self, shots: int, frame: np.ndarray, served: np.ndarray) -> tuple:
         """
@@ -1721,6 +1822,10 @@ class DecisionSampler:
             if len(rows):
                 for to, part in zip(out, other.sample(len(rows), frame[rows])):
                     to[rows] = part
+        rows = np.flatnonzero(served < 0)
+        if len(rows):
+            for to, part in zip(out, self._engine.sample(len(rows), frame[rows])):
+                to[rows] = part
         return out
 
     def _correct_q3(self, obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef, term_run, term_w, term_a) -> None:

@@ -66,7 +66,43 @@ def _entries(rows, q: int) -> tuple:
     return block[entry] * _SHOTS + 64 * word[entry] + bit, row[entry], np.ones(len(entry), dtype=np.int64)
 
 
-class BornDecisions:
+class JoinedState:
+    """
+    A circuit whose shots the state engine draws because `decision_model` refuses it.
+
+    Attributes:
+        dimension, num_detectors, num_observables, num_decisions, expressions: As in `DecisionModel`.
+        num_ports (int): The coordinates of a frame, 2 per port.
+        width (int): The most open qudits of the state of one shot.
+        refused (MagicCircuitError): Why there is no `DecisionModel`.
+    """
+
+    def __init__(self, circuit, refused, decisions=None, ports: tuple = (), reference=None):
+        """`reference` holds the noiseless values of the detectors and observables, if they are at hand and are fixed."""
+        from ._magic_decisions import _decision_expressions
+
+        plain, exprs = _decision_expressions(circuit, decisions)
+        places = {id(op): i for i, op in enumerate(plain.operations)} if ports else {}
+        self._sampler = StateSampler(plain, 0, decisions=exprs, strict=reference is None, _reference=reference,
+                                     _ports=[(places[id(op)], op.qudit_index) for op in ports])
+        self.expressions, self.refused, self.num_ports = exprs, refused, 2 * len(ports)
+        self.dimension, self.num_decisions, self.width = int(plain.dimension), len(exprs), self._sampler.width
+        self.num_detectors, self.num_observables = self._sampler.num_detectors, self._sampler.num_observables
+
+    def compile_sampler(self, seed=None, dtype=np.int64) -> StateSampler:
+        """A sampler from the start of the stream of a seed. `sample(shots)` gives (detectors, observables, decisions)."""
+        from . import dem
+
+        # The samplers of one model share its engine, and the lock with it.
+        out = copy.copy(self._sampler)
+        out.dtype = dem._sample_dtype(dtype, self.dimension)
+        out._stream = dem._BlockStream(seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed))
+        out._next, out._block = 0, None
+        _samplers.add(out)
+        return out
+
+
+class BornDecisions(JoinedState):
     """
     What the port reads of a `DecisionModel`, for a circuit that `decision_model` refuses.
 
@@ -76,8 +112,7 @@ class BornDecisions:
         classes (list): "deterministic", "coin" or "born" per decision. Without the "born" ones the others have the
             joint law that `decision_model` gives.
         reference (np.ndarray), coin_rows (list): As in `DecisionModel`, and 0 and {} for a "born" decision.
-        width (int): The most open qudits of the state of one shot.
-        refused (MagicCircuitError): Why there is no `DecisionModel`.
+        The others are those of `JoinedState`.
     """
 
     def __init__(self, circuit, merge: bool, refused, decisions=None, ports: tuple = ()):
@@ -88,12 +123,6 @@ class BornDecisions:
             plain, exprs = _decision_expressions(circuit, decisions)
             an, self._faults = _analyze(_with_targets(plain, exprs), True, check=False, noise=True)
             self.model = _build_model(an, self._faults, merge)
-        self.expressions, self.refused = exprs, refused
-        self.dimension = int(an.dimension)
-        self.num_decisions = len(exprs)
-        self.num_detectors = int(an.num_detectors)
-        self.num_observables = int(an.num_targets) - self.num_detectors - len(exprs)
-
         self.classes = ["born"] * len(exprs)
         self.reference, self.coin_rows = np.zeros(len(exprs), dtype=np.int64), [{} for _ in exprs]
         left, error = list(range(len(exprs))), refused
@@ -110,24 +139,7 @@ class BornDecisions:
             for i, k in enumerate(left):
                 self.classes[k], self.reference[k], self.coin_rows[k] = rest.classes[i], rest.reference[i], rest.coin_rows[i]
             break
-        n_real = self.num_detectors + self.num_observables
-        places = {id(op): i for i, op in enumerate(plain.operations)} if ports else {}
-        self.num_ports = 2 * len(ports)
-        self._sampler = StateSampler(plain, 0, decisions=exprs, _reference=an.reference[:n_real],
-                                     _ports=[(places[id(op)], op.qudit_index) for op in ports])
-        self.width = self._sampler.width
-
-    def compile_sampler(self, seed=None, dtype=np.int64) -> StateSampler:
-        """A sampler from the start of the stream of a seed. `sample(shots)` gives (detectors, observables, decisions)."""
-        from . import dem
-
-        # The samplers of one model share its engine, and the lock with it.
-        out = copy.copy(self._sampler)
-        out.dtype = dem._sample_dtype(dtype, self.dimension)
-        out._stream = dem._BlockStream(seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed))
-        out._next, out._block = 0, None
-        _samplers.add(out)
-        return out
+        super().__init__(circuit, refused, decisions, ports, an.reference[:int(an.num_targets) - len(exprs)])
 
     def _law(self, F: dict, chain: dict):
         raise ValueError("this segment has a decision of the kind 'born' (Segment.decision_table), and with it the shots of "
@@ -208,21 +220,21 @@ class BornDecisions:
         return np.concatenate((det, rest), axis=1).astype(np.int64), ptr, key[order], value[order]
 
 
-class BornSampler:
+class DrawnSampler:
     """
-    What `compile_sampler_from_carried_state` and a `PartitionedSampler` give where `decision_model` refuses a decision
-    for its law: the calls of a `DecisionSampler`, with the shots of the state engine.
+    What `compile_sampler_from_carried_state` and a `PartitionedSampler` give for a circuit that `decision_model` refuses:
+    the calls of a `DecisionSampler`, with the shots of the state engine.
 
     A seed gives the same rows however the shots are split between calls and whatever the number of threads. Every frame
     is served, also one that does not commute with gates that merge across a port. No short law stands behind a shot, so
     `return_fired` and `return_coins` raise a ValueError.
     """
 
-    def __init__(self, model: BornDecisions, seed=None, dtype=np.int64):
+    def __init__(self, model: JoinedState, seed=None, dtype=np.int64):
         self._model, self._sampler = model, model.compile_sampler(seed, dtype)
 
     def __reduce_ex__(self, protocol):
-        raise TypeError("a BornSampler cannot be copied or pickled, since the copy would return the same rows as the original")
+        raise TypeError("a DrawnSampler cannot be copied or pickled, since the copy would return the same rows as the original")
 
     @property
     def num_detectors(self) -> int:
@@ -241,8 +253,8 @@ class BornSampler:
         from ._magic_decisions import _read_frame
 
         if return_fired or return_coins:
-            raise ValueError("return_fired and return_coins need decisions whose law with the detectors is uniform on a coset, "
-                             f"and this circuit has others: {self._model.refused}")
+            raise ValueError("return_fired and return_coins need a model of the circuit, and there is none: "
+                             f"{self._model.refused}")
         frame = None
         if input_frame is not None:
             shots = operator.index(shots)
