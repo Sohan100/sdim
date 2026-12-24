@@ -28,9 +28,9 @@ __all__ = ["Flow", "has_flow", "has_all_flows", "flow_generators", "solve_flow_m
 
 def _stim_pauli(text: str) -> str:
     """A Pauli as Stim writes it ("1", or dense such as "-_XZ") as sdim's text; other text as it is."""
-    if text == "1":
-        return "I"
     sign, body = (text[0], text[1:]) if text[:1] in ("+", "-") else ("", text)
+    if body == "1":
+        return "-I" if sign == "-" else "I"
     if not body or set(body) - set("_IXYZ"):
         return text
     factors = "*".join(f"{letter}{qubit}" for qubit, letter in enumerate(body) if letter not in "_I")

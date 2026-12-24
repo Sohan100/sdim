@@ -1201,6 +1201,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- The truncated shortest error search with `max_degree` 2 at odd q finds sets that use one outcome of a mechanism adding up several of its generators, which it could miss, returning a larger set or none
+- With limits above 2 the truncated search at odd q now tries every sum of a mechanism's effects, and stops with an error after `max_states` partial sets
 - `from_stim` refused noise such as `PAULI_CHANNEL_1(0.1, 0.4, 0.5) 0`, whose probabilities add up to 1 only
   up to a rounding. It takes the rounding off the largest one now.
 - Shepherd's `union_find.decode_shots_sparse` reduces unsigned 64-bit detector values modulo the

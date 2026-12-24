@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "flip_simulator.hpp"
 #include "axpy_mod.hpp"
 #include "numpy_out.hpp"
 #include "qubit_sweep.hpp"
@@ -1131,6 +1132,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_fault_count(m);
     sdim_native::bind_chp_text(m);
     sdim_native::bind_tableau_gates(m);
+    sdim_native::bind_flip_simulator(m);
 
     sdim_native::bind_frame_events(m);
     sdim_native::bind_poisson_rows(m);
