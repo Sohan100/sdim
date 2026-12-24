@@ -15,6 +15,7 @@ import pytest
 
 from sdim import Program, _backend
 from sdim.circuit import Circuit, operations_of
+from tests._jit_mode import JIT
 
 
 @pytest.fixture(autouse=True, params=["arrays", "runner"])
@@ -171,6 +172,8 @@ def test_the_kept_check_is_used(path):
     circuit = _circuit()
     _run(circuit, "simulate")
     if path == "arrays":
+        if not JIT:
+            pytest.skip("checks the flat operations, which only the compiled tableau shot makes")
         kept = operations_of(circuit)._derived["flat_operations"]
         _run(circuit, "simulate")
         assert _is_store(circuit) and operations_of(circuit)._derived["flat_operations"] is kept

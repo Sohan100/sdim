@@ -22,6 +22,7 @@ from sdim.gatedata import GateData
 from sdim.program import _open_store
 from sdim.stim_io import from_stim
 from sdim.tableau import tableau_runner
+from tests._jit_mode import JIT, compiled_only
 
 DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
 ONE = ["I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV"]
@@ -29,6 +30,9 @@ MEASURE = ["M", "M_X", "RESET"]
 TWO = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
 
 pytestmark = pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+
+
+_needs_flat_shot = compiled_only("the flat tableau shot")
 
 
 def random_circuit(q, seed, n=None, length=None, *, noise=False, measure=0.3):
@@ -84,7 +88,7 @@ def run(circuit, seed, how, call):
         p = Program(circuit)
         out = p.sample_measurements(1, method="tableau") if call == "sample" else p.simulate(shots=1)
         after = random.getstate()
-        if how == "flat":
+        if how == "flat" and JIT:     # without the JIT there is no flat shot, and the values are still compared
             assert used and used[-1] is not None
         return out, state_of(p), after
 
@@ -184,7 +188,7 @@ def test_copy_hooks_are_seen_with_and_without_the_extension(name, monkeypatch):
         assert tableau_prime.plain_copies() is (name is None)
     assert tableau_prime.plain_copies() is (name is None)
     p = Program(random_circuit(2, 3))
-    assert (p._flat_shot() is not None) is (name is None)
+    assert (p._flat_shot() is not None) is (name is None and JIT)
 
 
 def test_the_generator_is_found_with_and_without_the_extension(monkeypatch):
@@ -225,6 +229,7 @@ def test_the_generator_is_found_with_and_without_the_extension(monkeypatch):
         assert found() is (choice.__self__ if want else None)
 
 
+@_needs_flat_shot
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_a_row_without_a_program_is_the_row_of_a_program(q):
     for case in range(12):
@@ -272,6 +277,7 @@ def seeded_outcomes(seed, d):
         s[3] = rotl(s[3], 45)
 
 
+@_needs_flat_shot
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_a_seeded_row_draws_from_its_own_generator(q):
     before = random.getstate(), np.random.get_state()[1].tobytes()
@@ -288,6 +294,7 @@ def test_a_seeded_row_draws_from_its_own_generator(q):
         program._sample_row(circuit, "seed")
 
 
+@_needs_flat_shot
 def test_a_shot_reads_the_operations_that_are_kept():
     c = Circuit(3, 2)
     c.add_gate("H", [0, 1])
@@ -318,6 +325,7 @@ def test_the_gate_ids_are_those_of_the_gate_table():
     assert ids == {name: known[name] for name in ids}
 
 
+@_needs_flat_shot
 def test_what_a_flat_shot_leaves_to_the_other_paths():
     def takes(circuit, **state):
         p = Program(circuit)
@@ -615,7 +623,8 @@ def test_the_frame_samplers_reference_shot_is_the_same_on_every_path(q, monkeypa
         assert len(new) == len(old)
         for a, b in zip(new, old):
             assert a == b and repr(a) == repr(b), (seed, n)
-    assert any(r is not None for r in fused) and any(r is not None for r in replays)
+    if JIT:     # the rows above are compared without it too
+        assert any(r is not None for r in fused) and any(r is not None for r in replays)
 
 
 @pytest.mark.parametrize("fits", [True, False])
@@ -627,14 +636,16 @@ def test_the_model_of_the_reference_shot_takes_over_at_two(fits, monkeypatch):
     monkeypatch.setattr(tableau_runner, "flat_reference", lambda *a: replays.append(shot(*a)) or replays[-1])
     calls = 60
     new = sampled(noisy_circuit(2, 1, 60, 300), 1, calls, False)
-    assert len(models) == 1 and bool(models[0]) == fits
-    assert 2 <= len(replays) <= 40 if fits else len(replays) >= calls - 2
+    if JIT:     # no model and no replays otherwise, the rows are compared all the same
+        assert len(models) == 1 and bool(models[0]) == fits
+        assert 2 <= len(replays) <= 40 if fits else len(replays) >= calls - 2
     with monkeypatch.context() as m:
         m.setattr(program, "_REPLAY_REFERENCE", False)
         old = sampled(noisy_circuit(2, 1, 60, 300), 1, calls, False)
     assert new == old
 
 
+@_needs_flat_shot
 def test_a_new_process_never_loads_numba_for_the_model():
     code = """
 import sys, sdim
@@ -752,7 +763,7 @@ def test_what_changes_between_a_shot_and_the_read_of_its_results(q, call, change
 
     want = state_of(shot()[1])
     c, p = shot()
-    assert "_lazy_tableau" in p.__dict__
+    assert "_lazy_tableau" in p.__dict__ or not JIT     # without the JIT the results are made at once
     if change == "circuit":
         c.add_gate("H", 0)
         c.add_gate("M", [0, 1])
@@ -769,6 +780,7 @@ def test_what_changes_between_a_shot_and_the_read_of_its_results(q, call, change
     assert random.getstate() == before
 
 
+@_needs_flat_shot
 @pytest.mark.parametrize("q", [2, 3])
 def test_the_shot_runs_on_the_instruction_set_that_is_set(q, monkeypatch):
     """SDIM_NATIVE_ISA, read once by native_isa, also chooses the kernel of a plain shot and of a reference shot."""
@@ -856,9 +868,10 @@ def test_a_circuit_with_loops_runs_from_the_arrays(q):
         same(got, run(from_stim(text, q), seed, "runner", "sample"))
         circuit = from_stim(text, q)
         assert _open_store(circuit).folded
-        random.seed(seed)
-        row = program._sample_row(circuit)
-        assert row.dtype == got[0].dtype and row.shape == got[0].shape and row.tobytes() == got[0].tobytes()
+        if JIT:     # there is no row without a program otherwise
+            random.seed(seed)
+            row = program._sample_row(circuit)
+            assert row.dtype == got[0].dtype and row.shape == got[0].shape and row.tobytes() == got[0].tobytes()
         noisy = looped(q, seed, noise=True)
         states = []
         for native in (True, False):

@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend, _reference_affine
+from sdim._lazy_jit import jit_enabled
 
 native = _backend._native()
 pytestmark = pytest.mark.skipif(native is None, reason="needs sdim._native")
@@ -124,4 +125,5 @@ for k in range(5):
 print(bool(p._frame_cache.affine), "numba" in sys.modules)
 """
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
-    assert out == ["True", "False"]
+    # With numba's JIT off sdim makes no model; the rows above are compared all the same.
+    assert out == [str(jit_enabled()), "False"]
