@@ -1,0 +1,5 @@
+{"tool": "sdim", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.00932287300020107, "rss_mb": 67.47265625, "second": 0.005679112997313496, "warm": 0.005373997999413405, "calls": 56, "status": "ok", "wall": 0.57, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one", "first": 0.1368486680003116, "rss_mb": 219.1953125, "second": 0.003500438000628492, "warm": 0.003090124999289401, "calls": 96, "status": "ok", "wall": 1.04, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 4, "step": "one_sample", "first": 0.13470347199836397, "rss_mb": 219.44140625, "second": 0.003526964999764459, "warm": 0.00306380599795375, "calls": 98, "status": "ok", "wall": 1.04, "pass": 0}
+{"tool": "sdim", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.006448537002142984, "rss_mb": 49.7734375, "second": 0.0059798080001201015, "warm": 0.005776588001026539, "calls": 52, "status": "ok", "wall": 0.45, "pass": 0}
+{"tool": "qq", "circuit": "rand-10", "q": 6, "step": "one", "first": 0.13517362299899105, "rss_mb": 219.234375, "second": 0.0031701459993200842, "warm": 0.00297046999912709, "calls": 101, "status": "ok", "wall": 1.02, "pass": 0}
