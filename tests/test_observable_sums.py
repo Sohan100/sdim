@@ -569,3 +569,17 @@ def test_a_pickle_with_an_index_at_another_gate_or_below_0_is_refused(row, numbe
     rows["body"][row] = number
     with pytest.raises(ValueError, match="index of another gate"):
         _circuit_pickle.store_of((form[0], rows.tobytes(), *form[2:]), 2)
+
+
+@pytest.mark.parametrize("events", ("0", "1"))
+@pytest.mark.parametrize("shots", (1, 3, 200))
+def test_a_program_sees_each_further_round_of_its_circuit(shots, events, monkeypatch):
+    """+= raises the count of a loop that is there already, which changes no other row."""
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    text = "R 0\nX_ERROR(1) 0\nM 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+    whole, one = from_stim(text), from_stim(text)
+    program = Program(whole)
+    for rounds in range(1, 7):
+        found = program.sample_detectors(shots)
+        assert found[0].shape == (shots, rounds) and (found[1] == rounds % 2).all()
+        whole += one
