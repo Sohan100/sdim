@@ -160,6 +160,7 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     out->n = n;
     out->coboundary = false;
     out->size = 3;
+    out->local = true;
     out->levels = 5;
     if (n >= (int64_t(1) << 31)) return out.release();
     // PyMatching's integers, as `_certify.integer_weights` has them.
@@ -356,6 +357,7 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
         throw std::invalid_argument("decode_match_sparse: invalid tables or array shapes");
     nb::gil_scoped_release release;
     Matcher matcher(tables);
+    if (tables.local) matcher.bound();
     std::vector<int32_t> ev(static_cast<std::size_t>(std::min(count, kMaxEvents)));
     int64_t left = 0;
     int64_t begin = 0;

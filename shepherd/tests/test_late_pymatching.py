@@ -83,14 +83,13 @@ assert np.array_equal(found, want.decode_shots(shots))
 
 
 @native
-def test_a_long_call_loads_it():
+def test_a_long_call_does_not_load_it():
     _run("""
-from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
-matching._ALONE_SECONDS = 0.0
-shots = np.zeros((1000, 12), dtype=np.uint8)
+shots = np.zeros((100000, 12), dtype=np.uint8)
 shots[:, 0] = 1
 decoder = compiled(model(2))
-assert decoder.decode_shots(shots).all() and loaded() and decoder._first[2] == 256
+assert decoder.decode_shots(shots).all() and sparse(decoder, shots[:5000]).all()
+assert decoder._certified and not loaded() and not {"scipy", "networkx", "numba"} & set(sys.modules)
 """)
 
 
