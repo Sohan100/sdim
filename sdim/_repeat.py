@@ -458,6 +458,37 @@ def _renamed(items, num_qudits: int, ancilla: int, place: int, width, wide: int)
     return out
 
 
+# The last circuit whose mark `append` has found to hold: (its _ancilla_uses, the id of its store, what the store held).
+# While the three are the same, only `append` has added to it, so that appending a walk does not read it at each item.
+# The version of a store is not enough for what it held: the C++ append of add_gate adds a row without raising it.
+_HELD = (None, None, None)
+
+
+def _noted(circuit: Circuit) -> bool:
+    """Whether the mark of `circuit` is as `append` left it."""
+    uses, at, held = _HELD
+    store = circuit.__dict__.get("operations")
+    return (type(store) is _OperationStore and uses is not None and uses is circuit.__dict__.get("_ancilla_uses")
+            and at == id(store) and held == (store.version, len(store.rows), len(store.pending)))
+
+
+def _note(circuit: Circuit) -> None:
+    global _HELD
+    store = circuit.__dict__.get("operations")
+    if type(store) is _OperationStore:
+        _HELD = (circuit.__dict__.get("_ancilla_uses"), id(store), (store.version, len(store.rows), len(store.pending)))
+
+
+def _held_mark(circuit: Circuit):
+    """
+    `_mark_of` of a circuit that is being appended to.  Where its list is made, a circuit whose length is still the one
+    noted with its mark is not read again, as for `+=` (see sdim._ancilla.ancilla_of).
+    """
+    if type(circuit.__dict__.get("operations")) is _OperationStore:
+        return circuit._ancilla if _noted(circuit) else _mark_of(circuit)
+    return _ancilla.ancilla_of(circuit, grown=True)
+
+
 def _join_ancilla(circuit: Circuit, item, width: int, theirs, uses: int):
     """
     Where the ancilla goes when `item` is appended to `circuit`, as with `+=`: (item, num_qudits, marks), moving the
@@ -469,8 +500,6 @@ def _join_ancilla(circuit: Circuit, item, width: int, theirs, uses: int):
     mine, wide = fields.get("_ancilla"), max(circuit.num_qudits, width)
     if mine is None and theirs is None:
         return item, wide, {}
-    if theirs == mine:
-        return item, wide, {"_ancilla": mine, "_ancilla_uses": (circuit._ancilla_uses[0] + uses, None)}
 
     def in_item(index):
         return _uses_in_items((item,), index, wide, q)
@@ -478,9 +507,12 @@ def _join_ancilla(circuit: Circuit, item, width: int, theirs, uses: int):
     # A gate of the caller's own on the ancilla makes the qudit data, as add_gate does.
     if theirs is None and (type(item) is not CircuitRepeatBlock or not in_item(mine)):
         return item, wide, {}
-    mine = _mark_of(circuit)
+    if mine is not None:
+        mine = _held_mark(circuit)              # None where a gate of the caller's has made the qudit data
     if theirs is None and mine is None:
         return item, wide, {}
+    if theirs == mine:
+        return item, wide, {"_ancilla": mine, "_ancilla_uses": (circuit._ancilla_uses[0] + uses, None)}
     index = max(x for x in (mine, theirs) if x is not None)
     free = ((mine == index or not _uses_of(circuit, index)) and (theirs == index or not in_item(index)))
     total = None
@@ -511,7 +543,12 @@ def append(circuit: Circuit, item) -> None:
     dict depends on how the body was built. A record rec[-k] of a body may reach back before the loop, as in Stim.
 
     An ancilla moves as with `+=` where the qudit is used otherwise. Moving the ancilla that `circuit` itself has
-    writes its loops out, as `+=` does.
+    writes its loops out, as `+=` does. An instruction without a mark, such as one of a circuit that uses the
+    qudit as data, moves nothing: the qudit is data from then on, as after `add_gate`. So appending the items of
+    another circuit's walk is not always `+=`.
+
+    A `prob_dist` that is a numpy array is shared by the rounds of a block, unless the list of `circuit` was
+    made before.
 
     A block with a tag is refused, although Stim takes a tag on REPEAT: the row of a loop in the circuit's
     store has no field for it (see native/circuit-store.md), so it would be lost without a word.
@@ -533,23 +570,40 @@ def append(circuit: Circuit, item) -> None:
         with _circuit_lock(circuit):
             theirs = _mark_of(body)
             uses = 0 if theirs is None else item.repeat_count * body._ancilla_uses[0]
+            held = _noted(circuit)          # a block that uses the qudit gives new marks
             item, wide, marks = _join_ancilla(circuit, item, body.num_qudits, theirs, uses)
             _append_block(circuit, item, wide)
-            circuit.__dict__.update(marks)
+            _set_marks(circuit, marks, held)
         return
     theirs = item.__dict__.get(_MARK)
     with _circuit_lock(circuit):
         width = 1 + max((x for x in (item.qudit_index, item.target_index) if x is not None), default=0)
         item = _copy_instruction(item)
         item.__dict__.pop(_MARK, None)
+        held = _noted(circuit)
         item, wide, marks = _join_ancilla(circuit, item, width, theirs, int(theirs is not None))
+        if held and not marks:
+            held = not _ancilla.uses((item,), circuit._ancilla, wide, circuit.dimension)
         store = circuit.__dict__.get("operations")
         if type(store) is _OperationStore:
             store.append(_tuple_of(item))
         else:
             store.append(item)
         circuit.num_qudits = wide
+        _set_marks(circuit, marks, held)
+
+
+def _set_marks(circuit: Circuit, marks: dict, held: bool) -> None:
+    """
+    Writes the mark after an append, with the length of the list where that is made. `held` says that the mark held
+    before, and that what was appended does not act on its qudit.
+    """
+    if marks:
+        if type(circuit.__dict__.get("operations")) is not _OperationStore:
+            marks["_ancilla_uses"] = (marks["_ancilla_uses"][0], len(circuit.operations))
         circuit.__dict__.update(marks)
+    if marks or held:
+        _note(circuit)
 
 
 def _append_block(circuit: Circuit, block: CircuitRepeatBlock, wide: int) -> None:

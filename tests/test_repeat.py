@@ -603,6 +603,45 @@ def test_every_append_raises_the_version_of_the_store():
     assert circuit.__dict__["operations"] is store and store.made is None
 
 
+@pytest.mark.parametrize("made", (False, True))
+@pytest.mark.parametrize("block", (False, True))
+@pytest.mark.parametrize("touched", (False, True))
+def test_a_gate_of_the_caller_on_the_ancilla_moves_it_as_with_iadd(made, block, touched):
+    def start():
+        circuit = from_stim("M 0\nM(0.1) 0", 2)
+        if touched:
+            circuit.add_gate("X", 1)        # the ancilla's qudit is data from here on
+        if made:
+            circuit.operations
+        return circuit
+
+    appended, added = start(), start()
+    other = from_stim("M(0.1) 0", 2)
+    # A first append that leaves the mark holding, so that the gate below is noticed after it too.
+    for circuit in (appended, added):
+        circuit += Circuit(1, 2)
+    if block:
+        append(appended, CircuitRepeatBlock(1, other))
+    else:
+        for item in walk(other):
+            append(appended, item)
+    added += other
+    assert [str(op) for op in appended.operations] == [str(op) for op in added.operations]
+
+
+def test_a_gate_between_two_appends_is_noticed():
+    other = from_stim("M(0.1) 0", 2)
+    appended, added = from_stim("M(0.1) 0", 2), from_stim("M(0.1) 0", 2)
+    for gate in ("X", None):
+        for item in walk(other):
+            append(appended, item)
+        added += other
+        if gate:
+            appended.add_gate(gate, 1)
+            added.add_gate(gate, 1)
+    assert [str(op) for op in appended.operations] == [str(op) for op in added.operations]
+
+
 # Stim agreement.
 
 GATES = {"H": "H", "S": "P", "CX": "CNOT", "CZ": "CZ", "M": "M", "TICK": "TICK", "DETECTOR": "DETECTOR"}
