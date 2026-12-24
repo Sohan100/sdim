@@ -179,7 +179,7 @@ _GRAPH_MEMORY = 2 ** 32
 # a core's cache, and the short one is behind up to ten times that size when more than this share of the detectors fire.
 _FEWEST_EDGES = 100_000
 _DENSE_SHARE = 0.11
-# Matching is faster on the whole graph at any size that was timed, by up to 40 % at q = 2 and up to ten
+# Matching is faster on the whole graph at nearly any size that was timed, by up to 40 % at q = 2 and up to ten
 # times at q > 2. So `fitted` leaves a model to it while it takes less memory than this. At q = 2 that is for
 # models that are written out only. PyMatching's graph and the decoder's arrays take about 1,000 bytes per edge.
 _FLAT_MEMORY = 2 ** 30

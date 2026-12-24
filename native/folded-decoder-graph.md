@@ -39,18 +39,19 @@ The base commit of this table and of the others up to "Checks" is 4a68282d, with
 
 | decoder | d | q | piece | set-up, ms | events | shot, s | MiB |
 | :-- | --: | --: | --: | --: | --: | --: | --: |
-| union-find | 5 | 2 | 64 | 3.4 | 380,510 | 0.11 | 12 |
-| union-find | 5 | 3 | 64 | 3.5 | 446,510 | 0.16 | 12 |
-| union-find | 11 | 2 | 64 | 15 | 2,114,940 | 0.72 | 137 |
-| union-find | 11 | 3 | 64 | 15 | 2,503,000 | 0.97 | 148 |
-| matching | 5 | 2 | 80 | 18 | 380,510 | 0.07 | 17 |
-| matching | 5 | 3 | 24 | 8.1 | 446,510 | 0.42 | 44 |
-| matching | 11 | 2 | 80 | 94 | 2,114,940 | 0.49 | 126 |
-| matching | 11 | 3 | 60 | 66 | 2,503,000 | 9.6 | 285 |
+| union-find | 5 | 2 | 64 | 3.7 | 380,510 | 0.11 | 12 |
+| union-find | 5 | 3 | 64 | 3.8 | 446,510 | 0.16 | 12 |
+| union-find | 11 | 2 | 64 | 15 | 2,114,940 | 0.73 | 137 |
+| union-find | 11 | 3 | 64 | 16 | 2,503,000 | 0.98 | 145 |
+| matching | 5 | 2 | 80 | 19 | 380,510 | 0.07 | 17 |
+| matching | 5 | 3 | 24 | 8.4 | 446,510 | 0.44 | 53 |
+| matching | 11 | 2 | 80 | 99 | 2,114,940 | 0.52 | 120 |
+| matching | 11 | 3 | 60 | 70 | 2,503,000 | 9.9 | 264 |
 
-The target of 10 ms at d = 5 holds for union-find and for matching at q = 3. Matching at q = 2 takes 17 to 19 ms.
-A piece of 20 passes took 8 ms, but on a d = 7 code with biased noise each event then took 95 % longer. The set-up itself takes at most
-13 MiB. The rest grows with the events of the shot, and for matching at q = 3 with a second graph of twice the length.
+The target of 10 ms at d = 5 holds for union-find and for matching at q = 3. Matching at q = 2 takes 19 ms.
+A piece of 20 passes took 8 ms, but on a d = 7 code with biased noise each event then took 95 % longer. The
+set-up itself takes at most 31 MiB. The rest grows with the events of the shot, and for matching at q = 3
+with a second graph of twice the length.
 
 For the comparison below we drew 27 shots at q = 2 and 20 at q = 3, all of 1,000,000 rounds.
 We cut them at stretches of 14 or more rounds without an event, and the flat graph of
@@ -115,10 +116,10 @@ For union-find a flat graph that fits in the cache of a core decodes as fast. So
 short graph only from 100,000 edges on, which is 930 rounds at d = 5 and 160 at d = 11, and from ten times that
 when more than 11 % of the detectors fire.
 
-Matching decodes faster on the flat graph at every size that we timed. At q = 2 it has the exact kernel's tables
-of the whole graph, and the piece is 13 to 39 % slower for each event. So a flat model stays flat while its graph takes less than
-1 GiB. We count 1,000 bytes for each edge, which gives 9,900 rounds at d = 5. A model that is folded
-already gets the short graph at once.
+Matching decodes faster on the flat graph at most sizes that we timed. At q = 2 it has the exact kernel's
+tables of the whole graph, and the piece is 4 to 39 % slower for each event, but for one cell where it is 4
+% faster. So a flat model stays flat while its graph takes less than 1 GiB. We count 1,000 bytes for each
+edge, which gives 9,900 rounds at d = 5. A model that is folded already gets the short graph at once.
 
 **At q > 2 use union-find for long circuits.** Matching lifts its corrections there, and two errors that share a
 detector leave three events. The third one is matched far away, so the clusters get large. The
@@ -129,6 +130,8 @@ table gives us per event at q = 3 and p = 0.001, for the second decoding of one 
 | 15 | 1,000 | 4,787 | 23 | 24 |
 | 17 | 1,000 | 6,126 | 211 | 27 |
 | 21 | 500 | 4,616 | 326 | 32 |
+| 25 | 300 | 3,861 | 419 | |
+| 31 | 300 | 6,129 | 1,557 | |
 
 So for these q a folded model goes to the flat graph
 too while that takes less than 1 GiB. Beyond it matching uses the short graph up to 16 edges between a
@@ -141,21 +144,21 @@ All rows use the piece, also where the rule above would stay on the flat graph.
 
 | decoder | d | q | p | rounds | piece | ready, ms | flat ready, ms | piece, us | flat, us |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| union-find | 5 | 2 | 0.001 | 1,000 | 64 | 3.6 | 32 | 0.25 | 0.28 |
-| union-find | 5 | 2 | 0.003 | 1,000 | 64 | 4.2 | 35 | 0.48 | 0.47 |
-| union-find | 5 | 2 | 0.005 | 1,000 | 74 | 5.0 | 36 | 0.65 | 0.63 |
-| union-find | 5 | 3 | 0.005 | 1,000 | 88 | 5.6 | 38 | 0.74 | 0.71 |
-| union-find | 5 | 2 | 0.001 | 10,000 | 64 | 4.6 | 401 | 0.26 | 0.55 |
-| union-find | 5 | 2 | 0.005 | 10,000 | 74 | 16 | 409 | 0.62 | 0.88 |
-| union-find | 11 | 2 | 0.001 | 1,000 | 64 | 15 | 228 | 0.31 | 0.47 |
-| union-find | 11 | 2 | 0.005 | 1,000 | 82 | 23 | 232 | 0.79 | 0.93 |
-| matching | 5 | 2 | 0.001 | 1,000 | 80 | 19 | 32 | 0.15 | 0.11 |
-| matching | 5 | 2 | 0.005 | 1,000 | 80 | 21 | 40 | 0.24 | 0.19 |
-| matching | 5 | 2 | 0.001 | 10,000 | 80 | 18 | 399 | 0.15 | 0.13 |
-| matching | 5 | 2 | 0.005 | 10,000 | 80 | 25 | 407 | 0.23 | 0.24 |
-| matching | 11 | 2 | 0.001 | 1,000 | 80 | 97 | 228 | 0.19 | 0.13 |
-| matching | 11 | 2 | 0.005 | 2,000 | 82 | 123 | 518 | 0.37 | 0.28 |
-| matching | 11 | 2 | 0.001 | 3,000 | 80 | 98 | 692 | 0.19 | 0.14 |
+| union-find | 5 | 2 | 0.001 | 1,000 | 64 | 3.7 | 34 | 0.26 | 0.31 |
+| union-find | 5 | 2 | 0.003 | 1,000 | 64 | 4.6 | 38 | 0.47 | 0.48 |
+| union-find | 5 | 2 | 0.005 | 1,000 | 74 | 5.2 | 40 | 0.66 | 0.67 |
+| union-find | 5 | 3 | 0.005 | 1,000 | 88 | 6.5 | 39 | 0.79 | 0.72 |
+| union-find | 5 | 2 | 0.001 | 10,000 | 64 | 5.1 | 404 | 0.26 | 0.72 |
+| union-find | 5 | 2 | 0.005 | 10,000 | 74 | 16 | 432 | 0.64 | 1.01 |
+| union-find | 11 | 2 | 0.001 | 1,000 | 64 | 15 | 236 | 0.30 | 0.51 |
+| union-find | 11 | 2 | 0.005 | 1,000 | 82 | 25 | 245 | 0.79 | 1.06 |
+| matching | 5 | 2 | 0.001 | 1,000 | 80 | 20 | 32 | 0.15 | 0.11 |
+| matching | 5 | 2 | 0.005 | 1,000 | 80 | 20 | 39 | 0.23 | 0.17 |
+| matching | 5 | 2 | 0.001 | 10,000 | 80 | 20 | 409 | 0.15 | 0.15 |
+| matching | 5 | 2 | 0.005 | 10,000 | 80 | 25 | 436 | 0.24 | 0.25 |
+| matching | 11 | 2 | 0.001 | 1,000 | 80 | 102 | 242 | 0.19 | 0.16 |
+| matching | 11 | 2 | 0.005 | 2,000 | 82 | 128 | 530 | 0.39 | 0.30 |
+| matching | 11 | 2 | 0.001 | 3,000 | 80 | 98 | 721 | 0.20 | 0.18 |
 
 Two things made the kernels fast. An event near the right end of its window often has its partner in
 the next one. Alone it grew over hundreds of detectors, all of which had to be taken back. Now growth
@@ -209,39 +212,63 @@ q = 2 with equal weights. The first matching pass has the weight of the flat one
 
 ### Clusters that are too long for the integers
 
-PyMatching scales the largest weight to 2^25 and keeps the time of its growth in 32 bits. Version 2.4.0
-does not return for an event 65 such edges from the boundary, on the flat graph too. The time is at most
-the weight of the matching, which our kernel knows. It hands over only parts below that limit. Heavier
-ones go to a copy of the piece with the weights rounded to whole numbers up to 2^18, which PyMatching does
-not scale. The limit is about 4,096 of the largest edges then. Shots that our own kernel refuses go to that copy too,
-because it stops at 32 edges with the full weights and at 2,048 with the rounded ones. So the least
-weight holds up to the rounding for these. A test has an event 401 edges from the only boundary. With
-`as_whole` a tie still goes to the flat graph, and is as safe as that is.
+PyMatching scales the largest weight to 2^24 - 1, counts in halves, and keeps the time of its growth in 32
+bits. Version 2.4.0 returned for an event 65 of the largest edges from the boundary and did not return for
+one at 66, on the flat graph too. All events grow at once, and one without a partner stops at the boundary.
+So the time is at most the longest way to the boundary of any event, and at most the weight of the matching.
+Our kernel knows both, and we check them before every call of PyMatching:
+
+- Up to 64 edges a part keeps its full weights. Our kernel reaches as far, so the prediction is that of the flat graph there.
+- At q = 2 our kernel already has a matching of least weight for a heavier part. We take its observables.
+- Everything else gets weights rounded to whole numbers up to 2^18, which PyMatching does not scale. That is enough
+  for 4,095 edges. For longer ways we round to 2^14 and to 2^10, and no weight below 1. Beyond that there is an error.
+
+A test has events up to 29,000 edges from the only boundary, at q = 2 and 3. With `as_whole` a tie goes to the flat
+graph, after the same check.
+
+One shot can need a longer graph than the piece, up to the whole one. We count 1,000 bytes for each edge
+first and refuse a graph above 4 GiB, with its size in the error.
 
 ### Codes without a boundary
 
-On a toric code every event needs a partner. An event whose partner had another one already grew over
-the whole window and then over longer graphs, up to the whole one. A shot of 10,000 rounds at d = 6 and p = 0.004 then took 4 GiB. Now such an event
-reaches out in steps, first over four of the largest edges, and it takes in what is near before it
-reaches further. The same shot takes 130 MiB and 0.7 us for each event. Union-find did not have this problem.
+On a toric code every event needs a partner. An event whose partner had another one already grew over the
+whole window and then over longer graphs, up to the whole one. A shot of 10,000 rounds at d = 6 and p =
+0.004 then took 4 GiB. Now such an event reaches out in steps, first over four of the largest edges, and it
+takes in what is near before it reaches further. The same shot takes 130 MiB and 0.7 us for each event.
+Union-find did not have this problem.
 
-On 2,800,000 random shots of 40 to 160 passes, on graphs without a boundary at q = 2, both decoders gave the predictions of the
-flat graph.
+On 2,800,000 random shots of 40 to 160 passes, on graphs without a boundary at q = 2, both decoders gave the
+predictions of the flat graph.
 
 ### When a kernel gives up
 
-Each kernel says why it left a shot. Only one reason asks for a longer graph. Union-find has a cluster that
-fits in no graph, or one with too many cells for any graph. Matching has a part that fits in no graph, a
-search that takes too long or a distance past the integers, lists that end too early, or too many events.
+Each kernel says why it left a shot, and only one reason asks for a longer graph.
+
+- Union-find has a cluster that fits in no graph, or one with too many cells for any graph.
+- Matching has a part that fits in no graph. Or a search takes too long, a distance is past the integers, a window
+  has more than 1,048,576 events, or an event has no partner at all.
+
 An earlier version took every failed solve of matching for a request for a longer graph and built
-graphs up to the whole one in vain. That was in matching at every q. Union-find told the two apart.
+graphs up to the whole one in vain, at every q. Union-find told the two apart.
+
+At q > 2 a code without a boundary can have a shot that no matching explains, since three events can add up
+to 0. The flat decoder predicts no shift for it, and so does the short graph.
 
 ### Threads, pickles and lines
 
-Several threads share one decoder and its longer graphs. Union-find and matching at q = 2 take
-threads, matching at q > 2 stays on one like the flat decoder. A pickle has the arrays of the piece and
-builds the native tables again. `decode_shots_with_lines` names the lines of the whole model. A union-find
-shot gets the lines of the flat decoder, in the order of the edges and not of the growth.
+Several threads share one decoder and its longer graphs. No lock is held while one is made, so a process
+that is forked at that moment can decode. Two threads may then make the same graph twice, and one of the two
+equal results stays. Union-find and matching at q = 2 take threads, matching at q > 2 stays on one like the
+flat decoder. A pickle has the arrays of the piece and builds the native tables again.
+`decode_shots_with_lines` names the lines of the whole model. A union-find shot gets the lines of the flat
+decoder, in the order of the edges and not of the growth.
+
+Times with more threads at d = 5, q = 2, p = 0.001, for 300 shots of 10,000 rounds, best of 14 calls, in us per event:
+
+| decoder | 1 thread | 2 threads | 4 threads |
+| :-- | --: | --: | --: |
+| union-find | 0.26 | 0.14 | 0.071 |
+| matching | 0.16 | 0.086 | 0.047 |
 
 Still missing:
 
@@ -519,8 +546,8 @@ Steps 1 to 5 are done.
 ## Not tested yet
 
 - The length rule above d = 11 at q = 2 and above d = 7 for matching at q > 2.
-- Codes without a boundary at q > 2 on the short graph. Matching refuses them there.
-- The speed with several threads.
+- Codes without a boundary at q > 2 on the short graph, but for 3,330 shots of toric codes with d = 4 and 6 at q = 3 and 5,
+  which gave the predictions of the flat graph. It took 5 to 27 times as long, and `fitted` never chooses it there.
 - Ties with `fast`, above q = 3 on real codes, and at distances above 5.
 - Union-find at q > 2 and matching: how long their regions get.
 - Hyperedges. Every edge of the surface codes above has at most two detectors. Union-find refuses the
