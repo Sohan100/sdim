@@ -1,51 +1,12 @@
-from dataclasses import dataclass
 import functools
 import operator
 import re
-import reprlib
 import sys as _sys
 from typing import Optional
 
+from .pauli_channel import _LazyPattern
+from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 
-# The __repr__ and __eq__ that @dataclass would make for these classes and their fields, made here
-# from closures instead: @dataclass compiles the source of the methods it makes, which cost a
-# circuit's first build (that imports this module and sdim.circuit) about a millisecond for the four
-# classes.  The classes are dataclasses as before, with @dataclass(repr=False, eq=False) and, where
-# they had the made one, an __init__ written out the same.
-def _dataclass_repr(qualname: str, names: tuple):
-    """The __repr__ of @dataclass: Class(field=value!r, ...), and '...' for a recursive one."""
-    def __repr__(self):
-        return f"{self.__class__.__qualname__}(" + ", ".join(
-            [f"{name}={getattr(self, name)!r}" for name in names]) + ")"
-    __repr__.__qualname__ = f"{qualname}.__repr__"
-    return reprlib.recursive_repr()(__repr__)
-
-
-if _sys.version_info >= (3, 13):
-    def _dataclass_eq(qualname: str, names: tuple):
-        """The __eq__ of @dataclass from Python 3.13: self is other, else self.f == other.f and ... in order."""
-        def __eq__(self, other):
-            if self is other:
-                return True
-            if other.__class__ is self.__class__:
-                result = True
-                for name in names:
-                    result = getattr(self, name) == getattr(other, name)
-                    if not result:
-                        return result
-                return result
-            return NotImplemented
-        __eq__.__qualname__ = f"{qualname}.__eq__"
-        return __eq__
-else:
-    def _dataclass_eq(qualname: str, names: tuple):
-        """The __eq__ of @dataclass before Python 3.13: the tuples of the fields compared."""
-        def __eq__(self, other):
-            if other.__class__ is self.__class__:
-                return tuple([getattr(self, name) for name in names]) == tuple([getattr(other, name) for name in names])
-            return NotImplemented
-        __eq__.__qualname__ = f"{qualname}.__eq__"
-        return __eq__
 
 # The non-Clifford gates, by name and by the id GateData gives them.  The stabilizer tableau, the
 # Pauli frame simulator and sdim.dem cannot simulate them and raise _non_clifford_gate_error.
@@ -58,9 +19,10 @@ MAGIC_ONLY_CLIFFORD_GATES = ("SPP", "SPP_INV", "FEEDBACK")
 MAGIC_ONLY_CLIFFORD_GATE_IDS = (31, 32, 33)
 # Annotations that every simulator skips, like DETECTOR and TICK: OUTPUT_QUBITS names a register of
 # qudits (params "name" and "qudits") and DECISION marks one record as decision bit k (params "index"
-# and "rec").  The tools that read them give them their meaning.
-SKIPPED_ANNOTATIONS = ("OUTPUT_QUBITS", "DECISION")
-SKIPPED_ANNOTATION_IDS = (34, 35)
+# and "rec").  PAULI_EXPECTATION declares column k of a Pauli read on the state at the end (params
+# "index", "pauli" and "expr", the records of its frame).  The tools that read them give them their meaning.
+SKIPPED_ANNOTATIONS = ("OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION")
+SKIPPED_ANNOTATION_IDS = (34, 35, 40)
 # Stim's I_ERROR and II_ERROR, noise that does nothing: annotations that every simulator skips too (params
 # "qudits" and "args", the numbers in the parentheses). False, the default, checks both
 # lines in from_stim and leaves them out of the circuit. True keeps them as instructions.
@@ -191,6 +153,14 @@ def _is_odd_prime(n: int) -> bool:
         else:
             return False
     return True
+
+
+def _held_params(head: tuple, value) -> dict:
+    """The params of a call from the head and the value that a store keeps for it."""
+    if type(value) is dict:
+        return value
+    keys = head[4]
+    return dict(zip(keys, value)) if type(value) is tuple else {keys[0]: value} if keys else {}
 
 
 def _is_prime_dimension(n: int) -> bool:
@@ -383,7 +353,7 @@ class PauliProduct(tuple):
         return self[2]
 
 
-_FACTOR = re.compile(r"\s*(!?)\s*([XYZxyz])\s*([0-9]+)\s*(?:\^\s*([+-]?\s*[0-9]+))?\s*")
+_FACTOR = _LazyPattern(globals(), "_FACTOR", r"\s*(!?)\s*([XYZxyz])\s*([0-9]+)\s*(?:\^\s*([+-]?\s*[0-9]+))?\s*")
 
 
 def _format_factor(qudit: int, x: int, z: int, d: int) -> str:
@@ -512,7 +482,7 @@ def parse_pauli_product(pauli, d: int, num_qudits: Optional[int] = None) -> Paul
     return product
 
 
-@dataclass(init=False, repr=False, eq=False)
+@_as_dataclass(init=False, repr=False, eq=False)
 class Gate:
     """
     Represents a quantum gate.
@@ -539,7 +509,7 @@ class Gate:
     def __str__(self):
         return f"{self.name} {self.gate_id}"
 
-@dataclass(repr=False, eq=False)
+@_as_dataclass(repr=False, eq=False)
 class GateData:
     """
     Manages a collection of quantum gates and their aliases.
@@ -581,7 +551,7 @@ class GateData:
         # T and T_INV come next, so every gate above keeps its id (MUL stays 22).
         self.add_gate_magic(dimension)
         # The other gates that only sdim.magic runs come next (ids 25 to 33), then the annotations
-        # OUTPUT_QUBITS and DECISION (34 and 35).
+        # OUTPUT_QUBITS, DECISION (34 and 35) and PAULI_EXPECTATION (40) with those between them.
         self.add_gate_magic_more(dimension)
         self.add_gate_annotations_more(dimension)
 
@@ -703,10 +673,11 @@ class GateData:
 
     def add_gate_annotations_more(self, d):
         """
-        Registers OUTPUT_QUBITS (34) and DECISION (35), annotations without qudits that every
+        Registers OUTPUT_QUBITS (34), DECISION (35) and PAULI_EXPECTATION (40), annotations that every
         simulator skips, like DETECTOR and TICK.  OUTPUT_QUBITS names a register of qudits
         (params "name" and "qudits"), DECISION marks one measurement record as decision bit k
-        (params "index" and "rec").
+        (params "index" and "rec"), and PAULI_EXPECTATION declares column k of a Pauli read on the
+        state at the end (params "index", "pauli" and "expr").
         """
         self.add_gate("OUTPUT_QUBITS", 0)
         self.add_gate("DECISION", 0)
@@ -714,6 +685,7 @@ class GateData:
         for name in IDENTITY_ERRORS:            # 37 and 38
             self.add_gate(name, 0)
         self.add_gate(SWEEP, 0)                 # 39
+        self.add_gate("PAULI_EXPECTATION", 0)   # 40
 
     def get_gate_id(self, gate_name):
         if gate_name in self.gateMap:

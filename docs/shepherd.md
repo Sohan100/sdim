@@ -71,6 +71,82 @@ The correction it picks has the same total weight. On a shot with two or more mi
 
 The setting changes nothing at q >= 3, where every pass lifts the matched edges to powers in Z_q and only `decode_to_edges_array` returns them. It also changes nothing with more than 64 observables, for a graph with an edge weight that PyMatching rounds to 0, and with `correction="exact"`. Since q >= 3 and more than 64 observables structurally prevent the fast path, those models omit `"fast"` from their resolved `decoder_settings`, so this option does not make their settings conflict with the default. For other cases where decoding falls back to the default, such as a zero-weight edge or `correction="exact"`, the explicitly selected setting remains recorded. Its predictions are deterministic, and a shot's prediction does not depend on the other shots of its block.
 
+## Calls with few shots
+With sdim's native module, a call of `decode_shots` with one shot or a few is one call of that module. At q = 2 a new `pymatching` decoder solves its first shots with small tables that take one pass over the edges. It makes a node's list of near nodes when an event first touches the node. The full tables, which make later calls faster, follow when decoding has paid for them. Calls of up to 256 shots get them once decoding has taken twice their estimated cost, and larger calls once it has taken that cost. So a new decoder gets faster over its first calls. Every table gives the same predictions. Until the full tables are there, PyMatching decodes graphs without a boundary, and, on a graph with only one or two edge weights, the shots in which more than a fiftieth of the detectors fired.
+
+The table is for q = 2 and p = 0.001 on one core of a 2.8 GHz Xeon, with one shot in each call. We made 15 new decoders for each circuit (5 for the surface code at distance 21) and took the median time of each call. The four numbers are microseconds per call for shot 1, shots 2 to 10, shots 11 to 100 and shots 101 to 1,000. PyMatching 2.4 is its `decode` on the same graph. Making the Python object of the graph is not in its times.
+
+| circuit | sdim | PyMatching | sdim calls that are slower, of the first 1,000 |
+|---|---|---|---|
+| surface, distance 3 | 27, 1.4, 1.2, 0.9 | 121, 4.9, 4.0, 3.9 | 1, by at most 5 us |
+| surface, distance 5 | 54, 3.6, 2.5, 1.3 | 498, 6.6, 4.9, 4.7 | 12, by at most 7 us |
+| surface, distance 11 | 267, 39, 23, 8.5 | 6,225, 45, 16, 14 | 175, by at most 129 us |
+| surface, distance 11, biased noise | 379, 39, 21, 8.6 | 6,985, 46, 17, 16 | 138, by at most 78 us |
+| surface, distance 21 | 2,212, 314, 180, 77 | 71,721, 184, 124, 118 | 184, by at most 225 us |
+| repetition, distance 9 | 44, 1.2, 1.5, 1.0 | 256, 4.4, 4.2, 4.1 | 0 |
+| repetition, distance 81 | 780, 40, 27, 9.5 | 31,851, 67, 38, 32 | 0 |
+
+The sum of the times from the first shot on is below PyMatching's at 1, 10, 100, 1,000 and 4,000 shots for each of these circuits. Single early calls can still be slower, mostly at distance 11 and 21, because they make the lists of new nodes. sdim counts its own work on each shot. A shot that takes much more of it than the shots of a noise model do goes to PyMatching. Until PyMatching's graph is there, the first shots together may take as much more work as making it would. After three shots in a row that went there, the next ones go there at once and one shot of 32 is tried. The counts don't depend on the machine or the clock, and no prediction depends on them. This is for syndromes with fired detectors at random places, for example ones that don't come from the model. With 0.5 to 50 percent of the detectors fired at random on square grids of 30 to 70 by as many detectors and on cubic ones of 6 to 18 to a side, set-up and 200 single shots took at most 1.2 times as long as in sdim 2.0.2, and most took less time. The first 10 shots took up to 2.2 times as long. With shots sampled from the error model, at error probabilities up to 0.08, set-up and the first 1, 10 and 200 shots took less time than in 2.0.2 on every one of these grids, but only by a few percent on some of them. The one call that makes the full tables is slower too, by about 8 ms at distance 11 and 45 ms at distance 21.
+
+## Very long graphs
+
+PyMatching keeps its times in 32 bits. Up to 2.0.2 the decoders `pymatching` and `pymatching_keppens` could hang on a shot when a region had to grow over more than about 64 of the heaviest edges. This happened in memories of codes without a boundary, such as a toric code with d = 4, from about 95 rounds on, and for an event that far from the boundary of its graph.
+
+Now the decoder checks its graph once. When no shot can come to this limit, nothing changes. On the other graphs it looks at each set of events first. An odd number of events in a part without a boundary has no matching, so PyMatching doesn't get it, and the shot gets the prediction that a refused shot always got. A shot that would pass the limit is matched on a graph with rounded weights, which are divided by the smallest power of two that keeps every time below the limit. So the decoder may choose another one of two corrections of nearly the same weight there. All other shots go to the same graph as before and keep their predictions. With weights divided by 2, 4 or 8, rounding moves each edge by at most 6e-8, 1.2e-7 or 2.4e-7 of the heaviest weight. sdim's own matching leaves every shot that could pass the limit to this check, so equal shots always get equal predictions, whatever was decoded before them or in the same call.
+
+The check takes time on these long graphs, up to about as long as the matching itself. A shot past the limit ends, but it can be slow, since a region really has to grow that far. The slowest of 12 shots on a toric code with d = 4, q = 3, p = .001 and 10,000 rounds took about 30 s.
+
+## Set-up of large decoders
+With sdim's native module, `pymatching` and `union_find` merge the lines of an error model into edges in one pass over its flat arrays. At q = 2 the first shots of a `pymatching` decoder with more than 4,000 edges are solved without PyMatching's graph. The decoder makes that graph when a shot is left to PyMatching or when more than an eighth of a shot's detectors fired (a fiftieth on a graph with only one or two edge weights). A shot is also left to PyMatching when it takes much more work per event than the shots of a noise model do, for instance with a few events far apart on a wide grid. Graphs without a boundary, such as those of toric codes, use PyMatching from the first shot. A longer call, or many short ones, make sdim's own matching tables, which take about as long as PyMatching's graph and less memory. On the rotated surface codes of distance 11 to 71 and the repetition codes of distance 41 to 201 that we tried, with p from 0.0003 to 0.01, no shot needed PyMatching. The edges, their weights and order, and the predictions are the same as before.
+
+While a process hasn't loaded PyMatching, a decoder of any size starts this way, since loading PyMatching with networkx, scipy and matplotlib takes about 0.3 s. A shot with corrections of the same least weight that move the observables differently loads it, and so does one that takes too much work.
+
+One call on a new decoder, with its set-up from the error model, on rotated surface codes with d rounds at p = 0.001 and q = 2 (medians, one thread of the same machine, PyMatching already loaded):
+
+| distance | shots | 495ad40c | now |
+|---|---|---|---|
+| 21 | 1 | 91 ms | 9 ms |
+| 21 | 1,000 | 185 ms | 106 ms |
+| 21 | 10,000 | 504 ms | 391 ms |
+| 51 | 1 | 1.82 s | 0.17 s |
+| 51 | 1,000 | 3.72 s | 2.06 s |
+| 51 | 10,000 | 12.7 s | 11.0 s |
+| 71 | 1 | 5.84 s | 0.51 s |
+| 71 | 1,000 | 11.9 s | 6.4 s |
+
+At distance 101 the process holds 1.5 GB after set-up and 3.2 GB after 500 shots (495ad40c: 2.7 and 10.2 GB), without the shots themselves.
+
+The table gives the time and the peak memory from an error model file (`DetectorErrorModel.read_from_file`) to the prediction of the first shot, on rotated surface code memories at p = 0.001. "Before" is commit 495ad40c. The last column is Stim 1.16.0 with PyMatching 2.4.0 on a circuit with the same distance and rounds: `detector_error_model(decompose_errors=True)`, the matching graph and the first shot. We used one thread of a 2.1 GHz Xeon with AVX-512, a fresh process for every run after a warm-up on a small code, and the median of three runs. The distance-11 row is a single run.
+
+| distance, rounds, q | `pymatching` before | `pymatching` now | `union_find` before | `union_find` now | Stim and PyMatching |
+|---|---|---|---|---|---|
+| 5, 1,000, 2 | 322 ms, 114 MiB | 45 ms, 30 MiB | 152 ms, 53 MiB | 46 ms, 35 MiB | 244 ms, 58 MiB |
+| 5, 10,000, 2 | 3,709 ms, 1,141 MiB | 469 ms, 297 MiB | 1,829 ms, 526 MiB | 485 ms, 354 MiB | 2,570 ms, 578 MiB |
+| 21, 1,000, 2 | 8,069 ms, 2,544 MiB | 1,162 ms, 645 MiB | 3,935 ms, 1,125 MiB | 1,032 ms, 779 MiB | 5,670 ms, 1,275 MiB |
+| 11, 10,000, 2 | 22,966 ms, 6,572 MiB | 2,952 ms, 1,681 MiB | 10,860 ms, 2,898 MiB | 2,773 ms, 2,022 MiB | 14,490 ms, 3,301 MiB |
+| 5, 1,000, 3 | 330 ms, 115 MiB | 209 ms, 112 MiB | 155 ms, 53 MiB | 48 ms, 36 MiB | |
+
+From a circuit, `DetectorErrorModel.from_circuit` takes most of the time and sets the peak memory:
+
+| distance, rounds, q | `pymatching` before | `pymatching` now | `union_find` before | `union_find` now |
+|---|---|---|---|---|
+| 5, 1,000, 2 | 374 ms, 202 MiB | 156 ms, 146 MiB | 215 ms, 147 MiB | 167 ms, 147 MiB |
+| 5, 10,000, 2 | 4,014 ms, 1,320 MiB | 1,746 ms, 1,116 MiB | 2,278 ms, 1,120 MiB | 1,728 ms, 1,119 MiB |
+| 5, 1,000, 3 | 379 ms, 210 MiB | 320 ms, 207 MiB | 208 ms, 155 MiB | 162 ms, 155 MiB |
+
+This is faster than Stim with PyMatching at q = 2, but it needs about two to two and a half times their memory.
+
+At odd q the `pymatching` decoder still makes PyMatching's graphs for its first shot, so it gains time in the set-up only and hardly any memory. Many shots leave a residual after the first matching there, and the correction then depends on the pairs that PyMatching picks.
+
+We compared the predictions of the new first-shot path with those of commit 495ad40c on 605,400 shots at q = 2, and none differs. It leaves a shot to PyMatching when corrections of the same least weight move the observables differently, or when it can't solve the shot:
+
+| model | shots | left to PyMatching |
+|---|---|---|
+| surface codes, distances 3 to 5 | 162,000 | 1,605 |
+| repetition codes, distances 3 to 7 | 162,000 | 516 |
+| toric codes, distances 3 to 5 | 121,500 | 1,949 |
+| random graphs with many ties | 159,900 | 63,567 |
+
 ## Circuits with T gates
 A `Task` whose circuit has a `T` or `T_INV` gate, or any other gate that only `sdim.magic` runs (`CS`, `CS_INV`, `CCZ`, `CH`, `TPP`, `TPP_INV`, and the Clifford gates `SPP`, `SPP_INV` and `FEEDBACK`), is sampled exactly by `sdim.magic` (see [Non-Clifford circuits](t-gates.md)). Below, "T gates" means any of these. `NoiseModel.apply` reads the qudits of `TPP`, `SPP`, their inverses and `CCZ` from their parameters (the Pauli product, or the three qudits): a gate entry for one of them takes a single-qudit channel, which acts on each of its qudits, and those qudits do not idle in its layer. Its `dem()` is the circuit's `MagicDetectorErrorModel`, decoders are compiled from its first-order lines (`to_generator_lines(approximate=True)`), and `postselection` works as for a Clifford task. The lines are built once per model, in the collecting process, and not at all for a decoder with `reads_mechanisms = False` such as `"none"`, which is compiled from the exact model. The exact sampler has no sparse form, so such tasks are sampled in dense batches. A task without T gates gets the model and the id it had before, and a `Study` whose experiment emits T gates gets the same tasks. The exact sampler draws no shots of a fixed fault count, so for a task with T gates `collect` refuses `sampling="fault_count"` with a ValueError before anything is sampled, and `shepherd.debug.failed_shots` refuses the task. A decoder that sets `needs_fired` (the `genie`, below) gets the faults that fired in each shot (`MagicSampler.sample(return_fired=True)`). The genie then predicts the observables that the exact law of those faults gives with the detectors (`MagicSampler.predict_fired`), so it fails exactly where they leave the readout open.
 

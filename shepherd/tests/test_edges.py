@@ -632,6 +632,8 @@ def test_union_find_compiles_a_model_with_a_table_and_a_subgroup_mechanism(q, ed
     """
     dem = _table_dem(q)
     decoder = QuditUnionFindDecoder(edges=edges)
+    # The limit is for a compilation that lists the q + 1 lines or more, not for numba's first run.
+    QuditUnionFindDecoder(edges=edges).compile_decoder_for_dem(_table_dem(3))
     start = time.perf_counter()
     if edges == "lines" and q + 1 > 10 ** 6:
         with pytest.raises(ValueError, match="lines for one mechanism"):
@@ -803,7 +805,7 @@ _NO_TABLE_PREDICTIONS = {
     ("pymatching", "generators"): "4b37181a79ea0c6f",
     ("pymatching_keppens", None): "6502ff0bb4c4713c",
 }
-if dem_module._CHAIN_STREAM:                                # SDIM_DEM_CHAIN=1: other shots for the seed
+if dem_module._CHAIN_STREAM:                                # other shots for the seed
     _NO_TABLE_PREDICTIONS = {
         ("union_find", "auto"): "e5fceda8ee360165",
         ("union_find", "lines"): "0b3e795b448bdd15",

@@ -1,6 +1,10 @@
 """Sparse detector rows are the dense rows of the same seed converted, value for value and in the same order."""
 
+import os
 import random
+import shutil
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -10,7 +14,7 @@ from sdim._backend import _native, _without_native, native_supported_isas
 from sdim._poisson_kernel import EventStream
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _sparsify
 
-from ._streams import DEM_CHAIN
+from ._streams import DEM_CHAIN, switched
 
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
 
@@ -171,7 +175,7 @@ def test_shot_counts_are_integers(q):
 
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_sampler_rows_are_the_dense_rows(q):
-    """`CompiledDemSampler.sample_sparse` against `sample`, on the stream of this run (SDIM_DEM_CHAIN or not)."""
+    """`CompiledDemSampler.sample_sparse` against `sample`, on the stream of this run (the chain or not)."""
     dem = MODELS["wide"](q)
     for dtype in (None, "auto"):
         kwargs = {} if dtype is None else {"dtype": dtype}
@@ -215,7 +219,7 @@ def test_short_calls_that_change_dtype_and_start_inside_a_tile(q):
 
 def test_dense_rows_of_the_chain_walk_are_made_sparse_without_nonzero(monkeypatch):
     if not DEM_CHAIN or _native() is None:
-        pytest.skip("the native route of the chain stream, SDIM_DEM_CHAIN=1")
+        pytest.skip("the native route of the chain stream")
     dem = MODELS["wide"](3)
     sampler = dem.compile_sampler(4, dtype="auto")
 
@@ -245,3 +249,74 @@ def test_decoders_give_the_same_predictions(q):
     except ImportError:
         return
     np.testing.assert_array_equal(matching.decode_shots(sparse.to_dense(6)), matching.decode_shots(dense))
+
+
+_FAILING_NEW = """
+#include <cstdio>
+#include <cstdlib>
+#include <new>
+static thread_local long left = 0;
+extern "C" void fail_at(long n) { left = n; }
+extern "C" long remaining() { return left; }
+void* operator new(std::size_t size) {
+    if (left > 0 && --left == 0) throw std::bad_alloc();
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+"""
+
+_NO_MEMORY = """
+import ctypes, sys
+import numpy as np
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+shim = ctypes.CDLL(sys.argv[1])
+shim.fail_at.argtypes, shim.remaining.restype = [ctypes.c_long], ctypes.c_long
+q, way = int(sys.argv[2]), int(sys.argv[3])
+rng = np.random.default_rng(1)
+dem = DetectorErrorModel(q, 40, 1, [
+    ErrorMechanism(0.05, [{int(t): int(rng.integers(1, q)) for t in rng.choice(41, 2, replace=False)}]) for _ in range(60)])
+def stream():
+    return dem.compile_sampler(3)._events
+def draw(events):
+    sparse, obs = events.sparse(300, np.dtype(np.int64), way)
+    return *sparse, obs
+right = stream()
+rows = [draw(right) for _ in range(2)]
+failed = 0
+for n in range(1, 2000):
+    events = stream()
+    shim.fail_at(n)
+    try:
+        got = [draw(events)]
+        done = shim.remaining() > 0
+    except MemoryError:
+        failed += 1
+        done, got = False, []
+    shim.fail_at(0)
+    got += [draw(events) for _ in range(2 - len(got))]
+    # The stream has moved on or not when a call fails, but its rows are those of a place in it.
+    assert any(all((a == b).all() for a, b in zip(got[-1], own) if a.shape == b.shape) and
+               all(a.shape == b.shape for a, b in zip(got[-1], own)) for own in rows)
+    if done:
+        break
+else:
+    raise AssertionError("every call failed")
+print("failed", failed)
+"""
+
+
+@pytest.mark.parametrize("q", (2, 3, 257))
+@pytest.mark.parametrize("way", (1, 2))
+def test_a_call_after_one_without_memory(q, way, tmp_path):
+    """Each C++ allocation of a call fails in turn, and the next call on the same stream works."""
+    compiler = shutil.which("c++") or shutil.which("g++")
+    if _native() is None or not sys.platform.startswith("linux") or compiler is None:
+        pytest.skip("needs the extension, Linux and a C++ compiler")
+    if "san" in os.environ.get("LD_PRELOAD", ""):
+        pytest.skip("a sanitizer replaces operator new itself")
+    (tmp_path / "new.cpp").write_text(_FAILING_NEW)
+    subprocess.run([compiler, "-shared", "-fPIC", "-O1", "-o", str(tmp_path / "new.so"), str(tmp_path / "new.cpp")], check=True)
+    done = subprocess.run([sys.executable, "-c", switched(True) + _NO_MEMORY, str(tmp_path / "new.so"), str(q), str(way)], capture_output=True,
+                          text=True, timeout=300, env=dict(os.environ, LD_PRELOAD=str(tmp_path / "new.so")))
+    assert done.returncode == 0, (done.returncode, done.stderr[-2000:])
+    assert int(done.stdout.split()[1]) >= (5 if way == 1 else 1), done.stdout

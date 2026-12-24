@@ -15,8 +15,14 @@ export CC=gcc CXX=g++ SDIM_REQUIRE_NATIVE=1 CMAKE_BUILD_PARALLEL_LEVEL=${JOBS:-8
 build_type=RelWithDebInfo     # -O2 -g, then the flags below
 case $variant in
   asan)
-    export CXXFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined -D_GLIBCXX_ASSERTIONS"
-    export LDFLAGS="-fsanitize=address,undefined" ;;
+    # pointer-overflow and alignment are part of "undefined" in this GCC. Naming them keeps them on in a
+    # compiler where they are not. float-cast-overflow is not part of it.
+    san=address,undefined,pointer-overflow,alignment,float-cast-overflow
+    # Recoverable, so that run.sh chooses at run time whether the first report stops the process.
+    # _GLIBCXX_SANITIZE_VECTOR makes a vector's unused capacity unreadable, so a read past size() is
+    # reported also when the buffer has grown before.
+    export CXXFLAGS="-fsanitize=$san -fsanitize-recover=$san -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS -D_GLIBCXX_SANITIZE_VECTOR"
+    export LDFLAGS="-fsanitize=$san" ;;
   tsan)
     export CXXFLAGS="-fsanitize=thread -fno-omit-frame-pointer"
     export LDFLAGS="-fsanitize=thread" ;;

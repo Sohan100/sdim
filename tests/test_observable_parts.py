@@ -9,7 +9,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, gatedata, read_circuit, stim_io, write_circuit
+from sdim import Circuit, Program, _backend, gatedata, read_circuit, stim_io, write_circuit, _streams
 from sdim import dem as dem_module
 from sdim import frame_chain
 from sdim._observables import has_parts, lowered
@@ -28,13 +28,8 @@ def parts(monkeypatch):
 
 
 def _switch_on(patch, name):
-    """Turns a stream on. Two of the switches are read when their module loads, so the attribute that keeps them is set."""
-    if name == "SDIM_FRAME_CHAIN":
-        patch.setattr(frame_chain, "ENABLED", True)
-    elif name == "SDIM_DEM_EVENTS":
-        patch.setattr(dem_module, "_EVENT_STREAM", True)
-    else:
-        patch.setenv(name, "1")
+    """Turns a stream on."""
+    patch.setattr(*(frame_chain, "ENABLED", True) if name == "chain" else (_streams, "EVENTS", True))
 
 
 def _circuit(q, n, *gates):
@@ -285,8 +280,7 @@ def test_a_read_leaves_the_state_alone():
         DetectorErrorModel.from_circuit(c)
 
 
-@pytest.mark.parametrize("names", [("SDIM_FRAME_EVENTS",), ("SDIM_RECORD_FILLS",), ("SDIM_FRAME_EVENTS", "SDIM_RECORD_FILLS"),
-                                   ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS")])
+@pytest.mark.parametrize("names", [("events",), ("chain",), ("chain", "events")])
 @pytest.mark.parametrize("q", [2, 3, 5])
 def test_a_read_leaves_the_state_alone_in_every_stream(q, names, monkeypatch):
     """The short ways for few shots start from the circuit alone and would give the ancilla of the reads a random Z."""
@@ -319,7 +313,7 @@ def test_chunks_dtypes_and_streams(q, monkeypatch):
         packed = Program(c).sample_detectors(9000, bit_packed=True)
         assert (packed[1] == np.packbits(whole[1].astype(np.uint8), axis=1, bitorder="little")).all()
     law = dem_law(DetectorErrorModel.from_circuit(c))
-    for name in ("SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS"):
+    for name in ("chain", "events"):
         with monkeypatch.context() as patch:
             _switch_on(patch, name)
             assert chi_square_test(*Program(c).sample_detectors(60_000), law).passed, name
@@ -400,7 +394,7 @@ def test_unit_responses():
         assert dem_module.compile_unit_responses(_routed(kind)).num_observables == 3
 
 
-@pytest.mark.parametrize("name", ["SDIM_FRAME_CHAIN", "SDIM_FRAME_EVENTS", "SDIM_DEM_EVENTS"])
+@pytest.mark.parametrize("name", ["chain", "events"])
 @pytest.mark.parametrize("kind", ["index", "pauli"])
 def test_switched_streams(name, kind, monkeypatch):
     _switch_on(monkeypatch, name)
@@ -599,7 +593,7 @@ def test_powers_at_odd_q():
 
 def test_an_index_for_every_text(monkeypatch):
     text = "R 0\nX_ERROR(0.1) 0\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
-    assert DetectorErrorModel.from_circuit(from_stim(text) * 2).num_observables == 2
+    assert DetectorErrorModel.from_circuit(from_stim(text) * 2).num_observables == 1
     monkeypatch.setattr(stim_io, "_INDEX_EVERY_TEXT", True)
     assert DetectorErrorModel.from_circuit(from_stim(text) * 2).num_observables == 1
     assert to_stim(from_stim(text)) == text.replace("rec[-1]", "rec[-1]")

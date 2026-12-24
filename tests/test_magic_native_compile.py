@@ -143,6 +143,49 @@ assert "numba" not in sys.modules
     assert done.returncode == 0, done.stderr[-2000:]
 
 
+LONG = """
+import sdim
+def long_circuit():
+    # More than 65,536 ops and probes and more than 4,096 qubits, with one pair of T gates.
+    n = 4100
+    every = list(range(n))
+    c = sdim.Circuit(n, 2)
+    for layer in range(18):
+        c.add_gate("H", every)
+        if layer == 9:
+            c.add_gate("T", 0)
+            c.add_gate("N1", 0, prob=0.01, noise_channel="f")
+            c.add_gate("T_INV", 0)
+        if layer % 2:
+            c.add_gate("N1", every, prob=0.001)
+    c.add_gate("M", every)
+    for i in range(0, n, 41):
+        c.add_gate("DETECTOR", expr=f"rec[{i - n}]")
+    return c
+"""
+
+
+def test_a_long_qubit_circuit_does_not_load_numba(native):
+    code = LONG + """
+import sys
+from sdim import magic
+assert magic.compile_sampler(long_circuit(), seed=1).num_detectors == 100
+assert "numba" not in sys.modules
+"""
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-2000:]
+
+
+def test_a_long_qubit_circuit_gives_the_model_of_python(native):
+    space = {}
+    exec(LONG, space)
+    circuit = space["long_circuit"]()
+    got = magic.to_dem(circuit)
+    with _backend._without_native():
+        want = magic.to_dem(circuit)
+    assert str(got) == str(want) and "ERROR" in str(got)
+
+
 # ------------------------------------------------------------------------------ the stages on real circuits
 #: The Python functions with a C++ stage: (module, name).
 STAGES = [(magic, "_record_rows"), (magic, "_gauge_rows"), (magic, "_column_basis"), (magic, "_build_chains"), (magic, "_net_run_kappas"), (magic, "_chain_sums"), (magic, "_gauge_shifts"),

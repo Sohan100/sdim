@@ -112,12 +112,20 @@ int same_small_int_arrays(nb::handle ndarray_type, nb::tuple a, nb::tuple b, Py_
     return answer;
 }
 
+// Whether the first `length` items of two lists are the same objects.  `==` would also take equal ones.
+bool same_objects(nb::list a, nb::list b, Py_ssize_t length) {
+    if (length < 0 || PyList_GET_SIZE(a.ptr()) < length || PyList_GET_SIZE(b.ptr()) < length) return false;
+    return length == 0 || std::memcmp(reinterpret_cast<PyListObject*>(a.ptr())->ob_item, reinterpret_cast<PyListObject*>(b.ptr())->ob_item,
+                                      static_cast<size_t>(length) * sizeof(PyObject*)) == 0;
+}
+
 }  // namespace
 
 void bind_cache_checks(nb::module_& m) {
     m.def("mt_state", &mt_state, "random_type"_a, "generator"_a);
     m.def("mt_state_equals", &mt_state_equals, "random_type"_a, "generator"_a, "state"_a);
     m.def("same_small_int_arrays", &same_small_int_arrays, "ndarray_type"_a, "a"_a, "b"_a, "limit"_a);
+    m.def("same_objects", &same_objects, "a"_a, "b"_a, "length"_a);
 }
 
 }  // namespace sdim_native

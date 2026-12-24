@@ -17,7 +17,10 @@ from itertools import chain
 
 import numpy as np
 
+from ._signals import raised_by_signal_handler
+from . import _backend, _circuit_core
 from ._lazy_jit import _kernel
+from ._gc import _gc_paused
 from ._pauli import Pauli
 from ._primes import isprime
 from ._program_arrays import program_arrays
@@ -390,12 +393,41 @@ def has_flow(circuit: Circuit, flow, *, unsigned: bool = False) -> bool:
     Returns:
         bool: Whether the flow holds.
     """
-    program = _Program(circuit)
-    return bool(program.holds([_as_flow(flow, program.q)], unsigned)[0])
+    if type(flow) is Flow:
+        found = _native(circuit, "flows_hold", [flow], bool(unsigned))
+        if found is not None:
+            return found
+    return _all_hold(circuit, [flow], unsigned)
 
 
 def has_all_flows(circuit: Circuit, flows, *, unsigned: bool = False) -> bool:
     """Whether the circuit has every one of `flows` (see `has_flow`)."""
+    return _all_hold(circuit, list(flows), unsigned)
+
+
+def _native(circuit: Circuit, name: str, *arguments):
+    """What a method of the circuit object gives (native/flows.md), or None where Python has to answer, errors included."""
+    if _backend._native() is None or type(circuit.num_qudits) is not int or not isprime(int(circuit.dimension)):
+        return None
+    held = _circuit_core.readable_core(circuit)
+    return None if held is None else getattr(held[0], name)(*arguments)
+
+
+def _read_flows(circuit: Circuit, flows: list) -> list | None:
+    """The flows as `Flow` objects, or None if one of them raises an error, which the checks of the circuit go before."""
+    try:
+        return [_as_flow(flow, int(circuit.dimension)) for flow in flows]
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
+        return None
+
+
+def _all_hold(circuit: Circuit, flows: list, unsigned: bool) -> bool:
+    read = _read_flows(circuit, flows)
+    found = None if read is None else _native(circuit, "flows_hold", read, bool(unsigned))
+    if found is not None:
+        return found
     program = _Program(circuit)
     return bool(program.holds([_as_flow(f, program.q) for f in flows], unsigned).all())
 
@@ -655,7 +687,7 @@ def _generator_rows(program: _Program) -> list:
         bad = [i for i in touching[k] if rows[i].here[k][basis]]
         if not bad:
             return
-        pivot = min(bad, key=lambda i: len(rows[i].here) + len(rows[i].records) + len(rows[i].out))
+        pivot = min(bad, key=lambda i: (len(rows[i].here) + len(rows[i].records) + len(rows[i].out), i))
         inverse = pow(rows[pivot].here[k][basis], -1, q)
         for i in bad:
             if i != pivot:
@@ -762,12 +794,24 @@ def flow_generators(circuit: Circuit) -> list:
     Every flow of the circuit is a product of these: inputs, outputs and records add, and the
     phases follow from the products of the Paulis.  None of them is a product of the others.
 
+    The list is the same on every build.  Going backwards, it starts with the X and Z of each qudit,
+    and each measurement adds a flow at the end.  A measurement or reset that does not commute with
+    some of the flows removes the shortest of them, by factors and records, and of those that are
+    equally short the one with the lowest number in the list.  It multiplies the others by a power of
+    that one.
+
     Args:
         circuit (Circuit): A Clifford circuit of prime dimension.  Noise is ignored.
 
     Returns:
         list[Flow]: The generators.  Their inputs carry no phase.
     """
+    with _gc_paused():
+        found = _native(circuit, "flow_generators", Flow, Pauli)
+    return _flow_generators(circuit) if found is None else found
+
+
+def _flow_generators(circuit: Circuit) -> list:
     program = _Program(circuit)
     return [_flow(row, program.q) for row in _generator_rows(program)]
 
@@ -784,6 +828,13 @@ def solve_flow_measurements(circuit: Circuit, flows) -> list:
         list: For each flow a dict {record: coefficient}, or None when no records make it hold.
             The choice is not unique when the circuit has detectors.
     """
+    flows = list(flows)
+    read = _read_flows(circuit, flows)
+    found = None if read is None else _native(circuit, "solve_flows", read)
+    return _solve_flow_measurements(circuit, flows) if found is None else found
+
+
+def _solve_flow_measurements(circuit: Circuit, flows: list) -> list:
     program = _Program(circuit)
     q = program.q
 

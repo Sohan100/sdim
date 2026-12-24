@@ -56,6 +56,11 @@ those that shot s of `SymbolRun.sample` gives to the symbols, through `SymbolDra
 return the same bytes. The kernel reads the gates in place from the flat arrays of the circuit. A circuit with
 MUL, FEEDBACK or an error goes through int64 arrays made in Python. A random outcome of a RESET without a record stays a symbol until a record shows it.
 
+The fourth `one_shot` of a circuit also makes its forms and keeps them with the store of the circuit, unless they have
+more than 65,536 terms and more than 4 for each gate. Later calls draw the symbols and add up the terms, with the same
+records. A change of the circuit ends that, and a copy starts without forms. For the surface codes with d = 5 and 9 a
+later call takes 1.7 and 3.2 us in place of 24 and 92.
+
 Such a run leaves out repeated rounds. `repeated_rows.cpp` looks at the row where each layer of measurements
 begins, and guesses a period from layers with the same rows before them. After the first round the run saves
 the state, and compares it after one round more and after two. If it is the same and no outcome in between was
@@ -101,4 +106,6 @@ the kernel copies it.
 | one shot | the same shot from the forms, all q | `test_symbol_run.py::test_one_shot_is_the_first_of_many`, `test_one_shot_of_wide_circuits` |
 | repeated rounds | the same, with rounds that differ in one gate, target, phase or record | `test_symbol_run.py::test_repeated_rounds_are_left_out` and the tests after it |
 | repeated rounds after qudits drop out | the first shot of many | `test_symbol_run.py::test_rounds_after_random_qudits_drop_out` |
+| kept forms of a circuit | the shots of a run, all q, also after a change, in copies and with several threads | `test_kept_shots.py` |
+| one run on several threads | the same run on one thread, bytes, for 1, 2, 3, 4 and 7 threads | `test_threads_in_one_run.py` |
 | tableaus from stabilizers | the Python elimination, and Stim at q = 2 | `test_clifford_tableau.py::test_kernels_give_what_numpy_gives`, `test_the_same_states_as_stim` |

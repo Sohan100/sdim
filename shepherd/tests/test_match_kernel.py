@@ -187,12 +187,13 @@ def test_a_long_chain_has_more_events_than_presolve_takes():
     assert (fired.sum(axis=1) > 1500).all()
 
 
-def test_sparse_too_many_events_still_packs_the_last_byte():
-    nodes = 8195
+@pytest.mark.parametrize("nodes, answered", ((8195, True), ((1 << 20) + 3, False)))
+def test_sparse_too_many_events_still_packs_the_last_byte(nodes, answered):
     u = np.arange(nodes)
     decoder = decoder_of(nodes, u, np.full_like(u, -1), np.ones(nodes), np.ones((nodes, 1), np.int64))
-    solved, _, _ = solve(decoder, np.ones((1, nodes), dtype=np.uint8))
-    assert not solved[0]
+    solved, predictions, _ = solve(decoder, np.ones((1, nodes), dtype=np.uint8))
+    assert solved[0] == answered
+    assert not answered or predictions[0, 0] == nodes % 2
 
 
 def test_threads_share_one_set_of_tables():

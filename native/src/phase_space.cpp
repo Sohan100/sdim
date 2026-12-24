@@ -3,6 +3,7 @@
 // uint32 here, and at q = 3 the 512 shots of a block are two planes of eight words.
 #include "compile.hpp"
 #include "frame_events_shared.hpp"
+#include "lengths.hpp"
 
 #include <nanobind/ndarray.h>
 
@@ -336,6 +337,22 @@ nb::tuple point_compile(int64_t q, int64_t n, I64 gid, I64 qa, I64 qb, I64 pa, I
     const int64_t ops = static_cast<int64_t>(gid.shape(0));
     const int64_t num_noise = static_cast<int64_t>(gates.shape(0));
     const size_t rows = static_cast<size_t>(2 * n) + records.shape(0);
+    require(len_of(qa) == ops, "point_compile: qa has the wrong length");
+    require(len_of(qb) == ops, "point_compile: qb has the wrong length");
+    require(len_of(pa) == ops, "point_compile: pa has the wrong length");
+    require(len_of(pb) == ops, "point_compile: pb has the wrong length");
+    require(len_of(kinds) >= num_noise, "point_compile: kinds has the wrong length");
+    require(len_of(modes) == len_of(kinds), "point_compile: modes has the wrong length");
+    require(len_of(log_q) == len_of(kinds), "point_compile: log_q has the wrong length");
+    require(len_of(coord) == 2 * n && coord.shape(1) == 3, "point_compile: coord has the wrong shape");
+    require(len_of(steps) >= 2 * n + 2 + 3 * ops + 2 * num_noise && steps.shape(1) == 4,
+            "point_compile: steps has the wrong shape");
+    require(records.shape(1) == 3, "point_compile: records has the wrong shape");
+    require(gates.shape(1) == 9, "point_compile: gates has the wrong shape");
+    require(len_of(class_of) == num_noise, "point_compile: class_of has the wrong length");
+    require(len_of(class_log) == num_noise, "point_compile: class_log has the wrong length");
+    require(len_of(class_start) == num_noise + 1, "point_compile: class_start has the wrong length");
+    require(len_of(members) == num_noise, "point_compile: members has the wrong length");
     std::vector<uint8_t> live(static_cast<size_t>(2 * n), 1), flags(static_cast<size_t>(ops));
     std::vector<int64_t> scratch(3 * rows);
     liveness(ops, gid.data(), qa.data(), qb.data(), kinds.data(), num_noise, live.data(), flags.data());
@@ -1087,6 +1104,18 @@ void point_run(int64_t q, uint64_t seed, int64_t first, int64_t last, int64_t sh
     if (ln_c.shape(0) != 256 || inv_c.shape(0) != 256 || ln_c_lo.shape(0) != 256 || inv_k_hi.shape(0) != 12 ||
         inv_k_lo.shape(0) != 12)
         throw std::invalid_argument("the logarithm tables have other sizes");
+    const int64_t n_gates = len_of(gates), n_groups = len_of(class_log), coords = len_of(coord);
+    require(steps.shape(1) == 4, "point_run: steps has the wrong shape");
+    require(gates.shape(1) == 9, "point_run: gates has the wrong shape");
+    require(len_of(class_of) == n_gates, "point_run: class_of has the wrong length");
+    require(len_of(class_start) == n_groups + 1, "point_run: class_start has the wrong length");
+    require(len_of(members) >= class_start.data()[n_groups], "point_run: members has the wrong length");
+    require(len_of(kinds) >= n_gates, "point_run: kinds has the wrong length");
+    require(len_of(modes) == len_of(kinds), "point_run: modes has the wrong length");
+    require(coord.shape(1) == 3, "point_run: coord has the wrong shape");
+    require(len_of(point) == coords, "point_run: point has the wrong length");
+    require(stabilizers.shape(1) == static_cast<size_t>(coords), "point_run: stabilizers has the wrong shape");
+    require(records.shape(1) == 3, "point_run: records has the wrong shape");
     if (block != (q == 3 ? kBlockBits : kBlockInts)) throw std::invalid_argument("the block has another size");
     RecordsOut out;
     out.open(out_array, last - first, static_cast<int64_t>(records.shape(0)));

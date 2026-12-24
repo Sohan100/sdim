@@ -32,6 +32,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import _magic_order as _order
+from ._observable_sums import one_added_up
 
 __all__: list = []
 
@@ -127,6 +128,7 @@ def normal_form(circuit, faults=(), angles=None) -> Normal:
         faults: Unit faults as tuples (after, qudit, x, z), after instruction `after` of the circuit.
         angles (dict, optional): {instruction: theta}, T gates to replace by diag(1, exp(i theta)), at q = 2.
     """
+    circuit = one_added_up(circuit)
     from .gatedata import SKIPPED_ANNOTATION_IDS, t_phase_exponent, t_phase_order
     from .magic import _Sweep
 

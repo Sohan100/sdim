@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .circuit import Circuit
+from .circuit import Circuit, _instructions_of, _open_store
 from .gatedata import FEEDBACK_GATE_OF_PAULI, FEEDBACK_PAULIS, SWEEP_ID, _non_clifford_gate_error
 
 # The largest number of sweep values that indices may ask for, that of Stim's text.
@@ -29,7 +29,10 @@ MAX_SWEEP = 1 << 24
 
 def num_sweep_values(circuit) -> int:
     """One more than the largest index of a SWEEP gate, 0 without one."""
-    return max((op.params["index"] for op in circuit.operations if op.gate_id == SWEEP_ID), default=-1) + 1
+    store = _open_store(circuit)
+    if store is not None and not store.runs_gate((SWEEP_ID,)):
+        return 0
+    return max((op.params["index"] for op in _instructions_of(circuit) if op.gate_id == SWEEP_ID), default=-1) + 1
 
 
 def check_qudits(op, n: int) -> None:
@@ -94,7 +97,7 @@ def record_map(circuit, resets: bool = False, *, of_feedback: bool = False) -> t
     for op in reversed(operations):
         g = op.gate_id
         check_qudits(op, n)
-        if g <= 4 or 17 <= g <= 21 or g in (34, 35, 36, 37, 38):
+        if g <= 4 or 17 <= g <= 21 or g in (34, 35, 36, 37, 38, 40):
             continue            # Paulis, noise and annotations
         a = op.qudit_index % n
         if g == 5 or g == 6:    # H turns X into Z and Z into X^-1, H_INV the other way
@@ -172,7 +175,7 @@ def sample_measurements(circuit, sweep, *, dtype=np.int64, bit_packed: bool = Fa
     d = int(circuit.dimension)
     if bit_packed and d != 2:
         raise ValueError("bit_packed=True needs q = 2")
-    moved = apply_map(record_map(circuit, True), sweep, d)
+    moved = apply_map(record_map(circuit, options.get("_reset_columns", True)), sweep, d)
     records = Program(without_sweep(circuit)).sample_measurements(len(moved), **options)
     moved += records
     moved %= d

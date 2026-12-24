@@ -35,6 +35,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._observable_sums import one_added_up
+
 __all__: list = []
 
 
@@ -169,6 +171,7 @@ def reduced(q: int, commutators: np.ndarray, coins: np.ndarray, num_axes: int) -
 
 def rotations_of(circuit) -> Rotations:
     """The reduced problem of an sdim circuit, also of one that `sdim.magic` refuses."""
+    circuit = one_added_up(circuit)
     from . import _magic_qubit
     from .magic import _M, _M_X, _RESET, _Sweep
 

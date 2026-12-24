@@ -52,13 +52,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import gc
 import sys
 from pathlib import Path
 
-import numpy as np
-
 from . import gatedata
-from ._shots import ShotFileError
+from ._shots import ShotFileError, np
 
 _USAGE = 1
 _PARSE = 2
@@ -116,9 +115,13 @@ def _read(path: str, stim_text: bool, dimension):
 
 
 def _has_magic(circuit) -> bool:
+    from .circuit import _open_store
     from .gatedata import _MAGIC_ONLY_GATE_IDS
 
     # SPP and record-controlled Paulis are Clifford, but only sdim.magic samples them.
+    store = _open_store(circuit)
+    if store is not None:
+        return store.runs_gate(_MAGIC_ONLY_GATE_IDS)
     return any(instr.gate_id in _MAGIC_ONLY_GATE_IDS for instr in circuit.operations)
 
 
@@ -313,6 +316,11 @@ def _analyze(args) -> None:
             else:
                 text = str(TaggedModel.from_circuit(circuit))
         elif args.format == "qxdem":
+            from .circuit import has_gate
+
+            if not args.no_expectations and has_gate(circuit, ("PAULI_EXPECTATION",)):
+                raise ValueError("a qxdem file has no PAULI_EXPECTATION columns, and this circuit declares some. "
+                                 "Pass --no-expectations to write it without them")
             if _has_magic(circuit):
                 from .magic import to_dem
 
@@ -327,7 +335,8 @@ def _analyze(args) -> None:
             coords = info.detector_coords if info is not None and info.detector_coords else None
             text = detector_error_model_text(circuit, clifford_cutoff=cutoff, erasure=args.erasure,
                                              detector_coordinates=coords, format="stim" if args.format == "dem"
-                                             else "xdem", stim_info=info)
+                                             else "xdem", stim_info=info,
+                                             include_expectations=not args.no_expectations)
     except ValueError as error:
         raise _refusal(error) from None
     out, close = _open_out(args.out)
@@ -410,6 +419,8 @@ def main(argv=None) -> int:
                     help="keep the patterns of a Clifford fault that flip at most T detectors (default 2)")
     ap.add_argument("--erasure", action="store_true",
                     help="write each Clifford fault as one erasure line (read by no decoder)")
+    ap.add_argument("--no-expectations", dest="no_expectations", action="store_true",
+                    help="leave out the columns of the PAULI_EXPECTATION declarations (detectors and observables only)")
     ap.add_argument("--format", choices=("dem", "xdem", "qxdem"), default="dem",
                     help="dem (default): xtim's DEM text; xdem: xtim's extended file (q = 2); "
                          "qxdem: sdim's exact extended model")
@@ -445,4 +456,11 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The verbs import sdim.__main__ for _Exit and _read. Without this they get a second copy of this module,
+    # whose _Exit main() does not catch.
+    sys.modules.setdefault("sdim.__main__", sys.modules["__main__"])
+    code = main()
+    # This process ends here, and main has closed what it wrote. Frozen objects are left out of Python's last
+    # collections, which otherwise take longer than a short command's own work.
+    gc.freeze()
+    sys.exit(code)

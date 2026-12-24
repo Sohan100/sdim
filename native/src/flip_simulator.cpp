@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "numpy_out.hpp"
+#include "lengths.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -392,6 +393,12 @@ void add_up_mod(int64_t q, const int64_t* rows, int64_t count, const T* records,
 Pass make_pass(uint64_t state, int64_t shots, bool randomize, const Ints& gate, const Ints& qa, const Ints& qb,
                const Ints& scalar, const Doubles& rates, const Ints2& wires, const Ints& which, const Ints2& span,
                const Doubles& shares, const Ints2& values) {
+    require(len_of(qa) == len_of(gate), "flip_run: qa has the wrong length");
+    require(len_of(qb) == len_of(gate), "flip_run: qb has the wrong length");
+    require(len_of(scalar) == len_of(gate), "flip_run: scalar has the wrong length");
+    require(len_of(wires) == len_of(which) && wires.shape(1) == 2, "flip_run: wires has the wrong shape");
+    require(len_of(span) == len_of(which) && span.shape(1) == 2, "flip_run: span has the wrong shape");
+    require(len_of(values) == len_of(shares) && values.shape(1) == 4, "flip_run: values has the wrong shape");
     return Pass{static_cast<int64_t>(gate.shape(0)), gate.data(), qa.data(), qb.data(), scalar.data(),
                 Noise{rates.data(), static_cast<int64_t>(rates.shape(0)), wires.data(), which.data(), span.data(),
                       shares.data(), values.data()},
@@ -402,6 +409,11 @@ Pass make_pass(uint64_t state, int64_t shots, bool randomize, const Ints& gate, 
 void flip_run_bits(int64_t q, State state, int64_t shots, bool randomize, Ints gate, Ints qa, Ints qb, Ints scalar,
                    Words x, Words z, Words flips, Doubles rates, Ints2 wires, Ints which, Ints2 span, Doubles shares,
                    Ints2 values, Ints2 rows, Words total) {
+    require(len_of(state) >= 1, "flip_run: state has the wrong length");
+    require(x.shape(0) == z.shape(0) && x.shape(1) == z.shape(1), "flip_run: z has the wrong shape");
+    require(flips.shape(1) == x.shape(1), "flip_run: flips has the wrong shape");
+    require(total.shape(1) == x.shape(1), "flip_run: total has the wrong shape");
+    require(rows.shape(1) == 3, "flip_run: rows has the wrong shape");
     Pass p = make_pass(state.data()[0], shots, randomize, gate, qa, qb, scalar, rates, wires, which, span, shares,
                        values);
     const int64_t width = static_cast<int64_t>(x.shape(1));
@@ -423,6 +435,11 @@ template <class T>
 void flip_run_mod(int64_t q, State state, int64_t shots, bool randomize, Ints gate, Ints qa, Ints qb, Ints scalar,
                   Matrix<T> x, Matrix<T> z, Matrix<T> flips, Doubles rates, Ints2 wires, Ints which, Ints2 span,
                   Doubles shares, Ints2 values, Ints2 rows, Matrix<T> total) {
+    require(len_of(state) >= 1, "flip_run: state has the wrong length");
+    require(x.shape(0) == z.shape(0) && x.shape(1) == z.shape(1), "flip_run: z has the wrong shape");
+    require(flips.shape(1) == x.shape(1), "flip_run: flips has the wrong shape");
+    require(total.shape(1) == x.shape(1), "flip_run: total has the wrong shape");
+    require(rows.shape(1) == 3, "flip_run: rows has the wrong shape");
     Pass p = make_pass(state.data()[0], shots, randomize, gate, qa, qb, scalar, rates, wires, which, span, shares,
                        values);
     const int64_t width = static_cast<int64_t>(x.shape(1));
@@ -439,6 +456,7 @@ void flip_run_mod(int64_t q, State state, int64_t shots, bool randomize, Ints ga
 
 // Uniform powers for every instance of every row, as _fill of sdim._flip_simulator draws them.
 void flip_fill(int64_t q, State state, Words out) {
+    require(len_of(state) >= 1, "flip_fill: state has the wrong length");
     uint64_t s = state.data()[0];
     uint64_t* data = out.data();
     const int64_t rows = static_cast<int64_t>(out.shape(0)), width = static_cast<int64_t>(out.shape(1));
@@ -458,9 +476,11 @@ nb::tuple flip_check_qudits(int64_t n, Ints gate,
                             nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> qb) {
     int64_t *a = qa.data(), *b = qb.data();
     const int64_t count = static_cast<int64_t>(gate.shape(0));
+    require(len_of(qa) == count, "flip_check_qudits: qa has the wrong length");
+    require(len_of(qb) == count, "flip_check_qudits: qb has the wrong length");
     for (int64_t i = 0; i < count; ++i) {
         const int64_t g = gate.data()[i];
-        if ((g < 5 || g > 16) && g != 22) continue;
+        if ((g < 1 || g > 16) && g != 22) continue;
         if (a[i] < -n || a[i] >= n) return nb::make_tuple(i, 0);
         if (a[i] < 0) a[i] += n;
         if (g >= 9 && g <= 13) {
@@ -480,6 +500,7 @@ nb::tuple flip_number_noise(nb::list params, Ints two) {
     std::vector<int64_t> which, first;
     const Py_ssize_t count = PyList_GET_SIZE(params.ptr());
     which.reserve(static_cast<size_t>(count));
+    require(len_of(two) == count, "flip_number_noise: two has the wrong length");
     std::string key;
     const auto bytes = [&key](const void* data, size_t size) { key.append(static_cast<const char*>(data), size); };
     PyObject* previous = nullptr;
@@ -572,6 +593,8 @@ bool parse_sum(std::string_view text, int64_t q, std::vector<std::pair<int64_t, 
 // records[i] is the number of measurements before annotation i.
 nb::object flip_sums(nb::list params, Ints gate, Ints records, int64_t q) {
     const Py_ssize_t count = PyList_GET_SIZE(params.ptr());
+    require(len_of(gate) == count, "flip_sums: gate has the wrong length");
+    require(len_of(records) == count, "flip_sums: records has the wrong length");
     int64_t detectors = 0;
     for (Py_ssize_t i = 0; i < count; ++i) detectors += gate.data()[i] == 19;
     int64_t detector = 0, observable = 0;

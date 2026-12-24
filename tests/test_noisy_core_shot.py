@@ -8,7 +8,7 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend
+from sdim import Circuit, Program, _backend, _circuit_core
 from sdim._circuit_core import core_of_text, held_of, new_core, noisy_records, noisy_shot
 from sdim.program import MeasurementResult, _fast_result_class
 from sdim.stim_io import from_stim
@@ -18,6 +18,12 @@ from sdim.tableau.tableau_runner import LazyTableau
 pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
 
 PRIMES = 2, 3, 5, 131, 32771, 2147483629
+
+
+@pytest.fixture(autouse=True)
+def older_way(monkeypatch):
+    """Program runs its shots without the object here, so that there is something to compare with."""
+    monkeypatch.setattr(_circuit_core, "tableau_shot", lambda *_: None)
 
 
 def states():

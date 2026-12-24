@@ -17,6 +17,8 @@
 //   constants hold everything but the symbols that no record has yet.
 // * Such a run leaves out rounds.  Where the circuit has the same rows again and again and the whole state comes
 //   back after one or two rounds without a random outcome, the next rounds give the records of those rounds.
+// * Large runs share the gates of a layer and the passes over all columns between threads.  Each thread changes whole
+//   columns, so the result doesn't depend on their number (native/threads-in-one-run.md).
 //
 // sdim/_symbol_run.py has the numba twin.  The forms are the only ones in which each random record is a
 // symbol of its own, so any correct run gives the same arrays.
@@ -24,25 +26,32 @@
 #include "core_engines.hpp"
 #include "frame_events_shared.hpp"
 #include "held_store.hpp"
+#include "kept_shots.hpp"
 #include "numpy_out.hpp"
 #include "repeated_rows.hpp"
+#include "run_team.hpp"
 #include "signals.hpp"
 #include "symbol_digit_panel.hpp"
 #include "symbol_draws.hpp"
 #include "symbol_panel.hpp"
+#include "lengths.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -50,8 +59,10 @@
 #define SDIM_RESTRICT __restrict
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_LAMBDA_INLINE __attribute__((always_inline))
+#define SDIM_APART __attribute__((noinline))        // so that the runs of small circuits stay short
 #else
 #define SDIM_LAMBDA_INLINE
+#define SDIM_APART
 #endif
 
 namespace nb = nanobind;
@@ -76,6 +87,8 @@ struct SymbolCircuit {
     const CoreKind* kinds = nullptr;
     OutcomeSource* source = nullptr;        // in place of draws, which then only has to be there
     bool handles_signals = false;   // the caller catches Raised, and holds nothing that a handler could wait for
+    int threads = 1;                // at most this many, and 1 with runs
+    bool weyl = false;      // whether P is |k> to tau^(k^2) |k>, with a phase less at odd q
 };
 
 // The operation k of a run: its gate, and its qudits. An M and a RESET take turns in a kMeasureReset.
@@ -110,6 +123,8 @@ constexpr I64 kBusyFlatPart = 20;       // the same when the noted outcomes go i
 constexpr int kFew = 8;         // a column with more entries than this gives its first one as the pivot
 constexpr std::uint32_t kFewColumns = 32;       // a row that no more columns than this have is as good a pivot as any
 constexpr I64 kWords = 8;       // the words of a line of 64 bytes
+std::atomic<double> shared_work{15000};         // threads share work that takes one of them this many ns
+constexpr std::size_t kSignalsAfter = 4096;     // updates of columns between two looks at the clock
 
 SDIM_FE_INLINE U32 add_mod(U32 a, U32 b, U32 q) {
     const U32 t = a + b;
@@ -280,6 +295,21 @@ struct Handle {
     U32* place;
 };
 
+// Memory of a row store, or of the one that it is a view of.
+struct FreeOwned {
+    bool owned = true;
+    template <class T>
+    void operator()(T* p) const {
+        if (owned) delete[] p;
+    }
+};
+template <class T>
+using Held = std::unique_ptr<T[], FreeOwned>;
+template <class T>
+Held<T> view_of(const Held<T>& of) {
+    return Held<T>(of.get(), FreeOwned{false});
+}
+
 // Rows that store only the lines with an entry.  A line that becomes zero goes back to the pool.
 template <class Row>
 class Rows {
@@ -288,7 +318,7 @@ public:
     using Handle = sdim_native::Handle;
     Rows(Row row, I64 count, I64 entries)
         : row_(row), lines_((entries + Row::kEntries - 1) / Row::kEntries), words_((lines_ + 63) / 64),
-          masks_(std::make_unique<U64[]>(static_cast<std::size_t>(count * words_ + 1))),
+          masks_(new U64[static_cast<std::size_t>(count * words_ + 1)]()),
           places_(new U32[static_cast<std::size_t>(count * lines_ + 1)]) {
         reserve(std::max<I64>(64, count + count / 2));
     }
@@ -306,6 +336,25 @@ public:
         words_ = larger.words_;
     }
     I64 room() const { return lines_ * Row::kEntries; }
+
+    // The same rows for another thread, with free lines of its own.  It must have enough of them before it changes a
+    // row, since only the owner can get more memory.
+    Rows view() const { return Rows(*this, 0); }
+    void follow(const Rows& owner) {
+        pool_ = owner.pool_;
+        size_ = owner.size_;
+        free_.reserve(static_cast<std::size_t>(size_));
+    }
+    I64 free_lines() const { return static_cast<I64>(free_.size()); }
+    void give(Rows& to, I64 count) {
+        to.free_.insert(to.free_.end(), free_.end() - count, free_.end());
+        free_.resize(free_.size() - static_cast<std::size_t>(count));
+    }
+    void grow() { reserve(2 * size_); }
+    // The lines with an entry, to their places in a row with all lines.
+    void copy_lines(Handle s, U64* to) const {
+        each_line(s, [&](I64 k) SDIM_LAMBDA_INLINE { std::memcpy(to + kWords * k, data(s, k), 64); });
+    }
 
     SDIM_FE_INLINE Handle at(I64 i) const { return {masks_.get() + words_ * i, places_.get() + lines_ * i}; }
 
@@ -459,6 +508,10 @@ public:
     }
 
 private:
+    Rows(const Rows& of, int)
+        : row_(of.row_), lines_(of.lines_), words_(of.words_), size_(of.size_), masks_(view_of(of.masks_)),
+          store_(view_of(of.store_)), places_(view_of(of.places_)), pool_(of.pool_) {}
+
     template <class F>
     SDIM_FE_INLINE void each_line(Handle s, F f) const {
         for (I64 w = 0; w < words_; ++w)
@@ -484,8 +537,9 @@ private:
         s.mask[k >> 6] &= ~(U64{1} << (k & 63));
     }
     void reserve(I64 size) {
+        if (!masks_.get_deleter().owned) throw std::logic_error("a view of rows has no free line");
         if (size >= I64{1} << 32) throw std::bad_alloc();
-        std::unique_ptr<U64[]> store(new U64[static_cast<std::size_t>(kWords * (size + 1))]);
+        Held<U64> store(new U64[static_cast<std::size_t>(kWords * (size + 1))]);
         const auto at = reinterpret_cast<std::uintptr_t>(store.get());
         U64* pool = store.get() + ((64 - at % 64) % 64) / 8;
         if (size_) std::memcpy(pool, pool_, static_cast<std::size_t>(64 * size_));
@@ -498,8 +552,8 @@ private:
 
     Row row_;
     I64 lines_, words_, size_ = 0;
-    std::unique_ptr<U64[]> masks_, store_;
-    std::unique_ptr<U32[]> places_;
+    Held<U64> masks_, store_;
+    Held<U32> places_;
     U64* pool_ = nullptr;
     std::vector<U32> free_;
 };
@@ -515,6 +569,7 @@ public:
         : count_(count), lines_((entries + Row::kEntries - 1) / Row::kEntries), store_(count * lines_) {
         std::fill_n(store_.data(), kWords * count * lines_, U64{0});
     }
+    FlatRows view() const { return FlatRows(*this, 0); }
     void save(Handle s, std::vector<U64>& to) const { to.insert(to.end(), s, s + kWords * lines_); }
     bool is_saved(Handle s, const U64*& at) const {
         const U64* from = at;
@@ -570,10 +625,12 @@ public:
         for (I64 w = 0; w < kWords * lines_; ++w) to[w] ^= from[w];
     }
     void take(const Rows<Row>& rows) {
-        for (I64 i = 0; i < count_; ++i) rows.each(rows.at(i), [&](I64 k, U32 v) { set(at(i), k, v); });
+        for (I64 i = 0; i < count_; ++i) rows.copy_lines(rows.at(i), at(i));
     }
 
 private:
+    FlatRows(const FlatRows& of, int) : count_(of.count_), lines_(of.lines_), store_(of.store_.view()) {}
+
     I64 count_, lines_;
     LineStore store_;
 };
@@ -656,16 +713,34 @@ struct SavedState {
     Lists alphas;                   // at odd q
 };
 
+// What one thread needs to change columns.
+template <class Columns>
+struct Hand {
+    template <class... From>
+    explicit Hand(std::in_place_t, From&&... from) : columns_(std::forward<From>(from)...) {}
+    explicit Hand(Columns columns) : columns_(std::move(columns)) {}
+    Columns columns_;               // alpha and beta of column d at 2 d and 2 d + 1
+    I64 applies_ = 0;               // since the last flush
+    std::size_t updates_ = 0;       // of columns, since the last look for signals
+    LineStore scratch_;             // a column
+};
+
 template <class Row, class Columns = Rows<Row>>
-class Dense {
+class Dense : private Hand<Columns> {
+    using Own = Hand<Columns>;
+    using Own::applies_;
+    using Own::columns_;
+    using Own::scratch_;
+    using Own::updates_;
+
 public:
     static constexpr bool kFlat = Columns::kFlat;
     using Column = typename Columns::Handle;
     using Kernels = FlatKernels<Row>;
 
     Dense(const SymbolCircuit& circuit, SymbolForms& out)
-        : c_(circuit), out_(out), n_(circuit.n), q_(static_cast<U32>(circuit.q)), row_(q_),
-          columns_(row_, 4 * circuit.n, circuit.n), noted_(row_, 2 * kPending + 1, circuit.n),
+        : Own(std::in_place, Row(static_cast<U32>(circuit.q)), 4 * circuit.n, circuit.n), c_(circuit), out_(out),
+          n_(circuit.n), q_(static_cast<U32>(circuit.q)), row_(q_), noted_(row_, 2 * kPending + 1, circuit.n),
           forms_(row_, circuit.n, 1), outcomes_(row_, 2, 1), kappa_(static_cast<std::size_t>(2 * circuit.n)),
           constants_(circuit.n), slot_(static_cast<std::size_t>(2 * circuit.n)),
           applied_(static_cast<std::size_t>(2 * circuit.n)), last_(static_cast<std::size_t>(circuit.n)),
@@ -676,7 +751,8 @@ public:
     // The same with flat columns from the start.
     Dense(const SymbolCircuit& circuit, SymbolForms& out, typename Kernels::Of kernels)
         requires(kFlat)
-        : c_(circuit), out_(out), n_(circuit.n), q_(static_cast<U32>(circuit.q)), row_(q_), columns_(4 * n_, n_),
+        : Own(std::in_place, 4 * circuit.n, circuit.n), c_(circuit), out_(out), n_(circuit.n),
+          q_(static_cast<U32>(circuit.q)), row_(q_),
           noted_(2 * kPending, n_), forms_(row_, n_, 1), outcomes_(row_, 2, 1),
           kappa_(static_cast<std::size_t>(2 * n_)),
           constants_(n_), slot_(static_cast<std::size_t>(2 * n_)),
@@ -689,7 +765,8 @@ public:
     // Goes on with flat columns where `from` stopped.
     Dense(Dense<Row, Rows<Row>>& from, typename Kernels::Of kernels)
         requires(kFlat)
-        : c_(from.c_), out_(from.out_), n_(from.n_), q_(from.q_), row_(from.row_), columns_(4 * n_, n_),
+        : Own(std::in_place, 4 * from.n_, from.n_), c_(from.c_), out_(from.out_), n_(from.n_), q_(from.q_),
+          row_(from.row_),
           noted_(2 * kPending, n_), forms_(std::move(from.forms_)), outcomes_(std::move(from.outcomes_)),
           constant_(from.constant_), kappa_(std::move(from.kappa_)), constants_(std::move(from.constants_)),
           slot_(std::move(from.slot_)), applied_(static_cast<std::size_t>(2 * n_)), last_(std::move(from.last_)),
@@ -707,6 +784,10 @@ public:
         keeps_all_ = from.keeps_all_;
         records_before_ = from.records_before_;
         coins_ = std::move(from.coins_);
+        threads_ = from.threads_;
+        counted_ = std::move(from.counted_);
+        team_ = std::move(from.team_);
+        looked_ = from.looked_;
         if constexpr (!Row::kQubits) saved_ = std::move(from.saved_);
     }
 
@@ -719,12 +800,35 @@ public:
         look_ = n_;
         stopped_ = false;
         next_round(row_now_);
+        // Whether the columns should be flat from here on.
+        const auto stops = [&](I64 row) SDIM_LAMBDA_INLINE {
+            if constexpr (kMayBeFlat<Row> && !kFlat)
+                if (look_ <= 0) {
+                    look_ = n_;
+                    if (is_dense()) {
+                        flush();
+                        row_now_ = row;
+                        stopped_ = true;
+                    }
+                }
+            return stopped_;
+        };
         for (I64 row = row_now_; row < c_.rows; ++row) {
             if (row == round_row_ && start == c_.repeated->start(row)) {
                 row = at_round(row);
                 if (stopped_) return SymbolError::none;
                 start = c_.repeated->start(row);
                 if (row == c_.rows) break;
+            }
+            if (threads_ > 1 && row >= alone_until_ && far_apart()) {
+                now_ = start;
+                if (stops(row)) return SymbolError::none;
+                const I64 to = shared_gates(row, start);
+                if (to > row) {
+                    start = c_.list.end(to - 1);
+                    row = to - 1;
+                    continue;
+                }
             }
             I64 g = c_.runs ? c_.runs[row].gate : c_.list.gate(row);
             const I64 end = c_.list.end(row);
@@ -734,16 +838,8 @@ public:
             }
             for (I64 i = start; i < end; ++i) {
                 where = now_ = i;
-                if constexpr (kMayBeFlat<Row> && !kFlat)
-                    if (--look_ <= 0) {
-                        look_ = n_;
-                        if (is_dense()) {
-                            flush();
-                            row_now_ = row;
-                            stopped_ = true;
-                            return SymbolError::none;
-                        }
-                    }
+                --look_;
+                if (stops(row)) return SymbolError::none;
                 I64 a64, b64 = 0;
                 if (c_.runs) {
                     // A run that goes on with flat columns starts inside of a row.
@@ -762,45 +858,16 @@ public:
                 }
                 const U32 a = static_cast<U32>(a64), b = static_cast<U32>(b64), z = a, x = n + a;
                 switch (g) {
-                    case 1: turn(slot_[z], 1); break;
-                    case 2: turn(slot_[z], q_ - 1); break;
-                    case 3: turn(slot_[x], q_ - 1); break;
-                    case 4: turn(slot_[x], 1); break;
-                    case 5: hadamard(z, x); break;
-                    case 6: hadamard(x, z); break;
-                    case 7:
-                    case 8:
-                        multiply(slot_[x], slot_[z], g == 7);
-                        // X Z^-1 = omega^(1/2) W(1, -1), and -i X Z at q = 2.
-                        if constexpr (Row::kQubits)
-                            kappa_[slot_[x]] = (kappa_[slot_[x]] + (g == 7 ? 3 : 1)) & 3;
-                        else
-                            turn(slot_[x], g == 7 ? (q_ + 1) / 2 : (q_ - 1) / 2);
-                        break;
-                    case 9:
-                    case 10:
-                        multiply(slot_[b], slot_[z], g == 10);
-                        multiply(slot_[x], slot_[n + b], g == 9);
-                        break;
-                    case 11:
-                    case 12:
-                        multiply(slot_[x], slot_[b], g == 11);
-                        multiply(slot_[n + b], slot_[z], g == 11);
-                        break;
-                    case 13:
-                        std::swap(slot_[z], slot_[b]);
-                        std::swap(slot_[x], slot_[n + b]);
-                        break;
                     case 14: measure(z, x, true, true); break;
                     case 15:
                         if (i == last_[a].at) {
-                            power(slot_[x], q_ - 1);
+                            power(*this, slot_[x], q_ - 1);
                             measure(x, z, true, true);
                             break;
                         }
-                        hadamard(x, z);
+                        hadamard(*this, x, z);
                         measure(z, x, true, true);
-                        hadamard(z, x);
+                        hadamard(*this, z, x);
                         break;
                     case 16:
                         if (c_.draws && c_.repeated && reset_alone(z, x)) break;
@@ -808,19 +875,21 @@ public:
                         shift(slot_[x], q_ - 1);
                         break;
                     case 22:
-                        power(slot_[z], c_.runs ? c_.kinds[c_.runs[row].kind].factor : static_cast<U32>(c_.first[row]));
-                        power(slot_[x], c_.runs ? c_.kinds[c_.runs[row].kind].inverse : static_cast<U32>(c_.second[row]));
+                        power(*this, slot_[z], c_.runs ? c_.kinds[c_.runs[row].kind].factor % q_ : static_cast<U32>(c_.first[row]));
+                        power(*this, slot_[x], c_.runs ? c_.kinds[c_.runs[row].kind].inverse % q_ : static_cast<U32>(c_.second[row]));
                         break;
-                    default: {
+                    case 33: {
                         const I64 k = c_.targets.at(i);
                         if (k < 0 || k >= static_cast<I64>(measured_.size())) return SymbolError::record;
                         load_record(measured_[static_cast<std::size_t>(k)]);
                         shift(slot_[x], static_cast<U32>(c_.first[row]));
                         shift(slot_[z], static_cast<U32>(c_.second[row]));
+                        break;
                     }
+                    default: gate(*this, g, a, b);
                 }
                 if (static_cast<I64>(out_.symbol.size()) > c_.most_terms) return SymbolError::terms;
-                if (c_.handles_signals) signals_.work(std::exchange(updates_, 0));
+                look_for_signals();
             }
             start = end;
         }
@@ -906,35 +975,72 @@ private:
     SDIM_FE_INLINE Column alpha(U32 d) const { return columns_.at(2 * I64{d}); }
     SDIM_FE_INLINE Column beta(U32 d) const { return columns_.at(2 * I64{d} + 1); }
 
+    // One of the gates 1 .. 13.
+    SDIM_FE_INLINE void gate(Own& h, I64 g, U32 a, U32 b) {
+        const U32 n = static_cast<U32>(n_), z = a, x = n + a;
+        switch (g) {
+            case 1: turn(slot_[z], 1); break;
+            case 2: turn(slot_[z], q_ - 1); break;
+            case 3: turn(slot_[x], q_ - 1); break;
+            case 4: turn(slot_[x], 1); break;
+            case 5: hadamard(h, z, x); break;
+            case 6: hadamard(h, x, z); break;
+            case 7:
+            case 8:
+                multiply(h, slot_[x], slot_[z], g == 7);
+                // X Z^-1 = omega^(1/2) W(1, -1), and -i X Z at q = 2.
+                if constexpr (Row::kQubits)
+                    kappa_[slot_[x]] = (kappa_[slot_[x]] + (g == 7 ? 3 : 1)) & 3;
+                else if (!c_.weyl)      // Z^((q + 1) / 2) after the P takes this phase away
+                    turn(slot_[x], g == 7 ? (q_ + 1) / 2 : (q_ - 1) / 2);
+                break;
+            case 9:
+            case 10:
+                multiply(h, slot_[b], slot_[z], g == 10);
+                multiply(h, slot_[x], slot_[n + b], g == 9);
+                break;
+            case 11:
+            case 12:
+                multiply(h, slot_[x], slot_[b], g == 11);
+                multiply(h, slot_[n + b], slot_[z], g == 11);
+                break;
+            case 13:
+                std::swap(slot_[z], slot_[b]);
+                std::swap(slot_[x], slot_[n + b]);
+                break;
+            default: break;
+        }
+    }
+
     // The column d times omega^k.
     SDIM_FE_INLINE void turn(U32 d, U32 k) {
         kappa_[d] = Row::kQubits ? (kappa_[d] + 2 * k) & 3 : add_mod(kappa_[d], k, q_);
     }
 
     // (z, x) becomes (x, z^-1).
-    SDIM_FE_INLINE void hadamard(U32 z, U32 x) {
+    SDIM_FE_INLINE void hadamard(Own& h, U32 z, U32 x) {
         std::swap(slot_[z], slot_[x]);
-        if constexpr (!Row::kQubits) power(slot_[x], q_ - 1);
+        if constexpr (!Row::kQubits) power(h, slot_[x], q_ - 1);
     }
 
     // Column d times column e or its inverse.  Both commute, except for the P gate, which adds its phase.
-    void multiply(U32 d, U32 e, bool minus) {
-        ++updates_;
-        touch(d);
-        touch(e);
+    void multiply(Own& h, U32 d, U32 e, bool minus) {
+        ++h.updates_;
+        touch(h, d);
+        touch(h, e);
         if constexpr (kFlat && Row::kQubits) {
-            kappa_[d] = (kappa_[d] + kappa_[e] + 2 * kernels_->multiply(alpha(d), alpha(e), columns_.lines())) & 3;
+            kappa_[d] = (kappa_[d] + kappa_[e] + 2 * kernels_->multiply(alpha(d), alpha(e), h.columns_.lines())) & 3;
         } else {
             if constexpr (Row::kQubits)
-                kappa_[d] = (kappa_[d] + kappa_[e] + 2 * columns_.parity(beta(d), columns_, alpha(e))) & 3;
+                kappa_[d] = (kappa_[d] + kappa_[e] + 2 * h.columns_.parity(beta(d), h.columns_, alpha(e))) & 3;
             else
                 kappa_[d] = add_mod(kappa_[d], minus ? negate_mod(kappa_[e], q_) : kappa_[e], q_);
             if constexpr (kFlat) {
                 add_flat(alpha(d), alpha(e), minus ? q_ - 1 : 1);
             } else {
                 const auto factor = row_.factor(minus ? q_ - 1 : 1);
-                columns_.add(alpha(d), alpha(e), factor);
-                columns_.add(beta(d), beta(e), factor);
+                h.columns_.add(alpha(d), alpha(e), factor);
+                h.columns_.add(beta(d), beta(e), factor);
             }
         }
     }
@@ -946,19 +1052,19 @@ private:
         kernels_(Row::of(d), Row::of(s), 0, &by, 1, 2 * Row::kEntries * columns_.lines(), q_);
     }
 
-    void power(U32 d, U32 c) {
+    void power(Own& h, U32 d, U32 c) {
         if constexpr (!Row::kQubits) {
             if (c == 1) return;
-            touch(d);
+            touch(h, d);
             if constexpr (kFlat) {
-                const std::size_t words = static_cast<std::size_t>(2 * kWords * columns_.lines());
-                if (scratch_.data() == nullptr) scratch_ = LineStore(2 * columns_.lines());
-                std::copy_n(alpha(d), words, scratch_.data());
+                const std::size_t words = static_cast<std::size_t>(2 * kWords * h.columns_.lines());
+                if (h.scratch_.data() == nullptr) h.scratch_ = LineStore(2 * h.columns_.lines());
+                std::copy_n(alpha(d), words, h.scratch_.data());
                 std::fill_n(alpha(d), words, U64{0});
-                add_flat(alpha(d), scratch_.data(), c);
+                add_flat(alpha(d), h.scratch_.data(), c);
             } else {
-                columns_.scale(alpha(d), row_.factor(c));
-                columns_.scale(beta(d), row_.factor(c));
+                h.columns_.scale(alpha(d), row_.factor(c));
+                h.columns_.scale(beta(d), row_.factor(c));
             }
             kappa_[d] = mul_mod(kappa_[d], c, q_);
         }
@@ -1206,59 +1312,61 @@ private:
         U32 entry;          // g
     };
 
-    SDIM_FE_INLINE void touch(U32 d) {
-        if (applied_[d] != pending_) catch_up(d);
+    SDIM_FE_INLINE void touch(Own& h, U32 d) {
+        if (applied_[d] == pending_) return;
+        catch_up(h, d);
+        applied_[d] = static_cast<U8>(pending_);
     }
+    SDIM_FE_INLINE void touch(U32 d) { touch(*this, d); }
 
-    void catch_up(U32 d) {
+    void catch_up(Own& h, U32 d) {
         const Column a = alpha(d), b = beta(d);
         const auto take_all = [&]() SDIM_LAMBDA_INLINE {
             for (int j = applied_[d]; j < pending_; ++j)
-                if (columns_.get(a, notes_[j].pivot) | columns_.get(b, notes_[j].pivot)) apply(d, j, 0);
+                if (h.columns_.get(a, notes_[j].pivot) | h.columns_.get(b, notes_[j].pivot)) apply(h, d, j, 0);
         };
         if constexpr (kFlat) {
             take_all();
         } else {
             const Handle marks = noted_.at(2 * kPending);
-            if (noted_.meets(marks, columns_, a) || noted_.meets(marks, columns_, b)) take_all();
+            if (noted_.meets(marks, h.columns_, a) || noted_.meets(marks, h.columns_, b)) take_all();
         }
-        applied_[d] = static_cast<U8>(pending_);
     }
 
     // Column d after the noted outcome j.  w is its alpha in the pivot row afterwards, which is only not zero
     // for the one column that does not commute with the measured one.
-    void apply(U32 d, int j, U32 w) {
+    void apply(Own& h, U32 d, int j, U32 w) {
         const Note& note = notes_[j];
         const I64 p = note.pivot;
         const Column a = alpha(d), b = beta(d);
-        const U32 at = columns_.get(a, p);
+        const U32 at = h.columns_.get(a, p);
         if constexpr (kFlat && !Row::kQubits) {
             if (at != 0) {
-                ++applies_;
+                ++h.applies_;
                 add_flat(a, noted_.at(2 * j), negate_mod(mul_mod(at, note.to_one, q_), q_));
             }
         } else if constexpr (kFlat) {
             if (at != 0) {
-                ++applies_;
-                const U32 k = kernels_->take(a, noted_.at(2 * j), columns_.lines()) ^ note.own ^ w;
+                ++h.applies_;
+                const U32 k = kernels_->take(a, noted_.at(2 * j), h.columns_.lines()) ^ note.own ^ w;
                 kappa_[d] = (kappa_[d] + 2 * k + 3 * note.turn) & 3;
             }
         } else if (at != 0) {
-            ++applies_;
+            ++h.applies_;
             const Handle from_a = noted_.at(2 * j), from_b = noted_.at(2 * j + 1);
             U32 by = 1;
             if constexpr (Row::kQubits) {
-                const U32 k = noted_.parity(from_b, columns_, a) ^ note.own ^ w;
+                const U32 k = noted_.parity(from_b, h.columns_, a) ^ note.own ^ w;
                 kappa_[d] = (kappa_[d] + 2 * k + 3 * note.turn) & 3;
             } else {
                 by = negate_mod(mul_mod(at, note.to_one, q_), q_);
             }
             const auto factor = row_.factor(by);
-            columns_.add(a, noted_, from_a, factor);
-            columns_.add(b, noted_, from_b, factor);
+            h.columns_.add(a, noted_, from_a, factor);
+            h.columns_.add(b, noted_, from_b, factor);
         }
-        columns_.set(a, p, w);
-        columns_.set(b, p, negate_mod(at, q_));
+        h.columns_.set(a, p, w);
+        h.columns_.set(b, p, negate_mod(at, q_));
     }
 
     // For flat columns, the words of a column with pivot rows and the marks of those, and whether column d has an entry
@@ -1287,6 +1395,7 @@ private:
             if ((a[marks.words[k]] | b[marks.words[k]]) & marks.bits[k]) return true;
         return false;
     }
+    // On all threads if there is a team.
     void make_panel() {
         std::vector<typename Kernels::Panel::Note> notes;
         for (int j = 0; j < pending_; ++j) {
@@ -1294,13 +1403,19 @@ private:
             if constexpr (Row::kQubits) notes.push_back({note.pivot, 2 * note.own + 3 * note.turn});
             else notes.push_back({note.pivot, negate_mod(note.to_one, q_), note.entry});
         }
-        if constexpr (Row::kQubits) panel_.make(noted_.at(0), notes);
-        else panel_.make(Row::of(noted_.at(0)), notes);
+        if constexpr (Row::kQubits) {
+            panel_.prepare(noted_.at(0), notes);
+            if (team_) share(SymbolPanel::kGroups, 1, 0, [&](Own&, I64 t) { panel_.fill(static_cast<int>(t)); });
+            else for (int t = 0; t < SymbolPanel::kGroups; ++t) panel_.fill(t);
+        } else panel_.make(Row::of(noted_.at(0)), notes);
     }
 
     void flush() {
         updates_ += 2 * static_cast<std::size_t>(n_);
-        if constexpr (kFlat) {
+        look_for_signals();
+        if (threads_ > 1 && pass_time() >= 8 * shared_work_ && has_threads()) {
+            shared_flush();
+        } else if constexpr (kFlat) {
             // A panel is worth its tables once the columns take this many outcomes one by one.
             constexpr I64 kSingles = 600;
             bool made = false;
@@ -1326,6 +1441,8 @@ private:
                 if (needs(i % n_, i >= n_)) touch(d);
                 applied_[d] = 0;
             }
+        }
+        if constexpr (!kFlat) {
             for (int j = 0; j <= 2 * kPending; ++j) noted_.clear(noted_.at(j));
             // A panel for all columns costs less than many applies, if the columns are not nearly empty.
             // Not after a pass of a few outcomes, which only the end of a round asks for.
@@ -1333,9 +1450,263 @@ private:
                 flat_part_ = kBusyFlatPart;
                 look_ = 0;
             }
-            applies_ = 0;
         }
+        applies_ = 0;
         pending_ = 0;
+    }
+
+    // --------------------------------------------------------------------------------------------
+    // Threads
+
+    // About what a pass and a gate take, in ns.  Columns that are not flat have few lines or many, and count as if
+    // they had few.  Then most of them have no entry in the pivot rows.
+    double pass_time() const {
+        const double lines = static_cast<double>(columns_.lines());
+        const double column = kFlat ? (Row::kQubits ? 7 : 10) * lines : Row::kQubits ? 10 : 80;
+        return 2 * static_cast<double>(n_) * column;
+    }
+    double gate_time() const { return kFlat ? 23 * static_cast<double>(columns_.lines()) : Row::kQubits ? 100 : 300; }
+    // Columns that fit the cache of one core take less time than the way to another core.
+    bool far_apart() const {
+        return shared_work_ == 0 || (kFlat ? n_ * columns_.lines() >= I64{1} << 14 : !Row::kQubits || n_ >= 6000);
+    }
+
+    // Whether there is a thread for this run besides the caller.  Runs at the same time get equal parts of the
+    // threads.  A run gives some back when others come, and gets no more when they end.
+    SDIM_APART bool has_threads() {
+        if (!counted_) counted_ = std::make_unique<CountedRun>();
+        threads_ = std::min(threads_, std::max(c_.threads / std::max(CountedRun::count(), 1), 1));
+        if (team_ && team_->size() > threads_) team_.reset();
+        return threads_ > 1;
+    }
+
+    // Calls work(hand, i) for i in 0 .. count, on all threads.  work may change columns so that they have up to
+    // `lines` more lines.  Only the caller asks for memory, and does so before the threads start with a part.  When
+    // there is none left, a new thread could not even throw, since its first exception needs some.
+    template <class Work>
+    void share(I64 count, I64 step, I64 lines, const Work& work) {
+        if (!team_) team_ = std::make_unique<RunTeam<>>(threads_);
+        while (hands_.size() < static_cast<std::size_t>(team_->size())) hands_.emplace_back(columns_.view());
+        const auto hand = [&](int thread) -> Own& { return hands_[static_cast<std::size_t>(thread)]; };
+        if constexpr (kFlat) {
+            if constexpr (!Row::kQubits)
+                for (Own& h : hands_)
+                    if (h.scratch_.data() == nullptr) h.scratch_ = LineStore(2 * columns_.lines());
+            team_->each(count, step, [&](int thread, I64 first, I64 end) {
+                for (I64 i = first; i < end; ++i) work(hand(thread), i);
+            });
+        } else {
+            // A thread without enough free lines leaves the rest of its part for after the next growth.
+            std::mutex lock;
+            std::vector<std::pair<I64, I64>> left, parts;
+            const auto run_part = [&](Own& h, I64 i, I64 end) {
+                for (; i < end; ++i) {
+                    if (h.columns_.free_lines() < lines) {
+                        const std::lock_guard<std::mutex> guard(lock);
+                        if (columns_.free_lines() < lines) {
+                            left.emplace_back(i, end);
+                            return;
+                        }
+                        columns_.give(h.columns_, std::min(columns_.free_lines(), 2 * lines + 256));
+                    }
+                    work(h, i);
+                }
+            };
+            for (Own& h : hands_) h.columns_.follow(columns_);
+            left.reserve(static_cast<std::size_t>(count / step + 1));
+            team_->each(count, step, [&](int thread, I64 first, I64 end) { run_part(hand(thread), first, end); });
+            while (!left.empty()) {
+                columns_.grow();
+                for (Own& h : hands_) h.columns_.follow(columns_);
+                parts.swap(left);
+                left.clear();
+                left.reserve(parts.size());
+                team_->each(static_cast<I64>(parts.size()), 1, [&](int thread, I64 first, I64 end) {
+                    for (I64 k = first; k < end; ++k) {
+                        const auto [i, to] = parts[static_cast<std::size_t>(k)];
+                        run_part(hand(thread), i, to);
+                    }
+                });
+            }
+            for (Own& h : hands_) {
+                const I64 more = h.columns_.free_lines() - (4 * lines + 512);
+                if (more > 0) h.columns_.give(columns_, more);
+            }
+        }
+        for (Own& h : hands_) {
+            applies_ += std::exchange(h.applies_, 0);
+            updates_ += std::exchange(h.updates_, 0);
+        }
+    }
+
+    // The pass of flush() over all columns.
+    SDIM_APART void shared_flush() {
+        // Most columns have a 0 there, and threads that write to the same line of memory wait for each other.
+        const auto finish = [&](U32 d) SDIM_LAMBDA_INLINE {
+            if (applied_[d] != 0) applied_[d] = 0;
+        };
+        const I64 step = std::clamp<I64>(2 * n_ / (16 * threads_), 1, 256);
+        if constexpr (kFlat) {
+            applies_ = 0;
+            const Marks marks = marked_rows();
+            // The tables are for all threads, so one column in 16 has to tell whether they are worth it.
+            bool panel = false;
+            if (pending_ == kPending) {
+                I64 met = 0;
+                for (I64 i = 0; i < 2 * n_; i += 16) {
+                    const U32 d = slot_[static_cast<std::size_t>(i)];
+                    met += needs(i % n_, i >= n_) && applied_[d] == 0 && meets(d, marks);
+                }
+                panel = met >= 4;
+            }
+            if (panel) make_panel();
+            share(2 * n_, step, 0, [&](Own& h, I64 i) SDIM_LAMBDA_INLINE {
+                const U32 d = slot_[static_cast<std::size_t>(i)];
+                if (needs(i % n_, i >= n_) && meets(d, marks)) {
+                    if (panel && applied_[d] == 0) {
+                        if constexpr (Row::kQubits) panel_.apply(alpha(d), kappa_[d]);
+                        else panel_.apply(Row::of(alpha(d)));
+                    } else {
+                        catch_up(h, d);
+                    }
+                }
+                finish(d);
+            });
+        } else {
+            share(2 * n_, step, 2 * columns_.lines(), [&](Own& h, I64 i) SDIM_LAMBDA_INLINE {
+                const U32 d = slot_[static_cast<std::size_t>(i)];
+                if (needs(i % n_, i >= n_) && applied_[d] != pending_) catch_up(h, d);
+                finish(d);
+            });
+        }
+    }
+
+    // Threads that write to the same line of memory wait for each other.
+    struct alignas(128) Worker : Own {
+        using Own::Own;
+    };
+
+    struct Gate {
+        U32 a, b, inverse;          // for a MUL, b and inverse are the two scalars
+        U32 g;
+    };
+    // What shared_gates() works with.
+    struct Layers {
+        std::vector<Gate> gates, sorted;            // in order, and by layer
+        std::vector<U32> layer, level;              // by gate, and by qudit
+        std::vector<std::size_t> starts;            // by layer
+    };
+
+    // Runs the rows of gates from `row` on, up to one that is something else, in layers in which no qudit occurs
+    // twice.  Returns the row behind them, or `row` if one thread should go on up to alone_until_.
+    SDIM_APART I64 shared_gates(I64 row, I64 start) {
+        if (!layered_) layered_ = std::make_unique<Layers>();
+        auto& [gates, sorted, layer_of, level, starts] = *layered_;
+        // Columns that may become flat are looked at after n_ operations.
+        const I64 many = std::max<I64>(4 * n_, 1 << 15);
+        const std::size_t most = static_cast<std::size_t>(kMayBeFlat<Row> && !kFlat ? look_ : many);
+        gates.clear();
+        layer_of.clear();
+        if (level.empty()) level.assign(static_cast<std::size_t>(n_), 0);
+        const I64 first = row;
+        U32 deepest = 0;
+        for (; row < c_.rows && row != round_row_ && gates.size() < most; ++row) {
+            const I64 g = c_.list.gate(row), end = c_.list.end(row);
+            if ((g >= 14 && g <= 16) || g == 33) break;
+            const std::size_t before = gates.size();
+            if ((g >= 1 && g <= 13) || g == 22) {
+                bool right = true;
+                for (I64 i = start; i < end && right; ++i) {
+                    I64 a = c_.qudits.at(i), b = 0;
+                    if (a < 0) a += n_;
+                    right = a >= 0 && a < n_;
+                    if (g >= 9 && g <= 13) {
+                        b = c_.targets.at(i);
+                        if (b < 0) b += n_;
+                        right &= b >= 0 && b < n_ && a != b;
+                    }
+                    Gate made{static_cast<U32>(a), static_cast<U32>(b), 0, static_cast<U32>(g)};
+                    if (g == 22) {
+                        made.b = static_cast<U32>(c_.first[row]);
+                        made.inverse = static_cast<U32>(c_.second[row]);
+                    }
+                    if (right) gates.push_back(made);
+                }
+                if (!right) {               // run() finds the operation that is wrong
+                    gates.resize(before);
+                    break;
+                }
+            }
+            start = end;
+        }
+        const double cost = gate_time();
+        if (cost * static_cast<double>(gates.size()) < 2 * shared_work_) {
+            alone_until_ = std::max(row, first + 1);
+            return first;
+        }
+        if (!has_threads()) return first;
+        look_for_signals();
+        layer_of.resize(gates.size());
+        for (std::size_t k = 0; k < gates.size(); ++k) {
+            const Gate& gate = gates[k];
+            const bool two = gate.g >= 9 && gate.g <= 13;
+            U32 layer = level[gate.a];
+            if (two) layer = std::max(layer, level[gate.b]);
+            layer_of[k] = layer;
+            level[gate.a] = ++layer;
+            if (two) level[gate.b] = layer;
+            deepest = std::max(deepest, layer);
+        }
+        starts.assign(static_cast<std::size_t>(deepest) + 2, 0);
+        for (const U32 layer : layer_of) ++starts[layer + 2];
+        for (std::size_t k = 2; k < starts.size(); ++k) starts[k] += starts[k - 1];
+        sorted.resize(gates.size());
+        for (std::size_t k = 0; k < gates.size(); ++k) sorted[starts[layer_of[k] + 1]++] = gates[k];
+        for (const Gate& gate : gates) {
+            level[gate.a] = 0;
+            if (gate.g >= 9 && gate.g <= 13) level[gate.b] = 0;
+        }
+        const auto run_gate = [&](Own& h, const Gate& made) SDIM_LAMBDA_INLINE {
+            if (made.g == 22) {
+                power(h, slot_[made.a], made.b);
+                power(h, slot_[static_cast<std::size_t>(n_) + made.a], made.inverse);
+            } else {
+                gate(h, made.g, made.a, made.b);
+            }
+        };
+        for (U32 layer = 0; layer < deepest; ++layer) {
+            const Gate* const of = sorted.data() + starts[layer];
+            const I64 count = static_cast<I64>(starts[layer + 1] - starts[layer]);
+            if (cost * static_cast<double>(count) < shared_work_) {
+                for (I64 k = 0; k < count; ++k) run_gate(*this, of[k]);
+            } else {
+                share(count, std::clamp<I64>(count / (8 * threads_), 1, 64), 8 * columns_.lines(),
+                      [&](Own& h, I64 k) SDIM_LAMBDA_INLINE { run_gate(h, of[k]); });
+            }
+        }
+        look_ -= static_cast<I64>(gates.size());
+        return row;
+    }
+
+    // Lets Ctrl+C end a long run.  Only the caller's thread comes here.
+    void look_for_signals() {
+        if (updates_ < kSignalsAfter) return;
+        updates_ = 0;
+        if (c_.handles_signals) find_signals();
+    }
+    SDIM_APART void find_signals() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - looked_ < std::chrono::milliseconds(100)) return;
+        looked_ = now;
+        const nb::gil_scoped_acquire acquire;
+        const bool raised = PyErr_CheckSignals() != 0;
+        // A handler may call os.fork().  The new process doesn't have the threads of the team, so nobody can end
+        // them there.  It leaves the old team in memory, and share() makes a new one.
+        if (counted_ && !counted_->at_home()) {
+            static_cast<void>(team_.release());
+            counted_ = std::make_unique<CountedRun>();
+        }
+        if (raised) throw Raised{};
     }
 
     // The outcome is the symbol s, or the value v if s < 0.  `last`: nobody reads the partner again.
@@ -1367,10 +1738,10 @@ private:
 
         if constexpr (!kFlat) noted_.mark(noted_.at(2 * kPending), p);
         ++pending_;
-        apply(column, j, 0);
+        apply(*this, column, j, 0);
         applied_[column] = static_cast<U8>(pending_);
         if (!last) {
-            apply(partner, j, minus);
+            apply(*this, partner, j, minus);
             applied_[partner] = static_cast<U8>(pending_);
         }
 
@@ -1624,11 +1995,11 @@ private:
     }
 
     const SymbolCircuit c_;
+    const double shared_work_ = shared_work.load(std::memory_order_relaxed);
     SymbolForms& out_;
     const I64 n_;
     const U32 q_;
     const Row row_;
-    Columns columns_;               // alpha and beta of column d at 2 d and 2 d + 1
     Columns noted_;                 // the same of the noted outcomes, without the pivot row,
                                     // then the marks of all pivot rows
     Rows<Row> forms_, outcomes_;
@@ -1643,11 +2014,8 @@ private:
     I64 now_ = 0;                   // the operation that runs
     I64 row_now_ = 0;               // where run() starts, with now_
     I64 look_ = 0;                  // operations until run() looks whether the columns are dense
-    I64 applies_ = 0;               // since the last flush
     I64 flat_part_ = kFlatPart;
     bool stopped_ = false;
-    std::size_t updates_ = 0;       // of columns, by the operation that runs
-    Signals signals_{4096};
     std::vector<U8> hidden_;        // by symbol
     bool any_hidden_ = false;
     I64 in_hidden_ = 0;             // how many of them no record has shown
@@ -1656,7 +2024,6 @@ private:
     std::vector<I64> measured_;     // the records of rec[0], rec[1], ...
     typename Kernels::Of kernels_ = nullptr;        // of flat columns
     typename Kernels::Panel panel_;
-    LineStore scratch_;             // a column
     static constexpr I64 kSumLines = 64;
     LineStore sum_{kSumLines};      // for add_up()
     static constexpr int kFailures = 2;
@@ -1670,6 +2037,13 @@ private:
     I64 drawn_ = 0, drawn_before_ = 0;              // values so far, and at the end of the round before
     int failed_ = 0;                // attempts in this stretch, kFailures when there is no other
     bool many_terms_ = false;       // whether add_up() used it for the outcome
+    int threads_ = c_.threads;      // at most this many, fewer when other runs share work too
+    std::unique_ptr<CountedRun> counted_;           // from the first work that it can share, as the team
+    std::unique_ptr<RunTeam<>> team_;
+    std::vector<Worker> hands_;     // by thread
+    std::unique_ptr<Layers> layered_;
+    I64 alone_until_ = 0;           // before this row the gates are too few to share
+    std::chrono::steady_clock::time_point looked_ = std::chrono::steady_clock::now();       // for signals
 };
 
 template <class Row>
@@ -1699,6 +2073,12 @@ SymbolCircuit checked_circuit(I64 n, I64 q, const In<I64>& ends, const In<I64>& 
                               const In<I64>& targets, const In<I64>& first, const In<I64>& second, bool resets,
                               const char* isa_name, Isa& isa) {
     isa = checked_isa(n, q, isa_name);
+    const I64 rows = len_of(ends);
+    require(len_of(gates) == rows, "symbolic run: gates has the wrong length");
+    require(len_of(first) == rows, "symbolic run: first has the wrong length");
+    require(len_of(second) == rows, "symbolic run: second has the wrong length");
+    require(len_of(targets) == len_of(qudits), "symbolic run: targets has the wrong length");
+    require(rows == 0 || len_of(qudits) >= ends.data()[rows - 1], "symbolic run: qudits has the wrong length");
     const auto operands = [](const In<I64>& a) {
         return Operands(reinterpret_cast<const char*>(a.data()), static_cast<Py_ssize_t>(8 * a.shape(0)));
     };
@@ -1714,25 +2094,39 @@ SymbolError run_circuit(const SymbolCircuit& circuit, SymbolForms& out, I64& whe
     return run_with<Ints<std::uint32_t, std::uint64_t>>(circuit, out, where, isa);
 }
 
+int checked_threads(int threads) {
+    if (threads < 1) throw nb::value_error("threads must be at least 1");
+    return std::min(threads, 256);
+}
+
+// Runs work(), which gives back the GIL on every way out.
+template <class Work>
+void unless_interrupted(const Work& work) {
+    try {
+        work();
+    } catch (const Raised&) {
+        throw nb::python_error();
+    }
+}
+
 // (error, operation, constant, start, symbol, coef, random).  coef is empty at q = 2, where all are 1.
 nb::object symbol_run(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits, In<I64> targets, In<I64> first,
-                      In<I64> second, bool resets, const char* isa_name, I64 most_terms) {
+                      In<I64> second, bool resets, const char* isa_name, I64 most_terms, int threads) {
     Isa isa;
     SymbolCircuit circuit = checked_circuit(n, q, ends, gates, qudits, targets, first, second, resets, isa_name, isa);
     circuit.most_terms = most_terms;
     circuit.handles_signals = true;
+    circuit.threads = checked_threads(threads);
     SymbolForms out;
     I64 where = 0;
     SymbolError error;
     std::vector<I64> constant, coef;
-    try {
+    unless_interrupted([&] {
         nb::gil_scoped_release release;
         error = run_circuit(circuit, out, where, isa);
         constant.assign(out.constant.begin(), out.constant.end());
         coef.assign(out.coef.begin(), out.coef.end());
-    } catch (const Raised&) {
-        throw nb::python_error();
-    }
+    });
     return nb::make_tuple(static_cast<I64>(error), where, numpy_array(std::move(constant)),
                           numpy_array(std::move(out.start)), numpy_array(std::move(out.symbol)),
                           numpy_array(std::move(coef)), numpy_array(std::move(out.random)));
@@ -1788,16 +2182,18 @@ struct ShotValues {
 // (error, operation, records, left out): the bytes of the shot of symbol_shots.cpp, without the forms, and how many
 // operations did not run since their rounds repeat earlier ones.
 nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits, In<I64> targets, In<I64> first,
-                         In<I64> second, bool resets, const char* isa_name, U64 seed, I64 shot) {
+                         In<I64> second, bool resets, const char* isa_name, U64 seed, I64 shot, int threads) {
     Isa isa;
-    const SymbolCircuit circuit =
+    SymbolCircuit circuit =
         checked_circuit(n, q, ends, gates, qudits, targets, first, second, resets, isa_name, isa);
     if (shot < 0) throw nb::value_error("shot out of range");
+    circuit.handles_signals = true;
+    circuit.threads = checked_threads(threads);
     std::optional<ShotValues> made;
-    {
+    unless_interrupted([&] {
         nb::gil_scoped_release release;
         made.emplace(circuit, isa, seed, shot);
-    }
+    });
     return nb::make_tuple(static_cast<I64>(made->error), made->where, numpy_array(std::move(made->bytes)),
                           made->left_out);
 }
@@ -1805,30 +2201,90 @@ nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudi
 // The gates that a run reads from the store: I, the Clifford gates without a parameter, M, M_X, RESET and annotations.
 constexpr U64 kPlainGates = ((U64{1} << 17) - 1) | U64{7} << 19 | U64{3} << 34;
 
+// Whether a run can read all rows from the store.
+bool plain_rows(const StoreView& view) {
+    bool plain = true;
+    for (I64 i = 0; i < view.count; ++i) {
+        const std::int32_t gate = view.rows[i].gate;
+        plain &= gate >= 0 && gate < 64 && (kPlainGates >> (gate & 63) & 1);
+    }
+    return plain;
+}
+
+// The forms of a circuit's records in a capsule for symbol_kept_shot, or None for a circuit that
+// symbol_values_of_store does not take and for records with more terms than most_terms.
+nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, I64 most_terms,
+                             int threads) {
+    check_store(store);
+    const Isa isa = checked_isa(n, q, isa_name);
+    threads = checked_threads(threads);
+    const HeldStore held(store.ptr());
+    const StoreView& view = held.view;
+    auto kept = std::make_unique<KeptShots>();
+    bool good = false;
+    unless_interrupted([&] {
+        nb::gil_scoped_release release;
+        if (!plain_rows(view)) return;
+        SymbolCircuit circuit{n, q, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
+                              view.count, resets, std::min<I64>(most_terms, std::numeric_limits<U32>::max())};
+        circuit.handles_signals = true;
+        circuit.threads = threads;
+        SymbolForms out;
+        I64 where = 0;
+        if (run_circuit(circuit, out, where, isa) != SymbolError::none) return;
+        kept->q = static_cast<U32>(q);
+        kept->constant.assign(out.constant.begin(), out.constant.end());
+        kept->start.assign(out.start.begin(), out.start.end());
+        kept->symbol.assign(out.symbol.begin(), out.symbol.end());
+        if (q > 2) kept->coef.assign(out.coef.begin(), out.coef.end());
+        for (const auto s : out.random) kept->symbols += s >= 0;
+        good = true;
+    });
+    if (!good) return nb::none();
+    nb::capsule made(kept.get(), "sdim kept shots", [](void* p) noexcept { delete static_cast<KeptShots*>(p); });
+    static_cast<void>(kept.release());
+    return made;
+}
+
+// The records of symbol_values, from the forms.
+nb::object symbol_kept_shot(nb::capsule forms, U64 seed, I64 shot) {
+    const auto* kept = static_cast<const KeptShots*>(PyCapsule_GetPointer(forms.ptr(), "sdim kept shots"));
+    if (kept == nullptr) throw nb::python_error();
+    if (shot < 0) throw nb::value_error("shot out of range");
+    PyObject* bytes = PyByteArray_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(kept->records() * kept->width()));
+    if (bytes == nullptr) throw nb::python_error();
+    nb::object made = nb::steal(bytes);
+    auto* const out = reinterpret_cast<unsigned char*>(PyByteArray_AS_STRING(bytes));
+    if (kept->work() < 20000) {         // some 10 us
+        kept->write(seed, shot, out);
+    } else {
+        nb::gil_scoped_release release;
+        kept->write(seed, shot, out);
+    }
+    return made;
+}
+
 // The records of symbol_values, straight from the flat arrays of a circuit.  None for a circuit with a loop, with
 // any other gate or with an error, which sdim/_symbol_run.py takes from there.
 nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, U64 seed,
-                                  I64 shot) {
+                                  I64 shot, int threads) {
     check_store(store);
     const Isa isa = checked_isa(n, q, isa_name);
     if (shot < 0) throw nb::value_error("shot out of range");
+    threads = checked_threads(threads);
     const HeldStore held(store.ptr());
     const StoreView& view = held.view;
     std::optional<ShotValues> made;
-    {
+    unless_interrupted([&] {
         nb::gil_scoped_release release;
-        const std::size_t rows = static_cast<std::size_t>(view.count);
-        bool plain = true;
-        for (std::size_t i = 0; i < rows; ++i) {
-            const std::int32_t gate = view.rows[i].gate;
-            plain &= gate >= 0 && gate < 64 && (kPlainGates >> (gate & 63) & 1);
+        if (plain_rows(view)) {
+            SymbolCircuit circuit{n, q, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
+                                  view.count, resets, std::numeric_limits<I64>::max()};
+            circuit.handles_signals = true;
+            circuit.threads = threads;
+            made.emplace(circuit, isa, seed, shot);
         }
-        if (plain) {
-            made.emplace(SymbolCircuit{n, q, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
-                                       view.count, resets, std::numeric_limits<I64>::max()},
-                         isa, seed, shot);
-        }
-    }
+    });
     if (!made || made->error != SymbolError::none) return nb::none();
     // A bytearray, since the first NumPy array of a process takes as long as the shot of a small circuit.
     PyObject* bytes = PyByteArray_FromStringAndSize(reinterpret_cast<const char*>(made->bytes.data()),
@@ -1840,22 +2296,25 @@ nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, c
 }  // namespace
 
 // The constants of the forms of a run with values. False for a circuit that the other ways have to take.
-static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDraws& draws, OutcomeSource* source, SymbolForms& out) {
+static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDraws& draws, OutcomeSource* source, SymbolForms& out,
+                        U32 part = 0) {
+    const I64 q = part ? I64{part} : core.dimension();
     CoreRuns listed;
     std::vector<I64> ends;
     if (!list_runs(core, CoreList::gates, kMostRuns, listed)) return false;
     ends.reserve(listed.runs.size());
     I64 end = 0;
     for (const CoreRun& run : listed.runs) ends.push_back(end += run.gate == kMeasureReset ? 2 * run.count : run.count);
-    SymbolCircuit circuit{core.qudits(), core.dimension(), RowList(ends.data(), nullptr), {}, {}, nullptr, nullptr,
+    SymbolCircuit circuit{core.qudits(), q, RowList(ends.data(), nullptr), {}, {}, nullptr, nullptr,
                           static_cast<I64>(listed.runs.size()), resets, std::numeric_limits<I64>::max()};
     circuit.runs = listed.runs.data();
     circuit.kinds = core.kinds().data();
     circuit.draws = &draws;
     circuit.source = source;
+    circuit.weyl = part != 0;
     const RepeatedRows repeated(listed, ends.data());
     // At odd q the search keeps all columns up to date and starts after two equal rounds, which so few rounds don't pay for.
-    const I64 least = core.dimension() == 2 ? 0 : 6;
+    const I64 least = q == 2 ? 0 : 6;
     for (const RepeatedRows::Stretch& s : repeated.stretches())
         if (s.end - s.first >= least * s.period) circuit.repeated = &repeated;
     I64 where = 0;
@@ -1877,10 +2336,10 @@ bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot
     return true;
 }
 
-bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out) {
-    SymbolDraws unread(static_cast<U32>(core.dimension()), 0, 0);
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out, U32 part) {
+    SymbolDraws unread(part ? part : static_cast<U32>(core.dimension()), 0, 0);
     SymbolForms out;
-    if (!core_values(core, true, isa, unread, &source, out)) return false;
+    if (!core_values(core, true, isa, unread, &source, out, part)) return false;
     records = std::move(out.constant);
     left_out = out.left_out;
     return true;
@@ -1890,6 +2349,12 @@ void bind_symbol_run(nb::module_& m) {
     m.def("symbol_run", &symbol_run);
     m.def("symbol_values", &symbol_values);
     m.def("symbol_values_of_store", &symbol_values_of_store);
+    m.def("symbol_kept_shots", &symbol_kept_shots);
+    m.def("symbol_kept_shot", &symbol_kept_shot);
+    // For tests: with 0 threads share all that they can.  Returns the number of ns before.
+    m.def("symbol_shared_work", [](double ns) { return shared_work.exchange(ns); });
+    // For tests: how many runs of this process share work now.
+    m.def("symbol_counted_runs", [] { return CountedRun::count(); });
 }
 
 }  // namespace sdim_native

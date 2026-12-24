@@ -93,26 +93,28 @@ _DIGITS = "0123456789"
 class _LazyPattern:
     """
     A regular expression compiled at its first use, which then takes the place of this object
-    under `name` in the module: a circuit that names no Pauli key never compiles it.
+    under `name` in `namespace`, the globals of its module: a script that never needs it never
+    compiles it.
     """
 
-    __slots__ = ("_name", "_args")
+    __slots__ = ("_namespace", "_name", "_args")
 
-    def __init__(self, name: str, *args):
+    def __init__(self, namespace: dict, name: str, *args):
+        self._namespace = namespace
         self._name = name
         self._args = args
 
     def __getattr__(self, attribute):
         pattern = re.compile(*self._args)
-        globals()[self._name] = pattern
+        self._namespace[self._name] = pattern
         return getattr(pattern, attribute)
 
 
-_WHITESPACE = _LazyPattern("_WHITESPACE", r"\s")
-_WORD = _LazyPattern("_WORD", r"(X(?:\^?([1-9][0-9]*))?)?(Z(?:\^?([1-9][0-9]*))?)?", re.ASCII)
+_WHITESPACE = _LazyPattern(globals(), "_WHITESPACE", r"\s")
+_WORD = _LazyPattern(globals(), "_WORD", r"(X(?:\^?([1-9][0-9]*))?)?(Z(?:\^?([1-9][0-9]*))?)?", re.ASCII)
 # A class word other than I: X* then Z*, each with an optional caret before the *.  It also matches
 # the empty string, which _parse_class_word refuses.
-_CLASS_WORD = _LazyPattern("_CLASS_WORD", r"(X\^?\*)?(Z\^?\*)?", re.ASCII)
+_CLASS_WORD = _LazyPattern(globals(), "_CLASS_WORD", r"(X\^?\*)?(Z\^?\*)?", re.ASCII)
 # The entry of a class key on a starred coordinate, in strings and tuples alike.
 STAR = "*"
 # The class words other than I, with their entries (a, b): the eight non-empty strings that

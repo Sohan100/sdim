@@ -34,9 +34,42 @@ def outcome_generator():
 def private_draws(rng: random.Random):
     """Makes `measurement_outcome` draw from `rng` on this thread while the block runs."""
     previous = getattr(_local, "rng", None)
-    _local.rng = rng
+    try:
+        _local.rng = rng
+        yield
+    finally:
+        _local.rng = previous
+
+
+def outcome_chooser():
+    """What `chosen_outcomes` set on this thread, else None."""
+    return getattr(_local, "chooser", None)
+
+
+@contextlib.contextmanager
+def chosen_outcomes(chooser):
+    """
+    Makes the random measurements of a WeylTableau take their outcome from `chooser(s, kappa)` on
+    this thread while the block runs, and draw nothing.  The allowed outcomes are kappa + eta k mod q
+    with eta = q / s and 0 <= kappa < eta.  Deterministic measurements don't ask.
+    """
+    previous = outcome_chooser()
+    _local.chooser = chooser
     try:
         yield
+    finally:
+        _local.chooser = previous
+
+
+def with_private_draws(rng: random.Random, work):
+    """
+    work() with `private_draws`. A Ctrl+C that comes as the `with` of private_draws begins can leave the generator
+    set for as long as somebody keeps the traceback, and here it can't.
+    """
+    previous = getattr(_local, "rng", None)
+    try:
+        _local.rng = rng
+        return work()
     finally:
         _local.rng = previous
 

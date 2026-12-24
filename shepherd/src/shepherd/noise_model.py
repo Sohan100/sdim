@@ -1092,6 +1092,9 @@ class NoiseModel:
         if "_ancilla" in getattr(circuit, "__dict__", ()):      # only from an sdim that has the module
             from sdim import _ancilla
             _ancilla.carry(circuit, out)
+        if any(op.name == "LOGICAL_OBSERVABLE" and hasattr(op, "_stim_index") for op in ops):
+            from sdim import _observable_sums
+            _observable_sums.carry(circuit, out)
         return out
 
     # -- standard models used by the memory experiments ----------------------------

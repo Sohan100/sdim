@@ -1416,6 +1416,73 @@ nb::list fill_results(nb::handle cls, bool fast, nb::dict measured, ConstVector 
     return fill_impl(cls, fast, measured, nb::handle(), ops.data(), values.data(), det.data(), count, results);
 }
 
+// The frame shots of Program.simulate as results, after the reference shot in `results`, a list of qudits with a list of
+// rounds each. Record r belongs to round rounds[r] of qudit qudits[r]. Its results get the flag deterministic[r] and the
+// values (reference[r] + records[r, s]) mod dimension, with both parts in [0, dimension). `cls` is a class for which
+// _fast_result_class holds, so a result gets its fields as in fill_impl. Returns false, with nothing done, for lists of
+// another type.
+bool extend_results(nb::handle cls, nb::handle results, ConstVector qudits, ConstVector rounds, ConstBool deterministic,
+                    ConstVector reference, nb::ndarray<const int32_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> records,
+                    I64 dimension) {
+    const auto count = static_cast<I64>(records.shape(0)), shots = static_cast<I64>(records.shape(1));
+    if (static_cast<I64>(qudits.shape(0)) != count || static_cast<I64>(rounds.shape(0)) != count ||
+        static_cast<I64>(deterministic.shape(0)) != count || static_cast<I64>(reference.shape(0)) != count)
+        throw nb::value_error("the arrays of the records have different lengths");
+    if (dimension < 1 || dimension >= I64{1} << 31) throw nb::value_error("the dimension is out of range");
+    if (!PyType_Check(cls.ptr()) || reinterpret_cast<PyTypeObject*>(cls.ptr())->tp_new != PyBaseObject_Type.tp_new)
+        throw nb::type_error("the results need a class made by object.__new__");
+    std::vector<nb::object> targets(static_cast<size_t>(count));     // empty for a round that the reference shot has not
+    if (!PyList_CheckExact(results.ptr())) return false;
+    for (I64 r = 0; r < count; ++r) {
+        const I64 a = qudits.data()[r], m = rounds.data()[r];
+        if (a < 0 || a >= static_cast<I64>(PyList_GET_SIZE(results.ptr())) || m < 0) return false;
+        PyObject* own = PyList_GET_ITEM(results.ptr(), a);
+        if (!PyList_CheckExact(own)) return false;
+        if (m >= static_cast<I64>(PyList_GET_SIZE(own))) continue;
+        if (!PyList_CheckExact(PyList_GET_ITEM(own, m))) return false;
+        targets[static_cast<size_t>(r)] = nb::borrow(PyList_GET_ITEM(own, m));
+    }
+    const nb::object empty = nb::steal(PyTuple_New(0));
+    if (!empty.is_valid()) throw nb::python_error();
+    const nb::object init = cls.attr("__init__");
+    PyObject* names[4];
+    static const char* const texts[4] = {"qudit_index", "deterministic", "measurement_value", "stabilizer_tableau"};
+    nb::object held[4];
+    for (int f = 0; f < 4; ++f) {
+        held[f] = nb::steal(PyUnicode_InternFromString(texts[f]));
+        if (!held[f].is_valid()) throw nb::python_error();
+        names[f] = held[f].ptr();
+    }
+    auto* const type = reinterpret_cast<PyTypeObject*>(cls.ptr());
+    bool first = true;
+    for (I64 r = 0; r < count; ++r) {
+        if (!targets[static_cast<size_t>(r)].is_valid()) continue;
+        const nb::object qudit = nb::steal(PyLong_FromLongLong(qudits.data()[r]));
+        if (!qudit.is_valid()) throw nb::python_error();
+        PyObject* const flag = deterministic.data()[r] ? Py_True : Py_False;
+        const int32_t* const row = records.data() + r * shots;
+        for (I64 s = 0; s < shots; ++s) {
+            I64 value = reference.data()[r] + row[s];
+            if (value >= dimension) value -= dimension;
+            const nb::object number = nb::steal(PyLong_FromLongLong(value));
+            const nb::object result = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
+            if (!number.is_valid() || !result.is_valid()) throw nb::python_error();
+            if (first) {        // the class then knows the names of the fields, see fill_impl
+                PyObject* args[] = {result.ptr(), qudit.ptr(), flag, number.ptr(), Py_None};
+                const nb::object done = nb::steal(PyObject_Vectorcall(init.ptr(), args, 5, nullptr));
+                if (!done.is_valid()) throw nb::python_error();
+                first = false;
+            } else {
+                PyObject* fields[4] = {qudit.ptr(), flag, number.ptr(), Py_None};
+                for (int f = 0; f < 4; ++f)
+                    if (PyObject_GenericSetAttr(result.ptr(), names[f], fields[f]) < 0) throw nb::python_error();
+            }
+            if (PyList_Append(targets[static_cast<size_t>(r)].ptr(), result.ptr()) < 0) throw nb::python_error();
+        }
+    }
+    return true;
+}
+
 // shot_run, then fill_results on its records, in one call: the records are not kept in arrays.
 // If the shot raises (a draw), the results of the measurements before are made, as
 // Program._run_lazy_shot does, and the shot keeps the tableau where it stopped.
@@ -1886,7 +1953,13 @@ void bind_tableau_run(nb::module_& m) {
         .def("results", &FlatRecords::results, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
     nb::class_<CoreRecords>(m, "_CoreRecords", "The records of one shot of a circuit object, as FlatRecords gives them.")
         .def("row", [](const CoreRecords& r) { return row_of(r.values); })
+        .def("weyl_blocks", &weyl_blocks)
         .def("left_out", [](const CoreRecords& r) { return r.left_out; })
+        .def("errors", [](const CoreRecords& r) {
+            nb::list all;
+            for (const CoreRecords::Error& e : r.errors) all.append(nb::make_tuple(e.gate, e.error.x[0], e.error.z[0], e.error.x[1], e.error.z[1]));
+            return all;
+        }, "(noise gate, x, z, x2, z2) for each error, X^x Z^z on its first qudit and its second.")
         .def("arrays", [](const CoreRecords& r) {
             return nb::make_tuple(numpy_array<I64>(measured_of(r)), numpy_array<I64>(std::vector<I64>(r.values)),
                                   numpy_bools(std::vector<std::uint8_t>(r.deterministic)));
@@ -1935,6 +2008,10 @@ void bind_tableau_run(nb::module_& m) {
     m.def("flat_replay", &flat_replay<DenseShot>, "records"_a, "shot"_a);
     m.def("flat_replay", &core_replay<BitsShot>, "records"_a, "shot"_a);
     m.def("flat_replay", &core_replay<DenseShot>, "records"_a, "shot"_a);
+    m.def("extend_results", &extend_results, "cls"_a, "results"_a, "qudits"_a.noconvert(), "rounds"_a.noconvert(),
+          "deterministic"_a.noconvert(), "reference"_a.noconvert(), "records"_a.noconvert(), "dimension"_a,
+          "Appends the results of the frame shots of Program.simulate to those of its reference shot, and returns whether it "
+          "could.");
     m.def("fill_results", &fill_results, "cls"_a, "fast"_a, "measured"_a, "ops"_a.noconvert(),
           "values"_a.noconvert(), "deterministic"_a.noconvert(), "count"_a, "results"_a,
           "Program._run_tableau's results of one shot from run_records' arrays: appends "

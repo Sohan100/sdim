@@ -15,7 +15,9 @@ import pickle
 import random
 import threading
 import time
+from types import SimpleNamespace
 
+import numba
 import numpy as np
 import pytest
 
@@ -267,15 +269,16 @@ def test_the_affine_model_is_made_once_the_shots_are_worth_it(d, monkeypatch):
 def test_when_the_model_is_due_at_odd_q():
     """The rule reads counts only. The numbers are those of surface codes of distance 11, 31 and 51."""
     class Counts:
-        def __init__(self, n, d, operations, records, draws, groups, no_replay, replays):
+        def __init__(self, n, d, plan, draws, groups, no_replay, replays):
             self.size, self.draws, self.replays, self.record_groups = (n, d), draws, replays, groups
             self.wait = 0
             self.shot_work = None if no_replay else n * draws // 2
-            self.plan = type("Plan", (), {"op": np.zeros(operations), "num_records": records})
+            self.plan = plan
             self.no_replay = no_replay
 
-    def replays(*counts):
-        return next((k for k in range(5_000) if sdim_program._model_is_due(Counts(*counts, k))), None)
+    def replays(n, d, operations, records, *counts):
+        plan = SimpleNamespace(op=np.zeros(operations), num_records=records)      # one for all k, since it takes megabytes
+        return next((k for k in range(5_000) if sdim_program._model_is_due(Counts(n, d, plan, *counts, k))), None)
 
     codes = (241, 19_415, 2_882, 120, 182), (1_921, 442_835, 61_442, 960, 1_442), (5_201, 2_000_000, 270_000, 2_600, 3_900)
     for d, most in ((3, 4), (65537, 8), (2147483629, 8)):
@@ -384,7 +387,10 @@ def test_an_exception_of_a_signal_handler_leaves_the_making_of_the_model(d, insi
             _calls_like_fresh(program, c, range(9, 13))
     finally:
         signal.signal(signal.SIGINT, before)
-    assert raised == 1 and not armed and program._frame_cache.affine
+    # With the JIT off `build` makes no model and stops before the kernels.
+    jit = not numba.config.DISABLE_JIT
+    assert raised == (jit or not inside) and bool(armed) == (not raised)
+    assert bool(program._frame_cache.affine) == jit
 
 
 @pytest.mark.parametrize("d", (2, 3))

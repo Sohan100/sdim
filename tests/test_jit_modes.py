@@ -336,11 +336,12 @@ def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_director
 
 
 @pytest.mark.skipif(_SHEPHERD_DIR is None, reason="shepherd is not installed")
-def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_path):
-    """shepherd without pymatching (an optional extra): sdim.precompile compiles the other decoders and succeeds."""
+@pytest.mark.parametrize("error", ("ImportError('pymatching is not installed')", "ValueError('numpy.dtype size changed')"))
+def test_precompile_skips_a_decoder_whose_optional_dependency_does_not_load(error, tmp_path):
+    """A pymatching (an optional extra of shepherd) that fails to load: sdim.precompile compiles the other decoders."""
     blocker = tmp_path / "blocker"
     blocker.mkdir()
-    (blocker / "pymatching.py").write_text("raise ImportError('pymatching is not installed')\n")
+    (blocker / "pymatching.py").write_text(f"raise {error}\n")
     env = dict(os.environ)
     env.pop("NUMBA_DISABLE_JIT", None)         # precompile has nothing to compile without the JIT
     env["PYTHONPATH"] = os.pathsep.join([str(blocker), os.path.dirname(_SDIM_DIR)]
@@ -812,6 +813,41 @@ for d in (2, 3):
             out.append(program.sample_detectors(2000)[0].sum())
 print([int(x) for x in out])
 """
+
+
+def _numpy_vector_features() -> str:
+    """The CPU features that NumPy picks its loops by here. Its plain expm1 reports an underflow that the AVX-512 one does not."""
+    try:
+        from numpy._core import _multiarray_umath as umath
+    except ImportError:
+        from numpy.core import _multiarray_umath as umath
+    return " ".join(f for f in umath.__cpu_dispatch__ if umath.__cpu_features__.get(f))
+
+
+# The count of events behind the choice of a sampler, with and without other noise.
+_TINY_COUNTS = """
+from types import SimpleNamespace
+from sdim import frame_packed
+from sdim.program import _NOISE_GEOMETRIC as G
+for modes in ([G] * 3, [G, G, -1]):
+    with np.errstate(all="raise"):
+        stream = SimpleNamespace(modes=np.array(modes), log_q=np.array([-5e-324, -1e-310, -1e-3]))
+        print(frame_packed._expected_events_per_shot(stream))
+"""
+
+
+@pytest.mark.parametrize("switch", ["", "sdim.frame_chain.ENABLED", "sdim._streams.EVENTS"])
+def test_tiny_probabilities_raise_no_numpy_error_without_vector_loops(switch):
+    out = []
+    for off in ("", _numpy_vector_features()):
+        env = dict(os.environ, SDIM_NO_NATIVE="1", NPY_DISABLE_CPU_FEATURES=off)
+        env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(_SDIM_DIR)] + [p for p in [env.get("PYTHONPATH")] if p])
+        start = f"import sdim._streams, sdim.frame_chain\n{switch} = True\n" if switch else ""
+        result = subprocess.run([sys.executable, "-c", start + _TINY_PROBABILITIES + _TINY_COUNTS], env=env,
+                                capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stderr
+        out.append(result.stdout)
+    assert out[0] == out[1]
 
 
 def test_tiny_probabilities_raise_no_numpy_error_with_or_without_the_jit():

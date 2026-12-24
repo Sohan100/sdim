@@ -10,6 +10,7 @@ import numpy as np
 from ._symbol_run import SymbolRun, circuit_arrays
 from .circuit import Circuit
 from .program import _linear_form, _resolve_record_references
+from ._observable_sums import one_added_up
 
 _M, _M_X, _RESET, _DETECTOR, _OBSERVABLE, _FEEDBACK = 14, 15, 16, 19, 20, 33
 
@@ -133,6 +134,7 @@ def _shortest(run, q):
 
 def declared_detectors(circuit) -> list:
     """(name, {record: coefficient}) for each DETECTOR and LOGICAL_OBSERVABLE of a circuit, without constants."""
+    circuit = one_added_up(circuit)
     q, seen, found, counts = int(circuit.dimension), 0, [], {_DETECTOR: 0, _OBSERVABLE: 0}
     for operation in circuit.operations:
         g = operation.gate_id

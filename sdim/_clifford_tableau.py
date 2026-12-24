@@ -20,13 +20,18 @@ import operator
 import numpy as np
 
 from . import _backend
+from ._lazy_jit import thread_count
 from ._pauli_direct import generators
 from ._pauli_run import PauliRun
 from ._pauli_string import PauliString, check_dimension, dot, matmul
+from ._tableau_entries import TableauEntries
 from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
+from ._arrays import same_array
 
 _BACKEND = "auto"       # of the kernels in native/src/tableau_algebra.cpp, without them NumPy gives the same
+
+_SHARED_TIME = 3e6      # from_circuit uses several threads when one would take this many ns
 
 _INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT",
             "SWAP": "SWAP", "MUL": "MUL"}
@@ -139,7 +144,7 @@ class _Elimination:
         return circuit
 
 
-class CliffordTableau:
+class CliffordTableau(TableauEntries):
     """
     A Clifford operation U on n qudits, up to its global phase.
 
@@ -209,7 +214,7 @@ class CliffordTableau:
         if not isinstance(other, CliffordTableau):
             return NotImplemented
         if self._block is not None and other._block is not None:
-            return self.num_qudits == other.num_qudits and all(map(np.array_equal, self._block, other._block))
+            return self.num_qudits == other.num_qudits and all(map(same_array, self._block, other._block))
         return self.xs == other.xs and self.zs == other.zs
 
     __hash__ = None
@@ -222,10 +227,13 @@ class CliffordTableau:
         """The operation of a circuit of Clifford gates (or of its PauliRun)."""
         run = circuit if isinstance(circuit, PauliRun) else PauliRun(circuit)
         n, q = run.num_qudits, run.dimension
+        # A gate on one of the 2 n strings takes about this many ns.
+        time = 2 * n * run.count * (0.02 if q == 2 else 0.05)
+        threads = thread_count() if time > _SHARED_TIME else 1
         parts = []
         for kind in "XZ":
             letters = np.empty(n, dtype=np.int64) if _backend._choose(run._backend) is not None else None
-            parts.append(PauliString._of_words(*generators(run, kind, letters=letters), n, q, letters))
+            parts.append(PauliString._of_words(*generators(run, kind, threads=threads, letters=letters), n, q, letters))
         return cls._of(*parts)
 
     @classmethod
@@ -333,7 +341,7 @@ class CliffordTableau:
             none = np.zeros(len(others), dtype=np.int64)
             powers = PauliString._of_words(np.zeros_like(z[others]), z[others], none, n) if q == 2 else \
                 PauliString._of(np.zeros((len(others), n), dtype=np.int64), z[others].astype(np.int64), none, q)
-            if not np.array_equal(made(powers).phase, strings.phase[others]):
+            if not same_array(made(powers).phase, strings.phase[others]):
                 return None
         return made
 
@@ -413,40 +421,43 @@ class CliffordTableau:
 
     def __call__(self, strings: PauliString) -> PauliString:
         """U P U^dagger for a string or an array of them."""
-        strings._match(self.xs)
+        v = strings._read()
+        if v.dimension != self.dimension or v.shape[-1] != len(self):
+            PauliString._holding(v)._match(self.xs)         # which names what differs
         q, n = self.dimension, len(self)
         if q > 2:
             # Weyl operators go to Weyl operators, and their phases are linear in the labels.
-            m = np.concatenate([strings.x, strings.z], axis=-1).reshape(math.prod(strings.shape), 2 * n)
+            m = np.concatenate([v.x, v.z], axis=-1).reshape(math.prod(v.shape[:-1]), 2 * n)
             labels = matmul(m, np.block([[self.xs.x, self.xs.z], [self.zs.x, self.zs.z]]), q)
             phase = dot(m, np.concatenate([self.xs.weyl_phase, self.zs.weyl_phase]), q)
-            x, z = (part.reshape(strings.shape + (n,)) for part in (labels[:, :n], labels[:, n:]))
-            bare = PauliString._of(x, z, np.zeros(strings.shape, dtype=np.int64), q)
-            return bare.times_phase(bare._weyl_offset() + strings.weyl_phase + phase.reshape(strings.shape))
+            x, z = (part.reshape(v.shape[:-1] + (n,)) for part in (labels[:, :n], labels[:, n:]))
+            bare = PauliString._of(x, z, np.zeros(v.shape[:-1], dtype=np.int64), q)
+            return bare.times_phase(bare._weyl_offset() + v.weyl_phase() + phase.reshape(v.shape[:-1]))
         module = _backend._choose(_BACKEND)
         if module is not None:
-            rows = strings if len(strings.shape) == 1 else PauliString._of(
-                *(part.reshape(math.prod(strings.shape), n) for part in (strings.x, strings.z)),
-                strings.phase.reshape(-1), 2)
+            rows = v if len(v.shape) == 2 else PauliString._of(
+                *(part.reshape(math.prod(v.shape[:-1]), n) for part in (v.x, v.z)),
+                v.phase.reshape(-1), 2)._read()
             made = self._products_native(module, rows)
-            return made if rows is strings else PauliString._of(
-                made.x.reshape(strings.x.shape), made.z.reshape(strings.x.shape), made.phase.reshape(strings.shape), 2)
-        order = strings.phase_order
+            return made if rows is v else PauliString._of(
+                made.x.reshape(v.x.shape), made.z.reshape(v.x.shape), made.phase.reshape(v.shape[:-1]), 2)
+        order = v.phase_order
         rows_x, rows_z = np.concatenate([self.xs.x, self.zs.x]), np.concatenate([self.xs.z, self.zs.z])
         phases = np.concatenate([self.xs.phase, self.zs.phase])
-        m = np.concatenate([strings.x, strings.z], axis=-1).reshape(math.prod(strings.shape), 2 * n)
+        m = np.concatenate([v.x, v.z], axis=-1).reshape(math.prod(v.shape[:-1]), 2 * n)
         # The product of R_0^m0 R_1^m1 ... for the rows R: each power, and w^(z x) for each pair in order.
         pairs = np.triu(matmul(rows_z, rows_x.T, q), 1)
         phase = m * phases % order
         phase = phase.sum(axis=1) + order // q * (dot(matmul(m, pairs, q), m, q)
                                                   + dot(m * (m - 1) // 2 % q, dot(rows_x, rows_z, q), q))
-        phase = (strings.phase.reshape(-1) + phase) % order
+        phase = (v.phase.reshape(-1) + phase) % order
         x, z = matmul(m, rows_x, q), matmul(m, rows_z, q)
-        return PauliString._of(x.reshape(strings.x.shape), z.reshape(strings.x.shape), phase.reshape(strings.shape), q)
+        return PauliString._of(x.reshape(v.x.shape), z.reshape(v.x.shape), phase.reshape(v.shape[:-1]), q)
 
-    def _products_native(self, module, strings):
+    def _products_native(self, module, rows):
+        """__call__ of the value of a one-axis array of strings at q = 2, in the extension."""
         images, phases = self._as_block()
-        (mx, mz), phase = strings._as_words(), strings.phase.astype(np.uint8)
+        (mx, mz), phase = rows.as_words(), rows.phase.astype(np.uint8)
         x, z = np.empty((2, *mx.shape), dtype=np.uint64)
         module.pauli_products_qubits(mx, mz, images[0], images[1], phases, len(self), x, z, phase, _backend.native_isa())
         return PauliString._of_words(x, z, phase, len(self))
@@ -584,7 +595,7 @@ class CliffordTableau:
         """The Weyl operator that acts as U.  Raises ValueError if U is not a Pauli string."""
         n, q = len(self), self.dimension
         plain = CliffordTableau(n, q)
-        if not all(np.array_equal(a.x, b.x) and np.array_equal(a.z, b.z)
+        if not all(same_array(a.x, b.x) and same_array(a.z, b.z)
                    for a, b in ((self.xs, plain.xs), (self.zs, plain.zs))):
             raise ValueError("the operation is not a Pauli string.")
         unit = 2 if q == 2 else 1
@@ -722,7 +733,7 @@ def _state_circuit(strings, allow_redundant, allow_underconstrained):
         used = np.flatnonzero(powers)
         product = (strings.row(np.array(kept, dtype=np.int64)[used]) ** powers[used]).product()
         names = " * ".join(f"{kept[a]}" + (f"^{powers[a]}" if powers[a] != 1 else "") for a in used.tolist())
-        if not np.array_equal(product.phase, strings.phase[k]):
+        if not same_array(product.phase, strings.phase[k]):
             what = f"the product of stabilizers {names} is {product}" if len(used) else "the identity has no other sign"
             raise ValueError(f"no state has all these stabilizers: stabilizer {k} is {strings.row(k)}, and {what}.")
         if not allow_redundant:
@@ -758,6 +769,7 @@ def postselect_observable(state: ExtendedTableau, observable: PauliString, value
     Raises:
         ValueError: If the state gives another value for certain, or value or observable are not allowed.
     """
+    observable = observable._now()
     observable._single("postselect_observable")
     q, value = state.dimension, int(value)
     if not 0 <= value < q:

@@ -14,6 +14,7 @@
 #include "fault_block.hpp"
 #include "magic_plan.hpp"
 #include "numpy_out.hpp"
+#include "team.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string_view.h>
@@ -23,9 +24,11 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1712,6 +1715,15 @@ private:
 // ---------------------------------------------------------------------- the Python class
 using U64_2 = nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using U64_3 = nb::ndarray<const uint64_t, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
+// The time that this thread has worked, or the time of day where the system does not tell.
+int64_t clock_ns() {
+#if defined(CLOCK_THREAD_CPUTIME_ID)
+    timespec t;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) == 0) return int64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+#endif
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 using U32_1 = nb::ndarray<const uint32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using U32_3 = nb::ndarray<const uint32_t, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
 using Rows8 = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
@@ -1740,9 +1752,10 @@ public:
     const Program& program() const { return program_; }
 
     // Shots first .. last - 1, counted from the start of the first block of `after`. `faults` is None, the rows of the
-    // faults of these blocks, or a FaultWalk, which starts from `after` and draws them here.
-    void rows(U64_2 after, int64_t first, int64_t last, nb::object faults, nb::object out, size_t cache, bool tight,
-              nb::object more) {
+    // faults of these blocks, or a FaultWalk, which starts from `after` and draws them here. Returns the time in ns that
+    // the threads worked, together.
+    int64_t rows(U64_2 after, int64_t first, int64_t last, nb::object faults, nb::object out, size_t cache, bool tight,
+                 nb::object more, int64_t threads) {
         Input in{after.data(), nullptr, nullptr};
         const sdim_faults::FaultWalk* walk = nullptr;
         if (nb::isinstance<sdim_faults::FaultWalk>(faults)) {
@@ -1790,16 +1803,44 @@ public:
             }
         }
         if (!ok) throw nb::value_error("MagicStateEngine.rows: the arrays do not fit");
+        const int64_t from = first / kShots, count = last > first ? (last - 1) / kShots - from + 1 : 0;
+        const int64_t team = std::clamp<int64_t>(threads, 1, std::max<int64_t>(count, 1));
+        const int64_t tasks = team > 1 ? std::min(count, 4 * team) : 1;
         // Only a thread with the GIL takes the lock, so a fork of the process never finds it held.
-        std::unique_ptr<WorkerBase> worker = idle();
-        run(worker, walk, in, after.data(), first, last, data, width, unit, cache, tight);
-        // A worker that threw is not used again.
+        vector<std::unique_ptr<WorkerBase>> workers(static_cast<size_t>(team));
+        for (auto& w : workers) w = idle();
+        std::reverse(workers.begin(), workers.end());  // the one that worked last goes first
+        std::atomic<int64_t> spent{0};
+        {
+            nb::gil_scoped_release release;
+            std::mutex pool;
+            sdim_native::on_team(tasks, team, [&](int64_t i) {
+                std::unique_ptr<WorkerBase> worker;
+                {
+                    const std::lock_guard<std::mutex> guard(pool);
+                    worker = std::move(workers.back());
+                    workers.pop_back();
+                }
+                const int64_t a = i ? (from + count * i / tasks) * kShots : first;
+                const int64_t b = i + 1 < tasks ? (from + count * (i + 1) / tasks) * kShots : last;
+                char* at[2];
+                for (int k = 0; k < 2; k++)
+                    at[k] = data[k] ? data[k] + static_cast<size_t>(a - first) * unit * width[k] : nullptr;
+                const int64_t start = clock_ns();
+                run(worker, walk, in, after.data(), a, b, at, width, unit, cache, tight);
+                spent += clock_ns() - start;
+                const std::lock_guard<std::mutex> guard(pool);
+                workers.push_back(std::move(worker));  // of a size that it had
+            });
+        }
+        // The workers of a call that threw are not used again.
         const std::lock_guard<std::mutex> lock(mutex_);
-        if (workers_.size() < 64) workers_.push_back(std::move(worker));
+        for (auto& w : workers)
+            if (w && workers_.size() < 64) workers_.push_back(std::move(w));
+        return spent;
     }
     void run(std::unique_ptr<WorkerBase>& worker, const sdim_faults::FaultWalk* walk, Input in, const uint64_t* after,
              int64_t first, int64_t last, char* const* data, const size_t* width, size_t unit, size_t cache, bool tight) {
-        nb::gil_scoped_release release;
         const auto R = static_cast<size_t>(program_.num_rows());
         uint64_t state[4];
         vector<uint64_t> planes_of(walk && program_.q == 2 ? R * kWords : 0);
@@ -1881,9 +1922,9 @@ void sdim_state::register_magic_state(nb::module_& m) {
         .def(nb::init<nb::handle, int, std::string_view, const vector<int64_t>&>(), "setup"_a, "grid"_a = 40, "isa"_a = "",
              "reference"_a = vector<int64_t>())
         .def("rows", &StateEngine::rows, "after"_a.noconvert(), "first"_a, "last"_a, "faults"_a.none(), "out"_a, "cache"_a,
-             "tight"_a, "more"_a.none() = nb::none(),
+             "tight"_a, "more"_a.none() = nb::none(), "threads"_a = 1,
              "Writes shots first .. last - 1 of the blocks whose generators start from `after`: all outputs to `out`, or the "
-             "first ones there and the others to `more`.")
+             "first ones there and the others to `more`. Returns the time in ns that its threads worked, together.")
         .def("trim", &StateEngine::trim, "numbers"_a, "Frees the memory of the workers that hold more than so many numbers.")
         .def("stop", &StateEngine::stop, "Ends every call of `rows` that runs on another thread, with a RuntimeError.")
         .def_prop_ro("steps", &StateEngine::steps, "The numbers that all rotations and MEASUREs of `rows` went over.")

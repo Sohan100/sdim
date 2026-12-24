@@ -18,6 +18,10 @@
 
 #include "compile.hpp"
 #include "cpu.hpp"
+#include "lengths.hpp"
+
+using sdim_native::len_of;
+using sdim_native::require;
 
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
 #define SDIM_FAST_X86 1
@@ -449,6 +453,7 @@ bool common(Common& c, int64_t c_lo, int64_t c_hi, const In2<uint64_t>& states, 
         static_cast<size_t>(bin_ptr.data()[bins]) > thr.shape(0) || tab_of.shape(0) != thr.shape(0) ||
         tab_info.shape(1) != 5 || ln_c.shape(0) != 256 || inv_c.shape(0) != 256 || det.shape(0) != obs.shape(0))
         throw std::invalid_argument("dem_fast: arrays of the wrong shape");
+    require(len_of(tab_alias) == len_of(tab_keep), "dem_fast: tab_alias has the wrong length");
     c.model = {ln_c.data(), inv_c.data(), thr.data(), tab_of.data(), tab_info.data(), tab_keep.data(),
                tab_alias.data(), tab_coef.data()};
     c.n_bins = static_cast<int64_t>(bins);
@@ -480,8 +485,13 @@ bool bits(int64_t c_lo, int64_t c_hi, In2<uint64_t> states, In<int64_t> bin_ptr,
     };
     In<uint32_t> narrow;
     In<int64_t> wide;
-    if (nb::try_cast(ent, narrow, false)) run(narrow.data());
-    else if (nb::try_cast(ent, wide, false)) run(wide.data());
+    const int64_t listed = ent_ptr.data()[len_of(thr)];
+    const auto checked = [&](const auto& array) {
+        require(len_of(array) >= listed, "dem_fast_bits: ent has the wrong length");
+        run(array.data());
+    };
+    if (nb::try_cast(ent, narrow, false)) checked(narrow);
+    else if (nb::try_cast(ent, wide, false)) checked(wide);
     else return false;
     return true;
 }
@@ -515,8 +525,16 @@ bool residues(int64_t c_lo, int64_t c_hi, In2<uint64_t> states, In<int64_t> bin_
     };
     In<int32_t> narrow;
     In<int64_t> wide;
-    if (nb::try_cast(ent_tgt, narrow, false)) run(narrow.data());
-    else if (nb::try_cast(ent_tgt, wide, false)) run(wide.data());
+    const int64_t n_gens = gen_ptr.data()[len_of(thr)];
+    require(len_of(ent_ptr) > n_gens, "dem_fast_residues: ent_ptr has the wrong length");
+    const int64_t listed = ent_ptr.data()[n_gens];
+    require(len_of(ent_val) >= listed, "dem_fast_residues: ent_val has the wrong length");
+    const auto checked = [&](const auto& array) {
+        require(len_of(array) >= listed, "dem_fast_residues: ent_tgt has the wrong length");
+        run(array.data());
+    };
+    if (nb::try_cast(ent_tgt, narrow, false)) checked(narrow);
+    else if (nb::try_cast(ent_tgt, wide, false)) checked(wide);
     else return false;
     return true;
 }

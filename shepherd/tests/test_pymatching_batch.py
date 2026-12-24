@@ -698,7 +698,8 @@ def certify_both(found: tuple, words: np.ndarray, weights: np.ndarray, native, t
 def pymatching_certify_shots(compiled, detections: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """`certify`'s words and weights as `_decode_certified` makes them for `detections`: the
     shots `presolve` leaves, bit-packed, and the weights of PyMatching's matchings of them."""
-    masks, found, _, stats, keep = _decoders._masks_and_tables(compiled)
+    _, found, _, stats, keep = _decoders._masks_and_tables(compiled)
+    masks = _decoders._masks_graph(compiled)
     width = keep.shape[0]
     packed = np.zeros((len(detections), (width + 7) // 8), dtype=np.uint64)
     left = presolve(_presolve_rows(detections, width, pad=0), keep, packed, *found[2:12],
@@ -1035,6 +1036,8 @@ def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
     clock = iter(range(1, 1 << 30))
     monkeypatch.setattr(_decoders, "time", type("Clock", (), {"perf_counter": staticmethod(lambda: next(clock) * 1e-4)}))
     monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1.0)
+    monkeypatch.setattr(_decoders, "_FEW_SHOTS", 0)        # `_decode_few` has a rule of its own
+    monkeypatch.setattr(_decoders, "_MORE_SHOTS", 0)
     compiled, dem = compare_decoder("surface", True, 5, 2, "dep", 0.003)
     sampled, _ = dem.sample(64, seed=4)
     detections = np.asarray(sampled, dtype=np.uint8)

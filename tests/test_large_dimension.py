@@ -48,10 +48,11 @@ def _measure(circuit, seed, exact_integers=False):
     return [int(r.measurement_value) for r in program.simulate(shots=1)]
 
 
-@pytest.mark.parametrize("d", [3, 1000003, 2147483647])
+@pytest.mark.parametrize("d", [2, 3, 1000003, 2147483647])
 def test_tableau_matches_exact_integer_reference(d):
     """Chained CNOTs used to push tableau entries past int64 at large q, which silently changed outcomes."""
-    for seed in range(8):
+    # At d = 2 a wrong sign of a phase changes an outcome in about one circuit of fifty, so it takes more seeds.
+    for seed in range(100 if d == 2 else 8):
         circuit = _random_circuit(d, 5, 70, seed)
         assert _measure(circuit, seed) == _measure(circuit, seed, exact_integers=True), seed
 

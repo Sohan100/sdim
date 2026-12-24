@@ -304,6 +304,8 @@ def _runs(kind, ref):
     ("push", "main", {"publish.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1, "docs.yml": 1}),
     ("push", "dev", {"publish_test.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
     ("push", "feature", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("push", "merged-upgrades", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1, "sanitize.yml": 1}),
+    ("push", "upgrades-2.1", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1, "sanitize.yml": 1}),
     ("tag", "v9.9.9", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
 ])
 def test_every_event_runs_the_tests_and_wheels_once(kind, ref, expected):

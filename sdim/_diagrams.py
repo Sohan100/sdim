@@ -22,6 +22,7 @@ from ._regions import _record_terms, detecting_regions
 from .circuit import Circuit
 from .dem import DetectorErrorModel
 from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, _is_prime_dimension, _non_clifford_gate_error
+from ._observable_sums import one_added_up
 
 __all__ = ["circuit_text", "circuit_svg", "matchgraph_text", "matchgraph_svg"]
 
@@ -41,9 +42,9 @@ def _label(name: str, params) -> str:
 # How an instruction is placed.
 _SKIP, _ONE, _TWO, _TICK, _SPAN = 0, 1, 2, 3, 4
 _REFERENCE = re.compile(r"rec\[\s*(-?\d+)\s*\]")
-_KINDS = np.array([_SKIP if g in (0, 19, 20, 34, 35) else _TICK if g == 21 else
+_KINDS = np.array([_SKIP if g in (0, 19, 20, 34, 35, 40) else _TICK if g == 21 else
                    _SPAN if g in (27, 29, 30, 31, 32, 37, 38) else _TWO if g in (9, 10, 11, 12, 13, 18, 25, 26, 28) else _ONE
-                   for g in range(40)], np.int64)
+                   for g in range(41)], np.int64)
 
 
 def _record_names(circuit: Circuit, operations, gate) -> dict:
@@ -275,6 +276,7 @@ def circuit_text(circuit: Circuit, targets=None, *, ignore_anticommutation_error
         str: One line per qudit, with links between them.  "@" is a control, "+" and "+'" the
             targets of CNOT and CNOT_INV, ":" a TICK, and D3 marks where detector 3 is complete.
     """
+    circuit = one_added_up(circuit, places=False)
     labels, cells, links, ticks, width, marks = _layout(circuit, targets, ignore_anticommutation_errors)
     n = circuit.num_qudits
     if not n:
@@ -364,6 +366,7 @@ def circuit_svg(circuit: Circuit, targets=None, *, ignore_anticommutation_errors
         str: The SVG text.  Each region has its own color, and its Paulis carry the target as a
             tooltip.
     """
+    circuit = one_added_up(circuit, places=False)
     labels, cells, links, ticks, width, marks = _layout(circuit, targets, ignore_anticommutation_errors)
     n = circuit.num_qudits
     longest = max((len(labels[i]) for i in np.unique(cells[:, 2]).tolist()), default=1)

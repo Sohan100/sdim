@@ -9,8 +9,11 @@ which always asks for int64.
 """
 
 import os as _os
+import sys as _sys
 
 import numpy as np
+
+from . import _extension
 
 _unread = None
 
@@ -34,8 +37,30 @@ def _after_fork_in_child():
     _unread = None
 
 
+# Without the extension every sampler draws with NumPy's generator, and numba asks for it too, so numpy.random is
+# loaded now. A first load at a first shot could be asked for again by a signal handler while it runs, which
+# NumPy answers with a RecursionError.
+if _extension.absent():
+    import numpy.random  # noqa: F401
+
+
 if hasattr(_os, "register_at_fork"):
     _os.register_at_fork(after_in_child=_after_fork_in_child)
+
+
+def draw_seed() -> int:
+    """
+    64 bits that seed a sampler: int(np.random.randint(0, 2 ** 64, dtype=np.uint64)), one draw of NumPy's
+    global generator.
+
+    While `numpy.random` is not loaded, nobody can have seeded that generator or drawn from it, and its
+    state would come from the system when it loads. The bits then come from the system directly, with the
+    same law, and a new process does not pay for the import. NumPy releases that load `numpy.random` with
+    `import numpy` always take the draw.
+    """
+    if "random" not in vars(np):
+        return int.from_bytes(_os.urandom(8), "little")
+    return int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
 
 
 def randint(low, high, size=None, rng=None):

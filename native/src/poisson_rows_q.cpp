@@ -5,6 +5,7 @@
 #include "poisson_lanes.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <type_traits>
 #include <vector>
@@ -126,13 +127,14 @@ struct alignas(64) Factors {
     uint32_t a[4][kEvents];  // of row t for each event
 };
 
-// The factors of the rows of n events, 0 for an event that does not count.
+// The factors of the rows of n events, 0 for an event that does not count. The events are number which[0], which[1], ... of
+// the round, in increasing order, or all of the first n.
 SDIM_PR_INLINE void find_factors(const EventPlanQ& p, const int64_t* f, const Where& w, const uint64_t* words,
-                                 const Round& at, int n, Seen& seen, Factors& to) {
+                                 const Round& at, int n, const int* which, Seen& seen, Factors& to) {
     const auto rank = static_cast<int>(f[kRank]);
     if (f[kKind] == kOnce) {
         for (int i = 0; i < n; ++i) {
-            const uint64_t* factor = first_event_factors(p, f, w, at, i, w.values(words, i)[0], seen);
+            const uint64_t* factor = first_event_factors(p, f, w, at, i, w.values(words, which ? which[i] : i)[0], seen);
             for (int t = 0; t < rank; ++t) {
                 to.a[t][i] = factor ? static_cast<uint32_t>(factor[t]) : 0;
             }
@@ -140,7 +142,8 @@ SDIM_PR_INLINE void find_factors(const EventPlanQ& p, const int64_t* f, const Wh
         return;
     }
     constexpr uint64_t kLow = 0xFFFFFFFFu;
-    for (int i = 0; i < n; i += kLanes) {
+    const int end = which && n ? which[n - 1] + 1 : n;
+    for (int i = 0; i < end; i += kLanes) {
         const uint64_t* value = w.values(words, i);
         uint64_t x[kLanes];
         for (int t = 0; t < rank; ++t) {
@@ -153,6 +156,11 @@ SDIM_PR_INLINE void find_factors(const EventPlanQ& p, const int64_t* f, const Wh
                 a[lane] = static_cast<uint32_t>(high >> 32);
                 x[lane] = high << 32 | (low & kLow);
             }
+        }
+    }
+    for (int t = 0; which && t < rank; ++t) {
+        for (int i = 0; i < n; ++i) {
+            to.a[t][i] = to.a[t][which[i]];
         }
     }
 }
@@ -422,12 +430,13 @@ struct Add {
 
     SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
                                    const int* which, Seen& seen, uint8_t* tile) const {
-        if (p.grid && !which) {
+        // Few events of a round are faster one by one.
+        if (p.grid && (!which || (n && 4 * n > which[n - 1]))) {
             const SourceGrid::Block& g = p.grid->blocks[static_cast<size_t>((f - p.blocks) / kBlockFields)];
             if (g.targets) {
                 Factors by;
                 std::memset(by.a[2], 0, 2 * sizeof by.a[2]);
-                find_factors(p, f, w, words, at, n, seen, by);
+                find_factors(p, f, w, words, at, n, which, seen, by);
                 if (p.q <= kSmallResidue) {
                     add_matrices<V, T, true>(p, g, at, n, by, tile);
                 } else {
@@ -450,7 +459,8 @@ struct Add {
 
 template <class V, class T, class Mod>
 SDIM_PR_INLINE bool draw(const EventPlanQ& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
-    return draw_tiles<V>(p, first, n, out, few, Add<V, T, Mod>{p, {p.q, p.nprime}});
+    return draw_tiles<V>(p, first, n, out, few, [](const int64_t*) { return false; },
+                         Add<V, T, Mod>{p, {p.q, p.nprime}});
 }
 
 // `draw` for the type of a row and the parity of q.
@@ -588,8 +598,9 @@ int64_t grid_tiles(const EventPlanQ& p, int64_t rows) {
             events += (static_cast<double>(m[2]) + static_cast<double>(m[1]) * 0x1p-64) * static_cast<double>(p.shots);
         }
     }
-    // The time to make the matrix of a source, in units of what they save for one event. Measured on surface codes.
-    const double pay = p.q <= kSmallResidue ? 2.5 : 6.0;
+    // The time to make the matrix of a source, in units of what they save for one event. Measured on surface codes with
+    // 6,000 to 650,000 sources. The lists of many sources are not in the caches, so there the matrices save more.
+    const double pay = (p.q <= kSmallResidue ? 2.5 : 6.0) * std::min(1.0, std::sqrt(12000.0 / std::max(sources, 1.0)));
     return sources == 0 ? INT64_MAX : static_cast<int64_t>(std::min(pay * sources / std::max(events, 1e-9), 1e15));
 }
 

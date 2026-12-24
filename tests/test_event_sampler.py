@@ -17,8 +17,8 @@ from sdim import _poisson_build as build
 from sdim import _poisson_plan as plan
 from sdim import _poisson_rates as rates
 from sdim._backend import _native, _without_native, native_supported_isas
-from sdim._poisson_kernel import EventStream
-from sdim._poisson_tables import choice_table, count_table
+from sdim._poisson_kernel import _WRITE_ALL, _WRITE_STREAM, EventStream
+from sdim._poisson_tables import count_table
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key
 
 from . import _law
@@ -63,7 +63,7 @@ def test_the_stored_rows_cover_every_kind_of_source():
         assert max(steps) == (1 if q < 65537 else 5)
         assert any(plan.size_class(sum(map(len, s.rows))) > 8 for s in sources)
         full = reference.blocks(rates.event_sources(vectors.full_model(q)), 1024, q)
-        assert max(1024 * s.rate >> rates.RATE_BITS for b in full for s in b if len(b) == 1) > plan.MAX_BLOCK_EVENTS
+        assert max(1024 * s.rate >> rates.RATE_BITS for b in full for s in b.sources if len(b.sources) == 1) > plan.MAX_BLOCK_EVENTS
 
 
 def test_tile_sizes():
@@ -88,6 +88,31 @@ def test_no_two_generators_share_a_state():
     assert len(seen) == 4 * len(pairs) * 8
     states = _block_states(key, (1 << 61) + (1 << 59) + 8 * 1000, 8)
     assert states.tolist() == reference.Generator(key, 1, 1000).lanes
+
+
+def test_the_ranges_of_the_seeding_sequence_do_not_meet():
+    """No event stream reaches the words below 2**63, where 2**62 and up are reserved for single tableau rows."""
+    start, gamma = _stream_key(5)
+    back = pow(gamma, -1, 1 << 64)
+
+    def number(state):
+        """The number of the word that is `state` in the sequence, from the inverse of the output function."""
+        z = state
+        for shift, factor in ((31, 0x94D049BB133111EB), (27, 0xBF58476D1CE4E5B9), (30, 1)):
+            x = z
+            while x:
+                x >>= shift
+                z ^= x
+            z = z * pow(factor, -1, 1 << 64) % (1 << 64)
+        return ((z - start) * back - 1) % (1 << 64)
+
+    assert [number(int(w)) for w in _block_states((start, gamma), 7, 2).ravel()] == list(range(28, 36))
+    for stream in range(4):
+        low, high = (1 << 63) + (stream << 61), (1 << 63) + (stream + 1 << 61) - 1
+        first, last = (reference.Generator((start, gamma), stream, pair).lanes for pair in (0, plan.MAX_PAIRS - 1))
+        assert number(first[0][0]) == low and number(last[-1][-1]) == high
+    # The default walk for the lists of fired mechanisms starts at most at the last shot of the events, in blocks of 256.
+    assert 4 * (plan.MAX_PAIRS * plan.MAX_TILE_SHOTS // 256) < 1 << 62
 
 
 @pytest.mark.parametrize("q", [2, 3, 5])
@@ -419,15 +444,25 @@ def test_the_plan_has_the_tables_of_the_definition(q):
     expected = reference.blocks(rates.event_sources(dem), made.shots, q)
     assert len(made.blocks) == len(expected)
     for row, block in zip(made.blocks, expected):
-        if row[build.B_EVERY]:
-            assert block[0].rate is None
+        assert row[build.B_EVERY] == block.every
+        if block.every:
+            assert block.sources[0].rate is None
             continue
-        table = choice_table([s.rate for s in block])
-        assert row[build.B_BITS] == table.bits
-        cells = made.cells[row[build.B_CELL]:row[build.B_CELL] + (1 << table.bits)]
-        assert np.array_equal(cells[:, 0], table.threshold)
-        assert np.array_equal(cells[:, 1], table.alias)
-        counts = count_table(made.shots * sum(s.rate for s in block))
+        k, cells = len(block.sources), block.cells or []
+        assert row[build.B_MANY] == k + (sum(cells) << 32)
+        # The largest rest of a word with which a candidate stays, and the class of each cell.
+        bounds = [block.bound(c, s) - 1 for c, members in enumerate(block.classes) for s in members]
+        table, before = [], 0
+        for number, members in zip(cells, block.classes):
+            table += [before + (len(members) << 32)] * number
+            before += len(members)
+        if not table and min(bounds) == (1 << 64) - 1:
+            assert row[build.B_CELL] == -1
+        else:
+            words = made.cells.reshape(-1)[row[build.B_CELL]:].tolist()
+            assert words[:k] == bounds
+            assert words[k + k % 2:k + k % 2 + len(table)] == table
+        counts = count_table(made.shots * block.mean)
         assert row[build.B_COUNT] == counts.first
         at = row[build.B_THRESHOLD]
         assert np.array_equal(made.counts[at:at + len(counts.thresholds)], counts.thresholds)
@@ -506,6 +541,24 @@ def test_the_kernel_has_the_law_of_the_model(q):
     dem = DetectorErrorModel(q, n, 0, mechanisms)
     assert len(mechanisms) >= 3
     rows = EventStream(dem, 21).rows(1_000_000)
+    assert _law.chi_square_test(rows, rows[:, :0], _law.dem_law(dem)).passed
+
+
+@pytest.mark.parametrize("name, coefficients, chances", [
+    ("negative rate", lambda q: [(1, 0), (0, 1)], (0.2, 0.3)),
+    ("above a half", lambda q: [(1, 0), (0, 1), (1, 1)], (0.45, 0.25, 0.2)),
+    ("missing rate", lambda q: [(1, 0), (0 if q == 2 else q - 1, 1)], (0.5, 0.25)),
+    ("every shot", lambda q: [(1, 0), (0, 1), (1, q - 1)], (0.5, 0.25, 0.25)),
+], ids=["negative", "half", "missing", "every"])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_tables_without_rates_keep_their_law(q, name, coefficients, chances):
+    table = PauliTable(2, coefficients(q), chances)
+    dem = DetectorErrorModel(q, 3, 0, [
+        ErrorMechanism(table.probability, [{0: 1, 1: 1}, {1: 1, 2: 1}], table=table),
+        ErrorMechanism(0.1, [{0: 1}]), ErrorMechanism(0.05, [{2: 1}])])
+    first, = [s for s in rates.event_sources(dem) if s.kind == rates.ONCE]
+    assert (first.rate is None) == (name == "every shot")
+    rows = EventStream(dem, 31).rows(200_000)
     assert _law.chi_square_test(rows, rows[:, :0], _law.dem_law(dem)).passed
 
 
@@ -634,24 +687,50 @@ def test_samples_mix_with_packed_rows_and_other_dimensions():
             assert np.array_equal(np.hstack(stream.sample(4400, np.uint16)), whole[1600:])
 
 
+@pytest.mark.parametrize("columns", [6, 9, 81, 700])
 @pytest.mark.parametrize("q", [2, 3, 257, 65537])
-def test_rows_go_around_the_caches_unchanged(q, monkeypatch):
-    monkeypatch.setattr("sdim._poisson_kernel._STREAM_BYTES", 0)
-    dem = _random_model(q, 700, 900, 4)
-    shots = sized(1 << 14, 1 << 11)
+def test_rows_go_around_the_caches_unchanged(q, columns, monkeypatch):
+    monkeypatch.setattr("sdim._backend.streams", lambda row_bytes, size: True)
+    dem = _random_model(q, columns, 900, 4)
+    most = sized(1 << 14, 1 << 11)
     with _without_native():
-        expected = EventStream(dem, 2).rows(shots)
+        expected = EventStream(dem, 2).rows(most)
     for stream in _streams(dem, 2)[1:]:
         for dtype in (np.uint8, np.int16, np.int32, np.int64)[0 if q < 257 else 1 if q < 65537 else 2:]:
             for _ in range(2):      # the second array takes the pages of the first
                 stream._next = 0
-                got = stream.sample(shots, dtype)
+                got = stream.sample(most, dtype)
                 assert np.array_equal(np.hstack(got), expected.astype(dtype))
                 del got
             with monkeypatch.context() as patch:
+                # The ones alone, to the new pages of a size that the pool does not have, and to those of NumPy.
                 patch.setattr("sdim._poisson_kernel._POOL_BYTES", 0)
-                stream._next = 0
-                assert np.array_equal(np.hstack(stream.sample(shots - 5, dtype)), expected[:-5].astype(dtype))
+                for shots in (most - 5, most // 2 - 5, most // 2 - 5):
+                    stream._next = 0
+                    assert np.array_equal(np.hstack(stream.sample(shots, dtype)), expected[:shots].astype(dtype))
+                    patch.setattr("sdim._backend._pool_module", lambda: None)
+
+
+def test_the_size_of_the_detectors_decides_how_a_sample_is_written(monkeypatch):
+    if _native() is None:
+        return
+    warm = True
+    monkeypatch.setattr("sdim._backend.output_empty_pages", lambda shape, dtype: (np.empty(shape, dtype), warm, False))
+    ways = []
+
+    class Rows:
+        def sample(self, *args):
+            ways.append(args[8])
+
+    # Rows of up to 4,096 bytes from 48 MiB on, and longer ones from 4 MiB on.
+    for columns, dtype, limit in ((4_096, np.uint8, 12_288), (512, np.int64, 12_288), (256, np.uint8, 196_608),
+                                  (8_192, np.uint8, 512), (1_024, np.int64, 512)):
+        stream = EventStream(DetectorErrorModel(2, columns, 1000, [ErrorMechanism(0.1, [{0: 1, columns + 9: 1}])]), 1)
+        stream._rows = Rows()
+        for warm in (True, False):
+            for shots in (limit - 1, limit):
+                stream.sample(shots, dtype, threads=1)
+                assert len(ways) == 1 and ways.pop() == (_WRITE_STREAM if warm and shots == limit else _WRITE_ALL)
 
 
 def test_the_native_writer_checks_its_arrays():
@@ -696,6 +775,11 @@ def test_a_count_in_doubles_is_the_count_of_the_table(mean):
     words = [rng.randrange(1 << 64) for _ in range(2000)]
     settled = [(count(mean, w), right(w)) for w in words]
     assert all(got == want for got, want in settled)
+    # The sums that a plan keeps give the same answers, also where they leave a word open.
+    near = [t + d for t in thresholds for d in (-(1 << 40), -(1 << 30), -1, 0, 1, 1 << 30, 1 << 40)]
+    cells = [(k << 56) + d for k in range(257) for d in (-1, 0, 1)]
+    words = [w for w in words + near + cells if 0 <= w < 1 << 64]
+    assert _native().poisson_quick_counts(mean, words) == [count(mean, w) for w in words]
 
 
 def test_a_count_in_doubles_has_bounds():
@@ -703,6 +787,7 @@ def test_a_count_in_doubles_has_bounds():
         return
     for mean in (0.0, -1.0, 65537.0, float("nan"), float("inf")):
         assert _native().poisson_quick_count(mean, 1 << 63) == -1
+        assert _native().poisson_quick_counts(mean, [0, 1 << 63]) == [-1, -1]
 
 
 def test_a_word_next_to_a_threshold_goes_to_the_table():
@@ -859,6 +944,22 @@ def test_threads_read_random_ranges_of_one_stream(q):
         for thread in threads:
             thread.join()
         assert not errors
+
+
+@pytest.mark.parametrize("q, dtype, bit_packed", [
+    (2, np.int64, False), (2, np.bool_, False), (2, np.uint8, True), (3, np.int64, False), (3, np.uint8, False),
+    (257, np.uint8, False), (257, np.int64, False)])
+def test_small_calls_give_the_rows_of_a_large_one(q, dtype, bit_packed):
+    # Calls of few shots take a short way, inside a tile and over the end of a cheap one.
+    dem = _random_model(q, 70, 60, 8)
+    want = EventStream(dem, 2).sample(5000, dtype, bit_packed)
+    for stream in _streams(dem, 2):
+        at = 0
+        for n in [1, 64, 65, 0, 890, 4, 1, 63, 64, 900, 32, 33, 1, 0, 64, 255, 257, 1024, 7, 1025]:
+            got = stream.sample(n, dtype, bit_packed)
+            for a, b in zip(got, want):
+                assert a.dtype == b.dtype and np.array_equal(a, b[at:at + n])
+            at += n
 
 
 @pytest.mark.parametrize("q", [2, 3, 4, 6, 9, 257])
@@ -1064,18 +1165,3 @@ def test_numbers_of_columns_near_the_end_of_int64_are_refused(q):
         rows.sample(0, 0, 4, np.zeros((4, most), dtype=np.int64), obs, most, 0, False, 0, "scalar")
         refused(rows.sample, 0, 0, 4, np.zeros((4, most + 1), dtype=np.int64), obs, most + 1, 0, False, 0, "scalar")
     """)
-
-
-@pytest.mark.parametrize("q", [2, 3, 257])
-@pytest.mark.parametrize("dtype, bit_packed", [(np.int64, False), (np.bool_, False), (np.uint8, True)])
-def test_small_calls_give_the_rows_of_a_large_one(q, dtype, bit_packed):
-    # Calls of up to 64 shots inside a tile take a short way. The others cross tiles or are larger.
-    dem = _random_model(q, 70, 60, 8)
-    want = EventStream(dem, 2).sample(5000, dtype, bit_packed)
-    for stream in _streams(dem, 2):
-        at = 0
-        for n in [1, 64, 65, 0, 890, 4, 1, 63, 64, 900, 32, 33, 1, 0, 64]:
-            got = stream.sample(n, dtype, bit_packed)
-            for a, b in zip(got, want):
-                assert a.dtype == b.dtype and np.array_equal(a, b[at:at + n])
-            at += n

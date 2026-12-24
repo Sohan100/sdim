@@ -4,8 +4,10 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 // Adds dem_walk_tables and dem_walk to the module.
@@ -105,4 +107,58 @@ bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Ro
           const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,
           const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef,
           int64_t bits_nd, const std::string& isa);
+
+// ---- Models with T gates at q = 2 in lanes, see magic_wide.hpp ----
+
+// What the lanes read of the chains, a bit per position.
+struct WideAxes {
+    uint64_t first[4]{};   // the first positions of the chains
+    uint64_t alone[4]{};   // an active shot has a term here
+    uint64_t second[4]{};  // the second positions of pairs that turn in opposite ways
+
+    // Whether a shot may have a term: `acc` has the positions where it is active and those that its faults touch. A
+    // pair that turns in opposite ways has none when the shot is active on both and no fault touches the second one.
+    [[gnu::always_inline]] bool turns(const uint64_t* acc) const {
+        uint64_t some = 0, carry = 0;
+        for (int w = 0; w < 4; ++w) {
+            const uint64_t a = acc[w], before = a << 1 | carry;
+            carry = a >> 63;
+            some |= (a & alone[w]) | (((a ^ before) | (a & acc[4 + w])) & second[w]);
+        }
+        return some != 0;
+    }
+};
+
+// The positions from i to the end of its chain, for every i. A fault that flips position i makes the shot active on
+// them, or no longer active.
+inline std::array<std::array<uint64_t, 4>, 256> chain_ends(const WideAxes& axes) {
+    std::array<std::array<uint64_t, 4>, 256> from{};
+    for (size_t i = 256; i-- > 0;) {
+        if (i + 1 < 256 && !((axes.first[(i + 1) >> 6] >> ((i + 1) & 63)) & 1)) from[i] = from[i + 1];
+        from[i][i >> 6] |= uint64_t{1} << (i & 63);
+    }
+    return from;
+}
+
+// The rotation of a shot, from the positions where it is active and those that its faults touch. It takes its coins from
+// next(source) and flips the row (det, obs).
+struct WideTurn {
+    void* self;
+    void (*turn)(void* self, const uint64_t* active, const uint64_t* touched, void* source, uint64_t (*next)(void*),
+                 uint8_t* det, uint8_t* obs);
+};
+
+struct WideRows {
+    uint8_t *det, *obs;
+    int64_t ds, os;  // the bytes of a row
+    int item;        // the bytes of a value, 0 for bit-packed rows
+};
+
+// The lanes for the model of a DemWalkPlan whose targets from n_real on are chain positions, or null when they do not
+// take it.
+std::shared_ptr<const void> wide_plan(nb::handle plan, const I64_1& bin_ptr, const F64_1& bin_pmax, const F64_1& bin_log_keep,
+                                      int64_t n_always, const WideAxes& axes, int64_t nd, int64_t n_real);
+// Writes n blocks of 256 shots, the same rows as MagicShotWalk. Without the GIL.
+void wide_rows(const void* plan, const uint64_t* states, int64_t n, const WideRows& rows, const WideTurn& turn,
+               const std::string& isa);
 }  // namespace sdim_walk

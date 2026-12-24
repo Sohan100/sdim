@@ -17,6 +17,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import _backend
+from ._observable_sums import carry
 from .circuit import _ROW_TYPE, Circuit, operations_of
 from .gatedata import _is_prime_dimension, parse_pauli_product
 
@@ -24,11 +25,11 @@ from .gatedata import _is_prime_dimension, parse_pauli_product
  _M, _M_X, _RESET, _N1, _N2, _DETECTOR, _OBSERVABLE, _TICK, _MUL) = range(23)
 _CCZ, _TPP, _TPP_INV, _SPP, _SPP_INV, _FEEDBACK = 27, 29, 30, 31, 32, 33
 _SWEEP = 39
-_GATE_IDS = 40
+_GATE_IDS = 41
 
 _NOISE = (_N1, _N2)
 # Annotations, which act on no qudit.  I_ERROR and II_ERROR (37, 38) are noise that does nothing.
-_ANNOTATIONS = (_DETECTOR, _OBSERVABLE, _TICK, 34, 35, 36, 37, 38)
+_ANNOTATIONS = (_DETECTOR, _OBSERVABLE, _TICK, 34, 35, 36, 37, 38, 40)
 # Gates whose qudits are in their params, so their rows have no operand.
 _PARAM_QUDITS = (_CCZ, _TPP, _TPP_INV, _SPP, _SPP_INV)
 _NOT_UNITARY = (_M, _M_X, _RESET, _N1, _N2, _FEEDBACK, _SWEEP)
@@ -651,8 +652,9 @@ def expand_to_generators(circuit: Circuit, *, max_operations: int = 10 ** 7) -> 
     made, copies = Circuit(n, q), {}
     store, gate_data = made.__dict__["operations"], made.gate_data
     names = {gate: gate_data.get_gate_name(gate) for gate in (_X, _X_INV, _Z, _Z_INV, _H, _P, _CNOT)}
-    words, total = {}, 0
+    words, total, observables = {}, 0, False
     for controls, targets, gate, kind, params, gate_name, name in _blocks(circuit):
+        observables |= gate == _OBSERVABLE
         if gate in (23, 24, 25, 26, _CCZ, 28, _TPP, _TPP_INV):
             raise ValueError(f"{name} is not a Clifford gate, so it has no rewriting into H, P, CNOT and Paulis.")
         if gate in (_SPP, _SPP_INV):
@@ -683,4 +685,6 @@ def expand_to_generators(circuit: Circuit, *, max_operations: int = 10 ** 7) -> 
                 second = [group[at[1]] for group in part] * count if len(at) == 2 else None
                 store.append((first, second, step, 1 if second is None else 3, dict(tag), gate_data, names[step],
                               names[step]))
+    if observables:
+        carry(circuit.copy(), made)     # a copy, since reading its instructions would change how a circuit is stored
     return made

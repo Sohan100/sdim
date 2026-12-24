@@ -9,19 +9,20 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _form_shots
+from sdim import Circuit, Program, _backend, _form_shots, _streams
 from sdim import _measurement_records as records
 from sdim._form_shots import FormPlan, first_plan, form_plan
 from sdim._symbol_run import SymbolRun, circuit_arrays, stream_key
 from tests import _statevector
 from tests.test_fixed_records import random_circuit
+from tests.test_reset_columns import check, measured
 from tests.test_symbol_run import random_circuit as mixed_circuit
 from tests.test_symbol_run import values
 
 
 @pytest.fixture(autouse=True)
 def switch(monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     # Forms come first for circuits of any size.
     monkeypatch.setattr(_form_shots, "_SMALL", (0, 0))
 
@@ -29,7 +30,7 @@ def switch(monkeypatch):
 def without_switch(program, shots):
     """Shots of the default sampler."""
     with pytest.MonkeyPatch.context() as patch:
-        patch.delenv("SDIM_RECORD_FILLS")
+        patch.setattr(_streams, "EVENTS", False)
         return program.sample_measurements(shots)
 
 
@@ -113,7 +114,7 @@ def test_the_shot_that_a_call_leaves():
             for forms in (True, False):
                 with pytest.MonkeyPatch.context() as patch:
                     if not forms:
-                        patch.setattr(_form_shots, "first_plan", lambda circuits, n, q, program: records.plan_of(circuits, n, q))
+                        patch.setattr(_form_shots, "first_plan", lambda circuits, n, q, *_: records.plan_of(circuits, n, q))
                     program = Program(circuit)
                     random.seed(case)
                     np.random.seed(case)
@@ -288,7 +289,7 @@ def test_the_choice_between_forms_and_relations(q, native, monkeypatch):
     usual = records.plan_of
     for most in ((terms, 0), (terms - 160, 1), (terms - 1, 0), (terms - 161, 1)):
         with monkeypatch.context() as patch:
-            patch.setattr(records, "plan_of", lambda *args: None)
+            patch.setattr(records, "plan_of", lambda *args, **kwargs: None)
             patch.setattr(records, "_MOST_TERMS", most)
             if most[0] + 160 * most[1] >= terms:
                 assert takes_forms()
@@ -385,6 +386,39 @@ def test_a_first_shot_of_the_tableau_is_the_row_of_the_plan(q, monkeypatch):
             with monkeypatch.context() as patch:
                 patch.setattr(records, "_seed_key", lambda: stream_key(case))
                 assert np.array_equal(Program(circuit).sample_measurements(1), whole[:1])
+
+
+@pytest.mark.parametrize("native", (True, False))
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_forms_without_the_columns_of_resets(q, native, monkeypatch):
+    if native and _backend._native() is None:
+        pytest.skip("needs the extension")
+    if not native:
+        monkeypatch.setenv("SDIM_NO_NATIVE", "1")
+    monkeypatch.setattr(_form_shots, "LONG", 1 << 20)       # forms for every circuit
+    rng = np.random.default_rng(q)
+    for case in range(6):
+        n = int(rng.integers(2, 12)) if case % 2 else 64
+        circuit = layers(q, n, 3, rng, rounds=3, scalars=case == 4)
+        circuit.add_gate("RESET", 0)
+        for shots in ((1, 1, 2, 64, 700), (70, 1)):
+            whole, short = check(circuit, shots)
+            plans = whole._record_plan[1], short._record_plan[1]
+            assert type(plans[0]) is type(plans[1]) is FormPlan
+            assert plans[1].columns == len(measured([circuit])) < plans[0].columns == plans[1].records
+            check(circuit, shots, dtype="auto", chunk_size=66)
+            if q == 2:
+                check(circuit, shots, bit_packed=True)
+        # Another start than |0>, with relations and with forms.
+        moved = Circuit(n, q)
+        for qudit in range(0, n, 2):
+            moved.add_gate("X", qudit)
+        moved = Program(moved)
+        moved.simulate()
+        with monkeypatch.context() as patch:
+            for _ in range(2):
+                check(circuit, (1, 65), start=lambda: copy.deepcopy(moved.stabilizer_tableau))
+                patch.setattr(records, "plan_of", lambda *args, **kwargs: None)
 
 
 def test_what_the_first_shot_leaves_to_a_plan():
@@ -562,3 +596,35 @@ def test_a_program_keeps_that_its_circuit_is_dense(monkeypatch):
     scalar[...] = 1
     program.sample_measurements(1)
     assert len(asked) > before
+
+
+def test_only_noise_turns_a_circuit_away_before_the_forms():
+    from sdim.gatedata import GateData
+
+    for q in (2, 3):
+        gates = GateData(q).gateMap
+        assert (gates["N1"].gate_id, gates["N2"].gate_id) == (records._N1, records._N2)
+        circuit = parity(q, 600 if q == 3 else 2100)        # too many gates to look for relations first
+        circuit.add_gate("RESET", [0, 1])
+        circuit.add_gate("M", [0, 1])
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-2]")
+        assert not records.has_noise(circuit)
+        for name, qudits in ("N1", [0]), ("N2", [0, 1]):
+            noisy = circuit.copy()
+            noisy.add_gate(name, *qudits, prob=0.01)
+            stored = _backend.is_store(noisy.__dict__["operations"])     # the gates of a list are read later
+            assert records.has_noise(noisy) == stored and (stored or _backend._native() is None), name
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_detectors_leave_a_program_its_forms(q):
+    circuit = Circuit(300, q)       # too many qudits to look for relations first
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    program = Program(circuit)
+    assert not program.sample_detectors(5)[0].any()
+    program.sample_measurements(5)
+    assert type(program._record_plan[1]) is FormPlan

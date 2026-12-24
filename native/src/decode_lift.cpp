@@ -16,11 +16,13 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "compile.hpp"
 #include "cpu.hpp"
+#include "decode_rows.hpp"
 #include "numpy_out.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -219,72 +221,61 @@ inline int64_t wmul(int64_t a, int64_t b) {
     return static_cast<int64_t>(static_cast<uint64_t>(a) * static_cast<uint64_t>(b));
 }
 
-nb::tuple lift_pass(I64Out2 residuals, I64Out2 out, I64In1 shots, I64In2 pairs, I64In1 starts, I64In1 adj_start,
-                    I64In1 adj_other, I64In1 adj_edge, I64In1 edge_u, I64In1 edge_v, I64In1 coef_u, I64In1 coef_v,
-                    I64In1 inv_u, I64In1 inv_v, I64In2 obs, int64_t d, nb::object record, nb::object record_count) {
-    const int64_t rows = static_cast<int64_t>(residuals.shape(0));
-    const int64_t nd = static_cast<int64_t>(residuals.shape(1));
-    const int64_t no = static_cast<int64_t>(out.shape(1));
-    const int64_t ns = static_cast<int64_t>(shots.shape(0));
-    const int64_t np = static_cast<int64_t>(pairs.shape(0));
-    const int64_t na = static_cast<int64_t>(adj_other.shape(0));
-    const int64_t m = static_cast<int64_t>(edge_u.shape(0));
-    if (d <= 0 || static_cast<int64_t>(out.shape(0)) != rows || pairs.shape(1) != 2 ||
-        static_cast<int64_t>(starts.shape(0)) != ns + 1 || static_cast<int64_t>(adj_start.shape(0)) < nd + 1 ||
-        static_cast<int64_t>(adj_edge.shape(0)) != na || static_cast<int64_t>(edge_v.shape(0)) != m ||
-        static_cast<int64_t>(coef_u.shape(0)) != m || static_cast<int64_t>(coef_v.shape(0)) != m ||
-        static_cast<int64_t>(inv_u.shape(0)) != m || static_cast<int64_t>(inv_v.shape(0)) != m ||
-        static_cast<int64_t>(obs.shape(0)) != m || static_cast<int64_t>(obs.shape(1)) != no)
-        outside("decode_lift_pass: arrays of the wrong shape");
+// The matching graph and its edges' lines, as `_build_lift` makes them.
+struct LiftGraph {
+    I64In1 adj_start, adj_other, adj_edge, edge_u, edge_v, coef_u, coef_v, inv_u, inv_v;
+    I64In2 obs;
+    int64_t d;
 
-    int64_t* rec = nullptr;
-    int64_t* rec_count = nullptr;
-    int64_t rec_rows = 0;
-    I64Out2 record_array;
-    I64Out1 count_array;
-    if (!record.is_none()) {
-        record_array = nb::cast<I64Out2>(record, false);
-        count_array = nb::cast<I64Out1>(record_count, false);
-        if (record_array.shape(1) != 3 || count_array.shape(0) != 1)
-            outside("decode_lift_pass: record arrays of the wrong shape");
-        rec = record_array.data();
-        rec_count = count_array.data();
-        rec_rows = static_cast<int64_t>(record_array.shape(0));
+    bool fits(int64_t nd, int64_t no) const {
+        const auto m = edge_u.shape(0);
+        return d > 0 && static_cast<int64_t>(adj_start.shape(0)) >= nd + 1 && adj_edge.shape(0) == adj_other.shape(0) &&
+               edge_v.shape(0) == m && coef_u.shape(0) == m && coef_v.shape(0) == m && inv_u.shape(0) == m &&
+               inv_v.shape(0) == m && obs.shape(0) == m && static_cast<int64_t>(obs.shape(1)) == no;
+    }
+};
+
+struct LiftStatus {
+    int64_t status = kOk, x = 0, y = 0;
+};
+
+// Peels the matching of one shot at a time.
+class Peeler {
+  public:
+    Peeler(int64_t nd, size_t pairs)
+        : count(static_cast<size_t>(nd), 0), xorred(static_cast<size_t>(nd), 0), stamp(static_cast<size_t>(nd), -1) {
+        room(pairs);
     }
 
-    const int64_t* sh = shots.data();
-    const int64_t* pr = pairs.data();
-    const int64_t* st = starts.data();
-    const int64_t* a_start = adj_start.data();
-    const int64_t* a_other = adj_other.data();
-    const int64_t* a_edge = adj_edge.data();
-    const int64_t* eu = edge_u.data();
-    const int64_t* ev = edge_v.data();
-    const int64_t* cu = coef_u.data();
-    const int64_t* cv = coef_v.data();
-    const int64_t* iu = inv_u.data();
-    const int64_t* iv = inv_v.data();
-    const int64_t* ob = obs.data();
-    int64_t* res = residuals.data();
-    int64_t* predicted = out.data();
-
-    int64_t max_pairs = 0;
-    for (int64_t i = 0; i < ns; ++i) {
-        if (sh[i] < 0 || sh[i] >= rows || st[i] < 0 || st[i + 1] < st[i] || st[i + 1] > np)
-            outside("decode_lift_pass: a shot or its pairs outside the arrays");
-        max_pairs = std::max(max_pairs, st[i + 1] - st[i]);
+    void room(size_t pairs) {
+        if (edges.size() >= pairs) return;
+        edges.resize(pairs);
+        touched.resize(2 * pairs);
+        stack.resize(2 * pairs);
     }
-    const size_t n = static_cast<size_t>(nd), p = static_cast<size_t>(max_pairs);
-    std::vector<int64_t> count(n, 0), xorred(n, 0), stamp(n, -1);
-    std::vector<int64_t> edges(p), touched(2 * p), stack(2 * p);
 
-    for (int64_t i = 0; i < ns; ++i) {
-        const int64_t s = sh[i];
-        const int64_t first = st[i];
-        const int64_t n_pairs = st[i + 1] - first;
+    // The matched pairs pr[0 .. 2 * n_pairs) of a shot with the residuals res[0 .. nd) and the predictions
+    // predicted[0 .. no), both updated.  peeled(edge, power) is called for each edge with a non-zero power.
+    template <class F>
+    LiftStatus shot(const LiftGraph& g, int64_t nd, int64_t no, const int64_t* pr, int64_t n_pairs, int64_t* res,
+                    int64_t* predicted, F&& peeled) {
+        const int64_t* a_start = g.adj_start.data();
+        const int64_t* a_other = g.adj_other.data();
+        const int64_t* a_edge = g.adj_edge.data();
+        const int64_t* eu = g.edge_u.data();
+        const int64_t* ev = g.edge_v.data();
+        const int64_t* cu = g.coef_u.data();
+        const int64_t* cv = g.coef_v.data();
+        const int64_t* iu = g.inv_u.data();
+        const int64_t* iv = g.inv_v.data();
+        const int64_t* ob = g.obs.data();
+        const int64_t na = static_cast<int64_t>(g.adj_other.shape(0));
+        const int64_t m = static_cast<int64_t>(g.edge_u.shape(0));
+        const int64_t d = g.d;
+        n_touched = 0;
         for (int64_t j = 0; j < n_pairs; ++j) {
-            int64_t a = pr[2 * (first + j)];
-            int64_t b = pr[2 * (first + j) + 1];
+            int64_t a = pr[2 * j];
+            int64_t b = pr[2 * j + 1];
             if (a < 0) std::swap(a, b);
             int64_t k = -1;
             if (0 <= a && a < nd) {
@@ -298,18 +289,18 @@ nb::tuple lift_pass(I64Out2 residuals, I64Out2 out, I64In1 shots, I64In2 pairs, 
                         break;
                     }
             }
-            if (k < 0) return nb::make_tuple(kNoEdge, pr[2 * (first + j)], pr[2 * (first + j) + 1]);
+            if (k < 0) return {kNoEdge, pr[2 * j], pr[2 * j + 1]};
             if (k >= m || eu[k] >= nd || ev[k] >= nd) outside("decode_lift_pass: an edge past the graph");
             edges[static_cast<size_t>(j)] = k;
         }
-        size_t n_touched = 0;
+        ++shots;
         for (int64_t j = 0; j < n_pairs; ++j) {
             const int64_t k = edges[static_cast<size_t>(j)];
             for (const int64_t node : {eu[k], ev[k]}) {
                 if (node < 0) continue;
                 const size_t x = static_cast<size_t>(node);
-                if (stamp[x] != i) {
-                    stamp[x] = i;
+                if (stamp[x] != shots) {
+                    stamp[x] = shots;
                     count[x] = 0;
                     xorred[x] = 0;
                     touched[n_touched++] = node;
@@ -331,28 +322,14 @@ nb::tuple lift_pass(I64Out2 residuals, I64Out2 out, I64In1 shots, I64In2 pairs, 
             const int64_t k = edges[static_cast<size_t>(j)];
             const int64_t u = eu[k], v = ev[k];
             const int64_t inv = node == u ? iu[k] : iv[k];
-            if (inv == 0) return nb::make_tuple(kNotInvertible, k, node);
-            const int64_t a = mod(wmul(res[s * nd + node], inv), d);
+            if (inv == 0) return {kNotInvertible, k, node};
+            const int64_t a = mod(wmul(res[node], inv), d);
             if (a != 0) {
                 if (u < 0) outside("decode_lift_pass: an edge past the graph");
-                int64_t& at_u = res[s * nd + u];
-                at_u = mod(wsub(at_u, wmul(a, cu[k])), d);
-                if (v >= 0) {
-                    int64_t& at_v = res[s * nd + v];
-                    at_v = mod(wsub(at_v, wmul(a, cv[k])), d);
-                }
-                for (int64_t o = 0; o < no; ++o) {
-                    int64_t& value = predicted[s * no + o];
-                    value = mod(wadd(value, wmul(a, ob[k * no + o])), d);
-                }
-                if (rec != nullptr) {
-                    const int64_t row = rec_count[0];
-                    if (row < 0 || row >= rec_rows) outside("decode_lift_pass: record is full");
-                    rec[3 * row] = s;
-                    rec[3 * row + 1] = k;
-                    rec[3 * row + 2] = a;
-                    rec_count[0] = row + 1;
-                }
+                res[u] = mod(wsub(res[u], wmul(a, cu[k])), d);
+                if (v >= 0) res[v] = mod(wsub(res[v], wmul(a, cv[k])), d);
+                for (int64_t o = 0; o < no; ++o) predicted[o] = mod(wadd(predicted[o], wmul(a, ob[k * no + o])), d);
+                peeled(k, a);
             }
             const int64_t other = node == u ? v : u;
             if (other >= 0) {
@@ -362,15 +339,225 @@ nb::tuple lift_pass(I64Out2 residuals, I64Out2 out, I64In1 shots, I64In2 pairs, 
                 if (count[y] == 1) stack[top++] = other;
             }
         }
+        return {};
+    }
+
+    // The nodes of the last shot's matching.
+    std::vector<int64_t> touched;
+    size_t n_touched = 0;
+
+  private:
+    std::vector<int64_t> count, xorred, stamp, edges, stack;
+    int64_t shots = 0;
+};
+
+nb::tuple lift_pass(I64Out2 residuals, I64Out2 out, I64In1 shots, I64In2 pairs, I64In1 starts, I64In1 adj_start,
+                    I64In1 adj_other, I64In1 adj_edge, I64In1 edge_u, I64In1 edge_v, I64In1 coef_u, I64In1 coef_v,
+                    I64In1 inv_u, I64In1 inv_v, I64In2 obs, int64_t d, nb::object record, nb::object record_count) {
+    const int64_t rows = static_cast<int64_t>(residuals.shape(0));
+    const int64_t nd = static_cast<int64_t>(residuals.shape(1));
+    const int64_t no = static_cast<int64_t>(out.shape(1));
+    const int64_t ns = static_cast<int64_t>(shots.shape(0));
+    const int64_t np = static_cast<int64_t>(pairs.shape(0));
+    const LiftGraph graph{adj_start, adj_other, adj_edge, edge_u, edge_v, coef_u, coef_v, inv_u, inv_v, obs, d};
+    if (static_cast<int64_t>(out.shape(0)) != rows || pairs.shape(1) != 2 ||
+        static_cast<int64_t>(starts.shape(0)) != ns + 1 || !graph.fits(nd, no))
+        outside("decode_lift_pass: arrays of the wrong shape");
+
+    int64_t* rec = nullptr;
+    int64_t* rec_count = nullptr;
+    int64_t rec_rows = 0;
+    I64Out2 record_array;
+    I64Out1 count_array;
+    if (!record.is_none()) {
+        record_array = nb::cast<I64Out2>(record, false);
+        count_array = nb::cast<I64Out1>(record_count, false);
+        if (record_array.shape(1) != 3 || count_array.shape(0) != 1)
+            outside("decode_lift_pass: record arrays of the wrong shape");
+        rec = record_array.data();
+        rec_count = count_array.data();
+        rec_rows = static_cast<int64_t>(record_array.shape(0));
+    }
+
+    const int64_t* sh = shots.data();
+    const int64_t* st = starts.data();
+    int64_t max_pairs = 0;
+    for (int64_t i = 0; i < ns; ++i) {
+        if (sh[i] < 0 || sh[i] >= rows || st[i] < 0 || st[i + 1] < st[i] || st[i + 1] > np)
+            outside("decode_lift_pass: a shot or its pairs outside the arrays");
+        max_pairs = std::max(max_pairs, st[i + 1] - st[i]);
+    }
+    Peeler peeler(nd, static_cast<size_t>(max_pairs));
+    for (int64_t i = 0; i < ns; ++i) {
+        const int64_t s = sh[i];
+        const LiftStatus found = peeler.shot(
+            graph, nd, no, pairs.data() + 2 * st[i], st[i + 1] - st[i], residuals.data() + s * nd, out.data() + s * no,
+            [&](int64_t k, int64_t a) {
+                if (rec == nullptr) return;
+                const int64_t row = rec_count[0];
+                if (row < 0 || row >= rec_rows) outside("decode_lift_pass: record is full");
+                rec[3 * row] = s;
+                rec[3 * row + 1] = k;
+                rec[3 * row + 2] = a;
+                rec_count[0] = row + 1;
+            });
+        if (found.status != kOk) return nb::make_tuple(found.status, found.x, found.y);
     }
     return nb::make_tuple(kOk, 0, 0);
 }
+
+// `_match_and_lift` for a few shots in one call, from the caller's rows to the predictions.  `decode` is
+// `_edges_call`'s function, called once per shot and pass.  None, with nothing done, for rows that Python
+// must look at (see DetectorRows) and where the lift fails, whose error Python then raises.
+class LiftRows {
+  public:
+    LiftRows(nb::object decode, BoolIn1 matchable, int64_t detectors, int64_t observables, I64In1 adj_start,
+             I64In1 adj_other, I64In1 adj_edge, I64In1 edge_u, I64In1 edge_v, I64In1 coef_u, I64In1 coef_v, I64In1 inv_u,
+             I64In1 inv_v, I64In2 obs, int64_t d)
+        : decode_(std::move(decode)), matchable_(matchable.data(), matchable.data() + matchable.shape(0)),
+          detectors_(detectors), observables_(observables),
+          graph_{adj_start, adj_other, adj_edge, edge_u, edge_v, coef_u, coef_v, inv_u, inv_v, obs, d} {
+        if (detectors < static_cast<int64_t>(matchable_.size()) || observables < 1 || d < 2 ||
+            !graph_.fits(detectors, observables))
+            outside("LiftRows: arrays of the wrong shape");
+    }
+
+    nb::object decode(nb::handle detections, int64_t passes) {
+        auto& np = sdim_native::numpy_out_detail::numpy();
+        const sdim_native::DetectorRows rows(detections.ptr(), detectors_, sdim_native::kFewRows);
+        if (!rows.ok) return nb::none();
+        const auto no = static_cast<size_t>(observables_);
+        void* data = nullptr;
+        nb::object out = nb::steal(np.empty(np.i64, 2, static_cast<size_t>(rows.shots), no, data));
+        if (!out.is_valid()) throw nb::python_error();
+        auto* predicted = static_cast<int64_t*>(data);
+        std::fill_n(predicted, static_cast<size_t>(rows.shots) * no, int64_t{0});
+        std::unique_ptr<Work> work = pool_.take();
+        if (!work) work = std::make_unique<Work>(detectors_);
+        Seen seen;
+        for (int64_t s = 0; s < rows.shots; ++s, predicted += no) {
+            work->used.clear();
+            rows.read(s, [&](const auto* row, bool boolean) {
+                sdim_native::nonzero_residues(row, boolean, detectors_, graph_.d, [&](int64_t t, int64_t v) {
+                    work->residual[static_cast<size_t>(t)] = v;
+                    work->used.push_back(t);
+                });
+            });
+            // An exception leaves residuals behind, so it drops the work arrays with them.
+            const bool done = lift(*work, rows.shots > 1 ? &seen : nullptr, passes, predicted);
+            for (const int64_t t : work->used) work->residual[static_cast<size_t>(t)] = 0;
+            if (!done) {
+                pool_.give_back(std::move(work));
+                return nb::none();
+            }
+        }
+        pool_.give_back(std::move(work));
+        return out;
+    }
+
+    // For Python's garbage collector: `decode` may be part of a cycle.
+    static int traverse(PyObject* self, visitproc visit, void* arg) {
+        Py_VISIT(Py_TYPE(self));
+        if (nb::inst_ready(self)) {
+            nb::handle decode = nb::inst_ptr<LiftRows>(self)->decode_;
+            Py_VISIT(decode.ptr());
+        }
+        return 0;
+    }
+    static int clear(PyObject* self) {
+        if (nb::inst_ready(self)) nb::inst_ptr<LiftRows>(self)->decode_.reset();
+        return 0;
+    }
+
+  private:
+    struct Work {
+        explicit Work(int64_t nd) : residual(static_cast<size_t>(nd), 0), peeler(nd, 16) {}
+        std::vector<int64_t> residual;    // zeros between shots
+        std::vector<int64_t> used;        // the detectors whose residual may be non-zero
+        std::vector<int64_t> events;
+        Peeler peeler;
+    };
+
+    // The matchings of a call by their events, None where PyMatching refuses them.
+    struct EventsHash {
+        size_t operator()(const std::vector<int64_t>& events) const {
+            uint64_t h = 14695981039346656037ull;
+            for (const int64_t t : events) h = (h ^ static_cast<uint64_t>(t)) * 1099511628211ull;
+            return static_cast<size_t>(h ^ (h >> 32));
+        }
+    };
+    using Seen = std::unordered_map<std::vector<int64_t>, nb::object, EventsHash>;
+
+    bool lift(Work& work, Seen* seen, int64_t passes, int64_t* predicted) const {
+        auto& np = sdim_native::numpy_out_detail::numpy();
+        const auto nodes = static_cast<int64_t>(matchable_.size());
+        for (int64_t pass = 0; pass < passes; ++pass) {
+            work.events.clear();
+            for (const int64_t t : work.used)
+                if (t < nodes && matchable_[static_cast<size_t>(t)] != 0 && work.residual[static_cast<size_t>(t)] != 0)
+                    work.events.push_back(t);
+            if (work.events.empty()) return true;
+            if (pass > 0) {
+                std::sort(work.events.begin(), work.events.end());
+                work.events.erase(std::unique(work.events.begin(), work.events.end()), work.events.end());
+            }
+            void* data = nullptr;
+            // PyMatching is deterministic, so equal events are matched once.
+            nb::object* known = seen == nullptr ? nullptr : &(*seen)[work.events];
+            nb::object found;
+            if (known != nullptr && known->is_valid()) {
+                found = *known;
+            } else {
+                nb::object events = nb::steal(np.empty(np.i64, 1, work.events.size(), 0, data));
+                if (!events.is_valid()) throw nb::python_error();
+                std::copy(work.events.begin(), work.events.end(), static_cast<int64_t*>(data));
+                found = nb::steal(PyObject_CallOneArg(decode_.ptr(), events.ptr()));
+                if (!found.is_valid()) {
+                    // Odd parity in a component without a boundary.
+                    if (!PyErr_ExceptionMatches(PyExc_ValueError)) throw nb::python_error();
+                    PyErr_Clear();
+                    found = nb::none();
+                }
+                if (known != nullptr) *known = found;
+            }
+            if (found.is_none()) return true;    // the shot stops here
+            I64In2 pairs;
+            if (!nb::try_cast(found, pairs, false) || pairs.shape(1) != 2) return false;
+            work.peeler.room(pairs.shape(0));
+            const LiftStatus status =
+                work.peeler.shot(graph_, detectors_, observables_, pairs.data(), static_cast<int64_t>(pairs.shape(0)),
+                                 work.residual.data(), predicted, [](int64_t, int64_t) {});
+            work.used.insert(work.used.end(), work.peeler.touched.begin(),
+                             work.peeler.touched.begin() + static_cast<std::ptrdiff_t>(work.peeler.n_touched));
+            if (status.status != kOk) return false;
+        }
+        return true;
+    }
+
+    nb::object decode_;
+    std::vector<uint8_t> matchable_;
+    int64_t detectors_, observables_;
+    LiftGraph graph_;
+    sdim_native::WorkPool<Work> pool_;
+};
 
 }  // namespace
 
 namespace sdim_native {
 
 void bind_decode_lift(nb::module_& m) {
+    static PyType_Slot slots[] = {{Py_tp_traverse, reinterpret_cast<void*>(&LiftRows::traverse)},
+                                  {Py_tp_clear, reinterpret_cast<void*>(&LiftRows::clear)},
+                                  {0, nullptr}};
+    nb::class_<LiftRows>(m, "LiftRows", nb::type_slots(slots))
+        .def(nb::init<nb::object, BoolIn1, int64_t, int64_t, I64In1, I64In1, I64In1, I64In1, I64In1, I64In1, I64In1,
+                      I64In1, I64In1, I64In2, int64_t>(),
+             "decode"_a, "matchable"_a.noconvert(), "num_detectors"_a, "num_observables"_a, "adj_start"_a.noconvert(),
+             "adj_other"_a.noconvert(), "adj_edge"_a.noconvert(), "edge_u"_a.noconvert(), "edge_v"_a.noconvert(),
+             "coef_u"_a.noconvert(), "coef_v"_a.noconvert(), "inv_u"_a.noconvert(), "inv_v"_a.noconvert(),
+             "obs"_a.noconvert(), "d"_a)
+        .def("__call__", &LiftRows::decode, "detections"_a.none(), "passes"_a,
+             "The predictions of a few shots from their dense detector values, or None when Python must decode them.");
     m.def("decode_distinct_events", &distinct_events, "residuals"_a.noconvert(), "active"_a.noconvert(),
           "matchable"_a.noconvert(),
           "shepherd's _distinct_events, with the same results: (kept, ptr, events, rep).");

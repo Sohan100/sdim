@@ -325,6 +325,49 @@ def test_kickback_of_a_program_state():
     assert str(measure_kickback(state, 1)[1]) in ("+XX_", "+XXZ")
 
 
+@pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
+def test_the_forms_and_their_products_against_formulas_written_here(q, monkeypatch):
+    """Every product, inverse and part, with and without the extension, at lengths around a word of 64."""
+    def parts(s):
+        return [(int(a.x[0]), int(b.x[0]), int(a.z[0]), int(b.z[0]), int(a.weyl_phase) // unit,
+                 int(b.weyl_phase) // unit) for a, b in zip(s.xs, s.zs)]
+
+    def image(p, x, z):
+        a, b, c, d, r, s = p
+        phase = r * x + s * z
+        if q == 2 and x and z:
+            phase += (1 + a * c + b * d + 2 * b * c - ((a + b) % 2) * ((c + d) % 2)) % 4 // 2
+        return (a * x + b * z) % q, (c * x + d * z) % q, phase % q
+
+    def product(first, second):
+        a, b, c, d, r, s = second
+        xa, xc, xr = image(first, a, c)
+        zb, zd, zr = image(first, b, d)
+        return xa, zb, xc, zd, (xr + r) % q, (zr + s) % q
+
+    unit = 2 if q == 2 else 1
+    for n in (0, 1, 63, 64, 65, 130):
+        a, b = CliffordString.random(n, q, rng=n), CliffordString.random(n, q, rng=n + 1)
+        expected = [product(*pair) for pair in zip(parts(a), parts(b))]
+        identity = [(1, 0, 0, 1, 0, 0)] * n
+        for native in (True, False):
+            if not native:
+                monkeypatch.setattr("sdim._backend._native", lambda: None)
+            assert parts(a * b) == expected and parts(a * a.inverse()) == identity == parts(a.inverse() * a)
+            assert parts(a ** 3) == parts(a * a * a) and parts(a ** -2) == parts(a.inverse() * a.inverse())
+            monkeypatch.undo()
+        assert eval(repr(a)) == a == CliffordString(str(a), q)
+        assert parts(a + b) == parts(a) + parts(b) and parts(a[1:]) == parts(a)[1:] and parts(a * 2) == parts(a) * 2
+        assert CliffordString(n, q) * a == a == a * CliffordString(n, q) == a.copy()
+        if n:
+            c = a.copy()
+            c[-1] = b[0]
+            assert parts(c) == parts(a)[:-1] + parts(b)[:1] and c[n - 1] == b[0]
+
+        with pytest.raises(ValueError):
+            CliffordString("(X -> X0; Z -> X0)", q)
+
+
 # --------------------------------------------------------------------------------------------
 # Integers outside 64 bits
 
@@ -360,3 +403,31 @@ def test_pauli_strings_refuse_what_is_no_integer(wrong):
         p.times_phase(wrong)
     with pytest.raises(ValueError, match="must hold integers"):
         p ** wrong
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_powers_of_every_operation_are_repeated_products(q):
+    string = CliffordString.random(100, q, rng=1) if q == 5 else CliffordString.all_cliffords_string(q)
+    want = CliffordString(len(string), q)
+    for exponent in range(80):
+        assert string ** exponent == want
+        want = want * string
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_a_string_made_from_another_has_its_own_operations(q):
+    names = ["H", "X", "P", "Z"]
+    string = CliffordString(names, q)
+    for made in (CliffordString(string), string ** 1, string * 1, string[:], string.copy()):
+        view = string[:]
+        made[0] = "X"
+        made[1:] = made[:-1]
+        assert string == view == CliffordString(names, q)
+        assert made == CliffordString(["X", "X", "X", "P"], q)
+
+
+def test_an_operation_that_is_read_can_be_changed():
+    string = CliffordString("H,H", 5)
+    one = string[0]
+    one.append(one, [0])
+    assert string[0] == string[1] != one

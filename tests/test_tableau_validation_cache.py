@@ -15,6 +15,7 @@ import pytest
 
 from sdim import Program, _backend
 from sdim.circuit import Circuit, operations_of
+from sdim.tableau import tableau_runner
 
 
 @pytest.fixture(autouse=True, params=["arrays", "runner"])
@@ -165,9 +166,11 @@ def test_a_made_list_is_checked_every_call():
     assert _run(circuit, "simulate")[0] == "ok"
 
 
-def test_the_kept_check_is_used(path):
+def test_the_kept_check_is_used(path, monkeypatch):
     if not _watching():
         pytest.skip("no dict watcher here (Python 3.11 or no extension)")
+    if path == "arrays":     # the flat operations are made with this flag set, also without the JIT
+        monkeypatch.setattr(tableau_runner, "JIT_ENABLED", True)
     circuit = _circuit()
     _run(circuit, "simulate")
     if path == "arrays":

@@ -1,5 +1,5 @@
 """
-The DEM sampler on the chain walk of `sdim.dem_chain`, which SDIM_DEM_CHAIN=1 turns on.
+The DEM sampler on the chain walk of `sdim.dem_chain`, which `sdim.dem._CHAIN_STREAM` turns on.
 
 `sdim.dem` hands over here when `sdim.dem._CHAIN_STREAM` is true: `DetectorErrorModel.sample` calls
 `sample_model`, and a `CompiledDemSampler` becomes a `ChainDemSampler`. The rows have the law of the

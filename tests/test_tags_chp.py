@@ -2,7 +2,7 @@
 import pytest
 
 import sdim.gatedata as gatedata
-from sdim import Circuit, read_circuit, write_circuit
+from sdim import Circuit, _backend, circuit_io, read_circuit, write_circuit
 
 TAGS = ('a b', 'say "hi"', 'x]y', 'tag="q" # \\ é', '[', '')
 
@@ -25,6 +25,7 @@ def _calls(q):
         "CCZ": (([0, 1, 2],), {}), "TPP": (("X0*Z1",), {}), "TPP_INV": (("X0*Z1",), {}), "SPP": (("X0*Z1",), {}),
         "SPP_INV": (("X0*Z1",), {}), "FEEDBACK": ((2,), {"rec": -1, "pauli": "X"}),
         "OUTPUT_QUBITS": ((), {"name": 'tag="n"', "qudits": [0, 2]}), "DECISION": ((), {"index": 0, "rec": "rec[-1]"}),
+        "PAULI_EXPECTATION": ((), {"index": 0, "pauli": "X0*Z1", "expr": "rec[-1]"}),
         "I_ERROR": ((), {"qudits": [0, 1], "args": [0.1, 0.2]}), "II_ERROR": ((), {"qudits": [0, 1], "args": []}),
         "SWEEP": ((0,), {"index": 1, "pauli": "X"}),
     })
@@ -87,9 +88,51 @@ def test_nothing_changes_with_tags_off(q, tmp_path, monkeypatch):
             read_circuit(str(path))
 
 
+@pytest.mark.parametrize("native", (True, False))
+def test_no_tag_is_read_from_a_comment(native, tmp_path, monkeypatch):
+    if not native:
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+    path = tmp_path / "c.chp"
+    for line, params in (('n 1 # see tag="a"', {}), ('n 1 # c tag="a" x=1', {}), ('n 1 tag="b" # see tag="a"', {"tag": "b"}),
+                         ('n 1 #tag="a"', {}), ('n tag="a"', {"tag": "a", "qudits": ()}), ('#n 1 tag="a # b"', {"name": "#n", "tag": "a # b"})):
+        path.write_text(f"#\nd 2 qudits=3\nOUTPUT_QUBITS {line}\n", encoding="utf-8")
+        assert read_circuit(str(path)).operations[0].params == {"name": "n", "qudits": (1,), **params}, line
+
+
 @pytest.mark.parametrize("name, args", [("H", (0,)), ("TPP", ("X0*Z1",))])
 def test_a_line_break_in_a_tag_is_refused(name, args, tmp_path):
     circuit = Circuit(2, 3)
     circuit.add_gate(name, *args, tag="two\nlines")
     with pytest.raises(ValueError, match="line break"):
         write_circuit(circuit, "c.chp", directory=str(tmp_path))
+
+
+@pytest.mark.parametrize("q", [2, 3, 2147483629])
+def test_every_tag_is_written_from_the_arrays_and_their_loops(q, tmp_path, monkeypatch):
+    """Without a read of `operations`, so that the writer gets the arrays, and as the writer in Python does it."""
+    def made(times):
+        circuit = Circuit(3, q)
+        circuit.add_gate("M", 0)
+        for name, (args, kwargs) in _takes_a_tag(q).items():
+            for tag in TAGS:
+                circuit.add_gate(name, *args, tag=tag, **dict(kwargs))
+        return circuit * times
+
+    written = []
+    write_native = circuit_io._write_native
+    monkeypatch.setattr(circuit_io, "_write_native", lambda *args: written.append(write_native(*args)) or written[-1])
+    for times in (1, 60):
+        circuit = made(times)
+        path = write_circuit(circuit, "c.chp", directory=str(tmp_path))
+        if _backend._native() is not None:
+            assert type(circuit.__dict__["operations"]) is not list
+        assert (written[-1] is None) == (_backend._native() is None)
+        text = open(path, encoding="utf-8").read()
+        again = read_circuit(path)
+        listed = made(times)
+        want = [(op.name, op.tag) for op in listed.operations]
+        assert [(op.name, op.tag) for op in again.operations] == want
+        with monkeypatch.context() as patch:
+            patch.setattr(circuit_io, "_write_native", lambda *args: None)
+            assert open(write_circuit(listed, "l.chp", directory=str(tmp_path)), encoding="utf-8").read() == text
+        assert _facts(again) == _facts(listed)

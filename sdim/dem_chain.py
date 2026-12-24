@@ -1,5 +1,5 @@
 """
-The chain walk of the DEM sampler, which the experimental switch SDIM_DEM_CHAIN=1 turns on. The
+The chain walk of the DEM sampler, which `sdim.dem._CHAIN_STREAM` turns on. The
 switch is read when sdim.dem loads and is off by default. A later release may remove it. With it `DetectorErrorModel.sample`, `DetectorErrorModel.compile_sampler`
 (with or without `fast`) and `Program.sample_detectors(method="dem")` all draw their rows here
 instead of from the default walk of `sdim.dem` or the fast walk of `sdim.dem_fast`. The rows have

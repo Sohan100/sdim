@@ -16,6 +16,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -160,20 +161,23 @@ SDIM_RR_INLINE void transpose_rows(const T* from, int64_t from_stride, int64_t n
 }
 
 struct Record {
-    int64_t constant;
+    uint32_t constant;
     uint32_t terms;         // the end of its terms
     int32_t detector;       // or -1 for a random record
+    int32_t slot;           // where its values are, or -1 for a random record that nothing reads
 };
 
 struct Term {
-    uint32_t record, factor;        // what is added is factor * record
+    uint32_t slot, factor;          // what is added is factor * record
 };
 
 struct Plan {
     int64_t q = 2, detectors = 0, fills = 0, fill_width = 1;
+    // The first slots are the columns of the output, in the order of their records. The others are for records that have no
+    // column and that a later one reads.
+    int64_t columns = 0, slots = 0;
     std::vector<Record> records;
-    std::vector<Term> terms;
-    int64_t size() const { return static_cast<int64_t>(records.size()); }
+    std::vector<Term> terms;        // with the slots of the records they read
 };
 
 struct Job {
@@ -238,12 +242,12 @@ SDIM_RR_INLINE void store_word(uint8_t* to, uint64_t w, int64_t bytes) {
     }
 }
 
-// q = 2, for the shots of W words.
-template <int W>
+// q = 2, for the shots of W words. All says that each record has a column, so that its slot is its number.
+template <int W, bool All>
 SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_t count, Scratch& s) {
-    const int64_t n = p.size(), group = (job.first + done) / 64;
+    const int64_t n = p.columns, group = (job.first + done) / 64;
     s.fills.resize(static_cast<size_t>((p.fills + kLanes) * W));
-    s.records.resize(static_cast<size_t>(n * W));
+    s.records.resize(static_cast<size_t>(p.slots * W));
     s.detectors.resize(static_cast<size_t>(2 * kBlocks * 64 * W));
     draw_fills(p, job, group, W, s.fills.data());
     uint64_t* rec = s.records.data();
@@ -274,16 +278,30 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
             }
             uint64_t* to = det + i % 64 * W + i / 64;
             for (int64_t b = 0; b + 1 < blocks; ++b) std::memcpy(to + b * 64 * W, from + 8 * b, 8);
-            to[(blocks - 1) * 64 * W] = load_word(from + 8 * (blocks - 1), bytes - 8 * (blocks - 1));
+            const int64_t last = bytes - 8 * (blocks - 1);
+            if (i + 8 < count) {        // the rows after it have the rest of a whole word
+                uint64_t w;
+                std::memcpy(&w, from + 8 * (blocks - 1), 8);
+                to[(blocks - 1) * 64 * W] = w & ~uint64_t{0} >> (64 - 8 * last);
+            } else {
+                to[(blocks - 1) * 64 * W] = load_word(from + 8 * (blocks - 1), last);
+            }
         }
         for (int64_t b = 0; count > 4 && b < blocks; ++b) transpose_all<W>(det + b * 64 * W);
     };
     const Term* term = p.terms.data();
     const uint64_t* fill = s.fills.data();
+    const Record* next = p.records.data();
     for (int64_t j = 0; j < n;) {
         const int64_t begin = j, end = std::min(j + 64, n);
-        for (; j < end; ++j) {
-            const Record& r = p.records[static_cast<size_t>(j)];
+        while (j < end) {
+            const Record& r = *next++;
+            if (!All && r.slot < 0) {
+                fill += W;
+                continue;
+            }
+            const int64_t slot = All ? j : r.slot;
+            j += All || slot < n;
             uint64_t v[W];
             if (r.detector < 0) {
                 std::memcpy(v, fill, sizeof v);
@@ -291,14 +309,14 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
             } else {
                 if (rows && r.detector % (64 * kBlocks) == 0) load(r.detector);
                 std::memcpy(v, det + r.detector % (64 * kBlocks) * W, sizeof v);
-                const uint64_t flip = uint64_t{0} - static_cast<uint64_t>(r.constant);
+                const uint64_t flip = uint64_t{0} - uint64_t{r.constant};
                 for (int w = 0; w < W; ++w) v[w] ^= flip;
                 for (const Term* last = p.terms.data() + r.terms; term != last; ++term) {
-                    const uint64_t* other = rec + int64_t{term->record} * W;
+                    const uint64_t* other = rec + int64_t{term->slot} * W;
                     for (int w = 0; w < W; ++w) v[w] ^= other[w];
                 }
             }
-            std::memcpy(rec + j * W, v, sizeof v);
+            std::memcpy(rec + slot * W, v, sizeof v);
         }
         if (count <= 4) {
             const int64_t at = begin / 8, bytes = std::min<int64_t>(8, out_stride - at);
@@ -320,7 +338,11 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
             const uint64_t* from = made + i % 64 * W + i / 64;
             uint8_t* to = out + i * out_stride + at;
             for (int64_t k = 0; k < b; ++k) std::memcpy(to + 8 * k, from + k * 64 * W, 8);
-            store_word(to + 8 * b, from[b * 64 * W], bytes - 8 * b);
+            if (at == 0 && i + 8 < count) {     // what is too much belongs to the next rows, which are written later
+                std::memcpy(to + 8 * b, from + b * 64 * W, 8);
+            } else {
+                store_word(to + 8 * b, from[b * 64 * W], bytes - 8 * b);
+            }
         }
     }
     if (!plain) write_columns(out, out_stride, count, 0, n, job.item, job.out + done * n * job.item, job.how, job.isa);
@@ -330,12 +352,12 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
 template <class T>
 SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int64_t count, int64_t groups, Scratch& s) {
     constexpr int64_t kSlack = 8 / sizeof(T);
-    const int64_t n = p.size(), S = 64 * groups, width = p.fill_width;
+    const int64_t n = p.columns, S = 64 * groups, width = p.fill_width;
     const auto q = static_cast<T>(p.q);
     const auto wide = static_cast<uint64_t>(p.q);
     const auto words = [](int64_t values) { return static_cast<size_t>((values + kSlack - 1) / kSlack); };
     s.fills.resize(static_cast<size_t>((p.fills * width + kLanes) * groups));
-    s.records.resize(words(n * S));
+    s.records.resize(words(p.slots * S));
     s.detectors.resize(words(std::max<int64_t>(p.detectors, 1) * S));
     draw_fills(p, job, (job.first + done) / 64, groups, s.fills.data());
     auto* rec = reinterpret_cast<T*>(s.records.data());
@@ -346,9 +368,12 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
     }
     uint64_t* fill = s.fills.data();
     const Term* term = p.terms.data();
-    for (int64_t j = 0; j < n; ++j) {
-        const Record& r = p.records[static_cast<size_t>(j)];
-        T* v = rec + j * S;
+    for (const Record& r : p.records) {
+        if (r.slot < 0) {
+            fill += width * groups;
+            continue;
+        }
+        T* v = rec + int64_t{r.slot} * S;
         if (r.detector < 0) {
             for (int64_t g = 0; g < groups; ++g) {
                 for (int64_t i = 0; i < 64; i += width) {
@@ -373,7 +398,7 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
             std::fill_n(v, S, c);
         }
         for (const Term* last = p.terms.data() + r.terms; term != last; ++term) {
-            const T* other = rec + int64_t{term->record} * S;
+            const T* other = rec + int64_t{term->slot} * S;
             if (term->factor == 1) {
                 for (int64_t i = 0; i < S; ++i) {
                     const T sum = static_cast<T>(v[i] + other[i]);
@@ -389,6 +414,19 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
                 for (int64_t i = 0; i < S; ++i) v[i] = static_cast<T>((v[i] + f * other[i]) % wide);
             }
         }
+    }
+    if (job.how == Write::stream) {
+        // A transposition into the output would read each of its lines from memory first.
+        s.rows.resize(words(n * 64));
+        auto* rows = reinterpret_cast<T*>(s.rows.data());
+        const auto size = static_cast<int64_t>(sizeof(T));
+        for (int64_t at = 0; at < count; at += 64) {
+            const int64_t now = std::min<int64_t>(count - at, 64);
+            transpose_rows(rec + at, S, n, now, rows, n);
+            write_residues(reinterpret_cast<const uint8_t*>(rows), static_cast<int>(size), n * size, now, 0, n, job.item, job.out + (done + at) * n * job.item,
+                           job.how, job.isa);
+        }
+        return;
     }
     if (job.item == static_cast<int>(sizeof(T))) {
         transpose_rows(rec, S, n, count, reinterpret_cast<T*>(job.out) + done * n, n);
@@ -416,10 +454,11 @@ SDIM_RR_INLINE void all_rows(const Plan& p, const Job& job, Scratch& s) {
         const int64_t left = job.count - done;
         const int64_t now = std::min<int64_t>(left, p.q == 2 ? 512 : 256);
         if (p.q == 2) {
+            const bool all = p.columns == static_cast<int64_t>(p.records.size());
             if (now <= 64) {
-                bit_rows<1>(p, job, done, now, s);
+                all ? bit_rows<1, true>(p, job, done, now, s) : bit_rows<1, false>(p, job, done, now, s);
             } else {
-                bit_rows<8>(p, job, done, now, s);
+                all ? bit_rows<8, true>(p, job, done, now, s) : bit_rows<8, false>(p, job, done, now, s);
             }
         } else {
             switch (value_bytes(p.q)) {
@@ -446,8 +485,11 @@ using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cp
 
 class RecordRows {
 public:
-    // The relations are columns (ends, rows, factors) as record_relations gives them, with the constant of each.
-    RecordRows(int64_t q, int64_t records, int64_t fill_width, I64 ends, I64 rows, I64 factors, I64 constants) {
+    // The relations are columns (ends, rows, factors) as record_relations gives them, with the constant of each. `slots` has
+    // the slot of each record, -1 for a random one that has none and -2 for a fixed one that is left out with its relation.
+    // The slots below `columns` are those of the output, in order. None is for a column of each record.
+    RecordRows(int64_t q, int64_t records, int64_t fill_width, I64 ends, I64 rows, I64 factors, I64 constants, nb::object slots,
+               int64_t columns) {
         const auto inside = [](int64_t v, int64_t end) { return v >= 0 && v < end; };
         const size_t n = constants.shape(0), terms = rows.shape(0);
         bool good = q >= 2 && q < int64_t{1} << 31 && inside(records, int64_t{1} << 31) && ends.shape(0) == n + 1 &&
@@ -457,24 +499,56 @@ public:
         plan_.q = q;
         plan_.fill_width = fill_width;
         plan_.detectors = static_cast<int64_t>(n);
+        I64 given;
+        const int64_t* slot_of = nullptr;
+        if (!slots.is_none()) {
+            good = good && nb::try_cast(slots, given) && static_cast<int64_t>(given.shape(0)) == records;
+            if (good) slot_of = given.data();
+        }
+        plan_.columns = slot_of ? columns : records;
+        const auto slot = [&](int64_t r) { return slot_of ? slot_of[r] : r; };
+        // Each slot once, and those of the columns in the order of the records.
+        int64_t column = 0;
+        std::vector<uint8_t> taken;
+        if (good && slot_of) {
+            for (int64_t r = 0; r < records; ++r) plan_.slots += slot(r) >= 0;
+            taken.assign(static_cast<size_t>(plan_.slots), 0);
+            for (int64_t r = 0; good && r < records; ++r) {
+                const int64_t at = slot(r);
+                good = at >= -2 && at < plan_.slots && (at < 0 || !taken[static_cast<size_t>(at)]);
+                if (!good || at < 0) continue;
+                taken[static_cast<size_t>(at)] = 1;
+                if (at < columns) good = at == column++;
+            }
+            good = good && column == columns;
+        } else {
+            plan_.slots = records;
+        }
         int64_t next = 0;
         const auto random_to = [&](int64_t end) {
-            for (; next < end; ++next, ++plan_.fills) plan_.records.push_back({0, static_cast<uint32_t>(plan_.terms.size()), -1});
+            for (; next < end; ++next) {
+                if (slot(next) == -2) continue;
+                ++plan_.fills;
+                plan_.records.push_back({0, static_cast<uint32_t>(plan_.terms.size()), -1, static_cast<int32_t>(slot(next))});
+            }
         };
         for (size_t i = 0; good && i < n; ++i) {
             const int64_t from = ends.data()[i], to = ends.data()[i + 1];
             good = from < to && to <= static_cast<int64_t>(terms) && inside(constants.data()[i], q);
             if (!good) break;
             const int64_t lead = rows.data()[to - 1];
-            good = lead >= next && lead < records && factors.data()[to - 1] == 1;
-            for (int64_t t = from; good && t < to; ++t) good = inside(rows.data()[t], t + 1 < to ? lead : records) && inside(factors.data()[t], q);
+            good = lead >= next && lead < records && factors.data()[to - 1] == 1 && slot(lead) >= 0;
+            for (int64_t t = from; good && t < to; ++t) {
+                good = inside(rows.data()[t], t + 1 < to ? lead : records) && inside(factors.data()[t], q) && slot(rows.data()[t]) >= 0;
+            }
             if (!good) break;
             random_to(lead);
             for (int64_t t = from; t + 1 < to; ++t) {
                 const int64_t f = factors.data()[t];
-                if (f) plan_.terms.push_back({static_cast<uint32_t>(rows.data()[t]), static_cast<uint32_t>(q - f)});
+                if (f) plan_.terms.push_back({static_cast<uint32_t>(slot(rows.data()[t])), static_cast<uint32_t>(q - f)});
             }
-            plan_.records.push_back({constants.data()[i], static_cast<uint32_t>(plan_.terms.size()), static_cast<int32_t>(i)});
+            plan_.records.push_back({static_cast<uint32_t>(constants.data()[i]), static_cast<uint32_t>(plan_.terms.size()),
+                                     static_cast<int32_t>(i), static_cast<int32_t>(slot(lead))});
             ++next;
         }
         if (!good) throw nb::value_error("RecordRows: the relations are not valid");
@@ -487,7 +561,7 @@ public:
     void sample(uint64_t start, uint64_t gamma, int64_t first, int64_t count, nb::handle det, nb::handle out, bool packed,
                 const std::string& isa_text, bool stream) const {
         Isa isa;
-        const int64_t n = plan_.size(), q = plan_.q;
+        const int64_t n = plan_.columns, q = plan_.q;
         if (!isa_from_name(isa_text, isa) || !isa_supported(isa) || first < 0 || first % 64 || count < 0 || (packed && q != 2)) {
             throw nb::value_error("RecordRows: the arguments of a draw are not valid");
         }
@@ -544,11 +618,126 @@ private:
     Plan plan_;
 };
 
+template <class T>
+nb::object as_array(std::vector<T>&& values) {
+    auto kept = std::make_unique<std::vector<T>>(std::move(values));
+    T* data = kept->data();
+    const size_t size = kept->size();
+    nb::capsule owner(kept.release(), [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
+    return nb::cast(nb::ndarray<nb::numpy, T, nb::ndim<1>>(data, {size}, owner));
+}
+
+// For rows with the M and M_X records alone, from the gates as rows (code, a, b) and the relations: the masks of the terms and
+// of the relations that stay, the slot of each record for RecordRows, and the number of columns. A record reads earlier ones
+// only, so one way back through the relations finds the RESET records that something reads.
+nb::tuple measured_relations(I64 gates, I64 ends, I64 rows) {
+    std::vector<uint8_t> resets;
+    for (size_t g = 0; g + 2 < gates.shape(0); g += 3) {
+        const int64_t code = gates.data()[g];
+        if (code >= 14 && code <= 16) resets.push_back(code == 16);
+    }
+    const size_t n = resets.size(), terms = rows.shape(0);
+    const auto invalid = [] { return nb::value_error("measured_relations: the relations are not valid"); };
+    if (ends.shape(0) == 0 || ends.data()[0] != 0 || ends.data()[ends.shape(0) - 1] != static_cast<int64_t>(terms)) throw invalid();
+    for (size_t t = 0; t < terms; ++t) {
+        if (rows.data()[t] < 0 || rows.data()[t] >= static_cast<int64_t>(n)) throw invalid();
+    }
+    const size_t relations = ends.shape(0) - 1;
+    for (size_t i = 0; i < relations; ++i) {
+        if (ends.data()[i] >= ends.data()[i + 1]) throw invalid();
+    }
+    std::vector<uint8_t> fixed(n, 0), read(n, 0);
+    auto kept_terms = std::make_unique<bool[]>(terms), stays = std::make_unique<bool[]>(relations);
+    for (size_t i = relations; i-- > 0;) {
+        const int64_t from = ends.data()[i], last = ends.data()[i + 1] - 1;
+        const auto lead = static_cast<size_t>(rows.data()[last]);
+        fixed[lead] = 1;
+        stays[i] = read[lead] || !resets[lead];
+        std::fill(kept_terms.get() + from, kept_terms.get() + last + 1, stays[i]);
+        for (int64_t t = from; stays[i] && t < last; ++t) read[static_cast<size_t>(rows.data()[t])] = 1;
+    }
+    std::vector<int64_t> slots(n);
+    int64_t columns = 0;
+    for (size_t r = 0; r < n; ++r) {
+        if (!resets[r]) slots[r] = columns++;
+    }
+    int64_t slot = columns;
+    for (size_t r = 0; r < n; ++r) {
+        if (resets[r]) slots[r] = read[r] ? slot++ : fixed[r] ? -2 : -1;
+    }
+    const auto mask = [](std::unique_ptr<bool[]> values, size_t size) {
+        bool* data = values.release();
+        nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<bool*>(p); });
+        return nb::cast(nb::ndarray<nb::numpy, bool, nb::ndim<1>>(data, {size}, owner));
+    };
+    return nb::make_tuple(mask(std::move(kept_terms), terms), mask(std::move(stays), relations), as_array(std::move(slots)), columns);
+}
+
+// Adds a row of numbers below q to each of the rows, mod q. `back` has q minus the number, mod 2**(8 sizeof(T)), so nothing
+// has to be wider than T.
+template <class T>
+SDIM_RR_INLINE void add_row(T* rows, int64_t count, int64_t width, const T* back, T q) {
+    for (int64_t s = 0; s < count; ++s, rows += width) {
+        for (int64_t c = 0; c < width; ++c) {
+            const T x = rows[c], b = back[c];
+            rows[c] = static_cast<T>(x - b + (x < b ? q : T{0}));
+        }
+    }
+}
+template <class T>
+void add_row_plain(T* rows, int64_t count, int64_t width, const T* back, T q) { add_row(rows, count, width, back, q); }
+#ifdef SDIM_RR_X86
+template <class T>
+SDIM_RR_TARGET("avx2") void add_row_avx2(T* rows, int64_t count, int64_t width, const T* back, T q) { add_row(rows, count, width, back, q); }
+#endif
+
+template <class T>
+void add_reference_as(void* rows, int64_t count, int64_t width, const int64_t* reference, int64_t q, Isa isa) {
+    std::vector<T> back(static_cast<size_t>(width));
+    for (int64_t c = 0; c < width; ++c) {
+        if (reference[c] < 0 || reference[c] >= q) throw nb::value_error("add_reference: a value is not below q");
+        back[static_cast<size_t>(c)] = reference[c] ? static_cast<T>(q - reference[c]) : T{0};
+    }
+#ifdef SDIM_RR_X86
+    if (isa != Isa::scalar) return add_row_avx2(static_cast<T*>(rows), count, width, back.data(), static_cast<T>(q));
+#endif
+    (void)isa;
+    add_row_plain(static_cast<T*>(rows), count, width, back.data(), static_cast<T>(q));
+}
+
+// Adds the outcomes of the reference shot to rows of shifts, both below q, in an array of any integer type that holds q - 1.
+void add_reference(nb::handle array, nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> reference, int64_t q,
+                   const std::string& isa_text) {
+    Isa isa;
+    if (!isa_from_name(isa_text, isa) || !isa_supported(isa) || q < 1 || q > int64_t{1} << 32) throw nb::value_error("add_reference: an argument is not valid");
+    Py_buffer view;
+    if (PyObject_GetBuffer(array.ptr(), &view, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS) != 0) throw nb::python_error();
+    struct Release {
+        Py_buffer* view;
+        ~Release() { PyBuffer_Release(view); }
+    } release{&view};
+    const auto item = static_cast<int>(view.itemsize);
+    if (view.ndim != 2 || view.shape[1] != static_cast<Py_ssize_t>(reference.shape(0)) || (item != 1 && item != 2 && item != 4 && item != 8) ||
+        (item < 4 && q > int64_t{1} << 8 * item)) {
+        throw nb::value_error("add_reference: an array has the wrong shape or type");
+    }
+    const int64_t count = view.shape[0], width = view.shape[1];
+    const int64_t* from = reference.data();
+    nb::gil_scoped_release unlocked;
+    if (item == 1) add_reference_as<uint8_t>(view.buf, count, width, from, q, isa);
+    else if (item == 2) add_reference_as<uint16_t>(view.buf, count, width, from, q, isa);
+    else if (item == 4) add_reference_as<uint32_t>(view.buf, count, width, from, q, isa);
+    else add_reference_as<uint64_t>(view.buf, count, width, from, q, isa);
+}
+
 }  // namespace
 
 void bind_record_rows(nb::module_& m) {
+    m.def("measured_relations", &measured_relations, "gates"_a, "ends"_a, "rows"_a);
+    m.def("add_reference", &add_reference, "rows"_a, "reference"_a.noconvert(), "q"_a, "isa"_a);
     nb::class_<RecordRows>(m, "RecordRows")
-        .def(nb::init<int64_t, int64_t, int64_t, I64, I64, I64, I64>())
+        .def(nb::init<int64_t, int64_t, int64_t, I64, I64, I64, I64, nb::object, int64_t>(), "q"_a, "records"_a, "fill_width"_a,
+             "ends"_a, "rows"_a, "factors"_a, "constants"_a, "slots"_a = nb::none(), "columns"_a = 0)
         .def("sample", &RecordRows::sample, "start"_a, "gamma"_a, "first"_a, "count"_a, "det"_a.none(), "out"_a, "packed"_a,
              "isa"_a, "stream"_a)
         .def("fills", &RecordRows::fills)

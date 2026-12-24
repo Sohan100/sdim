@@ -1,13 +1,42 @@
 # A circuit as one C++ object
 
-This is a prototype behind private names. No public call uses it. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the engines, `noisy_shot.cpp` the shot with noise, and `sdim/_circuit_core.py` the calls for tests. [circuit-store.md](circuit-store.md) describes the store that the library uses.
+The names are private. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the engines, `noisy_shot.cpp` the shot with noise, `core_of_store.cpp` and `chp_core.cpp` make an object from a store and from a `.chp` file, and `sdim/_circuit_core.py` has the calls. [circuit-store.md](circuit-store.md) describes the store that the library uses.
+
+## Which public calls use it
+
+- `read_circuit` reads a `.chp` file into an object. `from_stim` still fills the arrays of the store. The store of a circuit from a file keeps the text and the object, and it has no arrays yet. The first use of the instructions reads the text with the reader of the store, so messages and results stay the same. Text that the object can't hold goes to that reader at once.
+- `sample_detectors` for few shots runs on the object when the samplers draw noise events (`EVENTS` in `sdim/_streams.py`) and the circuit has not been read further, or has loops and at least 512 rows. From 2^20 operations on, and for packed rows with more than 2^20 entries, these calls draw blocks of columns from the object, as calls of many shots do. Calls of at least 256 shots at q = 2, or 64 above, do that when the circuit has more than 2^26 operations. In other cases `FrameForward` reads the arrays, as it is as fast there. The store keeps an object made from its arrays until the circuit changes.
+- `simulate(1)` and `sample_measurements(1, method="tableau")` run `tableau_shot` in `sdim/_circuit_core.py` for a circuit with noise, with loops, or fresh from a file. The draws, the rows, the results, the tableau and both generators are those of the shot without the object. Circuits without noise or loops keep the shot that reads the arrays, and so does a `Program` with its own gates or its own start. At q = 2 and d = 21 a later call went from 199 to 3.0 ms, at q = 3 from 914 to 63 ms, and at d = 3 from 0.61 to 0.03 ms.
+- `sample_measurements` with `EVENTS` runs on the object at prime q for circuits with more than 2^20 operations, for any number of shots. Shorter ones go to `sdim/_measurement_records.py`, whose tables are faster for many shots. The rule only counts operations, since the two ways draw other rows for a seed (`is_long` in `sdim/_frame_forward.py`). `object_plan` in `sdim/_circuit_core.py` makes the plan, which stays with the object. `reference_records` gives the outcomes of the reference shot as an array, with the draws of the tableau, and the results and the tableau wait until somebody reads them. The records come out in blocks of 4,096 columns, so a run holds no more than that and the events of its shots. Detectors come out in the same way. The rows and both generators are those of `FrameForward` on the arrays. A circuit made in Python with a table in its noise keeps that way, since the table can change.
+- The reference shot of a `sample_detectors` call on the object is `PendingShot` in `sdim/_core_reference.py`. It runs when somebody asks for the results or the tableau.
+
+From a `.chp` file in a new process, at q = 2 on one core of a shared machine, in ms without the import of sdim. The circuit is a surface code memory with d rounds and noise after each step, and the samplers draw noise events. Medians of 7.
+
+| d | step | store | object |
+|---|---|---|---|
+| 3 | `read_circuit` | 4.0 | 4.4 |
+| 3 | first `sample_detectors(1)` | 6.7 | 5.4 |
+| 21 | `read_circuit` | 320 | 12 |
+| 21 | first `sample_detectors(1)` | 164 | 6.9 |
+| 21 | peak memory of the process in MB | 164 | 48 |
+
+Raw records at q = 2 with `EVENTS`, from a circuit with a loop for its rounds, one thread. Time of the first `sample_measurements` call and peak memory of the process.
+
+| d | rounds | shots | without the object | with it |
+|---|---|---|---|---|
+| 71 | 71 | 1 | 5.4 s, 4.0 GB | 0.10 s, 0.08 GB |
+| 71 | 71 | 1,000 | | 0.58 s, 0.25 GB |
+| 11 | 100,000 | 1 | over 10 GB | 0.88 s, 0.53 GB |
+| 11 | 100,000 | 1,024 | over 10 GB | 15.2 s, output 3.1 GB |
+
+`sample_detectors` for d = 11 and 100,000 rounds took 3.1 s and 5.1 GB for one shot from the arrays, and takes 0.65 s and 0.19 GB from the object. 1,024 shots take 12 s and 1.9 GB, of which 1.5 GB are the output. A run keeps the records that a later lookback can reach and drops the others, and it holds the runs of a round once for all rounds.
 
 ## The object
 
 - A row is 8 bytes. 40 bits are the end of its words and 24 bits its kind. The words of all rows are one array of int32.
 - A kind has the gate id, the channel and probability of N1 and N2, the scalar of MUL and its inverse, and a tag. Equal kinds are stored once, so rows have no parameter of their own.
 - A gate on one qudit has one word for each operation, and a gate on two qudits has two. MR is one row, which counts as an M and a RESET for each qudit in turn.
-- A detector or observable has its lookbacks as words, with coefficients only where one of them isn't 1.
+- A detector or observable has its lookbacks as words, with coefficients only where one of them isn't 1. An observable from Stim's text has its number there in its kind, plus 1. Joined circuits can have several lines with one number, which are one observable. The frames refuse such a circuit, and `sdim/_observable_sums.py` adds the lines up before they run.
 - Gates that only `sdim.magic` runs have their numbers in the words, so an engine in C++ can read them. T, CS, CH and their inverses are gates on one or two qudits. A CCZ has three words for each operation. A TPP or SPP has its sign and then a qudit and the powers of X and Z of each factor. FEEDBACK has pairs of a record and a qudit, DECISION its index and record, and OUTPUT_QUBITS its qudits.
 - A loop is a row with the number of rounds and of the rows in its body, which follow it. Loops nest.
 - The object counts operations, records, detectors and observables for all rounds. A lookback is checked when it is added, in the first round, which has the fewest records before it.
@@ -43,7 +72,7 @@ The shot keeps its outcomes and errors, 24 bytes for an error, and shares the ob
 
 ## Running first, analysing later
 
-The first shots run through the gates. A call of at least 256 shots at q = 2, or 64 above, makes the table of the frame sampler from the circuit with its loops written out. That takes the memory of `FrameForward`, so a circuit with more than 2^26 operations runs through the gates in every call, with its loops as blocks. Both ways use the same draws, so the rows agree. A large call is spread over threads by the rule of `ForwardShots.fill`.
+The first shots run through the gates. A call of at least 256 shots at q = 2, or 64 above, makes the table of the frame sampler from the circuit with its loops written out. That takes the memory of `FrameForward`, so a circuit with more than 2^26 operations runs through the gates in every call, with its loops as blocks. Both ways use the same draws, so the rows agree. A large call is spread over threads by the rule of `ForwardShots.fill`. A text that nobody has read into arrays and that has more than 2^20 operations stays on the object at any number of shots, since reading it takes longer than the shots.
 
 The object keeps its table, and copies share it until one of them changes. Any change of the circuit drops it. Calls with few shots keep their plan without a table, and the object counts their shots. The call in which the sum since the last change passes the limit makes the table. `table_bytes()` says how much memory plan and table take. A second call of 1,024 shots then takes as long as one with a kept `ForwardPlan`:
 

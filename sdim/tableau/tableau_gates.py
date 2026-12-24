@@ -1,7 +1,6 @@
 import random
 import math
 import copy
-from dataclasses import dataclass
 from typing import Tuple, Optional, List
 from .tableau_composite import WeylTableau
 from .tableau_prime import ExtendedTableau

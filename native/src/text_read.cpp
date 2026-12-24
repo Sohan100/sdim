@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "grown.hpp"
 #include "numpy_out.hpp"
 #include "text_write.hpp"
 
@@ -137,7 +138,7 @@ struct Reader {
     std::vector<nb::object> targets_made, values_made;
     // The floats of the last few distinct probability texts: a model repeats a handful over its lines.
     struct Parsed {
-        std::string_view text;
+        std::string text;
         nb::object made;
         double value;
     };
@@ -148,9 +149,13 @@ struct Reader {
     // the UTF-8 bytes source_first[i] .. source_first[i + 1] - 1 of source_text, and not into the list.
     // A model that a store does not hold sets no_store, and is read again into the list.
     bool arrays = false, no_store = false;
-    std::vector<double> probabilities;
-    std::vector<int64_t> first{0}, offset{0}, entry_target, entry_value, source_first{0};
-    std::vector<uint8_t> source_text;
+    Grown<double> probabilities;
+    Grown<int64_t> first, offset, entry_target, entry_value, source_first;
+    Grown<uint8_t> source_text;
+
+    Reader() {
+        for (Grown<int64_t>* starts : {&first, &offset, &source_first}) starts->push_back(0);
+    }
 
     // Targets ascend in the text sdim writes, so an earlier entry is looked for only once one does not.
     int64_t last_target = -1;
@@ -227,11 +232,11 @@ struct Reader {
         if (!probability_of(text, p) || !(p >= 0.0 && p <= 1.0)) return nullptr;
         nb::object made = arrays ? nb::object() : steal_checked(PyFloat_FromDouble(p));
         if (parsed.size() < 16) {
-            parsed.push_back({text, made, p});
+            parsed.push_back({std::string(text), made, p});
             return &parsed.back();
         }
         Parsed& slot = parsed[next_parsed];
-        slot = {text, made, p};
+        slot = {std::string(text), made, p};
         next_parsed = (next_parsed + 1) % parsed.size();
         return &slot;
     }
@@ -250,8 +255,81 @@ struct Reader {
         if (generators == first.back()) return true;     // read_from_file drops it
         first.push_back(generators);
         probabilities.push_back(p);
-        source_text.insert(source_text.end(), source.begin(), source.end());
+        source_text.append(reinterpret_cast<const uint8_t*>(source.data()), source.size());
         source_first.push_back(static_cast<int64_t>(source_text.size()));
+        return true;
+    }
+
+    // A line "ERROR(p) D1=1 D2=1 | L0=1 # source" as sdim writes it, read into the arrays in one pass.
+    // False, with nothing changed, for a line that takes any other form: `line` then reads it.
+    bool written_mechanism(std::string_view raw) {
+        const char *at = raw.data() + 6, *const end = raw.data() + raw.size();
+        const auto* closed = static_cast<const char*>(std::memchr(at, ')', static_cast<std::size_t>(end - at)));
+        if (closed == nullptr) return false;
+        const Parsed* found = probability_value({at, static_cast<std::size_t>(closed - at)});
+        if (found == nullptr) return false;
+        const double p = found->value;
+        at = closed + 1;
+        // An entry takes at least five characters, " D0=1", and a generator one entry.
+        const std::size_t most = static_cast<std::size_t>(end - at) / 5 + 1;
+        int64_t* const targets = entry_target.extend(most);
+        int64_t* const values = entry_value.extend(most);
+        int64_t* const ends = offset.extend(most);
+        const auto held = static_cast<int64_t>(entry_target.size());
+        std::size_t entries_read = 0, generators = 0, from = 0;
+        std::string_view source;
+        int64_t last = -1;
+        while (at != end) {
+            if (*at++ != ' ' || at == end) return false;
+            const char letter = *at++;
+            if (letter == 'D' || letter == 'L') {
+                int64_t number[2];
+                for (int k = 0; k < 2; ++k) {
+                    const char* const start = at;
+                    int64_t value = 0;
+                    for (; at != end && *at >= '0' && *at <= '9'; ++at) {
+                        if (at - start == 18) return false;
+                        value = value * 10 + (*at - '0');
+                    }
+                    if (at == start) return false;
+                    number[k] = value;
+                    if (k == 0 && (at == end || *at++ != '=')) return false;
+                }
+                if (number[0] >= (letter == 'D' ? num_detectors : num_observables)) return false;
+                const int64_t t = letter == 'D' ? number[0] : num_detectors + number[0];
+                if (t <= last || t >= kStoreTargets || number[1] == 0 || number[1] >= dimension) return false;
+                last = t;
+                targets[entries_read] = t;
+                values[entries_read++] = number[1];
+            } else if (letter == '|') {
+                if (entries_read == from) return false;
+                ends[generators++] = held + static_cast<int64_t>(entries_read);
+                from = entries_read;
+                last = -1;
+            } else if (letter == '#') {
+                if (at == end || *at++ != ' ' || at == end) return false;
+                source = {at, static_cast<std::size_t>(end - at)};
+                for (const char c : {source.front(), source.back()})
+                    if (static_cast<unsigned char>(c) <= 0x20 || static_cast<unsigned char>(c) >= 0x7F) return false;
+                at = end;
+            } else {
+                return false;
+            }
+        }
+        if (entries_read == from) return false;
+        ends[generators++] = held + static_cast<int64_t>(entries_read);
+        // Room first, so that nothing is half done when memory runs out.
+        probabilities.extend(1);
+        first.extend(1);
+        source_first.extend(1);
+        source_text.append(reinterpret_cast<const uint8_t*>(source.data()), source.size());
+        entry_target.grew(entries_read);
+        entry_value.grew(entries_read);
+        offset.grew(generators);
+        probabilities.push_back(p);
+        first.push_back(static_cast<int64_t>(offset.size()) - 1);
+        source_first.push_back(static_cast<int64_t>(source_text.size()));
+        any_mechanism = true;
         return true;
     }
 
@@ -309,6 +387,7 @@ struct Reader {
     }
 
     bool line(int64_t number, std::string_view raw) {
+        if (arrays && has_dimension && raw.substr(0, 6) == "ERROR(" && written_mechanism(raw)) return true;
         const std::string_view stripped = strip(raw);
         if (stripped.empty() || stripped.front() == '#') return true;
         // Unicode spaces are spaces to str.strip and str.split, so only comments hold other characters.
@@ -386,9 +465,9 @@ struct Reader {
     }
 };
 
-// Reads the lines of `all`; false where the Python loop has to, or where reader.no_store is set.
-bool read_lines(Reader& reader, std::string_view all) {
-    int64_t number = 0;
+// Reads the lines of `all`, the first of which is line `number` + 1. False where the Python loop has to
+// read the text, or where reader.no_store is set.
+bool read_lines(Reader& reader, std::string_view all, int64_t& number) {
     for (std::size_t start = 0; start < all.size();) {
         std::size_t end = all.find('\n', start);
         if (end == std::string_view::npos) end = all.size();
@@ -396,13 +475,25 @@ bool read_lines(Reader& reader, std::string_view all) {
         if (reader.arrays && reader.no_store) return false;
         start = end + 1;
     }
+    return true;
+}
+
+bool finished(const Reader& reader) {
     return reader.has_dimension && reader.max_detector < reader.num_detectors &&
            reader.max_observable < reader.num_observables;
 }
 
-template <typename T>
-nb::object column(const std::vector<T>& values) {
-    return numpy_copy<T>(values.data(), values.size());
+nb::object result_of(Reader& reader, const nb::object& mechanisms) {
+    return nb::make_tuple(reader.dimension, reader.num_detectors, reader.num_observables, reader.approximate,
+                          reader.labels, mechanisms);
+}
+
+nb::object columns_of(Reader& reader) {
+    // One after the other, so that each block is cut to its size before the next one is.
+    nb::object made[7] = {reader.probabilities.numpy(), reader.first.numpy(),        reader.offset.numpy(),
+                          reader.entry_target.numpy(),  reader.entry_value.numpy(), reader.source_first.numpy(),
+                          reader.source_text.numpy()};
+    return nb::make_tuple(made[0], made[1], made[2], made[3], made[4], made[5], made[6]);
 }
 
 // With `arrays`, the mechanisms are a tuple of the arrays of a ModelStore where one holds them.
@@ -415,10 +506,6 @@ nb::object read_dem(nb::handle text, nb::handle cls, nb::handle on_dimension, nb
     }
     const std::string_view all(data, static_cast<std::size_t>(size));
     if (!PyType_Check(cls.ptr()) || other_line_break(all)) return nb::none();
-    auto result = [&](Reader& reader, nb::object mechanisms) {
-        return nb::make_tuple(reader.dimension, reader.num_detectors, reader.num_observables, reader.approximate,
-                              reader.labels, mechanisms);
-    };
     for (const bool stored : {true, false}) {
         if (stored && !arrays) continue;
         Reader reader;
@@ -426,16 +513,64 @@ nb::object read_dem(nb::handle text, nb::handle cls, nb::handle on_dimension, nb
         reader.on_dimension = on_dimension;
         reader.on_table = on_table;
         reader.arrays = stored;
-        if (!read_lines(reader, all)) {
+        int64_t number = 0;
+        if (!read_lines(reader, all, number) || !finished(reader)) {
             if (stored && reader.no_store) continue;
             return nb::none();
         }
-        if (!stored) return result(reader, reader.mechanisms);
-        return result(reader, nb::make_tuple(column(reader.probabilities), column(reader.first), column(reader.offset),
-                                             column(reader.entry_target), column(reader.entry_value),
-                                             column(reader.source_first), column(reader.source_text)));
+        return result_of(reader, stored ? columns_of(reader) : nb::object(reader.mechanisms));
     }
     return nb::none();
+}
+
+// Whether every byte is ASCII, and none but "\n" ends a line for str.splitlines.
+bool ascii_lines(const char* data, std::size_t size) {
+    unsigned bad = 0;
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto c = static_cast<unsigned char>(data[i]);
+        bad |= static_cast<unsigned>(c >= 0x80) | static_cast<unsigned>(c == '\r') |
+               static_cast<unsigned>(c == 0x0B) | static_cast<unsigned>(c == 0x0C) |
+               static_cast<unsigned>(static_cast<unsigned char>(c - 0x1C) < 3);
+    }
+    return bad == 0;
+}
+
+// `read_dem` with `arrays` of an open binary file, which is read block by block with its readinto, so
+// that the text is never in memory as a whole. Returns (the first line, what read_dem returns), or None
+// for all that is not ASCII, that a ModelStore does not hold or that `read_dem` returns None for.
+nb::object read_dem_file(nb::handle file, nb::handle on_dimension) {
+    const nb::object readinto = file.attr("readinto");
+    Reader reader;
+    reader.on_dimension = on_dimension;
+    reader.arrays = true;
+    std::vector<char> buffer(std::size_t{1} << 20);
+    std::size_t held = 0;
+    int64_t number = 0;
+    nb::object first_line;
+    for (bool more = true; more;) {
+        if (PyErr_CheckSignals()) throw nb::python_error();
+        if (held == buffer.size()) buffer.resize(2 * buffer.size());      // a line longer than the buffer
+        const nb::object view = steal_checked(PyMemoryView_FromMemory(
+            buffer.data() + held, static_cast<Py_ssize_t>(buffer.size() - held), PyBUF_WRITE));
+        const nb::object got = readinto(view);
+        // Python code must not write to the buffer through the view later.
+        view.attr("release")();
+        const auto n = nb::cast<int64_t>(got);
+        if (n < 0 || static_cast<std::size_t>(n) > buffer.size() - held) return nb::none();
+        if (!ascii_lines(buffer.data() + held, static_cast<std::size_t>(n))) return nb::none();
+        more = n > 0;
+        held += static_cast<std::size_t>(n);
+        std::size_t whole = held;                                          // the bytes up to the last line break
+        while (more && whole > 0 && buffer[whole - 1] != '\n') --whole;
+        if (whole == 0) continue;
+        const std::string_view text(buffer.data(), whole);
+        if (!first_line.is_valid()) first_line = new_str(text.substr(0, text.find('\n')));
+        if (!read_lines(reader, text, number)) return nb::none();
+        held -= whole;
+        std::memmove(buffer.data(), buffer.data() + whole, held);
+    }
+    if (!finished(reader)) return nb::none();
+    return nb::make_tuple(first_line, result_of(reader, columns_of(reader)));
 }
 
 }  // namespace
@@ -443,6 +578,7 @@ nb::object read_dem(nb::handle text, nb::handle cls, nb::handle on_dimension, nb
 void bind_text_read(nb::module_& m) { 
     m.def("read_dem", &read_dem, nb::arg("text"), nb::arg("cls"), nb::arg("on_dimension"), nb::arg("on_table"),
           nb::arg("arrays") = false);
+    m.def("read_dem_file", &read_dem_file, nb::arg("file"), nb::arg("on_dimension"));
  }
 
 }  // namespace sdim_native

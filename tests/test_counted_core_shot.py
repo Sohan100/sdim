@@ -150,7 +150,7 @@ def test_detectors_of_a_memory():
                 assert np.array_equal(a, b)
 
 
-# From row 0 of sample_measurements(n) with SDIM_RECORD_FILLS=1, by the sampler in batches.
+# From row 0 of sample_measurements(n) with sdim._streams.EVENTS, by the sampler in batches.
 DIGESTS = {2: "df91768dab246eef", 3: "868b5c3b3b6556a0", 131: "dfd72d0e0ccdd6a9", 2147483629: "a8499cb88cd5da23"}
 
 
