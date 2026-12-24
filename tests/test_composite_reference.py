@@ -8,11 +8,11 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, program
+from sdim import Circuit, Program, _backend, _frame_forward, program
 from sdim._circuit_core import composite_reference
 from sdim._prime_powers import least_outcomes, outcome_by_parts
 from sdim.tableau._draws import chosen_outcomes
-from sdim.tableau.tableau_composite import WeylTableau
+from sdim.tableau.tableau_composite import PendingWeyl, WeylTableau
 
 
 @pytest.fixture(autouse=True)
@@ -227,9 +227,11 @@ def partly_random(q, rng):
     return c
 
 
+@pytest.mark.parametrize("events", ["0", "1"])
 @pytest.mark.parametrize("q", [4, 6, 8, 9, 12])
-def test_the_records_have_the_exact_law(q):
+def test_the_records_have_the_exact_law(q, events, monkeypatch):
     """Also the pairs of shots of one call, which share the reference. Every outcome has to be an allowed one."""
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
     rng, tails, pairs, shots, part, k = random.Random(q), [], [], 20000, 0, 0
     while k < 24:
         c = partly_random(q, rng) if k % 2 else random_circuit(q, rng.randint(1, 3 if q < 8 else 2), 8, rng)
@@ -251,3 +253,150 @@ def test_the_records_have_the_exact_law(q):
     tails, pairs = ([t for t in some if t is not None] for some in (tails, pairs))
     assert part >= 12 and len(tails) >= 12 and len(pairs) >= 3
     assert min(tails + pairs) > 1e-5 and sum(t < .05 for t in tails + pairs) <= 7
+
+
+def two_samples(one, two):
+    """The chance of a chi square this large for two samples of one law, None where there is one cell."""
+    cells, rest = [], [0, 0]
+    for k in one.keys() | two.keys():
+        pair = one.get(k, 0), two.get(k, 0)
+        if sum(pair) >= 16:
+            cells.append(pair)
+        else:
+            rest = [rest[0] + pair[0], rest[1] + pair[1]]
+    cells += [tuple(rest)] if sum(rest) >= 16 else []
+    a, b, d = sum(one.values()), sum(two.values()), len(cells) - 1
+    if d < 1:
+        return None
+    chi = sum((math.sqrt(b / a) * x - math.sqrt(a / b) * y) ** 2 / (x + y) for x, y in cells)
+    z = ((chi / d) ** (1 / 3) - (1 - 2 / (9 * d))) / math.sqrt(2 / (9 * d))
+    return .5 * math.erfc(z / math.sqrt(2))
+
+
+@pytest.mark.parametrize("events", ["0", "1"])
+@pytest.mark.parametrize("q", [4, 6, 9, 12])
+def test_the_records_have_the_law_of_the_default_sampler(q, events, monkeypatch):
+    rng, tails = random.Random(100 + q), []
+    for k in range(24):
+        c = partly_random(q, rng) if k % 2 else random_circuit(q, 3, 25, rng)
+        count = []
+        for fixed, switch, seed in ((False, "0", 1), (True, events, 2)):
+            monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+            monkeypatch.setenv("SDIM_FRAME_EVENTS", switch)
+            np.random.seed(1000 * k + seed)
+            random.seed(1000 * k + seed)
+            rows = Program(c).sample_measurements(20000, method="frame")
+            # Of a long row the last three records, which come after every gate.
+            count.append(Counter(map(tuple, rows[:, -3:].tolist())))
+        tails.append(two_samples(*count))
+    tails = [t for t in tails if t is not None]
+    assert len(tails) >= 15 and min(tails) > 1e-5 and sum(t < .05 for t in tails) <= 6
+
+
+@pytest.mark.parametrize("q", [4, 6, 9, 12, 36, 1000006, 2147483646])
+@pytest.mark.parametrize("native", [True, False])
+def test_the_event_sampler_has_the_reference_of_the_tableau(q, native, monkeypatch):
+    if native and not _backend.native_available():
+        pytest.skip("needs the extension")
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    if not native:
+        monkeypatch.setattr("sdim._circuit_core.composite_reference", lambda circuit: None)
+    rng = random.Random(q)
+    for k in range(8):
+        c = random_circuit(q, 1 + k % 5, 30, rng, detectors=True)
+        want = Program(c)
+        want._run_fixed_reference()
+        p = Program(c)
+        for _ in range(2):
+            random.seed(k)
+            p.sample_detectors(7)
+            state = random.getstate()
+            random.seed(k)
+            random.getrandbits(64)
+            assert random.getstate() == state       # one draw, as without the fixed reference
+            assert type(p._pending_reference) is _frame_forward.FixedFrame
+            assert outcomes(p, c) == outcomes(want, c)
+            assert p.measurement_results == want.measurement_results
+            # The results leave the tableau for later.
+            assert (p._pending_reference is not None) == native
+            for name in ("x_block", "z_block", "phase_vector"):
+                assert np.array_equal(getattr(p.stabilizer_tableau, name), getattr(want.stabilizer_tableau, name))
+            assert p._pending_reference is None and random.getstate() == state
+
+
+def test_the_event_sampler_leaves_records_to_the_other_one(monkeypatch):
+    """It is slower for them. The rows and the reference are the same with its switch on and off."""
+    for k, q in enumerate((4, 6, 9, 12)):
+        c, seen = random_circuit(q, 4, 30, random.Random(k)), []
+        for events in "01":
+            monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+            np.random.seed(k)
+            p = Program(c)
+            seen.append((p.sample_measurements(40).tolist(), outcomes(p, c), np.random.get_state()[1].tolist()))
+        assert seen[0] == seen[1]
+
+
+@pytest.mark.parametrize("events", ["0", "1"])
+def test_results_do_not_make_the_tableau(events, monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs the extension")
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    c = random_circuit(6, 4, 40, random.Random(1))
+    p = Program(c)
+    p.sample_measurements(3)
+    results = p.measurement_results
+    assert p._pending_reference.tableau and not p._pending_reference.results
+    assert p.measurement_results is results
+    copied = pickle.loads(pickle.dumps(p))
+    assert copied.measurement_results == results and copied.stabilizer_tableau.x_block.any()
+    p.measurement_results = []
+    assert p.stabilizer_tableau.x_block.any() and p.measurement_results == [] and p._pending_reference is None
+
+
+def test_a_basis_state_for_the_event_sampler(monkeypatch):
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
+    tableau = WeylTableau(2, 6)
+    tableau.phase_vector[:] = [2, 5]
+    c = Circuit(2, 6)
+    c.add_gate("M", [0, 1])
+    with chosen_outcomes(least_outcomes(6)):
+        want = Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist()
+    p = Program(c, tableau)
+    assert p.sample_measurements(3).tolist() == want * 3 and any(want[0])
+    p.sample_detectors(3)
+    assert type(p._pending_reference) is _frame_forward.FixedFrame
+    tableau.phase_vector[:] = 0
+    assert outcomes(p, c) == want[0]
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+@pytest.mark.parametrize("events", ["0", "1"])
+def test_the_default_tableau_waits_until_it_is_read(events, fixed, monkeypatch):
+    """Rows, generators and tableaus are those of a program that got its default tableau as an object."""
+    monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+    monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+    for k, q in enumerate((4, 6, 9, 12)):
+        c = random_circuit(q, 4, 40, random.Random(k), detectors=True)
+        for call in (lambda p: np.concatenate(p.sample_detectors(5), axis=1), lambda p: p.sample_detectors(700)[0],
+                     lambda p: p.sample_measurements(5), lambda p: p.simulate(shots=3), lambda p: p.simulate()):
+            seen = []
+            for tableau in (None, WeylTableau(4, q)):
+                p = Program(c, tableau)
+                assert (type(p.__dict__["initial_tableau"]) is PendingWeyl) == (tableau is None)
+                for _ in range(2):
+                    np.random.seed(k)
+                    random.seed(k)
+                    out = call(p)
+                    out = out.tolist() if isinstance(out, np.ndarray) else repr(out)
+                    seen.append((out, random.getstate(), np.random.get_state()[1].tolist(), outcomes(p, c),
+                                 *(getattr(t, name).tolist() for t in (p.stabilizer_tableau, p.initial_tableau)
+                                   for name in ("z_block", "x_block", "phase_vector"))))
+            assert all(one == seen[0] for one in seen)
+    p = Program(Circuit(3, 6))
+    assert p._tableau_size() == (3, 6) and p._starts_in_basis_state() and type(p.__dict__["initial_tableau"]) is PendingWeyl
+    other = pickle.loads(pickle.dumps(p))
+    for one in (p, other, copy.deepcopy(p)):
+        assert type(one.initial_tableau) is type(one.stabilizer_tableau) is WeylTableau
+        assert np.array_equal(one.initial_tableau.z_block, np.eye(3))
+    assert p.initial_tableau is p.initial_tableau is not p.stabilizer_tableau
+    assert np.shares_memory(p.initial_tableau.z_block, p.stabilizer_tableau.z_block)      # as before
