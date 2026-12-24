@@ -336,11 +336,12 @@ def test_read_only_install_caches_precompiled_kernels_in_the_user_cache_director
 
 
 @pytest.mark.skipif(_SHEPHERD_DIR is None, reason="shepherd is not installed")
-def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_path):
-    """shepherd without pymatching (an optional extra): sdim.precompile compiles the other decoders and succeeds."""
+@pytest.mark.parametrize("error", ("ImportError('pymatching is not installed')", "ValueError('numpy.dtype size changed')"))
+def test_precompile_skips_a_decoder_whose_optional_dependency_does_not_load(error, tmp_path):
+    """A pymatching (an optional extra of shepherd) that fails to load: sdim.precompile compiles the other decoders."""
     blocker = tmp_path / "blocker"
     blocker.mkdir()
-    (blocker / "pymatching.py").write_text("raise ImportError('pymatching is not installed')\n")
+    (blocker / "pymatching.py").write_text(f"raise {error}\n")
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(blocker), os.path.dirname(_SDIM_DIR)]
                                         + [p for p in [env.get("PYTHONPATH")] if p])
