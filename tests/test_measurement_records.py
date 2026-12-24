@@ -577,9 +577,8 @@ def test_a_circuit_with_long_relations_keeps_the_other_sampler(q, tmp_path, monk
         def interrupted(*args):
             raise KeyboardInterrupt
         patch.setattr(records, "_relations", interrupted)
-        if q == 2:      # at the others, sdim._form_shots knows these circuits
-            with pytest.raises(KeyboardInterrupt):
-                program.sample_measurements(1)
+        with pytest.raises(KeyboardInterrupt):
+            program.sample_measurements(1)
     assert records._relations is search
     assert np.array_equal(rows("one", program), wanted["one"])
 

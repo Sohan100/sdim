@@ -76,18 +76,12 @@ Without noise there is a second way to relations. One run through the circuit ke
 
 We choose as follows:
 
-1. A circuit with noise takes the relations of the search above, unless it is dense at q > 2, for which there is a rule below. At q = 2 we count the entries that the fills clear. For each fill this is the number of other sums that it reaches, times the number of X and Z parts that reach the sum it uses up. The search stops above $2^{22}$ entries and 64 more for each gate that acts, and the circuit takes its forms. A surface code memory clears about 0.2 entries for each gate, and a random circuit with 1,500 qubits and 90,000 gates about 6,000. The work until the stop is lost. In circuits just above the limit the forms do not win it back, which we expect to cost up to about 7 ms with 500 qubits and 20 rounds. If the forms are over a limit, the search runs to its end. At odd q the forms are not faster, so the search has no such limit there.
+1. A circuit with noise takes the relations of the search above. At q = 2 we count the entries that the fills clear. For each fill this is the number of other sums that it reaches, times the number of X and Z parts that reach the sum it uses up. The search stops above $2^{22}$ entries and 64 more for each gate that acts, and the circuit takes its forms. A surface code memory clears about 0.2 entries for each gate, and a random circuit with 1,500 qubits and 90,000 gates about 6,000. The work until the stop is lost. In circuits just above the limit the forms do not win it back, which we expect to cost up to about 7 ms with 500 qubits and 20 rounds. If the forms are over a limit, the search starts again with the limit on terms only. At odd q the forms are not faster, so the search has no such limit there.
 2. A circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements at q = 2, or 1,024 at the other q, and at most 256 qudits starts with the search.
 3. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
 4. If the relations are over their limit as well, the circuit takes its forms up to $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. The default sampler has the rest.
 
-At q > 2 the search is slow for dense circuits with noise. On 900 qudits with ten layers of random gates and q = 3 it takes 124 ms, where a first shot of the default sampler takes 10. So such a circuit keeps the default sampler, by this rule:
-
-1. The circuit has noise, q > 2 and at least 128 qudits.
-2. We take the longest stretch of gates without a measurement, and take Z on 32 of the qudits back through it.
-3. The circuit is dense if these strings then act on 8 qudits or more on average. In a surface code memory the average is about 4.
-
-The later shots of a dense circuit would be faster with the relations. In the same example a second shot takes 0.5 ms with them and 8 ms without. A long ladder of CNOT gates counts as dense too.
+A random circuit with noise takes the relations at every size. With 900 qudits, ten layers of gates and q = 3, a first shot takes 7 to 9 ms with them or without. A later one takes 0.1 ms with them and 6 ms without. With 1,500 qudits and four rounds of measurements the first shot takes 35 ms with them and 19 ms without.
 
 The memory of a surface code keeps its relations, also where the search takes longer than a shot of the default sampler. At q = 3 and distance 21 the search takes 28 ms, and a first shot of the default sampler 13. That shot can't stand in for the first one here, because its row is another one. Every later shot is faster with the relations.
 

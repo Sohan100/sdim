@@ -12,7 +12,7 @@ import pytest
 from sdim import Circuit, Program, _backend, _form_shots, _streams
 from sdim import _measurement_records as records
 from sdim._form_shots import FormPlan, first_plan, form_plan
-from sdim._symbol_run import SymbolRun, circuit_arrays, stream_key
+from sdim._symbol_run import SymbolRun, stream_key
 from tests import _statevector
 from tests.test_fixed_records import random_circuit
 from tests.test_reset_columns import check, measured
@@ -458,25 +458,20 @@ def test_what_the_first_shot_leaves_to_a_plan():
     assert str(ours.value) == str(theirs.value)
 
 
-@pytest.mark.parametrize("q", (3, 5, 2147483629))
-def test_dense_circuits_with_noise_keep_the_default_sampler(q, monkeypatch):
+@pytest.mark.parametrize("q", (2, 3, 5, 257, 2147483629))
+def test_random_circuits_with_noise_take_relations(q):
+    """Also those whose sums of records reach most of the qudits."""
     rng = np.random.default_rng(q)
-    for noise in (0.0, 0.01):
-        for depth in (1, 10):
-            circuit = layers(q, 128, depth, rng, noise=noise)
-            dense = bool(noise) and depth == 10
-            assert _form_shots.is_dense([circuit], 128, q) == dense
-            assert (first_plan([circuit], 128, q) is None) == dense
-            if dense:
-                results = []
-                for one in (Program(circuit), Program(circuit)):
-                    np.random.seed(1)
-                    random.seed(1)
-                    results.append(one.sample_measurements(20) if not results else without_switch(one, 20))
-                assert np.array_equal(*results)
-    # The rule starts at 128 qudits and q = 3.
-    assert first_plan([layers(q, 127, 10, rng, noise=0.01)], 127, q) is not None
-    assert first_plan([layers(2, 128, 10, rng, noise=0.01)], 128, 2) is not None
+    for n, depth, rounds in ((128, 1, 1), (128, 10, 1), (300, 10, 2)):
+        circuit = layers(q, n, depth, rng, noise=0.01, rounds=rounds)
+        plan = first_plan([circuit], n, q)
+        assert plan is not None and len(plan.relations[1]) < 8 * n * rounds + 1000
+        if n == 128:
+            other = records.plan_of([circuit], n, q, use_native=False)
+            assert all(map(np.array_equal, plan.relations, other.relations))
+            assert np.array_equal(rows_of(plan, 70, 1), rows_of(other, 70, 1))
+        rows = Program(circuit).sample_measurements(20)
+        assert rows.shape == (20, n * rounds) and 0 <= rows.min() and rows.max() < q
 
 
 @pytest.mark.parametrize("q", (3, 5, 2147483629))
@@ -536,66 +531,6 @@ def test_a_copy_takes_forms_where_relations_are_refused(q, monkeypatch):
             started = Program(circuit, copy.deepcopy(moved.stabilizer_tableau))
             assert np.array_equal(rows(started, shots), rows(Program(whole), shots))
     assert refused
-
-
-@pytest.mark.skipif(_backend._native() is None, reason="sdim._native is not in use")
-@pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
-def test_both_kernels_count_the_same_spread(q, monkeypatch):
-    rng = np.random.default_rng(q)
-    seen = set()
-    for _ in range(30):
-        n = int(rng.integers(2, 60))
-        circuit = layers(q, n, int(rng.integers(0, 6)), rng, noise=0.1, rounds=int(rng.integers(1, 4)))
-        arrays = circuit_arrays(circuit, noise=False)
-        found = _form_shots.spread(n, q, arrays)
-        with monkeypatch.context() as patch:
-            patch.setattr(_backend, "_native", lambda: None)
-            assert _form_shots.spread(n, q, arrays) == found
-        seen.add(found)
-    assert len(seen) > 10
-
-
-def test_a_program_keeps_that_its_circuit_is_dense(monkeypatch):
-    asked = []
-    is_dense = _form_shots.is_dense
-    monkeypatch.setattr(_form_shots, "is_dense", lambda *args: asked.append(1) or is_dense(*args))
-    rng = np.random.default_rng(4)
-    circuit = layers(3, 128, 10, rng, noise=0.01)
-    program = Program(circuit)
-    for shots in (1, 1, 5, 300):
-        np.random.seed(shots)
-        random.seed(shots)
-        rows = program.sample_measurements(shots)
-        np.random.seed(shots)
-        random.seed(shots)
-        assert np.array_equal(rows, without_switch(Program(circuit), shots))
-    assert len(asked) == 1
-    # A circuit that has grown, or that is a list, is looked at again.
-    circuit.add_gate("M", 0)
-    program.sample_measurements(1)
-    program.sample_measurements(1)
-    assert len(asked) == 2
-    # A list can be edited in place.
-    operations = circuit.operations
-    program.sample_measurements(1)
-    program.sample_measurements(1)
-    assert len(asked) <= 3
-    before = len(asked)
-    del operations[-1]
-    program.sample_measurements(1)
-    program.sample_measurements(1)
-    assert len(asked) == before + 1
-    # Scalars that can change in place are read again.
-    scalar = np.array(2)
-    circuit = layers(3, 128, 10, rng, noise=0.01)
-    circuit.add_gate("MUL", 0, a=scalar)
-    circuit.add_gate("M", 0)
-    program = Program(circuit)
-    program.sample_measurements(1)
-    before = len(asked)
-    scalar[...] = 1
-    program.sample_measurements(1)
-    assert len(asked) > before
 
 
 def test_only_noise_turns_a_circuit_away_before_the_forms():

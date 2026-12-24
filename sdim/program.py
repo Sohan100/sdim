@@ -5771,8 +5771,7 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan", "_record_shot", "_record_dense", "_record_refused", "_added_up",
-                     "_event_sums"):
+                     "_forward_plan", "_record_plan", "_record_shot", "_record_refused", "_added_up", "_event_sums"):
             state.pop(name, None)
         return state
 
@@ -6994,12 +6993,6 @@ class Program:
             if records.is_refused(self, self.circuits, *self._tableau_size()):
                 return None     # its relations are long, and the forward run is slower on such a circuit too
         if (forward := _frame_forward(self)) is not None:
-            # The forward run spreads the noise over as many qudits, so it's slower than the default sampler for a dense circuit
-            # too, but for a long one, which it runs without writing the loops out.
-            n, q = self._tableau_size()
-            if (records is not None and q != 2 and n >= records.DENSE_QUDITS and not forward.is_long(self.circuits)
-                    and _sdim_module("_form_shots").dense_for(self, self.circuits, n, q)):
-                return None
             return forward.frame_sampler(self, shots, False, bit_packed, reset_columns)
         return None
 

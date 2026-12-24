@@ -520,8 +520,6 @@ def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = 
 
 # The gate ids of the noise channels (sdim._symbol_run).
 _N1, _N2 = 17, 18
-# Noise on fewer qudits than this is never dense (sdim._form_shots.dense_for).
-DENSE_QUDITS = 128
 
 
 def has_noise(circuit) -> bool:
@@ -541,13 +539,13 @@ def has_noise(circuit) -> bool:
         return bool(((gates == _N1) | (gates == _N2)).any())
 
 
-def _first_plan(circuits: list, n: int, q: int, program, reset_columns: bool) -> RecordPlan | None:
-    """`first_plan` of sdim._form_shots with tell=True, which is only loaded for circuits that forms can serve or that can be dense."""
-    if (q == 2 or n < DENSE_QUDITS) and any(map(has_noise, circuits)):
+def _first_plan(circuits: list, n: int, q: int, reset_columns: bool) -> RecordPlan | None:
+    """`first_plan` of sdim._form_shots with tell=True, which is only loaded for circuits that forms can serve."""
+    if any(map(has_noise, circuits)):
         return plan_of(circuits, n, q, reset_columns=reset_columns, tell=True)
     from ._form_shots import first_plan
 
-    return first_plan(circuits, n, q, program, reset_columns, tell=True)
+    return first_plan(circuits, n, q, reset_columns, tell=True)
 
 
 def is_refused(program, circuits: list, n: int, q: int) -> bool:
@@ -596,10 +594,10 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     if kept is not None and (kept[1].slots is None) is not reset_columns:
         kept = None
     if initial is not None:
-        from ._form_shots import dense_for, form_plan
+        from ._form_shots import form_plan
 
         # The same choice as first_plan's, so that a copy of a program, which has its start as a tableau, gives its rows.
-        if frame.is_long(circuits) or dense_for(program, circuits, n, q):
+        if frame.is_long(circuits):
             return None
         plan = plan_of(circuits, n, q, initial, reset_columns=reset_columns, tell=True)
         stopped = plan is STOPPED
@@ -624,7 +622,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         if frame.is_long(circuits):
             return None
         if not store.odd and dict not in map(type, store.params):
-            plan = _first_plan(circuits, n, q, program, reset_columns)
+            plan = _first_plan(circuits, n, q, reset_columns)
             if plan is None or plan is STOPPED:
                 _refuse(program, circuits, n, q, plan is STOPPED)
                 return None
@@ -636,7 +634,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     if frame.is_long(circuits):
         return None
     copy_of = frame._snapshot(circuits)
-    plan = _first_plan(circuits, n, q, program, reset_columns)
+    plan = _first_plan(circuits, n, q, reset_columns)
     if plan is None or plan is STOPPED:
         program.__dict__["_record_plan"] = None
         _refuse(program, circuits, n, q, plan is STOPPED, copy_of)
