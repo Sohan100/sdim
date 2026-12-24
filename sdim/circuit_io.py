@@ -589,8 +589,8 @@ def _num_qudits(gates: list, declared_qudits: int) -> int:
                + [qudit + 1 for name, _, params, _ in gates
                   if name in _PAULI_PRODUCT_NAMES and params and isinstance(params.get("pauli"), str)
                   for qudit in _pauli_qudits(params["pauli"])]
-               + [qudit + 1 for name, _, params, _ in gates if name in IDENTITY_ERRORS
-                  for qudit in params["qudits"]])
+               + [qudit + 1 for name, _, params, _ in gates
+                  if name in IDENTITY_ERRORS and gatedata._IDENTITY_ERRORS for qudit in params["qudits"]])
 
 
 class _GateAdder:

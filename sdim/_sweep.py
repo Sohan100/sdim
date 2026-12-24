@@ -32,8 +32,18 @@ def num_sweep_values(circuit) -> int:
     return max((op.params["index"] for op in circuit.operations if op.gate_id == SWEEP_ID), default=-1) + 1
 
 
+def check_qudits(op, n: int) -> None:
+    """Refuses a gate on a qudit outside a circuit of n qudits, as Program does. A negative index counts from the end."""
+    for qudit in (op.qudit_index, op.target_index):
+        if qudit is not None and not -n <= qudit < n:
+            raise IndexError(f"{op.name} acts on qudit {qudit}, but the program has {n} qudits.")
+
+
 def without_sweep(circuit) -> Circuit:
-    """The circuit without its SWEEP gates."""
+    """The circuit without its SWEEP gates, which are checked, since nothing sees them after this."""
+    for op in circuit.operations:
+        if op.gate_id == SWEEP_ID:
+            check_qudits(op, circuit.num_qudits)
     out = Circuit(circuit.num_qudits, circuit.dimension)
     out.operations = [op for op in circuit.operations if op.gate_id != SWEEP_ID]
     return out
@@ -65,6 +75,7 @@ def record_map(circuit, resets: bool = False) -> tuple:
 
     Raises:
         ValueError: For a gate that is not Clifford.
+        IndexError: For a gate on a qudit outside the circuit.
     """
     d, n = int(circuit.dimension), circuit.num_qudits
     # What X and Z on each qudit, applied here, add to the later records.
@@ -78,6 +89,7 @@ def record_map(circuit, resets: bool = False) -> tuple:
     out = {}
     for op in reversed(operations):
         g = op.gate_id
+        check_qudits(op, n)
         if g <= 4 or 17 <= g <= 21 or g in (34, 35, 36, 37, 38):
             continue            # Paulis, noise and annotations
         a = op.qudit_index % n
