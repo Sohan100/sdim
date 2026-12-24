@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._arrays import same_array
 from .circuit import Circuit, _own_operations
 
 
@@ -226,7 +227,7 @@ def same_axes(a, b) -> bool:
 
     if len(a.axis_sign) != len(b.axis_sign):
         return False
-    return (np.array_equal(a.axis_instruction, b.axis_instruction) and np.array_equal(a.axis_sign, b.axis_sign)
+    return (same_array(a.axis_instruction, b.axis_instruction) and same_array(a.axis_sign, b.axis_sign)
             and _chain_lists(a)[:3] == _chain_lists(b)[:3])
 
 

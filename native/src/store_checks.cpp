@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "signals.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -502,7 +503,7 @@ bool store_params_same(nb::list blocks, Py_ssize_t count, nb::list snapshot) {
                 if (now == was) continue;
                 if (Py_TYPE(now) != Py_TYPE(was)) return false;
                 const int equal = PyObject_RichCompareBool(now, was, Py_EQ);
-                if (equal < 0) PyErr_Clear();
+                if (equal < 0 && !sdim_native::drop_expected_error()) throw nb::python_error();
                 if (equal != 1) return false;
             }
         }

@@ -11,6 +11,7 @@ from numbers import Real
 
 import numpy as np
 
+from ._arrays import same_array
 from .circuit import Circuit
 from .dem import DetectorErrorModel, PauliTable
 
@@ -46,7 +47,7 @@ def _mechanisms(a, b, atol: float) -> bool:
     if a.table is None or b.table is None:
         return a.table is b.table
     return (a.table.num_coords == b.table.num_coords
-            and np.array_equal(a.table.coefficients, b.table.coefficients)
+            and same_array(a.table.coefficients, b.table.coefficients)
             and bool(np.all(np.abs(a.table.probabilities - b.table.probabilities) <= atol)))
 
 

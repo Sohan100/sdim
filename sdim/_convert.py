@@ -12,6 +12,7 @@ import contextlib
 import os
 import sys
 
+from ._signals import raised_by_signal_handler
 from . import _extension
 from ._shots import _NATIVE_FORMATS, _SHOT_BYTES, ShotReader, ShotWriter, _default_chunk, _output
 
@@ -194,6 +195,8 @@ def convert(args, source, counts: tuple, q: int) -> bool:
                     first.check_whole()
                     if split:
                         second.check_whole()
-    except Exception:       # whatever it was, the other route meets it again and says it
+    except Exception as caught:       # whatever it was, the other route meets it again and says it
+        if raised_by_signal_handler(caught):
+            raise
         return False
     return True

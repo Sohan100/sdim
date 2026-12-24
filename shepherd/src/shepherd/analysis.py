@@ -80,6 +80,7 @@ from typing import Iterable, Sequence
 import numpy as np
 
 from shepherd.stats import read_stats_file, wilson_interval
+from sdim._signals import raised_by_signal_handler
 
 GROUP_KEYS = ("family", "noise", "q", "decoder", "experiment", "basis")
 CURVE_KEY = "n"
@@ -278,6 +279,8 @@ def thresholds(rows: Iterable[dict], *, group_keys: Sequence[str] = GROUP_KEYS,
         try:
             fit = fit_threshold(grows, bootstrap=bootstrap)
         except Exception as e:                  # a fit must never stop plots or tables
+            if raised_by_signal_handler(e):
+                raise
             fit = {"p_th": None, "p_lo": None, "p_hi": None, "status": f"fit failed: {e}"}
         out.append({**dict(zip(group_keys, gkey)), **fit})
     return out

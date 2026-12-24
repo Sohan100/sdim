@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from shepherd.decoder import CompiledDecoder
+from sdim._signals import raised_by_signal_handler
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -153,6 +154,8 @@ def load(cache_dir: str | Path, decoder: Any, key: str) -> Any | None:
         shutil.rmtree(path, ignore_errors=True)
         return None
     except Exception as e:
+        if raised_by_signal_handler(e):
+            raise
         warnings.warn(f"decoder cache entry {path} could not be loaded by this process ({type(e).__name__}: "
                       f"{e}); leaving it in place and compiling the decoder in memory",
                       RuntimeWarning, stacklevel=2)

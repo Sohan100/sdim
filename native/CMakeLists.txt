@@ -161,6 +161,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/m2d.cpp src/shot_text.cpp
     src/graphlike_split.cpp
     src/poisson_sparse.cpp src/poisson_marks.cpp
+    src/worker_wait.cpp
     src/correlated_match.cpp
     src/flip_simulator.cpp src/poisson_fired.cpp)
 
@@ -200,6 +201,14 @@ if(MSVC)
 endif()
 nanobind_add_module(_native NB_STATIC NOMINSIZE PROTECT_STACK ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
+# Every source loads an array argument as array_args.hpp says, so that with NumPy before 2.1 what a
+# signal handler raises while it loads is not lost.
+target_compile_definitions(_native PRIVATE SDIM_FORCES_ARRAY_ARGS)
+if(MSVC)
+  target_compile_options(_native PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/array_args.hpp")
+else()
+  target_compile_options(_native PRIVATE "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/src/array_args.hpp\"")
+endif()
 # team.hpp and run_team.hpp start threads, which an older glibc has in a library of its own.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)

@@ -22,6 +22,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._arrays import same_array
 from . import _backend
 from . import _frame_draws as rules
 from . import _poisson_plan as events
@@ -1019,7 +1020,7 @@ class FixedFrame(PendingFrame):
 
 def _is_default(tableau) -> bool:
     """Whether a tableau is that of |0...0> with the Z of each qudit as its generators."""
-    return not (tableau.x_block.any() or tableau.phase_vector.any()) and np.array_equal(
+    return not (tableau.x_block.any() or tableau.phase_vector.any()) and same_array(
         tableau.z_block, np.eye(tableau.num_qudits, dtype=tableau.z_block.dtype))
 
 

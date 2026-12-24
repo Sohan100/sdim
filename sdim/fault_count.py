@@ -184,6 +184,7 @@ from ._lazy_jit import _kernel
 from ._model_store import ModelStore as _ModelStore
 from .dem import (_held_mechanisms, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
+from ._arrays import same_array
 
 # Extra spawn_key word of the fault-count stream, the ASCII bytes of "FCNT". A SeedSequence gives its
 # own children the words 0, 1, 2, ..., so only its child number 1178029652 would get the same key.
@@ -1037,7 +1038,7 @@ def _mechanism_blocks(prob: np.ndarray, counted: np.ndarray, always: np.ndarray,
     bits = prob[counted].view(np.int64)
     in_bin_order = counted[np.argsort(bits >> 49, kind="stable")]
     if (len(in_bin_order) != len(info) or len(always) != len(always_off)
-            or not np.array_equal(prob[in_bin_order].view(np.int64), info[:, 1])):
+            or not same_array(prob[in_bin_order].view(np.int64), info[:, 1])):
         raise RuntimeError("the sampler's packed mechanisms are not in the order fault-count sampling expects")
     block_of[in_bin_order] = info[:, 0]
     block_of[always] = always_off
@@ -1472,15 +1473,14 @@ class _FaultCountDraws:
                                         counted, always, limit, mark, epoch, out)
 
         def task(i):
-            with self._scratch_lock:
-                scratch = self._scratch.pop() if self._scratch else None
-            if scratch is None:
+            try:                            # no lock: see `sdim._workers`
+                scratch = self._scratch.pop()
+            except IndexError:
                 scratch = (np.zeros(len(counted), dtype=np.int64), np.zeros(1, dtype=np.int64))
             try:
                 select(i, *scratch)
             finally:
-                with self._scratch_lock:
-                    self._scratch.append(scratch)
+                self._scratch.append(scratch)
 
         def select(i, mark, epoch):
             c_lo, c_hi = i * batch, min((i + 1) * batch, n_chunks)

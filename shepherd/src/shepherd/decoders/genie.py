@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from shepherd.decoder import CompiledDecoder, Decoder
+from sdim._arrays import same_array
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -87,7 +88,7 @@ class CompiledGenieDecoder(CompiledDecoder):
             # sdim.magic.MagicSampler: the exact law of the fired faults given the detectors.
             return sampler.predict_fired(detections, fired)
         det, obs = sampler.apply_fired(fired, dtype=np.int64)
-        if self.check_detections and not np.array_equal(det, detections.astype(np.int64, copy=False)):
+        if self.check_detections and not same_array(det, detections.astype(np.int64, copy=False)):
             bad = np.flatnonzero((det != detections.astype(np.int64, copy=False)).any(axis=1))
             raise ValueError(f"the fired lists of shots {bad[:10].tolist()} do not replay to their detector "
                              f"values: the genie was given another shot's list")

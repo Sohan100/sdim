@@ -8,6 +8,7 @@
 #include "model_store.hpp"
 #include "poisson_rate.hpp"
 #include "poisson_rows.hpp"
+#include "signals.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
@@ -629,7 +630,7 @@ public:
             const nb::object table = nb::steal(get(mechanism, names.table));
             const nb::object generators = nb::steal(get(mechanism, names.generators));
             if (!p.is_valid() || !table.is_valid() || !generators.is_valid()) {
-                PyErr_Clear();
+                if (!sdim_native::drop_expected_error()) throw nb::python_error();
                 return false;
             }
             if (!PyFloat_CheckExact(p.ptr()) || !PyList_CheckExact(generators.ptr())) {
@@ -2211,7 +2212,7 @@ bool copy_list(PyObject* list, PyTypeObject* type, int64_t width, ListCopy& copy
         const nb::object table = nb::steal(get(mechanism.ptr(), names.table));
         const nb::object generators = nb::steal(get(mechanism.ptr(), names.generators));
         if (!p.is_valid() || !table.is_valid() || !generators.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return false;
         }
         if (!table.is_none() || !PyFloat_CheckExact(p.ptr()) || !PyList_CheckExact(generators.ptr())) {

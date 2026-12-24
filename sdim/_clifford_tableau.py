@@ -27,6 +27,7 @@ from ._pauli_string import PauliString, check_dimension, dot, matmul
 from ._tableau_entries import TableauEntries
 from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
+from ._arrays import same_array
 
 _BACKEND = "auto"       # of the kernels in native/src/tableau_algebra.cpp, without them NumPy gives the same
 
@@ -213,7 +214,7 @@ class CliffordTableau(TableauEntries):
         if not isinstance(other, CliffordTableau):
             return NotImplemented
         if self._block is not None and other._block is not None:
-            return self.num_qudits == other.num_qudits and all(map(np.array_equal, self._block, other._block))
+            return self.num_qudits == other.num_qudits and all(map(same_array, self._block, other._block))
         return self.xs == other.xs and self.zs == other.zs
 
     __hash__ = None
@@ -340,7 +341,7 @@ class CliffordTableau(TableauEntries):
             none = np.zeros(len(others), dtype=np.int64)
             powers = PauliString._of_words(np.zeros_like(z[others]), z[others], none, n) if q == 2 else \
                 PauliString._of(np.zeros((len(others), n), dtype=np.int64), z[others].astype(np.int64), none, q)
-            if not np.array_equal(made(powers).phase, strings.phase[others]):
+            if not same_array(made(powers).phase, strings.phase[others]):
                 return None
         return made
 
@@ -594,7 +595,7 @@ class CliffordTableau(TableauEntries):
         """The Weyl operator that acts as U.  Raises ValueError if U is not a Pauli string."""
         n, q = len(self), self.dimension
         plain = CliffordTableau(n, q)
-        if not all(np.array_equal(a.x, b.x) and np.array_equal(a.z, b.z)
+        if not all(same_array(a.x, b.x) and same_array(a.z, b.z)
                    for a, b in ((self.xs, plain.xs), (self.zs, plain.zs))):
             raise ValueError("the operation is not a Pauli string.")
         unit = 2 if q == 2 else 1
@@ -732,7 +733,7 @@ def _state_circuit(strings, allow_redundant, allow_underconstrained):
         used = np.flatnonzero(powers)
         product = (strings.row(np.array(kept, dtype=np.int64)[used]) ** powers[used]).product()
         names = " * ".join(f"{kept[a]}" + (f"^{powers[a]}" if powers[a] != 1 else "") for a in used.tolist())
-        if not np.array_equal(product.phase, strings.phase[k]):
+        if not same_array(product.phase, strings.phase[k]):
             what = f"the product of stabilizers {names} is {product}" if len(used) else "the identity has no other sign"
             raise ValueError(f"no state has all these stabilizers: stabilizer {k} is {strings.row(k)}, and {what}.")
         if not allow_redundant:

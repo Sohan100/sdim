@@ -45,6 +45,7 @@ from decimal import Decimal, getcontext
 
 import numpy
 from itertools import chain
+from ._signals import raised_by_signal_handler
 global print_count
 print_count = 0
 verbose_solve = False
@@ -540,7 +541,9 @@ def comparer(a, b, c, d):
         getcontext().prec = 50  # Adjust precision as needed
         diff = Decimal(a) / Decimal(b) - Decimal(c) / Decimal(d)
         return int(numpy.sign(diff))
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         pass  # If this fails, move to the next method
     
     # Method 3: Logarithmic comparison
@@ -549,7 +552,9 @@ def comparer(a, b, c, d):
         if log_diff == 0:
             return 0 if a * c >= 0 else (-1 if a < 0 else 1)
         return int(numpy.sign(log_diff if a * c >= 0 else -log_diff))
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         pass  # If this fails, move to the final method
     
     # Method 4: Gradual scaling

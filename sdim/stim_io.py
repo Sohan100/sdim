@@ -125,6 +125,7 @@ from ._observables import has_parts, lowered
 from .pauli_channel import _LazyPattern
 from .circuit import Circuit, _identity_error, _instructions_of
 from ._observable_sums import give, one_added_up
+from ._signals import raised_by_signal_handler
 
 if TYPE_CHECKING:
     from dataclasses import field
@@ -1224,7 +1225,9 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
         with _gc_paused():
             read = native.read_stim(text, dimension, tables, ids, int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES), make,
                                     circuit_module._reuse_or_canonical, gatedata.parse_pauli_product, want_info)
-    except (ValueError, OverflowError):
+    except (ValueError, OverflowError) as caught:
+        if raised_by_signal_handler(caught):
+            raise
         # A circuit that cannot be made. Python reads the text again and raises its own error.
         return None
     if read is None:
@@ -1456,7 +1459,9 @@ def _to_stim_native(circuit: Circuit, info: StimInfo | None, ancilla: int | None
         try:
             for table, qudits in tables:
                 pauli_table_sampler(table, 2, qudits, f"N{qudits} pauli_probs")
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None
     return written[0] or "\n", written[1]
 

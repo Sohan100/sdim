@@ -14,6 +14,7 @@ import math
 
 import numpy as np
 
+from ._arrays import same_array
 from .dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
 
@@ -64,7 +65,7 @@ class ShotWeights:
         for i, (a, b) in enumerate(zip(dem.mechanisms, drawn.mechanisms)):
             same = a.generators == b.generators and (a.table is None) == (b.table is None)
             if same and a.table is not None:
-                same = np.array_equal(a.table.coefficients, b.table.coefficients)
+                same = same_array(a.table.coefficients, b.table.coefficients)
             if not same:
                 raise ValueError(f"mechanism {i} is not the same in the two models")
             wanted, had = ([m.probability] if m.table is None else m.table.probabilities.tolist() for m in (a, b))

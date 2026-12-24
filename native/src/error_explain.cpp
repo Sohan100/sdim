@@ -6,6 +6,7 @@
 #include "dem_parts.hpp"
 #include "error_index.hpp"
 #include "slot_objects.hpp"
+#include "signals.hpp"
 
 #include <nanobind/stl/unique_ptr.h>
 
@@ -429,14 +430,14 @@ nb::object explain_objects(const IndexHandle& self, nb::list errors, bool one_lo
         const size_t from = out.targets.size();
         const nb::object seen = nb::steal(PyObject_GetAttr(error.ptr(), detectors.ptr()));
         if (!seen.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return nb::none();
         }
         if (!read_dict(out, seen.ptr(), 0, d)) return nb::none();
         const size_t middle = out.targets.size();
         const nb::object flipped = nb::steal(PyObject_GetAttr(error.ptr(), observables.ptr()));
         if (!flipped.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return nb::none();
         }
         if (!read_dict(out, flipped.ptr(), base, d)) return nb::none();

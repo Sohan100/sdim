@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <new>
 #include <vector>
+#include "signals.hpp"
 
 namespace nb = nanobind;
 
@@ -759,8 +760,7 @@ int emit(PyObject* operations, StoreHint& hint, PyObject* gate_data, PyObject* g
             table = nb::steal(PyObject_Vectorcall(function, args, 4, nullptr));
             if (!table.is_valid()) {
                 // Python checks the call again and raises the error itself.
-                if (!PyErr_ExceptionMatches(PyExc_Exception)) return -1;
-                PyErr_Clear();
+                if (!sdim_native::drop_expected_error()) return -1;
                 return 0;
             }
         }

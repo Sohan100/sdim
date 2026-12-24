@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 
+from ._signals import raised_by_signal_handler
 from . import circuit as circuit_module
 from .circuit import (_LOOP_GATE, _NO_PARAMS, _OWN_LISTS, _OWN_VALUES, _RECORD_TERMS, _ROW, _ROW_TYPE, Circuit, _is_large,
                       _open_store, _terms_params)
@@ -65,7 +66,9 @@ def rebuilt(circuit, noise: tuple, scaled):
         given.append(({**params}, fresh))
         try:
             probe.add_gate(head[2], *(0, 1)[:(0, 1, 1, 2)[kind]], **params)
-        except Exception:  # noqa: BLE001     # the instructions give the error, for the first gate that has one
+        except Exception as caught:  # noqa: BLE001     # the instructions give the error, for the first gate that has one
+            if raised_by_signal_handler(caught):
+                raise
             return None
         if before is not None and params != before:
             return None

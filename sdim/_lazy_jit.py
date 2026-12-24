@@ -5,6 +5,8 @@ import os
 import sys
 from _thread import RLock
 
+from ._signals import raised_by_signal_handler
+
 
 _env_jit_enabled = None
 _no_jit_lock = RLock()
@@ -108,7 +110,9 @@ def _check_source(name: str) -> None:
     try:
         status = os.stat(path)
         found = (path, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
-    except OSError:
+    except OSError as caught:
+        if raised_by_signal_handler(caught):
+            raise
         found = None
     if found not in sources:
         package._SOURCES = False

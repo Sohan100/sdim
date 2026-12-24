@@ -13,7 +13,6 @@ installed.
 """
 
 import argparse
-import concurrent.futures
 import importlib
 import os
 import subprocess
@@ -192,8 +191,10 @@ def precompile(dimensions=DIMENSIONS, processes: int | None = None) -> None:
     for q in dimensions:
         groups.setdefault(0 if q < 128 else 1 if q < 32768 else 2, []).append(q)
     if processes > 1 and len(groups) > 1:
-        with concurrent.futures.ThreadPoolExecutor(min(processes, len(groups))) as pool:
-            list(pool.map(_compile_in_subprocess, groups.values()))
+        from .dem import _run_tasks
+
+        lists = list(groups.values())
+        _run_tasks(lambda i: _compile_in_subprocess(lists[i]), len(lists), min(processes, len(lists)))
     for q in dimensions:
         _compile_dimension(q)
 

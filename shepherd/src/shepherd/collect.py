@@ -48,6 +48,7 @@ from shepherd.task import LOOP_CORRECTIONS, Task, decoder_model, is_magic_model
 from shepherd import decoder_cache
 from shepherd.worker import (WorkerState, WorkerTask, init_worker, run_batch, run_fault_count_batch,
                              warm_decoder_cache)
+from sdim._signals import raised_by_signal_handler
 
 
 @dataclass(frozen=True)
@@ -531,6 +532,8 @@ def _check_decoders(tasks: Iterable[Task], custom_decoders: dict[str, Any], pick
                 try:
                     pickle.dumps(custom_decoders[name])
                 except Exception as e:
+                    if raised_by_signal_handler(e):
+                        raise
                     raise TypeError(f"custom decoder {name!r} cannot be pickled to send to the "
                                     f"workers ({e}); use num_workers=0, or define it at module "
                                     f"level") from None

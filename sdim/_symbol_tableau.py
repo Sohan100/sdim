@@ -23,6 +23,7 @@ import random
 
 import numpy as np
 
+from ._arrays import same_array
 from ._clifford_tableau import CliffordTableau
 from ._pauli_string import PauliString
 from ._symbol_run import SymbolRun, circuit_arrays
@@ -46,7 +47,7 @@ def is_proper(xs: PauliString, zs: PauliString) -> bool:
     one = PauliString.from_factors({0: (1, 0)}, xs.dimension, 1), PauliString.from_factors({0: (0, 1)}, xs.dimension, 1)
     unit = int(one[0].commutator(one[1]))
     return (not xs.commutators().any() and not zs.commutators().any()
-            and np.array_equal(xs.commutators(zs), unit * np.eye(n, dtype=np.int64)))
+            and same_array(xs.commutators(zs), unit * np.eye(n, dtype=np.int64)))
 
 
 def _powers(q: int, slot: list, gates: tuple, power: np.ndarray, helper: int, qudits: np.ndarray, inverses: dict):

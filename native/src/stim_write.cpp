@@ -4,6 +4,7 @@
 // value out of range, an expression of another form), so that the Python loop then runs and raises or writes what it
 // always did. It holds the GIL, since it reads Python objects, and runs no Python code while it reads the arrays.
 #include "circuit_text.hpp"
+#include "signals.hpp"
 #include "text_write.hpp"
 
 #include <algorithm>
@@ -710,7 +711,7 @@ bool read_list(PyObject* list, PyObject* gates, StimLines& lines) {
         nb::object target = nb::steal(PyObject_GetAttr(op.ptr(), fields.target_index.ptr()));
         nb::object params = nb::steal(PyObject_GetAttr(op.ptr(), fields.params.ptr()));
         if (!name.is_valid() || !gate_id.is_valid() || !qudit.is_valid() || !target.is_valid() || !params.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return false;
         }
         long long id, q = 0, t = 0;

@@ -72,7 +72,7 @@ def _in_parts(part, count, tile, threads):
     if min(threads, tiles) <= 1:
         part(0, count)
         return
-    from .dem import _run_tasks
+    from ._tasks import _run_tasks
 
     parts = min(tiles, 4 * threads)
     cuts = [min(count, tiles * i // parts * tile) for i in range(parts + 1)]

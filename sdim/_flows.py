@@ -17,6 +17,7 @@ from itertools import chain
 
 import numpy as np
 
+from ._signals import raised_by_signal_handler
 from . import _backend, _circuit_core
 from ._lazy_jit import _kernel
 from ._gc import _gc_paused
@@ -416,7 +417,9 @@ def _read_flows(circuit: Circuit, flows: list) -> list | None:
     """The flows as `Flow` objects, or None if one of them raises an error, which the checks of the circuit go before."""
     try:
         return [_as_flow(flow, int(circuit.dimension)) for flow in flows]
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return None
 
 

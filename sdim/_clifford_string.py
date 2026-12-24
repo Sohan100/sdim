@@ -25,6 +25,7 @@ import re
 
 import numpy as np
 
+from ._arrays import same_array
 from . import _backend
 from ._clifford_tableau import CliffordTableau
 from ._pauli_rows import _pack, _unpack
@@ -272,7 +273,7 @@ class _PlainCore:
             return NotImplemented
         mine = self._read()
         (q, n, data), (other_q, other_n, other_data) = mine, mine if other is self else other._read()
-        return q == other_q and n == other_n and np.array_equal(data, other_data)
+        return q == other_q and n == other_n and same_array(data, other_data)
 
     def __setitem__(self, index, value) -> None:
         self._setitem_python(index, value)

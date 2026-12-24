@@ -1,4 +1,4 @@
-// Signals during a long call that has released the GIL.
+// Signals during a long call that has released the GIL, and errors dropped for a fallback.
 #pragma once
 
 #include <nanobind/nanobind.h>
@@ -7,6 +7,39 @@
 #include <cstddef>
 
 namespace sdim_native {
+
+// For a failed call into Python that the caller answers by doing the work another way. Clears the
+// error and returns true, unless it is not an Exception (KeyboardInterrupt, SystemExit, ...) or a
+// signal handler raised it (see sdim._signals): then it stays set and the result is false.
+inline bool drop_expected_error() {
+    PyObject *type = nullptr, *value = nullptr, *traceback = nullptr;
+    PyErr_Fetch(&type, &value, &traceback);
+    if (type == nullptr) return true;
+    bool keep = !PyErr_GivenExceptionMatches(type, PyExc_Exception);
+    if (!keep) PyErr_NormalizeException(&type, &value, &traceback);
+    // Without a traceback and a cause no Python frame, and so no handler, was on the way.
+    PyObject* cause = keep ? nullptr : PyException_GetCause(value);
+    const bool looked_at = traceback != nullptr || cause != nullptr;
+    Py_XDECREF(cause);
+    if (!keep && looked_at) {
+        if (traceback != nullptr) PyException_SetTraceback(value, traceback);
+        PyObject* module = PyImport_ImportModule("sdim._signals");
+        PyObject* found = module ? PyObject_CallMethod(module, "raised_by_signal_handler", "O", value) : nullptr;
+        keep = found == Py_True;
+        Py_XDECREF(found);
+        Py_XDECREF(module);
+        PyErr_Clear();
+    }
+    if (keep) {
+        PyErr_Restore(type, value, traceback);
+        return false;
+    }
+    Py_XDECREF(type);
+    Py_XDECREF(value);
+    Py_XDECREF(traceback);
+    return true;
+}
+
 namespace {
 
 // A long call can take seconds, and Python runs no signal handler before it returns. So the call says how much work it

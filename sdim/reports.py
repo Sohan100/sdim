@@ -65,6 +65,7 @@ from __future__ import annotations
 import dataclasses
 
 import numpy as np
+from ._signals import raised_by_signal_handler
 
 __all__ = ["engine_report", "report"]
 
@@ -101,12 +102,16 @@ def engine_report(obj=None) -> dict:
     try:
         import numba
         threads = int(numba.get_num_threads())
-    except Exception:       # numba missing or not initialized: the count is not known
+    except Exception as caught:       # numba missing or not initialized: the count is not known
+        if raised_by_signal_handler(caught):
+            raise
         threads = None
     try:
         from importlib.metadata import version
         v = version("sdim")
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         v = None
     return {"engine": _engine_of(obj), "native": bool(_backend.native_available()), "numba_threads": threads,
             "version": v}
@@ -195,7 +200,9 @@ def _xdem_part(obj) -> dict:
             continue
         try:
             value = getattr(obj, key)
-        except Exception:       # a property that refuses on this object: left out
+        except Exception as caught:       # a property that refuses on this object: left out
+            if raised_by_signal_handler(caught):
+                raise
             continue
         out[key] = value() if callable(value) else value
     return out

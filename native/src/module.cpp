@@ -1,6 +1,12 @@
 // The Python module sdim._native.
 //
 // sdim imports it lazily, through sdim._backend, and never at `import sdim`.
+// The build forces array_args.hpp into every source. The editable build's check of the sources alone
+// compiles without it and without this definition.
+#if defined(SDIM_FORCES_ARRAY_ARGS) && !defined(SDIM_ARRAY_ARGS)
+#error "compile every source of the extension with array_args.hpp forced in (native/CMakeLists.txt)"
+#endif
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
@@ -72,6 +78,7 @@ void bind_prime_power_frame(nb::module_& m);     // prime_power_frame.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
 void bind_feedback_rewrite(nb::module_& m); // feedback_rewrite.cpp
 void bind_tableau_algebra(nb::module_& m);  // tableau_algebra.cpp
+void bind_worker_wait(nb::module_& m);      // worker_wait.cpp
 void bind_state_values(nb::module_& m);  // state_values.cpp
 }
 
@@ -1052,6 +1059,7 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
 NB_MODULE(_native, m) {
     sdim_native::bind_qubit_sweep(m);
     sdim_native::bind_magic_compile(m);
+    sdim_native::bind_worker_wait(m);
     (void)sdim_native::best_isa();       // asks the CPU now, not in the first call of a kernel
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";

@@ -50,6 +50,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._arrays import same_array
 from .circuit import Circuit, _own_operations
 from .circuit_io import Snapshot
 from .gatedata import IDENTITY_ERRORS, parse_pauli_product
@@ -303,7 +304,7 @@ class _Rows:
         self.first_rec = self.n_det + self.n_obs
         self.first_gen = self.first_rec + self.n_rec_t
         self.n_axes = an_z.num_axes
-        if not (np.array_equal(an_z.axis_sign, an_x.axis_sign) and np.array_equal(an_z.axis_parent, an_x.axis_parent)):
+        if not (same_array(an_z.axis_sign, an_x.axis_sign) and same_array(an_z.axis_parent, an_x.axis_parent)):
             raise RuntimeError("the two sweeps disagree on the axes")
         # Gauge columns, matched by their event.
         keys = {}
@@ -1318,7 +1319,7 @@ def _shot_entries(ptr, row, coef, index, corr, corr_rows, d: int) -> tuple:
     (entries per shot, rows, coefficients, shot of each entry), entries grouped by shot.
     """
     n = len(index)
-    if len(index) == len(ptr) - 1 and np.array_equal(index, np.arange(n)):
+    if len(index) == len(ptr) - 1 and same_array(index, np.arange(n)):
         counts = np.diff(ptr)
         rows, coefs = row[ptr[0]:ptr[-1]], coef[ptr[0]:ptr[-1]]
     else:

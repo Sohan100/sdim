@@ -6,6 +6,7 @@ from .. import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from math import gcd
 from .._primes import isprime
 from .._records import _as_dataclass, _dataclass_eq, _dataclass_repr
+from .._arrays import same_array
 
 @_as_dataclass()
 class Tableau:
@@ -73,7 +74,7 @@ class Tableau:
             return True
         # The fields of a subclass that is a dataclass count too, so ask dataclasses.
         from dataclasses import fields
-        return all(np.array_equal(getattr(self, f.name), getattr(other, f.name)) for f in fields(self))
+        return all(same_array(getattr(self, f.name), getattr(other, f.name)) for f in fields(self))
 
     __hash__ = None
 

@@ -1199,7 +1199,9 @@ def _prepare_frame(ir_array: np.ndarray, max_rounds: int, n_qudits: int, dimensi
         try:
             columns = tuple(np.ascontiguousarray(ir_array[name], dtype=np.int64)
                             for name in ('qudit_index', 'target_index', 'scalar'))
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             columns = None          # the loop below raises its error in its order
     if native is not None and columns is not None:
         # The same arrays and errors in one pass (None: a MUL factor without an inverse, raised below).
@@ -1697,7 +1699,9 @@ def _sampler_content(table, num_qudits: int):
         content = (num_qudits, tuple((type(k), k, tuple(map(type, k)) if type(k) is tuple else None, type(v), repr(v))
                                      for k, v in items))
         hash(content)
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return None
     return content
 
@@ -1748,7 +1752,9 @@ class _TableRows:
         try:
             sampler = _cached_table_sampler(table, self.dimension, num_qudits,
                                             "N1 pauli_probs" if num_qudits == 1 else "N2 pauli_probs")
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None
         if sampler.mixed:
             return None                     # the Python build takes it
@@ -1894,7 +1900,9 @@ def _fill_detector_caches(arrays, detector_at: np.ndarray, detector_seen: np.nda
         if compiled_detectors.get(key) is None:
             try:
                 function = _compile_detector(template[0], dimension)
-            except Exception:
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
                 return False
             if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
                 compiled_detectors.clear()
@@ -1949,7 +1957,9 @@ def _linear_sums(sums, compiled_detectors: dict, dimension: int, rows: np.ndarra
         if function is None:
             try:
                 function = _compile_detector(source, dimension)
-            except Exception:
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
                 return None
             if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
                 compiled_detectors.clear()
@@ -2024,7 +2034,7 @@ def _store_detectors(operations, detector_at: np.ndarray, detector_seen: np.ndar
         # Read both params and gate ids by block, without expanding every gate. Normally each
         # detector occupies one block; for empty or multi-operation blocks use the exact mapping.
         blocks = np.flatnonzero((gate_ids == 19) | (gate_ids == 20))
-        if blocks.size != detector_at.size or not np.array_equal(ends[blocks], detector_at + 1):
+        if blocks.size != detector_at.size or not same_array(ends[blocks], detector_at + 1):
             blocks = np.searchsorted(ends, detector_at, side="right")
         batch = _detector_batch(operations, detector_at, gate_ids, detector_seen, record_templates,
                                 compiled_detectors, dimension, 0, lazy, blocks)
@@ -2426,7 +2436,9 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
             return None
         try:
             expressions = [str(p['expr']) for p in params]
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None
         # Per distinct expression, in order of first use: its template's parts, and an index for
         # the function (the rewritten source) it shares with other expressions.
@@ -2450,7 +2462,9 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
             if template is False:
                 try:
                     template = _record_template(expression)
-                except Exception:
+                except Exception as caught:
+                    if raised_by_signal_handler(caught):
+                        raise
                     return None
                 if template is not None:
                     template = (template[0], tuple(template[1]), template[2], template[3])
@@ -2482,7 +2496,9 @@ def _detector_batch(operations: list, positions: np.ndarray, gate_ids: np.ndarra
         if function is None:
             try:
                 function = _compile_detector(source, dimension)
-            except Exception:
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
                 return None
             if len(compiled_detectors) >= _DETECTOR_CACHE_LIMIT:
                 compiled_detectors.clear()
@@ -2664,7 +2680,9 @@ def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarr
             return False
         try:
             expressions = [str(p['expr']) for p in params]
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return False
         ids = {}
         expression_of = [ids.setdefault(expression, len(ids)) for expression in expressions]
@@ -3225,7 +3243,9 @@ def _detector_values(function, compiled_from, rows):
                 pass  # not a ring expression, whatever the rows: the function gives its values or raises
             except MemoryError:
                 raise  # rather than give int64 values that may be wrong
-            except Exception:
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
                 # Not about the expression (rows that do not fit it, ...): record nothing, so that a
                 # later call decides, and let the function raise its own error.
                 return function(rows)
@@ -4017,7 +4037,7 @@ class _ReferenceRecords:
         The outcomes mod q in the order of records on the qudits `record_qudit`, when that is the
         order of the measurements here (it is for records of the same circuits), else None.
         """
-        if not np.array_equal(self.slots, record_qudit):
+        if not same_array(self.slots, record_qudit):
             return None
         return self.values % dimension
 
@@ -4322,7 +4342,9 @@ def _table_content(table, num_qudits: int):
     try:
         key = (num_qudits, tuple((type(k), k, type(v), repr(v)) for k, v in table.items()))
         hash(key)
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return None
     return key
 
@@ -4426,7 +4448,7 @@ def _same_value(a, b) -> bool:
     if type(a) is not type(b):
         return False
     if isinstance(a, np.ndarray):
-        return a.dtype == b.dtype and a.shape == b.shape and bool(np.array_equal(a, b))
+        return a.dtype == b.dtype and a.shape == b.shape and bool(same_array(a, b))
     if isinstance(a, dict):
         return (len(a) == len(b) and all(type(k) is type(j) and k == j for k, j in zip(a, b))
                 and all(_same_value(x, y) for x, y in zip(a.values(), b.values())))
@@ -4466,7 +4488,7 @@ class _SparseArray:
         if module is not None and hasattr(module, "same_sparse") and x.flags.c_contiguous:
             return bool(module.same_sparse(x.reshape(-1), self.index, self.values))
         flat = x.reshape(-1)
-        return int(np.count_nonzero(flat)) == self.index.shape[0] and np.array_equal(flat[self.index], self.values)
+        return int(np.count_nonzero(flat)) == self.index.shape[0] and same_array(flat[self.index], self.values)
 
 
 def _compact_tableau(arrays: tuple) -> tuple:
@@ -4516,7 +4538,7 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
             # A large tableau: one memcmp, without array_equal's temporary.
             if not _same_bytes()(x, y):
                 return False
-        elif not np.array_equal(x, y):
+        elif not same_array(x, y):
             return False
     return True
 
@@ -4869,7 +4891,7 @@ class _FrameCache:
         rows = self.random_rows
         if rows is None and self.record_flags is not None:
             slots, deterministic = self.record_flags
-            if np.array_equal(slots, self.plan.record_qudit):
+            if same_array(slots, self.plan.record_qudit):
                 rows = np.flatnonzero(~deterministic.astype(bool))
                 if rows.shape[0] != self.draws:
                     rows = None
@@ -4918,7 +4940,9 @@ class _FrameCache:
             try:
                 if any(map(operator.ne, map(_INSTRUCTION_FIELDS, operations), fields)):
                     return False
-            except Exception:
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
                 return False            # a field whose != raises
             if list(map(id, map(_INSTRUCTION_PARAMS, operations))) != ids:
                 return False
@@ -5112,7 +5136,7 @@ def _affine_reference(cache: _FrameCache, state, reference: np.ndarray):
     rng.setstate(state)
     d = int(cache.size[1])
     draws = _choice_draws(rng, d, cache.draws)
-    if not np.array_equal(model.outcomes(draws), np.asarray(reference, dtype=np.int64) % d):
+    if not same_array(model.outcomes(draws), np.asarray(reference, dtype=np.int64) % d):
         return False
     return model
 
@@ -5177,7 +5201,7 @@ def _choice_draws(rng, d: int, count: int) -> np.ndarray:
         for seed, q, n in ((0, 2, 700), (1, 3, 333), (2, 5, 64), (3, 65537, 100), (4, 2147483629, 257),
                            (5, 2 ** 32 - 1, 50), (6, 2, 0), (7, 2, 1)):
             a, b = random.Random(seed), random.Random(seed)
-            same &= (np.array_equal(_fast_choice_draws(a, q, n), _slow_choice_draws(b, q, n))
+            same &= (same_array(_fast_choice_draws(a, q, n), _slow_choice_draws(b, q, n))
                      and a.getstate() == b.getstate())
         _FAST_CHOICE = same
     if not _FAST_CHOICE:
@@ -5217,7 +5241,9 @@ def _mt_reader():
                 same &= native.mt_state(base, generator) == struct.pack("=i624I", internal[-1], *internal[:-1])
             if same:
                 reader = (native, base)
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             reader = False
         _MT_READER = reader
     return reader
@@ -5236,7 +5262,9 @@ def _random_state_key(state):
         if type(internal) is not tuple or len(internal) != 625:
             return None
         return version, struct.pack("=i624I", internal[-1], *internal[:-1]), gauss
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return None
 
 
@@ -6763,7 +6791,9 @@ class Program:
             raise kind(f'method="dem" cannot sample this program: {error}') from error
         try:
             snapshot = _FrameCache.snapshot(circuits)
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             snapshot = None                 # params that cannot be copied: nothing is kept
         cache = _DemCache(snapshot or ([], [], [], []), size, arrays, dem.num_detectors, dem.num_observables,
                           chain, (_CHAIN_STREAM, _streams.EVENTS))
@@ -7298,7 +7328,7 @@ class Program:
         # The default tableau, whose generators are the Z of each qudit.
         if len(self.circuits) == 1 and (pending or (initial.num_qudits, initial.dimension) == size
                 and not initial.x_block.any() and not initial.phase_vector.any()
-                and np.array_equal(initial.z_block, np.eye(size[0], dtype=initial.z_block.dtype))):
+                and same_array(initial.z_block, np.eye(size[0], dtype=initial.z_block.dtype))):
             records = _sdim_module("_circuit_core").composite_reference(self.circuits[0])
         if records is None:
             self._run_fixed_reference()
@@ -7314,12 +7344,14 @@ class Program:
             results = self._measurement_results
             values = np.array([results[q][m][0].measurement_value
                                for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())], dtype=np.int64)
-        elif not np.array_equal(qudits, plan.record_qudit):
+        elif not same_array(qudits, plan.record_qudit):
             raise RuntimeError("the reference shot has other records than the frame plan")
         try:
             entries, fields, params, copies, plain, store_params = _FrameCache.snapshot_and_kind(self.circuits, True)
             kept = None if pending else copy.deepcopy(initial)
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             cache = None                # params that cannot be copied
             if records is not None:
                 self._run_fixed_reference()
@@ -7594,7 +7626,9 @@ class Program:
             # A deep copy of the initial tableau; the tableau a PendingIdentity stands for is made
             # when first asked (see _FrameCache.initial).
             initial_copy = None if pending else copy.deepcopy(initial)
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None                 # params that cannot be copied
         cache = _FrameCache(entries, fields, params, copies,
                             None if pending else (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))),
@@ -8581,3 +8615,5 @@ from . import _program_ir as _program_ir
 # frame_packed imports from this module.
 from . import frame_packed as _frame_packed  # noqa: E402,F401
 from .tableau import tableau_runner as _tableau_runner  # noqa: E402,F401
+from ._signals import raised_by_signal_handler
+from ._arrays import same_array

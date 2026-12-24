@@ -216,6 +216,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._arrays import same_array
+from ._signals import interrupt_behind
 from ._lazy_jit import _kernel, njit
 from ._random import unread_draws
 from . import _backend, _magic_qubit
@@ -4082,7 +4084,7 @@ class MagicDetectorErrorModel(_FaultTable):
         for item in fields(self):
             a, b = getattr(self, item.name), getattr(other, item.name)
             if isinstance(a, np.ndarray):
-                if a.dtype != b.dtype or a.shape != b.shape or not np.array_equal(a, b):
+                if a.dtype != b.dtype or a.shape != b.shape or not same_array(a, b):
                     return False
             elif a != b:
                 return False
@@ -5368,11 +5370,14 @@ class MagicSampler:
             block, rest, rest_fired = self._next_block, self._rest, self._rest_fired
             try:
                 return draw(*args)
-            except BaseException:
+            except BaseException as caught:
                 # One by one, which needs no memory. To unpack a tuple can take an iterator.
                 self._next_block = block
                 self._rest = rest
                 self._rest_fired = rest_fired
+                interrupt = interrupt_behind(caught)
+                if interrupt is not None:
+                    raise interrupt from None
                 raise
         finally:
             if not outer:

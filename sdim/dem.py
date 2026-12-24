@@ -412,6 +412,8 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
                       _store_ir)
 from . import program as _program_module
 from ._observable_sums import one_added_up
+from ._signals import raised_by_signal_handler
+from ._arrays import same_array
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
@@ -937,8 +939,8 @@ class PauliTable:
         if not isinstance(other, PauliTable):
             return NotImplemented
         return (self.num_coords == other.num_coords
-                and np.array_equal(self.coefficients, other.coefficients)
-                and np.array_equal(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
+                and same_array(self.coefficients, other.coefficients)
+                and same_array(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
 
     def __hash__(self):
         value = self._hash
@@ -1001,8 +1003,8 @@ class _MixedPauliTable(PauliTable):
     def __eq__(self, other):
         if type(other) is not _MixedPauliTable:
             return NotImplemented if not isinstance(other, PauliTable) else False
-        return (self.num_coords == other.num_coords and np.array_equal(self.starred_rows, other.starred_rows)
-                and np.array_equal(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
+        return (self.num_coords == other.num_coords and same_array(self.starred_rows, other.starred_rows)
+                and same_array(self.probabilities.view(np.uint64), other.probabilities.view(np.uint64)))
 
     def __hash__(self):
         value = self._hash
@@ -2374,7 +2376,9 @@ class DetectorErrorModel:
         try:
             tables, names = self._tables()
             text = native.dem_text(self.mechanisms, nd, names, ErrorMechanism)
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError) as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None
         return None if text is None else (tables, names, text)
 
@@ -3264,7 +3268,10 @@ class CompiledDemSampler:
     [5, 0], or child i of `np.random.SeedSequence(5).spawn` and
     [5, 0, 0, 0, i]. A call that raises leaves the stream where it was,
     or, if an interrupt (Ctrl-C) comes just as it returns, skips the
-    call's rows: no row is ever returned twice.
+    call's rows: no row is ever returned twice. A call on several threads
+    raises once the tasks that run have ended, also after a second Ctrl-C:
+    each thread finishes the one task it has, so the wait is at most that
+    of one task and grows with the size of the call.
 
     A call that ends inside a block draws the whole block and keeps the
     rows it does not return for the next call, so between calls a sampler
@@ -5519,7 +5526,9 @@ def _symbolic_result(fn, n: int, dimension: int, cache: dict):
                 value = None
                 if _fermat_period(dimension) and not _can_evaluate_everywhere(n, dimension):
                     result = _too_large_to_check(fn, n, dimension)
-            except Exception:
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
                 value = None
             if type(value) is _Polynomial:
                 result = value.coefficients()
@@ -5554,7 +5563,9 @@ def _too_large_to_check(fn, n: int, dimension: int):
     """
     try:
         constant = fn(_ZeroRecords(n, dimension))
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return None
     if type(constant) is _Polynomial:
         constant = constant.k
@@ -5833,7 +5844,9 @@ def _plain_noise_gate(instr) -> bool:
             if params.get("prob_dist", None) is not None:
                 return True
             float(params.get("prob", 0.0))
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return False
     return True
 
@@ -7827,7 +7840,9 @@ def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | 
     if all(table is None for table in compiled.tables) and _random_states() == before:
         try:
             snapshot = program._FrameCache.snapshot([circuit])
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return compiled             # params that cannot be copied
         _SHARED_COMPILE[0] = (program._DemCache(snapshot, None, None, 0, 0), backward, compiled)
     return compiled

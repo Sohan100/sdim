@@ -21,6 +21,7 @@ from ._primes import isprime
 from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _ROW_TYPE, _OperationStore, operations_of
 from .tableau.tableau_prime import PendingIdentity
+from ._arrays import same_array
 
 # The relations of a circuit have at most this many terms, and this many more for each gate. A circuit with more is left to
 # the sampler with a reference shot, whose shots do not cost more then. The two searches find the same relations, so this
@@ -290,7 +291,7 @@ def _shot_constants(circuits: list, initial, q: int, relations: tuple) -> np.nda
     values, deterministic = _shot(circuits, initial)
     fixed = np.zeros(len(values), dtype=bool)
     fixed[rows[ends[1:] - 1]] = True
-    if not np.array_equal(fixed, deterministic):
+    if not same_array(fixed, deterministic):
         raise RuntimeError("the relations between the records are not those of the tableau")
     if len(ends) == 1:
         return np.empty(0, dtype=np.int64)

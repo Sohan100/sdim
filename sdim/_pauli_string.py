@@ -24,6 +24,7 @@ from ._pauli_rows import _pack, _state_type, _unpack, run_rows
 from ._pauli_run import PauliRun
 from ._primes import isprime
 from .gatedata import parse_pauli_product
+from ._arrays import same_array
 
 _LETTERS = "_XZY"
 _SIGNS = {"": 0, "+": 0, "-": 2, "i": 1, "+i": 1, "-i": 3}
@@ -651,10 +652,10 @@ class PauliString(_Core, PauliItems):
         a = self._read()
         b = a if other is self else other._read()
         if a.words is not None and b.words is not None:
-            return (a.dimension == b.dimension and a.shape == b.shape and np.array_equal(a.phase, b.phase)
-                    and all(map(np.array_equal, a.words, b.words)))
-        return (a.dimension == b.dimension and all(map(np.array_equal, a.labels(), b.labels()))
-                and np.array_equal(a.phase, b.phase))
+            return (a.dimension == b.dimension and a.shape == b.shape and same_array(a.phase, b.phase)
+                    and all(map(same_array, a.words, b.words)))
+        return (a.dimension == b.dimension and all(map(same_array, a.labels(), b.labels()))
+                and same_array(a.phase, b.phase))
 
     def __hash__(self):
         v = self._read()

@@ -24,6 +24,7 @@ from .program import (Program, _check_bit_packed, _check_simulation, _compact_ta
 from .tableau import tableau_prime
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
+from ._signals import raised_by_signal_handler
 
 
 class PointCache(_FrameCache):
@@ -73,7 +74,9 @@ class PointCache(_FrameCache):
             *snapshot, plain, store_params = _FrameCache.snapshot_and_kind(program.circuits, True)
             kept = None if pending else _tableau_copy(initial)
             self.kept = True
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             # Params or a tableau that can't be copied: the cache serves this call only, and the call
             # settles its shot at once, on the circuits and the tableau themselves.
             snapshot, plain, store_params, kept = ([], [], [], []), None, (), (initial, None)

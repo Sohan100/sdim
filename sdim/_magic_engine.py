@@ -24,6 +24,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import operator
+from collections import deque
 import os
 import threading
 import warnings
@@ -35,6 +36,8 @@ from . import _backend
 from . import _magic_order as _order
 from . import _magic_state as _state
 from ._observable_sums import one_added_up
+from ._signals import interrupt_behind
+from ._workers import run_on_threads
 
 __all__: list = []
 
@@ -1059,21 +1062,21 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
     Calls task(i) for i in range(count) on up to `threads` threads, the calling one included.
 
     As `sdim.dem._run_tasks`, but a task can be long.  The calling thread waits in short steps, so it sees a signal at
-    once.  After an exception it calls `stop`, which ends the tasks that run, and does not wait for them.  A thread that
+    once.  After an exception it calls `stop`, which ends the tasks that run, and it waits for them.  A thread that
     has no memory even to note its exception leaves its task undone, and that is a MemoryError.
 
     Args:
         failures (list, optional): An empty list for the exceptions, for tests.
     """
-    places, failures = iter(range(count)), [] if failures is None else failures
-    lock, done, ended = threading.Lock(), bytearray(count), bytearray(1)  # to set a byte needs no memory
+    places, failures = deque(range(count)), [] if failures is None else failures  # popleft needs no lock
+    done = bytearray(count)  # to set a byte needs no memory
 
-    def work():
+    def work(ended):
         try:
             while not ended[0]:
-                with lock:
-                    i = next(places, None)
-                if i is None:
+                try:
+                    i = places.popleft()
+                except IndexError:
                     return
                 task(i)
                 done[i] = 1
@@ -1083,29 +1086,14 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
             finally:
                 ended[0] = 1
 
-    others, error = [], None
-    try:
-        for _ in range(min(threads, count) - 1):
-            thread = threading.Thread(target=work, name="sdim-state-worker", daemon=True)
-            try:
-                thread.start()
-            except RuntimeError:  # no more threads
-                break
-            others.append(thread)
-        work()
-        while not ended[0] and any(t.is_alive() for t in others):
-            next(t for t in others if t.is_alive() or t is others[-1]).join(0.05)
-    except BaseException as caught:
-        ended[0] = 1
-        error = caught
-    if error is None and failures:
-        error = failures[0]
+    run_on_threads(work, min(threads, count) - 1, failures, stop=stop, step=0.05)
+    error = failures[0] if failures else None
     if error is None and 0 in done:
         error = MemoryError("a thread of the state engine ended without memory")
-    if error is not None:
         if stop is not None:
             stop()
-        raise error
+    if error is not None:
+        raise interrupt_behind(error) or error
 
 
 # What it takes to start the threads of one call and each of them, in ns, and the longest work for threads of the
@@ -1158,7 +1146,7 @@ _samplers: weakref.WeakSet = weakref.WeakSet()
 
 def _after_fork_in_child():
     for sampler in _samplers:
-        sampler._lock = threading.Lock()
+        sampler._lock = threading.RLock()
 
 
 if hasattr(os, "register_at_fork"):
@@ -1229,7 +1217,7 @@ class StateSampler:
         self._next = 0
         self._pace = _Pace(self._cost)
         self._block = None  # (number, state after the faults, faults) of the last block with shots left
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         _samplers.add(self)
 
     def _walk_over(self, columns):
@@ -1301,7 +1289,13 @@ class StateSampler:
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
         observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
-        with self._lock:
+        # No `with`: from Python 3.14 a signal handler can run between its __enter__ and its block, and the lock
+        # would stay held.
+        lock = self._lock
+        outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
+        try:
+            if not outer:
+                lock.acquire()          # in the `try`, for a signal handler that raises right after it
             first, last = self._next, self._next + shots
             low, high = first // _SHOTS, -(-last // _SHOTS)
             if shots:
@@ -1334,6 +1328,12 @@ class StateSampler:
             if shots:
                 # The last step, so a call that raised leaves the stream as it was.
                 self._next, self._block = last, block if last % _SHOTS else None
+        finally:
+            if not outer:
+                try:
+                    lock.release()
+                except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
+                    pass
         if self.num_decisions is None:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]

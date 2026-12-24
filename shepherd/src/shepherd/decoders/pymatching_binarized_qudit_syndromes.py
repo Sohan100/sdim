@@ -98,6 +98,7 @@ from shepherd.decoders.edges import edge_sources
 from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, _masks, certify, coboundary
 from shepherd.decoders._certify import integer_weights, presolve, tables
 from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges
+from sdim._signals import raised_by_signal_handler
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -1479,7 +1480,9 @@ def _csc(data, indices, indptr, shape):
         matrix.data, matrix.indices, matrix.indptr, matrix._shape = data, indices, indptr, shape
         if matrix.shape == shape and matrix.data is data and matrix.indices is indices and matrix.indptr is indptr:
             return matrix
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         pass
     return csc_matrix((data, indices, indptr), shape=shape)
 
@@ -2153,7 +2156,9 @@ def _warm_up(calls: int = 10) -> None:
         decoder = MatchingDecoder()
         for _ in range(calls):
             decoder.compile_decoder_for_dem(dem)
-    except Exception:
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
         pass
 
 

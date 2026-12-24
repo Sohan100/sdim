@@ -35,6 +35,8 @@ import stat
 import uuid
 from typing import TYPE_CHECKING
 
+from ._signals import raised_by_signal_handler
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -703,7 +705,9 @@ def _status(file):
     """os.fstat of a file object, or None for one without a file descriptor, such as io.BytesIO."""
     try:
         return os.fstat(file.fileno())
-    except (AttributeError, OSError):
+    except (AttributeError, OSError) as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return None
 
 
@@ -879,8 +883,9 @@ class ShotWriter:
             self._rest = values[whole:].copy() if whole < values.shape[0] else None
             values = values[:whole]
         if layout.format == "b8" and layout.q > 2 and self._owned and self._file.seekable():
-            # The file holds the array as it is, and tofile is the fastest copy to it.
-            values.astype(f"<u{layout.width}", copy=False).tofile(self._file)
+            # The file holds the array as it is, so its buffer is written without a copy. Not with
+            # tofile, which can turn an exception raised during it into a TypeError.
+            self._file.write(values.astype(f"<u{layout.width}", copy=False).data)
             return
         piece = _default_chunk(layout)
         for start in range(0, values.shape[0], piece):

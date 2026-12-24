@@ -16,6 +16,7 @@
 
 #include "model_store.hpp"
 #include "text_write.hpp"
+#include "signals.hpp"
 
 namespace nb = nanobind;
 
@@ -114,7 +115,7 @@ nb::object dem_text(nb::handle mechanisms, int64_t num_detectors, nb::handle tab
         nb::object source = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.source.ptr()));
         nb::object table = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.table.ptr()));
         if (!generators.is_valid() || !source.is_valid() || !table.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return nb::none();
         }
         if (!PyList_CheckExact(generators.ptr())) return nb::none();
@@ -136,7 +137,7 @@ nb::object dem_text(nb::handle mechanisms, int64_t num_detectors, nb::handle tab
         } else {
             nb::object probability = nb::steal(PyObject_GetAttr(mechanism.ptr(), names.probability.ptr()));
             if (!probability.is_valid()) {
-                PyErr_Clear();
+                if (!sdim_native::drop_expected_error()) throw nb::python_error();
                 return nb::none();
             }
             if (!PyFloat_CheckExact(probability.ptr())) return nb::none();
@@ -175,7 +176,7 @@ nb::object dem_text(nb::handle mechanisms, int64_t num_detectors, nb::handle tab
         }
         const int truth = PyObject_IsTrue(source.ptr());
         if (truth < 0) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return nb::none();
         }
         if (truth) {
