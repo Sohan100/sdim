@@ -3,12 +3,127 @@
 
 #include <nanobind/nanobind.h>
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 #include "cpu.hpp"
 
 namespace sdim_native {
+
+struct ModelColumnsView;
+
+// Writes the parts of a plan that a draw reads of the blocks with an event alone.
+class LaterParts {
+public:
+    virtual ~LaterParts() = default;
+    virtual size_t blocks() const = 0;
+    virtual int64_t sources(size_t block) const = 0;
+    virtual void write_cells(size_t block) = 0;
+    // Whether the entries of a source have a known place, so that they can be written alone.
+    virtual bool fixed(size_t block) const = 0;
+    // The entries of source `only` of the block, or of every source x with `made` null or made[x] = 0.
+    virtual void write_entries(size_t block, int64_t only, const uint8_t* made) = 0;
+};
+
+// Writes each part of a plan once, before its first use. Any thread can call it, with or without the GIL. What it holds
+// is freed when everything is written.
+class BlockParts {
+public:
+    explicit BlockParts(std::unique_ptr<LaterParts> later)
+        : later_(std::move(later)), state_(later_ ? later_->blocks() : 0) {
+        if (state_.empty()) {
+            later_.reset();
+            done_.store(true, std::memory_order_release);
+        }
+    }
+
+    // The cells of a block.
+    void need_cells(int64_t block) {
+        if (done_.load(std::memory_order_acquire)) {
+            return;
+        }
+        const std::lock_guard<std::mutex> hold(lock_);
+        if (later_) {
+            write_cells(static_cast<size_t>(block));
+        }
+    }
+
+    // The entries of n sources of a block.
+    void need_entries(int64_t block, const uint32_t* source, int n) {
+        if (n == 0 || done_.load(std::memory_order_acquire)) {
+            return;
+        }
+        const std::lock_guard<std::mutex> hold(lock_);
+        if (!later_) {
+            return;
+        }
+        const auto b = static_cast<size_t>(block);
+        State& s = state_[b];
+        if (s.entries) {
+            return;
+        }
+        if (!later_->fixed(b)) {
+            write_entries(b);
+            return;
+        }
+        if (s.made.empty()) {
+            s.made.resize(static_cast<size_t>(later_->sources(b)));
+        }
+        for (int i = 0; i < n; ++i) {
+            uint8_t& made = s.made[source[i]];
+            if (!made) {
+                later_->write_entries(b, source[i], nullptr);
+                made = 1;
+            }
+        }
+    }
+
+    void need_all() {
+        if (done_.load(std::memory_order_acquire)) {
+            return;
+        }
+        const std::lock_guard<std::mutex> hold(lock_);
+        if (!later_) {
+            return;
+        }
+        for (size_t b = 0; b < state_.size(); ++b) {
+            write_cells(b);
+            write_entries(b);
+        }
+        later_.reset();
+        state_.clear();
+        done_.store(true, std::memory_order_release);
+    }
+
+private:
+    struct State {
+        bool cells = false, entries = false;
+        std::vector<uint8_t> made;      // the sources whose entries were written alone, or empty
+    };
+
+    void write_cells(size_t b) {
+        if (!state_[b].cells) {
+            later_->write_cells(b);
+            state_[b].cells = true;
+        }
+    }
+    void write_entries(size_t b) {
+        State& s = state_[b];
+        if (!s.entries) {
+            // Another thread can read the entries that were written alone, so they stay.
+            later_->write_entries(b, -1, s.made.empty() ? nullptr : s.made.data());
+            s.entries = true;
+        }
+    }
+
+    std::mutex lock_;
+    std::unique_ptr<LaterParts> later_;
+    std::vector<State> state_;
+    std::atomic<bool> done_{false};
+};
 
 // The arrays of sdim._poisson_build.EventPlan at q = 2, and the key of the stream.
 template <class Entry>
@@ -27,9 +142,48 @@ struct EventPlan2 {
     int64_t stride;  // bytes of a row
     uint64_t start, gamma, stream;
     const uint64_t* mean;   // the rate of each block in 3 limbs, in units of 2**-128
+    // draw_few_rows asks it for each block that it reads. The callers of draw_event_rows have asked for all.
+    BlockParts* parts = nullptr;
 };
 
 constexpr int kBlockFields = 13;
+
+// The arrays of sdim._poisson_build.EventPlan for a model without first-event tables, with their sizes.
+struct EventArrays {
+    std::vector<int64_t> blocks;    // kBlockFields for each block
+    std::unique_ptr<uint64_t[]> cells;
+    size_t n_cells = 0;
+    std::vector<uint64_t> counts;   // these two are empty for a plan without count tables
+    std::vector<int32_t> guide;
+    std::vector<int64_t> short_entries;     // `entries` at q = 2
+    std::unique_ptr<int64_t[]> entries;     // `entries` at q > 2
+    size_t n_entries = 0;
+    std::unique_ptr<uint32_t[]> entry;      // at q = 2
+    std::unique_ptr<uint64_t[]> wide_entry; // at q > 2
+    size_t n_entry = 0;
+    std::vector<int64_t> choice;    // of each source, if there are tables
+    std::unique_ptr<uint64_t[]> mean;
+    std::unique_ptr<LaterParts> later;  // writes the contents of cells, entries and entry
+    size_t n_blocks() const { return blocks.size() / kBlockFields; }
+};
+
+// The numbers that the plan of a model depends on besides its mechanisms, and the functions of sdim._poisson_build that
+// the builder calls.
+struct EventRules {
+    int64_t q, width, shots;
+    int64_t block_sources;  // the most sources of a block
+    uint64_t limit;         // the top limb of its largest rate
+    int64_t per_word;       // residues of one value word
+    nanobind::handle rates, slow_counts;
+};
+
+// The plan of a model without tables from its columns. False for a model that the Python builder takes, or refuses.
+bool plan_of_columns(const ModelColumnsView& model, const EventRules& rules, EventArrays& out);
+
+// An EventRows that owns these arrays.
+nanobind::object make_event_rows(EventArrays&& arrays, nanobind::object slow_counts, int64_t shots, int64_t stride,
+                                 uint64_t start, uint64_t gamma, uint64_t stream, uint64_t q, uint64_t nprime,
+                                 int64_t per_word);
 
 // The same at q > 2. A row has `stride` / residue_bytes(q) residues.
 struct EventPlanQ : EventPlan2<uint64_t> {
@@ -64,9 +218,10 @@ int64_t grid_tiles(const EventPlanQ& plan, int64_t rows);
 int residue_bytes(uint64_t q);
 
 // Writes tiles first .. first + n - 1 to out, n * shots * stride bytes. Every instruction set gives the same
-// bytes, and one without a kernel here runs the portable one.
+// bytes, and one without a kernel here runs the portable one. A plan with a null guide is drawn without its count tables.
+// False, with nothing useful written, if such a plan needs them for a number of events.
 template <class Entry>
-void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+bool draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
 // Writes shots first .. first + n - 1 of a tile, the bytes that they have in draw_event_rows. It reads neither counts nor
 // guide nor the columns of the blocks for them. False, with nothing useful written, if a number of events needs them.
@@ -74,7 +229,7 @@ template <class Entry>
 bool draw_few_rows(const EventPlan2<Entry>& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
 // The same at q > 2 (poisson_rows_q.cpp).
-void draw_event_rows(const EventPlanQ& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
+bool draw_event_rows(const EventPlanQ& plan, int64_t first, int64_t n, uint8_t* out, Isa isa);
 bool draw_few_rows(const EventPlanQ& plan, int64_t tile, int64_t first, int64_t n, uint8_t* out, Isa isa);
 
 // The number of events of a Poisson law with this mean for the word u, if doubles settle it, else -1. It is the number of
@@ -108,5 +263,8 @@ void bind_poisson_rows(nanobind::module_& m);
 
 // Adds poisson_plan, the arrays of a plan from the mechanisms of a model (poisson_build.cpp).
 void bind_poisson_build(nanobind::module_& m);
+
+// Adds event_rows_of_model, the EventRows of a model in one call (poisson_new.cpp).
+void bind_poisson_new(nanobind::module_& m);
 
 }  // namespace sdim_native

@@ -143,7 +143,9 @@ struct Few {
 };
 
 // Locates the events of a round of n that are in the shots of `few`, with rows from its first shot on. Returns how many.
-SDIM_PR_INLINE int locate_few(const Where& w, const uint64_t* words, int n, Few& few, Round& to) {
+// need() comes before the first look at the cells.
+template <class Need>
+SDIM_PR_INLINE int locate_few(const Where& w, const uint64_t* words, int n, Few& few, Round& to, Need need) {
     const auto lo = static_cast<uint64_t>(few.first), size = static_cast<uint64_t>(few.n);
     int found = 0;
     for (int g = 0; 32 * g < n; ++g) {
@@ -157,6 +159,7 @@ SDIM_PR_INLINE int locate_few(const Where& w, const uint64_t* words, int n, Few&
         if (!any) {
             continue;
         }
+        need();
         for (int i = 32 * g; i < std::min(n, 32 * g + 32); ++i) {
             const uint64_t shot = (group[i & 7] >> (16 * ((i >> 3) & 3))) & w.shot_mask;
             if (shot - lo < size) {
@@ -217,7 +220,8 @@ SDIM_PR_INLINE const uint64_t* first_event_factors(const Plan& p, const int64_t*
 // Draws tiles first_tile .. first_tile + n_tiles - 1 to `out`, or the shots `few` of one tile. The plan `p` has the
 // members of EventPlan2, and V makes the words and locates the events. For every round of a block,
 // add(f, w, words, at, n, which, seen, tile) adds the n events of `at` to the rows at `tile`. f are the fields of the
-// block, and which is null or the numbers of the events in the round. False if `few` needs a count table.
+// block, and which is null or the numbers of the events in the round. A plan with a null guide, and `few`, take the
+// numbers of events from quick_count. False if one of them needs a count table.
 template <class V, class Plan, class Add>
 SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tiles, uint8_t* out, Few* few, Add add) {
     int64_t longest = 0, most = 0;
@@ -248,7 +252,7 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
             seed_lanes(st, p.start, p.gamma, first, 0, 1);
             const uint64_t u = step_lane(st, 0);
             int64_t n = p.shots;
-            if (few && !f[kEvery]) {
+            if ((few || !p.guide) && !f[kEvery]) {
                 const uint64_t* m = p.mean + 3 * b;
                 const double mean = (static_cast<double>(m[2]) + static_cast<double>(m[1]) * 0x1p-64 +
                                      static_cast<double>(m[0]) * 0x1p-128) * static_cast<double>(p.shots);
@@ -289,6 +293,11 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
             w.batch = kLanes * (1 + f[kValues]);
             w.group = kLanes + kBatches * w.batch;
             ++seen.stamp;
+            const auto need = [&] {
+                if (p.parts) {
+                    p.parts->need_cells(b);
+                }
+            };
             for (int64_t done = 0; done < n; done += kEvents) {
                 const int now = static_cast<int>(std::min<int64_t>(n - done, kEvents));
                 const int64_t groups = (now + kBatches * kLanes - 1) / (kBatches * kLanes);
@@ -306,7 +315,7 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
                         }
                     }
                 } else if (few) {
-                    events = locate_few(w, words, now, *few, at);
+                    events = locate_few(w, words, now, *few, at, need);
                 } else if (f[kEvery]) {
                     for (int i = 0; i < now; ++i) {
                         at.source[i] = 0;
@@ -315,6 +324,9 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
                     }
                 } else {
                     V::locate(w, words, now, at);
+                }
+                if (few && p.parts) {
+                    p.parts->need_entries(b, at.source, events);
                 }
                 add(f, w, words, at, events, few ? few->which : nullptr, seen, tile);
             }

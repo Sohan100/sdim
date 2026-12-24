@@ -47,7 +47,8 @@ guarantee.)
 A cluster that is invalid and can no longer grow (its syndrome is outside what the whole model can
 produce) contributes no correction; `decode_correction` reports it as incomplete.
 
-Growth is uniform: edge probabilities are not used. Every compiled structure is fixed after
+Growth is uniform: edge probabilities are not used, except by the private options of
+`_union_find_weighted`. Every compiled structure is fixed after
 compilation, and equal syndromes always give equal predictions.
 
 Three implementations
@@ -180,8 +181,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from shepherd import gf_q
+from shepherd.decoders import _threads
 from shepherd.decoders._jit import _kernel, sdim_native
-from shepherd.decoder import CompiledDecoder, Decoder, checked_sparse_rows
+from shepherd.decoder import CompiledDecoder, Decoder, _aligned_contiguous, _reduce_uint64, checked_sparse_rows
 from shepherd.decoders.edges import check_edges, edge_model, has_tables, native_input
 from shepherd.decoders.edges import edge_sources
 
@@ -211,6 +213,16 @@ def _checked_max_cluster_cells(value) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
         raise ValueError(f"max_cluster_cells must be a positive int, got {value!r}")
     return int(value)
+
+
+def _true_bytes(detections):
+    """
+    A boolean array with every non-zero byte as True, for the decoders with a private option:
+    NumPy lets a view hold other bytes than 0 and 1. Anything else is returned as it is.
+    """
+    if isinstance(detections, np.ndarray) and detections.dtype == np.bool_:
+        return detections.view(np.uint8) != 0
+    return detections
 
 
 def min_weight_solution(x0: np.ndarray, kernel: np.ndarray, q: int,
@@ -1256,6 +1268,10 @@ class CompiledUnionFind(CompiledDecoder):
     edge_line_scale = None
     _lines_model = None
 
+    # (length, partner_ptr, partner) of the edges when one of the private options of
+    # `_union_find_weighted` is on, else None.
+    _weighting = None
+
     def __init__(self, *, dimension: int, num_detectors: int, num_observables: int,
                  edge_dets: list[tuple[int, ...]], edge_coefs: list[tuple[int, ...]],
                  edge_obs: np.ndarray, edge_prob: np.ndarray, num_ambiguous: int = 0,
@@ -1494,6 +1510,18 @@ class CompiledUnionFind(CompiledDecoder):
         ptr, idx, val = checked_sparse_rows(shot_ptr, detectors, values, self.num_detectors, self.dimension)
         return self._decode_sparse(ptr, idx, val)
 
+    def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
+        """`decode_shots` on up to `threads` threads, with the same predictions (see `_threads`)."""
+        if (type(detections) is np.ndarray and detections.ndim == 2 and len(detections) < _threads.FEWEST_SHOTS
+                and type(threads) is int and threads > 0):
+            return self.decode_shots(detections)
+        return _threads.decode_union_find(self, detections, _threads.check_threads(threads))
+
+    def _decode_shots_sparse_threads(self, shot_ptr, detectors, values, threads: int) -> np.ndarray:
+        """`decode_shots_sparse` on up to `threads` threads, with the same predictions."""
+        return _threads.decode_union_find_sparse(self, shot_ptr, detectors, values,
+                                                 _threads.check_threads(threads))
+
     def decode_shots_with_lines(self, detections: np.ndarray) -> tuple:
         """
         The predictions of `decode_shots`, with the lines of the compiled model behind them.
@@ -1594,6 +1622,12 @@ class CompiledUnionFind(CompiledDecoder):
         """`_decode_batch` with this decoder's tables and settings, or with the `settings` of a batch."""
         if settings is None:
             settings = ENUM_CAP, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, MAX_SPARSE_NODES
+        if self._weighting is not None:
+            from shepherd.decoders._union_find_weighted import _decode_weighted
+            return _decode_weighted(
+                shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
+                self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
+                *self._weighting, *settings, out, sparse_rows, info, *record)
         return _decode_batch(
             shot_ptr, defect_det, defect_val, self.num_detectors, self.dimension, self._det_ptr,
             self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
@@ -1610,16 +1644,19 @@ class CompiledUnionFind(CompiledDecoder):
             return None
         if self._growth is False:
             self._growth = native.growth_tables(self.dimension, self._det_ptr, self._det_edge, self._edge_ptr,
-                                                self._edge_det, self._edge_coef, self._edge_obs)
+                                                self._edge_det, self._edge_coef, self._edge_obs,
+                                                *(self._weighting or ()))
         return self._growth
 
     def _fired(self, detections: np.ndarray) -> tuple:
         """`_dense_to_sparse` of a batch, after the shape check of `decode_shots`."""
+        if self._weighting is not None:
+            detections = _true_bytes(detections)
         fired = getattr(sdim_native(), "fired_detectors", None)
         if fired is not None:
             det = np.asarray(detections)
             if det.dtype.kind in "biu" and det.dtype.isnative and det.shape[1:] == (self.num_detectors,):
-                return fired(np.ascontiguousarray(det), self.dimension)
+                return fired(_aligned_contiguous(_reduce_uint64(det, self.dimension)), self.dimension)
         return _dense_to_sparse(self._as_detections(detections), self.dimension)
 
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
@@ -1651,7 +1688,9 @@ class CompiledUnionFind(CompiledDecoder):
 
     def _as_detections(self, detections: np.ndarray) -> np.ndarray:
         """The batch as a C-contiguous int64 array, after the shape check of `decode_shots`."""
-        det = np.ascontiguousarray(detections, dtype=np.int64)
+        if self._weighting is not None:
+            detections = _true_bytes(detections)
+        det = _aligned_contiguous(_reduce_uint64(detections, self.dimension), dtype=np.int64)
         if det.ndim != 2 or det.shape[1] != self.num_detectors:
             raise ValueError(f"detections has shape {det.shape}, expected "
                              f"(shots, {self.num_detectors})")
@@ -1664,8 +1703,16 @@ class CompiledUnionFind(CompiledDecoder):
         reproduces the syndrome exactly.
         """
         q = self.dimension
-        s = np.asarray(syndrome, dtype=np.int64) % q
+        if self._weighting is not None:
+            syndrome = _true_bytes(syndrome)
+        s = np.asarray(_reduce_uint64(syndrome, q), dtype=np.int64) % q
         det_edges, edge_dets = self._det_edges, self.edge_dets
+        if self._weighting is not None:
+            from shepherd.decoders._union_find_weighted_reference import correct
+            length, ptr, partner = (a.tolist() for a in self._weighting)
+            partners = [partner[ptr[e]:ptr[e + 1]] for e in range(len(length))] if partner else None
+            edges, powers, complete = correct(self, s, length, partners)
+            return edges, np.asarray(powers, dtype=np.int64), complete
 
         parent: dict[int, int] = {}
         members: dict[int, list[int]] = {}     # root -> detectors of the cluster
@@ -1880,16 +1927,25 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     # Compiled decoders have decode_shots_with_lines, for correction="exact".
     names_lines = True
 
-    def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS, edges: str = "auto"):
+    def __init__(self, max_cluster_cells: int = DEFAULT_MAX_CLUSTER_CELLS, edges: str = "auto",
+                 _weighting: str | None = None):
         """
         Raises:
             ValueError: max_cluster_cells is not a positive int, or edges is not one of
                 "auto", "lines", "generators".
         """
         check_edges(edges)
+        # The private option of `_union_find_weighted`. A setting names it only when it is on,
+        # so the fingerprint and the results rows of the plain decoder are unchanged.
+        if _weighting not in (None, "lengths", "second_pass", "both"):
+            raise ValueError(f'_weighting must be None, "lengths", "second_pass" or "both", got {_weighting!r}')
+        options = {} if _weighting is None else {"_weighting": _weighting}
+        if options and edges == "lines":
+            raise ValueError('_weighting cannot be used with edges="lines": the edges have to be generators')
         super().__init__(max_cluster_cells=_checked_max_cluster_cells(max_cluster_cells),
-                         edges=edges)
+                         edges=edges, **options)
         self.edges = edges
+        self._options = bool(options)
 
     def resolved_params(self, dem: DetectorErrorModel) -> dict:
         """
@@ -1909,7 +1965,8 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledUnionFind:
         q, nd, no = dem.dimension, dem.num_detectors, dem.num_observables
         resolved = self.resolved_edges()
-        found = _native_edges(dem, resolved)
+        # The private options read the model that the loop below makes the edges from.
+        found = None if self._options else _native_edges(dem, resolved)
         if found is not None:
             compiled = CompiledUnionFind._from_arrays(found, dimension=q, num_detectors=nd, num_observables=no,
                                                       max_cluster_cells=self.params["max_cluster_cells"])
@@ -1919,7 +1976,10 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
             return compiled
         best: dict[tuple, tuple[float, tuple, np.ndarray]] = {}
         invisible = ambiguous = 0
-        for mech in edge_model(dem, resolved).mechanisms:
+        if self._options and has_tables(dem):
+            raise ValueError("_weighting cannot be used on a model with table mechanisms")
+        model = edge_model(dem, resolved)
+        for mech in model.mechanisms:
             for t in mech.generators[0]:
                 if t < 0:      # DetectorErrorModel accepts it; as a detector it crashes the decode kernel
                     raise ValueError(f"a generator refers to target {t!r}, but the model has {nd} detectors "
@@ -1960,4 +2020,12 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
         compiled.edges = resolved              # "lines" or "generators": what the edges came from
         compiled.approximate_tables = has_tables(dem)
         compiled._lines_model = dem            # read on the first decode_shots_with_lines call
+        if self._options:
+            if any(len(dets) > 2 for dets in compiled.edge_dets):
+                raise ValueError("_weighting needs edges on at most two detectors, and this model "
+                                 "has an edge on more")
+            from shepherd.decoders._union_find_weighted import weighting
+            compiled._weighting = weighting(dem, model, compiled.edge_dets, compiled.edge_coefs,
+                                            lengths=self.params["_weighting"] != "second_pass",
+                                            second_pass=self.params["_weighting"] != "lengths")
         return compiled

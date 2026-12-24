@@ -7,6 +7,7 @@
 // bytes, so they are one at a time everywhere.
 #include "poisson_rows.hpp"
 
+#include "numpy_out.hpp"
 #include "poisson_lanes.hpp"
 
 #include <nanobind/ndarray.h>
@@ -19,6 +20,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace sdim_native {
@@ -215,8 +217,8 @@ bool draw_with(const EventPlan2<Entry>& p, int64_t first, int64_t n, uint8_t* ou
 }  // namespace
 
 template <class Entry>
-void draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa) {
-    draw_with(plan, first, n, out, nullptr, isa);
+bool draw_event_rows(const EventPlan2<Entry>& plan, int64_t first, int64_t n, uint8_t* out, Isa isa) {
+    return draw_with(plan, first, n, out, nullptr, isa);
 }
 
 template <class Entry>
@@ -315,15 +317,30 @@ using Values = nb::ndarray<nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 // A plan of sdim._poisson_build and the key of a stream. It holds the arrays, whose contents it trusts.
 class EventRows {
 public:
+    // With arrays of its own.
+    EventRows(EventArrays&& own, nb::object slow_counts, int64_t shots, int64_t stride, uint64_t start, uint64_t gamma,
+              uint64_t stream, uint64_t q, uint64_t nprime, int64_t per_word)
+        : own_(std::move(own)), parts_(std::move(own_.later)), n_blocks_(static_cast<int64_t>(own_.n_blocks())),
+          at_{own_.blocks.data(), own_.cells.get(), own_.counts.data(), own_.guide.data(),
+              q == 2 ? own_.short_entries.data() : own_.entries.get(),
+              q == 2 ? static_cast<const void*>(own_.entry.get()) : own_.wide_entry.get(), own_.choice.data(), nullptr,
+              nullptr, own_.mean.get()},
+          n_entries_(static_cast<int64_t>(own_.n_entries)), slow_counts_(std::move(slow_counts)), shots_(shots),
+          stride_(stride), start_(start), gamma_(gamma), stream_(stream), q_(q), nprime_(nprime), per_word_(per_word) {
+        wide_ = q != 2;
+        ready_ = !own_.guide.empty() || n_blocks_ == 0;
+    }
+
     EventRows(Table blocks, Cells cells, Array<uint64_t> counts, Array<int32_t> guide, Array<int64_t> entries,
               nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro> entry, Array<int64_t> choice,
               Table choices, Array<uint64_t> factors, Mean mean, nb::object slow_counts, int64_t shots, int64_t stride,
               uint64_t start, uint64_t gamma, uint64_t stream, uint64_t q, uint64_t nprime, int64_t per_word)
-        : blocks_(blocks), n_blocks_(static_cast<int64_t>(blocks.shape(0))),
-          cells_(cells), counts_(counts), guide_(guide), entries_(entries), entry_(entry), mean_(mean),
-          slow_counts_(std::move(slow_counts)),
-          choice_(choice), choices_(choices), factors_(factors), shots_(shots), stride_(stride), start_(start),
-          gamma_(gamma), stream_(stream), q_(q), nprime_(nprime), per_word_(per_word) {
+        : parts_(nullptr), held_{blocks, cells, counts, guide, entries, entry, choice, choices, factors, mean},
+          n_blocks_(static_cast<int64_t>(blocks.shape(0))),
+          at_{blocks.data(), cells.data(), counts.data(), guide.data(), entries.data(), entry.data(), choice.data(),
+              choices.data(), factors.data(), mean.data()},
+          n_entries_(static_cast<int64_t>(entries.shape(0))), slow_counts_(std::move(slow_counts)), shots_(shots),
+          stride_(stride), start_(start), gamma_(gamma), stream_(stream), q_(q), nprime_(nprime), per_word_(per_word) {
         wide_ = entry.dtype() == nb::dtype<uint64_t>();
         if (!wide_ && entry.dtype() != nb::dtype<uint32_t>()) {
             throw std::invalid_argument("entry must be uint32 or uint64");
@@ -351,10 +368,11 @@ public:
             throw std::invalid_argument("out must hold exactly the rows of the tiles");
         }
         uint8_t* to = out.data();
+        parts_.need_all();
         need_counts();
         need_grid(n);
         nb::gil_scoped_release release;
-        draw_tiles(first, n, to, isa);
+        draw_tiles(first, n, to, isa, true);
     }
 
     // Writes shots first + from .. first + to - 1 of the stream to rows from .. to - 1 of `det` and `obs`, the detectors
@@ -391,10 +409,69 @@ public:
             throw std::invalid_argument("the stream of this seed has no such shots");
         }
         check_tiles(first / shots_, (first % shots_ + to + shots_ - 1) / shots_);
-        const auto how = static_cast<Write>(write);
-        const int64_t size = item ? item : 1, det_row = bytes(detectors) * size, obs_row = bytes(observables) * size;
-        auto* det_out = static_cast<uint8_t*>(det.data());
-        auto* obs_out = static_cast<uint8_t*>(obs.data());
+        write_shots(first, from, to, static_cast<uint8_t*>(det.data()), static_cast<uint8_t*>(obs.data()), detectors,
+                    observables, item, static_cast<Write>(write), isa, static_cast<int64_t>(det.shape(0)));
+    }
+
+    // The shots first .. first + n - 1 of one tile as new arrays (detectors, observables) of `dtype`, a NumPy type of
+    // integers, or with `packed` (q = 2) of bits in uint8. None if they are not of one tile, for arrays that the pool of
+    // buffers can take, and where `sample` or its caller would raise an error.
+    nb::object sample_new(int64_t first, int64_t n, nb::handle dtype, int64_t detectors, int64_t observables, bool packed,
+                          const std::string& isa_text) {
+        const Isa isa = checked_isa(isa_text);
+        const int from_item = q_ == 2 ? 0 : residue_bytes(q_);
+        auto& np = numpy_out_detail::numpy();
+        if (detectors < 0 || observables < 0 || detectors > INT32_MAX || observables > INT32_MAX ||
+            (q_ == 2 ? (detectors + observables + 7) >> 3 : (detectors + observables) * from_item) > stride_ || first < 0 ||
+            n < 1 || first % shots_ + n > shots_ || !np.ok() || (packed && q_ != 2) ||
+            Py_TYPE(Py_TYPE(dtype.ptr())) != Py_TYPE(Py_TYPE(np.i64))) {
+            return nb::none();
+        }
+        const auto item = nb::cast<int64_t>(dtype.attr("itemsize"));
+        if ((item != 1 && item != 2 && item != 4 && item != 8) || item < from_item || (packed && item != 1)) {
+            return nb::none();
+        }
+        const int64_t det_columns = packed ? (detectors + 7) >> 3 : detectors;
+        const int64_t obs_columns = packed ? (observables + 7) >> 3 : observables;
+        if (n * std::max(det_columns, obs_columns) * item >= kSmallBytes) {
+            return nb::none();
+        }
+        if (first / shots_ >= kMaxPairs / std::max<int64_t>(n_blocks_, 1)) {
+            return nb::none();
+        }
+        void *det_at = nullptr, *obs_at = nullptr;
+        const nb::object det = nb::steal(
+            np.empty(dtype.ptr(), 2, static_cast<size_t>(n), static_cast<size_t>(det_columns), det_at));
+        const nb::object obs = det.is_valid() ? nb::steal(np.empty(dtype.ptr(), 2, static_cast<size_t>(n),
+                                                                   static_cast<size_t>(obs_columns), obs_at))
+                                              : nb::object();
+        if (!obs.is_valid()) {
+            throw nb::python_error();
+        }
+        write_shots(first, 0, n, static_cast<uint8_t*>(det_at), static_cast<uint8_t*>(obs_at), detectors, observables,
+                    packed ? 0 : static_cast<int>(item), Write::all, isa, n);
+        return nb::make_tuple(det, obs);
+    }
+
+    int64_t blocks() const { return n_blocks_; }
+
+    // The mean number of events of a shot.
+    double events() const {
+        double sum = 0;
+        for (int64_t b = 0; b < n_blocks_; ++b) {
+            sum += static_cast<double>(at_.mean[3 * b + 2]) + 0x1p-64 * static_cast<double>(at_.mean[3 * b + 1]);
+        }
+        return sum;
+    }
+
+private:
+    // `sample` for checked arguments. `item` is the bytes of a value, 0 for packed bits, and `whole` the shots of the call
+    // that this is a part of.
+    void write_shots(int64_t first, int64_t from, int64_t to, uint8_t* det_out, uint8_t* obs_out, int64_t detectors,
+                     int64_t observables, int item, Write how, Isa isa, int64_t whole) {
+        const int from_item = q_ == 2 ? 0 : residue_bytes(q_);
+        const auto row = [&](int64_t width) { return item ? width * item : (width + 7) >> 3; };
+        const int64_t det_row = row(detectors), obs_row = row(observables);
         const auto put = [&](const uint8_t* rows, int64_t at, int64_t n) {
             if (q_ != 2) {
                 write_residues(rows, from_item, stride_, n, 0, detectors, item, det_out + at * det_row, how, isa);
@@ -430,39 +507,65 @@ public:
                 return;
             }
         }
-        need_counts();
-        need_grid(static_cast<int64_t>(det.shape(0)) / shots_ + 1);
-        nb::gil_scoped_release release;
-        std::unique_ptr<uint8_t[]> rows;
-        for (int64_t at = from; at < to;) {
-            const int64_t tile = (first + at) / shots_, skip = (first + at) % shots_;
-            const int64_t n = std::min(shots_ - skip, to - at);
-            if (n == shots_) {
-                if (!rows) {
-                    rows.reset(new uint8_t[room]);
-                }
-                draw_tiles(tile, 1, rows.get(), isa);
-                put(rows.get(), at, n);
-            } else {
-                const std::lock_guard<std::mutex> hold(kept_lock_);
-                if (kept_tile_ != tile) {
-                    if (!kept_) {
-                        kept_.reset(new uint8_t[room]);
+        parts_.need_all();
+        // The count tables cost more than the numbers of events of a few tiles without them. The rows are the same.
+        const int64_t tiles = to > from ? (first + to - 1) / shots_ - only + 1 : 0;
+        bool counted = ready_ || tiles > kQuickTiles - quick_tiles_;
+        if (!counted) {
+            quick_tiles_ += tiles;
+        }
+        if (counted) {
+            need_counts();
+        }
+        need_grid(whole / shots_ + 1);
+        // False if a number of events needs a count table.
+        const auto write_all = [&] {
+            nb::gil_scoped_release release;
+            std::unique_ptr<uint8_t[]> rows;
+            for (int64_t at = from; at < to;) {
+                const int64_t tile = (first + at) / shots_, skip = (first + at) % shots_;
+                const int64_t n = std::min(shots_ - skip, to - at);
+                if (n == shots_) {
+                    if (!rows) {
+                        rows.reset(new uint8_t[room]);
                     }
-                    draw_tiles(tile, 1, kept_.get(), isa);
-                    kept_tile_ = tile;
+                    if (!draw_tiles(tile, 1, rows.get(), isa, counted)) {
+                        return false;
+                    }
+                    put(rows.get(), at, n);
+                } else {
+                    const std::lock_guard<std::mutex> hold(kept_lock_);
+                    if (kept_tile_ != tile) {
+                        if (!kept_) {
+                            kept_.reset(new uint8_t[room]);
+                        }
+                        kept_tile_ = kNoTile;
+                        if (!draw_tiles(tile, 1, kept_.get(), isa, counted)) {
+                            return false;
+                        }
+                        kept_tile_ = tile;
+                    }
+                    put(kept_.get() + skip * stride_, at, n);
                 }
-                put(kept_.get() + skip * stride_, at, n);
+                at += n;
             }
-            at += n;
+            return true;
+        };
+        if (!write_all()) {
+            // With no lock held, since the tables can need Python.
+            need_counts();
+            counted = true;
+            write_all();
         }
         if (how == Write::stream) {
             write_fence();
         }
     }
 
-private:
+    static constexpr int64_t kSmallBytes = 1 << 16;     // _SMALL_BYTES of sdim/_poisson_kernel.py
     static constexpr int64_t kFewShots = 32;
+    static constexpr int64_t kNoTile = -2;     // not the one before tile 0
+    static constexpr int64_t kQuickTiles = 4;   // without count tables, in all calls
     static constexpr int64_t kMaxPairs = int64_t{1} << 56;      // MAX_PAIRS of sdim/_poisson_plan.py
 
     // Throws if the stream does not have the tiles first .. first + n - 1.
@@ -478,10 +581,10 @@ private:
         if (ready_) {
             return;
         }
-        std::vector<int64_t> blocks(blocks_.data(), blocks_.data() + n_blocks_ * kBlockFields);
+        std::vector<int64_t> blocks(at_.blocks, at_.blocks + n_blocks_ * kBlockFields);
         std::vector<uint64_t> counts;
         std::vector<int32_t> guide;
-        make_counts(blocks.data(), static_cast<size_t>(n_blocks_), mean_.data(), shots_, slow_counts_, counts, guide);
+        make_counts(blocks.data(), static_cast<size_t>(n_blocks_), at_.mean, shots_, slow_counts_, counts, guide);
         // Another thread can have been here, if the tables needed Python.
         if (!ready_) {
             own_blocks_.swap(blocks);
@@ -498,7 +601,7 @@ private:
             return;
         }
         const EventPlanQ p{plan<uint64_t>(true), q_, nprime_, per_word_, nullptr};
-        const auto rows = static_cast<int64_t>(entries_.shape(0)) - 1;
+        const int64_t rows = n_entries_ - 1;
         if (grid_from_ < 0) {
             grid_from_ = grid_tiles(p, rows);
         }
@@ -509,51 +612,64 @@ private:
         }
     }
 
-    void draw_tiles(int64_t first, int64_t n, uint8_t* out, Isa isa) const {
-        with_plan(true, [&](const auto& p) {
-            draw_event_rows(p, first, n, out, isa);
-            return true;
+    // Without `counted` it uses no count tables, and gives false if it needs them.
+    bool draw_tiles(int64_t first, int64_t n, uint8_t* out, Isa isa, bool counted) {
+        return with_plan(counted, [&](auto p) {
+            if constexpr (std::is_same_v<decltype(p), EventPlanQ>) {
+                p.grid = grid_.load(std::memory_order_acquire);
+            }
+            return draw_event_rows(p, first, n, out, isa);
         });
     }
 
     // use(plan) with the plan for the kernel of this q.
     template <class Use>
-    bool with_plan(bool counted, Use use) const {
+    bool with_plan(bool counted, Use use) {
         if (q_ != 2) {
-            const SourceGrid* grid = counted ? grid_.load(std::memory_order_acquire) : nullptr;
-            return use(EventPlanQ{plan<uint64_t>(counted), q_, nprime_, per_word_, grid});
+            return use(EventPlanQ{plan<uint64_t>(counted), q_, nprime_, per_word_, nullptr});
         }
         return wide_ ? use(plan<uint64_t>(counted)) : use(plan<uint32_t>(counted));
     }
 
-    // Without `counted` it has the arrays of the constructor, which can lack the count tables.
+    // Without `counted` it has the arrays of the constructor and no guide.
     template <class Entry>
-    EventPlan2<Entry> plan(bool counted) const {
+    EventPlan2<Entry> plan(bool counted) {
         const bool own = counted && !own_guide_.empty();
-        return {own ? own_blocks_.data() : blocks_.data(), n_blocks_,
-                cells_.data(),   own ? own_counts_.data() : counts_.data(),
-                own ? own_guide_.data() : guide_.data(),
-                entries_.data(),
-                static_cast<const Entry*>(entry_.data()),
-                choice_.data(),  choices_.data(),
-                factors_.data(), shots_,
-                stride_,         start_,
-                gamma_,          stream_,
-                mean_.data()};
+        return {own ? own_blocks_.data() : at_.blocks, n_blocks_, at_.cells,
+                own ? own_counts_.data() : at_.counts, !counted ? nullptr : own ? own_guide_.data() : at_.guide, at_.entries,
+                static_cast<const Entry*>(at_.entry), at_.choice, at_.choices, at_.factors, shots_, stride_, start_,
+                gamma_, stream_, at_.mean, &parts_};
     }
 
-    Table blocks_;
+    // The arrays of the plan: those of NumPy, or its own.
+    struct Pointers {
+        const int64_t* blocks;
+        const uint64_t *cells, *counts;
+        const int32_t* guide;
+        const int64_t* entries;
+        const void* entry;
+        const int64_t *choice, *choices;
+        const uint64_t *factors, *mean;
+    };
+    EventArrays own_;
+    BlockParts parts_;      // of own_
+    struct Held {
+        Table blocks;
+        Cells cells;
+        Array<uint64_t> counts;
+        Array<int32_t> guide;
+        Array<int64_t> entries;
+        nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro> entry;
+        Array<int64_t> choice;
+        Table choices;
+        Array<uint64_t> factors;
+        Mean mean;
+    };
+    Held held_;
     int64_t n_blocks_;
-    Cells cells_;
-    Array<uint64_t> counts_;
-    Array<int32_t> guide_;
-    Array<int64_t> entries_;
-    nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu, nb::ro> entry_;
-    Mean mean_;
+    Pointers at_;
+    int64_t n_entries_;
     nb::object slow_counts_;
-    Array<int64_t> choice_;
-    Table choices_;
-    Array<uint64_t> factors_;
     int64_t shots_, stride_;
     uint64_t start_, gamma_, stream_;
     uint64_t q_, nprime_;
@@ -571,11 +687,19 @@ private:
     // The rows of the tile that the last sample ended in.
     std::mutex kept_lock_;
     std::unique_ptr<uint8_t[]> kept_;
-    int64_t kept_tile_ = -2;    // none, and not the one before tile 0
+    int64_t kept_tile_ = kNoTile;
+    int64_t quick_tiles_ = 0;   // the tiles that calls took without count tables
     int64_t begun_tile_ = -1;   // the last tile of which a few shots were drawn alone
 };
 
 }  // namespace
+
+nb::object make_event_rows(EventArrays&& arrays, nb::object slow_counts, int64_t shots, int64_t stride, uint64_t start,
+                           uint64_t gamma, uint64_t stream, uint64_t q, uint64_t nprime, int64_t per_word) {
+    return nb::cast(new EventRows(std::move(arrays), std::move(slow_counts), shots, stride, start, gamma, stream, q, nprime,
+                                  per_word),
+                    nb::rv_policy::take_ownership);
+}
 
 void bind_poisson_rows(nb::module_& m) {
     nb::class_<EventRows>(m, "EventRows")
@@ -585,7 +709,11 @@ void bind_poisson_rows(nb::module_& m) {
         // Without noconvert an array with strides would be copied, and the rows written to the copy.
         .def("draw", &EventRows::draw, "first"_a, "n"_a, "out"_a.noconvert(), "isa"_a)
         .def("sample", &EventRows::sample, "first"_a, "from"_a, "to"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
-             "detectors"_a, "observables"_a, "packed"_a, "write"_a, "isa"_a);
+             "detectors"_a, "observables"_a, "packed"_a, "write"_a, "isa"_a)
+        .def("sample_new", &EventRows::sample_new, "first"_a, "n"_a, "dtype"_a, "detectors"_a, "observables"_a, "packed"_a,
+             "isa"_a)
+        .def_prop_ro("blocks", &EventRows::blocks)
+        .def_prop_ro("events", &EventRows::events);
     m.def("poisson_quick_count", &quick_count);
 }
 

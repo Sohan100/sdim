@@ -727,3 +727,19 @@ def test_any_register_name_survives_a_round_trip(tmp_path, name):
     circuit.add_gate("OUTPUT_QUBITS", name=name, qudits=[0, 1, -1])
     back = read_circuit(write_circuit(circuit, "names.chp", directory=str(tmp_path)))
     assert back.operations[0].params == circuit.operations[0].params
+
+
+def test_the_cirq_gates_show_no_source_of_other_code():
+    """The gates name sdim.circuit_io as their module: inspect finds their source or none, never other lines."""
+    import inspect
+
+    from sdim import circuit_io
+
+    for name in ("GeneralizedSwapGate", "GeneralizedTGate", "GeneralizedTGateInverse", "GeneralizedMagicGate"):
+        gate = getattr(circuit_io, name)
+        assert gate.__module__ == "sdim.circuit_io"
+        try:
+            source = inspect.getsource(gate)
+        except (OSError, TypeError):
+            continue
+        assert f"class {name}" in source

@@ -6,7 +6,8 @@ instruction set the CPU supports when they run (AVX-512, AVX2 or SSE2 on x86-64,
 AArch64, portable C++ elsewhere). The fallbacks give the same bytes: numba for modular
 arithmetic, NumPy for sparse detector row conversion. They run when the extension was not built (an install without a C++20
 compiler, or with SDIM_NO_NATIVE set at build time) or when the environment variable
-SDIM_NO_NATIVE is 1, true, yes or on when the extension is first asked for. SDIM_NATIVE_ISA names
+SDIM_NO_NATIVE is 1, true, yes or on when the extension is first asked for. An extension that is there and
+cannot be loaded is asked for again later (see sdim._extension). SDIM_NATIVE_ISA names
 the instruction set the native kernels use instead of the widest one, from
 `native_supported_isas()`.
 
@@ -23,15 +24,14 @@ import threading
 import numpy as np
 
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
+from . import _extension
 from ._lazy_jit import _kernel
-from .circuit import _OperationStore
+from .circuit import _OperationStore, _load_store
 
 # The values of `backend` in the kernels.
 BACKENDS = ("auto", "native", "numba")
 
-_TRUE = {"1", "true", "yes", "on"}
-
-# The loaded extension, False when it is missing or switched off, None before the first lookup.
+# The loaded extension, False when it is missing or switched off, None before a lookup has settled it.
 _native_module = None
 # The extension whose chain walk has received the geometric tables.
 _chain_module = None
@@ -90,15 +90,10 @@ def _native():
     if _fallback_threads and threading.get_ident() in _fallback_threads:
         return None
     if _native_module is None:
-        module = False
-        if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE:
-            _native_error = "SDIM_NO_NATIVE is set"
-        else:
-            try:
-                from . import _native as module
-            except ImportError as error:
-                _native_error = f"{type(error).__name__}: {error}"
-                module = False
+        module, _native_error = _extension.load(), _extension.error
+        if module:
+            _load_store()           # so that the C++ readers of a store know its class
+        # Stays None after an error that can pass, and a later call asks again.
         _native_module = module
     return _native_module or None
 
@@ -126,9 +121,9 @@ def backend() -> str:
     Which implementation sdim's dispatched kernels run.
 
     Returns:
-        str: "native" when the C++ extension is loaded, "numba" otherwise.
+        str: "native" when the C++ extension is loaded and circuits are stored with it too, "numba" otherwise.
     """
-    return "native" if _native() is not None else "numba"
+    return "native" if _native() is not None and _load_store() else "numba"
 
 
 def native_available() -> bool:
@@ -409,7 +404,8 @@ def compile_operations(circuit):
     """
     operations = getattr(circuit, "__dict__", {}).get("operations")
     if (type(operations) is _OperationStore and _native() is not None
-            and operations.block_arrays() is not None):
+            and not (operations.nodes and operations.exposed())
+            and operations.block_arrays(False) is not None):
         return operations
     return circuit.operations
 

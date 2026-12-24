@@ -25,6 +25,7 @@ from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, compile_unit_responses
 from tests._streams import DEM_CHAIN
 from tests.test_dem_gates import random_circuit
+from tests._jit_mode import JIT
 
 
 INVERSE = {"H": "H_INV", "H_INV": "H", "P": "P_INV", "P_INV": "P", "CNOT": "CNOT_INV", "CNOT_INV": "CNOT",
@@ -244,6 +245,28 @@ def idle_memory(rounds, n_idle=50, d=3, n_obs=2, p=0.01):
         terms += [f"rec[{-1 - j}]" for j in range(n_idle)]
         c.add_gate("LOGICAL_OBSERVABLE", expr=_balanced_sum(terms))
     return c
+
+
+@pytest.mark.parametrize("d", [2, 3, 6])
+def test_dense_circuit_with_few_noise_gates(d):
+    """Most sets that the sweep makes are used by no noise gate, so it drops them again and again on the way."""
+    n, rng = 24, np.random.default_rng(d)
+    gates = [("CNOT", "CNOT_INV"), ("H", "H_INV"), ("P", "P_INV"), ("CZ", "CZ_INV")]
+    layers = [(gates[k], int(a), int((a + step) % n)) for k, a, step in
+              zip(rng.integers(0, 4, 3000), rng.integers(0, n, 3000), rng.integers(1, n, 3000))]
+    circuit = Circuit(n, d)
+    for at, (names, a, b) in enumerate(layers + layers[::-1]):
+        name = names[at >= len(layers)]
+        circuit.add_gate(name, *((a, b) if name.startswith("C") else (a,)))
+        if at % 500 == 0:
+            circuit.add_gate("N1", a, noise_channel="d", prob=0.01)
+    circuit.add_gate("M", list(range(n)))
+    for k in range(n):
+        circuit.add_gate("DETECTOR", expr=f"rec[{k - n}]")
+    backward, forward = (dem_module._compile(circuit, backward=b) for b in (True, False))
+    for name in ("probe_start", "ptr", "tgt", "val"):
+        assert np.array_equal(getattr(backward, name), getattr(forward, name))
+    assert len(backward.tgt) > 12 * n / 4
 
 
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 1000003])
@@ -490,7 +513,7 @@ def test_first_use_compiles_only_two_kernels(tmp_path, no_native):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     native = not no_native and _native() is not None
     walk = "_qn_arrays,_walk_residues" if DEM_CHAIN else "_sample_chunks"
-    expected = "compiled:" if native else f"compiled: _backward_kernel,{walk}"
+    expected = "compiled:" if native or not JIT else f"compiled: _backward_kernel,{walk}"
     assert proc.stdout.strip() == expected, proc.stdout
 
 

@@ -299,22 +299,23 @@ void law_bits(const File& file, const Axes& axes, const std::vector<int64_t>& fi
         else odd.push_back(a);
     }
     if (odd.empty()) return;
-    std::map<int64_t, Bits> rows;
-    int64_t top = -1;
+    std::map<int64_t, Bits> rows;  // of the gauges in use
     for (int64_t a : odd) {
         const Bits row = img(a);
         const auto [first, last] = axes.field(a, 1);
-        for (const int64_t* k = first; k < last; ++k) {
-            add(rows.try_emplace(*k, file.words).first->second, row);
-            top = std::max(top, *k);
-        }
+        for (const int64_t* k = first; k < last; ++k) add(rows.try_emplace(*k, file.words).first->second, row);
     }
     Basis basis;
-    for (auto& [k, row] : rows) insert(basis, row);
-    std::vector<Bits> kappas(odd.size(), Bits(static_cast<size_t>(top + 64) / 64));
+    // A gauge is named by its place among these, so that the size of its number does not matter.
+    std::map<int64_t, size_t> place;
+    for (auto& [k, row] : rows) {
+        place.emplace(k, place.size());
+        insert(basis, row);
+    }
+    std::vector<Bits> kappas(odd.size(), Bits((place.size() + 63) / 64));
     for (size_t j = 0; j < odd.size(); ++j) {
         const auto [first, last] = axes.field(odd[j], 1);
-        for (const int64_t* k = first; k < last; ++k) flip(kappas[j], *k);
+        for (const int64_t* k = first; k < last; ++k) flip(kappas[j], place.at(*k));
     }
     const Bits y = half_weight_solution(kappas);
     for (size_t j = 0; j < odd.size(); ++j) {

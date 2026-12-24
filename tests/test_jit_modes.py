@@ -78,14 +78,15 @@ def test_rotating_draw_does_not_compile_literal_zero_solvers(tmp_path):
 import json
 import sys
 from numba import types
-from sdim import dem, magic
+from sdim import _backend, dem, magic
 from sdim.stim_io import from_stim
 
 with open(sys.argv[1], encoding="utf-8") as f:
     case = next(c for c in json.load(f)["circuits"] if c["name"] == "magic_protocol")
 sampler = magic.compile_sampler(from_stim(case["text"]), seed=1, dtype="auto")
 assert sampler.num_rotating
-sampler.sample(1, threads=1)
+with _backend._without_native():
+    sampler.sample(1, threads=1)
 for solve in (dem._odd_term_flips_small, dem._odd_term_flips):
     assert solve.signatures and not any(isinstance(s[1], types.Literal) for s in solve.signatures), solve.signatures
 """
@@ -242,7 +243,11 @@ def _check_kernels_load_from_the_user_cache(root, cache):
         long.add_gate("N1", [0, 1], noise_channel="d", prob=0.01)
         long.add_gate("M", [1, 2])
     long.add_gate("M_X", 2)
+    # The C++ extension would run it without numba.
+    from sdim.tableau import tableau_runner
+    tableau_runner._NATIVE_RUN = False
     Program(long).simulate()
+    tableau_runner._NATIVE_RUN = True
     dem = DetectorErrorModel.from_circuit(c)
     dem.compile_sampler(0, dtype="auto").sample(5)
     used = [(name, kernel) for name, kernel in _package_kernels() if kernel.signatures]
@@ -337,6 +342,7 @@ def test_precompile_skips_a_decoder_whose_optional_dependency_is_missing(tmp_pat
     blocker.mkdir()
     (blocker / "pymatching.py").write_text("raise ImportError('pymatching is not installed')\n")
     env = dict(os.environ)
+    env.pop("NUMBA_DISABLE_JIT", None)         # precompile has nothing to compile without the JIT
     env["PYTHONPATH"] = os.pathsep.join([str(blocker), os.path.dirname(_SDIM_DIR)]
                                         + [p for p in [env.get("PYTHONPATH")] if p])
     code = ("import sys\n"
@@ -590,6 +596,7 @@ _SUM_CALLS = ("import numpy as np, sum_kernel\n"
               "      sorted(str(s[0].dtype) for s in sum_kernel.total.stats.cache_misses))\n")
 _POINT_INT16_AT_INT8 = ("from numba import types\n"
                         "import sum_kernel\n"
+                        "assert sum_kernel.total._cache._usable()   # the marks are made when first asked\n"
                         "files = sum_kernel.total._cache._cache_file\n"
                         "(key, name), = files._load_index().items()\n"
                         "assert str(key[0][0].dtype) == 'int8', key\n"
@@ -786,3 +793,36 @@ def test_jit_disabled_runs_without_warnings_and_matches_the_compiled_kernels(tmp
         assert sorted(uncompiled.files) == sorted(expected)
         for key, value in expected.items():
             np.testing.assert_array_equal(uncompiled[key], value, err_msg=key)
+
+
+_TINY_PROBABILITIES = """
+import numpy as np
+from sdim import Circuit, Program
+
+out = []
+for d in (2, 3):
+    for p in (5e-324, 1e-310, 1e-3):
+        c = Circuit(2, d)
+        c.add_gate("N1", [0, 1], noise_channel="f", prob=p)
+        c.add_gate("M", [0, 1])
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        program = Program(c)
+        np.random.seed(5)
+        with np.errstate(all="raise"):
+            out.append(program.sample_detectors(2000)[0].sum())
+print([int(x) for x in out])
+"""
+
+
+def test_tiny_probabilities_raise_no_numpy_error_with_or_without_the_jit():
+    """1 / ln(1 - p) is infinite below p of about 1e-308, and the geometric skip would take infinity from
+    infinity: no NumPy error in either mode, and the same detectors."""
+    out = []
+    for off in ("0", "1"):
+        env = dict(os.environ, NUMBA_DISABLE_JIT=off, SDIM_NO_NATIVE="1")
+        env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(_SDIM_DIR)] + [p for p in [env.get("PYTHONPATH")] if p])
+        result = subprocess.run([sys.executable, "-W", "error", "-c", _TINY_PROBABILITIES], env=env,
+                                capture_output=True, text=True, timeout=600)
+        assert result.returncode == 0, result.stderr
+        out.append(result.stdout)
+    assert out[0] == out[1]

@@ -46,7 +46,7 @@ def test_declared_dependencies_are_the_ones_sdim_imports():
 
 
 def test_the_licenses_of_the_linked_libraries_are_shipped():
-    """The wheels link nanobind and robin-map, whose licenses ask for their notices in binary copies."""
+    """The wheels link nanobind and robin-map, and one module follows Stim. Their licenses ask for the notices."""
     with open(os.path.join(REPO, "pyproject.toml"), "rb") as f:
         config = tomllib.load(f)
     assert config["project"]["license-files"] == ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
@@ -54,7 +54,8 @@ def test_the_licenses_of_the_linked_libraries_are_shipped():
     with open(os.path.join(REPO, "THIRD_PARTY_NOTICES.txt"), encoding="utf-8") as f:
         text = f.read()
     for notice in ("Copyright (c) 2022 Wenzel Jakob", "Redistributions in binary form must reproduce",
-                   "Copyright (c) 2017 Thibaut Goetghebuer-Planchon", "MIT License"):
+                   "Copyright (c) 2017 Thibaut Goetghebuer-Planchon", "MIT License",
+                   "Copyright 2021 Google LLC", "Apache License"):
         assert notice in text
 
 

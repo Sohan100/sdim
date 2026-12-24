@@ -13,6 +13,8 @@ import copy
 import copyreg
 import pickle
 import random
+import threading
+import time
 
 import numpy as np
 import pytest
@@ -20,6 +22,7 @@ import pytest
 from sdim import Circuit, Program
 from sdim import program as sdim_program
 from sdim._backend import _native
+from tests._jit_mode import JIT, compiled_only
 
 DIMENSIONS = (2, 3, 5, 65537, 1000003, 2147483629)
 
@@ -30,6 +33,29 @@ def _first_call_caches(monkeypatch):
     of the frame plan (see test_first_call_cache_floor for the floor)."""
     monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_BYTES", sdim_program._FIRST_CALL_CACHE_CAP)
     monkeypatch.setattr(sdim_program, "_FIRST_CALL_CACHE_MIN_PLAN_BYTES", 0)
+
+
+# Tests that look at the model of the reference shot's outcomes itself.
+_MODEL_TESTS = {"test_new_random_states_use_the_affine_reference",
+                "test_affine_reference_equals_the_reference_shot_on_random_circuits",
+                "test_model_that_mispredicts_falls_back_to_the_reference_shot",
+                "test_first_call_cache_leaves_the_random_checks_to_its_uses",
+                "test_shared_cache_makes_the_model_from_the_cached_shot"}
+
+
+def pytest_generate_tests(metafunc):
+    paths = ["model"] if metafunc.function.__name__ in _MODEL_TESTS else ["model", "replay"]
+    metafunc.parametrize("_reference_path", paths, indirect=True)
+
+
+@pytest.fixture(autouse=True)
+def _reference_path(request, monkeypatch):
+    """Where the outcomes for other states of `random` come from: the affine model, or the shot run again
+    for its records, as it ships (see Program._replayed_reference)."""
+    monkeypatch.setattr(sdim_program, "_REPLAY_REFERENCE", request.param == "replay")
+
+
+_needs_model = compiled_only("the affine reference model")
 
 
 def _memory(d, rounds=3, n=4, p=0.02):
@@ -159,7 +185,277 @@ def test_new_random_states_use_the_affine_reference(d):
             assert _values(program.measurement_results) == _values(fresh.measurement_results)
             assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
     cache = program._frame_cache
-    assert cache is not None and cache.affine
+    assert cache is not None and bool(cache.affine) is JIT     # the model is made only with the JIT on
+
+
+def _surface_memory(d, distance):
+    """A noiseless rotated surface code memory over `distance` rounds. Every X check is random in the first round only."""
+    data = {(r, c): r * distance + c for r in range(distance) for c in range(distance)}
+    checks = []
+    for r in range(-1, distance):
+        for c in range(-1, distance):
+            is_x = (r + c) % 2 == 0
+            inside_r, inside_c = 0 <= r < distance - 1, 0 <= c < distance - 1
+            if (inside_r and inside_c) or (inside_c and is_x) or (inside_r and not is_x):
+                corners = [(data.get(at), sign) for at, sign in
+                           (((r, c), 1), ((r, c + 1), -1), ((r + 1, c), -1), ((r + 1, c + 1), 1))]
+                # Along one diagonal the X and Z checks need opposite signs to commute.
+                if not is_x:
+                    corners = [corners[0], (corners[1][0], 1), (corners[2][0], 1), corners[3]]
+                checks.append((is_x, [corner for corner in corners if corner[0] is not None]))
+    n = distance ** 2
+    c = Circuit(n + len(checks), d)
+    for _ in range(distance):
+        for a, (is_x, corners) in enumerate(checks, n):
+            c.add_gate("RESET", a)
+            if is_x:
+                c.add_gate("H", a)
+            for qudit, sign in corners:
+                if is_x:
+                    c.add_gate("CNOT" if sign == 1 else "CNOT_INV", a, qudit)
+                else:
+                    c.add_gate("CNOT" if sign == 1 else "CNOT_INV", qudit, a)
+            if is_x:
+                c.add_gate("H_INV", a)
+            c.add_gate("M", a)
+    c.add_gates("M", list(range(n)))
+    return c
+
+
+@_needs_model
+@pytest.mark.parametrize("d", (3, 5, 7, 2147483629))
+def test_a_large_code_keeps_the_affine_reference(d, monkeypatch):
+    """At q > 2 the work follows the records that differ, so a stabilizer measured in every round counts once."""
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: True)
+    c = _surface_memory(d, 17)
+    program = Program(c)
+    for k in range(4):
+        random.seed(k)
+        np.random.seed(k)
+        _check_against_fresh(program, "sample_measurements", 5, lambda: Program(c))
+    cache = program._frame_cache
+    draws, records = cache.draws, cache.plan.num_records
+    assert draws >= 144 and draws * (draws + 16) * records > 10 ** 8
+    assert cache.affine
+    assert cache.affine.columns.nbytes < draws * records
+
+
+def _calls_like_fresh(program, c, calls):
+    """Measurement calls from new random states, each against a fresh program."""
+    for k in calls:
+        random.seed(k)
+        np.random.seed(k)
+        _check_against_fresh(program, "sample_measurements", (1, 5, 70)[k % 3], lambda: Program(c))
+
+
+@_needs_model
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_the_affine_model_is_made_once_the_shots_are_worth_it(d, monkeypatch):
+    """The model comes in the first call where the rule says so, and the rows are the same before and after."""
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: cache.replays >= 2)
+    c = _surface_memory(d, 3)
+    program = Program(c)
+    with _unshared():
+        # The cache comes with the second call, so the third is the first that can use a model.
+        for call in range(1, 8):
+            _calls_like_fresh(program, c, [call])
+            assert bool(program._frame_cache and program._frame_cache.affine) == (call >= 5)
+    assert program._frame_cache.replays == 2
+
+
+@_needs_model
+def test_when_the_model_is_due_at_odd_q():
+    """The rule reads counts only. The numbers are those of surface codes of distance 11, 31 and 51."""
+    class Counts:
+        def __init__(self, n, d, operations, records, draws, groups, no_replay, replays):
+            self.size, self.draws, self.replays, self.record_groups = (n, d), draws, replays, groups
+            self.wait = 0
+            self.shot_work = None if no_replay else n * draws // 2
+            self.plan = type("Plan", (), {"op": np.zeros(operations), "num_records": records})
+            self.no_replay = no_replay
+
+    def replays(*counts):
+        return next((k for k in range(5_000) if sdim_program._model_is_due(Counts(*counts, k))), None)
+
+    codes = (241, 19_415, 2_882, 120, 182), (1_921, 442_835, 61_442, 960, 1_442), (5_201, 2_000_000, 270_000, 2_600, 3_900)
+    for d, most in ((3, 4), (65537, 8), (2147483629, 8)):
+        on_tableau = [replays(n, d, *rest, True) for n, *rest in codes]
+        assert on_tableau == sorted(on_tableau) and on_tableau[0] <= 1 and on_tableau[-1] <= most, (d, on_tableau)
+        for_records = [replays(n, d, *rest, False) for n, *rest in codes]
+        assert all(10 <= k <= 3_000 for k in for_records), (d, for_records)
+    # 10 qudits measured at random 100 times, and 100 random records that cost a call on the model as much.
+    assert replays(10, 3, 2_000, 1_000, 1_000, 1_000, True) > 20
+    assert replays(10, 3, 100, 1_000, 100, 900, False) is None
+
+
+@_needs_model
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_a_model_that_costs_many_shots_waits(d):
+    """10 qudits measured at random 100 times: the model costs dozens of reference shots."""
+    c = Circuit(10, d)
+    for _ in range(100):
+        c.add_gates("H", list(range(10)))
+        c.add_gates("M", list(range(10)))
+    program = Program(c)
+    with _unshared():
+        _calls_like_fresh(program, c, range(6))
+    assert program._frame_cache.affine is None and program._frame_cache.replays == 4
+
+
+@_needs_model
+@pytest.mark.parametrize("d", (3, 2147483629))
+def test_the_model_does_not_depend_on_the_parts_of_its_shots(d, monkeypatch):
+    from sdim import _reference_affine
+    c = _surface_memory(d, 7)
+    models = []
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: True)
+    for entries in (1 << 24, 1):
+        monkeypatch.setattr(_reference_affine, "_PART_ENTRIES", entries)
+        monkeypatch.setattr(_reference_affine, "_SLACK", 150)       # more than one part of 64 shots
+        program = Program(c)
+        with _unshared():
+            _calls_like_fresh(program, c, range(4))
+        models.append(program._frame_cache.affine)
+    whole, parts = models
+    assert np.array_equal(whole.base, parts.base) and np.array_equal(whole.index, parts.index)
+    assert np.array_equal(whole.columns, parts.columns)
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_no_model_above_the_memory_limit(d, monkeypatch):
+    from sdim import _reference_affine
+    monkeypatch.setattr(_reference_affine, "_MAX_ENTRIES", 10)
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: True)
+    c = _surface_memory(d, 3)
+    program = Program(c)
+    with _unshared():
+        _calls_like_fresh(program, c, range(5))
+    assert program._frame_cache.affine is False
+
+
+@_needs_model
+@pytest.mark.parametrize("d", (2, 3))
+@pytest.mark.parametrize("inside", (False, True))
+def test_an_exception_of_a_signal_handler_leaves_the_making_of_the_model(d, inside, monkeypatch):
+    """The call raises what the handler raised and draws nothing, and the next call makes the model."""
+    import signal
+    from sdim import _reference_affine
+
+    class Timeout(Exception):
+        pass
+
+    def handler(*_):
+        raise Timeout
+
+    where = "build" if not inside else "_noiseless_shifts_packed" if d == 2 else "_noiseless_shifts"
+    kept, armed = getattr(_reference_affine, where), [True]
+
+    def interrupted(*args):
+        if armed:
+            armed.clear()
+            signal.raise_signal(signal.SIGINT)
+        return kept(*args)
+
+    monkeypatch.setattr(_reference_affine, where, interrupted)
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: cache.replays >= 1 or cache.no_replay)
+    c = _surface_memory(d, 3)
+    program = Program(c)
+    before = signal.signal(signal.SIGINT, handler)
+    try:
+        with _unshared():
+            raised = 0
+            for call in range(1, 9):
+                random.seed(call)
+                np.random.seed(call)
+                state = random.getstate()
+                want = Program(c).sample_measurements(3)
+                after = random.getstate()
+                for _ in range(2):
+                    random.setstate(state)
+                    np.random.seed(call)
+                    try:
+                        got = program.sample_measurements(3)
+                    except Timeout:
+                        raised += 1
+                        assert random.getstate() == state and program._frame_cache.affine is None
+                    else:
+                        break
+                assert random.getstate() == after and _same_arrays(got, want)
+            _calls_like_fresh(program, c, range(9, 13))
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert raised == 1 and not armed and program._frame_cache.affine
+
+
+@pytest.mark.parametrize("d", (2, 3))
+def test_a_model_without_memory_is_not_tried_again(d, monkeypatch):
+    from sdim import _reference_affine
+    tries = []
+
+    def build(*_):
+        tries.append(1)
+        raise MemoryError
+
+    monkeypatch.setattr(_reference_affine, "build", build)
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: True)
+    c = _surface_memory(d, 3)
+    program = Program(c)
+    with _unshared():
+        _calls_like_fresh(program, c, range(6))
+    assert program._frame_cache.affine is False and len(tries) == 1
+
+
+@pytest.mark.parametrize("d", (2, 3))
+@_needs_model
+def test_threads_that_need_the_model_together_make_it_once(d, monkeypatch):
+    """Calls on one circuit take turns, so four threads that all want the model cause one build. Two of them call
+    the program that has the cache, and two call new ones, which share it where the circuit is held as a store."""
+    from sdim import _reference_affine
+    c = _surface_memory(d, 3)
+    first = Program(c)
+    for _ in range(3):
+        first.sample_detectors(2)
+    cache = first._frame_cache
+    assert cache is not None and cache.affine is None
+    builds, results, real = [], [], _reference_affine.build
+    barrier = threading.Barrier(4)
+
+    def build(*args):
+        builds.append(1)
+        time.sleep(0.05)
+        return real(*args)
+
+    def call(program):
+        barrier.wait(60)
+        results.append((program.sample_measurements(3), program._frame_cache is cache))
+
+    monkeypatch.setattr(_reference_affine, "build", build)
+    monkeypatch.setattr(sdim_program, "_model_is_due", lambda cache: True)
+    random.seed(11)
+    threads = [threading.Thread(target=call, args=(program,)) for program in (first, first, Program(c), Program(c))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert builds == [1] and cache.affine
+    assert len(results) == 4 and sum(shared for _, shared in results) >= 2
+
+
+@pytest.mark.parametrize("q", (3, 65537, 2147483629))
+def test_distinct_records(q):
+    """The first record of each value, and for each record the number of its value (_reference_affine._distinct)."""
+    from sdim._reference_affine import _distinct
+    rng = np.random.default_rng(q)
+    for n, shots, values in ((1, 1, 1), (400, 1, 3), (400, 21, 30), (300, 5, 300), (50, 40, 1)):
+        pool = rng.integers(0, q, size=(values, shots), dtype=np.int32)
+        pool[0] = 0
+        records = pool[rng.integers(0, values, size=n)]
+        first, index = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
+        count = _distinct(records, np.full(1 << (2 * n - 1).bit_length(), -1, dtype=np.int64), first, index)
+        seen = {}
+        want = [seen.setdefault(row.tobytes(), len(seen)) for row in records]
+        assert count == len(seen) and index.tolist() == want
+        assert first[:count].tolist() == [want.index(i) for i in range(count)]
 
 
 def _random_circuit(rng, d):
@@ -201,7 +497,7 @@ def test_affine_reference_equals_the_reference_shot_on_random_circuits(d):
             _check_against_fresh(program, "sample_measurements", rng.choice([1, 7, 64, 65, 130]), lambda: Program(c))
         cache = program._frame_cache
         models += bool(cache is not None and cache.affine)
-    assert models >= 6
+    assert models >= 6 if JIT else models == 0
 
 
 @pytest.mark.parametrize("d", (2, 3))
@@ -237,7 +533,7 @@ def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch)
         assert _values(program.measurement_results) == _values(fresh.measurement_results)
     cache = program._frame_cache
     assert cache is not None and cache.affine is False
-    assert built and all(m is not None for m in built)
+    assert built and all((m is not None) is JIT for m in built)
 
 
 @pytest.mark.skipif(_native() is None, reason="needs sdim._native")
@@ -642,7 +938,8 @@ def test_first_call_cache_leaves_the_random_checks_to_its_uses(d, replay_calls, 
     assert sdim_program._MT_READER is not None
     assert (sdim_program._FAST_CHOICE is None) == (replay_calls > 0)
     if replay_calls:
-        assert sdim_program._SLOW_DRAWS >= 4 * cache.draws
+        # Making the model replays the draws once more, and it is made only with the JIT on.
+        assert sdim_program._SLOW_DRAWS >= (4 if JIT else 3) * cache.draws
 
 
 @pytest.mark.parametrize("first_call", [True, False])
@@ -1004,10 +1301,11 @@ def test_shared_cache_makes_the_model_from_the_cached_shot(d, first_call, monkey
         random.seed(1000 * d + k)
         program = Program(c)
         fresh = _check_against_fresh(program, "sample_measurements", 40 + k, lambda: Program(c))
-        assert not any(p is program for p in shots)
+        # Without the model, which is made only with the JIT on, each call runs the reference shot again.
+        assert any(p is program for p in shots) is not JIT
         assert _values(program.measurement_results) == _values(fresh.measurement_results)
         assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
-    assert sdim_program._shared_frame_cache([c]) is cache and cache.affine
+    assert sdim_program._shared_frame_cache([c]) is cache and bool(cache.affine) is JIT
 
 
 @pytest.mark.parametrize("d", (2, 3))

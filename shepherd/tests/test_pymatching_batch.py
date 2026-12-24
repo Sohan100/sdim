@@ -19,6 +19,7 @@ import os
 import pickle
 import sys
 
+import numba
 import numpy as np
 import pytest
 
@@ -36,6 +37,12 @@ from test_pymatching_lift import (PASSES, decoder_for, hand_built, hand_built_fa
                                   reference_decode)
 
 SHOT_COUNTS = (0, 1, 2, 7, 333, 2001)
+
+# The certified decoding and its presolve run in compiled kernels only: the decoder leaves them off
+# with numba's JIT off (NUMBA_DISABLE_JIT=1).
+JIT = not numba.config.DISABLE_JIT
+certified_only = pytest.mark.skipif(not JIT, reason="checks the certified decoding, which the decoder leaves off "
+                                                    "with numba's JIT off")
 
 
 @pytest.fixture(autouse=True)
@@ -386,7 +393,8 @@ def test_decode_shots_matches_the_per_shot_path_under_several_noise_models(q, fa
             got = compiled.decode_shots(array)
             assert got.tobytes() == expected.tobytes(), (noise, p)
         if q == 2:
-            assert compiled._certified, noise
+            assert bool(compiled._certified) == JIT, noise
+        if q == 2 and JIT:
             coboundary = compiled._certified[1][9] >= _INF
             assert coboundary == (noise == "dep" or family == "repetition"), noise
 
@@ -408,6 +416,9 @@ def test_presolve_reads_byte_arrays_in_place_and_its_gating_changes_no_predictio
     for array in (detections, detections.astype(np.bool_), wide[:, :compiled.num_detectors],
                   detections.astype(np.int32)):
         assert compiled.decode_shots(array).tobytes() == expected.tobytes(), array.dtype
+    if not JIT:
+        assert compiled._certified is False
+        return
     stats = compiled._certified[3]
     assert stats[1:, 1].sum() > 0, "no shot of eight or more events was presolved"
     stats[:, :2] = [1 << 20, 0]                   # every size measured as never succeeding
@@ -430,6 +441,9 @@ def test_presolve_on_large_codes_gives_the_default_predictions(without_match, ro
     sampled, _ = dem.sample(400, seed=L)
     detections = with_repeats(np.asarray(sampled, dtype=np.uint8), seed=L)
     assert compiled.decode_shots(detections).tobytes() == plain.decode_shots(detections).tobytes()
+    if not JIT:
+        assert compiled._certified is False
+        return
     stats = compiled._certified[3]
     assert stats[:, 1].sum() > share * stats[:, 0].sum(), "presolve proved too few of the shots it tried"
 
@@ -443,6 +457,7 @@ def _presolve_rows(detections, width, pad):
     return raw.view(np.uint64)[:, :width]
 
 
+@certified_only
 @pytest.mark.parametrize("case", ["repetition-3", "repetition-5", "repetition-11", "rotated-5", "rotated-5-dep1",
                                   "unrotated-5", "rotated-11", "unrotated-11", "hand-repetition", "hand-surface"])
 def test_native_presolve_gives_numba_presolve_bit_for_bit(case):
@@ -514,7 +529,7 @@ def test_predictions_with_and_without_the_native_presolve_are_the_default_ones(q
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
     with numba_kernels():
         assert numba_only.decode_shots(detections).tobytes() == expected.tobytes()
-    assert bool(compiled._certified) == bool(numba_only._certified) == (q == 2)
+    assert bool(compiled._certified) == bool(numba_only._certified) == (q == 2 and JIT)
 
 
 # -- sdim's native tables, certificates and inverses against numba's ------------------------------
@@ -718,6 +733,7 @@ def test_native_tables_give_numba_tables_bit_for_bit(kind):
                 assert_identical(ok, again, f"{kind} seed {seed} certify tied={tied}")
 
 
+@certified_only
 @pytest.mark.parametrize("case", ["repetition-3", "repetition-7", "rotated-5", "rotated-5-dep1", "rotated-3-biased",
                                   "unrotated-5", "hand-repetition", "hand-surface"])
 def test_native_certify_gives_numba_certify_bit_for_bit(case):
@@ -999,6 +1015,9 @@ def test_certified_decoding_keeps_the_default_ties_on_hand_built_graphs(code, se
     expected = per_shot(compiled).decode_shots(detections)
     assert np.any(CompiledMatchingDecoder(**edges, fast=True).decode_shots(detections) != expected)
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    if not JIT:
+        assert compiled._certified is False
+        return
     assert compiled._certified, "the certified decoding was not taken"
     assert (compiled._certified[1][9] >= _INF) == coboundary
     assert 0 < compiled._certified[2] < (0.5 if coboundary else 1)    # the share decoded again
@@ -1020,6 +1039,10 @@ def test_small_first_calls_do_not_make_the_certified_tables(monkeypatch):
     sampled, _ = dem.sample(64, seed=4)
     detections = np.asarray(sampled, dtype=np.uint8)
     expected = per_shot(compiled).decode_shots(detections)
+    if not JIT:
+        assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+        assert compiled._certified is False
+        return
     for _ in range(3):
         assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
     assert compiled._certified is None
@@ -1057,9 +1080,13 @@ def test_a_long_first_call_learns_its_seconds_per_shot_from_small_blocks(monkeyp
         assert decoder.decode_shots(detections).tobytes() == expected.tobytes()
         return blocks
 
+    if not JIT:
+        fresh = pickle.loads(pickle.dumps(compiled))
+        assert sum(blocks_of(fresh)) == 3 * step and fresh._certified is False
+        return
     fresh = pickle.loads(pickle.dumps(compiled))
     assert blocks_of(fresh) == [probe, probe]     # the rest of the call decoded with the tables
-    assert fresh._certified
+    assert bool(fresh._certified) == JIT
     monkeypatch.setattr(_decoders, "_BUILD_SCALE", 1e9)     # tables that would never pay
     fresh = pickle.loads(pickle.dumps(compiled))
     assert blocks_of(fresh) == [probe, step, step, step - probe]
@@ -1090,6 +1117,9 @@ def test_the_short_last_block_of_a_call_does_not_set_the_seconds_per_shot(monkey
     detections = np.asarray(sampled, dtype=np.uint8)
     expected = per_shot(compiled).decode_shots(detections)
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
+    if not JIT:
+        assert compiled._certified is False
+        return
     assert compiled._certified and compiled._costs[3]
     clock = iter(range(1, 1 << 30))
     monkeypatch.setattr(_decoders, "time", type("Clock", (), {"perf_counter": staticmethod(lambda: next(clock))}))
@@ -1115,7 +1145,7 @@ def test_threads_that_decode_together_from_the_first_call_get_the_single_threade
     arrays = (detections, detections.astype(np.int64), detections.astype(np.bool_))
     expected = per_shot(compiled).decode_shots(detections)
     assert compiled.decode_shots(detections).tobytes() == expected.tobytes()
-    assert compiled._certified
+    assert bool(compiled._certified) == JIT
     interval = sys.getswitchinterval()
     sys.setswitchinterval(1e-6)
     try:
@@ -1139,7 +1169,7 @@ def test_threads_that_decode_together_from_the_first_call_get_the_single_threade
                 t.join()
             assert not errors, errors
             assert len(results) == 24 and all(r == expected.tobytes() for r in results)
-            assert fresh._certified
+            assert bool(fresh._certified) == JIT
     finally:
         sys.setswitchinterval(interval)
 

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -131,17 +132,19 @@ void read_tables(nb::handle given, nb::handle ids, Tables& tables) {
 }
 
 // The tables of sdim.stim_io, converted once. They hold every gate name, so a read does not change them.
-Tables& tables_of(nb::handle given, nb::handle ids) {
-    static Tables* kept = nullptr;
+// A read keeps the tables it was given until its end: another thread gets the turn while they are made or
+// read (make_circuit runs Python), and may then put new ones here.
+std::shared_ptr<Tables> tables_of(nb::handle given, nb::handle ids) {
+    static std::shared_ptr<Tables> kept;
     static PyObject* from = nullptr;
     if (from != given.ptr()) {
-        auto* made = new Tables();
+        auto made = std::make_shared<Tables>();
         read_tables(given, ids, *made);
-        delete kept;
         kept = made;
         Py_XSETREF(from, Py_NewRef(given.ptr()));
+        return made;
     }
-    return *kept;
+    return kept;
 }
 
 // ---------------------------------------------------------------------------- text to steps
@@ -275,7 +278,7 @@ private:
                 if (body > (max_instructions_ - size) / count) throw Bail{};
                 size += count * body;
                 const std::int64_t added = out_.records - records, ran = out_.executed - executed;
-                if (added > kBig / count || ran > kMaxReplay / count) throw Bail{};
+                if (added > kBig / count || ran > kBig / count) throw Bail{};
                 out_.records = records + added * count;
                 out_.executed = executed + ran * count;
                 out_.steps.push_back(Step{Kind::Close});
@@ -299,7 +302,7 @@ private:
 
     void add(const Step& step) {
         out_.steps.push_back(step);
-        if (++out_.executed > kMaxReplay) throw Bail{};
+        if (++out_.executed > kBig) throw Bail{};
     }
 
     void gate1(std::uint16_t gate, std::int32_t a) {
@@ -332,7 +335,7 @@ private:
         }
         out_.steps.push_back(s);
         out_.executed += static_cast<std::int64_t>(n);
-        if (out_.executed > kMaxReplay) throw Bail{};
+        if (out_.executed > kBig) throw Bail{};
     }
 
     void run_gate(std::uint16_t gate, bool pairs, bool swapped = false) {
@@ -681,7 +684,18 @@ private:
             add(s);
             return;
         }
-        if (name == "I_ERROR" || name == "II_ERROR") return;
+        if (name == "I_ERROR" || name == "II_ERROR") {
+            // No effect, but its qubits count.
+            double sum = 0;
+            for (double a : args_) {
+                if (!(a >= 0 && a <= 1)) throw Bail{};
+                sum += a;
+            }
+            if (sum > 1.0000001) throw Bail{};
+            if (name == "I_ERROR") qubit_list(qubits_);
+            else pair_list(qubits_);
+            return;
+        }
         const std::vector<WordStep>* const one = named.one;
         const std::vector<WordStep>* const two = named.two;
         if (one != nullptr || two != nullptr) {
@@ -769,9 +783,10 @@ private:
         const bool pairs = name == "MXX" || name == "MYY" || name == "MZZ";
         const bool measurement = single || pairs || name == "MPP" || name == "MPAD";
         const bool channel = name == "PAULI_CHANNEL_1" || name == "PAULI_CHANNEL_2";
+        const bool erase = name == "HERALDED_ERASE", heralded = erase || name == "HERALDED_PAULI_CHANNEL_1";
         if (one_probability && args_.size() != 1) throw Bail{};
         if (measurement && args_.size() > 1) throw Bail{};
-        if (one_probability || measurement || channel)
+        if (one_probability || measurement || channel || heralded)
             for (double a : args_)
                 if (!(a >= 0 && a <= 1)) throw Bail{};
         const double p = args_.empty() ? 0.0 : args_[0];
@@ -836,6 +851,26 @@ private:
                 gate1(reset_, a);
                 if (t == "1") gate1(x_, a);
                 flip(a, 'f', p);
+                gate1(m_, a);
+            }
+            return;
+        }
+        if (heralded) {
+            if (args_.size() != (erase ? 1u : 4u)) throw Bail{};
+            // The words X,I  X,X  X,XZ  X,Z on (ancilla, qubit).
+            table_.clear();
+            double sum = 0;
+            for (int i = 0; i < 4; ++i) {
+                const double v = erase ? p / 4 : args_[static_cast<std::size_t>(i)];
+                sum += v;
+                if (v != 0) table_.emplace_back(4 + i, v);
+            }
+            if (!(sum <= 1.0 - 1e-9 || sum == 1.0)) throw Bail{};
+            qubit_list(qubits_);
+            for (std::int32_t q : qubits_) {
+                const std::int32_t a = ancilla();
+                gate1(reset_, a);
+                if (!table_.empty()) run_table({a, q}, true, table_);
                 gate1(m_, a);
             }
             return;
@@ -1196,7 +1231,7 @@ private:
                     check(noise.slot >= 0);
                 }
                 const std::int64_t* first = p_.ints.data() + s.first;
-                // A flip of the ancilla is the one run that can name it, alone.
+                // A flip of the ancilla and a herald are the runs that can name it, first and alone.
                 const std::int64_t alone = s.size == 1 && first[0] == kAncilla ? ancilla_ : -1;
                 check(store_.line_row(noise.head, g.number, alone >= 0 ? &alone : first, two ? first + s.size : nullptr,
                                   s.size, noise.slot, true));
@@ -1296,6 +1331,7 @@ struct Info {
     nb::object qubit_coords, detector_coords, output_qubits, decisions;
     bool want_info = true;
     std::int64_t detectors = 0, records = 0, num_observables = 0, terms = 0;
+    std::int64_t ancilla_uses = 0;      // the operations on the ancilla
     std::map<std::int64_t, std::vector<std::int64_t>> observables;
     std::vector<double> shift;
     std::vector<std::uint8_t> records_of_gate;      // 1 for M and M_X
@@ -1325,9 +1361,10 @@ struct Info {
                     if (!want_info && std::none_of(p.steps.begin() + i, p.steps.begin() + end, [](const Step& t) {
                             return t.kind == Kind::Observable;
                         })) {
-                        const std::int64_t before = records;
+                        const std::int64_t before = records, uses = ancilla_uses;
                         run(i + 1, end);
                         records = before + (records - before) * s.x;
+                        ancilla_uses = uses + (ancilla_uses - uses) * s.x;
                         i = end;
                         break;
                     }
@@ -1340,6 +1377,17 @@ struct Info {
                 }
                 case Kind::Gate1:
                     records += records_of_gate[s.gate];
+                    ancilla_uses += s.a == kAncilla;
+                    break;
+                case Kind::Gate2:
+                    ancilla_uses += s.a == kAncilla || s.b == kAncilla;
+                    break;
+                case Kind::Noise1:
+                    ancilla_uses += s.a == kAncilla;
+                    break;
+                case Kind::TableRun1:
+                case Kind::TableRun2:           // of a herald, with the ancilla first
+                    ancilla_uses += s.size == 1 && p.ints[s.first] == kAncilla;
                     break;
                 case Kind::Run1:
                     records += records_of_gate[s.gate] * static_cast<std::int64_t>(s.size);
@@ -1386,8 +1434,19 @@ struct Info {
     }
 };
 
+bool observable_in_a_loop(const std::vector<Step>& steps) {
+    int depth = 0;
+    for (const Step& s : steps) {
+        if (s.kind == Kind::Open) ++depth;
+        else if (s.kind == Kind::Close) --depth;
+        else if (depth && s.kind == Kind::Observable) return true;
+    }
+    return false;
+}
+
 // from_stim of a str: (circuit, qubit_coords, detector_coords, num_detectors, output_qubits, decisions,
-// stim qubits, ancilla or None, records, observables), or None for text that Python is to read.
+// stim qubits, ancilla or None, the operations on the ancilla, records, observables), or None for text that Python is
+// to read, as text with tags is.
 nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, nb::handle ids,
                      std::int64_t max_instructions, std::int64_t max_observables, nb::handle make_circuit,
                      nb::handle canonical, nb::handle parse_product, bool want_info) {
@@ -1399,7 +1458,8 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
             return nb::none();
         }
         const std::string_view view(data, static_cast<std::size_t>(size));
-        Tables& tables = tables_of(tables_given, ids);
+        const std::shared_ptr<Tables> held = tables_of(tables_given, ids);
+        Tables& tables = *held;
         Program program;
         {
             const bool braces = view.find_first_of("{}") != std::string_view::npos;
@@ -1407,6 +1467,8 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
             Parser parser(tables, program, d, max_instructions, max_observables);
             parser.parse(lines, braces);
         }
+        // Info runs the rounds of every loop for the info, and of the loops with observables without it.
+        if (program.executed > kMaxReplay && (want_info || observable_in_a_loop(program.steps))) throw Bail{};
         Info info{program};
         info.want_info = want_info;
         info.qubit_coords = take(PyDict_New());
@@ -1435,7 +1497,7 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
         }
         nb::object ancilla = program.ancilla ? int_object(n_stim) : nb::none();
         return nb::make_tuple(circuit, info.qubit_coords, info.detector_coords, info.detectors, info.output_qubits,
-                              info.decisions, n_stim, ancilla, records, num_observables);
+                              info.decisions, n_stim, ancilla, info.ancilla_uses, records, num_observables);
     } catch (const Bail&) {
         return nb::none();
     } catch (const Raised&) {

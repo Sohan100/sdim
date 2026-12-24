@@ -3,6 +3,7 @@ from sdim.program import Program
 from sdim.circuit_io import write_circuit, cirq_statevector_from_circuit
 from sdim.random_circuit import generate_random_clifford_circuit
 import numpy as np
+from tests._jit_mode import sized
 
 def create_key(measurements, dimension):
     sorted_measurements = sorted(measurements, key=lambda m: m.qudit_index)
@@ -49,7 +50,7 @@ def generate_and_test_circuit(depth, dimension, num_qudits):
 @pytest.mark.parametrize("depth", [5, 10, 15, 30, 50, 100, 500, 1000])
 def test_random_circuits(dimension, depth):
     num_qudits = 3
-    num_circuits = 1000
+    num_circuits = sized(1000, 50)
 
     for i in range(num_circuits):
         circuit = None
