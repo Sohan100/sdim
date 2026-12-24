@@ -10,6 +10,8 @@
 // memoryview; none does. With NumPy 2.1 or later nothing is different from nanobind.
 #pragma once
 
+#define SDIM_ARRAY_ARGS 1     // module.cpp checks that the header was forced in
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 

@@ -1,6 +1,12 @@
 // The Python module sdim._native.
 //
 // sdim imports it lazily, through sdim._backend, and never at `import sdim`.
+// The build forces array_args.hpp into every source. The editable build's check of the sources alone
+// compiles without it and without this definition.
+#if defined(SDIM_FORCES_ARRAY_ARGS) && !defined(SDIM_ARRAY_ARGS)
+#error "compile every source of the extension with array_args.hpp forced in (native/CMakeLists.txt)"
+#endif
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
