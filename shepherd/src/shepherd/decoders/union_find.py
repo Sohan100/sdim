@@ -1772,8 +1772,8 @@ class CompiledUnionFind(CompiledDecoder):
 
 
 # With fewer mechanisms than this the native code makes the edges from arrays of all lines, which is
-# faster for a small model. The edges are the same.
-_FEWEST_ONE_PASS = 500
+# faster for a small model with its first shot. The edges are the same.
+_FEWEST_ONE_PASS = 1000
 
 
 def _native_edges(dem: DetectorErrorModel, resolved: str):
