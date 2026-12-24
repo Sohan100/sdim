@@ -286,7 +286,9 @@ def test_the_columns_are_those_of_the_tableau(q, tables):
     for k in range(40):
         c = random_circuit(q, 1 + k % 6, 40, rng, tables=tables)
         wide += compare_columns(c, rng.getrandbits(64)) > c.num_qudits
-    assert wide > 2 or q not in (4, 8, 9, 12, 16, 27, 36)      # more than n generators
+    # A tableau has more than n generators only after an outcome that is random in part.  That needs p^2 in q, or two parts of
+    # which one is fixed, and random circuits get there often only if q is small and has a prime power.
+    assert wide > 2 or q not in (4, 8, 9, 12, 16, 27, 36)
 
 
 @pytest.mark.parametrize("q", DIMENSIONS)
