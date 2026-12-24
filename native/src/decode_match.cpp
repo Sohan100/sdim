@@ -345,6 +345,8 @@ int64_t decode_match(const MatchTables& tables, U64In2 src, U64In1 keep, U64Out2
 // in order. Only unresolved shots need a bit-packed row for PyMatching.
 using U8Out2 = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
+constexpr int64_t kNodesPerEdge = 10, kLinksPerEdge = 200;
+
 int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 events, U8Out2 packed,
                             I64Out2 out, I64Out1 rest) {
     const auto shots = out.shape(0);
@@ -357,7 +359,13 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
         throw std::invalid_argument("decode_match_sparse: invalid tables or array shapes");
     nb::gil_scoped_release release;
     Matcher matcher(tables);
-    if (tables.local) matcher.bound();
+    if (tables.local) {
+        // PyMatching would first make its graph for the shot, in about 1.5 us per edge. A node of a new
+        // list takes some 0.1 to 0.2 us and a link some 5 ns, so a shot that is left after all this work
+        // takes about twice as long as with PyMatching alone, on a graph of any size and shape.
+        const auto edges = static_cast<int64_t>(tables.arcs.size() / 2);
+        matcher.bound(kNodesPerEdge * edges, kLinksPerEdge * edges);
+    }
     std::vector<int32_t> ev(static_cast<std::size_t>(std::min(count, kMaxEvents)));
     int64_t left = 0;
     int64_t begin = 0;

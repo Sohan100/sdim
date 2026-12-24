@@ -215,8 +215,11 @@ class Matcher {
     // Where half the nodes fired at random they need few new lists, but look at some 700 to 1,500 links per
     // event on square grids. Surface codes of distance 21 and 31 look at 50 to 510, and PyMatching takes
     // longer there, since a node has more edges. So the links are bounded by the edges per node.
-    void bound() {
+    // `nodes` and `links` are added to the bounds of each shot.
+    void bound(int64_t nodes = 0, int64_t links = 0) {
         bounded_ = true;
+        more_nodes_ = nodes;
+        more_links_ = links;
         links_per_event_ = 150 * static_cast<int64_t>(T.arcs.size()) / std::max<int64_t>(T.n, 1);
     }
 
@@ -248,8 +251,8 @@ class Matcher {
             fired_[x >> 6] |= uint64_t(1) << (x & 63);
             slot_[x] = i;
         }
-        nodes_ = bounded_ ? 1000 + 40 * static_cast<int64_t>(k) : kUnbounded;
-        scans_ = bounded_ ? 20000 + links_per_event_ * static_cast<int64_t>(k) : kUnbounded;
+        nodes_ = bounded_ ? 1000 + more_nodes_ + 40 * static_cast<int64_t>(k) : kUnbounded;
+        scans_ = bounded_ ? 20000 + more_links_ + links_per_event_ * static_cast<int64_t>(k) : kUnbounded;
         weight = match(mask);
         for (int32_t i = 0; i < k; ++i) fired_[ev[i] >> 6] = 0;
         return weight >= 0;
@@ -313,7 +316,7 @@ class Matcher {
     // What is left of the work of this shot, as nodes of new lists and as links.
     static constexpr int64_t kUnbounded = int64_t(1) << 62;
     int64_t nodes_ = kUnbounded, scans_ = kUnbounded;
-    int64_t links_per_event_ = 0;
+    int64_t links_per_event_ = 0, more_nodes_ = 0, more_links_ = 0;
     bool bounded_ = false;
 
     void grow_to(int32_t k) {

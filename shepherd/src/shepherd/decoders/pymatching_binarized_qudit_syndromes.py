@@ -31,8 +31,8 @@ how much. Compiling and decoding go like this:
    prediction is the one `_decode_batch` gives; the shots it cannot prove are decoded again by
    `_decode_batch`'s graph (see `CompiledMatchingDecoder._decode_certified`). The first shots of a
    decoder with more than `_matching_edges._MOST_COLUMNS` edges are solved with `decode_match` too,
-   and PyMatching's graph is made when a shot is left to it or once those shots have taken about as
-   long (see `CompiledMatchingDecoder._decode_first`). The `fast` setting, off by
+   and so are all shots while the process has not loaded PyMatching. PyMatching's graphs are made
+   when a shot is left to them (see `CompiledMatchingDecoder._decode_first`). The `fast` setting, off by
    default, makes that call cheaper, and can then change the prediction of a shot that has two
    or more corrections of minimum weight (see `MatchingDecoder`).
 5. Binarizing loses the syndrome values while matching. For q > 2 the detectors that fired need
@@ -85,12 +85,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-_NEEDS_PYMATCHING = "The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
-
-# The package loads networkx, scipy and matplotlib, so it is itself loaded with the first graph (`_pymatching`).
-if importlib.util.find_spec("pymatching") is None:
-    raise ImportError(_NEEDS_PYMATCHING)
-
 from sdim.dem import _merge_pair, _mod_inverse, merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder, _reduce_uint64, checked_sparse_rows
@@ -106,6 +100,12 @@ from shepherd.decoders._matching_edges import matching_edge_arrays, native_match
 if TYPE_CHECKING:
     import pymatching
     from sdim.dem import DetectorErrorModel
+
+_NEEDS_PYMATCHING = "The 'pymatching' decoder needs PyMatching. Install it with: pip install -e \".[mwpm]\""
+
+# The package loads networkx, scipy and matplotlib, so it is itself loaded with the first graph (`_pymatching`).
+if importlib.util.find_spec("pymatching") is None:
+    raise ImportError(_NEEDS_PYMATCHING)
 
 HYPEREDGE_MODES = ("decompose", "drop", "raise")
 
@@ -315,11 +315,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         if name == "_matching" and "_num_nodes" in self.__dict__:
             return self._load_matching()
         if name in _LIFT:
-            self._build_lift()
-            return self.__dict__[name]
+            # Not from the attributes, which `_certifies` may drop on another thread.
+            return self._build_lift()[name]
         raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
-    def _build_lift(self) -> None:
+    def _build_lift(self) -> dict:
         """
         The arrays the lifting kernel and `_certify.tables` read (`_LIFT`). At q = 2 most decoders
         decode every block with `decode_batch`, so they are made on first use, not by `_build`.
@@ -354,7 +354,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # Every array is finished before any is published, and all are published by one
         # dict update, so a thread that reads them sees none of them or all of them, complete.
         adj_start, adj_other, adj_edge, coef_u, coef_v, inv_u, inv_v, obs = lift
-        self.__dict__.update({
+        arrays = {
             "_adj_other": adj_other,
             "_adj_edge": adj_edge,
             "_adj_start": adj_start,
@@ -365,7 +365,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
             "_inv_u": inv_u,
             "_inv_v": inv_v,
             "_obs": obs,
-        })
+        }
+        self.__dict__.update(arrays)
+        return arrays
 
     def _native_lift(self, edge_u: np.ndarray, edge_v: np.ndarray):
         """
@@ -779,6 +781,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
             self._certified = made
             if made:
                 self._first[0] = False
+                if not self._is_small():
+                    # On a large graph these take a third of what the tables do. The lift makes them again.
+                    for name in _LIFT:
+                        self.__dict__.pop(name, None)
         if self._certified is False:
             return False
         certified, exact, blocks = self._costs[:3]
@@ -1667,18 +1673,16 @@ _LOAD_SECONDS = 0.2
 # `decode_match`, and with PyMatching where that leaves it the shot, over the time with PyMatching
 # alone, on 6,000 to 180,000 edges:
 # - Rotated surface codes of distance 3 to 31: 0.03 to 0.30 with up to a quarter of the nodes fired.
-#   Distance 101, 46 mean edges deep: 0.04 with a fiftieth.
-# - Grids 10 to 70 wide between two boundaries, with random weights: 0.04 to 0.8 with up to an eighth
-#   fired, up to 1.5 with half and 4.4 with all of them.
-# - Grids 100 and 140 wide: up to 0.8 with a fiftieth to an eighth fired, up to 1.2 with fewer.
-# - Grids 200 and 300 wide: up to 1.1 with equal weights, up to 1.6 and 2.4 with random ones,
-#   with up to an eighth fired. A search goes further there.
+#   Distance 101: 0.04 with a fiftieth.
+# - Grids 10 to 100 wide between two boundaries, with random weights: 0.04 to 0.8 with a fiftieth to an
+#   eighth fired. With fewer events most shots are left to PyMatching, after a tenth of its time.
+# - Grids 200 and 300 wide: 0.7 to 1.2 with a fiftieth to a twentieth fired, up to 2.1 with an eighth. The
+#   kernel bounds its work there (`kNodesPerEdge` in native/src/decode_match.cpp).
 # - Toric codes, without a boundary: 0.8 to 2.1, since nearly every shot is left to PyMatching.
-# - Grids with one or two weights: up to 1.1 with a fiftieth fired and 1.3 with an eighth. Most of the
+# - Grids with one or two weights: up to 1.7 with a fiftieth fired. Most of the
 #   denser shots have ties, which are PyMatching's.
 _DENSEST_FIRST = 1 / 8     # the largest share of the nodes that fired in a shot
 _DENSEST_TIED = 1 / 50     # the same for a graph with one or two different weights
-_DEEPEST_FIRST = 75.0      # the longest distance from the boundary, in mean edge weights
 
 # The fewest edges for which `_matching_graph` builds from a check matrix, made in numba
 # (`_graph_from_columns`) or with numpy (`_graph_from_check_matrix`).
