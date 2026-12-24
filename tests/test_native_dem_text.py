@@ -4,6 +4,7 @@ the same arrays byte for byte, tags and counts, or the same error.
 
 Run as a program, it compares more texts: python tests/test_native_dem_text.py [texts] [first seed]
 """
+import ast
 import random
 import re
 import signal
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -292,6 +294,24 @@ print(native.read_stim_model("error(0.1) D0", 1 << 24)[:2])
 """
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert done.stdout.split("\n")[:3] == ["MemoryError", "MemoryError", "(1, 0)"], done.stderr
+
+
+def test_the_listed_differences_from_stim():
+    """Each row of the table in docs/dem.md: only one of the two takes the text."""
+    stim = pytest.importorskip("stim", minversion="1.16")
+    page = (Path(__file__).parents[1] / "docs" / "dem.md").read_text(encoding="utf-8")
+    section = page.split("## Texts that sdim and Stim read differently")[1].split("\n## ")[0]
+    rows = re.findall(r"^\| `(.+?)` \| (takes|refuses).* \| (takes|refuses).* \|$", section, re.MULTILINE)
+    assert len(rows) == section.count("\n| `")
+    for cell, *expected in rows:
+        text, found = ast.literal_eval(f'"{cell}"'), []
+        for read in read_model, stim.DetectorErrorModel:
+            try:
+                read(text)
+                found.append("takes")
+            except (ValueError, IndexError):
+                found.append("refuses")
+        assert found == expected, cell
 
 
 @needs_native

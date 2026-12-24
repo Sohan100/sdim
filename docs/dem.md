@@ -35,6 +35,29 @@ with LF line separators on every platform. The readers also accept CRLF files. N
 
 Seeded DEM and `sdim.magic` samples can differ from releases before `43ab3c2`. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
 
+## Texts that sdim and Stim read differently
+`sdim sample_dem` also reads error models in Stim's `.dem` text. The texts below are the known ones that only one of sdim and Stim 1.16.0 takes. They come from comparing the two on random and damaged texts and on texts written by hand, so there may be others. Escapes are as in a Python string. A text that ends inside an open tag is not in the comparison, and neither is sdim's own text, which starts with a `DIMENSION` line.
+
+| Text | sdim | Stim |
+|---|---|---|
+| `error(0_1) D0` | takes, as 1, and also `1_0` in coordinates | refuses |
+| `error(\u0660.1) D0` | takes digits of other scripts in numbers | refuses |
+| `detector(nan) D0` | takes, and also `inf` and a number too large for a double, such as `1e999` | refuses |
+| `detector(1,,2) D0` | refuses | takes, with 0 for the empty number |
+| `detector(1,) D0` | refuses | takes, as `(1, 0)` |
+| `detector(,1) D0` | refuses | takes, as `(0, 1)` |
+| `error[a] (0.1) D0` | takes the space after the tag | refuses |
+| `error(0.1)\x0bD0` | takes, and also `\x0c`, `\x1c`, `\x85` and `\xa0` as spacing | refuses |
+| `error(0.1) D0\x00` | refuses | takes |
+| `repeat 0 {\nerror(0.1) X0\n}` | takes, since it does not look at the targets of an error in a block that never runs | refuses |
+| `repeat 0 {\ndetector L0\n}` | takes, and counts one observable | refuses |
+| `repeat 0 {\nlogical_observable D0\n}` | takes | refuses |
+| `repeat 1152921504606846976 {\n}` | takes | refuses counts from 2^60 on |
+| `shift_detectors 1152921504606846976` | takes | refuses shifts from 2^60 on |
+| `repeat 99999999999 {\nerror(0.1) D0\n}` | refuses more than 2^24 instructions with the blocks written out | takes |
+| `error(0.1) D16777216` | refuses detector numbers from 2^24 on | takes |
+| `error(0.1) L16777216` | refuses observable numbers from 2^24 on | takes |
+
 ## Large dimensions and distances
 `N2` with `prob` uses four Pauli exponents, not a table of q^4 probabilities. The fixed-width simulator uses q below 2**31 so that products of residues fit in signed 64-bit integers. Increasing distance still increases the work. For example, a rotated surface code with d rounds has d(d^2 - 1) detectors per shot. At d = 31 and q = 2147483647, `dtype="auto"` needs 119,040 bytes per shot for the detectors alone.
 
