@@ -111,8 +111,8 @@ def test_random_periods(q, balanced):
         model = RandomPeriods(rng, q, int(rng.integers(1, 9)), span=int(rng.integers(1, 4)),
                               boundary=float(rng.choice([0, 0.3])), balanced=balanced,
                               edges=int(rng.integers(0, 12)))
-        passes = int(rng.integers(20, 90))
-        short = int(rng.integers(12, 18))
+        passes = int(rng.integers(30, 90))
+        short = int(rng.integers(18, 26))
         whole = model.compiled(passes)
         folded = FoldedUnionFind(model.compiled, passes, short, margin=int(rng.integers(0, 3)))
         det = syndromes(rng, whole, 12, float(rng.choice([0.003, 0.01, 0.03])))

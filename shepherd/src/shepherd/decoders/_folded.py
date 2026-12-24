@@ -170,8 +170,8 @@ class FoldedUnionFind:
         compile_passes: compile_passes(k) gives the `CompiledUnionFind` of the model with k passes.
         passes: The passes of the whole model.
         short: The passes of the short graph.
-        margin: The passes on each side of a window that other windows decode. A fifth of the
-            repeated part by default.
+        margin: The passes before the first event of a window, for clusters that grow backwards. A
+            fifth of the repeated part by default.
 
     Raises:
         NotFolded: The model does not repeat as it must, or a kernel that this needs is missing.
@@ -196,12 +196,12 @@ class FoldedUnionFind:
         ptr, det = self._edges.ptr, self._edges.det
         pairs = ptr[:-1][np.diff(ptr) == 2]
         self._reach = int(np.abs(det[pairs] - det[pairs + 1]).max(initial=0))
-        repeated = (self._levels[0].hi - self._levels[0].lo) // self.period.detectors
+        repeated = (self._levels[0].hi - self._levels[0].lo - self._reach) // self.period.detectors
         self.margin = repeated // 5 if margin is None else margin
-        if repeated < 2 * self.margin + 1:
+        if repeated < self.margin + 3:
             raise NotFolded("the passes of the short model do not repeat for long enough")
-        # Records taken back and windows of the last call, for measurements.
-        self.last_counts = (0, 0)
+        # Of the last call: clusters taken back, windows, and events decoded again.
+        self.last_counts = (0, 0, 0)
 
     def _level(self, compiled: CompiledUnionFind, passes: int) -> _Level:
         lo, hi = 0, compiled.num_detectors
@@ -243,19 +243,19 @@ class FoldedUnionFind:
         shots = ptr.size - 1
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         rows = np.arange(shots)
-        taken = windows = 0
+        counts = np.zeros(3, dtype=np.int64)
         while rows.size:
             levels = self._levels
             part = (ptr, det, val) if rows.size == shots else union_find._take_shots(rows, ptr, det, val)
             found = np.zeros((rows.size, self.num_observables), dtype=np.int64)
             status = np.zeros(rows.size, dtype=np.int64)
-            layout = np.array([self.passes, self.period.detectors, self.period.edges, self.num_detectors,
+            layout = np.array([self.passes, self.period.detectors, self.num_detectors,
                                self._reach, self.margin], dtype=np.int64)
-            *left, back, moved = sdim_native().decode_growth_folded(
+            *left, back, moved, again = sdim_native().decode_growth_folded(
                 [level.compiled._native_growth() for level in levels],
                 np.array([level[1:] for level in levels], dtype=np.int64), layout, *part, self.max_cluster_cells,
                 union_find.DENSE_FALLBACK_MAX_CELLS, union_find.ENUM_CAP, found, status)
-            taken, windows = taken + back, windows + moved
+            counts += back, moved, again
             self._decode_left(levels, left, status, found)
             out[rows[status == 0]] = found[status == 0]
             other = rows[status == 2]
@@ -267,7 +267,7 @@ class FoldedUnionFind:
             rows = rows[status == 1]
             if rows.size and self._levels is levels:
                 self._longer()
-        self.last_counts = taken, windows
+        self.last_counts = tuple(counts.tolist())
         return out
 
     def _decode_left(self, levels, left, status, found) -> None:

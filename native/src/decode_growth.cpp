@@ -187,6 +187,10 @@ class Grower {
 
     // What `Slider` needs beside `decode`: the growth alone, then each cluster on its own.
     bool grow_all() { return created_.empty() || grow(); }
+    bool grow_to(int64_t cut) {
+        cut_ = static_cast<int32_t>(std::min<int64_t>(cut, INT32_MAX));
+        return created_.empty() || grow<true>();
+    }
 
     template <class F>
     void each_cluster(F&& f) const {
@@ -199,17 +203,22 @@ class Grower {
         for (int32_t t = root; t >= 0; t = det_[t].next) f(t, det_[t].value);
     }
 
-    // The edges at the detectors of a cluster that grew, by this cluster or from their other side.
+    // The other ends of the edges that grew at the detectors of a cluster, up to detector `top`.
     template <class F>
-    void each_grown(int32_t root, F&& f) const {
-        for (int32_t t = root; t >= 0; t = det_[t].next)
+    void each_neighbor(int32_t root, int64_t top, int64_t reach, F&& f) const {
+        for (int32_t t = root; t >= 0; t = det_[t].next) {
+            if (t - reach > top) continue;
             for (int64_t k = T.begin[t]; k < T.begin[t + 1]; ++k) {
-                const State& s = edge_[T.incident[k]];
-                if (s.epoch == epoch_ && s.growth > 0) f(T.incident[k]);
+                const int32_t e = T.incident[k];
+                const State& s = edge_[e];
+                if (s.epoch != epoch_ || s.growth == 0) continue;
+                const GrowthEdge& edge = T.edges[e];
+                const int32_t u = edge.side[edge.side[0].det == t ? 1 : 0].det;
+                if (u >= 0 && u <= top) f(u);
             }
+        }
     }
 
-    // Sets `total` to the prediction of one cluster, or returns false for the other kernel.
     bool solve_cluster(int32_t root, uint64_t* total) {
         const Det& d = det_[root];
         total_.assign(static_cast<std::size_t>(T.observables), 0);
@@ -253,6 +262,7 @@ class Grower {
     std::vector<State> edge_;
     std::vector<int32_t> next_edge_;
     bool large_ = false;
+    int32_t cut_ = INT32_MAX;
     uint32_t epoch_ = 0;
     uint32_t stamp_ = 0;
     std::vector<int32_t> created_, list_;
@@ -321,6 +331,7 @@ class Grower {
         }
     }
 
+    template <bool kCut = false>
     bool grow() {
         if (next_edge_.size() != edge_.size()) next_edge_.assign(edge_.size(), -1);
         while (true) {
@@ -358,11 +369,13 @@ class Grower {
                 State& s = edge_[e];
                 s.growth = static_cast<uint8_t>(std::min(2, s.growth + s.inc));
                 if (s.growth < 2) continue;
-                if (!join(e)) return false;
+                if (!join<kCut>(e)) return false;
             }
         }
     }
 
+    // With kCut a cluster also ends where it reaches the detector `cut_`, as at a boundary.
+    template <bool kCut>
     bool join(int32_t e) {
         const GrowthEdge& edge = T.edges[e];
         const int32_t u = edge.side[0].det;
@@ -389,6 +402,7 @@ class Grower {
             }
         }
         Det& r = det_[root];
+        if constexpr (kCut) r.full = r.full || std::max(u, v) >= cut_;
         next_edge_[e] = -1;
         if (r.edges == 0)
             r.first_edge = e;
@@ -908,7 +922,7 @@ nb::tuple fired_detectors(nb::ndarray<nb::ro, nb::ndim<2>, nb::c_contig, nb::dev
 // Decoding a model with many equal passes on the tables of the same model with few passes
 // (native/folded-decoder-graph.md). `Level` is one such short graph. Its detectors [lo, hi) have the
 // edges that they have in the whole model, moved by whole passes. A window at offset o reads the
-// detector u of the whole model as u - o * detectors, and the edge likewise.
+// detector u of the whole model as u - o * detectors.
 struct Level {
     const GrowthTables* tables;
     int64_t passes, lo, hi;
@@ -917,17 +931,18 @@ struct Level {
 struct Folded {
     int64_t passes = 0;       // of the whole model
     int64_t detectors = 0;    // per pass
-    int64_t edges = 0;        // per pass
     int64_t size = 0;         // detectors of the whole model
     int64_t reach = 0;        // the furthest apart that an edge joins two detectors
-    int64_t margin = 0;       // passes on both sides of a window whose events other windows decode
+    int64_t margin = 0;       // passes before the first event of a window
 };
 
 // One shot in windows. Two sets of events that are decoded apart give what they give together when
-// they share no detector and no grown edge, since a cluster meets others only there. So a window
-// decodes its events, and each cluster that a later one can meet keeps a record of its detectors
-// and grown edges. Clusters that meet are taken back and decoded together, which repeats until
-// none meet.
+// their clusters share no detector and no edge that grew from both ends, since a cluster meets
+// others only there. So a window decodes its events. A cluster that reaches the end of its window
+// waits for the next one, and any other cluster that a later one can meet keeps a record of its
+// detectors. A cluster meets a record when it holds one of these detectors or has grown an edge
+// towards one, which is more than needed and never less. Clusters that meet are taken back and
+// decoded together, which repeats until none meet.
 class Slider {
   public:
     struct Event {
@@ -969,13 +984,13 @@ class Slider {
 
     int64_t taken_back() const { return taken_back_; }
     int64_t windows() const { return windows_; }
+    int64_t again() const { return again_; }
 
   private:
     struct Record {
-        int32_t parent;          // another record that took this one in, or itself
         bool alive;
         int32_t first, last;     // its events, a list in `events_`
-        int64_t high;            // no later detector or grown edge
+        int64_t high;            // its last detector
         int32_t level;           // the level that decoded it, for `open`
         int64_t offset;
         bool open;               // left to the other kernel
@@ -998,17 +1013,23 @@ class Slider {
     std::vector<Record> records_;
     std::vector<uint64_t> moves_;      // (records, observables)
     std::vector<Held> events_;
-    std::vector<Slot> slots_;          // open addressing, by detector or ~edge of the whole model
+    std::vector<Slot> slots_;          // open addressing, by detector of the whole model
     std::size_t used_ = 0;
     uint32_t epoch_ = 0;
     std::vector<uint64_t> one_, sum_;
     std::vector<Event> group_;
-    std::vector<int32_t> met_, roots_, later_;
+    std::vector<int32_t> roots_;
+    struct Found {
+        int32_t root;
+        int64_t bottom, top;       // its first and last detector
+    };
+    std::vector<Found> found_;
+    std::vector<Event> window_, wait_;
     std::vector<std::vector<Event>> queue_;
     int64_t live_ = 0;                 // records that end before it are gone
     int64_t high_ = 0;                 // the largest `high` of any record
     bool too_far_ = false;
-    int64_t taken_back_ = 0, windows_ = 0;
+    int64_t taken_back_ = 0, windows_ = 0, again_ = 0;
 
     int64_t last_offset(const Level& level) const { return F.passes - level.passes; }
     int64_t low(const Level& level, int64_t offset) const {
@@ -1023,19 +1044,11 @@ class Slider {
         return static_cast<std::size_t>(h ^ (h >> 32));
     }
 
-    int32_t root(int32_t r) {
-        while (records_[r].parent != r) r = records_[r].parent = records_[records_[r].parent].parent;
-        return r;
-    }
-
-    // The living record that holds a key, or -1.
-    int32_t owner(int64_t key) {
+    // The living record that holds a detector, or -1.
+    int32_t owner(int64_t key) const {
         const std::size_t mask = slots_.size() - 1;
         for (std::size_t i = hash(key) & mask; slots_[i].epoch == epoch_; i = (i + 1) & mask)
-            if (slots_[i].key == key) {
-                const int32_t r = root(slots_[i].record);
-                return records_[r].alive ? r : -1;
-            }
+            if (slots_[i].key == key) return records_[slots_[i].record].alive ? slots_[i].record : -1;
         return -1;
     }
 
@@ -1057,8 +1070,8 @@ class Slider {
         std::vector<Slot> kept;
         for (const Slot& s : slots_) {
             if (s.epoch != epoch_) continue;
-            const Record& r = records_[root(s.record)];
-            if (r.alive && r.high >= live_) kept.push_back(s);
+            const Record& r = records_[s.record];
+            if (r.alive && r.high + F.reach >= live_) kept.push_back(s);
         }
         std::size_t size = slots_.size();
         while (size < 4 * kept.size()) size *= 2;
@@ -1089,7 +1102,7 @@ class Slider {
 
     int32_t new_record(int32_t level, int64_t offset) {
         const int32_t r = static_cast<int32_t>(records_.size());
-        records_.push_back({r, true, -1, -1, -1, level, offset, false});
+        records_.push_back({true, -1, -1, -1, level, offset, false});
         moves_.resize(moves_.size() + static_cast<std::size_t>(no_), 0);
         return r;
     }
@@ -1101,21 +1114,6 @@ class Slider {
         if (record.first < 0) record.first = at;
         else events_[record.last].next = at;
         record.last = at;
-    }
-
-    // Record a takes in record b of the same window.
-    void join(int32_t a, int32_t b) {
-        Record& x = records_[a];
-        Record& y = records_[b];
-        y.parent = a;
-        if (y.first >= 0) {
-            if (x.first < 0) x.first = y.first;
-            else events_[x.last].next = y.first;
-            x.last = y.last;
-        }
-        x.high = std::max(x.high, y.high);
-        x.open = x.open || y.open;
-        add_move(moves_.data() + a * no_, moves_.data() + b * no_);
     }
 
     void leave_open(int32_t level, int64_t offset, int64_t shot, std::vector<Event>& events, Pending& pending) const {
@@ -1133,43 +1131,35 @@ class Slider {
         for (int32_t e = records_[r].first; e >= 0; e = events_[e].next) to.push_back(events_[e].event);
     }
 
-    bool load(Grower& grower, const Event* begin, const Event* end, int64_t shift) const {
+    static void load(Grower& grower, const std::vector<Event>& events, int64_t shift) {
         grower.begin();
-        for (const Event* e = begin; e != end; ++e) grower.fire(static_cast<int32_t>(e->det - shift), e->value);
-        return grower.grow_all();
+        for (const Event& e : events) grower.fire(static_cast<int32_t>(e.det - shift), e.value);
     }
 
-    // Writes a cluster of a decoded window into a record: its events, detectors and grown edges.
-    void write(Grower& grower, int32_t cluster, int32_t level, int64_t offset, int32_t r) {
-        const int64_t shift = offset * F.detectors, edge_shift = offset * F.edges;
-        int64_t top = -1;
-        auto take = [&](int64_t key) {
-            const int32_t other = owner(key);
-            if (other >= 0 && other != root(r)) join(root(r), other);
-            else if (other < 0) set_owner(key, r);
-        };
+    // Writes a cluster of a decoded window into a record: its events and detectors.
+    void write(Grower& grower, int32_t cluster, int64_t offset, int32_t r) {
+        const int64_t shift = offset * F.detectors;
+        Record& record = records_[r];
+        // `high` comes first: `set_owner` may drop the detectors of records that end too early.
+        grower.each_member(cluster, [&](int32_t t, uint32_t) { record.high = std::max<int64_t>(record.high, t + shift); });
         grower.each_member(cluster, [&](int32_t t, uint32_t value) {
-            top = std::max<int64_t>(top, t + shift);
-            if (value != 0) give_event(root(r), {t + shift, value});
-            take(t + shift);
+            if (value != 0) give_event(r, {t + shift, value});
+            set_owner(t + shift, r);
         });
-        grower.each_grown(cluster, [&](int32_t e) { take(~(e + edge_shift)); });
-        Record& record = records_[root(r)];
-        record.high = std::max(record.high, top + F.reach);
         high_ = std::max(high_, record.high);
-        const bool solved = grower.solve_cluster(cluster, one_.data());
-        if (solved) {
-            add_move(moves_.data() + root(r) * no_, one_.data());
+        if (grower.solve_cluster(cluster, one_.data())) {
+            add_move(moves_.data() + r * no_, one_.data());
             add_move(sum_.data(), one_.data());
         } else {
-            records_[root(r)].open = true;
+            record.open = true;
         }
     }
 
-    // Decodes `group_` together with every record that it meets, as one record.
+    // Decodes `group_` together with every record that it meets, and records the clusters.
     Status settle() {
         while (true) {
             std::sort(group_.begin(), group_.end(), [](const Event& a, const Event& b) { return a.det < b.det; });
+            again_ += static_cast<int64_t>(group_.size());
             const int64_t first = group_.front().det, last = group_.back().det;
             std::size_t at = 0;
             int64_t offset = 0;
@@ -1182,7 +1172,8 @@ class Slider {
                 const int64_t lo = low(level, offset), hi = high(level, offset);
                 if (first < lo || last >= hi) continue;
                 Grower& grower = *growers_[at];
-                if (!load(grower, group_.data(), group_.data() + group_.size(), offset * F.detectors)) return kOther;
+                load(grower, group_, offset * F.detectors);
+                if (!grower.grow_all()) return kOther;
                 bool inside = true;
                 const int64_t shift = offset * F.detectors;
                 int64_t bottom = first;
@@ -1200,26 +1191,25 @@ class Slider {
                 break;
             }
             Grower& grower = *growers_[at];
-            const int64_t shift = offset * F.detectors, edge_shift = offset * F.edges;
-            met_.clear();
+            const int64_t shift = offset * F.detectors;
+            bool met = false;
             auto meet = [&](int64_t key) {
                 const int32_t r = owner(key);
                 if (r < 0) return;
                 ++taken_back_;
-                met_.push_back(r);
+                met = true;
                 events_of(r, group_);
                 add_move(sum_.data(), moves_.data() + r * no_, true);
                 records_[r].alive = false;
             };
             grower.each_cluster([&](int32_t c) {
                 grower.each_member(c, [&](int32_t t, uint32_t) { meet(t + shift); });
-                grower.each_grown(c, [&](int32_t e) { meet(~(e + edge_shift)); });
+                grower.each_neighbor(c, high_ - shift, F.reach, [&](int32_t t) { meet(t + shift); });
             });
-            if (!met_.empty()) continue;
-            const int32_t r = new_record(static_cast<int32_t>(at), offset);
+            if (met) continue;
             roots_.clear();
             grower.each_cluster([&](int32_t c) { roots_.push_back(c); });
-            for (const int32_t c : roots_) write(grower, c, static_cast<int32_t>(at), offset, r);
+            for (const int32_t c : roots_) write(grower, c, offset, new_record(static_cast<int32_t>(at), offset));
             return kDone;
         }
     }
@@ -1235,71 +1225,81 @@ class Slider {
             const int64_t at = (u - level.lo) / F.detectors - F.margin;
             return std::max<int64_t>(0, std::min(at, last_offset(level)));
         };
-        std::size_t begin = 0;
-        while (begin < events.size()) {
-            const int64_t offset = offset_of(events[begin].det);
-            const int64_t shift = offset * F.detectors, edge_shift = offset * F.edges;
+        std::size_t next_event = 0;
+        wait_.clear();
+        while (next_event < events.size() || !wait_.empty()) {
+            const int64_t offset = offset_of(wait_.empty() ? events[next_event].det : wait_.front().det);
+            const int64_t shift = offset * F.detectors;
             const int64_t lo = low(level, offset), hi = high(level, offset);
-            const int64_t stop = hi == F.size ? hi : hi - F.margin * F.detectors;
-            std::size_t end = begin;
-            while (end < events.size() && events[end].det < stop) ++end;
+            const int64_t cut = hi == F.size ? INT64_MAX : hi;
+            window_.swap(wait_);
+            wait_.clear();
+            while (next_event < events.size() && events[next_event].det < hi) window_.push_back(events[next_event++]);
             if (!keep_all) live_ = std::max(live_, lo - F.reach);
-            if (high_ < live_ && !keep_all && !records_.empty()) {
+            if (high_ + F.reach < live_ && !keep_all && !records_.empty()) {
                 finish(shot, pending);
                 clear();
             }
             ++windows_;
-            if (!load(grower, events.data() + begin, events.data() + end, shift)) return kOther;
-            // From here on nothing before `next` can be met.
-            const int64_t next = keep_all ? INT64_MIN
-                                 : end == events.size() ? INT64_MAX
-                                 : low(level, offset_of(events[end].det)) - F.reach;
+            load(grower, window_, shift);
+            if (!grower.grow_to(cut == INT64_MAX ? cut : cut - shift)) return kOther;
             queue_.clear();
-            roots_.clear();
-            later_.clear();
+            found_.clear();
+            auto events_in = [&](int32_t c, std::vector<Event>& to) {
+                grower.each_member(c, [&](int32_t t, uint32_t value) {
+                    if (value != 0) to.push_back({t + shift, value});
+                });
+            };
             grower.each_cluster([&](int32_t c) {
-                int64_t bottom = INT64_MAX, top = -1;
-                grower.each_member(c, [&](int32_t t, uint32_t) {
+                int64_t bottom = INT64_MAX, top = -1, first = INT64_MAX;
+                grower.each_member(c, [&](int32_t t, uint32_t value) {
                     bottom = std::min<int64_t>(bottom, t + shift);
                     top = std::max<int64_t>(top, t + shift);
+                    if (value != 0) first = std::min<int64_t>(first, t + shift);
                 });
+                // It waits when the events behind the window may reach it, unless the next window
+                // would not start later than this one.
+                if (cut != INT64_MAX && top + F.reach >= cut && offset_of(first) > offset) {
+                    events_in(c, wait_);
+                    return;
+                }
                 bool meets = bottom < lo || top >= hi;
                 if (!meets && bottom - F.reach <= high_) {
                     grower.each_member(c, [&](int32_t t, uint32_t) { meets = meets || owner(t + shift) >= 0; });
-                    if (!meets) grower.each_grown(c, [&](int32_t e) { meets = meets || owner(~(e + edge_shift)) >= 0; });
+                    if (!meets)
+                        grower.each_neighbor(c, high_ - shift, F.reach,
+                                             [&](int32_t t) { meets = meets || owner(t + shift) >= 0; });
                 }
                 if (meets) {
                     queue_.emplace_back();
-                    grower.each_member(c, [&](int32_t t, uint32_t value) {
-                        if (value != 0) queue_.back().push_back({t + shift, value});
-                    });
-                } else if (top + F.reach >= next) {
-                    roots_.push_back(c);
+                    events_in(c, queue_.back());
                 } else {
-                    later_.push_back(c);
+                    found_.push_back({c, bottom, top});
                 }
             });
-            // A cluster that is decoded again may meet any other one of this window.
-            for (const int32_t c : later_) {
-                if (!queue_.empty()) {
-                    roots_.push_back(c);
-                } else if (grower.solve_cluster(c, one_.data())) {
+            std::sort(wait_.begin(), wait_.end(), [](const Event& a, const Event& b) { return a.det < b.det; });
+            // From here on nothing before `next` can be met.
+            const int64_t follow = !wait_.empty() ? wait_.front().det
+                                   : next_event < events.size() ? events[next_event].det : INT64_MAX;
+            const int64_t next = keep_all ? INT64_MIN
+                                 : follow == INT64_MAX ? INT64_MAX : low(level, offset_of(follow)) - F.reach;
+            for (const Found& found : found_) {
+                // A cluster that is decoded again may meet any other one of this window.
+                if (!queue_.empty() || found.top + F.reach >= next) {
+                    write(grower, found.root, offset, new_record(0, offset));
+                } else if (grower.solve_cluster(found.root, one_.data())) {
                     add_move(sum_.data(), one_.data());
                 } else {
                     group_.clear();
-                    grower.each_member(c, [&](int32_t t, uint32_t value) {
-                        if (value != 0) group_.push_back({t + shift, value});
-                    });
+                    events_in(found.root, group_);
                     leave_open(0, offset, shot, group_, pending);
                 }
             }
-            for (const int32_t c : roots_) write(grower, c, 0, offset, new_record(0, offset));
             for (const std::vector<Event>& events_again : queue_) {
                 group_ = events_again;
                 const Status status = settle();
                 if (status != kDone || too_far_) return status;
             }
-            begin = end;
         }
         finish(shot, pending);
         return kDone;
@@ -1309,7 +1309,7 @@ class Slider {
     void finish(int64_t shot, Pending& pending) {
         for (std::size_t r = 0; r < records_.size(); ++r) {
             const Record& record = records_[r];
-            if (record.parent != static_cast<int32_t>(r) || !record.alive || !record.open) continue;
+            if (!record.alive || !record.open) continue;
             // The other kernel decodes all of its events, so the part that was solved goes.
             add_move(sum_.data(), moves_.data() + static_cast<int64_t>(r) * no_, true);
             group_.clear();
@@ -1324,16 +1324,15 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
                                I64Out1 status) {
     const int64_t shots = static_cast<int64_t>(shot_ptr.shape(0)) - 1;
     const int64_t size = static_cast<int64_t>(defect_det.shape(0));
-    if (nb::len(tables) == 0 || levels.shape(0) != nb::len(tables) || levels.shape(1) != 3 || layout.shape(0) != 6 ||
+    if (nb::len(tables) == 0 || levels.shape(0) != nb::len(tables) || levels.shape(1) != 3 || layout.shape(0) != 5 ||
         shots < 0 || static_cast<int64_t>(defect_val.shape(0)) != size || static_cast<int64_t>(out.shape(0)) != shots ||
         static_cast<int64_t>(status.shape(0)) != shots)
         throw std::invalid_argument("decode_growth_folded: arrays of the wrong shape");
     Folded folded;
     const int64_t* l = layout.data();
-    folded.passes = l[0], folded.detectors = l[1], folded.edges = l[2], folded.size = l[3], folded.reach = l[4],
-    folded.margin = l[5];
-    if (folded.passes < 1 || folded.detectors < 1 || folded.edges < 0 || folded.reach < 0 || folded.margin < 0 ||
-        folded.passes > (int64_t(1) << 40) || folded.detectors > (int64_t(1) << 31) || folded.edges > (int64_t(1) << 31))
+    folded.passes = l[0], folded.detectors = l[1], folded.size = l[2], folded.reach = l[3], folded.margin = l[4];
+    if (folded.passes < 1 || folded.detectors < 1 || folded.reach < 0 || folded.margin < 0 ||
+        folded.passes > (int64_t(1) << 40) || folded.detectors > (int64_t(1) << 31))
         throw std::invalid_argument("decode_growth_folded: a layout that is not valid");
     std::vector<Level> all;
     for (std::size_t i = 0; i < nb::len(tables); ++i) {
@@ -1346,8 +1345,8 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
             throw std::invalid_argument("decode_growth_folded: a level that does not fit the layout");
         all.push_back(level);
     }
-    // Every window must move on: its own events start `margin` passes after lo, or before.
-    if (all[0].hi - all[0].lo < (2 * folded.margin + 1) * folded.detectors && all[0].passes != folded.passes)
+    // Every window must move on: its first event is at most `margin` + 1 passes behind lo.
+    if (all[0].hi - all[0].lo < (folded.margin + 2) * folded.detectors + folded.reach && all[0].passes != folded.passes)
         throw std::invalid_argument("decode_growth_folded: the first level is too short for its margin");
     const int64_t* ptr = shot_ptr.data();
     if (ptr[0] != 0 || ptr[shots] != size) throw std::invalid_argument("decode_growth_folded: shot_ptr does not match");
@@ -1360,7 +1359,7 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
                 throw std::invalid_argument("decode_growth_folded: the detectors of a shot must increase");
     }
     Slider::Pending pending;
-    int64_t taken_back = 0, windows = 0;
+    int64_t taken_back = 0, windows = 0, again = 0;
     {
         nb::gil_scoped_release release;
         Slider slider(folded, all, max_cells, limit, cap);
@@ -1377,9 +1376,10 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
         }
         taken_back = slider.taken_back();
         windows = slider.windows();
+        again = slider.again();
     }
     return nb::make_tuple(owned(std::move(pending.shot)), owned(std::move(pending.level)), owned(std::move(pending.ptr)),
-                          owned(std::move(pending.det)), owned(std::move(pending.val)), taken_back, windows);
+                          owned(std::move(pending.det)), owned(std::move(pending.val)), taken_back, windows, again);
 }
 
 }  // namespace
