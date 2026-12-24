@@ -33,7 +33,7 @@ Circuit (`.chp`) and detector-model (`.qdem`, `.qxdem`, legacy `.sdem`) files ar
 with LF line separators on every platform. The readers also accept CRLF files. Numeric fields in
 `.qdem` and `.qxdem` use ASCII digits (`0`–`9`); labels and comments can contain Unicode.
 
-Seeded DEM and `sdim.magic` samples can differ from releases before `43ab3c2`. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
+Seeded DEM and `sdim.magic` samples can differ from those of releases before 2.0.0. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
 
 ## Large dimensions and distances
 `N2` with `prob` uses four Pauli exponents, not a table of q^4 probabilities. The fixed-width simulator uses q below 2**31 so that products of residues fit in signed 64-bit integers. Increasing distance still increases the work. For example, a rotated surface code with d rounds has d(d^2 - 1) detectors per shot. At d = 31 and q = 2147483647, `dtype="auto"` needs 119,040 bytes per shot for the detectors alone.
