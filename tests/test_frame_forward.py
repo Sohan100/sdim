@@ -356,3 +356,30 @@ def test_a_store_is_read_as_the_list_is(use_native):
         assert not again.__dict__["operations"].closed
         other = _read_operations([listed], listed.num_qudits, q, _Kinds(q), use_native)
         assert all(np.array_equal(a, b) for a, b in zip(got, other)) and len(got) == len(other)
+
+
+@pytest.mark.skipif(not NATIVE, reason="the loops are those of the extension")
+@pytest.mark.parametrize("q", (3, 5, 127, 32749, 65537, 2147483629))
+def test_rows_of_every_short_length(q):
+    """Short rows have loops of their own for each length and type of value."""
+    for detectors in range(11):
+        for observables in (0, 1, 9 - min(detectors, 8)):
+            circuit = Circuit(2, q)
+            for _ in range(detectors + observables):
+                circuit.add_gate("N1", 0, noise_channel="d", prob=0.4)
+                circuit.add_gate("M", 0)
+            for k in range(detectors + observables):
+                circuit.add_gate("DETECTOR" if k < detectors else "LOGICAL_OBSERVABLE", expr=f"rec[{-1 - k}]")
+            plan = plan_of([circuit], 2, q)
+            assert plan.make_table("places")
+            for dtype in (np.uint8, np.uint16, np.uint32, np.int64):
+                if np.iinfo(dtype).max < q - 1:
+                    continue
+                for isa in ISAS:
+                    found = []
+                    for table in (False, True):
+                        det, obs = (np.full((70, width), 99, dtype) for width in (detectors, observables))
+                        plan.native.sample(3, 5, 64, 70, det, obs, False, isa, table, False)
+                        found.append(np.concatenate((det, obs), axis=1))
+                    np.testing.assert_array_equal(*found)
+                    assert found[0].any() == (detectors + observables > 0)

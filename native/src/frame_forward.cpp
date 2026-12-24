@@ -1988,6 +1988,34 @@ SDIM_FF_INLINE void write_rows(const Run<R>& run, int64_t from, int64_t to, cons
     }
 }
 
+// Rows of residues as values of type T. A row of N values, or of `width` with N = 0.
+template <int N, class T, class Value>
+SDIM_FF_INLINE void widen_rows(const Value* rows, int64_t stride, int64_t count, int64_t width, T* out) {
+    const int64_t n = N ? N : width;
+    for (int64_t s = 0; s < count; ++s) {
+        const Value* row = rows + s * stride;
+        T* to = out + s * n;
+        for (int64_t c = 0; c < n; ++c) to[c] = static_cast<T>(row[c]);
+    }
+}
+
+// Short rows have a loop for their length, since most of their time is not in the values.
+template <class T, class Value>
+SDIM_FF_INLINE void widen(const Value* rows, int64_t stride, int64_t count, int64_t width, uint8_t* data) {
+    T* out = reinterpret_cast<T*>(data);
+    switch (width) {
+        case 1: return widen_rows<1>(rows, stride, count, width, out);
+        case 2: return widen_rows<2>(rows, stride, count, width, out);
+        case 3: return widen_rows<3>(rows, stride, count, width, out);
+        case 4: return widen_rows<4>(rows, stride, count, width, out);
+        case 5: return widen_rows<5>(rows, stride, count, width, out);
+        case 6: return widen_rows<6>(rows, stride, count, width, out);
+        case 7: return widen_rows<7>(rows, stride, count, width, out);
+        case 8: return widen_rows<8>(rows, stride, count, width, out);
+        default: return widen_rows<0>(rows, stride, count, width, out);
+    }
+}
+
 // The same from rows of a table.
 template <class R>
 SDIM_FF_INLINE void write_table_rows(const typename R::Value* rows, int64_t stride, int64_t count, const Target& out, Isa isa) {
@@ -2001,15 +2029,12 @@ SDIM_FF_INLINE void write_table_rows(const typename R::Value* rows, int64_t stri
                           out.data[part], out.how, isa);
             base += (width + 63) / 64;
         } else {
-            for (int64_t s = 0; s < count; ++s) {
-                const typename R::Value* row = rows + s * stride + base;
-                uint8_t* to = out.data[part] + s * width * out.item;
-                switch (out.item) {
-                    case 1: for (int64_t c = 0; c < width; ++c) to[c] = static_cast<uint8_t>(row[c]); break;
-                    case 2: for (int64_t c = 0; c < width; ++c) reinterpret_cast<uint16_t*>(to)[c] = static_cast<uint16_t>(row[c]); break;
-                    case 4: for (int64_t c = 0; c < width; ++c) reinterpret_cast<uint32_t*>(to)[c] = row[c]; break;
-                    default: for (int64_t c = 0; c < width; ++c) reinterpret_cast<uint64_t*>(to)[c] = row[c]; break;
-                }
+            uint8_t* to = out.data[part];
+            switch (out.item) {
+                case 1: widen<uint8_t>(rows + base, stride, count, width, to); break;
+                case 2: widen<uint16_t>(rows + base, stride, count, width, to); break;
+                case 4: widen<uint32_t>(rows + base, stride, count, width, to); break;
+                default: widen<uint64_t>(rows + base, stride, count, width, to); break;
             }
             base += width;
         }
