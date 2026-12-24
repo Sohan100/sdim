@@ -170,14 +170,14 @@ _SMALLEST_GRAPH = 5000
 _LONGEST = 160
 # The largest weight of a graph with rounded weights.
 _ROUNDED = 2 ** 18
-# `fitted` leaves smaller graphs than this whole. A whole graph decodes faster while it fits in a core's cache,
-# and the short one is behind up to ten times that size when more than this share of the detectors fire.
+# For union-find `fitted` leaves smaller graphs than this whole. A whole graph decodes faster while it fits in
+# a core's cache, and the short one is behind up to ten times that size when more than this share of the detectors fire.
 _FEWEST_EDGES = 100_000
 _DENSE_SHARE = 0.11
-# Matching at q > 2 on a short graph is up to ten times slower than on the whole one, so `fitted` leaves a
-# model to the whole graph while that takes less memory than this. PyMatching's graph and the decoder's
-# arrays take about 1,000 bytes per edge.
-_LIFTED_MEMORY = 2 ** 30
+# Matching is faster on the whole graph at any size that was timed, by up to 40 % at q = 2 and up to ten
+# times at q > 2. So `fitted` leaves a model to it while it takes less memory than this. At q = 2 that is for
+# models that are written out only. PyMatching's graph and the decoder's arrays take about 1,000 bytes per edge.
+_FLAT_MEMORY = 2 ** 30
 _BYTES_PER_EDGE = 1000
 # An event that lifting leaves over goes to the boundary, or as far to another one. sdim's kernel adds up to
 # 32 edges, so 16 to the boundary leave room for both ends of a path. Beyond them a shot takes a time
@@ -290,7 +290,7 @@ class _Folded:
 
         Raises:
             NotFolded: As the constructor, and when the whole graph is so small that it decodes as fast. For
-                matching at q > 2 that is while it fits in 1 GiB, with `always` too.
+                matching that is while it fits in 1 GiB, at q > 2 with `always` too.
             TooLong: Matching at q > 2 with `always`, when neither graph will do.
         """
         return cls(compile_passes, passes, short, 0, always=always, as_whole=as_whole)
@@ -306,10 +306,13 @@ class _Folded:
         length = int(min(max(self._room(), np.ceil(round(self._passes_per_share * share, 6))), _LONGEST))
         self._check_size()
         dense = share > _DENSE_SHARE
-        few = _FEWEST_EDGES * (10 if dense else 1)
+        few = self._fewest_edges(dense)
         if not self._always and (3 * length > self.passes or self.passes * self.period.edges < few):
             raise NotFolded("the whole graph is small enough to decode as fast")
         return length
+
+    def _fewest_edges(self, dense: bool) -> int:
+        return _FEWEST_EDGES * (10 if dense else 1)
 
     def _check_size(self) -> None:
         """Raises where the short graph is not for this model, `always` or not."""
@@ -619,6 +622,9 @@ class FoldedMatching(_Folded):
         """Where parts are lifted alone, twelve passes for each edge between a detector and the boundary."""
         return max(20, 12 * (self._hops() or 1)) if self._lifts else super()._room()
 
+    def _fewest_edges(self, dense: bool) -> int:
+        return _FLAT_MEMORY // _BYTES_PER_EDGE
+
     def _hops(self) -> int | None:
         """The most edges between a detector and the boundary, or None when one cannot reach it."""
         u, v = self._pair[0].edge_u, self._pair[0].edge_v
@@ -638,7 +644,7 @@ class FoldedMatching(_Folded):
         if not self._lifts:
             return
         size = self.passes * self.period.edges * _BYTES_PER_EDGE
-        if size < _LIFTED_MEMORY:
+        if size < _FLAT_MEMORY:
             raise NotFolded("at q > 2 matching is faster on the whole graph, which fits in memory")
         hops = self._hops()
         if hops is not None and hops <= _MOST_HOPS:

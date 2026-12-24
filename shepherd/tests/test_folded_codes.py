@@ -324,7 +324,7 @@ def test_shots_that_differ(monkeypatch, cell):
     q = 3 with the circuit's weights, 60 at q = 2 with equal weights). The first matching pass has the weight
     of the whole graph's all the same.
     """
-    monkeypatch.setattr(_folded, "_LIFTED_MEMORY", 0)
+    monkeypatch.setattr(_folded, "_FLAT_MEMORY", 0)
     d, q, p = cell["d"], cell["q"], cell["p"]
     decoder = Decoder.create("pymatching")
 
@@ -358,7 +358,7 @@ def test_shots_that_differ(monkeypatch, cell):
                                               ("pymatching", 2, 0.03, None), ("pymatching", 3, 0.03, None)))
 def test_the_choice_of_graph_is_fixed_by_the_model(monkeypatch, name, q, p, want):
     """No call changes the length: not its shots, their number or order, the threads or a pickle."""
-    monkeypatch.setattr(_folded, "_LIFTED_MEMORY", 0)
+    monkeypatch.setattr(_folded, "_FLAT_MEMORY", 0)
     decoder = Decoder.create(name)
     cls = FoldedUnionFind if name == "union_find" else FoldedMatching
 
