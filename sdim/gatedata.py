@@ -4,6 +4,7 @@ import re
 import sys as _sys
 from typing import Optional
 
+from .pauli_channel import _LazyPattern
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 
 
@@ -343,7 +344,7 @@ class PauliProduct(tuple):
         return self[2]
 
 
-_FACTOR = re.compile(r"\s*(!?)\s*([XYZxyz])\s*([0-9]+)\s*(?:\^\s*([+-]?\s*[0-9]+))?\s*")
+_FACTOR = _LazyPattern(globals(), "_FACTOR", r"\s*(!?)\s*([XYZxyz])\s*([0-9]+)\s*(?:\^\s*([+-]?\s*[0-9]+))?\s*")
 
 
 def _format_factor(qudit: int, x: int, z: int, d: int) -> str:

@@ -4,7 +4,7 @@ from .gatedata import (IDENTITY_ERROR_IDS, IDENTITY_ERRORS, OBSERVABLE_PART, SWE
                        parse_pauli_product)
 from . import _ancilla
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
-from .pauli_channel import _is_bool, _numpy_type, _reuse_or_canonical
+from .pauli_channel import _LazyPattern, _is_bool, _numpy_type, _reuse_or_canonical
 from typing import Union, Optional, List
 from contextlib import contextmanager
 from functools import partial, wraps
@@ -44,7 +44,7 @@ _MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
 _SKIPPED_ANNOTATIONS = frozenset(("OUTPUT_QUBITS", "DECISION", *IDENTITY_ERRORS))
 # A measurement record as a control: rec[k], with k >= 0 the record k and k < 0 counting back
 # from the records before the gate, as in a DETECTOR expression.
-_RECORD = re.compile(r"\s*rec\s*\[\s*([+-]?\s*[0-9]+)\s*\]\s*")
+_RECORD = _LazyPattern(globals(), "_RECORD", r"\s*rec\s*\[\s*([+-]?\s*[0-9]+)\s*\]\s*")
 
 
 def _identity_error(name: str, qudits, args, n: int) -> dict:

@@ -629,8 +629,7 @@ def test_from_stim_adds_only_these_modules():
     ]))
     assert {m for m in loaded if m.split(".")[0] == "sdim"} == {
         "sdim.stim_io", "sdim._observables", "sdim._sweep", "sdim._tags"}
-    # dataclasses is for StimInfo.
-    assert {m for m in loaded if m.split(".")[0] != "sdim"} <= {"dataclasses", "math", "warnings"} | _START_STDLIB
+    assert {m for m in loaded if m.split(".")[0] != "sdim"} <= {"math", "warnings"} | _START_STDLIB
 
 
 def test_the_modules_left_to_the_first_use_load_from_threads_at_once():
@@ -737,3 +736,22 @@ def test_the_start_leaves_numpy_random_unloaded():
         "from sdim.stim_io import from_stim",
         "print('numpy.random' in sys.modules)",
     ])) == ["False"]
+
+# Patterns that a short script needs for nothing, compiled at their first use.
+_PATTERNS_NOT_COMPILED = {
+    "circuit": ("_RECORD",), "circuit_io": ("_PROBABILITY", "_RECORD_WORD"), "gatedata": ("_FACTOR",),
+    "program": ("_RECORD_REFERENCE", "_REC_INDEXING", "_PLAIN_SUM", "_PLAIN_SUM_TERM"), "_tags": ("_TAGGED",),
+    "stim_io": ("_OBSERVABLE_PAULI", "_BAD_ESCAPE", "_QUBITS_IN_TARGETS"),
+}
+
+
+def test_patterns_are_compiled_at_their_first_use():
+    lines = ["import importlib"]
+    for module, names in _PATTERNS_NOT_COMPILED.items():
+        lines.append(f"m = importlib.import_module('sdim.{module}')")
+        for name in names:
+            # The first use answers as the pattern does, also through a reference taken before it.
+            lines.append(f"p = m.{name}; assert type(p).__name__ == '_LazyPattern', '{name}'")
+            lines.append(f"p.search(''); assert type(m.{name}).__name__ == 'Pattern', '{name}'")
+            lines.append(f"assert p.pattern == m.{name}.pattern and p.flags == m.{name}.flags, '{name}'")
+    _run("\n".join(lines))

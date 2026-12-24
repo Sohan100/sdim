@@ -1562,12 +1562,31 @@ def _pow_mod(base, exponent: int, d: int):
         base = _detector_mod(base * base, d)
 
 
+class _LazyPattern:
+    """
+    A regular expression compiled at its first use, which then takes the place of this object under
+    `name` in this module: the patterns that only some detector sources need are not compiled when
+    sdim.program loads.
+    """
+
+    __slots__ = ("_name", "_args")
+
+    def __init__(self, name: str, *args):
+        self._name = name
+        self._args = args
+
+    def __getattr__(self, attribute):
+        pattern = re.compile(*self._args)
+        globals()[self._name] = pattern
+        return getattr(pattern, attribute)
+
+
 # A measurement record reference in a detector or observable expression: rec indexed by an
 # integer literal with an optional sign, written rec[-1], rec[0], rec[+1], rec[ - 1], rec [2], ...
 # Brackets that do not index rec (a list literal [5, 7][1], ...) are left as they are.
-_RECORD_REFERENCE = re.compile(r"\brec\s*\[\s*([+-]?)\s*(\d+)\s*\]")
+_RECORD_REFERENCE = _LazyPattern("_RECORD_REFERENCE", r"\brec\s*\[\s*([+-]?)\s*(\d+)\s*\]")
 # Any indexing of rec, to catch references that are not integer literals (rec[i], rec[-1 - 1], ...)
-_REC_INDEXING = re.compile(r"\brec\s*\[")
+_REC_INDEXING = _LazyPattern("_REC_INDEXING", r"\brec\s*\[")
 
 
 def _resolve_record_references(source: str, num_records: int, name: str) -> tuple[str, list[int]]:
@@ -2843,25 +2862,6 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
 _INT64_MAX = 2 ** 63 - 1
 
 
-class _LazyPattern:
-    """
-    A regular expression compiled at its first use, which then takes the place of this object under
-    `name` in this module: the patterns that only some detector sources need are not compiled when
-    sdim.program loads.
-    """
-
-    __slots__ = ("_name", "_args")
-
-    def __init__(self, name: str, *args):
-        self._name = name
-        self._args = args
-
-    def __getattr__(self, attribute):
-        pattern = re.compile(*self._args)
-        globals()[self._name] = pattern
-        return getattr(pattern, attribute)
-
-
 # A sum of terms c * rec[j], c * c', rec[j] and c with c, c' < 10**4, with any signs.  Each term is
 # below 10**4 * 2**31 < 2**45, and a source shorter than 2**17 characters has fewer than 2**16
 # terms, so evaluating it stays inside int64.  The quantifiers are possessive, which is faster: no
@@ -3490,8 +3490,8 @@ def _cached_linear_form(source: str, d: int):
 
 # Sources that are rec[j] terms (j a decimal literal) joined by + and -, with spaces and tabs: the
 # rewritten sources of most detectors.  _linear_form reads them without a syntax tree.
-_PLAIN_SUM = re.compile(r"[ \t]*rec\[(?:0|[1-9][0-9]*)\](?:[ \t]*[-+][ \t]*rec\[(?:0|[1-9][0-9]*)\])*[ \t]*")
-_PLAIN_SUM_TERM = re.compile(r"([-+]?)[ \t]*rec\[(0|[1-9][0-9]*)\]")
+_PLAIN_SUM = _LazyPattern("_PLAIN_SUM", r"[ \t]*rec\[(?:0|[1-9][0-9]*)\](?:[ \t]*[-+][ \t]*rec\[(?:0|[1-9][0-9]*)\])*[ \t]*")
+_PLAIN_SUM_TERM = _LazyPattern("_PLAIN_SUM_TERM", r"([-+]?)[ \t]*rec\[(0|[1-9][0-9]*)\]")
 
 
 def _linear_form(source: str, d: int):

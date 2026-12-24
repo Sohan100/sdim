@@ -35,10 +35,21 @@ class _FromDataclasses:
         return value
 
 
-def _as_dataclass(*, init: bool = True, repr: bool = True, eq: bool = True):
+class _Factory:
+    """The default that a written __init__ shows for a field with a default_factory, as dataclass's shows."""
+
+    def __repr__(self) -> str:
+        return "<factory>"
+
+
+_FACTORY = _Factory()
+
+
+def _as_dataclass(*, init: bool = True, repr: bool = True, eq: bool = True, factories: dict = None):
     """
     What `@dataclass(init=init, repr=repr, eq=eq)` leaves on a class that writes its methods
-    itself. The arguments are only what `__dataclass_params__` then holds.
+    itself. The first three are only what `__dataclass_params__` then holds, and `factories` maps each
+    field with a default_factory to it.
     """
     def decorate(cls):
         annotations = dict(cls.__annotations__)
@@ -50,6 +61,8 @@ def _as_dataclass(*, init: bool = True, repr: bool = True, eq: bool = True):
         def make_fields(cls):
             import dataclasses
             namespace = dict(defaults, __module__=cls.__module__, __doc__=".", __annotations__=annotations)
+            for name, factory in (factories or {}).items():
+                namespace[name] = dataclasses.field(default_factory=factory)
             template = dataclasses.dataclass(init=False, repr=False, eq=False)(type(cls.__name__, (), namespace))
             fields = {} if base is None else dict(base.__dataclass_fields__)
             fields.update(template.__dataclass_fields__)

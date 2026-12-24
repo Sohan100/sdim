@@ -109,11 +109,12 @@ from __future__ import annotations
 import math
 import re
 import warnings
-from dataclasses import dataclass, field
 
 from . import _ancilla, _tags, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
+from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr
 from ._observables import has_parts, lowered
+from .pauli_channel import _LazyPattern
 from .circuit import Circuit, _identity_error
 
 __all__ = ["StimInfo", "from_stim", "read_stim", "to_stim"]
@@ -196,7 +197,7 @@ _MAX_QUBIT = 2 ** 24 - 1
 MAX_INSTRUCTIONS = 10 ** 8
 MAX_OBSERVABLES = 10 ** 6
 _PAULI_FACTOR = re.compile(r"(!?)([XYZ])(\d+)$")
-_OBSERVABLE_PAULI = re.compile(r"(!?)([XYZ])(\d+)(?:\^([+-]?\d+))?", re.ASCII)
+_OBSERVABLE_PAULI = _LazyPattern(globals(), "_OBSERVABLE_PAULI", r"(!?)([XYZ])(\d+)(?:\^([+-]?\d+))?", re.ASCII)
 # Whether from_stim gives every observable its index, so that a circuit repeated or joined after
 # reading keeps one observable per index, as Stim does. False gives the index only to a text whose
 # observables have Pauli targets.
@@ -209,7 +210,7 @@ _HERALDED = {"HERALDED_ERASE": 1, "HERALDED_PAULI_CHANNEL_1": 4}     # the proba
 _MEASUREMENTS = {"M", "MX", "MY", "MR", "MRX", "MRY", "MPP", "MXX", "MYY", "MZZ", "MPAD"}
 # A name with a tag right after it, NAME[tag], and a backslash in a tag that starts none of Stim's escapes.
 _TAGGED = re.compile(r"\s*([A-Za-z_][A-Za-z0-9_]*)\[([^\]]*)(\]?)")
-_BAD_ESCAPE = re.compile(r"(?:[^\\]|\\[BCnr])*\\(?![BCnr])")
+_BAD_ESCAPE = _LazyPattern(globals(), "_BAD_ESCAPE", r"(?:[^\\]|\\[BCnr])*\\(?![BCnr])")
 # The tags with which Tsim writes a gate that isn't Clifford on one of these, and what sdim reads for T.
 _T_NAMES = {"S": "T", "S_DAG": "T_DAG", "SPP": "TPP", "SPP_INV": "TPP_DAG"}
 _ROTATION_TAGS = ("R_X(", "R_Y(", "R_Z(", "R_PAULI(", "U3(")
@@ -274,7 +275,7 @@ def _multiply(factors):
 
 
 
-@dataclass
+@_as_dataclass(factories={"qubit_coords": dict, "detector_coords": list, "output_qubits": dict, "decisions": dict})
 class StimInfo:
     """
     What a Stim circuit holds besides the sdim circuit.
@@ -294,13 +295,33 @@ class StimInfo:
     """
     num_qubits: int = 0
     ancilla: int | None = None
-    qubit_coords: dict = field(default_factory=dict)
-    detector_coords: list = field(default_factory=list)
-    output_qubits: dict = field(default_factory=dict)
-    decisions: dict = field(default_factory=dict)
+    qubit_coords: dict
+    detector_coords: list
+    output_qubits: dict
+    decisions: dict
     num_measurements: int = 0
     num_detectors: int = 0
     num_observables: int = 0
+
+    def __init__(self, num_qubits: int = 0, ancilla: int | None = None, qubit_coords: dict = _FACTORY,
+                 detector_coords: list = _FACTORY, output_qubits: dict = _FACTORY, decisions: dict = _FACTORY,
+                 num_measurements: int = 0, num_detectors: int = 0, num_observables: int = 0):
+        self.num_qubits = num_qubits
+        self.ancilla = ancilla
+        self.qubit_coords = {} if qubit_coords is _FACTORY else qubit_coords
+        self.detector_coords = [] if detector_coords is _FACTORY else detector_coords
+        self.output_qubits = {} if output_qubits is _FACTORY else output_qubits
+        self.decisions = {} if decisions is _FACTORY else decisions
+        self.num_measurements = num_measurements
+        self.num_detectors = num_detectors
+        self.num_observables = num_observables
+
+    __init__.__annotations__["return"] = None
+
+    __repr__ = _dataclass_repr("StimInfo", ("num_qubits", "ancilla", "qubit_coords", "detector_coords", "output_qubits",
+                                        "decisions", "num_measurements", "num_detectors", "num_observables"), generated=True)
+    __eq__ = _dataclass_eq("StimInfo", ("num_qubits", "ancilla", "qubit_coords", "detector_coords", "output_qubits",
+                                    "decisions", "num_measurements", "num_detectors", "num_observables"))
 
 
 class _Reader:
@@ -1546,7 +1567,7 @@ def _to_stim_python(circuit: Circuit, info: StimInfo | None, tags: list | None =
 
 # The start of PAULI_CHANNEL_2 when all its Paulis have an X on the first qubit.
 _HERALD_CHANNEL = "PAULI_CHANNEL_2(0.0, 0.0, 0.0, "
-_QUBITS_IN_TARGETS = re.compile(r"(?<![\w.\[-])!?[XYZ]?(\d+)")
+_QUBITS_IN_TARGETS = _LazyPattern(globals(), "_QUBITS_IN_TARGETS", r"(?<![\w.\[-])!?[XYZ]?(\d+)")
 
 
 def _with_heralds(text: str, ancilla: int, tags: list | None = None) -> str:

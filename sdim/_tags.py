@@ -17,7 +17,9 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
-_TAGGED = re.compile(r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\[([^\]\r\n]*)\](?=[\s(#{]|$)", re.MULTILINE)
+from .pauli_channel import _LazyPattern
+
+_TAGGED = _LazyPattern(globals(), "_TAGGED", r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)\[([^\]\r\n]*)\](?=[\s(#{]|$)", re.MULTILINE)
 _ESCAPES = {"n": "\n", "r": "\r", "B": "\\", "C": "]"}
 
 

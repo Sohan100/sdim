@@ -3,6 +3,7 @@ from . import circuit as circuit_module
 from .circuit import Circuit, _OperationStore
 from ._gc import _gc_paused
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
+from .pauli_channel import _LazyPattern
 from .pauli_channel import format_pauli_key as _format_pauli_key
 from .gatedata import IDENTITY_ERRORS, OBSERVABLE_PART, OBSERVABLE_PART_ID, _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
 import numpy as np
@@ -38,7 +39,7 @@ _FLOAT_LIST_PARAMS = {"prob_dist"}
 _PAULI_PROBS_PARAMS = {"pauli_probs"}
 # One probability of a pauli_probs entry: a plain decimal or exponent float literal, as repr writes
 # it (float() would also take underscores, "inf" and "nan").
-_PROBABILITY = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII)
+_PROBABILITY = _LazyPattern(globals(), "_PROBABILITY", r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII)
 _LITERALS = {"None": None, "True": True, "False": False}
 
 # The expr of a DETECTOR or LOGICAL_OBSERVABLE is a Python expression that sdim evaluates (see
@@ -307,7 +308,7 @@ def _share_pauli_probs(circuit: Circuit, gate_name: str, params: dict, stored_ta
 
 # The names of the gates that take a Pauli product (with their aliases), and a measurement record word.
 _PAULI_PRODUCT_NAMES = frozenset(PAULI_PRODUCT_GATES) | {"TPP_DAG", "SPP_DAG"}
-_RECORD_WORD = re.compile(r"rec\[[+-]?[0-9]+\]")
+_RECORD_WORD = _LazyPattern(globals(), "_RECORD_WORD", r"rec\[[+-]?[0-9]+\]")
 # A qudit index. No index has more than 18 digits, and int() refuses text of thousands of digits.
 _INDEX = re.compile(r"-?[0-9]{1,18}")
 

@@ -19,6 +19,7 @@ import pytest
 from sdim.circuit import Circuit, CircuitInstruction
 from sdim.gatedata import Gate, GateData
 from sdim.program import DetectorData, DetectorResults, NoiseModel, SimulationOptions, _FramePlan, _FrameRun
+from sdim.stim_io import StimInfo
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
 from sdim.tableau.tableau_composite import WeylTableau
 from sdim.tableau.tableau_prime import ExtendedTableau
@@ -71,6 +72,11 @@ _SPECS = {
                         [("shots", "int", 1)] + [(n, "bool", False) for n in (
                             "show_measurement", "record_tableau", "force_tableau", "verbose", "show_gate", "exact",
                             "raw_detector_output")]),
+    StimInfo: ({}, [("num_qubits", "int", 0), ("ancilla", "int | None", None)]
+               + [(n, kind, dataclasses.field(default_factory=factory)) for n, kind, factory in (
+                   ("qubit_coords", "dict", dict), ("detector_coords", "list", list),
+                   ("output_qubits", "dict", dict), ("decisions", "dict", dict))]
+               + [(n, "int", 0) for n in ("num_measurements", "num_detectors", "num_observables")]),
 }
 _ALL = list(_SPECS)
 # The arguments with which @dataclass would make every method of a class of the same fields.
@@ -107,10 +113,11 @@ def test_dataclasses_sees_the_same_class(cls):
 @pytest.mark.parametrize("cls", [c for c in _ALL if c is not GateData])
 def test_the_written_init_is_the_made_one(cls):
     made = _reference(cls, _MADE_METHODS[cls])
-    assert inspect.signature(cls) == inspect.signature(made)
-    assert inspect.signature(cls.__init__) == inspect.signature(made.__init__)
+    # As text: the default that stands for a default_factory is our own object, shown as <factory>.
+    assert str(inspect.signature(cls)) == str(inspect.signature(made))
+    assert str(inspect.signature(cls.__init__)) == str(inspect.signature(made.__init__))
     assert cls.__init__.__annotations__ == made.__init__.__annotations__
-    assert cls.__init__.__defaults__ == made.__init__.__defaults__
+    assert repr(cls.__init__.__defaults__) == repr(made.__init__.__defaults__)
     assert cls.__init__.__qualname__ == f"{cls.__qualname__}.__init__"
 
 
@@ -158,7 +165,7 @@ def _instances():
     return [Gate("X", 1, 1, {"a": 1}), GateData(3), circuit.operations[0], circuit, Tableau(2, 3),
             MeasurementResult(1, True, 2), WeylTableau(2, 4), ExtendedTableau(2, 3),
             DetectorData([(0, None, [1], False)], [], 2, 1, 0), DetectorResults(zeros, zeros),
-            NoiseModel(*[zeros] * 5), _FrameRun(zeros, zeros, zeros, DetectorResults()),
+            StimInfo(3, 3, {0: (1.0,)}), NoiseModel(*[zeros] * 5), _FrameRun(zeros, zeros, zeros, DetectorResults()),
             _FramePlan(2, 2, 1, *[zeros] * 13), SimulationOptions(shots=3)]
 
 
@@ -248,3 +255,10 @@ def test_an_interrupt_while_the_fields_are_made_leaves_the_next_ask_working():
         "del sys.meta_path[0]",
         "assert list(MeasurementResult.__dataclass_fields__)[0] == 'qudit_index'",
     ]))
+
+
+def test_each_stim_info_gets_its_own_containers():
+    first, second = StimInfo(), StimInfo()
+    for name in ("qubit_coords", "detector_coords", "output_qubits", "decisions"):
+        assert getattr(first, name) is not getattr(second, name)
+        assert name not in StimInfo.__dict__      # as dataclass leaves a field with a default_factory
