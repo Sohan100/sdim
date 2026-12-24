@@ -9,8 +9,11 @@ import pytest
 
 import sdim.circuit as module
 from sdim import Circuit, Program, _backend, _frame_forward, magic
+from sdim._clifford_tableau import CliffordTableau
 from sdim._pauli_run import _operations
+from sdim._pauli_string import PauliString
 from sdim._periods import find_periods
+from sdim._symbol_run import SymbolRun, one_shot
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim, to_stim
 
@@ -88,6 +91,47 @@ PATHS = {
     "text": lambda c: (str(c), to_stim(c) if c.dimension == 2 else None),
     "periods": lambda c: find_periods(c, 2, 1) and None,
 }
+
+
+def _bare(q, first="X", ends=()):
+    """Without noise. The first gate decides the record of an M."""
+    circuit = Circuit(2, q)
+    for name in (first, *ends, *["H", "P"] * 7):
+        circuit.add_gate(name, 0)
+    return circuit
+
+
+def _through(circuit):
+    """What Pauli strings and a tableau become in a circuit."""
+    q = circuit.dimension
+    strings = [PauliString.weyl(x, z, q) for x, z in (([1, 0], [0, 0]), ([0, 0], [1, 0]), ([1, 1], [1, 1]))]
+    tableau = CliffordTableau.from_circuit(circuit)
+    return [str(s.after(circuit)) for s in strings], [str(s.before(circuit)) for s in strings], str(tableau)
+
+
+def _shots(circuit):
+    """The records of runs with symbols. The first one makes no instructions, which would hide the arrays from the second."""
+    return one_shot(circuit, 1).tolist(), SymbolRun(circuit).sample(3, 1).tolist()
+
+
+@pytest.mark.parametrize("run,ends", ((_through, ()), (_shots, ("M", "RESET"))))
+@pytest.mark.parametrize("join", JOINS)
+@pytest.mark.parametrize("q", (2, 3, 7))
+def test_a_changed_gate_without_noise(q, join, run, ends, monkeypatch):
+    # "add other" joins with a _body.
+    monkeypatch.setitem(globals(), "_body", lambda q: _bare(q, "X", ends))
+    names = _bare(q, "Z").operations[0]
+    for compiled_before in (False, True):
+        for first in (0, 1):
+            pair = JOINS[join](_bare(q, "X", ends))
+            before = run(pair[1 - first])
+            if not compiled_before:
+                pair = JOINS[join](_bare(q, "X", ends))
+            op = pair[first].operations[0]
+            op.gate_id, op.gate_name, op.name = names.gate_id, names.gate_name, names.name
+            for circuit in (pair[1 - first], pair[first]):
+                assert run(circuit) == run(_listed(circuit)), (compiled_before, first)
+            assert run(pair[first]) != before
 
 
 def _change(circuit, what, q):
