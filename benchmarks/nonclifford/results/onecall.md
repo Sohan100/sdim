@@ -10,6 +10,10 @@ the fastest of the default, `sharing=True` and `reconstruction=True`. A whole ca
 from the text. A prepared call is N shots from a compiled sampler after one draw. No sampler
 post-selects here. The rows against sdim_base read as sdim against sdim_base.
 
+The 4-thread cell surface_d11_no_t, prepared, 65536 shots, against sdim_base (1.38 here) does not repeat.
+In nine alternated rounds of 15 calls the median was 10.66 ms for sdim and 10.61 ms for sdim_base. The
+other 4-thread cells of this size were not repeated.
+
 
 ## One thread
 
