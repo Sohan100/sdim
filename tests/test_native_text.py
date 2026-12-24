@@ -178,6 +178,8 @@ def test_stim_text_uses_the_native_writer():
     from sdim.stim_io import _to_stim_native
 
     assert _to_stim_native(circuit, info) is not None
+    # Most calls have no info, and to_stim hides a refused call behind the slower Python route.
+    assert _to_stim_native(circuit, None) is not None
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -192,7 +194,7 @@ def test_stim_text_of_an_empty_circuit():
 
 @pytest.mark.parametrize("expression", [
     "rec[0]", "rec[-1]+rec[0]", "rec[ - 1 ] + 2 * rec[+0]", "3*rec[0]", "0*rec[0]", "0", "rec[5]", "rec[-9]",
-    "rec[0] + 1", "rec[0]*rec[0]", "rec[0] - rec[1]", "rec[00]", "01*rec[0]", "rec[i]", " rec[0]", "rec[0] ",
+    "rec[0] + 1", "rec[0]*rec[0]", "rec[0] - rec[1]", "-rec[0]", "-rec[0]+rec[1]-rec[0]", "- 3*rec[0]", "--rec[0]", "rec[0] - - rec[1]", "rec[0]--rec[1]", "rec[0]-", "-", "rec[00]", "01*rec[0]", "rec[i]", " rec[0]", "rec[0] ",
     "rec[0] + rec[0]", "2rec[0]", "", "rec[-0]", "rec[0] +", " + ".join(["rec[0]"] * 600),
 ])
 def test_stim_text_detector_expressions(expression):

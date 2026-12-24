@@ -267,8 +267,8 @@ nb::object dem_text_columns(ConstDoubleVector probability, ConstInt64Vector firs
 
 // ------------------------------------------------------------------ Stim circuit text
 
-// An expression as from_stim writes it, "0" or a sum of [c*]rec[k]: the records it reads, with
-// their coefficients mod 2, into `records` (absolute indices, sorted, odd ones only). False for any
+// An expression as from_stim writes it, "0" or a sum of [c*]rec[k], where a minus is a plus at q = 2:
+// the records it reads, with their coefficients mod 2, into `records` (absolute indices, sorted, odd ones only). False for any
 // other text, so that the Python route decides it.
 bool parse_expression(const char* s, Py_ssize_t size, long long seen, std::vector<long long>& records) {
     records.clear();
@@ -287,6 +287,10 @@ bool parse_expression(const char* s, Py_ssize_t size, long long seen, std::vecto
         }
         return i > start;
     };
+    if (i < size && s[i] == '-') {
+        ++i;
+        spaces();
+    }
     // The compiled form of a longer sum can be refused for its depth, which the Python route says.
     for (int term = 0; term < 500; ++term) {
         long long coefficient = 1;
@@ -328,7 +332,7 @@ bool parse_expression(const char* s, Py_ssize_t size, long long seen, std::vecto
             return true;
         }
         spaces();
-        if (i >= size || s[i] != '+') return false;
+        if (i >= size || (s[i] != '+' && s[i] != '-')) return false;
         ++i;
         spaces();
     }
@@ -663,7 +667,8 @@ void bind_text_write(nb::module_& m) {
           nb::arg("offset").noconvert(), nb::arg("target").noconvert(), nb::arg("coefficient").noconvert(),
           nb::arg("num_detectors"), nb::arg("source_first").noconvert(), nb::arg("source_rows"),
           nb::arg("names").none(), nb::arg("pick_first").noconvert().none(), nb::arg("pick").noconvert().none());
-    m.def("stim_text", &stim_text);
+    // coords is None without a StimInfo, which nanobind refuses unless it is told.
+    m.def("stim_text", &stim_text, nb::arg(), nb::arg(), nb::arg(), nb::arg().none(), nb::arg());
 }
 
 }  // namespace sdim_native
