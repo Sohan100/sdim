@@ -1064,6 +1064,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- With the compiled part, the fast walk of the detector error model sampler (`compile_sampler(..., fast=True)` and `Program.sample_detectors(method="dem")`) is in C++, so a first call in a new process loads no numba. The rows of a seed do not change. On one core of a 2.3 GHz Xeon, a first `sample_detectors(1000, method="dem")` on surface code memories of distance 5 and 11 (q = 2, 3 and 65537) fell from 190-220 ms to 20-42 ms and its peak memory from 134-156 MiB to 45-73 MiB. Later calls take 0.97 to 1.08 times as long as before
+- `read_circuit` reads a `.chp` file in C++ without making Python objects for each gate: `sdim._native.ChpScan` keeps the plain lines as records and appends them as `add_gate`'s C++ path does, and every other line, every parameter value and every error message stay in Python (`read_chp_lines` is gone). The circuit and the errors are the same. On one core of a 2.3 GHz Xeon, reading a surface code memory fell from 40 ms to 9 ms at d = 11, from 310-350 ms to 61-67 ms at d = 21 and from 1.0-1.1 s to 0.21-0.24 s at d = 31 (q = 2 and 3), and the memory it adds from 18, 135 and 440 MiB to 5, 34 and 111 MiB. `from_stim` of the same circuit at q = 2 is still 6 times faster, since a Stim file names many qudits on a line.
 - shepherd: the two numba kernels of the `pymatching` decoder's matching passes, `_distinct_events` and `_lift_pass`, have C++ versions, `sdim._native.decode_distinct_events` and `decode_lift_pass`, so a first decode at q > 2 imports no numba. Predictions, residuals and errors are the same, and the numba kernels stay the fallback (no extension, an older one, or `SDIM_NO_NATIVE=1`). On one core of a 2.3 GHz Xeon with AVX-512, decoder set-up and first call at q = 3, d = 5 fell from 125 ms to 2.7 ms, and the process's peak memory from 163 MiB to 83 MiB. Long batches take 2 to 7% less time per shot. Tested against the numba kernels at q = 2, 3, 5, 7, 65537 and 2147483629 in `shepherd/tests/test_lift_kernels.py`.
 - With the compiled part, the first frame sample of a circuit read by `from_stim` is faster: its
   detector expressions are read in one call. `from_stim` writes absolute record indices, so every
@@ -1115,12 +1117,17 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - The frame samplers run their noiseless reference shot the same way. At q = 3 the first
   `sample_measurements(1)` of a new d = 21 surface-code circuit takes 13 ms instead of 208 ms. Later
   calls that need other reference outcomes run that shot again instead of building a linear model of it
-  first, at odd q always, and at q = 2 until those runs have cost about as much as the model, or always
-  where the circuit is too large for one. The second such call takes 4.6 ms instead of 220 ms at q = 3,
+  first, until those runs have cost about as much as the model, or always where the circuit is too large
+  for one. The second such call takes 4.6 ms instead of 220 ms at q = 3,
   and at q = 2 it no longer waits for numba. The model of a qubit circuit is made in C++ in 0.05 to 6 ms on
   circuits of 20 to 1,000 qubits, and takes over after a few calls on circuits whose shot costs more than using
   it. 200 calls of `sample_measurements(1)` at d = 21 take 0.4 s, and none after the first takes longer than 20 ms.
   Samples, records and tableaus for a seed are unchanged.
+- At q > 2 that model is made in C++ as well, without numba. At d = 31 (1,921 qudits) it takes 0.4 s instead of
+  3.5 s at q = 3, and a call on it 2 ms instead of 9 ms. It takes over after 3 to 40 calls on most circuits, and dense
+  tableaus, whose shot is slow, now get one. 300 calls of `sample_measurements(1)` take 3 s instead of 5 s at q = 3
+  and 4 s instead of 13 s at q = 2147483629 on that circuit, and 1.1 s instead of 60 s on a scrambled one of 1,000
+  qudits at q = 2147483629. The call that makes the model is slower than its neighbours, by up to 0.5 s there.
 - A tableau shot of a circuit whose `REPEAT` blocks are still loops, as `sdim.stim_io` reads them, runs straight
   from the circuit's arrays like any other. The first shot of a d = 21 surface code over 21 rounds takes 6 ms
   instead of 56 ms, and a later one 1.6 ms instead of 4.2 ms.

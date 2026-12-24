@@ -52,7 +52,7 @@ private:
 struct StoreSlots {
     SlotOffset rows, qudits, targets, heads, params, odd, pending, terms, term_ends, folded, open_loops, item_size, closed,
         readers, nodes, starts, covered, short_form, cache, derived, checked, exposed, lock, made, taken, bare, known_heads,
-        leaves, joined, head_table;
+        leaves, joined, head_table, version;
 };
 extern StoreSlots store_slots;
 extern PyObject* store_class;       // the type _OperationStore, once store_slots is set
@@ -63,18 +63,24 @@ bool configure_store(PyObject* type);
 // The offset of a slot of a Python class, or -1 where it has none of that name.
 Py_ssize_t slot_offset(PyObject* type, const char* name);
 
-// Whether this is a store, else false with a TypeError set. It sets store_slots.
+inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {
+    return *reinterpret_cast<PyObject**>(reinterpret_cast<char*>(store) + offset);
+}
+
+// The version of a store after a change, for its slot `version`. Every change of a store takes one, except the append of a single row,
+// which the number of rows tells.
+nanobind::object next_version(PyObject* store);
+
+// Whether this is a store, else false with an error set. It sets store_slots, and reads the text of a store that has only that
+// (_OperationStore._read_in), so the slots have their objects after it. Python code can run in it then.
 bool is_other_store(PyObject* store);
 inline bool is_store(PyObject* store) {
-    return reinterpret_cast<PyObject*>(Py_TYPE(store)) == store_class || is_other_store(store);
+    return (reinterpret_cast<PyObject*>(Py_TYPE(store)) == store_class && store_slot(store, store_slots.rows) != nullptr)
+           || is_other_store(store);
 }
 
 // Raises a TypeError for anything that is not a store. Every function that Python calls with a store begins with it.
 void check_store(nanobind::handle store);
-
-inline PyObject*& store_slot(PyObject* store, Py_ssize_t offset) {
-    return *reinterpret_cast<PyObject**>(reinterpret_cast<char*>(store) + offset);
-}
 
 // The entries of qudits or targets. Read them only through at(), so that an entry of another size
 // needs no change in the code that reads them.
@@ -84,6 +90,8 @@ public:
     Operands(const char* data, Py_ssize_t bytes) : data_(data), size_(bytes / 8) {}
     std::int64_t at(std::int64_t i) const { return reinterpret_cast<const std::int64_t*>(data_)[i]; }
     std::int64_t size() const { return size_; }
+    // For prefetches.
+    const char* data() const { return data_; }
     // The first n operands.
     void copy(std::int64_t n, std::vector<std::int64_t>& out) const {
         const auto* first = reinterpret_cast<const std::int64_t*>(data_);

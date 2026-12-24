@@ -2545,6 +2545,8 @@ def _refuse_non_clifford_gates(circuits: list, where: str) -> None:
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     native = _native()
+    if _checked_by_reading(circuits):
+        return
     if type(circuits) is list and len(circuits) == 1 and (native is not None or _frame_events_on()):
         store = _open_store(circuits[0])
         if (store is not None and _frame_events_on() and not store.pending and not store.odd
@@ -2642,6 +2644,8 @@ def _references_in_range(operations: list, positions: np.ndarray, seen: np.ndarr
 
 def _check_simulation(circuits: list) -> None:
     """Validate the gates and records together on a previously checked single store."""
+    if _checked_by_reading(circuits):
+        return
     if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
         store = _open_store(circuits[0])
         if store is not None and (native := _backend._native()) is not None:
@@ -2690,6 +2694,8 @@ def _check_record_references(circuits: list, *, check_gates: bool = False) -> No
     Each distinct expression is parsed once, so repeated detectors cost a dictionary lookup.
     With check_gates, refuse non-Clifford gates before parsing any detector.
     """
+    if _checked_by_reading(circuits):
+        return
     _native, compile_operations, is_store, shared_fields = (
         _backend._native, _backend.compile_operations, _backend.is_store, _backend.shared_fields)
     if type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
@@ -4467,9 +4473,15 @@ def _open_store(circuit):
         operations = circuit.__dict__.get("operations")
     else:
         operations = getattr(circuit, "__dict__", {}).get("operations")
-    if type(operations) is _OperationStore and not operations.closed and not (operations.nodes and operations.exposed()):
+    if (type(operations) is _OperationStore and not operations.closed
+            and (operations.unread is not None or not (operations.nodes and operations.exposed()))):
         return operations
     return None
+
+
+def _checked_by_reading(circuits) -> bool:
+    """Whether this is one circuit whose text was read as an object, which has only Clifford gates and sums of records that are there."""
+    return type(circuits) is list and len(circuits) == 1 and (store := _open_store(circuits[0])) is not None and store.unread is not None
 
 
 def _store_blocks(store) -> int:
@@ -4709,6 +4721,10 @@ class _FrameCache:
         # the groups of equal records at q > 2, None until counted (see _model_is_due).
         self.replays = 0
         self.record_groups = None
+        # The blocks of 64 bytes that such a run adds up at q > 2 (native residue_shot), None until one ran.
+        self.shot_work = None
+        # The replays before which the model is not due at q > 2 (see _odd_model_is_due).
+        self.wait = 0
         # Whether the last try to run the shot for its records only did not run it.
         self.no_replay = False
         # (num_qudits, dimension) of the PendingIdentity the initial tableau was when the cache was
@@ -4968,28 +4984,50 @@ def _odd_model_is_due(cache: _FrameCache) -> bool:
 
     The model runs m = k + 16 noiseless frame shots, O((G + R) m), and eliminates them, O(k m g) steps for the g
     groups of equal records. A call on it takes O(k g + R). Where the shot runs for its records only, it takes
-    O(G + n k), and what a call saves is the difference. Where it does not (cache.no_replay), the shot runs on
-    the tableau, O(n (G + n + k)). It is then so much slower that the count also has the cached shot and the one
-    this call would run, and a small circuit gets its model at the first call that needs one. The factors were
-    fitted on 25 circuits of 17 to 1,921 qudits, and most estimates are within a factor of two to three. A dense tableau
-    makes the shot up to eight times slower than its estimate, which delays the model.
+    O(G + n k) and the additions of strings, which it counts (cache.shot_work, O(n^2 k / 32) at worst), and what a call
+    saves is the difference. Where it does not (cache.no_replay), the shot runs on the tableau, O(n (G + n + k)). It is
+    then so much slower that the count also has the cached shot and the one this call would run, and a small circuit gets
+    its model at the first call that needs one. The factors were fitted for the C++ kernels on 27 circuits of 17 to 1,921
+    qudits, dense tableaus among them, at q = 3, 7, 65537 and 2147483629. There the estimates were 0.5 to 2.1 times the
+    measured times for the model, 0.4 to 1.7 times for the shot and 0.3 to 1.5 times for a call on the model.
+    cache.wait keeps the number of replays that the model takes, so that most calls compare two numbers only.
     """
+    if cache.replays < cache.wait and not cache.no_replay:
+        return False
     from ._lazy_jit import jit_enabled
     n, d = cache.size
     operations, records, k = cache.plan.op.shape[0], cache.plan.num_records, cache.draws
     if k == 0 or not jit_enabled():
         return True                 # the model costs nothing, or build says at once that there is none
     m = k + 16
-    small = d < 1 << 16
+    small = d < 1 << 15
+    native = _backend._native() is not None
+    work = cache.shot_work
+    if work is None:
+        shot = 0                    # every shot ran on the tableau
+    elif d == 3:
+        shot = 2_300 + operations + 3 * n * k // 2 + 18 * work
+    elif small:
+        shot = 1_800 + 13 * operations + 5 * n * k // 2 + 4 * work
+    else:
+        shot = 2_600 + 6 * operations + 5 * n * k // 2 + 9 * work
 
+    # A call on the model makes its draws in Python, 10 to 30 us.
     def due(groups):
-        model = 115_000 + (4 * m // 5 + 20) * (operations + records) + (14 if small else 27) * k * m * groups // 10
+        if native:
+            short = d <= 8191       # the elimination has 16-bit entries
+            model = (20_000 + (5_900 if short else 8_100) * k + (10 if short else 14) * (operations + records) * m // 10
+                     + (10 if short else 32) * k * m * (groups - k // 2) // 100)
+        else:
+            model = 115_000 + (4 * m // 5 + 20) * (operations + records) + (14 if small else 27) * k * m * groups // 10
         if cache.no_replay:
             return (cache.replays + 2) * (75_000 + n * (12 * operations + 120 * n + 830 * k) // 10) >= model
-        shot = 7_000 + 14 * operations + (18 if small else 30) * n * k // 10 + 270 * k
-        call = 7_000 + (13 if small else 19) * k * groups // 10 + records + 140 * k
-        return shot > call and cache.replays * (shot - call) >= model
+        call = 10_000 + 20 * k + (5 if small else 7) * k * groups // 10 + 13 * records // 10
+        cache.wait = -(-model // (shot - call)) if shot > call else float("inf")
+        return cache.replays >= cache.wait
 
+    if not cache.replays and not cache.no_replay:
+        return False                # no shot ran for its records yet, so there is nothing to compare
     # There are at least k groups and at most one per record. They are counted, once, only where that decides.
     if due(records):
         return True
@@ -5405,13 +5443,17 @@ class Program:
     """
     __slots__ = ("_lock", "__dict__", "__weakref__")
 
+    # True in a subclass whose frame shots only its own methods make. The streams of sdim._frame_forward and
+    # sdim._measurement_records, which start from the circuit alone, then leave its calls to them.
+    _own_frames = False
+
     def __init__(self, circuit: Circuit, tableau=None):
         self._lock = RLock()
         # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
         # The native scan of an open store runs no Python code, so it needs no lock.
         native = _backend._native()
         store = None if native is None else _open_store(circuit)
-        if store is None or native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
+        if store is None or store.unread is None and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
             with _circuit_lock(circuit):
                 _refuse_unknown_gates([circuit])
         if tableau is None and type(self) is Program:
@@ -5964,7 +6006,7 @@ class Program:
         """
         try:
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                    and reference == "tableau" and (forward := _frame_forward()) is not None):
+                    and reference == "tableau" and not self._own_frames and (forward := _frame_forward()) is not None):
                 with self._lock:
                     rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
                 if rows is not None:
@@ -6185,7 +6227,7 @@ class Program:
                     return row
             records = None
             if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                    and reference == "tableau" and (records := _record_fills()) is not None):
+                    and reference == "tableau" and not self._own_frames and (records := _record_fills()) is not None):
                 rows = records.same_records(self, shots, dtype, bool(bit_packed))
                 if rows is not None:
                     return rows
@@ -6274,18 +6316,18 @@ class Program:
 
     def _flat_shot(self):
         """
-        One tableau shot from the default tableau, run by sdim._native straight from the arrays that
-        hold the operations of the program's one circuit (see tableau_runner.flat_shot).  It makes the
-        checks of _check_simulation first and then the same draws, and leaves the same tableau and
-        measurement_results behind as _run_tableau, both made when they are read.
+        One tableau shot from the default tableau, run by sdim._native on the object of the program's one
+        circuit (see _circuit_core.tableau_shot) or straight from the arrays that hold its operations
+        (tableau_runner.flat_shot).  It makes the checks of _check_simulation first and then the same draws,
+        and leaves the same tableau and measurement_results behind as _run_tableau, both made when they are read.
 
         Returns:
-            sdim._native.FlatRecords | None: The records, or None where the shot does not run that way,
-                also where a check fails.  Then nothing has changed and nothing was drawn.
+            sdim._native.CoreRecords | sdim._native.FlatRecords | None: The records, or None where the shot does
+                not run that way, also where a check fails, unless it raises the error itself.  Then nothing has
+                changed and nothing was drawn.
         """
         circuits = self.circuits
-        if (type(self) is not Program or self._pending_reference is not None
-                or Program.measurement_results is not _PROGRAM_RESULTS
+        if (type(self) is not Program or Program.measurement_results is not _PROGRAM_RESULTS
                 or Program.stabilizer_tableau is not _PROGRAM_TABLEAU
                 or type(circuits) is not list or len(circuits) != 1 or type(circuits[0]) is not Circuit):
             return None
@@ -6293,12 +6335,19 @@ class Program:
         initial = self.__dict__.get("initial_tableau")
         if store is None or type(initial) is not PendingIdentity:
             return None
-        ran = _sdim_module("tableau.tableau_runner").flat_shot(store, initial, self._tableau_noise_enabled,
-                                                               _records_needed_cached)
+        runner = _sdim_module("tableau.tableau_runner")
+        ran = None
+        if (store.unread is not None or store.folded or runner._has_noise_gate(store)) and self._native_noise():
+            if store.unread is None:
+                _check_simulation(circuits)
+            ran = _sdim_module("_circuit_core").tableau_shot(circuits[0], initial)
+        if ran is None:
+            ran = runner.flat_shot(store, initial, self._tableau_noise_enabled, _records_needed_cached)
         if ran is None:
             return None
         state = self.__dict__
-        state["_stabilizer_tableau"] = None
+        # The results and the tableau of an earlier reference shot that nobody has read are replaced too.
+        state["_pending_reference"] = state["_stabilizer_tableau"] = None
         state["_lazy_tableau"], records = ran
         state["_measurement_results"] = None
         state["_reference_records"] = _FlatShotRecords(initial.num_qudits, records)
@@ -6588,7 +6637,7 @@ class Program:
             if chunk_size < 1:
                 raise ValueError(f"chunk_size must be at least 1, not {chunk_size}.")
         ways = []
-        if engine == "tableau" and shots < _BEYOND_INT64:
+        if engine == "tableau" and shots < _BEYOND_INT64 and not self._own_frames:
             if not detectors and (records := _record_fills()) is not None:
                 ways.append(lambda: records.record_sampler(self, shots, bit_packed))
             if (forward := _frame_forward()) is not None:
@@ -7266,6 +7315,7 @@ class Program:
         records = _sdim_module("tableau.tableau_runner").flat_reference(store, *cache.size, _records_needed_cached)
         if records is None:
             return None
+        cache.shot_work = records.work
         cache.replays += 1      # racing threads may miscount, which only moves the change to the model
         return records.row()[0]
 

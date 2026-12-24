@@ -318,7 +318,8 @@ def test_the_gate_ids_are_those_of_the_gate_table():
     assert ids == {name: known[name] for name in ids}
 
 
-def test_what_a_flat_shot_leaves_to_the_other_paths():
+def test_what_a_flat_shot_leaves_to_the_other_paths(monkeypatch):
+    monkeypatch.setattr("sdim._circuit_core.tableau_shot", lambda *_: None)      # which takes noise
     def takes(circuit, **state):
         p = Program(circuit)
         p.__dict__.update(state)
@@ -849,7 +850,8 @@ def looped(q, seed, *, noise=False):
 
 
 @pytest.mark.parametrize("q", [2, 3, 5])
-def test_a_circuit_with_loops_runs_from_the_arrays(q):
+def test_a_circuit_with_loops_runs_from_the_arrays(q, monkeypatch):
+    monkeypatch.setattr("sdim._circuit_core.tableau_shot", lambda *_: None)      # which takes loops first
     for seed in range(15):
         text = looped(q, seed)
         got = run(from_stim(text, q), seed, "flat", "sample")

@@ -11,7 +11,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, program
+from sdim import Circuit, Program, _backend, _circuit_core, program
 from sdim.tableau import tableau_runner
 
 native = _backend._native()
@@ -80,15 +80,21 @@ def outcome(p, call):
 
 
 def shots(circuit, seed, how, call, monkeypatch, count=2, start=None):
-    """`count` shots of one Program by 'native', 'numba' or 'gates', and whether each native one took its noise."""
+    """`count` shots of one Program by 'object' (the engine that runs the object of the circuit), 'native', 'numba' or 'gates', and whether
+    each of the first two took its noise."""
     ran = []
     with monkeypatch.context() as m:
+        run = _circuit_core.tableau_shot
+        if how == "object":
+            m.setattr(_circuit_core, "tableau_shot", lambda *a: (done := run(*a), ran.append(done is not None))[0])
+        else:
+            m.setattr(_circuit_core, "tableau_shot", lambda *_: None)
         if how == "native":
             for name in ("run_lazy_shot", "run_lazy_results", "_native_records"):
                 kept = getattr(tableau_runner.TableauRunner, name)
                 m.setattr(tableau_runner.TableauRunner, name,
                           lambda self, *a, _kept=kept, **k: ran.append(k.get("noise") is not None) or _kept(self, *a, **k))
-        else:
+        elif how != "object":
             m.setattr(tableau_runner, "_NATIVE_RUN", False)
             for name in ("_MIN_WORK", "_MIN_WORK_NOISY", "_MIN_PER_SHOT"):
                 m.setattr(tableau_runner, name, 0)
@@ -106,6 +112,7 @@ def test_a_noisy_shot_is_the_same_on_every_path(q, call, monkeypatch):
     for seed in range(24):
         got, ran = shots(noisy(q, seed), seed, "native", call, monkeypatch)
         assert ran == [True, True]
+        assert (got, ran) == shots(noisy(q, seed), seed, "object", call, monkeypatch)
         assert got == shots(noisy(q, seed), seed, "numba", call, monkeypatch)[0]
         assert got == shots(noisy(q, seed), seed, "gates", call, monkeypatch)[0]
 
@@ -121,6 +128,7 @@ def test_a_noisy_shot_from_another_tableau_is_the_same_on_every_path(q, monkeypa
         for call in ("sample", "simulate"):
             got, ran = shots(make(), seed, "native", call, monkeypatch, start=start)
             assert ran == [True, True]
+            assert got == shots(make(), seed, "object", call, monkeypatch, start=start)[0]
             assert got == shots(make(), seed, "numba", call, monkeypatch, start=start)[0]
             assert got == shots(make(), seed, "gates", call, monkeypatch, start=start)[0]
 
@@ -140,7 +148,7 @@ def test_a_noise_draw_that_raises_leaves_what_the_gate_loop_leaves(q, monkeypatc
     for call in ("sample", "simulate"):
         for limit in (0, 3, 11):
             found = []
-            for how in ("native", "numba", "gates"):
+            for how in ("object", "native", "numba", "gates"):
                 c = Circuit(4, q)
                 for k in range(6):
                     c.add_gate("H", [0, 2])
@@ -151,7 +159,7 @@ def test_a_noise_draw_that_raises_leaves_what_the_gate_loop_leaves(q, monkeypatc
                     m.setattr(random, "uniform", failing(limit))
                     found.append(shots(c, 5, how, call, monkeypatch, count=1)[0])
             assert found[0][0][0] == (RuntimeError, "no more draws")
-            assert found[0] == found[1] == found[2]
+            assert found[0] == found[1] == found[2] == found[3]
 
 
 def test_changed_gates_are_called_as_before(monkeypatch):

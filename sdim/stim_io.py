@@ -113,7 +113,7 @@ from fractions import Fraction
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import _ancilla, _tags, gatedata, pauli_channel as _pauli_channel
+from . import _ancilla, _backend, _tags, circuit as circuit_module, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
 from ._observables import has_parts, lowered
 from .circuit import Circuit, _identity_error
@@ -1134,14 +1134,9 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     or None when the extension is not in use or the text holds anything that reader leaves to
     `_Reader`, such as every text that is refused.
     """
-    from . import _backend
-
     native = _backend._native()
     if native is None or type(text) is not str:
         return None
-    from . import circuit as circuit_module
-    from .gatedata import GateData, parse_pauli_product
-
     # A replaced add_gate, or a replaced part of _Reader, is to be called as the Python reader calls it.
     if _python_reader() != _PYTHON_READER or circuit_module._make_instructions is not circuit_module._new_instructions:
         return None
@@ -1149,7 +1144,7 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     def make(num_qudits):
         circuit = Circuit(num_qudits, dimension)
         gate_data = circuit.gate_data
-        if type(gate_data) is not GateData or circuit_module._lookups_replaced(gate_data):
+        if type(gate_data) is not gatedata.GateData or circuit_module._lookups_replaced(gate_data):
             return None
         return circuit
 
@@ -1162,7 +1157,7 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
         # off again and again.
         with _gc_paused():
             read = native.read_stim(text, dimension, tables, ids, int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES), make,
-                                    circuit_module._reuse_or_canonical, parse_pauli_product, want_info)
+                                    circuit_module._reuse_or_canonical, gatedata.parse_pauli_product, want_info)
     except Exception:
         # Python reads the text again and raises its own error.
         return None
@@ -1198,9 +1193,7 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         ValueError: If the dimension is not a prime, and for a refused or malformed instruction, with
             its line number.
     """
-    from .gatedata import _is_prime_dimension
-
-    if isinstance(dimension, bool) or not _is_prime_dimension(int(dimension)):
+    if isinstance(dimension, bool) or not gatedata._is_prime_dimension(int(dimension)):
         raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
     read = (None if _INDEX_EVERY_TEXT and gatedata._OBSERVABLE_PARTS
             or gatedata._TAGS and _tags._TAGGED.search(text)
