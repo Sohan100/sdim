@@ -203,18 +203,14 @@ def cause(cells, info, ours, circuit, kind, shots, single):
 def report(paths):
     """`paths` is the one-thread file, and then the file of another thread count if there is one."""
     print("# Whole calls and second calls\n")
-    print("sdim is `4d4fa795` of `t-gate-sampler-in-one-call` and sdim_base is `091d9e76`, both built locally.\n"
-          "Both are called through the public `compile_sampler`. Circuits whose T gates do not commute need the\n"
-          "private `_state=True`, which sends them to the state engine (`StateSampler`).\n"
-          "`compile_sampler` refuses those of them with detectors that are random without noise, so their rows use\n"
-          "the engine built without that check (\"not strict\", raw values). Only the untimed first call pays for\n"
-          "the refusal. All other circuits go to the normal path (`MagicSampler`). clifft_best is, for each cell,\n"
-          "the fastest of the default, `sharing=True` and `reconstruction=True`. A whole call is compile and N shots\n"
-          "from the text. A prepared call is N shots from a compiled sampler after one draw. No sampler\n"
-          "post-selects here. The rows against sdim_base read as sdim against sdim_base.\n")
-    print("The 4-thread cell surface_d11_no_t, prepared, 65536 shots, against sdim_base (1.38 here) does not repeat.\n"
-          "In nine alternated rounds of 15 calls the median was 10.66 ms for sdim and 10.61 ms for sdim_base. The\n"
-          "other 4-thread cells of this size were not repeated.\n")
+    print("sdim is `c8eba2ba` of `t-gate-sampler-in-one-call`, built locally. It is called through the public\n"
+          "`compile_sampler`. Circuits whose T gates do not commute need the private `_state=True`, which sends\n"
+          "them to the state engine (`StateSampler`). `compile_sampler` refuses those of them with detectors that\n"
+          "are random without noise, so their rows use the engine built without that check (\"not strict\", raw\n"
+          "values). Only the untimed first call pays for the refusal. clifft_best is, for each cell, the fastest\n"
+          "of the default, `sharing=True` and `reconstruction=True`, timed in alternation with sdim. A whole call\n"
+          "is compile and N shots from the text. A prepared call is N shots from a compiled sampler after one\n"
+          "draw. No sampler post-selects here.\n")
     single = None
     for number, path in enumerate(paths):
         versions, cells, notes, info = read(path)
@@ -226,7 +222,7 @@ def report(paths):
             print(f"| {tool} | {', '.join(f'{k} {x}' for k, x in v.items())} |")
         print("\n### Won, tied and lost\n\n| against | call | won | tied | lost |\n|---|---|---:|---:|---:|")
         lost, tied = [], []
-        for other in ("clifft_best", "tsim", "sdim_base"):
+        for other in ("clifft_best",):
             tally = defaultdict(lambda: defaultdict(int))
             for circuit in circuits:
                 for kind, shots in CELLS:
