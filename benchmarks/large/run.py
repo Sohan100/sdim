@@ -122,6 +122,7 @@ def main(argv=None) -> None:
     ap.add_argument("--budget", type=float, default=10, help="seconds after which a cell makes no further call")
     ap.add_argument("--most-gb", type=float, default=10)
     ap.add_argument("--commit", default="", help="written into every line")
+    ap.add_argument("--stopped-in", metavar="FILE", help="only the cells that stopped or failed in this file")
     args = ap.parse_args(argv)
     pythons = dict(p.split("=", 1) for p in args.python)
     tools = [t for t in ("sdim", "events", "core", "stim") if (t if t != "events" else "sdim") in pythons]
@@ -133,6 +134,10 @@ def main(argv=None) -> None:
             row = json.loads(line)
             if "step" in row:
                 seen[tuple(row[k] for k in ("tool", "family", "d", "rounds", "q", "threads", "step"))] = row.get("stopped")
+    only = None
+    if args.stopped_in:
+        only = {tuple(row[k] for k in ("tool", "family", "d", "rounds", "q", "threads", "step"))
+                for row in map(json.loads, open(args.stopped_in)) if "stopped" in row or "failed" in row}
     given_up = {}
     with open(args.out, "a") as out, tempfile.TemporaryDirectory(dir=os.environ.get("LARGE_TMP")) as work:
         out.write(json.dumps({"machine": machine(), "commit": args.commit, "time": time.time()}) + "\n")
@@ -150,7 +155,8 @@ def main(argv=None) -> None:
                                 line = (tool, which, q, threads, step)
                                 if seen.get(key):       # it hit a limit before the restart
                                     given_up.setdefault(line, seen[key].removeprefix("not run, ").removesuffix(" at a smaller size"))
-                                if key in seen or not takes(tool, family, q, step, threads):
+                                if (key in seen or only is not None and key not in only
+                                        or not takes(tool, family, q, step, threads)):
                                     continue
                                 job = dict(zip(("tool", "family", "d", "rounds", "q", "threads", "step"), key))
                                 if line in given_up:
