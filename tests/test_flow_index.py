@@ -1,6 +1,8 @@
 """The flow functions on the circuit object against the way through Python, which a build without the extension takes."""
 
 import copy
+import signal
+import time
 
 from concurrent.futures import ThreadPoolExecutor
 
@@ -181,3 +183,38 @@ def test_threads(monkeypatch):
     with ThreadPoolExecutor(6) as pool:
         assert all(pool.map(lambda _: flow_generators(circuit) == want, range(12)))
         assert all(pool.map(lambda _: has_all_flows(circuit, want), range(12)))
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer") or not hasattr(signal, "SIGALRM"), reason="needs a timer signal")
+@pytest.mark.parametrize("unsigned", [False, True])
+def test_a_signal_stops_the_check_of_flows(unsigned):
+    """The Pauli after each round is a new one, so all rounds are walked, which takes far longer than the timer."""
+    q = 2147483647
+    circuit = Circuit(2, q)
+    circuit.add_gate("I", 0)
+    body = Circuit(2, q)
+    for _ in range(5):
+        body.add_gate("P", 0)
+        body.add_gate("CNOT", 0, 1)
+    circuit += body * 1_000_000_000
+    flow = Flow("X0 -> X0", q)
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    before = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.3)
+        start = time.monotonic()
+        with pytest.raises(Stop):
+            has_all_flows(circuit, [flow], unsigned=unsigned)
+        assert time.monotonic() - start < 10
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    short = Circuit(2, q)
+    short.add_gate("P", 0)
+    assert has_all_flows(short, [Flow("Z0 -> Z0", q)])
