@@ -21,7 +21,7 @@ from .dem import DetectorErrorModel, _gc_paused, compile_unit_responses
 __all__ = ["FaultLocation", "ExplainedError", "explain_errors"]
 
 
-@dataclass
+@dataclass(slots=True)
 class FaultLocation:
     """
     The faults of one noise gate that cause an error.
@@ -32,7 +32,7 @@ class FaultLocation:
         source (str): The gate's name as `ErrorMechanism.source` gives it.
         qudits (tuple[int, ...]): The qudits of the gate.
         pauli (Pauli): One fault of the gate that causes the error.
-        invisible (list[Pauli]): Faults that change no detector and no observable.  Every product of
+        invisible (tuple[Pauli]): Faults that change no detector and no observable.  Every product of
             `pauli` with powers of these causes the same error.  Empty for a gate with a table.
         record (int, optional): The measurement record that the fault flips directly, when the next
             instruction on its qudit is that M or M_X.
@@ -46,7 +46,7 @@ class FaultLocation:
     source: str
     qudits: tuple
     pauli: Pauli
-    invisible: list = field(default_factory=list)
+    invisible: tuple = ()
     record: int | None = None
     probability: float = 0.0
     record_value: int | None = None
@@ -64,7 +64,7 @@ class FaultLocation:
         return f"{text}, flipping rec[{self.record}]" + ("" if self.record_value == 1 else f" by {self.record_value}")
 
 
-@dataclass
+@dataclass(slots=True)
 class ExplainedError:
     """
     An error and the faults that cause it.  `detector_coordinates` has those of the flipped detectors
@@ -333,7 +333,7 @@ def _location(gate: _Gate, powers: list, basis: list, q: int, at_qudit, paulis: 
         if pauli is None:
             pauli = paulis[key] = _pauli(gate, vector, q)
         made.append(pauli)
-    return FaultLocation(gate.instruction, gate.tick, gate.source, gate.qudits, made[0], made[1:], record,
+    return FaultLocation(gate.instruction, gate.tick, gate.source, gate.qudits, made[0], tuple(made[1:]), record,
                          gate.probability, value, tuple(tuple(at_qudit.get(a, ())) for a in gate.qudits))
 
 

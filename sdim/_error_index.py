@@ -7,6 +7,8 @@ an error when somebody reads it.
 
 from __future__ import annotations
 
+import gc
+
 from collections.abc import Sequence
 
 import numpy as np
@@ -14,9 +16,13 @@ import numpy as np
 from ._circuit_core import held_of
 from ._core_errors import FoldedErrorModel, _table_rows
 from ._model_store import ModelStore as _ModelStore
+from ._gc import _gc_paused
 from ._pauli import Pauli
+from .dem import _CLASS_NAME_LIST, DetectorErrorModel
 
 __all__ = ["ExplainedErrors", "explain"]
+
+_BATCH = 128       # errors whose objects are made in one call
 
 
 def _table_kinds(core, objects, q: int):
@@ -67,9 +73,8 @@ def error_walk(circuit):
 class ExplainedErrors(Sequence):
     """The `ExplainedError` objects of a call, made when they are first read.  It equals a list of them."""
 
-    def __init__(self, native, dimension: int, qudit_coordinates: dict, detector_coordinates: list):
-        self._native, self._dimension = native, dimension
-        self._qudits, self._detectors = qudit_coordinates, detector_coordinates
+    def __init__(self, native, info: tuple | None = None):
+        self._native, self._info = native, info     # (coordinates by qudit, coordinates by detector, number of detectors)
         self._made: dict = {}
         self._length = len(native)
 
@@ -78,10 +83,28 @@ class ExplainedErrors(Sequence):
 
     def __getitem__(self, index):
         if isinstance(index, slice):
-            return [self[i] for i in range(*index.indices(self._length))]
+            chosen = range(self._length)[index]
+            return list(self._from(chosen.start, chosen.stop)) if chosen.step == 1 else [self[i] for i in chosen]
         index = range(self._length)[index]
         made = self._made.get(index)
-        return self._made.setdefault(index, self._error(index)) if made is None else made
+        return self._read(self._maker(), index, index + 1)[0] if made is None else made
+
+    def __iter__(self):
+        return self._from(0, self._length)
+
+    def _from(self, first: int, end: int):
+        maker = None
+        while first < end:
+            stop = min(first + _BATCH, end)
+            known = [self._made.get(i) for i in range(first, stop)]
+            if None in known:
+                maker = maker or self._maker()
+                known = self._read(maker, first, stop)
+                if stop - first == _BATCH and gc.isenabled():
+                    # The young objects are cheap to look through while they are in the cache of the CPU.
+                    gc.collect(1)
+            yield from known
+            first = stop
 
     def __eq__(self, other):
         if not isinstance(other, (list, ExplainedErrors)):
@@ -93,32 +116,28 @@ class ExplainedErrors(Sequence):
     def __repr__(self) -> str:
         return repr(list(self))
 
-    def _error(self, index: int):
+    def _maker(self):
         from ._explain import ExplainedError, FaultLocation
-        from .dem import _noise_source
 
-        detectors, observables, rows = self._native.error(index)
-        q, at_qudit, at_detector = self._dimension, self._qudits, self._detectors
-        locations = []
-        for instruction, tick, code, number, first, second, probability, powers, invisible, record, value in rows:
-            qudits = (first,) if second < 0 else (first, second)
-            source = _noise_source(code, "dfp"[code] if code < 3 else "", number, first, second)
-            locations.append(FaultLocation(
-                instruction, tick, source, qudits, _pauli(qudits, powers, q), [_pauli(qudits, v, q) for v in invisible],
-                record, probability, value, tuple([tuple(at_qudit.get(a, ())) for a in qudits])))
-        coordinates = {t: tuple(at_detector[t]) for t in sorted(detectors)
-                       if t < len(at_detector) and at_detector[t]} if at_detector else {}
-        return ExplainedError(detectors, observables, locations, coordinates)
+        return self._native.maker(ExplainedError, FaultLocation, Pauli, _CLASS_NAME_LIST)
 
+    def _read(self, maker, first: int, end: int) -> list:
+        """The objects first .. end - 1.  Threads that read one at the same time get the same object."""
+        with _gc_paused():
+            made = maker.objects(first, end)
+            if self._info is not None:
+                self._add_coordinates(made)
+            keep = self._made.setdefault
+            return [keep(i, error) for i, error in enumerate(made, first)]
 
-def _pauli(qudits: tuple, powers: tuple, q: int) -> Pauli:
-    pauli = object.__new__(Pauli)
-    pauli.dimension, pauli.phase = q, 0
-    factors = [(qudit, powers[2 * j:2 * j + 2]) for j, qudit in enumerate(qudits)]
-    if len(factors) == 2 and factors[0][0] > factors[1][0]:
-        factors.reverse()
-    pauli.factors = {qudit: pair for qudit, pair in factors if pair != (0, 0)}
-    return pauli
+    def _add_coordinates(self, errors: list) -> None:
+        at_qudit, at_detector, boundary = self._info
+        for error in errors:
+            targets = sorted([*error.detectors, *(boundary + k for k in error.observables)])
+            error.detector_coordinates = {t: tuple(at_detector[t]) for t in targets
+                                          if t < len(at_detector) and at_detector[t]}
+            for location in error.locations:
+                location.qudit_coordinates = tuple([tuple(at_qudit.get(a, ())) for a in location.qudits])
 
 
 def _generators(model) -> tuple:
@@ -137,10 +156,8 @@ def _generators(model) -> tuple:
 def explain(circuit, errors, one_location: bool, info):
     """
     `sdim._explain._explain` on the circuit object, or None for a circuit or errors that Python has to take, those that
-    raise included.  `errors` is None, a DetectorErrorModel or a list.
+    raise an error included.  `errors` is None, a DetectorErrorModel or a list.
     """
-    from .dem import DetectorErrorModel
-
     if type(circuit.num_qudits) is not int:
         return None
     found = error_walk(circuit)
@@ -160,5 +177,5 @@ def explain(circuit, errors, one_location: bool, info):
     if native is None:
         return None
     if info is None:
-        return ExplainedErrors(native, folded.dimension, {}, [])
-    return ExplainedErrors(native, folded.dimension, dict(info.qubit_coords), list(info.detector_coords))
+        return ExplainedErrors(native)
+    return ExplainedErrors(native, (dict(info.qubit_coords), list(info.detector_coords), index.num_detectors))

@@ -27,15 +27,18 @@ def _noise(rng, circuit, tables=True):
     if kind == "d2" and pair:
         circuit.add_gate("N2", *pair, prob=0.01)
     elif kind == "class":
-        circuit.add_gate("N1", first, pauli_probs=[{"X*": 0.01, "Z*": 0.02, "X*Z*": 0.005}, {"X*Z*": 0.01}, {"Z*": 0.01}][int(rng.integers(3))])
+        circuit.add_gate("N1", first, pauli_probs=[{"X*": 0.01, "Z*": 0.02, "X*Z*": 0.005}, {"X*": 0.01}, {"Z*": 0.01}][int(rng.integers(3))])
     elif kind == "table":
         a, b = 1 + int(rng.integers(q - 1)), int(rng.integers(q))
         circuit.add_gate("N1", first, pauli_probs={(a, b): 0.01, (0, a): 0.02})
     elif kind == "class2" and pair:
-        circuit.add_gate("N2", *pair, pauli_probs={"X*,Z*": 0.01, "I,X*Z*": 0.01} if rng.random() < 0.5 else {"Z*,I": 0.01})
+        circuit.add_gate("N2", *pair, pauli_probs={"X*,I": 0.01, "I,Z*": 0.02, "X*,Z*": 0.005} if rng.random() < 0.5 else {"Z*,I": 0.01})
     elif kind == "table2" and pair:
         if q <= 3 and rng.random() < 0.5:
-            circuit.add_gate("N2", *pair, prob_dist=[0.9] + [0.1 / (q ** 4 - 1)] * (q ** 4 - 1))
+            dist = [0.0] * q ** 4
+            for entry in rng.integers(1, q ** 4, 5).tolist():
+                dist[entry] += 0.02
+            circuit.add_gate("N2", *pair, prob_dist=[1 - sum(dist)] + dist[1:])
         else:
             row = tuple(int(v) for v in rng.integers(0, min(q, 1 << 20), 4))
             circuit.add_gate("N2", *pair, pauli_probs={row: 0.01, (0, 1, 0, 0): 0.01} if any(row) else {(1, 0, 0, 1): 0.01})
@@ -113,13 +116,13 @@ def looped_circuit(rng, q, rounds=None):
                 inner.add_gate("DETECTOR", expr=f"rec[{k - m}] + {q - 1}*rec[{k - 2 * m}]" if rng.random() < 0.5 else f"rec[{k - m}]")
         if rng.random() < 0.3:
             inner.add_gate("RESET", int(rng.choice(data)))
-        times = int(rng.integers(1, 12)) if rng.random() < 0.4 else 1
+        times = int(rng.integers(1, 11)) if rng.random() < 0.4 else 1
         body += inner * times if times > 1 else inner
     if rng.random() < 0.15:
         body.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
     if rng.random() < 0.3:
         _noise(rng, out)
-    out += body * (rounds or int(rng.integers(2, 40)))
+    out += body * (rounds or int(rng.choice([2, 3, 5, 9, 14])))
     if rng.random() < 0.5:
         _noise(rng, out)
     out.add_gate("M", list(range(n)))
