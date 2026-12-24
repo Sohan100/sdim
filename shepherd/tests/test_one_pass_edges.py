@@ -277,3 +277,63 @@ print("failed" if failed else "none")
 def test_too_little_memory_is_a_memory_error(name):
     done = subprocess.run([sys.executable, "-P", "-c", _LITTLE_MEMORY, name], capture_output=True, text=True, timeout=120)
     assert (done.returncode, done.stdout.strip()) == (0, "failed"), done.stderr
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_models_without_detectors_or_errors(q):
+    generator = {0: 1}
+    for dem, shape in ((DetectorErrorModel(q, 0, 0, []), (2, 0)), (DetectorErrorModel(q, 3, 1, []), (2, 3)),
+                       (DetectorErrorModel(q, 0, 1, [ErrorMechanism(0.1, [generator])]), (2, 0)),
+                       (DetectorErrorModel(q, 3, 0, [ErrorMechanism(0.1, [generator])]), (2, 3)),
+                       (DetectorErrorModel(q, 3, 1, [ErrorMechanism(0.0, [generator])]), (2, 3))):
+        for name in ("pymatching", "union_find"):
+            got = Decoder.create(name).compile_decoder_for_dem(dem).decode_shots(np.ones(shape, dtype=np.uint8))
+            with _backend._without_native():
+                want = Decoder.create(name).compile_decoder_for_dem(dem).decode_shots(np.ones(shape, dtype=np.uint8))
+            assert got.dtype == want.dtype and np.array_equal(got, want)
+
+
+_INTERRUPTS = """
+import signal, sys
+import numpy as np
+from sdim import dem as models
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+from shepherd import Decoder
+
+def stop(*args):
+    raise KeyboardInterrupt
+
+name, path, n = sys.argv[1], sys.argv[2], 30000
+models._LARGE_FILE = 0
+DetectorErrorModel(2, n, 1, [ErrorMechanism(0.01, [{i: 1, i + 1: 1}]) for i in range(n - 1)]
+                   + [ErrorMechanism(0.004, [{i: 1, n: i % 2}]) for i in range(n)]).write_to_file(path)
+shot = np.zeros((1, n), dtype=np.uint8)
+shot[0, [3, 700, 701, 9000]] = 1
+def run(kept):
+    kept.append(Decoder.create(name).compile_decoder_for_dem(DetectorErrorModel.read_from_file(path)))
+    return kept[0].decode_shots(shot)
+want = run([])
+signal.signal(signal.SIGALRM, stop)
+stopped = 0
+for k in range(150):
+    kept, got = [], None
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 1e-4 * (k + 1))
+        got = run(kept)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    except KeyboardInterrupt:
+        stopped += 1
+    assert got is None or np.array_equal(got, want)
+    if kept:                              # a decoder whose first shot was stopped still decodes
+        assert np.array_equal(kept[0].decode_shots(shot), want)
+assert np.array_equal(run([]), want)
+print("stopped" if stopped > 10 else stopped)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses setitimer")
+@pytest.mark.parametrize("name", ("pymatching", "union_find"))
+def test_an_interrupt_leaves_everything_usable(name, tmp_path):
+    done = subprocess.run([sys.executable, "-P", "-c", _INTERRUPTS, name, str(tmp_path / "model.qdem")],
+                          capture_output=True, text=True, timeout=120)
+    assert (done.returncode, done.stdout.strip()) == (0, "stopped"), done.stderr
