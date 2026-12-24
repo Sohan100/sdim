@@ -6,8 +6,11 @@ that is joined to a wider one this index can be a data qudit. So such a circuit 
 attributes, which no other circuit has:
 
 - `_ancilla`, the index of the ancilla.
-- `_ancilla_uses`, a tuple (uses, length): how many operations acted on it when the mark was set, and the
-  length of `operations` then, or None where that is not known.
+- `_ancilla_uses`, a tuple (uses, seen): how many operations acted on it when the mark was set, and a pair
+  (length, list) of the length of `operations` then and a list of the same instructions, or None where they
+  are not known (see as_noted).  The list is None where no code outside sdim has read `operations`, whose
+  length then says enough.  Circuits can share the list, which only grows.  It has another length than the
+  one noted here once another circuit has added to it, and then this circuit is read again.
 
 An operation that a user adds on the qudit, or takes away from it, changes the number of uses. The qudit
 is data from then on and never moves. Every use that `from_stim` writes starts with a RESET of the
@@ -77,13 +80,42 @@ def _uses_in_rows(circuit, index: int) -> int | None:
     return int(count) if count < 2 ** 53 else None
 
 
+def list_of(circuit) -> list:
+    """`circuit.operations` for sdim's own use (see sdim.circuit._list_of)."""
+    from .circuit import _list_of
+    return _list_of(circuit)
+
+
+def for_a_copy(circuit, fields: dict):
+    """The `_ancilla_uses` of `fields`, for a copy of the circuit's list that was made before this call."""
+    count, seen = fields["_ancilla_uses"]
+    if type(seen) is tuple and seen[1] is None and not getattr(circuit, "_unread", False):
+        seen = None             # the length says nothing about a list that other code has read
+    return count, seen
+
+
+def as_noted(known, operations, unread: bool) -> bool:
+    """
+    Whether `operations` holds the very instructions that were counted for `known`, the `_ancilla_uses` of its circuit
+    or None, so that the uses need not be counted again.  While no other code has read the list (`unread`), its length
+    says so.  Else all are compared by identity, which takes under 1 ns for each and sees a gate that the caller has
+    added, taken away or exchanged anywhere, but not a field that was set in an instruction.
+    """
+    if known is None or type(known[1]) is not tuple:        # an int in circuits pickled by sdim 2.0
+        return False
+    length, held = known[1]
+    if held is None:
+        return unread and length == len(operations)
+    return length == len(operations) == len(held) and held == operations
+
+
 def mark(circuit, index: int, count: int | None = None) -> None:
     """Marks qudit `index` as the ancilla, with the operations that act on it now as its uses."""
-    length = None
+    seen = None
     if count is None:
-        operations = circuit.operations
-        count, length = uses(operations, index, circuit.num_qudits, circuit.dimension), len(operations)
-    circuit._ancilla, circuit._ancilla_uses = index, (count, length)
+        operations = [*list_of(circuit)]
+        count, seen = uses(operations, index, circuit.num_qudits, circuit.dimension), (len(operations), operations)
+    circuit._ancilla, circuit._ancilla_uses = index, (count, seen)
 
 
 def unmark(circuit) -> None:
@@ -95,19 +127,17 @@ def ancilla_of(circuit, grown: bool = False):
     """
     The index of the circuit's ancilla, or None if it has none or a user's operation acts on it.
 
-    With `grown`, a circuit whose length is still the one noted with its mark is not read again, so
-    that a loop of `+=` stays linear. An instruction that was exchanged for another one in
-    between is then not noticed.
+    With `grown`, a circuit that still holds the instructions noted with its mark is not counted again,
+    which keeps a loop of `+=` fast (see as_noted).
     """
     fields = getattr(circuit, "__dict__", {})
     index, known = fields.get("_ancilla"), fields.get("_ancilla_uses")
     if index is None or known is None:          # a signal handler can take the mark away between the two
         return None
-    count, length = known
-    operations = circuit.operations
-    if grown and length == len(operations):
+    operations = list_of(circuit)
+    if grown and as_noted(known, operations, getattr(circuit, "_unread", False)):
         return index
-    return index if uses(operations, index, circuit.num_qudits, circuit.dimension) == count else None
+    return index if uses(operations, index, circuit.num_qudits, circuit.dimension) == known[0] else None
 
 
 def repeat(circuit, times: int, in_place: bool):
@@ -191,7 +221,7 @@ def place(circuits, strict: int, width: int = 0, grown: bool = False):
         circuits: The circuits.
         strict (int): See above.
         width (int): A number of qudits that the joined circuit has at least.
-        grown (bool): The first circuit is the target of a `+=` (see `ancilla_of`).
+        grown (bool): The first circuit has a mark and is as_noted, so it need not be counted.
 
     Returns:
         (index, uses, num_qudits, moved), with a dict {position: new instruction} per circuit in
@@ -201,7 +231,7 @@ def place(circuits, strict: int, width: int = 0, grown: bool = False):
         return None
     # Read once, as a signal handler can take a mark away.
     noted = [getattr(c, "__dict__", {}).get("_ancilla_uses") or (0, None) for c in circuits]
-    marks = [ancilla_of(c, grown and i == 0) for i, c in enumerate(circuits)]
+    marks = [c.__dict__.get("_ancilla") if grown and i == 0 else ancilla_of(c) for i, c in enumerate(circuits)]
     if all(m is None for m in marks):
         return None
     total = max(width, *(c.num_qudits for c in circuits))
@@ -212,18 +242,17 @@ def place(circuits, strict: int, width: int = 0, grown: bool = False):
         count += known
         if m != index and c.num_qudits > index + (i >= strict):
             free = False
-        elif not (grown and i == 0 and m == index and total == c.num_qudits
-                  and noted[i][1] == len(c.operations)):
-            free = uses(c.operations, index, total, c.dimension) == (known if m == index else 0)
+        elif not (grown and i == 0 and m == index and total == c.num_qudits):
+            free = uses(list_of(c), index, total, c.dimension) == (known if m == index else 0)
         if not free:
             break
     if free:
-        moved = [_moved(c.operations, m, index, None) if m is not None and m != index else {}
+        moved = [_moved(list_of(c), m, index, None) if m is not None and m != index else {}
                  for c, m in zip(circuits, marks)]
     else:
         count = sum(uses[0] for uses, m in zip(noted, marks) if m is not None)
         # The new qudit is no longer among those that a negative index counts.
-        moved = [_moved(c.operations, m, total, total) for c, m in zip(circuits, marks)]
+        moved = [_moved(list_of(c), m, total, total) for c, m in zip(circuits, marks)]
         index, total = total, total + 1
     return index, count, total, moved
 
@@ -232,9 +261,13 @@ def add(circuit, other) -> None:
     """`circuit += other` where one of the two has an ancilla.  An exception leaves the circuit as it was."""
     fields = circuit.__dict__
     while True:
-        operations, theirs = circuit.operations, other.operations
+        operations, theirs = list_of(circuit), list_of(other)
         start, stop = len(operations), len(theirs)
-        placed, more = place((circuit, other), strict=1, grown=True), list(theirs)
+        # The instructions that are counted, before they are, so that whatever changes from here on is seen next time.
+        known, unread = fields.get("_ancilla_uses"), getattr(circuit, "_unread", False)
+        grown = as_noted(known, operations, unread)
+        held = [] if unread else known[1][1] if grown else [*operations]
+        placed, more = place((circuit, other), strict=1, grown=grown), list(theirs)
         wide, marks, whole = max(circuit.num_qudits, other.num_qudits), {}, None
         if placed is not None:
             index, count, wide, moved = placed
@@ -244,12 +277,15 @@ def add(circuit, other) -> None:
                 whole = operations + more
                 for at, op in moved[0].items():
                     whole[at] = op
-            marks = {"_ancilla": index, "_ancilla_uses": (count, start + len(more))}
+                held = [*whole]
+            # Without the list where it is `unread`.  If other code has read it since then, the mark is not trusted.
+            marks = {"_ancilla": index, "_ancilla_uses": (count, (start + len(more), None if unread else held))}
         if theirs[stop:]:
             continue
-        # The change in one line without a call, where no signal handler runs, and only if none has added calls.
+        # The change in one line without a call, where no signal handler runs, and only if none has added calls.  `held`
+        # first: if there is no memory for the rest, it is longer than the length noted before.
         if whole is None:
-            if fields["operations"] is operations and not operations[start:]: operations += more; circuit.num_qudits = wide; fields |= marks; break      # noqa: E701, E702
+            if fields["operations"] is operations and not operations[start:]: held += more; operations += more; circuit.num_qudits = wide; fields |= marks; break      # noqa: E701, E702
         elif fields["operations"] is operations and not operations[start:]: operations[:] = whole; circuit.num_qudits = wide; fields |= marks; break      # noqa: E701, E702
     if placed is None:
         unmark(circuit)
@@ -261,7 +297,7 @@ def replaced(circuit, placed, k: int):
     if not moved[k]:
         return circuit
     from .circuit import Circuit
-    operations = list(circuit.operations)
+    operations = [*list_of(circuit)]
     for at, op in moved[k].items():
         operations[at] = op
     marked = ancilla_of(circuit) is not None

@@ -2386,6 +2386,22 @@ def operations_of(circuit):
     return operations
 
 
+def _list_of(circuit) -> list:
+    """
+    `circuit.operations` for sdim's own use, which does not hand the list out or keep it.  Such a list can only grow,
+    by add_gate and joins, until `Circuit.operations` gives it to other code and sets `_unread` to False.
+    """
+    if type(circuit) is not Circuit:        # `operations` may be a property of a subclass
+        return circuit.operations
+    fields = circuit.__dict__
+    held = fields.get("operations")
+    if type(held) is _OperationStore:
+        # Before the list is made, and without a call after the test, so that a read of it comes later.
+        if held.made is None and fields["operations"] is held: circuit._unread = True      # noqa: E701
+        held = held.materialize(fields)
+    return held
+
+
 def _is_small(circuit) -> bool:
     """Whether a Circuit has at most _SMALL_CALLS operations, and no list or loops yet."""
     store = circuit.__dict__.get("operations")
@@ -2489,7 +2505,8 @@ class Circuit:
         TypeError: If num_qudits or dimension is not an integer (floats and bools are not).
     """
     # Keep synchronization out of vars(), as well as out of pickles and copies.
-    __slots__ = ("_run_lock", "__dict__", "__weakref__")
+    # `_unread` is True while no code outside sdim can hold the list of instructions (see sdim._ancilla).
+    __slots__ = ("_run_lock", "_unread", "__dict__", "__weakref__")
 
     num_qudits: int
     dimension: int = 2
@@ -2536,7 +2553,11 @@ class Circuit:
     def __getstate__(self):
         # The pickle holds the list of instructions, as it always has.
         self.operations
-        return self.__dict__
+        state = self.__dict__
+        known = state.get("_ancilla_uses")
+        if known is not None and type(known[1]) is tuple:       # without the second list of the instructions
+            state = {**state, "_ancilla_uses": (known[0], known[1][0])}
+        return state
 
     def __setstate__(self, state):
         # Interned names, as pickle sets them without a __setstate__ (a loaded circuit pickles again
@@ -2684,7 +2705,7 @@ class Circuit:
             # every time, and the instructions made before one of them raises stay in the circuit.
             for c, t in zip(control, repeat(None) if target is None else target):
                 with _run_lock_of(self):
-                    self.operations.append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
+                    _list_of(self).append(CircuitInstruction(self.gate_data, gate_name_upper, c, t, params=kwargs))
             return
         if not control:
             return
@@ -2711,10 +2732,10 @@ class Circuit:
             instruction.name = name
             instruction.params = kwargs
             with _run_lock_of(self):
-                self.operations.append(instruction)
+                _list_of(self).append(instruction)
         else:
             with _run_lock_of(self):
-                self.operations.extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
+                _list_of(self).extend(_make_instructions(head, gate_name_upper, control, target, kwargs))
 
     def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
         """
@@ -3232,7 +3253,7 @@ class Circuit:
             targets = [None] * len(controls)
         # The fields in add_gate's order, so the pickles are those of the instructions it makes.
         with _run_lock_of(self):
-            self.operations.extend(_make_instructions(head, gate_name_upper, controls, targets, params))
+            _list_of(self).extend(_make_instructions(head, gate_name_upper, controls, targets, params))
 
     def without_noise(self) -> "Circuit":
         """
@@ -3255,12 +3276,12 @@ class Circuit:
         """
         made = None if _is_small(self) else _copy_of(self, self.gate_data)
         if made is None:
-            operations = self.operations
+            operations = _list_of(self)
             # In one line, so that all of it is of the same calls (see _copy_of).
             calls, width, fields = [*operations], self.num_qudits, {**self.__dict__}
             made = Circuit(width, self.dimension, calls, self.gate_data)
             if "_ancilla" in fields:
-                made._ancilla, made._ancilla_uses = fields["_ancilla"], fields["_ancilla_uses"]
+                made._ancilla, made._ancilla_uses, made._unread = fields["_ancilla"], _ancilla.for_a_copy(self, fields), True
         return made
 
     def __mul__(self, repetitions:int):
@@ -3283,13 +3304,14 @@ class Circuit:
                 return new
             fields = self.__dict__
             while True:
-                operations, known = self.operations, fields.get("_ancilla_uses")
+                operations, known = _list_of(self), fields.get("_ancilla_uses")
                 length, index = len(operations), _ancilla.ancilla_of(self)
                 # In one line, and only if no signal handler or thread has added calls since the uses were counted.
                 if fields.get("_ancilla_uses") is known and not operations[length:]: calls, width = operations * repetitions, self.num_qudits; break      # noqa: E701, E702
             new = Circuit(width, self.dimension, calls, self.gate_data)
             if new.operations and index is not None:
                 _ancilla.mark(new, index, known[0] * repetitions)
+                new._unread = True
             return new
         few = times is not None and (times * _SMALL_CALLS <= _SMALL_JOIN or _NATIVE_STORE[0] is None)
         made = None if times is None or few and _is_small(self) else _copy_of(self, self.gate_data)
@@ -3318,10 +3340,13 @@ class Circuit:
                 return self
             fields = self.__dict__
             while True:
-                operations, known, marks = self.operations, fields.get("_ancilla_uses"), {}
-                length, index = len(operations), _ancilla.ancilla_of(self, grown=True)
+                operations, known, marks = _list_of(self), fields.get("_ancilla_uses"), {}
+                length, held = len(operations), None if getattr(self, "_unread", False) else [*operations]
+                index = _ancilla.ancilla_of(self, grown=True)
                 if index is not None and type(repetitions) is int:
-                    marks = {"_ancilla_uses": (known[0] * repetitions, length * repetitions)}
+                    if held is not None:
+                        held *= repetitions
+                    marks = {"_ancilla_uses": (known[0] * repetitions, (length * repetitions, held))}
                 # In one line, so that no signal handler finds the one without the other, and only if none has added calls.
                 if fields.get("_ancilla_uses") is known and not operations[length:]: operations *= repetitions; fields |= marks; break      # noqa: E701, E702
             if index is None:
@@ -3368,12 +3393,12 @@ class Circuit:
                 _ancilla.unmark(joined)
                 return joined
         # In one line each, so that the width is that of these calls (see _copy_of).
-        operations = self.operations
+        operations = _list_of(self)
         calls, width, fields = [*operations], self.num_qudits, {**self.__dict__}
         if marked:
             new = Circuit(width, self.dimension, calls)
             if "_ancilla" in fields:
-                new._ancilla, new._ancilla_uses = fields["_ancilla"], (fields["_ancilla_uses"][0], None)
+                new._ancilla, new._ancilla_uses, new._unread = fields["_ancilla"], (fields["_ancilla_uses"][0], None), True
             _ancilla.add(new, other)
             return new
         operations = other.operations
@@ -3387,6 +3412,11 @@ class Circuit:
 
         The operations of `other` are read once, before this circuit changes. So `c += c` adds what
         `c` holds when the addition begins, and not what a signal handler adds to `c` meanwhile.
+
+        In a circuit with an ancilla of `from_stim`, instructions that you have added to `operations`,
+        taken away or exchanged are seen here. A field that you set in an instruction that stays in the
+        list, as in `c.operations[3].qudit_index = 1`, can be missed, and the ancilla may then reset a
+        qudit that you use. Put a new `CircuitInstruction` in its place instead.
 
         Args:
             other (Circuit): The Circuit object to add to this one.
@@ -3488,11 +3518,13 @@ def _get_operations(self) -> list:
     operations = fields.get("operations")
     if type(operations) is _OperationStore:
         operations = operations.materialize(fields)
+    self._unread = False        # after the list is made (see _list_of)
     return operations
 
 
 def _set_operations(self, operations) -> None:
     self.__dict__["operations"] = operations
+    self._unread = False
 
 
 # The list of CircuitInstructions.  add_gate and add_gates keep a new circuit's operations in an
