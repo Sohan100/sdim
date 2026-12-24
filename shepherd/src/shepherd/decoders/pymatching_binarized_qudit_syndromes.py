@@ -76,6 +76,7 @@ Limitations:
 
 from __future__ import annotations
 
+import functools
 import math
 import time
 from collections import defaultdict
@@ -134,6 +135,21 @@ def _canonical_slow(gen: dict[int, int], d: int) -> tuple[tuple[int, int], ...]:
         return ()
     inv = pow(items[0][1], -1, d)
     return tuple((t, v * inv % d) for t, v in items)
+
+
+def _mends_graphs(call):
+    """
+    `call` of a compiled decoder. A PyMatching graph is of no use any more after memory ran out in one of its
+    calls, so the decoder drops its graphs then.
+    """
+    @functools.wraps(call)
+    def mending(self, *args, **kwargs):
+        try:
+            return call(self, *args, **kwargs)
+        except MemoryError:
+            self._forget_graphs()
+            raise
+    return mending
 
 
 class CompiledMatchingDecoder(CompiledDecoder):
@@ -292,6 +308,11 @@ class CompiledMatchingDecoder(CompiledDecoder):
         made = _matching_graph(self) if found is None else self._columns_matching(found)
         return self.__dict__.setdefault("_matching", made)
 
+    def _forget_graphs(self) -> None:
+        """Drops PyMatching's graphs. The next call that needs one makes it again."""
+        self.__dict__.pop("_matching", None)
+        self._certified = self._near = self._clock = None
+
     def _guard(self):
         """The `_clock.Guard` that every shot has to pass before PyMatching gets it, or False."""
         if self._clock is None:
@@ -438,6 +459,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self.edge_line = line
         self.__dict__.pop("_lines_model", None)
 
+    @_mends_graphs
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
         Matches and lifts every shot, up to `matching_passes` times (see the module docstring).
@@ -505,6 +527,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
     # grid. A caller that already has sparse rows can use them directly.
     prefers_dense_samples = True
 
+    @_mends_graphs
     def decode_shots_sparse(self, shot_ptr: np.ndarray, detectors: np.ndarray,
                             values: np.ndarray) -> np.ndarray:
         """Predict observable shifts from the three arrays of a SparseDetectors batch.
@@ -595,6 +618,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         return _threads.decode_matching_sparse(self, shot_ptr, detectors, values,
                                                _threads.check_threads(threads))
 
+    @_mends_graphs
     def _predict_packed(self, packed):
         """Use the original graph for ties. Isolate an unmatchable shot on refusal."""
         if self._guard():
@@ -1026,6 +1050,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         power = record[:, 2] % self.dimension * np.asarray(self.edge_line_scale, dtype=np.int64)[edge]
         return out, ptr, line, power % self.dimension
 
+    @_mends_graphs
     def _match_and_lift(self, residuals: np.ndarray, out: np.ndarray, passes: int,
                         record: list | None = None) -> None:
         """

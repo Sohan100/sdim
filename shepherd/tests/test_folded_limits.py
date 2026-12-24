@@ -358,6 +358,61 @@ def test_rows_of_other_types(name, q):
         assert errors[0] is errors[1]
 
 
+PYMATCHING_REQUEST = """
+import ctypes, os, sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+from test_folded_limits import grid, make
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+from shepherd.decoder import Decoder
+
+folded, q, all_later = sys.argv[2] == "folded", int(sys.argv[3]), int(sys.argv[4])
+new = ctypes.PyDLL(os.environ["LD_PRELOAD"])
+new.arm.argtypes, new.disarm.restype = (ctypes.c_long, ctypes.c_int), ctypes.c_long
+model = lambda k: DetectorErrorModel(q, 4 * k, 1, [ErrorMechanism(m.probability, m.generators) for m in
+                                                  grid(k, 4, 0.02).mechanisms])
+det = model(60).compile_sampler(1).sample(30)[0]
+make_one = lambda: (make(model, 60, length=30) if folded else
+                    Decoder.create("pymatching").compile_decoder_for_dem(model(60)))
+want = make_one().decode_shots(det)
+failed = at = 0
+decoder = make_one()
+decoder.decode_shots(det[:2])
+while at < 4000:
+    new.arm(at, all_later)
+    try:
+        decoder.decode_shots(det)
+        done = True
+    except MemoryError:
+        failed += 1
+        done = False
+    finally:
+        seen = new.disarm()
+    assert np.array_equal(decoder.decode_shots(det), want), at
+    if done and seen <= at:
+        break
+    at += 1 if at < 100 else 13
+print(failed)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "linux" or shutil.which("g++") is None, reason="needs LD_PRELOAD and g++")
+@pytest.mark.parametrize("all_later", (0, 1))
+@pytest.mark.parametrize("q", (2, 3))
+@pytest.mark.parametrize("kind", ("flat", "folded"))
+def test_later_shots_after_pymatching_ran_out_of_memory(kind, q, all_later, tmp_path):
+    """PyMatching's graph gives wrong matchings after a request of it failed, so the decoder makes a new one."""
+    from test_one_pass_edges import _FAILING_NEW
+    source, library = tmp_path / "new.cpp", tmp_path / "new.so"
+    source.write_text(_FAILING_NEW)
+    subprocess.run(["g++", "-O1", "-shared", "-fPIC", "-o", str(library), str(source)], check=True)
+    run = subprocess.run([sys.executable, "-c", PYMATCHING_REQUEST, os.path.dirname(__file__), kind, str(q),
+                          str(all_later)], capture_output=True, text=True, timeout=110,
+                         env={**os.environ, "LD_PRELOAD": str(library)})
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert int(run.stdout) > 5
+
+
 ONE_REQUEST = """
 import ctypes, os, sys
 import numpy as np

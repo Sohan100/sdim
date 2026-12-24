@@ -961,6 +961,7 @@ class FoldedMatching(_Folded):
         return out, counts
 
 
+@matching._mends_graphs
 def _lift_parts(compiled: CompiledMatchingDecoder, ptr, det, val, records: bool) -> tuple:
     """
     One pass of `_match_and_lift` over many small sets of events on one graph, in time that grows with the
