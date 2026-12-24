@@ -87,6 +87,17 @@ def test_nothing_changes_with_tags_off(q, tmp_path, monkeypatch):
             read_circuit(str(path))
 
 
+@pytest.mark.parametrize("native", (True, False))
+def test_no_tag_is_read_from_a_comment(native, tmp_path, monkeypatch):
+    if not native:
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+    path = tmp_path / "c.chp"
+    for line, params in (('n 1 # see tag="a"', {}), ('n 1 # c tag="a" x=1', {}), ('n 1 tag="b" # see tag="a"', {"tag": "b"}),
+                         ('n 1 #tag="a"', {}), ('n tag="a"', {"tag": "a", "qudits": []}), ('#n 1 tag="a # b"', {"name": "#n", "tag": "a # b"})):
+        path.write_text(f"#\nd 2 qudits=3\nOUTPUT_QUBITS {line}\n", encoding="utf-8")
+        assert read_circuit(str(path)).operations[0].params == {"name": "n", "qudits": [1], **params}, line
+
+
 @pytest.mark.parametrize("name, args", [("H", (0,)), ("TPP", ("X0*Z1",))])
 def test_a_line_break_in_a_tag_is_refused(name, args, tmp_path):
     circuit = Circuit(2, 3)

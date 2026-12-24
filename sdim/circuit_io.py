@@ -563,8 +563,8 @@ def _read_gate_line(line: str, filename, prob_dist_cache: dict) -> tuple:
     if line.split(None, 1)[0].upper() == "OUTPUT_QUBITS":
         # The name may hold any character but a space, so the line is not split like a gate line.
         text, tagged = line, {}
-        # With tags on, tag="..." may follow the name and the qudits.
-        found = re.match(r'(\s*\S+\s+\S+.*?)\s(tag=".*)', line.rstrip("\n")) if gatedata._TAGS else None
+        # With tags on, tag="..." may follow the name and the qudits.  A word that starts with # begins a comment.
+        found = re.match(r'(\s*\S+\s+\S+(?:\s+[^\s#]\S*)*?)\s+(tag=".*)', line.rstrip("\n")) if gatedata._TAGS else None
         if found:
             text = found[1]
             tagged = _line_params(_tokens("OUTPUT_QUBITS " + found[2], filename), filename, line, prob_dist_cache)
