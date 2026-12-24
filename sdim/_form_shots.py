@@ -60,7 +60,7 @@ _CLIFFORD[[*range(17), 19, 20, 21, _MUL]] = True
 class _Quiet:
     """What a RecordPlan and a reference shot read of a sdim._frame_forward.ForwardPlan, for gates without noise."""
 
-    shots, n_blocks, expected, has_tables = 1024, 0, 0.0, False
+    shots, n_blocks, expected, can_change = 1024, 0, 0.0, False
 
     def __init__(self, n: int, q: int, arrays: tuple, count: int):
         self.n, self.q, self.arrays, self.records = n, q, arrays, count

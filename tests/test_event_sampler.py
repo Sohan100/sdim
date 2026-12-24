@@ -696,6 +696,11 @@ def test_a_count_in_doubles_is_the_count_of_the_table(mean):
     words = [rng.randrange(1 << 64) for _ in range(2000)]
     settled = [(count(mean, w), right(w)) for w in words]
     assert all(got == want for got, want in settled)
+    # The sums that a plan keeps give the same answers, also where they leave a word open.
+    near = [t + d for t in thresholds for d in (-(1 << 40), -(1 << 30), -1, 0, 1, 1 << 30, 1 << 40)]
+    cells = [(k << 56) + d for k in range(257) for d in (-1, 0, 1)]
+    words = [w for w in words + near + cells if 0 <= w < 1 << 64]
+    assert _native().poisson_quick_counts(mean, words) == [count(mean, w) for w in words]
 
 
 def test_a_count_in_doubles_has_bounds():
@@ -703,6 +708,7 @@ def test_a_count_in_doubles_has_bounds():
         return
     for mean in (0.0, -1.0, 65537.0, float("nan"), float("inf")):
         assert _native().poisson_quick_count(mean, 1 << 63) == -1
+        assert _native().poisson_quick_counts(mean, [0, 1 << 63]) == [-1, -1]
 
 
 def test_a_word_next_to_a_threshold_goes_to_the_table():

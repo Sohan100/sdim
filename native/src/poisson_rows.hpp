@@ -236,6 +236,21 @@ bool draw_few_rows(const EventPlanQ& plan, int64_t tile, int64_t first, int64_t 
 // n with floor(2**64 P(N <= n)) <= u, as with a count table.
 int64_t quick_count(double mean, uint64_t u);
 
+// quick_count for many words of one mean. It keeps the sums that quick_count makes, so the answers are the same.
+class QuickCounts {
+public:
+    explicit QuickCounts(double mean);
+    int64_t operator()(uint64_t u) const;
+    double mean() const { return mean_; }
+
+private:
+    static constexpr int kGuideBits = 8;
+    double mean_, sum_ = 0.0;
+    int64_t low_ = 0;                   // the count of reached_[1]
+    std::vector<double> reached_;       // P(N <= n) * sum_ for n = low_ - 1, low_, ..
+    std::vector<uint32_t> guide_;       // where the search for the words with these top bits begins, empty without sums
+};
+
 // Sets the count tables and the guides of the blocks, and the columns of `blocks` for them (poisson_build.cpp). `mean` is
 // EventPlan2::mean. slow_counts(limbs) gives the table of a mean that this leaves to Python.
 void make_counts(int64_t* blocks, size_t nb, const uint64_t* mean, int64_t shots, nanobind::handle slow_counts,
