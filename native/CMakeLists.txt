@@ -162,7 +162,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/graphlike_split.cpp
     src/poisson_sparse.cpp src/poisson_marks.cpp
     src/correlated_match.cpp
-    src/flip_simulator.cpp)
+    src/flip_simulator.cpp src/poisson_fired.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports

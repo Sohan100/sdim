@@ -1161,6 +1161,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_shot_text(m);
     sdim_native::bind_poisson_sparse(m);
     sdim_native::bind_poisson_marks(m);
+    sdim_native::bind_poisson_fired(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);

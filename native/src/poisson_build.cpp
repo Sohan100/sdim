@@ -267,6 +267,7 @@ struct Source {
     bool every = false;     // one event in every shot
     bool listed = false;    // its entries are terms, not masks
     bool tabled = false;
+    int32_t origin = 0;     // the mechanism, for poisson_fired_plan.hpp only
 };
 
 // What a mechanism with a table adds, for each source: the kind, the sum of rows of a FIXED source as bits, and the
@@ -2262,6 +2263,11 @@ bool copy_list(PyObject* list, PyTypeObject* type, int64_t width, ListCopy& copy
 }
 
 }  // namespace
+}  // namespace sdim_native
+
+#include "poisson_fired_plan.hpp"
+
+namespace sdim_native {
 
 bool plan_of_list(nb::handle mechanisms, nb::handle type, const EventRules& rules, EventArrays& out, ListCopy& copy) {
     if (!PyList_CheckExact(mechanisms.ptr()) || PyList_GET_SIZE(mechanisms.ptr()) == 0 || !PyType_Check(type.ptr()) ||
@@ -2294,6 +2300,8 @@ void bind_poisson_build(nb::module_& m) {
     m.def("poisson_plan", &poisson_plan, "mechanisms"_a, "mechanism_type"_a, "q"_a, "width"_a, "shots"_a,
           "block_sources"_a, "limit"_a, "rate_span"_a, "class_cells"_a, "per_word"_a, "rates"_a, "slow_counts"_a, "table_index"_a, "table_parts"_a,
           "with_counts"_a, "doubt"_a = 0);
+    m.def("fired_plan", &fired_plan, "model"_a, "mechanism_type"_a, "q"_a, "width"_a, "shots"_a, "block_sources"_a,
+          "limit"_a, "rate_span"_a, "class_cells"_a, "per_word"_a, "rates"_a, "slow_counts"_a);
 }
 
 }  // namespace sdim_native
