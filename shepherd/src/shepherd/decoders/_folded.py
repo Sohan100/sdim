@@ -824,6 +824,19 @@ class FoldedMatching(_Folded):
         return out
 
     def _decode_far(self, rows, ptr, det, val, record: list | None) -> np.ndarray:
+        try:
+            return self._decode_coarser(rows, ptr, det, val, record)
+        except TooLong:
+            if self._rounded:
+                raise
+            # Maybe no correction explains a shot. The whole graph tells, if there is memory for it.
+            try:
+                return self._decode_whole(rows, ptr, det, val, record)
+            except TooLong:
+                pass
+            raise
+
+    def _decode_coarser(self, rows, ptr, det, val, record: list | None) -> np.ndarray:
         for largest in self._coarser():
             try:
                 twin = self._twin(largest)

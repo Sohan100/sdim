@@ -348,6 +348,46 @@ def ring(checks, q, seed=None):
     return model
 
 
+FAR_PAIRS = """
+import sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+from test_folded_limits import make
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+from shepherd.decoder import Decoder
+
+q, short, passes = (int(x) for x in sys.argv[2:])
+probability = 0.01, 0.022, 0.016, 0.01
+
+def model(k):
+    lines = [(probability[x], {4 * t + x: 1, 4 * t + (x + 1) % 4: q - 1, **({} if x else {4 * k: 1})})
+             for t in range(k) for x in range(4)]
+    lines += [(0.012, {4 * t + x: 1, 4 * t + 4 + x: q - 1}) for t in range(k - 1) for x in range(4)]
+    return DetectorErrorModel(q, 4 * k, 1, [ErrorMechanism(p, [line]) for p, line in lines])
+
+pairs = [(160, 334)] + [(first, first + apart) for first in (100, 160) for apart in range(1, 235, 6)]
+rows = [([4 * a, 4 * b], [1, q - 1]) for a, b in pairs]
+rows += [([4 * a, 4 * b + 1, 4 * b + 12, 4 * b + 13], [1, q - 1, 1, q - 1]) for a, b in pairs]
+det = np.zeros((len(rows), 1600), dtype=np.int64)
+for row, (at, values) in zip(det, rows):
+    row[at] = values
+want = Decoder.create("pymatching").compile_decoder_for_dem(model(400)).decode_shots(det)
+decoder = make(model, passes, short=short, length=short)
+move = 4 * (passes // 2 - 200)                   # the same events in the middle of the model
+for (at, values), best in zip(rows, want):
+    at = np.array(at, dtype=np.int64) + move
+    assert np.array_equal(decoder.decode_shots_sparse(np.array([0, at.size]), at, np.array(values))[0], best), at
+"""
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("short, passes", ((60, 400), (200, 400), (200, 10 ** 6), (200, 2 ** 40)))
+def test_two_events_further_apart_than_the_lists_reach(short, passes, q):
+    """One of them waits for the next window, and the other never reaches it. This once ran without an end."""
+    subprocess.run([sys.executable, "-c", FAR_PAIRS, os.path.dirname(__file__), str(q), str(short), str(passes)],
+                   check=True, timeout=60)
+
+
 def test_an_even_part_with_two_events_left_over():
     """Four events, one in the middle of the others. The way round the ring is part of the best matching."""
     det = np.zeros((1, 60 * 25), dtype=np.int64)
