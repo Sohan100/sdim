@@ -102,7 +102,7 @@ class Guard:
     def __init__(self, n, u, v, size, reach, part, closed):
         self._n, self._u, self._v, self._size = n, u, v, size
         self._reach, self._part, self._closed = reach, part, np.asarray(closed) > 0
-        self._parity_only = reach <= LIMIT
+        self.parity_only = reach <= LIMIT
         self._one = bool(len(self._closed) == 1 and self._closed[0])
         self._ends = np.zeros(n, dtype=bool)      # the nodes with a boundary edge of the graph
         self._ends[u[v < 0]] = True
@@ -158,7 +158,7 @@ class Guard:
         """What becomes of a shot with these events: RETURNS, REFUSED or PAST."""
         if self._odd(events):
             return REFUSED
-        return PAST if not self._parity_only and self._find_past(events) else RETURNS
+        return PAST if not self.parity_only and self._find_past(events) else RETURNS
 
     def _odd(self, events) -> bool:
         """Whether a component without a boundary has an odd number of the events."""
@@ -178,7 +178,7 @@ class Guard:
     def rows(self, fired: np.ndarray) -> tuple:
         """The `kind` of each row of `fired`, and {row: the numbers of its matched edges} for the rows PAST."""
         kinds, found = np.zeros(len(fired), dtype=np.int64), {}
-        if self._one and self._parity_only:
+        if self._one and self.parity_only:
             return np.where(np.count_nonzero(fired, axis=1) & 1, REFUSED, RETURNS), found
         for i in np.flatnonzero(fired.any(axis=1)).tolist():
             events = np.flatnonzero(fired[i])

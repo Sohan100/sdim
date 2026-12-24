@@ -371,6 +371,23 @@ def test_events_around_one_in_the_middle(checks, q):
     assert np.array_equal(make(model, 60, length=30).decode_shots(np.array(rows)), flat.decode_shots(np.array(rows)))
 
 
+def test_no_rounded_weights_on_a_graph_that_is_short_enough():
+    """The bound of the kernel is far above the weight of these clusters, but no shot on this graph can be too long."""
+    model, rng = ring(14, 3, 5), np.random.default_rng(4)
+    rows = np.zeros((200, 60, 14), dtype=np.int64)
+    for row in rows:
+        row[rng.integers(16, 44, 10), rng.integers(0, 14, 10)] = rng.integers(1, 3, 10)
+    rows = rows.reshape(200, -1)
+    rows = rows[np.count_nonzero(rows, axis=1) % 2 == 0]
+    short = make(model, 60, length=40)
+    ptr, det, val = short._fired(rows)
+    weights = []
+    steps = short._steps
+    short._steps = lambda weight: weights.append(weight) or steps(weight)
+    short._parts(ptr, det, val, True)
+    assert not short._twins and np.concatenate(weights).size
+
+
 def test_the_passes_are_integers():
     model = lambda k: grid(k, 4, 0.02)
     for passes, short, length in ((200.5, 12, 40), (200.0, 12, 40), (200, 12.0, 40), (200, 12, 40.5), ("200", 12, 40)):

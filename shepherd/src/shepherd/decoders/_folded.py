@@ -821,7 +821,12 @@ class FoldedMatching(_Folded):
         key = np.repeat(np.arange(ptr.size - 1), np.diff(ptr)) * self.num_detectors + det
         want = np.repeat(shot * self.num_detectors + shift, size) + left_det
         # Parts too heavy for PyMatching's integers go to a graph with rounded weights, the levels after
-        # those of `levels`.
+        # those of `levels`. Most graphs are too short for that, whatever the part. Every part has a matching.
+        heavy = np.flatnonzero(weight >= self._heaviest)
+        if heavy.size:
+            safe = np.array([not (guard := level.compiled._guard()) or guard.parity_only for level in levels])
+            weight = np.array(weight)
+            weight[heavy[safe[at[heavy]]]] = 0
         at = at + len(levels) * self._steps(weight)
         return shot, at, offset, left_ptr, left_det, val[np.searchsorted(key, want)], moved
 

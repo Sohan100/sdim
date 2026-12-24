@@ -151,7 +151,7 @@ def test_predictions_below_the_limit_do_not_change(q, equal, closed):
     """Shots with a guard against the same decoder without one, where every call stays below the limit."""
     made, plain = grid(300, q, equal, closed=closed), grid(300, q, equal, closed=closed)
     guard = made._guard()
-    assert guard and not guard._parity_only
+    assert guard and not guard.parity_only
     plain._clock = False
     det = noise(made, 300, 0.01, 7)
     kinds = guard.rows(det != 0)[0]
