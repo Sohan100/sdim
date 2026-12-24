@@ -1003,6 +1003,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   `Segment.decision_table` says what each decision is without noise. `compile_attempts(...,
   decisions=True)` gives a program whose sampler returns the decisions as a third array. With
   decisions the rows come from another stream. Without them nothing changes.
+- `compile_sampler_from_carried_state` and `carried_model` accept a consumer that resets an input qudit before any other
+  use, as xtim does. They raised a ValueError before.
 - `CliffordCorrection.arrays(q)` gives the correction of each shot as flat arrays under the names of xtim's
   `XdemCorrection` (`axes`, `pivots`, `y`, `frame`, `lossy`, `late`, `late_tau`, `applied`, `c`), with coefficients
   mod q. `MagicStatus.spaces()` gives the distinct coin spaces and the index of each shot's

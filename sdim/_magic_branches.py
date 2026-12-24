@@ -381,13 +381,6 @@ def _compose(state: CarriedState, consumer: Circuit, input_qudits: Sequence[int]
         raise ValueError(f"the consumer is at q = {consumer.dimension} and the state at q = {state.dimension}")
     n_p = state.producer.num_qudits
     qmap = dict(zip(inp, state.output_qudits))
-    first_use = {}
-    for q, name in _gate_uses(consumer):
-        if q in qmap:
-            first_use.setdefault(q, name)
-    bad = [q for q, name in first_use.items() if name == "RESET"]
-    if bad:
-        raise ValueError(f"input qudits {bad} are reset before any other use, which discards the carried state")
     nxt = n_p
     for q in range(consumer.num_qudits):
         if q not in qmap:

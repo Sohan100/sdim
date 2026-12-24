@@ -185,12 +185,12 @@ def test_carried_ports_count_parameter_gates_but_not_annotations():
     state = input_state_of(p, [1, 2])
     c = _seg(5, 4, [("CCZ", [0, 1, 3]), ("TPP", "Z0*Z2"), ("RESET", [1, -2])])
     _compose(state, c, [1, 2])
-    bad = Circuit(4, 5)
-    bad.add_gate("OUTPUT_QUBITS", name="out", qudits=[2])
-    bad.add_gate("N2", 1, 2)
-    bad.add_gate("RESET", -2)
-    with pytest.raises(ValueError, match=r"input qudits \[2\] are reset before any other use"):
-        _compose(state, bad, [1, 2])
+    reset_first = Circuit(4, 5)
+    reset_first.add_gate("OUTPUT_QUBITS", name="out", qudits=[2])
+    reset_first.add_gate("N2", 1, 2)
+    reset_first.add_gate("RESET", -2)
+    # A reset before any other use throws the carried state away, which is no reason to refuse the circuit.
+    assert [op.name for op in _compose(state, reset_first, [1, 2])[0].operations[-2:]] == ["N2", "RESET"]
 
 
 def test_bare_state_and_refusals():
@@ -248,8 +248,8 @@ def test_notes_of_the_review():
         input_state_of(p, [1])
     state = input_state_of(_seg(d, 1, [("H", 0)]), [0])
     consumer_ = _seg(d, 1, [("N1", 0), ("RESET", 0), ("M", 0)])
-    with pytest.raises(ValueError, match="reset"):
-        carried_model(consumer_, state, [0])
+    thrown = carried_model(consumer_, state, [0], decisions=[-1])
+    assert thrown.classes == ["deterministic"] and thrown.law().offset.get(0, 0) == 0
     with pytest.raises(ValueError, match="count back"):
         compile_partitioned_sampler(branched(d), decisions=[0])
     compile_partitioned_sampler(branched(d), decisions=[-1])
