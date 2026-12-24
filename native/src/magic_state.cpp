@@ -1839,6 +1839,71 @@ public:
             if (w && workers_.size() < 64) workers_.push_back(std::move(w));
         return spent;
     }
+
+    // The shots of `blocks` whole blocks, on this thread: (the first nd outputs, the others, the time in ns). Word j of
+    // the state of block c is output 4 c + j of the SplitMix64 from `base` with the step `gamma`, as in
+    // sdim.dem._block_states. The values have `item` bytes, 1, 4 (both unsigned) or 8 (int64).
+    nb::object whole(uint64_t base, uint64_t gamma, int64_t blocks, const sdim_faults::FaultWalk* walk, int64_t nd, int item,
+                     size_t cache) {
+        const auto O = static_cast<int64_t>(program_.outputs.size());
+        if (blocks < 1 || blocks > 64 || nd < 1 || nd >= O || (item != 1 && item != 4 && item != 8) ||
+            (walk && (walk->dimension() != static_cast<int64_t>(program_.q) || walk->num_rows() != program_.num_rows())))
+            throw nb::value_error("MagicStateEngine.whole: the arguments do not fit");
+        if (item == 1) return whole_of<uint8_t>(base, gamma, blocks, walk, nd, cache);
+        if (item == 4) return whole_of<uint32_t>(base, gamma, blocks, walk, nd, cache);
+        return whole_of<int64_t>(base, gamma, blocks, walk, nd, cache);
+    }
+    template <typename T>
+    nb::object whole_of(uint64_t base, uint64_t gamma, int64_t blocks, const sdim_faults::FaultWalk* walk, int64_t nd,
+                        size_t cache) {
+        const auto began = std::chrono::steady_clock::now();
+        std::array<uint64_t, 4 * 64> states;
+        for (int64_t k = 0; k < 4 * blocks; k++) {
+            uint64_t z = base + static_cast<uint64_t>(k) * gamma;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+            states[static_cast<size_t>(k)] = z ^ (z >> 31);
+        }
+        const auto shots = static_cast<size_t>(blocks * kShots);
+        const size_t unit = program_.q == 2 ? 1 : 4;
+        const size_t width[2] = {static_cast<size_t>(nd), program_.outputs.size() - static_cast<size_t>(nd)};
+        nb::object made[2];
+        T* out[2];
+        char* data[2];
+        std::unique_ptr<char[]> buffer;         // of rows whose values have another size than the arrays
+        for (int k = 0; k < 2; k++) {
+            made[k] = sdim_native::numpy_output<T>(shots, width[k], false);
+            out[k] = static_cast<T*>(nb::cast<nb::ndarray<T, nb::ndim<2>, nb::c_contig, nb::device::cpu>>(made[k], false).data());
+            data[k] = reinterpret_cast<char*>(out[k]);
+        }
+        if (sizeof(T) != unit) {
+            buffer.reset(new char[shots * (width[0] + width[1]) * unit]);
+            data[0] = buffer.get();
+            data[1] = data[0] + shots * width[0] * unit;
+        }
+        std::unique_ptr<WorkerBase> worker = idle();
+        {
+            nb::gil_scoped_release release;
+            run(worker, walk, {states.data(), nullptr, nullptr}, states.data(), 0, blocks * kShots, data, width, unit, cache, false);
+            if (buffer)
+                for (int k = 0; k < 2; k++) {
+                    const size_t n = shots * width[k];
+                    if (unit == 1)
+                        std::copy_n(reinterpret_cast<const uint8_t*>(data[k]), n, out[k]);
+                    else
+                        std::transform(reinterpret_cast<const uint32_t*>(data[k]), reinterpret_cast<const uint32_t*>(data[k]) + n,
+                                       out[k], [](uint32_t v) { return static_cast<T>(v); });
+                }
+        }
+        {
+            // A worker of a call that threw is not used again.
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (workers_.size() < 64) workers_.push_back(std::move(worker));
+        }
+        const std::chrono::nanoseconds took = std::chrono::steady_clock::now() - began;
+        return nb::make_tuple(made[0], made[1], static_cast<int64_t>(took.count()));
+    }
+
     void run(std::unique_ptr<WorkerBase>& worker, const sdim_faults::FaultWalk* walk, Input in, const uint64_t* after,
              int64_t first, int64_t last, char* const* data, const size_t* width, size_t unit, size_t cache, bool tight) {
         const auto R = static_cast<size_t>(program_.num_rows());
@@ -1925,6 +1990,8 @@ void sdim_state::register_magic_state(nb::module_& m) {
              "tight"_a, "more"_a.none() = nb::none(), "threads"_a = 1,
              "Writes shots first .. last - 1 of the blocks whose generators start from `after`: all outputs to `out`, or the "
              "first ones there and the others to `more`. Returns the time in ns that its threads worked, together.")
+        .def("whole", &StateEngine::whole, "base"_a, "gamma"_a, "blocks"_a, "walk"_a.none(), "detectors"_a, "item"_a, "cache"_a,
+             "The shots of up to 64 whole blocks, drawn on this thread: (the first outputs, the others, the time in ns).")
         .def("trim", &StateEngine::trim, "numbers"_a, "Frees the memory of the workers that hold more than so many numbers.")
         .def("stop", &StateEngine::stop, "Ends every call of `rows` that runs on another thread, with a RuntimeError.")
         .def_prop_ro("steps", &StateEngine::steps, "The numbers that all rotations and MEASUREs of `rows` went over.")

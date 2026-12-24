@@ -1229,6 +1229,11 @@ class StateSampler:
                                         else seed)
         self._next = 0
         self._pace = _Pace(self._cost)
+        # The numbers that one thread keeps when a short call is one call of the extension, or None where it can't be.
+        self._item = {"|u1": 1, "<u4": 4, "<i8": 8}.get(self.dtype.str)
+        _, keep, tight = _room(q, self.width, 1, 1, limit, self._clean)
+        self._short = (None if tight or isinstance(self._engine, Engine) or self._item is None or not self.num_detectors
+                       or not self.num_observables + (self.num_decisions or 0) else keep)
         self._block = None  # (number, state after the faults, faults) of the last block with shots left
         self._lock = threading.RLock()      # for `under_lock`
         _samplers.add(self)
@@ -1293,10 +1298,30 @@ class StateSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if (self._short is not None and shots and shots % _SHOTS == 0 and shots <= 64 * _SHOTS
+                and (threads == 1 or threads is None and (shots == _SHOTS or self._cost * shots < _TEAM_LEAST))):
+            rows = under_lock(self._lock, self._draw_short, shots)
+            if rows is not None:
+                return rows
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
         observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
         detectors, observables = under_lock(self._lock, self._fill, detectors, observables, threads)
+        if self.num_decisions is None:
+            return detectors, observables
+        return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
+
+    def _draw_short(self, shots: int) -> tuple | None:
+        """`sample` of whole blocks on one thread in one call of the extension, or None from inside a block."""
+        block, inside = divmod(self._next, _SHOTS)
+        if inside:
+            return None
+        start, gamma = self._stream._key
+        detectors, observables, spent = self._engine.whole((start + (4 * block + 1) * gamma) % (1 << 64), gamma, shots // _SHOTS,
+                                                           self._walk, self.num_detectors, self._item, self._short)
+        self._pace.add(shots, spent, 1)
+        # The last step, so a call that raised leaves the stream as it was.
+        self._next, self._block = self._next + shots, None
         if self.num_decisions is None:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
