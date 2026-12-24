@@ -6921,8 +6921,7 @@ class Program:
         and random draws are those of a call that keeps nothing.
         """
         size = self._tableau_size()
-        if _FIXED_REFERENCE and type(self) is Program and (
-                type(self.__dict__.get("initial_tableau")) is PendingWeyl or type(self._shot_initial()) is WeylTableau):
+        if self._keeps_fixed_reference():
             return self._composite_frame_shots(shots, size)
         signature = (tuple(map(id, self.circuits)), tuple(map(_operation_count, self.circuits)))
         store_circuit = (len(self.circuits) == 1 and _SHARE_FRAME_CACHES
@@ -6997,6 +6996,11 @@ class Program:
                 _SHARED_FRAME_CACHE[0] = cache
         self._frame_signature = signature
         return _FrameShots(stream, reference), detector_info
+
+    def _keeps_fixed_reference(self) -> bool:
+        """Whether the frame sampler takes _composite_frame_shots."""
+        return _FIXED_REFERENCE and type(self) is Program and (
+            type(self.__dict__.get("initial_tableau")) is PendingWeyl or type(self._shot_initial()) is WeylTableau)
 
     def _composite_frame_shots(self, shots: int, size) -> tuple:
         """

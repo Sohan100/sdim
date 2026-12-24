@@ -307,11 +307,9 @@ def test_the_event_sampler_has_the_reference_of_the_tableau(q, native, monkeypat
         want = Program(c)
         want._run_fixed_reference()
         p = Program(c)
-        rows = []
-        for detectors in (False, False, True):
-            np.random.seed(k)
+        for _ in range(2):
             random.seed(k)
-            rows.append(p.sample_detectors(7) if detectors else p.sample_measurements(7))
+            p.sample_detectors(7)
             state = random.getstate()
             random.seed(k)
             random.getrandbits(64)
@@ -324,7 +322,18 @@ def test_the_event_sampler_has_the_reference_of_the_tableau(q, native, monkeypat
             for name in ("x_block", "z_block", "phase_vector"):
                 assert np.array_equal(getattr(p.stabilizer_tableau, name), getattr(want.stabilizer_tableau, name))
             assert p._pending_reference is None and random.getstate() == state
-        assert np.array_equal(rows[0], rows[1])
+
+
+def test_the_event_sampler_leaves_records_to_the_other_one(monkeypatch):
+    """It is slower for them. The rows and the reference are the same with its switch on and off."""
+    for k, q in enumerate((4, 6, 9, 12)):
+        c, seen = random_circuit(q, 4, 30, random.Random(k)), []
+        for events in "01":
+            monkeypatch.setenv("SDIM_FRAME_EVENTS", events)
+            np.random.seed(k)
+            p = Program(c)
+            seen.append((p.sample_measurements(40).tolist(), outcomes(p, c), np.random.get_state()[1].tolist()))
+        assert seen[0] == seen[1]
 
 
 @pytest.mark.parametrize("events", ["0", "1"])
@@ -354,6 +363,8 @@ def test_a_basis_state_for_the_event_sampler(monkeypatch):
         want = Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist()
     p = Program(c, tableau)
     assert p.sample_measurements(3).tolist() == want * 3 and any(want[0])
+    p.sample_detectors(3)
+    assert type(p._pending_reference) is _frame_forward.FixedFrame
     tableau.phase_vector[:] = 0
     assert outcomes(p, c) == want[0]
 

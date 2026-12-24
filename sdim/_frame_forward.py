@@ -751,17 +751,6 @@ class FixedFrame(PendingFrame):
         helper._run_fixed_reference()
         return helper
 
-    def outcomes(self) -> np.ndarray:
-        """The outcomes of M, M_X and RESET in the order of the circuit, as an int64 array that is not to be changed."""
-        kept = self.plan.__dict__
-        if self.initial is None and "_fixed_outcomes" in kept:
-            return kept["_fixed_outcomes"]
-        records = self.fixed_records
-        out = self.values(self.shot()._measurement_results) if records is None else np.asarray(records.arrays()[1], np.int64)
-        if self.initial is None:
-            kept["_fixed_outcomes"] = out
-        return out
-
 
 def _is_default(tableau) -> bool:
     """Whether a tableau is that of |0...0> with the Z of each qudit as its generators."""
@@ -958,6 +947,8 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
     circuits = program.circuits
     if not program._starts_in_basis_state() or any(circuit.dimension != q for circuit in circuits):
         return None
+    if not detectors and program._keeps_fixed_reference():
+        return None         # the other frame sampler makes such records faster, and it has the fixed reference too
     plan = _kept_plan(program, circuits, n, q, not detectors)
     if plan is None:
         return None
@@ -974,7 +965,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
             source.fill(records, outs, bit_packed)
         return source, compute, plan.widths
     # The records themselves need the reference shot at once.
-    reference = pending.outcomes() if type(pending) is FixedFrame else pending.values(program.measurement_results)
+    reference = pending.values(program.measurement_results)
     packed = np.packbits(reference.astype(np.uint8), bitorder="little") if bit_packed else None
 
     def compute(records, outs):
