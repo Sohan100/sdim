@@ -142,6 +142,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/circuit_core_calls.cpp
     src/chp_core.cpp
     src/core_of_store.cpp
+    src/core_string.cpp
     src/noisy_shot.cpp
     src/kept_rows.cpp
     src/circuit_loops.cpp src/state_echelon.cpp src/store_detectors.cpp src/loop_prep.cpp

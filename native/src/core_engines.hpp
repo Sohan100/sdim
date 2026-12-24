@@ -39,6 +39,11 @@ struct HeldCore {
 };
 HeldCore held_core(nanobind::handle circuit);
 
+// core_string.cpp: one Pauli string, x + 2 z in [0, 3] of each qubit, through the circuit in place at q = 2, or back through it. The
+// phase in front of X^x Z^z that it gains, as a power of i. -1 for a circuit with a gate that isn't Clifford, and then the state is
+// not to be used. Runs without the GIL, and takes it from time to time to see whether Ctrl-C was pressed.
+std::int64_t core_string(const CircuitCore& core, std::uint8_t* state, bool inverse, Isa isa);
+
 // Where the random outcomes of a noiseless run come from, in the order of the circuit.
 class OutcomeSource {
 public:

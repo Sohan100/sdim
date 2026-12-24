@@ -380,6 +380,29 @@ nb::tuple totals(const Handle& self) {
     return nb::make_tuple(t.operations, t.measured, t.records, t.detectors, t.observables);
 }
 
+// core_string on a NumPy array. With letters the phase is that in front of the letters I, X, Y and Z, where Y = i X Z.
+I64 pauli_string(const Handle& self, nb::ndarray<std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> state, bool inverse,
+                 bool letters, const char* isa) {
+    const std::shared_ptr<const CircuitCore> core = self.core;
+    std::uint8_t* const s = state.data();
+    const std::size_t n = state.shape(0);
+    Isa chosen;
+    if (!isa_from_name(isa, chosen) || !isa_supported(chosen)) throw nb::value_error("no such instruction set");
+    if (core->dimension() != 2 || core->in_loop()) return -1;
+    if (static_cast<I64>(n) != core->qudits()) throw nb::value_error("the string has another number of qubits");
+    std::uint8_t all = 0;
+    for (std::size_t a = 0; a < n; ++a) all |= s[a];
+    if (all > 3) throw nb::value_error("the state of a qubit is 0, 1, 2 or 3");
+    nb::gil_scoped_release release;
+    const auto count_y = [&] {
+        std::size_t found = 0;
+        for (std::size_t a = 0; letters && a < n; ++a) found += s[a] == 3;
+        return static_cast<I64>(found);
+    };
+    const I64 before = count_y(), phase = core_string(*core, s, inverse, chosen);
+    return phase < 0 ? phase : (phase + before - count_y()) & 3;
+}
+
 }  // namespace
 
 nb::object core_object(std::shared_ptr<CircuitCore> core) {
@@ -439,6 +462,7 @@ void bind_circuit_core(nb::module_& m) {
         })
         .def("operations", &operations)
         .def("noiseless_shot", &noiseless_shot)
+        .def("pauli_string", &pauli_string, nb::arg("state").noconvert(), nb::arg("inverse"), nb::arg("letters"), nb::arg("isa"))
         .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
              nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
         .def("noisy_shot", &noisy_shot)

@@ -84,6 +84,8 @@ public:
     const std::vector<CoreKind>& kinds() const { return kinds_; }
     const std::vector<std::string>& tags() const { return tags_; }
     const std::int32_t* words() const { return words_.data(); }
+    std::int64_t word_count() const { return static_cast<std::int64_t>(words_.size()); }
+    const std::uint64_t* row_data() const { return rows_.data(); }
     // For walk_circuit.
     std::int64_t body(std::int64_t row) const { return kind(row).shape == CoreShape::loop ? words_[static_cast<std::size_t>(start(row)) + 2] : -1; }
     std::int64_t rounds(std::int64_t row) const {

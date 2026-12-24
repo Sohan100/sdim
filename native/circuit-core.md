@@ -1,6 +1,6 @@
 # A circuit as one C++ object
 
-The names are private. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the engines, `noisy_shot.cpp` the shot with noise, `core_of_store.cpp` and `chp_core.cpp` make an object from a store and from a `.chp` file, and `sdim/_circuit_core.py` has the calls. [circuit-store.md](circuit-store.md) describes the store that the library uses.
+The names are private. `native/src/circuit_core.hpp` has the class, `circuit_core.cpp` the reader of Stim's text, `circuit_walk.hpp` the walk through loops, `core_engines.hpp` the engines, `noisy_shot.cpp` the shot with noise, `core_string.cpp` one Pauli string, `core_of_store.cpp` and `chp_core.cpp` make an object from a store and from a `.chp` file, and `sdim/_circuit_core.py` has the calls. [circuit-store.md](circuit-store.md) describes the store that the library uses.
 
 ## Which public calls use it
 
@@ -42,6 +42,7 @@ A failed allocation raises `MemoryError` and leaves the object as it was. One ca
 - **Noiseless shot.** `core_shot` runs the kernel of `symbol_run.cpp` on these entries. It knows the rounds from the loops and leaves out those that repeat. The records are those of `one_shot`.
 - **Frames.** `core_frame` counts the noise gates of each kind, makes the tiles and blocks as `FrameForward` does, draws the events and runs the gates. The rows are those of `FrameForward` for the same seed, for any number of shots. Large rates and noise with a table need tables that Python makes. For them `_plan_of` in `sdim/_circuit_core.py` lets `ForwardPlan` make its plan from the noise of the object, and the object runs its own rows with it. The gates and the kernel are the same.
 - **Shot with noise.** `noisy_records` runs the noiseless kernel, and the errors go through the circuit as one Pauli next to it. Pauli errors don't change which outcomes are random. Such a record is the number drawn. The kernel goes on with that number minus the shift of the errors at that place, so later records that depend on it are right. The records and both generators after it are those of a tableau shot.
+- **One Pauli string.** `core_string` takes a string through the gates at q = 2, forwards or backwards. It runs for a circuit that has its object already, as one from a `.chp` file. For other circuits the arrays of the store are read, since making an object takes longer than the string. Rows of up to four operations go in groups of 64 without a branch on the gate. A loop runs its rounds, and one around annotations only is left out.
 - **Error model.** It still needs a reader for the entries. It goes backwards, so it takes the list from the end.
 
 What the frames need besides the rows is small. The size of a group of noise gates is a count for each kind. Record offsets, the place of a source in its group and detector numbers are counters that go up during the run. A lookback is counted from the record counter, so a body has the same words in every round. The list of entries is made once for a body and copied for its other rounds, at 32 bytes an entry.

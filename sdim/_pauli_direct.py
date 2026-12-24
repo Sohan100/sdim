@@ -58,6 +58,13 @@ def string_through(circuit, state: np.ndarray, *, inverse: bool = False, backend
     Returns:
         int or None: None if a PauliRun has to do it.  The state is then not to be used.
     """
+    if circuit.dimension == 2 and _backend._choose(backend) is not None:
+        from ._circuit_core import ready_core
+
+        core = ready_core(circuit)
+        if core is not None and len(state) == core.num_qudits:
+            phase = core.pauli_string(state, inverse, False, _backend.native_isa())
+            return None if phase < 0 else phase
     module, store = _store(circuit, backend)
     if module is None:
         return None
