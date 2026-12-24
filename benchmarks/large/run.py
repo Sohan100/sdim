@@ -127,12 +127,12 @@ def main(argv=None) -> None:
     tools = [t for t in ("sdim", "events", "core", "stim") if (t if t != "events" else "sdim") in pythons]
     pythons["events"] = pythons.get("sdim")
     steps = args.steps.split(",")
-    seen = set()
+    seen = {}
     if os.path.exists(args.out):        # a run that stopped goes on where it was
         for line in open(args.out):
             row = json.loads(line)
             if "step" in row:
-                seen.add(tuple(row[k] for k in ("tool", "family", "d", "rounds", "q", "threads", "step")))
+                seen[tuple(row[k] for k in ("tool", "family", "d", "rounds", "q", "threads", "step"))] = row.get("stopped")
     given_up = {}
     with open(args.out, "a") as out, tempfile.TemporaryDirectory(dir=os.environ.get("LARGE_TMP")) as work:
         out.write(json.dumps({"machine": machine(), "commit": args.commit, "time": time.time()}) + "\n")
@@ -147,9 +147,11 @@ def main(argv=None) -> None:
                         for threads in map(int, args.threads.split(",")):
                             for tool in tools[::1 if number % 2 else -1]:
                                 key = (tool, family, d, rounds, q, threads, step)
+                                line = (tool, which, q, threads, step)
+                                if seen.get(key):       # it hit a limit before the restart
+                                    given_up.setdefault(line, seen[key].removeprefix("not run, ").removesuffix(" at a smaller size"))
                                 if key in seen or not takes(tool, family, q, step, threads):
                                     continue
-                                line = (tool, which, q, threads, step)
                                 job = dict(zip(("tool", "family", "d", "rounds", "q", "threads", "step"), key))
                                 if line in given_up:
                                     row = {"stopped": f"not run, {given_up[line]} at a smaller size"}
