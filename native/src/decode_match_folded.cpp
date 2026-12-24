@@ -48,6 +48,7 @@ struct MatchLevel {
     std::vector<int64_t> above;     // and to those from hi on
     int64_t least = kInf;           // twice the least weight
     int64_t most = 0;               // and twice the largest
+    bool bounded = true;            // whether every node has a path to the boundary
 
     MatchLevel(const MatchTables& t, int64_t k, int64_t from, int64_t to)
         : tables(&t), passes(k), lo(from), hi(to), below(away(t, 0, from)), above(away(t, to, t.n)) {
@@ -55,6 +56,7 @@ struct MatchLevel {
             least = std::min<int64_t>(least, arc.dist);
             most = std::max<int64_t>(most, arc.dist);
         }
+        for (const Node& node : t.nodes) bounded = bounded && node.m1 < kFar;
     }
 
     static std::vector<int64_t> away(const MatchTables& t, int64_t begin, int64_t end) {
@@ -207,18 +209,20 @@ class MatchSlider {
         const MatchLevel& level = levels_[at];
         Matcher& matcher = *matchers_[at];
         const int64_t shift = offset * F.detectors;
-        node_.clear();
-        cap_.clear();
-        for (const int32_t e : group_) {
-            const int64_t node = det_[e] - shift;
-            node_.push_back(static_cast<int32_t>(node));
+        const auto most = [&](int64_t node) {
+            return level.bounded || level.tables->nodes[node].m1 < kFar ? kFarthest : radius;
+        };
+        const int32_t k = static_cast<int32_t>(group_.size());
+        node_.resize(group_.size());
+        cap_.resize(group_.size());
+        for (int32_t i = 0; i < k; ++i) {
+            const int64_t node = det_[group_[i]] - shift;
+            node_[i] = static_cast<int32_t>(node);
             // A dual of half the way to the detectors that do not repeat is not used anyway.
             const int64_t half = std::min(offset == 0 ? kInf : level.below[node],
                                           offset == last_offset(level) ? kInf : level.above[node]) / 2;
-            const int64_t most = level.tables->nodes[node].m1 < kFar ? kFarthest : radius;
-            cap_.push_back(std::min(half + (half & 1), most));
+            cap_[i] = std::min(half + (half & 1), most(node));
         }
-        const int32_t k = static_cast<int32_t>(group_.size());
         const int64_t failed = matcher.solve_parts(k, node_.data(), cap_.data());
         if (failed != 0) return failed == kPastLists ? kListsEnd : kTooFar;
         name_.assign(static_cast<std::size_t>(k), -1);
@@ -232,7 +236,7 @@ class MatchSlider {
             part.events.push_back(i);
             const int64_t dual = matcher.dual(i);
             dual_[group_[i]] = dual;
-            part.past = part.past || dual >= (level.tables->nodes[node_[i]].m1 < kFar ? kFarthest : radius);
+            part.past = part.past || dual >= most(node_[i]);
             part.low = part.low && !part.past && clear_below(level, offset, node_[i], 2 * dual);
             part.high = part.high && !part.past && clear_above(level, offset, node_[i], 2 * dual);
         }
@@ -454,9 +458,11 @@ class MatchSlider {
             group_.swap(wait_);
             wait_.clear();
             // `gather` may have read events behind this window.
-            const auto behind = std::find_if(group_.begin(), group_.end(), [&](int32_t e) { return det_[e] >= hi; });
-            wait_.assign(behind, group_.end());
-            group_.erase(behind, group_.end());
+            if (!group_.empty() && det_[group_.back()] >= hi) {
+                const auto behind = std::find_if(group_.begin(), group_.end(), [&](int32_t e) { return det_[e] >= hi; });
+                wait_.assign(behind, group_.end());
+                group_.erase(behind, group_.end());
+            }
             while (read_ < count && det_[read_] < hi) group_.push_back(read_++);
             ++windows_;
             const Status solved = solve(0, offset, first_radius());

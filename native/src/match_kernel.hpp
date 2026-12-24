@@ -186,6 +186,9 @@ struct MatchTables {
     }
 };
 
+// Each file that includes this gets its own copy, so that the compiler can inline all of it.
+namespace {
+
 class Matcher {
   public:
     explicit Matcher(const MatchTables& tables)
@@ -435,7 +438,7 @@ class Matcher {
 
     // Reads the nodes at the next distance of event i's list and links the events among them,
     // or false at the end of the longest list.
-    bool read(int32_t i) {
+    [[gnu::always_inline]] bool read(int32_t i) {
         Vertex& v = vertices_[i];
         if (v.at == v.end && !lengthen(i)) return false;
         if (v.at == v.end) return true;
@@ -1039,6 +1042,7 @@ class Matcher {
             part_mask_[r] ^= phase;
             odd_[r] ^= 1;
             const Vertex& v = vertices_[i];
+            if (v.y != v.m1) continue;
             const Node& x = T.nodes[ev_[i]];
             if (v.y != x.m1) continue;      // a dual that stops at its cap has no path to the boundary
             const uint64_t wall = x.label ^ phase;
@@ -1053,5 +1057,7 @@ class Matcher {
         }
     }
 };
+
+}  // namespace
 
 }  // namespace sdim_native::matching
