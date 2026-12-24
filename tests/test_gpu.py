@@ -1,0 +1,273 @@
+"""
+The GPU code without a GPU: the driver of tests/gpu/driver.cpp runs the kernels on the CPU.
+
+Each test of rows runs twice, with the kernels compiled as C++ and with the PTX that sdim ships, which tests/gpu/ptx_to_c.py
+turns into C. What is left for a real GPU is its own compiler and its memory. benchmarks/gpu/perlmutter.sh looks at those.
+"""
+
+import json
+import multiprocessing
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sdim import _gpu
+from sdim import _poisson_plan as rules
+from sdim._gpu_events import EventArgs, EventTiles
+from sdim._poisson_build import build_plan
+from sdim._poisson_kernel import EventStream
+from sdim.dem import DetectorErrorModel, _stream_key
+
+from .gpu.ptx_to_c import translate
+from .test_event_sampler import _random_model
+from .testdata import make_event_vectors as vectors
+
+ROOT = Path(__file__).resolve().parents[1]
+CXX = shutil.which("g++") or shutil.which("clang++")
+CASES = json.loads(vectors.PATH.read_text(encoding="utf-8"))
+needs_compiler = pytest.mark.skipif(CXX is None or not sys.platform.startswith("linux"), reason="needs g++ or clang++ on Linux")
+
+
+@pytest.fixture(scope="session")
+def libraries(tmp_path_factory):
+    """The stand-in driver with the kernels from both sources."""
+    at = tmp_path_factory.mktemp("gpu")
+    text, size = translate((ROOT / "sdim/_gpu_ptx/events.ptx").read_text(encoding="ascii"))
+    (at / "ptx.c").write_text(text)
+    (at / "size.c").write_text(f"#include <stddef.h>\nconst size_t sdim_test_argument_bytes = {size};\n")
+    flags = [*os.environ.get("SDIM_TEST_GPU_FLAGS", "-O1").split(), "-fPIC", "-pthread"]
+    made = {}
+    for name, sources in {"source": ["size.c", ROOT / "native/src/gpu/events.cpp"], "ptx": ["ptx.c"]}.items():
+        objects = []
+        for source in (*sources, ROOT / "tests/gpu/driver.cpp"):
+            objects.append(at / f"{name}-{Path(source).stem}.o")
+            language = ["-x", "c", "-Wno-overflow"] if str(source).endswith(".c") else ["-x", "c++", "-std=c++20"]
+            subprocess.run([CXX, *flags, *language, "-c", at / source, "-o", objects[-1]], check=True)
+        made[name] = str(at / f"lib{name}.so")
+        subprocess.run([CXX, *flags, "-shared", *objects, "-o", made[name], "-ldl"], check=True)
+    return made
+
+
+@pytest.fixture(params=["source", "ptx"])
+def gpu(request, libraries, monkeypatch):
+    """GPU 0 of the stand-in driver, which must have everything back at the end."""
+    use(monkeypatch, libraries[request.param])
+    device = _gpu.device()
+    held = device.driver.library.sdim_test_held
+    before = held()
+    yield device
+    assert held() == before
+
+
+@pytest.fixture
+def driver(libraries, monkeypatch):
+    """The stand-in driver, not asked for anything yet."""
+    use(monkeypatch, libraries["source"])
+    return monkeypatch
+
+
+def use(monkeypatch, library):
+    for name in ("ORDER", "THREADS", "MEMORY", "COUNT", "FAIL"):
+        monkeypatch.delenv(f"SDIM_TEST_GPU_{name}", raising=False)
+    monkeypatch.setattr(_gpu, "_LIBRARIES", (library,))
+    monkeypatch.setattr(_gpu, "_found", None)
+    monkeypatch.setattr(_gpu, "_process", None)
+
+
+def on_gpu(dem, seed, device, stream=rules.DEM_STREAM):
+    return EventTiles(build_plan(dem), _stream_key(seed), stream, device)
+
+
+@needs_compiler
+@pytest.mark.parametrize("case", CASES, ids=lambda case: f"{case['model']}-{case['q']}")
+@pytest.mark.parametrize("order", ["0", "5"])
+def test_a_gpu_gives_the_stored_rows(gpu, case, order, monkeypatch):
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", order)
+    model, seed, first, shots = vectors.MODELS[case["model"]]
+    drawn = on_gpu(model(case["q"]), seed, gpu)
+    size = drawn.plan.shots
+    begin = first // size
+    rows = drawn.tiles(begin, -(-(first + shots) // size) - begin)
+    drawn.close()
+    if case["q"] == 2:
+        rows = np.unpackbits(rows, axis=1, count=drawn.plan.width, bitorder="little")
+    first -= begin * size
+    assert vectors.digest(rows[first:first + shots]) == case["sha256"]
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", [2, 3, 4, 5, 6, 127, 131, 251, 256, 257, 65521, 65537, 2147483629])
+def test_random_models_give_the_rows_of_the_cpu(gpu, q, monkeypatch):
+    """Every size of a value, composite q, tables, and items in any order on several threads."""
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "3")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    for seed in range(3):
+        dem = _random_model(q, 40, 60, seed, most=5, tables=True)
+        drawn = on_gpu(dem, seed, gpu, seed)
+        rows = drawn.tiles(5, 3)
+        drawn.close()
+        assert rows.any()
+        assert np.array_equal(rows, EventStream(dem, seed, seed).tiles(5, 3))
+
+
+@needs_compiler
+def test_the_pieces_of_a_call_do_not_show(gpu, monkeypatch):
+    dem = _random_model(3, 40, 60, 1, tables=True)
+    expected = EventStream(dem, 9).tiles(2, 11)
+    drawn = on_gpu(dem, 9, gpu)
+    assert np.array_equal(drawn.tiles(2, 11), expected)
+    # Fewer tiles, then more than there is room for, in pieces that end inside the call.
+    monkeypatch.setattr("sdim._gpu_events._PIECE_BYTES", 1)
+    assert np.array_equal(drawn.tiles(4, 1), expected[2 * drawn.plan.shots:3 * drawn.plan.shots])
+    drawn.close()
+    for tiles in (1, 2, 3, 4):
+        drawn = on_gpu(dem, 9, gpu)
+        drawn.piece_tiles = tiles
+        assert np.array_equal(drawn.tiles(2, 11), expected)
+        drawn.close()
+
+
+@needs_compiler
+def test_an_empty_model_and_no_tiles(gpu):
+    for dem in (DetectorErrorModel(3, 4, 1, []), DetectorErrorModel(2, 0, 0, [])):
+        drawn = on_gpu(dem, 1, gpu)
+        assert np.array_equal(drawn.tiles(0, 2), EventStream(dem, 1).tiles(0, 2))
+        drawn.close()
+    drawn = on_gpu(vectors.mixed_model(2), 1, gpu)
+    assert drawn.tiles(3, 0).shape == (0, 2)
+    for bad in ((-1, 1), (0, -1), (rules.MAX_PAIRS, 1)):
+        with pytest.raises(ValueError, match="Cannot draw"):
+            drawn.tiles(*bad)
+    drawn.close()
+
+
+@needs_compiler
+def test_a_short_memory_takes_smaller_pieces(gpu, monkeypatch):
+    dem = vectors.mixed_model(5)
+    drawn = on_gpu(dem, 2, gpu)
+    each = 1024 * drawn._stride
+    monkeypatch.setattr("sdim._gpu_events._PIECE_PART", 1)
+    monkeypatch.setenv("SDIM_TEST_GPU_MEMORY", str(40 * each))
+    assert np.array_equal(drawn.tiles(0, 30), EventStream(dem, 2).tiles(0, 30))
+    assert drawn._pieces[0] < 30
+    drawn.close()
+    monkeypatch.setenv("SDIM_TEST_GPU_MEMORY", str(1 << 30))
+    drawn = on_gpu(dem, 2, gpu)
+    monkeypatch.setenv("SDIM_TEST_GPU_MEMORY", str(each))
+    with pytest.raises(_gpu.GpuMemoryError, match="does not fit in the memory of <GPU 0"):
+        drawn.tiles(0, 3)
+    with pytest.raises(MemoryError):
+        drawn.tiles(0, 3)
+    # The stream works again when there is room.
+    monkeypatch.setenv("SDIM_TEST_GPU_MEMORY", str(1 << 30))
+    assert np.array_equal(drawn.tiles(0, 3), EventStream(dem, 2).tiles(0, 3))
+    drawn.close()
+
+
+@needs_compiler
+def test_an_interrupt_waits_for_the_gpu(gpu):
+    """What a signal handler raises between two pieces leaves no work on the streams, and the next call is right."""
+    dem = vectors.mixed_model(3)
+    drawn = on_gpu(dem, 4, gpu)
+    drawn.piece_tiles = 1
+
+    def stop(at, rows):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        drawn.each(0, 6, stop)
+    assert np.array_equal(drawn.tiles(0, 6), EventStream(dem, 4).tiles(0, 6))
+    drawn.close()
+
+
+@needs_compiler
+def test_errors_of_the_driver_have_their_name(driver):
+    dem = vectors.mixed_model(2)
+    drawn = on_gpu(dem, 4, None)
+    for name in ("cuLaunchKernel", "cuMemsetD8Async", "cuStreamSynchronize", "cuMemcpyDtoHAsync_v2"):
+        driver.setenv("SDIM_TEST_GPU_FAIL", name)
+        with pytest.raises(_gpu.GpuError, match=f"{name} failed: test error"):
+            drawn.tiles(0, 2)
+        driver.delenv("SDIM_TEST_GPU_FAIL")
+        assert np.array_equal(drawn.tiles(0, 2), EventStream(dem, 4).tiles(0, 2))
+    drawn.close()
+
+
+def test_without_a_driver(monkeypatch):
+    use(monkeypatch, "libsdim-has-no-such-driver.so")
+    assert not _gpu.available() and _gpu.devices() == []
+    assert "the CUDA driver was not found" in _gpu.why_not()
+    with pytest.raises(_gpu.GpuError, match="sdim cannot use a GPU: the CUDA driver was not found"):
+        _gpu.device()
+
+
+@needs_compiler
+def test_a_driver_without_a_gpu(driver):
+    driver.setenv("SDIM_TEST_GPU_COUNT", "0")
+    assert _gpu.why_not() == "the CUDA driver has no GPU" and _gpu.devices() == []
+    driver.setattr(_gpu, "_found", None)
+    driver.setenv("SDIM_TEST_GPU_FAIL", "cuInit")
+    assert "cuInit failed" in _gpu.why_not()
+    driver.setattr(_gpu, "_found", None)
+    driver.delenv("SDIM_TEST_GPU_FAIL")
+    driver.setenv("SDIM_TEST_GPU_COUNT", "2")
+    assert [gpu.number for gpu in _gpu.devices()] == [0, 1] and _gpu.available()
+    assert repr(_gpu.device(1)) == "<GPU 1: test, 1 GiB>"
+    with pytest.raises(_gpu.GpuError, match="there is no GPU 2, only 2 of them"):
+        _gpu.device(2)
+
+
+def _child(pipe):
+    try:
+        _gpu.device()
+        pipe.send("no error")
+    except _gpu.GpuError as error:
+        pipe.send(str(error))
+
+
+@needs_compiler
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+def test_a_forked_process(driver):
+    """CUDA does not survive a fork. A process that was forked before the first use is fine."""
+    context = multiprocessing.get_context("fork")
+
+    def ask():
+        ours, theirs = context.Pipe()
+        process = context.Process(target=_child, args=(theirs,))
+        process.start()
+        text = ours.recv() if ours.poll(60) else "no answer"
+        process.join()
+        return text, process.exitcode
+
+    assert ask() == ("no error", 0)
+    _gpu.device()
+    text, code = ask()
+    assert "forked after its first use" in text and code == 0
+    assert _gpu.available()
+
+
+def test_the_ptx_is_made_from_the_sources():
+    made = subprocess.run([sys.executable, ROOT / "native/src/gpu/build.py", "--check"], capture_output=True, text=True)
+    assert made.returncode == 0, made.stdout
+
+
+def test_the_arguments_have_the_same_fields_on_both_sides():
+    text = (ROOT / "native/src/gpu/events.cpp").read_text(encoding="utf-8")
+    body = text.split("struct EventArgs {")[1].split("};")[0]
+    names = []
+    for line in body.splitlines():
+        for part in line.split("//")[0].strip().rstrip(";").split(","):
+            if part.strip():
+                names.append(part.split()[-1].lstrip("*"))
+    assert names == [name for name, _ in EventArgs._fields_]
+
+
+def test_importing_sdim_does_not_load_the_gpu():
+    code = "import sys, sdim, sdim.dem; print('sdim._gpu' in sys.modules, 'sdim._gpu_events' in sys.modules)"
+    made = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT, check=True)
+    assert made.stdout.split() == ["False", "False"]
