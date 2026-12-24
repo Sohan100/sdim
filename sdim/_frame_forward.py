@@ -1346,6 +1346,28 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
     return source, compute, plan.widths[:1]
 
 
+# Raw records of circuits with more operations than this come from here, and not from sdim._measurement_records, which writes
+# the loops out. The rows of a seed are other ones there, so the rule reads the circuit alone, and no form of it.
+_LONG = 1 << 20
+
+
+def is_long(circuits: list) -> bool:
+    """Whether circuits have more than _LONG operations, with their loops counted and left as they are."""
+    native, total = _backend._native(), 0
+    for circuit in circuits:
+        store = operations_of(circuit)
+        if type(store) is not _OperationStore or store.closed:
+            total += len(circuit.operations)
+        elif (unread := store.unread) is not None:
+            total += unread[1][0].totals()[0]
+        else:
+            length = -2 if native is None or store.odd or store.pending else native.store_length(store)
+            if length == -1:
+                return True
+            total += len(store) if length < 0 else length
+    return total > _LONG
+
+
 def _runs_objects() -> bool:
     """Whether the reference shot may run on the object of a circuit."""
     if _backend._native() is None:

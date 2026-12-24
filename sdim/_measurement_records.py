@@ -498,7 +498,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         kept = None
     if initial is not None:
         # The same choice as first_plan's, so that a copy of a program, which has its start as a tableau, gives its rows.
-        if dense_for(program, circuits, n, q):
+        if frame.is_long(circuits) or dense_for(program, circuits, n, q):
             return None
         plan = plan_of(circuits, n, q, initial, reset_columns=reset_columns)
         return form_plan(circuits, n, q, initial=initial, reset_columns=reset_columns) if plan is None else plan
@@ -507,12 +507,16 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         # So can that of any dict of params that somebody has asked for. The store adds those to its params.
         # The sizes are read before the plan is made, since making it can ask for params too.
         if store.pending or store.folded or store.unread is not None:
+            if frame.is_long(circuits):
+                return None
             store._packed()
         key = frame._store_key(store, n, q, None)
         # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
         if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
                 and kept[1].same_noise()):
             return kept[1]
+        if frame.is_long(circuits):
+            return None
         if not store.odd and dict not in map(type, store.params):
             plan = first_plan(circuits, n, q, program, reset_columns)
             if plan is not None and plan.tables is not None and not store.closed:
@@ -520,6 +524,8 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
                 return plan
     if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
+    if frame.is_long(circuits):
+        return None
     copy_of = frame._snapshot(circuits)
     plan = first_plan(circuits, n, q, program, reset_columns)
     program.__dict__["_record_plan"] = None if plan is None else (("copy", n, q), plan, copy_of)

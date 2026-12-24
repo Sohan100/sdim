@@ -2494,7 +2494,7 @@ class _OperationStore:
 
 
 # What a store of a text does not have before it is read.
-_READ_SLOTS = frozenset(_OperationStore.__slots__) - {"version", "layout", "readers", "taken", "lock", "closed", "made", "kept_core", "unread"}
+_READ_SLOTS = frozenset(_OperationStore.__slots__) - {"version", "layout", "readers", "taken", "lock", "closed", "made", "kept_core", "unread", "shot_forms"}
 
 
 def _block_instructions(blocks) -> list:

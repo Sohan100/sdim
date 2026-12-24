@@ -1,5 +1,6 @@
 """The records of the forward frame sampler with the reference shot from the object of the circuit are those with a tableau."""
 import pathlib
+import pickle
 import random
 import sys
 
@@ -8,6 +9,7 @@ import pytest
 
 from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, _streams, read_circuit, write_circuit
 from sdim._core_reference import PendingShot
+from sdim.stim_io import from_stim
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 
@@ -19,7 +21,7 @@ pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs t
 @pytest.fixture(autouse=True)
 def events(monkeypatch):
     monkeypatch.setattr(_streams, "EVENTS", True)
-    monkeypatch.delenv("SDIM_RECORD_FILLS", raising=False)
+    monkeypatch.setattr(_frame_forward, "_LONG", -1)        # else short circuits go to sdim._measurement_records
     # The forward frame sampler only knows the factor of MUL as a=.
     factor = _frame_forward._Kinds.factor
     monkeypatch.setattr(_frame_forward._Kinds, "factor", lambda self, params: factor(self, {"a": params.get("scalar"), **params}))
@@ -201,3 +203,39 @@ def test_long_loops_do_not_fill_the_arrays():
     rows = Program(circuit).sample_measurements(4, bit_packed=True)
     store = circuit.__dict__["operations"]
     assert rows.shape == (4, 50001) and store.folded and len(store.rows) < 32 * 20
+
+
+@pytest.mark.parametrize("q", [2, 3, 257])
+def test_a_long_circuit_gives_the_same_rows_in_every_form(q, monkeypatch, tmp_path):
+    """Above _LONG operations the rows come from the forward run, and up to there from sdim._measurement_records."""
+    text = "R 0 1 2\nREPEAT 40 {\nH 0\nCX 0 1 1 2\nDEPOLARIZE2(0.1) 0 1\nMR 1 2\n}\nM 0\nDETECTOR rec[-1]\n"
+    looped = from_stim(text, q)
+    listed = pickle.loads(pickle.dumps(looped))
+    name = str(tmp_path / "c.chp")
+    write_circuit(looped, name)
+    size = len(listed.operations)
+    copied = pickle.loads(pickle.dumps(Program(from_stim(text, q))))        # with its start as a tableau
+    forms = lambda: [Program(from_stim(text, q)), Program(listed), Program(read_circuit(name)), Program(from_stim(text, q).copy()), copied]
+    rows = {}
+    for limit in size, size - 1:
+        monkeypatch.setattr(_frame_forward, "_LONG", limit)
+        assert [_frame_forward.is_long(p.circuits) for p in forms()] == [limit < size] * 5
+        for shots in 1, 5, 700:
+            for resets in True, False:
+                made = []
+                for program in forms():
+                    random.seed(3)
+                    np.random.seed(3)
+                    made.append([program.sample_measurements(shots, _reset_columns=resets) for _ in range(2)])
+                    assert (type(program.__dict__.get("_record_plan")) is tuple) <= (limit == size)
+                assert all((a == b).all() for other in made[1:] for a, b in zip(made[0], other))
+                rows[limit, shots, resets] = made[0]
+        assert all((a[:, columns(looped)] == b).all() for shots in (1, 5, 700)
+                   for a, b in zip(rows[limit, shots, True], rows[limit, shots, False]))
+    assert (rows[size, 700, True][0] != rows[size - 1, 700, True][0]).any()
+
+
+def columns(circuit):
+    """The columns of the M and M_X outcomes among all."""
+    names = [op.gate_name for op in circuit.copy().operations if op.gate_name in ("M", "M_X", "RESET")]
+    return [i for i, name in enumerate(names) if name != "RESET"]

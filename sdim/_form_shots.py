@@ -281,6 +281,8 @@ def first_row(program, circuit, n: int, q: int) -> np.ndarray | None:
     native, store = _backend._native(), operations_of(circuit)
     if native is None or not _backend.is_store(store) or store.closed or not tableau_runner.columns_run(n, q):
         return None
+    if frame.is_long([circuit]):
+        return None
     state = program.__dict__
     with store:
         store._packed()
