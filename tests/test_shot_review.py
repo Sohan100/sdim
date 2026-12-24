@@ -226,3 +226,10 @@ def test_keep_tags_splits_a_pauli_channel_as_without_it(tmp_path):
     theirs = stim.Circuit(SPLIT).detector_error_model(approximate_disjoint_errors=True)
     assert _errors(stim.DetectorErrorModel(tagged)) == pytest.approx(_errors(theirs), rel=1e-9)
 
+
+
+@pytest.mark.parametrize("line", ["ERROR(0.1) D0=1", "ERROR( 0.1 ) D0=1", "ERROR(0.1)D0=1"])
+def test_the_spacings_that_2_0_2_reads(line):
+    """2.0.2 reads sdim's own text only, and these spellings of its ERROR line."""
+    model = read_model(f"DIMENSION 2\nDETECTORS 1\nOBSERVABLES 0\n{line}\n").model
+    assert [(m.probability, m.generators) for m in model.mechanisms] == [(0.1, [{0: 1}])]
