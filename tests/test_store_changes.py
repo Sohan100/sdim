@@ -493,6 +493,42 @@ def test_a_join_that_fails_half_way(mode, handler, monkeypatch):
     assert len(loops) == 2 and loops <= seen
 
 
+def test_the_same_nodes_joined_while_a_join_is_taken_back(mode, monkeypatch):
+    """What a signal handler joins stays whole when the join that it has interrupted takes the same entries back."""
+    take, piece, hit = _OperationStore._take_behind, _held(), 0
+    failing = None
+
+    def take_behind(store, tail, *args, **given):
+        if store is failing:
+            tail.joined = [*tail.joined, 5]
+        return take(store, tail, *args, **given)
+    monkeypatch.setattr(_OperationStore, "_take_behind", take_behind)
+    line, number = "", 0
+    while line is not None:
+        number, circuit = number + 1, _plain()
+        base, store, nodes, acted = _calls(circuit), store_of(circuit), store_of(piece).share(), False
+        failing = store
+
+        def act():
+            nonlocal failing, acted
+            frame = sys._getframe(1).f_locals["frame"]
+            if frame.f_code is take.__code__ and frame.f_lineno > _WAY_BACK[-1]:
+                failing, acted = None, True
+                assert store.join(nodes)
+                failing = store
+
+        def work():
+            with pytest.raises(TypeError):
+                store.join(nodes)
+        line, _ = _at_line(number, act, work)
+        failing, hit = None, hit + acted
+        inside = {id(node) for node in store.nodes if type(node) is module._Shared}
+        assert inside <= set(store.leaves) and (acted or inside == set(store.leaves)), line      # one more does no harm
+        now = base + (_calls(piece) if acted else ())
+        assert _calls(circuit) == now and _in_arrays(circuit, now), line
+    assert hit > 3
+
+
 @pytest.mark.parametrize("handler", ["join", "gate raise", "join raise"])
 @pytest.mark.parametrize("operation", [name for name in OPERATIONS if name not in OF_A_STORE])
 def test_small_circuits_at_every_line(operation, handler):
