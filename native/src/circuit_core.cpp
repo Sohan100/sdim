@@ -383,11 +383,15 @@ public:
 
 private:
     bool loop(I64 row, I64 body) {
-        if (folded_) return fold(row, body);
-        const std::size_t first = out_.runs.size(), inner = out_.rounds.size();
         const bool repeats = std::exchange(repeats_, repeats_ || c_.rounds(row) > 1);
-        if (!list(row + 1, row + 1 + body)) return false;
+        const bool listed = folded_ ? fold(row, body) : unroll(row, body);
         repeats_ = repeats;
+        return listed;
+    }
+
+    bool unroll(I64 row, I64 body) {
+        const std::size_t first = out_.runs.size(), inner = out_.rounds.size();
+        if (!list(row + 1, row + 1 + body)) return false;
         const std::size_t size = out_.runs.size() - first, loops = out_.rounds.size() - inner;
         const I64 rounds = c_.rounds(row);
         if (size == 0) return true;
