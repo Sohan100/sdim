@@ -607,6 +607,59 @@ def test_the_search_of_a_ladder_costs_little(q, n, monkeypatch):
     assert ours[1:].sum() < 2 * other[1:].sum() + time_budget(0.01)
 
 
+
+@pytest.mark.skipif(not NATIVE, reason="sdim._native is not in use")
+@pytest.mark.parametrize("q", (3, 5, 127, 257, 65537, 2147483629))
+@pytest.mark.parametrize("leave_out", (False, True))
+def test_long_rows_go_through_blocks(q, leave_out):
+    """Relations that read near and far records, some of them without a column. The sums here are made one after the other."""
+    rng = np.random.default_rng(q)
+    dtype = np.dtype(np.uint8 if q <= 128 else np.uint16 if q <= 1 << 15 else np.uint32)
+    size = 1024 // dtype.itemsize       # the columns of a block
+    for count in (5 * size, 5 * size + 1, 6 * size - 1):
+        fixed = rng.random(count) < 0.7
+        fixed[:3] = False
+        ends, rows, coefs = [0], [], []
+        for r in np.flatnonzero(fixed):
+            reads = np.unique(np.concatenate((rng.integers(max(0, r - 40), r, 2), rng.integers(0, r, int(rng.integers(0, 3))))))
+            rows += [*reads.tolist(), int(r)]
+            coefs += [*rng.choice([1, q - 1, int(rng.integers(1, q))], len(reads)).tolist(), 1]
+            ends.append(len(rows))
+        ends, rows, coefs = (np.array(part, dtype=np.int64) for part in (ends, rows, coefs))
+        constants = rng.integers(0, q, len(ends) - 1)
+        slots, columns = None, count
+        if leave_out:
+            read, hidden = np.zeros(count, dtype=bool), rng.random(count) < 0.3
+            lead = np.zeros(len(rows), dtype=bool)
+            lead[ends[1:] - 1] = True
+            read[rows[~lead]] = True
+            hidden &= read | ~fixed         # a fixed record that nothing reads would go with its relation
+            slots, columns = np.empty(count, dtype=np.int64), int((~hidden).sum())
+            slots[~hidden] = np.arange(columns)
+            kept = hidden & read
+            slots[hidden] = -1
+            slots[kept] = columns + np.arange(kept.sum())
+        made = _backend._native().RecordRows(q, count, 8, ends, rows, coefs, constants, slots, columns)
+        detectors = rng.integers(0, q, (300, len(constants))).astype(dtype)
+        few = np.empty((300, columns), dtype=np.int64)
+        for first in range(0, 300, 64):     # the first shots of each group, without blocks
+            made.sample(5, 7, first, 8, detectors[first:first + 8], few[first:first + 8], False, "scalar", False)
+        shown = np.arange(count) if slots is None else np.flatnonzero((slots >= 0) & (slots < columns))
+        for isa in {"scalar", _backend.native_isa()}:
+            for item in {dtype, np.dtype(np.uint32), np.dtype(np.int64)}:
+                for stream in (False, True):
+                    many = np.empty((300, columns), dtype=item)
+                    made.sample(5, 7, 0, 300, detectors, many, False, isa, stream)
+                    for first in range(0, 300, 64):
+                        assert np.array_equal(many[first:first + 8], few[first:first + 8])
+        if slots is None:
+            values = many.astype(object)
+            for i in range(0, len(constants), 97):
+                terms = slice(ends[i], ends[i + 1])
+                assert ((values[:, shown[rows[terms]]] * coefs[terms]).sum(axis=1) % q
+                        == (constants[i] + detectors[:, i].astype(object)) % q).all()
+
+
 def forms_only(native, n, q, gates, factors, most):
     return _form_shots.relations_of_gates(n, q, gates, factors, most)
 

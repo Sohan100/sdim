@@ -40,6 +40,10 @@ The fills use the generators of [frame-events.md](frame-events.md) with the doma
 - At q = 2 a fill is one word for 64 shots, so a random outcome costs one random bit for each shot.
 - At q > 2 a call of up to 8 shots computes 1 or 8 columns of the 64 of a group. The values in them do not depend on the others.
 
+The forward run that gives the detectors of the relations takes 0 for all its own fills. A relation is a constant without noise, so these fills cancel in it. Their generators have no other use, so the events stay the same.
+
+At q > 2 and above 4,096 records the kernel goes through the records in blocks of 1024 bytes a shot, with the detectors before and the output after each block. A record that a later block reads gets a place that is free again after its last reader. Calls of up to 8 shots do without the blocks.
+
 The key is that of the events, made from one 64-bit draw of NumPy's global generator. A row depends on the circuit, q, the seed and the number of the shot, and on nothing else.
 
 ## Two other ways

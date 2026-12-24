@@ -15,6 +15,7 @@
 #include "numpy_out.hpp"
 #include "poisson_rows.hpp"
 #include "scratch_lease.hpp"
+#include "transpose_values.hpp"
 #include "sum_texts.hpp"
 
 #include <nanobind/ndarray.h>
@@ -236,6 +237,20 @@ struct Trits {      // the first word has the shots with 1, the second those wit
         const Unit* w = a + 2 * (shot >> 6);
         return (w[0] >> (shot & 63) & 1) + 2 * (w[1] >> (shot & 63) & 1);
     }
+    // The values of `words` words of shots.
+    static SDIM_FF_INLINE void values(const Unit* a, int words, Value* out) {
+        for (int w = 0; w < words; ++w) {
+            const uint64_t one = a[2 * w], two = a[2 * w + 1];
+            for (int k = 0; k < 64; k += 8) {
+                if constexpr (std::endian::native == std::endian::little) {
+                    const uint64_t bytes = bytes_of_bits(one >> k) + 2 * bytes_of_bits(two >> k);
+                    std::memcpy(out + 64 * w + k, &bytes, 8);
+                } else {
+                    for (int i = k; i < k + 8; ++i) out[64 * w + i] = static_cast<Value>((one >> i & 1) + 2 * (two >> i & 1));
+                }
+            }
+        }
+    }
 };
 
 template <class T>
@@ -289,6 +304,9 @@ struct Residues {
         }
     }
     static uint64_t value(const Unit* a, int64_t shot) { return a[shot]; }
+    static SDIM_FF_INLINE void values(const Unit* a, int words, Value* out) {
+        std::memcpy(out, a, 64 * static_cast<size_t>(words) * sizeof(Unit));
+    }
 };
 
 // --------------------------------------------------------------------------
@@ -405,6 +423,7 @@ struct Circuit {
     std::vector<Term> terms;                    // of the detectors, then of the observables
     std::vector<int64_t> ends;
     int64_t detectors = 0;
+    bool only_relations = false;                // each column is a constant without noise
     std::vector<Group> spare_groups;            // empty ones with room, see Room
 
     void add_group() {
@@ -419,6 +438,7 @@ struct Circuit {
     // Empties it, but keeps the memory of its arrays.
     void clear() {
         n = records = detectors = 0;
+        only_relations = false;
         q = 2;
         gates.clear();
         gate_runs.clear();
@@ -1863,8 +1883,14 @@ private:
         }
     }
 
-    // The values of fill i, U units. The fills are asked for in order, a block of them at a time.
+    // The values of fill i, U units. The fills are asked for in order, a block of them at a time. They are 0 if no column depends
+    // on them. A block of fills has a generator of its own, so the rows are the same.
     SDIM_FF_INLINE const Unit* fill(int64_t i, int U) {
+        if (p_.circuit.only_relations) {
+            if (filled_ < 0) std::memset(fills_.data(), 0, static_cast<size_t>(U) * sizeof(Unit));
+            filled_ = 0;
+            return fills_.data();
+        }
         const int64_t block = i / kFillBlock;
         if (block != filled_) {
             filled_ = block;
@@ -2269,15 +2295,44 @@ SDIM_FF_INLINE void write_rows(const Run<R>& run, int64_t from, int64_t to, cons
                               out.item, out.data[part], out.how, isa);
             }
         } else {
-            // A few columns at a time, since the rows of one column are far from each other.
-            constexpr int64_t kTogether = 16;
+            using Value = typename R::Value;
+            constexpr int64_t kShots = 64 * W, kTogether = 64 / sizeof(Value);
+            const int64_t count = to - from, item = out.item;
             for (int64_t c0 = 0; c0 < width; c0 += kTogether) {
-                Unit columns[kTogether][W * R::kUnits];
                 const int64_t now = std::min(width - c0, kTogether);
-                for (int64_t k = 0; k < now; ++k) run.template column<W>(base + c0 + k, columns[k]);
-                for (int64_t s = from; s < to; ++s) {
-                    uint8_t* const row = out.data[part] + (s - from) * width * out.item;
-                    for (int64_t k = 0; k < now; ++k) put(row, out.item, c0 + k, R::value(columns[k], s));
+                uint8_t* const first = out.data[part] + c0 * item;
+                if (count < 8) {
+                    Unit columns[kTogether][W * R::kUnits];
+                    for (int64_t k = 0; k < now; ++k) run.template column<W>(base + c0 + k, columns[k]);
+                    for (int64_t s = 0; s < count; ++s) {
+                        for (int64_t k = 0; k < now; ++k) put(first + s * width * item, out.item, k, R::value(columns[k], from + s));
+                    }
+                    continue;
+                }
+                alignas(64) Value columns[kTogether * kShots];
+                for (int64_t k = 0; k < now; ++k) {
+                    Unit column[W * R::kUnits];
+                    run.template column<W>(base + c0 + k, column);
+                    R::values(column, W, columns + k * kShots);
+                }
+                if (item == static_cast<int64_t>(sizeof(Value))) {
+                    turn_rows(columns + from, kShots, now, count, reinterpret_cast<Value*>(first), width);
+                    continue;
+                }
+                alignas(64) Value rows_of[kShots * kTogether];
+                turn_rows(columns + from, kShots, now, count, rows_of, kTogether);
+                const auto wider = [&](auto* to_rows) {
+                    for (int64_t s = 0; s < count; ++s) {
+                        for (int64_t k = 0; k < now; ++k) {
+                            to_rows[s * width + k] = static_cast<std::remove_pointer_t<decltype(to_rows)>>(rows_of[s * kTogether + k]);
+                        }
+                    }
+                };
+                switch (item) {
+                    case 1: wider(first); break;
+                    case 2: wider(reinterpret_cast<uint16_t*>(first)); break;
+                    case 4: wider(reinterpret_cast<uint32_t*>(first)); break;
+                    default: wider(reinterpret_cast<uint64_t*>(first)); break;
                 }
             }
         }
@@ -2781,7 +2836,8 @@ public:
     }
 
     // Puts sums of records in the place of the detectors and the observables: column i has the records
-    // rows[ends[i] .. ends[i + 1]) with their factors.
+    // rows[ends[i] .. ends[i + 1]) with their factors. Without noise each sum is a constant for a start in |0>, as record_relations
+    // finds them, so the fills cancel.
     void take_relations(I64 ends, I64 rows, I64 factors) {
         Circuit& c = plan_.circuit;
         const size_t n = ends.shape(0), terms = rows.shape(0);
@@ -2798,6 +2854,7 @@ public:
         }
         c.ends.assign(ends.data(), ends.data() + n);
         c.detectors = static_cast<int64_t>(n) - 1;
+        c.only_relations = true;
     }
 
     // The number of sites of each kind.
