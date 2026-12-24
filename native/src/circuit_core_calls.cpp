@@ -1,6 +1,7 @@
 // What Python calls of the circuit object (circuit_core.hpp): the class _CircuitCore, whose methods are one call each. Private.
 #include "compile.hpp"
 #include "core_engines.hpp"
+#include "core_errors.hpp"
 #include "frame_small.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
@@ -433,6 +434,11 @@ void bind_circuit_core(nb::module_& m) {
                 if (kind.channel == 't' && (kind.gate == kCoreN1 || kind.gate == kCoreN2)) out.append(nb::make_tuple(kind.slot, kind.gate == kCoreN2 ? 2 : 1));
             }
             return out;
+        })
+        .def("error_model", [](const Handle& h, nb::list objects, nb::handle class_names, nb::handle resolve, bool merge) -> nb::object {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            if (held->in_loop()) return nb::none();
+            return core_error_model(held, objects, class_names, resolve, merge);
         });
 }
 

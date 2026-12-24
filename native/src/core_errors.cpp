@@ -1,0 +1,514 @@
+// The error model of a circuit object (circuit_core.hpp), from one walk backwards over its rows. It gives the arrays of the
+// model that sdim.dem makes (native/core-error-model.md). It never raises for a circuit: whatever it doesn't cover, errors
+// included, gives None, and sdim.dem runs as before and words the error. Private.
+#include "core_errors.hpp"
+
+#include "dem_parts.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <numeric>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace nb = nanobind;
+
+namespace sdim_native {
+namespace {
+
+using std::int32_t;
+using std::int64_t;
+using std::uint32_t;
+using std::uint64_t;
+
+// Operations that run, with the rounds of all loops, and detectors. More take the other way.
+constexpr int64_t kMostOperations = int64_t{1} << 27, kMostDetectors = int64_t{1} << 25;
+
+// A multiple of a set of targets. Set 0 is empty.
+struct Reached {
+    uint32_t set = 0, scale = 1;
+};
+
+// Sets of targets with coefficients mod q, each sorted by target. A set never changes once it is made, so qudits and noise
+// gates share them, each with a factor. The sums are those of sdim.dem._backward_kernel.
+class Sets {
+public:
+    explicit Sets(uint64_t d) : d_(d), ends_{0, 0} {}
+
+    // The roots: what `collect` keeps. The walk fills them.
+    std::vector<Reached> maps;      // X and Z of each qudit
+    std::vector<Reached> probes;    // of each noise gate, in the order of the walk
+
+    bool empty(const Reached& r) const { return ends_[r.set] == ends_[r.set + 1]; }
+    size_t size(const Reached& r) const { return ends_[r.set + 1] - ends_[r.set]; }
+
+    void negate(Reached& r) const {
+        if (d_ != 2) r.scale = static_cast<uint32_t>(d_ - r.scale);     // a scale is never 0
+    }
+    void scale(Reached& r, uint64_t by) const { r.scale = static_cast<uint32_t>(r.scale * by % d_); }
+
+    // A new set of these entries, in the order of their targets, none twice and no coefficient 0.
+    Reached make(const std::vector<std::pair<uint32_t, uint32_t>>& entries) {
+        if (entries.empty()) return {};
+        Reached none;
+        room(none, entries.size());
+        size_t k = ends_.back();
+        for (const auto& [target, coefficient] : entries) {
+            targets_[k] = target;
+            coefs_[k++] = coefficient;
+        }
+        ends_.push_back(k);
+        return {static_cast<uint32_t>(ends_.size() - 2), 1};
+    }
+
+    // a += b, or a -= b. `a` is one of the maps.
+    void add(Reached& a, Reached b, bool minus) {
+        if (empty(b)) return;
+        if (minus) negate(b);
+        if (!a.set) {
+            a = b;
+            return;
+        }
+        if (a.set == b.set) {
+            const uint64_t both = d_ == 2 ? 0 : (uint64_t{a.scale} + b.scale) % d_;
+            if (both == 0) {
+                a = {};
+                return;
+            }
+            a.scale = static_cast<uint32_t>(both);      // q is prime
+            return;
+        }
+        room(b, size(a) + size(b));
+        const size_t old = ends_.back(), i1 = ends_[a.set + 1], j1 = ends_[b.set + 1];
+        size_t i = ends_[a.set], j = ends_[b.set], k = old;
+        uint32_t *t = targets_.data(), *c = coefs_.data();
+        while (i < i1 || j < j1) {
+            const uint64_t u = i < i1 ? t[i] : ~uint64_t{0}, v = j < j1 ? t[j] : ~uint64_t{0};
+            uint64_t value = 0;
+            if (u <= v) value += uint64_t{a.scale} * c[i++] % d_;
+            if (v <= u) value += uint64_t{b.scale} * c[j++] % d_;
+            value -= value >= d_ ? d_ : 0;
+            t[k] = static_cast<uint32_t>(std::min(u, v));
+            c[k] = static_cast<uint32_t>(value);
+            k += value != 0;
+        }
+        if (k == old) {
+            a = {};
+            return;
+        }
+        ends_.push_back(k);
+        a = {static_cast<uint32_t>(ends_.size() - 2), 1};
+    }
+
+    // (probe_start, ptr, tgt, val) of the noise gates, in the order of the circuit: gate i has the responses of codes[i].
+    void write(std::vector<int64_t>& ptr, std::vector<int64_t>& tgt, std::vector<int64_t>& val) const {
+        const size_t n = probes.size();
+        ptr.resize(n + 1);
+        ptr[0] = 0;
+        for (size_t i = 0; i < n; ++i) ptr[i + 1] = ptr[i] + static_cast<int64_t>(size(probes[n - 1 - i]));
+        tgt.resize(static_cast<size_t>(ptr[n]));
+        val.resize(tgt.size());
+        int64_t *t = tgt.data(), *y = val.data();
+        for (size_t p = n; p-- > 0;) {
+            const Reached& r = probes[p];
+            for (size_t i = ends_[r.set]; i < ends_[r.set + 1]; ++i) {
+                *t++ = targets_[i];
+                *y++ = static_cast<int64_t>(uint64_t{r.scale} * coefs_[i] % d_);
+            }
+        }
+    }
+
+private:
+    // Room for `need` entries more. Leaves out the sets that neither the roots nor `b` hold.
+    void room(Reached& b, size_t need) {
+        if (ends_.back() + need <= targets_.size()) return;
+        std::vector<uint32_t> moved(ends_.size() - 1, 0);
+        const auto hold = [&](const Reached& r) { moved[r.set] = 1; };
+        moved[0] = 1;
+        for (const Reached& r : maps) hold(r);
+        for (const Reached& r : probes) hold(r);
+        hold(b);
+        size_t live = 0;
+        for (size_t i = 0; i < moved.size(); ++i) live += moved[i] ? ends_[i + 1] - ends_[i] : 0;
+        std::vector<uint32_t> targets(std::max({size_t{1024}, 2 * (live + need), targets_.size()})), coefs(targets.size());
+        std::vector<size_t> ends{0};
+        for (size_t i = 0; i < moved.size(); ++i) {
+            if (!moved[i]) continue;
+            const size_t from = ends_[i], to = ends.back(), n = ends_[i + 1] - from;
+            std::copy_n(targets_.data() + from, n, targets.data() + to);
+            std::copy_n(coefs_.data() + from, n, coefs.data() + to);
+            moved[i] = static_cast<uint32_t>(ends.size() - 1);
+            ends.push_back(to + n);
+        }
+        targets_.swap(targets);
+        coefs_.swap(coefs);
+        ends_.swap(ends);
+        for (Reached& r : maps) r.set = moved[r.set];
+        for (Reached& r : probes) r.set = moved[r.set];
+        b.set = moved[b.set];
+    }
+
+    uint64_t d_;
+    std::vector<size_t> ends_;                      // set i has the entries ends[i] .. ends[i + 1] - 1
+    std::vector<uint32_t> targets_, coefs_;
+};
+
+// The operations of the rows [first, end) that sdim counts in its IR, which leaves the identity out, with the rounds of all
+// loops. False above kMostOperations.
+bool count_operations(const CircuitCore& core, int64_t first, int64_t end, int64_t& out) {
+    out = 0;
+    for (int64_t row = first; row < end; ++row) {
+        const CoreKind& kind = core.kind(row);
+        if (kind.shape == CoreShape::loop) {
+            const int64_t body = core.body(row), rounds = core.rounds(row);
+            int64_t each = 0;
+            if (!count_operations(core, row + 1, row + 1 + body, each)) return false;
+            if (each && rounds > (kMostOperations - out) / each) return false;
+            out += rounds * each;
+            row += body;
+            continue;
+        }
+        if (kind.gate == 0) continue;
+        int64_t n = 1;
+        if (kind.shape == CoreShape::one || kind.shape == CoreShape::two) {
+            n = (core.end(row) - core.start(row)) / core_step(kind.shape);
+            if (kind.gate == kMeasureReset) n *= 2;
+        }
+        out += n;
+        if (out > kMostOperations) return false;
+    }
+    return true;
+}
+
+class Walk {
+public:
+    explicit Walk(const CircuitCore& core) : core_(core), d_(static_cast<uint64_t>(core.dimension())), sets_(d_) {}
+
+    // A detector or observable whose text has no words in the object, such as one whose records cancel: the records that the
+    // text needs before it, and the sum. By params slot.
+    struct Text {
+        int64_t needed = 0;
+        std::vector<std::pair<int32_t, uint32_t>> terms;    // lookback and coefficient
+    };
+    std::unordered_map<int32_t, Text> texts;
+    NoiseRowInts gates;                 // of the noise gates, in the order of the walk
+    std::vector<int64_t> ir;
+    std::vector<int32_t> det_slots, obs_slots;      // the params slot of each detector and observable, -1 without one; reversed
+
+    bool run(std::vector<int64_t>& ptr, std::vector<int64_t>& tgt, std::vector<int64_t>& val) {
+        const CoreTotals& totals = core_.totals();
+        if (totals.detectors + totals.observables > kMostDetectors || totals.measured > kMostOperations) return false;
+        if (!count_operations(core_, 0, core_.rows(), ir_)) return false;
+        sets_.maps.assign(2 * static_cast<size_t>(core_.qudits()), Reached{});
+        head_.assign(static_cast<size_t>(totals.measured), -1);
+        measured_ = totals.measured;
+        detectors_ = totals.detectors;
+        observables_ = totals.observables;
+        if (!walk(0, core_.rows())) return false;
+        // The Z of every qudit is random at the start.
+        for (size_t m = 1; m < sets_.maps.size(); m += 2)
+            if (!sets_.empty(sets_.maps[m])) return false;
+        sets_.write(ptr, tgt, val);
+        std::reverse(gates.codes.begin(), gates.codes.end());
+        std::reverse(gates.q0.begin(), gates.q0.end());
+        std::reverse(gates.q1.begin(), gates.q1.end());
+        std::reverse(gates.prob.begin(), gates.prob.end());
+        std::reverse(gates.pi.begin(), gates.pi.end());
+        std::reverse(ir.begin(), ir.end());
+        gates.gate.resize(gates.codes.size());
+        std::iota(gates.gate.begin(), gates.gate.end(), int64_t{0});
+        std::reverse(det_slots.begin(), det_slots.end());
+        std::reverse(obs_slots.begin(), obs_slots.end());
+        return true;
+    }
+
+private:
+    bool walk(int64_t first, int64_t end) {
+        // The rows of this level: a loop stands for itself and its body.
+        std::vector<int64_t> rows;
+        rows.reserve(static_cast<size_t>(end - first));
+        for (int64_t row = first; row < end; ++row) {
+            rows.push_back(row);
+            if (core_.kind(row).shape == CoreShape::loop) row += core_.body(row);
+        }
+        for (auto it = rows.rbegin(); it != rows.rend(); ++it) {
+            const int64_t row = *it;
+            if (core_.kind(row).shape != CoreShape::loop) {
+                if (!step(row)) return false;
+                continue;
+            }
+            const int64_t body = core_.body(row);
+            int64_t each = 0;
+            if (!count_operations(core_, row + 1, row + 1 + body, each)) return false;
+            if (!each) continue;        // only the identity, which does nothing
+            for (int64_t k = core_.rounds(row); k-- > 0;)
+                if (!walk(row + 1, row + 1 + body)) return false;
+        }
+        return true;
+    }
+
+    // What is random without noise has to reach no detector.
+    bool fixed(const Reached& r) const { return sets_.empty(r); }
+
+    bool measure(int64_t qudit, bool x_basis) {
+        Reached* a = sets_.maps.data() + 2 * qudit;
+        Reached &random = a[x_basis ? 0 : 1];
+        if (!fixed(random)) return false;
+        random = {};
+        const int64_t record = --measured_;
+        if (record < 0) return false;
+        int32_t at = head_[static_cast<size_t>(record)];
+        if (at < 0) return true;
+        entries_.clear();
+        for (; at >= 0; at = pool_[static_cast<size_t>(at)].next)
+            entries_.emplace_back(pool_[static_cast<size_t>(at)].target, pool_[static_cast<size_t>(at)].coefficient);
+        std::sort(entries_.begin(), entries_.end());
+        size_t kept = 0;
+        for (size_t i = 0; i < entries_.size();) {
+            const uint32_t target = entries_[i].first;
+            uint64_t sum = 0;
+            for (; i < entries_.size() && entries_[i].first == target; ++i) sum = (sum + entries_[i].second) % d_;
+            if (sum) entries_[kept++] = {target, static_cast<uint32_t>(sum)};
+        }
+        entries_.resize(kept);
+        const Reached read = sets_.make(entries_);
+        sets_.add(sets_.maps[static_cast<size_t>(2 * qudit + (x_basis ? 1 : 0))], read, false);
+        return true;
+    }
+
+    bool reset(int64_t qudit) {
+        Reached* a = sets_.maps.data() + 2 * qudit;
+        if (!fixed(a[1])) return false;
+        a[0] = a[1] = {};
+        return true;
+    }
+
+    // A detector or observable: its records wait until the walk reaches them.
+    bool read(int64_t row, const CoreKind& kind, int64_t target) {
+        if (target < 0) return false;
+        const int32_t* w = core_.words() + core_.start(row);
+        const int64_t words = core_.end(row) - core_.start(row);
+        const int64_t step = kind.shape == CoreShape::terms ? 2 : 1;
+        for (int64_t i = 0; i < words; i += step)
+            if (!wait(w[i], step == 2 ? static_cast<uint32_t>(w[i + 1]) : 1u, target)) return false;
+        return true;
+    }
+
+    bool wait(int64_t lookback, uint32_t coefficient, int64_t target) {
+        const int64_t record = measured_ + lookback;
+        if (record < 0 || record >= measured_ || pool_.size() >= static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+            return false;
+        pool_.push_back({head_[static_cast<size_t>(record)], static_cast<uint32_t>(target), coefficient});
+        head_[static_cast<size_t>(record)] = static_cast<int32_t>(pool_.size() - 1);
+        return true;
+    }
+
+    bool sum(int64_t row, const CoreKind& kind, int64_t target) {
+        if (kind.shape == CoreShape::records || kind.shape == CoreShape::terms) return read(row, kind, target);
+        const auto text = texts.find(kind.slot);
+        if (text == texts.end() || target < 0 || text->second.needed > measured_) return false;
+        for (const auto& [lookback, coefficient] : text->second.terms)
+            if (!wait(lookback, coefficient, target)) return false;
+        return true;
+    }
+
+    void noise(int64_t q0, int64_t q1, int64_t code, double p, double pi) {
+        const Reached* a = sets_.maps.data() + 2 * q0;
+        if (code == 0) {
+            sets_.probes.push_back(a[1]);       // reversed with the gates: X, then Z
+            sets_.probes.push_back(a[0]);
+        } else if (code == 1) {
+            sets_.probes.push_back(a[0]);
+        } else if (code == 2) {
+            sets_.probes.push_back(a[1]);
+        } else {
+            const Reached* b = sets_.maps.data() + 2 * q1;
+            sets_.probes.push_back(b[1]);
+            sets_.probes.push_back(b[0]);
+            sets_.probes.push_back(a[1]);
+            sets_.probes.push_back(a[0]);
+        }
+        gates.codes.push_back(code);
+        gates.q0.push_back(q0);
+        gates.q1.push_back(q1);
+        gates.prob.push_back(p);
+        gates.pi.push_back(pi);
+        ir.push_back(ir_);
+    }
+
+    bool step(int64_t row) {
+        const CoreKind& kind = core_.kind(row);
+        const int32_t g = kind.gate;
+        const int32_t* w = core_.words() + core_.start(row);
+        const int64_t words = core_.end(row) - core_.start(row);
+        if (g == 0) return true;        // the identity
+        if (g == kCoreTick) {
+            --ir_;
+            return true;
+        }
+        if (g == kCoreDetector || g == kCoreObservable) {
+            --ir_;
+            if (g == kCoreDetector) {
+                det_slots.push_back(kind.slot);
+                return sum(row, kind, --detectors_);
+            }
+            obs_slots.push_back(kind.slot);
+            const int64_t index = --observables_;
+            return index >= 0 && sum(row, kind, core_.totals().detectors + index);
+        }
+        if (kind.shape == CoreShape::one) {
+            const bool both = g == kMeasureReset;
+            int32_t code = 0;
+            double pi = 0.0;
+            if (g == kCoreN1) {
+                if (kind.channel != 'd' && kind.channel != 'f' && kind.channel != 'p') return false;
+                code = kind.channel == 'd' ? 0 : kind.channel == 'f' ? 1 : 2;
+                if (!probability(kind.p, code == 0 ? 2 : 1, pi)) return false;
+            }
+            for (int64_t i = words; i-- > 0;) {
+                const int64_t q = w[i];
+                if (both) {
+                    ir_ -= 2;
+                    if (!reset(q) || !measure(q, false)) return false;
+                    continue;
+                }
+                --ir_;
+                Reached* a = sets_.maps.data() + 2 * q;
+                switch (g) {
+                    case 1: case 2: case 3: case 4: break;      // a Pauli moves no error
+                    case 5: std::swap(a[0], a[1]), sets_.negate(a[1]); break;
+                    case 6: std::swap(a[0], a[1]), sets_.negate(a[0]); break;
+                    case 7: sets_.add(a[0], a[1], false); break;
+                    case 8: sets_.add(a[0], a[1], true); break;
+                    case kCoreMul: sets_.scale(a[0], kind.factor), sets_.scale(a[1], kind.inverse); break;
+                    case kCoreM: if (!measure(q, false)) return false; break;
+                    case kCoreMX: if (!measure(q, true)) return false; break;
+                    case kCoreReset: if (!reset(q)) return false; break;
+                    case kCoreN1: noise(q, -1, code, kind.p, pi); break;
+                    default: return false;
+                }
+            }
+            return true;
+        }
+        if (kind.shape == CoreShape::two) {
+            double pi = 0.0;
+            if (g == kCoreN2) {
+                if (kind.channel == 't' || !probability(kind.p, 4, pi)) return false;
+            } else if (g < kCoreCnot || g > kCoreSwap) {
+                return false;
+            }
+            for (int64_t i = words - 2; i >= 0; i -= 2) {
+                --ir_;
+                Reached *a = sets_.maps.data() + 2 * int64_t{w[i]}, *b = sets_.maps.data() + 2 * int64_t{w[i + 1]};
+                switch (g) {
+                    case 9: sets_.add(a[0], b[0], false), sets_.add(b[1], a[1], true); break;
+                    case 10: sets_.add(a[0], b[0], true), sets_.add(b[1], a[1], false); break;
+                    case 11: sets_.add(a[0], b[1], false), sets_.add(b[0], a[1], false); break;
+                    case 12: sets_.add(a[0], b[1], true), sets_.add(b[0], a[1], true); break;
+                    case kCoreSwap: std::swap(a[0], b[0]), std::swap(a[1], b[1]); break;
+                    default: noise(w[i], w[i + 1], 3, kind.p, pi); break;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    // pi of sdim.dem._noise_rows for a channel of `rank` generators, false where that raises.
+    bool probability(double p, int rank, double& pi) const {
+        double power = 1.0;
+        for (int i = 0; i < rank; ++i) power *= static_cast<double>(d_);
+        const double den = 1.0 - 1.0 / power;
+        pi = p / den;
+        if (!(pi <= 1.0 + 1e-12)) return false;
+        pi = std::min(pi, 1.0);
+        return true;
+    }
+
+    struct Waiting {
+        int32_t next;
+        uint32_t target, coefficient;
+    };
+
+    const CircuitCore& core_;
+    uint64_t d_;
+    Sets sets_;
+    std::vector<int32_t> head_;                 // of each record, the last entry of `pool_` that reads it
+    std::vector<Waiting> pool_;
+    std::vector<std::pair<uint32_t, uint32_t>> entries_;
+    int64_t ir_ = 0, measured_ = 0, detectors_ = 0, observables_ = 0;
+};
+
+// The label of each detector or observable: that of its params, "" without one. None for a label that isn't a str.
+nb::object labels(const std::vector<int32_t>& slots, nb::list objects) {
+    PyObject* list = PyList_New(static_cast<Py_ssize_t>(slots.size()));
+    if (list == nullptr) throw nb::python_error();
+    nb::object out = nb::steal(list);
+    const nb::str key("label"), none("");
+    for (size_t i = 0; i < slots.size(); ++i) {
+        nb::object label = nb::borrow<nb::object>(none);
+        if (slots[i] >= 0) {
+            if (slots[i] >= static_cast<int64_t>(objects.size())) return nb::none();
+            nb::object params = objects[static_cast<size_t>(slots[i])];
+            if (!PyDict_CheckExact(params.ptr())) return nb::none();
+            if (PyObject* found = PyDict_GetItemWithError(params.ptr(), key.ptr()); found != nullptr) {
+                if (PyUnicode_CheckExact(found))
+                    label = nb::borrow<nb::object>(found);
+                else if (found != Py_None)
+                    return nb::none();
+            } else if (PyErr_Occurred()) {
+                throw nb::python_error();
+            }
+        }
+        PyList_SET_ITEM(list, static_cast<Py_ssize_t>(i), label.release().ptr());
+    }
+    return out;
+}
+
+}  // namespace
+
+// The texts of the detectors and observables that have no words, as `resolve` reads their params.
+void read_texts(const CircuitCore& core, nb::list objects, nb::handle resolve, Walk& walk) {
+    for (const CoreKind& kind : core.kinds()) {
+        if ((kind.gate != kCoreDetector && kind.gate != kCoreObservable) || kind.shape != CoreShape::none || kind.slot < 0 ||
+            kind.slot >= static_cast<int64_t>(objects.size()) || walk.texts.count(kind.slot))
+            continue;
+        nb::object found = resolve(objects[static_cast<size_t>(kind.slot)]);
+        if (found.is_none()) continue;      // the walk gives up if it meets this one
+        const nb::tuple parts = nb::cast<nb::tuple>(found);
+        Walk::Text text;
+        text.needed = nb::cast<int64_t>(parts[0]);
+        for (nb::handle term : nb::cast<nb::tuple>(parts[1])) {
+            const nb::tuple pair = nb::cast<nb::tuple>(term);
+            text.terms.emplace_back(nb::cast<int32_t>(pair[0]), nb::cast<uint32_t>(pair[1]));
+        }
+        walk.texts.emplace(kind.slot, std::move(text));
+    }
+}
+
+nb::object core_error_model(std::shared_ptr<const CircuitCore> core, nb::list objects, nb::handle class_names,
+                            nb::handle resolve, bool merge) {
+    const int64_t d = core->dimension();
+    Walk walk(*core);
+    read_texts(*core, objects, resolve, walk);
+    std::vector<int64_t> ptr, tgt, val, probe_start;
+    {
+        nb::gil_scoped_release released;
+        if (!walk.run(ptr, tgt, val)) return nb::none();
+        probe_start.assign(walk.gates.codes.size() + 1, 0);
+        for (size_t i = 0; i < walk.gates.codes.size(); ++i) {
+            const int64_t code = walk.gates.codes[i];
+            probe_start[i + 1] = probe_start[i] + (code == 0 ? 2 : code == 3 ? 4 : 1);
+        }
+    }
+    nb::object det = labels(walk.det_slots, objects), obs = labels(walk.obs_slots, objects);
+    if (det.is_none() || obs.is_none()) return nb::none();
+    nb::object columns = model_columns_of_rows(walk.gates, span(walk.ir), class_names.ptr(), d, merge, span(probe_start),
+                                               span(ptr), span(tgt), span(val));
+    if (columns.is_none()) return columns;
+    return nb::make_tuple(core->totals().detectors, core->totals().observables, det, obs, columns);
+}
+
+}  // namespace sdim_native

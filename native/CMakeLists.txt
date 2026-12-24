@@ -119,7 +119,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/stim_read.cpp
     src/tableau_gates.cpp
     src/flat_ops.cpp
-    src/column_shot.cpp
+    src/column_shot.cpp src/core_errors.cpp
     src/residue_shot.cpp
     src/frame_kernel.cpp
     src/fault_count.cpp
