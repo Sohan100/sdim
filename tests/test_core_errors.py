@@ -367,7 +367,9 @@ def test_a_loop_too_long_to_write_out_is_still_folded():
     _held(Circuit(1, 2))     # skips before the loop is built, which without the extension is a list of all its rounds
     held = _held(_long_loop(2 ** 29, {"prob": 0.001, "noise_channel": "f"}))
     folded = FoldedErrorModel.from_core(held.core, held.objects)
-    assert folded.walked < 10 and folded.unroll() is None
+    assert folded.walked < 10
+    with pytest.raises(ValueError, match="line_sections"):
+        folded.unroll()
     assert FoldedErrorModel.from_core(held.core, held.objects, fold=False) is None
 
 

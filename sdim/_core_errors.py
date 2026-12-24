@@ -5,10 +5,13 @@ from __future__ import annotations
 
 from functools import partial
 from types import SimpleNamespace
+from typing import NamedTuple
+
+import numpy as np
 
 from ._circuit_core import held_of
 from .dem import (_CLASS_NAME_LIST, _LINEAR_SOURCE, _N1, _N1_TABLE, _N2, _N2_TABLE, _PROBE_COUNT, _PROBE_KIND_FLAT,
-                  _PROBE_QUDIT_FLAT, DetectorErrorModel, _Compiled, _linear_terms, _ModelStore, _noise_rows, _padded_labels)
+                  _PROBE_QUDIT_FLAT, DetectorErrorModel, _Compiled, _linear_terms, _ModelStore, _noise_rows, _padded_labels, _Unlabelled)
 from .gatedata import _is_prime_dimension
 
 
@@ -67,6 +70,13 @@ def _table_rows(core, objects, q: int):
                 found.append(table)
         rows[gate][2].append((code, float(prob), float(pi), index))
     return rows, found
+
+
+class LineBlock(NamedTuple):
+    """`count` passes of the lines of `lines`, the detectors of pass p moved by p * shift."""
+    count: int
+    lines: DetectorErrorModel
+    shift: int
 
 
 class FoldedErrorModel:
@@ -129,15 +139,68 @@ class FoldedErrorModel:
         """The memory of the folded walk, without the circuit and its tables."""
         return self._walk.nbytes()
 
-    def unroll(self, merge: bool = True) -> DetectorErrorModel | None:
+    def unroll(self, merge: bool = True) -> DetectorErrorModel:
         """
-        The written-out model, or None where `from_circuit` has to make it, or where it has more than 2**25 detectors or
-        2**27 operations.
+        The written-out model. ValueError where it has more than 2**25 detectors and observables or 2**27 operations, for
+        which `line_sections` holds it, or where `from_circuit` has to make it.
         """
-        out = self._walk.columns(self._objects, _CLASS_NAME_LIST, merge)
+        model = self._written(merge)
+        if model is None:
+            raise ValueError("the written-out model has more than 2**25 detectors and observables or 2**27 operations; "
+                             "line_sections() holds it without writing it out")
+        return model
+
+    def with_passes(self, block: int, passes: int) -> DetectorErrorModel | None:
+        """
+        The model of the circuit with `passes` passes of block `block` of `line_sections`, its lines in the order of
+        `from_circuit`, at a cost that grows with `passes` and not with the block's count. None where it is too large.
+        """
+        if not 0 <= block < len(self.blocks):
+            raise IndexError(f"the model has {len(self.blocks)} blocks, not a block {block}")
+        if passes < 1:
+            raise ValueError("a block has at least one pass")
+        return self._written(True, block, passes)
+
+    def line_sections(self) -> tuple | None:
+        """
+        The lines of the model as (lines before, LineBlock, lines between, LineBlock, ..., lines behind), each a
+        DetectorErrorModel with the detector numbers of the whole model, or None where the blocks are too intricate or too
+        large for it. A LineBlock stands for its lines `count` times, the detectors of pass p moved by p * shift.
+        Together they are the lines of `unroll()`, in another order.
+        """
+        out = self._walk.sections(_CLASS_NAME_LIST)
+        if out is None:
+            return None
+        detectors, observables, written, blocks, sections, any_table = out
+        models = []
+        for shift, columns in sections:
+            model = self._model(columns, any_table, True, written, observables, [], [])
+            if type(model.__dict__["mechanisms"]) is _ModelStore:
+                store = model.__dict__["mechanisms"]
+                target = np.where(store.target < written, store.target + shift, store.target - written + detectors)
+                model.mechanisms = _ModelStore(store.probability, store.first, store.offset, target, store.coefficient,
+                                               store.sources)
+            else:
+                for mechanism in model.mechanisms:
+                    mechanism.generators = [{t + shift if t < written else t - written + detectors: c for t, c in g.items()}
+                                            for g in mechanism.generators]
+            model.num_detectors = detectors
+            model.detector_labels, model.observable_labels = _Unlabelled(detectors), _Unlabelled(observables)
+            models.append(model)
+        out = [models[0]]
+        for b, (count, shift) in enumerate(blocks):
+            out.append(LineBlock(count, models[2 * b + 1], shift))
+            out.append(models[2 * b + 2])
+        return tuple(out)
+
+    def _written(self, merge: bool, block: int = -1, passes: int = 0) -> DetectorErrorModel | None:
+        out = self._walk.columns(self._objects, _CLASS_NAME_LIST, merge, block, passes)
         if out is None:
             return None
         detectors, observables, detector_labels, observable_labels, columns, any_table = out
+        return self._model(columns, any_table, merge, detectors, observables, detector_labels, observable_labels)
+
+    def _model(self, columns, any_table, merge, detectors, observables, detector_labels, observable_labels):
         q = self.dimension
         model = object.__new__(DetectorErrorModel)
         model.dimension = q
@@ -153,8 +216,9 @@ class FoldedErrorModel:
         else:
             model.mechanisms = _ModelStore.built(*columns)
         model.num_detectors, model.num_observables = detectors, observables
-        model.detector_labels = _padded_labels(detector_labels, detectors)
-        model.observable_labels = _padded_labels(observable_labels, observables)
+        model.detector_labels = _padded_labels(detector_labels, detectors) if detector_labels else _Unlabelled(detectors)
+        model.observable_labels = (_padded_labels(observable_labels, observables) if observable_labels
+                                   else _Unlabelled(observables))
         model.approximate = False
         return model
 
@@ -169,4 +233,4 @@ def error_model(core, objects=(), merge: bool = True, fold: bool = True, stats: 
         return None
     if stats is not None:
         stats["walked"] = folded.walked
-    return folded.unroll(merge)
+    return folded._written(merge)
