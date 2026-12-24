@@ -225,6 +225,8 @@ class _Kinds:
         self.can_change = False         # whether a value was read that its owner can change in place
         self.constants: list = []       # (is observable, column, constant mod q) of the columns with one that is not 0
         self.odd: list = []             # (is observable, column) of the columns that are not linear
+        self.functions: list = []       # for each of them its function and the places of its records in `extra`
+        self.extra: dict = {}           # the records that these functions read, with their places
 
     def add(self, kind: Kind | None):
         if kind is None:
@@ -296,12 +298,15 @@ class ForwardPlan:
         n_blocks (int): The blocks of noise sources in a tile.
         can_change (bool): Whether the params have a table, an array or another value that its owner can change in place.
         odd (list): (is observable, column) of the detectors and observables that are not linear in the records, in the
-            order of the circuit. Their columns are 0 here, and who uses the plan has to fill them.
+            order of the circuit. The kernels write 0 there. After the observables they write the shifts of the records
+            that these need, and `take_apart` puts the values of the expressions in place.
+        extra (int): The number of those records.
     """
 
     of_records = False      # if True, a fault reaches every later record of a check, so the sets would be long
     can_change = False
     odd = constants = ()
+    extra = 0
     arrays = None
     _circuit = None
     _table: bool | None = None
@@ -337,15 +342,14 @@ class ForwardPlan:
         self.of_records = of_records
         if read is not None:
             self.can_change = read.can_change
-            self.odd = read.odd
             if not of_records:
-                self.constants = read.constants
+                self.odd, self.functions, self.extra, self.constants = read.odd, read.functions, len(read.extra), read.constants
         self._lock = threading.Lock()
         if kinds is None:
             self.per_word, self.fill_width = _digits(q)
             self.expected = native.prepare(self.per_word, self.fill_width, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
                                            rules.MAX_BLOCK_EVENTS, _slow_count)
-            self.shots, self.records, self.widths = native.shots(), native.records(), native.widths()
+            self.shots, self.records, self.widths = native.shots(), native.records(), self._own_widths(*native.widths())
             self.n_blocks = native.block_count()
             return
         total = 0
@@ -421,11 +425,11 @@ class ForwardPlan:
         if native is not None:
             native.finish(shots, self.fill_width, per_word, blocks, table, self.cells, self.choices,
                           _counter(self.means))
-            self.records, self.widths = native.records(), native.widths()
+            self.records, self.widths = native.records(), self._own_widths(*native.widths())
         else:
             codes = arrays[0].reshape(-1, 3)[:, 0]
             self.records = int(((codes >= 14) & (codes <= 16)).sum())
-            self.widths = arrays[6], len(arrays[3]) - 1 - arrays[6]
+            self.widths = self._own_widths(arrays[6], len(arrays[3]) - 1 - arrays[6])
 
     def make_table(self, sets: str | None = None) -> bool:
         """
@@ -490,6 +494,55 @@ class ForwardPlan:
         self._circuit = out
         return out
 
+    def _own_widths(self, detectors: int, observables: int) -> tuple:
+        return detectors, observables - self.extra
+
+    def write(self, sample, det, obs, packed: bool) -> None:
+        """Fills the arrays with sample(first, det, obs), which writes the rows from number `first` on as the kernels do."""
+        if not self.odd:
+            sample(0, det, obs)
+        else:
+            width = self.widths[1] + self.extra
+            if packed:
+                width = (width + 7) // 8
+            most = max(1, (1 << 20) // max(1, width * obs.itemsize) // self.shots) * self.shots
+            for lo in range(0, len(det), most):
+                hi = min(len(det), lo + most)
+                wide = np.empty((hi - lo, width), dtype=obs.dtype)
+                sample(lo, det[lo:hi], wide)
+                self.take_apart(wide, det[lo:hi], obs[lo:hi], packed)
+        if self.constants:
+            self.add_constants((det, obs), packed)
+
+    def take_apart(self, wide, det, obs, packed: bool) -> None:
+        """
+        Writes the observables of rows with the extra records to `obs`, and the values of the detectors and observables that
+        are not linear in the records to their columns. These are functions of the shifts, as in simulate.
+        """
+        from .program import _detector_value
+
+        own = self.widths[1]
+        if packed:
+            obs[...] = wide[:, :obs.shape[1]]
+            if own & 7:
+                obs[:, -1] &= (1 << (own & 7)) - 1
+            shifts = np.unpackbits(wide, axis=1, count=own + self.extra, bitorder="little")[:, own:]
+        else:
+            obs[...] = wide[:, :own]
+            shifts = wide[:, own:]
+        for (observable, column), (function, places) in zip(self.odd, self.functions):
+            out = obs if observable else det
+            values = np.empty(len(out), dtype=np.int64)
+            values[...] = _detector_value(function, [shifts[:, place].astype(np.int64) for place in places])
+            limits = np.iinfo(out.dtype)
+            if len(out) and (values.min() < limits.min or values.max() > limits.max):
+                kind = "LOGICAL_OBSERVABLE" if observable else "DETECTOR"
+                raise ValueError(f"{kind} {column} has a value outside the range of dtype {out.dtype}.")
+            if packed:
+                out[:, column >> 3] |= (values != 0).astype(np.uint8) << np.uint8(column & 7)
+            else:
+                out[:, column] = values
+
     def add_constants(self, outs: tuple, packed: bool) -> None:
         """Adds the constants of the detectors and the observables to rows of the two arrays."""
         for observable, column, constant in self.constants:
@@ -520,8 +573,7 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
             found: int | None = None) -> ForwardPlan | None:
     """
     The plan of circuits run one after the other on n qudits, or None for a circuit that is left to the frame sampler of
-    `sdim.program`: one with a gate outside the qudits, or with anything that this sampler would have to refuse. The plan
-    lists the detectors that are not linear in the records (see `ForwardPlan.odd`).
+    `sdim.program`: one with a gate outside the qudits, or with anything that this sampler would have to refuse.
 
     Args:
         circuits (list): The circuits.
@@ -708,7 +760,8 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
                 source, used = _resolve_record_references(text, before, "DETECTOR")
                 form = _cached_linear_form(source, q)
                 # A source that does not compile as a whole is another expression than the one that was read.
-                whole = hasattr(_compile_detector(source, q), "compiled_from")
+                function = _compile_detector(source, q)
+                whole = hasattr(function, "compiled_from")
             except (ValueError, TypeError, KeyError, SyntaxError) as error:
                 raise _Unusual from error
             if not whole:
@@ -716,6 +769,7 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
             if form is None:
                 observable = int(gate[at] == _OBSERVABLE)
                 kinds.odd.append((bool(observable), len(columns[observable])))
+                kinds.functions.append((function, [kinds.extra.setdefault(int(measured[record]), len(kinds.extra)) for record in used]))
                 add_column(at, 0, [])
                 continue
             terms = [(used[j], c) for j, c in form[1].items()]
@@ -727,7 +781,7 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
     if sums is not None:
         return gates, np.array(factors, dtype=np.int64), sites, *sums
     ends, rows, coefs = [0], [], []
-    for column in columns[0] + columns[1]:
+    for column in columns[0] + columns[1] + [[(record, 1)] for record in kinds.extra]:
         rows += [j for j, _ in column]
         coefs += [c for _, c in column]
         ends.append(len(rows))
@@ -823,15 +877,14 @@ class ForwardShots:
         stream = _backend.streams(det.strides[0], det.nbytes + obs.nbytes)
 
         def task(lo, hi):
-            if plan.native is None:
-                from ._frame_forward_kernel import write_rows
+            def sample(after, det, obs):
+                if plan.native is None:
+                    from ._frame_forward_kernel import write_rows
 
-                write_rows(plan, self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.from_table)
-            else:
-                plan.native.sample(*self.key, first + lo, hi - lo, det[lo:hi], obs[lo:hi], packed, self.isa, self.from_table,
-                                   stream)
-            if plan.constants:
-                plan.add_constants((det[lo:hi], obs[lo:hi]), packed)
+                    write_rows(plan, self.key, first + lo + after, len(det), det, obs, packed, self.from_table)
+                else:
+                    plan.native.sample(*self.key, first + lo + after, len(det), det, obs, packed, self.isa, self.from_table, stream)
+            plan.write(sample, det[lo:hi], obs[lo:hi], packed)
 
         size = self.alignment
         parts = 1
@@ -951,11 +1004,15 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
 
             with _circuit_lock(circuit):
                 plan = _kept_plan(program, circuits, n, q, False, found)
-        if plan is None or plan.odd:
+        if plan is None:
             return False
         if plan.native is None:
             return None
         det, obs = calls.again(plan.native, shots, dtype, bit_packed, plan.takes_table(shots))
+        if plan.odd:
+            wide, own = obs, plan.widths[1]
+            obs = _backend.output_empty((shots, (own + 7) // 8 if bit_packed else own), wide.dtype)
+            plan.take_apart(wide, det, obs, bit_packed)
         if plan.constants:
             plan.add_constants((det, obs), bit_packed)
     state["_pending_reference"] = PendingFrame(plan, program._reference_seed(), None)
@@ -977,7 +1034,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
     if not program._starts_in_basis_state() or any(circuit.dimension != q for circuit in circuits):
         return None
     plan = _kept_plan(program, circuits, n, q, not detectors)
-    if plan is None or plan.odd:        # nobody here fills the odd columns
+    if plan is None:
         return None
     initial = program._shot_initial()
     seed = _draw_seed()

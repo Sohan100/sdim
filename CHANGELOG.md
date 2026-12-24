@@ -1201,6 +1201,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - The opt-in chain walk of the DEM sampler (`SDIM_DEM_CHAIN=1`) runs its AVX2 kernels only on a CPU that shows BMI1, BMI2 and LZCNT, which they use, and the portable kernel otherwise. A virtual machine that hides LZCNT could give wrong samples without an error. The default samplers are not affected
 - The opt-in frame sampler (`SDIM_FRAME_EVENTS=1`) runs its AVX2 kernel under the same condition. It uses BMI1 and BMI2, so a CPU or virtual machine with AVX2 that hides them stopped with an illegal instruction. Rows do not change
 - With `SDIM_RECORD_FILLS=1` a `Program` that had sampled records returned those of the old circuit after a dict of gate parameters, which its circuit had given out, was changed in place. It now reads the circuit again
+- With `SDIM_FRAME_EVENTS=1`, `sample_detectors` and `iter_detectors` draw detectors and observables that are not linear in the records, such as `rec[-1] * rec[-2]`, from noise events too. One that is random without noise has other values in `simulate` for the same seed, with the same law
 - Shepherd's matching and union-find decoders now reduce dense unsigned 64-bit detector values
   before signed conversion too. At odd q, values from `2**63` through `2**64 - 1` now give the
   same predictions as their residues modulo q.

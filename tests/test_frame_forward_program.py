@@ -217,7 +217,49 @@ def test_a_changed_array_with_one_number_is_seen(shots):
         assert program.sample_detectors(shots)[0].all()
 
 
-@pytest.mark.parametrize("expr", ("rec[0] * rec[1]", "rec[0] ** 2 + rec[-1]", "1 + rec[0] * rec[1]", "rec[0]) + (rec[1]"))
+@pytest.mark.parametrize("q", (2, 3, 7, 127, 65537, 2147483629))
+@pytest.mark.parametrize("native", (True, False))
+def test_functions_of_records_belong_to_the_linear_columns_of_their_shot(q, native):
+    """Each expression, linear or not, is a function of the shifts of its records, whose own columns are in the same rows."""
+    expressions = (("rec[-1] * rec[-2]", lambda a, b, c: a * b), ("rec[-3] ** 2 + rec[-1] + 1", lambda a, b, c: c * c + a + 1),
+                   ("rec[0] * rec[1] * rec[2] - 1", lambda a, b, c: a * b * c - 1), ("2 * rec[-1] - rec[-2] + 5", lambda a, b, c: 2 * a - b + 5))
+    records = (lambda a, b, c: a), (lambda a, b, c: b), (lambda a, b, c: c)
+    circuit = Circuit(3, q)
+    circuit.add_gates("H", [0, 1])
+    circuit.add_gate("CNOT", 0, 2)
+    circuit.add_gates("N1", [0, 1, 2], noise_channel="d", prob=0.4)
+    circuit.add_gates("M", [0, 1, 2])
+    want: tuple = [], []
+    # Both kinds of columns in turn, so that packed rows have several bytes.
+    for k in range(5):
+        for expr, function in (*expressions, *zip(("rec[-1]", "rec[-2]", "rec[-3]"), records)):
+            for observable in (False, True):
+                if k < 3 or not observable:
+                    circuit.add_gate("LOGICAL_OBSERVABLE" if observable else "DETECTOR", expr=expr)
+                    want[observable].append(function)
+
+    def columns(det, functions):
+        shifts = [det[:, k].astype(object) for k in (4, 5, 6)]
+        return np.stack([own(*shifts) % q for own in functions], axis=1).astype(np.int64)
+    with contextlib.nullcontext() if native else _backend._without_native():
+        for shots in (1, 40, 3000):
+            seeded(6)
+            det, obs = Program(circuit).sample_detectors(shots)
+            assert (det == columns(det, want[0])).all() and (obs == columns(det, want[1])).all()
+            assert shots < 3000 or len(np.unique(det[:, 4:7], axis=0)) >= min(q ** 3 // 2, 500)
+            seeded(6)
+            parts = list(Program(circuit).iter_detectors(shots, chunk_size=700))
+            assert all((np.concatenate(own) == whole).all() for own, whole in zip(zip(*parts), (det, obs)))
+            for dtype in (np.uint8, np.int32) if q < 256 else (np.int32,):
+                seeded(6)
+                assert all((a == b).all() and a.dtype == dtype for a, b in zip(Program(circuit).sample_detectors(shots, dtype=dtype), (det, obs)))
+            if q == 2:
+                seeded(6)
+                packed = Program(circuit).sample_detectors(shots, bit_packed=True)
+                assert all((a == np.packbits(b.astype(np.uint8), axis=1, bitorder="little")).all() for a, b in zip(packed, (det, obs)))
+
+
+@pytest.mark.parametrize("expr", ("rec[0]) + (rec[1]",))
 def test_other_detectors_keep_the_other_sampler(expr, monkeypatch):
     circuit = Circuit(2, 3)
     circuit.add_gates("N1", [0, 1], noise_channel="d", prob=0.4)
@@ -308,16 +350,20 @@ def test_a_plan_lists_the_detectors_that_are_not_linear(q, native, as_list):
         return out
     plan = plan_of([circuit("rec[-1] * rec[-2] + 1")], 2, q, use_native=native)
     assert plan.odd == [(False, 1), (True, 1), (False, 3)] and plan.widths == (4, 2)
+    assert plan.extra == 2
     # The other columns are those of the circuit with an empty sum in the place of the product.
     other = plan_of([circuit("0")], 2, q, use_native=native)
-    assert other.odd == []
+    assert other.odd == [] and other.extra == 0
     rows = []
     for own in (plan, other):
         outs = np.zeros((900, 4), np.int64), np.zeros((900, 2), np.int64)
         source = ForwardShots(own, 3, 900)
         source.fill(source.next(900), outs, False)
         rows.append(np.concatenate(outs, axis=1))
-    assert (rows[0] == rows[1]).all() and not rows[0][:, [1, 3, 5]].any() and rows[0][:, [0, 2, 4]].any(axis=0).all()
+    linear = [0, 2, 4]
+    assert (rows[0][:, linear] == rows[1][:, linear]).all() and rows[0][:, linear].any(axis=0).all()
+    product = (rows[0][:, 0] * rows[0][:, 2] + 1) % q
+    assert all((rows[0][:, k] == product).all() for k in (1, 3, 5))
     # A record that does not exist is refused, also in a product.
     for expr in ("rec[-1] * rec[-3]", "rec[-3] + 1"):
         assert plan_of([circuit(expr)], 2, q, use_native=native) is None
@@ -757,13 +803,13 @@ def test_calls_keep_the_plan_of_an_open_circuit(monkeypatch):
 @pytest.mark.parametrize("native", (True, False))
 @pytest.mark.parametrize("as_list", (False, True))
 @pytest.mark.parametrize("shots", (1, 700))
-@pytest.mark.parametrize("other", ("rec[-1] * rec[-1] * 2 + 1", "rec[-1]) + (rec[-1]"))     # listed as odd, and refused
+@pytest.mark.parametrize("other", ("rec[-1]) + (rec[-1]", "rec[-1]) * (rec[-1]"))
 def test_a_refusal_is_kept(q, native, as_list, shots, other, monkeypatch):
     """A circuit that is left to the other sampler is read in the first calls only, and again after any change."""
     read = []
 
     def left(plan):
-        return plan is None or bool(plan.odd)
+        return plan is None
 
     def count(*args, **kwargs):
         read.append(plan_of(*args, **kwargs))

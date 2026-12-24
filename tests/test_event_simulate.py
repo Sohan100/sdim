@@ -96,9 +96,11 @@ def test_the_values_of_the_array_calls(q, shots):
 
 
 @pytest.mark.parametrize("q", (2, 3, 65537))
-@pytest.mark.parametrize("last", ("1 + rec[-3] - rec[-4]", "rec[-1] * rec[-2]", "(rec[-3] - rec[-4]) ** 2", "rec[-3] // 2"))
+@pytest.mark.parametrize("last", ("1 + rec[-3] - rec[-4]", "(rec[-3] - rec[-4]) ** 2", "(rec[-3] - rec[-4]) * rec[-1] * 0",
+                                  "1 + (rec[-3] - rec[-4]) * (rec[-4] - rec[-3])"))
 @pytest.mark.parametrize("shots", (1, 700))
-def test_detectors_that_the_forward_run_leaves_out(q, last, shots):
+def test_detectors_with_constants_and_products(q, last, shots):
+    """Without noise these have one value. A detector that is random without noise has other values in sample_detectors."""
     assert_equal_calls(lambda: Program(memory(q, (last,))), shots)
 
 
