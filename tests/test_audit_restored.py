@@ -21,6 +21,7 @@ from sdim.tableau.tableau_prime import ExtendedTableau
 from sdim.dem import line_probability
 
 from .test_frame_cache_threads import _memory
+from tests._jit_mode import JIT
 
 
 def _is_ordered_subsequence(draws, expected):
@@ -449,7 +450,9 @@ def test_shot_counts_beyond_int64_raise_alike_with_or_without_the_extension(tmp_
         lines = proc.stdout.splitlines()
         assert len(lines) == 2 * 2 * 4 * 4
         assert all(line.endswith(" True") and " no error " not in line for line in lines), proc.stdout
-        assert all(line.endswith(" OverflowError: int too big to convert True")
+        # A compiled kernel refuses the count in numba's words, and without the JIT NumPy refuses it.
+        message = "int too big to convert" if JIT else "Python int too large to convert to C long"
+        assert all(line.endswith(f" OverflowError: {message} True")
                    for line in lines if line.startswith("warm")), proc.stdout
         outputs.append(lines)
     assert outputs[0] == outputs[1]

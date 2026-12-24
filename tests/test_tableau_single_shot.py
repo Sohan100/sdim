@@ -16,6 +16,7 @@ import pytest
 from sdim import Program
 from sdim.circuit import Circuit
 from sdim.random_circuit import generate_random_clifford_circuit
+from tests._jit_mode import JIT
 
 
 def _repetition(q, n=5, rounds=3):
@@ -269,4 +270,4 @@ def test_only_the_array_form_takes_the_single_shot_path(monkeypatch):
     Program(circuit).sample_measurements(2, method="tableau")
     Program(circuit).simulate(shots=1)
     assert len(calls) == 2
-    assert calls[1] is (_backend._native() is not None)
+    assert calls[1] is (_backend._native() is not None and JIT)

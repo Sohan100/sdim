@@ -18,6 +18,7 @@ from sdim import _backend
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel
 from sdim.program import Program, _run_frame, simulate_frame
+from tests._jit_mode import compiled_only
 
 
 def _shifted_record_circuit(expr, label=None, gate="DETECTOR"):
@@ -423,6 +424,7 @@ def _check_frame_kernel_signatures():
                 assert not literals, f"{name} was compiled for literal arguments {literals}"
 
 
+@compiled_only("the signatures numba compiles")
 def test_frame_kernels_compile_once_without_literal_specializations(tmp_path):
     """
     Numba compiles a separate copy of a kernel for every literal argument it is called with.

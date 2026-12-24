@@ -22,13 +22,15 @@ import pytest
 from sdim import Circuit, Program
 from sdim._backend import _native
 from sdim.tableau import tableau_runner
-from sdim.tableau.tableau_optimized import JIT_ENABLED
 from sdim.tableau.tableau_runner import TableauRunner, _count_x_kernel
 
+from ._jit_mode import compiled_only
 from .test_tableau_runner import build_circuit, memory_circuit
 
-pytestmark = [pytest.mark.skipif(_native() is None, reason="needs sdim._native"),
-              pytest.mark.skipif(not JIT_ENABLED, reason="the oracle is the numba loop")]
+pytestmark = [pytest.mark.skipif(_native() is None, reason="needs sdim._native")]
+
+# sdim leaves the loop off with numba's JIT off. The frame compile pipeline runs in both modes.
+needs_loop = compiled_only("the native tableau loop against the numba loop")
 
 DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
 ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector")
@@ -82,6 +84,7 @@ def _measurement_heavy(d, n, depth, seed):
     return c
 
 
+@needs_loop
 def test_projection_batches_cross_row_groups_and_rebuild_after_cnot(monkeypatch):
     circuit = Circuit(259, 2)
     rng = random.Random(412)
@@ -96,6 +99,7 @@ def test_projection_batches_cross_row_groups_and_rebuild_after_cnot(monkeypatch)
     _assert_same_shot(circuit, 19, monkeypatch)
 
 
+@needs_loop
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_reference_shot_on_random_circuits(d, monkeypatch):
     for seed in range(8):
@@ -106,6 +110,7 @@ def test_reference_shot_on_random_circuits(d, monkeypatch):
             _assert_same_shot(circuit, seed, monkeypatch, bits=False)
 
 
+@needs_loop
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_reference_shot_on_measurement_heavy_circuits(d, monkeypatch):
     for seed in range(10):
@@ -116,6 +121,7 @@ def test_reference_shot_on_measurement_heavy_circuits(d, monkeypatch):
             _assert_same_shot(circuit, seed, monkeypatch, bits=False)
 
 
+@needs_loop
 @pytest.mark.parametrize("d", [2, 3, 65537])
 def test_reference_shot_from_an_entangled_tableau(d, monkeypatch):
     """A start other than |0...0>: the tableau after a random Clifford circuit, with its phases."""
@@ -127,11 +133,13 @@ def test_reference_shot_from_an_entangled_tableau(d, monkeypatch):
         _assert_same_shot(_measurement_heavy(d, 9, 200, 700 + seed), seed, monkeypatch, start=start)
 
 
+@needs_loop
 @pytest.mark.parametrize("d", [2, 3, 5])
 def test_reference_shot_of_memory_circuits(d, monkeypatch):
     _assert_same_shot(memory_circuit(d, 6, 5), 3, monkeypatch)
 
 
+@needs_loop
 def test_a_draw_that_raises_leaves_the_tableau_where_it_stopped(monkeypatch):
     for d, bits in ((2, True), (2, False), (5, True)):
         circuit = _measurement_heavy(d, 9, 200, 31)
@@ -215,6 +223,7 @@ def test_simulate_one_shot_keeps_the_results_before_a_draw_that_raises(d, monkey
     _assert_same_simulation(_measurement_heavy(d, 9, 200, 77), 1, monkeypatch, draw)
 
 
+@needs_loop
 @pytest.mark.parametrize("d", [2, 3, 65537])
 def test_simulate_one_shot_lazy_tableau_is_read_like_the_tableau(monkeypatch, d):
     """Every way of reading the private native state gives the loop's tableau."""
@@ -239,6 +248,7 @@ def test_simulate_one_shot_lazy_tableau_is_read_like_the_tableau(monkeypatch, d)
     assert program.stabilizer_tableau is oracle and "_lazy_tableau" not in vars(program)
 
 
+@needs_loop
 def test_dense_shots_keep_independent_state_across_threads_and_reuse(monkeypatch):
     circuit = _measurement_heavy(3, 9, 200, 5)
     oracle = _simulate_once(circuit, 2, False, monkeypatch)[0].stabilizer_tableau
@@ -267,6 +277,7 @@ def test_dense_shots_keep_independent_state_across_threads_and_reuse(monkeypatch
         np.testing.assert_array_equal(getattr(again.stabilizer_tableau, name), expected)
 
 
+@needs_loop
 @pytest.mark.parametrize("d", [2, 5])
 def test_simulate_one_shot_calls_a_replaced_result_class(d, monkeypatch):
     """A MeasurementResult that is not the dataclass is called as the loop calls it."""
@@ -393,6 +404,7 @@ def test_the_first_results_of_a_process_hold_their_fields_like_a_constructed_one
     assert seen["simulated"] == seen["constructed"]
 
 
+@needs_loop
 @pytest.mark.parametrize("array", [False, True])
 @pytest.mark.parametrize("replaced", ["subclass", "class property"])
 def test_one_shot_calls_replaced_result_and_tableau_setters(array, replaced, monkeypatch):
@@ -452,6 +464,7 @@ def test_simulate_builds_a_replaced_options_class_by_keyword(monkeypatch):
     assert [vars(r) for r in flat] == [vars(r) for r in expected]
 
 
+@needs_loop
 @pytest.mark.parametrize("default", [None, "changed"])
 def test_fill_results_without_the_extension_matches(monkeypatch, default):
     import sdim._backend
@@ -481,6 +494,7 @@ def _plain(results):
     return [[list(rounds) for rounds in per_qudit] for per_qudit in results]
 
 
+@needs_loop
 @pytest.mark.skipif(_native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_fill_results_reads_other_containers_as_python(d):
@@ -503,6 +517,7 @@ def test_fill_results_reads_other_containers_as_python(d):
     assert outs[0] == outs[1]
 
 
+@needs_loop
 @pytest.mark.skipif(_native() is None, reason="needs sdim._native")
 def test_native_shot_results_match_with_and_without_the_table():
     from sdim.tableau.dataclasses import MeasurementResult
@@ -764,6 +779,7 @@ def test_prepare_frame_matches_the_python_path_on_random_ir(d, monkeypatch):
     assert 30 < errors < 270
 
 
+@needs_loop
 def test_cached_runner_does_not_retain_a_later_operations_list():
     c = Circuit(2, 2)
     c.add_gate("X", 1)
