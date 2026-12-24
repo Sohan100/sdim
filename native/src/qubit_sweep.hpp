@@ -1,5 +1,5 @@
 #pragma once
-#include "numpy_out.hpp"
+#include "stage_arrays.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -105,10 +105,11 @@ struct SparsePhase {
     }
 };
 
-using Vec = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Vec = View<int64_t>;
+using Ints = std::vector<int64_t>;
 
 template <size_t Words>
-inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp, Vec rt, Vec rc,
+inline Made<Ints, Ints, Ints, Ints, Ints> sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp, Vec rt, Vec rc,
                         Vec visit, Vec po, Vec pq, Vec pk, Vec dedupe, int64_t nq, int64_t nt,
                         int64_t stop_probes, int64_t stop_target, int64_t class_limit) {
     constexpr bool sparse = Words == 0;
@@ -129,14 +130,14 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     if (!rp.shape(0) || rp(0) || rt.shape(0) != rc.shape(0) ||
         static_cast<uint64_t>(rp(rp.shape(0) - 1)) != rt.shape(0))
         throw nb::value_error("invalid sweep records");
-    if (!sparse && (rp.shape(0) > 4097 || rt.shape(0) > 65536)) return nb::none();
+    if (!sparse && (rp.shape(0) > 4097 || rt.shape(0) > 65536)) return {};
     std::vector<Row> records(rp.shape(0) - 1);
     for (size_t r = 0; r < records.size(); ++r) {
         if (rp(r + 1) < rp(r) || static_cast<uint64_t>(rp(r + 1)) > rt.shape(0))
             throw nb::value_error("invalid record range");
         for (int64_t i = rp(r); i < rp(r + 1); ++i) {
             if (rt(i) < 0 || rt(i) >= nt) throw nb::value_error("invalid target");
-            if (i > rp(r) && rt(i) <= rt(i - 1)) return nb::none();
+            if (i > rp(r) && rt(i) <= rt(i - 1)) return {};
             if constexpr (sparse) {
                 records[r].append(static_cast<uint32_t>(rt(i)), rc(i));
             } else {
@@ -150,7 +151,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     int64_t slots = 0;
     for (size_t i = 0; i < n; ++i) {
         if (gid(i) == 1001 || gid(i) == 1002) {
-            if (qb(i) < 0 || qb(i) >= (sparse ? static_cast<int64_t>(n) : 256)) return nb::none();
+            if (qb(i) < 0 || qb(i) >= (sparse ? static_cast<int64_t>(n) : 256)) return {};
             if (qb(i) >= slots) slots = qb(i) + 1;
         }
     }
@@ -177,7 +178,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     // at which probes of its class hold it.
     int64_t classes = 0;
     for (size_t k = 0; k < p; ++k) classes = std::max(classes, dedupe(k) - 1);
-    if (classes > 64) return nb::none();
+    if (classes > 64) return {};
     std::vector<int64_t> class_op(static_cast<size_t>(classes * nt), -2), class_count(class_op.size());
     auto class_keeps = [&](int64_t j, int64_t t) {
         const auto at = static_cast<size_t>((dedupe(j) - 2) * nt + t);
@@ -276,7 +277,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
             phase.add(read.product(g == 15 ? x : z).times(g == 15 ? -1 : 1));
             (g == 15 ? z : x).add(read);
         } else {
-            return nb::none();
+            return {};
         }
     }
     for (int64_t u = 0; u < nq; ++u)
@@ -300,8 +301,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
         ptr[j + 1] = static_cast<int64_t>(tgt.size());
     }
     std::vector<int64_t> val(tgt.size(), 1);
-    return nb::make_tuple(numpy_array(std::move(ptr)), numpy_array(std::move(tgt)), numpy_array(std::move(val)),
-                          numpy_array(std::move(phases)), numpy_array(std::move(rep)));
+    return {{std::move(ptr), std::move(tgt), std::move(val), std::move(phases), std::move(rep)}};
 }
 }  // namespace qubit_small
 
@@ -314,8 +314,8 @@ inline void bind_qubit_sweep(nb::module_& m) {
               "po"_a.noconvert(), "pq"_a.noconvert(), "pk"_a.noconvert(), "dedupe"_a.noconvert(), "nq"_a, "nt"_a,
               "stop_probes"_a = 0, "stop_target"_a = 0, "class_limit"_a = 1);
     };
-    bind("qubit_sweep_small", &qubit_small::sweep<1>);
-    bind("qubit_sweep_wide", &qubit_small::sweep<4>);
-    bind("qubit_sweep_sparse", &qubit_small::sweep<0>);
+    bind("qubit_sweep_small", bound<&qubit_small::sweep<1>>);
+    bind("qubit_sweep_wide", bound<&qubit_small::sweep<4>>);
+    bind("qubit_sweep_sparse", bound<&qubit_small::sweep<0>>);
 }
 }  // namespace sdim_native
