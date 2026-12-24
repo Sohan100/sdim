@@ -19,6 +19,13 @@ constexpr std::int64_t kMostRuns = std::int64_t{1} << 26;       // rows that run
 // circuit that the other ways have to take. Needs no GIL.
 bool core_shot(const CircuitCore& core, bool resets, Isa isa, std::uint64_t seed, std::int64_t shot, std::vector<std::uint8_t>& bytes);
 
+// core_of_store.cpp: the calls of a store (sdim.circuit._OperationStore) as an object that the engines run, with the loops that it has.
+// kind_of(gate, head, value) gives (channel, p, factor, inverse, slot) of a noise gate or a MUL, or None. Null for a circuit that
+// the other ways have to take. The caller holds the GIL.
+std::shared_ptr<CircuitCore> core_of_store(nanobind::handle store, std::int64_t n, std::int64_t q, nanobind::handle kind_of);
+// circuit_core_calls.cpp: the object of Python for a circuit, None for null.
+nanobind::object core_object(std::shared_ptr<CircuitCore> core);
+
 // Where the random outcomes of a noiseless run come from, in the order of the circuit.
 class OutcomeSource {
 public:

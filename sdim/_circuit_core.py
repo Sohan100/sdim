@@ -516,6 +516,39 @@ class HeldCircuit:
             self.covered = self.core.rows()
 
 
+def core_of_store(store, num_qudits: int, dimension: int):
+    """
+    (core, objects) of an open store for the engines, or None if they can't run it. `objects` has the params of noise gates with a
+    table, which are the ones of the store, so a call sees a change of them. The object has nothing else for the instructions.
+    """
+    native = _backend._native()
+    if native is None or type(num_qudits) is not int or type(dimension) is not int:
+        return None
+    objects: list = []
+
+    def kind_of(gate, head, value):
+        params = _Kinds.params(head, value)
+        if gate == 22:
+            factor = params.get("a", params.get("scalar"))
+            if type(factor) is not int:
+                return None
+            factor %= dimension
+            return "", 0.0, factor, pow(factor, -1, dimension), -1
+        if params.get("pauli_probs") is not None or params.get("prob_dist") is not None:
+            objects.append(params)
+            return "t", 0.0, 0, 0, len(objects) - 1
+        p, channel = params["prob"], params["noise_channel"] if gate == 17 else ""
+        return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
+
+    try:
+        with store:
+            store._packed()
+            core = native._CircuitCore.from_store(store.folded_store(), num_qudits, dimension, kind_of)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None if core is None else (core, objects)
+
+
 def held_of(circuit):
     """
     The circuit as a HeldCircuit with its loops, or None if the object can't hold it. It makes instructions of its own, equal

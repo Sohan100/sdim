@@ -371,6 +371,10 @@ nb::object from_text(std::string_view text, I64 q) {
     return nb::cast(Handle{std::move(core)});
 }
 
+nb::object from_store(nb::handle store, I64 n, I64 q, nb::handle kind_of) {
+    return core_object(core_of_store(store, n, q, kind_of));
+}
+
 nb::tuple totals(const Handle& self) {
     const CoreTotals t = self.core->totals();
     return nb::make_tuple(t.operations, t.measured, t.records, t.detectors, t.observables);
@@ -378,10 +382,16 @@ nb::tuple totals(const Handle& self) {
 
 }  // namespace
 
+nb::object core_object(std::shared_ptr<CircuitCore> core) {
+    if (!core) return nb::none();
+    return nb::cast(Handle{std::move(core)});
+}
+
 void bind_circuit_core(nb::module_& m) {
     nb::class_<Handle>(m, "_CircuitCore")
         .def("__init__", [](Handle* at, I64 n, I64 q) { new (at) Handle{std::make_shared<CircuitCore>(n, q)}; })
         .def_static("from_text", &from_text)
+        .def_static("from_store", &from_store)
         .def_prop_ro("num_qudits", [](const Handle& h) { return h.core->qudits(); })
         .def_prop_ro("dimension", [](const Handle& h) { return h.core->dimension(); })
         .def("rows", [](const Handle& h) { return h.core->rows(); })

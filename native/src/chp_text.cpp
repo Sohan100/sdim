@@ -7,13 +7,18 @@
 #include "chp_text.hpp"
 #include "circuit_store.hpp"
 #include "compile.hpp"
+#include "core_engines.hpp"
+#include "sum_texts.hpp"
 
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/string.h>
 
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -366,6 +371,98 @@ public:
         }
     }
 
+    // The gates as a circuit object that the engines run, or None if there is one that it can't hold or that Python
+    // has to look at, such as one that is refused. kind_of(name, qudits, params), called once for each kind of line,
+    // gives (gate id, channel, p, factor, inverse) after add_gate's checks, or None.
+    nb::object core(std::int64_t n, std::int64_t q, nb::handle kind_of) const {
+        if (n > CircuitCore::kMostQudits || PyList_GET_SIZE(others_.ptr()) != 0) return nb::none();
+        auto made = std::make_shared<CircuitCore>(n, q);
+        // By name, parameters and qudits: the index of the kind, or one of these.
+        constexpr std::int32_t kNew = -1, kDetectorSum = -2, kObservableSum = -3, kNothing = -4;
+        const std::size_t sets = static_cast<std::size_t>(PyList_GET_SIZE(params_.ptr())) + 1;
+        std::unordered_map<std::uint64_t, std::int32_t> known;
+        std::vector<std::int32_t> plain(names_.size() * 3, kNew), words, records;
+        std::vector<sum_texts::Term> terms;
+        sum_texts::Texts texts;
+        texts.start(static_cast<std::int64_t>(sets), q);
+        std::int32_t open = kNew;       // the kind of the words that wait
+        const auto flush = [&] {
+            if (!words.empty()) made->append(open, words.data(), static_cast<std::int64_t>(words.size()));
+            words.clear();
+            open = kNew;
+        };
+        try {
+            for (const Record& r : records_) {
+                std::int32_t* kind = nullptr;
+                if (r.params < 0) {
+                    kind = &plain[static_cast<std::size_t>(r.name) * 3 + static_cast<std::size_t>(r.qudits)];
+                } else {
+                    const auto at = (static_cast<std::uint64_t>(r.params) * names_.size() + static_cast<std::uint64_t>(r.name)) * 3 +
+                                    static_cast<std::uint64_t>(r.qudits);
+                    kind = &known.try_emplace(at, kNew).first->second;
+                }
+                PyObject* params = r.params < 0 ? Py_None : PyList_GET_ITEM(params_.ptr(), r.params);
+                if (*kind == kNew) {
+                    const nb::object found = kind_of(names_[static_cast<std::size_t>(r.name)], r.qudits, nb::handle(params));
+                    if (found.is_none()) return nb::none();
+                    CoreKind k;
+                    k.gate = nb::cast<std::int32_t>(found[0]);
+                    if (k.gate == kCoreDetector || k.gate == kCoreObservable) {
+                        *kind = k.gate == kCoreDetector ? kDetectorSum : kObservableSum;
+                    } else if (k.gate == kCoreTick) {
+                        *kind = kNothing;
+                    } else {
+                        k.shape = r.qudits == 2 ? CoreShape::two : CoreShape::one;
+                        const std::string channel = nb::cast<std::string>(nb::str(nb::handle(found[1].ptr())));
+                        if (channel.size() > 1) return nb::none();
+                        k.channel = channel.empty() ? char{0} : channel[0];
+                        k.p = nb::cast<double>(found[2]);
+                        k.factor = nb::cast<std::uint32_t>(found[3]);
+                        k.inverse = nb::cast<std::uint32_t>(found[4]);
+                        *kind = made->kind_index(k);
+                    }
+                }
+                if (*kind == kNothing) continue;
+                if (*kind >= 0) {
+                    if (*kind != open) {
+                        flush();
+                        open = *kind;
+                    }
+                    for (int i = 0; i < r.qudits; ++i) {
+                        if (r.qudit[i] < 0 || r.qudit[i] >= n) return nb::none();
+                        words.push_back(static_cast<std::int32_t>(r.qudit[i]));
+                    }
+                    continue;
+                }
+                flush();
+                PyObject* text = PyDict_GetItemString(params, "expr");
+                const std::int64_t seen = made->measured();
+                if (text == nullptr || !PyUnicode_CheckExact(text) || !PyUnicode_IS_ASCII(text) || seen >= CircuitCore::kMostQudits)
+                    return nb::none();
+                for (auto k = static_cast<std::int32_t>(records.size()); k < seen; ++k) records.push_back(k);
+                terms.clear();
+                if (!texts.read(reinterpret_cast<const char*>(PyUnicode_1BYTE_DATA(text)), PyUnicode_GET_LENGTH(text), q, records, terms))
+                    return nb::none();
+                const bool ones = std::all_of(terms.begin(), terms.end(), [](const sum_texts::Term& t) { return t.coef == 1; });
+                CoreKind k;
+                k.gate = *kind == kDetectorSum ? kCoreDetector : kCoreObservable;
+                k.shape = ones ? CoreShape::records : CoreShape::terms;
+                std::vector<std::int32_t> sum;
+                for (const sum_texts::Term& t : terms) {
+                    sum.push_back(static_cast<std::int32_t>(t.row - seen));
+                    if (!ones) sum.push_back(t.coef);
+                }
+                made->append(made->kind_index(k), sum.data(), static_cast<std::int64_t>(sum.size()));
+            }
+            flush();
+        } catch (const std::logic_error&) {     // a qudit that isn't there, or one gate on the same qudit twice
+            return nb::none();
+        } catch (const std::overflow_error&) {
+            return nb::none();
+        }
+        return core_object(std::move(made));
+    }
+
 private:
     static std::int64_t call_apply(nb::handle apply, PyObject* gate, std::int64_t measured) {
         nb::object count = take(PyLong_FromLongLong(measured));
@@ -389,7 +486,8 @@ void bind_chp_text(nb::module_& m) {
         .def(nb::init<nb::str, std::int64_t, bool, nb::handle, nb::handle>())
         .def_prop_ro("qudits", &ChpScan::qudits)
         .def_prop_ro("others", &ChpScan::others)
-        .def("append", &ChpScan::append);
+        .def("append", &ChpScan::append)
+        .def("core", &ChpScan::core);
 }
 
 }  // namespace sdim_native
