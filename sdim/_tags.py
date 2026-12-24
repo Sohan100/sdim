@@ -25,7 +25,12 @@ _ESCAPES = {"n": "\n", "r": "\r", "B": "\\", "C": "]"}
 
 
 def _unescaped(text: str) -> str:
-    return re.sub(r"\\(.)", lambda m: _ESCAPES[m[1]], text)
+    def one(match):
+        if match[1] not in _ESCAPES:
+            raise ValueError(f"the tag {text!r} has a backslash that is no escape; write \\n, \\r, \\B or \\C")
+        return _ESCAPES[match[1]]
+
+    return re.sub(r"\\(.?)", one, text)
 
 
 def escaped(tag: str) -> str:
@@ -60,6 +65,47 @@ def with_tags(lines: list, tags: list) -> str:
     """Stim text from lines without tags and the tag of each line, or None."""
     return "\n".join(line if tag is None else re.sub(r"^\w+", lambda m, tag=tag: f"{m[0]}[{escaped(tag)}]", line)
                      for line, tag in zip(lines, tags))
+
+
+def stim_error_model_text(circuit, detector_coordinates=None) -> str:
+    """
+    The text that `analyze_errors` writes at q = 2 for a circuit without T gates, with its tags. The errors of
+    each tag come from the same splitting of its noise into independent errors, so a Pauli channel that splits
+    exactly does so here too. Errors of different tags are not merged.
+
+    Raises:
+        ValueError: As `sdim.magic.detector_error_model_text`.
+    """
+    from .circuit import Circuit
+    from .magic import detector_error_model_text
+
+    def text(c):
+        return detector_error_model_text(c, detector_coordinates=detector_coordinates, format="stim").splitlines()
+
+    noise = ("N1", "N2")
+    operations = circuit.operations
+    lines = text(circuit)
+    tags = dict.fromkeys(op.tag for op in operations if op.name in noise)
+    if any(tags):
+        errors = []
+        for tag in tags:
+            part = Circuit(circuit.num_qudits, circuit.dimension)
+            part.operations = [op for op in operations if op.name not in noise or op.tag == tag]
+            errors += [f"error{_bracket(tag)}{line[5:]}" for line in text(part) if line.startswith("error(")]
+        lines = errors + [line for line in lines if not line.startswith("error(")]
+    for word, letter, name in (("detector", "D", "DETECTOR"), ("logical_observable", "L", "LOGICAL_OBSERVABLE")):
+        found = {}
+        for place, op in enumerate(op for op in operations if op.name == name):
+            if op.tag:
+                found[(op.params or {}).get("index", place)] = op.tag
+        for index, tag in found.items():
+            own = re.compile(rf"{word}(\([^)]*\))? {letter}{index}")
+            at = next((i for i, line in enumerate(lines) if own.fullmatch(line)), None)
+            if at is None:
+                lines.append(f"{word}{_bracket(tag)} {letter}{index}")
+            else:
+                lines[at] = f"{word}{_bracket(tag)}{lines[at][len(word):]}"
+    return "".join(line + "\n" for line in lines)
 
 
 class TaggedModel(NamedTuple):

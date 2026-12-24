@@ -305,10 +305,13 @@ def _analyze(args) -> None:
                             "--format dem and neither --erasure nor --clifford-cutoff")
     try:
         if args.keep_tags:
-            from ._tags import TaggedModel
+            from ._tags import TaggedModel, stim_error_model_text
 
-            model = TaggedModel.from_circuit(circuit)
-            text = model.to_stim() if int(circuit.dimension) == 2 else str(model)
+            if int(circuit.dimension) == 2:
+                coords = info.detector_coords if info is not None and info.detector_coords else None
+                text = stim_error_model_text(circuit, coords)
+            else:
+                text = str(TaggedModel.from_circuit(circuit))
         elif args.format == "qxdem":
             if _has_magic(circuit):
                 from .magic import to_dem
@@ -395,6 +398,9 @@ def main(argv=None) -> int:
     dp.add_argument("--out_format", choices=("01", "b8", "dets", "r8", "txt", "hits", "ptb64"), default=None,
                     help="01 (default at q = 2), b8, dets, r8 or txt (default at q > 2)")
     dp.add_argument("--obs_out", default=None, metavar="FILE", help="also write the observables here")
+    # The short forms of --obs_out, which --obs_out_format would make ambiguous.
+    dp.add_argument("--ob", "--obs", "--obs_", "--obs_o", "--obs_ou", dest="obs_out", default=argparse.SUPPRESS,
+                    help=argparse.SUPPRESS)
     dp.add_argument("--obs_out_format", choices=("01", "b8", "dets", "r8", "hits", "ptb64"), default=None,
                     help="default: --out_format")
     dp.add_argument("--append_observables", action="store_true", help="write the observables after the detectors")
