@@ -370,7 +370,8 @@ class Groups:
     def expected_events(self, width: int) -> float:
         """The expected number of events of a block of `width` shots."""
         sizes = np.diff(self.start).astype(np.float64)
-        rate = np.where(self.mode == _NOISE_GEOMETRIC, -np.expm1(self.lq), 1.0)
+        with np.errstate(under="ignore"):      # as in frame_events
+            rate = np.where(self.mode == _NOISE_GEOMETRIC, -np.expm1(self.lq), 1.0)
         return float((sizes * rate).sum()) * width
 
 

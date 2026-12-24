@@ -386,7 +386,8 @@ class _Layout:
         self.flips = (model.consts[:model.n_det].astype(np.int64), model.consts[model.n_det:].astype(np.int64))
         # The expected toggles of a shot: a gate's event toggles about half of its columns.
         log_q = np.asarray(stream.log_q[:g], dtype=np.float64)
-        fire = np.where(modes == _NOISE_GEOMETRIC, -np.expm1(log_q), 0.0)
+        with np.errstate(under="ignore"):      # NumPy's expm1 can report one below 1e-308, where its value is right
+            fire = np.where(modes == _NOISE_GEOMETRIC, -np.expm1(log_q), 0.0)
         fire[modes == _NOISE_ALWAYS] = 1.0
         per_shot = np.flatnonzero(modes == _NOISE_PER_SHOT)
         if per_shot.shape[0]:
