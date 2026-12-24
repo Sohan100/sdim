@@ -1,6 +1,6 @@
 """
-The model of the reference shot's outcomes at q = 2 (sdim._reference_affine): the native elimination and
-product give the bytes of the numba kernels, on every instruction set, and a cached Program at q = 2 makes and
+The model of the reference shot's outcomes (sdim._reference_affine): the native groups, elimination and
+product give the bytes of the numba kernels, on every instruction set, and a cached Program makes and
 uses its model without numba.
 """
 
@@ -104,12 +104,122 @@ def test_arrays_that_do_not_fit_are_refused():
         native.reference_model_outcomes(columns, base, np.zeros(65, dtype=np.int64))
 
 
-def test_a_program_makes_and_uses_its_model_without_numba():
-    code = """
+PRIMES = (3, 5, 7, 31, 127, 8191, 8209, 32749, 65537, 2147483629, 2147483647)
+
+
+def shots_mod(rng, q, m, g, k, *, wrong=False):
+    """(shots, rows, A): m shots of g records that are A times the shot's k draws mod q, with A the identity on rows."""
+    rows = rng.permutation(g)[:k].astype(np.int64)
+    a = rng.integers(0, q, size=(k, g)) * (rng.random((k, g)) < rng.choice([0.05, 1]))
+    a[:, rows] = np.eye(k, dtype=np.int64)
+    draws = rng.integers(0, q, size=(m, k))
+    draws[rng.random((m, k)) < rng.choice([0, 0.6])] = 0
+    draws[rng.integers(0, m, size=3)] = q - 1
+    shots = np.zeros((m, g), dtype=np.int64)
+    for j in range(k):
+        shots = (shots + draws[:, j:j + 1] * a[j]) % q
+    if wrong:
+        shots[rng.integers(0, m), next(c for c in range(g) if c not in set(rows.tolist()))] += 1
+        shots %= q
+    return shots, rows, a
+
+
+def by_numba_mod(shots, rows, q):
+    shots = shots.copy()
+    return shots[:len(rows)] if _reference_affine._eliminate_mod(shots, rows, np.int64(q)) else None
+
+
+@pytest.mark.parametrize("q", (2, *PRIMES))
+def test_the_native_elimination_mod_q_has_the_bytes_of_the_numba_one(q):
+    rng = np.random.default_rng(q)
+    answers = []
+    for k, g in ((1, 1), (1, 2), (2, 40), (7, 8), (31, 33), (32, 32), (32, 70), (33, 65), (63, 64), (65, 200), (100, 131)):
+        for m, wrong in ((k, False), (k + 1, False), (k + 16, False), (k + 16, g > k)):
+            shots, rows, a = shots_mod(rng, q, m, g, k, wrong=wrong)
+            want = by_numba_mod(shots, rows, q)
+            answers.append(want is not None)
+            if want is not None and not wrong:
+                assert np.array_equal(want, a)
+            for isa in native.supported_isas():
+                kept = shots.copy()
+                got = native.reference_model_mod(shots, rows, q, isa)
+                assert np.array_equal(shots, kept)
+                assert (got is None) == (want is None)
+                if want is not None:
+                    assert got.dtype == want.dtype and got.shape == want.shape and got.tobytes() == want.tobytes()
+    assert 10 < sum(answers) < len(answers)
+
+
+def test_the_largest_entries_do_not_overflow():
+    """Every entry q - 1 where the elimination allows it: a pivot block, then rows and columns of q - 1."""
+    for q in PRIMES:
+        for k in (32, 64, 96):
+            a = np.full((k, 150), q - 1, dtype=np.int64)
+            rows = np.arange(k, dtype=np.int64)
+            a[:, :k] = np.eye(k, dtype=np.int64)
+            draws = np.concatenate((np.eye(k, dtype=np.int64), np.full((40, k), 1), np.full((40, k), q - 1)))
+            shots = np.array([[sum(int(x) * int(y) for x, y in zip(r, c)) % q for c in a.T[[0, k - 1, k]]] for r in draws])
+            whole = draws @ np.zeros((k, 150), dtype=np.int64)
+            whole[:, :k], whole[:, k:] = draws, shots[:, 2:]
+            for isa in native.supported_isas():
+                assert np.array_equal(native.reference_model_mod(whole, rows, q, isa), a)
+
+
+@pytest.mark.parametrize("q", (2, *PRIMES))
+def test_the_native_product_mod_q_has_the_bytes_of_the_numba_one(q):
+    rng = np.random.default_rng(q)
+    for k, g, n in ((0, 1, 5), (1, 1, 1), (5, 9, 40), (70, 133, 1000)):
+        columns, index = rng.integers(0, q, size=(k, g)), rng.integers(0, g, size=n)
+        base = rng.integers(0, q, size=n)
+        for draws in (rng.integers(0, q, size=k), rng.integers(-2 ** 62, 2 ** 62, size=k), np.full(k, q - 1)):
+            want = np.empty(n, dtype=np.int64)
+            _reference_affine._apply_mod(columns, index, base, draws, np.int64(q), np.zeros(g, dtype=np.int64), want)
+            for isa in native.supported_isas():
+                got = native.reference_model_outcomes_mod(columns, index, base, draws, q, isa)
+                assert got.dtype == want.dtype and got.tobytes() == want.tobytes()
+
+
+def test_the_native_groups_are_those_of_the_numba_kernel():
+    rng = np.random.default_rng(5)
+    for n, m, q in ((0, 3, 3), (1, 0, 3), (9, 0, 3), (1, 1, 3), (400, 1, 3), (500, 7, 3), (500, 8, 2), (600, 19, 2147483629)):
+        pool = rng.integers(0, q, size=(max(n // 3, 1), m), dtype=np.int32)
+        records = np.ascontiguousarray(pool[rng.integers(0, len(pool), size=n)])
+        for old in (None, rng.integers(0, 3, size=n)):
+            wide = records if old is None else np.concatenate((records, old[:, None].astype(np.int32)), axis=1)
+            seen = {}
+            index = [seen.setdefault(row.tobytes(), len(seen)) for row in wide]
+            first, got = native.reference_groups(records, old)
+            assert first.dtype == got.dtype == np.int64 and got.tolist() == index
+            assert first.tolist() == [index.index(g) for g in range(len(seen))]
+
+
+def test_arrays_that_do_not_fit_are_refused_mod_q():
+    ok = np.eye(3, dtype=np.int64)
+    rows, base = np.arange(3), np.zeros(4, dtype=np.int64)
+    for shots, at, q in ((ok, rows + 1, 5), (ok, rows - 1, 5), (ok[:2], rows, 5), (ok, rows[:0], 5), (ok + 4, rows, 5), (ok - 1, rows, 5),
+                         (ok, rows, 1), (ok, rows, 1 << 31)):
+        with pytest.raises(ValueError):
+            native.reference_model_mod(shots.copy(), at, q)
+    with pytest.raises(ValueError):
+        native.reference_model_mod(ok, rows, 5, "nothing")
+    assert native.reference_model_mod(ok, np.zeros(3, dtype=np.int64), 5) is None
+    index = np.array([0, 1, 2, 0])
+    for columns, i, b, draws, q in ((ok, index + 1, base, rows, 5), (ok, index - 1, base, rows, 5), (ok, index, base[1:], rows, 5),
+                                    (ok, index, base, rows[1:], 5), (ok, index, base + 5, rows, 5), (ok * 5, index, base, rows, 5),
+                                    (ok, index, base, rows, 1 << 31)):
+        with pytest.raises(ValueError):
+            native.reference_model_outcomes_mod(columns.copy(), i, b.copy(), draws.copy(), q)
+    with pytest.raises(ValueError):
+        native.reference_groups(np.zeros((3, 2), dtype=np.int32), base)
+
+
+@pytest.mark.parametrize("q", (2, 3, 2147483629))
+def test_a_program_makes_and_uses_its_model_without_numba(q):
+    code = f"q = {q}" + """
 import copy, random, sys, numpy as np
 from sdim import Circuit, Program, program
 program._REPLAY_REFERENCE = False
-c = Circuit(20, 2)
+c = Circuit(20, q)
 for _ in range(4):
     c.add_gate("H", list(range(20)))
     c.add_gate("CNOT", list(range(0, 20, 2)), list(range(1, 20, 2)))
@@ -125,3 +235,35 @@ print(bool(p._frame_cache.affine), "numba" in sys.modules)
 """
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
     assert out == ["True", "False"]
+
+
+@pytest.mark.parametrize("q", (3, 2147483629))
+@pytest.mark.parametrize("read", (False, True))
+def test_a_dense_circuit_gets_its_model_after_few_calls_and_without_numba(q, read):
+    """100 qudits, scrambled and measured twice. Where its operations were read, the shots run on the tableau."""
+    code = f"q, read = {q}, {read}" + """
+import random, sys
+from sdim import Circuit, Program
+r, c = random.Random(1), Circuit(100, q)
+for _ in range(12):
+    for i in range(100):
+        c.add_gate(r.choice(["H", "P", "H_INV"]), i)
+    o = list(range(100))
+    r.shuffle(o)
+    for i in range(0, 99, 2):
+        c.add_gate("CNOT", o[i], o[i + 1])
+c.add_gate("N1", 0, prob=0.1)
+c.add_gate("M", list(range(100)))
+c.add_gate("M", list(range(100)))
+if read:
+    list(c.operations)
+p, came = Program(c), None
+for call in range(1, 60):
+    random.seed(call)
+    p.sample_measurements(1)
+    if came is None and p._frame_cache and p._frame_cache.affine:
+        came = call
+print(came, "numba" in sys.modules)
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.split()
+    assert out[1] == "False" and int(out[0]) <= (3 if read else 30)
