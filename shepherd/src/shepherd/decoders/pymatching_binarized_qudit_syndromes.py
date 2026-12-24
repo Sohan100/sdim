@@ -220,7 +220,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         self._costs = [None, None, 0, False, False, 0.0, None, None, 0]
         # `_decode_first`'s tables (None until its first block, False when it is over or PyMatching's
         # graph is there already) and the seconds that it has taken.
-        self._first = [False if "_matching" in self.__dict__ else None, 0.0]
+        self._first = [None if columns is not None and len(columns) == 3 else False, 0.0]
 
     def _build_native(self, found=None) -> bool:
         """

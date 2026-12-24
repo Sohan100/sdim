@@ -815,6 +815,10 @@ Status collect_edge_keys(const Lines& L, int64_t d, int64_t nd, bool distinct, E
     if (!distinct)
         while (size < 2 * static_cast<std::size_t>(n_lines)) size <<= 1;
     std::vector<int64_t> slot(distinct ? 0 : size, -1);
+    if (n_lines < 4096) {                 // where growing them would take a share of the time
+        rep.reserve(static_cast<std::size_t>(n_lines));
+        keys.merged.reserve(static_cast<std::size_t>(n_lines));
+    }
     for (int64_t line = 0; line < n_lines; ++line) {
         const int64_t start = lptr[line], stop = lptr[line + 1];
         if (stop == start || lval[start] != 1) return kRefuse;
@@ -993,6 +997,9 @@ void append_pair_edges(const Lines& L, const EdgeKeys& keys, int64_t d, int64_t 
         if (pair_v[a] != pair_v[b]) return pair_v[a] < pair_v[b];
         return a < b;
     });
+    for (auto* part : {&out.u, &out.cu, &out.v, &out.cv}) part->reserve(order.size());
+    out.weight.reserve(order.size());
+    out.obs.reserve(order.size() * static_cast<std::size_t>(no));
     const double dd = static_cast<double>(d);
     const double d1 = static_cast<double>(d - 1);
     int64_t i = 0;
@@ -1104,6 +1111,10 @@ Status union_find_lines(const Lines& L, int64_t d, int64_t nd, UnionFindEdges& o
     std::size_t size = 16;
     while (size < 2 * static_cast<std::size_t>(n_lines)) size <<= 1;
     std::vector<int64_t> slot(size, -1);
+    if (n_lines < 4096) {
+        out.line.reserve(static_cast<std::size_t>(n_lines));
+        out.n_det.reserve(static_cast<std::size_t>(n_lines));
+    }
     for (int64_t line = 0; line < n_lines; ++line) {
         const int64_t start = lptr[line], stop = lptr[line + 1];
         if (stop == start || lval[start] != 1) return kRefuse;
