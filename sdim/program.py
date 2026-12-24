@@ -6309,14 +6309,15 @@ class Program:
 
     def _flat_shot(self):
         """
-        One tableau shot from the default tableau, run by sdim._native straight from the arrays that
-        hold the operations of the program's one circuit (see tableau_runner.flat_shot).  It makes the
-        checks of _check_simulation first and then the same draws, and leaves the same tableau and
-        measurement_results behind as _run_tableau, both made when they are read.
+        One tableau shot from the default tableau, run by sdim._native on the object of the program's one
+        circuit (see _circuit_core.tableau_shot) or straight from the arrays that hold its operations
+        (tableau_runner.flat_shot).  It makes the checks of _check_simulation first and then the same draws,
+        and leaves the same tableau and measurement_results behind as _run_tableau, both made when they are read.
 
         Returns:
-            sdim._native.FlatRecords | None: The records, or None where the shot does not run that way,
-                also where a check fails.  Then nothing has changed and nothing was drawn.
+            sdim._native.CoreRecords | sdim._native.FlatRecords | None: The records, or None where the shot does
+                not run that way, also where a check fails, unless it raises the error itself.  Then nothing has
+                changed and nothing was drawn.
         """
         circuits = self.circuits
         if (type(self) is not Program or self._pending_reference is not None
@@ -6328,8 +6329,14 @@ class Program:
         initial = self.__dict__.get("initial_tableau")
         if store is None or type(initial) is not PendingIdentity:
             return None
-        ran = _sdim_module("tableau.tableau_runner").flat_shot(store, initial, self._tableau_noise_enabled,
-                                                               _records_needed_cached)
+        runner = _sdim_module("tableau.tableau_runner")
+        ran = None
+        if (store.unread is not None or store.folded or runner._has_noise_gate(store)) and self._native_noise():
+            if store.unread is None:
+                _check_simulation(circuits)
+            ran = _sdim_module("_circuit_core").tableau_shot(circuits[0], initial)
+        if ran is None:
+            ran = runner.flat_shot(store, initial, self._tableau_noise_enabled, _records_needed_cached)
         if ran is None:
             return None
         state = self.__dict__

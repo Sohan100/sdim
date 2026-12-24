@@ -23,6 +23,7 @@ from ._lazy_jit import thread_count
 from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
 from .gatedata import GateData, _is_prime_dimension, _pauli_product, parse_pauli_product
+from .tableau import tableau_runner
 from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
 
 _GATE_IDS = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9, "CNOT_INV": 10,
@@ -118,6 +119,23 @@ def noisy_records(core, objects=()):
         for slot, qudits in core.tables():
             tables[slot] = _table_of(objects[slot], qudits, core.dimension)
     return core.noisy_shot(_PYTHON_BYTES, _NUMPY_BYTES, tables, _backend.native_isa())
+
+
+def tableau_shot(circuit, initial):
+    """
+    (LazyTableau, records) of a shot of `noisy_records` from the default tableau `initial`, for a circuit whose gates have been
+    checked. None, with nothing drawn, where the older ways have to run.
+    """
+    if not (tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED and tableau_runner._BIT_ROWS):
+        return None
+    held = held_core(circuit)
+    if held is None or (held[0].num_qudits, held[0].dimension) != (initial.num_qudits, initial.dimension):
+        return None
+    lazy = tableau_runner.LazyTableau.after(initial)
+    if lazy is None or (records := noisy_records(*held[:2])) is None:
+        return None
+    lazy.records = records
+    return lazy, records
 
 
 def noisy_shot(core, objects=()):
