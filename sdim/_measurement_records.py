@@ -310,7 +310,7 @@ class RecordShots:
             work = count * (plan.records / 32 + 20 * plan.noise.expected)
             threads = min(thread_count() if threads is None else threads, max(1, int(work / frame._THREAD_NS)))
             if threads > 1:
-                from .dem import _run_tasks
+                from ._tasks import _run_tasks
 
                 parts = min(4 * threads, -(-count // size))
                 edges = [min(count, -(-count // size) * i // parts * size) for i in range(parts + 1)]
@@ -321,7 +321,7 @@ class RecordShots:
 
 
 def _seed_key() -> tuple:
-    from .dem import _stream_key
+    from ._tasks import _stream_key
 
     seed = frame._draw_seed()
     native = _backend._native()

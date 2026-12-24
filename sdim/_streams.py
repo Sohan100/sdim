@@ -9,4 +9,15 @@ and no part of the public interface.
 The chain streams of `sdim.frame_chain.ENABLED` and `sdim.dem._CHAIN_STREAM`, which are off, go first.
 """
 
+from ._primes import isprime
+
 EVENTS = False
+
+
+def events_at(dimension: int) -> bool:
+    """
+    Whether shots of this dimension draw noise events when EVENTS is on. At composite q records come from the frames of
+    sdim 2.0, which are faster there, and the detectors of a seed are those of its records. An error model at composite q
+    has no native plan of events yet, so its first call would import numba.
+    """
+    return isprime(int(dimension))

@@ -28,7 +28,7 @@ The columns are the number of shots of a call. The rows of a call never depend o
 The following things decide, and nothing else does.
 
 - The call and its arguments.
-- The circuit. `Program` keeps the 2.0 sampler for initial tableaus that are not a computational basis state, for records at composite $q$, and for circuits whose relations are too long. The error model keeps it for a probability below 0 or above 1.
+- The circuit. `Program` keeps the 2.0 sampler for initial tableaus that are not a computational basis state, at composite $q$, and for circuits whose relations are too long. The error model keeps it at composite $q$ too, where a plan of events would need numba, and for a probability below 0 or above 1.
 
 The clock, the threads, the instruction set and the extension never decide. The limit on the relations counts terms, and the search takes the same steps with and without the extension.
 

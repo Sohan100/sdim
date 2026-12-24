@@ -946,7 +946,7 @@ class ForwardShots:
 
     def __init__(self, plan: ForwardPlan, seed, shots: int, isa: str | None = None,
                  from_table: bool | None = None):
-        from .dem import _stream_key
+        from ._tasks import _stream_key
 
         shots = operator.index(shots)       # a NumPy integer would wrap in the sums below
         self.plan, self.shots, self.dimension = plan, shots, plan.q
@@ -1020,7 +1020,7 @@ class ForwardShots:
         if parts == 1:
             task(0, count)
             return
-        from .dem import _run_tasks
+        from ._tasks import _run_tasks
 
         # The parts meet at multiples of `size` in the stream.
         groups = -(-(first % size + count) // size)

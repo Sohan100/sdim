@@ -435,7 +435,7 @@ def stream_key(seed: int) -> tuple:
     module = _backend._native()
     if module is not None:
         return module.seed_stream_key(seed)
-    from .dem import _stream_key
+    from ._tasks import _stream_key
 
     return _stream_key(seed)
 

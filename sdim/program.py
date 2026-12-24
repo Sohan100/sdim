@@ -964,18 +964,14 @@ def _chain():
 _FEW_SHOTS = 512
 
 
-def _events_at(dimension: int) -> bool:
-    """Whether the frame shots of this dimension draw noise events when sdim._streams.EVENTS is on."""
-    return isprime(dimension)
-
-
 def _frame_forward(program):
     """
     sdim._frame_forward when the frame shots of a program draw noise events, else None. None too for a program that makes its
     own shots (see _own_shots), and at composite q: its records come from the frames of sdim 2.0, which are faster there, and
     the detectors of a seed are those of its records.
     """
-    if not _streams.EVENTS or _chain() is not None or _own_shots(program) or not _events_at(program._tableau_size()[1]):
+    if (not _streams.EVENTS or _chain() is not None or _own_shots(program)
+            or not _streams.events_at(program._tableau_size()[1])):
         return None
     return _SDIM_MODULES.get("_frame_forward") or _sdim_module("_frame_forward")
 
@@ -6542,7 +6538,7 @@ class Program:
             if chain:
                 from .dem_chain import ChainWalk
                 arrays = ChainWalk.of_model(dem)
-            elif _streams.EVENTS and not _CHAIN_STREAM:
+            elif _streams.EVENTS and not _CHAIN_STREAM and _streams.events_at(dimension):
                 from ._dem_event_sampler import ModelEvents
                 arrays = ModelEvents.of_model(dem)
             if arrays is None:

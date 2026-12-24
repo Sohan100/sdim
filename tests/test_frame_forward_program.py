@@ -38,7 +38,7 @@ def seeded(seed):
 @pytest.fixture
 def every_dimension(monkeypatch):
     """The forward frames at composite q too, where Program keeps the frames of sdim 2.0."""
-    monkeypatch.setattr("sdim.program._events_at", lambda q: True)
+    monkeypatch.setattr("sdim._streams.events_at", lambda q: True)
 
 
 @pytest.fixture
