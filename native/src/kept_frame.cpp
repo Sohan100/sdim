@@ -20,6 +20,7 @@ enum Gate : U32 { kH, kS, kCX, kCZ, kSwap };
 constexpr int kGateAt = 29;
 constexpr U32 kQubit = (U32{1} << kGateAt) - 1;
 constexpr I64 kMostQubits = I64{1} << 14;    // for the stabilizers, which take n^2 / 4 bytes while the circuit is read
+constexpr I64 kLookAfter = I64{1} << 18;     // operations on 64 bits between two questions to go_on()
 
 // [16 gate + s_a + 4 s_b] = new s_a + 2^8 s_b, for s = x + 2 z.  A gate on one qubit has b = a, and its s_a counts.
 struct Table {
@@ -137,14 +138,37 @@ void KeptFrame::add(Kind kind) {
     ++runs_.back().count;
 }
 
-bool KeptFrame::read(const StoreView& store, I64 n, bool resets, std::vector<U8> reference, std::size_t most_bytes, I64 most_work) {
-    const I64 words = (n + 63) / 64, size = store.count ? store.rows[store.count - 1].end : 0;
-    if (n > kMostQubits || static_cast<U64>(size) > U64{most_bytes} / 12) return false;
+std::size_t KeptFrame::bytes() const {
+    return reference_.size() + sizeof(Run) * runs_.size() + sizeof(U64) * gates_.size() + sizeof(String) * flips_.size() +
+           sizeof(U32) * (qubits_.size() + strings_.size()) + dense_.size();
+}
+
+bool KeptFrame::fits(const StoreView& store, I64 n, bool resets, std::size_t most_bytes) {
+    if (n > kMostQubits) return false;
+    U64 bytes = 0;
+    I64 start = 0;
+    for (I64 row = 0; row < store.count; ++row) {
+        const I64 g = store.rows[row].gate, end = store.rows[row].end;
+        const U64 kept = g < 5 || g > 16 ? 0 : g <= 13 ? 8 : g == 14 ? 5 : g == 15 ? 21 : resets ? 5 : 4;
+        bytes += kept * static_cast<U64>(end - start);
+        start = end;
+    }
+    return bytes <= most_bytes;
+}
+
+KeptFrame::Outcome KeptFrame::read(const StoreView& store, I64 n, bool resets, std::vector<U8> reference, std::size_t most_bytes,
+                                   const std::function<bool()>& go_on) {
+    const I64 words = (n + 63) / 64;
     n_ = n;
     reference_ = std::move(reference);
     Signless state(n);
     std::vector<U32> string;
     I64 work = 0, start = 0;
+    const auto may_go_on = [&] {
+        if (work < kLookAfter) return true;
+        work = 0;
+        return go_on();
+    };
     const auto gate = [&](U32 g, I64 a, I64 b) {
         gates_.push_back(static_cast<U64>(b) << 32 | g << kGateAt | static_cast<U64>(a));
         add(kGate);
@@ -164,6 +188,7 @@ bool KeptFrame::read(const StoreView& store, I64 n, bool resets, std::vector<U8>
             if (b < 0) b += n;
             if (g <= 13) {
                 gate(g <= 6 ? kH : g <= 8 ? kS : g <= 10 ? kCX : g <= 12 ? kCZ : kSwap, a, b);
+                if (!may_go_on()) return Outcome::stopped;
                 continue;
             }
             if (g == 15) gate(kH, a, a);
@@ -171,7 +196,7 @@ bool KeptFrame::read(const StoreView& store, I64 n, bool resets, std::vector<U8>
             const bool shown = g != 16 || resets;
             work += words;
             if (k >= 0) {
-                if (!shown) return false;
+                if (!shown) return Outcome::refused;
                 string.clear();
                 state.measure(a, k, string);
                 work += static_cast<I64>(string.size()) * words + n / 8;
@@ -188,15 +213,17 @@ bool KeptFrame::read(const StoreView& store, I64 n, bool resets, std::vector<U8>
             qubits_.push_back(static_cast<U32>(a));
             add(g != 16 ? (k >= 0 ? kRandom : kMeasure) : k >= 0 ? kResetRandom : shown ? kResetRecord : kReset);
             if (g == 15) gate(kH, a, a);
-            if (work > most_work || 4 * strings_.size() + dense_.size() > most_bytes) return false;
+            if (bytes() > most_bytes) return Outcome::refused;
+            if (!may_go_on()) return Outcome::stopped;
         }
-        if (work > most_work) return false;
         start = end;
     }
     for (auto* v : {&strings_, &qubits_}) v->shrink_to_fit();
     dense_.shrink_to_fit();
     gates_.shrink_to_fit();
-    return true;
+    flips_.shrink_to_fit();
+    runs_.shrink_to_fit();
+    return Outcome::made;
 }
 
 void KeptFrame::turn(U8* frame, const String& string) const {

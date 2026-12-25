@@ -1,6 +1,8 @@
 """one_shot keeps the forms with a circuit from its fourth call on, or a frame from the eighth, and the shots stay the same."""
 import copy
 import pickle
+import signal
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -160,9 +162,9 @@ def test_forms_with_many_terms_are_not_kept(monkeypatch):
         assert (forms(c) is None) == more
 
 
-def kept_frame(c, resets, most_bytes=1 << 22, most_work=1 << 30, isa="scalar"):
+def kept_frame(c, resets, most_bytes=1 << 22, most_runs=1 << 30, isa="scalar"):
     store = _symbol_run._store(c, "auto")[1]
-    return _backend._native().symbol_kept_frame(store, c.num_qudits, resets, isa, most_bytes, most_work, 1)
+    return _backend._native().symbol_kept_frame(store, c.num_qudits, resets, isa, most_bytes, most_runs, 1)
 
 
 def test_the_shots_of_a_frame_are_those_of_a_run():
@@ -221,7 +223,7 @@ def test_a_frame_within_its_limits():
         c.add_gate("CNOT", a, a + 1)
     c.add_gate("M", list(range(100)))
     assert kept_frame(c, True) is not None
-    assert kept_frame(c, True, most_bytes=1000) is None and kept_frame(c, True, most_work=100) is None
+    assert kept_frame(c, True, most_bytes=1000) is None and kept_frame(c, True, most_runs=0) is not None      # a small one
     c.add_gate("X", 99)
     assert kept_frame(c, True) is not None
     wide = Circuit((1 << 14) + 1, 2)
@@ -229,6 +231,93 @@ def test_a_frame_within_its_limits():
     assert kept_frame(wide, True) is None
     c.add_gate("MUL", 0, a=1)
     assert kept_frame(c, True) is None
+
+
+def mixed_circuit(n, layers):
+    """Its strings are on half of the qubits."""
+    rng, c = np.random.default_rng(1), Circuit(n, 2)
+    for _ in range(layers):
+        order = rng.permutation(n).tolist()
+        c.add_gate("H", order[::2])
+        c.add_gate("P", order[::3])
+        c.add_gate("CNOT", order[:n // 2], order[n // 2:])
+    c.add_gate("M", list(range(n)))
+    return c
+
+
+def test_all_that_a_frame_keeps_counts():
+    # 8 bytes for a gate, and 16 for a random outcome with its qubit, its record and a string of one entry are not all.
+    n = 64
+    c = Circuit(n, 2)
+    for _ in range(50):
+        c.add_gate("H", list(range(n)))
+        c.add_gate("M", list(range(n)))
+    gates, records = 50 * n, 50 * n
+    assert kept_frame(c, True, most_bytes=8 * gates + 21 * records) is None
+    assert kept_frame(c, True, most_bytes=8 * gates + 40 * records) is not None
+    # Too many gates are seen before the run.
+    assert kept_frame(c, True, most_bytes=100) is None
+
+
+def test_a_frame_that_takes_too_long_comes_later(monkeypatch):
+    monkeypatch.setattr(_symbol_run, "_KEPT_TERMS", 0)
+    monkeypatch.setattr(_symbol_run, "_KEPT_TERMS_PER_GATE", 0)
+    c = mixed_circuit(1000, 12)
+    assert kept_frame(c, True, most_runs=0) is False
+    module, asked = _backend._native(), []
+
+    class Slow:
+        def __getattr__(self, name):
+            return getattr(module, name)
+
+        def symbol_kept_frame(self, *args):
+            asked.append(args[5])
+            return module.symbol_kept_frame(*args[:5], 0 if len(asked) < 3 else 1 << 30, args[6])
+
+    monkeypatch.setattr(_backend, "_choose", lambda backend: Slow())
+    small, run = mixed_circuit(1000, 12), SymbolRun(c)
+    for call in range(40):
+        assert (forms(small) is not None) == (call >= 32)
+        assert np.array_equal(one_shot(small, call, shot=call), run.sample(1, call, first=call))
+    assert asked == [4, 8, 16]
+    # A frame that is too large is not tried again.
+    monkeypatch.setattr(Slow, "symbol_kept_frame", lambda self, *args: asked.append(
+        module.symbol_kept_frame(*args[:4], 1000, *args[5:])))
+    asked[:] = []
+    for call in range(40):
+        one_shot(c, call)
+    assert asked == [None] and forms(c) is None
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs a timer")
+def test_signals_are_handled_while_a_frame_is_made():
+    n = 6000
+    c = mixed_circuit(n, 20)
+    store = _symbol_run._store(c, "auto")[1]
+    start = time.perf_counter()
+    _backend._native().symbol_values_of_store(store, n, 2, True, "scalar", 0, 0, 1)
+    run = time.perf_counter() - start
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    before = signal.signal(signal.SIGALRM, stop)
+    try:
+        # Behind the run of the frame's records.
+        signal.setitimer(signal.ITIMER_REAL, 1.5 * run)
+        start = time.perf_counter()
+        with pytest.raises(Stop):
+            kept_frame(c, True, most_bytes=1 << 30)
+        stopped = time.perf_counter() - start
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    start = time.perf_counter()
+    assert kept_frame(c, True, most_bytes=1 << 30) is not None
+    assert stopped < time.perf_counter() - start
 
 
 def test_the_eighth_call_keeps_a_frame(monkeypatch):

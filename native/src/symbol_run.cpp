@@ -2255,29 +2255,41 @@ public:
     U32 outcome(I64) override { return 0; }
 };
 
-// The same with a KeptFrame, at q = 2. None for a circuit that it does not take, or not within the limits.
-nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* isa_name, U64 most_bytes, I64 most_work,
+// The same with a KeptFrame, at q = 2. None for a circuit that it does not take, or not within `most_bytes`. False if it would
+// take longer than `most_runs` runs of the circuit.
+nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* isa_name, U64 most_bytes, I64 most_runs,
                              int threads) {
+    using Clock = std::chrono::steady_clock;
     check_store(store);
     const Isa isa = checked_isa(n, 2, isa_name);
     threads = checked_threads(threads);
     const HeldStore held(store.ptr());
     const StoreView& view = held.view;
     auto kept = std::make_unique<KeptFrame>();
-    bool good = false;
+    auto outcome = KeptFrame::Outcome::refused;
     unless_interrupted([&] {
         nb::gil_scoped_release release;
-        if (!plain_rows(view)) return;
+        if (!plain_rows(view) || !KeptFrame::fits(view, n, resets, static_cast<std::size_t>(most_bytes))) return;
         SymbolCircuit circuit{n, 2, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
                               view.count, resets, std::numeric_limits<I64>::max()};
         circuit.threads = threads;
+        circuit.handles_signals = true;
         AllZero zeros;
         circuit.source = &zeros;
+        const auto start = Clock::now();
         const ShotValues reference(circuit, isa, 0, 0);
-        good = reference.error == SymbolError::none &&
-               kept->read(view, n, resets, reference.bytes, static_cast<std::size_t>(most_bytes), most_work);
+        if (reference.error != SymbolError::none) return;
+        const auto middle = Clock::now();
+        // The clock and signals take their time too, so a run counts as 100 us at least.
+        const double most = static_cast<double>(most_runs) * std::max(std::chrono::duration<double>(middle - start).count(), 1e-4);
+        Signals signals(1);
+        outcome = kept->read(view, n, resets, reference.bytes, static_cast<std::size_t>(most_bytes), [&] {
+            signals.work(1);
+            return std::chrono::duration<double>(Clock::now() - middle).count() < most;
+        });
     });
-    return good ? in_capsule(std::move(kept)) : nb::none();
+    if (outcome == KeptFrame::Outcome::stopped) return nb::bool_(false);
+    return outcome == KeptFrame::Outcome::made ? in_capsule(std::move(kept)) : nb::none();
 }
 
 // The records of symbol_values, from what is kept.

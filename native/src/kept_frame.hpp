@@ -11,17 +11,24 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace sdim_native {
 
 class KeptFrame final : public KeptShot {
 public:
-    // Reads the rows, whose gates are those of plain_rows() in symbol_run.cpp and whose qubits are in range. `reference` has the
-    // records with all outcomes 0. False for a random RESET that leaves no record, and if it takes more than `most_bytes` of
-    // memory or `most_work` operations on 64 bits.
-    bool read(const StoreView& store, std::int64_t n, bool resets, std::vector<std::uint8_t> reference, std::size_t most_bytes,
-              std::int64_t most_work);
+    enum class Outcome { made, refused, stopped };
+
+    // Whether the gates and records of the rows, which are those of plain_rows() in symbol_run.cpp, leave room for strings within
+    // `most_bytes`. It takes a look at each row and no more.
+    static bool fits(const StoreView& store, std::int64_t n, bool resets, std::size_t most_bytes);
+
+    // Reads rows that fit and whose qubits are in range. `reference` has the records with all outcomes 0. `refused` is for a random
+    // RESET that leaves no record, and for a frame that keeps more than `most_bytes`. While it reads, it asks go_on() about every
+    // 50 us, and `stopped` says that the answer was no.
+    Outcome read(const StoreView& store, std::int64_t n, bool resets, std::vector<std::uint8_t> reference, std::size_t most_bytes,
+                 const std::function<bool()>& go_on);
 
     std::size_t records() const override { return reference_.size(); }
     std::size_t width() const override { return 1; }
@@ -40,6 +47,7 @@ private:
     static constexpr std::uint32_t kDense = 0xFFFFFFFF;
 
     void add(Kind kind);
+    std::size_t bytes() const;
     void turn(std::uint8_t* frame, const String& string) const;
 
     std::int64_t n_ = 0;

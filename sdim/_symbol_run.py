@@ -39,8 +39,11 @@ _THREADS_FROM = 750
 _KEEP_FROM = 4
 _KEPT_TERMS = 1 << 16
 _KEPT_TERMS_PER_GATE = 4
+# If they have more, calls 8, 16, 32, 64 and 128 try to make a frame at q = 2, and call k spends at most the time of k / 2 shots
+# on it.  So all tries together take about as long as the calls before them.  A frame may keep 4 MB, or twice the arrays of the circuit.
 _FRAME_FROM = 8
-_FRAME_WORK = 1 << 30
+_FRAME_LAST = 128
+_FRAME_BYTES = 1 << 22
 _ERRORS = ("", "acts on qudit {a}{b}, which a circuit of {n} qudits does not allow",
            "acts on qudit {a} twice", "reads a record that is not there yet")
 
@@ -633,8 +636,8 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
     there.  It takes less time and memory for a circuit whose records have many terms.
 
     The fourth call on a circuit that has not changed keeps the forms with it when they are small, and later calls
-    take the shot from them.  For larger ones the eighth call at q = 2 keeps one shot and the Pauli strings that turn its
-    random outcomes over, and later calls take the difference to that shot through the gates.
+    take the shot from them.  For larger ones the eighth call at q = 2, or a later one if that takes long, keeps one shot and
+    the Pauli strings that turn its random outcomes over, and later calls take the difference to that shot through the gates.
     """
     n, q, seed, shot = int(circuit.num_qudits), int(circuit.dimension), int(seed), int(shot)
     module = _backend._choose(backend)
@@ -669,7 +672,7 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
             raise _error(error, where, fields, n, circuit.gate_data)
     elif kept is None:
         store.shot_forms = 1
-    elif calls < _FRAME_FROM:
+    elif calls < _FRAME_LAST:
         _count_shot(module, store, (n, q, bool(resets), store.version, len(store.rows)), max(calls, 1) + 1, isa, threads)
     return _as_shot(shown, q, bit_packed)
 
@@ -677,15 +680,19 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
 def _count_shot(module, store, key, calls, isa, threads):
     """
     Notes that this is call number `calls` of one_shot on the circuit.  Call _KEEP_FROM keeps its forms, and if they are
-    too large, call _FRAME_FROM keeps what a Pauli frame needs, at q = 2.
+    too large, call _FRAME_FROM or a later one keeps what a Pauli frame needs, at q = 2.
     """
     forms, (n, q, resets, _, size) = None, key
     try:
         if calls == _KEEP_FROM:
             most = max(_KEPT_TERMS, _KEPT_TERMS_PER_GATE * (len(store.qudits) >> 3))
             forms = module.symbol_kept_shots(store, n, q, resets, isa, most, threads)
-        elif calls == _FRAME_FROM and q == 2:
-            forms = module.symbol_kept_frame(store, n, resets, isa, max(1 << 22, 2 * size), _FRAME_WORK, threads)
+        elif q == 2 and calls >= _FRAME_FROM and calls & (calls - 1) == 0:
+            most = max(_FRAME_BYTES, 2 * (size + len(store.qudits) + len(store.targets)))
+            forms = module.symbol_kept_frame(store, n, resets, isa, most, calls // 2, threads)
+            if forms is None:
+                calls = _FRAME_LAST     # a frame does not fit, and more time does not change that
+            forms = forms or None
     except MemoryError:         # the shot is there, and later calls do without the forms
         pass
     store.shot_forms = *key, calls, forms
