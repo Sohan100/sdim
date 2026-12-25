@@ -99,6 +99,14 @@ The run may keep $2^{28}$ bytes, counted as one number for each qudit and record
 
 `Program` uses the sampler when `sdim._streams.EVENTS` is true. That is a switch for tests, off by default. sdim reads it at every call. A call takes one 64-bit draw from NumPy's global generator and one from `random`, which `measurement_results` uses when it is read.
 
+`simulate()` for one shot without noise uses the same rule. It draws a 64-bit seed from `random` and gives the row that shot 0 of the sampler has for this seed, with the flags and the tableau of that shot. So the shot depends on the circuit, its start, q and the seed only, and not on the extension or on earlier calls. Several circuits give the shot of the joined circuit. Below 256 qudits the first calls run the tableau by columns with these outcomes, which is faster there than the run with symbols and gives the same shot. The fourth call on a circuit keeps its forms if they are small, and at q = 2 a later call can keep a Pauli frame (`sdim/_symbol_run.py`). These shots keep the draws of sdim 2.0:
+
+- shots with noise
+- shots of a subclass that overrides a method that makes shots
+- `record_tableau=True`, `force_tableau=True`, and `sample_measurements(method="tableau")`, so `sample_measurements(1, method="tableau")` equals `simulate(shots=1, force_tableau=True)` for the same state of `random`
+
+At composite q there are no such forms, and `sdim._streams.COMPOSITE` decides.
+
 A program keeps its plan until its circuits change. The first call for less than 256 shots takes the noise through the gates, and later calls look up what each noise gate reaches. The rows are the same.
 
 ## Times

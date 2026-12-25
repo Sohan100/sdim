@@ -17,7 +17,7 @@ from .tableau.tableau_gates import (
 )
 from .tableau.dataclasses import _MEASUREMENT_RESULT, _MEASUREMENT_RESULT_INIT, _MEASUREMENT_RESULT_CODE
 from .pauli_channel import pauli_table_sampler
-from .tableau._draws import with_chosen_outcomes, with_private_draws
+from .tableau._draws import SymbolOutcomes, outcome_generator, with_chosen_outcomes, with_private_draws
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
@@ -6078,6 +6078,9 @@ class Program:
     def _simulate(self, options: SimulationOptions, building_error_mechanism: bool):
         # Every mode refuses T and T_INV (again: the circuits may have changed since the Program was
         # built) and checks the detector record references up front, before simulating anything.
+        if (_streams.EVENTS and isinstance(options.shots, (int, np.integer)) and options.shots == 1
+                and (made := self._symbol_shot(options)) is not None):
+            return made
         if (type(options) is _SIMULATION_OPTIONS and type(options.shots) is int and options.shots == 1
                 and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement)):
             records = self._flat_shot()
@@ -6420,9 +6423,9 @@ class Program:
         of 146,414 operations on 881 qudits (see _FrameCache).
 
         With method="tableau" the method runs every shot on the stabilizer tableau instead, as
-        `simulate(shots=1)` does, noise included, and returns its outcomes as an array without
+        `simulate(shots=1, force_tableau=True)` does, noise included, and returns its outcomes as an array without
         building a `MeasurementResult` per measurement.  Row s holds the outcomes of the s-th of
-        `shots` successive `simulate(shots=1)` calls, in the column order above: the call makes
+        `shots` successive calls of that kind, in the column order above: the call makes
         the same random draws from `random` and `np.random`, in the same order, as those calls,
         and leaves the same `measurement_results` and `stabilizer_tableau` as the last of them
         (the result objects are made when `measurement_results` is first read).  If a draw
@@ -6467,7 +6470,7 @@ class Program:
                 but not used.  False by default.
             method (str, optional): "frame" (the default) samples with the Pauli frame
                 simulator after a reference shot, "tableau" runs each shot on the tableau
-                as `simulate(shots=1)` does, and "phase_space" follows one point of phase space
+                as `simulate(shots=1, force_tableau=True)` does, and "phase_space" follows one point of phase space
                 per shot (see above).
             reference (str, optional): "tableau" (the default) runs the reference shot on the
                 tableau.  "phase_space" makes it with the phase space engine, at odd q
@@ -6526,7 +6529,7 @@ class Program:
     def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool, reset_columns: bool = True, *,
                               tried: bool = False) -> np.ndarray:
         """
-        sample_measurements(method="tableau"): `shots` shots of simulate(shots=1), as one array.  `tried`:
+        sample_measurements(method="tableau"): `shots` shots of simulate(shots=1, force_tableau=True), as one array.  `tried`:
         _lazy_array_shot has just returned None for this call.
         """
         shots = operator.index(shots)
@@ -6628,6 +6631,58 @@ class Program:
         # The results and the tableau of an earlier reference shot that nobody has read are replaced too.
         self._keep_shot(lazy, _FlatShotRecords(initial.num_qudits, records))
         return records
+
+    def _symbol_shot(self, options: SimulationOptions) -> list | None:
+        """
+        simulate() for one shot while _streams.EVENTS is set. Without noise at a prime q the random outcomes are those of
+        sdim._symbol_run.one_shot, for a seed that is one draw of 64 bits from `random`. So a shot depends on the circuits, their start, q and
+        the seed only. sdim._native makes it with the run of one_shot. Where that can't run, as for several circuits or another
+        start, the tableau takes the same random outcomes.
+
+        Returns:
+            list | None: What _simulate_tableau does. None, with nothing drawn, for the shots that keep the draws of 2.0: with noise,
+                record_tableau or force_tableau, of a subclass that makes its own shots, or while with_private_draws holds.
+        """
+        circuits, initial = self.circuits, self.__dict__.get("initial_tableau")
+        if (options.record_tableau or options.force_tableau or type(initial) not in (PendingIdentity, ExtendedTableau)
+                or type(self) is not Program or _own_shots(self)
+                or Program.measurement_results is not _PROGRAM_RESULTS or Program.stabilizer_tableau is not _PROGRAM_TABLEAU
+                or not circuits or any(type(circuit) is not Circuit or circuit.dimension != initial.dimension for circuit in circuits)
+                or outcome_generator() is not random):
+            return None
+        circuit, n, q = circuits[0], initial.num_qudits, initial.dimension
+        if q >= 1 << 31 or type(initial) is ExtendedTableau and not isprime(q):
+            return None
+        runner = _sdim_module("tableau.tableau_runner")
+        store, operations, core = _open_store(circuit), None, None
+        if (store is not None and type(initial) is PendingIdentity and len(circuits) == 1 and circuit.num_qudits == n
+                and _backend._native() is not None and runner._NATIVE_RUN and runner.JIT_ENABLED and runner._BIT_ROWS
+                and not (options.verbose or options.show_gate or options.show_measurement)):
+            if store.unread is None and not store.folded:
+                operations = runner.flat_operations(store, n, q, _records_needed_cached, True)      # makes simulate's checks
+            elif (held := _sdim_module("_circuit_core").held_core(circuit)) is not None:
+                core = held[0]
+        if operations is not None:
+            noise = operations.noise
+        elif core is not None:
+            noise = core.has_noise()
+        else:
+            noise = any(runner._has_noise_gate(_open_store(one) or one.operations) for one in circuits)
+        if noise:
+            return None
+        if operations is None and (core is None or store.unread is None):
+            _check_simulation(circuits)
+        seed, records = random.getrandbits(64), None
+        if (operations is not None or core is not None) and (lazy := runner.LazyTableau.after(initial)) is not None:
+            if core is None:
+                records = _sdim_module("_symbol_run").shot_records(store, operations, seed)
+            else:
+                records = core.noiseless_records(seed, _backend.native_isa())
+        if records is None:
+            return with_private_draws(SymbolOutcomes(q, seed), lambda: self._simulate_tableau(options))
+        lazy.records = records
+        self._keep_shot(lazy, _FlatShotRecords(n, records))
+        return self._flat_results(records)
 
     def _keep_shot(self, lazy, records) -> None:
         """Keeps the tableau and the results of a finished shot, all in one call, so that no signal handler runs in between."""

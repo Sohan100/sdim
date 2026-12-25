@@ -41,6 +41,7 @@ public:
     std::size_t width() const override { return 1; }
     std::size_t work() const override { return gates_.size() + qubits_.size() + strings_.size() + dense_.size(); }
     void write(std::uint64_t seed, std::int64_t shot, unsigned char* out) const override;
+    void flags(unsigned char* out) const override;
 
 private:
     enum Kind : std::uint32_t { kGate, kMeasure, kRandom, kReset, kResetRecord, kResetRandom };
