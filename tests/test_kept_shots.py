@@ -4,6 +4,7 @@ import pickle
 import signal
 import time
 from concurrent.futures import ThreadPoolExecutor
+from math import ceil
 
 import numpy as np
 import pytest
@@ -259,34 +260,55 @@ def test_all_that_a_frame_keeps_counts():
     assert kept_frame(c, True, most_bytes=100) is None
 
 
-def test_a_frame_that_takes_too_long_comes_later(monkeypatch):
+@pytest.mark.parametrize("prices", ([20.5], [3.0], [16.0, 40.2], [20.5, 21.0], [None], [20.5, None]))
+def test_a_frame_that_takes_too_long_comes_later(monkeypatch, prices):
+    """The clock decides only which call makes the frame.  A try that was stopped or came late changes no shot."""
     monkeypatch.setattr(_symbol_run, "_KEPT_TERMS", 0)
     monkeypatch.setattr(_symbol_run, "_KEPT_TERMS_PER_GATE", 0)
-    c = mixed_circuit(1000, 12)
-    assert kept_frame(c, True, most_runs=0) is False
-    module, asked = _backend._native(), []
+    module, asked, c = _backend._native(), [], mixed_circuit(1000, 12)
+    run, call = SymbolRun(c), 0
 
     class Slow:
         def __getattr__(self, name):
             return getattr(module, name)
 
-        def symbol_kept_frame(self, *args):
-            asked.append(args[5])
-            return module.symbol_kept_frame(*args[:5], 0 if len(asked) < 3 else 1 << 30, args[6])
+        def symbol_kept_frame(self, store, n, resets, isa, most, shots, threads):
+            asked.append((call, shots))
+            price = prices[len(asked) - 1] if len(asked) <= len(prices) else 0
+            if price == 0:
+                return module.symbol_kept_frame(store, n, resets, isa, most, 1 << 30, threads)
+            # A real try too, which stops at the first question, and one that finds no room.
+            tried = module.symbol_kept_frame(store, n, resets, isa, most if price else 100, 0, threads)
+            assert tried is None if price is None else type(tried) is float and tried > 1
+            return price
 
     monkeypatch.setattr(_backend, "_choose", lambda backend: Slow())
-    small, run = mixed_circuit(1000, 12), SymbolRun(c)
-    for call in range(40):
-        assert (forms(small) is not None) == (call >= 32)
-        assert np.array_equal(one_shot(small, call, shot=call), run.sample(1, call, first=call))
-    assert asked == [4, 8, 16]
-    # A frame that is too large is not tried again.
-    monkeypatch.setattr(Slow, "symbol_kept_frame", lambda self, *args: asked.append(
-        module.symbol_kept_frame(*args[:4], 1000, *args[5:])))
-    asked[:] = []
-    for call in range(40):
-        one_shot(c, call)
-    assert asked == [None] and forms(c) is None
+    expected, at = [(8, 4)], 8
+    for price in prices:
+        if price is None:
+            at = None
+            break
+        at = max(2 * at, ceil(price))
+        expected.append((at, 2 * at))
+    for call in range(1, 50):
+        assert np.array_equal(one_shot(c, call, shot=call), run.sample(1, call, first=call))
+        assert (forms(c) is not None) == (at is not None and call >= at)
+    assert asked == expected
+
+
+def test_the_price_of_a_frame():
+    # Strings of growing length, as in a repetition code.
+    n = 3000
+    c = Circuit(2 * n, 2)
+    data, ancillas = list(range(n)), list(range(n, 2 * n - 1))
+    c.add_gate("H", data)
+    c.add_gate("CNOT", data[:-1], ancillas)
+    c.add_gate("CNOT", data[1:], ancillas)
+    c.add_gate("M", ancillas)
+    c.add_gate("M", data)
+    early, late = kept_frame(c, True, most_bytes=1 << 30, most_runs=0), kept_frame(c, True, most_bytes=1 << 30, most_runs=2)
+    # The clock of a busy machine allows no closer look.
+    assert type(early) is float and type(late) is float and 1 < late < 10000
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs a timer")
@@ -318,6 +340,39 @@ def test_signals_are_handled_while_a_frame_is_made():
     start = time.perf_counter()
     assert kept_frame(c, True, most_bytes=1 << 30) is not None
     assert stopped < time.perf_counter() - start
+
+
+@pytest.mark.skipif(not hasattr(signal, "raise_signal") or not hasattr(signal, "SIGUSR1"), reason="needs a signal")
+@pytest.mark.parametrize("from_handler", (True, False))
+def test_an_error_of_a_signal_handler_reaches_the_caller(monkeypatch, from_handler):
+    module, c = _backend._native(), Circuit(1, 2)
+    c.add_gate("H", 0)
+    c.add_gate("M", 0)
+
+    def full(*_):
+        raise MemoryError
+
+    class NoRoom:
+        def __getattr__(self, name):
+            return getattr(module, name)
+
+        def symbol_kept_shots(self, *args):
+            if from_handler:
+                signal.raise_signal(signal.SIGUSR1)
+            raise MemoryError
+
+    monkeypatch.setattr(_backend, "_choose", lambda backend: NoRoom())
+    before = signal.signal(signal.SIGUSR1, full)
+    try:
+        for call in range(3):
+            one_shot(c, call)
+        if from_handler:
+            with pytest.raises(MemoryError):
+                one_shot(c, 3)
+        else:
+            assert np.array_equal(one_shot(c, 3), SymbolRun(c).sample(1, 3))
+    finally:
+        signal.signal(signal.SIGUSR1, before)
 
 
 def test_the_eighth_call_keeps_a_frame(monkeypatch):

@@ -20,6 +20,7 @@ enum Gate : U32 { kH, kS, kCX, kCZ, kSwap };
 constexpr int kGateAt = 29;
 constexpr U32 kQubit = (U32{1} << kGateAt) - 1;
 constexpr I64 kMostQubits = I64{1} << 14;    // for the stabilizers, which take n^2 / 4 bytes while the circuit is read
+constexpr I64 kSearch = 8;       // the look for the entries of a string takes as long as so many operations a qubit
 constexpr I64 kLookAfter = I64{1} << 18;     // operations on 64 bits between two questions to go_on()
 
 // [16 gate + s_a + 4 s_b] = new s_a + 2^8 s_b, for s = x + 2 z.  A gate on one qubit has b = a, and its s_a counts.
@@ -156,6 +157,25 @@ bool KeptFrame::fits(const StoreView& store, I64 n, bool resets, std::size_t mos
     return bytes <= most_bytes;
 }
 
+double KeptFrame::whole(const StoreView& store, I64 random) const {
+    double steps = 0;
+    I64 start = 0;
+    for (I64 row = 0; row < store.count; ++row) {
+        const I64 g = store.rows[row].gate, end = store.rows[row].end;
+        if (g >= 5 && g <= 16) steps += static_cast<double>(end - start) * (g == 15 ? 3 : 1);
+        start = end;
+    }
+    const double words = static_cast<double>((n_ + 63) / 64), n = static_cast<double>(n_);
+    // The line through the numbers of entries of strings 0 .. seen - 1.
+    const I64 seen = static_cast<I64>(flips_.size());
+    const double count = static_cast<double>(seen), middle = (count - 1) / 2;
+    const double mean = seen ? entries_ / count : n / 2;
+    const double slope = seen < 2 ? 0 : (moment_ - middle * entries_) / (count * (count * count - 1) / 12);
+    double entries = entries_;
+    for (I64 k = seen; k < random; ++k) entries += std::clamp(mean + slope * (static_cast<double>(k) - middle), 1.0, n);
+    return std::max(1.0, (steps * words + entries * words + static_cast<double>(random) * static_cast<double>(kSearch * n_)) / std::max(1.0, work_));
+}
+
 KeptFrame::Outcome KeptFrame::read(const StoreView& store, I64 n, bool resets, std::vector<U8> reference, std::size_t most_bytes,
                                    const std::function<bool()>& go_on) {
     const I64 words = (n + 63) / 64;
@@ -166,6 +186,7 @@ KeptFrame::Outcome KeptFrame::read(const StoreView& store, I64 n, bool resets, s
     I64 work = 0, start = 0;
     const auto may_go_on = [&] {
         if (work < kLookAfter) return true;
+        work_ += static_cast<double>(work);
         work = 0;
         return go_on();
     };
@@ -199,7 +220,9 @@ KeptFrame::Outcome KeptFrame::read(const StoreView& store, I64 n, bool resets, s
                 if (!shown) return Outcome::refused;
                 string.clear();
                 state.measure(a, k, string);
-                work += static_cast<I64>(string.size()) * words + n / 8;
+                work += static_cast<I64>(string.size()) * words + kSearch * n;
+                entries_ += static_cast<double>(string.size());
+                moment_ += static_cast<double>(flips_.size()) * static_cast<double>(string.size());
                 if (static_cast<I64>(string.size()) > n / 16) {
                     flips_.push_back({dense_.size(), kDense});
                     dense_.resize(dense_.size() + static_cast<std::size_t>((n + 3) / 4));

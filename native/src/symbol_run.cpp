@@ -2252,11 +2252,15 @@ nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const 
 
 class AllZero final : public OutcomeSource {
 public:
-    U32 outcome(I64) override { return 0; }
+    U32 outcome(I64) override {
+        ++asked;
+        return 0;
+    }
+    I64 asked = 0;
 };
 
-// The same with a KeptFrame, at q = 2. None for a circuit that it does not take, or not within `most_bytes`. False if it would
-// take longer than `most_runs` runs of the circuit.
+// The same with a KeptFrame, at q = 2. None for a circuit that it does not take, or not within `most_bytes`. If it takes
+// longer than `most_runs` runs of the circuit, about how many runs it takes, as a float.
 nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* isa_name, U64 most_bytes, I64 most_runs,
                              int threads) {
     using Clock = std::chrono::steady_clock;
@@ -2267,6 +2271,7 @@ nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* i
     const StoreView& view = held.view;
     auto kept = std::make_unique<KeptFrame>();
     auto outcome = KeptFrame::Outcome::refused;
+    double price = 0;
     unless_interrupted([&] {
         nb::gil_scoped_release release;
         if (!plain_rows(view) || !KeptFrame::fits(view, n, resets, static_cast<std::size_t>(most_bytes))) return;
@@ -2281,14 +2286,17 @@ nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* i
         if (reference.error != SymbolError::none) return;
         const auto middle = Clock::now();
         // The clock and signals take their time too, so a run counts as 100 us at least.
-        const double most = static_cast<double>(most_runs) * std::max(std::chrono::duration<double>(middle - start).count(), 1e-4);
+        const double run = std::max(std::chrono::duration<double>(middle - start).count(), 1e-4), most = static_cast<double>(most_runs) * run;
+        double taken = 0;
         Signals signals(1);
         outcome = kept->read(view, n, resets, reference.bytes, static_cast<std::size_t>(most_bytes), [&] {
             signals.work(1);
-            return std::chrono::duration<double>(Clock::now() - middle).count() < most;
+            taken = std::chrono::duration<double>(Clock::now() - middle).count();
+            return taken < most;
         });
+        if (outcome == KeptFrame::Outcome::stopped) price = 1 + kept->whole(view, zeros.asked) * taken / run;
     });
-    if (outcome == KeptFrame::Outcome::stopped) return nb::bool_(false);
+    if (outcome == KeptFrame::Outcome::stopped) return nb::float_(price);
     return outcome == KeptFrame::Outcome::made ? in_capsule(std::move(kept)) : nb::none();
 }
 

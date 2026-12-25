@@ -69,8 +69,10 @@ outcome has to change. The records are the same bytes again. A circuit with a ra
 frame. Neither has one that keeps more than 4 MB and more than twice the arrays of the circuit.
 
 Dense strings take long to find, 20 times as long as a shot for a repetition code with 3,000 data qubits. So call 8 makes the
-frame only if that takes no longer than 4 shots, and otherwise the calls 16, 32, 64 and 128 try again, with as many shots as half
-of their number. All tries together take about as long as the calls before them. The reading lets Python handle signals, as a run
+frame only if that takes no longer than 4 shots. Otherwise it stops and estimates the whole, from the number of gates and random
+outcomes and the length of the strings that it has seen. If the frame takes as long as F shots, call F makes it, and call 16 at the
+earliest. So the frame takes about as long as the calls before it. The clock decides only which call makes the frame, and
+every call gives the same shots with it and without. The reading lets Python handle signals, as a run
 does. With the frame a repetition code with 3,000 data qubits takes 2.2 ms in place of 17, and a random circuit with 3,000 qubits and
 690,000 gates 1.7 ms in place of 61.
 

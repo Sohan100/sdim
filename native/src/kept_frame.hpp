@@ -29,6 +29,9 @@ public:
     // 50 us, and `stopped` says that the answer was no.
     Outcome read(const StoreView& store, std::int64_t n, bool resets, std::vector<std::uint8_t> reference, std::size_t most_bytes,
                  const std::function<bool()>& go_on);
+    // How many times the work until read() stopped the whole reading takes, about, for a circuit with `random` random outcomes.
+    // The strings that it has not come to are taken to go on growing, or shrinking, as those until then.
+    double whole(const StoreView& store, std::int64_t random) const;
 
     std::size_t records() const override { return reference_.size(); }
     std::size_t width() const override { return 1; }
@@ -51,6 +54,8 @@ private:
     void turn(std::uint8_t* frame, const String& string) const;
 
     std::int64_t n_ = 0;
+    double work_ = 0;                       // of read()
+    double entries_ = 0, moment_ = 0;       // of the strings, and the sum of each number of entries times that of its string
     std::vector<std::uint8_t> reference_;
     std::vector<Run> runs_;                 // steps of one kind after each other
     std::vector<std::uint64_t> gates_;      // qubit a, the gate from bit 29 on, and qubit b from bit 32 on
