@@ -265,6 +265,11 @@ def test_a_magic_sampler_keeps_no_answer_of_such_a_moment(q, magic_gate):
     mask = np.arange(magic.MagicSampler(model)._num_detectors) < 3
     was, always = _both(lambda: magic.MagicSampler(model, seed=4),
                         [lambda s: s.sample(700), lambda s: s.sample(40000), lambda s: s.sample(9000, postselect=mask)])
+    # The extension reads an int seed as it is. The rows are the same, and so is the seed that the sampler names.
+    assert (was.pop("._seed_sequence"), always.pop("._seed_sequence")) == ("SeedSequence", "int")
+    with _backend._without_native():
+        assert magic.MagicSampler(model, seed=4).seed == 4
+    assert magic.MagicSampler(model, seed=4).seed == 4
     if q == 3:          # the walk of shots draws all of these, and nothing asks for the other plans
         for state in (was, always):
             for name in [name for name in state if name.startswith(("._kept", "._free_shots", "._walk_plan"))]:
