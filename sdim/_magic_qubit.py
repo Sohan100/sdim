@@ -20,6 +20,7 @@ import numpy as np
 
 from ._lazy_jit import _kernel, njit
 from .dem import _segments
+from ._signals import whole_tuple
 
 
 def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
@@ -38,7 +39,7 @@ def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
         result = sweep(*args)
         if result is not None:
             return result
-    return _qubit_kernel_jit(*args)
+    return whole_tuple(_qubit_kernel_jit(*args))
 
 
 @_kernel(nogil=True)
@@ -864,4 +865,4 @@ def flip_terms(term_ptr, term_run, term_w, term_a, axes) -> tuple:
     from .magic import _chains_of
 
     ch = _chains_of(axes)
-    return _hypothesis_flip_terms(term_ptr, term_run, term_w, term_a, ch.kap_ptr, ch.kap_col)
+    return whole_tuple(_hypothesis_flip_terms(term_ptr, term_run, term_w, term_a, ch.kap_ptr, ch.kap_col))

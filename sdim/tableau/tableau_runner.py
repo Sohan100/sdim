@@ -59,7 +59,7 @@ from ..circuit import CircuitInstruction, _OperationStore
 from .tableau_optimized import (
     JIT_ENABLED, _exponentiate_kernel, _first_x_kernel, _pauli_kernel, _random_measure_kernel,
 )
-from .._signals import raised_by_signal_handler
+from .._signals import raised_by_signal_handler, whole_tuple
 
 # Operation codes of the compiled program.  Gate ids are those of `sdim.gatedata` and
 # `Program`'s GATE_FUNCTIONS; the codes only have to be distinct.
@@ -714,8 +714,8 @@ class TableauRunner:
         position = 0
         total = self._codes.shape[0]
         while position < total:
-            position, reason, n_out = kernels._run_kernel(x, z, ph, dx, dz, dph, xcount, program, position,
-                                                          d, order, po, noise_on, out)
+            position, reason, n_out = whole_tuple(kernels._run_kernel(x, z, ph, dx, dz, dph, xcount, program, position,
+                                                                      d, order, po, noise_on, out))
             if n_out:
                 yield out[:n_out], None
             if reason == _RANDOM:
@@ -750,7 +750,7 @@ class TableauRunner:
         total = self._codes.shape[0]
         try:
             while position < total:
-                position, reason, n_out = _run_bits(*state, program, position, out, _BIT_CODES)
+                position, reason, n_out = whole_tuple(_run_bits(*state, program, position, out, _BIT_CODES))
                 if n_out:
                     yield out[:n_out], None
                 if reason != _RANDOM:
@@ -794,7 +794,7 @@ class TableauRunner:
         q = int(self._qs[position])
         code = self._codes[position]
         changed = np.flatnonzero(x[q])
-        first, xpow = _first_x_kernel(x, q, d)
+        first, xpow = whole_tuple(_first_x_kernel(x, q, d))
         if xpow != 1:
             _exponentiate_kernel(x, z, ph, first, pow(int(xpow), -1, d), d, order, po)
         _random_measure_kernel(x, z, ph, dx, dz, dph, q, first, d, order, po)

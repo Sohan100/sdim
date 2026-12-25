@@ -11,6 +11,7 @@ code and has to reach the caller, so such a clause starts with
 KeyboardInterrupt needs no such line: `except Exception` does not catch it.
 """
 import _signal      # built in. To import signal reads a file, which can fail for the same reason as what is looked at here.
+from gc import get_referents
 
 
 def raised_by_signal_handler(error: BaseException) -> bool:
@@ -55,3 +56,16 @@ def interrupt_behind(error: BaseException):
     if cause is not None and (isinstance(cause, KeyboardInterrupt) or raised_by_signal_handler(cause)):
         return cause
     return None
+
+
+def whole_tuple(result: tuple) -> tuple:
+    """
+    `result`, the plain tuple that a function compiled by numba returned to Python.
+
+    When a signal handler raises while numba builds the tuple, numba can drop what was raised and return
+    the tuple with items missing, and to read a missing item ends the process. Such a tuple raises
+    KeyboardInterrupt here, whatever the handler had raised, since that is lost.
+    """
+    if len(get_referents(result)) != len(result):      # a missing item has no referent
+        raise KeyboardInterrupt
+    return result

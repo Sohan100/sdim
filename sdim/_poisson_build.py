@@ -26,6 +26,7 @@ from ._poisson_rates import (FIXED, LINE, ONCE, RATE_BITS, SPAN, event_sources, 
                              subgroup_rates, table_parts)
 from ._poisson_tables import CountTable, choice_table, count_table
 from ._primes import isprime
+from ._signals import whole_tuple
 
 _LIMB = (1 << 64) - 1
 # The count of a block is looked up from the top GUIDE_BITS bits of its word, then by stepping. This is
@@ -972,7 +973,8 @@ def _fast_count_table(mean: int) -> CountTable:
     # Rounded so that inverse * n < 2**128 for every n <= mean. It is at most 2 too small if mean >= 1.
     inverse = (_LIMB << 64 | _LIMB) * (1 << RATE_BITS) // mean if middle else 0
     digits = np.array([mean >> 32 * i & 0xFFFFFFFF for i in range(5)], dtype=np.uint64)
-    n_down, n_up = _count_terms(middle, np.uint64(inverse >> 64), np.uint64(inverse & _LIMB), digits, down, up)
+    n_down, n_up = whole_tuple(_count_terms(middle, np.uint64(inverse >> 64), np.uint64(inverse & _LIMB), digits, down,
+                                            up))
     if n_down < 0:
         return count_table(mean)
     # Every factor is at most 1 and at most 2**-111 too small, on a term of at most 2**112 units, and
@@ -1261,9 +1263,9 @@ def build_plan(dem, counts: bool = True) -> EventPlan:
     if source.rows is not None and not (q == 2 and masks.all()):
         block_row, block_entry = np.zeros(nb, dtype=np.int64), np.zeros(nb, dtype=np.int64)
         entries = np.zeros(len(source.entries), dtype=np.int64)
-        nr, ne = _lay_rows(order, source.rows, source.entries, source.target, source.value, q,
-                           np.repeat(np.arange(nb), np.diff(first)), size, ne, block_row, block_entry,
-                           entries, entry)
+        nr, ne = whole_tuple(_lay_rows(order, source.rows, source.entries, source.target, source.value, q,
+                                       np.repeat(np.arange(nb), np.diff(first)), size, ne, block_row, block_entry,
+                                       entries, entry))
         entries = entries[:nr + 1]
         blocks[:, B_ROW] = block_row
         if q != 2:

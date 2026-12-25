@@ -185,6 +185,7 @@ from ._model_store import ModelStore as _ModelStore
 from .dem import (_held_mechanisms, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
 from ._arrays import same_array
+from ._signals import whole_tuple
 
 # Extra spawn_key word of the fault-count stream, the ASCII bytes of "FCNT". A SeedSequence gives its
 # own children the words 0, 1, 2, ..., so only its child number 1178029652 would get the same key.
@@ -410,17 +411,18 @@ def _alias_table(q):
 
 def _run_group_pmfs(group_n, p, odds):
     native = _backend._fault_count_native()
-    return (_group_pmfs if native is None else native.group_pmfs)(group_n, p, odds)
+    return whole_tuple((_group_pmfs if native is None else native.group_pmfs)(group_n, p, odds))
 
 
 def _run_convolve_groups(win_lo, ptr, pmf, kmax, keep_rows):
     native = _backend._fault_count_native()
-    return (_convolve_groups if native is None else native.convolve_groups)(win_lo, ptr, pmf, kmax, keep_rows)
+    return whole_tuple((_convolve_groups if native is None else native.convolve_groups)(win_lo, ptr, pmf, kmax,
+                                                                                        keep_rows))
 
 
 def _run_alias_table(q):
     native = _backend._fault_count_native()
-    return (_alias_table if native is None else native.alias_table)(q)
+    return whole_tuple((_alias_table if native is None else native.alias_table)(q))
 
 
 def _counted_mechanisms(dem) -> tuple:

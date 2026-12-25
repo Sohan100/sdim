@@ -72,6 +72,7 @@ import heapq
 import numpy as np
 
 from shepherd.decoders._jit import _kernel, njit, on_first_kernel
+from sdim._signals import whole_tuple
 
 # The nodes, the detection event included, in each node's ball.
 _BALL = 48
@@ -1276,7 +1277,7 @@ def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, ad
             head, wide, shift, ball_ptr, ball_node, ball_dist, radius, cycle, p, to_boundary, ties = found
             return (n, scale, head, wide, shift, ball_ptr, ball_node, ball_dist, radius, np.int64(cycle), p,
                     to_boundary, ties)
-    ok, p = _potentials(n, edge_u, edge_v, masks, adj_start, adj_other, adj_edge)
+    ok, p = whole_tuple(_potentials(n, edge_u, edge_v, masks, adj_start, adj_other, adj_edge))
     if wint is None:
         wint, scale = integer_weights(edge_weight)
     if ok:
@@ -1287,7 +1288,7 @@ def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, ad
         if boundary.any():
             sigma, inverse = np.unique(p[edge_u[boundary]] ^ masks[boundary], return_inverse=True)
             cls[boundary] = inverse.reshape(-1)
-        m1, m2, c1 = _boundary_classes(n, edge_u, edge_v, wint, cls, adj_start, adj_other, adj_edge)
+        m1, m2, c1 = whole_tuple(_boundary_classes(n, edge_u, edge_v, wint, cls, adj_start, adj_other, adj_edge))
         # The observables of a shortest path from each node to the boundary (0 where there is
         # none).
         to_boundary = np.where(c1 >= 0, p ^ sigma[np.maximum(c1, 0)], np.uint64(0)).astype(np.uint64)
@@ -1296,15 +1297,15 @@ def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, ad
         if m and wint.min() < 0:
             return None
         p = np.zeros(n, dtype=np.uint64)
-        m1, m2, to_boundary = _boundary_labels(n, edge_u, edge_v, wint, masks, adj_start, adj_other,
-                                               adj_edge)
+        m1, m2, to_boundary = whole_tuple(_boundary_labels(n, edge_u, edge_v, wint, masks, adj_start, adj_other,
+                                                           adj_edge))
         # Searching for cycles is costly on large graphs, and the shots' bounds rarely need
         # more than a few typical edges, so the search stops at _CYCLE_EDGES median edges.
         cap = _INF
         if m:
             cap = min(_INF, _CYCLE_EDGES * max(1, int(np.median(wint))))
         cycle = np.int64(_odd_cycle(n, wint, masks, adj_start, adj_other, adj_edge, np.int64(cap)))
-    ball_ptr, ball_node, ball_dist, radius = _balls(n, wint, adj_start, adj_other, adj_edge, _BALL)
+    ball_ptr, ball_node, ball_dist, radius = whole_tuple(_balls(n, wint, adj_start, adj_other, adj_edge, _BALL))
     shift = max(1, int(n).bit_length())
     head = _heads(m1, m2, ball_ptr, ball_node, ball_dist, radius, shift, _HEAD)
     wide = _heads(m1, m2, ball_ptr, ball_node, ball_dist, radius, shift, _WIDE)
@@ -1330,7 +1331,7 @@ def coboundary(num_nodes, edge_u, edge_v, edge_obs, num_observables, adj_start, 
     adjacency = _int64s(adj_start, adj_other, adj_edge) if native is not None and n >= 0 else None
     if adjacency is not None:
         return native(n, masks, *adjacency)
-    return bool(_potentials(n, edge_u, edge_v, masks, adj_start, adj_other, adj_edge)[0])
+    return bool(whole_tuple(_potentials(n, edge_u, edge_v, masks, adj_start, adj_other, adj_edge))[0])
 
 
 def _native(name):

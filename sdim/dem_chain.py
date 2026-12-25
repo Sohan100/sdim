@@ -93,6 +93,7 @@ from ._blocks import BLOCK, BLOCK_SHIFT, SMALL_BLOCKS, block_rows, block_shift, 
 from ._geometric import _MARGIN, _ln_fast, _skip, _skip_exact
 from ._lazy_jit import _kernel
 from .dem_fast import _copy_residues, _copy_rows, _spread_bits
+from ._signals import whole_tuple
 
 # The kinds of a chain.
 LINE = 0
@@ -709,7 +710,7 @@ def q2_entries(pack, rec_off, tab_info, nd: int) -> tuple:
     from bit 8 * ceil(nd / 8)) plus g % 64 for its generator g, and g // 64, and the table of each
     record (-1 for none).
     """
-    ent_ptr, ent_bit, ent_gen, rec_table = _q2_arrays(pack, rec_off, tab_info, nd, 8 * ((nd + 7) >> 3))
+    ent_ptr, ent_bit, ent_gen, rec_table = whole_tuple(_q2_arrays(pack, rec_off, tab_info, nd, 8 * ((nd + 7) >> 3)))
     code = ((ent_bit << 6) | (ent_gen & 63)).astype(np.uint64)
     return ent_ptr, code, ent_gen >> 6, rec_table
 
@@ -874,7 +875,7 @@ def qn_entries(pack, rec_off, tab_info) -> tuple:
     gen_ent[g + 1] - 1, each a target (a column: detectors, then observables) and its value as in
     `pack`, and rec_table[j] is the table of record j, or -1.
     """
-    return _qn_arrays(pack, rec_off, tab_info)
+    return whole_tuple(_qn_arrays(pack, rec_off, tab_info))
 
 
 @_kernel(nogil=True)

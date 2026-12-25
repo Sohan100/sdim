@@ -413,7 +413,7 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
                       _store_ir)
 from . import program as _program_module
 from ._observable_sums import one_added_up
-from ._signals import raised_by_signal_handler
+from ._signals import raised_by_signal_handler, whole_tuple
 from ._arrays import same_array
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
@@ -3218,7 +3218,7 @@ class _Rest(NamedTuple):
         lo, hi = self.used, self.used + n
         if self.packed is not None:
             obs[:] = _unpacked_rows(self.obs[lo:hi], obs.shape[1])
-            offsets, cols = _packed_nonzeros(self.det[lo:hi])
+            offsets, cols = whole_tuple(_packed_nonzeros(self.det[lo:hi]))
             return SparseDetectors(offsets, cols, np.ones(len(cols), dtype=obs.dtype))
         obs[:] = self.obs[lo:hi]
         if self.sparse is not None:
@@ -5076,8 +5076,8 @@ def _draw_blocks_fired(arrays: tuple, fired_arrays: tuple, stream: _BlockStream,
     parts = [None] * n_tasks
 
     def task(i):
-        counts, mechanism_index, coefficients = _sample_chunks_fired(
-            bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech)
+        counts, mechanism_index, coefficients = whole_tuple(_sample_chunks_fired(
+            bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech))
         _fired_in_index_order(counts, mechanism_index, coefficients, num_coefficients)
         parts[i] = (counts, mechanism_index, coefficients)
 
@@ -5130,8 +5130,9 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
             # Numba 0.57 loses the prefix of a tuple's type fingerprint when it grows past
             # 40 bytes. Keep the four detector buffers separate from the small *extra tuple
             # so models with different accumulator dtypes always dispatch to the right code.
-            out = kernel(bounds[i], bounds[i + 1], row[:4], obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech,
-                         row[4], int(1.1 * rate * rows))
+            out = whole_tuple(kernel(bounds[i], bounds[i + 1], row[:4], obs, _SAMPLE_CHUNK, states, *args, info_mech,
+                                     always_mech,
+                                     row[4], int(1.1 * rate * rows)))
         finally:
             scratch.give(row)
         if record:
@@ -6442,7 +6443,8 @@ def _expanded_lines(mechs: list, d: int):
     lptr = np.zeros(n_lines + 1, dtype=np.int64)
     ltgt = np.empty(n_entries, dtype=np.int64)
     lval = np.empty(n_entries, dtype=np.int64)
-    n_lines, n_entries, bad = _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, lval)
+    n_lines, n_entries, bad = whole_tuple(_expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt,
+                                                        lval))
     line_mech, lptr, ltgt, lval = line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries]
     if bad >= 0:
         # Every non-zero residue is invertible mod a prime, and to_lines only takes prime q.
@@ -11534,6 +11536,6 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
     lptr = np.zeros(n_lines + 1, dtype=np.int64)
     ltgt = np.empty(n_entries, dtype=np.int64)
     lval = np.empty(n_entries, dtype=np.int64)
-    n_lines, n_entries, approximate = _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd,
-                                                             line_mech, lptr, ltgt, lval)
+    n_lines, n_entries, approximate = whole_tuple(_generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd,
+                                                                         line_mech, lptr, ltgt, lval))
     return (line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries], bool(approximate))

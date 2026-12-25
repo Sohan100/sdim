@@ -18,6 +18,7 @@ from ._lazy_jit import thread_count
 from .dem import (_SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD, FiredMechanisms,
                   _fired_in_index_order, _run_tasks, _sample_chunks_magic, _sample_chunks_magic_fired,
                   _sample_chunks_magic_kept)
+from ._signals import whole_tuple
 
 __all__ = ["MagicCoins"]
 
@@ -170,8 +171,9 @@ def draw(arrays, stream, first: int, det, obs, threads: int | None, fired_arrays
         info_mech, always_mech, num_draws = fired_arrays
 
         def task(i):
-            raw = _sample_chunks_magic_fired(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *args,
-                                             *arrays.axes, info_mech, always_mech)
+            raw = whole_tuple(_sample_chunks_magic_fired(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states,
+                                                         *args,
+                                                         *arrays.axes, info_mech, always_mech))
             _fired_in_index_order(raw[0], raw[1], raw[2], num_draws)
             parts[i] = raw
 

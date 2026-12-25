@@ -1286,6 +1286,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- Ctrl+C during a call that runs numba kernels could end the process with a segmentation fault: numba can
+  return a tuple with items missing. Such a call now raises `KeyboardInterrupt`, also when the signal handler
+  had raised something else, which numba has lost.
 - Ctrl+C during a call that runs numba kernels could raise `SystemError` in place of `KeyboardInterrupt`, when
   numba had wrapped the interrupt twice.
 - The pause of the garbage collector, which compiling samplers and building models use, can no longer keep its

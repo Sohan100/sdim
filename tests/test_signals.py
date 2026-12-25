@@ -4,6 +4,7 @@ What a signal handler raises reaches the caller, also where a fallback catches e
 The handler runs at chosen Python lines of a call, so also inside the functions that sdim._native
 calls back into, without depending on timing.
 """
+import ctypes
 import enum
 import gc
 import linecache
@@ -19,7 +20,7 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim._arrays import same_array
-from sdim._signals import interrupt_behind, raised_by_signal_handler
+from sdim._signals import interrupt_behind, raised_by_signal_handler, whole_tuple
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim, to_stim
 
@@ -296,3 +297,13 @@ def test_an_interrupt_behind_two_errors_of_numba_is_found():
     assert interrupt_behind(inner) is interrupted
     inner.__cause__ = None
     assert interrupt_behind(outer) is None
+
+
+def test_a_tuple_with_a_missing_item_is_an_interrupt():
+    """What numba leaves when a signal handler raises while it builds a result. To read the item would end the process."""
+    new = ctypes.pythonapi.PyTuple_New
+    new.restype, new.argtypes = ctypes.py_object, [ctypes.c_ssize_t]
+    assert whole_tuple((1, None, [])) == (1, None, [])
+    assert whole_tuple(()) == ()
+    with pytest.raises(KeyboardInterrupt):
+        whole_tuple(new(3))

@@ -217,7 +217,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._arrays import same_array
-from ._signals import interrupt_behind
+from ._signals import interrupt_behind, whole_tuple
 from ._lazy_jit import _kernel, njit
 from ._random import unread_draws
 from . import _backend, _magic_qubit
@@ -1000,8 +1000,10 @@ def _magic_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, vis
                            class_limit)
     if result is not None:
         return result
-    return _magic_kernel_jit(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit,
-                             probe_kind, probe_dedupe, d, n_qudits, n_targets, stop_probes, stop_target, class_limit)
+    return whole_tuple(_magic_kernel_jit(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
+                                         probe_qudit,
+                                         probe_kind, probe_dedupe, d, n_qudits, n_targets, stop_probes, stop_target,
+                                         class_limit))
 
 
 @_kernel(nogil=True)
@@ -1813,10 +1815,10 @@ def _terms(axes, increments: list) -> list:
                 val.append(v % d)
         ptr.append(len(tgt))
     n_sets = len(increments)
-    term_ptr, run, w, a = _hypothesis_terms(
+    term_ptr, run, w, a = whole_tuple(_hypothesis_terms(
         np.arange(n_sets + 1, dtype=np.int64), np.arange(n_sets, dtype=np.int64), np.ones(n_sets, dtype=np.int64),
         np.array(ptr, dtype=np.int64), np.array(tgt, dtype=np.int64), np.array(val, dtype=np.int64), 0, d,
-        ch.ch_end, ch.run_of, ch.run_start, ch.run_end, ch.sign_prefix, ch.net_runs, ch.run_live)
+        ch.ch_end, ch.run_of, ch.run_start, ch.run_end, ch.sign_prefix, ch.net_runs, ch.run_live))
     run, w, a, term_ptr = run.tolist(), w.tolist(), a.tolist(), term_ptr.tolist()
     return [list(zip(run[term_ptr[i]:term_ptr[i + 1]], w[term_ptr[i]:term_ptr[i + 1]], a[term_ptr[i]:term_ptr[i + 1]]))
             for i in range(n_sets)]
@@ -6433,7 +6435,7 @@ class ExactCorrector:
         rank = np.zeros(shots, dtype=np.int64)
         outside = np.zeros(shots, dtype=np.bool_)
         n_real = self._axes[0]
-        terms = _hypothesis_terms(ptr, row, coef % d, *self._rows, n_real, d, *self._chain)
+        terms = whole_tuple(_hypothesis_terms(ptr, row, coef % d, *self._rows, n_real, d, *self._chain))
         if d == 2:
             # The solve of Theorem 19.1 of the note, as extra terms that flip img.
             terms = _magic_qubit.flip_terms(*terms, self._model._axes)

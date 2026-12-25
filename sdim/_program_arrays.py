@@ -8,6 +8,7 @@ from ._backend import compile_operations, instruction_fields, is_store
 from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .gatedata import _REFUSED_GATE_IDS, _magic_gate_name, _non_clifford_gate_error
+from ._signals import whole_tuple
 
 __all__ = ["program_arrays"]
 
@@ -66,7 +67,7 @@ def program_arrays(circuit: Circuit, where: str) -> tuple:
     refused = np.flatnonzero(np.isin(gate, _REFUSED_GATE_IDS))
     if len(refused):
         raise _non_clifford_gate_error(_magic_gate_name(int(gate[refused[0]])), where)
-    bad, which = _check_qudits(n, gate, qa, qb)
+    bad, which = whole_tuple(_check_qudits(n, gate, qa, qb))
     if bad >= 0:
         if which == 2:
             raise ValueError("a two-qudit gate needs two different qudits")
