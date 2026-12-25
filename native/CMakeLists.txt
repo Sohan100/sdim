@@ -169,23 +169,39 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/correlated_match.cpp
     src/flip_simulator.cpp src/poisson_fired.cpp)
 
+# No source uses C++ modules. Without this CMake 4 and GCC 15 also build the module `std`, with the options of the
+# extension, and array_args.hpp doesn't compile there.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+set(CMAKE_CXX_MODULE_STD OFF)
+
+# Every source loads an array argument as array_args.hpp says, so that with NumPy before 2.1 what a
+# signal handler raises while it loads is not lost.
+if(MSVC)
+  set(SDIM_ARRAY_ARGS "/FI\"${CMAKE_CURRENT_SOURCE_DIR}/src/array_args.hpp\"")
+else()
+  set(SDIM_ARRAY_ARGS "-include \"${CMAKE_CURRENT_SOURCE_DIR}/src/array_args.hpp\"")
+endif()
+
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports
 # the checkout ahead of PYTHONPATH. An editable install therefore compiles the sources once on
-# their own first (a static library, nothing linked) and skips the extension if they do not
-# compile, so that the .pth file stays. Other installs do not need the check: their retry is a
-# plain pure-Python wheel.
+# their own first (a static library, nothing linked), with the same header in front, and skips the
+# extension if they do not compile, so that the .pth file stays. Other installs do not need the
+# check: their retry is a plain pure-Python wheel.
 if(SKBUILD_STATE STREQUAL "editable")
   set(sdim_check_includes "${NB_DIR}/include" "${NB_DIR}/ext/robin_map/include" ${Python_INCLUDE_DIRS})
   string(REPLACE ";" "\\;" sdim_check_includes "${sdim_check_includes}")
   list(TRANSFORM SDIM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/" OUTPUT_VARIABLE sdim_check_sources)
   set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
   unset(SDIM_SOURCES_COMPILE CACHE)
+  set(sdim_flags "${CMAKE_CXX_FLAGS}")
+  string(APPEND CMAKE_CXX_FLAGS " ${SDIM_ARRAY_ARGS} -DSDIM_FORCES_ARRAY_ARGS")
   try_compile(SDIM_SOURCES_COMPILE "${CMAKE_CURRENT_BINARY_DIR}/source_check"
     SOURCES ${sdim_check_sources}
-    CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${sdim_check_includes}"
+    CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${sdim_check_includes}" -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DCMAKE_CXX_MODULE_STD=OFF
     CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
     OUTPUT_VARIABLE sdim_check_log)
+  set(CMAKE_CXX_FLAGS "${sdim_flags}")
   unset(CMAKE_TRY_COMPILE_TARGET_TYPE)
   if(NOT SDIM_SOURCES_COMPILE)
     message(STATUS "sdim: compiler output of the source check:\n${sdim_check_log}")
@@ -205,14 +221,8 @@ if(MSVC)
 endif()
 nanobind_add_module(_native NB_STATIC NOMINSIZE PROTECT_STACK ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
-# Every source loads an array argument as array_args.hpp says, so that with NumPy before 2.1 what a
-# signal handler raises while it loads is not lost.
 target_compile_definitions(_native PRIVATE SDIM_FORCES_ARRAY_ARGS)
-if(MSVC)
-  target_compile_options(_native PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/array_args.hpp")
-else()
-  target_compile_options(_native PRIVATE "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/src/array_args.hpp\"")
-endif()
+target_compile_options(_native PRIVATE "SHELL:${SDIM_ARRAY_ARGS}")
 # team.hpp and run_team.hpp start threads, which an older glibc has in a library of its own.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
