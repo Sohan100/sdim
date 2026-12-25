@@ -663,7 +663,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     if is_refused(program, circuits, n, q):
         return None
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
-    kept = program.__dict__.get("_record_plan")
+    kept = frame.kept_by(program, "_record_plan")
     if kept is not None and (kept[1].slots is None) is not reset_columns:
         kept = None
     if initial is not None:

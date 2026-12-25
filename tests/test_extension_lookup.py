@@ -8,7 +8,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, frame_events
+from sdim import Circuit, Program, _backend, _streams, frame_events
 
 needs_native = pytest.mark.skipif(not _backend.native_available(), reason="needs the C++ extension")
 
@@ -287,6 +287,30 @@ def test_a_program_makes_its_cache_again(q, name, use):
     if name == "dem":
         assert (was.pop("._dem_cache.native"), always.pop("._dem_cache.native")) == ("no bool", "bool")
     assert was == always
+
+
+@needs_native
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("opened", [True, False])
+def test_a_program_makes_the_plans_of_the_event_streams_again(q, opened, monkeypatch):
+    """A plan made without the extension runs on the slower kernels, so the first call that finds the extension drops it."""
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    circuit, plans, rows = _noisy(q), [], []
+    if not opened:
+        circuit.operations          # a list from the start
+    program = Program(circuit)
+    for without in (True, False, False):
+        with _backend._without_native() if without else contextlib.nullcontext():
+            random.seed(1)
+            np.random.seed(1)
+            for _ in range(2):      # a circuit that is a list keeps its plan from the second call on
+                rows.append((program.sample_detectors(300)[0], program.sample_measurements(300)))
+        plans.append([program.__dict__[name][1] for name in ("_forward_plan", "_record_plan")])
+    assert plans[0][1].noise.native is None
+    assert plans[1][0].native is not None and plans[1][1].noise.native is not None
+    assert all(a is b for a, b in zip(*plans[1:]))
+    for k in range(2, 6):
+        assert all(np.array_equal(a, b) for a, b in zip(rows[k], rows[k % 2]))
 
 
 def test_an_error_that_stays_is_not_tried_for_ever():

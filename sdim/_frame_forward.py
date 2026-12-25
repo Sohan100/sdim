@@ -705,6 +705,19 @@ def _native_class():
     return None if native is None else getattr(native, "FrameForward", None)
 
 
+def kept_by(program, name: str) -> tuple | None:
+    """
+    What the program keeps as `name`, with a plan as its second entry. None if the plan was made while sdim._native could not
+    be found and it can be now, so that later calls don't stay with the slower kernels.
+    """
+    kept = program.__dict__.get(name)
+    if kept is not None:
+        plan = getattr(kept[1], "noise", kept[1])
+        if getattr(plan, "native", program) is None and _native_class() is not None:
+            return None
+    return kept
+
+
 def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool | str = False,
             found: int | None = None) -> ForwardPlan | None:
     """
@@ -1229,7 +1242,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     if bit_packed:
         _check_bit_packed(q)
     store = operations_of(circuit)
-    kept = state.get("_forward_plan")
+    kept = kept_by(program, "_forward_plan")
     plan = found = None
     if type(store) is _OperationStore and not store.closed:
         # Calls go from the pending ones to the rows, so in this order none is missed.
@@ -1461,7 +1474,7 @@ def _holds(program, store, key: tuple) -> bool:
 
 def _kept_answer(program, circuits: list, n: int, q: int, records: bool | str, found: int | None) -> ForwardPlan | _Refused:
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
-    kept = program.__dict__.get("_forward_plan")
+    kept = kept_by(program, "_forward_plan")
     # Other circuits than open stores without tables or arrays are compared with a copy of what the plan was made from. The
     # copy takes about as long as the plan, so the first call leaves only a note that there was one.
     copied = "copy", n, q, records
