@@ -27,7 +27,7 @@ from scipy import stats
 
 import sdim
 import sdim.dem as dem_module
-from sdim import magic
+from sdim import _streams, magic
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 from . import _law
@@ -61,10 +61,10 @@ def rows_dem(model) -> DetectorErrorModel:
 def compiled_rows(dem, seed, shots, dtype=np.int64) -> tuple:
     """
     The rows that a MagicSampler gives when no fault rotates an axis: those of `compile_sampler` of
-    the model on the default stream. On the chain stream that sampler has another stream and
-    MagicSampler keeps the default one, so they are the rows of the default walk itself.
+    the model on the stream of sdim 2.0. MagicSampler keeps that stream, and `compile_sampler` draws noise events or
+    the chain stream, so there they are the rows of the walk of 2.0 itself.
     """
-    if not DEM_CHAIN:
+    if not DEM_CHAIN and not _streams.EVENTS:
         return dem.compile_sampler(seed=seed, dtype=dtype).sample(shots)
     dtype = dem_module._sample_dtype(dtype, dem.dimension)
     det = np.zeros((shots, dem.num_detectors), dtype=dtype)

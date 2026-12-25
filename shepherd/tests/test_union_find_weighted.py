@@ -312,6 +312,7 @@ COMPARE = Path(__file__).resolve().parents[2] / "benchmarks" / "compare"
 @pytest.mark.skipif(not (COMPARE / "circuits.py").exists(), reason="the circuits of benchmarks/compare are not here")
 @pytest.mark.parametrize("q, distance, p, shots, lengths, both, second, pairs, pairs_sum", CHECKS)
 def test_check_values(q, distance, p, shots, lengths, both, second, pairs, pairs_sum, monkeypatch):
+    monkeypatch.setattr("sdim._streams.EVENTS", False)      # the shots of sdim 2.0, which the checksums are for
     for path in (COMPARE, COMPARE / "adapters"):
         monkeypatch.syspath_prepend(str(path))
     from circuits import Spec, build

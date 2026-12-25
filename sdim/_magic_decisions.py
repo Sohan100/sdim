@@ -1537,7 +1537,7 @@ class DecisionSampler:
     def _place(self) -> tuple:
         """Where the streams of this sampler, of `_engine` and of the samplers in `_others` are."""
         walk = self._walker()
-        drawn = None if walk is None else (walk._next_block, walk._rest, walk._rest_fired)
+        drawn = None if walk is None else walk._place()
         states = (0, None) if self._engine is None else self._engine._place()
         return self._shot, drawn, states, [other._place() for other in self._others]
 
@@ -1547,11 +1547,11 @@ class DecisionSampler:
         self._shot = shot
         walk = self._walker()
         if walk is not None:
-            walk._next_block, walk._rest, walk._rest_fired = drawn
+            walk._go_to(drawn)
         if self._engine is not None:
             self._engine._go_to(states)
         for i, other in enumerate(self._others):
-            other._go_to(others[i] if i < len(others) else (0, (0, None, None), (0, None), []))
+            other._go_to(others[i] if i < len(others) else (0, None, (0, None), []))
 
     def _sample(self, shots: int, input_frame, return_fired: bool, return_coins: bool):
         """`sample` without the lock."""

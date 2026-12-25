@@ -129,12 +129,11 @@ sampler = compile_sampler(circuit, seed=5)
 detectors, observables = sampler.sample(10_000)
 ```
 
-The faults of a shot come from the walk of `sdim.dem.CompiledDemSampler`, with its seeding and
-threads. A shot adds the rows f and tau of its faults, and for each axis with a non-zero total
-T_g it draws the coins of the gauge columns of kappa_g and adds the rotation term. On a circuit
-whose faults rotate no axis the rows are those of `CompiledDemSampler` for the same seed. This
-holds on the default stream: `sdim.dem._CHAIN_STREAM` changes the rows of `CompiledDemSampler` and not
-those of the sampler here.
+The faults of a shot come from a walk over the mechanisms in blocks of 256 shots, with the seeding
+and threads that `sdim.dem` had in sdim 2.0. A shot adds the rows f and tau of its faults, and for each axis with a non-zero total
+T_g it draws the coins of the gauge columns of kappa_g and adds the rotation term. The rows for a
+seed are those of sdim 2.0. On a circuit whose faults rotate no axis they have the law of the rows
+of `sdim.dem`, which draws noise events, but other values for the same seed.
 
 ## Export and the decoder model
 
@@ -5511,6 +5510,14 @@ class MagicSampler:
     def _draw(self, shots: int, fired: bool, threads, packed=False):
         """The next `shots` rows of the stream, (det, obs) or with `fired` (det, obs, FiredMechanisms, MagicCoins)."""
         return self._or_go_back(self._draw_rows, shots, fired, threads, packed)
+
+    def _place(self) -> tuple:
+        """Where the stream is, for `_go_to`. The caller holds the lock of what draws from this sampler."""
+        return self._next_block, self._rest, self._rest_fired
+
+    def _go_to(self, place: tuple | None) -> None:
+        """Back to a `_place`, or to the start of the stream for None."""
+        self._next_block, self._rest, self._rest_fired = place or (0, None, None)
 
     def _or_go_back(self, draw, *args):
         """

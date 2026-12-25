@@ -79,7 +79,7 @@ Noise gates take these parameters:
 
 The dimension has to be prime, every detector and observable must be deterministic without noise, and noise can go up to full mixing (for example `prob <= 1 - 1/q` for flip errors). `from_circuit` checks all three and raises a `ValueError` otherwise. For small q, `dem.to_lines()` splits every mechanism into independent line mechanisms, each adding a uniformly random multiple of a single vector. At q = 2 these match stim's error models for `DEPOLARIZE1` and `DEPOLARIZE2` up to a factor of two: a line adds a uniformly random multiple of its vector, zero included, so a line printed with probability p flips its detectors with probability p/2, which is the number stim prints. At large q, `dem.to_generator_lines()` gives decoders one line per basis vector of each mechanism instead. The docstring at the top of [`sdim/dem.py`](https://github.com/events555/sdim/blob/main/sdim/dem.py) explains the math and the file format.
 
-`Program(circuit).sample_detectors(shots)` samples detectors with the Pauli frame simulator instead, in the layout of `dem.sample`, and `Program(circuit).sample_measurements(shots)` returns the measurement outcomes. To reproduce them, seed both Python's `random` module and NumPy's global generator.
+`Program(circuit).sample_detectors(shots)` samples detectors from the circuit without an error model, in the layout of `dem.sample`, and `Program(circuit).sample_measurements(shots)` returns the measurement outcomes. To reproduce them, seed both Python's `random` module and NumPy's global generator.
 
 [Detector error models and sampling](https://github.com/events555/sdim/blob/main/docs/dem.md) covers the rest:
 - `return_fired=True`: the mechanisms that fired in each shot.

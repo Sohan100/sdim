@@ -22,6 +22,7 @@ from sdim.dem import line_probability
 
 from .test_frame_cache_threads import _memory
 from tests._jit_mode import JIT
+from tests._streams import switched
 
 
 def _is_ordered_subsequence(draws, expected):
@@ -444,7 +445,7 @@ def test_shot_counts_beyond_int64_raise_alike_with_or_without_the_extension(tmp_
         env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)),
                                              env.get("PYTHONPATH", "")])
         # In tmp_path, so that the script imports this sdim and not one in the working directory.
-        proc = subprocess.run([sys.executable, "-P", "-c", _BEYOND_INT64_SCRIPT, sdim.__file__], env=env, cwd=tmp_path,
+        proc = subprocess.run([sys.executable, "-P", "-c", switched(False) + _BEYOND_INT64_SCRIPT, sdim.__file__], env=env, cwd=tmp_path,
                               capture_output=True, text=True, timeout=900)
         assert proc.returncode == 0, proc.stderr
         lines = proc.stdout.splitlines()
@@ -492,7 +493,7 @@ def test_event_sampler_leaves_counts_beyond_int64_to_the_frame_kernels(tmp_path,
         env["NUMBA_DISABLE_JIT"] = "1"
     env["PYTHONPATH"] = os.pathsep.join([os.path.dirname(os.path.dirname(sdim.__file__)),
                                          env.get("PYTHONPATH", "")])
-    proc = subprocess.run([sys.executable, "-P", "-c", _EVENT_SAMPLER_BEYOND_INT64, sdim.__file__], env=env,
+    proc = subprocess.run([sys.executable, "-P", "-c", switched(False) + _EVENT_SAMPLER_BEYOND_INT64, sdim.__file__], env=env,
                           cwd=tmp_path, capture_output=True, text=True, timeout=900)
     assert proc.returncode == 0, proc.stderr
     expected = ("numba.core.errors.TypingError: Failed in nopython mode pipeline (step: nopython frontend)"

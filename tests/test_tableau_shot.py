@@ -23,6 +23,7 @@ from sdim.program import _open_store
 from sdim.stim_io import from_stim
 from sdim.tableau import tableau_runner
 from tests._jit_mode import JIT, compiled_only
+from tests._streams import switched
 
 DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
 ONE = ["I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV"]
@@ -98,7 +99,7 @@ def run(circuit, seed, how, call):
             m.setattr(tableau_runner, "flat_shot", lambda *a: used.append(kept(*a)) or used[-1])
         random.seed(seed)
         p = Program(circuit)
-        out = p.sample_measurements(1, method="tableau") if call == "sample" else p.simulate(shots=1)
+        out = p.sample_measurements(1, method="tableau") if call == "sample" else p.simulate(shots=1, force_tableau=True)
         after = random.getstate()
         if how == "flat":
             assert used and used[-1] is not None
@@ -621,6 +622,7 @@ def sampled(circuit, seed, calls, detectors):
     return out
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_the_frame_samplers_reference_shot_is_the_same_on_every_path(q, monkeypatch):
     replays = []
@@ -645,6 +647,7 @@ def test_the_frame_samplers_reference_shot_is_the_same_on_every_path(q, monkeypa
     assert any(r is not None for r in fused) and any(r is not None for r in replays)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("fits", [True, False])
 def test_the_model_of_the_reference_shot_takes_over_at_two(fits, monkeypatch):
     """Replays until they cost about a model, then the model, or replays for good where none can be made."""
@@ -669,7 +672,7 @@ def test_the_model_of_the_reference_shot_takes_over_at_two(fits, monkeypatch):
 
 @compiled_only("the affine reference model")
 def test_a_new_process_never_loads_numba_for_the_model():
-    code = """
+    code = switched(False) + """
 import sys, sdim
 from sdim import Circuit, Program
 n = 200

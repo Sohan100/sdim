@@ -33,6 +33,8 @@ from sdim.tableau.tableau_optimized import JIT_ENABLED
 
 _TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
 _SDIM_DIR = os.path.dirname(os.path.abspath(sdim.__file__))
+# The streams of sdim 2.0, whose DEM sampler is one kernel of `sdim.dem`.
+_OLD_STREAMS = "import sdim._streams\nsdim._streams.EVENTS = False\n"
 
 
 def _installed_shepherd_dir():
@@ -480,7 +482,7 @@ def test_cached_kernels_load_without_numba_registries_and_sample_the_same(tmp_pa
                       "import sdim._jit\nnumba.__version__ = version\n")
     for run, setup in (("compile", ""), ("load", ""), ("stock", stock_setup), ("untested", untested_setup)):
         path = tmp_path / f"{run}.json"
-        script = f"{setup}import test_jit_modes as t\nt._sample_dem_and_report({str(path)!r})\n"
+        script = f"{setup}{_OLD_STREAMS}import test_jit_modes as t\nt._sample_dem_and_report({str(path)!r})\n"
         result = subprocess.run([sys.executable, "-c", script], env=env, cwd=str(tmp_path),
                                 capture_output=True, text=True, timeout=600)
         assert result.returncode == 0, result.stdout + result.stderr

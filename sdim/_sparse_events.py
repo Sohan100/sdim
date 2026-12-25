@@ -22,6 +22,7 @@ import numpy as np
 
 from . import _backend
 from ._lazy_jit import _kernel
+from ._locks import alone_under_lock
 from .dem import SparseDetectors, _no_sparse
 
 # The native kernel writes a row straight from its events where the packed row has at least this many bytes for each
@@ -156,6 +157,10 @@ class SparseEventStream:
             TypeError: If shots is not an integer.
             ValueError: If shots is negative, `dtype` does not hold the values, or the stream has no more shots.
         """
+        return alone_under_lock(self.stream._lock, self._sample_sparse, shots, dtype)
+
+    def _sample_sparse(self, shots: int, dtype) -> tuple:
+        """`sample_sparse` with the lock of the stream held."""
         shots = operator.index(shots)
         stream = self.stream
         if shots > 0 and self._kept[1]:
@@ -172,42 +177,40 @@ class SparseEventStream:
         detectors, observables = stream._columns
         size = p.shots
         if not len(p.blocks) or not stream._stride or not shots:
-            with stream._lock:
-                stream._next += shots
+            stream._next += shots
             return _no_sparse(shots, dtype), np.zeros((shots, observables), dtype=dtype)
         tile = stream._next // size
         # The first short call of a tile draws its shots alone. The next one draws the whole tile and keeps it.
         if (not self._marks and shots <= min(_FEW_SHOTS, size // 2) and not self._kept[0] <= stream._next < self._kept[1]
                 and self._begun != tile):
             self._begun = tile
-            det, obs = stream.sample(shots, np.uint8 if q <= 256 else np.uint32, q == 2)
+            det, obs = stream._sample(shots, np.uint8 if q <= 256 else np.uint32, q == 2, None)
             rows = sparsify_packed(det, detectors, dtype) if q == 2 else sparsify(det, dtype)
             obs = np.unpackbits(obs, axis=1, count=observables, bitorder="little") if q == 2 else obs
             return rows, obs.astype(dtype, copy=False)
-        with stream._lock:
-            first, stop = stream._next, stream._next + shots
-            stream._check(-(-stop // size))
-            head, at = None, first
-            lo, hi, rows = self._kept
-            if lo <= at < hi:
-                end = min(stop, hi)
-                head = _slice(rows, at - lo, end - lo)
-                at = end
-            if at < stop:
-                begin, end = at // size, -(-stop // size)
-                if shots < _AHEAD_SHOTS:
-                    ahead = begin + _AHEAD_SHOTS // size
-                    if ahead > end and self._drawable(ahead):
-                        end = ahead
-                drawn = self._tiles(begin * size, end * size)
-                # One join for all the parts: the kept head ends where the drawn tiles begin.
-                joined = _join(drawn if head is None else [head] + drawn)
-                base = first if head is not None else begin * size
-                top = end * size
-                if first > base or stop < top:
-                    joined = self._cut(joined, first - base, stop - base, (stop // size) * size - base, base, top)
-                head = joined
-            stream._next = stop
+        first, stop = stream._next, stream._next + shots
+        stream._check(-(-stop // size))
+        head, at = None, first
+        lo, hi, rows = self._kept
+        if lo <= at < hi:
+            end = min(stop, hi)
+            head = _slice(rows, at - lo, end - lo)
+            at = end
+        if at < stop:
+            begin, end = at // size, -(-stop // size)
+            if shots < _AHEAD_SHOTS:
+                ahead = begin + _AHEAD_SHOTS // size
+                if ahead > end and self._drawable(ahead):
+                    end = ahead
+            drawn = self._tiles(begin * size, end * size)
+            # One join for all the parts: the kept head ends where the drawn tiles begin.
+            joined = _join(drawn if head is None else [head] + drawn)
+            base = first if head is not None else begin * size
+            top = end * size
+            if first > base or stop < top:
+                joined = self._cut(joined, first - base, stop - base, (stop // size) * size - base, base, top)
+            head = joined
+        stream._next = stop
         counts, cols, values, obs = head
         return _sparse(counts, cols, values, dtype), obs.astype(dtype).reshape(shots, observables)
 
@@ -303,23 +306,22 @@ class SparseEventStream:
     def _kept_rows(self, shots: int, dtype):
         """sample_sparse for shots that are all in the kept rows, with a dtype that holds the values, or None."""
         stream = self.stream
-        with stream._lock:
-            first, end, _ = self._kept
-            lo = stream._next - first
-            if lo < 0 or stream._next + shots > end:
+        first, end, _ = self._kept
+        lo = stream._next - first
+        if lo < 0 or stream._next + shots > end:
+            return None
+        if self._typed[0] != first or self._typed[1] != dtype:
+            dtype = np.dtype(dtype)
+            q = stream.plan.dimension
+            if dtype.kind not in "biu" or (q > 2 and (dtype.kind == "b" or np.iinfo(dtype).max < q - 1)):
                 return None
-            if self._typed[0] != first or self._typed[1] != dtype:
-                dtype = np.dtype(dtype)
-                q = stream.plan.dimension
-                if dtype.kind not in "biu" or (q > 2 and (dtype.kind == "b" or np.iinfo(dtype).max < q - 1)):
-                    return None
-                self._keep(dtype)
-            _, _, offsets, cols, values, obs = self._typed
-            a, b = offsets.item(lo), offsets.item(lo + shots)
-            # Copies, so that a caller who writes to them does not change the kept rows.
-            rows = SparseDetectors(offsets[lo:lo + shots + 1] - a, cols[a:b].copy(), values[a:b].copy())
-            dense = obs[lo:lo + shots].copy()
-            stream._next += shots
+            self._keep(dtype)
+        _, _, offsets, cols, values, obs = self._typed
+        a, b = offsets.item(lo), offsets.item(lo + shots)
+        # Copies, so that a caller who writes to them does not change the kept rows.
+        rows = SparseDetectors(offsets[lo:lo + shots + 1] - a, cols[a:b].copy(), values[a:b].copy())
+        dense = obs[lo:lo + shots].copy()
+        stream._next += shots
         return rows, dense
 
     def _keep(self, dtype) -> None:

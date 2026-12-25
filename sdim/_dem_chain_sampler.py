@@ -15,6 +15,7 @@ import numpy as np
 
 from . import _backend
 from ._blocks import BLOCK, SMALL_BLOCKS as _SMALL_BLOCKS, block_rows, blocks_for, whole_rows
+from ._locks import alone_under_lock
 from .dem import (
     CompiledDemSampler,
     _BlockStream,
@@ -160,13 +161,9 @@ class ChainDemSampler(CompiledDemSampler):
                 and self._rest is None and self._next_block < _SMALL_BLOCKS):
             # Whole blocks among the first 256 shots (a first small call, as most samplers that draw
             # once make): the core makes the rows and walks them, with the rows of the steps below.
-            with self._lock:
-                block = self._next_block
-                if self._rest is None and block < _SMALL_BLOCKS and self._live:
-                    got = core.draw_first(block, shots, self._dtype, _backend.native_isa() or "")
-                    if got is not None:
-                        det, obs, self._next_block = got
-                        return det, obs
+            rows = alone_under_lock(self._lock, self._first_rows, core, shots)
+            if rows is not None:
+                return rows
         # With bit_packed, the rows are bit-packed and `packed` is the number of detectors.
         packed = self._num_detectors if bit_packed else None
         dtype = np.dtype(np.uint8) if bit_packed else self._dtype
@@ -198,37 +195,50 @@ class ChainDemSampler(CompiledDemSampler):
         # The walk and the rows kept from the last block write every row.
         self._sample_rows(detectors, observables, None)
 
+    def _first_rows(self, core, shots: int) -> tuple | None:
+        """Rows of whole blocks that the core makes, or None where the steps of `sample` have to. Call with the lock."""
+        block = self._next_block
+        if self._rest is None and block < _SMALL_BLOCKS and self._live:
+            got = core.draw_first(block, shots, self._dtype, _backend.native_isa() or "")
+            if got is not None:
+                det, obs, self._next_block = got
+                return det, obs
+        return None
+
     def _sample_rows(self, det, obs, packed, warm: bool = False) -> None:
         """
         Fill the output rows, keeping only the unused part of the last block. `warm` says that every
         page of det was touched before (see `_output_empty`).
         """
+        return alone_under_lock(self._lock, self._walk_rows, det, obs, packed, warm)
+
+    def _walk_rows(self, det, obs, packed, warm: bool) -> None:
+        """`_sample_rows` with the lock held."""
         shots = len(det)
         if not self._live or shots == 0:
             return
-        with self._lock:
-            block, rest = self._next_block, self._kept()
-            done = 0
-            if rest is not None:
-                done = min(shots, rest.size - rest.used)
-                (rest.take_bit_packed if packed is not None else rest.take_dense)(det[:done], obs[:done])
-                rest = rest.advanced(done)
-            whole = whole_rows(block, shots - done)
-            if whole == shots:
-                block = self._draw(block, det, obs, packed, warm)
-                done = shots
-            elif whole:
-                block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed, warm)
-                done += whole
-            if done < shots:
-                rest_det = np.empty((block_rows(block), det.shape[1]), dtype=det.dtype)
-                rest_obs = np.empty((block_rows(block), obs.shape[1]), dtype=obs.dtype)
-                block = self._draw(block, rest_det, rest_obs, packed)
-                det[done:] = rest_det[:shots - done]
-                obs[done:] = rest_obs[:shots - done]
-                rest = _Rest(rest_det, None, rest_obs, shots - done, packed)
-            # The stream moves on only here, so a call that raised above (an interrupt, say) left it as it was.
-            self._next_block, self._rest = block, rest
+        block, rest = self._next_block, self._kept()
+        done = 0
+        if rest is not None:
+            done = min(shots, rest.size - rest.used)
+            (rest.take_bit_packed if packed is not None else rest.take_dense)(det[:done], obs[:done])
+            rest = rest.advanced(done)
+        whole = whole_rows(block, shots - done)
+        if whole == shots:
+            block = self._draw(block, det, obs, packed, warm)
+            done = shots
+        elif whole:
+            block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed, warm)
+            done += whole
+        if done < shots:
+            rest_det = np.empty((block_rows(block), det.shape[1]), dtype=det.dtype)
+            rest_obs = np.empty((block_rows(block), obs.shape[1]), dtype=obs.dtype)
+            block = self._draw(block, rest_det, rest_obs, packed)
+            det[done:] = rest_det[:shots - done]
+            obs[done:] = rest_obs[:shots - done]
+            rest = _Rest(rest_det, None, rest_obs, shots - done, packed)
+        # The stream moves on only here, so a call that raised above (an interrupt, say) left it as it was.
+        self._next_block, self._rest = block, rest
 
     def _sample_fired(self, shots: int) -> tuple:
         """
@@ -240,6 +250,10 @@ class ChainDemSampler(CompiledDemSampler):
         block is still the one in `_rest`. Otherwise the block is drawn
         again from its state, which gives the same rows and their lists.
         """
+        return alone_under_lock(self._lock, self._walk_fired, shots)
+
+    def _walk_fired(self, shots: int) -> tuple:
+        """`_sample_fired` with the lock held."""
         if not self._live or shots == 0:
             return (np.zeros((shots, self._num_detectors), dtype=self._dtype),
                     np.zeros((shots, self._num_observables), dtype=self._dtype), _no_fired(shots))
@@ -248,35 +262,34 @@ class ChainDemSampler(CompiledDemSampler):
         obs = _backend.output_empty((shots, self._num_observables), self._dtype)
         walk = self._chain()
         parts = []
-        with self._lock:
-            block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
-            done = 0
-            if rest is not None:
-                used = rest.used
-                if rest_fired is None or rest_fired[0] != block - 1:
-                    again_det = np.zeros((rest.size, self._num_detectors), dtype=self._dtype)
-                    again_obs = np.zeros((rest.size, self._num_observables), dtype=self._dtype)
-                    rest_fired = (block - 1, walk.draw_fired(self._stream, block - 1, again_det, again_obs)[1])
-                done = min(shots, rest.size - used)
-                rest.take_dense(det[:done], obs[:done])
-                parts.append(_fired_rows(rest_fired[1], used, used + done))
-                rest = rest.advanced(done)
-            whole = whole_rows(block, shots - done)
-            if whole:
-                block, fired = walk.draw_fired(self._stream, block, det[done:done + whole], obs[done:done + whole])
-                parts.append(fired)
-                done += whole
-            if done < shots:
-                rest_det = np.zeros((block_rows(block), self._num_detectors), dtype=self._dtype)
-                rest_obs = np.zeros((block_rows(block), self._num_observables), dtype=self._dtype)
-                block, fired = walk.draw_fired(self._stream, block, rest_det, rest_obs)
-                rest_fired = (block - 1, fired)
-                det[done:] = rest_det[:shots - done]
-                obs[done:] = rest_obs[:shots - done]
-                parts.append(_fired_rows(fired, 0, shots - done))
-                rest = _Rest(rest_det, None, rest_obs, shots - done)
-            # As in `sample`, the stream moves on only after everything above went through.
-            self._next_block, self._rest, self._rest_fired = block, rest, rest_fired if rest is not None else None
+        block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
+        done = 0
+        if rest is not None:
+            used = rest.used
+            if rest_fired is None or rest_fired[0] != block - 1:
+                again_det = np.zeros((rest.size, self._num_detectors), dtype=self._dtype)
+                again_obs = np.zeros((rest.size, self._num_observables), dtype=self._dtype)
+                rest_fired = (block - 1, walk.draw_fired(self._stream, block - 1, again_det, again_obs)[1])
+            done = min(shots, rest.size - used)
+            rest.take_dense(det[:done], obs[:done])
+            parts.append(_fired_rows(rest_fired[1], used, used + done))
+            rest = rest.advanced(done)
+        whole = whole_rows(block, shots - done)
+        if whole:
+            block, fired = walk.draw_fired(self._stream, block, det[done:done + whole], obs[done:done + whole])
+            parts.append(fired)
+            done += whole
+        if done < shots:
+            rest_det = np.zeros((block_rows(block), self._num_detectors), dtype=self._dtype)
+            rest_obs = np.zeros((block_rows(block), self._num_observables), dtype=self._dtype)
+            block, fired = walk.draw_fired(self._stream, block, rest_det, rest_obs)
+            rest_fired = (block - 1, fired)
+            det[done:] = rest_det[:shots - done]
+            obs[done:] = rest_obs[:shots - done]
+            parts.append(_fired_rows(fired, 0, shots - done))
+            rest = _Rest(rest_det, None, rest_obs, shots - done)
+        # As in `sample`, the stream moves on only after everything above went through.
+        self._next_block, self._rest, self._rest_fired = block, rest, rest_fired if rest is not None else None
         return det, obs, _join_fired(parts)
 
     def _sample_sparse(self, shots: int, return_fired: bool) -> tuple:
@@ -289,6 +302,10 @@ class ChainDemSampler(CompiledDemSampler):
         by a call that did not record them come from drawing that block
         again.
         """
+        return alone_under_lock(self._lock, self._walk_sparse, shots, return_fired)
+
+    def _walk_sparse(self, shots: int, return_fired: bool) -> tuple:
+        """`_sample_sparse` with the lock held."""
         obs = np.zeros((shots, self._num_observables), dtype=self._dtype)
         if not self._live or shots == 0:
             sparse = _no_sparse(shots, self._dtype)
@@ -296,38 +313,37 @@ class ChainDemSampler(CompiledDemSampler):
         dtype = self._dtype
         parts = []
         fired_parts = []
-        with self._lock:
-            block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
-            done = 0
-            if rest is not None:
-                used = rest.used
-                if return_fired and (rest_fired is None or rest_fired[0] != block - 1):
-                    again_obs = np.zeros((rest.size, self._num_observables), dtype=dtype)
-                    rest_fired = (block - 1, self._draw_sparse(block - 1, again_obs, True)[2])
-                done = min(shots, rest.size - used)
-                parts.append(rest.take_sparse(done, obs[:done]))
-                if return_fired:
-                    fired_parts.append(_fired_rows(rest_fired[1], used, used + done))
-                rest = rest.advanced(done)
-            whole = whole_rows(block, shots - done)
-            if whole:
-                block, rows, fired = self._draw_sparse(block, obs[done:done + whole], return_fired)
-                parts.extend(rows)
-                fired_parts.append(fired)
-                done += whole
-            if done < shots:
-                rest_obs = np.zeros((block_rows(block), self._num_observables), dtype=dtype)
-                block, (sparse,), fired = self._draw_sparse(block, rest_obs, return_fired)
-                parts.append(_sparse_rows(sparse, 0, shots - done))
-                obs[done:] = rest_obs[:shots - done]
-                if return_fired:
-                    rest_fired = (block - 1, fired)
-                    fired_parts.append(_fired_rows(fired, 0, shots - done))
-                rest = _Rest(None, sparse, rest_obs, shots - done)
-            # As in `sample`, the stream moves on only after everything above went through.
-            self._next_block, self._rest = block, rest
+        block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
+        done = 0
+        if rest is not None:
+            used = rest.used
+            if return_fired and (rest_fired is None or rest_fired[0] != block - 1):
+                again_obs = np.zeros((rest.size, self._num_observables), dtype=dtype)
+                rest_fired = (block - 1, self._draw_sparse(block - 1, again_obs, True)[2])
+            done = min(shots, rest.size - used)
+            parts.append(rest.take_sparse(done, obs[:done]))
             if return_fired:
-                self._rest_fired = rest_fired if rest is not None else None
+                fired_parts.append(_fired_rows(rest_fired[1], used, used + done))
+            rest = rest.advanced(done)
+        whole = whole_rows(block, shots - done)
+        if whole:
+            block, rows, fired = self._draw_sparse(block, obs[done:done + whole], return_fired)
+            parts.extend(rows)
+            fired_parts.append(fired)
+            done += whole
+        if done < shots:
+            rest_obs = np.zeros((block_rows(block), self._num_observables), dtype=dtype)
+            block, (sparse,), fired = self._draw_sparse(block, rest_obs, return_fired)
+            parts.append(_sparse_rows(sparse, 0, shots - done))
+            obs[done:] = rest_obs[:shots - done]
+            if return_fired:
+                rest_fired = (block - 1, fired)
+                fired_parts.append(_fired_rows(fired, 0, shots - done))
+            rest = _Rest(None, sparse, rest_obs, shots - done)
+        # As in `sample`, the stream moves on only after everything above went through.
+        self._next_block, self._rest = block, rest
+        if return_fired:
+            self._rest_fired = rest_fired if rest is not None else None
         sparse = _join_sparse(parts, dtype)
         return (sparse, obs, _join_fired(fired_parts)) if return_fired else (sparse, obs)
 

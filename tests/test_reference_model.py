@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend, _reference_affine
+from tests._streams import switched
 
 native = _backend._native()
 pytestmark = pytest.mark.skipif(native is None, reason="needs sdim._native")
@@ -233,7 +234,7 @@ def in_a_child(code):
 
 @pytest.mark.parametrize("q", (2, 3, 2147483629))
 def test_a_program_makes_and_uses_its_model_without_numba(q):
-    code = f"q = {q}" + """
+    code = switched(False) + f"q = {q}" + """
 import copy, random, sys, numpy as np
 from sdim import Circuit, Program, program
 program._REPLAY_REFERENCE = False
@@ -259,7 +260,7 @@ print(bool(p._frame_cache.affine), "numba" in sys.modules)
 @pytest.mark.parametrize("read", (False, True))
 def test_a_dense_circuit_gets_its_model_after_few_calls_and_without_numba(q, read):
     """100 qudits, scrambled and measured twice. Where its operations were read, the shots run on the tableau."""
-    code = f"q, read = {q}, {read}" + """
+    code = switched(False) + f"q, read = {q}, {read}" + """
 import random, sys
 from sdim import Circuit, Program
 r, c = random.Random(1), Circuit(100, q)

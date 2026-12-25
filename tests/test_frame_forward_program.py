@@ -15,7 +15,7 @@ from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
 
 from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, _streams
-from sdim._frame_forward import ForwardShots, plan_of
+from sdim._frame_forward import ForwardShots, _runs_objects, plan_of
 from sdim.circuit import _GATE_PARAMS, operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.gatedata import GateData
@@ -64,7 +64,8 @@ def test_detectors_are_those_of_the_reference(q, every_dimension):
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 6, 2147483629))
-def test_records_are_the_reference_shot_plus_the_frame(q, every_dimension, records_of_frames):
+def test_records_are_the_reference_shot_plus_the_frame(q, every_dimension, records_of_frames, monkeypatch):
+    monkeypatch.setattr(_streams, "COMPOSITE", False)      # else the program keeps a shot of its own at q = 6
     for seed in range(6):
         number, _ = seeded(seed)
         program = Program(random_circuit(q, seed))
@@ -318,6 +319,7 @@ def test_composite_dimensions_keep_the_other_sampler(q, monkeypatch):
         found += [part[0].tolist() for part in program.iter_detectors(300, chunk_size=128)]
         return found, random.getstate(), np.random.get_state()[1].tolist()
 
+    monkeypatch.setattr(_streams, "COMPOSITE", False)
     on = rows()
     monkeypatch.setattr(_streams, "EVENTS", False)
     assert on == rows()
@@ -1007,7 +1009,7 @@ def test_a_gate_added_while_the_plan_is_made(method, as_list, after, monkeypatch
     shots = 3000 if method == "sample_detectors" else 50        # small calls for detectors have another way to a plan
 
     # Records of a circuit that is a store come from its object, whose plan is that of the circuit it was read from.
-    of_object = method == "sample_measurements" and not as_list and _backend._native() is not None
+    of_object = method == "sample_measurements" and not as_list and _runs_objects()
     name = "sdim._circuit_core.held_core" if of_object else "sdim._frame_forward.plan_of"
     make = _circuit_core.held_core if of_object else plan_of
 

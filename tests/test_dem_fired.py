@@ -380,6 +380,7 @@ def array_bytes(*objects):
     return sum(buffers.values())
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_a_sampler_keeps_nothing_for_the_replay_before_its_first_call():
     dem = model_of(65537, "mixed")
     table = next(m.table for m in dem.mechanisms if m.table is not None)
@@ -528,6 +529,7 @@ if DEM_CHAIN:
     }
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("key", sorted(RECORDED))
 def test_default_output_is_byte_for_byte_what_it_was(key):
     d, kind, seed, dtype = key.split("/")
@@ -584,6 +586,7 @@ def test_calls_split_anywhere_give_the_lists_of_one_call(d):
             assert row == total
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 def test_lists_of_a_block_left_by_a_plain_call_are_drawn_again(monkeypatch):
     dem = model_of(5, "mixed")
@@ -849,6 +852,7 @@ def test_fault_count_blocks_place_every_table_mechanism():
 # Size
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_size_of_the_lists_follows_what_fired_and_not_d_or_the_detectors():
     """The same mechanisms on 16 or 60,000 detectors fire the same lists, and a large q adds nothing."""
     sizes = {}

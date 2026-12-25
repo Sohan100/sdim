@@ -615,9 +615,11 @@ def test_import_sdim_initializes_importlib():
 # instead, unless a start really needs it. Every sampling call asks sdim._observable_sums whether joined circuits
 # have an observable in common.
 _START_SDIM = {
-    "sdim", "sdim._ancilla", "sdim._arrays", "sdim._backend", "sdim._class_math", "sdim._extension", "sdim._gc", "sdim._geometric",
-    "sdim._lazy_jit", "sdim._locks", "sdim._observable_sums", "sdim._primes", "sdim._program_ir", "sdim._random", "sdim._records", "sdim._sampling",
-    "sdim._tls", "sdim.circuit", "sdim.circuit_io", "sdim.dem_fast", "sdim.frame_packed", "sdim.gatedata",
+    "sdim", "sdim._ancilla", "sdim._arrays", "sdim._backend", "sdim._class_math", "sdim._composite_records", "sdim._extension",
+    "sdim._form_shots", "sdim._frame_draws", "sdim._frame_forward", "sdim._gc", "sdim._geometric", "sdim._lazy_jit", "sdim._locks",
+    "sdim._measurement_records", "sdim._observable_sums", "sdim._pauli_direct", "sdim._pauli_run", "sdim._poisson_plan",
+    "sdim._poisson_rates", "sdim._prime_powers", "sdim._primes", "sdim._program_ir", "sdim._random", "sdim._records",
+    "sdim._sampling", "sdim._symbol_run", "sdim._tls", "sdim.circuit", "sdim.circuit_io", "sdim.dem_fast", "sdim.gatedata",
     "sdim.pauli_channel", "sdim.program", "sdim.tableau", "sdim.tableau._draws", "sdim.tableau.dataclasses",
     "sdim.tableau.tableau_composite", "sdim.tableau.tableau_gates", "sdim.tableau.tableau_optimized",
     "sdim.tableau.tableau_prime", "sdim.tableau.tableau_runner", "sdim._signals", "sdim._streams"}

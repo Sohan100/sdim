@@ -128,6 +128,7 @@ def test_wide_rows_come_from_the_pool_or_from_numpy():
     assert (third[0] == want[0][200:][keep]).all() and third[2] == 500 - keep.sum()
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_calls_with_kept_rows_make_no_new_buffers():
     if _backend._native() is None:
         return
@@ -164,6 +165,7 @@ def test_large_blocks_are_not_kept_twice():
     assert all((np.concatenate([r[k] for r in rows]) == want[k]).all() for k in (0, 1))
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_a_draw_that_raises_leaves_the_stream_where_it_was(monkeypatch):
     want = model(3).compile_sampler(2).sample(1000)
     sampler = model(3).compile_sampler(2)
@@ -229,6 +231,7 @@ def test_first_packed_rows_are_those_of_a_whole_block(first, observables):
                 assert rows[k].dtype == np.uint8 and rows[k].flags.c_contiguous and rows[k].flags.writeable
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_first_packed_rows_are_drawn_alone():
     if _backend._native() is None:
         return

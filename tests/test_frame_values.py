@@ -379,6 +379,7 @@ def test_a_failed_evaluation_records_nothing(monkeypatch):
     assert program._RING_SOURCES[(expr, d)] is True
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_many_sources_keep_their_decisions(monkeypatch):
     """_RING_SOURCES was emptied when it reached 2**14 sources, so a circuit with more distinct ones decided most
     of them again on every run."""

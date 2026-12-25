@@ -19,6 +19,8 @@ import numpy as np
 import pytest
 from sympy import isprime
 
+from sdim import _streams
+from sdim._frame_forward import _is_default
 from sdim.circuit import Circuit
 from sdim.program import (Program, _compile_detector, _detector_value, _DetectorProgram, _linear_form,
                           _records_by_shot)
@@ -106,6 +108,10 @@ def _simulate_arrays(make_program, shots, seed):
     values = np.array([[measurements[q][m][s + 1].measurement_value for q, m in slots] for s in range(shots)],
                       dtype=np.int64).reshape(shots, len(slots))
     reference = [[[r.measurement_value for r in shots_list[:1]] for shots_list in rounds] for rounds in measurements]
+    if _streams.EVENTS:
+        # A detector that is random without noise has other values in sample_detectors. test_event_simulate.py compares
+        # the others with those of simulate.
+        return *_seeded(seed, lambda: make_program().sample_detectors(shots)), values, reference
     return detectors.T, observables.T, values, reference
 
 
@@ -118,7 +124,12 @@ def _check_against_simulate(make_program, shots, seed):
         assert got.dtype == np.int64 and got.flags.c_contiguous
         assert got.shape == expected.shape
         np.testing.assert_array_equal(got, expected)
-    # The program keeps the reference shot alone, which is simulate's shot 0.
+    # The program keeps the reference shot alone, which is simulate's shot 0. At composite q an array call keeps one shot
+    # that is the same for every seed instead.
+    if _streams.COMPOSITE and not isprime(program.stabilizer_tableau.dimension) and _is_default(program.initial_tableau):
+        other = make_program()
+        _seeded(seed + 1, lambda: other.sample_detectors(shots))
+        reference = [[[r.measurement_value for r in shots_list] for shots_list in rounds] for rounds in other.measurement_results]
     assert [[[r.measurement_value for r in shots_list] for shots_list in rounds]
             for rounds in program.measurement_results] == reference
 
@@ -134,6 +145,7 @@ def _check_against_simulate(make_program, shots, seed):
 # Value for value against simulate
 
 
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("d", DIMENSIONS)
 @pytest.mark.parametrize("seed", range(4))
 def test_random_programs_match_simulate(d, seed):
@@ -141,6 +153,7 @@ def test_random_programs_match_simulate(d, seed):
     _check_against_simulate(lambda: Program(circuit), 50, seed)
 
 
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_reset_and_measure_x_match_simulate(d):
     """M_X, RESET between measurements, noise before and after, and detectors that read across the RESET."""
@@ -168,6 +181,7 @@ def test_reset_and_measure_x_match_simulate(d):
     assert len({tuple(row) for row in values}) > 1
 
 
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("d", [2, 3, 6])
 def test_appended_circuits_continue_the_record_order(d):
     """Columns run over the program's circuits in order, including a wider appended circuit."""
@@ -208,6 +222,7 @@ def test_largest_dimension_matches_simulate():
 # Shapes of the edge cases
 
 
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("d", [2, 3, 6])
 @pytest.mark.parametrize("shots", [0, 1])
 def test_zero_and_one_shot(d, shots):
@@ -364,6 +379,7 @@ def _iterated(make_program, shots, seed, chunk_size, dtype=np.int64):
     return detectors, observables, values
 
 
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("d", [2, 3, 6])
 def test_chunks_match_simulate_across_frame_blocks(d):
     """
@@ -495,6 +511,7 @@ def test_auto_dtype_is_the_narrowest_unsigned_type_that_holds_d_minus_1(d, auto)
     assert values[:, 1].max() == d - 1
 
 
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("dtype", [np.int8, np.int16, np.int32, np.uint8, np.uint64, "uint16", "i4"])
 def test_every_integer_dtype_that_holds_d_minus_1_gives_the_same_values(dtype):
     circuit = _random_circuit(5, 4, 3)
@@ -684,6 +701,7 @@ def test_large_dimensions_match_simulate_through_the_chunked_path(d):
 # Pauli-table noise (N1 and N2 with pauli_probs)
 
 
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("d", [2, 3, 6, 2147483629])
 def test_pauli_table_noise_matches_simulate_chunked_and_unchunked(d):
     """N1 and N2 with pauli_probs go through the frame kernel's table noise in every method, as in simulate."""

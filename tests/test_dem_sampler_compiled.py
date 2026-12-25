@@ -173,11 +173,13 @@ def test_sample_into_clears_empty_model():
 # DetectorErrorModel.sample's values for fixed seeds
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("name", sorted(_DIGESTS))
 def test_sample_returns_what_it_did(name):
     assert _digest(_reference_models()[name]) == _DIGESTS[name]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("threads", [2, 3, 16])
 def test_sample_returns_what_it_did_on_any_number_of_threads(monkeypatch, threads):
     monkeypatch.setattr(dem_module, "_SAMPLE_PARALLEL_WORK", -1.0)
@@ -201,6 +203,7 @@ def _walk_models():
     return models
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
     from sdim import _backend
@@ -514,6 +517,7 @@ def test_large_native_draw_uses_the_current_number_of_workers(monkeypatch):
         np.testing.assert_array_equal(np.concatenate([a, b, c]), want)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 def test_a_call_that_raises_leaves_the_stream_where_it_was(monkeypatch):
     dem = _reference_models()["d7"]
@@ -566,6 +570,7 @@ def test_a_call_that_raises_leaves_the_stream_where_it_was_on_the_chain(monkeypa
     np.testing.assert_array_equal(np.concatenate([first[1], rest[1]]), obs)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError])
 def test_a_call_that_raises_in_the_states_leaves_the_stream_where_it_was(monkeypatch, error):
     """A sampler keeps 64 states ahead; an error while it computes the next ones must not leave the old ones."""
@@ -734,6 +739,7 @@ def test_stream_states_ahead_are_the_same_states():
         np.testing.assert_array_equal(got, dem_module._BlockStream(8).states(first, count))
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_compiled_sampler_computes_block_states_ahead(monkeypatch):
     """A sampler drawing one block per call computes the blocks' states 64 at a time, not once per call."""
     dem = _reference_models()["d3"]
@@ -875,6 +881,7 @@ def test_first_draws_of_blocks_at_power_of_two_offsets_are_not_correlated():
             assert abs(z) < 5, (seed, k, z)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 @pytest.mark.parametrize("seed", _SEEDS_OF_OLD_REPEATS[:3])
 def test_compiled_sampler_blocks_far_apart_are_not_correlated(seed):

@@ -51,6 +51,7 @@ def outcomes(p, c):
 @pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
 @pytest.mark.parametrize("q", [4, 6, 8, 9, 12, 36, 1000006, 2147483646])
 def test_the_reference_is_that_of_the_tableau(q, monkeypatch):
+    monkeypatch.setattr("sdim._streams.EVENTS", False)      # with noise events a program runs no reference shot of this kind
     rng = random.Random(q)
     for k in range(12):
         c = random_circuit(q, 1 + k % 5, 30, rng)
@@ -79,6 +80,7 @@ def test_no_part_has_its_least_outcome_mod_q():
 
 @pytest.mark.parametrize("detectors", [False, True])
 def test_calls_draw_nothing_from_random_and_use_the_cache(detectors, monkeypatch):
+    monkeypatch.setattr("sdim._streams.EVENTS", False)      # the noise events have another cache and draw once from random
     c = random_circuit(12, 4, 40, random.Random(2), detectors=True)
     call = (lambda p: p.sample_detectors(9)[0]) if detectors else (lambda p: p.sample_measurements(9, method="frame"))
     p, before = Program(c), random.getstate()

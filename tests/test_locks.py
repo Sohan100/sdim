@@ -1,6 +1,7 @@
 """No call leaves a lock held, however it ends: by a signal handler that raises or by a failed allocation."""
 
 import ast
+import contextlib
 import gc
 import os
 import pathlib
@@ -14,15 +15,23 @@ import time
 import numpy as np
 import pytest
 
+import sdim._dem_chain_sampler
+import sdim._dem_event_sampler
 import sdim._gc
 import sdim._magic_decisions
 import sdim._magic_engine
 import sdim._magic_loop
+import sdim._streams
 import sdim.dem
 from sdim._born_decisions import DrawnSampler
+from sdim._frame_forward import ForwardShots
 from sdim._gc import _gc_paused
 from sdim._magic_decisions import compile_decision_sampler
 from sdim._magic_loop import compile_loop
+from sdim._measurement_records import RecordShots
+from sdim._poisson_fired import FiredLists
+from sdim._poisson_kernel import EventStream
+from sdim._sparse_events import SparseEventStream
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.magic import carried_model, compile_sampler as compile_magic_sampler
@@ -228,7 +237,7 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name):
 _WITH_A_LOCK = {
     # Samplers and programs that don't use `under_lock` yet.
     "_circuit_core.py", "_dem_chain_sampler.py", "_dem_event_sampler.py", "_frame_forward.py",
-    "_measurement_records.py", "_poisson_kernel.py", "_sparse_events.py", "circuit.py", "program.py",
+    "_measurement_records.py", "circuit.py", "program.py",
     # The same locks of a Circuit, taken while it is read or lowered.
     "_folded_reference.py", "_loop_text.py", "_observable_sums.py", "_repeat.py", "circuit_io.py",
     # The locks around compiling a numba kernel, the first of them numba's own.
@@ -325,12 +334,14 @@ def _state_decisions(q=3):
 _FRAMES = np.tile([[0, 0], [1, 0], [0, 1], [2, 1]], (10, 1))
 
 
-def _ported(q=3, *, gates=("T_INV", "H", "T", "M")) -> tuple:
+def _ported(q=3, *, gates=("T_INV", "H", "T", "M"), noise=0.) -> tuple:
     """(consumer, state that the producer leaves on its qudit)"""
     producer, consumer = Circuit(1, q), Circuit(1, q)
     for name in ("H", "T"):
         producer.add_gate(name, 0)
     for name in gates:
+        if name == "M" and noise:
+            consumer.add_gate("N1", 0, prob=noise)
         consumer.add_gate(name, 0)
     consumer.add_gate("DETECTOR", expr="rec[-1] - rec[-1]")
     consumer.add_gate("DECISION", index=0, rec=-1)
@@ -349,7 +360,45 @@ def _framed_sampler(q=3):
     return carried_model(*_ported(q), [0]).compile_sampler(seed=6)
 
 
+@contextlib.contextmanager
+def _on(stream):
+    """Error models give samplers on the walk of 2.0, on the noise events or on the chain walk."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sdim._streams, "EVENTS", stream == "events")
+        patch.setattr(sdim.dem, "_CHAIN_STREAM", stream == "chain")
+        yield
+
+
+def _dem_sampler(stream, seed=3):
+    with _on(stream):
+        sampler = _surface_like().compile_sampler(seed=seed)
+    kinds = {"walk": sdim.dem.CompiledDemSampler, "events": sdim._dem_event_sampler.EventDemSampler,
+             "chain": sdim._dem_chain_sampler.ChainDemSampler}
+    assert type(sampler) is kinds[stream]
+    return sampler
+
+
+def _sources():
+    """What gives the calls their places in the stream, for the detectors and for the records of a circuit."""
+    circuit = Circuit(2, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("N1", 1, prob=0.2)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("M", 1)
+    yield ForwardShots(sdim._frame_forward.plan_of([circuit], 2, 3, records=True), 3, 100)
+    yield RecordShots(sdim._measurement_records.plan_of([circuit], 2, 3), (1, 3), 100)
+
+
 _REFUSING = {
+    **{f"{stream} {name}": (lambda stream=stream: _dem_sampler(stream), call)
+       for stream in ("walk", "events", "chain") for name, call in _DEM_CALLS.items() if name != "fault_count"},
+    "event stream": (lambda: EventStream(_surface_like(), 3), lambda s: s.sample(5)),
+    "event stream rows": (lambda: EventStream(_surface_like(), 3), lambda s: s.packed(700)),
+    "event stream fired": (lambda: EventStream(_surface_like(), 3),
+                           lambda s: s.sample_fired(5, FiredLists(_surface_like(), s.plan))[:2]),
+    "sparse event stream": (lambda: SparseEventStream(_surface_like(), 3), lambda s: s.sample_sparse(5)),
+    "sparse event stream blocks": (lambda: SparseEventStream(_surface_like(), 3), lambda s: s.sample_sparse(700)),
     "dem few": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample(5)),
     "dem blocks": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample(700)),
     "dem fired": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample(5, return_fired=True)),
@@ -372,6 +421,8 @@ def _lock_of(sampler, name):
     """The lock that the call `name` of `_REFUSING` holds while it draws."""
     if name == "fault count":
         return sampler._fault_count._lock
+    if type(sampler) is SparseEventStream:
+        return sampler.stream._lock
     return sampler._sampler._lock if type(sampler) is DrawnSampler else sampler._lock
 
 
@@ -384,6 +435,16 @@ def test_a_call_from_inside_a_call_of_the_same_thread_is_refused(name):
         with pytest.raises(RuntimeError, match="middle of another call"):
             call(sampler)
     assert repr(call(sampler)) == repr(call(twin))
+
+
+def test_a_place_in_a_stream_of_a_circuit_is_given_once():
+    """A handler between the read of the place and its step would get the shots of the call that it interrupted."""
+    for source in _sources():
+        assert source.next(5) == (0, 5)
+        with source._lock:
+            with pytest.raises(RuntimeError, match="middle of another call"):
+                source.next(5)
+        assert source.next(7) == (5, 7)
 
 
 @pytest.mark.parametrize("q", [3, 5])
@@ -400,6 +461,26 @@ def test_a_stopped_call_of_a_decision_sampler_loses_no_rows(monkeypatch, q):
             sampler.sample(300)
     for got, want in zip(sampler.sample(500), twin.sample(500)):
         np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("before", [0, 3, 300])
+@pytest.mark.parametrize("stream", ["walk", "events", "chain"])
+def test_a_stopped_call_loses_no_faults_of_a_carried_state(monkeypatch, stream, before):
+    """The faults come from the sampler of an error model, which goes back as well."""
+    with _on(stream):
+        sampler, twin = (carried_model(*_ported(noise=0.3), [0]).compile_sampler(seed=6) for _ in range(2))
+        assert type(sampler._walk) is type(_dem_sampler(stream))
+        sampler.sample(before), twin.sample(before)
+
+        def stop(*_):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sdim._magic_decisions, "_add_rotations", stop)      # after the faults are drawn
+            with pytest.raises(KeyboardInterrupt):
+                sampler.sample(300)
+        for got, want in zip(sampler.sample(500), twin.sample(500)):
+            np.testing.assert_array_equal(got, want)
 
 
 @pytest.mark.parametrize("before", [0, 1])
@@ -455,7 +536,7 @@ def test_a_stopped_call_of_a_wide_sampler_loses_no_rows(monkeypatch):
 
 
 def test_an_interrupt_while_a_few_rows_are_drawn_keeps_the_rest_of_their_block(monkeypatch):
-    sampler, twin = _surface_like().compile_sampler(seed=5), _surface_like().compile_sampler(seed=5)
+    sampler, twin = _dem_sampler("walk", 5), _dem_sampler("walk", 5)
 
     def stop(*_):
         raise KeyboardInterrupt
@@ -484,14 +565,16 @@ def _from_inside(monkeypatch, owner, name, sampler, call):
 
 
 @pytest.mark.parametrize("make, owner, name", [
-    (lambda: _surface_like().compile_sampler(seed=3), sdim.dem.CompiledDemSampler, "_fill_rows"),
-    (lambda: _surface_like().compile_sampler(seed=3), sdim.dem.CompiledDemSampler, "_first_rows_of_core"),
+    (lambda: _dem_sampler("walk"), sdim.dem.CompiledDemSampler, "_fill_rows"),
+    (lambda: _dem_sampler("walk"), sdim.dem.CompiledDemSampler, "_first_rows_of_core"),
+    (lambda: _dem_sampler("events"), EventStream, "_check"),
+    (lambda: _dem_sampler("chain"), sdim._dem_chain_sampler.ChainDemSampler, "_kept"),
     (lambda: _decisions(3), sdim._magic_decisions, "_add_rotations"),
     (lambda: _decisions(5), sdim._magic_decisions, "_add_rotations"),
     (lambda: compile_loop(_t_gate_circuit(), seed=1), sdim._magic_loop.MagicLoop, "_status"),
     (lambda: _state_decisions(), sdim._magic_engine.StateSampler, "_fill"),
     (lambda: _state_decisions(), sdim._magic_engine.StateSampler, "_draw_short")],
-    ids=["dem", "dem few", "decisions", "split decisions", "loop", "states", "state blocks"])
+    ids=["dem", "dem few", "dem events", "dem chain", "decisions", "split decisions", "loop", "states", "state blocks"])
 def test_the_outer_call_goes_on_with_its_own_rows(monkeypatch, make, owner, name):
     sampler, twin = make(), make()
     shots = {"_first_rows_of_core": 5, "_draw_short": 256}.get(name, 700)

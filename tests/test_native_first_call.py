@@ -410,6 +410,7 @@ def _frame_run(circuit, seed, shots):
     return result, random.getstate(), np.random.get_state()[1].tobytes(), records, arrays, initial
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
@@ -442,6 +443,7 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
     assert any(hits) == JIT
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_fused_prep_plan_matches_prepare_frame_on_ir_columns(q, monkeypatch):
@@ -532,6 +534,7 @@ def _tableau_state(program):
              value if key != "_fast_key" else len(value)) for key, value in vars(tableau).items()]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_lazy_reference_matches_the_dense_reference(monkeypatch):
     import sdim.program as program_module
@@ -629,6 +632,7 @@ def test_frame_sum_checks_each_occurrence_before_gathering():
     assert [part[1].tolist() for part in out[-1]] == [[0, 2], [2, 3]]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_frame_sum_batch_preserves_entries_and_mutable_expressions(monkeypatch):
     import sdim.program as program
@@ -705,6 +709,7 @@ def test_frame_sum_rows_match_grouped_and_eager_builds(expr, monkeypatch):
     assert warm == _frame_run(circuit(), 73, 17)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_native_frame_detectors_match_the_python_build(q, monkeypatch):
@@ -781,6 +786,7 @@ def test_fresh_tableau_matches_deepcopy(q, monkeypatch):
     assert _fresh_tableau(ExtendedTableau(2, q)) is None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", [2, 3])
 def test_packed_layout_matches_the_python_draw_list(q, monkeypatch):
@@ -829,6 +835,7 @@ def _state(obj):
             for k, v in vars(obj).items() if k not in ("stream", "reference")}
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", [2, 3])
 def test_native_packed_setup_matches_the_python_setup(q, monkeypatch):
@@ -879,6 +886,7 @@ def test_native_packed_setup_matches_the_python_setup(q, monkeypatch):
     assert any(made)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_packed_run_matches_the_python_loop(monkeypatch):
@@ -1006,6 +1014,7 @@ def _forked_runs(packed, drawer, state, python=True, **plan):
     return done, out[0], out[-1]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_packed_run_keeps_compact_ops_only_for_the_same_arrays(monkeypatch):
@@ -1066,6 +1075,7 @@ def test_native_packed_run_keeps_compact_ops_only_for_the_same_arrays(monkeypatc
     assert len(seen) > 8 and permuted > 4 and marked > 4
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q, lazy", [(2, True), (2, False), (3, False)])
 def test_fused_reference_draws_with_getrandbits_as_with_draw(q, lazy, monkeypatch):
@@ -1138,6 +1148,7 @@ def test_stock_getrandbits_reads_this_threads_generator():
     assert stock_getrandbits(lambda d: 0) is None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", [2, 3])
 def test_fused_detector_entries_are_made_when_read(q, monkeypatch):
@@ -1596,6 +1607,7 @@ def _sampler_calls(sampler, rng, q, total):
     return out
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_native_sampler_core_matches_the_python_path(q, monkeypatch):
@@ -1643,6 +1655,7 @@ def test_native_sampler_core_matches_the_python_path(q, monkeypatch):
     assert cores > 40
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", DIMENSIONS)
 def test_native_made_sampler_is_the_one_init_makes(q, monkeypatch):
@@ -1728,6 +1741,7 @@ def test_native_block_states_and_sum_match_numpy(monkeypatch):
             assert native.numpy_sum(x) == float(x.sum())
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 def test_native_sampler_cost_matches_numpy_past_one_buffer(monkeypatch):
     """The cost of a sampler with more live mechanisms than a NumPy buffer holds is the same bits
@@ -2104,6 +2118,7 @@ def test_packed_frame_setup_declines_changed_slot_counts(before, after):
     assert result is None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", [2, 3])
 def test_bounded_packed_frame_setup_decides_as_the_exact_rate(q, monkeypatch):

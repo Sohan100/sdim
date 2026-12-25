@@ -73,6 +73,7 @@ def test_sparse_rows_are_the_nonzeros_of_the_dense_rows(d, kind):
         assert got_obs.dtype == dense.dtype and np.array_equal(got_obs, obs)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_sparse_stream_across_accumulator_widths():
     # Same output dtype, different scratch dtypes (uint8 and uint32). Both sparse kernels
     # must select the right overload when switching between models in the same process.
@@ -106,6 +107,7 @@ KINDS = ["dense", "dense_fired", "dense_post", "dense_fired_post", "sparse", "sp
          "sparse_fired_post"]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 @pytest.mark.parametrize("d", DIMENSIONS)
 @pytest.mark.parametrize("kind", ["sub", "tab", "mixed"])
@@ -182,6 +184,7 @@ def test_fired_lists_of_a_sparse_call_replay_to_its_rows(d):
     assert np.array_equal(rows, sparse.to_dense(dem.num_detectors)) and np.array_equal(replay_obs, obs)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 @pytest.mark.parametrize("threads", [1, 2, 3, 4])
 @pytest.mark.parametrize("d", [3, 2147483629])

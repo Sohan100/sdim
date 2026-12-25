@@ -1,5 +1,5 @@
 """
-One noiseless shot on the tableau, `Program(c).simulate(shots=1)` and
+One noiseless shot on the tableau, `Program(c).simulate(shots=1, force_tableau=True)` and
 `sample_measurements(1, method="tableau")`, pinned to the values sdim gave before the single-shot
 fast path: the results, the nested measurement_results, the final tableau and the state of
 Python's `random` afterwards (the same draws in the same order), for seeded random Clifford
@@ -72,7 +72,7 @@ def _digest(name: str, seed: int) -> str:
     random.seed(seed)
     np.random.seed(seed)
     program = Program(CIRCUITS[name]())
-    results = program.simulate(shots=1)
+    results = program.simulate(shots=1, force_tableau=True)
     h.update(repr([(r.qudit_index, bool(r.deterministic), int(r.measurement_value)) for r in results]).encode())
     h.update(repr([[[(r.qudit_index, bool(r.deterministic), int(r.measurement_value)) for r in shots]
                     for shots in rounds] for rounds in program.measurement_results]).encode())
@@ -132,10 +132,10 @@ def test_repeated_shots_on_one_circuit_are_pinned():
             for _ in range(2):
                 random.seed(seed)
                 np.random.seed(seed)
-                results = Program(circuit).simulate(shots=1)
+                results = Program(circuit).simulate(shots=1, force_tableau=True)
                 random.seed(seed)
                 np.random.seed(seed)
-                expected = Program(CIRCUITS[name]()).simulate(shots=1)
+                expected = Program(CIRCUITS[name]()).simulate(shots=1, force_tableau=True)
                 assert [(r.qudit_index, r.deterministic, r.measurement_value) for r in results] == \
                        [(r.qudit_index, r.deterministic, r.measurement_value) for r in expected]
 
@@ -247,6 +247,7 @@ SCENARIO_PINS = {
 }
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("scenario", SCENARIOS)
 @pytest.mark.parametrize("seed", (1, 2))
 def test_array_shot_cases_are_pinned(scenario, seed):

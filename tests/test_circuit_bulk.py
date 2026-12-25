@@ -18,6 +18,7 @@ import sdim.circuit as circuit_module
 from sdim import Circuit
 from sdim.circuit import CircuitInstruction
 from sdim.gatedata import GateData
+from tests._streams import switched
 
 LARGE = (65537, 1000003, 2147483629)
 
@@ -1359,7 +1360,7 @@ def check():
 def test_fork_while_another_thread_runs_a_pending_reference_shot(tmp_path):
     # The thread has taken the program's pending reference shot and not set its results yet: in the
     # child the program is as between calls, and gives the seeded results of a fresh one.
-    _fork_script_passes(tmp_path, """
+    _fork_script_passes(tmp_path, switched(False) + """
 import contextlib
 import copy
 import os

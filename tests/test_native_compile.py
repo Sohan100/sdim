@@ -167,14 +167,14 @@ def test_a_draw_that_raises_leaves_the_tableau_where_it_stopped(monkeypatch):
 
 
 def _simulate_once(circuit, seed, native, monkeypatch, draw=None):
-    """Program(circuit).simulate(shots=1) through the native shot or the numba loop."""
+    """Program(circuit).simulate(shots=1, force_tableau=True) through the native shot or the numba loop."""
     monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", native)
     if draw is not None:
         monkeypatch.setattr(tableau_runner, "measurement_outcome", draw)
     program = Program(circuit)
     random.seed(seed)
     try:
-        flat = program.simulate(shots=1)
+        flat = program.simulate(shots=1, force_tableau=True)
         error = None
     except KeyboardInterrupt as e:
         flat, error = None, e
@@ -424,7 +424,7 @@ def test_one_shot_calls_replaced_result_and_tableau_setters(array, replaced, mon
         program = cls(circuit)
         del calls[:]
         random.seed(5)
-        out = program.sample_measurements(1, method="tableau") if array else program.simulate(shots=1)
+        out = program.sample_measurements(1, method="tableau") if array else program.simulate(shots=1, force_tableau=True)
         assert "_lazy_tableau" in vars(program)
         return out, pickle.dumps(program) if cls is Program else None, random.getstate()
 

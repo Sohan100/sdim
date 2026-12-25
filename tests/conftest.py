@@ -6,6 +6,7 @@ import pytest
 
 import sdim
 import sdim.circuit
+from sdim import _streams
 
 _SDIM_FOLDER = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
 
@@ -26,3 +27,17 @@ def no_lock_left():
             lock.release()
             held += 1
     assert not held, "the test has left a lock of sdim.circuit._FORK_MODULE_LOCKS held"
+
+
+@pytest.fixture
+def streams_of_2_0(monkeypatch):
+    """The samplers of sdim 2.0, for tests of their caches, kernels and stored rows. No other test may depend on them."""
+    monkeypatch.setattr(_streams, "EVENTS", False)
+    monkeypatch.setattr(_streams, "COMPOSITE", False)
+
+
+@pytest.fixture(params=(True, False), ids=("events", "2.0"))
+def both_streams(request, monkeypatch):
+    """The test on the default samplers and on those of sdim 2.0."""
+    monkeypatch.setattr(_streams, "EVENTS", request.param)
+    monkeypatch.setattr(_streams, "COMPOSITE", request.param)

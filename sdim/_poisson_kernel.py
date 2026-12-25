@@ -17,6 +17,7 @@ import numpy as np
 from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit, thread_count
+from ._locks import alone_under_lock
 from ._poisson_build import (B_CELL, B_COUNT, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_MANY, B_RANK, B_ROOM, B_ROW,
                              B_THRESHOLD, B_VALUES, B_WIDTH, C_BITS, C_CELL, C_FACTOR, C_WIDTH, GUIDE_BITS, MASK_BITS,
                              _slow_counts, build_plan)
@@ -355,6 +356,8 @@ _SERIAL_NS = 1_000_000
 _THREAD_NS = 300_000
 # The time to write a byte of a dense sample.
 _BYTE_NS = 0.05
+# The rows of the numba kernel are written to the arrays of a call in pieces of about so many bytes.
+_PIECE_BYTES = 4 << 20
 # From this size on, the first array of a size has the ones of wide types written to its new pages, which are zero.
 _POOL_BYTES = 512 << 20
 # A call for so few shots and bytes of detectors goes straight to one native call, if it needs one tile or two cheap ones.
@@ -396,7 +399,6 @@ class EventStream:
         self._next = 0
         # The last tile drawn, when a call ended inside it.
         self._kept = (-1, None)
-        # Taken again by `sample` within `sample_fired`.
         self._lock = threading.RLock()
         q = self.plan.dimension
         self._nprime = (-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 and q > 1 else 0
@@ -472,51 +474,57 @@ class EventStream:
 
     def packed(self, shots: int, threads: int | None = None) -> np.ndarray:
         """The next `shots` rows: bits in little-endian order at q = 2, residues otherwise."""
+        return alone_under_lock(self._lock, self._packed, shots, threads)
+
+    def _packed(self, shots: int, threads: int | None) -> np.ndarray:
+        """`packed` with the lock held."""
         shots, size = _checked_shots(shots), self.plan.shots
-        with self._lock:
-            first, stop = self._next, self._next + shots
-            tile, end = first // size, -(-stop // size)
-            number, kept = self._kept
-            head = []
-            if number == tile and shots:
-                head.append(kept[first % size:first % size + shots])
-                tile += 1
-            drawn = self.tiles(tile, max(0, end - tile), threads)
-            if stop % size and end > tile:
-                # A copy, so that the rows of a large call can be freed.
-                self._kept = (end - 1, drawn[-size:].copy() if len(drawn) > size else drawn)
-            self._next = stop
-            skip = 0 if head else first % size
-            body = drawn[skip:skip + shots - sum(map(len, head))]
-            return np.concatenate(head + [body]) if head else body
+        first, stop = self._next, self._next + shots
+        tile, end = first // size, -(-stop // size)
+        number, kept = self._kept
+        head = []
+        if number == tile and shots:
+            head.append(kept[first % size:first % size + shots])
+            tile += 1
+        drawn = self.tiles(tile, max(0, end - tile), threads)
+        if stop % size and end > tile:
+            # A copy, so that the rows of a large call can be freed.
+            self._kept = (end - 1, drawn[-size:].copy() if len(drawn) > size else drawn)
+        self._next = stop
+        skip = 0 if head else first % size
+        body = drawn[skip:skip + shots - sum(map(len, head))]
+        return np.concatenate(head + [body]) if head else body
 
     def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
         """
         The next `shots` rows as two arrays, the detectors and the observables: residues of `dtype`, or at q = 2 and
         with `bit_packed` bits in little-endian order.
         """
+        return alone_under_lock(self._lock, self._sample, shots, dtype, bit_packed, threads)
+
+    def _sample(self, shots: int, dtype, bit_packed: bool, threads: int | None) -> tuple:
+        """`sample` with the lock held."""
         shots = _checked_shots(shots)
         dtype = _BITS if bit_packed else np.dtype(dtype)
         nd, no = columns = self._columns
         q = self.plan.dimension
         if (self._rows is None or dtype.kind not in "biu" or not dtype.isnative
                 or q > 2 and (bit_packed or dtype.kind == "b" or dtype.itemsize < self._dtype.itemsize)):
-            return self._split(self.packed(shots, threads), columns, dtype, bit_packed)
+            return self._written(shots, dtype, bit_packed, threads)
         if bit_packed:
             nd, no = (nd + 7) // 8, (no + 7) // 8
         size, bytes_ = self.plan.shots, nd * dtype.itemsize
         if 0 < shots <= _SMALL_SHOTS and shots * bytes_ <= _SMALL_BYTES:
             # The usual small call costs little more than its two arrays. It makes them without the pool.
             det, obs = np.empty((shots, nd), dtype), np.empty((shots, no), dtype)
-            with self._lock:
-                first, stop = self._next, self._next + shots
-                last = (stop - 1) // size
-                # A call can go over the end of a tile where two tiles are not worth a thread.
-                if first // size == last or shots <= size and 2 * self._tile_cost() < _SERIAL_NS:
-                    self._check(last + 1)
-                    self._rows.sample(first, 0, shots, det, obs, *columns, bit_packed, _WRITE_ALL, self._isa)
-                    self._next = stop
-                    return det, obs
+            first, stop = self._next, self._next + shots
+            last = (stop - 1) // size
+            # A call can go over the end of a tile where two tiles are not worth a thread.
+            if first // size == last or shots <= size and 2 * self._tile_cost() < _SERIAL_NS:
+                self._check(last + 1)
+                self._rows.sample(first, 0, shots, det, obs, *columns, bit_packed, _WRITE_ALL, self._isa)
+                self._next = stop
+                return det, obs
         shape, obs_shape = (shots, nd), (shots, no)
         # Small arrays never come from the pool of buffers.
         if shots * bytes_ < _SMALL_BYTES:
@@ -530,25 +538,24 @@ class EventStream:
             else:
                 obs = _backend.output_empty(obs_shape, dtype)
                 write = _backend.write_of(bytes_, shots * bytes_) if warm else _WRITE_ALL
-        with self._lock:
-            first, stop = self._next, self._next + shots
-            self._check(-(-stop // size))
-            # The tiles from the first shot on, with a part of a tile at each end.
-            begin = first // size
-            n_tiles = -(-stop // size) - begin
-            if n_tiles == 1:
-                self._rows.sample(first, 0, shots, det, obs, *columns, bit_packed, write, self._isa)
-                self._next = stop
-                return det, obs
-
-            def task(lo, hi):
-                self._rows.sample(first, max(0, (begin + lo) * size - first), min(shots, (begin + hi) * size - first),
-                                  det, obs, *columns, bit_packed, write, self._isa)
-
-            # A tile that an earlier call began is kept, so only the other tiles are drawn.
-            drawn = n_tiles - (first % size > 0)
-            self._share(task, n_tiles, drawn * self._tile_cost() + _BYTE_NS * shots * bytes_, threads)
+        first, stop = self._next, self._next + shots
+        self._check(-(-stop // size))
+        # The tiles from the first shot on, with a part of a tile at each end.
+        begin = first // size
+        n_tiles = -(-stop // size) - begin
+        if n_tiles == 1:
+            self._rows.sample(first, 0, shots, det, obs, *columns, bit_packed, write, self._isa)
             self._next = stop
+            return det, obs
+
+        def task(lo, hi):
+            self._rows.sample(first, max(0, (begin + lo) * size - first), min(shots, (begin + hi) * size - first),
+                              det, obs, *columns, bit_packed, write, self._isa)
+
+        # A tile that an earlier call began is kept, so only the other tiles are drawn.
+        drawn = n_tiles - (first % size > 0)
+        self._share(task, n_tiles, drawn * self._tile_cost() + _BYTE_NS * shots * bytes_, threads)
+        self._next = stop
         return det, obs
 
     def sample_fired(self, shots: int, lists, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
@@ -560,18 +567,47 @@ class EventStream:
             lists (sdim._poisson_fired.FiredLists): What the lists need, made from the same model.
             dtype, bit_packed, threads: As for `sample`.
         """
-        with self._lock:
-            first = self._next
-            det, obs = self.sample(shots, dtype, bit_packed, threads)
+        first, (det, obs) = alone_under_lock(self._lock, lambda: (self._next, self._sample(shots, dtype, bit_packed, threads)))
         return det, obs, lists.draw(self, first, shots, threads)
 
-    def _split(self, rows, columns, dtype, bit_packed: bool) -> tuple:
-        if self.plan.dimension == 2:
-            rows = np.unpackbits(rows, axis=1, count=self.plan.width, bitorder="little")
-        parts = rows[:, :columns[0]], rows[:, columns[0]:]
-        if bit_packed:
-            return tuple(np.packbits(x, axis=1, bitorder="little") for x in parts)
-        return tuple(x.astype(dtype) for x in parts)
+    def _written(self, shots: int, dtype, bit_packed: bool, threads: int | None) -> tuple:
+        """`_sample` without a native EventRows that takes the type."""
+        det, obs = (_backend.output_empty((shots, (columns + 7) // 8 if bit_packed else columns), dtype)
+                    for columns in self._columns)
+        self._write(det, obs, bit_packed, threads)
+        return det, obs
+
+    def _write(self, det, obs, bit_packed: bool, threads: int | None = None) -> None:
+        """The next len(det) shots in two arrays, a piece of `packed` rows at a time, so that a call needs little more memory."""
+        shots, size, first = len(det), self.plan.shots, self._next
+        self._check(-(-(first + shots) // size))
+        q, width, (nd, no) = self.plan.dimension, self.plan.width, self._columns
+        row_bytes = max(1, width if q == 2 and not bit_packed else self._stride * self._dtype.itemsize)
+        tiles = max(thread_count() if threads is None else threads, _PIECE_BYTES // (row_bytes * size), 1)
+        lo, hi = 0, min(shots, tiles * size - first % size)
+        try:
+            while lo < shots:
+                rows = self._packed(hi - lo, threads)
+                if q > 2 and bit_packed:
+                    det[lo:hi] = np.packbits(rows[:, :nd], axis=1, bitorder="little")
+                    obs[lo:hi] = np.packbits(rows[:, nd:], axis=1, bitorder="little")
+                elif q > 2:
+                    det[lo:hi], obs[lo:hi] = rows[:, :nd], rows[:, nd:]
+                elif bit_packed:
+                    whole, rest = divmod(nd, 8)
+                    det[lo:hi] = rows[:, :det.shape[1]]
+                    if rest:
+                        det[lo:hi, whole] &= (1 << rest) - 1
+                    last = np.unpackbits(rows[:, whole:], axis=1, count=rest + no, bitorder="little")
+                    obs[lo:hi] = np.packbits(last[:, rest:], axis=1, bitorder="little")
+                else:
+                    rows = np.unpackbits(rows, axis=1, count=width, bitorder="little")
+                    det[lo:hi], obs[lo:hi] = rows[:, :nd], rows[:, nd:]
+                del rows
+                lo, hi = hi, min(shots, hi + tiles * size)
+        except BaseException:
+            self._next = first
+            raise
 
     def rows(self, shots: int, threads: int | None = None) -> np.ndarray:
         """The next `shots` rows as int64 residues, detectors first."""

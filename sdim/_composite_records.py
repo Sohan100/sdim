@@ -73,15 +73,20 @@ def relations_of(q: int, gates, factors, most: int, search) -> tuple | None:
     return made if len(made[1]) <= most else None
 
 
-def constants_of(circuits: list, initial, q: int, relations: tuple, records: int) -> np.ndarray:
+def constants_of(circuits: list, initial, n: int, q: int, relations: tuple, records: int) -> np.ndarray:
     """
     The constants of the relations, from one shot without noise. `records` is the number of records that the relations were
-    made for. A signal handler can add gates before the shot. The records before them are the same, since the shot draws nothing.
+    made for. The program has n qudits, which can be more than the circuits have. A signal handler can add gates before the shot. The records before them are the same, since the shot draws nothing.
     """
     from ._measurement_records import _shot
 
     found = None
-    if initial is None:
+    if any(circuit.num_qudits != n for circuit in circuits):
+        if initial is None:
+            from .tableau.tableau_composite import WeylTableau
+
+            initial = WeylTableau(n, q)      # the qudit -1 of a circuit is the last one of the tableau
+    elif initial is None:
         from ._circuit_core import composite_reference
 
         circuit = circuits[0]

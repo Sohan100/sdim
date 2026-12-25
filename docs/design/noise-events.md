@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../../README.md).
 
-This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it when `sdim._streams.EVENTS` is true (`sdim/_dem_event_sampler.py`). That is a switch for tests, off by default, and without it their seeded output is that of 2.0.
+This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it from sdim 2.1 on (`sdim/_dem_event_sampler.py`). `sdim._streams.EVENTS` turns this off for tests and for comparisons with 2.0.2. Without it their seeded output is that of 2.0.
 
 Today's samplers ask of every mechanism in which shots it fires. The event sampler takes a block of many mechanisms and a tile of many shots together. It draws how many events fall into the block and tile, and then the mechanism and the shot of each event. The cost follows the number of events. It does not depend on q. The number of different probabilities in the model has little effect, since a block can hold sources of any rates.
 
@@ -85,7 +85,7 @@ Proof. A Pauli $P$ of row $k$ is chosen with probability $(p_k / s) (q-1)^{-m}$ 
 
 The cost has no $q$ in it. For the events, the word that picks the row comes first, and the stars take the value words after it, in the order $x_1, z_1, x_2, z_2$ of the coordinates. A block reserves as many value words as its row with the most stars needs, so that the place of a word does not depend on the row.
 
-The event samplers do not draw these rows yet. The chain walk and the event frame decline a model or circuit with one, and the default walk, the fast walk and the plain frame kernel draw it by Lemma 3a. In a list of fired mechanisms, a table with a star gives its row and then one number per coordinate, 0 where the row has no star.
+The event samplers do not draw these rows yet. A model or circuit with one keeps the samplers of 2.0, which draw it by Lemma 3a. In a list of fired mechanisms, a table with a star gives its row and then one number per coordinate, 0 where the row has no star.
 
 ## How exact the rates are
 
@@ -138,7 +138,7 @@ These rules fix every random bit. A row depends on the model, the seed and the n
 - with and without post-selection, which only leaves rows out,
 - on every instruction set, and in compiled C++, numba and plain Python.
 
-A call with `return_fired` returns the same rows as one without it. [Below](#lists-of-fired-mechanisms) is how the events give the lists. They do not depend on how the shots are split over calls either. Shots with a given number of faults come from the default sampler with the same model and seed.
+A call with `return_fired` returns the same rows as one without it. [Below](#lists-of-fired-mechanisms) is how the events give the lists. They do not depend on how the shots are split over calls either. Shots with a given number of faults come from the sampler of 2.0 with the same model and seed.
 
 ### 1. Tiles
 
@@ -247,7 +247,7 @@ The row of a shot is the sum mod $q$ of what its events add. Addition commutes, 
 
 ### 6. What is fixed when
 
-The constants 1024, $2^{19}$, $2^{20}$, $2^{14}$, $2^{32}$ and 16, the bits of the field and the sort keys can still change while no public sampler uses the engine. From the release that switches it on they are part of the seeded output.
+The constants 1024, $2^{19}$, $2^{20}$, $2^{14}$, $2^{32}$ and 16, the bits of the field and the sort keys are part of the seeded output from sdim 2.1 on.
 
 ## Lists of fired mechanisms
 

@@ -154,6 +154,7 @@ def calls():
     native = _backend._native()
     kept = {}
     with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr("sdim._streams.EVENTS", False)      # its samplers call these kernels
         for name in KERNELS:
             def keep(*args, _name=name, _kernel=getattr(native, name)):
                 if _name not in kept:
@@ -169,6 +170,7 @@ def calls():
 CUT_TO_ONE = {("fire_listed", 17), ("dem_fast_residues", 9)}
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("name, position", [(name, i) for name, (_, positions) in KERNELS.items() for i in positions])
 def test_an_array_that_is_too_short_raises(calls, name, position):
     args = [_copy(a) for a in calls[name]]

@@ -167,8 +167,9 @@ def equal_weights(code, d, q, passes):
 
 
 @pytest.mark.parametrize("code, d", (("surface", 3), ("surface", 5), ("repetition", 4)))
-def test_ties_as_on_the_whole_graph(code, d):
+def test_ties_as_on_the_whole_graph(code, d, monkeypatch):
     """With `as_whole` a tie gets the whole graph's answer, and every prediction is the one of today."""
+    monkeypatch.setattr("sdim._streams.EVENTS", False)      # shots of sdim 2.0, some with a tie at each distance
     decoder = Decoder.create("pymatching")
     compile_passes = lambda k: decoder.compile_decoder_for_dem(equal_weights(code, d, 2, k))  # noqa: E731
     short = FoldedMatching(compile_passes, 40, 8, 18, as_whole=True)

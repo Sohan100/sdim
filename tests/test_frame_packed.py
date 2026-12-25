@@ -29,6 +29,7 @@ from sdim.program import Program, _rng_fill_below
 from sdim.tableau.tableau_composite import WeylTableau
 from sdim.tableau.tableau_prime import ExtendedTableau
 from tests._jit_mode import sized
+from tests._streams import switched
 
 ONE_QUDIT = ["X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "M", "M_X", "RESET"]
 TWO_QUDIT = ["CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"]
@@ -295,6 +296,7 @@ def _spy_packed(monkeypatch):
     return built
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("cap", [1, 40, 1000])
 @pytest.mark.parametrize("sizing", ["by events", "by bytes only"])
@@ -318,6 +320,7 @@ def test_event_cap_keeps_values(q, cap, sizing, monkeypatch):
     _check(lambda: Program(dense), monkeypatch, 4, shots=sized(5000, 800))
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q", [2, 3])
 def test_event_cap_rolls_back_later_blocks(q, monkeypatch):
     """
@@ -332,6 +335,7 @@ def test_event_cap_rolls_back_later_blocks(q, monkeypatch):
     assert built[-1].super_block >= 4 * built[-1].alignment
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q", [2, 3])
 def test_event_buffers_do_not_depend_on_noise(q, monkeypatch):
     """The event buffers hold _EVENT_CAP + one block entries and the frame a fixed budget, at any p."""
@@ -354,6 +358,7 @@ def test_event_buffers_do_not_depend_on_noise(q, monkeypatch):
     assert len(set(sizes)) == 1
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("cap", [None, 50, 64, 100])
 @pytest.mark.parametrize("shots", [1, 7, 64, 65])
@@ -375,6 +380,7 @@ def test_event_buffers_fit_small_calls(q, cap, shots, monkeypatch):
         assert source.events.shape == source.order.shape == (min(full, 12 * min(source.super_block, shots)),)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("p", [5e-324, 1e-310, 2.2250738585072014e-308, 1e-305])
 @pytest.mark.parametrize("native", [True, False])
@@ -411,6 +417,7 @@ def test_tiny_event_rate_sizes_the_super_block_by_bytes(q, p, native, monkeypatc
         assert source.super_block > source.alignment
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q", [2, 3])
 def test_routing_by_noise_density(q, monkeypatch):
     """Dense noise on few Cliffords runs on the int64 kernel; sparse noise on the packed one."""
@@ -613,7 +620,7 @@ def _beyond_int64_outcomes(state, cases, native):
     # -P and PYTHONPATH: the child imports the sdim that this process tests, not one from its cwd.
     package = os.path.dirname(os.path.abspath(sdim.__file__))
     env["PYTHONPATH"] = os.path.dirname(package)
-    proc = subprocess.run([sys.executable, "-P", "-c", _BEYOND_INT64_SCRIPT, state, *cases], env=env,
+    proc = subprocess.run([sys.executable, "-P", "-c", switched(False) + _BEYOND_INT64_SCRIPT, state, *cases], env=env,
                           capture_output=True, text=True, timeout=600)
     assert proc.returncode == 0, proc.stderr[-3000:]
     lines = proc.stdout.strip().splitlines()
@@ -792,6 +799,7 @@ def test_packed_draw_checks_its_ranges():
     assert _draw(always, 0, 8192, 100, np.zeros(4196, dtype=np.int64))[0] == 4096
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(getattr(_backend._native(), "packed_run2", None) is None, reason="needs sdim._native")
 @pytest.mark.parametrize("change", ["next hit", "cap"])
 def test_packed_run_declines_a_stale_next_hit_or_a_negative_cap(change, monkeypatch):

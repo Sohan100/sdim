@@ -239,7 +239,7 @@ def test_sample_write_memory(tmp_path):
     assert peaks[1] < 1.5 * peaks[0] < 200e6
 
 
-def test_sample_write_refusals(tmp_path):
+def test_sample_write_refusals(tmp_path, monkeypatch):
     model = DetectorErrorModel(2, 1, 0, [ErrorMechanism(0.5, [{0: 1}])], [""], [])
     sampler = model.compile_sampler(seed=0)
     with pytest.raises(ValueError, match="multiple of 64"):
@@ -255,8 +255,12 @@ def test_sample_write_refusals(tmp_path):
     assert (tmp_path / "d").read_text() == "old"
     with pytest.raises(ShotFileError, match="line 1"):
         sampler.sample_write(1, det_out_file=tmp_path / "d", replay_err_in_file=io.BytesIO(b"2\n"))
-    with pytest.raises(ValueError, match="fast=True"):
-        model.compile_sampler(seed=0, fast=True).sample_write(1, err_out_file=tmp_path / "x")
+    model.compile_sampler(seed=0, fast=True).sample_write(1, err_out_file=tmp_path / "x")
+    assert (tmp_path / "x").read_text() in ("0\n", "1\n")
+    with monkeypatch.context() as patch:
+        patch.setattr("sdim._streams.EVENTS", False)
+        with pytest.raises(ValueError, match="fast=True"):
+            model.compile_sampler(seed=0, fast=True).sample_write(1, err_out_file=tmp_path / "x")
     model.mechanisms.append(ErrorMechanism(0.5, [{0: 1}]))
     out = io.BytesIO()
     sampler.sample_write(2, err_out_file=out)          # the sampler's own copy of the model: one column

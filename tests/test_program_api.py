@@ -254,11 +254,12 @@ def test_wider_circuit_extends_a_custom_tableau_with_zero_qudits(d, tableau_clas
 
 
 @pytest.mark.parametrize("d", [3, 5, 4, 6])
-def test_extended_tableau_is_the_tensor_product_with_zero_qudits(d):
+def test_extended_tableau_is_the_tensor_product_with_zero_qudits(d, monkeypatch):
     """
     Preparing a state on n qudits and appending a circuit on n + 2 qudits gives the same outcomes,
     seed for seed, as running both parts as one circuit on n + 2 qudits from |0...0>.
     """
+    monkeypatch.setattr("sdim._streams.COMPOSITE", False)      # else a whole shot takes one draw at composite d
     n, k = 2, 2
     rng = random.Random(d)
     for trial in range(5):
@@ -303,8 +304,9 @@ def test_extended_tableau_is_the_tensor_product_with_zero_qudits(d):
 
 
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 4, 6, 65537, 2147483629])
-def test_apply_gate_resets(d):
+def test_apply_gate_resets(d, monkeypatch):
     """A RESET given to apply_gate used to measure the qudit and leave it as it was."""
+    monkeypatch.setattr("sdim._streams.COMPOSITE", False)      # else a whole shot takes one draw at composite d
     c = Circuit(2, d)
     for gate in ("X", "RESET", "M", "H"):
         c.add_gate(gate, 0)

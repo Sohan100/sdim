@@ -2061,10 +2061,9 @@ class DetectorErrorModel:
         stim's `bit_packed=True` does, with the values of the call without
         it (see `CompiledDemSampler.sample`).
 
-        `fast` draws with the fast walk of `sdim.dem_fast` instead: the same
-        law from another random stream, so other rows than the default
-        under the same seed, several times faster on large models (see
-        `compile_sampler`).
+        `fast` gives the rows of the default. Only the few models that keep
+        the samplers of sdim 2.0 get the walk of `sdim.dem_fast` with it,
+        and so other rows (see `compile_sampler`).
 
         Args:
             shots (int): Number of samples. With `postselect`, the number
@@ -2297,13 +2296,13 @@ class DetectorErrorModel:
         its own packed copy of the model, so later changes to the model do
         not reach it.
 
-        With `fast`, the sampler draws with the fast walk of
-        `sdim.dem_fast`: the same law, another random stream, so other rows
-        than the default under the same seed. It visits each block of 256
-        shots mechanism by mechanism, which keeps the rows of the block in
-        cache, and is several times faster on large models. Such a sampler
-        draws dense or bit-packed rows (`sample`, `iter_sample`, with or
-        without `postselect`) and nothing else.
+        `fast` no longer makes a difference for most models: the sampler
+        draws noise events either way, with the same rows for the same seed.
+        A model with a table with a star, a probability above 1 or a
+        composite dimension that has no plan of noise events keeps the
+        samplers of sdim 2.0. There `fast` picks the walk of `sdim.dem_fast`,
+        which has the same law and other rows, and draws dense or bit-packed
+        rows (`sample`, `iter_sample`, with or without `postselect`) only.
 
         Args:
             seed (int, sequence of ints or np.random.SeedSequence, optional):
@@ -3642,6 +3641,14 @@ class CompiledDemSampler:
             after = _draw_blocks(self._arrays, self._stream, block, det, obs, walk=self._walk)
             self._next_block, self._rest = after, _Undrawn(block, shots, None)
             return det, obs
+
+    def _place(self) -> tuple:
+        """Where the stream is, for `_go_to`. The caller holds the lock of what draws from this sampler."""
+        return self._next_block, self._rest, self._rest_fired
+
+    def _go_to(self, place: tuple | None) -> None:
+        """Back to a `_place`, or to the start of the stream for None."""
+        self._next_block, self._rest, self._rest_fired = place or (0, None, None)
 
     def _kept(self):
         """The `_Rest` of the last block (drawn whole now if it is `_Undrawn`), or None. Call with the lock."""

@@ -267,6 +267,7 @@ def test_memory_circuit_matches_gate_loop(d, on_object, monkeypatch):
         assert new == _simulate(circuit, 7, False, **mode)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_records_match_the_code_before_the_compiled_loop(always_compile, monkeypatch):
     from sdim import frame_chain
 
@@ -742,6 +743,7 @@ def test_the_default_tableau_is_made_as_before(d):
     assert pickle.dumps(copy.deepcopy(Program(circuit))) == pickle.dumps(copy.deepcopy(_eager(circuit)))
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
 def test_the_default_tableau_simulates_as_before(d):
     circuits = [memory_circuit(d, 3, 2), memory_circuit(d, 4, 3, noise=0)]
@@ -862,7 +864,7 @@ def test_one_shot_keeps_what_a_patched_choice_returns(monkeypatch, d, n):
             monkeypatch.setattr(random, "choice", lambda seq: wrap(original(seq)))
             with gate_by_gate() if oracle else contextlib.nullcontext():
                 try:
-                    program.simulate()
+                    program.simulate(force_tableau=True)
                     error = None
                 except TypeError as exc:
                     error = str(exc)
@@ -873,6 +875,7 @@ def test_one_shot_keeps_what_a_patched_choice_returns(monkeypatch, d, n):
         assert (outs[0][0] is None) == (wrap(0) != "x")
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", [2, 3])
 def test_frame_reference_takes_what_a_patched_choice_returns(monkeypatch, d):
     # sample_detectors runs its reference shot in sdim._native in one pass (Program._fused_reference),
@@ -1011,7 +1014,7 @@ def test_a_draw_that_raises_keeps_the_results_and_tableau_before(monkeypatch, al
             if mode == "array":
                 program.sample_measurements(1, method="tableau")
             else:
-                program.simulate(shots=1)
+                program.simulate(shots=1, force_tableau=True)
         monkeypatch.setattr(random, "choice", original)
         assert mode != "compiled" or runs[0] == int(JIT)
         tableau = program.stabilizer_tableau
@@ -1038,8 +1041,8 @@ def _circuit_order(circuit, results) -> list:
 @pytest.mark.parametrize("noise", [False, True])
 @pytest.mark.parametrize("path", ["compiled", "python", "gate_by_gate"])
 def test_tableau_sample_measurements_match_simulate(monkeypatch, d, noise, path):
-    # sample_measurements(shots, method="tableau") holds the values of `shots` simulate(shots=1)
-    # calls, with the same draws from both generators, and leaves the same results and tableau.
+    # sample_measurements(shots, method="tableau") holds the values of `shots` calls of
+    # simulate(shots=1, force_tableau=True), with the same draws from both generators, and leaves the same results and tableau.
     monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", path == "compiled")
     loop = gate_by_gate if path == "gate_by_gate" else contextlib.nullcontext
     circuits = [build_circuit(d, 5, 150, 40 + seed, noise=noise) for seed in range(3)]
@@ -1051,7 +1054,7 @@ def test_tableau_sample_measurements_match_simulate(monkeypatch, d, noise, path)
         with loop():
             rows = []
             for _ in range(3):
-                program.simulate(shots=1)
+                program.simulate(shots=1, force_tableau=True)
                 rows.append(_circuit_order(circuit, program.measurement_results))
         expected = (rows, random.getstate(), pickle.dumps(np.random.get_state()), pickle.dumps(program))
         random.seed(seed)
@@ -1106,7 +1109,7 @@ def test_tableau_array_copies_once_per_shot(monkeypatch, mode, shots):
             if array:
                 rows = program.sample_measurements(shots, method="tableau").tolist()
             else:
-                rows = [[program.simulate()[0].measurement_value] for _ in range(shots)]
+                rows = [[program.simulate(force_tableau=True)[0].measurement_value] for _ in range(shots)]
             outcome = rows
         except RuntimeError as exc:
             outcome = type(exc), str(exc)

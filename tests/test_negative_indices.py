@@ -172,6 +172,24 @@ def test_negative_indices_count_from_the_end_of_a_wider_custom_tableau(d):
     assert [len(rounds) for rounds in frame] == [0, 1, 0, 1] and len(frame[1][0]) == len(frame[3][0]) == 8
 
 
+@pytest.mark.parametrize("shots", (1, 3, 200))
+@pytest.mark.parametrize("d", DIMENSIONS)
+def test_the_last_qudit_is_that_of_a_wider_tableau_that_starts_in_0(d, shots):
+    """Not that of the circuit, whose qudit 1 stays in |0> here. So every value is known."""
+    c = Circuit(2, d)
+    for gate in ("X", "X"):
+        c.add_gate(gate, -1)
+    c.add_gate("CNOT", -1, 0)
+    c.add_gate("M", [-1, 1, 0])
+    for twice in (False, True):
+        program = Program(c, tableau=_tableau(4, d))
+        want = [2 % d, 0, 2 % d]
+        if twice:
+            program.append_circuit(c)
+            want += [4 % d, 0, 6 % d]
+        assert (program.sample_measurements(shots) == want).all()
+
+
 @pytest.mark.parametrize("d", [4, 6, 9])
 def test_weyl_measure_z_takes_negative_indices_like_the_gates(d):
     t = WeylTableau(4, d)

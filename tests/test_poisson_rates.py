@@ -556,3 +556,12 @@ def test_the_number_of_sources_does_not_grow_with_q(q):
              ("N1", (2,), dict(noise_channel="f", prob=0.1)), ("N1", (2,), dict(pauli_probs={"X": 0.1}))]
     sources = rates.event_sources(DetectorErrorModel.from_circuit(_circuit(q, *noise)))
     assert len(sources) == 4
+
+
+@pytest.mark.parametrize("exponent", [-100, -126, -127, -128, -129, -130, -1000])
+def test_rates_around_one_unit_equal_the_slow_ones(exponent):
+    """A rate below one unit of 2**-128 is 0, and no logarithm is needed to know it."""
+    for mantissa in (1.0, 1 + 2 ** -52, 1.5, 2 - 2 ** -52):
+        n, d = (mantissa * 2.0 ** exponent).as_integer_ratio()
+        rate = rates.neg_log_ratio(d - n, d)
+        assert rate == rates._neg_log_slow(d - n, d) and (rate == 0) == (exponent < -128)

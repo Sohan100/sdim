@@ -94,6 +94,7 @@ def test_read_during_reference_replay(monkeypatch):
     assert program.stabilizer_tableau is not None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("first_call", [True, False])
 @pytest.mark.parametrize("listed", [False, True])
 def test_append_during_cache_publication(monkeypatch, listed, first_call):
@@ -157,6 +158,7 @@ def test_shared_calls_equal_serial_calls(method):
     assert run(False) == run(True)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("method", ["sample_measurements", "sample_detectors"])
 def test_first_calls_of_new_programs_of_one_circuit(method, monkeypatch):
     """A new Program of one circuit per call, called in threads: the first call makes the cache and, for

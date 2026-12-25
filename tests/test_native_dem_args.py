@@ -81,6 +81,7 @@ def test_dem_walk_refuses_rows_narrower_than_the_targets(det_cols, obs_cols, bit
     assert _outside(buf, det, obs) == 0
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 def test_dem_sampler_core_refuses_rows_narrower_than_the_targets():
     _walk()
@@ -169,6 +170,7 @@ def test_chain_walk_takes_what_sampler_arrays_makes(monkeypatch):
     assert took and all(took), took
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 def test_dem_walk_takes_what_sampler_arrays_makes(monkeypatch):
     """The checks above refuse nothing the sampler passes: tables, a table no mechanism uses (one of

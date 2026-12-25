@@ -4175,7 +4175,8 @@ def _small_without_numba(plan) -> bool:
     """
     Whether to run a q = 3 frame with the int64 kernel of sdim._native rather than the packed one,
     which is numba's and would cost more to load than the whole run.  The records are the same.  With the samplers of
-    sdim._streams few circuits come here, and those run about as fast on either, at any number of shots.
+    sdim._streams only dense circuits come here.  On random encoders of 300 and 1,000 qudits the int64 kernel took 1.2 to 1.5
+    times as long as the packed one, at 1,000 to 100,000 shots.
     """
     return (plan.dimension == 3 and "numba" not in _sys.modules and _backend._native() is not None
             and (_streams.EVENTS or plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK))
@@ -6001,7 +6002,13 @@ class Program:
         Runs the list of `Circuit` and applies the gates to the `stabilizer_tableau`.
         
         Note that using multiple shots without `record_tableau=True` or `force_tableau=True` will use the Pauli frame sampler.
-        
+        The rows of these shots for a seed are those of `sample_measurements(shots - 1)`.  sdim 2.0 gives other rows, with the
+        same law.  The detectors are computed from them.
+
+        One shot without noise at a prime q takes its outcomes from one 64-bit seed, which it draws from `random`.  This shot
+        is another one than shot 0 of a call with more shots, and than that of sdim 2.0.  At a prime q, `force_tableau=True` gives
+        the shot of sdim 2.0.  At every q it is that of `sample_measurements(1, method="tableau")`.
+
         `show_gate` and `verbose` then print **only the first shot**, the noiseless reference shot, while it runs (also
         when the shots after it run on the tableau, see below).  `show_measurement` prints every shot, as returned,
         once the simulation is done.
@@ -6086,7 +6093,8 @@ class Program:
             records = self._flat_shot()
             if records is not None:
                 return self._flat_results(records)
-        if _streams.COMPOSITE and options.shots == 1 and (parted := self._parted_shots()) is not None:
+        if (_streams.COMPOSITE and options.shots == 1 and hasattr(options.shots, "__index__")     # 1.0 raises below
+                and (parted := self._parted_shots()) is not None):
             return parted(options, False)
         _check_simulation(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
@@ -6107,6 +6115,9 @@ class Program:
             
             # Convert flattened reference results to structured array
             ref_array = self._results_to_array(self.measurement_results)
+            if events is None and not building_error_mechanism and self._keeps_fixed_reference():
+                # The rows are those of the array methods, which have a reference shot of their own.
+                ref_array["measurement_value"] = self._fixed_outcomes()
             
             # Build the IR.  Normal sampling draws noise inside the frame simulation, one gate at a time;
             # building error mechanisms enumerates every noise event up front instead.
@@ -6150,24 +6161,22 @@ class Program:
                          bit_packed: bool = False, method: str = "frame",
                          reference: str = "tableau") -> tuple[np.ndarray, np.ndarray]:
         """
-        Samples detector and observable values with the Pauli frame simulator, as arrays.
+        Samples detector and observable values, as arrays.
 
-        The method runs the noiseless reference shot on the tableau and then `shots` noisy
-        shots in the frame simulator, and evaluates the detectors and observables on the frame
-        shots.  It builds no `MeasurementResult` objects, which is where `simulate` spends
-        nearly all of its time for many shots.  The arrays have the layout of
+        The method draws the noise events of the `shots` noisy shots and adds up what they
+        change in the detectors and observables.  It builds no `MeasurementResult` objects, which
+        is where `simulate` spends nearly all of its time for many shots.  The arrays have the layout of
         `sdim.dem.DetectorErrorModel.sample`.  Row s holds the values of column s of the
         arrays that `simulate(shots=shots + 1, raw_detector_output=True)` returns.
 
-        `shots` counts the noisy shots only, and the reference shot is not returned.  For
-        shots >= 1 the method makes the same random draws, in the same order, as
-        `simulate(shots=shots + 1)`.  (`simulate(shots=1)` runs one noisy shot on the tableau
-        instead.  With shots = 0 the method still runs the reference shot and seeds the frame
-        simulator.)  The
-        reference shot draws its random outcomes from Python's `random` module, and one draw from
-        NumPy's global generator seeds the frame simulator.  So `random.seed` and
-        `np.random.seed` before the call make the output reproducible, and with the same seeds it
-        holds simulate's values.  The values do not depend on chunk_size or dtype.
+        `shots` counts the noisy shots only, and the reference shot is not returned.  With
+        the same seeds the rows are those of `simulate(shots=shots + 1)`.  (`simulate(shots=1)`
+        runs one noisy shot on the tableau instead.)  The random numbers come from
+        Python's `random` module and NumPy's global generator, so seed both with `random.seed`
+        and `np.random.seed` to reproduce a call.  sdim 2.0 gives other rows for
+        the same seeds, with the same law.  The values do not depend on chunk_size or dtype.  A
+        detector that is random without noise can have other values here than in `simulate`.  To
+        have records and such detectors from the same shots, use `simulate`.
 
         Detectors and observables that are linear in their records (sums of integer multiples
         of rec[k] and integers, with % only by multiples of q and ** only of constants or by 0
@@ -6175,7 +6184,9 @@ class Program:
         number of terms.  Any other expression is evaluated by its compiled function, as in
         `simulate`.
 
-        At dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
+        Some programs still run gate by gate in the Pauli frame simulator, above all those with
+        very long relations between their records.  This depends on the program only.  At
+        dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
         plane at dimension 2, two at dimension 3) and runs each gate on whole words.  It makes the
         same random draws, and so returns the same values, as the kernel of the other dimensions,
         which keeps one shot per integer.  There a piece of shots keeps one bit per record per
@@ -6190,27 +6201,23 @@ class Program:
         `force_tableau=True`, and detectors are evaluated on each outcome's shift from the
         reference shot, (value - reference value) mod q.
 
-        Afterwards `measurement_results` holds the reference shot alone, and
-        `stabilizer_tableau` the reference shot's final state.
+        Afterwards `measurement_results` holds a noiseless reference shot alone, and
+        `stabilizer_tableau` its final state.  The shot runs when one of them is first read.  At composite
+        q it is the same shot in every call.
 
         A call on the same circuits as the call before it keeps the IR, the frame plan and the
         compiled detectors on the program, and later calls reuse them while the circuits, their
-        instructions and params, and the initial tableau stay unchanged.  Such a call replays the
-        reference shot's draws from `random` and runs the shot itself only when
-        `measurement_results` or `stabilizer_tableau` is read, from the state `random` had at the
-        call, so the values, the states of both generators and those two attributes are what they
+        instructions and params, and the initial tableau stay unchanged.  The values, the
+        states of both generators, `measurement_results` and `stabilizer_tableau` are what they
         would be without the reuse.  The kept build costs memory, about 34 MB more for a program
         of 146,414 operations on 881 qudits (see _FrameCache).
 
         With method="dem" the method samples the program's detector error model instead: the
         model that `sdim.dem.DetectorErrorModel.from_circuit` builds from the program's circuits,
         in order, on the program's qudits (negative indices count back from its last qudit, as
-        above), drawn by the fast walk of the DEM sampler (`sdim.dem_fast`).  That walk visits
-        only the faults that fire, block by block of 256 shots, so it is usually much faster than
-        the frame simulator, which runs every gate of every shot.  Where the model exists, its
-        values have the law of the frame simulator's, since both add up the same faults' effects
-        on the detectors and observables.  They come from another random stream, though, so under
-        the same seeds they differ from the default's.  The call runs no reference shot.  It
+        above).  Where the model exists, its values have the law of the default's, since both add
+        up the same faults' effects on the detectors and observables.  They come from another
+        random stream, though, so under the same seeds they differ from the default's.  The call runs no reference shot.  It
         makes one draw from NumPy's global generator, s = int(np.random.randint(0, 2**64,
         dtype=np.uint64)), and its rows are those of
         `DetectorErrorModel.from_circuit(circuit).sample(shots, seed=s, fast=True)`, whatever
@@ -6292,8 +6299,8 @@ class Program:
         """
         Samples detector and observable values like `sample_detectors`, one chunk at a time.
 
-        The call runs the reference shot and makes the draw that seeds the frame simulator, as
-        `sample_detectors` does, and returns an iterator.  The iterator simulates the shots as
+        The call takes the draws from both global generators that `sample_detectors` takes, and
+        returns an iterator.  The iterator simulates the shots as
         it goes and yields `(detectors, observables)` for chunk_size shots at a time (the last
         chunk may be shorter, and shots = 0 yields nothing).  Put together, the chunks equal what
         `sample_detectors(shots)` returns under the same seeds, whatever chunk_size is.  The
@@ -6362,10 +6369,10 @@ class Program:
                             bit_packed: bool = False, method: str = "frame",
                             reference: str = "tableau", _reset_columns: bool = True) -> np.ndarray:
         """
-        Samples measurement outcomes with the Pauli frame simulator, as one array.
+        Samples measurement outcomes, as one array.
 
-        The method runs the noiseless reference shot on the tableau and then `shots` noisy
-        shots in the frame simulator, and builds no `MeasurementResult` objects.  The
+        The method draws the noise events of the `shots` noisy shots and one uniform number for
+        each random outcome, and builds no `MeasurementResult` objects.  The
         difference (row - `measurement_results`) mod q of any row satisfies every linear relation
         that the outcomes have without noise, up to the effect of the row's own noise.  So a
         detector computed from the differences has the value of the detector in that shot, less
@@ -6385,17 +6392,16 @@ class Program:
         this array does not include.  The `deterministic` flags of `MeasurementResult` are
         not returned.
 
-        `shots` counts the noisy shots only, and the reference shot is not returned.  For
-        shots >= 1 the method makes the same random draws, in the same order, as
-        `simulate(shots=shots + 1)`.  (`simulate(shots=1)` runs one noisy shot on the tableau
-        instead.  With shots = 0 the method still runs the reference shot and seeds the frame
-        simulator.)  The
-        reference shot draws its random outcomes from Python's `random` module, and one draw from
-        NumPy's global generator seeds the frame simulator.  So `random.seed` and
-        `np.random.seed` before the call make the output reproducible, and with the same seeds it
-        holds simulate's values.  The values do not depend on chunk_size or dtype.
+        `shots` counts the noisy shots only, and the reference shot is not returned.  With
+        the same seeds the rows are those of `simulate(shots=shots + 1)`.  (`simulate(shots=1)`
+        runs one noisy shot on the tableau instead.)  The random numbers come from
+        Python's `random` module and NumPy's global generator, so seed both with `random.seed`
+        and `np.random.seed` to reproduce a call.  sdim 2.0 gives other rows for
+        the same seeds, with the same law.  The values do not depend on chunk_size or dtype.
 
-        At dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
+        Some programs still run gate by gate in the Pauli frame simulator, above all those with
+        very long relations between their records.  This depends on the program only.  At
+        dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
         plane at dimension 2, two at dimension 3) and runs each gate on whole words.  It makes the
         same random draws, and so returns the same values, as the kernel of the other dimensions,
         which keeps one shot per integer.  There a piece of shots keeps one bit per record per
@@ -6410,15 +6416,14 @@ class Program:
         `force_tableau=True`, and detectors are evaluated on each outcome's shift from the
         reference shot, (value - reference value) mod q.
 
-        Afterwards `measurement_results` holds the reference shot alone, and
-        `stabilizer_tableau` the reference shot's final state.
+        Afterwards `measurement_results` holds a noiseless reference shot alone, and
+        `stabilizer_tableau` its final state.  The shot runs when one of them is first read.  At composite
+        q it is the same shot in every call.
 
         A call on the same circuits as the call before it keeps the IR, the frame plan and the
         compiled detectors on the program, and later calls reuse them while the circuits, their
-        instructions and params, and the initial tableau stay unchanged.  Such a call replays the
-        reference shot's draws from `random` and runs the shot itself only when
-        `measurement_results` or `stabilizer_tableau` is read, from the state `random` had at the
-        call, so the values, the states of both generators and those two attributes are what they
+        instructions and params, and the initial tableau stay unchanged.  The values, the
+        states of both generators, `measurement_results` and `stabilizer_tableau` are what they
         would be without the reuse.  The kept build costs memory, about 34 MB more for a program
         of 146,414 operations on 881 qudits (see _FrameCache).
 
@@ -6702,7 +6707,7 @@ class Program:
         """
         initial, circuits = self.__dict__.get("initial_tableau"), self.circuits
         if (not _streams.COMPOSITE or type(initial) not in (PendingWeyl, WeylTableau) or type(self) is not Program
-                or not self._tableau_noise_enabled
+                or not self._tableau_noise_enabled or _own_shots(self)
                 or Program.measurement_results is not _PROGRAM_RESULTS or Program.stabilizer_tableau is not _PROGRAM_TABLEAU
                 or type(circuits) is not list or not circuits or any(type(circuit) is not Circuit for circuit in circuits)
                 or any((circuit.num_qudits, circuit.dimension) != (initial.num_qudits, initial.dimension) for circuit in circuits)
@@ -6837,8 +6842,8 @@ class Program:
         """
         Samples measurement outcomes like `sample_measurements`, one chunk at a time.
 
-        The call runs the reference shot and makes the draw that seeds the frame simulator, as
-        `sample_measurements` does, and returns an iterator.  The iterator simulates the shots
+        The call takes the draws from both global generators that `sample_measurements` takes, and
+        returns an iterator.  The iterator simulates the shots
         as it goes and yields an array for chunk_size shots at a time (the last chunk may be
         shorter, and shots = 0 yields nothing), with the columns of `sample_measurements`.  Put
         together, the chunks equal what `sample_measurements(shots)` returns under the same
@@ -7069,8 +7074,12 @@ class Program:
             raise OverflowError("int too big to convert")       # as the kernels of the reference shot say it
 
         def first():
-            made = (self._forward_sampler(make, chunk_size, dtype, bit_packed) for make in ways)
-            return next((sampler for sampler in made if sampler is not None), None)
+            # Not a generator, which can end while it holds what a signal handler raised. Python then drops it.
+            for make in ways:
+                sampler = self._forward_sampler(make, chunk_size, dtype, bit_packed)
+                if sampler is not None:
+                    return sampler
+            return None
 
         if ways and _frame_forward(self) is not None:
             sampler = first() if engine == "tableau" else _sdim_module("_phase_shots").with_reference(self, first)
@@ -7526,7 +7535,7 @@ class Program:
 
     def _keeps_fixed_reference(self) -> bool:
         """Whether the frame sampler takes _composite_frame_shots."""
-        return _streams.COMPOSITE and type(self) is Program and (
+        return _streams.COMPOSITE and type(self) is Program and not _own_shots(self) and (
             type(self.__dict__.get("initial_tableau")) is PendingWeyl or type(self._shot_initial()) is WeylTableau)
 
     def _composite_frame_shots(self, shots: int, size) -> tuple:
@@ -7599,6 +7608,14 @@ class Program:
                 _SHARED_FRAME_CACHE[0] = cache if again or large else None
         self._frame_cache = cache
         return _FrameShots(stream, values), detector_info
+
+    def _fixed_outcomes(self) -> np.ndarray:
+        """The outcomes of the shot of _composite_frame_shots by qudit and round, as in _results_to_array. The program stays as it is."""
+        shot = Program.__new__(Program)
+        shot._lock = self._lock
+        shot.__dict__.update(self.__dict__)
+        shot._run_fixed_reference()
+        return shot._results_to_array(shot.measurement_results)["measurement_value"]
 
     def _run_fixed_reference(self) -> None:
         """The shot of _composite_frame_shots on the tableau."""
@@ -8866,9 +8883,10 @@ _PROGRAM_TABLEAU = Program.stabilizer_tableau
 from . import _program_ir as _program_ir
 
 
-# Modules that a first simulation needs and that are cheap to load.  Loaded here, at the end, because
-# frame_packed imports from this module.
-from . import frame_packed as _frame_packed  # noqa: E402,F401
+# Modules that a first simulation needs.  They take about 2.5 ms here and as long in the first call otherwise.
+from . import _form_shots as _forms  # noqa: E402,F401
+from . import _composite_records as _composites  # noqa: E402,F401
+from . import _pauli_run as _pauli  # noqa: E402,F401
 from .tableau import tableau_runner as _tableau_runner  # noqa: E402,F401
 from ._signals import raised_by_signal_handler
 from ._arrays import same_array

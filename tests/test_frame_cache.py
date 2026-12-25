@@ -144,6 +144,7 @@ def _check_against_fresh(program, method, shots, make_fresh):
     return fresh
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_repeated_calls_equal_fresh_programs(d):
     c = _memory(d)
@@ -159,6 +160,7 @@ def test_repeated_calls_equal_fresh_programs(d):
     assert program._frame_cache is not None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_same_random_state_reuses_the_reference_outcomes():
     """sample_measurements from the cached shot's own state takes its outcomes from the cache."""
     c = _memory(3)
@@ -173,6 +175,7 @@ def test_same_random_state_reuses_the_reference_outcomes():
     assert program._frame_cache is not None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_new_random_states_use_the_affine_reference(d):
     """sample_measurements from fresh random states: the reference outcomes from the affine model
@@ -224,6 +227,7 @@ def _surface_memory(d, distance):
     return c
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @_needs_model
 @pytest.mark.parametrize("d", (3, 5, 7, 2147483629))
 def test_a_large_code_keeps_the_affine_reference(d, monkeypatch):
@@ -250,6 +254,7 @@ def _calls_like_fresh(program, c, calls):
         _check_against_fresh(program, "sample_measurements", (1, 5, 70)[k % 3], lambda: Program(c))
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @_needs_model
 @pytest.mark.parametrize("d", (3, 2147483629))
 def test_the_affine_model_is_made_once_the_shots_are_worth_it(d, monkeypatch):
@@ -291,6 +296,7 @@ def test_when_the_model_is_due_at_odd_q():
     assert replays(10, 3, 100, 1_000, 100, 900, False) is None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @_needs_model
 @pytest.mark.parametrize("d", (3, 2147483629))
 def test_a_model_that_costs_many_shots_waits(d):
@@ -305,6 +311,7 @@ def test_a_model_that_costs_many_shots_waits(d):
     assert program._frame_cache.affine is None and program._frame_cache.replays == 4
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @_needs_model
 @pytest.mark.parametrize("d", (3, 2147483629))
 def test_the_model_does_not_depend_on_the_parts_of_its_shots(d, monkeypatch):
@@ -324,6 +331,7 @@ def test_the_model_does_not_depend_on_the_parts_of_its_shots(d, monkeypatch):
     assert np.array_equal(whole.columns, parts.columns)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", (2, 3))
 def test_no_model_above_the_memory_limit(d, monkeypatch):
     from sdim import _reference_affine
@@ -336,6 +344,7 @@ def test_no_model_above_the_memory_limit(d, monkeypatch):
     assert program._frame_cache.affine is False
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @_needs_model
 @pytest.mark.parametrize("d", (2, 3))
 @pytest.mark.parametrize("inside", (False, True))
@@ -393,6 +402,7 @@ def test_an_exception_of_a_signal_handler_leaves_the_making_of_the_model(d, insi
     assert bool(program._frame_cache.affine) == jit
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", (2, 3))
 def test_a_model_without_memory_is_not_tried_again(d, monkeypatch):
     from sdim import _reference_affine
@@ -411,6 +421,7 @@ def test_a_model_without_memory_is_not_tried_again(d, monkeypatch):
     assert program._frame_cache.affine is False and len(tries) == 1
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", (2, 3))
 @_needs_model
 def test_threads_that_need_the_model_together_make_it_once(d, monkeypatch):
@@ -488,6 +499,7 @@ def _random_circuit(rng, d):
     return c
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", (2, 3, 5))
 def test_affine_reference_equals_the_reference_shot_on_random_circuits(d):
     """Over random circuits and random states, sample_measurements of a cached program, whose reference
@@ -506,6 +518,7 @@ def test_affine_reference_equals_the_reference_shot_on_random_circuits(d):
     assert models >= 6 if JIT else models == 0
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", (2, 3))
 def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch):
     """A model that does not predict the checked reference shot is not used: calls run the reference shot
@@ -542,6 +555,7 @@ def test_model_that_mispredicts_falls_back_to_the_reference_shot(d, monkeypatch)
     assert built and all((m is not None) is JIT for m in built)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_native() is None, reason="needs sdim._native")
 def test_cached_pauli_tables_still_notice_nested_edits(monkeypatch):
     from sdim.circuit import operations_of
@@ -572,6 +586,7 @@ def test_cached_pauli_tables_still_notice_nested_edits(monkeypatch):
     assert not cache.same_circuits([c])
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(_native() is None, reason="needs sdim._native")
 def test_store_snapshot_holds_independent_pauli_weights():
     from sdim.circuit import operations_of
@@ -716,6 +731,7 @@ def test_model_product_of_repeated_records():
         assert not product(np.packbits(mbits, axis=1, bitorder="little").view(np.uint64))[0]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("calls", [1, 3])
 @pytest.mark.parametrize("change", ["add_gate", "params_in_place", "params_replaced", "instruction_in_place",
                                     "initial_tableau", "append_circuit", "dimension_of_params",
@@ -806,6 +822,7 @@ def _first_call_run(d, seed, first_call_bytes):
         sdim_program._FIRST_CALL_CACHE_BYTES = first
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", (2, 3, 5, 7, 65537, 1000003, 2147483629))
 def test_first_call_cache_equals_caches_from_the_second_call(d):
     """A cache made at the first call (and again at the call after an append) changes no result: the
@@ -818,6 +835,7 @@ def test_first_call_cache_equals_caches_from_the_second_call(d):
         assert cached_before[0] is False and cached_before[3] is False
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_first_call_cache_limit(monkeypatch):
     """The first call keeps its cache where _frame_cache_bytes estimates it at most _FIRST_CALL_CACHE_BYTES;
     above that, the second call makes it, as before first-call caches."""
@@ -844,6 +862,7 @@ def test_first_call_cache_limit(monkeypatch):
         assert program._frame_cache is not None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_first_call_cache_floor(monkeypatch):
     """The first call keeps its cache only where its frame plan's arrays take at least
     _FIRST_CALL_CACHE_MIN_PLAN_BYTES; below that, the second call makes it, as before first-call
@@ -865,6 +884,7 @@ def test_first_call_cache_floor(monkeypatch):
         assert program._frame_cache is not None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_first_call_below_the_plan_bound_takes_no_random_state(monkeypatch):
     """A first call whose _frame_plan_bound is below _FIRST_CALL_CACHE_MIN_PLAN_BYTES keeps no cache, so
     it takes no random.getstate() around its reference shot; the second call takes both and keeps the
@@ -910,6 +930,7 @@ def test_first_call_below_the_plan_bound_takes_no_random_state(monkeypatch):
     assert runs[0] == runs[1] == runs[2]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("replay_calls", [0, 10 ** 9])
 @pytest.mark.parametrize("d", (2, 3, 65537))
 def test_first_call_cache_leaves_the_random_checks_to_its_uses(d, replay_calls, monkeypatch):
@@ -948,6 +969,7 @@ def test_first_call_cache_leaves_the_random_checks_to_its_uses(d, replay_calls, 
         assert sdim_program._SLOW_DRAWS >= (4 if JIT else 3) * cache.draws
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("first_call", [True, False])
 def test_cache_of_a_shot_that_draws_otherwise_is_not_used(first_call, monkeypatch):
     """A reference shot that draws more than random.choice(range(q)) once per random measurement
@@ -982,6 +1004,7 @@ def test_cache_of_a_shot_that_draws_otherwise_is_not_used(first_call, monkeypatc
     assert all(cache.draws_held is False for cache in made[:-1])
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_first_call_keeps_no_cache_that_copies_the_tableau(monkeypatch):
     """The first call keeps a cache only for the pending default tableau, which it does not copy: an initial
     tableau made or given, or one under a copyreg entry, is copied from the second call on only, as
@@ -1096,6 +1119,7 @@ def test_program_not_in_a_basis_state_is_not_cached():
     assert program._frame_cache is None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_large_tableau_changed_in_place():
     """The cache keeps a large basis-state tableau by its nonzero entries: an in-place change of
     one entry (Z -> Z^2 on qudit 0, still a basis state) is seen, and the next call is fresh."""
@@ -1136,6 +1160,7 @@ def test_nonlinear_detectors(d):
         _check_against_fresh(program, "sample_detectors", 30, lambda: Program(c))
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", (2, 3))
 def test_pending_default_tableau_is_made_when_needed(d):
     """A cache made while the default tableau was pending makes it only when needed: not on cached calls
@@ -1200,6 +1225,7 @@ def _store_memory(d):
     return c, dist
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_stores
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_programs_of_one_circuit_share_a_cache(d):
@@ -1231,6 +1257,7 @@ def test_programs_of_one_circuit_share_a_cache(d):
     assert shared >= 4
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_stores
 @pytest.mark.parametrize("d", (2, 3))
 def test_shared_cache_of_another_circuit_goes_before_the_reference_shot(d, monkeypatch):
@@ -1278,6 +1305,7 @@ def test_shared_cache_and_another_initial_tableau():
     assert _values(program.measurement_results) == _values(f.measurement_results)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_stores
 @pytest.mark.parametrize("first_call", [True, False])
 @pytest.mark.parametrize("d", (2, 3, 65537))
@@ -1314,6 +1342,7 @@ def test_shared_cache_makes_the_model_from_the_cached_shot(d, first_call, monkey
     assert sdim_program._shared_frame_cache([c]) is cache and bool(cache.affine) is JIT
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("d", (2, 3))
 def test_copy_hook_registered_after_the_cache_is_made(d, monkeypatch):
     """A copyreg entry for ExtendedTableau registered after a Program's cache was made while its default
@@ -1378,6 +1407,7 @@ def test_shared_cache_after_the_instructions_are_made():
         _check_against_fresh(Program(c), "sample_detectors", 30, lambda: Program(c))
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_stores
 @pytest.mark.parametrize("method,same", [("sample_detectors", False), ("sample_measurements", True),
                                          ("sample_measurements", False)])
@@ -1419,6 +1449,7 @@ def test_pending_reference_after_store_params_change(method, same):
         assert results != _values(changed.measurement_results)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_stores
 @pytest.mark.parametrize("d", DIMENSIONS)
 @pytest.mark.parametrize("method", ["sample_detectors", "sample_measurements", "iter_measurements"])

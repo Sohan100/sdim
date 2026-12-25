@@ -207,6 +207,7 @@ def test_coefficients(dimension):
         _same(*made)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_native
 @pytest.mark.parametrize("before, text", [
     ("M 0 1\n", "X 1\nM 1\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1] rec[-2]\n"),

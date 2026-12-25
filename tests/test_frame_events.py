@@ -161,6 +161,7 @@ def test_native_gate_columns_match_fallback():
             np.testing.assert_array_equal(got, want)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("p", [0.001, 0.05, 0.5])
 @pytest.mark.parametrize("kwargs", [dict(shots=1000), dict(shots=777, dtype="auto"), dict(shots=513, bit_packed=True),
                                     dict(shots=1, dtype="auto"), dict(shots=4099, dtype=np.int32)])
@@ -212,6 +213,7 @@ def test_iterators_and_cached_calls(monkeypatch):
         np.testing.assert_array_equal(a[1], b[1])
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.usefixtures("previous_stream")
 def test_toggle_buffer_overflow(monkeypatch):
     """A toggle buffer that fills many times within a block, in both ways of writing the rows."""
@@ -233,6 +235,7 @@ def test_toggle_buffer_overflow(monkeypatch):
     assert built and all(b is not None for b in built)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_analysis_runs_again_with_more_room(monkeypatch):
     """Noise whose effects reach more columns than the analysis first makes room for: it runs again
     (twice here) with more, and the values are those of the frame kernels."""
@@ -256,6 +259,7 @@ def test_analysis_runs_again_with_more_room(monkeypatch):
     assert calls.count(-2) >= 2 and calls[-1] > 0
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("seed", range(6))
 def test_random_noise(seed, monkeypatch):
     """Noise of random forms at random places, and Cliffords between them."""
@@ -267,6 +271,7 @@ def test_random_noise(seed, monkeypatch):
     assert built[-1] is not None
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("seed", range(4))
 def test_random_circuits_fall_back(seed, monkeypatch):
     """Random circuits, whose fills reach their detectors: the frame kernels, the same values."""
@@ -283,6 +288,7 @@ def _native_runner():
     return module is not None and hasattr(module, "EventRunner")
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
 @pytest.mark.parametrize("dense", [None, True, False])
@@ -326,6 +332,7 @@ def test_native_runner_equals_kernel(dense, p, monkeypatch):
     assert any(used)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
 def test_native_runner_isas(monkeypatch):
@@ -447,6 +454,7 @@ def _native_runner_q():
     return module is not None and hasattr(module, "EventRunnerQ")
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(not _native_runner_q(), reason="needs the C++ extension")
 @pytest.mark.parametrize("chain", [False, True])
 def test_qudit_iterator_keeps_runner_across_backend_contexts(chain, monkeypatch):
@@ -521,6 +529,7 @@ def _same(expected, got):
         np.testing.assert_array_equal(a, b)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q", [3, 5, 7, 65537, 2147483629])
 def test_qudit_values_equal_frame_kernels(q, either_stream, monkeypatch):
     """At q > 2 the C++ runner gives the frame kernels' bytes (and without it they run)."""
@@ -564,6 +573,7 @@ def test_qudit_runner_isas_and_schedules(dense, monkeypatch):
             _same(a, b)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(not (_native_runner() and _native_runner_q()), reason="needs the C++ extension")
 @pytest.mark.parametrize("q", [2, 3])
 def test_unsupported_sdim_native_isa_raises_on_the_event_path(q, monkeypatch):
@@ -583,6 +593,7 @@ def test_unsupported_sdim_native_isa_raises_on_the_event_path(q, monkeypatch):
         Program(circuit).sample_detectors(500)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("seed", range(3))
 def test_qudit_random_circuits_fall_back(seed, monkeypatch):
     """Random circuits at q = 3, whose fills reach their detectors: the frame kernels, the same values."""
@@ -608,6 +619,7 @@ def _event_source(circuit, shots, monkeypatch):
     return built[-1][0]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(not (_native_runner() and _native_runner_q()), reason="needs the C++ extension")
 @pytest.mark.parametrize("q", [2, 3])
@@ -656,6 +668,7 @@ def _q2_runner(source, gate, **changes):
         "scalar")
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
 def test_native_runner_checks_every_end_of_a_column_list(monkeypatch):
@@ -674,6 +687,7 @@ def test_native_runner_checks_every_end_of_a_column_list(monkeypatch):
     _q2_runner(source, gate)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.usefixtures("previous_stream")
 @pytest.mark.skipif(not _native_runner(), reason="needs the C++ extension")
 @pytest.mark.parametrize("which", ["table", "distribution"])

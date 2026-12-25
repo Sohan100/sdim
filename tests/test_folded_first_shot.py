@@ -130,6 +130,7 @@ def _assert_same(first, second):
             assert a == b
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 @pytest.mark.parametrize("reset", [False, True])
@@ -146,6 +147,7 @@ def test_rounds_without_draws(dimension, reset, rounds, folded):
         folded.clear()
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 @pytest.mark.parametrize("multiply", [False, True])
@@ -156,6 +158,7 @@ def test_random_circuits(dimension, multiply, folded):
     assert True in folded and (False in folded or multiply and dimension > 2)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 def test_the_tableau_is_run_when_it_is_read(dimension, folded, monkeypatch):
@@ -189,6 +192,7 @@ def test_a_qudit_counted_from_the_end(folded):
     assert not any(folded)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_jit
 def test_a_short_circuit_is_run_as_before(folded, monkeypatch):
     monkeypatch.setattr(_folded_reference, "_MIN_OPERATIONS", 10_000)
@@ -217,6 +221,7 @@ def _plan_of(circuit, monkeypatch) -> list:
     return out
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_jit
 @pytest.mark.parametrize("dimension", DIMENSIONS)
 def test_the_plan_is_that_of_the_operations(dimension, folded, monkeypatch):
@@ -250,6 +255,7 @@ def test_errors_are_those_of_the_operations(dimension):
         assert messages[0] == messages[1]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_jit
 def test_nothing_is_written_out(folded, monkeypatch):
     circuit = _code(3, 50_000)
@@ -291,10 +297,12 @@ def test_minus_zero_is_the_first_record_in_every_round(q, nested, text):
     assert np.array_equal(results[0], results[1]) and np.array_equal(results[0], results[2])
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_jit
 @pytest.mark.parametrize("dimension, rounds, ruled", [(2, 200, False), (2, 60_000, True), (3, 20, False), (3, 5000, True)])
 def test_a_rule_is_looked_for_where_it_pays(dimension, rounds, ruled, folded, monkeypatch):
     monkeypatch.undo()
+    monkeypatch.setattr("sdim._streams.EVENTS", False)
     monkeypatch.setattr(circuit_module, "_SMALL_CALLS", -1)
     monkeypatch.setattr(_folded_reference, "_MIN_OPERATIONS", 0)
     kinds = []

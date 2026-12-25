@@ -453,6 +453,7 @@ def _circuit(q, n=9, rounds=5, p=0.02):
     return c
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("n, flat", [(7, False), (9, True)])
 def test_recycled_detector_pages_preserve_seeded_rows(pool, monkeypatch, n, flat):
     from sdim import Program
@@ -482,6 +483,7 @@ def test_recycled_detector_pages_preserve_seeded_rows(pool, monkeypatch, n, flat
     assert seen == ([False, True, False] if flat else [])
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_warm_detector_writes_preserve_unaligned_edges(pool, monkeypatch):
     from sdim import Program
 

@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _backend, _streams
+from sdim._frame_forward import _runs_objects
 from sdim._symbol_run import SymbolRun, one_shot
 from sdim.stim_io import from_stim
 from sdim._symbol_tableau import SymbolTableau
@@ -213,7 +214,9 @@ def test_a_circuit_whose_operations_were_read(q):
     program = Program(circuit)
     random.seed(2)
     program.simulate()
-    assert "_lazy_tableau" in vars(program) and program.measurement_results == expected
+    assert program.measurement_results == expected
+    # With numba's JIT off a single shot runs on the tableau, which is then there at once.
+    assert ("_lazy_tableau" in vars(program)) == _runs_objects()
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs the C++ extension")

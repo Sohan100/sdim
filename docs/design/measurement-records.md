@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../../README.md).
 
-This page is about the values of `Program.sample_measurements` and `iter_measurements`. The default sampler runs one reference shot on the tableau and adds the shifts of the Pauli frame to it. This page says why the reference can be the same for every call, and goes one step further to a sampler that draws one fill for each random outcome. Both hold for every prime q, and the section on composite q extends them.
+This page is about the values of `Program.sample_measurements` and `iter_measurements`. The sampler of sdim 2.0 runs one reference shot on the tableau and adds the shifts of the Pauli frame to it. We call it the frame sampler here. This page says why the reference can be the same for every call, and goes one step further to a sampler that draws one fill for each random outcome. Both hold for every prime q, and the section on composite q extends them.
 
 ## Do the frames carry all of the randomness?
 
@@ -72,33 +72,33 @@ The factors of a sum are also a product of Pauli operators. Its phase gives the 
 
 In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2, two at q = 3, and 8, 16 or 32 at larger q. At odd q the fills of measurements in a row wait for each other if they reach many sums, and up to 32 of them change the table at once. The elimination at the end takes 32 sums at once at every q. Both only save time, and the relations stay the same. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
 
-A circuit with noise keeps the default sampler if its relations have too many terms. At q = 2 the limit is $2^{16}$ terms and 8 more for each record. At the other q it is 3 terms for each record, with 3 more for each gate that acts up to q = 31 and one more for each up to q = 257. Measurements count as gates here. A memory circuit has 1 to 2.2 terms for each record. A ladder of CNOT gates over 1,000 qudits with a measurement of all of them has about 300, since each record depends on most of the ones before it. A shot of the default sampler is faster there than a sum over so many terms.
+A circuit with noise keeps the frame sampler if its relations have too many terms. At q = 2 the limit is $2^{16}$ terms and 8 more for each record. At the other q it is 3 terms for each record, with 3 more for each gate that acts up to q = 31 and one more for each up to q = 257. Measurements count as gates here. A memory circuit has 1 to 2.2 terms for each record. A ladder of CNOT gates over 1,000 qudits with a measurement of all of them has about 300, since each record depends on most of the ones before it. A shot of the frame sampler is faster there than a sum over so many terms.
 
-We took these numbers from random encoders of 1 to 10 layers with 100, 300 and 600 qudits, on one thread with AVX2. A sum adds up the products in a type of twice the size and reduces it only when the next products might not fit. A term still takes longer for larger values, while the default sampler takes the same time at every q. Near the limit the relations took 0.4 to 1.1 times as long as the default sampler with 1,000 shots. With 10,000 shots, 100 qudits and q = 65,537 or more they took up to 1.3 times as long. Without AVX2 they took at most 0.95 times as long there. The rule looks at the circuit and q only, since it decides which rows a seed gives. So a random encoder with 300 qudits keeps its relations up to six layers at q = 31, and up to four at q = 257 and above. A program keeps that the search has stopped, or that the probe below said no, until its circuit changes, so only the first call pays for it. There is one other limit on the work, at q = 2, which the next section gives. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
+We took these numbers from random encoders of 1 to 10 layers with 100, 300 and 600 qudits, on one thread with AVX2. A sum adds up the products in a type of twice the size and reduces it only when the next products might not fit. A term still takes longer for larger values, while the frame sampler takes the same time at every q. Near the limit the relations took 0.4 to 1.1 times as long as the frame sampler with 1,000 shots. With 10,000 shots, 100 qudits and q = 65,537 or more they took up to 1.3 times as long. Without AVX2 they took at most 0.95 times as long there. The rule looks at the circuit and q only, since it decides which rows a seed gives. So a random encoder with 300 qudits keeps its relations up to six layers at q = 31, and up to four at q = 257 and above. A program keeps that the search has stopped, or that the probe below said no, until its circuit changes, so only the first call pays for it. There is one other limit on the work, at q = 2, which the next section gives. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
 
-The search of such a ladder does most of its work before the first relation is finished, so the limit alone comes late. From 64 qudits on we therefore probe the circuit first. The probe runs the same search on the last $n + 192 + n/16$ records only. It counts the sums that a measurement reaches, for those measurements whose fill reaches no sum. The circuit keeps the default sampler if the count is above 1,024 and one more for each record. In a ladder a measurement reaches up to $n/2$ sums, and in a memory circuit fewer than one on average. In a random circuit it reaches many too, but its fill uses one of them up, so few relations are left and the count stays small. The probe takes 1.2 ms for a ladder of ten layers over 1,000 qubits, where the search takes 7.5 ms until it stops, and up to 0.3 ms for the memory circuits that we tried. It holds for circuits with and without noise. It reads the gates only, so it is the same for every call and every number of shots, and in both kernels.
+The search of such a ladder does most of its work before the first relation is finished, so the limit alone comes late. From 64 qudits on we therefore probe the circuit first. The probe runs the same search on the last $n + 192 + n/16$ records only. It counts the sums that a measurement reaches, for those measurements whose fill reaches no sum. The circuit keeps the frame sampler if the count is above 1,024 and one more for each record. In a ladder a measurement reaches up to $n/2$ sums, and in a memory circuit fewer than one on average. In a random circuit it reaches many too, but its fill uses one of them up, so few relations are left and the count stays small. The probe takes 1.2 ms for a ladder of ten layers over 1,000 qubits, where the search takes 7.5 ms until it stops, and up to 0.3 ms for the memory circuits that we tried. It holds for circuits with and without noise. It reads the gates only, so it is the same for every call and every number of shots, and in both kernels.
 
 ## Relations with random records only
 
 Without noise there is a second way to relations. One run through the circuit keeps each random outcome as a symbol ([SYMBOLIC.md](../../sdim/tableau/SYMBOLIC.md)), and gives every fixed record as a constant plus random records. We call this the form of the record. A form is a relation too, and it uses the same fills. A row depends on the fills only, so both ways give the same bytes. `tests/test_same_records.py` compares them.
 
-We choose as follows, for circuits that the probe above does not leave to the default sampler:
+We choose as follows, for circuits that the probe above does not leave to the frame sampler:
 
 1. A circuit with noise takes the relations of the search above. At q = 2 we count the entries that the fills clear. For each fill this is the number of other sums that it reaches, times the number of X and Z parts that reach the sum it uses up. The search stops above $2^{22}$ entries and 64 more for each gate that acts, and the circuit takes its forms. A surface code memory clears about 0.2 entries for each gate, and a random circuit with 1,500 qubits and 90,000 gates about 6,000. The work until the stop is lost. In circuits just above the limit the forms do not win it back, which we expect to cost up to about 7 ms with 500 qubits and 20 rounds. If the forms are over a limit, the search starts again with the limit on terms only. At odd q the forms are not faster, so the search has no such limit there.
-2. At q > 2 a circuit without noise takes the relations as well. The search took 0.2 to 1.8 times as long as the run of the forms on surface codes, repetition codes and random circuits, and less on nearly all of them. If the relations are over their limit, the default sampler has the circuit.
+2. At q > 2 a circuit without noise takes the relations as well. The search took 0.2 to 1.8 times as long as the run of the forms on surface codes, repetition codes and random circuits, and less on nearly all of them. If the relations are over their limit, the frame sampler has the circuit.
 3. At q = 2 a circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements and at most 256 qubits starts with the search.
 4. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
-5. If the relations are over their limit as well, the circuit takes its forms up to $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. The default sampler has the rest.
+5. If the relations are over their limit as well, the circuit takes its forms up to $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. The frame sampler has the rest.
 
 A random circuit with noise takes the relations at every size. With 900 qudits, ten layers of gates and q = 3, a first shot takes 7 to 9 ms with them or without. A later one takes 0.1 ms with them and 6 ms without. With 1,500 qudits and four rounds of measurements the first shot takes 35 ms with them and 19 ms without.
 
-The memory of a surface code keeps its relations, also where the search takes longer than a shot of the default sampler. At q = 3 and distance 21 the search takes 28 ms, and a first shot of the default sampler 13. That shot can't stand in for the first one here, because its row is another one. Every later shot is faster with the relations.
+The memory of a surface code keeps its relations, also where the search takes longer than a shot of the frame sampler. At q = 3 and distance 21 the search takes 28 ms, and a first shot of the frame sampler 13. That shot can't stand in for the first one here, because its row is another one. Every later shot is faster with the relations.
 
 The run may keep $2^{28}$ bytes, counted as one number for each qudit and record. A larger circuit takes the search. The number of shots plays no part in these rules, so a seed gives the same rows in every call. `sdim/_form_shots.py` has them.
 
 ## The switch
 
-`Program` uses the sampler when `sdim._streams.EVENTS` is true. That is a switch for tests, off by default. sdim reads it at every call. A call takes one 64-bit draw from NumPy's global generator and one from `random`, which `measurement_results` uses when it is read.
+`Program` uses the sampler from sdim 2.1 on. `sdim._streams.EVENTS` turns it off for tests and for comparisons with 2.0.2, and sdim reads it at every call. A call takes one 64-bit draw from NumPy's global generator and one from `random`, which `measurement_results` uses when it is read.
 
 `simulate()` for one shot without noise uses the same rule. It draws a 64-bit seed from `random` and gives the row that shot 0 of the sampler has for this seed, with the flags and the tableau of that shot. So the shot depends on the circuit, its start, q and the seed only, and not on the extension or on earlier calls. Several circuits give the shot of the joined circuit. Below 256 qudits the first calls run the tableau by columns with these outcomes, which is faster there than the run with symbols and gives the same shot. The fourth call on a circuit keeps its forms if they are small, and at q = 2 a later call can keep a Pauli frame (`sdim/_symbol_run.py`). These shots keep the draws of sdim 2.0:
 
@@ -114,18 +114,18 @@ A program keeps its plan until its circuits change. The first call for less than
 
 These are microseconds for a call on one core of a 2.3 GHz Xeon with AVX-512, at q = 2, with noise of 0.1 percent and one byte for each record. The first three columns are for the first shot of a circuit that was just built, with the set-up but without the building. The others are for one shot from a program that has run before.
 
-| Circuit | New, with fills | New, default | New, Stim | Again, with fills | Again, default | Again, Stim |
+| Circuit | New, with fills | New, frame sampler | New, Stim | Again, with fills | Again, frame sampler | Again, Stim |
 |---|---:|---:|---:|---:|---:|---:|
 | d = 3 | 77 | 169 | 25 | 4.7 | 68 | 5.4 |
 | d = 5 | 175 | 354 | 53 | 5.9 | 80 | 13 |
 | d = 11 | 978 | 2,704 | 467 | 16 | 203 | 85 |
 | d = 21 | 8,210 | 20,490 | 4,651 | 86 | 987 | 566 |
 
-On a new circuit the first shot takes less than half the time of the default sampler and 1.8 to 3.3 times that of Stim. The search takes about 0.4 ms of it at d = 11 and 4 ms at d = 21. A new `Program` of a circuit that was sampled before is a third case. The default sampler keeps a cache for the circuit and takes 0.2 ms at d = 11. This one searches again and takes 0.7 ms.
+On a new circuit the first shot takes less than half the time of the frame sampler and 1.8 to 3.3 times that of Stim. The search takes about 0.4 ms of it at d = 11 and 4 ms at d = 21. A new `Program` of a circuit that was sampled before is a third case. The frame sampler keeps a cache for the circuit and takes 0.2 ms at d = 11. This one searches again and takes 0.7 ms.
 
 Large random circuits are the hard case for the search. The next table has n qudits with 30n random H, P and CNOT gates and a measurement of all of them, and then the same once more, without noise. The times are milliseconds for a call for one shot. The first call has a new circuit, and the second and third ones are from the same program.
 
-| Circuit | First, with fills | First, default | Second, with fills | Second, default | Third, with fills | Third, default |
+| Circuit | First, with fills | First, frame sampler | Second, with fills | Second, frame sampler | Third, with fills | Third, frame sampler |
 |---|---:|---:|---:|---:|---:|---:|
 | q = 2, n = 100 | 1.2 | 1.5 | 0.02 | 1.0 | 0.01 | 0.6 |
 | q = 2, n = 400 | 5.0 | 6.2 | 0.02 | 2.7 | 0.01 | 2.2 |
@@ -141,13 +141,13 @@ Large random circuits are the hard case for the search. The next table has n qud
 | q = 5, n = 900 | 70 | 76 | 0.05 | 68 | 0.03 | 69 |
 | q = 5, n = 1,500 | 265 | 306 | 0.07 | 292 | 0.04 | 287 |
 
-At q = 3 and q = 5 the first call searches for the relations, which takes 0.9 to 1.7 times as long as the default, and all later calls are faster. At q = 2 the first call makes the forms, which takes 1.1 times as long as the default at n = 3,000.
+At q = 3 and q = 5 the first call searches for the relations, which takes 0.9 to 1.7 times as long as the frame sampler, and all later calls are faster. At q = 2 the first call makes the forms, which takes 1.1 times as long as the frame sampler at n = 3,000.
 
-We also took random circuits with 3, 10 and 30 gates for each qudit, of which 1, 10, 30 and 50 percent are measurements. At q = 2, for 60 circuits of 30 to 1,500 qubits, the first call took 0.29 to 1.84 times as long as with the default, and 18 of them were slower. The slowest have 1,000 and 1,500 qubits and 30 gates for each. The first two calls together took 0.18 to 1.09 times as long. At q = 3 and q = 5, for 72 circuits of 30 to 200 qudits, the first call took 0.55 to 3.0 times as long, and 45 of them were slower. The first two calls together took 0.32 to 1.6 times as long.
+We also took random circuits with 3, 10 and 30 gates for each qudit, of which 1, 10, 30 and 50 percent are measurements. At q = 2, for 60 circuits of 30 to 1,500 qubits, the first call took 0.29 to 1.84 times as long as with the frame sampler, and 18 of them were slower. The slowest have 1,000 and 1,500 qubits and 30 gates for each. The first two calls together took 0.18 to 1.09 times as long. At q = 3 and q = 5, for 72 circuits of 30 to 200 qudits, the first call took 0.55 to 3.0 times as long, and 45 of them were slower. The first two calls together took 0.32 to 1.6 times as long.
 
-Rotated surface code memories with noise of 0.1 percent, for one shot, in milliseconds. The two samplers come from two checkouts on the same machine, 0e79200a for the fills and 7d4cf1a4 for the default, which has a faster reference shot than the one in the first table. Other changes between the two can be part of the difference.
+Rotated surface code memories with noise of 0.1 percent, for one shot, in milliseconds. The two samplers come from two checkouts on the same machine, 0e79200a for the fills and 7d4cf1a4 for the frame sampler, which has a faster reference shot than the one in the first table. Other changes between the two can be part of the difference.
 
-| Circuit | New, with fills | New, default | Again, with fills | Again, default |
+| Circuit | New, with fills | New, frame sampler | Again, with fills | Again, frame sampler |
 |---|---:|---:|---:|---:|
 | q = 2, d = 11 | 0.94 | 3.1 | 0.016 | 0.33 |
 | q = 2, d = 21 | 7.4 | 25.5 | 0.10 | 3.7 |
@@ -176,13 +176,15 @@ The search runs once for each prime power $p^e$ of q, on the gates mod $p^e$. Th
 
 The constants come from the reference shot. The fills are those above, with values below $T_j$ in place of q. The rows cost a term each as at prime q, and a division for each record with $1 < T_j < q$.
 
+The limit on the terms is the one of the primes near q. We timed random encoders of 1 to 10 layers with 100 and 300 qudits at q = 4, 6, 36, 32,772 and 2,147,483,646, on one thread with AVX2 or better. At q = 4, 6 and 36 the relations below the limit took at most 0.8 times as long as the frame sampler with 1,000 and 10,000 shots, at q = 32,772 at most 1.1 times, and at the largest q up to 1.7 times. We keep these circuits, since the memory of a code has up to 2.2 terms for each record and gives a single shot several times faster with its relations.
+
 For n qudits and r records there are at most 2en sums at a time, each with at most r terms. A gate costs O(en) at most, and O(1) in a code with checks of bounded weight. A fill costs $O(e^2 n (n + r))$ at most. The dimension comes in through the prime powers only, and all arithmetic is on numbers below $q^2$.
 
-This part is behind an internal switch until all samplers change at composite q together. Without it the default sampler runs these circuits.
+`sdim._streams.COMPOSITE` turns this part off, and then the frame sampler runs these circuits.
 
 ## What it changes
 
-- **Seeds.** `Program` has no argument for a seed. Its calls draw from the global generators of NumPy and `random`, and it cannot know whether somebody has seeded them. So the rows under a seed change for every caller, and the sampler needs a switch.
+- **Seeds.** `Program` has no argument for a seed. Its calls draw from the global generators of NumPy and `random`, and it cannot know whether somebody has seeded them. So the rows under a seed changed in 2.1 for every caller. sdim 2.0.2 gives the old ones.
 - **`measurement_results`.** They are still a possible shot without noise, drawn from `random` when they are read, but the rows are no longer shifts from it. The difference of a row and `measurement_results` still satisfies every linear relation of the outcomes, so detectors computed from it are right.
 - **`deterministic` flags.** They stay as they are. They come from the tableau, and say the same as the split above.
 - **Detectors.** Their values are shifts and never needed the reference. An expression is evaluated on the shifts of its records, not on the records, in `simulate` and in `sample_detectors` alike, so with a record that is always 1 and a random one `rec[-1] * rec[-2]` is always 0, because the shift of the fixed record is 0. The records do not depend on them, so a circuit may have detectors of any form.

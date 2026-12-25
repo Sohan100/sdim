@@ -93,6 +93,13 @@ def without_noise(circuits):
     return out
 
 
+def with_draws_of_2_0(work):
+    """work() with one draw for each random outcome of a shot, also at composite q, so that a test can choose them."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_streams, "COMPOSITE", False)
+        return work()
+
+
 def assert_state(program, row, initial=None):
     """
     The kept results are `row`, and the kept flags and tableau those of a tableau shot that gives the
@@ -107,7 +114,7 @@ def assert_state(program, row, initial=None):
     for c in circuits[1:]:
         other.append_circuit(c)
     with private_draws(Outcomes(drawn)):
-        other.sample_measurements(1, method="tableau")
+        with_draws_of_2_0(lambda: other.sample_measurements(1, method="tableau"))
     assert [r.deterministic for r in in_order(other)] == [r.deterministic for r in results]
     ours, theirs = program.stabilizer_tableau, other.stabilizer_tableau
     names = ["x_block", "z_block"] + ["phase_vector"] * (not noisy)
@@ -256,7 +263,7 @@ def assert_state_of_reference(program, circuit):
     drawn = [r.measurement_value for r in in_order(program) if not r.deterministic]
     check = Program(clean)
     with private_draws(Outcomes(drawn)):
-        row = check.sample_measurements(1, method="tableau")[0]
+        row = with_draws_of_2_0(lambda: check.sample_measurements(1, method="tableau"))[0]
     assert row.tolist() == values
     for name in ("x_block", "z_block", "phase_vector"):
         assert np.array_equal(getattr(program.stabilizer_tableau, name), getattr(check.stabilizer_tableau, name))

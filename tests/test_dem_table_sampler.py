@@ -550,6 +550,7 @@ def test_compiled_batches_equal_one_sample_call_in_every_dtype(d):
         assert (whole[0] == det).all() and (whole[1] == obs).all()
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("threads", [2, 4])
 def test_threads_do_not_change_the_samples_of_a_table_model(monkeypatch, threads):
     """One call on one thread against compiled batches on several, one batch above the parallel threshold.
@@ -687,6 +688,7 @@ def test_firing_cost_does_not_grow_with_the_rows_of_the_table():
     assert times[1] < 4 * times[0] + 0.05
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 @pytest.mark.parametrize("d, probabilities, dtype", [
     (4, [1.0], "auto"),

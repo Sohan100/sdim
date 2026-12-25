@@ -26,6 +26,7 @@ from . import _backend, _streams
 from ._arrays import same_array
 from . import _frame_draws as rules
 from . import _poisson_plan as events
+from ._locks import alone_under_lock
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
@@ -840,7 +841,7 @@ def _store_fields(circuit):
     return (gates[block], a[:size], b[:size]), lambda i: params[block[i]]
 
 
-_ABSOLUTE_RECORD = re.compile(r"rec\s*\[(?!\s*-\s*0*[1-9][0-9]*\s*\])")     # rec[-0] is record 0
+_ABSOLUTE_RECORD = r"rec\s*\[(?!\s*-\s*0*[1-9][0-9]*\s*\])"     # rec[-0] is record 0. `re` keeps the compiled pattern.
 
 
 def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: bool = True, sums_too: bool = True) -> tuple:
@@ -944,7 +945,7 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
                 continue
             terms = [(used[j], c) for j, c in form[1].items()]
             add_column(at, int(form[0]) % q, [(int(measured[record]), c) for record, c in terms])
-            if type(text) is str and not _ABSOLUTE_RECORD.search(text):
+            if type(text) is str and not re.search(_ABSOLUTE_RECORD, text):
                 known[text] = int(form[0]) % q, [(before - int(record), c) for record, c in terms]
     gates = np.concatenate(gate_parts).reshape(-1) if gate_parts else np.empty(0, dtype=np.int64)
     sites = np.concatenate(site_parts).reshape(-1) if site_parts else np.empty(0, dtype=np.int64)
@@ -1073,7 +1074,7 @@ class ForwardShots:
         self.alignment = max(plan.shots, 512)
         self.piece = 1 << 62
         self.isa = isa or _backend.native_isa()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         if from_table is None:
             from_table = plan.takes_table(shots)
         self.from_table = bool(from_table)
@@ -1085,9 +1086,11 @@ class ForwardShots:
 
     def next(self, count: int) -> tuple:
         count = operator.index(count)
-        with self._lock:
-            first = self.position
-            self.position += count
+        return alone_under_lock(self._lock, self._take, count)
+
+    def _take(self, count: int) -> tuple:
+        first = self.position
+        self.position = first + count
         return first, count
 
     def fill(self, records: tuple, outs, packed: bool, threads: int | None = None, reference=None) -> None:

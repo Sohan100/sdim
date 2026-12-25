@@ -61,8 +61,8 @@ def neg_log_ratio(n: int, d: int) -> int:
     """
     if not 0 < n <= d:
         raise ValueError("neg_log_ratio needs 0 < n <= d")
-    if n == d:
-        return 0
+    if (d - n) << RATE_BITS <= n:
+        return 0        # ln(d / n) < (d - n) / n unless n = d
     e = d.bit_length() - n.bit_length()
     if d < n << e:
         e -= 1

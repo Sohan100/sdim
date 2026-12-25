@@ -11,6 +11,7 @@ STORED = json.loads((Path(__file__).parent / "testdata" / "rows_2_0_2.json").rea
 CASES = [(q, name) for q in PRIMES for name in calls(q)]
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q, name", CASES)
 def test_the_rows_and_the_generators_are_those_of_2_0_2(q, name):
     assert hashes(calls(q)[name]) == STORED[f"q={q} {name}"]

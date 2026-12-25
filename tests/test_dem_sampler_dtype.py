@@ -75,6 +75,7 @@ _WIDEST = [(np.int8, 128), (np.int8, 127), (np.uint8, 256), (np.uint8, 255), (np
 # Every accepted dtype gives the int64 values
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("name", sorted(_DIGESTS))
 def test_every_dtype_returns_the_frozen_int64_samples(name):
     dem = _reference_models()[name]

@@ -473,7 +473,8 @@ def spare_circuit(q, spare):
 
 # The fewest spare gates or records with which the circuit takes the relations. They are stored, since the rows for a seed
 # depend on the way that a circuit takes. They may not change after a release.
-BORDERS = {3: 315, 5: 315, 31: 315, 37: 1311, 257: 1311, 263: 1494, 65537: 1494, LARGE: 1494}
+BORDERS = {3: 315, 5: 315, 31: 315, 37: 1311, 257: 1311, 263: 1494, 65537: 1494, LARGE: 1494,
+           4: 315, 6: 315, 36: 1311, 258: 1494, 32772: 1494, 2147483646: 1494}
 
 
 @pytest.mark.parametrize("q", BORDERS)
@@ -486,10 +487,31 @@ def test_the_way_of_a_circuit_near_the_limit_is_stored(q, monkeypatch):
         rows = []
         for events in (True, False):
             monkeypatch.setattr(_streams, "EVENTS", events)
+            monkeypatch.setattr(_streams, "COMPOSITE", True)     # one fixed reference shot in both
             random.seed(5)
             np.random.seed(5)
             rows.append(Program(circuit).sample_measurements(40))
         assert np.array_equal(*rows) == (spare < BORDERS[q])        # or the rows are those of the sampler with a reference shot
+
+
+@pytest.mark.parametrize("q", BORDERS)
+@pytest.mark.parametrize("dense", (False, True))
+@pytest.mark.parametrize("text", (None, "rec[0]) + (rec[-1]"))      # the second is a detector that only its function evaluates
+def test_simulate_has_the_rows_of_the_array_calls_on_both_sides_of_the_limit(q, dense, text):
+    circuit = spare_circuit(q, 0 if dense else BORDERS[q])
+    if text:
+        circuit.add_gate("DETECTOR", expr=text)
+    for shots in (1, 30):
+        seeded(5)
+        rows = Program(circuit).sample_measurements(shots)
+        seeded(5)
+        found, seen = Program(circuit).simulate(shots=shots + 1)[0], [0] * 42
+        columns = []
+        for op in circuit.operations:
+            if op.gate_name == "M":
+                columns.append([shot.measurement_value for shot in found[op.qudit_index][seen[op.qudit_index]][1:]])
+                seen[op.qudit_index] += 1
+        assert np.array_equal(np.array(columns).T, rows)
 
 
 @pytest.mark.parametrize("noisy", (True, False))
@@ -1058,6 +1080,7 @@ def test_circuits_that_keep_the_other_sampler(monkeypatch):
         return Program(circuit).sample_measurements(50).tolist()
 
     circuit = random_circuit(6, 1)
+    monkeypatch.setattr(_streams, "COMPOSITE", False)
     found = rows(circuit)
     monkeypatch.setattr(_streams, "EVENTS", False)
     assert found == rows(circuit)

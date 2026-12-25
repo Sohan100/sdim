@@ -24,6 +24,7 @@ import numpy as np
 
 from . import _backend
 from . import _poisson_kernel as kernel
+from ._locks import alone_under_lock
 from ._model_store import ModelStore
 from ._poisson_build import build_plan, native_rows
 from ._poisson_plan import DEM_STREAM, value_bytes
@@ -125,7 +126,7 @@ class _EventRows(kernel.EventStream):
         self._made, self._rows, self.copy = made, made[3], made[4]
         self._start, self._gamma = key
         self._columns = (dem.num_detectors, dem.num_observables)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._isa = _backend.native_isa()
 
     def sample_small(self, shots: int, dtype, bit_packed: bool) -> tuple | None:
@@ -144,31 +145,34 @@ class _EventRows(kernel.EventStream):
 
     def fill(self, det, obs, bit_packed: bool, write: int = kernel._WRITE_ALL) -> None:
         """Writes the next len(det) shots to every row of two C-contiguous arrays of one type."""
+        return alone_under_lock(self._lock, self._fill, det, obs, bit_packed, write)
+
+    def _fill(self, det, obs, bit_packed: bool, write: int) -> None:
+        """`fill` with the lock held."""
         shots, plan, dtype = len(det), self.plan, det.dtype
         if not shots:
             return
         if self._rows is None or plan.dimension > 2 and dtype.itemsize < self._dtype.itemsize:
-            det[...], obs[...] = self._split(self.packed(shots), self._columns, dtype, bit_packed)
+            self._write(det, obs, bit_packed)
             return
         size, columns = plan.shots, self._columns
-        with self._lock:
-            first, stop = self._next, self._next + shots
-            self._check(-(-stop // size))
-            begin, tiles = first // size, -(-stop // size) - first // size
+        first, stop = self._next, self._next + shots
+        self._check(-(-stop // size))
+        begin, tiles = first // size, -(-stop // size) - first // size
 
-            def task(lo, hi):
-                self._rows.sample(first, max(0, (begin + lo) * size - first), min(shots, (begin + hi) * size - first),
-                                  det, obs, *columns, bit_packed, write, self._isa)
+        def task(lo, hi):
+            self._rows.sample(first, max(0, (begin + lo) * size - first), min(shots, (begin + hi) * size - first),
+                              det, obs, *columns, bit_packed, write, self._isa)
 
-            if tiles == 1:
-                task(0, 1)
-            else:
-                # A tile that an earlier call began is kept, so only the other tiles are drawn.
-                drawn = tiles - (first % size > 0)
-                work = drawn * self._tile_cost() + kernel._BYTE_NS * shots * det.shape[1] * dtype.itemsize
-                self._share(task, tiles, work, None)
-            # Only here, so a call that raised above leaves the stream as it was.
-            self._next = stop
+        if tiles == 1:
+            task(0, 1)
+        else:
+            # A tile that an earlier call began is kept, so only the other tiles are drawn.
+            drawn = tiles - (first % size > 0)
+            work = drawn * self._tile_cost() + kernel._BYTE_NS * shots * det.shape[1] * dtype.itemsize
+            self._share(task, tiles, work, None)
+        # Only here, so a call that raised above leaves the stream as it was.
+        self._next = stop
 
     def sparse(self, shots: int, dtype, way: int = 0) -> tuple | None:
         """
@@ -176,36 +180,38 @@ class _EventRows(kernel.EventStream):
         from the events, 2 through dense rows, and 0 for the faster one. A call from the events costs what they do and little
         for each shot, and nothing for a detector without one.
         """
+        return alone_under_lock(self._lock, self._sparse, shots, dtype, way)
+
+    def _sparse(self, shots: int, dtype, way: int) -> tuple | None:
+        """`sparse` with the lock held."""
         rows = self._rows
         if rows is None:
             return None
         size, columns = self.plan.shots, self._columns
-        with self._lock:
-            first, stop = self._next, self._next + shots
-            self._check(-(-stop // size))
-            threads = 1
-            if shots > size:
-                tiles = -(-stop // size) - first // size
-                threads = min(kernel.thread_count(), tiles, int(shots * (_SPARSE_SHOT_NS + _SPARSE_EVENT_NS * rows.events)
-                                                               / _SPARSE_THREAD_NS))
-            if threads <= 1:
-                offsets, found, values, obs = rows.sparse(first, shots, dtype, *columns, way, self._isa)
-                sparse = SparseDetectors(offsets, found, values)
-            else:
-                parts = min(tiles, 4 * threads)
-                begin = first // size
-                edges = [first] + [(begin + tiles * i // parts) * size for i in range(1, parts)] + [stop]
-                made = [None] * parts
+        first, stop = self._next, self._next + shots
+        self._check(-(-stop // size))
+        threads = 1
+        if shots > size:
+            tiles = -(-stop // size) - first // size
+            threads = min(kernel.thread_count(), tiles, int(shots * (_SPARSE_SHOT_NS + _SPARSE_EVENT_NS * rows.events)
+                                                           / _SPARSE_THREAD_NS))
+        if threads <= 1:
+            offsets, found, values, obs = rows.sparse(first, shots, dtype, *columns, way, self._isa)
+            sparse = SparseDetectors(offsets, found, values)
+        else:
+            parts = min(tiles, 4 * threads)
+            begin = first // size
+            edges = [first] + [(begin + tiles * i // parts) * size for i in range(1, parts)] + [stop]
+            made = [None] * parts
 
-                def task(i):
-                    made[i] = rows.sparse(edges[i], edges[i + 1] - edges[i], dtype, *columns, way, self._isa)
+            def task(i):
+                made[i] = rows.sparse(edges[i], edges[i + 1] - edges[i], dtype, *columns, way, self._isa)
 
-                _run_tasks(task, parts, threads)
-                sparse = _join_sparse([SparseDetectors(*part[:3]) for part in made], dtype)
-                obs = np.concatenate([part[3] for part in made])
-            self._next = stop
+            _run_tasks(task, parts, threads)
+            sparse = _join_sparse([SparseDetectors(*part[:3]) for part in made], dtype)
+            obs = np.concatenate([part[3] for part in made])
+        self._next = stop
         return sparse, obs
-
 
 def _model_of(store: ModelStore | list, dimension: int, num_detectors: int, num_observables: int) -> DetectorErrorModel:
     """A model with these mechanisms, without labels."""
@@ -359,7 +365,7 @@ class EventDemSampler(CompiledDemSampler):
         self._default_made = default
         # What `_fired_lists` returns, made on first use.
         self._lists_made = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._made_lock = threading.Lock()
 
     def _model(self) -> DetectorErrorModel:
@@ -403,6 +409,14 @@ class EventDemSampler(CompiledDemSampler):
     _fired_arrays = property(lambda self: self._default()._fired_arrays)
     _loose = property(lambda self: self._default()._loose)
 
+    def _place(self) -> int:
+        """Where the stream is, for `_go_to`. The caller holds the lock of what draws from this sampler."""
+        return self._events._next
+
+    def _go_to(self, place: int | None) -> None:
+        """Back to a `_place`, or to the start of the stream for None."""
+        self._events._next = place or 0
+
     def _given_seed(self):
         """The seed of the sampler."""
         return self._model_args[1]
@@ -429,22 +443,20 @@ class EventDemSampler(CompiledDemSampler):
             return self._with_lists(shots, lambda: self._events.sample(shots, self._dtype))
         if 0 < shots <= _SMALL_SHOTS and shots * (self._num_detectors >> 3 if bit_packed else self._num_detectors
                                                   * self._dtype.itemsize) < kernel._SMALL_BYTES:
-            with self._lock:
-                result = self._events.sample_small(shots, self._dtype, bool(bit_packed))
+            result = alone_under_lock(self._lock, self._events.sample_small, shots, self._dtype, bool(bit_packed))
             if result is not None:
                 return result
-        with self._lock:
-            return self._events.sample(shots, self._dtype, bool(bit_packed))
+        return alone_under_lock(self._lock, self._events.sample, shots, self._dtype, bool(bit_packed))
 
     def _sample_rows(self, det, obs, packed) -> None:
-        with self._lock:
-            self._events.fill(det, obs, packed is not None)
+        alone_under_lock(self._lock, self._events.fill, det, obs, packed is not None)
 
     def _with_lists(self, shots: int, draw) -> tuple:
         """The rows that draw() takes off the stream, which are the next `shots` shots, and the mechanisms that fired in them."""
         events = self._events
         lists, stream = self._fired_lists()
-        with self._lock:
+
+        def both():
             first = events._next
             try:
                 rows = draw()
@@ -453,11 +465,12 @@ class EventDemSampler(CompiledDemSampler):
                 events._next = first
                 raise
 
+        return alone_under_lock(self._lock, both)
+
     def _sample_sparse(self, shots: int, return_fired: bool) -> tuple:
         if return_fired:
             return self._with_lists(shots, lambda: self._sparse(shots))
-        with self._lock:
-            return self._sparse(shots)
+        return alone_under_lock(self._lock, self._sparse, shots)
 
     def _sparse(self, shots: int) -> tuple:
         """The next `shots` shots as (sparse, obs). The caller holds the lock."""

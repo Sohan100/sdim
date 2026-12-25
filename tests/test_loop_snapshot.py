@@ -49,6 +49,7 @@ def no_shared_cache(monkeypatch):
     monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
 @pytest.mark.parametrize("form", ["text", "product"])
 def test_the_loops_stay_and_the_samples_are_the_same(q, form):
@@ -65,6 +66,7 @@ def test_the_loops_stay_and_the_samples_are_the_same(q, form):
         assert all(x.dtype == y.dtype and np.array_equal(x, y) for x, y in zip(a, b))
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("form", ["text", "product"])
 def test_the_frozen_circuit_is_the_circuit(form):
     circuit, whole = built(3, form), calls(built(3, form))
@@ -80,6 +82,7 @@ def test_the_frozen_circuit_is_the_circuit(form):
     assert calls(cache.frozen_circuits()[0]) == whole
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.parametrize("change", ["append", "params", "unfold"])
 def test_a_change_is_seen(change):
     circuit, other = built(3), built(3)

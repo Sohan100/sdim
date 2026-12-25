@@ -164,6 +164,7 @@ assert sampler._shot_walk() is not None
 """)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_native
 def test_an_event_layout_asks_again(monkeypatch):
     """The C++ runner of a layout that was first used without the extension."""
@@ -280,6 +281,7 @@ def test_a_magic_sampler_keeps_no_answer_of_such_a_moment(q, magic_gate):
     assert was == always
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_native
 @pytest.mark.parametrize("q", [2, 3])
 def test_a_model_sampler_made_in_such_a_moment_uses_the_extension(q):
@@ -293,6 +295,7 @@ def test_a_model_sampler_made_in_such_a_moment_uses_the_extension(q):
     assert was == always
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @needs_native
 @pytest.mark.parametrize("q", [2, 3])
 @pytest.mark.parametrize("name, use", [

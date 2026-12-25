@@ -170,6 +170,7 @@ def _single_mechanism_rows(p, seed, shots=16):
     return np.diff(fired.offsets)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 def test_constructed_example_fires_first_in_row_2():
     assert np.flatnonzero(_single_mechanism_rows(_P, _SEED))[0] == 2
@@ -224,6 +225,7 @@ def _perturb_logs():
     math.log, math.log1p = up(math.log), down(math.log1p)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @pytest.mark.skipif(not JIT_ENABLED, reason="numba's JIT is switched off")
 def test_skips_do_not_depend_on_the_jit_or_the_platform_log(tmp_path):
     """

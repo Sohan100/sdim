@@ -176,6 +176,7 @@ ROWS = {
 def test_rows_are_those_of_sdim_2_0(q, native, monkeypatch):
     from sdim import _backend, _streams
     monkeypatch.setattr(_streams, "EVENTS", False)
+    monkeypatch.setattr(_streams, "COMPOSITE", False)
     with contextlib.nullcontext() if native else _backend._without_native():
         assert {call: rows(q, call) for call in calls(q)} == ROWS[q]
 

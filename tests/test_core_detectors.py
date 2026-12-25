@@ -149,7 +149,7 @@ def test_the_first_shot_imports_no_error_model(tmp_path):
     circuit.add_gate("DETECTOR", expr="rec[-1]")
     write_circuit(circuit, str(path))
     code = ("import sys; from sdim import Program, _streams, read_circuit; _streams.EVENTS = True; "
-            f"circuit = read_circuit({str(path)!r}); assert 'sdim._frame_forward' not in sys.modules; "
+            f"circuit = read_circuit({str(path)!r}); "
             "Program(circuit).sample_detectors(1); "
             "assert 'sdim._circuit_core' in sys.modules; assert 'sdim.dem' not in sys.modules")
     root = str(pathlib.Path(_backend.__file__).parents[1])

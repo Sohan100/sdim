@@ -874,19 +874,19 @@ print(type(m.compile_sampler(5)).__name__, m.sample(300, 5)[0].tobytes().hex(), 
 """
 
 
-def test_the_switch_is_off_by_default_and_the_chain_goes_first():
+def test_the_switch_is_on_by_default_and_the_chain_goes_first():
     out = {}
     source = os.path.dirname(os.path.dirname(os.path.abspath(sdim.__file__)))
-    for events, chain in (("", ""), ("1", ""), ("1", "1"), ("", "1")):
+    for events, chain in (("", ""), ("0", ""), ("0", "1"), ("", "1")):
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join([source] + [p for p in [env.get("PYTHONPATH")] if p])
-        result = subprocess.run([sys.executable, "-P", "-c", switched(events == "1" or None, dem_chain=chain == "1") + _SEEDED], env=env, cwd=_ROOT, capture_output=True,
+        result = subprocess.run([sys.executable, "-P", "-c", switched(False if events else None, dem_chain=chain == "1") + _SEEDED], env=env, cwd=_ROOT, capture_output=True,
                                 text=True, timeout=600)
         assert result.returncode == 0, result.stderr
         out[events + "/" + chain] = result.stdout.split()
-    assert [out[k][0] for k in ("/", "1/", "1/1")] == ["CompiledDemSampler", "EventDemSampler", "ChainDemSampler"]
-    assert out["1/1"] == out["/1"]
-    assert out["/"][1] != out["1/"][1] and all(rows[1] == rows[2] for rows in out.values())
+    assert [out[k][0] for k in ("0/", "/", "/1")] == ["CompiledDemSampler", "EventDemSampler", "ChainDemSampler"]
+    assert out["0/1"] == out["/1"]
+    assert out["/"][1] != out["0/"][1] and all(rows[1] == rows[2] for rows in out.values())
 
 
 @pytest.mark.parametrize("q", [2, 3, 65537])

@@ -795,8 +795,8 @@ def test_collect_records_the_approximation(tmp_path):
 # Predictions of each decoder on 500 shots (seed 7) of the q = 3, d = 3, p = 0.01 surface code
 # model, which has no table mechanism, as decoded before table mechanisms were read: the first 16
 # hex digits of the SHA-256 of the int64 predictions. "auto" of union_find is "generators". The
-# digests follow the DEM sampler's stream; the decoders of before table mechanisms give the same
-# digests on the shots of the current stream.
+# digests are for the shots of the DEM sampler of sdim 2.0; the decoders of before table mechanisms
+# give the same digests on them.
 _NO_TABLE_PREDICTIONS = {
     ("union_find", "auto"): "5e82785cd09064fd",
     ("union_find", "lines"): "7b9755a786e9e6a9",
@@ -817,7 +817,8 @@ if dem_module._CHAIN_STREAM:                                # other shots for th
 
 
 @pytest.mark.parametrize("name, edges", sorted(_NO_TABLE_PREDICTIONS, key=str))
-def test_a_model_without_tables_decodes_as_before(name, edges):
+def test_a_model_without_tables_decodes_as_before(name, edges, monkeypatch):
+    monkeypatch.setattr("sdim._streams.EVENTS", False)      # the shots of sdim 2.0, which the digests are for
     import hashlib
     if name.startswith("pymatching") and MatchingDecoder is None:
         pytest.skip("PyMatching is not installed")

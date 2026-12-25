@@ -19,6 +19,7 @@ import numpy as np
 
 from . import _backend, _composite_records, _streams
 from . import _frame_forward as frame
+from ._locks import alone_under_lock
 from ._primes import isprime
 from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _ROW_TYPE, _OperationStore, operations_of
@@ -254,17 +255,17 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
         return STOPPED
     codes = gates[::3]
     count = int(np.count_nonzero((codes >= 14) & (codes <= 16)))
+    most = most_terms(q, len(codes), count, *_MOST_TERMS)
     if prime:
-        relations = _relations(native, n, q, gates, factors, most_terms(q, len(codes), count, *_MOST_TERMS))
+        relations = _relations(native, n, q, gates, factors, most)
     else:
-        most = _MOST_TERMS[0] + _MOST_TERMS[1] * count
         relations = _composite_records.relations_of(q, gates, factors, most, partial(_part_relations, native, n))
     if relations is None:
         return STOPPED
     if prime:
         *relations, constants = relations
     else:
-        constants = _composite_records.constants_of(circuits, initial, q, relations, count)
+        constants = _composite_records.constants_of(circuits, initial, n, q, relations, count)
     if prime and (constants is None or initial is not None):
         constants = _shot_constants(circuits, initial, q, relations, count)
     slots, columns = None, 0
@@ -397,16 +398,43 @@ def _read_store(native, circuit, n: int, q: int, sums: bool = True) -> tuple:
 
 
 def _shot_constants(circuits: list, initial, q: int, relations: tuple, count: int | None = None) -> np.ndarray:
-    """The constants of the relations, from one shot on the tableau. The search in C++ gives them for a start in |0>."""
+    """The constants of the relations, from shots without noise. The search in C++ gives them for a start in |0>."""
     ends, rows, coefs = relations
+
+    def of(values):
+        return np.add.reduceat(coefs * values[rows] % q, ends[:-1]) % q if len(ends) > 1 else np.empty(0, dtype=np.int64)
+
+    if q % 2 and initial is None:
+        # Any shot has the constants, and one on a point of phase space costs a few additions for each gate. It has no flags,
+        # so two shots have to agree.
+        one, two = (of(values) for values in _point_shots(circuits, count))
+        if not same_array(one, two):
+            raise RuntimeError("the relations between the records are not those of the circuit")
+        return one
     values, deterministic = _shot(circuits, initial, count)
     fixed = np.zeros(len(values), dtype=bool)
     fixed[rows[ends[1:] - 1]] = True
     if not same_array(fixed, deterministic):
         raise RuntimeError("the relations between the records are not those of the tableau")
-    if len(ends) == 1:
-        return np.empty(0, dtype=np.int64)
-    return np.add.reduceat(coefs * values[rows] % q, ends[:-1]) % q
+    return of(values)
+
+
+def _joined(circuits: list, initial):
+    """A program of these circuits, without noise on its tableau."""
+    from .program import Program
+
+    program = Program(circuits[0], None if initial is None else copy.deepcopy(initial))
+    for circuit in circuits[1:]:
+        program.append_circuit(circuit)
+    program._tableau_noise_enabled = False
+    return program
+
+
+def _point_shots(circuits: list, count: int | None) -> np.ndarray:
+    """The outcomes of two shots without noise from the start in |0>, at odd q. `count` is that of `_shot`."""
+    from ._phase_shots import PointCache
+
+    return PointCache(_joined(circuits, None)).point_plan(False).run(0, 2)[0][:, :count]
 
 
 def _shot(circuits: list, initial, count: int | None = None) -> tuple:
@@ -414,13 +442,10 @@ def _shot(circuits: list, initial, count: int | None = None) -> tuple:
     The outcomes of one shot without noise in the order of the circuits, and whether each was deterministic. With `count`
     those of the first records only, since a signal handler can add gates between the look at the gates and the shot.
     """
-    from .program import Program, SimulationOptions
+    from .program import SimulationOptions
     from .tableau._draws import with_private_draws
 
-    helper = Program(circuits[0], None if initial is None else copy.deepcopy(initial))
-    for circuit in circuits[1:]:
-        helper.append_circuit(circuit)
-    helper._tableau_noise_enabled = False
+    helper = _joined(circuits, initial)
     records = with_private_draws(random.Random(0), lambda: helper._simulate_tableau(SimulationOptions(shots=1), records=True))
     if records is not None:
         return records.values[:count] % helper._tableau_size()[1], records.deterministic[:count]
@@ -441,12 +466,14 @@ class RecordShots:
         # Rows do not depend on where a call begins, but whole runs cost less.
         self.alignment = max(plan.noise.shots, 512)
         self.piece = 1 << 62
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def next(self, count: int) -> tuple:
-        with self._lock:
-            first = self.position
-            self.position += count
+        return alone_under_lock(self._lock, self._take, count)
+
+    def _take(self, count: int) -> tuple:
+        first = self.position
+        self.position = first + count
         return first, count
 
     def fill(self, records: tuple, out, packed: bool, threads: int | None = None) -> None:

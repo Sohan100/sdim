@@ -93,8 +93,9 @@ def test_a_tableau_takes_its_outcomes_from_outside(q, n):
 
 
 @pytest.mark.parametrize("q", DIMENSIONS)
-def test_outcomes_by_parts_run_through_a_tableau(q):
+def test_outcomes_by_parts_run_through_a_tableau(q, monkeypatch):
     """measure_z refuses a value that isn't allowed, so this runs through only if the parts are right."""
+    monkeypatch.setattr("sdim._streams.COMPOSITE", False)       # its shots choose their outcomes themselves
     parts = [p ** e for p, e in prime_powers(q)]
     asked = Counter()
     for seed in range(4):

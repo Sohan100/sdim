@@ -10,6 +10,7 @@ import pytest
 
 import sdim
 from sdim import Circuit, Program, _backend
+from sdim._primes import isprime
 from sdim.tableau import _draws
 from tests._stop_lines import keeps_a_lock
 
@@ -64,9 +65,12 @@ def program_of(circuits):
 
 
 def shots(circuits, seed, verbose=False):
-    """What the calls for one shot give and leave for a seed. Each starts from the same generators."""
-    out = []
-    for call in (lambda p: [(r.qudit_index, r.deterministic, r.measurement_value) for r in p.simulate()],
+    """
+    What the calls for one shot give and leave for a seed. Each starts from the same generators. At a prime q simulate() has
+    draws of its own, which tests/test_symbol_simulate.py checks, and force_tableau=True has those of the others.
+    """
+    out, forced = [], isprime(circuits[0].dimension)
+    for call in (lambda p: [(r.qudit_index, r.deterministic, r.measurement_value) for r in p.simulate(force_tableau=forced)],
                  lambda p: [(r.qudit_index, r.deterministic, r.measurement_value) for r in p.simulate(record_tableau=True)],
                  lambda p: p.sample_measurements(1, method="tableau").tolist(),
                  lambda p: p.sample_measurements(1, method="tableau", dtype=np.uint64).tolist(),

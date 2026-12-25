@@ -19,7 +19,7 @@ import numba
 import numpy as np
 import pytest
 
-from sdim import Circuit
+from sdim import Circuit, _streams
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 import sdim.dem_fast as fast_module
 from sdim.tableau.tableau_optimized import JIT_ENABLED
@@ -140,6 +140,7 @@ def test_fast_gives_the_default_rows(q):
         assert np.array_equal(a[0], c[0]) and np.array_equal(a[1], c[1])
 
 
+@pytest.mark.usefixtures("both_streams")
 @dem_default_only
 @pytest.mark.parametrize("q", [2, 3])
 def test_law_is_the_default_walks_law(q):
@@ -147,12 +148,13 @@ def test_law_is_the_default_walks_law(q):
         expected = law.dem_law(dem)
         a = dem.sample(100_000, seed=7 + k, fast=True)
         b = dem.sample(100_000, seed=7 + k)
-        # The same law, two different streams.
+        # The same law. The samplers of 2.0 have a stream of its own for fast=True.
         assert law.chi_square_test(*a, expected).passed
         assert law.chi_square_test(*b, expected).passed
-        assert not np.array_equal(a[0], b[0])
+        assert np.array_equal(a[0], b[0]) == _streams.EVENTS
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_a_probability_above_1_is_1():
     for q in (2, 3):
         mechs = [ErrorMechanism(0.3, [{0: 1}]), ErrorMechanism(1.0, [{1: 1}, {0: 1}])]
@@ -195,6 +197,7 @@ def test_law_with_many_bins_and_thinning_on_the_chain(q):
     assert law.chi_square_test(det, obs, law.dem_law(dem)).passed
 
 
+@pytest.mark.usefixtures("both_streams")
 @dem_default_only
 def test_more_than_64_generators_at_q_2():
     """Each detector of a mechanism of r > 64 generators (one detector each) is 1 with probability p / 2."""
@@ -202,7 +205,8 @@ def test_more_than_64_generators_at_q_2():
     p = 0.4
     dem = DetectorErrorModel(2, r, 0, [ErrorMechanism(p, [{g: 1} for g in range(r)])])
     sampler = dem.compile_sampler(5, fast=True)
-    assert sampler._fast.gshift == 16 and sampler._fast.ent.dtype == np.int64
+    if not _streams.EVENTS:
+        assert sampler._fast.gshift == 16 and sampler._fast.ent.dtype == np.int64
     det, _ = sampler.sample(40_000)
     fired = det.any(axis=1)
     # A firing changes at least one detector.
@@ -369,6 +373,7 @@ def test_models_with_nothing_to_draw():
     assert det.shape == (0, 4) and obs.shape == (0, 1)
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 @dem_default_only
 def test_refusals():
     dem = _surface_like(2, n_mech=10)

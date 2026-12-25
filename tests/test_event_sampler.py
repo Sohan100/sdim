@@ -1208,3 +1208,28 @@ def test_numbers_of_columns_near_the_end_of_int64_are_refused(q):
         rows.sample(0, 0, 4, np.zeros((4, most), dtype=np.int64), obs, most, 0, False, 0, "scalar")
         refused(rows.sample, 0, 0, 4, np.zeros((4, most + 1), dtype=np.int64), obs, most + 1, 0, False, 0, "scalar")
     """)
+
+
+@pytest.mark.parametrize("piece", [1, 1 << 14])
+@pytest.mark.parametrize("q", [2, 3, 257, 65537])
+def test_rows_written_in_pieces_are_those_of_one_piece(q, piece, monkeypatch):
+    """The numba kernel gives whole rows, which a call writes to its arrays a piece at a time."""
+    for detectors in (5, 8, 21):
+        mechanisms = [ErrorMechanism(0.2, [{i: 1, (i + 1) % detectors: q - 1, detectors + i % 3: 1}]) for i in range(detectors)]
+        dem = DetectorErrorModel(q, detectors, 3, mechanisms)
+        with _without_native():
+            for dtype, packed in ((np.int64, False), (np.uint32, False), (np.uint8, True))[:3 if q == 2 else 2]:
+                whole, parts = (EventStream(dem, 4) for _ in range(2))
+                for shots in (3, 700, 1, 2500, 0):
+                    monkeypatch.setattr("sdim._poisson_kernel._PIECE_BYTES", 1 << 30)
+                    want = whole.sample(shots, dtype, packed, threads=1)
+                    monkeypatch.setattr("sdim._poisson_kernel._PIECE_BYTES", piece)
+                    got = parts.sample(shots, dtype, packed, threads=1)
+                    for a, b in zip(got, want):
+                        assert a.dtype == b.dtype and a.shape == b.shape
+                        np.testing.assert_array_equal(a, b)
+        if _native() is not None:
+            native = EventStream(dem, 4).sample(3204, np.int64)
+            with _without_native():
+                for a, b in zip(EventStream(dem, 4).sample(3204, np.int64), native):
+                    np.testing.assert_array_equal(a, b)

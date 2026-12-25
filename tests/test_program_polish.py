@@ -65,6 +65,7 @@ def test_documented_program_attributes_exist():
     assert program.circuits == [first, second] and program.initial_tableau.num_qudits == 2
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_seeds_that_reproduce_a_frame_simulation():
     """np.random.seed reproduces the frame shifts and the detectors; the reference outcome comes from Python's
     random module, so the measurement values need both seeds."""
@@ -82,3 +83,23 @@ def test_seeds_that_reproduce_a_frame_simulation():
         runs.append((values, [(v - values[0]) % D for v in values[1:]], detectors[0].tolist()))
     assert runs[0][1:] == runs[1][1:] == runs[2][1:]
     assert runs[0][0] != runs[1][0] and runs[1][0] == runs[2][0]
+
+
+def test_the_seed_of_numpy_reproduces_the_noise():
+    """np.random.seed alone gives the same shots where nothing is random without the noise. A random outcome needs
+    both seeds."""
+    for hadamard in (False, True):
+        c = Circuit(1, D)
+        if hadamard:
+            c.add_gate("H", 0)
+        c.add_gate("N1", 0, noise_channel="f", prob=0.5)
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        runs = []
+        for python_seed in (1, 2, 2):
+            random.seed(python_seed)
+            np.random.seed(3)
+            measurements, (detectors, _) = Program(c).simulate(shots=50, raw_detector_output=True)
+            runs.append(([r.measurement_value for r in measurements[0][0]], detectors[0].tolist()))
+        assert runs[1] == runs[2] and (runs[0] == runs[1]) != hadamard
+        assert any(runs[0][1])

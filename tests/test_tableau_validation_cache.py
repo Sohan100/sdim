@@ -166,6 +166,7 @@ def test_a_made_list_is_checked_every_call():
     assert _run(circuit, "simulate")[0] == "ok"
 
 
+@pytest.mark.usefixtures("streams_of_2_0")
 def test_the_kept_check_is_used(path, monkeypatch):
     if not _watching():
         pytest.skip("no dict watcher here (Python 3.11 or no extension)")
