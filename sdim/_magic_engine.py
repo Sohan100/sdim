@@ -1165,6 +1165,15 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
+def framed_rows(frame, rows, q: int) -> np.ndarray:
+    """frame @ rows mod q, reduced after every product, so that no q below 2**31 overflows."""
+    out = np.zeros((len(frame), rows.shape[1]), dtype=np.int64)
+    for c, row in enumerate(rows):
+        if row.any():
+            out = (out + frame[:, c, None] * row) % q
+    return out
+
+
 class StateSampler:
     """
     Draws the detectors and observables of a circuit whose T gates need not commute.
@@ -1195,8 +1204,8 @@ class StateSampler:
     """
 
     def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT, decisions=None,
-                 strict: bool = False, _sweep=None, _quiet=None, _reference=None):
-        circuit = one_added_up(circuit)
+                 strict: bool = False, _sweep=None, _quiet=None, _reference=None, _ports=()):
+        circuit = one_added_up(circuit)         # an instruction keeps its place
         from . import dem
         from .magic import _Sweep
 
@@ -1211,16 +1220,29 @@ class StateSampler:
             gates = _fault_block.fault_gates(circuit, sweep)
             # A gate can hold the same unit fault twice, and each has a column of its own.
             faults = np.stack([gates.instruction, gates.qudit, gates.kind == 0, gates.kind != 0], axis=1).astype(np.int64)
+        count = len(faults)
+        if len(_ports):
+            # A frame gives the powers of an X on each of these places (instruction, qudit), and then of a Z.
+            frame = [(at, qudit, 1 - kind, kind) for kind in (0, 1) for at, qudit in _ports]
+            faults = np.concatenate([np.reshape(faults, (-1, 4)), frame]).astype(np.int64)
         self.dimension = q = circuit.dimension
         self._limit = limit
         prepared = prepare(circuit, faults, limit, reference=True if _reference is None else _reference, sweep=sweep, raw=len(decisions or ()),
                            strict=strict, quiet=_quiet)
         self._clean = 1.0           # about the share of the shots without a fault
         self._engine, self.width, self._cost = prepared.engine, prepared.width, max(1, prepared.cost)
+        self._frame = None          # what each coordinate of a frame adds to the digits
         if len(faults):
-            self._clean = float(np.prod(1 - np.minimum(np.asarray(gates.walk[1]), 1)))
             columns = self._engine.fault_columns()
-            self._rows, self._gates = columns[0], gates.walk
+            self._rows = columns[0]
+            if len(_ports):
+                self._rows, ptr, row, value = columns
+                self._frame = np.zeros((len(faults) - count, self._rows), dtype=np.int64)
+                self._frame[np.repeat(np.arange(len(self._frame)), np.diff(ptr[count:])), row[ptr[count]:]] = value[ptr[count]:]
+                columns = (self._rows, ptr[:count + 1], row[:ptr[count]], value[:ptr[count]])
+        if count:
+            self._clean = float(np.prod(1 - np.minimum(np.asarray(gates.walk[1]), 1)))
+            self._gates = gates.walk
             self._walk = self._walk_over(columns)
         self.dtype = dem._sample_dtype(dtype, q)
         self.num_detectors, self.num_observables = sweep.num_detectors, sweep.num_observables - len(decisions or ())
@@ -1240,31 +1262,52 @@ class StateSampler:
             return _PythonWalk(self._gates, columns)
         return _backend._native().FaultWalk(self._gates, columns, _fault_block.skip_tables())
 
+    def _drawn(self, states) -> tuple:
+        """(states after the faults, faults) of whole blocks."""
+        if self._walk is None:
+            return states, None
+        after = np.empty((len(states), 4), dtype=np.uint64)
+        shape = (4, np.uint64) if self.dimension == 2 else (_SHOTS, np.uint32)
+        faults = np.empty((len(states), self._rows, shape[0]), dtype=shape[1])
+        self._walk.blocks(states, faults, after)
+        return after, faults
+
+    def _framed(self, faults, frame, first: int, blocks: int) -> np.ndarray:
+        """The faults of whole blocks with the Pauli of each shot, the shots of `frame` starting at `first`."""
+        q = self.dimension
+        digits = np.zeros((blocks * _SHOTS, self._rows), dtype=np.int64)
+        digits[first:first + len(frame)] = framed_rows(frame, self._frame, q)
+        digits = digits.reshape(blocks, _SHOTS, self._rows).transpose(0, 2, 1)
+        if q == 2:
+            bits = np.packbits(np.ascontiguousarray(digits, dtype=np.uint8), axis=2, bitorder="little")
+            words = bits.view("<u8").astype(np.uint64)
+            return np.ascontiguousarray(words if faults is None else words ^ faults)
+        return np.ascontiguousarray(digits if faults is None else (digits + faults) % q, dtype=np.uint32)
+
     def _whole(self, number: int) -> tuple:
         """(state after the faults, faults) of one block, kept from the last call when that ended inside it."""
         if self._block is not None and self._block[0] == number:
             return self._block[1:]
         states = np.ascontiguousarray(self._stream.states(number, 1))
-        if self._walk is None:
-            return states, None
-        after = np.empty((1, 4), dtype=np.uint64)
-        shape = (4, np.uint64) if self.dimension == 2 else (_SHOTS, np.uint32)
-        faults = np.empty((1, self._rows, shape[0]), dtype=shape[1])
-        self._walk.blocks(states, faults, after)
-        return after, faults
+        return self._drawn(states)
 
-    def _draw_whole(self, low: int, high: int, threads: int, keep: int, tight: bool, detectors, observables) -> None:
-        """Writes the shots of the blocks low .. high - 1 to the first rows of the two arrays."""
+    def _draw_whole(self, low: int, high: int, threads: int, keep: int, tight: bool, detectors, observables, frame) -> None:
+        """Writes the shots of the blocks low .. high - 1 to the first rows of the two arrays. `frame` starts at their first."""
         states = np.ascontiguousarray(self._stream.states(low, high - low))
         engine, pace, end = self._engine, self._pace, (high - low) * _SHOTS
 
         def draw(a, b, *team):
             at = a // _SHOTS
-            return engine.rows(states[at:-(-b // _SHOTS)], a - at * _SHOTS, b - at * _SHOTS, self._walk, detectors[a:b],
-                               keep, tight, observables[a:b], *team)
+            after, faults = states[at:-(-b // _SHOTS)], self._walk
+            if frame is not None:
+                after, faults = self._drawn(after)
+                faults = self._framed(faults, frame[a:b], a - at * _SHOTS, len(after))
+            return engine.rows(after, a - at * _SHOTS, b - at * _SHOTS, faults, detectors[a:b], keep, tight,
+                               observables[a:b], *team)
 
-        done = 0
-        if threads > 1 and not tight and not isinstance(engine, Engine):
+        # With a frame, whose digits are made in Python, no pace is taken, and the parts below keep the arrays small.
+        done, paced = 0, frame is None and not isinstance(engine, Engine)
+        if threads > 1 and not tight and paced:
             while pace.look and done < end:
                 # Two looks or more, until the shots no longer get much faster.
                 shots, before = min(pace.look, end - done), pace.shot
@@ -1286,11 +1329,15 @@ class StateSampler:
             spent.append(draw(cuts[i], cuts[i + 1]))
 
         _run(task, len(cuts) - 1, threads, getattr(engine, "stop", None))
-        if spent[0] is not None:
+        if paced:
             pace.add(end - done, sum(spent), threads)
 
-    def sample(self, shots: int, threads: int | None = None) -> tuple:
-        """The next `shots` rows of the stream: (detectors, observables), and the decisions if there are any to give."""
+    def sample(self, shots: int, threads: int | None = None, _frame=None) -> tuple:
+        """
+        The next `shots` rows of the stream: (detectors, observables), and the decisions if there are any to give.
+
+        `_frame` is int64[shots, 2 * ports] with entries mod q, or None.
+        """
         from ._magic_sample import check_threads, under_lock
 
         threads = check_threads(threads)
@@ -1300,12 +1347,12 @@ class StateSampler:
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
         observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
-        detectors, observables = under_lock(self._lock, self._fill, detectors, observables, threads)
+        detectors, observables = under_lock(self._lock, self._fill, detectors, observables, threads, _frame)
         if self.num_decisions is None:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
 
-    def _fill(self, detectors, observables, threads: int | None) -> tuple:
+    def _fill(self, detectors, observables, threads: int | None, frame) -> tuple:
         """The two arrays with the next rows of the stream, in the dtype of the sampler. The caller holds the lock."""
         from . import dem
 
@@ -1314,16 +1361,19 @@ class StateSampler:
         low, high = first // _SHOTS, -(-last // _SHOTS)
         if shots:
             if threads is None:
-                threads = dem._thread_count() if high - low > 1 else 1
-            threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit,
-                                         self._clean)
+                threads = dem._thread_count() if high - low > (1 if frame is None else 4) else 1
+            clean = self._clean if frame is None else self._clean * float((~frame.any(axis=1)).mean())
+            threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit, clean)
             block = None
 
             def part(number):
                 # The shots of a block that this call or the next one splits.
                 kept = self._whole(number)
                 lo, hi = max(first, number * _SHOTS), min(last, (number + 1) * _SHOTS)
-                self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, kept[1],
+                faults = kept[1]
+                if frame is not None:
+                    faults = self._framed(faults, frame[lo - first:hi - first], lo - number * _SHOTS, 1)
+                self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, faults,
                                   detectors[lo - first:hi - first], keep, tight, observables[lo - first:hi - first])
                 return (number, *kept)
 
@@ -1335,7 +1385,7 @@ class StateSampler:
                 block = part(high)
             if high > low:
                 self._draw_whole(low, high, threads, keep, tight, detectors[low * _SHOTS - first:],
-                                 observables[low * _SHOTS - first:])
+                                 observables[low * _SHOTS - first:], None if frame is None else frame[low * _SHOTS - first:])
         detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
         if shots and tight and hasattr(self._engine, "trim"):
             self._engine.trim(1 << 23)

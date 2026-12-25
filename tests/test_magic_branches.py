@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.stats import chisquare
 
 from sdim import Circuit
 from sdim import magic
@@ -185,12 +186,12 @@ def test_carried_ports_count_parameter_gates_but_not_annotations():
     state = input_state_of(p, [1, 2])
     c = _seg(5, 4, [("CCZ", [0, 1, 3]), ("TPP", "Z0*Z2"), ("RESET", [1, -2])])
     _compose(state, c, [1, 2])
-    bad = Circuit(4, 5)
-    bad.add_gate("OUTPUT_QUBITS", name="out", qudits=[2])
-    bad.add_gate("N2", 1, 2)
-    bad.add_gate("RESET", -2)
-    with pytest.raises(ValueError, match=r"input qudits \[2\] are reset before any other use"):
-        _compose(state, bad, [1, 2])
+    reset_first = Circuit(4, 5)
+    reset_first.add_gate("OUTPUT_QUBITS", name="out", qudits=[2])
+    reset_first.add_gate("N2", 1, 2)
+    reset_first.add_gate("RESET", -2)
+    # A reset before any other use throws the carried state away, which is no reason to refuse the circuit.
+    assert [op.name for op in _compose(state, reset_first, [1, 2])[0].operations[-2:]] == ["N2", "RESET"]
 
 
 def test_bare_state_and_refusals():
@@ -248,8 +249,8 @@ def test_notes_of_the_review():
         input_state_of(p, [1])
     state = input_state_of(_seg(d, 1, [("H", 0)]), [0])
     consumer_ = _seg(d, 1, [("N1", 0), ("RESET", 0), ("M", 0)])
-    with pytest.raises(ValueError, match="reset"):
-        carried_model(consumer_, state, [0])
+    thrown = carried_model(consumer_, state, [0], decisions=[-1])
+    assert thrown.classes == ["deterministic"] and thrown.law().offset.get(0, 0) == 0
     with pytest.raises(ValueError, match="count back"):
         compile_partitioned_sampler(branched(d), decisions=[0])
     compile_partitioned_sampler(branched(d), decisions=[-1])
@@ -330,12 +331,23 @@ def _refused_as_noise(comp, gates, frame):
     return False
 
 
+def _follows(rows, truth):
+    """Whether rows are a sample of the table `truth`, by a chi-squared test."""
+    counts = np.zeros(truth.shape)
+    np.add.at(counts, tuple(np.asarray(rows).T), 1)
+    live = truth > 1e-12
+    assert not counts[~live].any()
+    if live.sum() > 1:
+        assert chisquare(counts[live], truth[live] / truth[live].sum() * len(rows)).pvalue > 1e-7
+
+
 @pytest.mark.parametrize("d", (2, 3, 5))
 def test_random_carried_states_match_the_statevector(d):
     """
     Every accepted circuit and frame: the law of the frame is that of the Pauli at the port in the composite
-    circuit, and the sampler draws every point of it. A frame is refused exactly when it does not commute with
-    gates that must merge across the port: when the same Pauli as a noise gate at the port is refused.
+    circuit, and the sampler draws every point of it. A model refuses a frame exactly when it does not commute with
+    gates that must merge across the port: when the same Pauli as a noise gate at the port is refused. The sampler draws
+    these frames too.
     """
     accepted = refused = rotated = served = 0
     for seed in range({2: 900, 3: 900, 5: 700}[d]):
@@ -365,8 +377,10 @@ def test_random_carried_states_match_the_statevector(d):
                 law = still.law(frame=frame)
             except MagicCircuitError as e:
                 assert e.code == "FAULT_BETWEEN_MERGED_GATES" and any(frame)
-                with pytest.raises(MagicCircuitError, match="FAULT_BETWEEN_MERGED_GATES"):
-                    sampler.sample(2, input_frame=np.array([frame] * 2))
+                # The model refuses the frame, and the sampler draws its shots all the same.
+                truth = _joint(comp, d, faults, still.num_detectors, still.expressions)
+                det, _, _ = sampler.sample(1500, input_frame=np.array([frame] * 1500))
+                _follows(det, truth)
                 assert _refused_as_noise(comp, gates, frame), (seed, frame)
                 refused += 1
                 continue
@@ -409,7 +423,7 @@ def test_two_t_gates_in_a_consumer_at_q2():
 
 
 @pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
-def test_only_frames_that_do_not_commute_with_the_merge_are_refused(d):
+def test_models_refuse_only_frames_that_do_not_commute_with_the_merge(d):
     """Only port 0 has a merge across it, about Z: every frame on port 1 and Z on port 0 are served."""
     state = input_state_of(_seg(d, 2, [("H", 0), ("T", 0), ("H", 1)]), [0, 1])
     c = _seg(d, 2, [("T_INV", 0), ("H_INV", 0), ("T", 0), ("M", 0), ("H_INV", 1), ("M", 1), ("DETECTOR", "rec[-2]"),
@@ -427,9 +441,16 @@ def test_only_frames_that_do_not_commute_with_the_merge_are_refused(d):
         with pytest.raises(MagicCircuitError, match="input frame") as info:
             model.law(frame=frame)
         assert info.value.code == "FAULT_BETWEEN_MERGED_GATES"
-        # One bad row refuses the call, and the rows that commute do not hide it.
-        with pytest.raises(MagicCircuitError, match="input frame"):
-            sampler.sample(3, input_frame=np.array([[0, 1, 0, 0], frame, [0, 0, 0, 0]]))
+        rows = np.array([[0, 1, 0, 0], frame, [0, 0, 0, 0]])
+        if d > 65537:
+            # One row that needs too large a state refuses the call, and the rows that commute do not hide it.
+            with pytest.raises(MagicCircuitError, match=f"1 .*qudits of dimension {d}") as info:
+                sampler.sample(3, input_frame=rows)
+            assert info.value.code == "STATE_TOO_LARGE" and info.value.__cause__.code == "FAULT_BETWEEN_MERGED_GATES"
+        elif d <= 7:                                # a shot at q = 65537 takes half a minute
+            shifts = sampler.sample(3, input_frame=rows)[0]
+            # Qudit 1 is read in the X basis, as above.
+            assert not shifts[[0, 2]].any() and shifts[1, 1] in (frame[3] % d, -frame[3] % d)
 
 
 def test_a_decision_is_not_refused_for_an_axis_that_only_the_port_keeps():
@@ -533,8 +554,8 @@ def _choice_frames(model, shots, seed):
 
 def test_the_rows_of_frames_with_other_merges():
     """
-    The rows of a seed do not depend on how the shots are split, nor on the calls made on the model or
-    refused before, and a shot that the first model serves has the row it has without the others.
+    The rows of a seed do not depend on how the shots are split, nor on the calls made on the model, and a shot that some
+    model serves has the row that it has when no shot of the call has a frame that no model serves.
     """
     first, second = _CHOICES["CNOT"]
     # A third port with a merge that no frame with an X there passes: the axes of qudit 2 do not commute without it.
@@ -547,14 +568,22 @@ def test_the_rows_of_frames_with_other_merges():
     want = model.compile_sampler(seed=7).sample(500, input_frame=frames)[2]
     own = np.array([model.for_frame(f) is model for f in frames.tolist()])
     assert 50 < own.sum() < 450
+    cuts = ((0, 1), (1, 40), (40, 41), (41, 500))
     split = model.compile_sampler(seed=7)
-    bad = (0, 0, 1, 0, 0, 0)
-    parts = []
-    for a, b in ((0, 1), (1, 40), (40, 41), (41, 500)):
-        with pytest.raises(MagicCircuitError):
-            split.sample(3, input_frame=np.array([frames[~own][0], bad, bad]))
-        parts.append(split.sample(b - a, input_frame=frames[a:b])[2])
+    parts = [split.sample(b - a, input_frame=frames[a:b])[2] for a, b in cuts]
     np.testing.assert_array_equal(np.concatenate(parts), want)
+    # Every third shot gets a frame that no model serves, the first shot too. Only these rows change.
+    lost = np.arange(500) % 3 == 0
+    mixed = frames.copy()
+    mixed[lost] = np.random.default_rng(2).integers(2, size=(lost.sum(), 6)) | [0, 0, 1, 0, 0, 0]
+    without = model.compile_sampler(seed=7).sample(500, input_frame=np.where(lost[:, None], 0, mixed))
+    whole = model.compile_sampler(seed=7).sample(500, input_frame=mixed)
+    split = model.compile_sampler(seed=7)
+    parts = [split.sample(b - a, input_frame=mixed[a:b]) for a, b in cuts]
+    for i in range(3):
+        np.testing.assert_array_equal(whole[i][~lost], without[i][~lost])
+        np.testing.assert_array_equal(np.concatenate([part[i] for part in parts]), whole[i])
+    assert (whole[2][lost] != without[2][lost]).any()
     plain = model.compile_sampler(seed=7).sample(500, input_frame=np.where(own[:, None], frames, 0))[2]
     np.testing.assert_array_equal(plain[own], want[own])
 
@@ -691,18 +720,27 @@ def test_gates_merge_across_a_port_only_where_they_must(d):
 
 
 @pytest.mark.parametrize("d", (2,) + SMALL + LARGE)
-def test_a_frame_between_merged_gates_is_refused(d):
-    """The axes commute only once T and T_INV merge across the port: exact without a frame, refused with one."""
+def test_a_frame_between_merged_gates(d):
+    """The axes commute only once T and T_INV merge across the port: a model without a frame, a state vector with one."""
     state = input_state_of(_seg(d, 1, [("H", 0), ("T", 0)]), [0])
     c = _seg(d, 1, [("T_INV", 0), ("H_INV", 0), ("T", 0), ("M", 0), ("DETECTOR", "rec[-1]")])
     model = carried_model(c, state, [0])
     sampler = model.compile_sampler(seed=1)
     assert not sampler.sample(50)[0].any() and not sampler.sample(5, input_frame=np.zeros((5, 2), dtype=int))[0].any()
     assert model.law(frame=[0, d]).offset == {}
-    for call in (lambda: model.law(frame=[1, 0]), lambda: sampler.sample(1, input_frame=np.array([[1, 0]]))):
-        with pytest.raises(MagicCircuitError, match="input port") as info:
-            call()
-        assert info.value.code == "FAULT_BETWEEN_MERGED_GATES" and len(info.value.gates) == 2
+    with pytest.raises(MagicCircuitError, match="input port") as info:
+        model.law(frame=[1, 0])
+    assert info.value.code == "FAULT_BETWEEN_MERGED_GATES" and len(info.value.gates) == 2
+    if d <= 7:
+        comp, (port,) = _compose(state, c, [0])
+        fault = sv.Fault(next(i for i, op in enumerate(comp.operations) if op is port), 0, 1, 0)
+        _follows(model.compile_sampler(seed=2).sample(3000, input_frame=np.array([[1, 0]] * 3000))[0],
+                 _joint(comp, d, [fault], 1, []))
+        return
+    if d == 65537:
+        return
+    with pytest.raises(MagicCircuitError, match="STATE_TOO_LARGE"):
+        sampler.sample(1, input_frame=np.array([[1, 0]]))
     # The next call of the sampler is the one that would have followed without the refusal.
     other = model.compile_sampler(seed=1)
     other.sample(55)

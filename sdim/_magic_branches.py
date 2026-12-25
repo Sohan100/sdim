@@ -35,6 +35,7 @@ from collections.abc import Iterator, Sequence
 import numpy as np
 
 from . import _ancilla
+from ._born_decisions import BornDecisions, DrawnSampler, JoinedState, port_decisions
 from ._magic_decisions import DecisionModel, _decision_model
 from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
@@ -42,6 +43,7 @@ from ._observables import refuse_parts
 from .circuit import Circuit
 from .circuit_io import Snapshot
 from .dem import _gc_paused
+from .magic import MagicCircuitError
 from .gatedata import IDENTITY_ERRORS, PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
 from ._observable_sums import apart
 from .magic import _kept_seed
@@ -162,6 +164,19 @@ class BranchedCircuit:
             raise ValueError(f"a pattern has {self.num_inputs} digits, not {len(pattern)}")
         return [cond is None or pattern[cond[0]] == cond[1] for cond, _ in self.segments]
 
+    def _refuse_repeats(self, pattern) -> None:
+        """Raises a ValueError if a block that runs for `pattern` has a `DECISION` whose number comes twice."""
+        seen: dict = {}
+        for (cond, segment), take in zip(self.segments, self.taken(pattern)):
+            for op in segment.operations if take else ():
+                k = (op.params or {}).get("index") if op.name == "DECISION" else None
+                if k is None:
+                    continue
+                if k in seen and (cond is not None or seen[k]):
+                    raise ValueError(f"DECISION index {k} is declared twice, and one of the two is in a block that an input "
+                                     "digit guards. Which one counts would depend on the digit, so give each its own number.")
+                seen[k] = seen.get(k, False) or cond is not None
+
     def resolve(self, pattern) -> Circuit:
         """The ordinary circuit that the input digits `pattern` select."""
         # Placed over all segments, so that every pattern gives the same qudits.
@@ -186,6 +201,13 @@ class BranchedCircuit:
             d0 += nd
             o0 += no
         return np.array(det, dtype=np.int64), np.array(obs, dtype=np.int64)
+
+
+def _sampler_of(model, seed, dtype):
+    """The sampler of a `DecisionModel` or of a `JoinedState`."""
+    if isinstance(model, JoinedState):
+        return DrawnSampler(model, seed, dtype)
+    return model.compile_sampler(seed=seed, dtype=dtype)
 
 
 class PartitionedSampler:
@@ -239,22 +261,24 @@ class PartitionedSampler:
             patterns.append({
                 "digits": list(key), "shots": self._shots.get(key, 0), "num_detectors": len(detectors),
                 "num_observables": len(observables),
-                "decisions": {name: model.classes.count(name) for name in ("deterministic", "coin")}})
+                "decisions": {name: model.classes.count(name) for name in ("deterministic", "coin", "born")
+                              if name != "born" or name in model.classes}})
         return {"dimension": int(b.dimension), "num_detectors": int(b.num_detectors),
                 "num_observables": int(b.num_observables), "driving_inputs": [int(i) for i in b.driving_inputs],
                 "counters": {"shots": sum(self._shots.values()), "patterns": len(patterns)}, "patterns": patterns}
 
     def sampler_for_pattern(self, pattern):
-        """The exact sampler (a `DecisionSampler`) of the circuit that the input digits `pattern` select."""
+        """The exact sampler of the circuit that the input digits `pattern` select, as `compile_sampler_from_carried_state` returns it."""
         b = self._own()
         full = [operator.index(v) % b.dimension for v in pattern]
         key = tuple(full[i] for i in b.driving_inputs)
         found = self._cache.get(key)
         if found is None:
             seq = np.random.SeedSequence(self._seed.entropy, spawn_key=self._seed.spawn_key + key)
-            model = _decision_model(b.resolve(full), self._decisions, True)
+            b._refuse_repeats(full)
+            model = port_decisions(b.resolve(full), True, self._decisions)
             # Threads that make the same pattern at once keep one sampler, so no two read the same stream.
-            found = self._cache.setdefault(key, (model, model.compile_sampler(seed=seq, dtype=self._dtype), b.live(full)))
+            found = self._cache.setdefault(key, (model, _sampler_of(model, seq, self._dtype), b.live(full)))
         return found[1]
 
     def model_for_pattern(self, pattern) -> DecisionModel:
@@ -263,7 +287,10 @@ class PartitionedSampler:
         self.sampler_for_pattern(pattern)
         b = self._own()
         full = [operator.index(v) % b.dimension for v in pattern]
-        return self._cache[tuple(full[i] for i in b.driving_inputs)][0]
+        model = self._cache[tuple(full[i] for i in b.driving_inputs)][0]
+        if isinstance(model, BornDecisions):
+            raise model.refused.with_traceback(None)
+        return model
 
     def sample(self, inputs):
         """
@@ -384,13 +411,6 @@ def _compose(state: CarriedState, consumer: Circuit, input_qudits: Sequence[int]
         raise ValueError(f"the consumer is at q = {consumer.dimension} and the state at q = {state.dimension}")
     n_p = state.producer.num_qudits
     qmap = dict(zip(inp, state.output_qudits))
-    first_use = {}
-    for q, name in _gate_uses(consumer):
-        if q in qmap:
-            first_use.setdefault(q, name)
-    bad = [q for q, name in first_use.items() if name == "RESET"]
-    if bad:
-        raise ValueError(f"input qudits {bad} are reset before any other use, which discards the carried state")
     nxt = n_p
     for q in range(consumer.num_qudits):
         if q not in qmap:
@@ -432,12 +452,25 @@ def compile_sampler_from_carried_state(consumer: Circuit, state: CarriedState, i
         decisions, seed, dtype, merge: As for `compile_decision_sampler`.
 
     Returns:
-        DecisionSampler: The sampler, with `num_ports` frame coordinates (2 per port qudit).
+        DecisionSampler: The sampler, with `num_ports` frame coordinates (2 per port qudit). When the T gates of the
+            composite do not commute, a fault stands between two that would have to merge, or a decision has a law that is
+            not uniform on a coset (xtim's `BORN`), a state vector gives the shots. The sampler then has the same `sample`,
+            serves every frame, and refuses `return_fired` and `return_coins`.
+
+    Raises:
+        MagicCircuitError: As `decision_model` for the composite circuit, except for the reasons above, and
+            STATE_TOO_LARGE when the state vector of one shot needs too much memory or work.
     """
     with _gc_paused():
         comp, ports = _compose(state, consumer, input_qudits)
-        model = _decision_model(comp, decisions, merge, tuple(ports))
-    return model.compile_sampler(seed=seed, dtype=dtype)
+        decisions = None if decisions is None else tuple(decisions)
+        try:
+            model = port_decisions(comp, merge, decisions, tuple(ports))
+        except MagicCircuitError as error:
+            if error.code not in ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES"):
+                raise
+            model = JoinedState(comp, error.with_traceback(None), decisions, tuple(ports))
+    return _sampler_of(model, seed, dtype)
 
 
 def carried_model(consumer: Circuit, state: CarriedState, input_qudits: Sequence[int], decisions=None, *,
