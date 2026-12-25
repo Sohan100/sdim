@@ -413,7 +413,8 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
                       _store_ir)
 from . import program as _program_module
 from ._observable_sums import one_added_up
-from ._signals import raised_by_signal_handler
+from ._locks import IN_A_CALL, alone_under_lock, under_lock
+from ._signals import raised_by_signal_handler, whole_tuple
 from ._arrays import same_array
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
@@ -3218,7 +3219,7 @@ class _Rest(NamedTuple):
         lo, hi = self.used, self.used + n
         if self.packed is not None:
             obs[:] = _unpacked_rows(self.obs[lo:hi], obs.shape[1])
-            offsets, cols = _packed_nonzeros(self.det[lo:hi])
+            offsets, cols = whole_tuple(_packed_nonzeros(self.det[lo:hi]))
             return SparseDetectors(offsets, cols, np.ones(len(cols), dtype=obs.dtype))
         obs[:] = self.obs[lo:hi]
         if self.sparse is not None:
@@ -3244,16 +3245,16 @@ class _ScratchRows:
         self._num_detectors = num_detectors
         self._acc_dtype = _sample_dtype("auto", dimension)
         self._free = []
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.count = 0
         # Non-zero detectors per shot in the last draw, which sizes the buffers of the next one.
         self.nonzero_rate = 0.0
 
     def take(self) -> tuple:
-        with self._lock:
-            if self._free:
-                return self._free.pop()
-            self.count += 1
+        try:
+            return self._free.pop()     # one step, as `give` is, so neither takes the lock
+        except IndexError:
+            under_lock(self._lock, self._one_more)
         n = self._num_detectors
         # touched has one entry more than there are detectors: an addition writes its detector
         # one past the end of the list before the list grows, also when every detector is listed.
@@ -3261,8 +3262,10 @@ class _ScratchRows:
                 np.zeros(n + 1, dtype=np.int32), np.zeros(n + 1, dtype=np.int32), np.zeros(1, dtype=np.int64))
 
     def give(self, row: tuple) -> None:
-        with self._lock:
-            self._free.append(row)
+        self._free.append(row)
+
+    def _one_more(self) -> None:
+        self.count += 1
 
     @property
     def nbytes(self) -> int:
@@ -3422,9 +3425,9 @@ class CompiledDemSampler:
         self._rest_fired = None
         # The scratch rows of `sample_sparse` (`_scratch`), made on its first call.
         self._scratch_made = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         # Guards the making of `_fault_count` and `_scratch`, which may happen with `_lock` held.
-        self._made_lock = threading.Lock()
+        self._made_lock = threading.RLock()
         # For `sample_write`, which reads the generators of mechanisms that never fire. Weak, so that the sampler
         # keeps nothing of the model alive. Set last, as `_native_compiled_sampler` does.
         self._model_ref = weakref.ref(dem)
@@ -3434,7 +3437,7 @@ class CompiledDemSampler:
         """The `_FaultCountDraws` of the sampler (None with fast=True), made on first use."""
         draws = self._fault_count_made
         if draws is None:
-            with self._made_lock:
+            def made():
                 draws = self._fault_count_made
                 args = self._fault_count_args
                 if draws is None and args is not None:
@@ -3454,6 +3457,9 @@ class CompiledDemSampler:
                     if made:
                         # Only the draws need the first item from now on: the sampler lets it go.
                         self._flat_made = [None, *made[1:]]
+                return draws
+
+            draws = under_lock(self._made_lock, made)
         return draws
 
     def _flat(self):
@@ -3484,11 +3490,14 @@ class CompiledDemSampler:
         """The `_ScratchRows` of `sample_sparse`, made on first use."""
         scratch = self._scratch_made
         if scratch is None:
-            with self._made_lock:
+            def made():
                 scratch = self._scratch_made
                 if scratch is None:
                     scratch = _ScratchRows(self._num_detectors, self._dimension)
                     self._scratch_made = scratch
+                return scratch
+
+            scratch = under_lock(self._made_lock, made)
         return scratch
 
     def __reduce_ex__(self, protocol):
@@ -3555,7 +3564,12 @@ class CompiledDemSampler:
         native = _backend._native()
         if native is None or _backend._unpooled_threads:
             return None
-        with self._lock:
+        # The safe form of `sdim._locks` written out: a call of a few microseconds that a caller repeats.
+        lock = self._lock
+        if lock._is_owned():
+            raise RuntimeError(IN_A_CALL)
+        try:
+            lock.acquire()          # in the `try`, for a signal handler that raises right after it
             rest, block, spare = self._rest, self._next_block, self._spare
             kind = type(rest)
             if kind is _Rest:
@@ -3594,6 +3608,33 @@ class CompiledDemSampler:
                 rest = _Rest(det, None, obs, end, packed)
             self._next_block, self._rest, self._spare = block, rest, spare
             return rows
+        finally:
+            try:
+                lock.release()      # needs no memory
+            except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
+                pass
+
+    def _first_rows_of_core(self, core, isa: int, shots: int, bit_packed: bool):
+        """The rows of a new block that `sample` draws up to `shots` only, or None. Call with the lock."""
+        if self._rest is None:
+            block = self._next_block
+            # Packed rows are packed here. The walk that writes them itself first makes tables for whole blocks,
+            # which takes much longer than a few rows.
+            rows = core.sample_small(shots, _UINT8 if bit_packed else self._dtype, block, isa)
+            if rows is not None:
+                if bit_packed:
+                    rows = _bit_packed_rows(rows[0]), _bit_packed_rows(rows[1])
+                rest = _Undrawn(block, shots, self._num_detectors if bit_packed else None)
+                self._next_block, self._rest = block + 1, rest      # no call between the two
+                return rows
+
+    def _first_rows_of_arrays(self, det, obs, shots: int):
+        """`_first_rows_of_core` for dense rows of a sampler without a core, into det and obs."""
+        if self._rest is None:
+            block = self._next_block
+            after = _draw_blocks(self._arrays, self._stream, block, det, obs, walk=self._walk)
+            self._next_block, self._rest = after, _Undrawn(block, shots, None)
+            return det, obs
 
     def _kept(self):
         """The `_Rest` of the last block (drawn whole now if it is `_Undrawn`), or None. Call with the lock."""
@@ -3705,27 +3746,15 @@ class CompiledDemSampler:
             core = self._core
             if core is not None:
                 isa = _backend.native_isa()
-                with self._lock:
-                    if self._rest is None:
-                        block = self._next_block
-                        # Packed rows are packed here. The walk that writes them itself first makes tables for whole blocks,
-                        # which takes much longer than a few rows.
-                        rows = core.sample_small(shots, _UINT8 if bit_packed else self._dtype, block, isa)
-                        if rows is not None:
-                            if bit_packed:
-                                rows = _bit_packed_rows(rows[0]), _bit_packed_rows(rows[1])
-                            self._next_block = block + 1
-                            self._rest = _Undrawn(block, shots, self._num_detectors if bit_packed else None)
-                            return rows
+                rows = alone_under_lock(self._lock, self._first_rows_of_core, core, isa, shots, bit_packed)
+                if rows is not None:
+                    return rows
             if not bit_packed:
                 det = _backend.output_zeros((shots, self._num_detectors), self._dtype)
                 obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
-                with self._lock:
-                    if self._rest is None:
-                        block = self._next_block
-                        after = _draw_blocks(self._arrays, self._stream, block, det, obs, walk=self._walk)
-                        self._next_block, self._rest = after, _Undrawn(block, shots, None)
-                        return det, obs
+                rows = alone_under_lock(self._lock, self._first_rows_of_arrays, det, obs, shots)
+                if rows is not None:
+                    return rows
         if 0 < shots < _SAMPLE_CHUNK and not return_fired and postselect is None and self._live:
             if bit_packed:
                 _check_bit_packed(self._dimension)
@@ -3826,35 +3855,71 @@ class CompiledDemSampler:
                      err_out_format=err_out_format, replay_err_in_file=replay_err_in_file,
                      replay_err_in_format=replay_err_in_format)
 
+    def _fill_rows(self, shots, packed, det, obs):
+        """The part of `_sample_rows` that holds the lock."""
+        block, rest = self._next_block, self._kept()
+        done = 0
+        if rest is not None:
+            done = min(shots, _SAMPLE_CHUNK - rest.used)
+            (rest.take_bit_packed if packed is not None else rest.take_dense)(det[:done], obs[:done])
+            rest = rest.advanced(done)
+        whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+        if whole:
+            block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed)
+            done += whole
+        if done < shots and shots - done <= _PARTIAL_ROWS and self._fast is None:
+            # The walk draws a block's rows one shot after the other, so these are its first rows.
+            rest = _Undrawn(block, shots - done, packed)
+            block = self._draw(block, det[done:], obs[done:], packed)
+        elif done < shots:
+            rest_det = np.zeros((_SAMPLE_CHUNK, det.shape[1]), dtype=det.dtype)
+            rest_obs = np.zeros((_SAMPLE_CHUNK, obs.shape[1]), dtype=obs.dtype)
+            block = self._draw(block, rest_det, rest_obs, packed)
+            det[done:] = rest_det[:shots - done]
+            obs[done:] = rest_obs[:shots - done]
+            rest = _Rest(rest_det, None, rest_obs, shots - done, packed)
+        # The stream moves on only here, so a call that raised above (an interrupt, say) left it as it was.
+        self._next_block, self._rest = block, rest
+
     def _sample_rows(self, det, obs, packed) -> None:
         """Fill zeroed output rows, keeping only the unused part of the last block."""
         shots = len(det)
         if not self._live or shots == 0:
             return
-        with self._lock:
-            block, rest = self._next_block, self._kept()
-            done = 0
-            if rest is not None:
-                done = min(shots, _SAMPLE_CHUNK - rest.used)
-                (rest.take_bit_packed if packed is not None else rest.take_dense)(det[:done], obs[:done])
-                rest = rest.advanced(done)
-            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            if whole:
-                block = self._draw(block, det[done:done + whole], obs[done:done + whole], packed)
-                done += whole
-            if done < shots and shots - done <= _PARTIAL_ROWS and self._fast is None:
-                # The walk draws a block's rows one shot after the other, so these are its first rows.
-                rest = _Undrawn(block, shots - done, packed)
-                block = self._draw(block, det[done:], obs[done:], packed)
-            elif done < shots:
-                rest_det = np.zeros((_SAMPLE_CHUNK, det.shape[1]), dtype=det.dtype)
-                rest_obs = np.zeros((_SAMPLE_CHUNK, obs.shape[1]), dtype=obs.dtype)
-                block = self._draw(block, rest_det, rest_obs, packed)
-                det[done:] = rest_det[:shots - done]
-                obs[done:] = rest_obs[:shots - done]
-                rest = _Rest(rest_det, None, rest_obs, shots - done, packed)
-            # The stream moves on only here, so a call that raised above (an interrupt, say) left it as it was.
-            self._next_block, self._rest = block, rest
+        alone_under_lock(self._lock, self._fill_rows, shots, packed, det, obs)
+
+    def _fill_fired(self, arrays, fired_arrays, shots, det, obs, parts):
+        """The part of `_sample_fired` that holds the lock."""
+        block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
+        done = 0
+        if rest is not None:
+            used = rest.used
+            if rest_fired is None or rest_fired[0] != block - 1:
+                again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+                again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+                rest_fired = (block - 1, _draw_blocks_fired(arrays, fired_arrays, self._stream, block - 1,
+                                                            again_det, again_obs)[1])
+            done = min(shots, _SAMPLE_CHUNK - used)
+            rest.take_dense(det[:done], obs[:done])
+            parts.append(_fired_rows(rest_fired[1], used, used + done))
+            rest = rest.advanced(done)
+        whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+        if whole:
+            block, fired = _draw_blocks_fired(arrays, fired_arrays, self._stream, block, det[done:done + whole],
+                                              obs[done:done + whole])
+            parts.append(fired)
+            done += whole
+        if done < shots:
+            rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
+            rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
+            block, fired = _draw_blocks_fired(arrays, fired_arrays, self._stream, block, rest_det, rest_obs)
+            rest_fired = (block - 1, fired)
+            det[done:] = rest_det[:shots - done]
+            obs[done:] = rest_obs[:shots - done]
+            parts.append(_fired_rows(fired, 0, shots - done))
+            rest = _Rest(rest_det, None, rest_obs, shots - done)
+        # As in `sample`, the stream moves on only after everything above went through.
+        self._next_block, self._rest, self._rest_fired = block, rest, rest_fired if rest is not None else None
 
     def _sample_fired(self, shots: int) -> tuple:
         """
@@ -3872,37 +3937,7 @@ class CompiledDemSampler:
             return det, obs, _no_fired(shots)
         arrays, fired_arrays = self._arrays, self._fired_arrays
         parts = []
-        with self._lock:
-            block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
-            done = 0
-            if rest is not None:
-                used = rest.used
-                if rest_fired is None or rest_fired[0] != block - 1:
-                    again_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                    again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                    rest_fired = (block - 1, _draw_blocks_fired(arrays, fired_arrays, self._stream, block - 1,
-                                                                again_det, again_obs)[1])
-                done = min(shots, _SAMPLE_CHUNK - used)
-                rest.take_dense(det[:done], obs[:done])
-                parts.append(_fired_rows(rest_fired[1], used, used + done))
-                rest = rest.advanced(done)
-            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            if whole:
-                block, fired = _draw_blocks_fired(arrays, fired_arrays, self._stream, block, det[done:done + whole],
-                                                  obs[done:done + whole])
-                parts.append(fired)
-                done += whole
-            if done < shots:
-                rest_det = np.zeros((_SAMPLE_CHUNK, self._num_detectors), dtype=self._dtype)
-                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=self._dtype)
-                block, fired = _draw_blocks_fired(arrays, fired_arrays, self._stream, block, rest_det, rest_obs)
-                rest_fired = (block - 1, fired)
-                det[done:] = rest_det[:shots - done]
-                obs[done:] = rest_obs[:shots - done]
-                parts.append(_fired_rows(fired, 0, shots - done))
-                rest = _Rest(rest_det, None, rest_obs, shots - done)
-            # As in `sample`, the stream moves on only after everything above went through.
-            self._next_block, self._rest, self._rest_fired = block, rest, rest_fired if rest is not None else None
+        alone_under_lock(self._lock, self._fill_fired, arrays, fired_arrays, shots, det, obs, parts)
         return det, obs, _join_fired(parts)
 
     def sample_sparse(self, shots: int, return_fired: bool = False, *, postselect=None):
@@ -3993,6 +4028,43 @@ class CompiledDemSampler:
         masked[mask] = True
         return masked
 
+    def _fill_sparse(self, return_fired, dtype, arrays, fired_arrays, scratch, shots, parts, obs, fired_parts):
+        """The part of `_sample_sparse` that holds the lock."""
+        block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
+        done = 0
+        if rest is not None:
+            used = rest.used
+            if return_fired and (rest_fired is None or rest_fired[0] != block - 1):
+                again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
+                rest_fired = (block - 1, _draw_blocks_sparse(arrays, fired_arrays, self._stream, block - 1,
+                                                             again_obs, scratch, True)[2])
+            done = min(shots, _SAMPLE_CHUNK - used)
+            parts.append(rest.take_sparse(done, obs[:done]))
+            if return_fired:
+                fired_parts.append(_fired_rows(rest_fired[1], used, used + done))
+            rest = rest.advanced(done)
+        whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
+        if whole:
+            block, rows, fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block,
+                                                     obs[done:done + whole], scratch, return_fired)
+            parts.extend(rows)
+            fired_parts.append(fired)
+            done += whole
+        if done < shots:
+            rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
+            block, (sparse,), fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block, rest_obs,
+                                                          scratch, return_fired)
+            parts.append(_sparse_rows(sparse, 0, shots - done))
+            obs[done:] = rest_obs[:shots - done]
+            if return_fired:
+                rest_fired = (block - 1, fired)
+                fired_parts.append(_fired_rows(fired, 0, shots - done))
+            rest = _Rest(None, sparse, rest_obs, shots - done)
+        # As in `sample`, the stream moves on only after everything above went through.
+        self._next_block, self._rest = block, rest
+        if return_fired:
+            self._rest_fired = rest_fired if rest is not None else None
+
     def _sample_sparse(self, shots: int, return_fired: bool) -> tuple:
         """
         `sample_sparse` without the mask: (sparse, obs), or (sparse, obs, fired), for the next `shots` samples.
@@ -4011,41 +4083,8 @@ class CompiledDemSampler:
         dtype, scratch = self._dtype, self._scratch
         parts = []
         fired_parts = []
-        with self._lock:
-            block, rest, rest_fired = self._next_block, self._kept(), self._rest_fired
-            done = 0
-            if rest is not None:
-                used = rest.used
-                if return_fired and (rest_fired is None or rest_fired[0] != block - 1):
-                    again_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
-                    rest_fired = (block - 1, _draw_blocks_sparse(arrays, fired_arrays, self._stream, block - 1,
-                                                                 again_obs, scratch, True)[2])
-                done = min(shots, _SAMPLE_CHUNK - used)
-                parts.append(rest.take_sparse(done, obs[:done]))
-                if return_fired:
-                    fired_parts.append(_fired_rows(rest_fired[1], used, used + done))
-                rest = rest.advanced(done)
-            whole = (shots - done) // _SAMPLE_CHUNK * _SAMPLE_CHUNK
-            if whole:
-                block, rows, fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block,
-                                                         obs[done:done + whole], scratch, return_fired)
-                parts.extend(rows)
-                fired_parts.append(fired)
-                done += whole
-            if done < shots:
-                rest_obs = np.zeros((_SAMPLE_CHUNK, self._num_observables), dtype=dtype)
-                block, (sparse,), fired = _draw_blocks_sparse(arrays, fired_arrays, self._stream, block, rest_obs,
-                                                              scratch, return_fired)
-                parts.append(_sparse_rows(sparse, 0, shots - done))
-                obs[done:] = rest_obs[:shots - done]
-                if return_fired:
-                    rest_fired = (block - 1, fired)
-                    fired_parts.append(_fired_rows(fired, 0, shots - done))
-                rest = _Rest(None, sparse, rest_obs, shots - done)
-            # As in `sample`, the stream moves on only after everything above went through.
-            self._next_block, self._rest = block, rest
-            if return_fired:
-                self._rest_fired = rest_fired if rest is not None else None
+        alone_under_lock(self._lock, self._fill_sparse, return_fired, dtype, arrays, fired_arrays, scratch, shots, parts,
+                   obs, fired_parts)
         sparse = _join_sparse(parts, dtype)
         return (sparse, obs, _join_fired(fired_parts)) if return_fired else (sparse, obs)
 
@@ -4797,7 +4836,7 @@ def _native_compiled_sampler(dem: DetectorErrorModel, seed: int, dtype):
             from ._dem_chain_sampler import ChainDemSampler as sampler_type
         # Made whole, then published in one step.
         ctx = (sampler_type, _BlockStream, (0, _NO_STATES), ErrorMechanism, _LOG_KEEP_CACHE, _log_keep,
-               _SAMPLE_CHUNK, _NO_TABLES, _NO_LOOSE, threading.Lock, _SAMPLER_FIELDS, ("_key", "_ahead", "_kept"), 64)
+               _SAMPLE_CHUNK, _NO_TABLES, _NO_LOOSE, threading.RLock, _SAMPLER_FIELDS, ("_key", "_ahead", "_kept"), 64)
         if chain:
             _NATIVE_CHAIN_CONTEXT = ctx
         else:
@@ -5076,8 +5115,8 @@ def _draw_blocks_fired(arrays: tuple, fired_arrays: tuple, stream: _BlockStream,
     parts = [None] * n_tasks
 
     def task(i):
-        counts, mechanism_index, coefficients = _sample_chunks_fired(
-            bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech)
+        counts, mechanism_index, coefficients = whole_tuple(_sample_chunks_fired(
+            bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech))
         _fired_in_index_order(counts, mechanism_index, coefficients, num_coefficients)
         parts[i] = (counts, mechanism_index, coefficients)
 
@@ -5130,8 +5169,9 @@ def _draw_blocks_sparse(arrays: tuple, fired_arrays: tuple, stream: _BlockStream
             # Numba 0.57 loses the prefix of a tuple's type fingerprint when it grows past
             # 40 bytes. Keep the four detector buffers separate from the small *extra tuple
             # so models with different accumulator dtypes always dispatch to the right code.
-            out = kernel(bounds[i], bounds[i + 1], row[:4], obs, _SAMPLE_CHUNK, states, *args, info_mech, always_mech,
-                         row[4], int(1.1 * rate * rows))
+            out = whole_tuple(kernel(bounds[i], bounds[i + 1], row[:4], obs, _SAMPLE_CHUNK, states, *args, info_mech,
+                                     always_mech,
+                                     row[4], int(1.1 * rate * rows)))
         finally:
             scratch.give(row)
         if record:
@@ -6442,7 +6482,8 @@ def _expanded_lines(mechs: list, d: int):
     lptr = np.zeros(n_lines + 1, dtype=np.int64)
     ltgt = np.empty(n_entries, dtype=np.int64)
     lval = np.empty(n_entries, dtype=np.int64)
-    n_lines, n_entries, bad = _expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt, lval)
+    n_lines, n_entries, bad = whole_tuple(_expand_lines(gen_ptr, ent_ptr, ent_tgt, ent_val, d, line_mech, lptr, ltgt,
+                                                        lval))
     line_mech, lptr, ltgt, lval = line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries]
     if bad >= 0:
         # Every non-zero residue is invertible mod a prime, and to_lines only takes prime q.
@@ -11531,6 +11572,6 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
     lptr = np.zeros(n_lines + 1, dtype=np.int64)
     ltgt = np.empty(n_entries, dtype=np.int64)
     lval = np.empty(n_entries, dtype=np.int64)
-    n_lines, n_entries, approximate = _generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd,
-                                                             line_mech, lptr, ltgt, lval)
+    n_lines, n_entries, approximate = whole_tuple(_generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd,
+                                                                         line_mech, lptr, ltgt, lval))
     return (line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries], bool(approximate))

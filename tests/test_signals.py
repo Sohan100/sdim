@@ -4,6 +4,8 @@ What a signal handler raises reaches the caller, also where a fallback catches e
 The handler runs at chosen Python lines of a call, so also inside the functions that sdim._native
 calls back into, without depending on timing.
 """
+import ast
+import ctypes
 import enum
 import gc
 import linecache
@@ -17,13 +19,21 @@ import time
 import numpy as np
 import pytest
 
+import sdim._gc
+import sdim._locks
 from sdim import Circuit, Program
 from sdim._arrays import same_array
-from sdim._signals import interrupt_behind, raised_by_signal_handler
+from sdim._signals import call_for_tuple, interrupt_behind, raised_by_signal_handler, whole_tuple
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim, to_stim
 
 SIGNAL = signal.SIGINT
+
+
+# The lines of sdim._locks that give a lock back. A handler runs after a call, not between these and `release`.
+_GIVING_BACK = {line for node in ast.walk(ast.parse(pathlib.Path(sdim._locks.__file__).read_text()))
+                if isinstance(node, ast.Try) and node.finalbody
+                for line in range(node.finalbody[0].lineno, node.finalbody[-1].end_lineno + 1)}
 
 
 class Timeout(TimeoutError):
@@ -49,7 +59,8 @@ def _at_line(call, k):
     def trace(frame, event, arg):
         # Not at a `with` line. The event there also comes on the way out of the block, before the lock is given
         # back, where no signal handler runs.
-        if event == "call" or event == "line" and not linecache.getline(
+        giving_back = frame.f_code.co_filename == sdim._locks.__file__ and frame.f_lineno in _GIVING_BACK
+        if event == "call" or event == "line" and not giving_back and not linecache.getline(
                 frame.f_code.co_filename, frame.f_lineno).lstrip().startswith("with "):
             seen[0] += 1
             if seen[0] == k:
@@ -124,6 +135,7 @@ def _samples_first():
 def test_a_signal_at_any_line_reaches_the_caller(handler, make, raised):
     handler[0] = raised
     assert _lost(make, raised) == []
+    assert not sdim._gc._lock._is_owned()           # this thread would not notice, the next one would wait forever
 
 
 def test_raised_by_signal_handler(handler):
@@ -286,3 +298,40 @@ def test_an_error_of_an_enum_is_not_from_a_handler():
     with pytest.raises(ValueError) as caught:
         Kind(5)
     assert not raised_by_signal_handler(caught.value)
+
+
+def test_an_interrupt_behind_two_errors_of_numba_is_found():
+    interrupted = KeyboardInterrupt()
+    inner, outer = SystemError("unpickle"), SystemError("dispatcher")
+    inner.__cause__, outer.__cause__ = interrupted, inner
+    assert interrupt_behind(outer) is interrupted
+    assert interrupt_behind(inner) is interrupted
+    inner.__cause__ = None
+    assert interrupt_behind(outer) is None
+
+
+def test_a_tuple_with_a_missing_item_is_an_interrupt():
+    """What numba leaves when a signal handler raises while it builds a result. To read the item would end the process."""
+    new = ctypes.pythonapi.PyTuple_New
+    new.restype, new.argtypes = ctypes.py_object, [ctypes.c_ssize_t]
+    assert whole_tuple((1, None, [])) == (1, None, [])
+    assert whole_tuple(()) == ()
+    assert whole_tuple(None) is None
+    with pytest.raises(KeyboardInterrupt):
+        whole_tuple(new(3))
+
+
+def test_a_call_of_numba_that_was_interrupted_raises_the_interrupt():
+    def interrupted():
+        error = SystemError("as numba makes it")
+        error.__cause__ = KeyboardInterrupt()
+        raise error
+
+    def broken():
+        raise SystemError("another one")
+
+    with pytest.raises(KeyboardInterrupt):
+        call_for_tuple(interrupted)
+    with pytest.raises(SystemError, match="another one"):
+        call_for_tuple(broken)
+    assert call_for_tuple(divmod, 7, 2) == (3, 1)

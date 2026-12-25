@@ -186,6 +186,7 @@ from shepherd.decoders._jit import _kernel, sdim_native
 from shepherd.decoder import CompiledDecoder, Decoder, _aligned_contiguous, _reduce_uint64, checked_sparse_rows
 from shepherd.decoders.edges import check_edges, edge_model, has_tables, native_input
 from shepherd.decoders.edges import edge_sources
+from sdim._signals import whole_tuple
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -1683,7 +1684,7 @@ class CompiledUnionFind(CompiledDecoder):
             det = np.asarray(detections)
             if det.dtype.kind in "biu" and det.dtype.isnative and det.shape[1:] == (self.num_detectors,):
                 return fired(_aligned_contiguous(_reduce_uint64(det, self.dimension)), self.dimension)
-        return _dense_to_sparse(self._as_detections(detections), self.dimension)
+        return whole_tuple(_dense_to_sparse(self._as_detections(detections), self.dimension))
 
     def decode_shots_reference(self, detections: np.ndarray) -> np.ndarray:
         """

@@ -23,6 +23,7 @@ from .circuit import Circuit
 from .dem import DetectorErrorModel
 from .gatedata import OBSERVABLE_PART, OBSERVABLE_PART_ID, _is_prime_dimension, _non_clifford_gate_error
 from ._observable_sums import one_added_up
+from ._signals import whole_tuple
 
 __all__ = ["circuit_text", "circuit_svg", "matchgraph_text", "matchgraph_svg"]
 
@@ -233,8 +234,9 @@ def _layout(circuit: Circuit, targets, ignore_anticommutation_errors: bool) -> t
     cells = np.zeros((2 * len(gate) + len(extra), 3), np.int64)
     links = np.zeros((len(gate), 3), np.int64)
     ticks = np.zeros(int(np.count_nonzero(gate == 21)), np.int64)
-    used, linked, _, width = _place(n, kind, a, b, first, second, extra_start, np.array(extra, np.int64), column,
-                                    cells, links, ticks)
+    used, linked, _, width = whole_tuple(_place(n, kind, a, b, first, second, extra_start, np.array(extra, np.int64),
+                                                column,
+                                                cells, links, ticks))
     cells = cells[:used]
     if len(spans):
         more = [(wire, column[i], number(names[int(gate[i])]))

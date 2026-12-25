@@ -647,6 +647,20 @@ def test_repeated_subsets_keep_their_block_coins(monkeypatch, name):
         np.testing.assert_array_equal(packed, np.packbits(raw, axis=1, bitorder="little"))
 
 
+def test_a_batch_whose_line_sets_are_not_grouped_draws_the_same_rows(monkeypatch):
+    """`group_subsets` returns None for a batch that it does not group, and `sample` then draws shot by shot."""
+    from sdim import _magic_xdem_kernel as kernel
+
+    monkeypatch.setattr(mx.XdemModel, "_native_shots", lambda *args: None)   # this test looks into the numba path
+    model = mx.XdemModel.from_file(TESTDATA / "xdem" / "tdag_cycle.xdem", sampler_only=True)
+    expected = model.sample(16385, seed=93)
+    asked = []
+    monkeypatch.setattr(kernel, "group_subsets", lambda *args: asked.append(args))
+    for got, want in zip(model.sample(16385, seed=93), expected):
+        np.testing.assert_array_equal(got, want)
+    assert asked
+
+
 def test_grouped_subsets_keep_unmasked_laws_and_numpy_coin_order(monkeypatch):
     from sdim import _backend, _magic_xdem_kernel as kernel
 

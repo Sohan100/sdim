@@ -17,7 +17,7 @@ from itertools import chain
 
 import numpy as np
 
-from ._signals import raised_by_signal_handler
+from ._signals import raised_by_signal_handler, whole_tuple
 from . import _backend, _circuit_core
 from ._lazy_jit import _kernel
 from ._gc import _gc_paused
@@ -346,9 +346,11 @@ class _Program:
         end = np.fromiter((flow.input.phase for flow in flows), np.int64, k)
         if q == 2:
             if k <= 64:
-                differs, phase_differs = _check_word(n, *self.arrays[:3], *records, *inputs, *outputs, start, end)
+                differs, phase_differs = whole_tuple(_check_word(n, *self.arrays[:3], *records, *inputs, *outputs,
+                                                                 start, end))
             else:
-                differs, phase_differs = _check_bits(n, k, *self.arrays, *records, *inputs, *outputs, start, end)
+                differs, phase_differs = whole_tuple(_check_bits(n, k, *self.arrays, *records, *inputs, *outputs,
+                                                                 start, end))
             ok = _unpack(differs, k) == 0
             return ok if unsigned else ok & (_unpack(phase_differs, k) == 0)
         flow, qudit, x, z = outputs
@@ -718,7 +720,7 @@ def _generator_rows(program: _Program) -> list:
         if g <= 8 or g == 22:
             for i in touching[a]:
                 row = rows[i]
-                x, z, e = _one_qudit(q, g, scalar[index], *row.here[a])
+                x, z, e = whole_tuple(_one_qudit(q, g, scalar[index], *row.here[a]))
                 row.here[a] = (x, z)
                 row.phase = (row.phase + e) % q
         elif g in (14, 15):
@@ -752,7 +754,7 @@ def _generator_rows(program: _Program) -> list:
                 # moves x of each to the z of the other.
                 if not (xa or (zb if control else xb)):
                     continue
-                xa, za, xb, zb, e = _two_qudit(q, g, xa, za, xb, zb)
+                xa, za, xb, zb, e = whole_tuple(_two_qudit(q, g, xa, za, xb, zb))
                 if e:
                     row.phase = (row.phase + e) % q
                 if xa or za:

@@ -20,6 +20,7 @@ from . import _backend
 from ._observable_sums import carry
 from .circuit import _ROW_TYPE, Circuit, operations_of
 from .gatedata import _is_prime_dimension, parse_pauli_product
+from ._signals import whole_tuple
 
 (_I, _X, _X_INV, _Z, _Z_INV, _H, _H_INV, _P, _P_INV, _CNOT, _CNOT_INV, _CZ, _CZ_INV, _SWAP,
  _M, _M_X, _RESET, _N1, _N2, _DETECTOR, _OBSERVABLE, _TICK, _MUL) = range(23)
@@ -235,7 +236,7 @@ def _stored_depth(rows, qudits, targets, n: int, noise: bool):
         while start < stop:
             k = np.searchsorted(loops, start)
             at = int(loops[k]) if k < len(loops) and loops[k] < stop else stop
-            kernel.schedule(ends, flags, kinds, qudits, targets, front, empty, empty, start, at, 0, 0)
+            whole_tuple(kernel.schedule(ends, flags, kinds, qudits, targets, front, empty, empty, start, at, 0, 0))
             if at == stop:
                 return
             first, start = at + 1, at + 1 + int(bodies[at])
@@ -339,8 +340,8 @@ def _schedule(circuit: Circuit, noise: bool, keep: bool):
     seen = depth = start = 0
     # The loop does the rows of plain gates.  The others are placed here, one by one.
     for row in [*_rows_of(rows, *_PARAM_QUDITS, _FEEDBACK).tolist(), len(rows.gates)]:
-        seen, depth = kernel.schedule(rows.ends, flags, rows.kinds, rows.qudits, rows.targets, front, layer,
-                                      records, start, row, seen, depth)
+        seen, depth = whole_tuple(kernel.schedule(rows.ends, flags, rows.kinds, rows.qudits, rows.targets, front, layer,
+                                                  records, start, row, seen, depth))
         start = row + 1
         if row == len(rows.gates):
             break

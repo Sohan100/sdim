@@ -133,7 +133,7 @@ FORK_AT_EACH_LINE = """
 import gc, inspect, os, sys, threading
 from sdim._gc import _gc_paused
 failed = []
-for step in (_gc_paused.__enter__, _gc_paused.__exit__):
+for step in (_gc_paused.__enter__, _gc_paused._off, _gc_paused.__exit__, _gc_paused._on):
     source, first = inspect.getsourcelines(step)
     for line in range(first + 1, first + len(source)):
         reached, go = threading.Event(), threading.Event()

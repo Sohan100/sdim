@@ -231,6 +231,14 @@ def test_a_team_does_its_work_when_a_thread_does_not_start(threads, fail_start):
                 native.team_test(n, threads, fail_start, n // 2)
 
 
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+def test_the_error_of_the_calling_thread_comes_out_of_a_team():
+    """Another thread can end because of the caller's signal before the caller has noted what its handler raised."""
+    for _ in range(20):
+        with pytest.raises(ValueError, match="the caller's"):
+            native.team_test(8, 4, 0, -1, True)
+
+
 def test_a_cache_without_memory_for_one_table_works_later():
     """A cache whose second table finds no memory has none of the two, and the next call makes both."""
     native = _backend._native()

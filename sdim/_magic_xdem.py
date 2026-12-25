@@ -28,6 +28,7 @@ import numpy as np
 from ._arrays import same_array
 from ._backend import _native, native_isa, output_empty
 from ._observable_sums import one_added_up
+from ._signals import whole_tuple
 
 __all__ = ["XdemModel", "XdemLaw", "XdemAxis", "XdemLine", "read_xdem", "read_provenance"]
 
@@ -880,11 +881,11 @@ class XdemModel:
         """Share solves by odd axes, but keep the shifts and each block's own coin stream."""
         from ._magic_xdem_kernel import block_laws, distinct_masks, draw_masks, subset_counts
 
-        indexed = distinct_masks(cuts, lines, masks, tables[7])
+        indexed = whole_tuple(distinct_masks(cuts, lines, masks, tables[7]))
         if indexed is None:
             return None
         ids, shifts, keys = indexed
-        offsets, ptr, coins = block_laws(cuts, lines, *tables, odd_sets=keys)
+        offsets, ptr, coins = whole_tuple(block_laws(cuts, lines, *tables, odd_sets=keys))
         pool = draw_pool(0, stop, subset_counts(ids, ptr))
         draw_masks(ids, shifts, offsets, ptr, coins, pool)
         return shifts
@@ -985,7 +986,7 @@ class XdemModel:
                 if len(fs) >= 4096 and _index_by_shot(shots, len(fs)):
                     from ._magic_xdem_kernel import group_subsets
                     dtype = np.uint8 if len(p) <= 8 else np.uint64
-                    grouped = group_subsets(fs, first, np.zeros(shots, dtype=dtype))
+                    grouped = whole_tuple(group_subsets(fs, first, np.zeros(shots, dtype=dtype)))
                     if grouped is not None:
                         rows, subsets, cuts, sl = grouped
                 if subsets is None:
@@ -1018,12 +1019,12 @@ class XdemModel:
                         and type(p) is np.ndarray and 64 < len(p) <= len(sl)
                         and _subset_masks_fit(nd, no, gauge_count, tables)):
                     from ._magic_xdem_kernel import line_masks, new_odd_cache
-                    laws = block_laws(cuts, sl, *tables, new_odd_cache(), line_masks(tables))
+                    laws = whole_tuple(block_laws(cuts, sl, *tables, new_odd_cache(), line_masks(tables)))
                 else:
-                    laws = block_laws(cuts, sl, *tables)
+                    laws = whole_tuple(block_laws(cuts, sl, *tables))
             elif _index_by_shot(shots, len(fs)):
                 from ._magic_xdem_kernel import group_lines
-                cuts, sl = group_lines(fs, fl, special, rows)
+                cuts, sl = whole_tuple(group_lines(fs, fl, special, rows))
             else:
                 selected = special[fs]
                 ss, sl = fs[selected], fl[selected]
@@ -1075,7 +1076,7 @@ class XdemModel:
                             from ._magic_xdem_kernel import new_odd_cache
                             reuse.cache = new_odd_cache()
                         cache = reuse.cache
-                    offsets, coin_ptr, coins = block_laws(shot_ptr, shot_lines, *tables, cache, masks)
+                    offsets, coin_ptr, coins = whole_tuple(block_laws(shot_ptr, shot_lines, *tables, cache, masks))
                 if subsets is None and not len(coins):
                     return offsets
                 pool = draw_pool(first, stop, coin_ptr)

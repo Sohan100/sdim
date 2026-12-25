@@ -1306,6 +1306,32 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- A signal handler or finalizer that draws from a sampler while a call of the same thread is drawing from it gets a
+  `RuntimeError`, and the outer call goes on. This holds for the samplers of error models, `WideSampler`, the state
+  engine, `MagicSampler`, `MagicLoop` and `DecisionSampler`. 2.0.2 has this fault: such a call waited forever in the
+  samplers of error models, `WideSampler`, `MagicSampler` and `MagicLoop`, and got wrong rows from `DecisionSampler`.
+- Threads that share a `DecisionSampler` no longer get the same rows, and a call of one that raises, by Ctrl+C for
+  example, leaves the stream where it was. 2.0.0 to 2.0.2 have this fault.
+- A `WideSampler.sample` call that raises no longer loses its rows. 2.0.2 has this fault.
+- A call for a few rows of an error model sampler that Ctrl+C stops no longer loses the rest of its block. 2.0.2 does
+  not have this fault.
+- Ctrl+C during a threaded native call of a sampler of a circuit with T gates could raise `RuntimeError: the call
+  was interrupted` when another thread ended before the calling one had noted what the signal handler raised.
+- The fault-count sampler, the wide-integer sampler and the results files of `shepherd` give their locks back
+  after a Ctrl+C or a failed allocation too.
+- The samplers of detector error models and of circuits with T gates could keep their lock after a Ctrl+C with
+  Python 3.14, or after a failed allocation with any version. The next call from another thread then waited
+  forever.
+- Ctrl+C during a call that runs numba kernels could end the process with a segmentation fault: numba can
+  return a tuple with items missing. Such a call now raises `KeyboardInterrupt`, also when the signal handler
+  had raised something else, which numba has lost.
+- Ctrl+C while a detector sampler or the detecting regions were being built without the C++ extension could raise
+  `SystemError`.
+- Ctrl+C during a call that runs numba kernels could raise `SystemError` in place of `KeyboardInterrupt`, when
+  numba had wrapped the interrupt twice.
+- The pause of the garbage collector, which compiling samplers and building models use, can no longer keep its
+  lock after a Ctrl+C with Python 3.14. Every later compile in another thread then
+  waited forever. 2.0.0 to 2.0.2 have this too.
 - The native fault count, fast sampler, flip simulator, symbolic run, phase space and Pauli string
   kernels, and the feedback rewrite, raise `ValueError` for most arrays whose lengths don't agree, naming the
   argument. Before, they could read or write past the end of an array. Only code that calls

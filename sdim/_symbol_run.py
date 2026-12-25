@@ -30,6 +30,7 @@ from ._primes import isprime
 from ._signals import raised_by_signal_handler
 from .circuit import operations_of
 from .gatedata import feedback_label
+from ._signals import whole_tuple
 
 _M, _M_X, _RESET, _N1, _N2, _FEEDBACK = 14, 15, 16, 17, 18, 33
 # Shots per block, which shares its generators.
@@ -553,7 +554,7 @@ class SymbolRun:
             a, b = np.zeros((2 * n, n), dtype=dtype), np.zeros((2 * n, n), dtype=dtype)
             sizes = np.diff(ends, prepend=np.int64(0))
             records = int(sizes[(gates >= _M) & (gates <= _RESET)].sum())
-            error, where, *result, count, _ = _run(*fields, n, q, bool(resets), a, b, records, most_terms)
+            error, where, *result, count, _ = whole_tuple(_run(*fields, n, q, bool(resets), a, b, records, most_terms))
             constant, start, symbol, coef, random = result
             terms = start[count]
             result = [v.copy() for v in (constant[:count], start[:count + 1], symbol[:terms], coef[:terms],

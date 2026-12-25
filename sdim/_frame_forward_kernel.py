@@ -17,6 +17,7 @@ from . import _poisson_plan as events
 from ._frame_forward import _counts
 from ._lazy_jit import _kernel
 from ._poisson_kernel import _fill_words, _first_event, _high, _seed_lanes
+from ._signals import call_for_tuple
 
 _LANES = events.LANES
 _BATCHES = events.BATCHES
@@ -680,8 +681,9 @@ class Arrays:
     def make_table(self, plan, most: int, most_fills: int, mean: int) -> bool:
         """Finds what each site reaches, unless that breaks a limit."""
         order = np.argsort(self.sites[:, 0], kind="stable")
-        good, *table, sets, scales, fills = _sweep(plan.q, plan.n, plan.records, self.gates, self.factors, self.sites[order],
-                                                   self.ends, self.columns, self.coefs, self.places, most, most_fills, mean)
+        good, *table, sets, scales, fills = call_for_tuple(_sweep, plan.q, plan.n, plan.records, self.gates, self.factors,
+                                                           self.sites[order], self.ends, self.columns, self.coefs,
+                                                           self.places, most, most_fills, mean)
         if not good:
             self.table = None
             return False
