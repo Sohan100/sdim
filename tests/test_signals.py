@@ -4,7 +4,6 @@ What a signal handler raises reaches the caller, also where a fallback catches e
 The handler runs at chosen Python lines of a call, so also inside the functions that sdim._native
 calls back into, without depending on timing.
 """
-import ast
 import ctypes
 import enum
 import gc
@@ -19,21 +18,16 @@ import time
 import numpy as np
 import pytest
 
+import sdim._backend
 import sdim._gc
-import sdim._locks
 from sdim import Circuit, Program
 from sdim._arrays import same_array
 from sdim._signals import call_for_tuple, interrupt_behind, raised_by_signal_handler, whole_tuple
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim, to_stim
+from tests._stop_lines import GIVING_BACK
 
 SIGNAL = signal.SIGINT
-
-
-# The lines of sdim._locks that give a lock back. A handler runs after a call, not between these and `release`.
-_GIVING_BACK = {line for node in ast.walk(ast.parse(pathlib.Path(sdim._locks.__file__).read_text()))
-                if isinstance(node, ast.Try) and node.finalbody
-                for line in range(node.finalbody[0].lineno, node.finalbody[-1].end_lineno + 1)}
 
 
 class Timeout(TimeoutError):
@@ -59,7 +53,7 @@ def _at_line(call, k):
     def trace(frame, event, arg):
         # Not at a `with` line. The event there also comes on the way out of the block, before the lock is given
         # back, where no signal handler runs.
-        giving_back = frame.f_code.co_filename == sdim._locks.__file__ and frame.f_lineno in _GIVING_BACK
+        giving_back = (frame.f_code.co_filename, frame.f_lineno) in GIVING_BACK
         if event == "call" or event == "line" and not giving_back and not linecache.getline(
                 frame.f_code.co_filename, frame.f_lineno).lstrip().startswith("with "):
             seen[0] += 1
@@ -136,6 +130,7 @@ def test_a_signal_at_any_line_reaches_the_caller(handler, make, raised):
     handler[0] = raised
     assert _lost(make, raised) == []
     assert not sdim._gc._lock._is_owned()           # this thread would not notice, the next one would wait forever
+    assert getattr(sdim._backend._FIELDS, "memo", None) is None
 
 
 def test_raised_by_signal_handler(handler):
