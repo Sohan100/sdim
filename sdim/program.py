@@ -4578,6 +4578,19 @@ def _sizes(circuits) -> list:
     return [(c, _open_store(c), c.num_qudits, c.dimension, c.gate_data, _operation_count(c)) for c in circuits]
 
 
+_FIXED_TYPES = frozenset({float, int, bool, str, type(None)})
+
+
+def _store_params_can_change(store) -> bool:
+    """Whether an open store has a param that its owner can change in place, such as the dict of pauli_probs."""
+    if store.unread is not None:
+        return False            # nobody has the params of a text before the store is read
+    for value in store.params:
+        if type(value) not in _FIXED_TYPES and not (type(value) is tuple and _FIXED_TYPES.issuperset(map(type, value))):
+            return _sdim_module("_frame_forward")._params_can_change(store)
+    return False
+
+
 # The last _FrameCache made for a program of one circuit held as a store (see _FrameCache): one
 # slot, so it holds at most one circuit's build besides the programs' own caches, until the next
 # reference shot on such a circuit lets go of it (see Program._frame_shots).
@@ -4890,11 +4903,13 @@ class _FrameCache:
 
         A signal handler can change the circuits while the cache is built. The cache must not match them then, so that the
         next call builds it again. The store and its size tell whether a circuit has changed, since a store only grows. In one
-        whose instructions have been made any field can change, so its snapshot is taken here.
+        whose instructions have been made any field can change, so its snapshot is taken here. So is that of a store with a
+        dict or another param that can change in place.
         """
         try:
-            stores = all(_open_store(circuit) is not None for circuit in circuits)
-            return _sizes(circuits), None if stores else _FrameCache.snapshot_and_kind(circuits, listed)
+            stores = [_open_store(circuit) for circuit in circuits]
+            fixed = None not in stores and not any(map(_store_params_can_change, stores))
+            return _sizes(circuits), None if fixed else _FrameCache.snapshot_and_kind(circuits, listed)
         except Exception as caught:
             if raised_by_signal_handler(caught):
                 raise
@@ -5669,10 +5684,15 @@ class Program:
         sampler put off.
         """
         with self._lock:
-            pending = self.__dict__.get("_pending_reference")
-            if pending is not None and pending.tableau:
-                self._settle_reference()
-            return self._stabilizer_tableau
+            while True:
+                pending = self.__dict__.get("_pending_reference")
+                if pending is not None and pending.tableau:
+                    self._settle_reference()
+                tableau = self._stabilizer_tableau
+                # A signal handler may have called a sampler meanwhile, whose reference shot waits now.
+                later = self.__dict__.get("_pending_reference")
+                if later is None or later is pending or not later.tableau:
+                    return tableau
 
     @stabilizer_tableau.setter
     def stabilizer_tableau(self, value):
@@ -5692,10 +5712,14 @@ class Program:
         may first run a reference shot that a sampler put off.
         """
         with self._lock:
-            pending = self.__dict__.get("_pending_reference")
-            if pending is not None and pending.results:
-                self._settle_reference(tableau=False)
-            return self._measurement_results
+            while True:
+                pending = self.__dict__.get("_pending_reference")
+                if pending is not None and pending.results:
+                    self._settle_reference(tableau=False)
+                results = self._measurement_results
+                later = self.__dict__.get("_pending_reference")
+                if later is None or later is pending or not later.results:
+                    return results
 
     @measurement_results.setter
     def measurement_results(self, value):
@@ -5713,14 +5737,17 @@ class Program:
     @property
     def _measurement_results(self):
         state = self.__dict__
-        records = state.get("_reference_records")
-        if records is not None:
-            state["_measurement_results"] = records.results()
-            state["_reference_records"] = None
-        try:
-            return state["_measurement_results"]
-        except KeyError:
-            raise AttributeError("'Program' object has no attribute '_measurement_results'") from None
+        while True:
+            while (records := state.get("_reference_records")) is not None:
+                made = records.results()
+                # As in _stabilizer_tableau.
+                if "_reference_records" in state and state["_reference_records"] is records: state["_measurement_results"] = made; state["_reference_records"] = None      # noqa: E701, E702
+            try:
+                results = state["_measurement_results"]
+            except KeyError:
+                raise AttributeError("'Program' object has no attribute '_measurement_results'") from None
+            if state.get("_reference_records") is None:
+                return results
 
     @_measurement_results.setter
     def _measurement_results(self, value):
@@ -5732,14 +5759,18 @@ class Program:
     @property
     def _stabilizer_tableau(self):
         state = self.__dict__
-        while (lazy := state.get("_lazy_tableau")) is not None:
-            made = lazy.materialize()
-            # A signal handler may have read the tableau or run another shot meanwhile. This line calls nothing.
-            if "_lazy_tableau" in state and state["_lazy_tableau"] is lazy: state["_stabilizer_tableau"] = made; del state["_lazy_tableau"]      # noqa: E701, E702
-        try:
-            tableau = state["_stabilizer_tableau"]
-        except KeyError:
-            raise AttributeError("'Program' object has no attribute '_stabilizer_tableau'") from None
+        while True:
+            while (lazy := state.get("_lazy_tableau")) is not None:
+                made = lazy.materialize()
+                # A signal handler may have read the tableau or run another shot meanwhile. This line calls nothing.
+                if "_lazy_tableau" in state and state["_lazy_tableau"] is lazy: state["_stabilizer_tableau"] = made; del state["_lazy_tableau"]      # noqa: E701, E702
+            try:
+                tableau = state["_stabilizer_tableau"]
+            except KeyError:
+                raise AttributeError("'Program' object has no attribute '_stabilizer_tableau'") from None
+            # What is there beside a shot of the handler may be a placeholder.
+            if state.get("_lazy_tableau") is None:
+                break
         if type(tableau) in _PENDING_TABLEAUS:
             self._make_identity(tableau)
             tableau = state["_stabilizer_tableau"]
