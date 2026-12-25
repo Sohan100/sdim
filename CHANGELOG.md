@@ -1286,6 +1286,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- Ctrl+C during a call that runs numba kernels could raise `SystemError` in place of `KeyboardInterrupt`, when
+  numba had wrapped the interrupt twice.
 - The pause of the garbage collector, which compiling samplers and building models use, can no longer keep its
   lock after a Ctrl+C with Python 3.14. Every later compile in another thread then
   waited forever. 2.0.0 to 2.0.2 have this too.

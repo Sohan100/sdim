@@ -45,10 +45,13 @@ def raised_by_signal_handler(error: BaseException) -> bool:
 def interrupt_behind(error: BaseException):
     """
     The interrupt that `error` stands for, or None. A function compiled by numba that a signal handler
-    interrupts can raise a SystemError whose cause is what the handler raised.
+    interrupts can raise a SystemError whose cause is what the handler raised, or another such SystemError.
     """
+    if type(error) is not SystemError:
+        return None
     cause = error.__cause__
-    if type(error) is SystemError and cause is not None:
-        if isinstance(cause, KeyboardInterrupt) or raised_by_signal_handler(cause):
-            return cause
+    while type(cause) is SystemError and cause.__cause__ is not None:
+        cause = cause.__cause__
+    if cause is not None and (isinstance(cause, KeyboardInterrupt) or raised_by_signal_handler(cause)):
+        return cause
     return None

@@ -286,3 +286,13 @@ def test_an_error_of_an_enum_is_not_from_a_handler():
     with pytest.raises(ValueError) as caught:
         Kind(5)
     assert not raised_by_signal_handler(caught.value)
+
+
+def test_an_interrupt_behind_two_errors_of_numba_is_found():
+    interrupted = KeyboardInterrupt()
+    inner, outer = SystemError("unpickle"), SystemError("dispatcher")
+    inner.__cause__, outer.__cause__ = interrupted, inner
+    assert interrupt_behind(outer) is interrupted
+    assert interrupt_behind(inner) is interrupted
+    inner.__cause__ = None
+    assert interrupt_behind(outer) is None
