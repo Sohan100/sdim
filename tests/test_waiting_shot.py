@@ -71,9 +71,10 @@ def _interrupted(work, number, error) -> bool:
     def trace(frame, event, _):
         nonlocal seen
         # Not in the locks of the circuits and not where the private generator or the shared fields are taken away: a trace function can raise in a
-        # `finally` before its first line, where no signal handler runs.
+        # `finally` before its first line, where no signal handler runs. Nor where kernels load, since it can raise there before a
+        # `with` gives back the lock of numba, and other threads wait then.
         if not frame.f_code.co_filename.startswith(SDIM) or frame.f_code.co_filename in (circuit_module.__file__, _draws.__file__) \
-                or frame.f_code is _backend.with_shared_fields.__code__:
+                or frame.f_code.co_filename.endswith(("_jit.py", "_lazy_jit.py")) or frame.f_code is _backend.with_shared_fields.__code__:
             return None
         if event == "line":
             seen += 1
