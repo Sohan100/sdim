@@ -71,6 +71,15 @@ def judge(now: list, base: float | None, limit: float = LIMIT) -> str:
     return "slow" if min(now) >= base * limit else "ok"
 
 
+def machines(data, baseline_cpu: str | None) -> str:
+    """The CPU of this run and the one of the baseline, since some ratios depend on it."""
+    return f"CPU: {cpu_of(data)}\nCPU of the baseline: {baseline_cpu or 'unknown'}\n"
+
+
+def cpu_of(data) -> str:
+    return data["header"][-1]["machine"]["cpu"]
+
+
 def time_cells(cells, args, out: str) -> None:
     """One run of the grid for each (circuit, step, batch, output) of `cells`."""
     for circuit, step, batch, output, other in cells:
@@ -101,7 +110,8 @@ def main(argv=None) -> int:
         out = str(Path(tmp) / "speed.jsonl")
         time_cells(CELLS, args, out)
         data = load(out)
-        baseline = {} if args.update else json.loads(Path(args.baseline).read_text())["ratios"]
+        saved = {"ratios": {}} if args.update else json.loads(Path(args.baseline).read_text())
+        baseline = saved["ratios"]
         again = [c for c in CELLS if judge(ratios(data, c), baseline.get(name_of(c))) == "slow"]
         if again:
             time_cells(again, args, out)   # later lines replace the first ones
@@ -112,13 +122,13 @@ def main(argv=None) -> int:
         missing = [n for n, r in measured.items() if None in r]
         if missing:
             raise SystemExit(f"no time for {missing}; the baseline is unchanged")
-        cpu = data["header"][-1]["machine"]["cpu"]
         Path(args.baseline).write_text(json.dumps(
-            {"cpu": cpu, "isa": ISA, "ratios": {n: round(sum(r) / len(r), 4) for n, r in measured.items()}},
+            {"cpu": cpu_of(data), "isa": ISA, "ratios": {n: round(sum(r) / len(r), 4) for n, r in measured.items()}},
             indent=2) + "\n")
         print(f"wrote {args.baseline}")
         return 0
 
+    print(machines(data, saved.get("cpu")))
     print("| cell | against | baseline | now, both orders | verdict |\n|---|---|---:|---:|---|")
     bad = 0
     for cell in CELLS:

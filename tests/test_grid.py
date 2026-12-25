@@ -277,6 +277,13 @@ def test_speed_check_flags_a_planted_slowdown():
     assert speedcheck.judge(now, None) == "new"
 
 
+def test_speed_check_names_both_cpus():
+    import speedcheck
+    data = {"header": [{"machine": {"cpu": "an older run"}}, {"machine": {"cpu": "CPU A"}}]}
+    assert speedcheck.machines(data, "CPU B") == "CPU: CPU A\nCPU of the baseline: CPU B\n"
+    assert "CPU of the baseline: unknown" in speedcheck.machines(data, None)
+
+
 def test_speed_baseline_covers_the_checked_cells():
     import speedcheck
     ratios = json.loads(speedcheck.BASELINE.read_text())["ratios"]
