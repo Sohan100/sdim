@@ -1113,6 +1113,8 @@ void point_run(int64_t q, uint64_t seed, int64_t first, int64_t last, int64_t sh
     require(len_of(kinds) >= n_gates, "point_run: kinds has the wrong length");
     require(len_of(modes) == len_of(kinds), "point_run: modes has the wrong length");
     require(coord.shape(1) == 3, "point_run: coord has the wrong shape");
+    require(table_exponents.shape(1) == 4 && len_of(table_exponents) == len_of(table_cdf),
+            "point_run: table_exponents has the wrong shape");
     require(len_of(point) == coords, "point_run: point has the wrong length");
     require(stabilizers.shape(1) == static_cast<size_t>(coords), "point_run: stabilizers has the wrong shape");
     require(records.shape(1) == 3, "point_run: records has the wrong shape");

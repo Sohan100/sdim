@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import signal
+import tempfile
 
 import numpy as np
 import pytest
@@ -342,14 +343,21 @@ def test_logarithms_that_are_not_finite_are_refused(monkeypatch):
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_model_without_memory_does_not_crash():
-    """`model` with one failed allocation after another raises or finishes."""
+    """
+    `model` with one failed allocation after another raises or finishes.
+
+    nanobind ends the process when it has no memory for the arguments of a call. No other abort passes.
+    """
     memory = pytest.importorskip("_testcapi")
     circuit = checked_qubit(2, 0.01)
     magic.model(circuit)
+    known = b"Critical nanobind error: scoped_pymalloc(): could not allocate"
     crashed = []
     for k in range(1, 300):
+        said = tempfile.TemporaryFile()
         child = os.fork()
         if not child:
+            os.dup2(said.fileno(), 2)
             try:
                 spare = [{} for _ in range(200)] + [[] for _ in range(200)]  # so that a new dict or list allocates
                 memory.set_nomemory(k, k + 1)
@@ -361,8 +369,11 @@ def test_a_model_without_memory_does_not_crash():
                 del spare
                 os._exit(0)
         status = os.waitpid(child, 0)[1]
-        if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGSEGV:
+        said.seek(0)
+        ended = os.WTERMSIG(status) if os.WIFSIGNALED(status) else None
+        if ended == signal.SIGSEGV or (ended == signal.SIGABRT and known not in said.read()):
             crashed.append(k)
+        said.close()
     assert not crashed
 
 

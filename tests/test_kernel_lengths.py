@@ -119,7 +119,7 @@ KERNELS = {
     "select_by_rejection": (_fault_count, (7, 9, 12, 13)),
     "fire_listed": (_fault_count, (6, 7, 15, 17, 18)),
     "replay_fired": (_fault_count, (4, 5, 6, 7, 8, 9, 10, 11)),
-    "pack_sizes": (_fault_count, (2, 3)),
+    "pack_sizes": (_fault_count, (2, 3, 4)),
     "dem_fast_bits": (_fast_sampler, (9, 14)),
     "dem_fast_residues": (_fast_sampler, (9, 10, 11, 15)),
     "point_compile": (_phase_space, (3, 4, 5, 6, 7, 8, 9, 12, 13, 16, 17, 18, 19)),

@@ -40,14 +40,35 @@ for f in tests/test_*.py shepherd/tests/test_*.py; do
   case " $left_out " in *" $f "*) continue ;; esac
   case $f in shepherd/*) echo "shepherd ${f#shepherd/}" ;; *) echo "sdim $f" ;; esac
 done > "$SAN_DIR/ci.list"
-# Three tests are deselected. The one in test_dem_postselect.py measures resident memory, which ASan's
-# redzones and quarantine inflate. The one in test_lift_kernels.py makes an allocation fail under
-# RLIMIT_AS, where ASan's operator new stops the process and a release build raises MemoryError. The one
-# in test_correlated_matching.py runs under an RLIMIT_AS of 3 GiB, where ASan cannot map its shadow memory.
-SAN_HALT=0 LIST=$SAN_DIR/ci.list LOG_TAG=ci "$here/suite.sh" asan "$P" \
-  --deselect tests/test_dem_postselect.py::test_peak_memory_stays_at_one_call_of_rows \
-  --deselect tests/test_lift_kernels.py::test_a_failing_allocation_is_a_memory_error_and_writes_nothing \
-  --deselect tests/test_correlated_matching.py::test_a_large_shot_takes_little_memory
+# Tests left out of this job only, by name. The normal test jobs run all of them. Each one fails under
+# ASan because of ASan itself, not because of a report.
+left_tests=(
+  # ASan's redzones and quarantine count as resident memory.
+  tests/test_dem_postselect.py::test_peak_memory_stays_at_one_call_of_rows
+  # ASan's operator new stops the process under RLIMIT_AS, where a release build raises MemoryError.
+  tests/test_lift_kernels.py::test_a_failing_allocation_is_a_memory_error_and_writes_nothing
+  # ASan cannot map its shadow memory under an RLIMIT_AS of 3 GiB.
+  tests/test_correlated_matching.py::test_a_large_shot_takes_little_memory
+  # ASan cannot map memory under the RLIMIT_AS that the test sets.
+  tests/test_native_dem_file.py::test_too_little_memory_is_a_memory_error
+  # ASan's operator new stops the process under RLIMIT_AS.
+  tests/test_native_dem_text.py::test_too_little_memory_raises_memory_error
+  # ASan cannot map memory under the RLIMIT_AS that the test sets.
+  tests/test_threads_in_one_run.py::test_no_memory
+  # The test sets LD_PRELOAD to its own allocator, which puts ASan's library out of first place.
+  tests/test_folded_limits.py::test_later_shots_after_a_memory_error
+  tests/test_folded_limits.py::test_later_shots_after_pymatching_ran_out_of_memory
+  # ASan cannot map memory under the RLIMIT_AS that the test sets.
+  tests/test_one_pass_edges.py::test_too_little_memory_is_a_memory_error
+  tests/test_one_pass_edges.py::test_a_decoder_still_works_after_too_little_memory
+  # The test sets LD_PRELOAD to its own allocator, which puts ASan's library out of first place.
+  tests/test_one_pass_edges.py::test_every_failing_request_of_a_shot_leaves_the_tables_usable
+)
+deselect=()
+for t in "${left_tests[@]}"; do deselect+=(--deselect "$t"); done
+left_message="NOT RUN under ASan: ${#left_tests[@]} test functions and the files $left_out (see ci.sh)"
+echo "$left_message"
+SAN_HALT=0 LIST=$SAN_DIR/ci.list LOG_TAG=ci "$here/suite.sh" asan "$P" "${deselect[@]}"
 L=$SAN_DIR/logs/ci
 # rc 5: the whole file was skipped or deselected.
 awk -F'\t' '$3 != 0 && $3 != 5 {print $2}' "$L/summary.tsv" | while read -r f; do
@@ -90,4 +111,5 @@ if [ ${#failed[@]} -ne 0 ]; then
   printf 'FAILED: %s\n' "${failed[@]}"
   exit 1
 fi
+echo "$left_message"
 echo "passed"
