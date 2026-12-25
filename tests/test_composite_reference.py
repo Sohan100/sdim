@@ -11,13 +11,13 @@ import pytest
 from sdim import Circuit, Program, _backend, _frame_forward, program, _streams
 from sdim._circuit_core import composite_reference
 from sdim._prime_powers import least_outcomes, outcome_by_parts
-from sdim.tableau._draws import chosen_outcomes
+from sdim.tableau._draws import with_chosen_outcomes
 from sdim.tableau.tableau_composite import PendingWeyl, WeylTableau
 
 
 @pytest.fixture(autouse=True)
 def fixed(monkeypatch):
-    monkeypatch.setattr(program, "_FIXED_REFERENCE", True)
+    monkeypatch.setattr("sdim._streams.COMPOSITE", True)
     monkeypatch.setattr(program, "_SHARED_FRAME_CACHE", [None])
 
 
@@ -84,6 +84,7 @@ def test_calls_draw_nothing_from_random_and_use_the_cache(detectors, monkeypatch
     p, before = Program(c), random.getstate()
     np.random.seed(1)
     first = call(p)
+    call(Program(c))        # the cache for all programs takes a small circuit at its second call, as at prime q
     runs = []
     monkeypatch.setattr(Program, "_composite_frame_shots", lambda *a: runs.append(a))
     np.random.seed(1)
@@ -113,7 +114,7 @@ def test_a_cache_goes_with_its_flag(monkeypatch):
     c = random_circuit(6, 3, 30, random.Random(5))
     p = Program(c)
     p.sample_measurements(2, method="frame")
-    monkeypatch.setattr(program, "_FIXED_REFERENCE", False)
+    monkeypatch.setattr("sdim._streams.COMPOSITE", False)
     rows = []
     for one in (p, Program(c)):
         random.seed(3)
@@ -129,8 +130,8 @@ def test_a_start_in_another_basis_state():
     tableau.phase_vector[:] = [2, 5]
     c = Circuit(2, 6)
     c.add_gate("M", [0, 1])
-    with chosen_outcomes(least_outcomes(6)):
-        want = Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist()
+    want = with_chosen_outcomes(
+        least_outcomes(6), lambda: Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist())
     assert Program(c, tableau).sample_measurements(3, method="frame").tolist() == want * 3 and any(want[0])
 
 
@@ -241,8 +242,9 @@ def test_the_records_have_the_exact_law(q, events, monkeypatch):
             continue
         k += 1
         asked, least = [], least_outcomes(q)
-        with chosen_outcomes(lambda s, kappa: asked.append(s) or least(s, kappa)):
-            Program(c)._simulate_tableau(program.SimulationOptions(shots=1))
+        one = Program(c)
+        with_chosen_outcomes(lambda s, kappa: asked.append(s) or least(s, kappa),
+                             lambda: one._simulate_tableau(program.SimulationOptions(shots=1)))
         part += any(1 < s < q for s in asked)
         np.random.seed(k)
         rows = list(map(tuple, Program(c).sample_measurements(shots, method="frame").tolist()))
@@ -281,7 +283,7 @@ def test_the_records_have_the_law_of_the_default_sampler(q, events, monkeypatch)
         c = partly_random(q, rng) if k % 2 else random_circuit(q, 3, 25, rng)
         count = []
         for fixed, switch, seed in ((False, "0", 1), (True, events, 2)):
-            monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+            monkeypatch.setattr(_streams, "COMPOSITE", fixed)
             monkeypatch.setattr(_streams, "EVENTS", switch == "1")
             np.random.seed(1000 * k + seed)
             random.seed(1000 * k + seed)
@@ -325,7 +327,8 @@ def test_the_event_sampler_has_the_reference_of_the_tableau(q, native, monkeypat
 
 
 def test_the_event_sampler_leaves_records_to_the_other_one(monkeypatch):
-    """It is slower for them. The rows and the reference are the same with its switch on and off."""
+    """It is slower for them. Without the record fills the rows and the reference are the same with its switch on and off."""
+    monkeypatch.setattr(program, "_record_fills", lambda program: None)
     for k, q in enumerate((4, 6, 9, 12)):
         c, seen = random_circuit(q, 4, 30, random.Random(k)), []
         for events in "01":
@@ -359,8 +362,8 @@ def test_a_basis_state_for_the_event_sampler(monkeypatch):
     tableau.phase_vector[:] = [2, 5]
     c = Circuit(2, 6)
     c.add_gate("M", [0, 1])
-    with chosen_outcomes(least_outcomes(6)):
-        want = Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist()
+    want = with_chosen_outcomes(
+        least_outcomes(6), lambda: Program(c, copy.deepcopy(tableau)).sample_measurements(1, method="tableau").tolist())
     p = Program(c, tableau)
     assert p.sample_measurements(3).tolist() == want * 3 and any(want[0])
     p.sample_detectors(3)
@@ -373,7 +376,7 @@ def test_a_basis_state_for_the_event_sampler(monkeypatch):
 @pytest.mark.parametrize("events", ["0", "1"])
 def test_the_default_tableau_waits_until_it_is_read(events, fixed, monkeypatch):
     """Rows, generators and tableaus are those of a program that got its default tableau as an object."""
-    monkeypatch.setattr(program, "_FIXED_REFERENCE", fixed)
+    monkeypatch.setattr(_streams, "COMPOSITE", fixed)
     monkeypatch.setattr(_streams, "EVENTS", events == "1")
     for k, q in enumerate((4, 6, 9, 12)):
         c = random_circuit(q, 4, 40, random.Random(k), detectors=True)

@@ -8,7 +8,7 @@ import pytest
 from sdim import _backend
 from sdim._prime_powers import outcome_by_parts, prime_powers
 from sdim.tableau.tableau_composite import WeylTableau
-from sdim.tableau._draws import chosen_outcomes
+from sdim.tableau._draws import with_chosen_outcomes
 from sdim.tableau.tableau_gates import _apply_pauli_powers
 
 native = _backend._native()
@@ -53,7 +53,7 @@ def tableau_run(n, q, ops, draws):
         drawn.append((s, kappa, m))
         return m
 
-    with chosen_outcomes(chooser):
+    def work():
         for code, a, b in ops:
             name = OPS[code]
             if name in METHOD:
@@ -68,6 +68,8 @@ def tableau_run(n, q, ops, draws):
                 found.append((1, m, m) if result.deterministic else drawn[-1])
                 if name == "RESET":
                     _apply_pauli_powers(tableau, a, -m, 0)
+
+    with_chosen_outcomes(chooser, work)
     return found
 
 

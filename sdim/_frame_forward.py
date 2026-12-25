@@ -22,8 +22,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import _backend, _streams
 from ._arrays import same_array
-from . import _backend
 from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
@@ -989,10 +989,11 @@ class FixedFrame(PendingFrame):
     """
     A PendingFrame at composite q whose random outcomes are the least allowed ones of each prime power of q, as those of
     `Program._composite_frame_shots`, which says why one such shot is enough. The plan keeps the outcomes for later calls.
+    `seed` is for `Program.simulate`, whose first shot is one of its results and so has to be drawn.
     """
 
-    def __init__(self, plan: ForwardPlan, initial):
-        super().__init__(plan, 0, None if type(initial) is PendingWeyl or _is_default(initial) else initial)
+    def __init__(self, plan: ForwardPlan, seed: int, initial):
+        super().__init__(plan, seed, None if type(initial) is PendingWeyl or _is_default(initial) else initial)
 
     @property
     def fixed_records(self):
@@ -1030,8 +1031,8 @@ def _pending(plan: ForwardPlan, initial, seed: int) -> PendingFrame:
 
     if type(initial) is PendingIdentity:
         return PendingFrame(plan, seed, None)
-    if program._FIXED_REFERENCE and type(initial) in (PendingWeyl, WeylTableau):
-        made = FixedFrame(plan, initial)
+    if _streams.COMPOSITE and type(initial) in (PendingWeyl, WeylTableau):
+        made = FixedFrame(plan, seed, initial)
         made.initial = copy.deepcopy(made.initial)
         return made
     return PendingFrame(plan, seed, None if type(initial) is PendingWeyl else copy.deepcopy(initial))
@@ -1351,10 +1352,10 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
 
 
 # Raw records of circuits with more operations than this come from the forward run here, and shorter ones from the tables of
-# sdim._measurement_records. The forward run doesn't write loops out: its first call is faster and takes less memory. The
-# tables are faster for later calls and for many shots of a short circuit. The two draw other rows for a seed, so the rule
+# sdim._measurement_records. The forward run doesn't write loops out: its first call is faster on codes and takes less memory.
+# The tables are faster for later calls, and for all calls of a random circuit. The two draw other rows for a seed, so the rule
 # only counts operations, which are as many in every form of a circuit.
-_LONG = 1 << 20
+_LONG = 1 << 22
 
 
 def is_long(circuits: list) -> bool:

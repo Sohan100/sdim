@@ -190,7 +190,7 @@ def test_the_kernel_equals_the_reference_on_random_models(q, most, tables):
 @pytest.mark.usefixtures("always_threads")
 @pytest.mark.parametrize("most, tables", [(1, False), (3, False), (4, False), (7, True), (40, True)])
 @pytest.mark.parametrize("width", [30, 900, 20_000])
-@pytest.mark.parametrize("q", [2, 3, 5, 7, 257, 65521, 65537, 2147483629])
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 257, 65521, 65537, 2147483629, 4, 6, 9, 36, 1000006, 2 ** 31 - 2])
 def test_every_native_kernel_equals_the_numba_kernel(q, width, most, tables):
     """Models with every size class, more events in a block than one round has, and tiles of few shots."""
     if q > 2 and width == 20_000 and most not in (1, 7):
@@ -303,7 +303,7 @@ def _assert_equal_plans(one, other):
         assert np.array_equal(a, b) and getattr(a, "dtype", None) == getattr(b, "dtype", None), field
 
 
-@pytest.mark.parametrize("q", [2, 3, 5, 7, 65521, 65537, 2147483629])
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65521, 65537, 2147483629, 4, 6, 9, 12, 256, 65536, 1000006, 2 ** 30, 2 ** 31 - 2])
 def test_the_native_builder_gives_the_plan_of_the_numba_builder(q):
     if _native() is None:
         return
@@ -331,13 +331,52 @@ def test_the_native_builder_gives_the_plan_of_the_numba_builder(q):
         _assert_equal_plans(_native_plan(_flat(dem), q, native.width), numba)
 
 
+@pytest.mark.parametrize("q", [4, 6, 9, 12, 36, 1000006, 2 ** 31 - 2])
+def test_the_native_builder_keeps_generators_at_composite_dimensions(q):
+    """Rows and tables whose values share a factor with q, equal and dependent rows, rows of zeros, and tables of one object."""
+    if _native() is None:
+        return
+    rng = random.Random(q)
+    factors = [f for f in range(1, 40) if q % f == 0]
+    values = [f * k % q for f in factors for k in (1, 5, q - 1)] + [q // f for f in factors[1:]] + [0, 0, 1, 1]
+    for tables in (False, True):
+        for width in (6, 60):
+            mechanisms, kept = [], []
+            for i in range(500):
+                rows = [{t: rng.choice(values) for t in rng.sample(range(width), rng.randint(0, min(width, 5)))}
+                        for _ in range(rng.randint(1, 6 if i % 9 else 40))]
+                if i % 5 == 0:
+                    rows += [dict(rows[0]), {t: v * factors[-1] % q for t, v in rows[0].items()}]
+                table = None
+                if tables and i % 3:
+                    rows = (rows + [{}] * 4)[:rng.choice((2, 4))]
+                    same = [t for t in kept if len(t.coefficients[0]) == len(rows)]
+                    if same and i % 2:
+                        table = rng.choice(same)
+                    else:
+                        found = {tuple(rng.choice(values) for _ in rows) for _ in range(rng.randint(1, 6))} - {(0,) * len(rows)}
+                        table = PauliTable(len(rows), sorted(found), [rng.choice((.125, .01, 0.0)) for _ in found]) if found else None
+                        kept += [table] if table is not None else []
+                p = rng.choice((.001, .02, 1.0)) if table is None else float(table.probabilities.sum())
+                mechanisms.append(ErrorMechanism(p, rows, table=table))
+            dem = DetectorErrorModel(q, width - 1, 1, mechanisms)
+            native, numba = _plans(dem)
+            assert native is not None
+            _assert_equal_plans(native, numba)
+            _assert_equal_plans(_native_plan(_flat(dem), q, width), numba)
+            assert (len(numba.choices) > 20) == tables
+            first, *others = _streams(dem, 3)
+            want = first.packed(2000, 1)
+            assert want.any() and all(np.array_equal(stream.packed(2000, 1), want) for stream in others)
+
+
 def test_the_native_builder_reduces_every_shape_of_generators():
     # The builder keeps the reduced form of small generators with the values 1 and -1 by their shape, for one q at a time.
     # There are more shapes here than it keeps, rows that cancel, and values and sizes that have no shape.
     if _native() is None:
         return
     rng = random.Random(8)
-    for q in (3, 5, 3, 7, 65537, 2147483629, 3):
+    for q in (3, 5, 3, 7, 65537, 2147483629, 3, 4, 6, 3, 9, 6, 2 ** 31 - 2, 4):
         mechanisms = []
         for i in range(2000):
             targets = rng.sample(range(40), rng.choice((2, 3, 4, 9)))

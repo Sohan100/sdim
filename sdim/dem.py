@@ -7880,15 +7880,12 @@ def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | 
                 return compiled
         return _compile(circuit, backward)
     before = _random_states()
+    snapshot = program._FrameCache.snapshot_before([circuit])
     compiled = _compile(circuit, backward)
     if all(table is None for table in compiled.tables) and _random_states() == before:
-        try:
-            snapshot = program._FrameCache.snapshot([circuit])
-        except Exception as caught:
-            if raised_by_signal_handler(caught):
-                raise
-            return compiled             # params that cannot be copied
-        _SHARED_COMPILE[0] = (program._DemCache(snapshot, None, None, 0, 0), backward, compiled)
+        snapshot = program._FrameCache.snapshot_after(snapshot, [circuit])
+        if snapshot is not None:
+            _SHARED_COMPILE[0] = (program._DemCache(snapshot[:4], None, None, 0, 0), backward, compiled)
     return compiled
 
 

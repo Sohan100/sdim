@@ -881,7 +881,7 @@ class Snapshot:
             self._parts = kept
             return
         operations = circuit.operations
-        # The arrays are those that the compile passes read too (see shared_instruction_fields). The other
+        # The arrays are those that the compile passes read too (see with_shared_fields). The other
         # fields are flat lists: a tuple per instruction would set off more passes of the garbage collector.
         arrays = _backend.instruction_fields(operations)
         operations = list(operations)

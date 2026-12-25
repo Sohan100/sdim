@@ -2100,12 +2100,13 @@ int checked_threads(int threads) {
     return std::min(threads, 256);
 }
 
-// Runs work(), which gives back the GIL on every way out.
+// Runs work(), with or without the GIL. What it takes or gives up itself is as before on every way out.
 template <class Work>
 void unless_interrupted(const Work& work) {
     try {
         work();
     } catch (const Raised&) {
+        const nb::gil_scoped_acquire locked;
         throw nb::python_error();
     }
 }
@@ -2370,13 +2371,16 @@ static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDra
     circuit.draws = &draws;
     circuit.source = source;
     circuit.weyl = part != 0;
+    circuit.handles_signals = true;
     const RepeatedRows repeated(listed, ends.data());
     // At odd q the search keeps all columns up to date and starts after two equal rounds, which so few rounds don't pay for.
     const I64 least = q == 2 ? 0 : 6;
     for (const RepeatedRows::Stretch& s : repeated.stretches())
         if (s.end - s.first >= least * s.period) circuit.repeated = &repeated;
     I64 where = 0;
-    return run_circuit(circuit, out, where, isa) == SymbolError::none;
+    bool good = false;
+    unless_interrupted([&] { good = run_circuit(circuit, out, where, isa) == SymbolError::none; });
+    return good;
 }
 
 bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot, std::vector<U8>& bytes) {

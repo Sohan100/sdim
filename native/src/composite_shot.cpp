@@ -2,6 +2,7 @@
 // shot and a stream of outcomes of its own, and the Chinese remainder theorem gives the records mod q at the end. So the parts
 // share nothing but the errors.
 #include "core_engines.hpp"
+#include "long_run.hpp"
 #include "prime_power_frame.hpp"
 
 #include <algorithm>
@@ -27,7 +28,9 @@ void run_part(const CircuitCore& core, const std::vector<CoreRun>& runs, const s
     PrimePowerFrame& frame = *made;
     CounterDraws draws({}, part.start, part.gamma, std::max<I64>(part.words, 1));
     values.reserve(static_cast<std::size_t>(core.totals().records));
+    SignalLook look;
     const auto measure = [&](I64 a) {
+        look();
         const PrimePowerFrame::Values v = frame.values(a);
         U64 m = v.kappa;
         if (v.s > 1) {
@@ -44,6 +47,7 @@ void run_part(const CircuitCore& core, const std::vector<CoreRun>& runs, const s
     for (const CoreRun& run : runs) {
         const I32* const w = run.at;
         const I64 n = run.count;
+        look();
         const auto each = [&](auto gate) { for (I64 k = 0; k < n; ++k) gate(I64{w[k]}); };
         const auto pairs = [&](auto gate) { for (I64 k = 0; k < n; ++k) gate(I64{w[2 * k]}, I64{w[2 * k + 1]}); };
         const auto expect = [&] {

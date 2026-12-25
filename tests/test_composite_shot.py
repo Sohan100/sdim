@@ -1,5 +1,8 @@
 """The shot of a circuit object by the prime powers of q, against the same shot on a WeylTableau, and its tableau, column by column."""
 import random
+import signal
+import threading
+import time
 from math import gcd
 
 import numpy as np
@@ -280,7 +283,7 @@ def compare_columns(c, seed):
 
 
 @pytest.mark.parametrize("tables", [False, True])
-@pytest.mark.parametrize("q", [*DIMENSIONS, 16, 27, 32766, 32768, 32769])
+@pytest.mark.parametrize("q", [*DIMENSIONS, 16, 27, 180, 182, 255, 258, 32766, 32768, 32769])
 def test_the_columns_are_those_of_the_tableau(q, tables):
     rng, wide = random.Random(q + tables), 0
     for k in range(40):
@@ -309,3 +312,42 @@ def test_the_columns_after_every_gate():
             for _ in range(3):
                 c.add_gate(name, 1, *([2] if name[0] in "CS" else []))
             compare_columns(c, 5)
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs a timer signal")
+@pytest.mark.parametrize("q", [4, 6])
+def test_an_interrupt_ends_the_columns(q):
+    """Reading a tableau may take long, so a signal handler runs in the middle and its exception ends the call."""
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("signals need the main thread")
+    n, rng = 300, random.Random(1)
+    c = Circuit(n, q)
+    for _ in range(12):
+        c.add_gate("H", list(range(n)))
+        c.add_gate("P", rng.sample(range(n), n // 2))
+        at = rng.sample(range(n), n)
+        for a, b in zip(at[::2], at[1::2]):
+            c.add_gate("CNOT", a, b)
+    c.add_gate("M", list(range(n)))
+    held = held_of(c)
+    records = composite_records(held.core, 1, held.objects)
+    rung = []
+
+    def ring(number, frame):
+        rung.append(time.perf_counter())
+        raise KeyboardInterrupt
+
+    old = signal.signal(signal.SIGALRM, ring)
+    try:
+        start = time.perf_counter()
+        signal.setitimer(signal.ITIMER_REAL, .1)
+        with pytest.raises(KeyboardInterrupt):
+            records.weyl_blocks()
+        end = time.perf_counter()
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    # The whole call takes several times as long.
+    assert len(rung) == 1 and end - start < 1
+    # The records are as before, and a later call can be made.
+    assert np.array_equal(records.arrays()[1], composite_records(held.core, 1, held.objects).arrays()[1])

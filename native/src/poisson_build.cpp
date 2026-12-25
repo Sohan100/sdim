@@ -1,5 +1,5 @@
-// The plan of the event sampler (sdim._poisson_build.build_plan) for a model of a prime dimension, from its list
-// of mechanisms or from flat arrays. Every array has the bytes of the numba builder, but at q = 2 the entries of a
+// The plan of the event sampler (sdim._poisson_build.build_plan) for a model, from its list of mechanisms or from
+// flat arrays. Every array has the bytes of the numba builder, but at q = 2 the entries of a
 // source can have another order. They are added bits, so the rows are the same.
 //
 // docs/design/noise-events.md defines the tables by exact integers and floors. The numbers here have up to four limbs of 64
@@ -310,6 +310,20 @@ struct Term {
     int32_t value;
 };
 
+// At most 23,170 divisions for q < 2**31.
+bool is_prime(uint64_t q) {
+    const auto n = static_cast<uint32_t>(q);
+    if (n < 4 || n % 2 == 0) {
+        return n == 2 || n == 3;
+    }
+    for (uint32_t p = 3; uint64_t{p} * p <= n; p += 2) {
+        if (n % p == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // What depends on q > 2 alone. It is kept for the next model, which often has the same q.
 struct Residues {
     static constexpr size_t kEntries = 8;
@@ -325,7 +339,8 @@ struct Residues {
     };
 
     uint64_t q = 0;
-    std::vector<uint64_t> scaled;           // v 2**32 mod q in the high half, or empty
+    bool prime = false;
+    std::vector<uint64_t> scaled;           // of scale() for each residue, or empty
     uint64_t computed = 0;                  // entries of the model made without `scaled`
     std::vector<Shape> shapes;
     std::array<int16_t, 1024> at;           // of a shape by its hash, or -1
@@ -339,6 +354,7 @@ struct Residues {
         shapes.clear();
         at.fill(-1);
         scaled.clear();
+        prime = is_prime(of);
         q = of;
     }
 
@@ -346,8 +362,12 @@ struct Residues {
         return (scaled.empty() ? scale(v) : scaled[v]) | static_cast<uint32_t>(target);
     }
 
+    // The value of an entry in the high half: v 2**32 mod q at odd q, for the reduction of Montgomery, and v at even q.
     // At a small q this makes the table once it has made q values, so a small model does not pay for it.
     uint64_t scale(uint64_t v) {
+        if (q % 2 == 0) {
+            return v << 32;
+        }
         if (q <= 4096 && computed++ == q) {
             std::vector<uint64_t> all(q);
             for (uint64_t u = 0; u < q; ++u) {
@@ -559,6 +579,7 @@ public:
             thread_local Residues kept;
             kept.start(q);
             residues_ = &kept;
+            prime_ = kept.prime;
         }
     }
 
@@ -926,7 +947,8 @@ private:
     }
 
     // Appends the rows of up to kFieldRows generators that need no elimination: the smallest target of each is in no
-    // other. The rows only have to be scaled and sorted then. False, with nothing appended, for other generators.
+    // other. The rows only have to be scaled and sorted then. False, with nothing appended, for other generators. At
+    // composite q every generator that is not 0 is a row as it is.
     template <class T>
     bool add_reduced(int32_t which, size_t r, const T* offset, const T* target, const T* value) {
         const auto q = static_cast<int64_t>(q_);
@@ -959,14 +981,14 @@ private:
             }
             if (n > begin) {
                 size_t k = rows++;
-                for (; k > 0 && read[end[order[k - 1]]].target > read[begin].target; --k) {
+                for (; prime_ && k > 0 && read[end[order[k - 1]]].target > read[begin].target; --k) {
                     order[k] = order[k - 1];
                 }
                 order[k] = rows - 1;
                 end[rows] = n;
             }
         }
-        for (size_t p = 0; rows > 1 && p < rows; ++p) {
+        for (size_t p = 0; prime_ && rows > 1 && p < rows; ++p) {
             int same = 0;
             for (size_t i = 0; i < n; ++i) {
                 same += read[i].target == read[end[p]].target;
@@ -980,12 +1002,15 @@ private:
         }
         Source made{static_cast<int64_t>(terms.n), static_cast<int32_t>(n), which, read[end[order[0]]].target,
                     static_cast<int32_t>(row_end.n), static_cast<int32_t>(rows)};
+        for (size_t p = 1; p < rows; ++p) {
+            made.target = std::min(made.target, read[end[order[p]]].target);
+        }
         uint64_t* out = terms.need(n);
         for (size_t p = 0; p < rows; ++p) {
             const Term* from = read + end[order[p]];
             const size_t size = end[order[p] + 1] - end[order[p]];
             const auto lead = static_cast<uint64_t>(from[0].value);
-            const uint64_t scale = lead == 1 ? 1 : inverse_mod(lead, q_);
+            const uint64_t scale = lead == 1 || !prime_ ? 1 : inverse_mod(lead, q_);
             for (size_t i = 0; i < size; ++i) {
                 *out++ = residues_->entry(from[i].target, times(static_cast<uint64_t>(from[i].value), scale));
             }
@@ -998,7 +1023,8 @@ private:
     }
 
     // Any mechanism. Without a table its rows are the reduced row echelon form of the generators at q > 2, and the
-    // first independent ones at q = 2. With a table they are the reduced form at every q.
+    // first independent ones at q = 2. With a table they are the reduced form at every q. At composite q they are the
+    // generators that are not 0, with and without a table.
     template <class T>
     bool add_any(int32_t which, size_t r, const T* offset, const T* target, const T* value,
                  nb::handle table) {
@@ -1056,9 +1082,9 @@ private:
         }
         if (table.is_valid()) {
             original_ = matrix_;
-            return add_parts(parts(table, r, w, reduce(r, w)), w);
+            return add_parts(parts(table, r, w, rows_of(r, w)), w);
         }
-        const size_t rank = q_ == 2 ? independent(r, w) : reduce(r, w);
+        const size_t rank = q_ == 2 ? independent(r, w) : rows_of(r, w);
         if (q_ == 2 && rank <= kFieldRows) {
             add_masks(rank, w, which, false);
         } else {
@@ -1119,11 +1145,12 @@ private:
             tables_.emplace_back(nb::borrow(table), nb::cast<uint64_t>(table_index_(table)));
             known = tables_.rbegin();
         }
-        // The value of a generator at the pivot of a row is its coefficient of that row.
+        // The value of a generator at the pivot of a row is its coefficient of that row. At composite q the pivots are the
+        // generators of the rows.
         key_.assign({known->second, r, rank});
         for (size_t g = 0; g < r; ++g) {
             for (size_t p = 0; p < rank; ++p) {
-                key_.push_back(original_[g * w + pivot_[p]]);
+                key_.push_back(prime_ ? original_[g * w + pivot_[p]] : pivot_[p] == g);
             }
         }
         const auto found = recipes_.find(key_);
@@ -1193,6 +1220,24 @@ private:
 
     uint64_t times(uint64_t a, uint64_t b) const { return b == 1 ? a : mod(a * b); }
 
+    size_t rows_of(size_t r, size_t w) { return prime_ ? reduce(r, w) : nonzero(r, w); }
+
+    // Moves the rows of the matrix that are not 0 to the front, for composite q.
+    size_t nonzero(size_t r, size_t w) {
+        size_t done = 0;
+        pivot_.clear();
+        for (size_t g = 0; g < r; ++g) {
+            const uint64_t* row = matrix_.data() + g * w;
+            if (std::all_of(row, row + w, [](uint64_t v) { return v == 0; })) {
+                continue;
+            }
+            std::copy_n(row, done == g ? 0 : w, matrix_.data() + done * w);
+            pivot_.push_back(g);
+            ++done;
+        }
+        return done;
+    }
+
     size_t reduce(size_t r, size_t w) {
         uint64_t* a = matrix_.data();
         size_t done = 0;
@@ -1249,6 +1294,7 @@ private:
     Residues* residues_ = nullptr;
     std::vector<int32_t> columns_;
     std::vector<uint64_t> matrix_, original_;
+    bool prime_ = true;
     std::vector<size_t> pivot_;     // the column of the first value of each row
     size_t rank_ = 0;
     nb::handle table_index_, table_parts_;

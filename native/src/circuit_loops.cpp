@@ -1026,6 +1026,14 @@ bool join_circuits(nb::handle a, nb::handle b, std::int64_t made, nb::handle sha
     // The width first, as more than the calls need is no harm to what runs in between.  Setting a key that a dict has
     // needs no memory.
     const bool wider = numbers[0][1] < numbers[1][1];
+    // Reading the arrays of a store that has only its text runs Python code. So it comes before the width, and what was read above
+    // is read again.
+    if (store_slot(x, store_slots.rows) == nullptr || store_slot(y, store_slots.rows) == nullptr) {
+        check_store(held[0][2]);
+        check_store(held[1][2]);
+        changed = true;
+        return false;
+    }
     PyObject* const slot = store_slot(x, store_slots.version);
     if (slot == nullptr) return false;
     const nb::object seen = nb::borrow(slot);
@@ -1052,8 +1060,13 @@ bool join_circuits(nb::handle a, nb::handle b, std::int64_t made, nb::handle sha
 // before them, and the wider number of qudits.  `shared` is the class _Shared.
 bool circuit_again(nb::handle a, nb::handle b, std::int64_t made, nb::handle shared) {
     bool changed = false;
-    if (join_circuits(a, b, made, shared, changed)) return true;
-    return changed && join_circuits(a, b, made, shared, changed);
+    // Once more for unread stores, and once more for a node without its store.
+    for (int i = 0; i < 3; ++i) {
+        changed = false;
+        if (join_circuits(a, b, made, shared, changed)) return true;
+        if (!changed) return false;
+    }
+    return false;
 }
 
 }  // namespace

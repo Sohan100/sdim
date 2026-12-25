@@ -2,6 +2,7 @@
 #include "noisy_shot.hpp"
 
 #include "core_engines.hpp"
+#include "signal_watch.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -217,6 +218,7 @@ private:
             const CoreRun& run = runs_[run_];
             const I32* const w = run.at;
             const I64 n = run.count;
+            watch_.look(2 * n);
             const auto each = [&](auto gate) {
                 if (!any_) return;
                 for (I64 k = 0; k < n; ++k) gate(f + 2 * std::size_t(w[k]));
@@ -293,6 +295,7 @@ private:
     std::size_t run_ = 0;               // where it stands, a run and a record in it
     I64 k_ = 0;
     I64 gates_ = 0;                     // noise gates before it
+    SignalWatch watch_;
     bool any_ = false;                  // whether there was an error, since without one no gate changes a zero
 };
 

@@ -27,7 +27,7 @@ from .pauli_channel import pauli_table_sampler
 from ._prime_powers import part_seeds, prime_powers
 from .gatedata import GateData, _held_params, _is_prime_dimension, _pauli_product, parse_pauli_product
 from .tableau import tableau_runner
-from .tableau._draws import measurement_outcome, outcome_generator, private_draws, stock_getrandbits
+from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits, with_private_draws
 
 _GATE_IDS = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9, "CNOT_INV": 10,
              "CZ": 11, "CZ_INV": 12, "SWAP": 13, "M": 14, "M_X": 15, "RESET": 16, "N1": 17, "N2": 18, "TICK": 21}
@@ -132,12 +132,11 @@ def noisy_records(core, objects=()):
 def reference_records(core, seed: int):
     """
     The outcomes of every M, M_X and RESET, in the order of the circuit, of the shot without noise that a tableau gives when its outcomes
-    are drawn from random.Random(seed) (private_draws of sdim.tableau._draws). None where the older ways have to run.
+    are drawn from random.Random(seed) (with_private_draws of sdim.tableau._draws). None where the older ways have to run.
     """
     rng = random.Random(seed)
-    with private_draws(rng):
-        if not _is_prime_dimension(core.dimension) or stock_getrandbits(measurement_outcome) is None:
-            return None
+    if not _is_prime_dimension(core.dimension) or with_private_draws(rng, lambda: stock_getrandbits(measurement_outcome)) is None:
+        return None
     records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False)
     return None if records is None else records.row()[0]
 
@@ -200,10 +199,10 @@ def composite_reference(circuit):
     The records of a shot without noise whose random outcomes are those of sdim._prime_powers.least_outcomes, from |0...0>.
     None if the tableau has to run it.
     """
-    if _backend._native() is None or (held := held_of(circuit)) is None:
+    if _backend._native() is None or (found := any_core(circuit)) is None:
         return None
     parts = [(p, e, 0, 0) for p, e in prime_powers(circuit.dimension)]
-    return held.core.parted_reference(parts, _backend.native_isa())
+    return found[0].parted_reference(parts, _backend.native_isa())
 
 
 def _plan_of(core, objects, frames: bool):
@@ -296,8 +295,9 @@ def counted_shot(core, seed: int, objects=()):
 
 # A call of many shots writes the loops of at most this many operations out. Longer circuits run as they are.
 _MOST_WRITTEN = 1 << 26
-# The same for a call of few shots, and the most entries that such a call draws before it packs them.
-_MOST_WRITTEN_FOR_FEW = 1 << 20
+# The same for a call of few shots, and the most entries that such a call draws before it packs them. Nothing above
+# 4.1 million operations was timed for it.
+_MOST_WRITTEN_FOR_FEW = 1 << 22
 _MOST_UNPACKED = 1 << 20
 
 
@@ -795,6 +795,14 @@ def held_core(circuit):
         if seen == (store.version, len(store.rows)) and not store.pending:
             store.kept_core = *seen, found
             return found
+
+
+def any_core(circuit):
+    """(core, objects) of held_core, or of held_of for a circuit whose instructions somebody has listed. None without an object."""
+    if (kept := held_core(circuit)) is not None:
+        return kept[:2]
+    held = held_of(circuit)
+    return None if held is None else (held.core, held.objects)
 
 
 def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, reference_seed):

@@ -415,7 +415,7 @@ def _shots(q, key, first, last, symbols, constant, start, symbol, coef, out, pac
         lo, hi = max(first, at), min(last, at + BLOCK)
         groups = (hi - at + 63) // 64
         drawn = np.empty((symbols, groups if q == 2 else 64 * groups), dtype=np.uint64 if q == 2 else np.int64)
-        _fills(*map(np.uint64, key), at // 64, symbols, _digit_words(q), q, drawn)
+        _fills(*map(np.uint64, key), at // 64, np.full(symbols, q, dtype=np.int64), _digit_words(q), q, drawn)
         made = np.empty((len(constant), drawn.shape[1]), dtype=drawn.dtype)
         if q == 2:
             _bit_sums(constant, start, symbol, drawn, made)

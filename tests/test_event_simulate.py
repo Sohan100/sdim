@@ -9,9 +9,11 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _streams
+from sdim._primes import isprime
 from sdim.tableau.tableau_prime import ExtendedTableau
 
 PRIMES = (2, 3, 5, 7, 65537, 2147483629)
+COMPOSITES = (4, 6, 9, 12, 36, 1000006, 2147483646)
 
 
 @pytest.fixture(autouse=True, params=("events", "events and fills"))
@@ -79,19 +81,22 @@ def assert_equal_calls(make, shots: int, seed: int = 3) -> None:
     seeded(seed)
     rows, observables = detected.sample_detectors(shots)
     assert (rows == det.T).all() and (observables == obs.T).all()
+    fixed = _streams.COMPOSITE and not isprime(program.circuits[0].dimension)       # the shot that the array calls leave
+    left = [measured.measurement_results[a][m][0].measurement_value for a, m in places] if fixed else values[:, 0].tolist()
     for other in (measured, detected):
         reference = other.measurement_results
-        assert [reference[a][m][0].measurement_value for a, m in places] == values[:, 0].tolist()
+        assert [reference[a][m][0].measurement_value for a, m in places] == left
         assert [reference[a][m][0].deterministic for a, m in places] == [results[a][m][0].deterministic for a, m in places]
-        for name in ("x_block", "z_block", "phase_vector"):
+        for name in ("x_block", "z_block", "phase_vector")[:2 if fixed else 3]:
             assert (getattr(other.stabilizer_tableau, name) == getattr(program.stabilizer_tableau, name)).all()
     after = np.random.get_state(), random.getstate()
     assert (states[0][1] == after[0][1]).all() and states[0][2] == after[0][2] and states[1] == after[1]
 
 
-@pytest.mark.parametrize("q", PRIMES)
+@pytest.mark.parametrize("q", PRIMES + COMPOSITES)
 @pytest.mark.parametrize("shots", (1, 2, 64, 1500))
-def test_the_values_of_the_array_calls(q, shots):
+def test_the_values_of_the_array_calls(q, shots, monkeypatch):
+    monkeypatch.setattr(_streams, "COMPOSITE", _streams.EVENTS)
     assert_equal_calls(lambda: Program(memory(q)), shots)
 
 

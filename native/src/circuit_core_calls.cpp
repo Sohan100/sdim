@@ -6,6 +6,7 @@
 #include "flows.hpp"
 #include "time_reverse.hpp"
 #include "frame_small.hpp"
+#include "long_run.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 #include "regions.hpp"
@@ -397,11 +398,8 @@ nb::object parted_reference(const Handle& self, nb::list parts, const char* isa_
     out.core = self.core;
     if (out.core->in_loop()) return nb::none();
     const std::vector<CompositePart> made = parts_of(parts);
-    bool done;
-    {
-        nb::gil_scoped_release unlocked;
-        done = composite_records(isa, made, out);
-    }
+    bool done = false;
+    without_gil([&] { done = composite_records(isa, made, out); });
     if (!done) return nb::none();
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
@@ -423,11 +421,8 @@ nb::object parted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handle
                             start, gamma, out.errors)) {
         return nb::bool_(false);
     }
-    bool done;
-    {
-        nb::gil_scoped_release unlocked;
-        done = composite_records(isa, made, out);
-    }
+    bool done = false;
+    without_gil([&] { done = composite_records(isa, made, out); });
     if (!done) return nb::none();
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
@@ -454,6 +449,8 @@ nb::object core_object(std::shared_ptr<CircuitCore> core) {
     return nb::cast(Handle{std::move(core)});
 }
 
+std::shared_ptr<const CircuitCore> core_of(nb::handle object) { return nb::cast<const Handle&>(object).core; }
+
 HeldCore held_core(nb::handle circuit) {
     const nb::object found = nb::module_::import_("sdim._circuit_core").attr("held_core")(circuit);
     if (found.is_none()) return {};
@@ -477,6 +474,13 @@ void bind_circuit_core(nb::module_& m) {
         .def("bytes", [](const Handle& h) { return h.core->bytes(); })
         .def("table_bytes", [](const Handle& h) { return h.frame ? core_frame_bytes(*h.frame) : 0; })
         .def("totals", &totals)
+        .def("has_gate", [](const Handle& h, const nb::bytes& gates) {      // one byte for each gate id, not 0 for those asked for
+            const auto* asked = static_cast<const std::uint8_t*>(gates.data());
+            for (const CoreKind& kind : h.core->kinds()) {
+                if (kind.gate >= 0 && static_cast<std::size_t>(kind.gate) < gates.size() && asked[kind.gate]) return true;
+            }
+            return false;
+        })
         .def("append", &append, nb::arg("gate"), nb::arg("control").none() = nb::none(), nb::arg("target").none() = nb::none(),
              nb::arg("channel") = "", nb::arg("p") = 0.0)
         .def("append_sum", &append_sum)

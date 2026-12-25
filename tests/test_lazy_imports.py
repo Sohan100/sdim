@@ -344,6 +344,27 @@ DETECTOR rec[-1]
 """)
 
 
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_circuits_with_long_relations_do_not_initialize_numba(q):
+    _run(f"""
+import sys, sdim
+from sdim import _backend, _streams
+_streams.EVENTS = True
+if _backend.native_available():
+    circuit = sdim.Circuit(300, {q})
+    for _ in range(5):
+        for a in range(299):
+            circuit.add_gate('CNOT', a, a + 1)
+        for a in range(300):
+            circuit.add_gate('N1', a, noise_channel='d', prob=0.01)
+        circuit.add_gates('H', list(range(0, 300, 3)))
+        circuit.add_gates('M', list(range(300)))
+    for shots in (1, 20, 1000):
+        assert sdim.Program(circuit.copy()).sample_measurements(shots).shape == (shots, 1500)
+    assert not {{'numba', 'sdim._jit'}} & sys.modules.keys()
+""")
+
+
 def test_native_event_and_dem_sampling_do_not_initialize_numba():
     _run("""
 import sys, pickle, numpy
@@ -385,6 +406,10 @@ if _backend.native_available():
     assert 'sdim.dem' not in sys.modules
     model = sdim.dem.DetectorErrorModel.from_circuit(c)
     assert model.compile_sampler(1).sample(16)[0].shape == (16, 8)
+    for q in (4, 6, 9):
+        model = sdim.dem.DetectorErrorModel(q, 3, 1, [
+            sdim.dem.ErrorMechanism(0.3, [{0: 2, 3: 1}, {1: q - 1}]), sdim.dem.ErrorMechanism(0.1, [{2: 2}])])
+        assert model.compile_sampler(1).sample(16)[0].shape == (16, 3)
     assert not {'numba', 'sdim._jit'} & sys.modules.keys()
     assert ma_loaded or 'numpy.ma' not in sys.modules
 """)

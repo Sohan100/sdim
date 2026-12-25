@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../../README.md).
 
-This page is about the values of `Program.sample_measurements` and `iter_measurements`. The default sampler runs one reference shot on the tableau and adds the shifts of the Pauli frame to it. This page says why the reference can be the same for every call, and goes one step further to a sampler that draws one fill for each random outcome. Both hold for every prime q.
+This page is about the values of `Program.sample_measurements` and `iter_measurements`. The default sampler runs one reference shot on the tableau and adds the shifts of the Pauli frame to it. This page says why the reference can be the same for every call, and goes one step further to a sampler that draws one fill for each random outcome. Both hold for every prime q, and the section on composite q extends them.
 
 ## Do the frames carry all of the randomness?
 
@@ -38,6 +38,11 @@ The fills use the generators of [frame-events.md](frame-events.md) with the doma
 - The random records have the numbers $f = 0, 1, \ldots, F - 1$ in the order of the circuit. A fill block has 1024 of them, and $B = \lceil F / 1024 \rceil$.
 - The values for the shots $64g .. 64g + 63$ come from the generator with the pair number $gB + \lfloor f / 1024 \rfloor$. The rest of the rule is the one for a fill block in section 5 of that page, with $u = 0$.
 - At q = 2 a fill is one word for 64 shots, so a random outcome costs one random bit for each shot.
+- At q > 2 a call of up to 8 shots computes 1 or 8 columns of the 64 of a group. The values in them do not depend on the others.
+
+The forward run that gives the detectors of the relations takes 0 for all its own fills. A relation is a constant without noise, so these fills cancel in it. Their generators have no other use, so the events stay the same.
+
+At q > 2 and above 4,096 records the kernel goes through the records in blocks of 1024 bytes a shot, with the detectors before and the output after each block. A record that a later block reads gets a place that is free again after its last reader. Calls of up to 8 shots do without the blocks.
 
 The key is that of the events, made from one 64-bit draw of NumPy's global generator. A row depends on the circuit, q, the seed and the number of the shot, and on nothing else.
 
@@ -65,28 +70,24 @@ The search goes backwards through the gates (`native/src/record_relations.cpp`).
 
 The factors of a sum are also a product of Pauli operators. Its phase gives the constant $c_j$, so no shot has to run on the tableau. All sums commute, since each one was cleared at every later measurement.
 
-In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2 and 32 bits at the other q. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
+In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2, two at q = 3, and 8, 16 or 32 at larger q. At odd q the fills of measurements in a row wait for each other if they reach many sums, and up to 32 of them change the table at once. The elimination at the end takes 32 sums at once at every q. Both only save time, and the relations stay the same. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
 
-A circuit with noise keeps the default sampler if its relations have more than $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. There is no other limit on the work. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
+A circuit with noise keeps the default sampler if its relations have more than $2^{16}$ terms and 8 more for each record. A memory circuit has 1 to 3 terms for each record. A ladder of CNOT gates over 1,000 qudits with a measurement of all of them has about 300, since each record depends on most of the ones before it. A shot of the default sampler is faster there than a sum over so many terms. A program keeps that the search has stopped, or that the probe below said no, until its circuit changes, so only the first call pays for it. There is one other limit on the work, at q = 2, which the next section gives. The search in C++ and the one in numba take the same steps in the same order, so they find the same relations and count the same terms. A seed then gives the same rows with and without the extension, also for circuits near the limit.
+
+The search of such a ladder does most of its work before the first relation is finished, so the limit alone comes late. From 64 qudits on we therefore probe the circuit first. The probe runs the same search on the last $n + 192 + n/16$ records only. It counts the sums that a measurement reaches, for those measurements whose fill reaches no sum. The circuit keeps the default sampler if the count is above 1,024 and one more for each record. In a ladder a measurement reaches up to $n/2$ sums, and in a memory circuit fewer than one on average. In a random circuit it reaches many too, but its fill uses one of them up, so few relations are left and the count stays small. The probe takes 1.2 ms for a ladder of ten layers over 1,000 qubits, where the search takes 7.5 ms until it stops, and up to 0.3 ms for the memory circuits that we tried. It holds for circuits with and without noise. It reads the gates only, so it is the same for every call and every number of shots, and in both kernels.
 
 ## Relations with random records only
 
 Without noise there is a second way to relations. One run through the circuit keeps each random outcome as a symbol ([SYMBOLIC.md](../../sdim/tableau/SYMBOLIC.md)), and gives every fixed record as a constant plus random records. We call this the form of the record. A form is a relation too, and it uses the same fills. A row depends on the fills only, so both ways give the same bytes. `tests/test_same_records.py` compares them.
 
-We choose as follows:
+We choose as follows, for circuits that the probe above does not leave to the default sampler:
 
-1. A circuit with noise takes the relations of the search above, unless it is dense.
+1. A circuit with noise takes the relations of the search above. At q = 2 we count the entries that the fills clear. For each fill this is the number of other sums that it reaches, times the number of X and Z parts that reach the sum it uses up. The search stops above $2^{22}$ entries and 64 more for each gate that acts, and the circuit takes its forms. A surface code memory clears about 0.2 entries for each gate, and a random circuit with 1,500 qubits and 90,000 gates about 6,000. The work until the stop is lost. In circuits just above the limit the forms do not win it back, which we expect to cost up to about 7 ms with 500 qubits and 20 rounds. If the forms are over a limit, the search starts again with the limit on terms only. At odd q the forms are not faster, so the search has no such limit there.
 2. A circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements at q = 2, or 1,024 at the other q, and at most 256 qudits starts with the search.
 3. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
-4. If the relations are over their limit as well, the circuit takes its forms up to the same limit. The default sampler has the rest.
+4. If the relations are over their limit as well, the circuit takes its forms up to $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. The default sampler has the rest.
 
-At q > 2 the search is slow for dense circuits with noise. On 900 qudits with ten layers of random gates and q = 3 it takes 124 ms, where a first shot of the default sampler takes 10. So such a circuit keeps the default sampler, by this rule:
-
-1. The circuit has noise, q > 2 and at least 128 qudits.
-2. We take the longest stretch of gates without a measurement, and take Z on 32 of the qudits back through it.
-3. The circuit is dense if these strings then act on 8 qudits or more on average. In a surface code memory the average is about 4.
-
-The later shots of a dense circuit would be faster with the relations. In the same example a second shot takes 0.5 ms with them and 8 ms without. A long ladder of CNOT gates counts as dense too.
+A random circuit with noise takes the relations at every size. With 900 qudits, ten layers of gates and q = 3, a first shot takes 7 to 9 ms with them or without. A later one takes 0.1 ms with them and 6 ms without. With 1,500 qudits and four rounds of measurements the first shot takes 35 ms with them and 19 ms without.
 
 The memory of a surface code keeps its relations, also where the search takes longer than a shot of the default sampler. At q = 3 and distance 21 the search takes 28 ms, and a first shot of the default sampler 13. That shot can't stand in for the first one here, because its row is another one. Every later shot is faster with the relations.
 
@@ -148,7 +149,27 @@ Rotated surface code memories with noise of 0.1 percent, for one shot, in millis
 
 So the fills help for calls on a program that has run before, and for new memory circuits at q = 2.
 
-At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. The default sampler runs these circuits.
+## Composite q
+
+At composite q an outcome can be uniform on a part of $\mathbb{Z}_q$. Take a uniform control at q = 4 and two CNOT gates from it. The target then has $m_1 = 2 j$ with j = 0 or 1, and the control has $2 m_0 = m_1$. So $m_0$ is $j$ or $j + 2$, each with probability 1/2.
+
+Let $L_j$ be the set of all $t$ such that $t m_j$ is a function of the earlier records in every shot without noise. It is an ideal of $\mathbb{Z}_q$, so it has a smallest divisor $T_j$ of q as its generator, and there is a relation
+
+$$T_j m_j = c_j + \sum_{k<j} b_{jk} m_k + D_j(e) \pmod q .$$
+
+The right side $R_j$ is a multiple of $T_j$ in every shot, and $m_j = R_j / T_j + (q / T_j) f$ with a uniform $f$ in $0, \ldots, T_j - 1$. A fixed record has $T_j = 1$, a random one $T_j = q$. The other divisors come up at composite q only.
+
+**Lemma 10.** Given the noise and the earlier records, $m_j$ is uniform on these $T_j$ values. Proof. A measurement of a stabilizer state gives a uniform value on a coset of a subgroup of $\mathbb{Z}_q$, and the records of all shots without noise are a coset of a subgroup too. So $m_j$ given the earlier records is uniform on a coset of $(q / T) \mathbb{Z}_q$ for some divisor $T$. Then $T m_j$ is fixed, and $t m_j$ is not fixed for a smaller divisor $t$. So $T = T_j$. Noise moves the records by a fixed vector. $\square$
+
+Lemma 9 holds as before. Two relations with the same $T_j$ differ by one between earlier records.
+
+The search runs once for each prime power $p^e$ of q, on the gates mod $p^e$. The Chinese remainder theorem joins the relations of a record to one mod q, and $T_j$ is the product of the powers of p. A record that is random in one part has the factor 0 there. For $e = 1$ it is the search above. For $e > 1$ (`native/src/power_relations.cpp`) not every factor has an inverse, so the sum that clears the others is the one whose factor has the fewest factors p, and a multiple of it by a power of p stays. This is the elimination that gives the Howell form (J. A. Howell, Linear and Multilinear Algebra 19, 293, 1986). A record has at most one sum, and a fill uses at most e sums to clear the others.
+
+The constants come from the reference shot. The fills are those above, with values below $T_j$ in place of q. The rows cost a term each as at prime q, and a division for each record with $1 < T_j < q$.
+
+For n qudits and r records there are at most 2en sums at a time, each with at most r terms. A gate costs O(en) at most, and O(1) in a code with checks of bounded weight. A fill costs $O(e^2 n (n + r))$ at most. The dimension comes in through the prime powers only, and all arithmetic is on numbers below $q^2$.
+
+This part is behind an internal switch until all samplers change at composite q together. Without it the default sampler runs these circuits.
 
 ## What it changes
 

@@ -8,6 +8,7 @@
 //
 // H negates one string, which costs O(1): neg_ says which strings stand for their negative.
 #include "column_shot.hpp"
+#include "signal_watch.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -339,8 +340,10 @@ I64 run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, st
         std::swap(t.zs(a), t.xs(a));
         t.negate(inverse ? t.zs(a) : t.xs(a));
     };
+    SignalWatch watch;
     for (const OpBlock& block : ops.blocks) {
         for (I64 i = block.start; i < block.end; ++i) {
+            watch.look(20 + ops.n / 8);
             const I64 a = ops.qudits[i];
             const unsigned after = live[i];
             switch (block.op) {

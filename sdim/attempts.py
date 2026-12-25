@@ -541,9 +541,8 @@ def compile_attempts(source, stage_of_detector, *, num_stages=None, p_factor: fl
     # The digest's copy and the compile read the same fields. Sharing them costs some 30 us, more than it saves
     # on a small circuit.
     if isinstance(source, Circuit) and len(source.__dict__["operations"]) > 2000:
-        from ._backend import shared_instruction_fields
-        with shared_instruction_fields():
-            return _compile_attempts(source, stage_of_detector, num_stages, p_factor, merge, decisions)
+        from ._backend import with_shared_fields
+        return with_shared_fields(lambda: _compile_attempts(source, stage_of_detector, num_stages, p_factor, merge, decisions))
     return _compile_attempts(source, stage_of_detector, num_stages, p_factor, merge, decisions)
 
 

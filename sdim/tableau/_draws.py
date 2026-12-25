@@ -42,21 +42,23 @@ def private_draws(rng: random.Random):
 
 
 def outcome_chooser():
-    """What `chosen_outcomes` set on this thread, else None."""
+    """What `with_chosen_outcomes` set on this thread, else None."""
     return getattr(_local, "chooser", None)
 
 
-@contextlib.contextmanager
-def chosen_outcomes(chooser):
+def with_chosen_outcomes(chooser, work):
     """
-    Makes the random measurements of a WeylTableau take their outcome from `chooser(s, kappa)` on
-    this thread while the block runs, and draw nothing.  The allowed outcomes are kappa + eta k mod q
-    with eta = q / s and 0 <= kappa < eta.  Deterministic measurements don't ask.
+    work(), whose random measurements of a WeylTableau take their outcome from `chooser(s, kappa)` on
+    this thread and draw nothing.  The allowed outcomes are kappa + eta k mod q with eta = q / s and
+    0 <= kappa < eta.  Deterministic measurements don't ask.
+
+    It is no context manager, since a Ctrl+C that comes as a `with` begins could leave the chooser set
+    for as long as somebody keeps the traceback.
     """
     previous = outcome_chooser()
-    _local.chooser = chooser
     try:
-        yield
+        _local.chooser = chooser
+        return work()
     finally:
         _local.chooser = previous
 
