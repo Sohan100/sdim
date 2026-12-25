@@ -628,6 +628,8 @@ template <class P>
 void pack_sizes(In<P> pack, In<int64_t> block_start, In<int64_t> first_gen, In<int64_t> n_gens, Out<int64_t> sizes) {
     require(len_of(first_gen) == len_of(block_start), "pack_sizes: first_gen has the wrong length");
     require(len_of(n_gens) == len_of(block_start), "pack_sizes: n_gens has the wrong length");
+    // Every block holds a generator, so sizes has at least one entry for each.
+    require(len_of(sizes) >= len_of(block_start), "pack_sizes: sizes has the wrong length");
     nb::gil_scoped_release release;
     for (size_t k = 0; k < block_start.shape(0); ++k) {
         int64_t at = block_start.data()[k] + 1;
