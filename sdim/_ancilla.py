@@ -22,10 +22,14 @@ of the ancilla, so joined circuits can share one.
 """
 from __future__ import annotations
 
+import sys
 from operator import is_
 from types import SimpleNamespace
 
-from . import circuit as _circuit       # which imports this module first, so its names are read at the calls
+# sdim.circuit, which sets this at its start.  It is None only while sdim.circuit was never asked for, and then there is
+# no circuit to give to a function here.  An import would make a cycle: a thread that starts with this module and one
+# that starts with sdim.circuit would wait for each other, and Python raises an error then.
+_circuit = sys.modules.get(f"{__package__}.circuit")
 
 # The gates that name qudits in their parameters: in "qudits", or in the Pauli product "pauli".
 _LISTING_GATES = frozenset(("CCZ", "OUTPUT_QUBITS", "I_ERROR", "II_ERROR"))
