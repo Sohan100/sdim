@@ -500,6 +500,31 @@ def test_nearly_empty_columns_stay_small():
     assert float(done.stdout) < 160         # bytes a gate
 
 
+@pytest.mark.parametrize("q", (2, 3, 131))
+def test_the_last_shots_and_the_numbers_behind_them(q):
+    """The same shots and the same refusal from the extension, numba and one_shot."""
+    c = Circuit(2, q)
+    for _ in range(20):
+        c.add_gate("H", [0, 1])
+        c.add_gate("M", [0, 1])
+    run, end = SymbolRun(c, backend=BACKENDS[0]), 2 ** 63 - 512
+    ways = [lambda seed, shot, b=b: SymbolRun(c, backend=b).sample(1, seed, first=shot) for b in BACKENDS]
+    ways += [lambda seed, shot, b=b: one_shot(c, seed, shot=shot, backend=b) for b in BACKENDS]
+    many = run.sample(600, 5, first=end - 600)
+    for back in (1, 64, 65, 513, 600):
+        assert all(np.array_equal(way(5, end - back)[0], many[600 - back]) for way in ways)
+    assert not np.array_equal(many, run.sample(600, 6, first=end - 600))
+    for seed, shot in ((5, end), (5, 2 ** 63 - 2), (5, 2 ** 63), (5, 2 ** 64), (5, -1), (2 ** 64, 0)):
+        texts = set()
+        for way in ways:
+            with pytest.raises(ValueError) as caught:
+                way(seed, shot)
+            texts.add(str(caught.value))
+        assert len(texts) == 1
+    with pytest.raises(ValueError):
+        run.sample(2, 5, first=end - 1)
+
+
 @pytest.mark.parametrize("backend", BACKENDS)
 def test_one_shot_refuses_what_a_run_refuses(backend):
     c = Circuit(2, 2)

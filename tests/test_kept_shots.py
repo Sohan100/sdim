@@ -342,7 +342,7 @@ def test_errors_stay_the_same_after_the_fourth_call():
     c.add_gate("M", [0, 1])
     for _ in range(5):
         one_shot(c, 1)
-    for wrong in ({"seed": -1}, {"seed": 2 ** 64}, {"seed": 0, "shot": -1}, {"seed": 0, "shot": 2 ** 63 - 1},
+    for wrong in ({"seed": -1}, {"seed": 2 ** 64}, {"seed": 0, "shot": -1}, {"seed": 0, "shot": 2 ** 63 - 512},
                   {"seed": 0, "bit_packed": True}, {"seed": 0, "backend": "other"}):
         with pytest.raises(ValueError):
             one_shot(c, **wrong)

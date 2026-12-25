@@ -31,6 +31,7 @@ from .gatedata import feedback_label
 _M, _M_X, _RESET, _N1, _N2, _FEEDBACK = 14, 15, 16, 17, 18, 33
 # Shots per block, which shares its generators.
 BLOCK = 512
+_SHOTS_END = 2 ** 63 - BLOCK
 # A run with fewer qudits has no work that is worth a second thread (native/threads-in-one-run.md).
 _THREADS_FROM = 750
 
@@ -581,7 +582,8 @@ class SymbolRun:
         Args:
             shots (int): How many.
             seed (int): In [0, 2**64).  Shot s depends on the seed and s only.
-            first (int): The first shot, so that parts of a run can be drawn apart.
+            first (int): The first shot, so that parts of a run can be drawn apart.  first + shots is at most
+                2**63 - 512.
             bit_packed (bool): At q = 2, eight records per byte, the first in the lowest bit.
 
         Returns:
@@ -589,12 +591,9 @@ class SymbolRun:
                 (shots, ceil(num_records / 8)).
         """
         shots, first, seed = int(shots), int(first), int(seed)
-        if shots < 0 or first < 0:
-            raise ValueError("shots and first must not be negative.")
-        if first + shots >= 2 ** 63:
-            raise ValueError("first + shots must be below 2**63.")
-        if not 0 <= seed < 2 ** 64:
-            raise ValueError("seed must be in [0, 2**64).")
+        if shots < 0:
+            raise ValueError("shots must not be negative.")
+        _check_shots(seed, first, first + shots)
         if bit_packed and self.dimension != 2:
             raise ValueError("bit_packed needs dimension 2.")
         module, key = _backend._choose(self._backend), stream_key(seed)
@@ -609,6 +608,14 @@ class SymbolRun:
         out = np.zeros(shape, dtype=self.dtype)
         _shots(self.dimension, key, first, first + shots, self.num_symbols, *forms, out, bool(bit_packed))
         return out
+
+
+def _check_shots(seed, first, last):
+    """The shots first .. last of a seed.  A block of them ends below 2**63, so that its end is an int64."""
+    if not 0 <= seed < 2 ** 64:
+        raise ValueError("seed must be in [0, 2**64).")
+    if first < 0 or last > _SHOTS_END:
+        raise ValueError("The number of a shot must not be negative, and below 2**63 - 512.")
 
 
 def _shot_dtype(q):
@@ -643,8 +650,7 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
     module = _backend._choose(backend)
     if module is None:
         return SymbolRun(circuit, resets=resets, backend=backend).sample(1, seed, first=shot, bit_packed=bit_packed)
-    if not (0 <= seed < 2 ** 64 and 0 <= shot < 2 ** 63 - 1):
-        raise ValueError("seed must be in [0, 2**64), and shot in [0, 2**63 - 1).")
+    _check_shots(seed, shot, shot + 1)
     if bit_packed and q != 2:
         raise ValueError("bit_packed needs dimension 2.")
     store = operations_of(circuit)
