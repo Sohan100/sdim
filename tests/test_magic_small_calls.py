@@ -465,6 +465,7 @@ def test_a_call_without_memory_leaves_the_stream(lanes):
 
 
 LITTLE_MEMORY = """
+import ctypes
 import resource
 import numpy as np
 from sdim import magic
@@ -481,7 +482,10 @@ def rows():
 
 want, raised, page = rows(), 0, resource.getpagesize()
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-for spare in range(0, 9 << 20, 9 << 14):
+# Memory that malloc keeps from the call before needs none of the spare. How much it keeps depends on the memory layout.
+give_back = getattr(ctypes.CDLL(None), "malloc_trim", lambda pad: 0)
+for spare in (*range(0, 2 << 20, 1 << 15), *range(0, 9 << 20, 9 << 14)):
+    give_back(0)
     with open("/proc/self/statm") as f:
         size = int(f.read().split()[0]) * page
     resource.setrlimit(resource.RLIMIT_AS, (size + spare, hard))
@@ -501,7 +505,7 @@ print(raised)
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
 @pytest.mark.skipif(native is None, reason="needs the C++ extension")
 def test_a_compile_without_memory_raises_and_the_next_one_is_right():
-    """A circuit of 3,000 T gates compiles, or raises MemoryError, with each of 64 amounts of free memory."""
+    """A circuit of 3,000 T gates compiles, or raises MemoryError, with each of 128 amounts of free memory."""
     done = subprocess.run([sys.executable, "-c", LITTLE_MEMORY], capture_output=True, text=True,
                           env={**os.environ, "NUMBA_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"})
     assert done.returncode == 0, done.stderr[-2000:]
