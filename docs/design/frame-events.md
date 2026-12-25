@@ -93,7 +93,7 @@ A run that asks for detectors can leave out all fills once it knows that none re
 ## 6. What a call reads and leaves
 
 - `shots` never plays a part in a rule above. The direction can therefore depend on it, and on nothing else but the circuit and q.
-- A call takes its seed from NumPy's global generator, with the one draw that it makes today.
+- A call takes its seed from NumPy's global generator, with the one draw that it made in 2.0.
 - Detectors are shifts from the reference shot, so their values do not need it.
 - The call takes one draw of 64 bits from `random`. The reference shot runs from that number when `measurement_results` or `stabilizer_tableau` is read, or at once if the call returns records. It is the shot of the circuits as they were at the call.
 
