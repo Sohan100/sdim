@@ -1344,7 +1344,7 @@ class DecisionSampler:
     Made by `compile_decision_sampler` or `DecisionModel.compile_sampler`. A shot is drawn as
     follows (Theorem 24.1 of `MAGIC.md`):
 
-    1. The faults come from the walk of `sdim.dem.CompiledDemSampler` on a model with the
+    1. The faults come from the compiled sampler of `sdim.dem` on a model with the
        mechanisms of the fault table, which gives F and the fired rows.
     2. The fired rows give the chain totals and the terms (run, W, A) of section 15.3, by the
        kernel that `sdim.magic`'s law and correction use.
@@ -1367,7 +1367,7 @@ class DecisionSampler:
     detectors, observables and the terms of the decisions with `MagicSampler` (and its native
     walk) and adds the decisions' coins and references after, which is the same law.
 
-    Cost per shot: the walk of `sdim.dem`, the entries of the fired rows, the terms with their
+    Cost per shot: the faults, the entries of the fired rows, the terms with their
     rows kappa' and img, and the entries of the decisions' coin rows. Nothing depends on q.
     """
 

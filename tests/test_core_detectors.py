@@ -31,6 +31,12 @@ def short_texts_too(monkeypatch):
     monkeypatch.setattr("sdim.circuit_io._SMALL_TEXT", 0)
 
 
+@pytest.fixture
+def objects_run(monkeypatch):
+    """The way over the object of a circuit is C++ and works with numba's JIT off too, where sdim doesn't take it."""
+    monkeypatch.setattr("sdim.tableau.tableau_runner.JIT_ENABLED", True)
+
+
 def told(program, calls):
     """What calls of a program give and leave behind."""
     out = []
@@ -249,6 +255,7 @@ def test_every_width_of_a_run(q, monkeypatch):
                             assert (a == np.packbits(b[first:first + count].astype(np.uint8), axis=1, bitorder="little")).all()
 
 
+@pytest.mark.usefixtures("objects_run")
 @pytest.mark.parametrize("q", [2, 3])
 def test_calls_of_many_shots(q, monkeypatch):
     text = "R 0 1\nREPEAT 50 {\nDEPOLARIZE2(0.1) 0 1\nMR 1\nDETECTOR rec[-1]\n}\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
@@ -275,6 +282,7 @@ def no_arrays(monkeypatch):
     monkeypatch.setattr(_OperationStore, "_packed", written)
 
 
+@pytest.mark.usefixtures("objects_run")
 @pytest.mark.parametrize("q, shots", [(2, (1, 63, 255, 256, 511, 512, 513)), (3, (1, 63, 64, 255, 512, 513))])
 def test_the_loops_of_a_long_circuit_are_never_written_out(q, shots, monkeypatch):
     monkeypatch.setattr(_streams, "EVENTS", True)
@@ -294,6 +302,7 @@ def test_the_loops_of_a_long_circuit_are_never_written_out(q, shots, monkeypatch
         assert told(program, [call] * 2) == rows        # with the results, whose lists have every round
 
 
+@pytest.mark.usefixtures("objects_run")
 def test_a_circuit_above_the_border(monkeypatch):
     """2 ** 26 + 2 operations, with the borders as they are."""
     monkeypatch.setattr(_streams, "EVENTS", True)
@@ -305,6 +314,7 @@ def test_a_circuit_above_the_border(monkeypatch):
         assert Program(circuit).sample_detectors(shots)[0].shape == (shots, 1)
 
 
+@pytest.mark.usefixtures("objects_run")
 def test_packed_rows_of_few_shots(monkeypatch):
     """They are the rows of the arrays, and are not drawn as whole numbers first."""
     monkeypatch.setattr(_streams, "EVENTS", True)

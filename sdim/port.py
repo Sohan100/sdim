@@ -52,7 +52,7 @@ their state, and None for `fired_faults` and `coins`. A circuit that needs too l
 `STATE_TOO_LARGE`.
 
 The record route (section 25.5 of `sdim/tableau/MAGIC.md`) draws the fired mechanisms of each shot
-with the walk of `sdim.dem` (`return_fired`), adds their rows into the totals (F, T) of the shot (T
+with the compiled sampler of `sdim.dem` (`return_fired`), adds their rows into the totals (F, T) of the shot (T
 in the chain form of section 15), and groups the shots by their totals. Shots with equal totals have
 one law (section 4), which the route computes once per group, and each shot is drawn uniformly on its
 group's coset, with coins from the same seed. It is a second exact stream of the law, distinct from
