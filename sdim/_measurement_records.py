@@ -10,6 +10,7 @@ does both, with constants from one shot on the tableau, and gives the same rows.
 from __future__ import annotations
 
 import copy
+import itertools
 import random
 import threading
 from functools import partial
@@ -246,7 +247,8 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
     if probe and prime and _tangled(native, n, q, gates, factors):
         return STOPPED
     codes = gates[::3]
-    most = _MOST_TERMS[0] + _MOST_TERMS[1] * int(np.count_nonzero((codes >= 14) & (codes <= 16)))
+    count = int(np.count_nonzero((codes >= 14) & (codes <= 16)))
+    most = _MOST_TERMS[0] + _MOST_TERMS[1] * count
     if prime:
         relations = _relations(native, n, q, gates, factors, most)
     else:
@@ -256,9 +258,9 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
     if prime:
         *relations, constants = relations
     else:
-        constants = _composite_records.constants_of(circuits, initial, q, relations)
+        constants = _composite_records.constants_of(circuits, initial, q, relations, count)
     if prime and (constants is None or initial is not None):
-        constants = _shot_constants(circuits, initial, q, relations)
+        constants = _shot_constants(circuits, initial, q, relations, count)
     slots, columns = None, 0
     if not reset_columns:
         relations, constants, slots, columns = _measured_only(gates, relations, constants, native)
@@ -377,10 +379,10 @@ def _read_store(native, circuit, n: int, q: int, sums: bool = True) -> tuple:
     return None, None
 
 
-def _shot_constants(circuits: list, initial, q: int, relations: tuple) -> np.ndarray:
+def _shot_constants(circuits: list, initial, q: int, relations: tuple, count: int | None = None) -> np.ndarray:
     """The constants of the relations, from one shot on the tableau. The search in C++ gives them for a start in |0>."""
     ends, rows, coefs = relations
-    values, deterministic = _shot(circuits, initial)
+    values, deterministic = _shot(circuits, initial, count)
     fixed = np.zeros(len(values), dtype=bool)
     fixed[rows[ends[1:] - 1]] = True
     if not same_array(fixed, deterministic):
@@ -390,8 +392,11 @@ def _shot_constants(circuits: list, initial, q: int, relations: tuple) -> np.nda
     return np.add.reduceat(coefs * values[rows] % q, ends[:-1]) % q
 
 
-def _shot(circuits: list, initial) -> tuple:
-    """The outcomes of one shot without noise in the order of the circuits, and whether each was deterministic."""
+def _shot(circuits: list, initial, count: int | None = None) -> tuple:
+    """
+    The outcomes of one shot without noise in the order of the circuits, and whether each was deterministic. With `count`
+    those of the first records only, since a signal handler can add gates between the look at the gates and the shot.
+    """
     from .program import Program, SimulationOptions
     from .tableau._draws import with_private_draws
 
@@ -401,11 +406,11 @@ def _shot(circuits: list, initial) -> tuple:
     helper._tableau_noise_enabled = False
     records = with_private_draws(random.Random(0), lambda: helper._simulate_tableau(SimulationOptions(shots=1), records=True))
     if records is not None:
-        return records.values % helper._tableau_size()[1], records.deterministic
+        return records.values[:count] % helper._tableau_size()[1], records.deterministic[:count]
     rounds = [iter(own) for own in helper._measurement_results]
     n = len(rounds)
-    found = [next(rounds[op.qudit_index % n])[0] for circuit in circuits for op in circuit.operations
-             if op.gate_id in (14, 15, 16)]
+    order = (op.qudit_index % n for circuit in circuits for op in circuit.operations if op.gate_id in (14, 15, 16))
+    found = [next(rounds[qudit])[0] for qudit in itertools.islice(order, count)]
     return (np.array([one.measurement_value for one in found], dtype=np.int64),
             np.array([one.deterministic for one in found], dtype=bool))
 
@@ -651,14 +656,29 @@ def _gates_only(key: tuple) -> tuple:
     return *key[:3], *key[4:]
 
 
-def _refuse(program, circuits: list, n: int, q: int, stopped: bool, copy_of=None) -> None:
+def _start(circuits: list, n: int, q: int) -> tuple:
     """
-    Keeps that these circuits have no plan, with a copy of them if something in them can change in place. A search that has
-    stopped has only seen the gates.
+    What `_refuse` keeps of the circuits from before a search, (store, key, None) or (None, None, a copy). A signal handler can
+    change them during the search.
     """
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
-    if copy_of is None and type(store) is _OperationStore and not store.closed:
-        key = frame._store_key(store, n, q, None)[1:]
+    if type(store) is _OperationStore and not store.closed:
+        store._packed()
+        if not store.closed and not store.odd and dict not in map(type, store.params):
+            return store, frame._store_key(store, n, q, None)[1:], None
+    return None, None, frame._snapshot(circuits)
+
+
+def _refuse(program, circuits: list, n: int, q: int, stopped: bool, start: tuple) -> None:
+    """
+    Keeps that these circuits have no plan, with a copy of them if something in them can change in place. A search that has
+    stopped has only seen the gates. `start` is from `_start`. Nothing is kept for a store that has changed since.
+    """
+    store, key, copy_of = start
+    if copy_of is None:
+        now = operations_of(circuits[0]) if len(circuits) == 1 else None
+        if now is not store or store.closed or _gates_only(frame._store_key(store, n, q, None)[1:]) != _gates_only(key):
+            return
         if stopped:
             from ._form_shots import _scalar_can_change
 
@@ -685,15 +705,16 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         # The same choice as first_plan's, so that a copy of a program, which has its start as a tableau, gives its rows.
         if frame.is_long(circuits):
             return None
+        start = _start(circuits, n, q)
         if is_tangled(circuits, n, q):
-            _refuse(program, circuits, n, q, True)
+            _refuse(program, circuits, n, q, True, start)
             return None
         plan = plan_of(circuits, n, q, initial, reset_columns=reset_columns, tell=True)
         stopped = plan is STOPPED
         if stopped or plan is None:
             plan = form_plan(circuits, n, q, initial=initial, reset_columns=reset_columns)
         if plan is None:
-            _refuse(program, circuits, n, q, stopped)
+            _refuse(program, circuits, n, q, stopped, start)
         return plan
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
@@ -711,9 +732,10 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         if frame.is_long(circuits):
             return None
         if not store.odd and dict not in map(type, store.params):
+            start = store, key[1:], None
             plan = _first_plan(circuits, n, q, reset_columns)
             if plan is None or plan is STOPPED:
-                _refuse(program, circuits, n, q, plan is STOPPED)
+                _refuse(program, circuits, n, q, plan is STOPPED, start)
                 return None
             if plan.tables is not None and not store.closed:
                 program.__dict__["_record_plan"] = key, plan
@@ -726,7 +748,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     plan = _first_plan(circuits, n, q, reset_columns)
     if plan is None or plan is STOPPED:
         program.__dict__["_record_plan"] = None
-        _refuse(program, circuits, n, q, plan is STOPPED, copy_of)
+        _refuse(program, circuits, n, q, plan is STOPPED, (None, None, copy_of))
         return None
     program.__dict__["_record_plan"] = ("copy", n, q), plan, copy_of
     return plan

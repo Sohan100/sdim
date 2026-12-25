@@ -4552,8 +4552,14 @@ def _same_tableau(a: tuple, b: tuple) -> bool:
 
 
 def _checked_by_reading(circuits) -> bool:
-    """Whether this is one circuit whose text was read as an object, which has only Clifford gates and sums of records that are there."""
-    return type(circuits) is list and len(circuits) == 1 and (store := _open_store(circuits[0])) is not None and store.unread is not None
+    """Whether this is one circuit whose text was read as an object, with only Clifford gates. Its sums are of records that are there."""
+    return type(circuits) is list and len(circuits) == 1 and (store := _open_store(circuits[0])) is not None and _read_as_clifford(store)
+
+
+def _read_as_clifford(store) -> bool:
+    """Whether the store is that of a text that was read as an object, with only gates that a Program runs."""
+    unread = store.unread       # which another thread may take away
+    return unread is not None and not unread[1][0].has_gate(_NON_CLIFFORD_BYTES)
 
 
 def _store_blocks(store) -> int:
@@ -4565,6 +4571,11 @@ def _operation_count(circuit) -> int:
     """len(circuit.operations), with the loops of a store left as they are."""
     store = _open_store(circuit)
     return len(store if store is not None and store.folded else _backend.compile_operations(circuit))
+
+
+def _sizes(circuits) -> list:
+    """What tells whether a circuit held as a store has changed: (circuit, store, qudits, dimension, gate data, operations) of each."""
+    return [(c, _open_store(c), c.num_qudits, c.dimension, c.gate_data, _operation_count(c)) for c in circuits]
 
 
 # The last _FrameCache made for a program of one circuit held as a store (see _FrameCache): one
@@ -4871,6 +4882,42 @@ class _FrameCache:
         else:
             copies = [p.copy() if _plain_params(p) else copy.deepcopy(p) for p in params]
         return entries, fields, params, copies, plain, (store_params if any(store_params) else ())
+
+    @staticmethod
+    def snapshot_before(circuits, listed: bool = False) -> tuple | None:
+        """
+        What snapshot_after needs from before a cache is built, or None for params that cannot be copied.
+
+        A signal handler can change the circuits while the cache is built. The cache must not match them then, so that the
+        next call builds it again. The store and its size tell whether a circuit has changed, since a store only grows. In one
+        whose instructions have been made any field can change, so its snapshot is taken here.
+        """
+        try:
+            stores = all(_open_store(circuit) is not None for circuit in circuits)
+            return _sizes(circuits), None if stores else _FrameCache.snapshot_and_kind(circuits, listed)
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
+            return None
+
+    @staticmethod
+    def snapshot_after(before, circuits, listed: bool = False) -> tuple | None:
+        """
+        The snapshot_and_kind for a cache that has been built since `before`, or None for params that cannot be copied and
+        for stores that have changed since. That of a list differs from the circuits if they have.
+        """
+        if before is None or before[1] is not None:
+            return before and before[1]
+        try:
+            snapshot = _FrameCache.snapshot_and_kind(circuits, listed)
+            now = _sizes(circuits)
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
+            return None
+        same = len(now) == len(before[0]) and all(a is b or type(a) is int and a == b
+                                                  for old, new in zip(before[0], now) for a, b in zip(old, new))
+        return snapshot if same else None
 
     def draws_hold(self) -> bool:
         """
@@ -5550,7 +5597,7 @@ class Program:
         # The native scan of an open store runs no Python code, so it needs no lock.
         native = _backend._native()
         store = None if native is None else _open_store(circuit)
-        if store is None or store.unread is None and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
+        if store is None or not _read_as_clifford(store) and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
             with _circuit_lock(circuit):
                 _refuse_unknown_gates([circuit])
         if tableau is None and type(self) is Program:
@@ -5685,9 +5732,10 @@ class Program:
     @property
     def _stabilizer_tableau(self):
         state = self.__dict__
-        if "_lazy_tableau" in state:
-            state["_stabilizer_tableau"] = state["_lazy_tableau"].materialize()
-            del state["_lazy_tableau"]
+        while (lazy := state.get("_lazy_tableau")) is not None:
+            made = lazy.materialize()
+            # A signal handler may have read the tableau or run another shot meanwhile. This line calls nothing.
+            if "_lazy_tableau" in state and state["_lazy_tableau"] is lazy: state["_stabilizer_tableau"] = made; del state["_lazy_tableau"]      # noqa: E701, E702
         try:
             tableau = state["_stabilizer_tableau"]
         except KeyError:
@@ -5879,7 +5927,8 @@ class Program:
         rng = random.Random(0 if point_shot is not None or fixed else None)
         if point_shot is None and not fixed:
             rng.setstate(pending.state)
-        with _circuit_locks(self.circuits):
+        # The list may hold something else by now, and frozen_circuits below looks at that.
+        with _circuit_locks([circuit for circuit in self.circuits if circuit is not None]):
             helper.circuits = self.circuits if cache.same_circuits(self.circuits) else cache.frozen_circuits()
             with_private_draws(rng, helper._run_fixed_reference if fixed else lambda: helper._simulate_tableau(SimulationOptions(shots=1)))
         if point_shot is not None:
@@ -6842,7 +6891,12 @@ class Program:
         from .dem import _CHAIN_STREAM, DetectorErrorModel, _has_mixed_table, _held_mechanisms
         num_qudits, dimension = size
         circuits = self.circuits
-        if len(circuits) == 1 and (circuits[0].num_qudits, circuits[0].dimension) == (num_qudits, dimension):
+        single = len(circuits) == 1 and (circuits[0].num_qudits, circuits[0].dimension) == (num_qudits, dimension)
+        if not single:
+            for circuit in circuits:
+                circuit.operations      # made here, since a store that becomes a list later counts as changed
+        snapshot = _FrameCache.snapshot_before(circuits)
+        if single:
             circuit = circuits[0]
         else:
             # The circuits in order on the program's qudits, which negative indices count back from.
@@ -6865,13 +6919,9 @@ class Program:
         except (ValueError, IndexError) as error:
             kind = IndexError if isinstance(error, IndexError) else ValueError
             raise kind(f'method="dem" cannot sample this program: {error}') from error
-        try:
-            snapshot = _FrameCache.snapshot(circuits)
-        except Exception as caught:
-            if raised_by_signal_handler(caught):
-                raise
-            snapshot = None                 # params that cannot be copied: nothing is kept
-        cache = _DemCache(snapshot or ([], [], [], []), size, arrays, dem.num_detectors, dem.num_observables,
+        # Without a snapshot nothing is kept.
+        snapshot = _FrameCache.snapshot_after(snapshot, circuits)
+        cache = _DemCache(snapshot[:4] if snapshot else ([], [], [], []), size, arrays, dem.num_detectors, dem.num_observables,
                           chain, (_CHAIN_STREAM, _streams.EVENTS))
         if snapshot is not None:
             self._dem_cache = cache
@@ -7073,6 +7123,7 @@ class Program:
             except ValueError:
                 return None     # the other sampler refuses them with its own message
             _check_record_references(self.circuits)
+            before = self._sums_key()       # a signal handler can change the circuit from here on
             # This compiles the detectors, so a bad one fails before a draw.
             ir_array, _, detector_info, _ = self._build_ir(self.circuits, shots, sample_noise=False, num_qudits=n)
         made = self._event_records(shots)
@@ -7084,7 +7135,7 @@ class Program:
             rounds = max(map(len, self.measurement_results), default=0)
             plan = _prepare_frame(ir_array, rounds, n, q, shots)
             program = _DetectorProgram(detector_info, plan.measurement_rows, q)
-            self._keep_sums(program)
+            self._keep_sums(before, program)
         # A piece has some MiB of records, in whole tiles.
         most = max(1, (1 << 18) // max(1, num_records) // source.alignment) * source.alignment
 
@@ -7109,8 +7160,8 @@ class Program:
             return None
         return store, len(store.rows), len(store.pending), checked[0], self._tableau_size()
 
-    def _keep_sums(self, program: _DetectorProgram) -> None:
-        key = self._sums_key()
+    def _keep_sums(self, key, program: _DetectorProgram) -> None:
+        """Keeps what was made since `key`, which no longer fits if the circuit has changed meanwhile."""
         self.__dict__["_event_sums"] = None if key is None or _backend._native() is None else (key, program)
 
     def _kept_sums(self) -> _DetectorProgram | None:
@@ -7317,11 +7368,12 @@ class Program:
         # only where this call may keep one, since random.getstate() copies 625 ints (about 10 us,
         # a share of a small call's cost).  A first call keeps one only where its plan takes at
         # least _FIRST_CALL_CACHE_MIN_PLAN_BYTES, which _frame_plan_bound bounds from above.
-        keep_states = (signature == self._frame_signature
-                       or store_circuit and _seen_last(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
-                       or _FIRST_CALL_CACHE_BYTES > 0
+        seen = (signature == self._frame_signature
+                or store_circuit and _seen_last(_LAST_FRAME_STORE, self.circuits[0], signature[1][0]))
+        keep_states = (seen or _FIRST_CALL_CACHE_BYTES > 0
                        and _frame_plan_bound(signature[1], size[0]) >= _FIRST_CALL_CACHE_MIN_PLAN_BYTES)
         state_before = random.getstate() if keep_states else None
+        before = self._cache_start(seen) if keep_states else None
         fused = self._fused_reference(shots)
         if fused is not None:
             records, ir_array, detector_info, noise_model, plan, noise, reference = fused
@@ -7368,7 +7420,7 @@ class Program:
             share = _seen_again(_LAST_FRAME_STORE, self.circuits[0], signature[1][0])
         again = signature == self._frame_signature or share
         if keep_states and (again or _FIRST_CALL_CACHE_BYTES > 0):
-            cache = self._new_frame_cache(size, state_before, state_after, ir_array, detector_info,
+            cache = self._new_frame_cache(size, before, state_before, state_after, ir_array, detector_info,
                                           noise_model, plan, reference,
                                           limit=None if again else _FIRST_CALL_CACHE_BYTES)
             if cache is not None:
@@ -7400,10 +7452,14 @@ class Program:
             initial = self.initial_tableau
         records = None
         _check_simulation(self.circuits)
-        # The default tableau, whose generators are the Z of each qudit.
-        if len(self.circuits) == 1 and (pending or (initial.num_qudits, initial.dimension) == size
-                and not initial.x_block.any() and not initial.phase_vector.any()
-                and same_array(initial.z_block, np.eye(size[0], dtype=initial.z_block.dtype))):
+        snapshot, first, kept = self._cache_start(True)
+
+        def default(tableau) -> bool:
+            # Its generators are the Z of each qudit.
+            return ((tableau.num_qudits, tableau.dimension) == size and not tableau.x_block.any() and not tableau.phase_vector.any()
+                    and same_array(tableau.z_block, np.eye(size[0], dtype=tableau.z_block.dtype)))
+
+        if len(self.circuits) == 1 and (pending or default(initial)):
             records = _sdim_module("_circuit_core").composite_reference(self.circuits[0])
         if records is None:
             self._run_fixed_reference()
@@ -7421,16 +7477,15 @@ class Program:
                                for q, m in zip(plan.record_qudit.tolist(), plan.record_round.tolist())], dtype=np.int64)
         elif not same_array(qudits, plan.record_qudit):
             raise RuntimeError("the reference shot has other records than the frame plan")
-        try:
-            entries, fields, params, copies, plain, store_params = _FrameCache.snapshot_and_kind(self.circuits, True)
-            kept = None if pending else copy.deepcopy(initial)
-        except Exception as caught:
-            if raised_by_signal_handler(caught):
-                raise
-            cache = None                # params that cannot be copied
+        snapshot = _FrameCache.snapshot_after(snapshot, self.circuits, True)
+        now = self.__dict__.get("initial_tableau")
+        # The shot above makes a pending default tableau.
+        if snapshot is None or now is not first and not (pending and default(now)):
+            cache = None                # params that cannot be copied, or a tableau that a signal handler has set
             if records is not None:
                 self._run_fixed_reference()
         else:
+            entries, fields, params, copies, plain, store_params = snapshot
             cache = _FrameCache(entries, fields, params, copies, None if pending else (kept, _compact_tableau(_tableau_arrays(kept))),
                                 size, ir_array, detector_info, noise_model, plan, 0, None, values, plain)
             cache.pending_size = size if pending else None
@@ -7667,7 +7722,25 @@ class Program:
                  noise_model.table_cdf, noise_model.table_exponents, memo)
         return ir_array, detector_info, noise_model, plan, noise
 
-    def _new_frame_cache(self, size, state_before, state_after, ir_array, detector_info, noise_model, plan,
+    def _cache_start(self, seen: bool) -> tuple:
+        """
+        What a cache of the program holds of its circuits and its initial tableau, (_FrameCache.snapshot_before, the initial
+        tableau, a copy of it), for the start of a call.  The copy is None for a pending default tableau.  Without `seen` the
+        call is a first one, which keeps nothing for another tableau, and then nothing is copied.
+        """
+        initial = self.__dict__.get("initial_tableau")
+        pending = type(initial) in _PENDING_TABLEAUS
+        snapshot = _FrameCache.snapshot_before(self.circuits, True) if seen or pending else None
+        if snapshot is None or pending:
+            return snapshot, initial, None
+        try:
+            return snapshot, initial, copy.deepcopy(initial)
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
+            return None, initial, None
+
+    def _new_frame_cache(self, size, before, state_before, state_after, ir_array, detector_info, noise_model, plan,
                          reference, limit=None):
         """
         A _FrameCache of what _frame_shots built, or None where its model of the reference shot's
@@ -7700,15 +7773,24 @@ class Program:
         else:
             draws = sum(1 for rounds in self._measurement_results for shots in rounds for result in shots
                         if not result.deterministic)
-        try:
-            entries, fields, params, copies, plain, store_params = _FrameCache.snapshot_and_kind(self.circuits, True)
-            # A deep copy of the initial tableau; the tableau a PendingIdentity stands for is made
-            # when first asked (see _FrameCache.initial).
-            initial_copy = None if pending else copy.deepcopy(initial)
-        except Exception as caught:
-            if raised_by_signal_handler(caught):
-                raise
+        snapshot, first, initial_copy = before
+        snapshot = _FrameCache.snapshot_after(snapshot, self.circuits, True)
+        if snapshot is None:
             return None                 # params that cannot be copied
+        entries, fields, params, copies, plain, store_params = snapshot
+        if pending or initial_copy is not None:
+            if self.__dict__.get("initial_tableau") is not first:
+                return None             # a signal handler has set another one
+        elif _tableau_prime.plain_copies():
+            return None
+        else:
+            # The default tableau, which a copy hook keeps from staying pending.
+            try:
+                initial_copy = copy.deepcopy(initial)
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
+                return None
         cache = _FrameCache(entries, fields, params, copies,
                             None if pending else (initial_copy, _compact_tableau(_tableau_arrays(initial_copy))),
                             size, ir_array, detector_info, noise_model, plan, draws, state_before, reference, plain)

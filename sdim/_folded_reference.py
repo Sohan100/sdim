@@ -125,7 +125,7 @@ def _echelon(x, z, ph, dx, dz, d, order, po):
 
 
 class _Zero:
-    """What sdim.tableau._draws.private_draws takes for a generator, with 0 for each outcome."""
+    """What sdim.tableau._draws.with_private_draws takes for a generator, with 0 for each outcome."""
 
     @staticmethod
     def choice(outcomes):

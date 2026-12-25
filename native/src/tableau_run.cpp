@@ -19,6 +19,7 @@
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 #include "scratch_lease.hpp"
+#include "signal_watch.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/pair.h>
@@ -887,9 +888,15 @@ void measure_bits(Bits& t, I64 q, Op kind, const Drawn& draw, Record record) {
     if (!t.known_z.empty()) t.known_z[q] = static_cast<int8_t>(outcome & 1);
 }
 
+// Guesses in ns, for a SignalWatch.
+I64 gate_time(I64 n) { return 20 + n; }
+I64 measurement_time(I64 n) { return 20 + n * n / 8; }
+
 template <typename Record>
 I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw, Record record) {
+    SignalWatch watch;
     for (I64 i = 0; i < g; ++i) {
+        watch.look(gate_time(t.n));
         const I64* op = prog + 5 * i;
         const I64 code = op[0], q = op[1], tq = op[2];
         // The caller checked every row, but draw(d) runs Python code that can change the program,
@@ -902,6 +909,7 @@ I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw
         } else if (code == k.cnot || code == k.cnot_inv) {
             t.cnot(q, tq, code == k.cnot_inv);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
+            watch.look(measurement_time(t.n));
             measure_dense(t, q, code == k.measure ? Op::measure : code == k.reset ? Op::reset : Op::measure_x, draw,
                           [&](I64 value, bool deterministic) { record(i, value, deterministic); });
         } else if (code == k.pauli) {
@@ -933,7 +941,9 @@ I64 run_dense(Dense& t, const I64* prog, I64 g, const Codes& k, const Draw& draw
 
 template <typename Record>
 void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw, Record record) {
+    SignalWatch watch;
     for (I64 i = 0; i < g; ++i) {
+        watch.look(gate_time(t.n));
         const I64* op = prog + 5 * i;
         const I64 code = op[0], q = op[1], tq = op[2];
         // As in run_dense: draw(d) can change the program after the caller checked it.
@@ -944,6 +954,7 @@ void run_bits(Bits& t, const I64* prog, I64 g, const Codes& k, const Draw& draw,
         } else if (code == k.cnot || code == k.cnot_inv) {
             t.cnot(q, tq);
         } else if (code == k.measure || code == k.reset || code == k.measure_x) {
+            watch.look(measurement_time(t.n));
             measure_bits(t, q, code == k.measure ? Op::measure : code == k.reset ? Op::reset : Op::measure_x, draw,
                          [&](I64 value, bool deterministic) { record(i, value, deterministic); });
         } else if (code == k.pauli) {
@@ -1013,12 +1024,18 @@ void flat_measure(Dense& t, I64 q, Op kind, const Drawn& draw, Record record) { 
 
 template <class State, class Drawn, class Record>
 void run_flat(State& t, const FlatOps& ops, const Drawn& draw, Record record) {
+    SignalWatch watch;
     for (const OpBlock& block : ops.blocks) {
         if (block.op == Op::measure || block.op == Op::measure_x || block.op == Op::reset) {
-            for (I64 i = block.start; i < block.end; ++i) flat_measure(t, ops.qudits[i], block.op, draw, record);
+            for (I64 i = block.start; i < block.end; ++i) {
+                watch.look(measurement_time(t.n));
+                flat_measure(t, ops.qudits[i], block.op, draw, record);
+            }
         } else {
-            for (I64 i = block.start; i < block.end; ++i)
+            for (I64 i = block.start; i < block.end; ++i) {
+                watch.look(gate_time(t.n));
                 flat_gate(t, block.op, ops.qudits[i], ops.targets[i], block.a, block.b);
+            }
         }
     }
 }
@@ -1286,7 +1303,9 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
     }
     PyObject* tab = table.is_valid() && PyList_CheckExact(table.ptr()) ? table.ptr() : nullptr;
     PyObject* res = results.ptr();
+    SignalWatch watch;
     for (I64 k = 0; k < count; ++k) {
+        watch.look(200);
         nb::object qudit;
         if (tab && op[k] >= 0 && op[k] < static_cast<I64>(PyList_GET_SIZE(tab))) {
             PyObject* q = PyList_GET_ITEM(tab, static_cast<Py_ssize_t>(op[k]));
@@ -1326,6 +1345,7 @@ nb::list fill_impl(nb::handle cls, bool fast, nb::handle measured, nb::handle ta
             if (k == 0 && count > 1 && !defer_rounds) {
                 made.resize(static_cast<size_t>(count));
                 for (I64 j = 1; j < count; ++j) {
+                    watch.look(100);
                     made[static_cast<size_t>(j)] = nb::steal(PyBaseObject_Type.tp_new(type, empty.ptr(), nullptr));
                     if (!made[static_cast<size_t>(j)].is_valid()) throw nb::python_error();
                 }
@@ -1690,6 +1710,8 @@ void core_replay(const CoreRecords& records, Shot& shot) {
             throw std::runtime_error("the replay of a shot has other outcomes");
         count.advance();
     };
+    SignalWatch watch;
+    const I64 gate = gate_time(shot.t.n), measurement = measurement_time(shot.t.n);
     I64 gates = 0;              // noise gates before the run
     auto error = records.errors.begin();
     for (const CoreRun& run : listed.runs) {
@@ -1705,20 +1727,21 @@ void core_replay(const CoreRecords& records, Shot& shot) {
             gates += run.count;
         } else if (run.gate == kCoreMul) {
             const CoreKind& kind = core.kinds()[static_cast<size_t>(run.kind)];
-            for (I64 k = 0; k < run.count; ++k) core_multiply(shot.t, w[k], kind.factor, kind.inverse);
+            for (I64 k = 0; k < run.count; ++k) watch.look(gate), core_multiply(shot.t, w[k], kind.factor, kind.inverse);
         } else if (run.gate == kMeasureReset) {
             for (I64 k = 0; k < run.count; ++k) {
+                watch.look(measurement);
                 flat_measure(shot.t, w[k], Op::measure, outcome, check);
                 flat_measure(shot.t, w[k], Op::reset, outcome, check);
             }
         } else if (run.gate >= kCoreM) {
-            for (I64 k = 0; k < run.count; ++k) flat_measure(shot.t, w[k], kOps[run.gate], outcome, check);
+            for (I64 k = 0; k < run.count; ++k) watch.look(measurement), flat_measure(shot.t, w[k], kOps[run.gate], outcome, check);
         } else if (run.gate >= kCoreCnot) {
-            for (I64 k = 0; k < run.count; ++k) flat_gate(shot.t, kOps[run.gate], w[2 * k], w[2 * k + 1], 0, 0);
+            for (I64 k = 0; k < run.count; ++k) watch.look(gate), flat_gate(shot.t, kOps[run.gate], w[2 * k], w[2 * k + 1], 0, 0);
         } else {
             const I64 power = run.gate & 1 ? 1 : q - 1;
             const bool x = run.gate <= 2;
-            for (I64 k = 0; k < run.count; ++k) flat_gate(shot.t, kOps[run.gate], w[k], w[k], x ? power : 0, x ? 0 : power);
+            for (I64 k = 0; k < run.count; ++k) watch.look(gate), flat_gate(shot.t, kOps[run.gate], w[k], w[k], x ? power : 0, x ? 0 : power);
         }
     }
     if (count.written != static_cast<I64>(records.values.size())) throw std::runtime_error("the replay of a shot has fewer outcomes");

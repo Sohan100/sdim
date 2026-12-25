@@ -150,7 +150,12 @@ class SymbolTableau:
         arrays = circuit_arrays(circuit)
         # The labels do not depend on the outcomes, and the generators of the caller stay as they are.
         program = Program(_without_feedback(circuit) if (arrays[1] == _FEEDBACK).any() else circuit)
-        state = with_private_draws(random.Random(0), lambda: (program.simulate(), program.stabilizer_tableau))[1]
+
+        def shot():
+            program.simulate()
+            return program.stabilizer_tableau
+
+        state = with_private_draws(random.Random(0), shot)
         made = CliffordTableau.from_state(state)
         zs = made.zs
         whole = SymbolRun._of_arrays(n + 1, q, _with_measurements(arrays, zs), circuit.gate_data,

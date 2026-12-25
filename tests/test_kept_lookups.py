@@ -52,3 +52,24 @@ for gate, qudits, circuits in ("CX", (0, 1), 1), ("RESET", (0,), 300), ("H_INV",
 def test_the_next_calls_use_the_lookups_of_the_first():
     result = subprocess.run([sys.executable, "-c", _NAMES], capture_output=True, text=True, check=True)
     assert result.stdout.splitlines() == ["CX 1 True", "RESET 1 True", "H_INV 1 True", "M_X 1 True"]
+
+
+# The same for a circuit whose gate table has a gate of its own. The extension keeps its lookups with that table.
+_OWN = """
+import sys
+from sdim import Circuit
+circuit = Circuit(2, 3)
+circuit.gate_data.add_gate("OWN", 1)
+names = ["".join(list("CX")) for _ in range(300)]
+before = [sys.getrefcount(names[k]) for k in range(300)]
+for name in names:
+    circuit.add_gate(name, 0, 1)
+del name
+print(sum(sys.getrefcount(names[k]) - before[k] for k in range(300)) < 10)
+"""
+
+
+@pytest.mark.skipif(not _backend.native_available() or sys.version_info < (3, 12), reason="Python 3.12 brought the watchers of dicts")
+def test_a_gate_table_with_a_gate_of_its_own_keeps_its_lookups():
+    result = subprocess.run([sys.executable, "-c", _OWN], capture_output=True, text=True, check=True)
+    assert result.stdout.split() == ["True"]

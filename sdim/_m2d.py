@@ -532,7 +532,7 @@ def _run_compiled(program, tableau, circuits, sample, reduced) -> bool:
         return False
     native = _backend._native()
     if native is None or not runners._NATIVE_RUN:
-        values = with_private_draws(_Zero(), lambda: runner.run_records(tableau, program._shot_gate(), False))[1]
+        values = with_private_draws(_Zero(), lambda: runner.run_records(tableau, program._shot_gate(), False)[1])
     else:
         if not reduced:                # a given initial tableau may hold entries of any size
             tableau.modulo()
@@ -548,36 +548,36 @@ def _run_compiled(program, tableau, circuits, sample, reduced) -> bool:
     return True
 
 
-def _run_gates(program, tableau, operations, num_qudits, q, sample) -> np.ndarray:
+def _run_gates(*args) -> np.ndarray:
+    """_run_gates_here with 0 for each random outcome."""
+    return with_private_draws(_Zero(), lambda: _run_gates_here(*args))
+
+
+def _run_gates_here(program, tableau, operations, num_qudits, q, sample) -> np.ndarray:
     """_reference_sample gate by gate, with the Paulis that records control."""
     records = []             # the M and M_X values so far
     column = 0
     program._tableau_noise_enabled = False
-
-    def run():
-        nonlocal column
-        for time, instruction in enumerate(operations):
-            gate = instruction.gate_id
-            if time % 32 == 0:
-                tableau.modulo()
-            if gate in _NO_EFFECT:
-                continue
-            if gate == _FEEDBACK:
-                from ._magic_feedback import read, _FEEDBACK_X_OP
-                for code, record, qudit, power in read(instruction, len(records), num_qudits, q):
-                    step = power * records[record] % q
-                    if step:
-                        _apply_pauli_powers(tableau, qudit, step if code == _FEEDBACK_X_OP else 0,
-                                            0 if code == _FEEDBACK_X_OP else step)
-                continue
-            result = program.apply_gate(instruction)
-            if result is None:
-                continue
-            value = int(result.measurement_value) % q
-            sample[column] = value
-            column += 1
-            if gate != _RESET:
-                records.append(value)
-
-    with_private_draws(_Zero(), run)
+    for time, instruction in enumerate(operations):
+        gate = instruction.gate_id
+        if time % 32 == 0:
+            tableau.modulo()
+        if gate in _NO_EFFECT:
+            continue
+        if gate == _FEEDBACK:
+            from ._magic_feedback import read, _FEEDBACK_X_OP
+            for code, record, qudit, power in read(instruction, len(records), num_qudits, q):
+                step = power * records[record] % q
+                if step:
+                    _apply_pauli_powers(tableau, qudit, step if code == _FEEDBACK_X_OP else 0,
+                                        0 if code == _FEEDBACK_X_OP else step)
+            continue
+        result = program.apply_gate(instruction)
+        if result is None:
+            continue
+        value = int(result.measurement_value) % q
+        sample[column] = value
+        column += 1
+        if gate != _RESET:
+            records.append(value)
     return sample

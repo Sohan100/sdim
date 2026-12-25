@@ -225,7 +225,7 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False, initial=None,
         _check_simulation(circuits)
     # The owner of an array with one number could change the scalar of a MUL in place.
     tables = None if (gates == _MUL).any() and any(map(_scalar_can_change, circuits)) else []
-    constants = None if initial is None else lambda relations: records._shot_constants(circuits, initial, q, relations)
+    constants = None if initial is None else lambda relations: records._shot_constants(circuits, initial, q, relations, count)
     return FormPlan(n, q, tuple(part.copy() for part in arrays[:5]), run, tables, constants, reset_columns)
 
 

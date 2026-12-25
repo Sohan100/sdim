@@ -27,6 +27,8 @@ std::shared_ptr<CircuitCore> core_of_store(nanobind::handle store, std::int64_t 
 nanobind::object core_of_chp(nanobind::str text, std::int64_t skip, std::int64_t declared, std::int64_t q, nanobind::handle kind_of);
 // circuit_core_calls.cpp: the object of Python for a circuit, None for null.
 nanobind::object core_object(std::shared_ptr<CircuitCore> core);
+// The circuit of a _CircuitCore.
+std::shared_ptr<const CircuitCore> core_of(nanobind::handle object);
 // circuit_core_calls.cpp: the object that a Circuit (sdim.circuit.Circuit) keeps, made at the first call, with no array of its
 // operations between. The one of sdim._circuit_core.held_core. A null `core` for a circuit that no object can hold. It can
 // have gates that an engine refuses, such as T. Params that the fields of a kind don't say are in the list `objects`, at the slot of the

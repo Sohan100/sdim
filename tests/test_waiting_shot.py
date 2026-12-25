@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 import sdim
-from sdim import Circuit, Program, _backend, _streams, circuit as circuit_module, program as program_module
+from sdim import Circuit, Program, _backend, _frame_forward, _streams, circuit as circuit_module, program as program_module
 from sdim.tableau import _draws
 
 SDIM = str(pathlib.Path(sdim.__file__).parent) + os.sep
@@ -259,3 +259,88 @@ def test_a_signal_at_any_moment_leaves_no_shared_fields():
         signal.signal(signal.SIGALRM, before)
         _backend._FIELDS.memo = None
     assert left == 0 and len(kept) == 3000
+
+
+class NoCopy(float):
+    """A probability that can't be copied."""
+
+    def __deepcopy__(self, memo):
+        raise TypeError("no copies")
+
+
+CHANGES = {
+    "a gate more": lambda p: p.circuits[0].add_gate("X", 0),
+    "another circuit": lambda p: p.circuits.__setitem__(0, _circuit(3, True)),
+    "a gate that no shot takes": lambda p: p.circuits[0].add_gate("T", 0),
+    "no circuit": lambda p: p.circuits.clear(),
+    "None for a circuit": lambda p: p.circuits.__setitem__(0, None),
+    "the tableau": lambda p: p.initial_tableau.phase_vector.__setitem__(0, 1),
+}
+
+
+@pytest.mark.parametrize("start", ["zero", "tableau"])
+@pytest.mark.parametrize("change", [None, *CHANGES])
+def test_what_cannot_be_copied_and_changes_after_an_exception(change, start, monkeypatch):
+    def call(program):
+        random.seed(3)
+        np.random.seed(3)
+        return program.sample_measurements(3, method="phase_space")
+
+    def made():
+        circuit = _circuit(3, False)
+        circuit.add_gate("N1", 0, prob=NoCopy(0.25), noise_channel="f")
+        circuit.add_gate("M", 0)
+        tableau = None
+        if start == "tableau":
+            first = Circuit(3, 3)
+            first.add_gate("H", 1)
+            first.add_gate("X", 0)
+            tableau = Program(first)
+            tableau.simulate(1)
+            tableau = tableau.stabilizer_tableau
+        return Program(circuit, tableau)
+
+    if change == "the tableau" and start == "zero":
+        pytest.skip("the call makes this one itself")
+    program = made()
+    call(program)
+    assert program.__dict__["_pending_reference"] is None
+    want = _both(program)
+    program = made()
+    with monkeypatch.context() as patch:
+        def stop(*args, **kwargs):
+            raise KeyboardInterrupt
+        patch.setattr(Program, "_simulate_tableau", stop)
+        with pytest.raises(KeyboardInterrupt):
+            call(program)
+    assert program.__dict__["_pending_reference"] is not None
+    if change is None:
+        assert _both(program) == want
+        return
+    CHANGES[change](program)
+    for read in READS.values():
+        with pytest.raises(RuntimeError, match="have changed since"):
+            read(program)
+    if change not in ("a gate that no shot takes", "no circuit", "None for a circuit"):
+        call(program)
+        assert len(program.measurement_results) == 3
+
+
+def test_sdim_sets_the_private_generator_with_the_function():
+    # `with private_draws(...)` can leave it set after a Ctrl+C, see with_private_draws.
+    for path in pathlib.Path(SDIM).rglob("*.py"):
+        assert "with private_draws(" not in path.read_text(encoding="utf-8"), path
+
+
+def test_a_handler_that_adds_a_detector_while_the_plan_is_made(monkeypatch):
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    made, program = _frame_forward.plan_of, Program(_circuit(2, False))
+
+    def interrupted(circuits, *args, **kwargs):
+        plan = made(circuits, *args, **kwargs)
+        monkeypatch.setattr(_frame_forward, "plan_of", made)
+        circuits[0].add_gate("DETECTOR", expr="rec[-2]")
+        return plan
+    monkeypatch.setattr(_frame_forward, "plan_of", interrupted)
+    program.sample_detectors(300)
+    assert _frame_forward.plan_of is made and program.sample_detectors(300)[0].shape == (300, 2)

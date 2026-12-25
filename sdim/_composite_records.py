@@ -73,8 +73,11 @@ def relations_of(q: int, gates, factors, most: int, search) -> tuple | None:
     return made if len(made[1]) <= most else None
 
 
-def constants_of(circuits: list, initial, q: int, relations: tuple) -> np.ndarray:
-    """The constants of the relations, from one shot without noise."""
+def constants_of(circuits: list, initial, q: int, relations: tuple, records: int) -> np.ndarray:
+    """
+    The constants of the relations, from one shot without noise. `records` is the number of records that the relations were
+    made for. A signal handler can add gates before the shot. The records before them are the same, since the shot draws nothing.
+    """
     from ._measurement_records import _shot
 
     found = None
@@ -86,9 +89,9 @@ def constants_of(circuits: list, initial, q: int, relations: tuple) -> np.ndarra
             circuit = circuit + more
         found = composite_reference(circuit)
     if found is None:
-        values, fixed = _shot(circuits, initial)
+        values, fixed = _shot(circuits, initial, records)
     else:
-        _, values, fixed = found.arrays()
+        values, fixed = (part[:records] for part in found.arrays()[1:])
     ends, rows, coefs = relations
     lead = np.full(len(values), q, dtype=np.int64)
     lead[rows[ends[1:] - 1]] = coefs[ends[1:] - 1]

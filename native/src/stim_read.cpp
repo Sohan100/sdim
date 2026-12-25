@@ -6,6 +6,7 @@
 // text that Python reads without an error: for anything else, and for forms it does not know, it gives
 // None and the Python reader starts again, so the errors and their line numbers are that reader's.
 #include "circuit_store.hpp"
+#include "core_engines.hpp"
 #include "stim_read.hpp"
 
 #include <nanobind/nanobind.h>
@@ -82,6 +83,7 @@ struct Tables {
     std::unordered_map<std::string, std::vector<WordStep>> one, two;
     std::unordered_map<std::string, std::string> aliases;
     std::unordered_map<std::string, int> qudit_ok, no_arguments, refused;
+    std::vector<std::int32_t> by_id;                      // the index of a gate by its id in sdim, or -1
 
     std::uint16_t gate(const std::string& name) {
         auto found = gate_index.find(name);
@@ -128,7 +130,12 @@ void read_tables(nb::handle given, nb::handle ids, Tables& tables) {
     read_set(given[3], tables.qudit_ok);
     read_set(given[4], tables.no_arguments);
     read_set(given[5], tables.refused);
-    for (auto item : nb::borrow<nb::dict>(ids)) tables.gate(utf8(item.first));
+    for (auto item : nb::borrow<nb::dict>(ids)) {
+        const std::uint16_t at = tables.gate(utf8(item.first));
+        const auto id = nb::cast<std::size_t>(item.second[0]);
+        if (id >= tables.by_id.size()) tables.by_id.resize(id + 1, -1);
+        tables.by_id[id] = at;
+    }
 }
 
 // The tables of sdim.stim_io, converted once. They hold every gate name, so a read does not change them.
@@ -963,6 +970,137 @@ private:
     std::vector<std::pair<int, double>> table_;
 };
 
+// ---------------------------------------------------------------------------- a circuit object to steps
+
+// The steps that Parser makes of the text of an object from read_core, without Coords and Shift. The sums of the observables, which
+// the object has at its end, go to `observables` as pairs (first, end) of the ints. Bails for rows of the rarer kinds.
+class CoreSteps {
+public:
+    CoreSteps(const Tables& tables, const CircuitCore& core, Program& out, std::vector<std::pair<std::size_t, std::size_t>>& observables)
+        : t_(tables), c_(core), out_(out), observables_(observables) {
+        out_.steps.reserve(static_cast<std::size_t>(core.rows()) + 16);
+        rows(0, core.rows(), 0);
+    }
+
+private:
+    std::uint16_t gate(std::int32_t id) const {
+        if (id < 0 || static_cast<std::size_t>(id) >= t_.by_id.size() || t_.by_id[static_cast<std::size_t>(id)] < 0) throw Bail{};
+        return static_cast<std::uint16_t>(t_.by_id[static_cast<std::size_t>(id)]);
+    }
+
+    Step& add(Kind kind) { return out_.steps.emplace_back(Step{kind}); }
+
+    void run(Step& s, const std::int32_t* w, std::int64_t words, bool pairs) {
+        s.first = static_cast<std::uint32_t>(out_.ints.size());
+        s.size = static_cast<std::uint32_t>(pairs ? words / 2 : words);
+        if (out_.ints.size() + static_cast<std::size_t>(words) > UINT32_MAX) throw Bail{};
+        if (!pairs) {
+            out_.ints.insert(out_.ints.end(), w, w + words);
+            return;
+        }
+        for (std::int64_t i = 0; i < words; i += 2) out_.ints.push_back(w[i]);
+        for (std::int64_t i = 1; i < words; i += 2) out_.ints.push_back(w[i]);
+    }
+
+    void rows(std::int64_t from, std::int64_t to, int depth) {
+        if (depth > kMaxDepth) throw Bail{};
+        for (std::int64_t row = from; row < to; ++row) {
+            const CoreKind& k = c_.kind(row);
+            const std::int32_t* const w = c_.words() + c_.start(row);
+            const std::int64_t n = c_.end(row) - c_.start(row);
+            if (k.tag >= 0) throw Bail{};
+            switch (k.shape) {
+                case CoreShape::loop: {
+                    const std::int64_t body = c_.body(row);
+                    add(Kind::Open).x = c_.rounds(row);
+                    rows(row + 1, row + 1 + body, depth + 1);
+                    add(Kind::Close);
+                    row += body;
+                    break;
+                }
+                case CoreShape::none:
+                    add(Kind::Gate1).gate = gate(k.gate);
+                    break;
+                case CoreShape::one:
+                    if (k.gate == kMeasureReset) {
+                        const std::uint16_t m = gate(kCoreM), r = gate(kCoreReset);
+                        for (std::int64_t i = 0; i < 2 * n; ++i) {
+                            Step& s = add(Kind::Gate1);
+                            s.gate = i & 1 ? r : m;
+                            s.a = w[i >> 1];
+                        }
+                    } else if (k.gate == kCoreN1) {
+                        Step& s = add(Kind::NoiseRun1);
+                        s.gate = static_cast<std::uint16_t>(k.channel);
+                        s.p = k.p;
+                        run(s, w, n, false);
+                    } else if (k.gate == kCoreT || k.gate == kCoreTInv || (c_.dimension() != 2 && (k.gate == 7 || k.gate == 8))) {
+                        for (std::int64_t i = 0; i < n; ++i) {
+                            Step& s = add(Kind::Gate1);
+                            s.gate = gate(k.gate);
+                            s.a = w[i];
+                        }
+                    } else {
+                        Step& s = add(Kind::Run1);
+                        s.gate = gate(k.gate);
+                        run(s, w, n, false);
+                    }
+                    break;
+                case CoreShape::two:
+                    if (k.gate == kCoreN2) {
+                        Step& s = add(Kind::NoiseRun2);
+                        s.p = k.p;
+                        run(s, w, n, true);
+                    } else if (k.gate <= kCoreSwap) {
+                        Step& s = add(Kind::Run2);
+                        s.gate = gate(k.gate);
+                        run(s, w, n, true);
+                    } else {
+                        for (std::int64_t i = 0; i < n; i += 2) {
+                            Step& s = add(Kind::Gate2);
+                            s.gate = gate(k.gate);
+                            s.a = w[i];
+                            s.b = w[i + 1];
+                        }
+                    }
+                    break;
+                case CoreShape::records: {
+                    const std::size_t first = out_.ints.size();
+                    if (k.gate == kCoreObservable) {
+                        out_.ints.insert(out_.ints.end(), w, w + n);
+                        observables_.emplace_back(first, first + static_cast<std::size_t>(n));
+                    } else {
+                        run(add(Kind::Detector), w, n, false);
+                    }
+                    break;
+                }
+                case CoreShape::feedback:
+                    for (std::int64_t i = 0; i < n; i += 2) {
+                        Step& s = add(Kind::Feedback);
+                        s.gate = static_cast<std::uint16_t>(k.channel);
+                        s.x = w[i];
+                        s.a = w[i + 1];
+                    }
+                    break;
+                case CoreShape::three:
+                    for (std::int64_t i = 0; i < n; i += 3) {
+                        Step& s = add(Kind::Ccz);
+                        s.a = w[i];
+                        s.b = w[i + 1];
+                        s.x = w[i + 2];
+                    }
+                    break;
+                default: throw Bail{};
+            }
+        }
+    }
+
+    const Tables& t_;
+    const CircuitCore& c_;
+    Program& out_;
+    std::vector<std::pair<std::size_t, std::size_t>>& observables_;
+};
+
 // ---------------------------------------------------------------------------- steps to a circuit
 
 nb::object take(PyObject* made) {
@@ -1052,6 +1190,12 @@ public:
     void observable(std::int64_t index, const std::vector<std::int64_t>& terms, std::int64_t records) {
         lookbacks_.clear();
         for (std::int64_t r : terms) lookbacks_.push_back(r - records);
+        terms_row("LOGICAL_OBSERVABLE", observable_head_, records, static_cast<std::int32_t>(index) + 1);
+    }
+
+    // The same with lookbacks from the end of the circuit.
+    void observable(std::int64_t index, const std::int64_t* first, const std::int64_t* end, std::int64_t records) {
+        lookbacks_.assign(first, end);
         terms_row("LOGICAL_OBSERVABLE", observable_head_, records, static_cast<std::int32_t>(index) + 1);
     }
 
@@ -1505,9 +1649,41 @@ nb::object read_stim(nb::handle text, std::int64_t d, nb::handle tables_given, n
     }
 }
 
+// The circuit of read_stim for a text, from the object that read_core made of the text. None for an object with rows that CoreSteps leaves.
+nb::object read_core_arrays(nb::handle object, nb::handle tables_given, nb::handle ids, nb::handle make_circuit, nb::handle canonical,
+                            nb::handle parse_product) {
+    try {
+        const std::shared_ptr<const CircuitCore> core = core_of(object);
+        const std::shared_ptr<Tables> held = tables_of(tables_given, ids);
+        Tables& tables = *held;
+        Program program;
+        std::vector<std::pair<std::size_t, std::size_t>> observables;
+        CoreSteps(tables, *core, program, observables);
+        nb::object circuit = make_circuit(int_object(core->qudits()));
+        if (circuit.is_none()) return nb::none();
+        nb::object fields = circuit.attr("__dict__");
+        nb::object operations = fields[nb::str("operations")];
+        nb::object gate_data = fields[nb::str("gate_data")];
+        Writer writer(tables, program, core->dimension(), ids, gate_data, operations, canonical, parse_product, core->qudits(), core->qudits());
+        std::int64_t records = 0;
+        writer.rows(0, program.steps.size(), records);
+        // The object has the observables 0, 1, 2, ... of the text in this order.
+        std::int64_t index = 0;
+        for (const auto& [first, end] : observables) {
+            writer.observable(index++, program.ints.data() + first, program.ints.data() + end, records);
+        }
+        return circuit;
+    } catch (const Bail&) {
+        return nb::none();
+    } catch (const Raised&) {
+        nb::raise_python_error();
+    }
+}
+
 }  // namespace
 
 void bind_stim_read(nb::module_& m) {
+    m.def("read_core_arrays", &read_core_arrays);
     m.def("read_stim", &read_stim, "text"_a, "dimension"_a, "tables"_a, "ids"_a, "max_instructions"_a,
           "max_observables"_a, "make_circuit"_a, "canonical"_a, "parse_product"_a, "want_info"_a);
 }

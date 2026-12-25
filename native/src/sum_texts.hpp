@@ -21,9 +21,17 @@ struct Term {       // of a detector
     int32_t row, coef;
 };
 
+// In place of a list of records whose k-th entry is k. A loop can have more of them than fit into memory.
+struct AllRecords {
+    int64_t count;
+    size_t size() const { return static_cast<size_t>(count); }
+    int32_t operator[](size_t k) const { return static_cast<int32_t>(k); }
+};
+
 // A sum such as "rec[-1] + 2*rec[-4] - rec[7]". False for anything else.
 // back_steps gets how far each kept term looks back, if it says so.
-inline bool read_sum(const char* p, const char* end, int64_t q, const std::vector<int32_t>& measured, std::vector<Term>& terms,
+template <class Records>
+bool read_sum(const char* p, const char* end, int64_t q, const Records& measured, std::vector<Term>& terms,
               std::vector<int64_t>& back_steps) {
     const auto seen = static_cast<int64_t>(measured.size());
     bool first = true;
@@ -97,7 +105,8 @@ public:
     }
 
     // Reads a text as read_sum does, given the number of records before it.
-    bool read(const char* text, int64_t length, int64_t q, const std::vector<int32_t>& measured, std::vector<Term>& terms) {
+    template <class Records>
+    bool read(const char* text, int64_t length, int64_t q, const Records& measured, std::vector<Term>& terms) {
         const auto seen = static_cast<int64_t>(measured.size());
         int32_t found = last_ >= 0 ? entries_[static_cast<size_t>(last_)].next : -1;
         uint64_t slot = 0;

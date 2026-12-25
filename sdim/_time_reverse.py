@@ -135,7 +135,14 @@ def _time_reversed(circuit: Circuit, flows: list, keep_measurements: bool):
     out = Circuit(circuit.num_qudits, q)
     records = core.time_reverse(store, out.__dict__["operations"], out.gate_data, flows, keep_measurements, _copied)
     if records is None:
-        return None
+        # The object of a Stim text has one row for an MR, where the store has an M and a RESET for each qudit.
+        made = _circuit_core.core_of_store(store, circuit.num_qudits, q)
+        if made is None or made[0].rows() == core.rows():
+            return None
+        out = Circuit(circuit.num_qudits, q)
+        records = made[0].time_reverse(store, out.__dict__["operations"], out.gate_data, flows, keep_measurements, _copied)
+        if records is None:
+            return None
     carry_from_store(store, circuit, out)
     return out, [Flow(dimension=q, input=Pauli(flow.output.factors, q), output=Pauli(flow.input.factors, q), records=needed)
                  for flow, needed in zip(flows, records)]

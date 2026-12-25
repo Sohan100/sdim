@@ -18,6 +18,7 @@
 // With d_m the difference between the z bit that collapse m writes at its pivot and the one that the products
 // alone leave there, the sign that is missing is the parity of c_l d_m x(g_l, p_m) over all m < l.
 #include "column_shot.hpp"
+#include "signal_watch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -869,6 +870,7 @@ SDIM_INLINE void run_on(State& t, const FlatOps& ops, const std::uint8_t* live, 
         values.push_back(value);
         deterministic.push_back(fixed);
     };
+    SignalWatch watch;
     for (const OpBlock& block : ops.blocks) {
         switch (block.op) {
             case Op::p: case Op::p_inv: case Op::cnot: case Op::cnot_inv: case Op::cz: case Op::cz_inv:
@@ -877,6 +879,7 @@ SDIM_INLINE void run_on(State& t, const FlatOps& ops, const std::uint8_t* live, 
             default: break;
         }
         for (I64 i = block.start; i < block.end; ++i) {
+            watch.look(20 + ops.n / 8);
             const I64 q = ops.qudits[i];
             const unsigned after = State::kLive ? live[i] : 15;
             switch (block.op) {
