@@ -385,6 +385,7 @@ class TaskStats:
         return wilson_interval(self.errors, self.kept, z)
 
     def to_row(self) -> dict:
+        """The stats as a dict of JSON values, one row of a results file."""
         # asdict on a copy without the counts, which have a row form of their own.
         row = asdict(replace(self, fault_count=None))
         if self.fault_count is None:
@@ -403,6 +404,12 @@ class TaskStats:
 
     @classmethod
     def from_row(cls, row: dict) -> TaskStats:
+        """
+        The stats of one row of a results file.
+
+        Raises:
+            KeyError: If the row lacks strong_id, decoder, shots or errors.
+        """
         return cls(strong_id=row["strong_id"], decoder=row["decoder"],
                    json_metadata=row.get("json_metadata"), shots=int(row["shots"]),
                    errors=int(row["errors"]), discards=int(row.get("discards", 0)),
@@ -565,6 +572,7 @@ class StatsWriter:
                 f.write(b"\n")
 
     def write(self, stats: TaskStats) -> None:
+        """Appends the stats to the file as one JSON line and flushes it."""
         row = json.dumps(stats.to_row(), sort_keys=True) + "\n"
         with _files_lock:
             self._file.write(row)

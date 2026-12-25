@@ -176,11 +176,15 @@ import threading
 from typing import NamedTuple
 
 import numpy as np
+import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
 
+from . import _backend
 from ._geometric import _skip_unit, log_keep as _log_keep, log_unit as _log_unit
 from ._lazy_jit import _kernel
-from .dem import (_BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
+from ._model_store import ModelStore as _ModelStore
+from .dem import (_held_mechanisms, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
+from ._arrays import same_array
 
 # Extra spawn_key word of the fault-count stream, the ASCII bytes of "FCNT". A SeedSequence gives its
 # own children the words 0, 1, 2, ..., so only its child number 1178029652 would get the same key.
@@ -401,6 +405,24 @@ def _alias_table(q):
     return accept, alias
 
 
+# Each kernel runs in sdim._native where it is built (the same operations and draws), else in numba.
+
+
+def _run_group_pmfs(group_n, p, odds):
+    native = _backend._fault_count_native()
+    return (_group_pmfs if native is None else native.group_pmfs)(group_n, p, odds)
+
+
+def _run_convolve_groups(win_lo, ptr, pmf, kmax, keep_rows):
+    native = _backend._fault_count_native()
+    return (_convolve_groups if native is None else native.convolve_groups)(win_lo, ptr, pmf, kmax, keep_rows)
+
+
+def _run_alias_table(q):
+    native = _backend._fault_count_native()
+    return (_alias_table if native is None else native.alias_table)(q)
+
+
 def _counted_mechanisms(dem) -> tuple:
     """
     Which mechanisms of a model the fault count K covers.
@@ -413,11 +435,15 @@ def _counted_mechanisms(dem) -> tuple:
     Raises:
         ValueError: If a mechanism probability is NaN.
     """
-    mechs = dem.mechanisms
-    prob = np.array([m.probability for m in mechs], dtype=np.float64).reshape(len(mechs))
+    mechs = _held_mechanisms(dem)
+    if type(mechs) is _ModelStore:
+        prob = mechs.probability
+        has_entries = np.diff(mechs.offset[mechs.first]) > 0
+    else:
+        prob = np.array([m.probability for m in mechs], dtype=np.float64).reshape(len(mechs))
+        has_entries = np.fromiter((any(map(len, m.generators)) for m in mechs), dtype=np.bool_, count=len(mechs))
     if np.isnan(prob).any():
         raise ValueError("a mechanism probability is NaN")
-    has_entries = np.fromiter((any(map(len, m.generators)) for m in mechs), dtype=np.bool_, count=len(mechs))
     counted = np.flatnonzero(has_entries & (prob > 0.0) & (prob < 1.0))
     always = np.flatnonzero(has_entries & (prob >= 1.0))
     return prob, counted, always
@@ -455,21 +481,25 @@ class _Groups:
     """
 
     def __init__(self, counted_prob: np.ndarray):
-        self.p, inverse = np.unique(counted_prob, return_inverse=True)
-        self.n = np.bincount(inverse, minlength=len(self.p)).astype(np.int64)
-        self.order = np.argsort(inverse, kind="stable").astype(np.int64)
+        # As np.unique and its inverse give them, without np.unique, whose first call imports numpy.ma.
+        self.order = np.argsort(counted_prob, kind="stable").astype(np.int64)
+        increasing = counted_prob[self.order]
+        first = np.flatnonzero(np.diff(increasing, prepend=-1.0))     # every counted probability is above 0
+        self.p = increasing[first]
+        self.n = np.diff(first, append=len(increasing)).astype(np.int64)
         self.cum_n = np.cumsum(self.n)
         self.start = self.cum_n - self.n
-        self.log_odds = np.log(self.p) - np.log1p(-self.p)
+        with np.errstate(under="ignore"):      # NumPy's log1p can report one below 1e-308, as in frame_events
+            self.log_odds = np.log(self.p) - np.log1p(-self.p)
         self.total = len(counted_prob)
 
     def pmfs(self, shift=None) -> tuple:
         """`_group_pmfs` of the groups, or with `shift` of the groups with their log odds moved by it."""
         if shift is None:
-            return _group_pmfs(self.n, self.p, self.p / (1.0 - self.p))
+            return _run_group_pmfs(self.n, self.p, self.p / (1.0 - self.p))
         x = shift + self.log_odds
-        with np.errstate(over="ignore"):
-            return _group_pmfs(self.n, 1.0 / (1.0 + np.exp(-x)), np.exp(x))
+        with np.errstate(over="ignore", under="ignore"):
+            return _run_group_pmfs(self.n, 1.0 / (1.0 + np.exp(-x)), np.exp(x))
 
     def tilt(self, mean: float) -> float:
         """
@@ -482,7 +512,7 @@ class _Groups:
         """
         lo = -float(self.log_odds.max()) - 50.0 - math.log(self.total)
         hi = -float(self.log_odds.min()) + 50.0 + math.log(self.total)
-        with np.errstate(over="ignore"):
+        with np.errstate(over="ignore", under="ignore"):
             for _ in range(100):
                 mid = 0.5 * (lo + hi)
                 if float((self.n / (1.0 + np.exp(-(mid + self.log_odds)))).sum()) < mean:
@@ -496,7 +526,7 @@ class _Groups:
         # K never exceeds the number of counted mechanisms, so the convolution stops there.
         top = min(kmax, self.total)
         win_lo, ptr, pmf, _ = self.pmfs()
-        _, row, above = _convolve_groups(win_lo, ptr, pmf, top, False)
+        _, row, above = _run_convolve_groups(win_lo, ptr, pmf, top, False)
         out = np.zeros(kmax - kmin + 1, dtype=np.float64)
         if kmin <= top:
             out[:top - kmin + 1] = row[kmin:]
@@ -1009,7 +1039,7 @@ def _mechanism_blocks(prob: np.ndarray, counted: np.ndarray, always: np.ndarray,
     bits = prob[counted].view(np.int64)
     in_bin_order = counted[np.argsort(bits >> 49, kind="stable")]
     if (len(in_bin_order) != len(info) or len(always) != len(always_off)
-            or not np.array_equal(prob[in_bin_order].view(np.int64), info[:, 1])):
+            or not same_array(prob[in_bin_order].view(np.int64), info[:, 1])):
         raise RuntimeError("the sampler's packed mechanisms are not in the order fault-count sampling expects")
     block_of[in_bin_order] = info[:, 0]
     block_of[always] = always_off
@@ -1182,13 +1212,14 @@ class _FaultCountDraws:
         pmfs = groups.pmfs(shift)
         win_lo, ptr, pmf, _ = pmfs
         eager = len(groups.n) * (k + 1) <= _EAGER_TABLE_ENTRIES
-        table, row, _ = _convolve_groups(win_lo, ptr, pmf, k, eager)
+        table, row, _ = _run_convolve_groups(win_lo, ptr, pmf, k, eager)
         count_probability = float(row[k])
         acceptance = 0.0
         if count_probability > 0.0:
             # The odds are at most about 9e15 (pi one ulp below 1), so their sum is finite.
             log_sum_odds = math.log(math.fsum((groups.n * (groups.p / (1.0 - groups.p))).tolist()))
-            log_norm = math.fsum((groups.n * np.logaddexp(0.0, shift + groups.log_odds)).tolist())
+            with np.errstate(under="ignore"):
+                log_norm = math.fsum((groups.n * np.logaddexp(0.0, shift + groups.log_odds)).tolist())
             log_value = math.lgamma(k + 1.0) + math.log(count_probability) + log_norm - k * (shift + log_sum_odds)
             acceptance = math.exp(min(log_value, 0.0))
         self._acceptance[k] = acceptance
@@ -1235,11 +1266,12 @@ class _FaultCountDraws:
         acceptance, count_probability = analysis["acceptance"], analysis["count_probability"]
         n_groups = len(groups.n)
         x = shift + groups.log_odds
-        with np.errstate(over="ignore"):
+        with np.errstate(over="ignore", under="ignore"):
             tilted, tilted_keep = 1.0 / (1.0 + np.exp(-x)), 1.0 / (1.0 + np.exp(x))
         keys = tilted.view(np.int64) >> 49
         live = tilted > 0.0
-        n_bins = len(np.unique(keys[live]))
+        increasing = np.sort(keys[live])      # not np.unique, which imports numpy.ma
+        n_bins = len(np.flatnonzero(np.diff(increasing, prepend=-1)))
         costs, tries = {}, {}
         if acceptance > 0.0:
             costs["rejection"], tries["rejection"] = k / acceptance, 1.0 / acceptance
@@ -1269,12 +1301,13 @@ class _FaultCountDraws:
                 if self._alias is None:
                     p = prob[counted]
                     odds = p / (1.0 - p)
-                    self._alias = _alias_table(odds / odds.sum())
+                    with np.errstate(under="ignore"):
+                        self._alias = _run_alias_table(odds / odds.sum())
                 return self._alias
             if name == "groups":
                 table = analysis["table"]
                 if table is None:
-                    table, _, _ = _convolve_groups(win_lo, ptr, pmf, k, True)
+                    table, _, _ = _run_convolve_groups(win_lo, ptr, pmf, k, True)
                 return win_lo, ptr, pmf, mode, table
             # Poisson rejection: the groups that can fire, in bins of similar tilted probability.
             by_key = np.flatnonzero(live)
@@ -1408,6 +1441,11 @@ class _FaultCountDraws:
         if coefficients is not None:
             coefficients.extend([None] * n_tasks)
         nothing = np.zeros(0, dtype=np.int64)
+        # Resolved here, on the calling thread, whose _without_native() the task threads do not see.
+        native = _backend._fault_count_native()
+        by_groups, by_poisson, by_rejection, fire = (
+            (_select_by_groups, _select_by_poisson, _select_by_rejection, _fire_listed) if native is None
+            else (native.select_by_groups, native.select_by_poisson, native.select_by_rejection, native.fire_listed))
 
         retry = {}
 
@@ -1426,27 +1464,26 @@ class _FaultCountDraws:
             limit = plan.limits[name]
             if name == "groups":
                 win_lo, ptr, pmf, mode, table = plan.data(name)
-                return _select_by_groups(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, groups.n, groups.start,
+                return by_groups(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, groups.n, groups.start,
                                          groups.cum_n, members, win_lo, ptr, pmf, mode, table, always, mark, epoch,
                                          out)
             if name == "poisson":
                 bin_ptr, bin_pmax, bin_log_keep, bin_prob, bin_member = plan.data(name)
-                return _select_by_poisson(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, bin_ptr, bin_pmax,
+                return by_poisson(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, bin_ptr, bin_pmax,
                                           bin_log_keep, bin_prob, bin_member, always, limit, out)
             accept, alias = plan.data(name)
-            return _select_by_rejection(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, accept, alias, n_thresh,
+            return by_rejection(c_lo, c_hi, shots, _SAMPLE_CHUNK, states, k, accept, alias, n_thresh,
                                         counted, always, limit, mark, epoch, out)
 
         def task(i):
-            with self._scratch_lock:
-                scratch = self._scratch.pop() if self._scratch else None
-            if scratch is None:
+            try:                            # no lock: see `sdim._workers`
+                scratch = self._scratch.pop()
+            except IndexError:
                 scratch = (np.zeros(len(counted), dtype=np.int64), np.zeros(1, dtype=np.int64))
             try:
                 select(i, *scratch)
             finally:
-                with self._scratch_lock:
-                    self._scratch.append(scratch)
+                self._scratch.append(scratch)
 
         def select(i, mark, epoch):
             c_lo, c_hi = i * batch, min((i + 1) * batch, n_chunks)
@@ -1476,7 +1513,7 @@ class _FaultCountDraws:
                     coef_ptr = np.zeros(len(chosen) + 1, dtype=np.int64)
                     np.cumsum(self._num_coefficients[chosen], out=coef_ptr[1:])
                     coef_out = coefficients[i] = np.empty(int(coef_ptr[-1]), dtype=np.int64)
-                _fire_listed(c_lo, c_hi, det, obs, _SAMPLE_CHUNK, fire_states, offsets, chosen, block_of, pack, d,
+                fire(c_lo, c_hi, det, obs, _SAMPLE_CHUNK, fire_states, offsets, chosen, block_of, pack, d,
                              thresh, nprime, tab_info, tab_keep, tab_alias, tab_coef, coef_ptr, coef_out)
 
         _run_tasks(task, n_tasks, n_threads)

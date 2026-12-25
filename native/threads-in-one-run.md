@@ -82,8 +82,8 @@ left, it stops before the next column. The caller then gets more memory and the 
 caller ever asks for memory. A new thread that runs out of it would end the process, since even its first exception
 needs some.
 
-The caller looks for signals every 0.1 s when n is 1,000 or more, with one thread too. Ctrl+C then ends the run at the
-next pass. A Python signal handler can also call `os.fork()` there. The new process doesn't have the threads, so it
+The caller looks for signals about every 0.1 s, with one thread too, and never while the other threads have work. Ctrl+C
+then ends the run. A Python signal handler can also call `os.fork()` there. The new process doesn't have the threads, so it
 leaves the old team alone and starts its own.
 
 Several callers can each have a run at once. The process counts the runs that share work, and each run takes the number

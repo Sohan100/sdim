@@ -8,6 +8,7 @@ import pytest
 
 from sdim import Circuit, _backend, _symbol_run
 from sdim._symbol_run import SymbolRun, one_shot
+from sdim.circuit import _OperationStore
 from tests.test_symbol_run import random_circuit
 
 pytestmark = pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
@@ -16,7 +17,7 @@ PRIMES = (2, 3, 5, 131, 32771, 65537, 2147483629)
 
 def forms(circuit):
     kept = circuit.__dict__["operations"].shot_forms
-    return None if kept is None or kept == 1 else kept[5]
+    return None if kept is None or kept == 1 else kept[-1]
 
 
 def plain_circuit(q, n, gates, rng):
@@ -70,6 +71,58 @@ def test_a_changed_circuit_starts_again(q):
         assert np.array_equal(one_shot(c, 4), SymbolRun(c).sample(1, 4))
         # The other kind of record has another key.
         assert np.array_equal(one_shot(c, 4, resets=False), SymbolRun(c, resets=False).sample(1, 4))
+
+
+@pytest.mark.parametrize("q", (2, 3, 131))
+def test_joins_and_loops_between_two_shots(q):
+    """A join or another round can leave the number of rows, and an added gate the version, as they were."""
+    one = Circuit(3, q)
+    one.add_gate("H", [0, 1])
+    one.add_gate("CNOT", 0, 2)
+    one.add_gate("M", [0, 1, 2])
+    whole = Circuit(3, q)
+    whole.add_gate("M", 2)
+
+    def same():
+        for shot in (1, 70):
+            assert np.array_equal(one_shot(whole, 3, shot=shot), SymbolRun(whole).sample(1, 3, first=shot))
+
+    def edit():
+        one.operations[2].target_index = 1      # `whole` has the same instruction
+
+    def join():
+        nonlocal whole
+        whole += one
+
+    def times():
+        nonlocal whole
+        whole *= 3
+    changes = [join, join, join, lambda: whole.add_gate("H", 2), join, lambda: whole.add_gate("M", 1), times, times, join,
+               join, lambda: whole.add_gate("X", 0), edit, join]
+    for calls in (1, 6):
+        for change in changes[calls // 6 * 3:]:
+            for _ in range(calls):
+                same()
+            change()
+            same()
+
+
+def test_a_shared_instruction_that_changes():
+    one = Circuit(2, 3)
+    one.add_gate("X", 0)
+    one.add_gate("M", [0, 1])
+    # Calls of its own make it a store, which a join with += keeps and which shares the instructions of `one`.
+    whole = Circuit(2, 3)
+    for _ in range(40):
+        whole.add_gate("I", 0)
+    whole += one
+    whole += one
+    assert type(whole.__dict__["operations"]) is _OperationStore
+    for _ in range(6):
+        assert one_shot(whole, 3)[0].tolist() == [1, 0, 2, 0]
+    assert forms(whole) is not None
+    one.operations[0].qudit_index = 1
+    assert one_shot(whole, 3)[0].tolist() == SymbolRun(whole).sample(1, 3)[0].tolist() == [0, 1, 0, 2]
 
 
 def test_copies_and_pickles_have_no_forms():
@@ -147,6 +200,18 @@ def test_a_frame_with_short_and_long_strings():
     frame, run = kept_frame(c, True), SymbolRun(c)
     for seed in range(20):
         assert bytes(_backend._native().symbol_kept_shot(frame, seed, 3)) == run.sample(1, seed, first=3).tobytes()
+
+
+def test_a_frame_with_more_outcomes_than_a_generator_draws():
+    """From shot 64 on the values depend on how many blocks of 1024 random outcomes there are."""
+    for count in (1024, 1025, 2100):
+        c = Circuit(1, 2)
+        for _ in range(count):
+            c.add_gate("H", 0)
+            c.add_gate("M", 0)
+        frame, run = kept_frame(c, True), SymbolRun(c)
+        for shot in (0, 63, 64, 1000, 2 ** 40):
+            assert bytes(_backend._native().symbol_kept_shot(frame, 5, shot)) == run.sample(1, 5, first=shot).tobytes()
 
 
 def test_a_frame_within_its_limits():

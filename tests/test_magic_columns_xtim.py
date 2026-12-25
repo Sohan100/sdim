@@ -3,8 +3,7 @@ Decisions and expectation columns at q = 2 against xtim (section 24.9 of sdim/ta
 
 `tests/testdata/xtim/columns.json` holds what xtim computed (made by `make_columns.py` next to it):
 record classes, joint decision counts over 200,000 shots and DEM texts with expectation columns.
-The comparison needs the q = 2 law of `sdim.magic`. Until it is in place, sdim refuses q = 2 with
-`UNSUPPORTED_DIMENSION` and these tests skip. With `SDIM_XTIM_PYTHON` set, `test_live_*` reruns xtim.
+Circuits with a decision that sdim refuses at q = 2 (a Born law) are left out by a skip. With `SDIM_XTIM_PYTHON` set, `test_live_*` reruns xtim.
 """
 from __future__ import annotations
 

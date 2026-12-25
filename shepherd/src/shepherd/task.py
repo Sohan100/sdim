@@ -33,8 +33,10 @@ from typing import Any
 import numpy as np
 
 from sdim import Circuit
+from sdim import circuit as _circuit_module
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
-from sdim.gatedata import MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATES
+from sdim.gatedata import (MAGIC_ONLY_CLIFFORD_GATE_IDS, MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATE_IDS,
+                           NON_CLIFFORD_GATES, GateData)
 
 # Prepend to strong_id to avoid diluting results from different versions
 STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
@@ -42,6 +44,8 @@ STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
 # The values of `Task.correction`. "r2b" and "optimal" are the Clifford corrections of section 20 of
 # sdim/tableau/MAGIC.md, scored in the loop of `sdim.magic.MagicLoop`.
 CORRECTIONS = ("first_order", "exact", "r2b", "optimal")
+# The version of how `sdim.magic` reads a decoder's lines, part of the id of a task with a correction.
+_LINE_READING = 2
 # The corrections that sample and score through `sdim.magic.MagicLoop` on the circuit's operator model.
 LOOP_CORRECTIONS = ("r2b", "optimal")
 
@@ -67,6 +71,8 @@ def _decoder_version(name: str) -> int | None:
 
 
 _MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
+_MAGIC_GATE_IDS = frozenset(NON_CLIFFORD_GATE_IDS + MAGIC_ONLY_CLIFFORD_GATE_IDS)
+_open_store = getattr(_circuit_module, "_open_store", None)
 
 
 def has_t_gates(circuit: Circuit) -> bool:
@@ -82,8 +88,13 @@ def has_t_gates(circuit: Circuit) -> bool:
         circuit: An sdim circuit.
 
     Returns:
-        bool: True if any instruction is one of those gates. One pass over the instructions.
+        bool: True if any instruction is one of those gates. It does not make the
+            list `circuit.operations` for a circuit without them.
     """
+    # A circuit whose instructions have not been made tells it from its arrays (sdim 2.1), and keeps its loops.
+    store = None if _open_store is None else _open_store(circuit)
+    if store is not None and type(circuit.gate_data) is GateData:
+        return store.runs_gate(_MAGIC_GATE_IDS)
     return any(op.name in _MAGIC_GATES for op in circuit.operations)
 
 
@@ -269,6 +280,7 @@ class Task:
 
     @property
     def dimension(self) -> int:
+        """The qudit dimension q of the task's circuit."""
         return self.circuit.dimension
 
     def operator_model(self) -> Any:
@@ -354,6 +366,8 @@ class Task:
             }
             if self.correction != "first_order":
                 payload["correction"] = self.correction
+                # Up to 2.0.1 a fired line that names no fault was read as no fault at all (version 1).
+                payload["line_reading"] = _LINE_READING
             blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
             object.__setattr__(self, "_strong_id", hashlib.sha256(blob.encode()).hexdigest())
 

@@ -33,6 +33,9 @@ struct Numpy {
     PyObject* u64 = nullptr;
     PyObject* u8 = nullptr;
     PyObject* boolean = nullptr;
+    PyObject* dtype_name = nullptr;
+    PyObject* u16 = nullptr;
+    PyObject* u32 = nullptr;
     bool failed = false;
     // NumPy's C API, read from its _ARRAY_API capsule once ok() holds: the ndarray type and
     // PyArray_NewFromDescr, which numpy.empty calls itself.  Null where they could not be checked
@@ -50,11 +53,16 @@ struct Numpy {
     // Takes the C API from the capsule, and keeps it only if it makes what numpy.empty makes here:
     // an exact ndarray of the dtype and shape asked for, whose buffer starts at data_of.
     void load_api() {
-        PyObject* module = PyImport_ImportModule("numpy._core._multiarray_umath");
-        if (module == nullptr) {
-            PyErr_Clear();
-            module = PyImport_ImportModule("numpy.core._multiarray_umath");
-        }
+        // NumPy is imported, so the module is looked up and not imported: an import runs Python code, in
+        // which a signal handler can raise, and the errors here are cleared.
+        const auto loaded = [](const char* name) -> PyObject* {
+            PyObject* key = PyUnicode_FromString(name);
+            PyObject* found = key ? PyImport_GetModule(key) : nullptr;
+            Py_XDECREF(key);
+            return found;
+        };
+        PyObject* module = loaded("numpy._core._multiarray_umath");
+        if (module == nullptr) module = loaded("numpy.core._multiarray_umath");
         PyObject* capsule = module ? PyObject_GetAttrString(module, "_ARRAY_API") : nullptr;
         Py_XDECREF(module);
         void** api = nullptr;
@@ -134,9 +142,9 @@ struct Numpy {
         PyObject* numpy = PyImport_ImportModule("numpy");
         PyObject* dtype = numpy ? PyObject_GetAttrString(numpy, "dtype") : nullptr;
         PyObject* fn = numpy ? PyObject_GetAttrString(numpy, "empty") : nullptr;
-        constexpr int kTypes = 6;
+        constexpr int kTypes = 8;
         PyObject* got[kTypes] = {};
-        const char* names[kTypes] = {"float64", "int64", "int32", "uint64", "uint8", "bool"};
+        const char* names[kTypes] = {"float64", "int64", "int32", "uint64", "uint8", "bool", "uint16", "uint32"};
         bool all = dtype != nullptr && fn != nullptr;
         for (int k = 0; all && k < kTypes; ++k) {
             got[k] = PyObject_CallFunction(dtype, "s", names[k]);
@@ -151,10 +159,29 @@ struct Numpy {
             failed = true;
             return false;
         }
-        f64 = got[0], i64 = got[1], i32 = got[2], u64 = got[3], u8 = got[4], boolean = got[5];
+        f64 = got[0], i64 = got[1], i32 = got[2], u64 = got[3], u8 = got[4], boolean = got[5], u16 = got[6], u32 = got[7];
+        dtype_name = PyUnicode_InternFromString("dtype");
+        if (dtype_name == nullptr) {
+            PyErr_Clear();
+            Py_DECREF(fn);
+            failed = true;
+            return false;
+        }
         load_api();
         empty_fn = fn;     // last: set once everything it needs is in place
         return true;
+    }
+
+    // Whether `array` is an exact ndarray of float64 (`real`) or of int64, by its dtype object. False can be wrong.
+    bool has_dtype(PyObject* array, bool real) {
+        if (!ok() || array_type == nullptr || Py_TYPE(array) != array_type) return false;
+        PyObject* got = PyObject_GetAttr(array, dtype_name);
+        if (got == nullptr) {
+            PyErr_Clear();
+            return false;
+        }
+        Py_DECREF(got);
+        return got == (real ? f64 : i64);
     }
 
     template <typename T>
@@ -165,6 +192,8 @@ struct Numpy {
         else if constexpr (std::is_same_v<T, uint64_t>) return u64;
         else if constexpr (std::is_same_v<T, uint8_t>) return u8;
         else if constexpr (std::is_same_v<T, bool>) return boolean;
+        else if constexpr (std::is_same_v<T, uint16_t>) return u16;
+        else if constexpr (std::is_same_v<T, uint32_t>) return u32;
         else static_assert(sizeof(T) == 0, "no NumPy dtype for this type");
     }
 };

@@ -160,6 +160,46 @@ def test_rescaling_and_warnings():
     assert (scaled.kept, scaled.errors) == (direct.kept, direct.errors)
 
 
+def test_mode_and_strength_of_the_run():
+    circuit = _repetition(3, 0.05)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for p, expected in ((None, None), (0.002, 0.002)):
+            r = postselected_logical_error_rate(circuit, p=p, shots=100)
+            assert (r.mode, r.p) == ("observable", expected)
+        assert postselected_logical_error_rate(circuit, shots=100).p == 1e-3
+
+
+def test_text_plus_circuit():
+    from sdim._magic_decisions import _absolute
+    from sdim.stim_io import from_stim, to_stim
+
+    for d in (2, 5):
+        c = from_stim("M 1\nM 0\nDETECTOR rec[-2]\nOBSERVABLE_INCLUDE(0) rec[-1]", d)
+        before = list(c.operations)
+        joined = "M(0.1) 0\nDETECTOR rec[-1]\n" + c
+        assert c.operations == before
+        # The ancilla of the noisy measurement is a new qudit, and the records of c keep their meaning.
+        assert joined.num_qudits == 3 and {op.qudit_index for op in joined.operations if op.name == "N1"} == {2}
+        # `from_stim` counts records back from their own line, so compare the places that they mean.
+        places, count = [], 0
+        for op in joined.operations:
+            count += op.name == "M"
+            if op.name in ("DETECTOR", "LOGICAL_OBSERVABLE"):
+                places.append(_absolute(op.params["expr"], count, op.name))
+        assert places == ["rec[0]", "rec[1]", "rec[2]"]
+        assert ("H 0" + c).operations[0].name == "H"
+        with pytest.raises(TypeError):
+            3 + c
+    c = Circuit(1, 2)
+    c.add_gate("M", 0)
+    c.add_gate("CNOT", "rec[-1]", 0)
+    c.add_gate("CNOT", "rec[0]", 0)
+    c.add_gate("DECISION", index=0, rec=0)
+    c.add_gate("PAULI_EXPECTATION", index=0, pauli="Z0", expr="rec[0]")
+    assert to_stim("M 0" + c).endswith("M 0\nCX rec[-1] 0\nCX rec[-1] 0\nDECISION(0) rec[-1]\nPAULI_EXPECTATION(0) Z0 rec[-1]\n")
+
+
 def test_refuses_a_circuit_without_observables():
     c = Circuit(1, 3)
     c.add_gate("N1", 0, noise_channel="f", prob=0.1)

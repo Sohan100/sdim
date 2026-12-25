@@ -22,14 +22,14 @@ Conventions (checked against an exact statevector simulator):
 A stabilizer group of n qudits can need up to 2n generators when q is composite, so the number
 of columns of the blocks varies between n and 2n.
 """
-from dataclasses import dataclass
 from math import gcd
 from typing import List, Optional, Tuple
 
 import numpy as np
 
-from sdim.tableau._draws import outcome_generator
+from sdim.tableau._draws import outcome_chooser, outcome_generator
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
+from sdim._records import _as_dataclass, _dataclass_repr
 
 # A generator while measuring: (phase as a Python int mod q, vector [z..., x...] mod the order).
 _Generator = Tuple[int, np.ndarray]
@@ -77,7 +77,8 @@ def _extended_gcd(a: int, b: int) -> Tuple[int, int, int]:
     return old_r, old_x, old_y
 
 
-@dataclass
+# eq=False keeps Tableau.__eq__, since the one that @dataclass makes fails on arrays.
+@_as_dataclass(eq=False)
 class WeylTableau(Tableau):
     """
     Stabilizer tableau for any qudit dimension (used for composite q).
@@ -90,6 +91,20 @@ class WeylTableau(Tableau):
             are always exact now, so it has no effect.
     """
     exact: bool = False
+
+    def __init__(self, num_qudits: int = 1, dimension: int = 2, phase_vector: Optional[np.ndarray] = None,
+                 z_block: Optional[np.ndarray] = None, x_block: Optional[np.ndarray] = None,
+                 exact: bool = False) -> None:
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+        self.phase_vector = phase_vector
+        self.z_block = z_block
+        self.x_block = x_block
+        self.exact = exact
+        self.__post_init__()
+
+    __repr__ = _dataclass_repr("WeylTableau", ("num_qudits", "dimension", "phase_vector", "z_block", "x_block",
+                                              "exact"), generated=True)
 
     def modulo(self):
         """
@@ -489,7 +504,13 @@ class WeylTableau(Tableau):
         if self._drop_identities(vectors, phases)[0].shape[1]:
             raise RuntimeError("Echelon form left a non-identity column; the tableau is inconsistent.")
 
-        measurement_value = int(self._generate_measurement_outcome(kappa, eta, d))
+        chooser = outcome_chooser()
+        if chooser is None:
+            measurement_value = int(self._generate_measurement_outcome(kappa, eta, d))
+        else:
+            measurement_value = int(chooser(s, kappa))
+            if not 0 <= measurement_value < d or measurement_value % eta != kappa:
+                raise ValueError(f"{measurement_value} is not an allowed outcome of this measurement.")
         z_q = np.zeros(2 * n, dtype=dtype)
         z_q[q] = 1
         self._set_generators(pivots + [(measurement_value, z_q)])
@@ -635,3 +656,14 @@ class WeylTableau(Tableau):
     
 
 
+class PendingWeyl:
+    """
+    The default tableau of a Program at composite q, WeylTableau(num_qudits, dimension), before it is made. Program makes it when
+    its tableau or initial tableau is first read, as it does with a sdim.tableau.tableau_prime.PendingIdentity at a prime q.
+    """
+
+    __slots__ = ("num_qudits", "dimension")
+
+    def __init__(self, num_qudits: int, dimension: int):
+        self.num_qudits = num_qudits
+        self.dimension = dimension

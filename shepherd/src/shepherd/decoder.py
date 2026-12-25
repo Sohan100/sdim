@@ -14,12 +14,59 @@ if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
 
 
+def _reduce_uint64(values, dimension):
+    """Reduce uint64 before signed conversion. Wrapping by 2**64 changes residues at odd q."""
+    if isinstance(values, np.ndarray) and values.dtype.kind == "u" and values.dtype.itemsize == 8:
+        # All residues fit in int64. Reuse the new array for the signed result.
+        return np.remainder(values, np.uint64(dimension), order="C").view(np.int64)
+    return values
+
+
+def _aligned_contiguous(values, dtype=None):
+    """Contiguity alone allows a misaligned buffer. Typed kernel loads need both."""
+    array = np.ascontiguousarray(values, dtype=dtype)
+    return array if array.flags.aligned else array.copy()
+
+
+def checked_sparse_rows(shot_ptr, detectors, values, num_detectors, dimension):
+    """Return aligned, contiguous int64 arrays, accepting whole-number floats that fit in int64."""
+    # Check before casting. ascontiguousarray promotes scalars to 1-D and
+    # casting fractional indices silently changes which detector fired.
+    ptr, idx, val = np.asarray(shot_ptr), np.asarray(detectors), np.asarray(values)
+    if ptr.ndim != 1 or idx.ndim != 1 or val.ndim != 1:
+        raise ValueError("shot_ptr, detectors and values must be 1-D")
+    # Older callers pass whole numbers in floating arrays. Check finiteness
+    # and int64 bounds before casting, including for float32 and float16.
+    for array, kinds in ((ptr, "iu"), (idx, "iu"), (val, "biu")):
+        if array.dtype.kind in kinds or not array.size:
+            continue
+        if (array.dtype.kind != "f" or not np.isfinite(array).all()
+                or not np.equal(array, np.trunc(array)).all()
+                or int(array.min()) < -(2**63) or int(array.max()) >= 2**63):
+            raise ValueError("shot_ptr, detectors and values must contain integers")
+    ptr = _aligned_contiguous(ptr, dtype=np.int64)
+    idx = _aligned_contiguous(idx, dtype=np.int64)
+    val = _aligned_contiguous(_reduce_uint64(val, dimension), dtype=np.int64)
+    if idx.size != val.size:
+        raise ValueError(f"detectors has {idx.size} entries but values has {val.size}")
+    if ptr.size == 0 or ptr[0] != 0 or ptr[-1] != idx.size or (ptr[1:] < ptr[:-1]).any():
+        raise ValueError("shot_ptr must start at 0, end at len(detectors) and not decrease")
+    if idx.size and (idx.min() < 0 or idx.max() >= num_detectors):
+        raise ValueError(f"detector indices must lie in [0, {num_detectors})")
+    if idx.size > 1:
+        ordered = np.diff(idx) > 0
+        ordered[ptr[1:-1][(ptr[1:-1] > 0) & (ptr[1:-1] < idx.size)] - 1] = True
+        if not ordered.all():
+            raise ValueError("the detectors of each shot must be strictly increasing")
+    return ptr, idx, val
+
+
 class CompiledDecoder(ABC):
     """
     A decoder prepared for one detector error model, made by `Decoder.compile_decoder_for_dem`.
 
-    The collector builds one per task in each worker process and calls `decode_shots` on every
-    batch, so expensive setup belongs in `compile_decoder_for_dem`, not here.
+    The collector builds one per task in each worker process and reuses it for every batch,
+    so expensive setup belongs in `compile_decoder_for_dem`.
 
     A compiled decoder is fixed once built: its structure (graph, trellis, weights, table) depends
     only on the decoder's settings and the DEM, never on the syndromes it has decoded. Workers
@@ -34,6 +81,11 @@ class CompiledDecoder(ABC):
     # syndrome of a batch once. Set to False for decoders that break ties randomly, or that cannot
     # avoid carrying state from one shot to the next.
     deduplicate_syndromes: ClassVar[bool] = True
+
+    # Workers use decode_shots_sparse when the decoder provides it and the sampler supports
+    # sparse rows. Set this to True to keep dense batches in the worker, including fixed
+    # fault counts. Callers with sparse rows can still call decode_shots_sparse directly.
+    prefers_dense_samples: ClassVar[bool] = False
 
     # True if decode_shots takes detections of any integer dtype that holds q - 1, such as the
     # uint8 arrays the worker samples for q <= 256 (dtype="auto" in sdim). A decoder that sets it
@@ -84,6 +136,10 @@ class CompiledDecoder(ABC):
 
 class Decoder(ABC):
 
+    """
+    Base class of the decoders. A subclass registers under a name and compiles a CompiledDecoder for a
+    detector error model with compile_decoder_for_dem.
+    """
     registry: ClassVar[dict[str, type[Decoder]]] = {}
 
     # name -> module that defines it; imported on first lookup only
@@ -130,6 +186,13 @@ class Decoder(ABC):
 
     @classmethod
     def lookup(cls, name: str) -> type[Decoder]:
+        """
+        The decoder class registered under `name`, importing its module on the first use.
+
+        Raises:
+            KeyError: If no decoder has that name.
+            RuntimeError: If its module does not register it.
+        """
         if name not in cls.registry:
             module_path = cls._lazy.get(name)
             if module_path is None:
@@ -141,10 +204,21 @@ class Decoder(ABC):
 
     @classmethod
     def create(cls, name: str, **params) -> Decoder:
+        """
+        A new decoder of the class registered under `name`.
+
+        Args:
+            name (str): The registered name.
+            **params: What the class's constructor takes.
+
+        Raises:
+            KeyError: If no decoder has that name.
+        """
         return cls.lookup(name)(**params)
 
     @classmethod
     def available(cls) -> list[str]:
+        """The names of the registered decoders, sorted."""
         return sorted(set(cls.registry) | set(cls._lazy))
 
     @classmethod

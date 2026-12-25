@@ -4,6 +4,7 @@
 
 #include "symbol_draws.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -38,7 +39,8 @@ struct KeptShots final : KeptShot {
         std::unique_ptr<std::uint32_t[]> many;
         if (symbols > kFew) many.reset(new std::uint32_t[symbols]);
         std::uint32_t* const value = many ? many.get() : few;
-        SymbolDraws draws(q, seed, shot);
+        // The blocks that the whole circuit has, as in run_shot of symbol_run.cpp.
+        SymbolDraws draws(q, seed, shot, std::max<std::int64_t>(1, (std::int64_t{symbols} + 1023) / 1024));
         for (std::uint32_t s = 0; s < symbols; ++s) value[s] = draws.next();
         const std::uint32_t* const terms = symbol.data();
         std::uint32_t k = 0;

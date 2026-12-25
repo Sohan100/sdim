@@ -33,7 +33,30 @@ Circuit (`.chp`) and detector-model (`.qdem`, `.qxdem`, legacy `.sdem`) files ar
 with LF line separators on every platform. The readers also accept CRLF files. Numeric fields in
 `.qdem` and `.qxdem` use ASCII digits (`0`–`9`); labels and comments can contain Unicode.
 
-Seeded DEM and `sdim.magic` samples can differ from releases before `43ab3c2`. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
+Seeded DEM and `sdim.magic` samples can differ from those of releases before 2.0.0. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
+
+## Texts that sdim and Stim read differently
+`sdim sample_dem` also reads error models in Stim's `.dem` text. The texts below are the known ones that only one of sdim and Stim 1.16.0 takes. They come from comparing the two on random and damaged texts and on texts written by hand, so there may be others. Escapes are as in a Python string. A text that ends inside an open tag is not in the comparison, and neither is sdim's own text, which starts with a `DIMENSION` line.
+
+| Text | sdim | Stim |
+|---|---|---|
+| `error(0_1) D0` | takes, as 1, and also `1_0` in coordinates | refuses |
+| `error(\u0660.1) D0` | takes digits of other scripts in numbers | refuses |
+| `detector(nan) D0` | takes, and also `inf` and a number too large for a double, such as `1e999` | refuses |
+| `detector(1,,2) D0` | refuses | takes, with 0 for the empty number |
+| `detector(1,) D0` | refuses | takes, as `(1, 0)` |
+| `detector(,1) D0` | refuses | takes, as `(0, 1)` |
+| `error[a] (0.1) D0` | takes the space after the tag | refuses |
+| `error(0.1)\x0bD0` | takes, and also `\x0c`, `\x1c`, `\x85` and `\xa0` as spacing | refuses |
+| `error(0.1) D0\x00` | refuses | takes |
+| `repeat 0 {\nerror(0.1) X0\n}` | takes, since it does not look at the targets of an error in a block that never runs | refuses |
+| `repeat 0 {\ndetector L0\n}` | takes, and counts one observable | refuses |
+| `repeat 0 {\nlogical_observable D0\n}` | takes | refuses |
+| `repeat 1152921504606846976 {\n}` | takes | refuses counts from 2^60 on |
+| `shift_detectors 1152921504606846976` | takes | refuses shifts from 2^60 on |
+| `repeat 99999999999 {\nerror(0.1) D0\n}` | refuses more than 2^24 instructions with the blocks written out | takes |
+| `error(0.1) D16777216` | refuses detector numbers from 2^24 on | takes |
+| `error(0.1) L16777216` | refuses observable numbers from 2^24 on | takes |
 
 ## Large dimensions and distances
 `N2` with `prob` uses four Pauli exponents, not a table of q^4 probabilities. The fixed-width simulator uses q below 2**31 so that products of residues fit in signed 64-bit integers. Increasing distance still increases the work. For example, a rotated surface code with d rounds has d(d^2 - 1) detectors per shot. At d = 31 and q = 2147483647, `dtype="auto"` needs 119,040 bytes per shot for the detectors alone.
@@ -98,7 +121,7 @@ for e in range(fired.offsets[shot], fired.offsets[shot + 1]):
 replayed_detectors, replayed_observables = dem.apply_fired(fired) # The same values as detectors and observables
 replayed_detectors, replayed_observables = sampler.apply_fired(fired) # The same, for repeated calls on a few shots
 ```
-`fired` is a `FiredMechanisms`, four int64 arrays in CSR form: `offsets` (one entry per shot and one more), `mechanism_index` (indices into `dem.mechanisms`, increasing within a shot), `coefficient_offsets` and `coefficients`. A subgroup mechanism lists the coefficient of each of its generators, zeros included, and a table mechanism lists the row it drew. A mechanism with probability 1 or more and at least one generator entry is in every list, and a mechanism without any generator entry is in none. The detector and observable values and the random stream are the same with and without `return_fired`, and calls of both kinds continue one stream. The four arrays use 8 bytes per shot, 16 per fired mechanism and 8 per drawn coefficient, plus two final 8-byte offsets per batch. `sampler.sample_with_fault_count(k, shots, return_fired=True)` returns the same structure. `dem.apply_fired` also takes lists that you write yourself, with any mechanism of the model in any order. Every call of `dem.apply_fired` reads the whole model, so it suits one large batch. `sampler.apply_fired` reads the sampler's packed model on its first call and keeps the generator entries, about 16 bytes per entry, so a later call costs only the entries of the listed mechanisms and the result rows: about 0.15 ms for one shot of the q = 3, d = 31 surface-code model, where `dem.apply_fired` takes 130 ms. It replays the model as it was when the sampler was compiled, and refuses a mechanism with probability 0 or less, which the sampler never fires.
+`fired` is a `FiredMechanisms`, four int64 arrays in CSR form: `offsets` (one entry per shot and one more), `mechanism_index` (indices into `dem.mechanisms`, increasing within a shot), `coefficient_offsets` and `coefficients`. A subgroup mechanism lists the coefficient of each of its generators, zeros included, and a table mechanism lists the row it drew. A mechanism with probability 1 or more and at least one generator entry is in every list, and a mechanism without any generator entry is in none. The detector and observable values and the random stream are the same with and without `return_fired`, and calls of both kinds continue one stream. The four arrays use 8 bytes per shot, 16 per fired mechanism and 8 per drawn coefficient, plus two final 8-byte offsets per batch. `sampler.sample_with_fault_count(k, shots, return_fired=True)` returns the same structure. `dem.apply_fired` also takes lists that you write yourself, with any mechanism of the model in any order. Every call of `dem.apply_fired` reads the whole model, so it suits one large batch. `sampler.apply_fired` reads the sampler's packed model on its first call and keeps the generator entries, about 16 bytes per entry, so a later call costs only the entries of the listed mechanisms and the result rows. It replays the model as it was when the sampler was compiled, and refuses a mechanism with probability 0 or less, which the sampler never fires.
 
 ## Post-selection
 Both samplers take `postselect=`, the detectors that must be 0 in a kept shot, as a bool array of length `num_detectors` or an array of distinct detector indices:
@@ -115,7 +138,7 @@ mask = np.zeros(dem.num_detectors, dtype=bool)
 mask[1] = True
 detectors, observables, fired, discarded = sampler.sample(10_000, return_fired=True, postselect=mask)
 ```
-The shot count is the number of attempted shots. The kept rows are the rows of `sampler.sample(10_000)` with the discarded ones left out, in order, and the stream moves on by 10,000 as in the call without the mask, so a seed gives the same kept rows however you split the calls. With `return_fired` the lists cover the kept shots only. The check reads the masked detectors of each shot and stops at the first non-zero one, and the dense sampler compacts its own output arrays in place. It uses a boolean keep mask; filtering fired lists also takes temporary storage. An integer array is read as indices, so a mask of 0s and 1s must be a bool array. On the q = 3 surface code at d = 31 with every detector post-selected, it takes 39 us per attempted shot against 33 us for the plain call and 60 us for the plain call followed by a NumPy filter. `dem.sample` and `sampler.sample_with_fault_count` take the same argument. shepherd's worker uses it for the postselection of a task.
+The shot count is the number of attempted shots. The kept rows are the rows of `sampler.sample(10_000)` with the discarded ones left out, in order, and the stream moves on by 10,000 as in the call without the mask, so a seed gives the same kept rows however you split the calls. With `return_fired` the lists cover the kept shots only. The check reads the masked detectors of each shot and stops at the first non-zero one, and the dense sampler compacts its own output arrays in place. It uses a boolean keep mask; filtering fired lists also takes temporary storage. An integer array is read as indices, so a mask of 0s and 1s must be a bool array. On the q = 3 surface code at d = 31 with every detector post-selected, it takes 39 us per attempted shot against 33 us for the plain call (`benchmarks/bench_sampling.py`). `dem.sample` and `sampler.sample_with_fault_count` take the same argument. shepherd's worker uses it for the postselection of a task.
 
 ## Sparse detectors
 `sampler.sample_sparse(shots)` returns the same shots with the detectors in CSR form, for large circuits where most detectors of a shot are 0:
@@ -133,12 +156,19 @@ for sparse, observables in sampler.iter_sample_sparse(10**6, chunk_size=10_000):
     ...                                                              # one chunk in memory at a time
 ```
 
-It reads the same random numbers as `sample`, so its rows are the non-zero entries of `sample`'s rows for the same seed, and calls of either kind continue one stream. It takes `return_fired` and `postselect` as `sample` does, and the post-selection check reads only the listed detectors of a shot. A shot costs its fired mechanisms and a sort of the detectors they touched, not the number of detectors. The CSR arrays use 8 bytes per shot plus one final 8-byte offset, and 8 bytes and one value per non-zero detector. The observables are dense. On the q = 3 surface code with p = 0.003 and 4 threads, at d = 7, 21, 31 and 41, it takes 0.24, 9.7, 39 and 112 us per shot, against 0.47, 19, 110 and 598 us for dense int64 and 0.21, 7.9, 36 and 92 us for dense `dtype="auto"`, and it returns 119, 3,435, 11,290 and 26,350 bytes per shot, against 2,696, 73,930, 238,100 and 551,000 for dense int64. Both forms draw the same random numbers, and those draws dominate the time. So when speed alone matters, dense output with dtype uint8 (`dtype="auto"` up to q = 256) is faster. Use `sample_sparse` for its memory, which follows the non-zero count, and for decoders that take sparse syndromes. `sampler.iter_sample(shots, chunk_size=...)` does the same chunking for dense rows. shepherd's worker uses the sparse form for decoders that have `decode_shots_sparse`, such as `union_find`.
+It reads the same random numbers as `sample`, so its rows are the non-zero entries of `sample`'s rows for the same seed, and calls of either kind continue one stream. It takes `return_fired` and `postselect` as `sample` does, and the post-selection check reads only the listed detectors of a shot. A shot costs its fired mechanisms and a sort of the detectors they touched, not the number of detectors. The CSR arrays use 8 bytes per shot plus one final 8-byte offset, and 8 bytes and one value per non-zero detector. The observables are dense. On the q = 3 surface code with p = 0.003 and 4 threads, at d = 7, 21, 31 and 41, it takes 0.24, 9.7, 39 and 112 us per shot, against 0.47, 19, 110 and 598 us for dense int64 and 0.21, 7.9, 36 and 92 us for dense `dtype="auto"`, and it returns 119, 3,435, 11,290 and 26,350 bytes per shot, against 2,696, 73,930, 238,100 and 551,000 for dense int64 (`benchmarks/bench_sampling.py`). Both forms draw the same random numbers, and those draws dominate the time. So when speed alone matters, dense output with dtype uint8 (`dtype="auto"` up to q = 256) is faster. Use `sample_sparse` for its memory, which follows the non-zero count, and for decoders that take sparse syndromes. `sampler.iter_sample(shots, chunk_size=...)` does the same chunking for dense rows. Shepherd's worker uses sparse rows for `union_find`. It keeps the dense sampler for `pymatching` because that sampler is faster on small matching problems.
+
+If you already have sparse rows, pass them to either compiled decoder with
+`predictions = decoder.decode_shots_sparse(*sparse)`. At q = 2 the matching decoder can read the
+detector indices directly on graphs with positive rounded edge weights and invertible coefficients.
+It sends unresolved shots to PyMatching as packed bits. Without the native solver it packs the
+events directly. For graphs that require lifting, including q > 2, it expands one block at a time.
+Both forms give the same predictions.
 
 ## Bit-packed rows, the fast walk and dtypes
 At q = 2, `dem.sample`, `sampler.sample` and the frame samplers below take `bit_packed=True`, which returns the rows packed as stim's `bit_packed=True` does: uint8 rows of ceil(n / 8) bytes for n columns, column c in bit c % 8 of byte c // 8 (least significant bit first), so `np.unpackbits(rows, axis=1, bitorder="little", count=n)` gives the values back. The values and the random stream are those of the same call without it, so calls with and without it continue one stream. At any other q it raises a `ValueError`.
 
-`dem.compile_sampler(seed, fast=True)` and `dem.sample(shots, seed, fast=True)` draw with the fast walk of `sdim.dem_fast`: the same law as the default walk, from another random stream, so the rows differ from the default's under the same seed and selecting it does not change the default walk. It visits each block of 256 shots mechanism by mechanism, which keeps the block's rows in cache, and draws its geometric skips without the platform's math library, so its rows are the same on every platform. On the rotated surface code memory circuit at q = 2 with p = 0.001 and one thread, at distance 5, 11 and 21, `sample(n, bit_packed=True)` takes 0.021, 0.20 and 1.4 us per shot against 0.081, 0.72 and 6.5 us for the default walk. A fast sampler draws dense and bit-packed rows, with and without `postselect`. For fired lists, sparse rows, fault-count draws or qubit mechanisms with more than 65,535 generators, compile one without `fast`.
+`dem.compile_sampler(seed, fast=True)` and `dem.sample(shots, seed, fast=True)` draw with the fast walk of `sdim.dem_fast`: the same law as the default walk, from another random stream, so the rows differ from the default's under the same seed and selecting it does not change the default walk. It visits each block of 256 shots mechanism by mechanism, which keeps the block's rows in cache, and draws its geometric skips without the platform's math library, so its rows are the same on every platform. On the rotated surface code memory circuit at q = 2 with p = 0.001 and one thread, at distance 5, 11 and 21, `sample(n, bit_packed=True)` takes 0.021, 0.20 and 1.4 us per shot against 0.081, 0.72 and 6.5 us for the default walk (`benchmarks/bench_packed_sampling.py`). A fast sampler draws dense and bit-packed rows, with and without `postselect`. For fired lists, sparse rows, fault-count draws or qubit mechanisms with more than 65,535 generators, compile one without `fast`.
 
 `sample` and `compile_sampler` take `dtype=`, any native-endian integer dtype that holds q - 1, or `'auto'` for the narrowest of uint8, uint16 and uint32 that does (uint8 up to q = 256, uint16 up to 65536). For a fixed seed every dtype gives the same values, and a narrow one samples faster. NumPy subtraction on unsigned arrays wraps around (in `np.uint8`, `(0 - 1) % 3` is 0), so convert to a signed dtype before you subtract.
 
@@ -191,7 +221,7 @@ for detectors, observables in Program(circuit).iter_detectors(1_000_000, chunk_s
     pass # 20 chunks of 50_000 shots
 ```
 
-Under the same seeds these give the values that `Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)` returns for the shots after its reference shot, whatever `chunk_size` and `dtype` are. `simulate` also builds a `MeasurementResult` for every outcome, which makes it about 50 times slower on a distance-7 surface code at q = 3, and its detector arrays are indexed the other way round, (detector, shot).
+Under the same seeds these give the values that `Program(circuit).simulate(shots=shots + 1, raw_detector_output=True)` returns for the shots after its reference shot, whatever `chunk_size` and `dtype` are. `simulate` also builds a `MeasurementResult` for every outcome, which makes it about 50 times slower on a distance-7 surface code at q = 3 (`benchmarks/bench_sampling.py`), and its detector arrays are indexed the other way round, (detector, shot).
 
 `sample_measurements(shots, method='tableau')` runs every shot on the stabilizer tableau instead, noise included, as `simulate(shots=1)` does, and returns the same array layout without building a `MeasurementResult` per outcome. Row s holds the outcomes of the s-th of `shots` successive `simulate(shots=1)` calls under the same seeds, with the same draws from both generators, and `measurement_results` and `stabilizer_tableau` are then those of the last shot:
 ```python
@@ -223,6 +253,24 @@ np.random.seed(1)
 outcomes = Program(circuit).sample_measurements(1000, method='phase_space')
 assert (outcomes[:, 0] == outcomes[:, 1]).all()
 ```
+
+## Observables with a number and Pauli products
+
+This form is internal and off for now, so its names can still change. A `LOGICAL_OBSERVABLE` can have an `index`, and lines with the same index add up over the whole circuit, also when circuits are joined or repeated. Lines without an index follow after the largest index, in their order. A line with an index can also read a Pauli product at its place in the circuit, without measuring it.
+
+A product $\prod_j X_j^{a_j} Z_j^{b_j}$ has the eigenvalues $\omega^s$. An error $\prod_j X_j^{x_j} Z_j^{z_j}$ moves $s$ by $\sum_j (b_j x_j - a_j z_j)$ mod $q$, and the line adds this shift. The signs match the records as follows.
+
+| Line | It adds |
+|---|---|
+| `expr="rec[-1]"` after `M` on qudit 0 | the shift of the record |
+| `expr="rec[-1]"` after `M_X` on qudit 0 | the shift of the record |
+| `pauli="Z0"` | the shift that the record of `M` would have |
+| `pauli="X0"` | minus the shift that the record of `M_X` would have |
+| `pauli="X0*Z1"` | the sum of the lines `X0` and `Z1` |
+
+At $q = 2$ the signs vanish. For the difference of end and start, a memory experiment reads the inverse product at the start, such as `X0^-1`.
+
+The detector samplers and the error model read these lines. Measurement samplers leave a Pauli product out, since it moves no record. Every other part of sdim refuses the lines by name.
 
 ## Threads, forks and iterators
 Threads sharing a `Program` take turns running it and reading its results or tableau. Each read sees the last completed state, not necessarily the reading thread's own shot. Calls to `Circuit.add_gate` and `add_gates` on a program's circuits can run between simulations, not midway through a run. Programs using the same circuit also take turns. For parallel simulations use separate circuits and programs. Python and NumPy still use their process-wide random streams: thread scheduling determines draw order, so serialize calls and seeding for reproducibility.

@@ -18,6 +18,7 @@ import sdim.dem as dem_module
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism
 from tests.test_dem_fast_paths import _exact_distribution
 from tests._streams import DEM_CHAIN, dem_chain_only, dem_default_only
+from tests._jit_mode import sized
 
 
 def _model(d, n_det, n_obs, n_mech, probs):
@@ -140,7 +141,7 @@ def test_first_binary_row_is_independent_and_continues_the_stream(nd, no, rank):
 def test_sample_into_validates_before_writing_or_drawing():
     model = _model(3, 1, 1, 8, _MIXED)
     sampler = model.compile_sampler(seed=11)
-    det = np.full((256, 1), 4)
+    det = np.full((256, 1), 4, dtype=np.int64)
     obs = np.empty_like(det)
     obs.flags.writeable = False
     for bad in (obs, det, det[:-1], det.astype(np.uint8), det[:, 0], det[::-1]):
@@ -224,7 +225,7 @@ def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
         return sampler.sample(shots)
 
     cases = [(name, dem, shots, seed, packed) for name, dem in _walk_models().items()
-             for shots in (0, 1, 63, 64, 65, 700) for seed in (0, 5)
+             for shots in sized((0, 1, 63, 64, 65, 700), (0, 1, 65)) for seed in sized((0, 5), (5,))
              for packed in ((False, True) if dem.dimension == 2 else (False,))]
     monkeypatch.setattr(dem_module, "_native_walk", lambda: None)
     expected = [rows(dem, shots, seed, packed) for _, dem, shots, seed, packed in cases]
@@ -238,6 +239,79 @@ def test_native_walk_gives_the_bytes_of_numba_for_every_isa(monkeypatch):
                 assert a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes(), (
                     name, shots, seed, packed, isa)
         assert calls[0] > 0
+
+
+def _even_models():
+    """Models at q = 2 whose bins each have one probability: one, two and three bins, with short and long lists."""
+    def lists(n_det, n_mech, probs, gens, size):
+        mechs = [ErrorMechanism(probs[k % len(probs)],
+                                [{(k + 5 * g + 3 * i) % (n_det + 1): 1 for i in range(size(k))} for g in range(gens(k))])
+                 for k in range(n_mech)]
+        return DetectorErrorModel(2, n_det, 1, mechs)
+
+    models = {}
+    for name, probs in {"one": [0.07], "one_rare": [1e-5], "one_half": [0.5], "one_most": [0.97], "two": [0.04, 0.07],
+                        "two_far": [1e-4, 0.3], "three": [0.003, 0.04, 0.3]}.items():
+        models[f"{name}_short"] = lists(40, 41, probs, lambda k: 1, lambda k: 1)
+        models[f"{name}_pairs"] = lists(90, 120, probs, lambda k: 1, lambda k: 1 + k % 3)
+        models[f"{name}_mixed"] = lists(70, 200, probs, lambda k: 1 + k % 3, lambda k: 1 + k % 5)
+        models[f"{name}_long"] = lists(30, 60, probs, lambda k: 2, lambda k: 5 + k % 20)
+        models[f"{name}_few"] = lists(3, len(probs), probs, lambda k: 2, lambda k: 1)
+    return models
+
+
+@dem_default_only
+@pytest.mark.parametrize("name", _even_models())
+def test_bins_of_one_probability_give_the_bytes_of_numba_for_every_isa(monkeypatch, name):
+    from sdim import _backend
+    if dem_module._native_walk() is None:
+        pytest.skip("no native extension")
+    dem = _even_models()[name]
+    # Whole blocks, a block that is not full, and a number of blocks that eight does not divide.
+    calls = [(dtype, packed, shots) for dtype, packed in ((np.uint8, True), (np.uint8, False), (np.int64, False))
+             for shots in sized((900, 1025, 2048, 6000), (300, 1025))]
+
+    def rows():
+        out = []
+        for dtype, packed, shots in calls:
+            sampler = dem.compile_sampler(seed=11, dtype=dtype)
+            out += sampler.sample(shots, bit_packed=True) if packed else sampler.sample(shots)
+        return [(a.dtype, a.shape, a.tobytes()) for a in out]
+
+    with monkeypatch.context() as m:
+        m.setattr(dem_module, "_native_walk", lambda: None)
+        expected = rows()
+    for isa in _backend.native_supported_isas():
+        monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+        assert rows() == expected, isa
+
+
+@dem_default_only
+@pytest.mark.parametrize("isa", ["scalar", "avx2", "avx512", None])
+def test_dirty_rows_do_not_show(monkeypatch, isa):
+    """`_draw_blocks` with dirty=True writes the same rows into arrays that held something."""
+    from sdim import _backend
+    if isa is None:
+        monkeypatch.setattr(dem_module, "_native_walk", lambda: None)
+    elif dem_module._native_walk() is None or isa not in _backend.native_supported_isas():
+        pytest.skip(f"no native extension, or this CPU has no {isa}")
+    else:
+        monkeypatch.setattr(_backend, "native_isa", lambda: isa)
+    models = {**_even_models(), **{k: m for k, m in _walk_models().items() if k in ("d2", "d3", "d2_crowded", "d5_tables")}}
+    models["wide"] = _model(2, 3000, 1, 700, [0.02])
+    models["wide_rare"] = _model(2, 3000, 1, 700, [1e-6, 3e-6])
+    for name, dem in models.items():
+        arrays = dem_module._sampler_arrays(dem)
+        nd, no = dem.num_detectors, dem.num_observables
+        long = sized(2500, 300)
+        for shots, bits in ((sized(300, 100), None), (long, None)) + (((long, nd),) if dem.dimension == 2 else ()):
+            widths = (nd, no) if bits is None else ((nd + 7) // 8, (no + 7) // 8)
+            out = []
+            for fill in (0, 0xAB):
+                rows = [np.full((shots, w), fill, dtype=np.uint8) for w in widths]
+                dem_module._draw_blocks(arrays, dem_module._BlockStream(5), 3, *rows, bits=bits, dirty=fill > 0)
+                out.append([r.tobytes() for r in rows])
+            assert out[0] == out[1], (name, shots, bits)
 
 
 @dem_chain_only

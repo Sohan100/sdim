@@ -207,7 +207,7 @@ def _random_circuit(d, seed, n=3):
 def test_random_circuits_match_the_statevector(d):
     """Random circuits: every accepted one matches, and every BORN_DECISION refusal has a law that is not a coset."""
     checked = refused = 0
-    for seed in range({3: 40, 5: 16, 7: 9}[d]):
+    for seed in range({3: 40, 5: 16, 7: 10}[d]):
         c = _random_circuit(d, seed)
         records = _all_records(c)
         places = _places(c)

@@ -1370,6 +1370,7 @@ import warnings
 import numpy as np
 from sdim import Circuit, Program
 import sdim.program as module
+from sdim._lazy_jit import jit_enabled
 
 entered, release, blocking = threading.Event(), threading.Event(), [False]
 
@@ -1387,24 +1388,26 @@ def build():
 Program(build()).simulate()     # the child's simulate, first on another circuit
 circuit = build()
 program = Program(circuit)
-for _ in range(5):      # a later call keeps a frame cache and leaves its reference shot pending
+# A later call keeps a frame cache and leaves its reference shot pending. With numba's JIT off no
+# model predicts the shot of another state of random, so there the calls start from one state.
+for _ in range(5):
+    if not jit_enabled():
+        random.seed(3)
     program.sample_measurements(10)
     if program.__dict__["_pending_reference"] is not None:
         break
 assert program.__dict__["_pending_reference"] is not None
-draws = module.private_draws
+draws = module.with_private_draws
 
 
-@contextlib.contextmanager
-def slow(rng):
+def slow(rng, work):
     if blocking[0]:
         entered.set()
         release.wait()
-    with draws(rng):
-        yield
+    return draws(rng, work)
 
 
-module.private_draws = slow
+module.with_private_draws = slow
 blocking[0] = True
 thread = threading.Thread(target=lambda: program.measurement_results)
 thread.start()

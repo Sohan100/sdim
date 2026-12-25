@@ -57,7 +57,7 @@ def _coset_points(law, n: int) -> set:
     return pts
 
 
-@pytest.mark.parametrize("width", [64, 65, 127, 128, 129, 192, 255, 256, 257, 1025, 32768, 32769])
+@pytest.mark.parametrize("width", [64, 65, 127, 128, 129, 192, 255, 256, 257, 1025, 65535, 65537, 1 << 20])
 def test_native_sweep_matches_sparse_phases_and_probes(width):
     from sdim import _backend, _magic_qubit
 
@@ -88,8 +88,12 @@ def test_native_sweep_matches_sparse_phases_and_probes(width):
         np.testing.assert_array_equal(got, want)
 
 
-@pytest.mark.parametrize("n_qubits,n_axes", [(4, 30), (4, 200), (150, 200), (6, 400)])
-def test_native_sweep_matches_the_probe_classes_and_checks(n_qubits, n_axes):
+@pytest.mark.parametrize("n_qubits,n_axes,n_ops,n_other", [
+    (4, 30, 150, 300), (4, 200, 1000, 300), (150, 200, 1000, 300), (6, 400, 2000, 300),
+    # Rows of more than 256 targets, more than 65,536 ops and probes, and more than 4,096 qubits.
+    (12, 1500, 7500, 300), (5000, 300, 70_000, 70_000),
+])
+def test_native_sweep_matches_the_probe_classes_and_checks(n_qubits, n_axes, n_ops, n_other):
     """Classes that keep the latest ops of a target, and the stop at the first clash, against the numba sweep."""
     from sdim import _backend, _magic_qubit
 
@@ -97,7 +101,6 @@ def test_native_sweep_matches_the_probe_classes_and_checks(n_qubits, n_axes):
     if native is None:
         pytest.skip("requires the native sweep")
     rng = np.random.default_rng(n_axes + n_qubits)
-    n_ops = 5 * n_axes
     gid = rng.choice([1, 3, 5, 6, 7, 8, 9, 11, 13, 16], n_ops)
     is_t = np.zeros(n_ops, dtype=bool)
     is_t[rng.choice(n_ops, n_axes, replace=False)] = True
@@ -107,10 +110,10 @@ def test_native_sweep_matches_the_probe_classes_and_checks(n_qubits, n_axes):
     rec = np.full(n_ops, -1)
     rec[is_t] = np.arange(n_axes)
     axis_op = np.flatnonzero(is_t)
-    other = rng.integers(-1, n_ops, 300)
+    other = rng.integers(-1, n_ops, n_other)
     probe_op = np.concatenate((axis_op, other))
-    probe_qubit = np.concatenate((qa[axis_op], rng.integers(0, n_qubits, 300)))
-    probe_kind = np.concatenate((np.ones(n_axes), rng.integers(0, 2, 300)))
+    probe_qubit = np.concatenate((qa[axis_op], rng.integers(0, n_qubits, n_other)))
+    probe_kind = np.concatenate((np.ones(n_axes), rng.integers(0, 2, n_other)))
     visit = np.argsort(-probe_op, kind="stable")
     ones = np.ones(n_ops)
     seen = set()
@@ -131,7 +134,7 @@ def test_native_sweep_matches_the_probe_classes_and_checks(n_qubits, n_axes):
     assert len(seen) > 3
 
 
-@pytest.mark.parametrize("nq,width", [(2, 256), (513, 256), (2, 2201), (4096, 32768)])
+@pytest.mark.parametrize("nq,width", [(2, 256), (513, 256), (2, 2201), (4096, 32768), (4097, 70_000)])
 def test_wide_native_sweep_deduplicates_across_all_words(monkeypatch, nq, width):
     from sdim import _backend, _magic_qubit
 
@@ -430,6 +433,8 @@ def test_diag_ops_are_the_gates_they_lift(monkeypatch):
         plain = magic.model(circuit, merge=False)
         with monkeypatch.context() as patch:
             patch.setattr(magic, "_Sweep", _DiagSweep)
+            # The extension's compiler of whole circuits does not run the changed sweep.
+            patch.setattr(magic, "_store_arguments", lambda *args: None)
             model = magic.model(circuit, merge=False)
         assert model.analysis.reference.tolist() == plain.analysis.reference.tolist(), circ.name
         rows, plain_rows = unit_rows(model), unit_rows(plain)
@@ -569,6 +574,8 @@ def test_record_controlled_paulis_have_the_statevector_law(patterns, seed, count
     patterns uses one slot for two records.
     """
     monkeypatch.setattr(magic, "_Sweep", _FeedbackSweep)
+    # The extension's compiler of whole circuits does not run the changed sweep.
+    monkeypatch.setattr(magic, "_store_arguments", lambda *args: None)
     monkeypatch.setattr(_FeedbackSweep, "replaced", 0)
     rng = np.random.default_rng(23)
     checked = shifted = 0

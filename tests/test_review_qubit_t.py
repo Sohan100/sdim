@@ -277,6 +277,8 @@ def test_record_controlled_paulis_read_at_an_x_record(gate, seed, monkeypatch):
     from .test_magic_model import fault_totals, noisy, oracle_points, points, unit_rows
     from .test_magic_qubit import _xor
     monkeypatch.setattr(magic, "_Sweep", _XRecordFeedbackSweep)
+    # The extension's compiler of whole circuits does not run the changed sweep.
+    monkeypatch.setattr(magic, "_store_arguments", lambda *args: None)
     rng = np.random.default_rng(seed)
     for circ in _x_record_feedback_circuits(seed, 6, gate):
         window = {(i + k, op[1]) for i, op in enumerate(circ.ops[:-3]) for k in range(3)
@@ -316,6 +318,8 @@ def test_diag_ops_keep_the_law_of_phase_axis(monkeypatch):
     circuit, _ = noisy(mc.phase_axis(2), everywhere=True)
     plain = magic.model(circuit, merge=False)
     monkeypatch.setattr(magic, "_Sweep", _DiagSweep)
+    # The extension's compiler of whole circuits does not run the changed sweep.
+    monkeypatch.setattr(magic, "_store_arguments", lambda *args: None)
     model = magic.model(circuit, merge=False)
     assert model.analysis.reference.tolist() == plain.analysis.reference.tolist()
     rows, plain_rows = unit_rows(model), unit_rows(plain)

@@ -1,7 +1,8 @@
 """
 sdim.program.Program's shots on the phase space engine (sdim/_phase_space.py): the raw records of
 `sample_measurements(method="phase_space")`, and the frame samplers' reference shot with
-`reference="phase_space"`.
+`reference="phase_space"`.  The raw records also take circuits with Paulis controlled by records
+(sdim._phase_feedback), which the frame samplers refuse.
 
 A shot leaves its records and its last point.  `measurement_results` also holds which measurements
 were deterministic, and `stabilizer_tableau` holds generators, and neither depends on the outcomes or
@@ -17,12 +18,13 @@ import random
 
 import numpy as np
 
-from . import _backend, _phase_space
-from .program import (_check_bit_packed, _check_simulation, _compact_tableau, _FrameCache, _FramePlan,
+from . import _backend, _phase_feedback, _phase_space
+from .program import (Program, _check_bit_packed, _check_simulation, _compact_tableau, _FrameCache, _FramePlan,
                       _FrameShots, _FrameStream, _prepare_frame, _sample_dtype, _tableau_arrays)
 from .tableau import tableau_prime
 from .tableau.tableau_composite import WeylTableau
 from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
+from ._signals import raised_by_signal_handler
 
 
 class PointCache(_FrameCache):
@@ -39,6 +41,7 @@ class PointCache(_FrameCache):
                 program's size, it is neither |0...0> nor an ExtendedTableau whose destabilizers
                 pair with its stabilizers, or Program._build_ir refuses the circuits.
         """
+        circuits, feedback = _checked(program)
         size = n, q = program._tableau_size()
         if q % 2 == 0 or q >= 2 ** 31:
             raise ValueError(f"The phase space method needs an odd dimension below 2**31, not {q}.  At even "
@@ -55,18 +58,25 @@ class PointCache(_FrameCache):
                              f"program {size}.")
         # From |0...0> no start step is needed: its generators are Z's of phase 0, in any basis.
         self.start = None
+        # P is the one of the tableau's class, so the plans are too.
+        self.weyl = type(initial) is WeylTableau
         if not pending and ((initial.x_block % q).any() or (initial.phase_vector % q).any()):
             if type(initial) is WeylTableau:
                 raise ValueError("The phase space method starts a WeylTableau, the tableau of composite dimensions, "
                                  "from |0...0> only (see sdim/tableau/PHASE_SPACE.md, section 6).")
             self.start = _phase_space.tableau_points(initial)
-        ir_array, _, detector_info, noise_model = program._build_ir(program.circuits, 1, sample_noise=False,
+        ir_array, _, detector_info, noise_model = program._build_ir(circuits, 1, sample_noise=False,
                                                                     num_qudits=n)
+        self.feedback = bool(feedback)
+        if feedback:
+            ir_array = _phase_feedback.add_rows(ir_array, feedback)
         try:
             *snapshot, plain, store_params = _FrameCache.snapshot_and_kind(program.circuits, True)
             kept = None if pending else _tableau_copy(initial)
             self.kept = True
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             # Params or a tableau that can't be copied: the cache serves this call only, and the call
             # settles its shot at once, on the circuits and the tableau themselves.
             snapshot, plain, store_params, kept = ([], [], [], []), None, (), (initial, None)
@@ -90,7 +100,7 @@ class PointCache(_FrameCache):
             noise = (ir["gate_id"] == 17) | (ir["gate_id"] == 18)
             if not noisy and noise.any():
                 ir = ir[~noise]
-            plan = _phase_space.compile_ir(ir, *self.size, self.noise_model, self.start)
+            plan = _phase_space.compile_ir(ir, *self.size, self.noise_model, self.start, self.weyl)
             self.points[noisy] = plan
             if not noise.any():
                 self.points = [plan, plan]
@@ -138,12 +148,40 @@ class PendingShot:
             tableau.phase_vector[:] = phases(tableau.x_block, tableau.z_block, self.point, tableau.dimension)
 
 
+def feedback_program(circuit, tableau=None) -> Program:
+    """
+    A Program of a circuit with FEEDBACK, whose constructor refuses the gate: only
+    sample_measurements(method="phase_space") runs it, and every other call refuses it as before.
+    """
+    stripped = _phase_feedback.without_feedback([circuit], circuit.num_qudits)[0]
+    program = Program(stripped[0], tableau)
+    program.circuits = [circuit]
+    return program
+
+
+def _checked(program) -> tuple:
+    """
+    simulate's checks of the circuits, which pass FEEDBACK here: (the circuits to build the IR of,
+    their FEEDBACK gates) as _phase_feedback.without_feedback returns them.
+    """
+    circuits = program.circuits
+    try:
+        _check_simulation(circuits)
+        return circuits, []
+    except ValueError:
+        # Only a refused program is searched for FEEDBACK.
+        if not _phase_feedback.has_feedback(circuits):
+            raise
+    stripped, rows = _phase_feedback.without_feedback(circuits, program._tableau_size()[0])
+    _check_simulation(stripped)
+    return stripped, rows
+
+
 def _cache(program) -> PointCache:
     """The program's cache, made again after a change, and then simulate's checks of the circuits too."""
     cache = program.__dict__.get("_point_cache")
     if cache is None or not cache.matches(program):
         program.__dict__["_point_cache"] = None
-        _check_simulation(program.circuits)
         cache = PointCache(program)
         if cache.kept:
             program.__dict__["_point_cache"] = cache
@@ -152,13 +190,14 @@ def _cache(program) -> PointCache:
 
 def _leave(program, cache: PointCache, values: np.ndarray, point: np.ndarray) -> None:
     """Makes a shot the program's last one."""
-    program._pending_reference = PendingShot(cache, values, point)
+    held = _phase_feedback.SettleView(cache) if cache.feedback else cache
+    program._pending_reference = PendingShot(held, values, point)
     program._measurement_results = program._stabilizer_tableau = None
     if not cache.kept:
         program._settle_reference()
 
 
-def sample_measurements(program, shots, chunk_size, dtype, bit_packed: bool) -> np.ndarray:
+def sample_measurements(program, shots, chunk_size, dtype, bit_packed: bool, reset_columns: bool = True) -> np.ndarray:
     """Program.sample_measurements(method="phase_space")."""
     shots = operator.index(shots)
     if shots < 0:
@@ -171,14 +210,30 @@ def sample_measurements(program, shots, chunk_size, dtype, bit_packed: bool) -> 
         _check_bit_packed(dimension)
     cache = _cache(program)
     plan = cache.point_plan(True)
-    shape = shots, plan.records.shape[0]
+    shown = short = None
+    if not reset_columns:
+        gates = cache.ir_array["gate_id"]
+        shown = np.flatnonzero(gates[(gates >= 14) & (gates <= 16)] != 16)
+        short = copy.copy(plan)
+        short.records = plan.records[shown]
+    shape = shots, (short or plan).records.shape[0]
     if shots == 0:
         return np.empty(shape, dtype=dtype)
     # One draw from each generator, so that random.seed and np.random.seed both change the shots.
     seed = random.getrandbits(64) ^ int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
     out = _backend.output_empty(shape, dtype)
-    _, point = plan.run(seed, shots, out=out)
-    _leave(program, cache, out[-1].astype(np.int64), point)
+    if short is None:
+        _, point = plan.run(seed, shots, out=out)
+        last = out[-1].astype(np.int64)
+    else:
+        # The program keeps every record of the last shot, so the last block runs with all of them.
+        first = (shots - 1) // plan.block * plan.block
+        if first:
+            short.run(seed, shots, 0, first, out[:first])
+        rows, point = plan.run(seed, shots, first)
+        out[first:] = rows[:, shown]
+        last = rows[-1].astype(np.int64)
+    _leave(program, cache, last, point)
     return out
 
 
@@ -192,6 +247,8 @@ def frame_shots(program, shots: int) -> tuple:
         raise ValueError('reference="phase_space" needs an initial tableau that is a computational basis state, '
                          'as the frame simulator does.  sample_measurements(method="phase_space") takes any.')
     cache = _cache(program)
+    if cache.feedback:
+        _check_simulation(program.circuits)     # raises: a frame shot has no rule for FEEDBACK
     plan = cache.frame_plan(shots)
     points = cache.point_plan(False)
     values, point = points.run(random.getrandbits(64), 1)

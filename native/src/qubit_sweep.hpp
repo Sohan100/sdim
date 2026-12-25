@@ -13,6 +13,7 @@ template <size_t Words>
 struct Planes {
     using Bits = std::array<uint64_t, Words>;
     Bits lo{}, hi{};
+    void add(const Planes& b, int64_t c) { add(b.times(c)); }
     void add(const Planes& b) {
         for (size_t k = 0; k < Words; ++k) {
             hi[k] ^= b.hi[k] ^ (lo[k] & b.lo[k]);
@@ -38,45 +39,40 @@ struct Planes {
 };
 
 // Wide models can have many independent components. Keep just the nonzero
-// residues of each map, in target order, and decline if a map becomes dense.
+// residues of each map, in target order.
 struct SparseRow {
-    struct TooDense {};
     struct Term {
-        uint16_t target;
-        uint16_t value;
+        uint32_t target;
+        uint32_t value;
     };
-    using Bits = std::vector<uint16_t>;
+    using Bits = std::vector<uint32_t>;
     std::vector<Term> terms;
 
-    void append(uint16_t target, int64_t value) {
-        if (value & 3) {
-            if (terms.size() == 256) throw TooDense{};
-            terms.push_back({target, static_cast<uint16_t>(value & 3)});
-        }
+    void append(uint32_t target, int64_t value) {
+        if (value & 3) terms.push_back({target, static_cast<uint32_t>(value & 3)});
     }
-    void add(const SparseRow& b) {
+    void add(const SparseRow& b, int64_t c = 1) {
         if (b.terms.empty()) return;
-        if (terms.empty()) {
-            terms = b.terms;
-            return;
+        // The sum is written to a row that keeps its memory from one op to the next.
+        thread_local std::vector<Term> sum;
+        if (sum.size() < terms.size() + b.terms.size()) sum.resize(2 * (terms.size() + b.terms.size()));
+        const Term *i = terms.data(), *const i_end = i + terms.size(), *j = b.terms.data(), *const j_end = j + b.terms.size();
+        Term* to = sum.data();
+        const uint32_t times = static_cast<uint32_t>(c & 3);
+        while (i != i_end && j != j_end) {
+            const bool left = i->target <= j->target, right = j->target <= i->target;
+            const uint32_t value = ((left ? i->value : 0) + (right ? times * j->value : 0)) & 3;
+            *to = {left ? i->target : j->target, value};
+            to += value != 0;
+            i += left;
+            j += right;
         }
-        SparseRow out;
-        out.terms.reserve(std::min<size_t>(256, terms.size() + b.terms.size()));
-        auto i = terms.cbegin(), j = b.terms.cbegin();
-        while (i != terms.end() || j != b.terms.end()) {
-            if (j == b.terms.end() || (i != terms.end() && i->target < j->target)) {
-                out.append(i->target, i->value);
-                ++i;
-            } else if (i == terms.end() || j->target < i->target) {
-                out.append(j->target, j->value);
-                ++j;
-            } else {
-                out.append(i->target, i->value + j->value);
-                ++i;
-                ++j;
-            }
+        to = std::copy(i, i_end, to);
+        for (; j != j_end; ++j) {
+            *to = {j->target, times * j->value & 3};
+            to += to->value != 0;
         }
-        terms.swap(out.terms);
+        terms.assign(sum.data(), to);
     }
     SparseRow times(int64_t c) const {
         SparseRow out;
@@ -114,14 +110,14 @@ using Vec = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cp
 template <size_t Words>
 inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp, Vec rt, Vec rc,
                         Vec visit, Vec po, Vec pq, Vec pk, Vec dedupe, int64_t nq, int64_t nt,
-                        int64_t stop_probes, int64_t stop_target, int64_t class_limit) try {
+                        int64_t stop_probes, int64_t stop_target, int64_t class_limit) {
     constexpr bool sparse = Words == 0;
     using Row = std::conditional_t<sparse, SparseRow, Planes<Words>>;
     using Bits = typename Row::Bits;
     const size_t n = gid.shape(0), p = visit.shape(0);
-    constexpr int64_t targets = sparse ? 32768 : 64 * Words;
-    if (nt < 0 || nt > targets || nq < 0 || nq > (sparse ? 4096 : 128) ||
-        n > (sparse ? 65536 : 4096) || p > (sparse ? 65536 : 8192))
+    constexpr int64_t targets = sparse ? int64_t{1} << 32 : 64 * Words;
+    if (nt < 0 || nt > targets || nq < 0 ||
+        (!sparse && (nq > 128 || n > 4096 || p > 8192)))
         throw nb::value_error("outside small sweep bounds");
     for (auto v : {gid, qa, qb, a, inv, rec, rp, rt, rc, visit, po, pq, pk, dedupe})
         if (reinterpret_cast<uintptr_t>(v.data()) % alignof(int64_t))
@@ -133,7 +129,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     if (!rp.shape(0) || rp(0) || rt.shape(0) != rc.shape(0) ||
         static_cast<uint64_t>(rp(rp.shape(0) - 1)) != rt.shape(0))
         throw nb::value_error("invalid sweep records");
-    if (rp.shape(0) > (sparse ? 65537 : 4097) || rt.shape(0) > 65536) return nb::none();
+    if (!sparse && (rp.shape(0) > 4097 || rt.shape(0) > 65536)) return nb::none();
     std::vector<Row> records(rp.shape(0) - 1);
     for (size_t r = 0; r < records.size(); ++r) {
         if (rp(r + 1) < rp(r) || static_cast<uint64_t>(rp(r + 1)) > rt.shape(0))
@@ -142,7 +138,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
             if (rt(i) < 0 || rt(i) >= nt) throw nb::value_error("invalid target");
             if (i > rp(r) && rt(i) <= rt(i - 1)) return nb::none();
             if constexpr (sparse) {
-                records[r].append(static_cast<uint16_t>(rt(i)), rc(i));
+                records[r].append(static_cast<uint32_t>(rt(i)), rc(i));
             } else {
                 const size_t k = static_cast<size_t>(rt(i)) / 64;
                 const auto bit = uint64_t{1} << (rt(i) % 64);
@@ -154,7 +150,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     int64_t slots = 0;
     for (size_t i = 0; i < n; ++i) {
         if (gid(i) == 1001 || gid(i) == 1002) {
-            if (qb(i) < 0 || qb(i) >= (sparse ? 4096 : 256)) return nb::none();
+            if (qb(i) < 0 || qb(i) >= (sparse ? static_cast<int64_t>(n) : 256)) return nb::none();
             if (qb(i) >= slots) slots = qb(i) + 1;
         }
     }
@@ -173,7 +169,6 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
         }
     };
     std::unordered_map<Bits, int64_t, Hash> seen;
-    size_t entries = 0;
     size_t v = 0;
     // The probes j < stop_probes are checks. The sweep ends at the first one that holds a target at
     // or above stop_target, and no later probe is read.
@@ -194,7 +189,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     };
     auto last_target = [](const Bits& bits) -> int64_t {
         if constexpr (sparse) {
-            return bits.empty() ? -1 : bits.back();
+            return bits.empty() ? int64_t{-1} : int64_t{bits.back()};
         } else {
             for (size_t k = Words; k-- > 0;)
                 if (bits[k]) return static_cast<int64_t>(64 * k + 63 - std::countl_zero(bits[k]));
@@ -214,9 +209,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
             Bits bits;
             if constexpr (sparse) {
                 bits = map.odd();
-                if (dedupe(j) >= 2) std::erase_if(bits, [&](uint16_t t) { return !class_keeps(j, t); });
-                entries += bits.size();
-                if (entries > 8192 * 256) return nb::none();
+                if (dedupe(j) >= 2) std::erase_if(bits, [&](uint32_t t) { return !class_keeps(j, t); });
             } else {
                 bits = map.lo;
                 if (dedupe(j) >= 2)
@@ -236,8 +229,8 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
         }
         if (i < 0 || stopped) break;
         const auto g = gid(i), b = qb(i);
-        // OUTPUT_QUBITS and DECISION have no qubit operand (SKIPPED_ANNOTATION_IDS).
-        if (g == 0 || (g >= 17 && g <= 22) || g == 34 || g == 35) continue;
+        // OUTPUT_QUBITS, DECISION, I_ERROR, II_ERROR and PAULI_EXPECTATION have no qubit operand (sdim.gatedata).
+        if (g == 0 || (g >= 17 && g <= 22) || g == 34 || g == 35 || g == 37 || g == 38 || g == 40) continue;
         if (qa(i) < 0 || qa(i) >= nq) throw nb::value_error("invalid sweep qubit");
         Row& x = maps[2 * qa(i)];
         Row& z = maps[2 * qa(i) + 1];
@@ -248,7 +241,7 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
             Row& neg = g == 5 ? z : x;
             neg = neg.times(-1);
         } else if (g == 7 || g == 8) {
-            x.add(z.times(g == 7 ? 1 : -1));
+            x.add(z, g == 7 ? 1 : -1);
         } else if (g >= 9 && g <= 13) {
             if (b < 0) continue;
             if (b >= nq) throw nb::value_error("invalid second qubit");
@@ -258,17 +251,17 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
                 std::swap(x, u);
                 std::swap(z, w);
             } else if (g <= 10) {
-                x.add(u.times(g == 9 ? 1 : -1));
-                w.add(z.times(g == 9 ? -1 : 1));
+                x.add(u, g == 9 ? 1 : -1);
+                w.add(z, g == 9 ? -1 : 1);
             } else {
-                x.add(w.times(g == 11 ? 1 : -1));
-                u.add(z.times(g == 11 ? 1 : -1));
+                x.add(w, g == 11 ? 1 : -1);
+                u.add(z, g == 11 ? 1 : -1);
             }
         } else if (g == 1000) {
             if (inv(i) & 1) phase.add(z.times(2));
-            x.add(z.times(a(i)));
+            x.add(z, a(i));
         } else if (g == 1001 || g == 1002) {
-            maps[2 * nq + b].add((g == 1001 ? x : z).times(a(i)));
+            maps[2 * nq + b].add(g == 1001 ? x : z, a(i));
         } else if (g == 16) {
             phase.add(x.product(z).times(-1));
             x = z = {};
@@ -309,8 +302,6 @@ inline nb::object sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp
     std::vector<int64_t> val(tgt.size(), 1);
     return nb::make_tuple(numpy_array(std::move(ptr)), numpy_array(std::move(tgt)), numpy_array(std::move(val)),
                           numpy_array(std::move(phases)), numpy_array(std::move(rep)));
-} catch (const SparseRow::TooDense&) {
-    return nb::none();
 }
 }  // namespace qubit_small
 

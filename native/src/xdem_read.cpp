@@ -505,6 +505,7 @@ nb::object xdem_lines(Weights p, Indices ptr, Indices idx, nb::object special, n
     size_t count = 0;
     if (!special.is_none()) {
         nb::tuple row = nb::cast<nb::tuple>(special);
+        if (row.size() != 7) throw nb::value_error("xdem: the special lines are seven arrays");
         where = nb::cast<Indices>(row[0]);
         x_ptr = nb::cast<Indices>(row[1]);
         x = nb::cast<Indices>(row[2]);
@@ -580,6 +581,7 @@ nb::object xdem_lines(Weights p, Indices ptr, Indices idx, nb::object special, n
 // xdem_read: the nonzero E_a = rot + late mod 4 of each of the n lines, by increasing axis, and
 // the x fields of every line.
 nb::object xdem_exponents(size_t n, nb::tuple special) {
+    if (special.size() != 7) throw nb::value_error("xdem: the special lines are seven arrays");
     const Indices where = nb::cast<Indices>(special[0]), x_ptr = nb::cast<Indices>(special[1]),
                   x = nb::cast<Indices>(special[2]), rot_ptr = nb::cast<Indices>(special[3]),
                   rot = nb::cast<Indices>(special[4]), late_ptr = nb::cast<Indices>(special[5]),

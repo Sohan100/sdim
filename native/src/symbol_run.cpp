@@ -22,6 +22,8 @@
 //
 // sdim/_symbol_run.py has the numba twin.  The forms are the only ones in which each random record is a
 // symbol of its own, so any correct run gives the same arrays.
+#include "circuit_core.hpp"
+#include "core_engines.hpp"
 #include "frame_events_shared.hpp"
 #include "held_store.hpp"
 #include "kept_frame.hpp"
@@ -29,9 +31,11 @@
 #include "numpy_out.hpp"
 #include "repeated_rows.hpp"
 #include "run_team.hpp"
+#include "signals.hpp"
 #include "symbol_digit_panel.hpp"
 #include "symbol_draws.hpp"
 #include "symbol_panel.hpp"
+#include "lengths.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -79,11 +83,24 @@ struct SymbolCircuit {
     std::int64_t most_terms;        // the run stops with an error when the records have more terms than this
     SymbolDraws* draws = nullptr;   // for the records of one shot, which are then the constants of SymbolForms
     const RepeatedRows* repeated = nullptr;         // only with draws
-    int threads = 1;                // at most this many
+    // For a circuit object, instead of the arrays but the ends in `list`: its runs and its kinds.
+    const CoreRun* runs = nullptr;
+    const CoreKind* kinds = nullptr;
+    OutcomeSource* source = nullptr;        // in place of draws, which then only has to be there
+    bool handles_signals = false;   // the caller catches Raised, and holds nothing that a handler could wait for
+    int threads = 1;                // at most this many, and 1 with runs
+    bool weyl = false;      // whether P is |k> to tau^(k^2) |k>, with a phase less at odd q
 };
 
-// Python has a signal to handle, and its exception is set.
-struct Interrupted {};
+// The operation k of a run: its gate, and its qudits. An M and a RESET take turns in a kMeasureReset.
+struct RunStep {
+    std::int64_t gate, a, b;
+};
+SDIM_FE_INLINE RunStep step_of(const CoreRun& run, std::int64_t k) {
+    if (run.gate == kMeasureReset) return {k & 1 ? kCoreReset : kCoreM, run.at[k >> 1], 0};
+    if (run.gate >= kCoreCnot && run.gate <= kCoreSwap) return {run.gate, run.at[2 * k], run.at[2 * k + 1]};
+    return {run.gate, run.at[k], 0};
+}
 
 // The records as affine forms: constant, then (symbol, coefficient) for the terms start[r] .. start[r + 1],
 // by symbol.  random[r] is the symbol that record r is, or -1.
@@ -105,9 +122,10 @@ constexpr int kPending = SymbolPanel::kNotes;
 constexpr I64 kFlatPart = 2;    // the columns become flat when one line in this many has an entry
 constexpr I64 kBusyFlatPart = 20;       // the same when the noted outcomes go into many columns
 constexpr int kFew = 8;         // a column with more entries than this gives its first one as the pivot
+constexpr std::uint32_t kFewColumns = 32;       // a row that no more columns than this have is as good a pivot as any
 constexpr I64 kWords = 8;       // the words of a line of 64 bytes
 std::atomic<double> shared_work{15000};         // threads share work that takes one of them this many ns
-constexpr I64 kSignalsFrom = 1000;              // runs with as many qudits look for signals
+constexpr std::size_t kSignalsAfter = 4096;     // updates of columns between two looks at the clock
 
 SDIM_FE_INLINE U32 add_mod(U32 a, U32 b, U32 q) {
     const U32 t = a + b;
@@ -704,6 +722,7 @@ struct Hand {
     explicit Hand(Columns columns) : columns_(std::move(columns)) {}
     Columns columns_;               // alpha and beta of column d at 2 d and 2 d + 1
     I64 applies_ = 0;               // since the last flush
+    std::size_t updates_ = 0;       // of columns, since the last look for signals
     LineStore scratch_;             // a column
 };
 
@@ -713,6 +732,7 @@ class Dense : private Hand<Columns> {
     using Own::applies_;
     using Own::columns_;
     using Own::scratch_;
+    using Own::updates_;
 
 public:
     static constexpr bool kFlat = Columns::kFlat;
@@ -764,6 +784,7 @@ public:
         failed_ = from.failed_;
         keeps_all_ = from.keeps_all_;
         records_before_ = from.records_before_;
+        coins_ = std::move(from.coins_);
         threads_ = from.threads_;
         counted_ = std::move(from.counted_);
         team_ = std::move(from.team_);
@@ -810,8 +831,9 @@ public:
                     continue;
                 }
             }
-            const I64 g = c_.list.gate(row), end = c_.list.end(row);
-            if (!((g >= 1 && g <= 16) || g == 22 || g == 33)) {
+            I64 g = c_.runs ? c_.runs[row].gate : c_.list.gate(row);
+            const I64 end = c_.list.end(row);
+            if (!c_.runs && !((g >= 1 && g <= 16) || g == 22 || g == 33)) {
                 start = end;
                 continue;
             }
@@ -819,10 +841,17 @@ public:
                 where = now_ = i;
                 --look_;
                 if (stops(row)) return SymbolError::none;
-                I64 a64 = c_.qudits.at(i), b64 = 0;
-                if (a64 < 0) a64 += n_;
-                if (a64 < 0 || a64 >= n_) return SymbolError::index;
-                if (g >= 9 && g <= 13) {
+                I64 a64, b64 = 0;
+                if (c_.runs) {
+                    // A run that goes on with flat columns starts inside of a row.
+                    const RunStep now = step_of(c_.runs[row], i - (row ? c_.list.end(row - 1) : 0));
+                    g = now.gate, a64 = now.a, b64 = now.b;
+                } else {
+                    a64 = c_.qudits.at(i);
+                    if (a64 < 0) a64 += n_;
+                    if (a64 < 0 || a64 >= n_) return SymbolError::index;
+                }
+                if (!c_.runs && g >= 9 && g <= 13) {
                     b64 = c_.targets.at(i);
                     if (b64 < 0) b64 += n_;
                     if (b64 < 0 || b64 >= n_) return SymbolError::index;
@@ -842,12 +871,13 @@ public:
                         hadamard(*this, z, x);
                         break;
                     case 16:
+                        if (c_.draws && c_.repeated && reset_alone(z, x)) break;
                         measure(z, x, c_.resets, false);
                         shift(slot_[x], q_ - 1);
                         break;
                     case 22:
-                        power(*this, slot_[z], static_cast<U32>(c_.first[row]));
-                        power(*this, slot_[x], static_cast<U32>(c_.second[row]));
+                        power(*this, slot_[z], c_.runs ? c_.kinds[c_.runs[row].kind].factor % q_ : static_cast<U32>(c_.first[row]));
+                        power(*this, slot_[x], c_.runs ? c_.kinds[c_.runs[row].kind].inverse % q_ : static_cast<U32>(c_.second[row]));
                         break;
                     case 33: {
                         const I64 k = c_.targets.at(i);
@@ -860,6 +890,7 @@ public:
                     default: gate(*this, g, a, b);
                 }
                 if (static_cast<I64>(out_.symbol.size()) > c_.most_terms) return SymbolError::terms;
+                look_for_signals();
             }
             start = end;
         }
@@ -911,7 +942,7 @@ private:
         const I64 patience = c_.repeated ? 8 * n_ + 64 : std::numeric_limits<I64>::max();
         I64 progress = c_.rows ? c_.list.end(c_.rows - 1) : 0, left_then = left;
         for (I64 row = c_.rows - 1; row >= 0 && left > 0; --row) {
-            const I64 g = c_.list.gate(row), start = row ? c_.list.end(row - 1) : 0;
+            const I64 g = c_.runs ? 0 : c_.list.gate(row), start = row ? c_.list.end(row - 1) : 0;
             if (left != left_then) {
                 left_then = left;
                 progress = c_.list.end(row);
@@ -922,7 +953,13 @@ private:
                 }
                 return;
             }
-            if ((g >= 1 && g <= 16) || g == 22 || g == 33)
+            if (c_.runs)
+                for (I64 i = c_.list.end(row) - 1; i >= start; --i) {
+                    const RunStep now = step_of(c_.runs[row], i - start);
+                    use(now.a, i, now.gate);
+                    if (now.gate >= 9 && now.gate <= 13) use(now.b, i, now.gate);
+                }
+            else if ((g >= 1 && g <= 16) || g == 22 || g == 33)
                 for (I64 i = c_.list.end(row) - 1; i >= start; --i) {
                     use(c_.qudits.at(i), i, g);
                     if (g >= 9 && g <= 13) use(c_.targets.at(i), i, g);
@@ -955,7 +992,7 @@ private:
                 // X Z^-1 = omega^(1/2) W(1, -1), and -i X Z at q = 2.
                 if constexpr (Row::kQubits)
                     kappa_[slot_[x]] = (kappa_[slot_[x]] + (g == 7 ? 3 : 1)) & 3;
-                else
+                else if (!c_.weyl)      // Z^((q + 1) / 2) after the P takes this phase away
                     turn(slot_[x], g == 7 ? (q_ + 1) / 2 : (q_ - 1) / 2);
                 break;
             case 9:
@@ -989,6 +1026,7 @@ private:
 
     // Column d times column e or its inverse.  Both commute, except for the P gate, which adds its phase.
     void multiply(Own& h, U32 d, U32 e, bool minus) {
+        ++h.updates_;
         touch(h, d);
         touch(h, e);
         if constexpr (kFlat && Row::kQubits) {
@@ -1091,6 +1129,7 @@ private:
         if (in_hidden_ != 0) {
             failed_ = kFailures;        // the forms are not empty
         } else if (saved_.there) {
+            if (pending_) flush();      // the outcomes of reset_alone()
             const I64 shift = round_ - saved_.place;
             const std::size_t records =
                 (out_.constant.size() - saved_.records) / static_cast<std::size_t>(shift / s.period);
@@ -1104,7 +1143,9 @@ private:
                 out_.left_out += c_.repeated->start(next) - c_.repeated->start(row);
                 row = next;
             } else if (shift >= kMostRounds * s.period) {
-                failed_ = kFailures;
+                // With coins the first round can still differ from the later ones, so there is a second attempt from here.
+                if (++failed_ < kFailures && !coins_.empty() && round_ + 2 * s.period <= s.end) save();
+                else failed_ = kFailures;
             }
         } else if (round_ + 2 * s.period > s.end) {
             failed_ = kFailures;        // no round would be left out
@@ -1166,16 +1207,18 @@ private:
         return made;
     }
 
-    // Whether the last round gave the records of the one before.  If not, the state is hardly back.
+    // Whether the last round gave the records of the one before, but for coins.  If not, the state is hardly back.
     bool same_records(std::size_t records) const {
         const std::size_t size = out_.constant.size();
-        return size >= 2 * records
-               && std::equal(out_.constant.end() - static_cast<std::ptrdiff_t>(records), out_.constant.end(),
-                             out_.constant.end() - static_cast<std::ptrdiff_t>(2 * records));
+        if (size < 2 * records) return false;
+        const auto coin = [&](std::size_t k) { return std::binary_search(coins_.begin(), coins_.end(), static_cast<I64>(k)); };
+        for (std::size_t k = size - records; k < size; ++k)
+            if (out_.constant[k] != out_.constant[k - records] && !(coin(k) && coin(k - records))) return false;
+        return true;
     }
 
     // Whether everything that a later operation can read is as it was: the state, and the records that a FEEDBACK of
-    // the stretch may look back at.  No outcome waits, since none was random.
+    // the stretch may look back at.  No outcome may wait.
     bool is_saved(I64 lookback) const {
         if constexpr (Row::kQubits) {
             if (!same_columns()) return false;
@@ -1242,15 +1285,21 @@ private:
         return true;
     }
 
-    // Gives the records since save() again, `times` times.
+    // Gives the records since save() again, `times` times, with new values for the coins.
     void repeat_records(I64 times) {
         const std::size_t records = out_.constant.size() - saved_.records, measured = measured_.size() - saved_.measured;
-        out_.constant.reserve(out_.constant.size() + records * static_cast<std::size_t>(times));
-        measured_.reserve(measured_.size() + measured * static_cast<std::size_t>(times));
-        for (I64 t = 0; t < times; ++t) {
-            for (std::size_t k = 0; k < records; ++k) out_.constant.push_back(out_.constant[out_.constant.size() - records]);
-            for (std::size_t k = 0; k < measured; ++k)
-                measured_.push_back(measured_[measured_.size() - measured] + static_cast<I64>(records));
+        const std::size_t size = out_.constant.size(), listed = measured_.size(), all = static_cast<std::size_t>(times);
+        out_.constant.resize(size + records * all);
+        measured_.resize(listed + measured * all);
+        const auto coins = std::lower_bound(coins_.begin(), coins_.end(), static_cast<I64>(saved_.records));
+        for (std::size_t t = 0; t < all; ++t) {
+            std::copy_n(out_.constant.data() + size - records, records, out_.constant.data() + size + t * records);
+            const I64 later = static_cast<I64>((t + 1) * records);
+            const I64* from = measured_.data() + listed - measured;
+            I64* to = measured_.data() + listed + t * measured;
+            for (std::size_t k = 0; k < measured; ++k) to[k] = from[k] + later;
+            for (auto coin = coins; coin != coins_.end(); ++coin)
+                out_.constant[static_cast<std::size_t>(*coin + later)] = value_of(*coin + later);
         }
     }
 
@@ -1363,6 +1412,7 @@ private:
     }
 
     void flush() {
+        updates_ += 2 * static_cast<std::size_t>(n_);
         look_for_signals();
         if (threads_ > 1 && pass_time() >= 8 * shared_work_ && has_threads()) {
             shared_flush();
@@ -1484,7 +1534,10 @@ private:
                 if (more > 0) h.columns_.give(columns_, more);
             }
         }
-        for (Own& h : hands_) applies_ += std::exchange(h.applies_, 0);
+        for (Own& h : hands_) {
+            applies_ += std::exchange(h.applies_, 0);
+            updates_ += std::exchange(h.updates_, 0);
+        }
     }
 
     // The pass of flush() over all columns.
@@ -1638,7 +1691,9 @@ private:
 
     // Lets Ctrl+C end a long run.  Only the caller's thread comes here.
     void look_for_signals() {
-        if (n_ >= kSignalsFrom) find_signals();
+        if (updates_ < kSignalsAfter) return;
+        updates_ = 0;
+        if (c_.handles_signals) find_signals();
     }
     SDIM_APART void find_signals() {
         const auto now = std::chrono::steady_clock::now();
@@ -1652,7 +1707,7 @@ private:
             static_cast<void>(team_.release());
             counted_ = std::make_unique<CountedRun>();
         }
-        if (raised) throw Interrupted{};
+        if (raised) throw Raised{};
     }
 
     // The outcome is the symbol s, or the value v if s < 0.  `last`: nobody reads the partner again.
@@ -1806,11 +1861,14 @@ private:
 
     U32 draw() {
         ++drawn_;
-        return c_.draws->next();
+        return value_of(static_cast<I64>(out_.constant.size()));
     }
+    // The next value, for a record.
+    U32 value_of(I64 record) { return c_.source ? c_.source->outcome(record) : c_.draws->next(); }
 
     // The entry of a column whose row the fewest columns have, as far as weight_ knows, among a few entries.  Every
     // column with that row changes.  In a chain of parity checks the first entry has the row of all checks before.
+    // In a surface code all rows have few columns, and other pivots than the first give more entries.
     I64 pivot(Column a, I64 first) {
         I64 where[kFew];
         const int entries = columns_.few(a, where);
@@ -1819,6 +1877,7 @@ private:
         I64 p = where[0];
         for (int k = 1; k < entries; ++k)
             if (weight(where[k]) < weight(p)) p = where[k];
+        if (weight(first) <= kFewColumns) p = first;
         // The columns with row p get the other rows of this one.
         const U32 most = static_cast<U32>(2 * n_), by = weight(p);
         for (int k = 0; k < entries; ++k)
@@ -1829,6 +1888,7 @@ private:
 
     // Leaves the outcome in outcome() and constant_.
     void measure(U32 z, U32 x, bool keep, bool numbered) {
+        updates_ += static_cast<std::size_t>(n_) / 4;      // for the forms
         const U32 d = slot_[z];
         touch(d);
         I64 p = columns_.first(alpha(d));
@@ -1872,6 +1932,39 @@ private:
             }
         }
         record(-1, numbered);
+    }
+
+    // Whether the qudit of the columns d of Z_a and e of X_a is in a state of its own, by their alphas, which are multiples of each
+    // other then.  Only looks at columns with a few entries, such as those after an M_X.  false says nothing.
+    bool alone(U32 d, U32 e) const {
+        I64 at[kFew], with[kFew];
+        const int size = columns_.few(alpha(d), at), other = columns_.few(alpha(e), with);
+        if (other == 0) return true;
+        if (size != other || size > kFew || !std::equal(at, at + size, with)) return false;
+        if constexpr (!Row::kQubits) {
+            const U32 c = mul_mod(columns_.get(alpha(e), at[0]), inverse_mod(columns_.get(alpha(d), at[0]), q_), q_);
+            for (int k = 1; k < size; ++k)
+                if (columns_.get(alpha(e), at[k]) != mul_mod(c, columns_.get(alpha(d), at[k]), q_)) return false;
+        }
+        return true;
+    }
+
+    // A RESET with a random outcome that nothing but its record depends on.  The state goes on as after a 0, so it can
+    // come back after a round.  Its value is drawn all the same, in the order of the records.
+    bool reset_alone(U32 z, U32 x) {
+        const U32 d = slot_[z], e = slot_[x];
+        touch(d);
+        const I64 p = columns_.first(alpha(d));
+        if (p < 0) return false;
+        touch(e);
+        if (!alone(d, e)) return false;
+        collapse(d, e, pivot(alpha(d), p), -1, 0, false);
+        if (!c_.resets) return true;
+        const I64 at = static_cast<I64>(out_.constant.size());
+        coins_.push_back(at);
+        outcome_is(-1, value_of(at));
+        record(-1, false);
+        return true;
     }
 
     // The hidden symbol h, which the outcome has c times, becomes h + (s - outcome) / c everywhere, with v for s if s < 0.
@@ -1938,6 +2031,7 @@ private:
     static constexpr I64 kMostRounds = 2;           // after which the state has to be back
     static constexpr I64 kManyRounds = 20;
     SavedState saved_;
+    std::vector<I64> coins_;        // the records of reset_alone(), but for those of rounds that were left out
     I64 records_before_ = -1;       // the records before the last round, -1 for a round that was not seen
     std::size_t stretch_ = 0;       // of c_.repeated, the one that runs or comes next
     I64 round_ = 0, round_row_ = -1;                // where its next round ends, a place and a row
@@ -1950,7 +2044,7 @@ private:
     std::vector<Worker> hands_;     // by thread
     std::unique_ptr<Layers> layered_;
     I64 alone_until_ = 0;           // before this row the gates are too few to share
-    std::chrono::steady_clock::time_point looked_;      // for signals
+    std::chrono::steady_clock::time_point looked_ = std::chrono::steady_clock::now();       // for signals
 };
 
 template <class Row>
@@ -1980,6 +2074,12 @@ SymbolCircuit checked_circuit(I64 n, I64 q, const In<I64>& ends, const In<I64>& 
                               const In<I64>& targets, const In<I64>& first, const In<I64>& second, bool resets,
                               const char* isa_name, Isa& isa) {
     isa = checked_isa(n, q, isa_name);
+    const I64 rows = len_of(ends);
+    require(len_of(gates) == rows, "symbolic run: gates has the wrong length");
+    require(len_of(first) == rows, "symbolic run: first has the wrong length");
+    require(len_of(second) == rows, "symbolic run: second has the wrong length");
+    require(len_of(targets) == len_of(qudits), "symbolic run: targets has the wrong length");
+    require(rows == 0 || len_of(qudits) >= ends.data()[rows - 1], "symbolic run: qudits has the wrong length");
     const auto operands = [](const In<I64>& a) {
         return Operands(reinterpret_cast<const char*>(a.data()), static_cast<Py_ssize_t>(8 * a.shape(0)));
     };
@@ -2005,7 +2105,7 @@ template <class Work>
 void unless_interrupted(const Work& work) {
     try {
         work();
-    } catch (const Interrupted&) {
+    } catch (const Raised&) {
         throw nb::python_error();
     }
 }
@@ -2016,6 +2116,7 @@ nb::object symbol_run(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudits,
     Isa isa;
     SymbolCircuit circuit = checked_circuit(n, q, ends, gates, qudits, targets, first, second, resets, isa_name, isa);
     circuit.most_terms = most_terms;
+    circuit.handles_signals = true;
     circuit.threads = checked_threads(threads);
     SymbolForms out;
     I64 where = 0;
@@ -2042,6 +2143,17 @@ std::vector<U8> bytes_of(const std::vector<U32>& values) {
     return bytes;
 }
 
+// Runs a shot with its draws.  Where the symbols fill more than one block, the shots from 64 on depend on the number of
+// blocks, which the first run finds.
+template <class Run>
+void run_shot(I64 q, U64 seed, I64 shot, Run&& run) {
+    SymbolDraws draws(static_cast<U32>(q), seed, shot);
+    run(draws);
+    if (shot < 64 || draws.blocks() < 2) return;
+    SymbolDraws again(static_cast<U32>(q), seed, shot, draws.blocks());
+    run(again);
+}
+
 // The records of one shot, or an error at operation `where`.
 struct ShotValues {
     SymbolError error;
@@ -2050,16 +2162,17 @@ struct ShotValues {
     I64 left_out = 0;
 
     // Runs without the GIL.
-    ShotValues(SymbolCircuit circuit, Isa isa, U64 seed, I64 shot)
-        : ShotValues(circuit, isa, SymbolDraws(static_cast<U32>(circuit.q), seed, shot)) {}
-    ShotValues(SymbolCircuit circuit, Isa isa, SymbolDraws draws) {
+    ShotValues(SymbolCircuit circuit, Isa isa, U64 seed, I64 shot) {
         const I64 q = circuit.q;
-        circuit.draws = &draws;
         const RepeatedRows repeated({circuit.list, circuit.qudits, circuit.targets, circuit.first,
                                      circuit.second, circuit.rows});
         if (!repeated.stretches().empty()) circuit.repeated = &repeated;
         SymbolForms out;
-        error = run_circuit(circuit, out, where, isa);
+        run_shot(q, seed, shot, [&](SymbolDraws& draws) {
+            circuit.draws = &draws;
+            out = SymbolForms{};
+            error = run_circuit(circuit, out, where, isa);
+        });
         bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
                 : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
                             : bytes_of<std::uint32_t>(out.constant);
@@ -2075,6 +2188,7 @@ nb::object symbol_values(I64 n, I64 q, In<I64> ends, In<I64> gates, In<I64> qudi
     SymbolCircuit circuit =
         checked_circuit(n, q, ends, gates, qudits, targets, first, second, resets, isa_name, isa);
     if (shot < 0) throw nb::value_error("shot out of range");
+    circuit.handles_signals = true;
     circuit.threads = checked_threads(threads);
     std::optional<ShotValues> made;
     unless_interrupted([&] {
@@ -2108,6 +2222,7 @@ nb::object in_capsule(std::unique_ptr<KeptShot> kept) {
 // symbol_values_of_store does not take and for records with more terms than most_terms.
 nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, I64 most_terms,
                              int threads) {
+    check_store(store);
     const Isa isa = checked_isa(n, q, isa_name);
     threads = checked_threads(threads);
     const HeldStore held(store.ptr());
@@ -2119,6 +2234,7 @@ nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const 
         if (!plain_rows(view)) return;
         SymbolCircuit circuit{n, q, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
                               view.count, resets, std::min<I64>(most_terms, std::numeric_limits<U32>::max())};
+        circuit.handles_signals = true;
         circuit.threads = threads;
         SymbolForms out;
         I64 where = 0;
@@ -2134,9 +2250,15 @@ nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const 
     return good ? in_capsule(std::move(kept)) : nb::none();
 }
 
+class AllZero final : public OutcomeSource {
+public:
+    U32 outcome(I64) override { return 0; }
+};
+
 // The same with a KeptFrame, at q = 2. None for a circuit that it does not take, or not within the limits.
 nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* isa_name, U64 most_bytes, I64 most_work,
                              int threads) {
+    check_store(store);
     const Isa isa = checked_isa(n, 2, isa_name);
     threads = checked_threads(threads);
     const HeldStore held(store.ptr());
@@ -2149,7 +2271,9 @@ nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* i
         SymbolCircuit circuit{n, 2, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
                               view.count, resets, std::numeric_limits<I64>::max()};
         circuit.threads = threads;
-        const ShotValues reference(circuit, isa, SymbolDraws());
+        AllZero zeros;
+        circuit.source = &zeros;
+        const ShotValues reference(circuit, isa, 0, 0);
         good = reference.error == SymbolError::none &&
                kept->read(view, n, resets, reference.bytes, static_cast<std::size_t>(most_bytes), most_work);
     });
@@ -2178,6 +2302,7 @@ nb::object symbol_kept_shot(nb::capsule from, U64 seed, I64 shot) {
 // any other gate or with an error, which sdim/_symbol_run.py takes from there.
 nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, U64 seed,
                                   I64 shot, int threads) {
+    check_store(store);
     const Isa isa = checked_isa(n, q, isa_name);
     if (shot < 0) throw nb::value_error("shot out of range");
     threads = checked_threads(threads);
@@ -2189,6 +2314,7 @@ nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, c
         if (plain_rows(view)) {
             SymbolCircuit circuit{n, q, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
                                   view.count, resets, std::numeric_limits<I64>::max()};
+            circuit.handles_signals = true;
             circuit.threads = threads;
             made.emplace(circuit, isa, seed, shot);
         }
@@ -2202,6 +2328,56 @@ nb::object symbol_values_of_store(nb::handle store, I64 n, I64 q, bool resets, c
 }
 
 }  // namespace
+
+// The constants of the forms of a run with values. False for a circuit that the other ways have to take.
+static bool core_values(const CircuitCore& core, bool resets, Isa isa, SymbolDraws& draws, OutcomeSource* source, SymbolForms& out,
+                        U32 part = 0) {
+    const I64 q = part ? I64{part} : core.dimension();
+    CoreRuns listed;
+    std::vector<I64> ends;
+    if (!list_runs(core, CoreList::gates, kMostRuns, listed)) return false;
+    ends.reserve(listed.runs.size());
+    I64 end = 0;
+    for (const CoreRun& run : listed.runs) ends.push_back(end += run.gate == kMeasureReset ? 2 * run.count : run.count);
+    SymbolCircuit circuit{core.qudits(), q, RowList(ends.data(), nullptr), {}, {}, nullptr, nullptr,
+                          static_cast<I64>(listed.runs.size()), resets, std::numeric_limits<I64>::max()};
+    circuit.runs = listed.runs.data();
+    circuit.kinds = core.kinds().data();
+    circuit.draws = &draws;
+    circuit.source = source;
+    circuit.weyl = part != 0;
+    const RepeatedRows repeated(listed, ends.data());
+    // At odd q the search keeps all columns up to date and starts after two equal rounds, which so few rounds don't pay for.
+    const I64 least = q == 2 ? 0 : 6;
+    for (const RepeatedRows::Stretch& s : repeated.stretches())
+        if (s.end - s.first >= least * s.period) circuit.repeated = &repeated;
+    I64 where = 0;
+    return run_circuit(circuit, out, where, isa) == SymbolError::none;
+}
+
+bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot, std::vector<U8>& bytes) {
+    const I64 q = core.dimension();
+    SymbolForms out;
+    bool done = false;
+    run_shot(q, seed, shot, [&](SymbolDraws& draws) {
+        out = SymbolForms{};
+        done = core_values(core, resets, isa, draws, nullptr, out);
+    });
+    if (!done) return false;
+    bytes = q < 128     ? bytes_of<std::uint8_t>(out.constant)
+            : q < 32768 ? bytes_of<std::uint16_t>(out.constant)
+                        : bytes_of<std::uint32_t>(out.constant);
+    return true;
+}
+
+bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out, U32 part) {
+    SymbolDraws unread(part ? part : static_cast<U32>(core.dimension()), 0, 0);
+    SymbolForms out;
+    if (!core_values(core, true, isa, unread, &source, out, part)) return false;
+    records = std::move(out.constant);
+    left_out = out.left_out;
+    return true;
+}
 
 void bind_symbol_run(nb::module_& m) {
     m.def("symbol_run", &symbol_run);

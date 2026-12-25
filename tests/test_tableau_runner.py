@@ -25,6 +25,7 @@ from sdim.program import Program
 from sdim.tableau import tableau_runner
 from sdim.tableau.tableau_optimized import _det_measure_kernel, _first_x_kernel
 from sdim.tableau.tableau_runner import TableauRunner, _count_x_kernel, _det_phase_counted
+from tests._jit_mode import JIT
 
 
 TABLEAU_ARRAYS = ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block",
@@ -216,7 +217,7 @@ def test_matches_gate_loop_on_random_circuits(always_compile, d, mode):
             new = _simulate(circuit, seed, True, **mode)
             old = _simulate(circuit, seed, False, **mode)
             assert new == old, (d, seed)
-    assert runs[0] > 0
+    assert (runs[0] > 0) == JIT
 
 
 def _compile_seconds(buffer):
@@ -247,19 +248,22 @@ def test_matches_gate_loop_at_large_dimension(always_compile, d, mode):
                 circuit = build_circuit(d, 2 + seed % 5, 60, 100 + seed)
                 assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
         elapsed = time.time() - start
-    assert runs[0] > 0
+    assert (runs[0] > 0) == JIT
     assert elapsed - _compile_seconds(compiles.buffer) < 20
 
 
 @pytest.mark.parametrize("d", [2, 3] + LARGE_PRIMES)
-def test_memory_circuit_matches_gate_loop(d):
+@pytest.mark.parametrize("on_object", [False, True])
+def test_memory_circuit_matches_gate_loop(d, on_object, monkeypatch):
+    if not on_object:
+        monkeypatch.setattr("sdim._circuit_core.tableau_shot", lambda *_: None)
     # Large enough for the compiled loop without lowering its thresholds.
     circuit = memory_circuit(d, 25, 6)
     for mode in (dict(shots=1), dict(shots=20, raw_detector_output=True),
                  dict(shots=2, force_tableau=True)):
         with counting_runs() as runs:
             new = _simulate(circuit, 7, True, **mode)
-        assert runs[0] > 0
+        assert (runs[0] > 0) == JIT or JIT and on_object and mode["shots"] == 1
         assert new == _simulate(circuit, 7, False, **mode)
 
 
@@ -300,7 +304,7 @@ def test_records_match_the_code_before_the_compiled_loop(always_compile, monkeyp
                     opts = dict(shots=case["shots"], raw_detector_output=True)
                     assert _simulate(circuit, case["seed"], True, **opts) == _simulate(
                         circuit, case["seed"], False, **opts), case
-    assert runs[0] > 0
+    assert (runs[0] > 0) == JIT
 
 
 @pytest.mark.parametrize("d", [4, 6, 9, 10])
@@ -329,7 +333,8 @@ def test_det_phase_shortcut_matches_the_kernel(d):
         t = program.stabilizer_tableau
         xcount = np.zeros(t.num_qudits, dtype=np.int64)
         _count_x_kernel(t.x_block, xcount)
-        d_, order, po = t._fast_params()
+        d_, order, po = (d, d, 1) if d % 2 else (d, 2 * d, 2)
+        assert t._fast_params() == ((d_, order, po) if JIT else None)
         for q in range(t.num_qudits):
             first, _ = _first_x_kernel(t.x_block, q, d)
             if first >= 0:
@@ -342,8 +347,9 @@ def test_det_phase_shortcut_matches_the_kernel(d):
     assert checked > 50
 
 
-def test_counts_follow_every_gate(always_compile):
-    # After each shot, the X counts the runner kept must equal a fresh count.
+def test_counts_follow_every_gate(always_compile, monkeypatch):
+    # After each shot of the numba loop, the X counts the runner kept must equal a fresh count.
+    monkeypatch.setattr(tableau_runner, "_NATIVE_RUN", False)
     kept = []
     original = TableauRunner.run
 
@@ -360,7 +366,7 @@ def test_counts_follow_every_gate(always_compile):
             Program(build_circuit(5, 4, 80, 500 + seed)).simulate(shots=1)
     finally:
         TableauRunner.run = original
-    assert len(kept) == 20
+    assert len(kept) == (20 if JIT else 0)     # no compiled loop, no counts, with the JIT off
     for xcount, fresh in kept:
         assert xcount.tolist() == fresh.tolist()
 
@@ -404,7 +410,7 @@ def test_small_circuits_stay_on_the_gate_loop(monkeypatch):
     program = Program(circuit)
     args = (program.circuits, program.initial_tableau, program._qudit_positions)
     assert TableauRunner.compile(*args) is None
-    assert TableauRunner.compile(*args, shots=100) is not None
+    assert (TableauRunner.compile(*args, shots=100) is not None) == JIT
     # Many shots of a circuit with few operations each: the set up of every shot costs more than
     # the loop saves (the review's case: H, CNOT, M on two qudits, 200 shots).
     tiny = Circuit(2, 3)
@@ -423,7 +429,7 @@ def test_small_circuits_stay_on_the_gate_loop(monkeypatch):
     noisy = build_circuit(3, 3, 200, 1)
     program = Program(noisy)
     args = (program.circuits, program.initial_tableau, program._qudit_positions)
-    assert TableauRunner.compile(*args, noise_on=False) is not None
+    assert (TableauRunner.compile(*args, noise_on=False) is not None) == JIT
     assert TableauRunner.compile(*args, noise_on=True) is None
 
 
@@ -440,6 +446,9 @@ def test_printing_options_keep_the_gate_loop(always_compile, capsys):
 def test_run_refuses_another_tableau(always_compile):
     program = Program(build_circuit(5, 3, 80, 4))
     runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
+    if not JIT:
+        assert runner is None       # there is no runner to give another tableau to
+        return
     other = Program(build_circuit(7, 3, 80, 4)).initial_tableau
     with pytest.raises(ValueError, match="does not match the compiled operations"):
         list(runner.run(other, None, False))
@@ -493,6 +502,10 @@ def test_subclasses_compile_and_run_as_the_stock_class(always_compile, cls, read
     args = (program.circuits, program.initial_tableau, program._qudit_positions)
     runner = cls.compile(*args)
     stock = TableauRunner.compile(*args)
+    if not JIT:
+        assert runner is None and stock is None
+        assert _simulate(circuit, 3, True, shots=1) == _simulate(circuit, 3, False, shots=1)
+        return
     assert type(runner) is cls and type(stock) is TableauRunner
     shots = []
     for compiled in (runner, stock):
@@ -528,13 +541,13 @@ def test_narrow_copy_at_each_width(always_compile, d, width):
     # each width, and give what the gate loop gives on the int64 tableau.
     program = Program(build_circuit(d, 4, 80, d % 1000, noise=False))
     runner = TableauRunner.compile(program.circuits, program.initial_tableau, program._qudit_positions)
-    assert runner._narrow_dtype is width
+    assert runner._narrow_dtype is width if JIT else runner is None
     with counting_runs() as runs:
         for seed in range(4):
             circuit = build_circuit(d, 2 + seed, 80, d % 1000 + seed)
             for mode in (dict(shots=3, raw_detector_output=True), dict(shots=1)):
                 assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
-    assert runs[0] > 0
+    assert (runs[0] > 0) == JIT
 
 
 def _pauli_table(d, width, seed):
@@ -562,7 +575,7 @@ def test_pauli_table_noise_matches_gate_loop(always_compile, d):
             for mode in (dict(shots=1), dict(shots=4, raw_detector_output=True),
                          dict(shots=2, force_tableau=True)):
                 assert _simulate(circuit, seed, True, **mode) == _simulate(circuit, seed, False, **mode)
-    assert runs[0] > 0
+    assert (runs[0] > 0) == JIT
 
 
 def test_one_native_shot_compiles_small_circuits():
@@ -570,7 +583,7 @@ def test_one_native_shot_compiles_small_circuits():
     circuit = build_circuit(3, 3, 20, 1)
     program = Program(circuit)
     args = (program.circuits, program.initial_tableau, program._qudit_positions)
-    assert (TableauRunner.compile(*args) is not None) == (_native() is not None)
+    assert (TableauRunner.compile(*args) is not None) == (_native() is not None and JIT)
     # Not for more shots, nor for several circuits.
     assert TableauRunner.compile(*args, shots=2) is None
     assert TableauRunner.compile([circuit, circuit], *args[1:]) is None
@@ -614,7 +627,7 @@ def test_one_shot_after_reading_operations_follows_edits(d):
     with counting_runs() as runs:
         assert [m.measurement_value for m in program.simulate()] == [1, 0]
         assert program.sample_measurements(1, method="tableau").tolist() == [[1, 0]]
-    assert runs[0] == (2 if native_available() else 0)
+    assert runs[0] == (2 if native_available() and JIT else 0)
     ops[0].qudit_index = 1
     assert [m.measurement_value for m in program.simulate()] == [0, 1]
     ops[1], ops[2] = ops[2], ops[1]
@@ -901,7 +914,7 @@ def test_frame_reference_takes_what_a_patched_choice_returns(monkeypatch, d):
         finally:
             monkeypatch.setattr(random, "choice", original)
         outs.append((detectors.tolist(), observables.tolist(), random.getstate()))
-    assert taken == [_native() is not None, False, False, False]
+    assert taken == [_native() is not None and JIT, False, False, False]
     assert all(out == outs[0] for out in outs[1:])
 
 
@@ -1000,7 +1013,7 @@ def test_a_draw_that_raises_keeps_the_results_and_tableau_before(monkeypatch, al
             else:
                 program.simulate(shots=1)
         monkeypatch.setattr(random, "choice", original)
-        assert mode != "compiled" or runs[0] == 1
+        assert mode != "compiled" or runs[0] == int(JIT)
         tableau = program.stabilizer_tableau
         outs.append((_results([r for rounds in program.measurement_results for shots in rounds for r in shots]),
                      random.getstate(), [getattr(tableau, name).tolist() for name in TABLEAU_ARRAYS]))

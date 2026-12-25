@@ -3,6 +3,7 @@ sdim._symbol_run: the records of a circuit as affine forms against all branches 
 vectors, the numba twin against the extension, and shots against the forms.
 """
 import itertools
+import signal
 import subprocess
 import sys
 
@@ -388,6 +389,21 @@ def test_one_shot_is_the_first_of_many(q, backend):
     for k in range(60 if backend == "native" else 6):
         c = random_circuit(q, int(rng.integers(1, 9)), int(rng.integers(0, 120)), rng)
         assert_same_shot(c, int(rng.integers(2 ** 63)), int(rng.choice([0, 1, 63, 64, 511, 512, 5000])), backend)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("q", (2, 3, 131))
+def test_one_shot_with_more_symbols_than_a_block(q, backend):
+    """From shot 64 on, the generators depend on the number of blocks of 1024 symbols."""
+    c = Circuit(4, q)
+    for k in range(2060):
+        c.add_gate("H", k % 4)
+        c.add_gate("M", k % 4)
+        if k == 1023 or k == 1024:      # as many symbols as a block has, and one more
+            for shot in (0, 63, 64, 700):
+                assert_same_shot(c, 5, shot, backend)
+    for shot in (0, 63, 64, 700):
+        assert_same_shot(c, 5, shot, backend)
 
 
 @pytest.mark.skipif("native" not in BACKENDS, reason="needs the extension")
@@ -832,3 +848,44 @@ def test_random_rounds_are_not_left_out(q, reset):
     for seed in range(40):
         assert left_out(c, seed) == 0
         assert_same_shot(c, seed)
+
+
+@pytest.mark.parametrize("call", ["one_shot(c, 1)", "SymbolRun(c).sample(1, 1)"])
+def test_a_circuit_without_gates_in_a_new_process(call):
+    """Nothing has added a gate yet in that process, which is when the extension learns how a circuit is stored."""
+    code = ("from sdim import Circuit\nfrom sdim._symbol_run import SymbolRun, one_shot\n"
+            f"for q in (2, 3):\n    c = Circuit(2, q)\n    print({call}.shape)")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert done.returncode == 0 and done.stdout == "(1, 0)\n(1, 0)\n", done.stderr
+@pytest.mark.skipif(_backend._native() is None or not hasattr(signal, "setitimer"), reason="needs the run in C++ and a timer")
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_signals_are_handled_during_a_run(q):
+    rng = np.random.default_rng(q)
+    n = {2: 6000, 3: 1500, 5: 1500}[q]
+    circuit = Circuit(n, q)
+    for _ in range(400):       # A run of several tenths of a second, as it looks for signals in every one of them.
+        order = rng.permutation(n)
+        circuit.add_gates("H", order[::2].tolist())
+        circuit.add_gates("P", order[::3].tolist())
+        circuit.add_gates("CNOT", order[:n // 2].tolist(), order[n // 2:].tolist())
+    circuit.add_gate("M", list(range(n)))
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    calls = []
+    before = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.1)
+        with pytest.raises(KeyboardInterrupt):
+            SymbolRun(circuit)
+        # Signals that wait for the end of the run would make one call.
+        signal.signal(signal.SIGALRM, lambda *_: calls.append(None))
+        signal.setitimer(signal.ITIMER_REAL, 0.02, 0.02)
+        made = SymbolRun(circuit)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+    assert len(calls) > 1
+    again = SymbolRun(circuit)
+    assert all(np.array_equal(getattr(made, name), getattr(again, name)) for name in ("constant", "start", "symbol", "coef"))

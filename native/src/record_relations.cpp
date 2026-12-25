@@ -1,0 +1,1500 @@
+// The relations between the records of a circuit without noise, for docs/design/measurement-records.md.
+//
+// The search goes backwards through the gates. It holds a set of sums of records. For each sum it keeps the factors with
+// which the X and Z parts of the frame at this place reach it, as the transposed frame rules give them. A fill must not
+// reach a relation. So where the frame gets a fill, one of the sums that it reaches is used up to clear the others. A sum
+// that no part of the frame reaches is a relation.
+//
+// The leading record of a sum is its last one. Every sum starts with one record, earlier than those of all other sums, and
+// the sum that is used up has the earliest leading record. So the leading records stay different, and at the end they are the
+// records that the earlier ones fix. The rest is about short relations: two sums that the same parts reach differ by
+// a relation, which in a memory experiment is a check against its last outcome.
+//
+// The entries of a sum are also a product of Z^x X^-z over the qudits, which has the value of the sum once its phase is
+// known. So the phases give the constants of the relations. All sums commute, since each is cleared at every later
+// measurement. At odd q the phases then add up, for powers of w^(xz/2) X^x Z^z, and at q = 2 a product of two sums also
+// counts the factors i.
+//
+// In a random circuit a fill reaches about half of the sums, and each has many records. With sums as lists of records the
+// work then grows with n^3 for n qudits. So a long sum is a row with an entry for each record.
+//
+// The table has a row for each part of the frame and a column for each sum. In a memory experiment with many qudits most
+// rows have a few entries in thousands of columns. So the rows of a large table are lists of entries, and only those that
+// fill up have all columns. An entry takes one bit at q = 2, two at q = 3, and 8, 16 or 32 at larger q, which matters in a
+// random circuit, where the search goes through most of the table at each measurement. This changes no step of the search.
+#include "compile.hpp"
+#include "cpu.hpp"
+#include "numpy_out.hpp"
+#include "signals.hpp"
+
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/string.h>
+
+#include <algorithm>
+#include <bit>
+#include <cstdint>
+#include <memory>
+#include <numeric>
+#include <span>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace nb = nanobind;
+using namespace nb::literals;
+
+namespace sdim_native {
+namespace {
+
+enum { kX = 1, kXInv, kZ, kZInv, kH, kHInv, kP, kPInv, kCnot, kCnotInv, kCz, kCzInv, kSwap, kM, kMX, kReset, kMul = 22 };
+
+using Term = std::pair<int64_t, int64_t>;       // a record and its factor
+
+inline uint64_t mix(uint64_t z) {
+    z += 0x9E3779B97F4A7C15ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+struct Hash {
+    uint64_t a = 0, b = 0;
+    bool zero() const { return a == 0 && b == 0; }
+    bool operator==(const Hash&) const = default;
+    void add(uint64_t key) {
+        a += mix(key);
+        b += mix(~key);
+    }
+    void add(const Hash& key) {
+        a ^= key.a;
+        b ^= key.b;
+    }
+};
+
+int64_t inverse(int64_t a, int64_t q) {
+    int64_t t = 0, nt = 1, r = q, nr = a % q;
+    while (nr) {
+        const int64_t c = r / nr;
+        t = std::exchange(nt, t - c * nt);
+        r = std::exchange(nr, r - c * nr);
+    }
+    return t < 0 ? t + q : t;
+}
+
+// The loops over whole rows, for each instruction set. Without a set of its own a loop has that of the build.
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#define SDIM_ROWS_AVX2 __attribute__((target("avx2")))
+#define SDIM_ROWS_AVX512 __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,prefer-vector-width=512")))
+#endif
+#if defined(__GNUC__) || defined(__clang__)
+#define SDIM_ROWS_INLINE inline __attribute__((always_inline))
+#define SDIM_ROWS_APART __restrict__
+#else
+#define SDIM_ROWS_INLINE inline
+#define SDIM_ROWS_APART
+#endif
+
+// f(isa) with the set as a type, so that f's loop is compiled for it.
+template <class Loop, class... Args>
+void run_generic(Args... args) { Loop::run(args...); }
+#ifdef SDIM_ROWS_AVX2
+template <class Loop, class... Args>
+SDIM_ROWS_AVX2 void run_avx2(Args... args) { Loop::run(args...); }
+template <class Loop, class... Args>
+SDIM_ROWS_AVX512 void run_avx512(Args... args) { Loop::run(args...); }
+#endif
+template <class Loop, class... Args>
+auto loop_for([[maybe_unused]] Isa isa) -> void (*)(Args...) {
+#ifdef SDIM_ROWS_AVX2
+    if (isa == Isa::avx512) return run_avx512<Loop, Args...>;
+    if (isa == Isa::avx2) return run_avx2<Loop, Args...>;
+#endif
+    return run_generic<Loop, Args...>;
+}
+
+// Rows with one entry for each sum, as bits at q = 2.
+class Bits {
+public:
+    static constexpr int kEntries = 64;     // of a unit
+    static constexpr size_t kBlock = 1;     // the fewest units of a block, see over()
+    static constexpr size_t kShare = 1;     // a row of a large table with more than 1 / kShare as many entries as units has all
+    using Unit = uint64_t;
+    using Item = uint32_t;      // an entry that is not 0, of a list
+    Bits(int64_t, Isa isa)
+        : steps_{loop_of<false, true>(isa), loop_of<true, false>(isa), loop_of<true, true>(isa)} {}
+    static Item item(size_t s, int64_t) { return static_cast<Item>(s); }
+    static size_t entry(Item one) { return one; }
+    static int64_t value(Item) { return 1; }
+    void add(Unit* to, const Unit* from, size_t units, int64_t) const {
+        for (size_t i = 0; i < units; ++i) to[i] ^= from[i];
+    }
+    void scale(Unit*, size_t, int64_t) const {}
+    static int64_t get(const Unit* row, size_t s) { return static_cast<int64_t>(row[s / 64] >> (s % 64) & 1); }
+    static void set(Unit* row, size_t s, int64_t v) {
+        row[s / 64] = (row[s / 64] & ~(uint64_t{1} << (s % 64))) | static_cast<uint64_t>(v) << (s % 64);
+    }
+    // Sets the entries of `row` to 0 where `mask` has one. Whether any is left.
+    static bool erase(Unit& row, const Unit& mask) { return (row &= ~mask) != 0; }
+
+    // Multiplies the Pauli matrix X^x1 Z^z1 of one qudit into the sums of `mask`, whose matrices on it are in the rows xs and
+    // zs. low and high are a counter mod 4 for each sum, which gets the power of i in the product.
+    using Step = void (*)(Unit* xs, Unit* zs, Unit* low, Unit* high, const Unit* mask, size_t units);
+    Step step(bool x1, bool z1) const { return steps_[(x1 ? 2 : 0) + (z1 ? 1 : 0) - 1]; }
+    template <class F>
+    static void each(const Unit* row, size_t units, F&& f) {      // f(entry, value) for those that are not 0
+        for (size_t i = 0; i < units; ++i) {
+            for (uint64_t w = row[i]; w; w &= w - 1) f(64 * i + static_cast<size_t>(std::countr_zero(w)), int64_t{1});
+        }
+    }
+
+private:
+    template <bool x1, bool z1>
+    struct Product {
+        static SDIM_ROWS_INLINE void run(Unit* SDIM_ROWS_APART xs, Unit* SDIM_ROWS_APART zs, Unit* SDIM_ROWS_APART low,
+                                         Unit* SDIM_ROWS_APART high, const Unit* SDIM_ROWS_APART mask, size_t units) {
+            for (size_t i = 0; i < units; ++i) {
+                const Unit x2 = xs[i], z2 = zs[i], own = low[i];
+                const Unit more = x1 ? (z1 ? z2 & ~x2 : z2 & x2) : x2 & ~z2;
+                const Unit less = x1 ? (z1 ? x2 & ~z2 : z2 & ~x2) : x2 & z2;
+                high[i] ^= (own & more) ^ (~own & less);
+                low[i] = own ^ (more | less);
+                if (x1) xs[i] = x2 ^ mask[i];
+                if (z1) zs[i] = z2 ^ mask[i];
+            }
+        }
+    };
+    template <bool x1, bool z1>
+    static Step loop_of(Isa isa) { return loop_for<Product<x1, z1>, Unit*, Unit*, Unit*, Unit*, const Unit*, size_t>(isa); }
+    Step steps_[3];
+};
+
+// The same at q = 3, with a bit for the entries 1 and one for the entries 2.
+class Trits {
+public:
+    static constexpr int kEntries = 64;
+    static constexpr size_t kBlock = 1, kShare = 1;
+    struct Unit {
+        uint64_t one = 0, two = 0;
+    };
+    using Item = uint32_t;
+    static constexpr size_t kMostEntries = size_t{1} << 31;
+    Trits(int64_t, Isa isa) : plus_(loop_for<Plus, Unit*, const Unit*, size_t>(isa)), minus_(loop_for<Minus, Unit*, const Unit*, size_t>(isa)) {}
+    static Item item(size_t s, int64_t v) { return static_cast<Item>(2 * s + static_cast<size_t>(v - 1)); }
+    static size_t entry(Item one) { return one >> 1; }
+    static int64_t value(Item one) { return 1 + static_cast<int64_t>(one & 1); }
+    void add(Unit* to, const Unit* from, size_t units, int64_t c) const { (c == 1 ? plus_ : minus_)(to, from, units); }
+    void scale(Unit* row, size_t units, int64_t c) const {
+        for (size_t i = 0; c == 2 && i < units; ++i) std::swap(row[i].one, row[i].two);
+    }
+    static int64_t get(const Unit* row, size_t s) {
+        return static_cast<int64_t>((row[s / 64].one >> (s % 64) & 1) + 2 * (row[s / 64].two >> (s % 64) & 1));
+    }
+    static void set(Unit* row, size_t s, int64_t v) {
+        Unit& to = row[s / 64];
+        const uint64_t bit = uint64_t{1} << (s % 64);
+        to.one = (to.one & ~bit) | static_cast<uint64_t>(v & 1) << (s % 64);
+        to.two = (to.two & ~bit) | static_cast<uint64_t>(v >> 1) << (s % 64);
+    }
+    static bool erase(Unit& row, const Unit& mask) {
+        const uint64_t keep = ~(mask.one | mask.two);
+        row.one &= keep;
+        row.two &= keep;
+        return (row.one | row.two) != 0;
+    }
+    template <class F>
+    static void each(const Unit* row, size_t units, F&& f) {
+        for (size_t i = 0; i < units; ++i) {
+            for (uint64_t w = row[i].one | row[i].two; w; w &= w - 1) {
+                const int at = std::countr_zero(w);
+                f(64 * i + static_cast<size_t>(at), static_cast<int64_t>(1 + (row[i].two >> at & 1)));
+            }
+        }
+    }
+
+private:
+    static SDIM_ROWS_INLINE void add_one(Unit& to, uint64_t one, uint64_t two) {
+        const uint64_t mixed = (to.one | two) ^ (to.two | one), ones = to.one | one, twos = to.two | two;
+        to.one = twos ^ mixed;
+        to.two = ones ^ mixed;
+    }
+    struct Plus {
+        static SDIM_ROWS_INLINE void run(Unit* to, const Unit* from, size_t units) {
+            for (size_t i = 0; i < units; ++i) add_one(to[i], from[i].one, from[i].two);
+        }
+    };
+    struct Minus {
+        static SDIM_ROWS_INLINE void run(Unit* to, const Unit* from, size_t units) {
+            for (size_t i = 0; i < units; ++i) add_one(to[i], from[i].two, from[i].one);
+        }
+    };
+    using Loop = void (*)(Unit*, const Unit*, size_t);
+    Loop plus_, minus_;
+};
+
+// The same at other q, as unsigned integers that can hold 2 q - 1.
+template <class Unit_>
+class Values {
+public:
+    static constexpr int kEntries = 1;
+    static constexpr size_t kBlock = 64 / sizeof(Unit_), kShare = 32 / sizeof(Unit_);
+    using Unit = Unit_;
+    using Item = uint64_t;
+    Values(int64_t q, Isa isa)
+        : q_(static_cast<Unit>(q)), plus_(loop_for<Plus, Unit*, const Unit*, size_t, Unit>(isa)),
+          minus_(loop_for<Minus, Unit*, const Unit*, size_t, Unit>(isa)),
+          times_(loop_for<Times, Unit*, const Unit*, size_t, Unit, Unit>(isa)),
+          scale_(loop_for<Scale, Unit*, const Unit*, size_t, Unit, Unit>(isa)) {}
+    static Item item(size_t s, int64_t v) { return static_cast<uint64_t>(s) << 32 | static_cast<uint64_t>(v); }
+    static size_t entry(Item one) { return static_cast<size_t>(one >> 32); }
+    static int64_t value(Item one) { return static_cast<int64_t>(one & 0xFFFFFFFFu); }
+    void add(Unit* to, const Unit* from, size_t units, int64_t c) const {
+        if (c == 1) {
+            plus_(to, from, units, q_);
+        } else if (c == static_cast<int64_t>(q_) - 1) {
+            minus_(to, from, units, q_);
+        } else {
+            times_(to, from, units, static_cast<Unit>(c), q_);
+        }
+    }
+    void scale(Unit* row, size_t units, int64_t c) const { scale_(row, row, units, static_cast<Unit>(c), q_); }
+    void multiple(Unit* to, const Unit* from, size_t units, int64_t c) const { scale_(to, from, units, static_cast<Unit>(c), q_); }
+    static int64_t get(const Unit* row, size_t s) { return row[s]; }
+    static void set(Unit* row, size_t s, int64_t v) { row[s] = static_cast<Unit>(v); }
+    static bool erase(Unit& row, const Unit& mask) {
+        row = mask ? Unit{0} : row;
+        return row != 0;
+    }
+    template <class F>
+    static void each(const Unit* row, size_t units, F&& f) {
+        for (size_t i = 0; i < units; ++i) {
+            if (row[i]) f(i, static_cast<int64_t>(row[i]));
+        }
+    }
+
+private:
+    struct Plus {
+        static SDIM_ROWS_INLINE void run(Unit* to, const Unit* from, size_t units, Unit q) {
+            for (size_t i = 0; i < units; ++i) {
+                const auto sum = static_cast<Unit>(to[i] + from[i]);
+                to[i] = std::min(sum, static_cast<Unit>(sum - q));
+            }
+        }
+    };
+    struct Minus {
+        static SDIM_ROWS_INLINE void run(Unit* to, const Unit* from, size_t units, Unit q) {
+            for (size_t i = 0; i < units; ++i) {
+                const auto sum = static_cast<Unit>(to[i] - from[i]);
+                to[i] = std::min(sum, static_cast<Unit>(sum + q));
+            }
+        }
+    };
+    // c x mod q, or q more. With B the number of values of a Unit and b = floor(B c / q) this is c x - floor(b x / B) q, which
+    // is below B.
+    static SDIM_ROWS_INLINE Unit product(Unit x, Unit c, Unit b, Unit q) {
+        using Twice = std::conditional_t<sizeof(Unit) == 1, uint16_t, std::conditional_t<sizeof(Unit) == 2, uint32_t, uint64_t>>;
+        const auto over = static_cast<Unit>(static_cast<Twice>(static_cast<Twice>(b) * static_cast<Twice>(x)) >> 8 * sizeof(Unit));
+        return static_cast<Unit>(static_cast<Twice>(static_cast<Twice>(c) * static_cast<Twice>(x)) -
+                                 static_cast<Twice>(static_cast<Twice>(over) * static_cast<Twice>(q)));
+    }
+    static SDIM_ROWS_INLINE Unit quotient(Unit c, Unit q) {
+        return static_cast<Unit>((static_cast<uint64_t>(c) << 8 * sizeof(Unit)) / q);
+    }
+    struct Times {
+        static SDIM_ROWS_INLINE void run(Unit* to, const Unit* from, size_t units, Unit c, Unit q) {
+            const Unit b = quotient(c, q);
+            for (size_t i = 0; i < units; ++i) {
+                const Unit more = product(from[i], c, b, q);
+                const auto sum = static_cast<Unit>(to[i] + std::min(more, static_cast<Unit>(more - q)));
+                to[i] = std::min(sum, static_cast<Unit>(sum - q));
+            }
+        }
+    };
+    struct Scale {
+        static SDIM_ROWS_INLINE void run(Unit* to, const Unit* from, size_t units, Unit c, Unit q) {
+            const Unit b = quotient(c, q);
+            for (size_t i = 0; i < units; ++i) {
+                const Unit made = product(from[i], c, b, q);
+                to[i] = std::min(made, static_cast<Unit>(made - q));
+            }
+        }
+    };
+
+    Unit q_;
+    void (*plus_)(Unit*, const Unit*, size_t, Unit);
+    void (*minus_)(Unit*, const Unit*, size_t, Unit);
+    void (*times_)(Unit*, const Unit*, size_t, Unit, Unit);
+    void (*scale_)(Unit*, const Unit*, size_t, Unit, Unit);
+};
+
+// A row of a large table: the list of its entries that are not 0, in order, or all of its units. A short list is in the
+// object itself, which takes one cache line.
+template <class Ring>
+class alignas(64) WideRow {
+    using Unit = typename Ring::Unit;
+    using Item = typename Ring::Item;
+    static constexpr uint32_t kHere = 48 / sizeof(Item);
+
+public:
+    WideRow() = default;
+    WideRow(WideRow&& other) noexcept { swap(other); }
+    WideRow& operator=(WideRow&& other) noexcept {
+        swap(other);
+        return *this;
+    }
+    ~WideRow() { drop(); }
+    void swap(WideRow& other) noexcept {
+        std::swap(size_, other.size_);
+        std::swap(room_, other.room_);
+        std::swap(place_, other.place_);
+    }
+    bool full() const { return room_ == 0; }
+    Unit* units() { return place_.units; }
+    const Unit* units() const { return place_.units; }
+    std::span<Item> items() { return {room_ > kHere ? place_.there : place_.here, size_}; }
+    std::span<const Item> items() const { return {room_ > kHere ? place_.there : place_.here, size_}; }
+    void clear() {
+        if (full()) {
+            drop();
+            room_ = kHere;
+        }
+        size_ = 0;
+    }
+    // Makes the row this list, which is not its own.
+    void take(std::span<const Item> list) {
+        clear();
+        if (list.size() > room_) {
+            const size_t room = std::bit_ceil(list.size());
+            Item* made = new Item[room];
+            drop();
+            place_.there = made;
+            room_ = static_cast<uint32_t>(room);
+        }
+        std::copy(list.begin(), list.end(), items().data());
+        size_ = static_cast<uint32_t>(list.size());
+    }
+    // Gives the row all of its units, `count` of them. It has at most `old` now.
+    void fill(size_t count, size_t old) {
+        Unit* made = new Unit[count]();
+        if (full()) {
+            std::copy_n(place_.units, old, made);
+        } else {
+            for (const Item one : items()) Ring::set(made, Ring::entry(one), Ring::value(one));
+        }
+        drop();
+        place_.units = made;
+        room_ = 0;
+    }
+
+private:
+    void drop() {
+        if (full()) {
+            delete[] place_.units;
+        } else if (room_ > kHere) {
+            delete[] place_.there;
+        }
+    }
+    uint32_t size_ = 0, room_ = kHere;      // of the list. A row with all units has no room for one
+    union Place {
+        Item here[kHere];
+        Item* there;
+        Unit* units;
+    } place_ = {};
+};
+
+constexpr size_t kLarge = size_t{8} << 20;
+
+template <class Ring>
+class Search {
+    using Unit = typename Ring::Unit;
+    using Item = typename Ring::Item;
+
+public:
+    // `most_terms` is the most terms of all relations together. `most_solving` is the most entries that the search for sums
+    // that more than one other sum clears may write. sdim/_measurement_records_kernel.py goes through the same steps and
+    // counts the same, so the relations and the choice to stop are the same there.
+    // A table of more than `large` bytes has lists for its rows. That changes how long the search takes and nothing else.
+    Search(int64_t n, int64_t q, size_t most_terms, size_t most_solving, size_t large = kLarge, Isa isa = best_isa())
+        : n_(static_cast<size_t>(n)), q_(q), ring_(q, isa), most_terms_(most_terms), most_solving_(most_solving), large_(large) {
+        grow(std::clamp<size_t>(n_, 64, 4096));
+        if constexpr (kBits) {
+            keys_.resize(2 * n_);
+            for (size_t i = 0; i < 2 * n_; ++i) keys_[i].add(uint64_t{i});
+        }
+        fresh_.assign(n_, kNone);
+    }
+
+    // False if it stopped at a limit.
+    bool run(const int64_t* gates, size_t count, const int64_t* factors, int64_t records) {
+        records_ = records;
+        bool measuring = false;
+        for (size_t i = count; i-- > 0;) {
+            const int64_t code = gates[3 * i], a = gates[3 * i + 1], b = gates[3 * i + 2];
+            if (code >= kM && code <= kReset) {
+                seen_ = records_ - --records;
+                measure(code, static_cast<size_t>(a), records);
+                measuring = true;
+                if (done_terms_.size() > most_terms_) return false;
+                continue;
+            }
+            if (measuring) {
+                measuring = false;
+                for (const size_t a : touched_) fresh_[a] = kNone;
+                touched_.clear();
+                if (4 * added_ >= std::max<size_t>(live_ + 32, 192)) settle();
+            }
+            gate(code, a, b, factors);
+        }
+        // The X parts start at 0, and the Z parts with fills.
+        if constexpr (kBits) {
+            columns_.clear();
+            gather();
+            final_ = true;
+        }
+        for (size_t r = 0; r < n_; ++r) clear_row(r);
+        settle();
+        solve(n_, 2 * n_);
+        return done_terms_.size() <= most_terms_;
+    }
+
+    struct Relation {
+        int64_t lead, constant;
+        size_t begin, size;         // of its terms in terms()
+    };
+    const std::vector<Relation>& relations() const { return done_; }       // in no order
+    const std::vector<Term>& terms() const { return done_terms_; }
+
+private:
+    static constexpr bool kBits = std::is_same_v<Ring, Bits>;
+    // A list of records becomes a row once that takes at most this many units for each record.
+    static constexpr size_t kDense = 64;
+    struct Sum {
+        int64_t lead = 0;
+        bool used = false, dirty = false;       // dirty: a fill has mixed it with another sum
+        size_t tidy = 0;                        // the number of terms when equal records were last put together
+        std::vector<Term> terms;
+        // A long sum has a row of factors instead. It begins with unit `first` of a row with an entry for every record, the
+        // last one of the circuit first.
+        std::vector<Unit> row;
+        size_t first = 0;
+        bool dense() const { return !row.empty(); }
+    };
+
+    size_t slots() const { return sums_.size(); }
+    // The units of a row, which has all of them.
+    Unit* row(size_t r) { return wide_ ? lists_[r].units() : rows_.data() + r * units_; }
+    const Unit* row(size_t r) const { return wide_ ? lists_[r].units() : rows_.data() + r * units_; }
+    // The words of a row at q = 2, for what only that q does.
+    const uint64_t* bits(size_t r) const {
+        if constexpr (kBits) return row(r);
+        return nullptr;
+    }
+    bool is_list(size_t r) const { return wide_ && !lists_[r].full(); }
+    // Rows are mostly 0, so each has a word that says which of up to 64 blocks of its units may have entries. f(begin, size)
+    // gets the units to go through.
+    template <class F>
+    void over(uint64_t blocks, F&& f) const {
+        if (2 * static_cast<size_t>(std::popcount(blocks)) * block_ >= units_) {
+            f(size_t{0}, units_);
+            return;
+        }
+        for (; blocks; blocks &= blocks - 1) {
+            const size_t begin = static_cast<size_t>(std::countr_zero(blocks)) * block_;
+            f(begin, std::min(block_, units_ - begin));
+        }
+    }
+    uint64_t block_of(size_t s) const { return uint64_t{1} << (s / static_cast<size_t>(Ring::kEntries) / block_); }
+    template <class F>
+    void each_in(size_t r, F&& f) const {
+        if (is_list(r)) {
+            for (const Item one : lists_[r].items()) f(Ring::entry(one), Ring::value(one));
+            return;
+        }
+        const Unit* own = row(r);
+        over(blocks_[r], [&](size_t i, size_t size) {
+            Ring::each(own + i, size, [&](size_t e, int64_t v) { f(i * Ring::kEntries + e, v); });
+        });
+    }
+    void clear_row(size_t r) {
+        if (wide_) {
+            lists_[r].clear();
+        } else {
+            over(blocks_[r], [&](size_t i, size_t size) { std::fill_n(row(r) + i, size, Unit{}); });
+        }
+        blocks_[r] = 0;
+    }
+
+    // Row r of a large table with all of its units.
+    void fill_row(size_t r) {
+        if (is_list(r)) lists_[r].fill(units_, units_);
+    }
+    int64_t get(size_t r, size_t s) const {
+        if (!is_list(r)) return Ring::get(row(r), s);
+        const auto items = lists_[r].items();
+        const auto at = std::partition_point(items.begin(), items.end(), [&](Item one) { return Ring::entry(one) < s; });
+        return at != items.end() && Ring::entry(*at) == s ? Ring::value(*at) : 0;
+    }
+    void set(size_t r, size_t s, int64_t v) {
+        if (!is_list(r)) {
+            Ring::set(row(r), s, v);
+            return;
+        }
+        const auto items = lists_[r].items();
+        const auto at = std::partition_point(items.begin(), items.end(), [&](Item one) { return Ring::entry(one) < s; });
+        const bool has = at != items.end() && Ring::entry(*at) == s;
+        made_.assign(items.begin(), at);
+        if (v) made_.push_back(Ring::item(s, v));
+        made_.insert(made_.end(), at + has, items.end());
+        store(r);
+    }
+    // Makes made_ row r of a large table.
+    void store(size_t r) {
+        lists_[r].take(made_);
+        if (made_.size() > most_items_) fill_row(r);
+    }
+    int64_t scaled(int64_t v, int64_t c) const {
+        if constexpr (kBits) return 1;
+        return c == 1 ? v : c == q_ - 1 ? q_ - v : times(v, c);
+    }
+    // Row r of a large table += c times a list, which is not its own.
+    void add_items(size_t r, std::span<const Item> from, int64_t c) {
+        if (from.empty() || c == 0) return;
+        if (!is_list(r)) {
+            Unit* to = row(r);
+            for (const Item one : from) {
+                const size_t s = Ring::entry(one);
+                Ring::set(to, s, plus(Ring::get(to, s), scaled(Ring::value(one), c)));
+            }
+            return;
+        }
+        const auto own = lists_[r].items();
+        made_.resize(own.size() + from.size());
+        Item* to = made_.data();
+        size_t i = 0, k = 0;
+        while (i < own.size() && k < from.size()) {
+            const size_t s = Ring::entry(own[i]), t = Ring::entry(from[k]);
+            if (s < t) {
+                *to++ = own[i++];
+            } else if (t < s) {
+                *to++ = Ring::item(t, scaled(Ring::value(from[k++]), c));
+            } else {
+                const int64_t v = plus(Ring::value(own[i++]), scaled(Ring::value(from[k++]), c));
+                if (v) *to++ = Ring::item(s, v);
+            }
+        }
+        while (i < own.size()) *to++ = own[i++];
+        while (k < from.size()) {
+            const Item one = from[k++];
+            *to++ = Ring::item(Ring::entry(one), scaled(Ring::value(one), c));
+        }
+        made_.resize(static_cast<size_t>(to - made_.data()));
+        store(r);
+    }
+    // Row r += c times row k.
+    void add_row(size_t r, size_t k, int64_t c) {
+        if (is_list(k)) {
+            add_items(r, lists_[k].items(), c);
+            blocks_[r] |= blocks_[k];
+            return;
+        }
+        if (wide_) fill_row(r);
+        over(blocks_[k], [&](size_t i, size_t size) { ring_.add(row(r) + i, row(k) + i, size, c); });
+        blocks_[r] |= blocks_[k];
+    }
+    void add_phase(size_t k, int64_t c) {
+        if (is_list(k)) {
+            for (const Item one : lists_[k].items()) add_phase_of(Ring::entry(one), scaled(Ring::value(one), c));
+            return;
+        }
+        over(blocks_[k], [&](size_t i, size_t size) { ring_.add(phase_.data() + i, row(k) + i, size, c); });
+    }
+    void add_phase_of(size_t s, int64_t v) { Ring::set(phase_.data(), s, plus(Ring::get(phase_.data(), s), v)); }
+    void swap_rows(size_t r, size_t k) {
+        if (wide_) {
+            lists_[r].swap(lists_[k]);
+        } else {
+            over(blocks_[r] | blocks_[k], [&](size_t i, size_t size) { std::swap_ranges(row(r) + i, row(r) + i + size, row(k) + i); });
+        }
+        std::swap(blocks_[r], blocks_[k]);
+    }
+    void scale_row(size_t r, int64_t c) {
+        if (is_list(r)) {       // c has an inverse, so no entry becomes 0
+            for (Item& one : lists_[r].items()) one = Ring::item(Ring::entry(one), scaled(Ring::value(one), c));
+            return;
+        }
+        over(blocks_[r], [&](size_t i, size_t size) { ring_.scale(row(r) + i, size, c); });
+    }
+    int64_t minus(int64_t v) const { return v ? q_ - v : 0; }
+    int64_t times(int64_t a, int64_t b) const { return static_cast<int64_t>(static_cast<uint64_t>(a) * static_cast<uint64_t>(b) % static_cast<uint64_t>(q_)); }
+    int64_t plus(int64_t a, int64_t b) const { return a + b >= q_ ? a + b - q_ : a + b; }
+
+    void grow(size_t slots) {
+        slots = (slots + 63) / 64 * 64;
+        const size_t units = slots / Ring::kEntries;
+        const size_t old = sums_.size();
+        if (wide_ || 2 * n_ * units * sizeof(Unit) > large_) {
+            if (!wide_) {
+                std::vector<WideRow<Ring>> lists(2 * n_);
+                for (size_t r = 0; old && r < 2 * n_; ++r) {
+                    made_.clear();
+                    each_in(r, [&](size_t s, int64_t v) { made_.push_back(Ring::item(s, v)); });
+                    lists[r].take(made_);
+                }
+                lists_ = std::move(lists);
+                rows_ = {};
+                wide_ = true;
+            } else {
+                for (auto& one : lists_) {
+                    if (one.full()) one.fill(units, units_);
+                }
+            }
+            most_items_ = std::max<size_t>(units / Ring::kShare, 8);
+        } else {
+            std::vector<Unit> rows(2 * n_ * units);
+            for (size_t r = 0; units_ && r < 2 * n_; ++r) std::copy_n(row(r), units_, rows.data() + r * units);
+            rows_ = std::move(rows);
+        }
+        units_ = units;
+        phase_.resize(units);
+        block_ = std::max<size_t>(Ring::kBlock, (units + 63) / 64);
+        blocks_.assign(2 * n_, 0);
+        for (size_t r = 0; old && r < 2 * n_; ++r) {
+            const auto note = [&](size_t s, int64_t) { blocks_[r] |= block_of(s); };
+            if (is_list(r)) {
+                each_in(r, note);
+            } else {
+                Ring::each(row(r), units_, note);
+            }
+        }
+        sums_.resize(slots);
+        for (size_t s = slots; s-- > old;) free_.push_back(s);
+    }
+
+    // The row of a sum goes from its leading record down, so that a sum with an earlier one adds to the end of it.
+    void add_record(Sum& sum, int64_t record, int64_t c) {
+        const size_t entry = static_cast<size_t>(records_ - 1 - record) - sum.first * Ring::kEntries;
+        if (entry / Ring::kEntries >= sum.row.size()) sum.row.resize(entry / Ring::kEntries + 1);
+        Ring::set(sum.row.data(), entry, plus(Ring::get(sum.row.data(), entry), c));
+    }
+    void make_dense(Sum& sum) {
+        sum.first = static_cast<size_t>(records_ - 1 - sum.lead) / Ring::kEntries;
+        sum.row.reserve(static_cast<size_t>(seen_ - 1) / Ring::kEntries + 1 - sum.first);
+        sum.row.assign(1, Unit{});
+        for (const auto& [record, factor] : sum.terms) add_record(sum, record, factor);
+        sum.terms.clear();
+    }
+
+    void tidy(Sum& sum) {
+        auto& t = sum.terms;
+        if (sum.dense() || t.size() == 1) return;
+        std::sort(t.begin(), t.end());
+        size_t kept = 0;
+        for (size_t i = 0; i < t.size();) {
+            Term one = t[i++];
+            while (i < t.size() && t[i].first == one.first) one.second = plus(one.second, t[i++].second);
+            if (one.second) t[kept++] = one;
+        }
+        t.resize(kept);
+        sum.tidy = kept;
+    }
+
+    // add(units) adds a multiple of the row of `from` to the units of `to` for the same records.
+    template <class Add>
+    void add_long(Sum& to, const Sum& from, Add&& add) {
+        if (!to.dense()) make_dense(to);
+        const size_t skip = from.first - to.first;
+        if (skip + from.row.size() > to.row.size()) to.row.resize(skip + from.row.size());
+        add(to.row.data() + skip);
+    }
+    void add_terms(Sum& to, const Sum& from, int64_t c) {
+        if (from.dense()) {
+            add_long(to, from, [&](Unit* units) { ring_.add(units, from.row.data(), from.row.size(), c); });
+            return;
+        }
+        if (to.dense()) {
+            for (const auto& [record, factor] : from.terms) add_record(to, record, times(factor, c));
+            return;
+        }
+        for (const auto& [record, factor] : from.terms) to.terms.emplace_back(record, times(factor, c));
+        if (to.terms.size() > 2 * to.tidy + 64) {
+            tidy(to);
+            if (kDense * to.terms.size() >= static_cast<size_t>(seen_) / Ring::kEntries) make_dense(to);
+        }
+    }
+
+    // The sum is a relation. Its column must be 0 already.
+    void finish(size_t s) {
+        Sum& sum = sums_[s];
+        if (sum.dense()) {
+            Ring::each(sum.row.data(), sum.row.size(), [&](size_t e, int64_t v) {
+                sum.terms.emplace_back(records_ - 1 - static_cast<int64_t>(sum.first * Ring::kEntries + e), v);
+            });
+            std::reverse(sum.terms.begin(), sum.terms.end());
+            sum.row.clear();
+        }
+        tidy(sum);
+        const int64_t c = sum.terms.back().second;
+        int64_t constant = Ring::get(phase_.data(), s);
+        Ring::set(phase_.data(), s, 0);
+        if (c != 1) {
+            const int64_t back = inverse(c, q_);
+            for (Term& t : sum.terms) t.second = times(t.second, back);
+            constant = times(constant, back);
+        }
+        done_.push_back({sum.lead, constant, done_terms_.size(), sum.terms.size()});
+        done_terms_.insert(done_terms_.end(), sum.terms.begin(), sum.terms.end());
+        release(s);
+    }
+
+    void release(size_t s) {
+        Sum& sum = sums_[s];
+        sum.terms.clear();          // the next sum of the slot takes its room
+        sum.row.clear();
+        if (sum.terms.capacity() > 256) sum.terms = {};
+        if (sum.row.capacity() * sizeof(Unit) > 4096) sum.row = {};
+        sum.used = false;
+        free_.push_back(s);
+        --live_;
+    }
+
+    // Adds multiples of one row to many rows. At a small q it keeps each multiple that it needs, so that a row takes an
+    // addition only.
+    class Multiples {
+    public:
+        // For about `uses` rows.
+        void start(const Unit* from, size_t units, size_t uses, int64_t q) {
+            from_ = from;
+            units_ = units;
+            keep_ = kKeeps && uses > 2 * static_cast<size_t>(q);
+            if (!keep_) return;
+            made_.assign(static_cast<size_t>(q), false);
+            if (kept_.size() < static_cast<size_t>(q) * units) kept_.resize(static_cast<size_t>(q) * units);
+        }
+        void add(const Ring& ring, Unit* to, size_t begin, size_t size, int64_t c) {
+            if constexpr (kKeeps) {
+                if (keep_ && c != 1) {
+                    Unit* own = kept_.data() + static_cast<size_t>(c) * units_;
+                    if (!made_[static_cast<size_t>(c)]) {
+                        ring.multiple(own, from_, units_, c);
+                        made_[static_cast<size_t>(c)] = true;
+                    }
+                    ring.add(to, own + begin, size, 1);
+                    return;
+                }
+            }
+            ring.add(to, from_ + begin, size, c);
+        }
+
+    private:
+        static constexpr bool kKeeps = Ring::kEntries == 1;
+        const Unit* from_ = nullptr;
+        size_t units_ = 0;
+        bool keep_ = false;
+        std::vector<bool> made_;
+        std::vector<Unit> kept_;
+    };
+
+    // Uses up one sum so that no sum has the entries of `r`, a row of the frame that takes a fill.
+    void clear_fill(size_t r) {
+        hit_.clear();
+        each_in(r, [&](size_t s, int64_t v) { hit_.emplace_back(s, v); });
+        if (hit_.empty()) return;
+        size_t at = 0;
+        for (size_t i = 1; i < hit_.size(); ++i) {
+            if (sums_[hit_[i].first].lead < sums_[hit_[at].first].lead) at = i;
+        }
+        const auto [p, v] = hit_[at];
+        signals_.work(hit_.size() * std::max(sums_[p].row.size(), sums_[p].terms.size()));
+        const int64_t back = q_ == 2 ? 1 : inverse(v, q_);
+        if (wide_ && hit_.size() <= most_items_) {
+            clear_few(p, back);
+            return;
+        }
+        mask_.assign(units_, Unit{});
+        uint64_t others = 0;
+        const Sum& used = sums_[p];
+        multiples_.start(used.row.data(), used.row.size(), used.dense() ? hit_.size() : 0, q_);
+        for (const auto& [s, c] : hit_) {
+            if (s == p) continue;
+            const int64_t f = times(minus(c), back);
+            Ring::set(mask_.data(), s, f);
+            others |= block_of(s);
+            if (used.dense()) {
+                add_long(sums_[s], used, [&](Unit* to) { multiples_.add(ring_, to, 0, used.row.size(), f); });
+            } else {
+                add_terms(sums_[s], used, f);
+            }
+            sums_[s].dirty = true;
+        }
+        [[maybe_unused]] const Unit* mask = mask_.data();
+        // The rows with an entry of p, in order.
+        const size_t reached = find_reached(p);
+        multiples_.start(mask_.data(), units_, reached, q_);
+        const auto add_mask = [&](Unit* to, int64_t c) {
+            over(others, [&](size_t i, size_t size) { multiples_.add(ring_, to + i, i, size, c); });
+        };
+        const int64_t own = Ring::get(phase_.data(), p);
+        if (own) add_mask(phase_.data(), own);
+        Ring::set(phase_.data(), p, 0);
+        signals_.work(reached * units_ + n_);
+        const auto other = [&](size_t k) { return k < n_ ? k + n_ : k - n_; };
+        for (size_t t = 0; wide_ && t < reached; ++t) {
+            fill_row(reached_[t]);
+            if (kBits) fill_row(other(reached_[t]));
+        }
+        if constexpr (kBits) {
+            if (others) count_.assign(2 * units_, 0);
+            uint64_t* count = count_.data();
+            // Z reads the X part. A qudit with both comes up twice, and the first time does all of it.
+            for (size_t t = 0; others && t < reached; ++t) {
+                const size_t k = reached_[t], a = k < n_ ? k : k - n_;
+                const bool both = Ring::get(row(other(k)), p);
+                if (both && k >= n_) continue;
+                uint64_t *zs = row(a), *xs = row(n_ + a);
+                const auto step = ring_.step(both || k >= n_, both || k < n_);
+                over(others, [&](size_t i, size_t size) { step(xs + i, zs + i, count + i, count + units_ + i, mask + i, size); });
+            }
+            over(others, [&](size_t i, size_t size) {
+                for (size_t u = i; u < i + size; ++u) phase_[u] ^= count[units_ + u] & mask[u];
+            });
+        }
+        for (size_t t = 0; t < reached; ++t) {
+            const size_t k = reached_[t];
+            if (!kBits && others) add_mask(row(k), Ring::get(row(k), p));
+            blocks_[k] |= others;
+            Ring::set(row(k), p, 0);
+        }
+        release(p);
+    }
+
+    // The rows with an entry of p, in order, as the first entries of reached_.
+    size_t find_reached(size_t p) {
+        reached_.resize(2 * n_ + 1);
+        size_t reached = 0;
+        const uint64_t in = block_of(p);
+        if (wide_ || units_ > 8) {
+            for (size_t k = 0; k < 2 * n_; ++k) {
+                reached_[reached] = k;
+                reached += blocks_[k] & in && get(k, p);
+            }
+        } else {
+            for (size_t k = 0; k < 2 * n_; ++k) {
+                reached_[reached] = k;
+                reached += Ring::get(row(k), p) != 0;
+            }
+        }
+        return reached;
+    }
+
+    // The rest of clear_fill in a large table, for a fill that reaches few sums, those of hit_. It uses up sum p.
+    void clear_few(size_t p, int64_t back) {
+        others_.clear();
+        uint64_t blocks = 0;
+        for (const auto& [s, c] : hit_) {
+            if (s == p) continue;
+            const int64_t f = times(minus(c), back);
+            others_.push_back(Ring::item(s, f));
+            blocks |= block_of(s);
+            add_terms(sums_[s], sums_[p], f);
+            sums_[s].dirty = true;
+        }
+        const int64_t own = Ring::get(phase_.data(), p);
+        for (const Item one : others_) {
+            if (own) add_phase_of(Ring::entry(one), times(Ring::value(one), own));
+        }
+        Ring::set(phase_.data(), p, 0);
+        const size_t reached = find_reached(p);
+        signals_.work(reached * others_.size() + n_);
+        if constexpr (kBits) {
+            // As in clear_fill, with a counter for each of the other sums.
+            powers_.assign(others_.size(), 0);
+            for (size_t t = 0; !others_.empty() && t < reached; ++t) {
+                const size_t k = reached_[t], a = k < n_ ? k : k - n_;
+                const bool both = get(k < n_ ? k + n_ : k - n_, p);
+                if (both && k >= n_) continue;
+                const bool x1 = both || k >= n_, z1 = both || k < n_;
+                pick(n_ + a, 1);
+                pick(a, 2);
+                for (size_t i = 0; i < others_.size(); ++i) {
+                    const bool x2 = powers_[i] & 1, z2 = powers_[i] & 2;
+                    const bool more = x1 ? (z1 ? z2 && !x2 : z2 && x2) : x2 && !z2;
+                    const bool less = x1 ? (z1 ? x2 && !z2 : z2 && !x2) : x2 && z2;
+                    powers_[i] = static_cast<uint8_t>((powers_[i] & ~3) + 4 * more - 4 * less);
+                }
+            }
+            for (size_t i = 0; i < others_.size(); ++i) add_phase_of(Ring::entry(others_[i]), powers_[i] >> 3 & 1);
+        }
+        for (size_t t = 0; t < reached; ++t) {
+            const size_t k = reached_[t];
+            add_items(k, others_, get(k, p));
+            blocks_[k] |= blocks;
+            set(k, p, 0);
+        }
+        release(p);
+    }
+    // Sets this bit of powers_ for each of others_ that row r has.
+    void pick(size_t r, uint8_t bit) {
+        if (!is_list(r)) {
+            for (size_t i = 0; i < others_.size(); ++i) {
+                if (Ring::get(row(r), Ring::entry(others_[i]))) powers_[i] |= bit;
+            }
+            return;
+        }
+        size_t i = 0;
+        for (const Item one : lists_[r].items()) {
+            while (i < others_.size() && Ring::entry(others_[i]) < Ring::entry(one)) ++i;
+            if (i == others_.size()) return;
+            if (Ring::entry(others_[i]) == Ring::entry(one)) powers_[i] |= bit;
+        }
+    }
+
+    // Keeps the products of all sums, as n bits of X and n of Z for each slot.
+    void gather() {
+        span_ = (n_ + 63) / 64;
+        columns_.assign(2 * span_ * slots(), 0);
+        for (size_t r = 0; r < 2 * n_; ++r) {
+            const size_t a = r % std::max<size_t>(n_, 1), at = (r < n_ ? span_ : 0) + a / 64;
+            each_in(r, [&](size_t s, int64_t) { columns_[2 * span_ * s + at] |= uint64_t{1} << (a % 64); });
+        }
+    }
+
+    // Multiplies the kept product of `other`, with its phase, into `made` and `power`, a product and its power of i.
+    void multiply(std::vector<uint64_t>& made, int& power, size_t other) {
+        const uint64_t* own = columns_.data() + 2 * span_ * other;
+        int more = 0, less = 0;
+        for (size_t i = 0; i < span_; ++i) {
+            const uint64_t x1 = made[i], z1 = made[span_ + i], x2 = own[i], z2 = own[span_ + i];
+            more += std::popcount((x1 & z1 & z2 & ~x2) | (x1 & ~z1 & z2 & x2) | (~x1 & z1 & x2 & ~z2));
+            less += std::popcount((x1 & z1 & x2 & ~z2) | (x1 & ~z1 & z2 & ~x2) | (~x1 & z1 & x2 & z2));
+            made[i] ^= x2;
+            made[span_ + i] ^= z2;
+        }
+        power += more - less + 2 * static_cast<int>(Ring::get(phase_.data(), other));
+    }
+
+    // Adds the phases of sums (slot, factor) to that of sum s.
+    void add_phases(size_t s, const std::vector<std::pair<size_t, int64_t>>& others) {
+        if constexpr (kBits) {
+            std::vector<uint64_t> made(columns_.begin() + static_cast<ptrdiff_t>(2 * span_ * s),
+                                       columns_.begin() + static_cast<ptrdiff_t>(2 * span_ * (s + 1)));
+            int power = 2 * static_cast<int>(Ring::get(phase_.data(), s));
+            for (const auto& [k, c] : others) multiply(made, power, k);
+            Ring::set(phase_.data(), s, power >> 1 & 1);
+        } else {
+            int64_t sum = Ring::get(phase_.data(), s);
+            for (const auto& [k, c] : others) sum = plus(sum, times(c, Ring::get(phase_.data(), k)));
+            Ring::set(phase_.data(), s, sum);
+        }
+    }
+
+    void measure(int64_t code, size_t a, int64_t record) {
+        const size_t read = code == kMX ? n_ + a : a, filled = code == kMX ? a : n_ + a;
+        clear_fill(filled);
+        if (code == kReset) {
+            clear_row(read);
+        } else {
+            // The measured part is the record from here on.
+            hit_.clear();
+            each_in(read, [&](size_t s, int64_t v) { hit_.emplace_back(s, v); });
+            clear_row(read);
+            for (const auto& [s, v] : hit_) {
+                Sum& sum = sums_[s];
+                if (sum.dense()) {
+                    add_record(sum, record, minus(v));
+                } else {
+                    sum.terms.emplace_back(record, minus(v));
+                }
+                // A sum with one part, made since the last gate, is a relation now.
+                if (code == kM && fresh_[a] == s) finish(s);
+            }
+        }
+        if (free_.empty()) grow(2 * slots());
+        const size_t s = free_.back();
+        free_.pop_back();
+        Sum& sum = sums_[s];
+        sum.lead = record;
+        sum.used = true;
+        sum.dirty = false;
+        sum.tidy = 1;
+        sum.terms.assign(1, Term{record, 1});
+        order_.emplace_back(s, record);
+        ++live_;
+        ++added_;
+        set(read, s, 1);
+        blocks_[read] |= block_of(s);
+        // A fill on the X part could mix the sum with others, so M_X leaves no mark.
+        fresh_[a] = code == kMX ? kNone : s;
+        touched_.push_back(a);
+    }
+
+    // A gate at q = 2 in one run through whole rows, for rows that are short or not mostly 0. Z reads the X part of the
+    // frame, which is in za and zb, and X the Z part.
+    void full_gate(int64_t code, uint64_t* za, uint64_t* xa, uint64_t* zb, uint64_t* xb) {
+        const size_t w = units_;
+        uint64_t* f = phase_.data();
+        switch (code) {
+            case kX:
+            case kXInv:
+                for (size_t i = 0; i < w; ++i) f[i] ^= za[i];
+                break;
+            case kZ:
+            case kZInv:
+                for (size_t i = 0; i < w; ++i) f[i] ^= xa[i];
+                break;
+            case kH:
+            case kHInv:
+                for (size_t i = 0; i < w; ++i) {
+                    f[i] ^= xa[i] & za[i];
+                    std::swap(xa[i], za[i]);
+                }
+                break;
+            case kP:
+            case kPInv: {
+                const uint64_t flip = code == kP ? ~uint64_t{0} : 0;
+                for (size_t i = 0; i < w; ++i) {
+                    f[i] ^= xa[i] & (za[i] ^ flip);
+                    za[i] ^= xa[i];
+                }
+                break;
+            }
+            case kCnot:
+            case kCnotInv:
+                for (size_t i = 0; i < w; ++i) {
+                    f[i] ^= xa[i] & zb[i] & ~(xb[i] ^ za[i]);
+                    za[i] ^= zb[i];
+                    xb[i] ^= xa[i];
+                }
+                break;
+            case kCz:
+            case kCzInv:
+                for (size_t i = 0; i < w; ++i) {
+                    f[i] ^= xa[i] & xb[i] & (za[i] ^ zb[i]);
+                    za[i] ^= xb[i];
+                    zb[i] ^= xa[i];
+                }
+                break;
+            case kSwap:
+                for (size_t i = 0; i < w; ++i) {
+                    std::swap(za[i], zb[i]);
+                    std::swap(xa[i], xb[i]);
+                }
+                break;
+            default: break;
+        }
+    }
+
+    // The change of the phases by a gate at q = 2 in a large table, where the rows of the gate are lists.
+    void list_phases(int64_t code, size_t a, size_t b) {
+        const size_t za = n_ + a, zb = n_ + b;
+        // f(sum) says whether the phase of a sum in both rows changes.
+        const auto both = [&](size_t r, size_t k, auto&& f) {
+            if (!(blocks_[r] & blocks_[k])) return;
+            const auto one = lists_[r].items(), two = lists_[k].items();
+            for (size_t i = 0, j = 0; i < one.size() && j < two.size();) {
+                const size_t s = Ring::entry(one[i]), t = Ring::entry(two[j]);
+                if (s == t && f(s)) add_phase_of(s, 1);
+                i += s <= t;
+                j += t <= s;
+            }
+        };
+        switch (code) {
+            case kH:
+            case kHInv:
+            case kPInv: both(a, za, [](size_t) { return true; }); break;
+            case kP:
+                for (const Item one : lists_[za].items()) {
+                    if (!get(a, Ring::entry(one))) add_phase_of(Ring::entry(one), 1);
+                }
+                break;
+            case kCnot:
+            case kCnotInv: both(za, b, [&](size_t s) { return get(zb, s) == get(a, s); }); break;
+            case kCz:
+            case kCzInv: both(za, zb, [&](size_t s) { return get(a, s) != get(b, s); }); break;
+            default: break;
+        }
+    }
+
+    void gate(int64_t code, int64_t a_, int64_t b_, const int64_t* factors) {
+        const size_t a = static_cast<size_t>(a_), b = static_cast<size_t>(b_), za = n_ + a, zb = n_ + b;
+        const bool pair = code >= kCnot && code <= kSwap;
+        bool lists = wide_;
+        if (kBits && wide_) {
+            lists = is_list(a) && is_list(za) && (!pair || (is_list(b) && is_list(zb)));
+            if (lists) {
+                list_phases(code, a, b);
+            } else {
+                for (const size_t r : {a, za, pair ? b : a, pair ? zb : za}) fill_row(r);
+            }
+        }
+        signals_.work(lists ? 16 : units_);
+        const int64_t less = q_ - 1, half = (q_ + 1) / 2;
+        Unit* f = phase_.data();
+        // At q = 2 the phase of a sum also changes with the product of some rows, by f[i] ^= change(i).
+        const auto flip = [&](uint64_t blocks, auto&& change) {
+            if constexpr (kBits) {
+                if (lists) return;      // list_phases did it
+                over(blocks, [&](size_t i, size_t size) {
+                    for (size_t u = i; u < i + size; ++u) f[u] ^= change(u);
+                });
+            }
+        };
+        // Z reads the X part of the frame, and X the Z part.
+        const bool two = pair;
+        const uint64_t *xa = bits(za), *pa = bits(a), *xb = bits(two ? zb : za), *pb = bits(two ? b : a);
+        if constexpr (kBits) {
+            const uint64_t blocks = blocks_[a] | blocks_[za] | (two ? blocks_[b] | blocks_[zb] : 0);
+            if (!lists && (units_ <= 8 || 2 * static_cast<size_t>(std::popcount(blocks)) * block_ >= units_)) {
+                full_gate(code, row(a), row(za), two ? row(b) : nullptr, two ? row(zb) : nullptr);
+                switch (code) {
+                    case kH:
+                    case kHInv: std::swap(blocks_[a], blocks_[za]); break;
+                    case kP:
+                    case kPInv: blocks_[a] |= blocks_[za]; break;
+                    case kCnot:
+                    case kCnotInv:
+                        blocks_[a] |= blocks_[b];
+                        blocks_[zb] |= blocks_[za];
+                        break;
+                    case kCz:
+                    case kCzInv:
+                        blocks_[a] |= blocks_[zb];
+                        blocks_[b] |= blocks_[za];
+                        break;
+                    case kSwap:
+                        std::swap(blocks_[a], blocks_[b]);
+                        std::swap(blocks_[za], blocks_[zb]);
+                        break;
+                    default: break;
+                }
+                return;
+            }
+        }
+        switch (code) {
+            case kX: add_phase(a, 1); break;
+            case kXInv: add_phase(a, less); break;
+            case kZ: add_phase(za, 1); break;
+            case kZInv: add_phase(za, less); break;
+            case kH:            // x takes -z, and z takes x
+            case kHInv:
+                flip(blocks_[a] & blocks_[za], [&](size_t u) { return xa[u] & pa[u]; });
+                swap_rows(a, za);
+                if (q_ > 2) scale_row(code == kH ? za : a, less);
+                break;
+            case kP:
+                if (kBits) {
+                    flip(blocks_[za], [&](size_t u) { return xa[u] & ~pa[u]; });
+                } else {
+                    add_phase(za, q_ - half);
+                }
+                add_row(a, za, 1);
+                break;
+            case kPInv:
+                if (kBits) {
+                    flip(blocks_[a] & blocks_[za], [&](size_t u) { return xa[u] & pa[u]; });
+                } else {
+                    add_phase(za, half);
+                }
+                add_row(a, za, less);
+                break;
+            case kCnot:
+            case kCnotInv:
+                flip(blocks_[za] & blocks_[b], [&](size_t u) { return xa[u] & pb[u] & ~(xb[u] ^ pa[u]); });
+                add_row(a, b, code == kCnot ? 1 : less);
+                add_row(zb, za, code == kCnot ? less : 1);
+                break;
+            case kCz:
+            case kCzInv:
+                flip(blocks_[za] & blocks_[zb], [&](size_t u) { return xa[u] & xb[u] & (pa[u] ^ pb[u]); });
+                add_row(a, zb, code == kCz ? 1 : less);
+                add_row(b, za, code == kCz ? 1 : less);
+                break;
+            case kSwap:
+                swap_rows(a, b);
+                swap_rows(za, zb);
+                break;
+            case kMul:
+                scale_row(a, factors[2 * b]);
+                scale_row(za, factors[2 * b + 1]);
+                break;
+            default: break;
+        }
+    }
+
+    // Takes the sums that are gone out of order_, which has the last leading record first.
+    void clean() {
+        std::erase_if(order_, [&](const auto& one) { return !sums_[one.first].used || sums_[one.first].lead != one.second; });
+    }
+
+    // Finishes the sums that nothing reaches, and those that the same parts reach as an earlier sum.
+    void settle() {
+        added_ = 0;
+        signals_.work(4 * n_ * units_);
+        clean();
+        hash_.assign(slots(), {});
+        for (size_t r = 0; r < 2 * n_; ++r) {
+            if constexpr (kBits) {
+                const Hash key = keys_[r];
+                each_in(r, [&](size_t s, int64_t) { hash_[s].add(key); });
+            } else {
+                each_in(r, [&](size_t s, int64_t v) {
+                    hash_[s].add(static_cast<uint64_t>(r) << 32 | static_cast<uint64_t>(v));
+                });
+            }
+        }
+        // Of equal sums, each minus the one with the leading record before its own. The table has the last one seen.
+        const size_t room = std::bit_ceil(2 * order_.size() + 2);
+        table_.assign(room, kNone);
+        mask_.assign(units_, Unit{});
+        bool any = false, dirty = false;
+        ready_.clear();
+        for (const auto& [s, lead] : order_) {
+            if (hash_[s].zero()) {
+                ready_.push_back(s);
+                continue;
+            }
+            size_t at = hash_[s].a & (room - 1);
+            while (table_[at] != kNone && !(hash_[table_[at]] == hash_[s])) at = (at + 1) & (room - 1);
+            const size_t t = std::exchange(table_[at], s);
+            if (t == kNone) continue;
+            add_terms(sums_[t], sums_[s], q_ - 1);
+            if (final_ || !kBits) {
+                add_phases(t, {{s, q_ - 1}});
+            } else {        // equal products have no more factors
+                Ring::set(phase_.data(), t, Ring::get(phase_.data(), t) ^ Ring::get(phase_.data(), s));
+            }
+            Ring::set(mask_.data(), t, 1);
+            any = true;
+            ready_.push_back(t);
+        }
+        for (const size_t s : table_) dirty |= s != kNone && sums_[s].dirty;
+        if (any) drop_columns();
+        for (const size_t s : ready_) finish(s);
+        if (dirty) solve(0, 2 * n_);
+    }
+
+    // Sets the columns of mask_ to 0.
+    void drop_columns() {
+        for (size_t r = 0; r < 2 * n_; ++r) {
+            if (is_list(r)) {
+                made_.clear();
+                uint64_t left = 0;
+                for (const Item one : lists_[r].items()) {
+                    if (Ring::get(mask_.data(), Ring::entry(one))) continue;
+                    made_.push_back(one);
+                    left |= block_of(Ring::entry(one));
+                }
+                if (made_.size() != lists_[r].items().size()) lists_[r].take(made_);
+                blocks_[r] = left;
+                continue;
+            }
+            // The blocks that are 0 now leave the word of the row too.
+            uint64_t left = 0;
+            for (uint64_t blocks = blocks_[r]; blocks; blocks &= blocks - 1) {
+                const size_t begin = static_cast<size_t>(std::countr_zero(blocks)) * block_;
+                bool any = false;
+                for (size_t i = begin; i < std::min(units_, begin + block_); ++i) any |= Ring::erase(row(r)[i], mask_[i]);
+                if (any) left |= blocks & -blocks;
+            }
+            blocks_[r] = left;
+            if (!wide_) continue;
+            // Half as many as make a row full, so that it does not change at each call.
+            made_.clear();
+            each_in(r, [&](size_t s, int64_t v) {
+                if (made_.size() <= most_items_ / 2) made_.push_back(Ring::item(s, v));
+            });
+            if (made_.size() <= most_items_ / 2) lists_[r].take(made_);
+        }
+    }
+
+    // Finishes each sum that is a combination of sums with earlier leading records, by the rows begin .. end - 1.
+    void solve(size_t begin, size_t end) {
+        clean();
+        std::vector<size_t> order;
+        for (size_t i = order_.size(); i-- > 0;) order.push_back(order_[i].first);
+        const size_t m = order.size(), high = end - begin;
+        const auto round = [](size_t entries) { return (entries + Ring::kEntries - 1) / Ring::kEntries; };
+        const size_t left = round(high), width = left + round(m);
+        const bool last = begin > 0;
+        if (!last) {
+            const size_t work = m * m / 2 * (high + m);
+            for (const size_t s : order) sums_[s].dirty = false;
+            if (work > most_solving_) return;
+            most_solving_ -= work;
+        }
+        if (m == 0) return;
+        std::vector<size_t> place(slots(), 0);
+        for (size_t i = 0; i < m; ++i) place[order[i]] = i;
+        // Row i has the parts that reach sum i, and then what it is made of.
+        std::vector<Unit> work(m * width);
+        for (size_t r = begin; r < end; ++r) {
+            each_in(r, [&](size_t s, int64_t v) { Ring::set(work.data() + place[s] * width, r - begin, v); });
+        }
+        std::vector<std::pair<size_t, size_t>> pivots;      // row, column
+        std::vector<size_t> solved;
+        for (size_t i = 0; i < m; ++i) {
+            Unit* own = work.data() + i * width;
+            signals_.work(pivots.size() * width);
+            Ring::set(own + left, i, 1);
+            for (const auto& [k, column] : pivots) {
+                const int64_t v = Ring::get(own, column);
+                if (v) ring_.add(own, work.data() + k * width, width, minus(v));
+            }
+            size_t column = high;
+            int64_t value = 0;
+            for (size_t u = 0; u < left && column == high; ++u) {
+                Ring::each(own + u, 1, [&](size_t e, int64_t v) {
+                    if (column == high) {
+                        column = u * Ring::kEntries + e;
+                        value = v;
+                    }
+                });
+            }
+            if (column == high) {
+                solved.push_back(i);
+            } else {
+                if (value != 1) ring_.scale(own, width, inverse(value, q_));
+                pivots.emplace_back(i, column);
+            }
+        }
+        if (solved.empty()) return;
+        // They are made of sums that are not solved themselves.
+        mask_.assign(units_, Unit{});
+        if constexpr (kBits) {
+            if (!final_) gather();
+        }
+        std::vector<std::pair<size_t, int64_t>> others;
+        for (const size_t i : solved) {
+            others.clear();
+            Ring::each(work.data() + i * width + left, width - left, [&](size_t k, int64_t v) {
+                if (k == i || k >= m) return;
+                add_terms(sums_[order[i]], sums_[order[k]], v);
+                others.emplace_back(order[k], v);
+            });
+            add_phases(order[i], others);
+            Ring::set(mask_.data(), order[i], 1);
+        }
+        drop_columns();
+        for (const size_t i : solved) finish(order[i]);
+    }
+
+    Signals signals_;
+    size_t n_;
+    int64_t q_, records_ = 0, seen_ = 0;        // the records, and those that the search has come to
+    Ring ring_;
+    size_t most_terms_, most_solving_, large_;
+    size_t block_ = 1, units_ = 0, live_ = 0, added_ = 0;
+    std::vector<Unit> rows_, mask_;             // the X parts, then the Z parts
+    // The table instead of rows_ when that would take more than large_ bytes. A row with more than most_items_ entries gets
+    // all of its units.
+    bool wide_ = false;
+    size_t most_items_ = 0;
+    std::vector<WideRow<Ring>> lists_;
+    std::vector<Item> made_, others_;
+    std::vector<uint8_t> powers_;
+    std::vector<Unit> phase_, count_;
+    Multiples multiples_;
+    std::vector<uint64_t> blocks_;              // of each row, see over()
+    std::vector<uint64_t> columns_;             // of gather()
+    size_t span_ = 0;
+    bool final_ = false;
+    std::vector<Sum> sums_;
+    std::vector<size_t> free_;
+    std::vector<std::pair<size_t, int64_t>> hit_;
+    static constexpr size_t kNone = ~size_t{0};
+    std::vector<size_t> fresh_, touched_;       // the newest sum of a qudit, if it was made since the last gate
+    std::vector<Relation> done_;
+    std::vector<Term> done_terms_;
+    std::vector<std::pair<size_t, int64_t>> order_;     // the sums by their leading records, the last one first
+    std::vector<Hash> keys_, hash_;
+    std::vector<size_t> table_, ready_, reached_;
+};
+
+using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+nb::object as_array(std::vector<int64_t>& v) {
+    auto kept = std::make_unique<std::vector<int64_t>>(std::move(v));
+    int64_t* data = kept->data();
+    const size_t size = kept->size();
+    nb::capsule owner(kept.release(), [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });
+    return nb::cast(nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(data, {size}, owner));
+}
+
+// The relations as columns (ends, records, factors, constants), each with its leading record last and the factor 1 there,
+// for qudits that start in |0>. Or None if they have more than `most_terms` terms. `gates` and `factors` are those of FrameForward.load.
+// `large` and `isa` are for tests, see Search. Neither changes the relations.
+nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving, int64_t large,
+                            const std::string& isa_text) {
+    const size_t count = gates.shape(0) / 3;
+    const auto inside = [](int64_t v, int64_t end) { return v >= 0 && v < end; };
+    bool good = n >= 0 && n < int64_t{1} << 31 && q >= 2 && q < int64_t{1} << 31 && gates.shape(0) % 3 == 0 &&
+                factors.shape(0) % 2 == 0 && most_terms >= 0 && most_solving >= 0 && large >= 0;
+    int64_t records = 0;
+    for (size_t i = 0; good && i < count; ++i) {
+        const int64_t* g = gates.data() + 3 * i;
+        const bool two = g[0] >= kCnot && g[0] <= kSwap;
+        good = inside(g[1], n) && inside(g[2], two ? n : g[0] == kMul ? static_cast<int64_t>(factors.shape(0) / 2) : 1) &&
+               !(two && g[1] == g[2]);
+        records += g[0] >= kM && g[0] <= kReset;
+    }
+    for (size_t i = 0; good && i < factors.shape(0); ++i) good = inside(factors.data()[i], q);
+    if (!good) throw nb::value_error("record_relations: the arguments are not valid");
+    Isa isa = best_isa();
+    if (!isa_text.empty() && (!isa_from_name(isa_text, isa) || !isa_supported(isa))) {
+        throw nb::value_error("record_relations: this machine has no such instruction set");
+    }
+    std::vector<int64_t> ends{0}, rows, coefs, constants;
+    bool found = false;
+    try {
+        nb::gil_scoped_release unlocked;
+        const auto search = [&]<class Ring>(std::type_identity<Ring>) {
+            Search<Ring> s(n, q, static_cast<size_t>(most_terms), static_cast<size_t>(most_solving),
+                           static_cast<size_t>(large), isa);
+            found = s.run(gates.data(), count, factors.data(), records);
+            if (!found) return;
+            // The leading records are different, so each has a place.
+            std::vector<int64_t> place(static_cast<size_t>(records), -1);
+            const auto& done = s.relations();
+            for (size_t i = 0; i < done.size(); ++i) place[static_cast<size_t>(done[i].lead)] = static_cast<int64_t>(i);
+            ends.reserve(done.size() + 1);
+            constants.reserve(done.size());
+            rows.reserve(s.terms().size());
+            coefs.reserve(s.terms().size());
+            for (const int64_t i : place) {
+                if (i < 0) continue;
+                const auto& relation = done[static_cast<size_t>(i)];
+                for (size_t t = 0; t < relation.size; ++t) {
+                    const auto& [record, factor] = s.terms()[relation.begin + t];
+                    rows.push_back(record);
+                    coefs.push_back(factor);
+                }
+                ends.push_back(static_cast<int64_t>(rows.size()));
+                constants.push_back(relation.constant);
+            }
+        };
+        if (q == 2) {
+            search(std::type_identity<Bits>{});
+        } else if (q == 3) {
+            search(std::type_identity<Trits>{});
+        } else if (q < 128) {
+            search(std::type_identity<Values<uint8_t>>{});
+        } else if (q < 1 << 15) {
+            search(std::type_identity<Values<uint16_t>>{});
+        } else {
+            search(std::type_identity<Values<uint32_t>>{});
+        }
+    } catch (const Raised&) {
+        throw nb::python_error();
+    }
+    if (!found) return nb::none();
+    return nb::make_tuple(as_array(ends), as_array(rows), as_array(coefs), as_array(constants));
+}
+
+}  // namespace
+
+void bind_record_relations(nb::module_& m) {
+    m.def("record_relations", &record_relations, "n"_a, "q"_a, "gates"_a, "factors"_a, "most_terms"_a, "most_solving"_a,
+          "large"_a = static_cast<int64_t>(kLarge), "isa"_a = "");
+}
+
+}  // namespace sdim_native

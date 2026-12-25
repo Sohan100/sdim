@@ -33,6 +33,18 @@ must be zero on every record (the check above).  One product of the records (bit
 combinations (Four Russians, 8 shots per table) gives every column and every check at once; a record
 whose bits equal an earlier record's (a stabilizer measured again) takes that record's row.
 
+At q > 2 the elimination runs on the shots' int64 entries, on one of each group of records that are equal
+in every shot (`_distinct`). The model keeps one column of A by record for each group, and each record's
+group. A stabilizer measured in every round so counts once: a rotated surface code of distance 21 over 21
+rounds has 19,362 records and 662 groups.
+
+When to make it is a question of time only, since the rows are the same with and without the model. At
+q > 2 it is made once the reference shots that ran for a circuit cost about as much as making it (see
+sdim.program._model_is_due), and the only limit on its size is one of memory, _MAX_ENTRIES. Above it there
+is no model, and every call from another state of `random` runs its reference shot. A rotated surface code
+gets there at a distance of about 110, where the tableau itself takes about 20 GB. At q = 2 there is also
+a limit on the steps, _MAX_STEPS.
+
 `build` makes the model, or returns None where it does not apply (no record order, too large,
 NUMBA_DISABLE_JIT); the caller also checks one prediction against the tableau before using it.
 """
@@ -40,7 +52,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import _backend
 from ._lazy_jit import _kernel, jit_enabled
+from ._primes import isprime
 
 # The frame shots' seed (any seed gives the same model) and the shots beyond the number of draws,
 # which make a shift space short of every column unlikely (about q**-slack) and check the model.
@@ -48,9 +62,14 @@ _SEED = 0x243F6A8885A308D3
 _SLACK_Q2 = 64
 _SLACK = 16
 _MAX_TRIES = 3
-# Work and memory bounds: elimination steps (64 records per step at q = 2), and frame records.
+# The most elimination steps at q = 2 (64 records per step), and the most entries (8 bytes) of each array of
+# the model and of its making.
 _MAX_STEPS = 4 * 10 ** 8
 _MAX_ENTRIES = 6 * 10 ** 7
+# The noiseless shots at q > 2 run in parts of at most this many record entries (int32), but at least 64 shots.
+_PART_ENTRIES = 1 << 21
+# The shots that count the groups of equal records (see record_groups).
+_PROBE_SHOTS = 16
 
 
 @_kernel
@@ -242,6 +261,43 @@ def _inverse_mod(a, q):
 
 
 @_kernel
+def _distinct(records, slots, first, index):
+    """
+    Groups the equal rows of records (n, m), in order of their first row: first[g] is that row for
+    group g, and index[i] the group of row i. Returns the number of groups. slots, a power of two of
+    -1 (int64, at least 2 n), is the scratch of the hash table of the groups.
+    """
+    n, m = records.shape
+    mask = slots.shape[0] - 1
+    count = 0
+    for i in range(n):
+        h = np.uint64(0)
+        for s in range(m):
+            h = (h ^ np.uint64(records[i, s])) * np.uint64(0x9E3779B97F4A7C15)
+            h ^= h >> np.uint64(32)
+        pos = np.int64(h & np.uint64(mask))
+        while True:
+            g = slots[pos]
+            if g < 0:
+                slots[pos] = count
+                first[count] = i
+                g = count
+                count += 1
+                break
+            j = first[g]
+            same = True
+            for s in range(m):
+                if records[j, s] != records[i, s]:
+                    same = False
+                    break
+            if same:
+                break
+            pos = (pos + 1) & mask
+        index[i] = g
+    return count
+
+
+@_kernel
 def _eliminate_mod(shots, rows, q):
     """
     Gauss-Jordan elimination over GF(q), q prime below 2**31, on shots (m, n) of int64 entries in [0, q):
@@ -284,41 +340,52 @@ def _eliminate_mod(shots, rows, q):
 
 
 @_kernel
-def _apply_mod(columns, base, draws, q, out):
-    """out = base + sum_j draws[j] columns[j] mod q."""
-    n = out.shape[0]
-    for i in range(n):
-        out[i] = base[i]
+def _apply_mod(columns, index, base, draws, q, shifts, out):
+    """out[i] = base[i] + sum_j draws[j] columns[j, index[i]] mod q; shifts is zeros (groups), scratch."""
     for j in range(draws.shape[0]):
         c = draws[j] % q
         if c != 0:
-            for i in range(n):
-                out[i] = (out[i] + c * columns[j, i]) % q
+            for g in range(shifts.shape[0]):
+                shifts[g] = (shifts[g] + c * columns[j, g]) % q
+    for i in range(out.shape[0]):
+        v = base[i] + shifts[index[i]]
+        out[i] = v - q if v >= q else v
 
 
 class AffineReference:
     """o(r) = base + A r mod q for the draws r of a reference shot (see the module docstring)."""
 
-    def __init__(self, q: int, num_records: int, columns: np.ndarray, base: np.ndarray):
+    def __init__(self, q: int, num_records: int, columns: np.ndarray, base: np.ndarray, index=None):
         self.q = q
         self.num_records = num_records
-        self.columns = columns       # A: by record at q = 2, (n, words) of draw bits, else by column (k, n) int64
+        self.columns = columns       # A: by record at q = 2, (n, words) of draw bits, else by column (k, groups) int64
         self.base = base             # b: int64
+        self.index = index           # at q > 2 the group of each record (_distinct): int64
 
     def outcomes(self, draws) -> np.ndarray:
         """The reference outcomes mod q (int64) of the draws, one per random measurement in order."""
         r = np.asarray(draws, dtype=np.int64)
+        native = _backend._native()
+        if native is not None and self.q == 2:
+            return native.reference_model_outcomes(self.columns, self.base, np.ascontiguousarray(r))
+        if native is not None and self.q < 1 << 31:
+            return native.reference_model_outcomes_mod(self.columns, self.index, self.base, np.ascontiguousarray(r), self.q,
+                                                       _backend.native_isa())
         out = np.empty(self.num_records, dtype=np.int64)
         if self.q == 2:
             _apply_rows(self.columns, self.base, r, np.zeros(self.columns.shape[1], dtype=np.uint64), out)
         else:
-            _apply_mod(self.columns, self.base, r, np.int64(self.q), out)
+            _apply_mod(self.columns, self.index, self.base, r, np.int64(self.q),
+                       np.zeros(self.columns.shape[1], dtype=np.int64), out)
         return out
 
 
-def _noiseless_shifts(plan, noise, shots: int, seed: int) -> np.ndarray:
-    """The records (num_records, shots) of `shots` frame shots of the plan with every noise gate off."""
-    from .program import _frame_block_size, _frame_ops, _init_sampled_noise
+def _noiseless_shifts(plan, noise, shots: int, seed: int, records=None) -> np.ndarray:
+    """
+    The records (num_records, shots) of `shots` frame shots of the plan with every noise gate off, in the
+    int32 array `records` if it has that shape.
+    """
+    from .program import _frame_block_size, _run_frame_ops, _seed_sampled_noise
     kinds, modes, log_q, cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents = (
         noise[:10])
     modes = np.zeros_like(modes)            # _NOISE_NEVER
@@ -328,9 +395,10 @@ def _noiseless_shifts(plan, noise, shots: int, seed: int) -> np.ndarray:
     x = np.zeros((plan.n_qudits, width), dtype=np.int64)
     z = np.zeros((plan.n_qudits, width), dtype=np.int64)
     rng = np.zeros(4, dtype=np.uint64)
-    _init_sampled_noise(rng, np.uint64(seed), modes, log_q, shots, next_hit)
-    records = np.empty((plan.num_records, shots), dtype=np.int32)
-    _frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
+    _seed_sampled_noise(rng, np.uint64(seed), modes, log_q, shots, next_hit)
+    if records is None or records.shape != (plan.num_records, shots):
+        records = np.empty((plan.num_records, shots), dtype=np.int32)
+    _run_frame_ops(plan.op, plan.qa, plan.qb, plan.pa, plan.pb, plan.zf, 0, plan.op.shape[0], plan.dimension,
                x, z, plan.z_live0, block, records, 0, shots, shots,
                np.zeros((0, 0, 4), dtype=np.int64), kinds, modes, log_q, next_hit,
                cdf_offset, cdf_data, cdf_len, table_offset, table_size, table_cdf, table_exponents, rng, True)
@@ -343,7 +411,7 @@ def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray:
     are those of the int64 kernel: record i's shot s at bit s % 64 of word s // 64 of row i.
     """
     from . import frame_packed
-    from .program import _FramePlan, _FrameStream, _chain, _frame_block_size, _init_sampled_noise
+    from .program import _FramePlan, _FrameStream, _chain, _frame_block_size, _seed_sampled_noise
     stream = object.__new__(_FrameStream)
     stream.__dict__.update(zip(_FrameStream._NOISE, noise))
     stream.modes = np.zeros_like(stream.modes)           # _NOISE_NEVER
@@ -358,7 +426,7 @@ def _noiseless_shifts_packed(plan, noise, shots: int, seed: int) -> np.ndarray:
     stream.seed = np.uint64(seed)
     stream.chain = _chain()
     stream.next_hit = np.zeros(stream.modes.shape[0], dtype=np.int64)
-    _init_sampled_noise(stream.rng, np.uint64(seed), stream.modes, stream.log_q, shots, stream.next_hit)
+    _seed_sampled_noise(stream.rng, np.uint64(seed), stream.modes, stream.log_q, shots, stream.next_hit)
     if stream.chain is not None:
         stream.rng[0] = stream.seed
     rec_lo, _, _ = frame_packed.PackedFrameShots(stream, None).next(shots)
@@ -386,22 +454,81 @@ def build(plan, noise, random_rows: np.ndarray, reference: np.ndarray) -> Affine
     if q == 2:
         return _build_bits(plan, noise, rows, ref0)
     if k == 0:
-        return AffineReference(q, n, np.zeros((0, n), dtype=np.int64), ref0)
+        return AffineReference(q, n, np.zeros((0, 1), dtype=np.int64), ref0, np.zeros(n, dtype=np.int64))
     m = k + _SLACK
-    if k * m * n > _MAX_STEPS or n * m > _MAX_ENTRIES:
+    # The random records differ from each other, so there are at least k groups.
+    if _too_large(n, k, k):
         return None
     r0 = ref0[rows]
+    native = _backend._native() if q < 1 << 31 and isprime(q) else None
     for attempt in range(_MAX_TRIES):
-        records = _noiseless_shifts(plan, noise, m, _SEED + attempt)
-        shots = np.ascontiguousarray(records.T, dtype=np.int64)
-        del records
-        if not _eliminate_mod(shots, rows, np.int64(q)):
+        made = _grouped_shifts(plan, noise, m, _SEED + attempt)
+        if made is None:
+            return None
+        shots, index = made
+        if native is not None:
+            columns = native.reference_model_mod(shots, index[rows], q, _backend.native_isa())
+            if columns is None:
+                continue
+        elif _eliminate_mod(shots, index[rows], np.int64(q)):
+            columns = shots[:k].copy()
+        else:
             continue
-        columns = np.ascontiguousarray(shots[:k])
-        correction = np.empty(n, dtype=np.int64)
-        _apply_mod(columns, np.zeros(n, dtype=np.int64), r0, np.int64(q), correction)
-        return AffineReference(q, n, columns, (ref0 - correction) % q)
+        model = AffineReference(q, n, columns, np.zeros(n, dtype=np.int64), index)
+        model.base = (ref0 - model.outcomes(r0)) % q
+        return model
     return None
+
+
+def _groups(records, old=None) -> tuple:
+    """(first, index) of _distinct for the rows of records (n, m), int32, each with its entry of `old` (int64) if given."""
+    native = _backend._native()
+    if native is not None:
+        return native.reference_groups(records, old)
+    if old is not None:
+        records = np.concatenate((records, old[:, None].astype(np.int32)), axis=1)
+    n = records.shape[0]
+    first, index = np.empty(n, dtype=np.int64), np.empty(n, dtype=np.int64)
+    count = _distinct(records, np.full(1 << (2 * n - 1).bit_length(), -1, dtype=np.int64), first, index)
+    return first[:count], index
+
+
+def _grouped_shifts(plan, noise, m: int, seed: int):
+    """
+    (shots, index): m noiseless shots by shot, int64, with one column for each group of records that are
+    equal in all of them, and the group of each record. None where they would be too large.
+
+    The shots run in parts with seeds of their own, so that the records of all shots are never held at once.
+    """
+    n = int(plan.num_records)
+    size = max(_PART_ENTRIES // n // 64 * 64, 64)
+    kept, index, records = [], None, None
+    for part, start in enumerate(range(0, m, size)):
+        records = _noiseless_shifts(plan, noise, min(size, m - start), seed + (part << 32), records)
+        if index is None:
+            first, index = _groups(records)
+        else:
+            # Records of one group so far stay together where they are equal in this part too.
+            old = index
+            first, index = _groups(records, old)
+            kept = [rows[old[first]] for rows in kept]
+        if first.shape[0] * m > _MAX_ENTRIES:
+            return None
+        kept.append(records[first])
+    return np.concatenate(kept, axis=1).T.astype(np.int64, order="C"), index
+
+
+def _too_large(n: int, k: int, groups: int) -> bool:
+    """Whether an array of the model of k draws and n records at q > 2 passes _MAX_ENTRIES (groups: see _distinct)."""
+    return max((k + _SLACK) * groups, n) > _MAX_ENTRIES
+
+
+def record_groups(plan, noise) -> int:
+    """
+    The groups of equal records in _PROBE_SHOTS noiseless shots at q > 2, which is what the elimination's work
+    grows with. Records that differ can agree in all of them by chance, so it may be a little low at small q.
+    """
+    return _groups(_noiseless_shifts(plan, noise, _PROBE_SHOTS, _SEED))[0].shape[0]
 
 
 def _build_bits(plan, noise, rows: np.ndarray, ref0: np.ndarray) -> AffineReference | None:
@@ -413,11 +540,18 @@ def _build_bits(plan, noise, rows: np.ndarray, ref0: np.ndarray) -> AffineRefere
         return AffineReference(2, n, np.zeros((n, kw), dtype=np.uint64), ref0)
     m = k + _SLACK_Q2
     mw = (m + 63) >> 6
-    # Elimination, the product's tables and its work, in words.
-    if k * m * (kw + mw) + 2048 * mw * mw + n * mw * 8 * mw > _MAX_STEPS or 2048 * mw * mw > _MAX_ENTRIES:
+    native = _backend._native()
+    # Elimination, the product's tables and its work, in words. The native elimination takes eight columns at once.
+    if (k * m * (kw + mw) // (8 if native is not None else 1) + 2048 * mw * mw + n * mw * 8 * mw > _MAX_STEPS
+            or 2048 * mw * mw > _MAX_ENTRIES):
         return None
     for attempt in range(_MAX_TRIES):
         rec = _noiseless_shifts_packed(plan, noise, m, _SEED + attempt)
+        if native is not None:
+            made = native.reference_model_bits(np.ascontiguousarray(rec), rows, ref0, _backend.native_isa())
+            if made is None:
+                continue
+            return AffineReference(2, n, *made) if made else None
         matrix = np.empty((mw * 64, mw), dtype=np.uint64)
         if not _solve_bits(rec, rows, m, mw, np.zeros((m, kw + mw), dtype=np.uint64), matrix):
             continue

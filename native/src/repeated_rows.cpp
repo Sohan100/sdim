@@ -44,13 +44,36 @@ U64 RepeatedRows::key(I64 place) const {
     for (I64 k = std::max<I64>(0, place - kWindow + 1); k <= place; ++k) {
         const I64 r = row(k), g = a_.list.gate(r), begin = start(r), end = a_.list.end(r);
         key = mix(key, static_cast<U64>(g) << 32 ^ static_cast<U64>(end - begin));
+        if (runs_) {
+            key = mix(key, static_cast<U64>(runs_[r].at[0]) << 32 ^ static_cast<U64>(has_target(g) ? runs_[r].at[1] : 0));
+            continue;
+        }
         if (end > begin) key = mix(key, static_cast<U64>(a_.qudits.at(begin)));
         if (end > begin && has_target(g)) key = mix(key, static_cast<U64>(a_.targets.at(begin)));
     }
     return key;
 }
 
-RepeatedRows::RepeatedRows(const RowArrays& arrays) : a_(arrays) {
+RepeatedRows::RepeatedRows(const RowArrays& arrays) : a_(arrays) { find(); }
+
+RepeatedRows::RepeatedRows(const CoreRuns& runs, const I64* ends)
+    : a_{RowList(ends, nullptr), {}, {}, nullptr, nullptr, static_cast<I64>(runs.runs.size())}, runs_(runs.runs.data()) {
+    for (const CoreRuns::Rounds& r : runs.rounds) {
+        // With the rounds before the loop that are the same, such as the first one of a memory.
+        // Not further back than the last stretch, since many equal loops in a row would then all be compared again for each.
+        const I64 from = stretches_.empty() ? 0 : stretches_.back().end;
+        I64 first = r.first;
+        while (first - r.size >= from && same(first, first + r.size, r.size) == r.size) first -= r.size;
+        if (r.end - first >= kRounds * r.size) stretches_.push_back({first, r.size, r.end});
+    }
+    if (!runs.rounds.empty() || a_.rows == 0) return;
+    gates_.reserve(runs.runs.size());
+    for (const CoreRun& run : runs.runs) gates_.push_back(run.gate == kMeasureReset ? kCoreReset : run.gate);
+    a_.list = RowList(ends, gates_.data());
+    find();
+}
+
+void RepeatedRows::find() {
     // One pass that notes which gates there are, and where a layer begins if every row has a gate that is known.
     std::vector<Layer> layer;
     U64 gates = 0;
@@ -142,6 +165,12 @@ RepeatedRows::RepeatedRows(const RowArrays& arrays) : a_(arrays) {
 }
 
 bool RepeatedRows::equal(I64 i, I64 j) const {
+    if (runs_) {        // every run is a place
+        const CoreRun &a = runs_[i], &b = runs_[j];
+        if (a.gate != b.gate || a.count != b.count || a.kind != b.kind) return false;
+        const auto words = static_cast<std::size_t>(has_target(a.gate) ? 2 * a.count : a.count);
+        return a.at == b.at || std::memcmp(a.at, b.at, words * sizeof *a.at) == 0;
+    }
     const I64 a = row(i), b = row(j), from_a = start(a), from_b = start(b), size = a_.list.end(a) - from_a;
     const I64 g = a_.list.gate(a);
     if (g != a_.list.gate(b) || size != a_.list.end(b) - from_b) return false;
@@ -160,7 +189,7 @@ bool RepeatedRows::equal(I64 i, I64 j) const {
 
 // Whether equal() holds at all places from .. to, by whole arrays.  false says nothing.
 bool RepeatedRows::all_equal(I64 from, I64 to, I64 shift) const {
-    if (from >= to || !measured_.empty()) return false;
+    if (runs_ || from >= to || !measured_.empty()) return false;
     const I64 a = row(from), count = row(to - 1) + 1 - a, b = row(from - shift);
     if (row(to - 1 - shift) + 1 - b != count) return false;
     const auto alike = [](const I64* x, const I64* y, I64 size) {

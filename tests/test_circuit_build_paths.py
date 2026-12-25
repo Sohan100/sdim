@@ -9,11 +9,13 @@ their pickles and in their text.
 
 import os
 import pickle
+import shutil
+import subprocess
 import sys
 
 import pytest
 
-from sdim import Circuit
+from sdim import Circuit, _backend
 from sdim.circuit import CircuitInstruction
 from sdim.pauli_channel import _reuse_or_canonical
 
@@ -215,3 +217,121 @@ def test_the_default_gate_table_equals_the_one_built_gate_by_gate(monkeypatch, q
     assert other.gateMap["N1"].defaults is not copied.gateMap["N1"].defaults
     other.gateMap["N1"].defaults["prob"] = 0.5
     assert gatedata.GateData(q).gateMap["N1"].defaults["prob"] == 0.01
+
+
+_FAILING_MALLOC = """
+#include <stddef.h>
+extern void *__libc_malloc(size_t), *__libc_calloc(size_t, size_t), *__libc_realloc(void *, size_t);
+static __thread long left = -1;
+static __thread int fired;
+static int now(void) { return left >= 0 && left-- == 0 ? (fired = 1) : 0; }
+void *malloc(size_t n) { return now() ? NULL : __libc_malloc(n); }
+void *calloc(size_t n, size_t m) { return now() ? NULL : __libc_calloc(n, m); }
+void *realloc(void *p, size_t n) { return now() ? NULL : __libc_realloc(p, n); }
+void fail_malloc(long number) { fired = 0; left = number; }
+int stop_failing(void) { left = -1; return fired; }
+"""
+
+_FIRST_CALLS_WITHOUT_MEMORY = """
+import ctypes
+import os
+import sys
+from sdim import Circuit, _backend
+from sdim import _backend
+
+assert _backend._native() is not None
+shim = ctypes.CDLL(None)
+shim.fail_malloc.argtypes = [ctypes.c_long]
+
+old = []
+
+def new():
+    return Circuit(3, 3)
+
+def changed():
+    circuit = Circuit(3, 3)
+    circuit.gate_data.gateMap["H"].note = 1      # so its table is no copy of the default one
+    return circuit
+
+def freed():
+    # Frees two circuits, one with a table of its own. The extension hears of it in a callback of CPython.
+    old.clear()
+    return Circuit(3, 3)
+
+def one(circuit):
+    circuit.add_gate("H", 0)
+    circuit.add_gate("N1", 1, prob=0.25)
+
+def read(circuit):
+    return [(op.name, op.qudit_index, op.params) for op in circuit.operations]
+
+def child(make, number):
+    # The calls that Python has checked once go through the extension. This circuit is freed before the count.
+    one(Circuit(3, 3))
+    want = [("H", 0, {}), ("N1", 1, {"noise_channel": "d", "prob": 0.25})]
+    held = make() if make is changed else None
+    if make is freed:
+        old[:] = [changed(), new()]
+        for circuit in old:
+            one(circuit)
+        del circuit
+    shim.fail_malloc(number)
+    try:
+        circuit = make() if held is None else held
+        one(circuit)
+        done = True
+    except (MemoryError, RuntimeError) as error:
+        # CPython's RLock() says it with a RuntimeError.
+        assert type(error) is MemoryError or str(error) == "can't allocate lock"
+        done = False
+    fired = shim.stop_failing()
+    if done:
+        assert [(a, b, c or {}) for a, b, c in read(circuit)] == want
+    for build in (new, changed, new):
+        again = build()
+        one(again)
+        assert [(a, b, c or {}) for a, b, c in read(again)] == want
+    return 0 if fired else 3
+
+for make in (new, changed, freed):
+    number, bad = 0, []
+    while True:
+        pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                code = child(make, number)
+            except BaseException:
+                import traceback
+                traceback.print_exc()
+            finally:
+                os._exit(code)
+        status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        if status == 3:
+            break
+        if status:
+            bad.append((number, status))
+        number += 1
+    print(make.__name__, number > 0, bad)
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or _backend._native() is None,
+                    reason="replaces the malloc of glibc under the extension")
+def test_the_first_calls_without_memory_do_not_end_the_process(tmp_path):
+    """Each malloc of the first calls fails once, in a process of its own. A call raises MemoryError or is done whole."""
+    compiler = shutil.which("cc") or shutil.which("gcc")
+    if compiler is None:
+        pytest.skip("needs a C compiler")
+    if "san" in os.environ.get("LD_PRELOAD", ""):
+        pytest.skip("a sanitizer has a malloc of its own")
+    source, shim = tmp_path / "shim.c", tmp_path / "shim.so"
+    source.write_text(_FAILING_MALLOC)
+    built = subprocess.run([compiler, "-shared", "-fPIC", "-O1", "-fno-builtin", "-o", str(shim), str(source)],
+                           capture_output=True, text=True)
+    if built.returncode:
+        pytest.skip("cannot build the library here")         # not glibc, say
+    done = subprocess.run([sys.executable, "-P", "-c", _FIRST_CALLS_WITHOUT_MEMORY], capture_output=True, text=True,
+                          env={**os.environ, "LD_PRELOAD": str(shim)})
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert done.stdout.split("\n")[:-1] == [f"{make} True []" for make in ("new", "changed", "freed")], done.stdout + done.stderr[-3000:]

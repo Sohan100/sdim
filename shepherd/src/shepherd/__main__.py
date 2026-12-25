@@ -45,6 +45,15 @@ def _results_file(target: str, results_dir: str) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """
+    The command `python -m shepherd` (`shepherd`).
+
+    Args:
+        argv (list[str]): The arguments, by default those of the process.
+
+    Returns:
+        int: The exit code.
+    """
     parser = argparse.ArgumentParser(prog="python -m shepherd", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -52,8 +61,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("list", help="list the built-in studies")
 
     run = sub.add_parser("run", help="run (or resume) a study")
-    run.add_argument("study")
-    run.add_argument("--workers", type=int, default=8)
+    run.add_argument("study", help="built-in study name or path/to/file.py:NAME")
+    run.add_argument("--workers", type=int, default=8,
+                     help="worker processes (default: %(default)s); 0 runs in this process")
     run.add_argument("--results", default="results", help="results directory")
     run.add_argument("--where", action="append", default=[], metavar="KEY=V[,V...]",
                      help="keep only tasks whose metadata matches (repeatable): q=3, n=12,16, decoder=union_find")

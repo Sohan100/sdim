@@ -50,13 +50,17 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ._arrays import same_array
 from .circuit import Circuit, _own_operations
-from .gatedata import parse_pauli_product
+from .circuit_io import Snapshot
+from .gatedata import IDENTITY_ERRORS, parse_pauli_product
+from ._observable_sums import one_added_up
 
 _M_GATES = ("M", "M_X")
 # Build the extended model from a real circuit at odd q too (it always is at q = 2).
 _CIRCUIT_ROUTE = False
-_ANNOTATIONS = ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "OUTPUT_QUBITS", "DECISION", "I")
+_ANNOTATIONS = ("DETECTOR", "LOGICAL_OBSERVABLE", "TICK", "OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION", "I",
+                *IDENTITY_ERRORS)
 
 
 def _magic():
@@ -300,7 +304,7 @@ class _Rows:
         self.first_rec = self.n_det + self.n_obs
         self.first_gen = self.first_rec + self.n_rec_t
         self.n_axes = an_z.num_axes
-        if not (np.array_equal(an_z.axis_sign, an_x.axis_sign) and np.array_equal(an_z.axis_parent, an_x.axis_parent)):
+        if not (same_array(an_z.axis_sign, an_x.axis_sign) and same_array(an_z.axis_parent, an_x.axis_parent)):
             raise RuntimeError("the two sweeps disagree on the axes")
         # Gauge columns, matched by their event.
         keys = {}
@@ -854,7 +858,9 @@ def _sqrt_mod(a: int, d: int) -> int:
 
 
 def _product_mod(a: np.ndarray, b: np.ndarray, d: int) -> np.ndarray:
-    """a @ b mod d for int64 matrices of residues mod d. Each product is reduced, since three of them can pass 2**63."""
+    """a @ b mod d for int64 matrices of residues mod d. Each product is reduced when their sum could pass 2**63."""
+    if b.shape[0] * (d - 1) ** 2 < 1 << 62:
+        return a @ b % d
     out = np.zeros((a.shape[0], b.shape[1]), dtype=np.int64)
     for k in range(b.shape[0]):
         out = (out + a[:, k:k + 1] * b[k:k + 1] % d) % d
@@ -923,7 +929,7 @@ class _Output:
     """
 
     def __init__(self, circuit: Circuit, output: list):
-        self.circuit = circuit
+        self._circuit = circuit
         self.rows = rows = _Rows(circuit, output)
         d = rows.d
         self.dimension = d
@@ -984,6 +990,17 @@ class _Output:
             self.stabilizer_values = [_value(rows, axes, c) for c in self.stabilizers]
             ext_axes = axes + _undo_axes(rows, self.undo)
             self.generator_values = [_value(rows, ext_axes, c) for c in self.generators]
+
+    @property
+    def circuit(self) -> Circuit:
+        """The circuit, which is only read."""
+        kept = self._circuit
+        return kept.circuit() if isinstance(kept, Snapshot) else kept
+
+    def keep(self, kept: Snapshot) -> None:
+        """Reads the circuit from `kept` from now on, so that later changes to it do not count."""
+        self._circuit = kept
+        self.rows.circuit = self.undone = None      # read by the constructor only
 
     def text(self, coefficients) -> str:
         """The Pauli product text of an output label, in the circuit's qudit indices."""
@@ -1302,7 +1319,7 @@ def _shot_entries(ptr, row, coef, index, corr, corr_rows, d: int) -> tuple:
     (entries per shot, rows, coefficients, shot of each entry), entries grouped by shot.
     """
     n = len(index)
-    if len(index) == len(ptr) - 1 and np.array_equal(index, np.arange(n)):
+    if len(index) == len(ptr) - 1 and same_array(index, np.arange(n)):
         counts = np.diff(ptr)
         rows, coefs = row[ptr[0]:ptr[-1]], coef[ptr[0]:ptr[-1]]
     else:
@@ -1382,8 +1399,10 @@ class OutputFidelity:
 
     def __init__(self, circuit: Circuit, output=None, *, name=None, merge: bool = True,
                  allow_independent_observables: bool = False):
+        circuit = one_added_up(circuit)
         if not isinstance(circuit, Circuit):
             raise TypeError(f"compile_fidelity needs a Circuit, not {type(circuit).__name__}")
+        kept = Snapshot(circuit)
         qudits = _output_qudits(circuit, output, name)
         _check_outputs_unmeasured(circuit, qudits)
         m = _magic()
@@ -1431,6 +1450,8 @@ class OutputFidelity:
             self._correction_rows = self._num_fault_rows + np.arange(2 * n_o, dtype=np.int64).reshape(n_o, 2)
             self._order = np.arange(self.num_detectors + self.num_observables, dtype=np.int64)
         self._corrector = None
+        # The decisions and the law of the records read the circuit again, when they are first asked for.
+        out.keep(kept)
 
     @property
     def num_fault_rows(self) -> int:
@@ -1600,6 +1621,7 @@ def compile_fidelity(circuit: Circuit, output=None, *, name=None, merge: bool = 
             an output qudit is measured, `RF_OUTPUT_NOT_STRICT` if the noiseless output is not
             shown to be one fixed pure state (section 22.4), and the refusals of `sdim.magic.analyze`.
     """
+    circuit = one_added_up(circuit)
     return OutputFidelity(circuit, output, name=name, merge=merge,
                           allow_independent_observables=allow_independent_observables)
 
@@ -1866,6 +1888,7 @@ def output_state(circuit: Circuit, qudits) -> OutputState:
         MagicCircuitError: `RF_OUTPUT_NOT_DETERMINISTIC` (with its reason) when
             `output_is_deterministic` is False, and what it raises.
     """
+    circuit = one_added_up(circuit)
     qs = _helper_qudits(circuit, qudits, "output_state")
     verdict, message, out = _decide(circuit, sorted(qs))
     if verdict is None:
@@ -1909,6 +1932,7 @@ def extract_frame(circuit: Circuit, operator_, *, minimal: bool = True) -> list:
     general.
         ValueError: For a malformed Pauli product.
     """
+    circuit = one_added_up(circuit)
     if not isinstance(circuit, Circuit):
         raise TypeError(f"extract_frame needs a Circuit, not {type(circuit).__name__}")
     d = circuit.dimension
@@ -2293,6 +2317,47 @@ class RecordFidelity:
         self._law = None
         self._tau: dict = {}
         self._replay = None
+        self._scored = self._computed = 0
+
+    def stats(self) -> dict:
+        """
+        How much work the shots shared, as xtim's `stats`.
+
+        The shots of one pattern, the rotation totals of the axes that change the output, share one
+        computation, kept until `clear`.
+
+        Returns:
+            dict: `shots` (scored so far), `misses` (patterns computed), `memo_hits` (shots that read a
+                pattern already there), `plans` (patterns held now) and `held_bytes` (the entries held now,
+                8 bytes for each). `clear` leaves the first three as they are.
+        """
+        law = self._law
+        plans = [] if law is None else list(law.cache.items())      # copied, since another thread can add to them
+        held = sum(2 * len(key) + rows.size + 1 for key, (rows, _) in plans)
+        held += sum(1 + 2 * len(v) for v in list(self._tau.values()))
+        return {"shots": self._scored, "memo_hits": self._scored - self._computed, "misses": self._computed,
+                "plans": len(plans), "held_bytes": 8 * held}
+
+    def content_structures(self) -> list:
+        """
+        One dict per pattern held, in the order they were computed, as xtim's `content_structures`.
+
+        `id` numbers them, `axes` are the rotated axes and `totals` their totals mod q, `parities` is the
+        number of combinations of the output's shifts that must vanish, and `value` is the fidelity
+        of a shot in which they do. A shot in which one does not has fidelity 0.
+        """
+        law = self._law
+        if law is None:
+            return []
+        return [{"id": i, "axes": [int(g) for g, _ in key], "totals": [int(v) for _, v in key],
+                 "parities": len(rows), "value": value}
+                for i, (key, (rows, value)) in enumerate(list(law.cache.items()))]
+
+    def clear(self) -> None:
+        """Drops everything the evaluator holds. The next `evaluate` computes it again, with the same values."""
+        self._law = None
+        self._tau = {}
+        self._replay = None
 
     def evaluate(self, shots, shot_index=None, *, correction=None, keep_memo: bool = False, threads=1, seed=None):
         """
@@ -2330,9 +2395,9 @@ class RecordFidelity:
         if getattr(shots, "outputs", None) is None:
             raise ValueError("RecordFidelity needs the shifts of the V_k that each shot drew (OutputShots.outputs): "
                              "draw the shots with OutputFidelity.sample")
-        if self._law is None:
-            self._law = _RecordLaw(fid)
-        law = self._law
+        law = self._law                         # a `clear` of another thread can set it to None again
+        if law is None:
+            law = self._law = _RecordLaw(fid)
         d = fid.dimension
         model = fid.model
         n_o = len(fid.output)
@@ -2352,7 +2417,7 @@ class RecordFidelity:
         x_sel = x_v[index].copy()
         counts, rows_used, coefs, shot_of = _shot_entries(ptr, row, coef, index, corr, fid._correction_rows, d)
         if corr is not None:
-            x_sel = self._corrected_outputs(shots, index, corr, x_sel, counts, rows_used, coefs, seed)
+            x_sel = self._corrected_outputs(law, shots, index, corr, x_sel, counts, rows_used, coefs, seed)
         # The rotation totals of the axes that change Lambda_F, one row per shot, the correction included.
         axes = list(law.seen)
         column = {g: i for i, g in enumerate(axes)}
@@ -2381,15 +2446,18 @@ class RecordFidelity:
         out = np.empty(n, dtype=np.float64)
         order = np.argsort(which, kind="stable")
         bounds = np.concatenate(([0], np.cumsum(np.bincount(which, minlength=len(patterns)))))
+        known = len(law.cache)
         for u in range(len(patterns)):
             members = order[bounds[u]:bounds[u + 1]]
             rotated = {axes[i]: int(v) for i, v in enumerate(patterns[u].tolist()) if v}
             rows_v, value = law.pattern(rotated)
             ok = ~_product_mod(x_sel[members], rows_v.T, d).any(axis=1)
             out[members] = np.where(ok, value, 0.0)
+        self._scored += n
+        self._computed += len(law.cache) - known
         return float(out[0]) if scalar else out
 
-    def _corrected_outputs(self, shots, index, corr, x_sel, counts, rows_used, coefs, seed):
+    def _corrected_outputs(self, law, shots, index, corr, x_sel, counts, rows_used, coefs, seed):
         """
         A representative of the corrected V shifts given the records (section 22.6).
         A correction that rotates no axis adds its row f.
@@ -2425,9 +2493,9 @@ class RecordFidelity:
                 "draw the shots with OutputFidelity.sample, which keeps them (OutputShots.coins)"
             raise _error("RF_CORRECTION_ROTATES_OUTPUT", "the correction anticommutes with a rotation of the undo, so "
                          f"its effect given the records depends on the gauge coins of the shot: {hint}")
-        if self._replay is None:
-            self._replay = _QubitReplay(self._law, model) if d == 2 else fid._sampler(0)
         sampler = self._replay
+        if sampler is None:
+            sampler = self._replay = _QubitReplay(law, model) if d == 2 else fid._sampler(0)
         gptr = np.asarray(model.generator_ptr, dtype=np.int64)
         rng = np.random.default_rng(seed)
         if d == 2:

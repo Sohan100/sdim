@@ -14,9 +14,11 @@ from numba.core import types
 from numba.core.registry import CPUDispatcher
 
 import sdim.program as program_module
+from sdim import _backend
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel
 from sdim.program import Program, _run_frame, simulate_frame
+from tests._jit_mode import compiled_only
 
 
 def _shifted_record_circuit(expr, label=None, gate="DETECTOR"):
@@ -401,15 +403,17 @@ def _noisy_circuit():
 
 def _check_frame_kernel_signatures():
     """Runs both frame paths, then checks that each kernel was compiled once, for plain types."""
-    c = _noisy_circuit()
-    np.random.seed(0)
-    Program(c).simulate(shots=50)  # sampled noise
-    prog = Program(c)
-    prog._tableau_noise_enabled = False
-    prog.simulate(shots=1)
-    ref = prog._results_to_array(prog.measurement_results)
-    ir, noise, info = Program._build_ir([c], 7)
-    _run_frame(ir, ref, c.num_qudits, c.dimension, 7, noise, info, None)  # injected noise
+    # With sdim._native the frame runs in C++, so the numba kernels compile only without it.
+    with _backend._without_native():
+        c = _noisy_circuit()
+        np.random.seed(0)
+        Program(c).simulate(shots=50)  # sampled noise
+        prog = Program(c)
+        prog._tableau_noise_enabled = False
+        prog.simulate(shots=1)
+        ref = prog._results_to_array(prog.measurement_results)
+        ir, noise, info = Program._build_ir([c], 7)
+        _run_frame(ir, ref, c.num_qudits, c.dimension, 7, noise, info, None)  # injected noise
 
     signatures = program_module._frame_ops.signatures
     assert len(signatures) == 1, f"_frame_ops was compiled {len(signatures)} times: {signatures}"
@@ -420,6 +424,7 @@ def _check_frame_kernel_signatures():
                 assert not literals, f"{name} was compiled for literal arguments {literals}"
 
 
+@compiled_only("the signatures numba compiles")
 def test_frame_kernels_compile_once_without_literal_specializations(tmp_path):
     """
     Numba compiles a separate copy of a kernel for every literal argument it is called with.
@@ -432,8 +437,10 @@ def test_frame_kernels_compile_once_without_literal_specializations(tmp_path):
     sdim_root = os.path.dirname(os.path.dirname(os.path.abspath(program_module.__file__)))
     env = dict(os.environ)
     env["NUMBA_CACHE_DIR"] = str(tmp_path / "numba_cache")
+    here = os.path.dirname(os.path.abspath(__file__))
+    # The folder that holds tests comes last, so its sdim never replaces an installed one.
     env["PYTHONPATH"] = os.pathsep.join(
-        [os.path.dirname(os.path.abspath(__file__)), sdim_root] + [p for p in [env.get("PYTHONPATH")] if p])
+        [here, sdim_root] + [p for p in [env.get("PYTHONPATH")] if p] + [os.path.dirname(here)])
     script = ("import sdim.program, test_simulator_plumbing as t\n"
               f"assert sdim.program.__file__ == {program_module.__file__!r}, sdim.program.__file__\n"
               "t._check_frame_kernel_signatures()\n")

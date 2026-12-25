@@ -46,7 +46,7 @@ def test_declared_dependencies_are_the_ones_sdim_imports():
 
 
 def test_the_licenses_of_the_linked_libraries_are_shipped():
-    """The wheels link nanobind and robin-map, whose licenses ask for their notices in binary copies."""
+    """The wheels link nanobind and robin-map, and one module follows Stim. Their licenses ask for the notices."""
     with open(os.path.join(REPO, "pyproject.toml"), "rb") as f:
         config = tomllib.load(f)
     assert config["project"]["license-files"] == ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
@@ -54,7 +54,8 @@ def test_the_licenses_of_the_linked_libraries_are_shipped():
     with open(os.path.join(REPO, "THIRD_PARTY_NOTICES.txt"), encoding="utf-8") as f:
         text = f.read()
     for notice in ("Copyright (c) 2022 Wenzel Jakob", "Redistributions in binary form must reproduce",
-                   "Copyright (c) 2017 Thibaut Goetghebuer-Planchon", "MIT License"):
+                   "Copyright (c) 2017 Thibaut Goetghebuer-Planchon", "MIT License",
+                   "Copyright 2021 Google LLC", "Apache License"):
         assert notice in text
 
 
@@ -303,6 +304,8 @@ def _runs(kind, ref):
     ("push", "main", {"publish.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1, "docs.yml": 1}),
     ("push", "dev", {"publish_test.yml": 1, "tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
     ("push", "feature", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
+    ("push", "merged-upgrades", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1, "sanitize.yml": 1}),
+    ("push", "upgrades-2.1", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1, "sanitize.yml": 1}),
     ("tag", "v9.9.9", {"tests.yml": 1, "wheels.yml": 1, "canary.yml": 1}),
 ])
 def test_every_event_runs_the_tests_and_wheels_once(kind, ref, expected):

@@ -13,6 +13,8 @@ import contextlib
 import random
 import threading
 
+from .. import _backend
+
 _local = threading.local()
 
 
@@ -32,14 +34,47 @@ def outcome_generator():
 def private_draws(rng: random.Random):
     """Makes `measurement_outcome` draw from `rng` on this thread while the block runs."""
     previous = getattr(_local, "rng", None)
-    _local.rng = rng
     try:
+        _local.rng = rng
         yield
     finally:
         _local.rng = previous
 
 
-_STOCK = (random.Random.choice, random.Random._randbelow_with_getrandbits, random.Random.getrandbits)
+def outcome_chooser():
+    """What `chosen_outcomes` set on this thread, else None."""
+    return getattr(_local, "chooser", None)
+
+
+@contextlib.contextmanager
+def chosen_outcomes(chooser):
+    """
+    Makes the random measurements of a WeylTableau take their outcome from `chooser(s, kappa)` on
+    this thread while the block runs, and draw nothing.  The allowed outcomes are kappa + eta k mod q
+    with eta = q / s and 0 <= kappa < eta.  Deterministic measurements don't ask.
+    """
+    previous = outcome_chooser()
+    _local.chooser = chooser
+    try:
+        yield
+    finally:
+        _local.chooser = previous
+
+
+def with_private_draws(rng: random.Random, work):
+    """
+    work() with `private_draws`. A Ctrl+C that comes as the `with` of private_draws begins can leave the generator
+    set for as long as somebody keeps the traceback, and here it can't.
+    """
+    previous = getattr(_local, "rng", None)
+    try:
+        _local.rng = rng
+        return work()
+    finally:
+        _local.rng = previous
+
+
+_STOCK = (random.Random, random.Random.choice, random.Random._randbelow_with_getrandbits, random.Random.getrandbits)
 
 
 def stock_getrandbits(draw):
@@ -52,6 +87,9 @@ def stock_getrandbits(draw):
     """
     if draw is not measurement_outcome:
         return None
+    native = _backend._native()
+    if native is not None:
+        return native.stock_getrandbits(random, _local, _STOCK)
     # The thread's own attributes, as getattr(_local, "rng", None) reads them, without raising and
     # catching an AttributeError when no private generator is set.
     rng = _local.__dict__.get("rng")
@@ -61,8 +99,8 @@ def stock_getrandbits(draw):
         if getattr(choice, "__func__", None) is not random.Random.choice:
             return None
     kind = type(rng)
-    if (not isinstance(rng, random.Random) or kind.choice is not _STOCK[0] or kind._randbelow is not _STOCK[1]
-            or kind.getrandbits is not _STOCK[2]):
+    if (not isinstance(rng, random.Random) or kind.choice is not _STOCK[1] or kind._randbelow is not _STOCK[2]
+            or kind.getrandbits is not _STOCK[3]):
         return None
     attributes = getattr(rng, "__dict__", None)
     if attributes and ("choice" in attributes or "_randbelow" in attributes or "getrandbits" in attributes):

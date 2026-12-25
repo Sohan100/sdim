@@ -11,9 +11,14 @@
 // own (this file is compiled with -ffp-contract=off) and the C library's log, so the edges are
 // those of the numba path bit for bit.
 //
+// `union_find_edges` gives the edges of shepherd's "union_find" decoder from the same lines.
+//
+// The mechanisms come as the columns of a sdim._model_store.ModelStore or as a list
+// (sdim.dem._model_input gives the one the model holds).
+//
 // It returns None wherever that path would not run to its end, or might not give these edges:
-// anything but a list of mechanisms whose generators are lists of plain dicts of Python ints in
-// int64 and whose probabilities are Python floats in [0, 1]; a table mechanism; a dimension that
+// anything but such columns or a list of mechanisms whose generators are lists of plain dicts of
+// Python ints in int64 and whose probabilities are Python floats in [0, 1]; a table mechanism; a dimension that
 // is not a prime below 2**31; a mechanism with more than `max_lines` lines; a target outside the
 // model; a merge that `_merge_certified` cannot round with certainty; and, in "raise" mode, a
 // hyperedge with no split. The caller then takes the numba path, which raises its usual errors.
@@ -21,15 +26,22 @@
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "compile.hpp"
+#include "grown.hpp"
+#include "model_store.hpp"
 #include "numpy_out.hpp"
+#include "signals.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -82,10 +94,29 @@ int64_t mod_inverse(int64_t a, int64_t m) {
     return ((t % m) + m) % m;
 }
 
+// For n below 2**31, so that a product of residues fits in 64 bits. The strong tests to the bases
+// 2, 3, 5 and 7 are exact below 3,215,031,751. Trial division would take up to 46,340 steps.
 bool is_prime(int64_t n) {
     if (n < 2) return false;
-    for (int64_t p = 2; p * p <= n; ++p)
-        if (n % p == 0) return false;
+    for (const int64_t p : {2, 3, 5, 7})
+        if (n % p == 0) return n == p;
+    int64_t odd = n - 1;
+    int twos = 0;
+    while (odd % 2 == 0) {
+        odd /= 2;
+        ++twos;
+    }
+    for (const int64_t base : {2, 3, 5, 7}) {
+        int64_t x = 1, square = base;
+        for (int64_t e = odd; e > 0; e /= 2) {
+            if (e % 2 == 1) x = x * square % n;
+            square = square * square % n;
+        }
+        if (x == 1) continue;
+        int k = 0;
+        for (; k < twos && x != n - 1; ++k) x = x * x % n;
+        if (k == twos) return false;
+    }
     return true;
 }
 
@@ -120,13 +151,34 @@ uint64_t line_hash(const int64_t* tgt, const int64_t* val, int64_t n) {
     return h ^ (h >> 32);
 }
 
+// A read-only array that something else owns.
+template <typename T>
+struct Span {
+    const T* p = nullptr;
+    std::size_t n = 0;
+    Span() = default;
+    Span(const T* data, std::size_t size) : p(data), n(size) {}
+    explicit Span(const std::vector<T>& v) : p(v.data()), n(v.size()) {}
+    std::size_t size() const { return n; }
+    const T* begin() const { return p; }
+    const T* end() const { return p + n; }
+    const T& operator[](int64_t i) const { return p[i]; }
+};
+
 // The mechanisms as flat arrays, read with the GIL held.
 struct Mechanisms {
-    std::vector<int64_t> gen_ptr{0};   // generators of mechanism i: gen_ptr[i] .. gen_ptr[i + 1]
-    std::vector<int64_t> ent_ptr{0};   // entries of generator g: ent_ptr[g] .. ent_ptr[g + 1]
-    std::vector<int64_t> tgt, val;     // val reduced mod q into [0, q)
-    std::vector<double> prob;          // the probability of each mechanism
+    Span<int64_t> gen_ptr;             // generators of mechanism i: gen_ptr[i] .. gen_ptr[i + 1]
+    Span<int64_t> ent_ptr;             // entries of generator g: ent_ptr[g] .. ent_ptr[g + 1]
+    Span<int64_t> tgt, val;            // val reduced mod q into [0, q)
+    Span<double> prob;                 // the probability of each mechanism
     std::vector<double> line_prob;     // the line probability of each mechanism (on "lines" only)
+    // What the arrays above point into, where that is not a ModelStore's columns.
+    std::vector<int64_t> gen_ptr_held, ent_ptr_held, tgt_held, val_held;
+    std::vector<double> prob_held;
+
+    Mechanisms() = default;
+    Mechanisms(const Mechanisms&) = delete;
+    Mechanisms& operator=(const Mechanisms&) = delete;
 };
 
 // How `read_mechanisms` resolves the decoder's `edges`: "lines" (refusing a mechanism above
@@ -134,9 +186,58 @@ struct Mechanisms {
 // shepherd's resolve_edges), or "generators".
 enum Form { kLinesForm = 0, kAutoForm = 1, kGeneratorsForm = 2 };
 
-// Reads `mechanisms`, or returns false (with no Python error set) where the numba path must run.
+// Whether a mechanism of k generators has more than max_lines lines, (q**k - 1) / (q - 1) of them.
+bool above_max_lines(int64_t k, int64_t d, int64_t max_lines) {
+    int64_t lines = 0, power = 1;
+    for (int64_t j = 0; j < k; ++j) {
+        lines += power;
+        if (lines > max_lines) return true;
+        // min(power * q, max_lines * q) without overflow (the entry refuses max_lines > INT64_MAX / (q + 1)).
+        power = power > max_lines ? max_lines * d : power * d;
+    }
+    return false;
+}
+
+bool find_line_probabilities(int64_t d, PyObject* line_probability, Mechanisms& out);
+
+// `read_mechanisms` of a ModelStore's columns, which are read-only and which the caller's tuple keeps
+// alive: `out` points into them.
+bool read_columns(PyObject* columns, int64_t d, int64_t max_lines, PyObject* line_probability, Mechanisms& out,
+                  int form, bool* generators) {
+    sdim_native::ModelColumnsView c;
+    if (!c.read(columns)) return false;
+    bool over = form == kGeneratorsForm;
+    int64_t checked = 0;   // the largest number of generators found to be within max_lines
+    for (std::size_t i = 0; i < c.n_mech; ++i) {
+        const int64_t k = c.first[i + 1] - c.first[i];
+        if (k == 0 || !(c.probability[i] >= 0.0 && c.probability[i] <= 1.0)) return false;
+        if (over || k <= checked) continue;
+        if (above_max_lines(k, d, max_lines)) {
+            if (form == kLinesForm) return false;
+            over = true;
+        }
+        checked = k;
+    }
+    const int64_t n_gens = c.first[c.n_mech], n_entries = c.offset[n_gens];
+    out.prob = {c.probability, c.n_mech};
+    out.gen_ptr = {c.first, c.n_mech + 1};
+    out.ent_ptr = {c.offset, static_cast<std::size_t>(n_gens) + 1};
+    out.tgt = {c.target, static_cast<std::size_t>(n_entries)};
+    out.val = {c.coefficient, static_cast<std::size_t>(n_entries)};
+    if (!std::all_of(out.val.begin(), out.val.end(), [&](int64_t v) { return v >= 0 && v < d; })) {
+        out.val_held.assign(out.val.begin(), out.val.end());
+        for (int64_t& v : out.val_held) v = ((v % d) + d) % d;
+        out.val = Span<int64_t>(out.val_held);
+    }
+    if (generators != nullptr) *generators = over;
+    return over || find_line_probabilities(d, line_probability, out);
+}
+
+// Reads `mechs`, a model's list of mechanisms or a ModelStore's columns (see sdim.dem._model_input), or
+// returns false (with no Python error set) where the numba path must run.
 bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* line_probability, Mechanisms& out,
                      int form = kLinesForm, bool* generators = nullptr) {
+    if (PyTuple_CheckExact(mechs)) return read_columns(mechs, d, max_lines, line_probability, out, form, generators);
     if (!PyList_CheckExact(mechs)) return false;
     bool over = form == kGeneratorsForm;
     static PyObject* names[3] = {nullptr, nullptr, nullptr};
@@ -157,20 +258,22 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         names[0] = g;
     }
     const Py_ssize_t n = PyList_GET_SIZE(mechs);
-    out.prob.reserve(static_cast<std::size_t>(n));
+    out.gen_ptr_held.assign(1, 0);
+    out.ent_ptr_held.assign(1, 0);
+    out.prob_held.reserve(static_cast<std::size_t>(n));
     for (Py_ssize_t i = 0; i < n; ++i) {
         // Reading an attribute can run Python code, which could change the list.
         if (PyList_GET_SIZE(mechs) != n) return false;
         nb::object mech = nb::borrow(PyList_GET_ITEM(mechs, i));
         nb::object table = nb::steal(PyObject_GetAttr(mech.ptr(), names[2]));
         if (!table.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return false;
         }
         if (table.ptr() != Py_None) return false;
         nb::object prob = nb::steal(PyObject_GetAttr(mech.ptr(), names[1]));
         if (!prob.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return false;
         }
         if (!PyFloat_CheckExact(prob.ptr())) return false;
@@ -178,23 +281,16 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         if (!(p >= 0.0 && p <= 1.0)) return false;
         nb::object gens = nb::steal(PyObject_GetAttr(mech.ptr(), names[0]));
         if (!gens.is_valid()) {
-            PyErr_Clear();
+            if (!sdim_native::drop_expected_error()) throw nb::python_error();
             return false;
         }
         if (!PyList_CheckExact(gens.ptr())) return false;
         const Py_ssize_t k = PyList_GET_SIZE(gens.ptr());
         // A mechanism without generators: _subgroup_line_probabilities would still ask for its line probability.
         if (k == 0) return false;
-        // (q**k - 1) / (q - 1) lines, checked against max_lines without overflow.
-        int64_t lines = 0, power = 1;
-        for (Py_ssize_t j = 0; !over && j < k; ++j) {
-            lines += power;
-            if (lines > max_lines) {
-                if (form == kLinesForm) return false;
-                over = true;
-            }
-            // min(power * q, max_lines * q) without overflow (the entry refuses max_lines > INT64_MAX / (q + 1)).
-            power = power > max_lines ? max_lines * d : power * d;
+        if (!over && above_max_lines(k, d, max_lines)) {
+            if (form == kLinesForm) return false;
+            over = true;
         }
         for (Py_ssize_t j = 0; j < k; ++j) {
             PyObject* gen = PyList_GET_ITEM(gens.ptr(), j);
@@ -204,21 +300,32 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
             while (PyDict_Next(gen, &pos, &key, &value)) {
                 int64_t t, v;
                 if (!exact_int64(key, t) || !exact_int64(value, v)) return false;
-                out.tgt.push_back(t);
-                out.val.push_back(((v % d) + d) % d);
+                out.tgt_held.push_back(t);
+                out.val_held.push_back(((v % d) + d) % d);
             }
-            out.ent_ptr.push_back(static_cast<int64_t>(out.tgt.size()));
+            out.ent_ptr_held.push_back(static_cast<int64_t>(out.tgt_held.size()));
         }
-        out.gen_ptr.push_back(out.gen_ptr.back() + k);
-        out.prob.push_back(p);
+        out.gen_ptr_held.push_back(out.gen_ptr_held.back() + k);
+        out.prob_held.push_back(p);
     }
     if (PyList_GET_SIZE(mechs) != n) return false;
     if (generators != nullptr) *generators = over;
+    out.gen_ptr = Span<int64_t>(out.gen_ptr_held);
+    out.ent_ptr = Span<int64_t>(out.ent_ptr_held);
+    out.tgt = Span<int64_t>(out.tgt_held);
+    out.val = Span<int64_t>(out.val_held);
+    out.prob = Span<double>(out.prob_held);
     if (over) return true;
+    return find_line_probabilities(d, line_probability, out) && PyList_GET_SIZE(mechs) == n;
+}
+
+// Fills out.line_prob, or returns false (with no Python error set).
+bool find_line_probabilities(int64_t d, PyObject* line_probability, Mechanisms& out) {
+    const std::size_t n = out.prob.size();
     // Line probabilities already found, by (rank, probability bits).
     std::vector<std::pair<std::pair<int64_t, uint64_t>, double>> known;
-    out.line_prob.reserve(static_cast<std::size_t>(n));
-    for (Py_ssize_t i = 0; i < n; ++i) {
+    out.line_prob.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
         const double p = out.prob[i];
         const int64_t k = out.gen_ptr[i + 1] - out.gen_ptr[i];
         // sdim.dem._subgroup_line_probabilities.
@@ -241,10 +348,10 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
                     }
                 }
                 if (!found) {
-                    nb::object r = nb::steal(PyObject_CallFunction(line_probability, "dLn", p,
-                                                                   static_cast<long long>(d), k));
+                    nb::object r = nb::steal(PyObject_CallFunction(line_probability, "dLn", p, static_cast<long long>(d),
+                                                                   static_cast<Py_ssize_t>(k)));
                     if (!r.is_valid()) {
-                        PyErr_Clear();
+                        if (!sdim_native::drop_expected_error()) throw nb::python_error();
                         return false;
                     }
                     if (!PyFloat_CheckExact(r.ptr())) return false;
@@ -255,7 +362,7 @@ bool read_mechanisms(PyObject* mechs, int64_t d, int64_t max_lines, PyObject* li
         }
         out.line_prob.push_back(pl);
     }
-    return PyList_GET_SIZE(mechs) == n;
+    return true;
 }
 
 // The distinct lines, in order of first appearance, with their merged probabilities.
@@ -263,6 +370,18 @@ struct Lines {
     std::vector<int64_t> ptr{0}, tgt, val;
     std::vector<double> prob;
     int64_t count() const { return static_cast<int64_t>(prob.size()); }
+    void append(const int64_t* t, const int64_t* v, int64_t len, double p) {
+        tgt.insert(tgt.end(), t, t + len);
+        val.insert(val.end(), v, v + len);
+        ptr.push_back(static_cast<int64_t>(tgt.size()));
+        prob.push_back(p);
+    }
+    void clear() {
+        ptr.assign(1, 0);
+        tgt.clear();
+        val.clear();
+        prob.clear();
+    }
 };
 
 enum Status { kOk, kRefuse };
@@ -283,9 +402,10 @@ struct Field {
 
 // sdim.dem._expand_lines, _line_groups and _merge_line_groups. Every residue is computed as the
 // numba kernel computes it, up to when it is reduced mod q, which does not change it.
-Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
+// With `merged` false every line is kept on its own, in the order in which they are merged.
+Status expand_and_merge(const Mechanisms& mm, const Field& field, Lines& lines, bool merged = true) {
+    const int64_t d = field.d;
     const auto n_mech = static_cast<int64_t>(mm.gen_ptr.size()) - 1;
-    const Field field(d);
     // More lines or entries than memory holds are refused before they overflow the sums or `size`.
     constexpr int64_t kMostLines = int64_t{1} << 40;
     int64_t capacity = 0, max_k = 0, max_e = 0, entries = 0;
@@ -311,23 +431,25 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
     const bool one_reduction =
         top == 0 || (top <= most / top && top * top <= most / static_cast<uint64_t>(std::max<int64_t>(max_k, 1)));
     std::size_t size = 16;
-    while (size < 2 * static_cast<std::size_t>(capacity)) size <<= 1;
-    std::vector<int64_t> slot(size, -1);
+    if (merged)
+        while (size < 2 * static_cast<std::size_t>(capacity)) size <<= 1;
+    std::vector<int64_t> slot(merged ? size : 0, -1);
     lines.prob.reserve(static_cast<std::size_t>(capacity));
     lines.ptr.reserve(static_cast<std::size_t>(capacity) + 1);
     lines.tgt.reserve(static_cast<std::size_t>(entries));
     lines.val.reserve(static_cast<std::size_t>(entries));
     auto merge_line = [&](const int64_t* tgt, const int64_t* val, int64_t len, double pl) {
         if (!len) return kOk;
+        if (!merged) {
+            lines.append(tgt, val, len, pl);
+            return kOk;
+        }
         std::size_t s = line_hash(tgt, val, len) & (size - 1);
         for (;;) {
             const int64_t g = slot[s];
             if (g < 0) {
                 slot[s] = lines.count();
-                lines.tgt.insert(lines.tgt.end(), tgt, tgt + len);
-                lines.val.insert(lines.val.end(), val, val + len);
-                lines.ptr.push_back(static_cast<int64_t>(lines.tgt.size()));
-                lines.prob.push_back(pl);
+                lines.append(tgt, val, len, pl);
                 return kOk;
             }
             const int64_t c = lines.ptr[g];
@@ -443,7 +565,8 @@ Status expand_and_merge(const Mechanisms& mm, int64_t d, Lines& lines) {
 // mechanism's generators (not of their whole span), each with the mechanism's probability, in
 // mechanism order and not merged (`edges_of_lines` merges equal keys). Refuses what that path
 // leaves to Python: a target outside [0, n_targets) and a mechanism above _DENSE_MECHANISM_LIMIT.
-Status generator_lines(const Mechanisms& mm, int64_t d, int64_t nd, int64_t n_targets, Lines& lines) {
+Status generator_lines(const Mechanisms& mm, const Field& field, int64_t nd, int64_t n_targets, Lines& lines) {
+    const int64_t d = field.d;
     constexpr int64_t kDenseLimit = int64_t{1} << 16;
     const auto n_mech = static_cast<int64_t>(mm.gen_ptr.size()) - 1;
     for (const int64_t t : mm.tgt)
@@ -456,7 +579,6 @@ Status generator_lines(const Mechanisms& mm, int64_t d, int64_t nd, int64_t n_ta
         max_k = std::max(max_k, k);
         max_m = std::max(max_m, per);
     }
-    const Field field(d);
     auto inv2 = [&](int64_t a) { return d == 2 && a == 1 ? int64_t{1} : field.inverse(a); };
     auto mul2 = [&](int64_t x, int64_t y) { return d == 2 ? (x & y) : (x * y) % d; };
     auto sub_mul2 = [&](int64_t x, int64_t c, int64_t y) {
@@ -484,11 +606,31 @@ Status generator_lines(const Mechanisms& mm, int64_t d, int64_t nd, int64_t n_ta
         lines.ptr.push_back(static_cast<int64_t>(lines.tgt.size()));
         lines.prob.push_back(mm.prob[i]);
     };
+    lines.ptr.reserve(mm.ent_ptr.size());
+    lines.prob.reserve(mm.ent_ptr.size());
+    lines.tgt.reserve(mm.tgt.size());
+    lines.val.reserve(mm.tgt.size());
     for (int64_t i = 0; i < n_mech; ++i) {
         const int64_t g0 = mm.gen_ptr[i];
         const int64_t k = mm.gen_ptr[i + 1] - g0;
         if (k == 0) continue;
         int64_t m = 0;
+        if (k == 1) {
+            // One generator is its own line. Its targets are mostly in order already.
+            bool ordered = true;
+            for (int64_t e = mm.ent_ptr[g0]; e < mm.ent_ptr[g0 + 1]; ++e) {
+                if (mm.val[e] == 0) continue;
+                if (m > 0 && mm.tgt[e] <= cols[m - 1]) ordered = false;
+                cols[m] = mm.tgt[e];
+                cand[m++] = mm.val[e];
+            }
+            if (m == 0) continue;
+            if (ordered) {
+                emit(cand.data(), m, i);
+                continue;
+            }
+            m = 0;
+        }
         for (int64_t e = mm.ent_ptr[g0]; e < mm.ent_ptr[g0 + k]; ++e)
             if (mm.val[e] != 0) cols[m++] = mm.tgt[e];
         if (m == 0) continue;
@@ -674,6 +816,10 @@ Status collect_edge_keys(const Lines& L, int64_t d, int64_t nd, bool distinct, E
     if (!distinct)
         while (size < 2 * static_cast<std::size_t>(n_lines)) size <<= 1;
     std::vector<int64_t> slot(distinct ? 0 : size, -1);
+    if (n_lines < 4096) {                 // where growing them would take a share of the time
+        rep.reserve(static_cast<std::size_t>(n_lines));
+        keys.merged.reserve(static_cast<std::size_t>(n_lines));
+    }
     for (int64_t line = 0; line < n_lines; ++line) {
         const int64_t start = lptr[line], stop = lptr[line + 1];
         if (stop == start || lval[start] != 1) return kRefuse;
@@ -852,6 +998,9 @@ void append_pair_edges(const Lines& L, const EdgeKeys& keys, int64_t d, int64_t 
         if (pair_v[a] != pair_v[b]) return pair_v[a] < pair_v[b];
         return a < b;
     });
+    for (auto* part : {&out.u, &out.cu, &out.v, &out.cv}) part->reserve(order.size());
+    out.weight.reserve(order.size());
+    out.obs.reserve(order.size() * static_cast<std::size_t>(no));
     const double dd = static_cast<double>(d);
     const double d1 = static_cast<double>(d - 1);
     int64_t i = 0;
@@ -924,7 +1073,7 @@ nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
     {
         // No Python object is made or released here: None is returned once the GIL is back.
         nb::gil_scoped_release release;
-        ok = expand_and_merge(mm, d, lines) == kOk;
+        ok = expand_and_merge(mm, Field(d), lines) == kOk;
         for (std::size_t e = 0; ok && e < lines.tgt.size(); ++e)
             ok = lines.tgt[e] >= 0 && lines.tgt[e] < nd + no;
         ok = ok && edges_of_lines(lines, d, nd, no, hyper_mode, min_q, edges) == kOk;
@@ -944,8 +1093,66 @@ nb::object matching_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
     return nb::make_tuple(result, columns);
 }
 
-using I64 = nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu>;
-using F64 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+// The edges of shepherd's union-find decoder: the loop over the lines in
+// `QuditUnionFindDecoder.compile_decoder_for_dem`, step for step, and the arrays that
+// `CompiledUnionFind._build` makes of them. An edge is the detector part of a line, and its first
+// coefficient is 1. Of the lines with one detector part the first gives the edge its place, and the
+// likeliest its observables and probability, where a line with the same observables changes nothing.
+struct UnionFindEdges {
+    std::vector<int64_t> line;         // the line each edge takes its observables and probability from
+    std::vector<int64_t> n_det;        // its number of detectors
+    int64_t entries = 0, ambiguous = 0, invisible = 0;
+};
+
+Status union_find_lines(const Lines& L, int64_t d, int64_t nd, UnionFindEdges& out) {
+    const int64_t n_lines = L.count();
+    const int64_t* lptr = L.ptr.data();
+    const int64_t* ltgt = L.tgt.data();
+    const int64_t* lval = L.val.data();
+    std::size_t size = 16;
+    while (size < 2 * static_cast<std::size_t>(n_lines)) size <<= 1;
+    std::vector<int64_t> slot(size, -1);
+    if (n_lines < 4096) {
+        out.line.reserve(static_cast<std::size_t>(n_lines));
+        out.n_det.reserve(static_cast<std::size_t>(n_lines));
+    }
+    for (int64_t line = 0; line < n_lines; ++line) {
+        const int64_t start = lptr[line], stop = lptr[line + 1];
+        if (stop == start || lval[start] != 1) return kRefuse;
+        int64_t len = 0;
+        for (int64_t e = start; e < stop; ++e) {
+            if ((e > start && ltgt[e] <= ltgt[e - 1]) || lval[e] <= 0 || lval[e] >= d || ltgt[e] < 0) return kRefuse;
+            if (ltgt[e] < nd) ++len;
+        }
+        if (len == 0) {
+            ++out.invisible;
+            continue;
+        }
+        std::size_t s = line_hash(ltgt + start, lval + start, len) & (size - 1);
+        int64_t g;
+        for (;; s = (s + 1) & (size - 1)) {
+            g = slot[s];
+            if (g < 0) break;
+            const int64_t c = lptr[out.line[g]];
+            if (out.n_det[g] == len && std::equal(ltgt + c, ltgt + c + len, ltgt + start) &&
+                std::equal(lval + c, lval + c + len, lval + start))
+                break;
+        }
+        if (g < 0) {
+            slot[s] = static_cast<int64_t>(out.line.size());
+            out.line.push_back(line);
+            out.n_det.push_back(len);
+            out.entries += len;
+            continue;
+        }
+        ++out.ambiguous;
+        const int64_t held = out.line[g], from = lptr[held] + len, to = lptr[held + 1];
+        const bool same = to - from == stop - start - len && std::equal(ltgt + from, ltgt + to, ltgt + start + len) &&
+                          std::equal(lval + from, lval + to, lval + start + len);
+        if (!same && L.prob[line] > L.prob[held]) out.line[g] = line;
+    }
+    return kOk;
+}
 
 int64_t mod2(int64_t x) { return ((x % 2) + 2) % 2; }
 
@@ -1035,15 +1242,686 @@ nb::object columns_of(const int64_t* pu, const int64_t* pcu, const int64_t* pv, 
                           to_array(std::move(c.fptr), {mp}), c.rows, matchable);
 }
 
+// The one-pass edges
+//
+// A long experiment repeats its noise every round, so its mechanisms fall into few patterns: the
+// same generators up to the numbers of the detectors, of which only the order counts. `Patterns`
+// expands each pattern once, with the functions above, and `EdgeStream` puts the lines of every
+// mechanism straight into the list of keys of their first detector. The lists replace the arrays of
+// all lines, the hash table over them and the sort of the keys. Every probability goes through the
+// same operations in the same order as in `edges_of_lines`. Whatever these do not take (`kRefuse`)
+// is left to that path.
+
+// The observables and the coefficients of a line apart from its detectors, each kept once.
+struct Tail {
+    int64_t cv = 0;                                // the second detector's coefficient, or 0
+    std::vector<std::pair<int64_t, int64_t>> obs;  // (observable, coefficient), by observable
+};
+
+struct TailSet {
+    std::vector<Tail> all;
+    std::unordered_map<std::string, uint32_t> found;
+
+    uint32_t add(Tail tail) {
+        std::string key(reinterpret_cast<const char*>(&tail.cv), sizeof tail.cv);
+        for (const auto& [o, c] : tail.obs) {
+            key.append(reinterpret_cast<const char*>(&o), sizeof o);
+            key.append(reinterpret_cast<const char*>(&c), sizeof c);
+        }
+        const auto [at, fresh] = found.try_emplace(std::move(key), static_cast<uint32_t>(all.size()));
+        if (fresh) all.push_back(std::move(tail));
+        return at->second;
+    }
+};
+
+struct PatternLine {
+    int32_t n_det;          // 0 is left out, so at least 1
+    uint32_t u, v;          // the first two detectors, as numbers within the mechanism (v only for n_det > 1)
+    uint32_t tail;          // with cv and the observables; for n_det > 2 it is unused
+    uint32_t begin, end;    // for n_det > 2, the whole line in `wide_target` and `wide_value`
+};
+
+class Patterns {
+public:
+    static constexpr int64_t kMostEntries = 64;    // of a mechanism that is looked up
+
+    Patterns(const Mechanisms& mm, const Field& field, int64_t nd, int64_t no, bool generators)
+        : mm_(mm), field_(field), nd_(nd), n_targets_(nd + no), generators_(generators), slot_(256, -1) {}
+
+    TailSet tails;
+    // The entries of the lines on more than two detectors: a detector's number within the
+    // mechanism, or nd + the observable.
+    std::vector<int64_t> wide_target, wide_value;
+    int64_t invisible = 0;                         // the lines without a detector so far
+
+    // The lines of mechanism i, whose detectors are then in `detector`. Null where it is refused.
+    const std::vector<PatternLine>* lines(int64_t i) {
+        const int64_t g0 = mm_.gen_ptr[i], g1 = mm_.gen_ptr[i + 1];
+        const int64_t e0 = mm_.ent_ptr[g0], e1 = mm_.ent_ptr[g1];
+        if (e1 - e0 > kMostEntries || g1 - g0 > kMostEntries) return nullptr;
+        // The detectors in increasing order.
+        int64_t m = 0;
+        for (int64_t e = e0; e < e1; ++e) {
+            const int64_t t = mm_.tgt[e];
+            if (t < 0 || t >= n_targets_) return nullptr;
+            if (t >= nd_) continue;
+            int64_t at = m;
+            while (at > 0 && detector[at - 1] > t) --at;
+            if (at > 0 && detector[at - 1] == t) continue;
+            for (int64_t k = m; k > at; --k) detector[k] = detector[k - 1];
+            detector[at] = t;
+            ++m;
+        }
+        // The pattern: per entry its place in that order, or its observable, and its coefficient.
+        std::size_t n = 0;
+        uint64_t hash = 0x9E3779B97F4A7C15ULL;
+        auto put = [&](uint64_t x) {
+            word_[n++] = x;
+            hash = (hash ^ x) * 0xD6E8FEB86659FD93ULL;
+            hash ^= hash >> 32;
+        };
+        for (int64_t g = g0; g < g1; ++g) {
+            const int64_t stop = mm_.ent_ptr[g + 1];
+            put(~static_cast<uint64_t>(stop - mm_.ent_ptr[g]));
+            for (int64_t e = mm_.ent_ptr[g]; e < stop; ++e) {
+                const int64_t t = mm_.tgt[e];
+                uint64_t place;
+                if (t < nd_) {
+                    int64_t at = 0;
+                    while (detector[at] != t) ++at;
+                    place = static_cast<uint64_t>(at) << 1;
+                } else {
+                    place = static_cast<uint64_t>(t - nd_) << 1 | 1;
+                }
+                put(place << 31 | static_cast<uint64_t>(mm_.val[e]));
+            }
+        }
+        for (std::size_t s = hash & (slot_.size() - 1);; s = (s + 1) & (slot_.size() - 1)) {
+            const int64_t p = slot_[s];
+            if (p < 0) return expand(i, m, n, hash);
+            const Pattern& pattern = made_[static_cast<std::size_t>(p)];
+            if (pattern.hash == hash && pattern.words.size() == n &&
+                std::equal(pattern.words.begin(), pattern.words.end(), word_)) {
+                invisible += pattern.invisible;
+                return &pattern.lines;
+            }
+        }
+    }
+
+    int64_t detector[kMostEntries];
+
+private:
+    struct Pattern {
+        uint64_t hash = 0;
+        std::vector<uint64_t> words;
+        std::vector<PatternLine> lines;
+        int64_t invisible = 0;
+    };
+
+    // A new pattern, from the lines that mechanism i has on its own.
+    const std::vector<PatternLine>* expand(int64_t i, int64_t m, std::size_t n, uint64_t hash) {
+        // Models whose mechanisms hardly repeat gain nothing here.
+        if (made_.size() > 1024 && static_cast<int64_t>(made_.size()) > i / 8) return nullptr;
+        const int64_t g0 = mm_.gen_ptr[i], k = mm_.gen_ptr[i + 1] - g0, e0 = mm_.ent_ptr[g0];
+        const int64_t gens[2] = {0, k};
+        offsets_.assign(1, 0);
+        for (int64_t g = g0; g < g0 + k; ++g) offsets_.push_back(mm_.ent_ptr[g + 1] - e0);
+        const auto entries = static_cast<std::size_t>(offsets_.back());
+        const double one[1] = {1.0};
+        Mechanisms alone;
+        alone.gen_ptr = {gens, 2};
+        alone.ent_ptr = Span<int64_t>(offsets_);
+        alone.tgt = {mm_.tgt.begin() + e0, entries};
+        alone.val = {mm_.val.begin() + e0, entries};
+        alone.prob = {one, 1};
+        alone.line_prob.assign(1, 1.0);
+        found_.clear();
+        const Status status = generators_ ? generator_lines(alone, field_, nd_, n_targets_, found_)
+                                          : expand_and_merge(alone, field_, found_, false);
+        if (status != kOk) return nullptr;
+        Pattern pattern;
+        pattern.hash = hash;
+        pattern.words.assign(word_, word_ + n);
+        auto place = [&](int64_t t) {
+            return static_cast<uint32_t>(std::lower_bound(detector, detector + m, t) - detector);
+        };
+        for (int64_t line = 0; line < found_.count(); ++line) {
+            const int64_t start = found_.ptr[line], stop = found_.ptr[line + 1];
+            if (start == stop || found_.val[start] != 1) return nullptr;
+            int64_t mid = start;
+            while (mid < stop && found_.tgt[mid] < nd_) ++mid;
+            if (mid == start) {
+                ++pattern.invisible;
+                continue;
+            }
+            PatternLine out{};
+            out.n_det = static_cast<int32_t>(mid - start);
+            out.u = place(found_.tgt[start]);
+            if (out.n_det > 1) out.v = place(found_.tgt[start + 1]);
+            if (out.n_det > 2) {
+                out.begin = static_cast<uint32_t>(wide_target.size());
+                for (int64_t e = start; e < stop; ++e) {
+                    wide_target.push_back(e < mid ? place(found_.tgt[e]) : found_.tgt[e]);
+                    wide_value.push_back(found_.val[e]);
+                }
+                out.end = static_cast<uint32_t>(wide_target.size());
+            } else {
+                Tail tail;
+                if (out.n_det == 2) tail.cv = found_.val[start + 1];
+                for (int64_t e = mid; e < stop; ++e) tail.obs.emplace_back(found_.tgt[e] - nd_, found_.val[e]);
+                out.tail = tails.add(std::move(tail));
+            }
+            pattern.lines.push_back(out);
+        }
+        if (2 * (made_.size() + 1) > slot_.size()) {
+            slot_.assign(2 * slot_.size(), -1);
+            for (std::size_t p = 0; p < made_.size(); ++p) enter(p);
+        }
+        invisible += pattern.invisible;
+        made_.push_back(std::move(pattern));
+        enter(made_.size() - 1);
+        return &made_.back().lines;
+    }
+
+    void enter(std::size_t p) {
+        std::size_t s = made_[p].hash & (slot_.size() - 1);
+        while (slot_[s] >= 0) s = (s + 1) & (slot_.size() - 1);
+        slot_[s] = static_cast<int64_t>(p);
+    }
+
+    const Mechanisms& mm_;
+    const Field& field_;
+    const int64_t nd_, n_targets_;
+    const bool generators_;
+    std::vector<int64_t> slot_, offsets_;
+    std::vector<Pattern> made_;
+    Lines found_;
+    uint64_t word_[2 * kMostEntries];
+};
+
+// The keys of one first detector, as a list in order of first appearance. A key is named by its
+// place in `keys`, which is its number in order of first appearance over the whole model.
+struct KeyLists {
+    struct Key {
+        double p;
+        uint32_t v;       // the second detector + 1, or 0
+        uint32_t tail;    // in TailSet
+        uint32_t next;    // the next key of the list + 1, or 0
+        uint32_t u;       // the first detector
+    };
+    static constexpr int kLongest = 256;    // a list that is searched. Longer ones are left to the hash table.
+    std::vector<uint32_t> first;            // by detector, the first key + 1, or 0
+    sdim_native::Grown<Key> keys;
+
+    explicit KeyLists(int64_t nd) : first(static_cast<std::size_t>(nd), 0) {}
+
+    // Calls same(key) for the keys of u with this v until it returns true, and adds a new key
+    // when it never does. False for a list that is too long.
+    template <typename Same>
+    bool put(int64_t u, uint32_t v, uint32_t tail, double p, Same&& same) {
+        uint32_t* link = &first[static_cast<std::size_t>(u)];
+        for (int steps = 0; *link != 0; ++steps) {
+            Key& key = keys[*link - 1];
+            if (key.v == v && same(key)) return true;
+            if (steps == kLongest) return false;
+            link = &key.next;
+        }
+        if (keys.size() >= std::numeric_limits<uint32_t>::max() - 1) return false;
+        *link = static_cast<uint32_t>(keys.size()) + 1;       // before the array moves
+        keys.push_back({p, v, tail, 0, static_cast<uint32_t>(u)});
+        return true;
+    }
+};
+
+// The lines of a growing `Lines`, by their entries.
+struct LineTable {
+    std::vector<uint64_t> hashes;
+    std::vector<int64_t> slot = std::vector<int64_t>(1024, -1);
+
+    // The line equal to the entries from `start` to the end, or -1, and then those are taken in
+    // as the next line.
+    int64_t add(const Lines& L, std::size_t start) {
+        const auto len = static_cast<int64_t>(L.tgt.size() - start);
+        const int64_t *tgt = L.tgt.data() + start, *val = L.val.data() + start;
+        const uint64_t hash = line_hash(tgt, val, len);
+        std::size_t s = hash & (slot.size() - 1);
+        for (; slot[s] >= 0; s = (s + 1) & (slot.size() - 1)) {
+            const int64_t g = slot[s], c = L.ptr[g];
+            if (hashes[static_cast<std::size_t>(g)] == hash && L.ptr[g + 1] - c == len &&
+                std::equal(tgt, tgt + len, L.tgt.data() + c) && std::equal(val, val + len, L.val.data() + c))
+                return g;
+        }
+        slot[s] = static_cast<int64_t>(hashes.size());
+        hashes.push_back(hash);
+        if (2 * hashes.size() > slot.size()) {
+            slot.assign(2 * slot.size(), -1);
+            for (std::size_t g = 0; g < hashes.size(); ++g) {
+                s = hashes[g] & (slot.size() - 1);
+                while (slot[s] >= 0) s = (s + 1) & (slot.size() - 1);
+                slot[s] = static_cast<int64_t>(g);
+            }
+        }
+        return -1;
+    }
+};
+
+constexpr int64_t kMostDetectors = (int64_t{1} << 32) - 2;
+
+struct FlatEdges {
+    std::unique_ptr<int64_t[]> ints;    // u, cu, v, cv (m each), obs (m rows of no)
+    std::unique_ptr<double[]> weight;
+    std::vector<uint8_t> has_edge;
+    int64_t m = 0, nodes = 0, dropped = 0;
+    bool batch = false, fits = false;   // fits: what `find_columns` returns
+};
+
+constexpr int64_t kMostNumbers = int64_t{1} << 31;    // of observables over all edges of union-find
+
+// The arrays of `union_find_edges`, filled an edge at a time.
+struct UnionFindArrays {
+    int64_t m, n, nd, no;
+    int64_t *edge_ptr, *edge_det, *edge_coef, *edge_obs, *det_ptr, *det_edge;
+    double* prob;
+    int64_t at = 0, e = 0;
+
+    UnionFindArrays(std::vector<int64_t>& ints, std::vector<double>& p, int64_t m_, int64_t n_, int64_t nd_, int64_t no_)
+        : m(m_), n(n_), nd(nd_), no(no_) {
+        p.resize(static_cast<std::size_t>(m));
+        ints.assign(static_cast<std::size_t>(m + 1 + 3 * n + m * no + nd + 1), 0);
+        prob = p.data();
+        edge_ptr = ints.data();
+        edge_det = edge_ptr + m + 1;
+        edge_coef = edge_det + n;
+        edge_obs = edge_coef + n;
+        det_ptr = edge_obs + m * no;
+        det_edge = det_ptr + nd + 1;
+    }
+    void entry(int64_t detector, int64_t coefficient) {
+        edge_det[at] = detector;
+        edge_coef[at++] = coefficient;
+        ++det_ptr[detector + 1];
+    }
+    void observable(int64_t o, int64_t coefficient) { edge_obs[e * no + o] = coefficient; }
+    void next(double p) {
+        prob[e] = p;
+        edge_ptr[++e] = at;
+    }
+    // The edges of each detector. While they are filled in, det_ptr[t] is the next place of t.
+    void finish() {
+        for (int64_t t = 0; t < nd; ++t) det_ptr[t + 1] += det_ptr[t];
+        for (int64_t k = 0; k < m; ++k)
+            for (int64_t x = edge_ptr[k]; x < edge_ptr[k + 1]; ++x) det_edge[det_ptr[edge_det[x]]++] = k;
+        for (int64_t t = nd; t > 0; --t) det_ptr[t] = det_ptr[t - 1];
+        det_ptr[0] = 0;
+    }
+};
+
+// The arrays of `union_find_edges` from those of all lines.
+Status listed_union_find(const Mechanisms& mm, const Field& field, int64_t nd, int64_t no, bool generators,
+                         UnionFindEdges& edges, std::vector<int64_t>& ints, std::vector<double>& prob) {
+    const int64_t d = field.d;
+    Lines lines;
+    if (generators) {
+        if (generator_lines(mm, field, nd, nd + no, lines) != kOk) return kRefuse;
+    } else {
+        if (expand_and_merge(mm, field, lines) != kOk) return kRefuse;
+        for (const int64_t t : lines.tgt)
+            if (t < 0 || t >= nd + no) return kRefuse;
+    }
+    if (union_find_lines(lines, d, nd, edges) != kOk) return kRefuse;
+    const auto m = static_cast<int64_t>(edges.line.size());
+    if (no != 0 && m > kMostNumbers / no) return kRefuse;
+    UnionFindArrays to(ints, prob, m, edges.entries, nd, no);
+    for (int64_t e = 0; e < m; ++e) {
+        const int64_t line = edges.line[e], start = lines.ptr[line], mid = start + edges.n_det[e];
+        for (int64_t x = start; x < mid; ++x) to.entry(lines.tgt[x], lines.val[x]);
+        for (int64_t x = mid; x < lines.ptr[line + 1]; ++x) to.observable(lines.tgt[x] - nd, lines.val[x]);
+        to.next(lines.prob[line]);
+    }
+    to.finish();
+    return kOk;
+}
+
+// The same for generators, by way of `KeyLists`. A key is the detectors of a line with their
+// coefficients. Its observables and probability are those of its likeliest line, the first of
+// equal ones, and a line that has the observables of the held one changes neither.
+Status flat_union_find(const Mechanisms& mm, const Field& field, int64_t nd, int64_t no, UnionFindEdges& out,
+                       std::vector<int64_t>& ints, std::vector<double>& prob) {
+    const auto n_mech = static_cast<int64_t>(mm.gen_ptr.size()) - 1;
+    if (nd > kMostDetectors || no > (int64_t{1} << 31)) return kRefuse;
+    Patterns patterns(mm, field, nd, no, true);
+    KeyLists lists(nd);
+    // The edges on more than two detectors: those, the observables and the number of smaller edges
+    // that came before.
+    struct Wide {
+        double p;
+        uint32_t begin, n_det, end;    // the held line, in the pattern's entries
+        std::size_t before;
+    };
+    std::vector<Wide> wide;
+    Lines wide_keys;
+    LineTable wide_found;
+    const std::vector<Tail>& tails = patterns.tails.all;
+    int64_t entries = 0;
+    for (int64_t i = 0; i < n_mech; ++i) {
+        const auto* found = patterns.lines(i);
+        if (found == nullptr) return kRefuse;
+        const double p = mm.prob[i];
+        for (const PatternLine& line : *found) {
+            if (line.n_det > 2) {
+                const auto n = static_cast<uint32_t>(line.n_det);
+                const std::size_t start = wide_keys.tgt.size();
+                for (uint32_t e = line.begin; e < line.begin + n; ++e) {
+                    wide_keys.tgt.push_back(patterns.detector[patterns.wide_target[e]]);
+                    wide_keys.val.push_back(patterns.wide_value[e]);
+                }
+                const int64_t g = wide_found.add(wide_keys, start);
+                if (g < 0) {
+                    wide_keys.ptr.push_back(static_cast<int64_t>(wide_keys.tgt.size()));
+                    wide.push_back({p, line.begin, n, line.end, lists.keys.size()});
+                    entries += line.n_det;
+                    continue;
+                }
+                wide_keys.tgt.resize(start);
+                wide_keys.val.resize(start);
+                ++out.ambiguous;
+                Wide& held = wide[static_cast<std::size_t>(g)];
+                const auto from = held.begin + held.n_det, more = line.begin + n;
+                const auto target = patterns.wide_target.begin(), value = patterns.wide_value.begin();
+                const bool same = held.end - from == line.end - more &&
+                                  std::equal(target + from, target + held.end, target + more) &&
+                                  std::equal(value + from, value + held.end, value + more);
+                if (!same && p > held.p) {
+                    held.p = p;
+                    held.begin = line.begin;
+                    held.end = line.end;
+                }
+                continue;
+            }
+            const uint32_t v = line.n_det == 2 ? static_cast<uint32_t>(patterns.detector[line.v]) + 1 : 0;
+            const std::size_t before = lists.keys.size();
+            const bool put = lists.put(patterns.detector[line.u], v, line.tail, p, [&](KeyLists::Key& key) {
+                if (key.tail != line.tail) {
+                    if (tails[key.tail].cv != tails[line.tail].cv) return false;
+                    if (p > key.p) {
+                        key.p = p;
+                        key.tail = line.tail;
+                    }
+                }
+                ++out.ambiguous;
+                return true;
+            });
+            if (!put) return kRefuse;
+            if (lists.keys.size() != before) entries += line.n_det;
+        }
+    }
+    const auto& keys = lists.keys;
+    const auto m = static_cast<int64_t>(keys.size() + wide.size());
+    if (no != 0 && m > kMostNumbers / no) return kRefuse;
+    out.entries = entries;
+    out.invisible = patterns.invisible;
+    UnionFindArrays to(ints, prob, m, entries, nd, no);
+    std::size_t h = 0;
+    for (std::size_t k = 0; k <= keys.size(); ++k) {
+        for (; h < wide.size() && wide[h].before == k; ++h) {
+            for (int64_t x = wide_keys.ptr[h]; x < wide_keys.ptr[h + 1]; ++x) to.entry(wide_keys.tgt[x], wide_keys.val[x]);
+            for (uint32_t x = wide[h].begin + wide[h].n_det; x < wide[h].end; ++x)
+                to.observable(patterns.wide_target[x] - nd, patterns.wide_value[x]);
+            to.next(wide[h].p);
+        }
+        if (k == keys.size()) break;
+        const KeyLists::Key& key = keys[k];
+        const Tail& tail = tails[key.tail];
+        to.entry(key.u, 1);
+        if (key.v != 0) to.entry(static_cast<int64_t>(key.v) - 1, tail.cv);
+        for (const auto& [o, c] : tail.obs) to.observable(o, c);
+        to.next(key.p);
+    }
+    to.finish();
+    return kOk;
+}
+
+// (ints, prob, edges, entries, ambiguous, invisible) with ints = [edge_ptr (edges + 1), edge_det (entries),
+// edge_coef (entries), edge_obs (edges rows of no), det_ptr (nd + 1), det_edge (entries)] (int64): edge e
+// touches the detectors edge_det[edge_ptr[e] .. edge_ptr[e + 1]), and detector t the edges
+// det_edge[det_ptr[t] .. det_ptr[t + 1]) in increasing order. With fewer than `fewest`
+// mechanisms, `listed_union_find` makes them. None where the Python loop must run.
+nb::object union_find_edges(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
+                            nb::handle line_probability, bool generators, int64_t fewest) {
+    constexpr int64_t kMost = kMostNumbers;
+    if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > kMost || no > kMost || max_lines < 1 ||
+        max_lines > INT64_MAX / (d + 1))
+        return nb::none();
+    Mechanisms mm;
+    if (!read_mechanisms(mechanisms.ptr(), d, max_lines, line_probability.ptr(), mm,
+                         generators ? kGeneratorsForm : kLinesForm))
+        return nb::none();
+    UnionFindEdges edges;
+    std::vector<int64_t> ints;
+    std::vector<double> prob;
+    bool ok = false;
+    {
+        // No Python object is made or released here: None is returned once the GIL is back.
+        nb::gil_scoped_release release;
+        const Field field(d);
+        const bool many = static_cast<int64_t>(mm.gen_ptr.size()) > fewest;
+        ok = generators && many && flat_union_find(mm, field, nd, no, edges, ints, prob) == kOk;
+        if (!ok) {
+            edges = {};
+            ok = listed_union_find(mm, field, nd, no, generators, edges, ints, prob) == kOk;
+        }
+    }
+    if (!ok) return nb::none();
+    const std::size_t m = prob.size();
+    return nb::make_tuple(sdim_native::numpy_array(std::move(ints)), sdim_native::numpy_array(std::move(prob)), m,
+                          edges.entries, edges.ambiguous, edges.invisible);
+}
+
+using I64 = nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu>;
+using F64 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+// `edges_of_lines` of the lines of `mm`, by way of `KeyLists`.
+Status flat_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_t no, int hyper_mode, double min_q,
+                  double max_weight, bool generators, FlatEdges& out) {
+    const int64_t d = field.d;
+    const auto n_mech = static_cast<int64_t>(mm.gen_ptr.size()) - 1;
+    if (nd > kMostDetectors || no > (int64_t{1} << 31)) return kRefuse;
+    Patterns patterns(mm, field, nd, no, generators);
+    KeyLists lists(nd);
+    Lines wide;                                              // the hyperedges, in line order
+    LineTable wide_found;                                    // on "lines", where equal ones merge
+    bool good = true;
+    for (int64_t i = 0; i < n_mech; ++i) {
+        const auto* found = patterns.lines(i);
+        if (found == nullptr) return kRefuse;
+        const double p = generators ? mm.prob[i] : mm.line_prob[i];
+        if (!(0.0 <= p && p <= 1.0)) return kRefuse;
+        for (const PatternLine& line : *found) {
+            if (line.n_det > 2) {
+                const std::size_t start = wide.tgt.size();
+                for (uint32_t e = line.begin; e < line.end; ++e) {
+                    const int64_t t = patterns.wide_target[e];
+                    wide.tgt.push_back(static_cast<int32_t>(e - line.begin) < line.n_det ? patterns.detector[t] : t);
+                    wide.val.push_back(patterns.wide_value[e]);
+                }
+                if (!generators) {
+                    const int64_t g = wide_found.add(wide, start);
+                    if (g >= 0) {
+                        wide.tgt.resize(start);
+                        wide.val.resize(start);
+                        double& held = wide.prob[static_cast<std::size_t>(g)];
+                        held = merge_certified(held, p);
+                        if (held != held) return kRefuse;
+                        continue;
+                    }
+                }
+                wide.ptr.push_back(static_cast<int64_t>(wide.tgt.size()));
+                wide.prob.push_back(p);
+                continue;
+            }
+            const uint32_t v = line.n_det == 2 ? static_cast<uint32_t>(patterns.detector[line.v]) + 1 : 0;
+            const bool put = lists.put(patterns.detector[line.u], v, line.tail, p, [&](KeyLists::Key& key) {
+                if (key.tail != line.tail) return false;
+                key.p = merge_certified(key.p, p);
+                good = good && key.p == key.p;
+                return true;
+            });
+            if (!put || !good) return kRefuse;
+        }
+    }
+    auto& keys = lists.keys;
+    const std::vector<Tail>& tails = patterns.tails.all;
+    out.dropped = wide.count();
+    if (wide.count() != 0 && hyper_mode != 1) {
+        // The keys as lines, for the search of `split_hyperedges`.
+        Lines all;
+        EdgeKeys split;
+        for (std::size_t k = 0; k < keys.size(); ++k) {
+            const Tail& tail = tails[keys[k].tail];
+            all.tgt.push_back(keys[k].u);
+            all.val.push_back(1);
+            if (keys[k].v != 0) {
+                all.tgt.push_back(static_cast<int64_t>(keys[k].v) - 1);
+                all.val.push_back(tail.cv);
+            }
+            for (const auto& [o, c] : tail.obs) {
+                all.tgt.push_back(nd + o);
+                all.val.push_back(c);
+            }
+            all.ptr.push_back(static_cast<int64_t>(all.tgt.size()));
+            all.prob.push_back(keys[k].p);
+            split.rep.push_back(static_cast<int64_t>(k));
+        }
+        split.merged = all.prob;
+        for (int64_t h = 0; h < wide.count(); ++h) {
+            split.hyper.push_back(all.count());
+            all.append(wide.tgt.data() + wide.ptr[h], wide.val.data() + wide.ptr[h], wide.ptr[h + 1] - wide.ptr[h],
+                       wide.prob[h]);
+        }
+        if (split_hyperedges(all, d, nd, no, hyper_mode, split, out.dropped) != kOk) return kRefuse;
+        for (std::size_t k = 0; k < keys.size(); ++k) keys[k].p = split.merged[k];
+    }
+
+    // `append_pair_edges`: the keys of a detector sorted by their second one, one edge for each.
+    std::vector<uint32_t> order;
+    auto sorted_keys = [&](int64_t u) {
+        order.clear();
+        for (uint32_t k = lists.first[static_cast<std::size_t>(u)]; k != 0; k = keys[k - 1].next) {
+            std::size_t at = order.size();
+            order.push_back(k - 1);
+            for (; at > 0 && keys[order[at - 1]].v > keys[k - 1].v; --at) order[at] = order[at - 1];
+            order[at] = k - 1;
+        }
+    };
+    int64_t m = 0;
+    for (int64_t u = 0; u < nd; ++u) {
+        sorted_keys(u);
+        for (std::size_t i = 0; i < order.size(); ++i) m += i == 0 || keys[order[i]].v != keys[order[i - 1]].v;
+    }
+    if (no != 0 && m > (int64_t{1} << 58) / (no + 4)) return kRefuse;
+    out.m = m;
+    const auto size = static_cast<std::size_t>(m);
+    out.ints.reset(new int64_t[std::max<std::size_t>(size * static_cast<std::size_t>(4 + no), 1)]);
+    out.weight.reset(new double[std::max<std::size_t>(size, 1)]);
+    out.has_edge.assign(static_cast<std::size_t>(nd), 0);
+    int64_t *pu = out.ints.get(), *pcu = pu + m, *pv = pcu + m, *pcv = pv + m, *po = pcv + m;
+    double* pw = out.weight.get();
+    std::fill(po, po + m * no, 0);
+    const double dd = static_cast<double>(d), d1 = static_cast<double>(d - 1);
+    // The weights of the last few distinct chances: the rounds repeat them.
+    struct Seen {
+        double s = -1.0, weight = 0.0;
+    };
+    std::array<Seen, 256> seen;
+    int64_t at = 0;
+    for (int64_t u = 0; u < nd; ++u) {
+        sorted_keys(u);
+        for (std::size_t i = 0; i < order.size();) {
+            const uint32_t v = keys[order[i]].v;
+            uint32_t best = order[i];
+            double keep = 1.0;
+            for (; i < order.size() && keys[order[i]].v == v; ++i) {
+                const double p = keys[order[i]].p;
+                if (p > keys[best].p) best = order[i];
+                keep = keep * (1.0 - p * d1 / dd);
+            }
+            double s = 1.0 - keep;
+            if (min_q > s) s = min_q;
+            if (0.5 < s) s = 0.5;
+            uint64_t bits;
+            std::memcpy(&bits, &s, sizeof bits);
+            Seen& slot = seen[(bits * 0x9E3779B97F4A7C15ULL) >> 56];
+            if (slot.s != s) slot = {s, std::log((1.0 - s) / s)};
+            const Tail& tail = tails[keys[best].tail];
+            pu[at] = u;
+            pcu[at] = 1;
+            pv[at] = static_cast<int64_t>(v) - 1;
+            pcv[at] = tail.cv;
+            for (const auto& [o, c] : tail.obs) po[at * no + o] = c;
+            pw[at] = slot.weight;
+            out.has_edge[static_cast<std::size_t>(u)] = 1;
+            if (v != 0) out.has_edge[v - 1] = 1;
+            ++at;
+        }
+    }
+    out.fits = m > 0;
+    for (int64_t k = 0; k < m; ++k) out.fits = out.fits && std::fabs(pw[k]) <= max_weight;
+    out.nodes = nd;
+    while (out.nodes > 0 && out.has_edge[static_cast<std::size_t>(out.nodes - 1)] == 0) --out.nodes;
+    out.batch = out.fits && d == 2 && no > 0 && batch_edges(pcu, pv, pcv, pw, m);
+    return kOk;
+}
+
+// The edges by way of the arrays of all lines, for small models and those which `flat_edges` leaves.
+Status listed_edges(const Mechanisms& mm, const Field& field, int64_t nd, int64_t no, int hyper_mode, double min_q,
+                    bool generators, Edges& edges) {
+    Lines lines;
+    if (generators) {
+        if (generator_lines(mm, field, nd, nd + no, lines) != kOk) return kRefuse;
+    } else {
+        if (expand_and_merge(mm, field, lines) != kOk) return kRefuse;
+        for (const int64_t t : lines.tgt)
+            if (t < 0 || t >= nd + no) return kRefuse;
+    }
+    return edges_of_lines(lines, field.d, nd, no, hyper_mode, min_q, edges, !generators);
+}
+
+// The same edges as `flat_edges` gives them.
+void flatten(const Edges& edges, int64_t d, int64_t nd, int64_t no, double max_weight, FlatEdges& out) {
+    const std::size_t m = edges.u.size();
+    out.m = static_cast<int64_t>(m);
+    out.dropped = edges.dropped;
+    out.ints.reset(new int64_t[std::max<std::size_t>(4 * m + edges.obs.size(), 1)]);
+    out.weight.reset(new double[std::max<std::size_t>(m, 1)]);
+    int64_t* to = out.ints.get();
+    for (const auto* part : {&edges.u, &edges.cu, &edges.v, &edges.cv, &edges.obs})
+        to = std::copy(part->begin(), part->end(), to);
+    std::copy(edges.weight.begin(), edges.weight.end(), out.weight.get());
+    out.has_edge.assign(static_cast<std::size_t>(nd), 0);
+    out.fits = m > 0;
+    for (std::size_t k = 0; k < m; ++k) {
+        out.fits = out.fits && std::fabs(edges.weight[k]) <= max_weight;
+        out.has_edge[static_cast<std::size_t>(edges.u[k])] = 1;
+        if (edges.v[k] >= 0) out.has_edge[static_cast<std::size_t>(edges.v[k])] = 1;
+    }
+    out.nodes = nd;
+    while (out.nodes > 0 && out.has_edge[static_cast<std::size_t>(out.nodes - 1)] == 0) --out.nodes;
+    out.batch = out.fits && d == 2 && no > 0 &&
+                batch_edges(edges.cu.data(), edges.v.data(), edges.cv.data(), edges.weight.data(), out.m);
+}
+
 // `matching_edges` with a max_weight, its arrays packed into three (every array made for Python
 // costs about as much as the rest of a small model's work): (ints, weight, bytes, dropped, cols)
 // with ints = [u, cu, v, cv, obs (m rows of no), indices, indptr, ids, fptr] (int64), weight (m
 // float64) and bytes = [ones (max(len(indices), len(ids)) bytes of 1), has_edge (nd)] (uint8),
 // and cols = (batch, nodes, rows, len(indices), len(ids)), or None where `graph_columns` refuses
 // the edges (ints and bytes then end after obs and hold no byte). None where `matching_edges` is.
+// With more than `most_columns` edges, ints ends after obs, bytes is has_edge and cols is
+// (batch, nodes): the caller makes the columns with `graph_columns` when it needs PyMatching. With
+// fewer than `fewest` mechanisms, which hardly repeat in a small model, `listed_edges` makes them.
 nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t no, int64_t max_lines,
                           nb::handle line_probability, int hyper_mode, double min_q, double max_weight,
-                          int form) {
+                          int form, int64_t most_columns, int64_t fewest) {
     if (d < 2 || d > 2147483647 || !is_prime(d) || nd < 0 || no < 0 || nd > INT64_MAX - no || max_lines < 1 ||
         max_lines > INT64_MAX / (d + 1) || hyper_mode < 0 || hyper_mode > 2 || !(min_q > 0.0) ||
         !(max_weight >= 0) || form < kLinesForm || form > kGeneratorsForm)
@@ -1052,31 +1930,40 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
     bool generators = false;
     if (!read_mechanisms(mechanisms.ptr(), d, max_lines, line_probability.ptr(), mm, form, &generators))
         return nb::none();
-    Lines lines;
-    Edges edges;
+    FlatEdges flat;
     Columns c;
-    bool ok = false, cols = false;
+    Edges listed;
+    bool ok = false, cols = false, in_lists = false;
     std::vector<int64_t> ints;
     std::vector<uint8_t> bytes;
     {
         nb::gil_scoped_release release;
-        if (generators) {
-            ok = generator_lines(mm, d, nd, nd + no, lines) == kOk;
-        } else {
-            ok = expand_and_merge(mm, d, lines) == kOk;
-            for (std::size_t e = 0; ok && e < lines.tgt.size(); ++e)
-                ok = lines.tgt[e] >= 0 && lines.tgt[e] < nd + no;
+        const Field field(d);
+        const bool many = static_cast<int64_t>(mm.gen_ptr.size()) > fewest;
+        ok = many && flat_edges(mm, field, nd, no, hyper_mode, min_q, max_weight, generators, flat) == kOk;
+        if (!ok) {
+            ok = listed_edges(mm, field, nd, no, hyper_mode, min_q, generators, listed) == kOk;
+            flat.m = static_cast<int64_t>(listed.u.size());
+            flat.dropped = listed.dropped;
+            in_lists = flat.m <= most_columns;
+            if (ok && !in_lists) flatten(listed, d, nd, no, max_weight, flat);
         }
-        ok = ok && edges_of_lines(lines, d, nd, no, hyper_mode, min_q, edges, !generators) == kOk;
-        if (ok) {
-            const auto m = static_cast<int64_t>(edges.u.size());
-            cols = find_columns(edges.u.data(), edges.cu.data(), edges.v.data(), edges.cv.data(), edges.weight.data(),
-                                edges.obs.data(), m, nd, no, d == 2, max_weight, c);
-            std::size_t total = 4 * edges.u.size() + edges.obs.size();
+        if (ok && flat.m <= most_columns) {
+            const int64_t m = flat.m;
+            const int64_t* edges = flat.ints.get();
+            cols = in_lists ? find_columns(listed.u.data(), listed.cu.data(), listed.v.data(), listed.cv.data(),
+                                           listed.weight.data(), listed.obs.data(), m, nd, no, d == 2, max_weight, c)
+                            : find_columns(edges, edges + m, edges + 2 * m, edges + 3 * m, flat.weight.get(),
+                                           edges + 4 * m, m, nd, no, d == 2, max_weight, c);
+            std::size_t total = static_cast<std::size_t>(m * (4 + no));
             if (cols) total += c.indices.size() + c.indptr.size() + c.ids.size() + c.fptr.size();
             ints.reserve(total);
-            for (const auto* part : {&edges.u, &edges.cu, &edges.v, &edges.cv, &edges.obs})
-                ints.insert(ints.end(), part->begin(), part->end());
+            if (in_lists) {
+                for (const auto* part : {&listed.u, &listed.cu, &listed.v, &listed.cv, &listed.obs})
+                    ints.insert(ints.end(), part->begin(), part->end());
+            } else {
+                ints.insert(ints.end(), edges, edges + m * (4 + no));
+            }
             if (cols) {
                 for (const auto* part : {&c.indices, &c.indptr, &c.ids, &c.fptr})
                     ints.insert(ints.end(), part->begin(), part->end());
@@ -1086,10 +1973,27 @@ nb::object matching_graph(nb::handle mechanisms, int64_t d, int64_t nd, int64_t 
         }
     }
     if (!ok) return nb::none();
-    nb::object info = cols ? nb::object(nb::make_tuple(c.batch, c.nodes, c.rows, c.indices.size(), c.ids.size()))
-                           : nb::none();
-    return nb::make_tuple(sdim_native::numpy_array(std::move(ints)), sdim_native::numpy_array(std::move(edges.weight)),
-                          sdim_native::numpy_array(std::move(bytes)), edges.dropped, info, generators);
+    nb::object packed, info = nb::none();
+    if (flat.m <= most_columns) {
+        packed = sdim_native::numpy_array(std::move(ints));
+        if (cols) info = nb::make_tuple(c.batch, c.nodes, c.rows, c.indices.size(), c.ids.size());
+    } else {
+        sdim_native::RawArray<int64_t> held(0);
+        held.data = std::move(flat.ints);
+        packed = sdim_native::numpy_array(std::move(held), static_cast<std::size_t>(flat.m * (4 + no)));
+        bytes = std::move(flat.has_edge);
+        if (flat.fits) info = nb::make_tuple(flat.batch, flat.nodes);
+    }
+    nb::object weights;
+    if (in_lists) {
+        weights = sdim_native::numpy_array(std::move(listed.weight));
+    } else {
+        sdim_native::RawArray<double> weight(0);
+        weight.data = std::move(flat.weight);
+        weights = sdim_native::numpy_array(std::move(weight), static_cast<std::size_t>(flat.m));
+    }
+    return nb::make_tuple(packed, weights,
+                          sdim_native::numpy_array(std::move(bytes)), flat.dropped, info, generators);
 }
 
 nb::object graph_columns(I64 u, I64 cu, I64 v, I64 cv, F64 w, I64 obs, int64_t nd, int64_t no, bool binary,
@@ -1115,8 +2019,13 @@ void bind_dem_edges(nb::module_& m) {
           "with a max_weight >= 0, (the edges, their graph_columns).");
     m.def("matching_graph", &matching_graph, "mechanisms"_a, "d"_a, "nd"_a, "no"_a, "max_lines"_a,
           "line_probability"_a, "hyper_mode"_a, "min_q"_a, "max_weight"_a, "form"_a = 0,
+          "most_columns"_a = INT64_MAX, "fewest"_a = 0,
           "matching_edges with a max_weight, its arrays packed into three (see dem_edges.cpp), and whether "
           "it took the generators (form 0 lines, 1 auto, 2 generators), or None.");
+    m.def("union_find_edges", &union_find_edges, "mechanisms"_a, "d"_a, "nd"_a, "no"_a, "max_lines"_a,
+          "line_probability"_a, "generators"_a, "fewest"_a = 0,
+          "The edges of shepherd's union-find decoder for a model's mechanisms, packed into one array (see "
+          "dem_edges.cpp), or None.");
     m.def("graph_columns", &graph_columns, "u"_a.noconvert(), "cu"_a.noconvert(), "v"_a.noconvert(),
           "cv"_a.noconvert(), "w"_a.noconvert(), "obs"_a.noconvert(), "nd"_a, "no"_a, "binary"_a, "max_weight"_a,
           "The batch flag, check-matrix columns and matchable detectors of shepherd's matching decoder, or None.");

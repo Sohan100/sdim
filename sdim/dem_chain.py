@@ -1,5 +1,5 @@
 """
-The chain walk of the DEM sampler, which the experimental switch SDIM_DEM_CHAIN=1 turns on. The
+The chain walk of the DEM sampler, which `sdim.dem._CHAIN_STREAM` turns on. The
 switch is read when sdim.dem loads and is off by default. A later release may remove it. With it `DetectorErrorModel.sample`, `DetectorErrorModel.compile_sampler`
 (with or without `fast`) and `Program.sample_detectors(method="dem")` all draw their rows here
 instead of from the default walk of `sdim.dem` or the fast walk of `sdim.dem_fast`. The rows have
@@ -433,6 +433,8 @@ def _skip_rest(n, x, lk, inv, limit):
     """The rest of `_next_skip` and `_chain_skip`: sdim._geometric._skip given x = ln(u) * inv."""
     if lk == _NEG_INF:
         return 0.0
+    if inv < -1e300:     # as in sdim._geometric._skip
+        return _skip_exact(n, lk)
     delta = (x - inv) * _MARGIN
     if x - delta >= limit:
         return x
@@ -460,10 +462,11 @@ def _chain_skip(d, ln, lk, inv, total, dmax, limit):
     when no integer is within dmax of x its floor is the skip; otherwise `_skip` decides.
     """
     x = ln * inv
-    f = np.floor(x)
-    lo = x - f
-    if x <= total and min(lo, 1.0 - lo) > dmax:
-        return f
+    if x <= total:     # false where x is infinite
+        f = np.floor(x)
+        lo = x - f
+        if min(lo, 1.0 - lo) > dmax:
+            return f
     return _skip_rest(((d >> _U11) << _U1) | _U1, x, lk, inv, limit)
 
 
@@ -1189,6 +1192,8 @@ class ChainWalk:
         mech (np.ndarray): The mechanism of every block, binned ones then always-on ones (the
             info_mech and always_mech of the fired arrays, put together).
         num_detectors, num_observables (int): Of the model.
+        num_coefficients (int or callable, optional): The number of coefficients of the model,
+            or a function that returns it, for `draw_fired`.
     """
 
     @classmethod
@@ -1199,9 +1204,9 @@ class ChainWalk:
         Raises:
             ValueError: As `DetectorErrorModel.sample`.
         """
-        from .dem import _native_sampler_plan, _python_sampler_arrays, _sampler_dimension
+        from .dem import _held_mechanisms, _native_sampler_plan, _python_sampler_arrays, _sampler_dimension
         nd, no = int(dem.num_detectors), int(dem.num_observables)
-        if not dem.mechanisms:
+        if not _held_mechanisms(dem):
             return EmptyWalk(nd, no)
         # Preserve both getter reads: the walk checked the dimension before the packer read it.
         _sampler_dimension(dem)

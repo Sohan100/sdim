@@ -8,12 +8,12 @@ detectors and observables. sdim takes the decisions as expressions over the reco
 their raw values in Z_q: the values the records combine to, not shifts from a reference shot.
 
 What is accepted. The circuit must be accepted by `sdim.magic` (the T gates commute and every
-detector and observable is deterministic without noise). Each decision must pass condition (D1)
-of section 7 of the note. Its noiseless value is then a uniform coin on a coset over F_q (or a
-constant), and with noise the joint law of the detectors, observables and decisions is uniform on
-a coset for every fault set (Theorem 24.1). A decision that fails (D1) reads a T-rotated axis with
-a law that is not uniform: its Born probabilities are exponential sums of a cubic phase, which
-have no closed form over F_q at q >= 3, and it is refused by name (`BORN_DECISION`).
+detector and observable is deterministic without noise). The joint law of the detectors, observables
+and decisions must be uniform on a coset for every fault set. It is when each decision passes
+condition (D1) of section 7 of the note (Theorem 24.1), and also for some decisions that fail it and
+read a T-rotated axis (Theorem 24.5 at q = 2 and Theorem 24.6 at odd q). Other decisions have Born
+probabilities, at q >= 3 exponential sums of a cubic phase with no closed form over F_q, and are refused
+by name (`BORN_DECISION`, at q = 2 `QUBIT_ROTATED_DECISION`). `sdim.port` draws them with a state vector.
 
 How it works. The decisions are appended to a copy of the circuit as extra observables, and the
 sweep of `sdim.magic` gives their rows img, zeta and c with no determinism test on them. The coin
@@ -34,6 +34,7 @@ no table is indexed by a residue.
 
 from __future__ import annotations
 
+import itertools
 import operator
 import re
 from collections.abc import Sequence
@@ -41,15 +42,20 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import _magic_qubit
+from . import _magic_qubit, _magic_qubit_decisions
 from ._lazy_jit import _kernel
 from .circuit import Circuit
 from .dem import (DetectorErrorModel, ErrorMechanism, _gc_paused, _hypothesis_terms, _sample_dtype)
 from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyze, _build_model, _chain_lists,
-                    _chain_rows, _chains_of, _expand, _law_chain, _determinism, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
+                    _chain_rows, _chains_of, _expand, _law_chain, _determinism, _kept_seed, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
                     _terms, _true_kappa)
+from ._observable_sums import one_added_up
 
 __all__ = ["DecisionModel", "DecisionSampler", "compile_decision_sampler", "decision_model"]
+
+# The Born test at odd q looks at no more than so many combinations of decisions, each up to a factor. A circuit with
+# more is refused without it.
+MAX_SEARCH = 4096
 
 _REC = re.compile(r"\brec\s*\[\s*([+-]?)\s*(\d+)\s*\]")
 _NUM = re.compile(r"^\s*([+-]?\s*\d+)\s*(?:\*\s*)?$")
@@ -223,6 +229,10 @@ def _to_chain_coordinates(rows: list, restarts: list, d: int) -> list:
     return out
 
 
+# A model keeps this many models of single frames that it does not serve itself.
+_FRAME_MODELS = 64
+
+
 class DecisionModel:
     """
     The joint model of the detectors, observables and decisions of a noisy Clifford+T circuit.
@@ -233,7 +243,7 @@ class DecisionModel:
     Decision values are raw: the value of the decision's record expression mod q.
 
     Attributes:
-        dimension (int): The qudit dimension q, an odd prime.
+        dimension (int): The qudit dimension q.
         num_detectors (int), num_observables (int), num_decisions (int): The numbers of targets.
         model (sdim.magic.MagicModel): The model of the circuit with the decisions as extra
             observables. Its `law` ignores the gauge rows of the decisions: use `law` here.
@@ -242,7 +252,9 @@ class DecisionModel:
         reference (np.ndarray): r_k, a point of the noiseless law of the decisions (equal to
             the decision when it is deterministic).
         coin_rows (list[dict]): zeta'_k, the coin row of each decision over the gauge columns
-            of `model.analysis`.
+            of `model.analysis`. At odd q the columns `num_gauge_columns` + k after them are the coins of
+            the decisions that fail (D1) and are coins all the same (Theorem 24.6). At q = 2 it is f_0 of (24.16), or the gauge row zeta_k for a
+            decision that fails (D1) and is a coin all the same.
     """
 
     def __init__(self, model, n_det: int, n_obs: int, n_dec: int, coin_rows: list, chain_rows: list,
@@ -259,6 +271,11 @@ class DecisionModel:
         self.classes = ["coin" if row else "deterministic" for row in coin_rows]
         self.port_rows = []
         self._frame_checks = []
+        # At q = 2, how the random decisions that read a T axis hang together (`QubitTies`), or None.
+        self._ties = None
+        # For a model with ports: how it was built, and the models of single frames that it does not serve.
+        self._source = None
+        self._of_frame = {}
 
     @property
     def num_targets(self) -> int:
@@ -290,35 +307,86 @@ class DecisionModel:
             CosetLaw: Over all targets. Detector and observable entries are shifts, decision
                 entries raw values.
         """
+        faults = list(faults)
         F, chain = self.model._totals_chain(faults)
         if frame is not None:
-            frame = [operator.index(v) for v in frame]
-            if len(frame) != len(self.port_rows):
-                raise ValueError(f"the frame has {len(frame)} entries, but the model has {len(self.port_rows)} port "
-                                 "coordinates")
-            self._check_frame(np.array([[v % self.dimension for v in frame]], dtype=np.int64))
+            frame = self._frame(frame)
+            other = self.for_frame(frame)
+            if other is not self:
+                if len(faults):
+                    self._refuse(frame, other)
+                return other.law(frame=frame)
             for v, (f, ch) in zip(frame, self.port_rows):
                 _add_row(F, f, v, self.dimension)
                 _add_row(chain, ch, v, self.dimension)
         return self._law(F, chain)
 
-    def _check_frame(self, frames: np.ndarray) -> None:
+    def for_frame(self, frame) -> "DecisionModel":
         """
-        Refuses frames, one per row as residues mod q, that do not commute with the axis of two gates
-        that are merged across the port (section 24.8).
+        The model that serves this input frame (section 24.8), which is this one for most frames.
+
+        A model with ports can need two gates on the two sides of a port merged, and it then serves the
+        frames that commute with their axis. Another model of the same circuit, with other merges, can
+        serve a frame that this one does not. `law(frame=...)` and the sampler look it up themselves.
+        The fault tables of two such models can differ, so read the faults of a sample
+        (`return_fired`) with the model it came from.
+
+        Args:
+            frame: The Pauli on the input port, as for `law`.
+
+        Raises:
+            MagicCircuitError: `FAULT_BETWEEN_MERGED_GATES` if no choice of merges serves the frame.
         """
+        frame = self._frame(frame)
+        if self._serves(frame):
+            return self
+        key = tuple(frame)
+        found = self._of_frame.get(key)
+        if found is None:
+            try:
+                with _gc_paused():
+                    found = _decision_model(*self._source, frame=frame)
+            except MagicCircuitError:
+                self._refuse(frame)
+            if not found._serves(frame):
+                self._refuse(frame)
+            if len(self._of_frame) >= _FRAME_MODELS:
+                self._of_frame.pop(next(iter(self._of_frame)))
+            self._of_frame[key] = found
+        return found
+
+    def _frame(self, frame) -> list:
+        """A frame as residues mod q."""
+        frame = [operator.index(v) % self.dimension for v in frame]
+        if len(frame) != len(self.port_rows):
+            raise ValueError(f"the frame has {len(frame)} entries, but the model has {len(self.port_rows)} port "
+                             "coordinates")
+        return frame
+
+    def _failed(self, frames: np.ndarray) -> np.ndarray:
+        """Per row of residues mod q, the first of `_frame_checks` that the frame fails, or -1."""
         d = self.dimension
-        for row, gates, names, port in self._frame_checks:
+        failed = np.full(len(frames), -1, dtype=np.int64)
+        for i, (row, *_) in enumerate(self._frame_checks):
             total = np.zeros(len(frames), dtype=np.int64)
             for c in np.flatnonzero(row).tolist():
                 total = (total + frames[:, c] * row[c]) % d
-            if total.any():
-                raise MagicCircuitError(
-                    "FAULT_BETWEEN_MERGED_GATES",
-                    f"this model needs {names[0]} at instruction {gates[0]} and {names[1]} at instruction {gates[1]}, on "
-                    "the two sides of the input port, merged, and this input frame does not commute with their axis. "
-                    "Frames that commute with it are served.", gates=gates,
-                    noise_gates=(port,))
+            failed[(failed < 0) & (total != 0)] = i
+        return failed
+
+    def _serves(self, frame: list) -> bool:
+        return self._failed(np.array([frame], dtype=np.int64))[0] < 0
+
+    def _refuse(self, frame: list, other=None):
+        """Raises the refusal of a frame that no model serves, or that only the model `other` serves."""
+        _, gates, names, port = self._frame_checks[self._failed(np.array([frame], dtype=np.int64))[0]]
+        raise MagicCircuitError(
+            "FAULT_BETWEEN_MERGED_GATES",
+            f"this model needs {names[0]} at instruction {gates[0]} and {names[1]} at instruction {gates[1]}, on "
+            "the two sides of the input port, merged, and this input frame does not commute with their axis. "
+            + ("Frames that commute with it are served." if other is None else
+               "`for_frame(frame)` is a model that serves this frame. Its faults and coins can have other numbers, so "
+               "use its own `law` and sampler for them."), gates=gates, noise_gates=(port,))
 
     def _law(self, F: dict, chain: dict) -> CosetLaw:
         if self.dimension == 2:
@@ -407,6 +475,8 @@ class DecisionModel:
         an = self.model.analysis
         base = _law_chain(an, F, chain)
         n_real = self.num_detectors + self.num_observables
+        if self._ties is not None:
+            return self._law_tied(F, chain, base)
         offset = dict(base.offset)
         for k, r in enumerate(self.reference.tolist()):
             _add_row(offset, {n_real + k: r}, 1, 2)
@@ -420,6 +490,34 @@ class DecisionModel:
             if pivot in offset:
                 _add_row(offset, row, -offset[pivot], 2)
         return CosetLaw(dict(sorted(offset.items())), [dict(sorted(row.items())) for row in basis])
+
+    def _law_tied(self, F: dict, chain: dict, base: CosetLaw) -> CosetLaw:
+        """
+        At q = 2 with random decisions on T axes: the law `base` of the other targets, and the plan of the shot.
+
+        A random decision is a constant plus free coins plus the shifts of other targets beyond F, so
+        its entry in the offset and in each coin row is that sum of the entries of `base`.
+        """
+        ties = self._ties
+        n_real = self.num_detectors + self.num_observables
+        plan = ties.plan(ties.key(_terms(self.model.analysis, [chain])[0]))
+        random = {n_real + k for k in ties.random}
+        offset = {t for t in base.offset if t not in random}
+        rows = [{t for t in row if t not in random} for row in base.basis]
+        free: dict = {}
+        beyond = offset ^ {t for t, v in F.items() if v % 2 and t not in random}
+        for k in ties.random:
+            t = n_real + k
+            if (F.get(t, 0) + plan.constant[k] + sum(j in beyond for j in plan.shifts[k])) % 2:
+                offset.add(t)
+            for row in rows:
+                if sum(j in row for j in plan.shifts[k]) % 2:
+                    row.add(t)
+            for c in plan.coins[k]:
+                free.setdefault(c, set()).add(t)
+        offset ^= {n_real + k for k, r in enumerate(self.reference.tolist()) if r and n_real + k not in random}
+        point, basis = _magic_qubit._canonical_offset(offset, rows + list(free.values()))
+        return CosetLaw({j: 1 for j in sorted(point)}, [dict(sorted(row.items())) for row in basis])
 
     def _law_formula(self, F: dict, chain: dict) -> CosetLaw:
         an = self.model.analysis
@@ -461,8 +559,9 @@ def _decision_rows(an, n_real: int, n_dec: int) -> tuple:
     gauge rows kappa_g of `sdim.magic._net_run_kappas`, as in the determinism test.
 
     Returns:
-        tuple: (coin_rows, born, reference): zeta'_k as dicts, the decisions that fail (D1), and
-            r_k (q >= 5) or None (q = 3, where `_reference_q3` computes it).
+        tuple: (coin_rows, forms, reference): zeta'_k as dicts, the quadratic form of (24.1) per decision as
+            {(column, column): value}, which is empty for one that passes (D1), and r_k (q >= 5) or None (q = 3,
+            where `_reference_q3` computes it).
     """
     d = int(an.dimension)
     lam = int(an.lam)
@@ -498,8 +597,104 @@ def _decision_rows(an, n_real: int, n_dec: int) -> tuple:
                         quad[k][key] = v
                     else:
                         quad[k].pop(key, None)
-    born = [k for k in range(n_dec) if quad[k]]
-    return coin, born, (np.array(ref, dtype=np.int64) if d > 3 else None)
+    return coin, quad, (np.array(ref, dtype=np.int64) if d > 3 else None)
+
+
+def _is_in_span(row: dict, basis: list, d: int) -> bool:
+    """Whether a row is in the span of the rows of `_row_reduce`."""
+    row = dict(row)
+    for vector in basis:
+        pivot = min(vector)
+        if row.get(pivot):
+            _add_row(row, vector, -row[pivot], d)
+    return not row
+
+
+def _born_decisions(an, n_real: int, coin: list, forms: list, noise: bool) -> list:
+    """
+    The decisions of the combinations c with A_c != 0 whose characteristic function (24.7) can be nonzero (Theorem 24.6).
+
+    With noise this asks for every set of faults, also for those that the noise of the circuit cannot give. Then c is one
+    of them when zeta'_c is in the span of the rows kappa_g of the axes that c or some detector reads. Without
+    noise zeta'_c has to be in the image of A_c.
+    """
+    d, n_dec = int(an.dimension), len(coin)
+    if not any(forms):
+        return []
+    ptr, target, value = an.img_ptr.tolist(), an.img_target.tolist(), an.img_value.tolist()
+    reads: list = [[] for _ in range(n_dec)]
+    checked, kappa = set(), {}
+    for g in range(len(ptr) - 1):
+        for e in range(ptr[g], ptr[g + 1]):
+            if target[e] < n_real:
+                checked.add(g)
+            else:
+                reads[target[e] - n_real].append((g, value[e]))
+            kappa[g] = None
+    for g in kappa:
+        kappa[g] = _true_kappa(an, g)
+    # The combinations with zeta'_c in the span of all rows kappa.
+    width = int(an.num_gauge_columns)
+    rows = _row_reduce(kappa.values(), d)
+    found = _row_reduce([*rows, *({**coin[k], width + k: 1} for k in range(n_dec))], d)
+    kernel = [{t - width: y for t, y in row.items()} for row in found if min(row) >= width]
+
+    def combined(c: dict, parts: list) -> dict:
+        out: dict = {}
+        for k, y in c.items():
+            _add_row(out, parts[k], y, d)
+        return out
+
+    if not any(combined(c, forms) for c in kernel):
+        return []
+    if sum(d ** i for i in range(len(kernel))) > MAX_SEARCH:
+        return sorted({k for c in kernel for k in c if forms[k]})
+    fixed = _row_reduce([kappa[g] for g in checked], d)
+    born: set = set()
+    for n in range(len(kernel)):
+        # One combination of each line, with the coefficient 1 on the first vector that it holds.
+        for rest in itertools.product(range(d), repeat=len(kernel) - n - 1):
+            c = combined(dict(enumerate((1, *rest))), kernel[n:])
+            form = combined(c, forms)
+            if not form:
+                continue
+            if noise:
+                axes = combined(c, [dict(r) for r in reads])
+                span = _row_reduce([*fixed, *(kappa[g] for g in axes)], d)
+            else:
+                image: dict = {}
+                for (a, b), y in form.items():      # the entries of the symmetric matrix A_c with a before b
+                    image.setdefault(a, {})[b] = y
+                    image.setdefault(b, {})[a] = y
+                span = _row_reduce(image.values(), d)
+            if _is_in_span(combined(c, coin), span, d):
+                born.update(k for k in c if forms[k])
+    return sorted(born)
+
+
+def _free_columns(forms: list, first: int, d: int) -> list:
+    """
+    The coins of the decisions that fail (D1), as rows over the columns `first` + k (Theorem 24.6).
+
+    Row k holds the coefficients of A_k in a basis of the forms, so a combination of rows is 0 exactly when the same
+    combination of forms is. Each basis form is named by the first decision that needs it, and row k reads the
+    decisions up to k only.
+    """
+    taken: list = []
+    rows: list = []
+    for k, form in enumerate(forms):
+        rest, row = dict(form), {}
+        for i, pivot, vector in taken:
+            if rest.get(pivot):
+                row[first + i] = rest[pivot]
+                _add_row(rest, vector, -rest[pivot], d)
+        if rest:
+            pivot = min(rest)
+            inverse = pow(rest[pivot], -1, d)
+            row[first + k] = rest[pivot]
+            taken.append((k, pivot, {t: y * inverse % d for t, y in rest.items()}))
+        rows.append(row)
+    return rows
 
 
 def _reference_q3(an, n_real: int, coin: list) -> np.ndarray:
@@ -570,31 +765,51 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True, comp
         DecisionModel: The model.
 
     Raises:
-        MagicCircuitError: The refusals of `sdim.magic.model`, and `BORN_DECISION` for a
-            decision that fails (D1): its noiseless law is not uniform on a coset and has no
-            closed form over F_q (section 24.4 of `MAGIC.md`). The message names the decisions.
+        MagicCircuitError: The refusals of `sdim.magic.model`, and `BORN_DECISION` (at q = 2
+            `QUBIT_ROTATED_DECISION`) for decisions whose law is not uniform on a coset for some set of
+            faults. It has no closed form over F_q (section 24.4 of `MAGIC.md`). The message names the
+            decisions. `sdim.port` and `sdim.attempts` draw them all the same.
         ValueError: If a decision expression refers to a record that does not exist.
     """
+    circuit = one_added_up(circuit)
     with _gc_paused():
         return _decision_model(circuit, decisions, merge, (), compress)
 
 
-def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (), compress: bool = True) -> DecisionModel:
+def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (), compress: bool = True,
+                    frame: list | None = None) -> DecisionModel:
     """
     `decision_model`, with the `N1` gates `ports` as input ports for a frame (section 24.8).
 
     Gates merge across a port only where the axes need it, since each such merge refuses frames.
     Two gates that stay apart keep an axis, and a random decision can then read it where the circuit
     without ports has no axis. So a refused decision is tried again with the gates merged whose axes
-    it reads, and at last with every gate.
+    it reads, and at last with every gate. With a `frame`, gates merge across a port only where this frame
+    commutes with their axis, so the model serves it.
     """
     # Read once: an iterator would be empty at the second try.
     decisions = None if decisions is None else tuple(decisions)
+    if ports and circuit.dimension == 2:
+        # A model whose random decisions read no T axis comes first, as merges across the ports give it.
+        # Only a circuit without one takes the ties of section 24.9.
+        try:
+            return _try_merges(circuit, decisions, merge, ports, compress, frame, False)
+        except MagicCircuitError as error:
+            if error.code != "QUBIT_ROTATED_DECISION":
+                raise
+    return _try_merges(circuit, decisions, merge, ports, compress, frame, True)
+
+
+def _try_merges(circuit, decisions, merge, ports, compress, frame, tied) -> DecisionModel:
+    """The merges of `_decision_model`, tried in turn. With `tied` False every random decision on a T axis is refused."""
     refused, across = None, frozenset()
     everything = frozenset(range(len(circuit.operations))) if ports else across
     for attempt in range(5):
         try:
-            return _build_decision_model(circuit, decisions, merge, ports, compress, across)
+            model = _build_decision_model(circuit, decisions, merge, ports, compress, across, frame, tied)
+            if ports:
+                model._source = circuit, decisions, merge, ports, compress
+            return model
         except MagicCircuitError as error:
             if refused is None:
                 if not ports or error.code not in ("QUBIT_ROTATED_DECISION", "BORN_DECISION"):
@@ -607,7 +822,7 @@ def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (),
     raise refused
 
 
-def _build_decision_model(circuit, decisions, merge, ports, compress, across) -> DecisionModel:
+def _build_decision_model(circuit, decisions, merge, ports, compress, across, frame, tied=True) -> DecisionModel:
     if not isinstance(circuit, Circuit):
         raise TypeError(f"decision_model takes an sdim Circuit, not {type(circuit).__name__}")
     plain, exprs = _decision_expressions(circuit, decisions)
@@ -617,8 +832,10 @@ def _build_decision_model(circuit, decisions, merge, ports, compress, across) ->
     # commute with its axis.
     held = {id(op): i for i, op in enumerate(ports)}
     port_at = {i: held[id(op)] for i, op in enumerate(copy.operations) if id(op) in held} if held else {}
+    at_port = None if frame is None else {(i, kind): frame[kind * len(ports) + p] for i, p in port_at.items()
+                                          for kind in (0, 1) if frame[kind * len(ports) + p]}
     an, faults = _analyze(copy, compress, check=False, noise=True, fires=frozenset(port_at),
-                          across=across)
+                          across=across, frame=at_port)
     frame_checks = _frame_checks(an, port_at)
     port_rows = _port_rows(copy, an, faults, ports)
     n_dec = len(exprs)
@@ -639,20 +856,23 @@ def _build_decision_model(circuit, decisions, merge, ports, compress, across) ->
             f"error model: {', '.join(names[:20])}" + (" ..." if len(names) > 20 else "")
             + ". Declare a random record as a decision instead.", targets=tuple(names))
     if d == 2:
-        dm = _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows)
+        dm = _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows, tied)
         dm._frame_checks = frame_checks
         return dm
-    coin, born, ref = _decision_rows(an, n_real, n_dec)
+    coin, forms, ref = _decision_rows(an, n_real, n_dec)
+    born = _born_decisions(an, n_real, coin, forms, bool(port_rows) or len(faults[1]) > 1)
     if born:
         names = [f"C{k}" for k in born]
         raise MagicCircuitError(
             "BORN_DECISION",
-            f"These decisions read a T-rotated axis with a law that is not uniform on a coset: "
+            "These decisions read a T-rotated axis with a law that is not uniform on a coset: "
             f"{', '.join(names[:20])}" + (" ..." if len(names) > 20 else "")
             + f". At q = {d} their Born probabilities are exponential sums of a cubic phase, which have no closed "
             "form over F_q, so sdim refuses them rather than loop over residues (section 24.4 of MAGIC.md). "
             "Undo the rotation before the measurement, or measure a Pauli that commutes with the T axes.",
             targets=tuple(names))
+    if any(forms):
+        coin = [{**row, **more} for row, more in zip(coin, _free_columns(forms, int(an.num_gauge_columns), d))]
     if ref is None:
         ref = _reference_q3(an, n_real, coin)
     chain_coin = _to_chain_coordinates(coin, _restart_rows(an), d)
@@ -679,7 +899,7 @@ def _random_targets(an) -> np.ndarray:
     return random
 
 
-def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows) -> DecisionModel:
+def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec, port_rows, tied) -> DecisionModel:
     """
     Decisions at q = 2 (section 24.9 of `MAGIC.md`).
 
@@ -690,36 +910,25 @@ def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec,
     are not in the row kappa' of a run that can be a term, its coins are independent of those of
     the terms, and the joint law is the law of section 19.5 with the decisions' coins added. The
     references of the random decisions are solved as at q = 3: section 19.6 gives the value of each
-    combination of them with no coin, read as one more observable of a second sweep. A random
-    decision that sees a T axis, or shares a gauge column with a term, is refused by name.
+    combination of them with no coin, read as one more observable of a second sweep. Random
+    decisions that see a T axis, or share a gauge column with a term, go to `_tied_decision_model`,
+    or are refused with `tied` False.
     """
     d = 2
     random = _random_targets(an)[n_real:n_real + n_dec]
     seen = {int(t) - n_real for t in an.img_target.tolist() if t >= n_real}
     rotated = [k for k in range(n_dec) if random[k] and k in seen]
-    if rotated:
-        names = [f"C{k}" for k in rotated]
-        raise MagicCircuitError(
-            "QUBIT_ROTATED_DECISION",
-            f"These decisions are random without noise and read a T axis at q = 2: {', '.join(names[:20])}. sdim "
-            "does not sample them at q = 2 (section 24.9 of MAGIC.md); deterministic decisions and random decisions "
-            "that commute with every T axis are supported.", targets=tuple(names),
-            gates=_gates_of(an, np.searchsorted(
-                an.img_ptr, np.flatnonzero(np.isin(an.img_target, np.array(rotated) + n_real)), side="right") - 1))
     coin = [{c: 1 for c, v in an.zeta(n_real + k).items() if v % 2} if random[k] else {} for k in range(n_dec)]
     live_cols = set(_chains_of(an).kap_col.tolist())
     shared = [k for k in range(n_dec) if live_cols.intersection(coin[k])]
-    if shared:
-        names = [f"C{k}" for k in shared]
+    if (rotated or shared) and not tied:
         ch = _chains_of(an)
         entries = np.flatnonzero(np.isin(ch.kap_col, sorted({c for k in shared for c in coin[k]})))
         runs = np.unique(np.searchsorted(ch.kap_ptr, entries, side="right") - 1).tolist()
         axes = [g for r in runs for g in ch.order[ch.run_start[r]:ch.run_end[r]].tolist()]
-        raise MagicCircuitError(
-            "QUBIT_ROTATED_DECISION",
-            f"These decisions share a gauge column with a T axis at q = 2: {', '.join(names[:20])}. Their coins "
-            "are tied to the axis values, which section 24.9 of MAGIC.md does not treat at q = 2.",
-            targets=tuple(names), gates=_gates_of(an, axes))
+        raise _rotated(an, rotated or shared, _seen_axes(an, n_real, rotated) if rotated else axes)
+    if rotated or shared:
+        return _tied_decision_model(exprs, an, faults, merge, n_det, n_real, n_dec, port_rows, random)
     ref = np.zeros(n_dec, dtype=np.int64)
     for k in range(n_dec):
         if not random[k]:
@@ -743,6 +952,41 @@ def _qubit_decision_model(plain, exprs, an, faults, merge, n_det, n_real, n_dec,
     dm = DecisionModel(model, n_det, n_real - n_det, n_dec, coin, coin, ref, exprs)
     dm.port_rows = port_rows
     return dm
+
+
+def _tied_decision_model(exprs, an, faults, merge, n_det, n_real, n_dec, port_rows, random) -> DecisionModel:
+    """Random decisions at q = 2 that read a T axis or share a gauge column with one (section 24.9)."""
+    chosen = [k for k in range(n_dec) if random[k]]
+    ties, born = _magic_qubit_decisions.find_ties(an, n_real, chosen, an.reference,
+                                                    bool(port_rows) or len(faults[1]) > 1)
+    if born:
+        raise _rotated(an, born, _seen_axes(an, n_real, born))
+    constant = ties.plan(()).constant
+    ref = np.array([constant[k] if random[k] else int(an.reference[n_real + k]) % 2 for k in range(n_dec)],
+                   dtype=np.int64)
+    rows = [ties.coin_rows[k] if random[k] else {} for k in range(n_dec)]
+    dm = DecisionModel(_build_model(an, faults, merge), n_det, n_real - n_det, n_dec, rows, rows, ref, exprs)
+    dm.classes = ["coin" if random[k] else "deterministic" for k in range(n_dec)]
+    dm.port_rows = port_rows
+    dm._ties = ties
+    return dm
+
+
+def _seen_axes(an, n_real: int, decisions: list) -> list:
+    """The axes that these decisions do not commute with."""
+    entries = np.flatnonzero(np.isin(an.img_target, np.array(decisions) + n_real))
+    return (np.searchsorted(an.img_ptr, entries, side="right") - 1).tolist()
+
+
+def _rotated(an, decisions: list, axes: list) -> MagicCircuitError:
+    """The refusal of random decisions on T axes at q = 2."""
+    names = [f"C{k}" for k in decisions]
+    return MagicCircuitError(
+        "QUBIT_ROTATED_DECISION",
+        f"These random decisions read a T axis at q = 2 and their law is not uniform on a coset: {', '.join(names[:20])}"
+        + (" ..." if len(names) > 20 else "") + ". xtim calls such a decision BORN. sdim samples the random decisions "
+        "that are plain coins under every fault, alone and together with the detectors (section 24.9 of MAGIC.md).",
+        targets=tuple(names), gates=_gates_of(an, axes))
 
 
 def _gates_of(an, axes) -> tuple:
@@ -975,6 +1219,33 @@ def _add_rotations(det, obs, first_shot, key, d, lam, inv2, n_obs, term_ptr, ter
                 obs[s, n_obs + i] = (np.int64(obs[s, n_obs + i]) + reference[i]) % d
 
 
+def _coin_columns(rows: dict, n_dec: int) -> tuple:
+    """The gauge columns of {decision: columns} as CSR rows over all decisions (empty for the others)."""
+    ptr, col = [0], []
+    for k in range(n_dec):
+        col.extend(rows.get(k, ()))
+        ptr.append(len(col))
+    return np.array(ptr, dtype=np.int64), np.array(col, dtype=np.int64)
+
+
+@_kernel(nogil=True)
+def _free_coins(out, first_shot, key, ptr, col, col_key):
+    """
+    One bit per (shot, decision): the sum of the coins of the decision's gauge columns, or, for a
+    decision without columns, a coin of its own under the key 2^63 + k, which names no gauge event.
+    """
+    for s in range(out.shape[0]):
+        shot = first_shot + s
+        for k in range(out.shape[1]):
+            if ptr[k] == ptr[k + 1]:
+                out[s, k] = _coin(key, shot, np.uint64(1 << 63) + np.uint64(k), 2)
+                continue
+            v = 0
+            for e in range(ptr[k], ptr[k + 1]):
+                v ^= _coin(key, shot, col_key[col[e]], 2)
+            out[s, k] = v
+
+
 @_kernel(nogil=True)
 def _shot_coins(first_shot, key, d, term_ptr, term_run, kap_ptr, kap_col, pre_ptr, pre_col, pre_val, dec_cols,
                 col_key, n_cols):
@@ -1077,11 +1348,10 @@ class DecisionSampler:
         self._dimension = model.dimension
         self._dtype = _sample_dtype(dtype, self._dimension)
         # Spawn from a snapshot, including any children already drawn by the caller.
-        if isinstance(seed, np.random.SeedSequence):
-            seq = np.random.SeedSequence(**seed.state)
-        else:
-            seq = np.random.SeedSequence(seed)
+        seq = np.random.SeedSequence(**_kept_seed(seed).state)
         walk_seed, coin_seed = seq.spawn(2)
+        self._seq = seq
+        self._others = []  # the samplers of the frames that the model does not serve
         self._key = np.uint64(int(coin_seed.generate_state(1, dtype=np.uint64)[0]))
         mm = model.model
         an = mm.analysis
@@ -1140,6 +1410,12 @@ class DecisionSampler:
         kinds = np.asarray(an.gauge_kind, dtype=np.int64)
         self._col_key = ((np.asarray(an.gauge_instruction, dtype=np.int64) + 1) * (1 << 34)
                          + np.asarray(an.gauge_qudit, dtype=np.int64) * 4 + kinds).astype(np.uint64)
+        extra = [k for k in cols if k >= self._n_cols]
+        if extra:
+            # A column of `_free_columns` is named by its decision, and no gauge event has such a key.
+            more = extra[-1] + 1 - self._n_cols
+            self._col_key = np.concatenate((self._col_key, np.arange(more, dtype=np.uint64) + np.uint64(1 << 63)))
+            self._n_cols += more
         if not len(self._col_key):
             self._col_key = np.zeros(1, dtype=np.uint64)
         self._lam = int(an.lam)
@@ -1154,6 +1430,10 @@ class DecisionSampler:
         # the shot's chain totals, so the decisions there always take the general path.
         self._q3_fix = self._dimension == 3 and model.num_decisions > 0
         self._split = not self._n_ports and not live_cols.intersection(cols) and not self._q3_fix
+        self._ties = model._ties
+        if self._ties is not None:
+            self._split = False
+            self._start_ties(noiseless)
         self._q3_cache: dict = {}
         if self._split:
             self._magic = MagicSampler(mm, seed=walk_seed, dtype=self._dtype)
@@ -1196,7 +1476,11 @@ class DecisionSampler:
                 (shots, 2 * ports): the X powers of the port qudits, then their Z powers, as
                 xtim's `input_pauli`. A zero row is the shot without a
                 frame. It acts as a fault at the port, so the law of each shot is (24.4) with its
-                rows added.
+                rows added. A shot whose frame only another model of the circuit serves
+                (`DecisionModel.for_frame`) is drawn from that model, on a stream of its own.
+                `return_fired` and `return_coins` refuse such a frame.
+            return_fired (bool, optional): Also return the fired faults. Defaults to False.
+            return_coins (bool, optional): Also return the gauge values read. Defaults to False.
 
         Returns:
             tuple: detectors (shots, num_detectors), observables (shots, num_observables) and
@@ -1222,12 +1506,15 @@ class DecisionSampler:
             if not frame.any():
                 frame = None
             else:
-                self._model._check_frame(frame)
+                served = self._route(frame, return_fired or return_coins)
+                if served is not None:
+                    return self._sample_routed(shots, frame, served)
         empty = np.zeros(0, dtype=np.int64)
         term_ptr = np.zeros(shots + 1, dtype=np.int64)
         term_run = term_w = term_a = empty
         hyp_ptr = np.zeros(shots + 1, dtype=np.int64)
         hyp_row = hyp_coef = empty
+        turned = (term_ptr, term_run, term_w)
         pre = (empty, empty, empty)
         if self._split:
             if return_fired or return_coins:
@@ -1265,6 +1552,7 @@ class DecisionSampler:
             term_ptr, term_run, term_w, term_a = _hypothesis_terms(
                 hyp_ptr, hyp_row, hyp_coef, row_ptr, row_tgt, row_val, n_all, d, ch.ch_end, ch.run_of, ch.run_start,
                 ch.run_end, ch.sign_prefix, ch.net_runs, ch.run_live)
+            turned = (term_ptr, term_run, term_w)
             if d == 2:
                 # The solve of Theorem 19.1, as extra terms that flip img.
                 term_ptr, term_run, term_w, term_a = _magic_qubit.flip_terms(term_ptr, term_run, term_w, term_a,
@@ -1274,9 +1562,12 @@ class DecisionSampler:
             obs = np.zeros((shots, n_all - n_det), dtype=self._dtype)
         ch = self._chain
         cols, ptr, tgt, val = self._dec
-        _add_rotations(det, obs, self._shot, self._key, d, self._lam, (d + 1) // 2, n_obs, term_ptr, term_run, term_w,
-                       term_a, ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val,
-                       cols, ptr, tgt, val, self._n_cols, self._col_key, self._reference)
+        if self._ties is not None:
+            free = self._draw_tied(det, obs, term_ptr, term_run, term_w, term_a, turned)
+        else:
+            _add_rotations(det, obs, self._shot, self._key, d, self._lam, (d + 1) // 2, n_obs, term_ptr, term_run,
+                           term_w, term_a, ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col,
+                           ch.kap_val, cols, ptr, tgt, val, self._n_cols, self._col_key, self._reference)
         if self._q3_fix and len(term_run):
             self._correct_q3(obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef, term_run, term_w, term_a)
         result = [det, obs[:, :n_obs], obs[:, n_obs:n_obs + n_dec]]
@@ -1298,9 +1589,128 @@ class DecisionSampler:
                 term_run = term_run[odd]
             offsets, column, value = _shot_coins(self._shot, self._key, d, term_ptr, term_run, ch.kap_ptr, ch.kap_col,
                                                  pre[0], pre[1], pre[2], cols, self._col_key, self._n_cols)
+            if self._ties is not None:
+                offsets, column, value = self._tied_coins(offsets, column, value, free)
             result.append(MagicCoins(offsets, column, value))
         self._shot += shots
         return tuple(result)
+
+    def _start_ties(self, noiseless: bool) -> None:
+        """What `_draw_tied` reads: no coin rows, and the source of the coin of each random decision."""
+        ties = self._ties
+        empty = np.zeros(0, dtype=np.int64)
+        self._dec = (empty, np.zeros(1, dtype=np.int64), empty, empty)
+        # Without faults a decision reads the coins of its gauge events (section 24.5). With faults the
+        # detectors read those too, so each free decision has a coin of its own, named by its index.
+        rows = ties.noiseless_rows if noiseless else {}
+        self._tie_random = np.array(ties.random, dtype=np.int64)
+        self._tie_rows = _coin_columns(rows, self._model.num_decisions)
+        self._tie_index: dict = {}
+        self._tie_plans: list = []
+        self._tie_packed = None
+
+    def _draw_tied(self, det, obs, term_ptr, term_run, term_w, term_a, turned) -> np.ndarray:
+        """
+        The rotations and the decisions of every shot at q = 2 with random decisions on T axes.
+
+        det and obs hold the shifts F. The detectors, observables and deterministic decisions get the
+        terms as in every shot of section 19.5. The random decisions follow the plan of the shot's terms.
+        Returns the coins of the free decisions, one per (shot, decision).
+        """
+        ch, ties = self._chain, self._ties
+        n_obs = self._model.num_observables
+        det0, obs0 = det.copy(), obs.copy()
+        cols, ptr, tgt, val = self._dec
+        _add_rotations(det, obs, self._shot, self._key, 2, self._lam, 1, n_obs, term_ptr, term_run, term_w, term_a,
+                       ch.run_phase, ch.img_ptr, ch.img_tgt, ch.img_val, ch.kap_ptr, ch.kap_col, ch.kap_val, cols, ptr,
+                       tgt, val, self._n_cols, self._col_key, np.zeros_like(self._reference))
+        shots = len(det)
+        plan_of = np.zeros(shots, dtype=np.int64)
+        index, plans = self._tie_index, self._tie_plans
+        if not plans:
+            index[b""] = 0
+            plans.append(ties.solve(()))
+        old = len(plans)
+        ptr, run, weight = turned
+        pairs = np.stack((run, weight), axis=1)
+        for s in np.flatnonzero(np.diff(ptr) > 0).tolist():
+            a, b = int(ptr[s]), int(ptr[s + 1])
+            name = pairs[a:b].tobytes()
+            found = index.get(name)
+            if found is None:
+                found = index[name] = len(plans)
+                plans.append(ties.solve(ties.key([(r, w, 1) for r, w in pairs[a:b].tolist()])))
+            plan_of[s] = found
+        if self._tie_packed is None or len(plans) != old:
+            self._tie_packed = _magic_qubit_decisions.pack_plans(plans, ties.random)
+        free = np.zeros((shots, self._model.num_decisions), dtype=np.int64)
+        _free_coins(free, self._shot, self._key, *self._tie_rows, self._col_key)
+        _magic_qubit_decisions.apply_plans(det, obs, det0, obs0, n_obs, plan_of, self._tie_random, *self._tie_packed,
+                                           free)
+        for k in np.flatnonzero(self._reference).tolist():
+            if k not in ties.coin_rows:
+                obs[:, n_obs + k] ^= 1
+        # The plans of a circuit with many faults are many: start again rather than grow without a bound.
+        if len(plans) > 1 << 16:
+            index.clear()
+            plans.clear()
+            self._tie_packed = None
+        return free
+
+    def _tied_coins(self, offsets, column, value, free) -> tuple:
+        """The coins of `return_coins` with the coin of random decision k added as column num_gauge_columns + k."""
+        shots, m = len(offsets) - 1, len(self._tie_random)
+        counts = np.diff(offsets)
+        out = np.zeros(shots + 1, dtype=np.int64)
+        np.cumsum(counts + m, out=out[1:])
+        owner = np.repeat(np.arange(shots, dtype=np.int64), counts)
+        at = np.arange(len(column), dtype=np.int64) + owner * m
+        col, val = np.empty(out[-1], dtype=np.int64), np.empty(out[-1], dtype=np.int64)
+        col[at], val[at] = column, value
+        last = (out[1:, None] - m) + np.arange(m, dtype=np.int64)
+        col[last] = self._n_cols + self._tie_random
+        val[last] = free[:, self._tie_random]
+        return out, col, val
+
+    def _route(self, frame: np.ndarray, alone: bool):
+        """
+        Per shot, 0 for this sampler and i + 1 for `_others[i]`, or None when this one serves every frame.
+
+        Every sampler that a new frame needs is made here. A refused call makes none, so it does not
+        change the rows of the next one.
+        """
+        left = np.flatnonzero(self._model._failed(frame) >= 0)
+        if not len(left):
+            return None
+        served = np.zeros(len(frame), dtype=np.int64)
+        models = [other._model for other in self._others]
+        at = 0
+        while len(left):
+            first = frame[left[0]].tolist()
+            if at == len(models):
+                models.append(self._model.for_frame(first))
+            if alone:
+                self._model._refuse(first, models[at])
+            mine = models[at]._failed(frame[left]) < 0
+            at += 1
+            served[left[mine]] = at
+            left = left[~mine]
+        for model in models[len(self._others):]:
+            self._others.append(DecisionSampler(model, seed=self._seq.spawn(1)[0], dtype=self._dtype))
+        return served
+
+    def _sample_routed(self, shots: int, frame: np.ndarray, served: np.ndarray) -> tuple:
+        """
+        `sample` when some shots come from `_others`. This sampler draws every shot, with no frame in
+        those, so that its other shots are the ones it draws without them.
+        """
+        out = self.sample(shots, np.where((served == 0)[:, None], frame, 0))
+        for i, other in enumerate(self._others):
+            rows = np.flatnonzero(served == i + 1)
+            if len(rows):
+                for to, part in zip(out, other.sample(len(rows), frame[rows])):
+                    to[rows] = part
+        return out
 
     def _correct_q3(self, obs, n_obs, term_ptr, hyp_ptr, hyp_row, hyp_coef, term_run, term_w, term_a) -> None:
         """
@@ -1342,7 +1752,7 @@ class DecisionSampler:
 
 def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Sequence[int] | np.random.SeedSequence
                              | None = None, dtype=np.int64, *, merge: bool = True,
-                             compress: bool = True) -> DecisionSampler:
+                             compress: bool = True, _state: bool = False) -> DecisionSampler:
     """
     Compiles an exact sampler of the detectors, observables and decisions of a noisy Clifford+T circuit.
 
@@ -1365,4 +1775,14 @@ def compile_decision_sampler(circuit: Circuit, decisions=None, seed: int | Seque
     Raises:
         MagicCircuitError: As `decision_model`.
     """
-    return decision_model(circuit, decisions, merge=merge, compress=compress).compile_sampler(seed=seed, dtype=dtype)
+    circuit = one_added_up(circuit)
+    decisions = None if decisions is None else tuple(decisions)
+    try:
+        return decision_model(circuit, decisions, merge=merge, compress=compress).compile_sampler(seed=seed, dtype=dtype)
+    except MagicCircuitError as error:
+        # `_state` is private: a refused circuit then goes to the state engine.
+        from . import _magic_engine
+        if not _state or error.code not in _magic_engine.CODES:
+            raise
+    plain, exprs = _decision_expressions(circuit, decisions)
+    return _magic_engine.StateSampler(plain, seed, dtype, decisions=exprs, strict=True)

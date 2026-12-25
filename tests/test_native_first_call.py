@@ -19,6 +19,7 @@ from sdim import Circuit, Program
 from sdim import _backend
 from sdim.program import _open_store
 from sdim.tableau.tableau_prime import ExtendedTableau
+from tests._jit_mode import JIT
 
 DIMENSIONS = [2, 3, 5, 7, 65537, 2147483629]
 ONE = ["I", "X", "X_INV", "Z", "Z_INV", "H", "H_INV", "P", "P_INV", "M", "M_X", "RESET"]
@@ -328,6 +329,9 @@ def test_fused_table_rows_and_chain_probabilities_match_listed_gates(q, mixed):
         return c
 
     fused = Program(circuit())._fused_reference(1)
+    if not JIT:
+        assert fused is None        # the Python build of the frame sampler serves
+        return
     assert fused is not None
     listed = circuit()
     listed.operations  # Materialize instructions for the independent Python build.
@@ -435,7 +439,7 @@ def test_fused_reference_matches_the_generic_frame_path(q, monkeypatch):
             generic = _frame_run(circuit, seed, shots)
         assert native == generic
         assert stepwise == generic
-    assert any(hits)
+    assert any(hits) == JIT
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
@@ -491,7 +495,7 @@ def test_fused_prep_plan_matches_prepare_frame_on_ir_columns(q, monkeypatch):
         assert fast[0] is None and len(fast) == len(ir)
         assert arrays(fast[1:]) == arrays(ir[1:])
         checked += 1
-    assert checked
+    assert bool(checked) == JIT
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
@@ -513,6 +517,9 @@ def test_fused_frame_reads_mul_after_probability_callback(monkeypatch):
         return mode(p)
 
     monkeypatch.setattr(program, "_event_probability_mode", change_gate)
+    if not JIT:
+        assert Program(c)._fused_reference(1) is None
+        return
     plan = Program(c)._fused_reference(1)[4]
     ids[3] = 5
     assert plan.gate_ids[-5:].tolist() == [5, 17, 22, 14, 14]
@@ -579,7 +586,8 @@ def test_lazy_reference_matches_the_dense_reference(monkeypatch):
                 if wrapped:
                     wrapped_seen.extend(lazy_seen[taken:])
             assert runs[0] == runs[1]
-    assert sum(lazy_seen) > 5 and lazy_seen.count(False) >= sum(lazy_seen)
+    assert lazy_seen.count(False) >= sum(lazy_seen)
+    assert sum(lazy_seen) > 5 if JIT else not any(lazy_seen)
     assert wrapped_seen     # the wrapped draws reached _fused_reference, which took neither shot
 
 
@@ -636,6 +644,9 @@ def test_frame_sum_batch_preserves_entries_and_mutable_expressions(monkeypatch):
     def build(c):
         return Program(c)._fused_reference(1)[2]
 
+    if not JIT:
+        assert Program(circuit())._fused_reference(1) is None
+        return
     _frame_run(circuit(), 41, 1)
     c = circuit()
     fast = build(c)
@@ -725,7 +736,7 @@ def test_native_frame_detectors_match_the_python_build(q, monkeypatch):
             hits += 1
             assert not (made[1][-1][False] or made[1][-1][True])
         made.clear()
-    assert hits
+    assert bool(hits) == JIT
 
 
 @pytest.mark.parametrize("q", [2, 3, 65537, 2147483629])
@@ -1096,7 +1107,8 @@ def test_fused_reference_draws_with_getrandbits_as_with_draw(q, lazy, monkeypatc
             slow = _frame_run(circuit, seed, shots)
         assert fast == slow
         drew += fast[1] != start
-    assert drew > 10 and sum(seen) > 4 and all(seen)
+    assert drew > 10 and all(seen)
+    assert sum(seen) > 4 if JIT else not seen
 
 
 def test_stock_getrandbits_reads_this_threads_generator():
@@ -1158,7 +1170,7 @@ def test_fused_detector_entries_are_made_when_read(q, monkeypatch):
             assert info.detector_data == eager.detector_data
             assert ([type(x) for e in info.detector_data for x in e]
                     == [type(x) for e in eager.detector_data for x in e])
-    assert pending >= 10
+    assert pending >= 10 if JIT else pending == 0
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
@@ -1167,6 +1179,9 @@ def test_fresh_default_tableau_is_the_copy_of_the_default(q):
     import sdim.program as program_module
     for n in (1, 2, 5, 17):
         made = program_module._fresh_default_tableau(n, q)
+        if not JIT:     # both leave the copy to copy.deepcopy
+            assert made is None and program_module._fresh_tableau(program_module._default_tableau(n, q)) is None
+            continue
         copied = program_module._fresh_tableau(program_module._default_tableau(n, q))
         assert list(vars(made)) == list(vars(copied))
         for key, value in vars(copied).items():
@@ -1912,7 +1927,7 @@ def test_native_fresh_tableau_matches_the_python_body(monkeypatch):
                 expected = (type(error), str(error))
         assert got == expected, trial
         made += got is not None and type(got) is tuple and got[0] is ExtendedTableau
-    assert made > 100
+    assert made > 100 if JIT else made == 0
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
@@ -2041,7 +2056,7 @@ def test_native_modulo_decides_as_the_kernel_after_an_array_changes(monkeypatch)
         tableau = ExtendedTableau(n, d)
         for key in names:
             getattr(tableau, key)[...] = rng.integers(-3 * d, 3 * d, getattr(tableau, key).shape)
-        assert tableau._fast_params() is not None
+        assert (tableau._fast_params() is not None) == JIT
         try:
             change(getattr(tableau, name), what)
         except AttributeError:
@@ -2245,7 +2260,7 @@ def test_kept_scratch_does_not_change_results():
 
 @pytest.fixture
 def previous_stream(monkeypatch):
-    """The stream before sdim.frame_chain's (SDIM_FRAME_CHAIN=0), which PackedDraw2's own draw pass
+    """The stream before sdim.frame_chain's (ENABLED = False), which PackedDraw2's own draw pass
     and the Python loop of _run_native draw: the tests of that loop run on it."""
     from sdim import frame_chain
     monkeypatch.setattr(frame_chain, "ENABLED", False)

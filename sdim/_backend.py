@@ -6,7 +6,8 @@ instruction set the CPU supports when they run (AVX-512, AVX2 or SSE2 on x86-64,
 AArch64, portable C++ elsewhere). The fallbacks give the same bytes: numba for modular
 arithmetic, NumPy for sparse detector row conversion. They run when the extension was not built (an install without a C++20
 compiler, or with SDIM_NO_NATIVE set at build time) or when the environment variable
-SDIM_NO_NATIVE is 1, true, yes or on when the extension is first asked for. SDIM_NATIVE_ISA names
+SDIM_NO_NATIVE is 1, true, yes or on when the extension is first asked for. An extension that is there and
+cannot be loaded is asked for again later (see sdim._extension). SDIM_NATIVE_ISA names
 the instruction set the native kernels use instead of the widest one, from
 `native_supported_isas()`.
 
@@ -23,18 +24,19 @@ import threading
 import numpy as np
 
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
+from . import _extension
 from ._lazy_jit import _kernel
-from .circuit import _OperationStore
+from .circuit import _OperationStore, _load_store
 
 # The values of `backend` in the kernels.
 BACKENDS = ("auto", "native", "numba")
 
-_TRUE = {"1", "true", "yes", "on"}
-
-# The loaded extension, False when it is missing or switched off, None before the first lookup.
+# The loaded extension, False when it is missing or switched off, None before a lookup has settled it.
 _native_module = None
 # The extension whose chain walk has received the geometric tables.
 _chain_module = None
+# The extension whose fault-count kernels have received them.
+_fault_count_module = None
 # Why the extension is not used, once it has been looked up and is not.
 _native_error = None
 # The instruction set of `native_isa()`, read once from SDIM_NATIVE_ISA or the CPU.
@@ -62,6 +64,23 @@ def _native_chain():
     return native
 
 
+def _fault_count_native():
+    """`_native()` with the logarithm tables of its fault-count kernels set, or None."""
+    global _fault_count_module
+    native = _native()
+    if native is None or native is _fault_count_module:
+        return native
+    if not hasattr(native, "group_pmfs"):
+        return None
+    from . import _geometric
+    from .dem_fast import _INV_C, _LN2, _LN_C
+
+    native.fault_count_tables(_LN_C, _geometric._LN_C_LO, _INV_C, _geometric._INV_K_HI, _geometric._INV_K_LO,
+                              float(_LN2), float(_geometric._LN2_LO))
+    _fault_count_module = native
+    return native
+
+
 def _native():
     """
     The module `sdim._native`, or None when it is not built, SDIM_NO_NATIVE is set or the
@@ -71,15 +90,10 @@ def _native():
     if _fallback_threads and threading.get_ident() in _fallback_threads:
         return None
     if _native_module is None:
-        module = False
-        if os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE:
-            _native_error = "SDIM_NO_NATIVE is set"
-        else:
-            try:
-                from . import _native as module
-            except ImportError as error:
-                _native_error = f"{type(error).__name__}: {error}"
-                module = False
+        module, _native_error = _extension.load(), _extension.error
+        if module:
+            _load_store()           # so that the C++ readers of a store know its class
+        # Stays None after an error that can pass, and a later call asks again.
         _native_module = module
     return _native_module or None
 
@@ -107,9 +121,9 @@ def backend() -> str:
     Which implementation sdim's dispatched kernels run.
 
     Returns:
-        str: "native" when the C++ extension is loaded, "numba" otherwise.
+        str: "native" when the C++ extension is loaded and circuits are stored with it too, "numba" otherwise.
     """
-    return "native" if _native() is not None else "numba"
+    return "native" if _native() is not None and _load_store() else "numba"
 
 
 def native_available() -> bool:
@@ -294,6 +308,25 @@ def _pool_module():
     return _native()
 
 
+# The size of the detectors from which the rows of a sample go around the caches. Measured on one machine only, a
+# Xeon with 2 MB of L2 for each core and 260 MB of L3, with uint8 and int64 on 1 and 4 threads:
+# - Going around the caches starts to pay between 8 and 24 MiB, depending on the model. At 1 MiB it took 1 to 5 times as
+#   long as a plain write.
+# - 8 and 24 MiB, the best limits of two rounds, made single cells 15 and 68 percent slower than a limit of 1 MiB.
+# - 4 MiB took 47 percent less time than 1 MiB on six models that neither round had used, and at most 6 percent more.
+# - With ten observables for each detector it took 19 percent less. Counting the observables too took 29 percent more
+#   there, because such samples then went around the caches from a smaller size than before.
+_STREAM_BYTES = 4 << 20
+# The same for rows of up to _SHARED_ROW bytes (kSharedRow in native/src/poisson_rows.hpp), which take a copy more. On a
+# Xeon with 2 MB of L2 for each core it paid between 32 and 96 MiB, and below that it took up to 1.6 times as long.
+_SHARED_ROW, _SHARED_STREAM_BYTES = 4096, 48 << 20
+
+
+def streams(row_bytes: int, size: int) -> bool:
+    """Whether a sample of `size` bytes in rows of `row_bytes`, on pages touched before, goes around the caches."""
+    return size >= (_SHARED_STREAM_BYTES if row_bytes <= _SHARED_ROW else _STREAM_BYTES)
+
+
 def output_empty(shape, dtype) -> np.ndarray:
     """
     np.empty(shape, dtype) for an array a sampler returns: its values are unspecified, so the
@@ -338,6 +371,17 @@ def output_empty_warm(shape, dtype) -> tuple[np.ndarray, bool]:
     if module is None:
         return np.empty(shape, dtype), False
     return module.output_array_warm(shape, dtype, False)
+
+
+def output_empty_pages(shape, dtype) -> tuple[np.ndarray, bool, bool]:
+    """
+    `output_empty_warm(shape, dtype)` and whether every value is known to be zero, as in pages that the system has
+    just given. A kernel can then write the other values only.
+    """
+    module = _pool_module()
+    if module is None:
+        return np.empty(shape, dtype), False, False
+    return module.output_array_pages(shape, dtype)
 
 
 def make_instructions(cls, gate_data, gate_name, controls, targets, gate_id, name, params):
@@ -390,7 +434,8 @@ def compile_operations(circuit):
     """
     operations = getattr(circuit, "__dict__", {}).get("operations")
     if (type(operations) is _OperationStore and _native() is not None
-            and operations.block_arrays() is not None):
+            and not (operations.nodes and operations.exposed())
+            and operations.block_arrays(False) is not None):
         return operations
     return circuit.operations
 

@@ -24,6 +24,7 @@ import sdim.fault_count as fc
 from . import _law as law
 from .test_dem_generator_lines import _surface_code_circuit
 from tests._streams import DEM_CHAIN, dem_chain_only, dem_default_only
+from tests._jit_mode import JIT, sized
 
 SMALL_PRIMES = [2, 3, 5]
 LARGE_PRIMES = [65537, 1000003, 2147483629]
@@ -429,7 +430,8 @@ def test_sampler_replay_of_one_shot_is_fast_after_the_first_call():
         again_det, again_obs = sampler.apply_fired(fired)
         best = min(best, time.perf_counter() - start)
     assert np.array_equal(det, again_det) and np.array_equal(obs, again_obs)
-    assert best < 1e-3, f"a one-shot replay took {best * 1e3:.2f} ms"
+    if JIT:     # the time of compiled kernels
+        assert best < 1e-3, f"a one-shot replay took {best * 1e3:.2f} ms"
 
 
 # --------------------------------------------------------------------------
@@ -696,7 +698,7 @@ def law_model(d):
 @pytest.mark.parametrize("d", SMALL_PRIMES + LARGE_PRIMES)
 def test_each_mechanism_fires_and_draws_with_its_exact_law(d):
     dem = law_model(d)
-    shots = 400_000
+    shots = sized(400_000, 100_000)
     det, obs, fired = dem.compile_sampler(seed=20 + d % 7).sample(shots, return_fired=True)
     again_det, again_obs = dem.apply_fired(fired)
     assert np.array_equal(det, again_det) and np.array_equal(obs, again_obs)
@@ -786,7 +788,7 @@ def test_fault_count_sets_with_tables_follow_the_conditional_law(monkeypatch, br
     sampler = dem.compile_sampler(seed=8)
     counted = [m for m, mech in enumerate(dem.mechanisms) if 0 < mech.probability < 1]
     odds = {m: dem.mechanisms[m].probability / (1 - dem.mechanisms[m].probability) for m in counted}
-    shots = 200_000
+    shots = sized(200_000, 30_000)
     for k in (1, 2, 4):
         det, obs, fired = sampler.sample_with_fault_count(k, shots, return_fired=True)
         assert np.array_equal(det, dem.apply_fired(fired)[0])
@@ -818,7 +820,7 @@ def test_fault_count_sets_with_tables_follow_the_conditional_law(monkeypatch, br
                           len(rows) * table.probabilities / table.probability) > 1e-6
         a = fired.coefficients[fired.coefficient_offsets[:-1][fired.mechanism_index == 6]]
         cut = np.bincount(a * 3 // d, minlength=3)
-        sizes = np.diff(-(-np.arange(4) * d // 3))
+        sizes = np.diff(-(-np.arange(4, dtype=np.int64) * d // 3))
         assert chi2_p(cut, len(a) * sizes / d) > 1e-6
 
 

@@ -61,7 +61,7 @@ def rows_dem(model) -> DetectorErrorModel:
 def compiled_rows(dem, seed, shots, dtype=np.int64) -> tuple:
     """
     The rows that a MagicSampler gives when no fault rotates an axis: those of `compile_sampler` of
-    the model on the default stream. With SDIM_DEM_CHAIN=1 that sampler has another stream and
+    the model on the default stream. On the chain stream that sampler has another stream and
     MagicSampler keeps the default one, so they are the rows of the default walk itself.
     """
     if not DEM_CHAIN:
@@ -629,3 +629,20 @@ def test_api():
     bad.add_gate("DETECTOR", expr="rec[-1]")
     with pytest.raises(magic.MagicCircuitError, match="NONCOMMUTING_T_GATES"):
         magic.compile_sampler(bad)
+
+
+def test_a_table_index_that_is_too_short_raises_and_reads_nothing():
+    circuit = sdim.Circuit(3, 2)
+    for i in range(3):
+        circuit.add_gate("H", i)
+    circuit.add_gate("T", 0)
+    circuit.add_gate("N1", [0, 1, 2], prob=0.1)
+    circuit.add_gate("CNOT", 0, 2)
+    circuit.add_gate("T_INV", 0)
+    for i in range(3):
+        circuit.add_gate("M", i)
+        circuit.add_gate("DETECTOR", records=[-1])
+    model = copy.copy(magic.model(circuit))
+    model.table_index = model.table_index[:0]
+    with pytest.raises(IndexError):
+        magic.compile_sampler(model, seed=1)

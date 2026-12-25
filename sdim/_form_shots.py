@@ -1,67 +1,161 @@
 """
-Shots of all records of a noiseless circuit of prime dimension q from one run with symbols, in the form that
-Program.sample_measurements returns them.  sample_measurements(program, ...) keeps the run with the
-program.  Nothing in sdim calls it yet, since the values under a seed differ from those of the frame sampler.
-At odd q method="phase_space" is faster for many shots of a prepared circuit.
+The records of a noiseless circuit from one run with symbols (sdim._symbol_run), for sdim._measurement_records.
+
+A form writes a record with random records only, so it is a relation as well, and `form_plan` makes a RecordPlan of
+the forms.  The random records are the same in both, and so are their fills.  The rows are therefore the same bytes, and
+we choose between forms and relations by what they cost:
+
+1. On all but small circuits the run is faster than the search for relations, so a circuit without noise starts with
+   its forms.
+2. In a running parity a relation is short where a form has all earlier outcomes.  The run stops once the forms have
+   more than about LONG terms for each record, and the circuit takes relations.
+3. If the relations have too many terms as well, we take the long forms, up to the same number of terms.
+
+4. A circuit with noise takes relations.  At q > 2 and from DENSE_QUDITS qudits on, the search is slower than several
+   shots of the default sampler if the sums of records reach many qudits.  `is_dense` finds this from a
+   few strings, and the default sampler has the circuit.
+
+These rules look at the circuit only.  So a seed gives the same rows for any number of shots.
+
+The first call can be for one shot at q > 2.  `first_row` then runs one shot of the tableau, with random outcome f from
+fill f.  A row depends on the fills only, so this is the row that the plan gives, and the plan waits for the next call.
 """
 
 from __future__ import annotations
 
-import operator
-import random
+from itertools import groupby
 
 import numpy as np
 
+from . import _backend
+from . import _frame_forward as frame
+from . import _measurement_records as records
+from ._measurement_records_kernel import _transposed_gates
+from ._pauli_run import _operations
 from ._primes import isprime
-from ._sampling import _check_bit_packed, _sample_dtype
-from ._symbol_run import SymbolRun, TooManyTerms, circuit_arrays
-from .program import _check_simulation, _circuit_locks, _open_store
-from .tableau.tableau_prime import ExtendedTableau, PendingIdentity
+from ._symbol_run import _N1, _N2, SymbolRun, _digit_words, circuit_arrays
+from .circuit import operations_of
 
-# Where another sampler takes over.  A term takes 12 bytes, so the forms take 192 MiB at most.  The run itself keeps up
-# to one number for each qudit and record.
-MOST_TERMS = 2 ** 24
-MOST_WORK = 2 ** 28         # bytes
+# The run keeps up to one number for each qudit and record.  This is the most that they may take, in bytes.  The most
+# terms are those of the relations, _MOST_TERMS in sdim._measurement_records, and take 12 bytes each.
+MOST_WORK = 1 << 28
+# Relations have one to three terms for each record on codes.
+LONG = 4
+# A circuit with fewer gates than this, at q = 2 and above, and at most that many qudits looks for relations first.
+_SMALL, _FEW_QUDITS = (4096, 1024), 256
 
-_CLIFFORD = frozenset((*range(17), 19, 20, 21, 22))       # gate ids without noise, T gates and feedback
+# At q > 2, the qudits from which on a first shot comes from the tableau, and the records up to which some plan is sure to
+# serve the circuit later.  The forms of r records have at most (r / 2)^2 terms, and r / 2 more for the random ones.
+_SHOT_QUDITS, _SHOT_RECORDS = 32, 1 << 12
+# A circuit with noise on records.DENSE_QUDITS qudits or more is dense if a single Z goes to _DENSE_SPREAD qudits on
+# average.  In the memory of a surface code it goes to about 4.
+_DENSE_SPREAD = 8
+_STRINGS = 32
 
-
-def forms_for(circuit) -> SymbolRun | None:
-    """The run to sample from, to be kept for later calls, or None if the forms do not serve this circuit."""
-    if not isprime(circuit.dimension) or not _CLIFFORD.issuperset({op.gate_id for op in circuit.operations}):
-        return None
-    return SymbolRun(circuit)
-
-
-def sample_records(run: SymbolRun, shots: int, seed: int, *, first: int = 0, dtype=np.int64,
-                   bit_packed: bool = False) -> np.ndarray:
-    """
-    The array of Program.sample_measurements, with a column for each M, M_X and RESET.
-
-    Same law, other values under the same seeds.  Shot s depends on the seed and s only, so that chunks can be
-    drawn apart with `first`.
-
-    Args:
-        run (SymbolRun): From forms_for.
-        shots, seed, first, bit_packed: As in SymbolRun.sample.
-        dtype ("auto" or an integer dtype): Of the values, "auto" is the smallest of uint8,
-            uint16 and uint32 that holds q - 1.
-    """
-    values = run.sample(shots, seed, first=first, bit_packed=bit_packed)
-    return values if bit_packed or dtype == "auto" else values.astype(np.dtype(dtype), copy=False)
+_MUL = 22
+_CLIFFORD = np.zeros(64, dtype=bool)
+_CLIFFORD[[*range(17), 19, 20, 21, _MUL]] = True
 
 
-def _program_arrays(program, n, q):
-    """The arrays of circuit_arrays for all circuits of a program one after the other, or None if one does not fit."""
+class _Quiet:
+    """What a RecordPlan and a reference shot read of a sdim._frame_forward.ForwardPlan, for gates without noise."""
+
+    shots, n_blocks, expected, can_change = 1024, 0, 0.0, False
+
+    def __init__(self, n: int, q: int, arrays: tuple, count: int):
+        self.n, self.q, self.arrays, self.records = n, q, arrays, count
+        self.native, self.fill_width = _backend._native(), _digit_words(q)
+
+    def _rows(self):
+        """(gate id, first operation, end, scalar) of each row that acts."""
+        ends, gates, _, _, first = self.arrays
+        begins = np.concatenate(([0], ends[:-1])) if len(ends) else ends
+        acts = (gates >= 1) & (gates <= 16) | (gates == _MUL)
+        return zip(*(part[acts].tolist() for part in (gates, begins, ends, first)))
+
+    def gates(self) -> list:
+        """The gates as (gate id, qudits, targets), as ForwardPlan.gates has them, without the scalars."""
+        qudits, targets = self.arrays[2:4]
+        return [(gate, qudits[lo:hi].tolist(), targets[lo:hi].tolist()) for gate, lo, hi, _ in self._rows() if hi > lo]
+
+    def circuit(self):
+        """The circuit without its detectors."""
+        from .circuit import Circuit
+
+        out = Circuit(self.n, self.q)
+        qudits, targets = self.arrays[2:4]
+        for gate, lo, hi, scalar in self._rows():
+            if hi == lo:
+                continue
+            own = qudits[lo:hi].tolist()
+            if gate == _MUL:
+                for qudit in own:
+                    out.add_gate("MUL", qudit, a=scalar)
+            else:
+                out.add_gates(frame._NAMES[gate], own, *([targets[lo:hi].tolist()] if 9 <= gate <= 13 else []))
+        return out
+
+
+class FormPlan(records.RecordPlan):
+    """A RecordPlan whose relations are forms."""
+
+    def __init__(self, n: int, q: int, arrays: tuple, run: SymbolRun, tables: list | None, constants=None,
+                 reset_columns: bool = True):
+        """`constants` takes the relations and gives their constants, for another start than |0>."""
+        *relations, own = as_relations(run)
+        relations = tuple(relations)
+        own = own if constants is None else constants(relations)
+        slots, columns = None, 0
+        if not reset_columns:
+            relations, own, slots, columns = records._measured_only(_record_gates(arrays), relations, own, _backend._native())
+        super().__init__(n, q, _Quiet(n, q, arrays, run.num_records), relations, own, tables, slots, columns)
+
+
+def _record_gates(arrays: tuple) -> np.ndarray:
+    """The records of circuit_arrays as the rows (gate id, 0, 0) of one array, as `_measured_only` takes gates."""
+    ends, gates = arrays[:2]
+    records_of = np.repeat(gates, np.diff(ends, prepend=0))
+    records_of = records_of[(records_of >= 14) & (records_of <= 16)]
+    rows = np.zeros((len(records_of), 3), dtype=np.int64)
+    rows[:, 0] = records_of
+    return rows.reshape(-1)
+
+
+def as_relations(run: SymbolRun) -> tuple:
+    """The forms of the fixed records as the columns (ends, records, factors, constants) of sdim._native.record_relations."""
+    q, fixed, free = run.dimension, run.random < 0, np.flatnonzero(run.random >= 0)
+    count = run.num_records - len(free)
+    size = len(run.symbol) - len(free) + count
+    ends, rows, factors = np.empty(count + 1, np.int64), np.empty(size, np.int64), np.empty(size, np.int64)
+    constants = np.empty(count, np.int64)
+    module = _backend._native()
+    if module is not None:
+        module.forms_as_relations(q, run.constant, run.start, run.symbol, run._coef, run.random, ends, rows, factors,
+                                  constants)
+        return ends, rows, factors, constants
+    sizes = np.diff(run.start)
+    ends[0] = 0
+    np.cumsum(sizes[fixed] + 1, out=ends[1:])
+    last = np.zeros(size, dtype=bool)
+    last[ends[1:] - 1] = True
+    taken = np.repeat(fixed, sizes)
+    rows[last], factors[last] = np.flatnonzero(fixed), 1
+    rows[~last], factors[~last] = free[run.symbol[taken]], q - run.coef[taken]
+    constants[:] = run.constant[fixed]
+    return ends, rows, factors, constants
+
+
+def _joined(circuits: list, q: int) -> tuple | None:
+    """The arrays of circuit_arrays for circuits one after the other, or None if one has something else than gates."""
     parts = []
-    for circuit in program.circuits:
-        if circuit.num_qudits != n or circuit.dimension != q:
+    for circuit in circuits:
+        if circuit.dimension != q or records.has_noise(circuit):
             return None
         try:
             parts.append(circuit_arrays(circuit))
-        except ValueError:      # noise or a gate that is not Clifford
+        except ValueError:      # noise, or a gate that is not Clifford
             return None
-        if (parts[-1][1] == 33).any():      # a Program refuses FEEDBACK with its own message
+        if not _CLIFFORD[parts[-1][1]].all():
             return None
     if len(parts) == 1:
         return parts[0]
@@ -70,69 +164,190 @@ def _program_arrays(program, n, q):
     return tuple(np.concatenate(columns) for columns in zip(*parts))
 
 
-def _starts_at_zero(program) -> bool:
-    initial = program._shot_initial()
-    if type(initial) is PendingIdentity:
-        return True
-    return type(initial) is ExtendedTableau and not (initial.x_block % initial.dimension).any() \
-        and not (initial.phase_vector % (4 if initial.dimension == 2 else initial.dimension)).any()
+def _scalar_can_change(circuit) -> bool:
+    _, gates, _, _, params = _operations(circuit)
+    return any(frame._can_change(params(int(row))) for row in np.flatnonzero(gates == _MUL))
 
 
-def program_forms(program) -> SymbolRun | None:
+def form_plan(circuits: list, n: int, q: int, short: bool = False, initial=None,
+              reset_columns: bool = True) -> FormPlan | None:
     """
-    The run of a program, from its last call if the gates are the same, or None if the forms do not serve it: they
-    take a prime q, noiseless Clifford circuits and the start |0...0>.  It is also None if the forms or the run could take more memory
-    than MOST_TERMS and MOST_WORK allow.
+    The plan of circuits run one after the other on n qudits, from their forms, or None if they don't serve
+    the circuits: at composite q, with noise, or above the limits, which are lower with short=True.  The answer does
+    not depend on the extension.  They start in |0> or in the computational basis state `initial`.
     """
-    n, q = program._tableau_size()
-    if q >= 2 ** 31 or not isprime(q) or not program.circuits or not _starts_at_zero(program):
+    from .program import _check_simulation
+
+    if not circuits or not 2 <= q < 1 << 31 or not isprime(q):
         return None
-    kept, stores = program.__dict__.get("_forms"), None
-    if all(circuit.num_qudits == n and circuit.dimension == q for circuit in program.circuits):
-        # An open store only grows, so the same one of the same length has the same gates.
-        stores = [_open_store(circuit) for circuit in program.circuits]
-        stores = None if None in stores else [(store, store.count()) for store in stores]
-    if kept is not None and kept[0] == (n, q) and stores is not None and kept[3] is not None \
-            and len(stores) == len(kept[3]) and all(a is b and k == m for (a, k), (b, m) in zip(stores, kept[3])):
-        return kept[2]
-    arrays = _program_arrays(program, n, q)
+    arrays = _joined(circuits, q)
     if arrays is None:
         return None
-    if kept is not None and kept[0] == (n, q) and all(map(np.array_equal, kept[1], arrays)):
-        return kept[2]
-    _check_simulation(program.circuits)
-    ends, gates = arrays[:2]
-    records = int(np.diff(ends, prepend=0)[(gates >= 14) & (gates <= 16)].sum())
-    bits = 1 if q == 2 else 2 if q == 3 else 8 if q < 128 else 16 if q < 32768 else 32
-    run = None
-    if n * records * bits <= 8 * MOST_WORK:
-        try:
-            run = SymbolRun._of_arrays(n, q, arrays, program.circuits[0].gate_data, most_terms=MOST_TERMS)
-        except TooManyTerms:
-            pass
-    program.__dict__["_forms"] = (n, q), tuple(a.copy() for a in arrays), run, stores
-    return run
-
-
-def sample_measurements(program, shots: int, dtype=np.int64, bit_packed: bool = False, *, seed: int | None = None,
-                        first: int = 0) -> np.ndarray | None:
-    """
-    Program.sample_measurements from the forms, or None if they do not serve the program.
-
-    Without a seed it takes one draw from `random` and one from `np.random` for it, so both change the shots.  Shot
-    first + s depends on the seed and first + s only, however the shots are split into calls.  It does
-    not set measurement_results or stabilizer_tableau, and does not check the records that detectors name.
-    """
-    shots = operator.index(shots)
-    if shots < 0:
-        raise ValueError(f"Cannot sample a negative number of shots, {shots}.")
-    with program._lock, _circuit_locks(program.circuits):
-        run = program_forms(program)
-        if run is None:
+    ends, gates, qudits = arrays[:3]
+    sizes = np.diff(ends, prepend=0)
+    if (gates == 0).any():      # an I does nothing, but the default sampler refuses one outside the qudits
+        on = qudits[np.repeat(gates == 0, sizes)]
+        if ((on < -n) | (on >= n)).any():
             return None
-        dtype = _sample_dtype(dtype, run.dimension)
-        if bit_packed:
-            _check_bit_packed(run.dimension)
-        if seed is None:
-            seed = random.getrandbits(64) ^ int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
-        return sample_records(run, shots, seed, first=first, dtype=dtype, bit_packed=bool(bit_packed))
+    count = int(sizes[(gates >= 14) & (gates <= 16)].sum())
+    bits = 1 if q == 2 else 2 if q == 3 else 8 if q < 128 else 16 if q < 32768 else 32
+    if n * count * bits > 8 * MOST_WORK:
+        return None
+    acting = int(sizes[(gates >= 1) & (gates <= 16) | (gates == _MUL)].sum())
+    most = records._MOST_TERMS[0] + records._MOST_TERMS[1] * acting
+    if short:
+        most = min(most, int(LONG * count) + 1024)
+    try:
+        run = SymbolRun._of_arrays(n, q, arrays, circuits[0].gate_data, most_terms=most)
+    except ValueError:      # too many terms, or a qudit that only the other samplers know what to do with
+        return None
+    if ((gates == 19) | (gates == 20)).any():
+        _check_simulation(circuits)
+    # The owner of an array with one number could change the scalar of a MUL in place.
+    tables = None if (gates == _MUL).any() and any(map(_scalar_can_change, circuits)) else []
+    constants = None if initial is None else lambda relations: records._shot_constants(circuits, initial, q, relations)
+    return FormPlan(n, q, tuple(part.copy() for part in arrays[:5]), run, tables, constants, reset_columns)
+
+
+def spread(n: int, q: int, arrays: tuple) -> int:
+    """
+    The qudits that _STRINGS strings Z act on, all together, after they went back through the longest stretch of
+    circuit_arrays without a measurement.  0 for wrong qudits.  native/src/record_spread.cpp has the same.
+    """
+    native = _backend._native()
+    if native is not None:
+        return native.record_spread(n, q, *(np.ascontiguousarray(part, dtype=np.int64) for part in arrays))
+    ends, gates, qudits, targets, first, second = arrays
+    sizes = np.diff(ends, prepend=np.int64(0))
+    block = np.repeat(np.arange(len(gates)), sizes)
+    code = gates[block]
+    acts = (code >= 1) & (code <= 13) | (code == _MUL)
+    two = (code >= 9) & (code <= 13)
+    measured = (gates[block] >= 14) & (gates[block] <= 16)
+    if (acts & ((qudits < 0) | (qudits >= n)) | two & ((targets < 0) | (targets >= n) | (qudits == targets))).any():
+        return 0
+    stretch = np.cumsum(measured)
+    counts = np.bincount(stretch[acts], minlength=1)
+    longest = acts & (stretch == counts.argmax())
+    code, a, b = code[longest], qudits[longest], np.where(code == _MUL, block, targets)[longest]
+    rows = np.zeros((2 * n, _STRINGS), dtype=np.int64)
+    rows[np.arange(_STRINGS, dtype=np.int64) * n // _STRINGS, np.arange(_STRINGS, dtype=np.int64)] = 1
+    factors = np.stack((first, second), axis=1).reshape(-1)
+    _transposed_gates(rows, np.stack((code, a, b), axis=1), 0, len(code), factors, q)
+    return int(((rows[:n] != 0) | (rows[n:] != 0)).sum())
+
+
+def is_dense(circuits: list, n: int, q: int) -> bool:
+    """Whether circuits have noise and sums of records that reach many qudits."""
+    found = noise = False
+    for circuit in circuits:
+        try:
+            arrays = circuit_arrays(circuit, noise=False)
+        except ValueError:
+            return False
+        gates = _operations(circuit)[1]
+        noise = noise or bool(((gates == 17) | (gates == 18)).any())
+        found = found or spread(n, q, arrays) >= _DENSE_SPREAD * _STRINGS
+    return noise and found
+
+
+def first_row(program, circuit, n: int, q: int) -> np.ndarray | None:
+    """
+    The records of one shot, of shape (1, records), for the first call of a program with one circuit in |0>, with what
+    the call draws and leaves.  None, with nothing drawn, for the calls that need a plan.
+    """
+    if q == 2 or n < _SHOT_QUDITS or not isprime(q):
+        return None
+    from .program import _check_simulation, _records_needed_cached
+    from .tableau import tableau_runner
+
+    native, store = _backend._native(), operations_of(circuit)
+    if native is None or not _backend.is_store(store) or store.closed or not tableau_runner.columns_run(n, q):
+        return None
+    if frame.is_long([circuit]):
+        return None
+    state = program.__dict__
+    with store:
+        store._packed()
+        key = store, len(store.rows), n, q
+        kept, last = state.get("_record_plan"), state.get("_record_shot")
+        if (kept is not None and kept[0][0] is store and kept[0][1] == key[1]
+                or last is not None and last[0] is store and last[1:] == key[1:]):
+            return None
+        arrays = _joined([circuit], q)
+        if arrays is None:
+            return None
+        ends, gates = arrays[:2]
+        count = int(np.diff(ends, prepend=np.int64(0))[(gates >= 14) & (gates <= 16)].sum())
+        if not 0 < count <= _SHOT_RECORDS or 4 * n * count > MOST_WORK:
+            return None
+        if ((gates == 19) | (gates == 20)).any():
+            _check_simulation([circuit])
+        operations = tableau_runner.flat_operations(store, n, q, _records_needed_cached)
+        if operations is None or operations.measurements != count:
+            return None
+        quiet = _Quiet(n, q, tuple(part.copy() for part in arrays[:5]), count)
+        none = np.empty(0, dtype=np.int64)
+        rows = native.RecordRows(q, count, quiet.fill_width, np.zeros(1, dtype=np.int64), none, none, none)
+        fills = np.empty((1, count), dtype=np.uint8 if q < 128 else np.uint32)
+        rows.sample(*records._seed_key(), 0, 1, None, fills, False, _backend.native_isa(), False)
+        records._leave(program, _Shot(quiet), None)
+        draw = iter(fills[0].tolist()).__next__
+        row = native.flat_column_shot(operations, lambda bits: draw(), _backend.native_isa()).row()
+        state["_record_shot"] = key
+    return row % q
+
+
+class _Shot:
+    """What the shot without noise after a first row needs of a plan."""
+
+    def __init__(self, noise: _Quiet):
+        self.noise = noise
+
+
+def _known_dense(program, circuits: list, n: int, q: int) -> bool:
+    """`is_dense`, which a program keeps under the keys of `_kept_plan` until a circuit changes."""
+    store = operations_of(circuits[0]) if len(circuits) == 1 else None
+    kept = program.__dict__.get("_record_dense")
+    if _backend.is_store(store) and not store.closed:
+        key = store, len(store.rows), len(store.pending), n, q
+        if kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]:
+            return kept[1]
+        dense = is_dense(circuits, n, q)
+        if not store.closed and not _scalar_can_change(circuits[0]):
+            # Reading the store can have packed its rows.
+            program.__dict__["_record_dense"] = (store, len(store.rows), len(store.pending), n, q), dense
+        return dense
+    if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
+        return kept[1]
+    dense = is_dense(circuits, n, q)
+    program.__dict__["_record_dense"] = ("copy", n, q), dense, frame._snapshot(circuits)
+    return dense
+
+
+def dense_for(program, circuits: list, n: int, q: int) -> bool:
+    """Whether the default sampler serves circuits because they are dense, whatever basis state they start in."""
+    if q == 2 or n < records.DENSE_QUDITS:
+        return False
+    return is_dense(circuits, n, q) if program is None else _known_dense(program, circuits, n, q)
+
+
+def first_plan(circuits: list, n: int, q: int, program=None, reset_columns: bool = True) -> records.RecordPlan | None:
+    """
+    The plan of circuits in |0>, or None for those that neither forms nor relations serve.  The Program of the circuits
+    keeps that they are dense.
+    """
+    if dense_for(program, circuits, n, q):
+        return None
+    size = 0
+    for circuit in circuits:
+        operations = operations_of(circuit)
+        if _backend.is_store(operations):
+            with operations:
+                size += operations.count()
+        else:
+            size += len(circuit.operations)
+    small = size < _SMALL[q > 2] and n <= _FEW_QUDITS
+    return ((None if small else form_plan(circuits, n, q, short=True, reset_columns=reset_columns))
+            or records.plan_of(circuits, n, q, reset_columns=reset_columns)
+            or form_plan(circuits, n, q, reset_columns=reset_columns))

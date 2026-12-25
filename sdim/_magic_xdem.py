@@ -19,13 +19,15 @@ import os
 import re
 from array import array
 from dataclasses import dataclass, field, fields
-from functools import partial
+from functools import lru_cache, partial
 from io import BytesIO, StringIO, TextIOWrapper
 from typing import NamedTuple
 
 import numpy as np
 
-from ._backend import _native
+from ._arrays import same_array
+from ._backend import _native, native_isa, output_empty
+from ._observable_sums import one_added_up
 
 __all__ = ["XdemModel", "XdemLaw", "XdemAxis", "XdemLine", "read_xdem", "read_provenance"]
 
@@ -117,6 +119,11 @@ class XdemLaw(NamedTuple):
     observable_marginals: np.ndarray
     p_observables_all_zero: float
 
+    @property
+    def dim(self) -> int:
+        """The dimension of the coin space, the number of rows of `coins`."""
+        return len(self.coins)
+
 
 def _ordinary_lines(lines):
     for line in lines:
@@ -161,6 +168,21 @@ def _bits(indices) -> int:
         # A NumPy shift count would limit the result to the scalar's width.
         v |= 1 << operator.index(i)
     return v
+
+
+def _in_use(sets) -> list:
+    """
+    The index sets with each index replaced by its place among all indices in use.
+
+    The order stays, so an elimination finds the same pivots, and a bitset is only as wide as the
+    number of indices in use. A negative index stays as it is, for `_bits` to refuse.
+    """
+    sets = [[operator.index(i) for i in s] for s in sets]
+    used = sorted({i for s in sets for i in s})
+    if not used or used[0] < 0 or used[-1] == len(used) - 1:
+        return sets
+    place = {i: j for j, i in enumerate(used)}
+    return [[place[i] for i in s] for s in sets]
 
 
 class _CompactColumns(tuple):
@@ -308,6 +330,7 @@ class XdemModel:
         state.pop("_unmade_axes", None)
         state.pop("_unmade_lines", None)
         state.pop("_flat", None)
+        state.get("_memo", {}).pop("shots", None)   # a native object, made again when it is needed
         if (view := state.pop("_view", None)) is not None:
             kernel = state.get("_memo", {}).get("kernel")
             if kernel is not None and kernel[0] is view:
@@ -446,13 +469,17 @@ class XdemModel:
         words = max(1, (n + 63) // 64)
         n_axes = self.num_axes
         img = np.zeros((n_axes, words), dtype=np.uint64)
-        gw = max(1, (operator.index(self.num_gauge) + 63) // 64)
+        num_gauge, gauge_sets = operator.index(self.num_gauge), [ax.gauge for ax in self.axes]
+        most = len(set().union(*gauge_sets))
+        if num_gauge > max(64, most) and max(map(max, filter(None, gauge_sets)), default=0) < num_gauge:
+            num_gauge, gauge_sets = most, _in_use(gauge_sets)
+        gw = max(1, (num_gauge + 63) // 64)
         gauge = np.zeros((n_axes, gw), dtype=np.uint64)
         sign = np.zeros(n_axes, dtype=np.int64)
         for a, ax in enumerate(self.axes):
             for j in ax.img:
                 img[a, j >> 6] |= np.uint64(1) << np.uint64(j & 63)
-            for k in ax.gauge:
+            for k in gauge_sets[a]:
                 gauge[a, k >> 6] |= np.uint64(1) << np.uint64(k & 63)
             sign[a] = ax.sign
         n_lines = len(lines)
@@ -564,7 +591,7 @@ class XdemModel:
         memo = self.__dict__.get("_memo")
         if memo is None or memo["key"] != key:
             memo = {"key": key, "img": [_bits(ax.img) for ax in self.axes],
-                    "gauge": [_bits(ax.gauge) for ax in self.axes], "odd": {}}
+                    "gauge": [_bits(row) for row in _in_use([ax.gauge for ax in self.axes])], "odd": {}}
             self.__dict__["_memo"] = memo
         return memo
 
@@ -916,6 +943,8 @@ class XdemModel:
         root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         rng = np.random.default_rng(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
         n = nd + no
+        if (drawn := self._native_shots(shots, root, rng, nd, no, threads, bit_packed)) is not None:
+            return self._selected(*drawn, mask, bit_packed)
         if bit_packed:
             dets = np.zeros((shots, (nd + 7) // 8), dtype=np.uint8)
             obs = np.zeros((shots, (no + 7) // 8), dtype=np.uint8)
@@ -1080,10 +1109,10 @@ class XdemModel:
                 if threads is None or threads == 1 or len(keys) < 2:
                     done = [draw(k) for k in keys]
                 else:
-                    from concurrent.futures import ThreadPoolExecutor
+                    from .dem import _run_tasks
 
-                    with ThreadPoolExecutor(max_workers=threads) as pool_ex:
-                        done = list(pool_ex.map(draw, keys))
+                    done = [None] * len(keys)
+                    _run_tasks(lambda k: done.__setitem__(k, draw(k)), len(keys), threads)
             if n and subsets is None:
                 words = shared if shared is not None else np.concatenate(done)
                 data = words.astype("<u8", copy=False).view(np.uint8).reshape(len(rows), -1)
@@ -1092,6 +1121,58 @@ class XdemModel:
                     split_packed(data, rows, nd, dets, obs)
                 else:
                     out[rows] = np.unpackbits(data, axis=1, count=n, bitorder="little")
+        return self._selected(dets, obs, mask, bit_packed)
+
+    def _native_shots(self, shots, root, rng, nd, no, threads, bit_packed: bool):
+        """(dets, obs) of `sample` before a postselection from one native call, or None where it does not apply."""
+        if not 0 < self.num_axes <= 256 or nd + no > 256 or shots == 0 or shots >= 2 ** 39 or self.num_lines > 65536:
+            return None
+        make = getattr(_native(), "XdemShots", None)
+        if (make is None or type(rng.bit_generator) is not np.random.PCG64 or type(root.entropy) is not int
+                or root.entropy.bit_length() > 128 or root.spawn_key or not 0 <= operator.index(self.num_gauge) <= 64):
+            return None
+        p, special, ptr, idx = self._arrays()
+        if not special.any() or not p.sum() * shots < 2 ** 31:
+            return None
+        tables = self._kernel_tables((ptr, idx))
+        memo = self.__dict__["_memo"]   # `_kernel_tables` has just compared it with the axes
+        kept = memo.get("shots")
+        # The lines of an eager list can change their targets, which `_kernel_tables` reads anew each time.
+        if (kept is None or any(a is not b for a, b in zip(kept[0][2:], tables[2:]))
+                or not all(a is b or same_array(a, b) for a, b in zip(kept[0][:2], tables))):
+            try:
+                kept = memo["shots"] = tables, make(*tables, nd + no)
+            except ValueError:   # an edited model with indices outside its sizes
+                return None
+        fs, first = _fired(rng, shots, p, ranges=True)
+        if bit_packed:
+            dets = output_empty((shots, (nd + 7) // 8), np.uint8)
+            obs = output_empty((shots, (no + 7) // 8), np.uint8)
+            rows = dets, obs
+        else:
+            out = output_empty((shots, nd + no), np.uint8)
+            dets, obs = out[:, :nd], out[:, nd:]
+            rows = out, None
+        prefix = np.random.SeedSequence(root.entropy, spawn_key=(1,)).pool
+        isa = native_isa()
+        blocks = (shots + 255) // 256
+        workers = min(threads or 1, blocks)
+        edges = [min(blocks * k // workers * 256, shots) for k in range(workers + 1)]
+
+        def draw(k: int) -> None:
+            kept[1].draw(fs, first, edges[k], edges[k + 1], prefix, nd, *rows, isa)
+
+        if workers == 1:
+            draw(0)
+        else:
+            from .dem import _run_tasks
+
+            _run_tasks(draw, workers, workers)
+        return dets, obs
+
+    @staticmethod
+    def _selected(dets, obs, mask, bit_packed: bool) -> tuple:
+        """The rows of `sample`, or with a mask the kept ones and their counts."""
         if mask is None:
             return dets, obs
         if bit_packed:
@@ -1100,6 +1181,7 @@ class XdemModel:
             keep = ~(dets[:, columns] & bits[columns]).any(axis=1)
         else:
             keep = ~(dets[:, mask] != 0).any(axis=1)
+        shots = len(dets)
         counts = {"attempts": shots, "passed": int(keep.sum()), "discarded": int(shots - keep.sum())}
         return dets[keep], obs[keep], counts
 
@@ -1283,6 +1365,25 @@ def _index_by_shot(shots: int, hits: int) -> bool:
     return shots <= 4 * hits or (shots <= 1 << 17 and shots <= 32 * hits)
 
 
+def _native_redraw():
+    """`xdem_redraw` of sdim._native, or None without it or if NumPy's `Generator.choice` draws otherwise."""
+    redraw = getattr(_native(), "xdem_redraw", None)
+    return redraw if redraw is not None and _draws_as_choice(redraw) else None
+
+
+@lru_cache(maxsize=None)
+def _draws_as_choice(redraw) -> bool:
+    """Whether it draws, and leaves the generator, as NumPy's `Generator.choice` without replacement does."""
+    for shots, k in ((300, 20), (9, 9), (20000, 15), (20000, 900)):
+        ours, theirs = np.random.default_rng(k), np.random.default_rng(k)
+        out = np.empty(k, dtype=np.int64)
+        redraw(ours.bit_generator.capsule, out, np.array([0, k], dtype=np.int64), np.zeros(1, dtype=np.int64), shots)
+        if (not same_array(out, theirs.choice(shots, size=k, replace=False))
+                or ours.bit_generator.state != theirs.bit_generator.state):
+            return False
+    return True
+
+
 def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
     """
     (shots, lines) of every firing, each line firing in each shot independently with its probability.
@@ -1377,7 +1478,13 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
         if len(bad):
             if not ranges:
                 first = np.r_[0, np.cumsum(counts)]
-            if counts is None or (type(rng) is np.random.Generator and len(bad) >= 16):
+            redraw = None
+            if (ranges and exact and shots < 2 ** 32 - 1 and type(rng.bit_generator) is np.random.PCG64
+                    and type(fs) is np.ndarray and fs.dtype == np.int64):
+                redraw = _native_redraw()
+            if redraw is not None:
+                redraw(rng.bit_generator.capsule, fs, first, np.asarray(bad, dtype=np.int64), shots)
+            elif counts is None or (type(rng) is np.random.Generator and len(bad) >= 16):
                 choice = rng.choice
                 for start, end in zip(first[bad].tolist(), first[1:][bad].tolist()):
                     fs[start:end] = choice(shots, size=end - start, replace=False)
@@ -2143,9 +2250,10 @@ class _Reader:
         kernel = []
         # Gauge pivots come before every hidden pivot. Carry the hidden
         # bits through the rank check, then reduce only the residual.
+        gauge_sets, hidden_sets = _in_use([ax.gauge for ax in self.axes]), _in_use([ax.hidden for ax in self.axes])
         for a, ax in enumerate(self.axes):
-            key, carried, comb = _bits(ax.gauge), _bits(ax.img), 1 << a
-            hidden = _bits(ax.hidden)
+            key, carried, comb = _bits(gauge_sets[a]), _bits(ax.img), 1 << a
+            hidden = _bits(hidden_sets[a])
             while key:
                 low = key & -key
                 row = rows.get(low)
@@ -2820,6 +2928,7 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
         ValueError: At q > 2 (the qxdem text of `MagicDetectorErrorModel` is the exact file there), for
             a non-canonical circuit with `require_canonical`, and as `operator_model` raises.
     """
+    circuit = one_added_up(circuit)
     from . import magic
     from ._magic_lines import _add, _high_flip, _key, _rref, alternatives, channel_paulis, first_order_lines, solve_channel
     from .dem import line_probability

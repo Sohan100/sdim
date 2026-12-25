@@ -1,5 +1,5 @@
 """
-The DEM sampler on the chain walk of `sdim.dem_chain`, which SDIM_DEM_CHAIN=1 turns on.
+The DEM sampler on the chain walk of `sdim.dem_chain`, which `sdim.dem._CHAIN_STREAM` turns on.
 
 `sdim.dem` hands over here when `sdim.dem._CHAIN_STREAM` is true: `DetectorErrorModel.sample` calls
 `sample_model`, and a `CompiledDemSampler` becomes a `ChainDemSampler`. The rows have the law of the
@@ -31,7 +31,6 @@ from .dem import (
     _postselected,
     _sample_threads,
     _sparse_rows,
-    _sparsify,
 )
 
 
@@ -339,21 +338,24 @@ class ChainDemSampler(CompiledDemSampler):
         the FiredMechanisms or None). The detectors are drawn as dense rows of about
         `_SPARSE_PIECE_BYTES` at a time, whole blocks but for the last piece, and made sparse.
         """
+        from ._sparse_events import sparsify
         walk = self._chain()
         shots = obs.shape[0]
-        width = max(1, self._num_detectors * self._dtype.itemsize)
+        # The narrowest type of the residues: less to write and to read than the sampler's own dtype.
+        narrow = np.min_scalar_type(self._dimension - 1)
+        width = max(1, self._num_detectors * narrow.itemsize)
         step = max(1, _SPARSE_PIECE_BYTES // (width * BLOCK)) * BLOCK
         parts, fired_parts = [], []
         lo = 0
         while lo < shots:
             hi = shots if shots - lo <= step else lo + max(whole_rows(block, step), block_rows(block))
-            det = np.empty((hi - lo, self._num_detectors), dtype=self._dtype)
+            det = np.empty((hi - lo, self._num_detectors), dtype=narrow)
             if record:
                 block, fired = walk.draw_fired(self._stream, block, det, obs[lo:hi])
                 fired_parts.append(fired)
             else:
                 block = walk.draw(self._stream, block, det, obs[lo:hi], False)
-            parts.append(_sparsify(det))
+            parts.append(sparsify(det, self._dtype))
             lo = hi
         if len(parts) > 1:
             parts = [_join_sparse(parts, self._dtype)]

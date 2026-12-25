@@ -17,8 +17,10 @@ import threading
 import numpy as np
 
 from .circuit import Circuit, _OperationStore, _run_lock_of, operations_of
+from .gatedata import OBSERVABLE_PART, SWEEP, _non_clifford_gate_error
 from .dem import _LINEAR_SOURCE, _linear_terms, _raise_random_targets
 from .pauli_channel import STAR, _is_stored_form, canonical_pauli_probs
+from ._observable_sums import one_added_up
 
 
 _SCALE = 1 << 128
@@ -187,6 +189,8 @@ def _record_incidence(ops, n, q, minus_one):
     full = {k: 1.0 - 1 / q ** k if q.bit_length() <= 64 else 1.0 for k in (1, 2, 4)}
     ir_index = 0
     for name, params, controls, targets in _blocks(ops):
+        if name in (OBSERVABLE_PART, SWEEP):
+            raise _non_clifford_gate_error(name, "sdim.wide")
         first, ir_index = ir_index, ir_index + (0 if name == "I" else len(controls))
         if name == "N2" and "pauli_probs" not in params and params.get("prob_dist") is None and controls:
             p = float(params.get("prob", 0.0))
@@ -352,14 +356,17 @@ class WideSampler:
 
     @property
     def dimension(self) -> int:
+        """The dimension q of the sampled circuit."""
         return self._dimension
 
     @property
     def num_detectors(self) -> int:
+        """The number of detectors, the columns of the detector arrays."""
         return self._num_detectors
 
     @property
     def num_observables(self) -> int:
+        """The number of logical observables."""
         return self._num_observables
 
     def iter_sparse(self, shots: int):
@@ -436,6 +443,7 @@ def compile_sampler(template: Circuit, *, dimension: int, seed: int | None = Non
     q = operator.index(dimension)
     if q < 2:
         raise ValueError("dimension must be at least 2")
+    template = one_added_up(template, dimension=q)
     with _run_lock_of(template):
         ops = operations_of(template)
         with ops if type(ops) is _OperationStore else nullcontext():

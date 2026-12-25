@@ -435,7 +435,9 @@ def test_only_frames_that_do_not_commute_with_the_merge_are_refused(d):
 def test_a_decision_is_not_refused_for_an_axis_that_only_the_port_keeps():
     """
     The T before the port and the T after it give an S, so the record is a coin that reads no axis. Kept
-    apart by the port, they left an axis under the record, and q = 2 refused the decision.
+    apart by the port, they left an axis under the record, and q = 2 refused the decision. The merged
+    model does not serve an X at the port. Another model with the gates apart does, and the record is
+    a coin there too.
     """
     state = input_state_of(_seg(2, 1, [("T", 0)]), [0])
     c = _seg(2, 1, [("T", 0), ("H_INV", 0), ("T", 0), ("T", 0), ("M", 0)])
@@ -443,8 +445,160 @@ def test_a_decision_is_not_refused_for_an_axis_that_only_the_port_keeps():
     values = model.compile_sampler(seed=3).sample(4000)[2]
     assert 0.45 < values.mean() < 0.55
     assert model.law(frame=[0, 1]).basis == model.law().basis
-    with pytest.raises(MagicCircuitError, match="input frame"):
-        model.law(frame=[1, 0])
+    assert model._ties is None
+    for frame in ([1, 0], [1, 1]):
+        other = model.for_frame(frame)
+        assert other is not model and other._ties is not None
+        assert [dict(row) for row in model.law(frame=frame).basis] == [{0: 1}]
+        comp, gates = _compose(state, c, [0])
+        at = [i for i, op in enumerate(comp.operations) if op is gates[0]][0]
+        truth = _joint(comp, 2, [sv.Fault(at, 0, *frame)], 0, model.expressions)
+        assert np.allclose(truth, 0.5)
+
+
+# A producer and a consumer on two ports whose decisions need one of the merges of the CS gate and its inverse. The
+# first model does all three of them. The 12 frames that it does not serve need another choice of merges, or the
+# ties of section 24.9 of MAGIC.md, with a decision that is a coin on a T axis.
+_CHOICES = {
+    "T and T_INV": ([("CS", 0, 1)], [("CS_INV", 0, 1), ("H_INV", 0), ("H_INV", 1), ("T_INV", 0), ("T", 0), ("H", 0),
+                                      ("M", 0), ("M", 1)]),
+    "two pairs": ([("CS", 1, 0), ("P", 1)], [("P_INV", 1), ("CS_INV", 1, 0), ("H_INV", 0), ("H_INV", 1), ("T", 0),
+                                              ("T", 1), ("T_INV", 0), ("T_INV", 1), ("M", 0), ("M_X", 1)]),
+    "T twice": ([("CS", 0, 1)], [("CS_INV", 0, 1), ("H_INV", 0), ("H_INV", 1), ("T", 0), ("T", 0), ("M", 0),
+                                  ("M_X", 1)]),
+    "CNOT": ([("CS", 0, 1)], [("CS_INV", 0, 1), ("H_INV", 0), ("H_INV", 1), ("CNOT", 1, 0), ("T", 1), ("T", 1),
+                               ("M_X", 0), ("M", 1)]),
+}
+
+
+def _choice(name, noise=()):
+    first, second = _CHOICES[name]
+    state = input_state_of(_seg(2, 2, [("H", 0), ("H", 1)] + first), [0, 1])
+    return state, _seg(2, 2, second[:-2] + list(noise) + second[-2:])
+
+
+@pytest.mark.parametrize("name", _CHOICES)
+def test_a_frame_is_served_when_some_choice_of_merges_serves_it(name):
+    """
+    Each frame is refused exactly when the circuit with the frame as a noise gate at the ports is, and the
+    law and the shots of the others are those of the state vector.
+    """
+    state, c = _choice(name)
+    model = carried_model(c, state, [0, 1], decisions=[-2, -1])
+    sampler = model.compile_sampler(seed=5)
+    comp, gates = _compose(state, c, [0, 1])
+    where = {id(op): i for i, op in enumerate(comp.operations)}
+    served = 0
+    for frame in np.ndindex(2, 2, 2, 2):
+        noisy = Circuit(comp.num_qudits, 2)
+        for op in comp.operations:
+            if op is gates[0] and any(frame):
+                pauli = (frame[0], frame[2], frame[1], frame[3])
+                noisy.add_gate("N2", *(g.qudit_index for g in gates), pauli_probs={pauli: 0.1})
+            elif not any(op is g for g in gates):
+                noisy.operations.append(op)
+        try:
+            decision_model(noisy, [-2, -1])
+        except MagicCircuitError:
+            for refused in (lambda: model.law(frame=frame), lambda: model.for_frame(frame),
+                            lambda: sampler.sample(2, input_frame=np.array([frame] * 2))):
+                with pytest.raises(MagicCircuitError, match="Frames that commute with it") as info:
+                    refused()
+                assert info.value.code == "FAULT_BETWEEN_MERGED_GATES"
+            continue
+        served += model.for_frame(frame) is not model
+        faults = [sv.Fault(where[id(op)], op.qudit_index, frame[p], frame[2 + p])
+                  for p, op in enumerate(gates) if frame[p] or frame[2 + p]]
+        truth = _joint(comp, 2, faults, 0, model.expressions)
+        points = _coset(model.law(frame=frame), 2, 2)
+        assert points == {tuple(int(v) for v in x) for x in np.argwhere(truth > 1e-9)}, frame
+        assert np.allclose(truth[truth > 1e-9], 1 / len(points))
+        dec = sampler.sample(400, input_frame=np.array([frame] * 400))[2]
+        values, counts = np.unique(dec, axis=0, return_counts=True)
+        assert {tuple(v) for v in values.tolist()} == points, frame
+        assert abs(counts - 400 / len(points)).max() < 60
+    assert served == 12
+
+
+def _choice_frames(model, shots, seed):
+    good = []
+    for frame in np.ndindex(*(2,) * len(model.port_rows)):
+        try:
+            model.for_frame(frame)
+        except MagicCircuitError:
+            continue
+        good.append(frame)
+    return np.array(good)[np.random.default_rng(seed).integers(len(good), size=shots)]
+
+
+def test_the_rows_of_frames_with_other_merges():
+    """
+    The rows of a seed do not depend on how the shots are split, nor on the calls made on the model or
+    refused before, and a shot that the first model serves has the row it has without the others.
+    """
+    first, second = _CHOICES["CNOT"]
+    # A third port with a merge that no frame with an X there passes: the axes of qudit 2 do not commute without it.
+    state = input_state_of(_seg(2, 3, [("H", 0), ("H", 1), ("H", 2), ("T", 2)] + first), [0, 1, 2])
+    c = _seg(2, 3, [("T_INV", 2), ("H_INV", 2), ("T", 2), ("M", 2)] + second[:-2]
+             + [("N1", 0, 0.2), ("N1", 1, 0.2)] + second[-2:])
+    ports = [0, 1, 2]
+    model = carried_model(c, state, ports, decisions=[-2, -1])
+    frames = _choice_frames(carried_model(c, state, ports, decisions=[-2, -1]), 500, 1)
+    want = model.compile_sampler(seed=7).sample(500, input_frame=frames)[2]
+    own = np.array([model.for_frame(f) is model for f in frames.tolist()])
+    assert 50 < own.sum() < 450
+    split = model.compile_sampler(seed=7)
+    bad = (0, 0, 1, 0, 0, 0)
+    parts = []
+    for a, b in ((0, 1), (1, 40), (40, 41), (41, 500)):
+        with pytest.raises(MagicCircuitError):
+            split.sample(3, input_frame=np.array([frames[~own][0], bad, bad]))
+        parts.append(split.sample(b - a, input_frame=frames[a:b])[2])
+    np.testing.assert_array_equal(np.concatenate(parts), want)
+    plain = model.compile_sampler(seed=7).sample(500, input_frame=np.where(own[:, None], frames, 0))[2]
+    np.testing.assert_array_equal(plain[own], want[own])
+
+
+def test_faults_of_a_frame_with_other_merges():
+    """The faults of a model are its own, so a call that names or returns them points to `for_frame`."""
+    state, c = _choice("CNOT", [("N1", 0, 0.2), ("N1", 1, 0.2)])
+    model = carried_model(c, state, [0, 1], decisions=[-2, -1])
+    frame = next(f for f in _choice_frames(model, 100, 2).tolist() if model.for_frame(f) is not model)
+    rows = np.array([frame] * 60)
+    sampler = model.compile_sampler(seed=3)
+    for refused in (lambda: sampler.sample(60, input_frame=rows, return_fired=True),
+                    lambda: sampler.sample(60, input_frame=rows, return_coins=True),
+                    lambda: model.law([(0, [1])], frame=frame)):
+        with pytest.raises(MagicCircuitError, match=r"for_frame\(frame\)"):
+            refused()
+    assert model.law((), frame=frame) == model.for_frame(frame).law(frame=frame)
+    # The refused calls drew nothing, and the model of the frame gives its faults.
+    np.testing.assert_array_equal(sampler.sample(60, input_frame=rows)[2],
+                                  model.compile_sampler(seed=3).sample(60, input_frame=rows)[2])
+    other = model.for_frame(frame)
+    *_, dec, hyp = other.compile_sampler(seed=4).sample(60, input_frame=rows, return_fired=True)
+    assert len(hyp.row) > 60 + sum(frame)  # the rows of the frame in every shot, and faults
+    for shot in range(60):
+        assert _shot_in_law(other, hyp, shot, dec[shot])
+
+
+def test_a_copy_of_a_model_serves_the_same_frames():
+    import copy
+    import pickle
+    state, c = _choice("two pairs")
+    model = carried_model(c, state, [0, 1], decisions=[-2, -1])
+    for twin in (copy.deepcopy(model), pickle.loads(pickle.dumps(model))):
+        served = 0
+        for frame in np.ndindex(2, 2, 2, 2):
+            try:
+                other = model.for_frame(frame)
+            except MagicCircuitError:
+                with pytest.raises(MagicCircuitError):
+                    twin.for_frame(frame)
+                continue
+            assert twin.law(frame=frame) == model.law(frame=frame)
+            served += other is not model
+        assert served == 12
 
 
 @pytest.mark.parametrize("kind", (tuple, iter, np.array))
@@ -478,8 +632,9 @@ def test_a_refused_decision_merges_only_the_gates_it_reads():
     model = carried_model(c, state, [0, 1], decisions=["rec[-2]"])
     detectors, _, decisions = model.compile_sampler(seed=5).sample(2000, input_frame=np.array([[0, 1, 0, 0]] * 2000))
     assert (detectors == 1).all() and 0.4 < decisions.mean() < 0.6
-    with pytest.raises(MagicCircuitError, match="input frame"):
-        model.law(frame=[1, 0, 0, 0])
+    # An X on port 0 does not pass the merged pair there. The model that serves it keeps the pair apart.
+    assert model.for_frame([1, 0, 0, 0]) is not model and model.for_frame([0, 1, 0, 0]) is model
+    assert [dict(row) for row in model.law(frame=[1, 0, 0, 0]).basis] == [{1: 1}]
 
 
 @pytest.mark.parametrize("d", (2, 3))
@@ -568,3 +723,95 @@ def test_frames_of_every_integer_dtype(d):
     top = np.iinfo(np.uint64).max
     high = sampler.sample(1, input_frame=np.array([[0, top]], dtype=np.uint64))[0]
     assert high[0, 0] == sampler.sample(1, input_frame=np.array([[0, int(top) % d]]))[0][0, 0]
+
+
+@pytest.mark.parametrize("seed", (8, 427))
+def test_a_frame_is_refused_when_it_is_refused_as_noise(seed):
+    """
+    An input frame acts as a Pauli fault in place of the input ports. The two seeds had frames that were refused
+    although the circuit with that fault is accepted.
+    """
+    first, second, ports = _random_carried(2, seed)
+    second = without_noise(second)
+    circuit = Circuit(second.num_qudits, 2)
+    circuit.operations.extend(op for op in second.operations if op.name != "DETECTOR")
+    records = list(range(-sum(op.name == "DETECTOR" for op in second.operations), 0))
+    state = input_state_of(first, ports)
+    model = carried_model(circuit, state, ports, records)
+    composed, gates = _compose(state, circuit, ports)
+    n = len(ports)
+
+    def accepted_as_noise(frame) -> bool:
+        pauli = tuple(v for p in range(n) for v in (frame[p], frame[n + p]))
+        noisy = Circuit(composed.num_qudits, 2)
+        for op in composed.operations:
+            if op is gates[0] and any(pauli):
+                noisy.add_gate("N1" if n == 1 else "N2", *(g.qudit_index for g in gates), pauli_probs={pauli: 0.1})
+            elif not any(op is g for g in gates):
+                noisy.operations.append(op)
+        try:
+            decision_model(noisy, records)
+        except MagicCircuitError:
+            return False
+        return True
+
+    def accepted(frame) -> bool:
+        try:
+            model.law(frame=frame)
+        except MagicCircuitError:
+            return False
+        return True
+
+    frames = [list(f) for f in np.ndindex(*(2,) * (2 * n))]
+    want = [accepted_as_noise(f) for f in frames]
+    assert [accepted(f) for f in frames] == want
+    assert sum(want) > 1
+
+
+# The seeds made from a list or an array.
+_SEEDS = {
+    "list": lambda raw: raw,
+    "array": lambda raw: raw,
+    "sequence": np.random.SeedSequence,
+    "child": lambda raw: np.random.SeedSequence(raw, pool_size=8).spawn(2)[1],
+}
+
+
+def _seeds(kind, raw):
+    """The same seed twice, the first with the list or array it was made from."""
+    make = (lambda: np.array(raw)) if kind == "array" else (lambda: list(raw))
+    held = make()
+    return held, _SEEDS[kind](held), _SEEDS[kind](make())
+
+
+@pytest.mark.parametrize("kind", [*_SEEDS, "sequence of an array"])
+@pytest.mark.parametrize("d", (2, 3, 5, 2147483629))
+def test_a_partitioned_sampler_keeps_the_seed_it_was_given(d, kind):
+    """The rows do not change with the caller's list or array, also for patterns that are used first later."""
+    if kind == "sequence of an array":
+        held = np.array([5, 9])
+        seed, same = np.random.SeedSequence(held), np.random.SeedSequence(np.array([5, 9]))
+    else:
+        held, seed, same = _seeds(kind, [5, 9])
+    b = branched(d)
+    p, q = compile_partitioned_sampler(b, seed=seed), compile_partitioned_sampler(b, seed=same)
+    start, inputs = np.zeros((50, 2), dtype=np.int64), np.array([[0, 0], [1, 2], [0, 2], [1, 0]] * 60)
+    for x, y in zip(p.sample(start), q.sample(start)):
+        assert np.array_equal(x, y)
+    held[0] = 6
+    for x, y in zip(p.sample(inputs), q.sample(inputs)):
+        assert np.array_equal(x, y)
+
+
+@pytest.mark.parametrize("kind", _SEEDS)
+def test_the_samplers_of_later_frames_keep_the_seed(kind):
+    """A frame that another choice of merges serves gets its sampler at its first use, from the seed as it was."""
+    state, c = _choice("CNOT", [("N1", 0, 0.2), ("N1", 1, 0.2)])
+    model = carried_model(c, state, [0, 1], decisions=[-2, -1])
+    frames = _choice_frames(model, 500, 1)
+    held, seed, same = _seeds(kind, [5, 9])
+    p, q = model.compile_sampler(seed=seed), model.compile_sampler(seed=same)
+    held[0] = 6
+    for x, y in zip(p.sample(500, input_frame=frames), q.sample(500, input_frame=frames)):
+        assert np.array_equal(x, y)
+    assert p._others

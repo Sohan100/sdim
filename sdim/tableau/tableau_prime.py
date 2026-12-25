@@ -4,10 +4,11 @@ import math
 import operator
 import numpy as np
 import random
+from sdim import _backend
 from ._draws import measurement_outcome as measurement_outcome_draw
-from dataclasses import dataclass
 from typing import Optional
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
+from sdim._records import _as_dataclass, _dataclass_repr
 from sdim.tableau.tableau_optimized import hadamard_optimized, phase_optimized, hadamard_inv_optimized, phase_inv_optimized, cnot_optimized, cnot_inv_optimized
 from sdim.tableau.tableau_optimized import (
     JIT_ENABLED, _cnot_kernel, _det_measure_kernel, _exponentiate_kernel, _first_x_kernel,
@@ -32,7 +33,12 @@ def _reduced_copy(tableau, memo):
         return tableau
     return copy._reconstruct(tableau, memo, *reduced)
 
-@dataclass
+# The gates of sdim._native.tableau_gate, in its order.
+_H, _H_INV, _P, _P_INV, _CNOT, _CNOT_INV, _PAULI, _MULTIPLY = range(8)
+
+
+# eq=False keeps Tableau.__eq__, since the one that @dataclass makes fails on arrays.
+@_as_dataclass(eq=False)
 class ExtendedTableau(Tableau):
     """
     Represents an extended stabilizer tableau for quantum circuit simulation.
@@ -55,6 +61,24 @@ class ExtendedTableau(Tableau):
     # Cache for _fast_params: the six arrays, the dimension, the number of qudits and the answer.
     # A plain class attribute without an annotation, so it is not a dataclass field.
     _fast_key = None
+
+    def __init__(self, num_qudits: int = 1, dimension: int = 2, phase_vector: Optional[np.ndarray] = None,
+                 z_block: Optional[np.ndarray] = None, x_block: Optional[np.ndarray] = None,
+                 destab_phase_vector: Optional[np.ndarray] = None, destab_z_block: Optional[np.ndarray] = None,
+                 destab_x_block: Optional[np.ndarray] = None) -> None:
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+        self.phase_vector = phase_vector
+        self.z_block = z_block
+        self.x_block = x_block
+        self.destab_phase_vector = destab_phase_vector
+        self.destab_z_block = destab_z_block
+        self.destab_x_block = destab_x_block
+        self.__post_init__()
+
+    __repr__ = _dataclass_repr("ExtendedTableau", ("num_qudits", "dimension", "phase_vector", "z_block", "x_block",
+                                                  "destab_phase_vector", "destab_z_block", "destab_x_block"),
+                               generated=True)
 
     def __getstate__(self):
         # Copies and pickles leave the cache behind and check their own arrays on first use, so a
@@ -185,6 +209,23 @@ class ExtendedTableau(Tableau):
             rows.append(index + n if index < 0 else index)
         return params + tuple(rows)
 
+    def _native_gate(self, gate: int, q: int, a: int, b: int, d: int, order: int, po: int) -> bool:
+        """
+        Applies one gate with sdim._native (tableau_gates.cpp), which does what the numba kernels do
+        without loading numba.  False, having done nothing, without the extension or for an array it
+        does not take, such as one made read-only since _fast_params cached its answer.
+        """
+        from .._backend import _native
+
+        native = _native()
+        if native is None:
+            return False
+        try:
+            native.tableau_gate(gate, *self._arrays(), q, a, b, d, order, po)
+        except TypeError:
+            return False
+        return True
+
     def _fast_pauli(self, qudit_index: int, x_exp: int, z_exp: int) -> bool:
         """
         Applies X^x_exp Z^z_exp to a qudit with a single kernel if the fast path applies.
@@ -203,6 +244,8 @@ class ExtendedTableau(Tableau):
         b = int(z_exp) % d
         if (a > 1 and math.gcd(a, d) != 1) or (b > 1 and math.gcd(b, d) != 1):
             return False
+        if self._native_gate(_PAULI, q, a, b, d, order, po):
+            return True
         try:
             _pauli_kernel(self.x_block, self.z_block, self.phase_vector,
                           self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
@@ -340,6 +383,8 @@ class ExtendedTableau(Tableau):
         fast = self._fast(qudit_index)
         if fast is not None:
             d, order, po, q = fast
+            if self._native_gate(_H, q, 0, 0, d, order, po):
+                return
             try:
                 _hadamard_kernel(self.x_block, self.z_block, self.phase_vector,
                                  self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
@@ -371,6 +416,8 @@ class ExtendedTableau(Tableau):
         fast = self._fast(qudit_index)
         if fast is not None:
             d, order, po, q = fast
+            if self._native_gate(_H_INV, q, 0, 0, d, order, po):
+                return
             try:
                 _hadamard_kernel(self.x_block, self.z_block, self.phase_vector,
                                  self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
@@ -419,6 +466,8 @@ class ExtendedTableau(Tableau):
         fast = self._fast(qudit_index)
         if fast is not None:
             d, order, po, q = fast
+            if self._native_gate(_P, q, 0, 0, d, order, po):
+                return
             try:
                 _phase_kernel(self.x_block, self.z_block, self.phase_vector,
                               self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
@@ -460,6 +509,8 @@ class ExtendedTableau(Tableau):
         fast = self._fast(qudit_index)
         if fast is not None:
             d, order, po, q = fast
+            if self._native_gate(_P_INV, q, 0, 0, d, order, po):
+                return
             try:
                 _phase_kernel(self.x_block, self.z_block, self.phase_vector,
                               self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
@@ -496,6 +547,8 @@ class ExtendedTableau(Tableau):
         fast = self._fast(control, target)
         if fast is not None:
             d, order, po, c, t = fast
+            if self._native_gate(_CNOT, c, t, 0, d, order, po):
+                return
             try:
                 _cnot_kernel(self.x_block, self.z_block, self.phase_vector,
                              self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
@@ -536,6 +589,8 @@ class ExtendedTableau(Tableau):
         fast = self._fast(control, target)
         if fast is not None:
             d, order, po, c, t = fast
+            if self._native_gate(_CNOT_INV, c, t, 0, d, order, po):
+                return
             try:
                 _cnot_kernel(self.x_block, self.z_block, self.phase_vector,
                              self.destab_x_block, self.destab_z_block, self.destab_phase_vector,
@@ -563,6 +618,9 @@ class ExtendedTableau(Tableau):
         inverse = pow(scalar, -1, self.dimension)
         fast = self._fast(qudit_index)
         if fast is not None:
+            d, order, po, q = fast
+            if self._native_gate(_MULTIPLY, q, scalar, inverse, d, order, po):
+                return
             try:
                 _multiply_kernel(self.x_block, self.z_block, self.destab_x_block, self.destab_z_block,
                                  fast[3], scalar, inverse, fast[0])
@@ -600,6 +658,9 @@ class ExtendedTableau(Tableau):
             return self._measure_exact(qudit_index)
         d, order, po, q = fast
         x, z, phases = self.x_block, self.z_block, self.phase_vector
+        result = self._measure_native(qudit_index, q, d, order, po)
+        if result is not None:
+            return result
         first_xpow, xpow = _first_x_kernel(x, q, d)
         if first_xpow < 0:
             phase = _det_measure_kernel(x, z, phases, self.destab_x_block, q, d, order, po)
@@ -610,6 +671,25 @@ class ExtendedTableau(Tableau):
                                self.destab_phase_vector, q, first_xpow, d, order, po)
         measurement_outcome = measurement_outcome_draw(d)
         phases[first_xpow] = (-measurement_outcome * po) % order
+        return MeasurementResult(qudit_index, False, measurement_outcome)
+
+    def _measure_native(self, qudit_index: int, q: int, d: int, order: int, po: int):
+        """`measure` with sdim._native, or None, having done nothing, where the numba kernels are to run."""
+        from .._backend import _native
+
+        native = _native()
+        if native is None:
+            return None
+        arrays = self._arrays()
+        try:
+            first_xpow, xpow = native.tableau_first_x(*arrays, q, d, order, po)
+        except TypeError:
+            return None
+        if first_xpow < 0:
+            return MeasurementResult(qudit_index, True, (-xpow // po) % d)
+        native.tableau_collapse(*arrays, q, first_xpow, pow(xpow, -1, d), d, order, po)
+        measurement_outcome = measurement_outcome_draw(d)
+        self.phase_vector[first_xpow] = (-measurement_outcome * po) % order
         return MeasurementResult(qudit_index, False, measurement_outcome)
 
     def _measure_exact(self, qudit_index: int) -> MeasurementResult:
@@ -770,6 +850,11 @@ def default_extended_tableau(n: int, d: int):
 _OWN_COPY = ExtendedTableau.__copy__
 _OWN_DEEPCOPY = ExtendedTableau.__deepcopy__
 _OWN_GETSTATE = ExtendedTableau.__getstate__
+# What plain_copies checks, for sdim._native.plain_copies.
+_PLAIN_ATTRIBUTES = ((ExtendedTableau, "__copy__", _OWN_COPY), (ExtendedTableau, "__deepcopy__", _OWN_DEEPCOPY),
+                     (ExtendedTableau, "__getstate__", _OWN_GETSTATE),
+                     (ExtendedTableau, "__reduce_ex__", object.__reduce_ex__),
+                     (ExtendedTableau, "__reduce__", object.__reduce__))
 
 
 def plain_copies() -> bool:
@@ -779,6 +864,9 @@ def plain_copies() -> bool:
     __setstate__. Only then may a copy be made without them, or left out (a PendingIdentity).
     """
     cls = ExtendedTableau
+    native = _backend._native()
+    if native is not None:
+        return native.plain_copies(cls, copyreg.dispatch_table, _PLAIN_ATTRIBUTES)
     return (copyreg.dispatch_table.get(cls) is None and cls.__copy__ is _OWN_COPY
             and cls.__deepcopy__ is _OWN_DEEPCOPY and cls.__getstate__ is _OWN_GETSTATE
             and cls.__reduce_ex__ is object.__reduce_ex__ and cls.__reduce__ is object.__reduce__

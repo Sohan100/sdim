@@ -8,7 +8,7 @@ import os
 
 import numpy as np
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _streams
 
 
 def memory(q, n, rounds, basis_x, noise):
@@ -58,6 +58,8 @@ READS = os.environ.get("STRESS_READS", "1") == "1"
 # SHARED=0: each thread makes a fresh Program of the same circuit for every call (the module-level
 # caches are shared, the Programs are not), and nothing mutates the circuit.
 SHARED = os.environ.get("STRESS_SHARED", "1") == "1"
+# The samplers draw noise events, among them the forward frame run.
+_streams.EVENTS = os.environ.get("STRESS_EVENTS", "0") == "1"
 
 
 def program_q(program):

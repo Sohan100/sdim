@@ -174,6 +174,7 @@ bool flat_lines(Writer& w, nb::tuple lines, nb::handle line_type) {
     size_t count = 0;
     if (PyTuple_CheckExact(special.ptr())) {
         nb::tuple row = nb::borrow<nb::tuple>(special);
+        if (row.size() != 7) throw nb::value_error("xdem: the special lines are seven arrays");
         where = nb::cast<Indices>(row[0]);
         x_ptr = nb::cast<Indices>(row[1]);
         x = nb::cast<Indices>(row[2]);

@@ -20,11 +20,15 @@ if TYPE_CHECKING:
 
 
 class CompiledTrellisDecoder(CompiledDecoder):
+    """The compiled trellis decoder. It is not implemented yet: decoding raises NotImplementedError."""
+
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         raise NotImplementedError("the trellis decoder is not implemented yet")
 
 
 class TrellisDecoder(Decoder, name="trellis"):
+    """The trellis decoder. It is not implemented yet: compiling it raises NotImplementedError."""
+
     cacheable = True
 
     def __init__(self, **settings):

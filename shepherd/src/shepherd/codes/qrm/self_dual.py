@@ -10,5 +10,7 @@ from shepherd.qecc import QECC, PauliString
 
 
 class SelfDualQuantumReedMuller(QECC, name="qrm_self_dual"):
+    """Self-dual quantum Reed-Muller codes. They are not implemented yet: `stabilizers` raises NotImplementedError."""
+
     def stabilizers(self) -> list[PauliString]:
         raise NotImplementedError("the qrm_self_dual code family is not implemented yet")

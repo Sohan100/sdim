@@ -3,6 +3,8 @@
 from __future__ import annotations
 import math
 
+from .pauli_channel import MixedTableError
+
 from .program import (
     Circuit,
     DetectorData,
@@ -14,6 +16,7 @@ from .program import (
     _NOISE_N2_DIST,
     _NOISE_N2_UNIFORM,
     _NOISE_PAULI_CLASS,
+    _NOISE_PAULI_MIXED,
     _NOISE_PAULI_TABLE,
     _NOISE_PER_SHOT,
     _add_detector_entry,
@@ -34,6 +37,7 @@ from .program import (
     pauli_table_sampler,
     product,
 )
+from ._observable_sums import refuse
 
 
 def _build_ir(circuits: list[Circuit], extra_shots: int,
@@ -76,6 +80,7 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
         rng = np.random
     # Before any other work: the frame simulator cannot run T or T_INV (see sdim.magic).
     _refuse_non_clifford_gates(circuits, "The Pauli frame simulator")
+    refuse(circuits, "The Pauli frame simulator")
     from ._backend import compile_operations, is_store
     lazy_noise = not sample_noise and not building_error_mechanism
     ir_list  = []
@@ -197,7 +202,9 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
             # entry from its conditional cumulative distribution (and, for a class, draws the
             # starred exponents).
             mode, log_q = _event_probability_mode(sampler.total)
-            noise_rows.append((_NOISE_PAULI_CLASS if sampler.uniform else _NOISE_PAULI_TABLE, mode, log_q,
+            kind = (_NOISE_PAULI_CLASS if sampler.uniform else _NOISE_PAULI_MIXED if sampler.mixed
+                    else _NOISE_PAULI_TABLE)
+            noise_rows.append((kind, mode, log_q,
                                -1, _table_offset(entry), len(sampler)))
         elif not building_error_mechanism:
             # One uniform draw per shot picks the entry, or the identity when it is at least
@@ -212,7 +219,14 @@ building_error_mechanism : bool = False, sample_noise : bool = True, num_qudits 
                 for column in range(width):
                     starred = np.flatnonzero(rows[:, column])
                     rows[starred, column] = _randint(1, dimension, size=starred.shape[0], rng=rng)
+            elif sampler.mixed:
+                # The same for each * of a row, which is -1 there.
+                for column in range(width):
+                    starred = np.flatnonzero(rows[:, column] < 0)
+                    rows[starred, column] = _randint(1, dimension, size=starred.shape[0], rng=rng)
             noise_array[noise_counter][fired, :width] = rows
+        elif sampler.mixed:
+            raise MixedTableError("The error mechanism builder of sdim.dem_legacy")
         elif sampler.uniform:
             # One shot for each Pauli of each class, in the table's order, and within a class
             # with the last starred exponent fastest.  A class of k starred coordinates has

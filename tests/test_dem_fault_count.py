@@ -15,9 +15,14 @@ import pytest
 
 import sdim.dem as dem_module
 import sdim.fault_count as fc
+from sdim import _streams
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.fault_count import FaultCountEstimate, stratified_logical_error_rate
 from tests.test_dem_fast_paths import _exact_distribution
+from tests._jit_mode import sized
+
+# The shots of the tests of a law, fewer with numba's JIT off.
+_SHOTS = sized(200_000, 20_000)
 
 stats = pytest.importorskip("scipy.stats")
 
@@ -320,7 +325,7 @@ def test_fired_sets_follow_the_conditional_law(monkeypatch, branch, k, grouped, 
     _force(monkeypatch, branch)
     dem = _ten_mechanisms(with_always, grouped)
     sampler = dem.compile_sampler(seed=100 + k)
-    _check_fired_sets(dem, sampler, k, 200_000)
+    _check_fired_sets(dem, sampler, k, _SHOTS)
     plan = sampler._fault_count._plan
     if k or with_always:
         assert plan.branch == (branch if k else "rejection")
@@ -333,7 +338,7 @@ def test_fired_sets_follow_the_conditional_law(monkeypatch, branch, k, grouped, 
 def test_shots_follow_the_conditional_law(monkeypatch, branch, grouped, with_always, k):
     _force(monkeypatch, branch)
     dem = _ten_mechanisms(with_always, grouped)
-    shots = 300_000
+    shots = sized(300_000, 40_000)
     det, obs = dem.compile_sampler(seed=200 + k).sample_with_fault_count(k, shots)
     assert det.shape == (shots, 3) and obs.shape == (shots, 1) and det.dtype == obs.dtype == np.int64
     counts = _outcome_counts(dem, det, obs)
@@ -348,7 +353,7 @@ def test_shots_follow_the_conditional_law(monkeypatch, branch, grouped, with_alw
 def test_the_three_branches_sample_the_same_law(monkeypatch, grouped, k):
     """Each pair of branches: a two-sample chi-square on the fired sets and on the outcomes."""
     dem = _ten_mechanisms(True, grouped)
-    shots = 200_000
+    shots = _SHOTS
     sets, outcomes = {}, {}
     for branch in _BRANCHES:
         _force(monkeypatch, branch)
@@ -392,7 +397,7 @@ def _lopsided_model():
 def test_low_acceptance_probability_takes_the_exact_group_draw(k):
     dem = _lopsided_model()
     sampler = dem.compile_sampler(seed=7)
-    _check_fired_sets(dem, sampler, k, 200_000)
+    _check_fired_sets(dem, sampler, k, _SHOTS)
     draws = sampler._fault_count
     assert draws._plan.branch in ("groups", "poisson") and "rejection" not in draws._plan.order
     assert draws.acceptance(k) < 1e-6
@@ -425,7 +430,7 @@ def test_too_large_a_group_table_leaves_the_poisson_draw(monkeypatch):
     monkeypatch.setattr(fc, "_MAX_TABLE_ENTRIES", 20)
     for k in (2, 3):
         sampler = dem.compile_sampler(seed=7)
-        _check_fired_sets(dem, sampler, k, 200_000)
+        _check_fired_sets(dem, sampler, k, _SHOTS)
         plan = sampler._fault_count._plan
         # 10 distinct probabilities times k + 1 counts is more than 20 entries.
         assert plan.branch == "poisson" and "groups" not in plan.order and "groups" not in plan.costs
@@ -476,14 +481,15 @@ def test_many_distinct_probabilities_draw_at_the_mean_by_poisson_rejection():
     draws = sampler._fault_count
     mean = round(float(probs.sum()))
     assert mean == 36
+    shots = sized(4000, 500)
     for k in (20, mean, 60, 90):
-        offsets, index = draws.draw(sampler._arrays, k, 4000, fire=False)
+        offsets, index = draws.draw(sampler._arrays, k, shots, fire=False)
         plan = draws._plan
         # Below the mean the heavy mechanisms rarely repeat and plain rejection is cheapest. From the
         # mean on it is Poisson rejection, at about sqrt(2 pi Var) tries per shot.
         assert plan.branch == ("rejection" if k == 20 else "poisson") and "groups" not in plan._data
         assert plan.costs["groups"] > 40_000 and 0.04 < plan.count_probability < 0.12
-        rows = index.reshape(4000, k)
+        rows = index.reshape(shots, k)
         assert np.all(np.diff(rows, axis=1) > 0) and rows.min() >= 0 and rows.max() < len(probs)
         # Given K = k the 100 heavy mechanisms hold most of the firings; the tilted model gives the mean.
         heavy = (rows >= 40_000).sum(axis=1).mean()
@@ -513,13 +519,13 @@ def test_a_block_that_runs_out_of_tries_is_drawn_by_the_next_branch(monkeypatch,
     monkeypatch.setattr(fc, "_RETRY_FACTOR", factor)
     sampler = dem.compile_sampler(seed=500 + k)
     plan_limit = max(1, math.ceil(factor / accept))
-    _check_fired_sets(dem, sampler, k, 200_000)
+    _check_fired_sets(dem, sampler, k, _SHOTS)
     plan = sampler._fault_count._plan
     assert plan.branch == branch and plan.limits[branch] == plan_limit and len(plan.order) >= 2
     # The fallback was needed: its arrays were built.
     assert plan.order[1] in plan._data
-    det, obs = sampler.sample_with_fault_count(k, 200_000)
-    assert _chi2_p(_outcome_counts(dem, det, obs), _conditional_law(dem, k) * 200_000) > 1e-4
+    det, obs = sampler.sample_with_fault_count(k, _SHOTS)
+    assert _chi2_p(_outcome_counts(dem, det, obs), _conditional_law(dem, k) * _SHOTS) > 1e-4
 
 
 @pytest.mark.parametrize("branch", ["rejection", "poisson"])
@@ -612,7 +618,7 @@ def test_all_counted_mechanisms_firing_and_extreme_probabilities():
 def test_the_branches_agree_on_a_wide_model(monkeypatch):
     """300 counted mechanisms in 23 groups and k = 30: all draws give sorted sets with the same inclusion rates."""
     dem = _wide_model()
-    k, shots = 30, 40_000
+    k, shots = 30, sized(40_000, 8_000)
     counts = []
     for branch in _BRANCHES:
         _force(monkeypatch, branch)
@@ -624,7 +630,7 @@ def test_the_branches_agree_on_a_wide_model(monkeypatch):
         assert np.array_equal(offsets, np.arange(shots + 1) * (k + 1))
         counts.append(np.bincount(rows[:, :-1].ravel(), minlength=300)[:300])
     a = counts[0]
-    assert a.min() > 500
+    assert a.min() > shots // 80
     for b in counts[1:]:
         # Two independent samples of the same inclusion probabilities.
         z = (a - b) / np.sqrt(a + b)
@@ -747,7 +753,7 @@ def test_large_dimension_law_of_a_single_mechanism(d):
     assert rows[:, 1].tolist() == [x * gen[1] % d for x in a]
     assert rows[:, 3].tolist() == [x * gen[3] % d for x in a]
     # a is uniform on Z_q: sixteen equal ranges get equal shares.
-    counts = np.bincount(np.array(a) * 16 // d, minlength=16)
+    counts = np.bincount(np.array(a, dtype=np.int64) * 16 // d, minlength=16)
     assert stats.chisquare(counts).pvalue > 1e-4
     # Two generators on separate targets get independent uniform coefficients.
     pair = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.5, [{0: 1}, {1: d - 1}], "")])
@@ -888,9 +894,9 @@ def test_fault_count_rows_do_not_depend_on_thread_count(monkeypatch, threads):
 
     def rows(branch):
         sampler = dem.compile_sampler(seed=77)
-        out = [sampler.sample_with_fault_count(k, shots) for k, shots in ((3, 5000), (0, 300), (40, 2500))]
+        out = [sampler.sample_with_fault_count(k, shots) for k, shots in ((3, sized(5000, 600)), (0, 300), (40, sized(2500, 600)))]
         assert sampler._fault_count._plan.branch == branch
-        fired = sampler._fault_count.draw(sampler._arrays, 6, 3000, fire=False)
+        fired = sampler._fault_count.draw(sampler._arrays, 6, sized(3000, 600), fire=False)
         return [x for pair in out for x in pair] + list(fired)
 
     for branch in _BRANCHES:
@@ -931,10 +937,12 @@ def test_fired_list_buffer_of_a_task_is_bounded_in_bytes(monkeypatch):
     sampler.sample_with_fault_count(300, 256)
     want = dem.compile_sampler(seed=1)
     want.sample_with_fault_count(300, 256)
-    want = want.sample_with_fault_count(300, 32_768)
+    # tracemalloc makes the uncompiled kernels very slow, and 8 blocks already pass the bound uncapped.
+    shots = sized(32_768, 2_048)
+    want = want.sample_with_fault_count(300, shots)
     monkeypatch.setattr(fc, "_BATCH_BYTES", 1 << 20)
     tracemalloc.start()
-    det, obs = sampler.sample_with_fault_count(300, 32_768)
+    det, obs = sampler.sample_with_fault_count(300, shots)
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
     assert np.array_equal(det, want[0]) and np.array_equal(obs, want[1])  # the batch size changes no value
@@ -1201,3 +1209,71 @@ def test_upper_bound_when_every_shot_is_discarded():
     e = fc.estimate_from_counts([0.5, 0.5], [10, 20], [0, 0], [10, 20])
     assert e.kept_probability == 0.0 and math.isnan(e.estimate)
     assert e.upper_bound == 1.0
+
+
+def _set_entropy(seed):
+    seed.entropy[0] = 6
+
+
+def _set_item(seed):
+    seed[0] = 6
+
+
+# (the seed, what the caller does to it after the sampler is made)
+_CHANGED_SEEDS = {
+    "int": (lambda: 5, lambda seed: None),
+    "np.int64": (lambda: np.int64(5), lambda seed: None),
+    "list": (lambda: [5, 9], _set_item),
+    "array": (lambda: np.array([5, 9]), _set_item),
+    "spawned": (lambda: np.random.SeedSequence(5), lambda seed: seed.spawn(3)),
+    "sequence of a list": (lambda: np.random.SeedSequence([5, 9]), _set_entropy),
+    "sequence of an array": (lambda: np.random.SeedSequence(np.array([5, 9])), _set_entropy),
+    "child": (lambda: np.random.SeedSequence([5, 9], pool_size=8).spawn(2)[1], _set_entropy),
+}
+
+
+def _ring_model(q):
+    return DetectorErrorModel(q, 6, 0, [ErrorMechanism(0.2, [{i % 6: 1, (i + 1 + i // 6) % 6: 1}], f"m{i}") for i in range(18)])
+
+
+@pytest.fixture(params=["default", "chain", "event"])
+def _stream_of_rows(request, monkeypatch):
+    monkeypatch.setattr(dem_module, "_CHAIN_STREAM", request.param == "chain")
+    monkeypatch.setattr(_streams, "EVENTS", request.param == "event")
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+@pytest.mark.parametrize("name", _CHANGED_SEEDS)
+def test_a_seed_changed_after_the_sampler_is_made_changes_no_rows(q, name, _stream_of_rows):
+    """The fault-count draws read the seed on their first call, so the sampler has a copy of it."""
+    make, change = _CHANGED_SEEDS[name]
+    dem = _ring_model(q)
+
+    def rows(changed):
+        seed = make()
+        children = getattr(seed, "n_children_spawned", None)
+        sampler = dem.compile_sampler(seed=seed)
+        if changed:
+            change(seed)
+        counted = sampler.sample_with_fault_count(3, 300)[0].tobytes(), sampler.sample(300)[0].tobytes()
+        assert changed or getattr(seed, "n_children_spawned", None) == children
+        return counted
+
+    assert rows(True) == rows(False)
+
+
+def test_a_sequence_changed_before_the_sampler_is_made_keeps_its_pool(_stream_of_rows):
+    """`sample` reads the pool, which numpy made from the list as it was."""
+    dem = _ring_model(3)
+    changed = np.random.SeedSequence([5, 9])
+    changed.entropy[0] = 6
+    assert (dem.compile_sampler(seed=changed).sample(300)[0] == dem.compile_sampler(seed=[5, 9]).sample(300)[0]).all()
+
+
+@pytest.mark.parametrize("seed", [np.random.default_rng(1), -1, [-1], "5", 1.5], ids=["Generator", "-1", "[-1]", "str", "float"])
+def test_a_seed_that_numpy_refuses_raises_its_error(seed, _stream_of_rows):
+    with pytest.raises((TypeError, ValueError)) as expected:
+        np.random.SeedSequence(seed)
+    with pytest.raises(expected.type) as raised:
+        _ring_model(3).compile_sampler(seed=seed)
+    assert str(raised.value) == str(expected.value)

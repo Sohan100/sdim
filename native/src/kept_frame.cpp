@@ -223,7 +223,8 @@ void KeptFrame::write(U64 seed, I64 shot, unsigned char* out) const {
     if (size > kFew) many.reset(new U8[size]);
     U8* const s = many ? many.get() : few;
     std::memset(s, 0, size);
-    SymbolDraws draws(2, seed, shot);
+    // The blocks that the whole circuit has, as in run_shot of symbol_run.cpp.
+    SymbolDraws draws(2, seed, shot, std::max<I64>(1, (static_cast<I64>(flips_.size()) + 1023) / 1024));
     const U64* gate = gates_.data();
     const U32* qubit = qubits_.data();
     const U8* reference = reference_.data();

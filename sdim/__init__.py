@@ -24,8 +24,8 @@ program = Program(circuit) # Must be given an initial circuit as a constructor a
 result = program.simulate(show_measurement=True) # Runs the program and prints the measurement results. Also returns the results as a list of MeasurementResult objects.
 ```
 
-Output:
-```plaintext
+It prints the following, or the same with 0 in place of each 1, since the outcome of qudit 0 is random:
+```text
 Measurement results for shot 1:
 Measured qudit (0) as (1) and was random
 Measured qudit (1) as (1) and was deterministic
@@ -74,6 +74,44 @@ Measured qudit (3) as (1) and was deterministic
 # inspect), and that thread then loads an uninitialized source copy of importlib._bootstrap. A private
 # name keeps dir(sdim) and `from sdim import *` as they were.
 import importlib as _importlib
+import os as _os
+
+
+def _snapshot(folder):
+    """
+    (path, size, modification time, change time) of every Python file below `folder`. None where
+    `folder` is not a folder on disk, as in a zip, and False where a file cannot be looked at.
+
+    An edit that keeps a file's size and its time in seconds is not seen by Python's own check of
+    a .pyc, so the old code may run and be saved under the new contents.
+    """
+    if not _os.path.isdir(folder):
+        return None
+    found, folders = [], [folder]
+    try:
+        while folders:
+            try:
+                with _os.scandir(folders.pop()) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_dir():
+                                if entry.name != "__pycache__":
+                                    folders.append(entry.path)
+                            elif entry.name.endswith(".py"):
+                                status = entry.stat()
+                                found.append((entry.path, status.st_size, status.st_mtime_ns, status.st_ctime_ns))
+                        except FileNotFoundError:    # a link without target, or removed meanwhile
+                            pass                     # Python cannot import it either
+            except FileNotFoundError:
+                pass
+    except OSError:
+        return False
+    return sorted(found)
+
+
+# The source files as this process found them, before it read a module with a numba kernel. A kernel
+# is cached under a digest of their contents only while they are still these (see sdim._jit).
+_SOURCES = _snapshot(_os.path.dirname(__file__))
 
 # Import the defining module, not a proxy for a class or function. The import machinery
 # serializes its initialization; only a successful lookup is published on the package.
@@ -95,6 +133,27 @@ _LAZY_SUBMODULES = ("_jit", "_primes", "circuit", "circuit_io", "dem", "gatedata
                     "pauli_channel", "program", "random_circuit", "tableau", "unitary")
 # Keep the original star import independent of which submodules have been used.
 _STAR_NAMES = sorted(set(_LAZY_NAMES) | {n for n in _LAZY_SUBMODULES if not n.startswith("_") and n != "dem"})
+
+# For type checkers, which cannot follow __getattr__ and would see every name above as Any. Python never
+# runs this block. The name is deleted again, so that dir(sdim) is as it was.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from . import (circuit as circuit, circuit_io as circuit_io, dem as dem, gatedata as gatedata,
+                   pauli_channel as pauli_channel, program as program, random_circuit as random_circuit,
+                   tableau as tableau, unitary as unitary)
+    from .circuit import Circuit as Circuit
+    from .circuit_io import (circuit_to_cirq_circuit as circuit_to_cirq_circuit,
+                             cirq_statevector_from_circuit as cirq_statevector_from_circuit,
+                             read_circuit as read_circuit, write_circuit as write_circuit)
+    from .program import Program as Program
+    from .random_circuit import (generate_and_write_random_circuit as generate_and_write_random_circuit,
+                                 generate_random_clifford_circuit as generate_random_clifford_circuit)
+    from .tableau.dataclasses import MeasurementResult as MeasurementResult, Tableau as Tableau
+    from .tableau.tableau_composite import WeylTableau as WeylTableau
+    from .tableau.tableau_prime import ExtendedTableau as ExtendedTableau
+
+    __version__ = ""             # not annotated: an annotation would add __annotations__ to dir(sdim)
+del TYPE_CHECKING
 
 
 def __getattr__(name):

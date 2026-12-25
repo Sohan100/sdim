@@ -206,7 +206,10 @@ def limit(more):
 
 
 def in_new_process(code, **options):
-    done = subprocess.run([sys.executable, "-c", START + textwrap.dedent(code)], capture_output=True, text=True,
+    # The sdim that this process has comes first. The folder that holds tests comes last, so its sdim never replaces it.
+    installed, here = (os.path.dirname(os.path.dirname(os.path.abspath(file))) for file in (_backend.__file__, __file__))
+    paths = f"import sys\nsys.path.insert(0, {installed!r})\nsys.path.append({here!r})\n"
+    done = subprocess.run([sys.executable, "-c", paths + START + textwrap.dedent(code)], capture_output=True, text=True,
                           timeout=300, **options)
     assert done.returncode == 0, done.stderr
     return done.stdout.split()

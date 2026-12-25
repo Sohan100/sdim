@@ -29,6 +29,7 @@ import functools
 import numpy as np
 
 from . import _backend
+from .circuit import operations_of
 from ._lazy_jit import _kernel
 from ._pauli_direct import store_words
 from ._primes import isprime
@@ -38,6 +39,7 @@ from ._primes import isprime
 _MUL = 22
 _SKIPPED = (0, 19, 20, 21, 34, 35)      # I and the annotations
 _GATE_IDS = 36
+_DECISION, _PAULI_EXPECTATION = 35, 40
 # Words of zeros after the last one, which the native kernel's prefetches may read.
 PADDING = 16
 MAX_QUBITS = 1 << 27
@@ -318,20 +320,27 @@ def _run_qudits(words, count, scalars, state, q, inverse):
 # The class
 
 
+def _with_known_annotations(gates):
+    """The gate ids with PAULI_EXPECTATION, which lies past the kernels' tables, as DECISION: both do nothing."""
+    declared = gates == _PAULI_EXPECTATION
+    return np.where(declared, _DECISION, gates) if declared.any() else gates
+
+
 def _operations(circuit):
     """(ends, gate ids, qudits, targets) as int64 arrays, one end and id per row, and row -> params."""
-    operations = circuit.__dict__.get("operations")
+    operations = operations_of(circuit)
     if _backend.is_store(operations):
         arrays = operations.block_arrays()
         if arrays is not None:
             ends, gates, _, params, _, qudits, targets, _ = arrays
-            return ends, gates, qudits, targets, params.__getitem__
+            return ends, _with_known_annotations(gates), qudits, targets, params.__getitem__
     operations = circuit.operations
     size = len(operations)
     gates = np.fromiter((op.gate_id for op in operations), np.int64, size)
     qudits = np.fromiter((op.qudit_index or 0 for op in operations), np.int64, size)
     targets = np.fromiter((op.target_index or 0 for op in operations), np.int64, size)
-    return np.arange(1, size + 1, dtype=np.int64), gates, qudits, targets, lambda i: operations[i].params
+    return (np.arange(1, size + 1, dtype=np.int64), _with_known_annotations(gates), qudits, targets,
+            lambda i: operations[i].params)
 
 
 def mul_scalar(params, q: int) -> int:
@@ -369,7 +378,14 @@ class PauliRun:
                 reset, noise or a gate that the tableau cannot run, a qudit index is out of range, or
                 there are more than MAX_QUBITS qubits (MAX_QUDITS qudits at q > 2).
         """
-        n, q = int(circuit.num_qudits), int(circuit.dimension)
+        n, q = self._start(int(circuit.num_qudits), int(circuit.dimension), backend)
+        made = store_words(circuit, n, q, backend)
+        if made is not None:
+            self.words, self.count, self.last, self.scalars = made
+            return
+        self._pack(*_operations(circuit), circuit)
+
+    def _start(self, n, q, backend):
         if not (2 <= q < 2 ** 31 and isprime(q)):
             raise ValueError(f"A Pauli string needs a prime dimension below 2**31 here, not {q}.")
         limit = MAX_QUBITS if q == 2 else MAX_QUDITS
@@ -378,11 +394,19 @@ class PauliRun:
         self.num_qudits, self.dimension = n, q
         self.phase_order = 4 if q == 2 else q
         self._backend = backend
-        made = store_words(circuit, n, q, backend)
-        if made is not None:
-            self.words, self.count, self.last, self.scalars = made
-            return
-        ends, gates, qudits, targets, params = _operations(circuit)
+        return n, q
+
+    @classmethod
+    def _of_gates(cls, n, q, gates, qudits, targets):
+        """From int64 arrays of gate ids 1 to 13 and of valid qudits, one gate each, without a Circuit."""
+        made = object.__new__(cls)
+        made._start(n, q, "auto")
+        made._pack(np.arange(1, len(gates) + 1, dtype=np.int64), gates, qudits, targets, None, None)
+        return made
+
+    def _pack(self, ends, gates, qudits, targets, params, circuit):
+        """words, count, last and scalars from the arrays of _operations."""
+        n, q = self.num_qudits, self.dimension
         self._check_gates(gates, circuit)
         sizes = np.diff(ends, prepend=np.int64(0))
         kernels = self._kernels()

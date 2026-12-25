@@ -38,7 +38,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .dem import DetectorErrorModel, ErrorMechanism, line_probability, merge_subgroup_probabilities
+from .dem import (DetectorErrorModel, ErrorMechanism, _held_mechanisms, line_probability,
+                  merge_subgroup_probabilities)
 
 __all__ = ["CliffordRecord", "LineForm", "pattern_lines", "erasure_lines", "detector_error_model_text",
            "detector_error_model", "DEFAULT_MAX_LINES"]
@@ -379,7 +380,11 @@ def _rotating(model) -> list:
 
         rows_of = _mechanism_rows(model)
         return [rows_of(m)[1] for m in range(model.num_mechanisms)]
-    except Exception:  # a model whose axes are not in chain form: every row with a tau entry rotates
+    except Exception as caught:  # a model whose axes are not in chain form: every row with a tau entry rotates
+        from ._signals import raised_by_signal_handler
+
+        if raised_by_signal_handler(caught):
+            raise
         tau_ptr = np.asarray(model.tau_ptr)
         gptr = np.asarray(model.generator_ptr)
         out = []
@@ -494,7 +499,7 @@ def _alternative_laws(model, m, rows):
         yield alt, _law_chain(model._axes, f, chain)
 
 
-def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split:
+def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES, columns=None) -> _Split:
     """
     Splits the mechanisms of a model into Pauli mechanisms and Clifford records.
 
@@ -504,6 +509,8 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
     a table of disjoint shifts (its Pauli sub-channel). The others are Clifford records, one per
     distinct law of the mechanism, with the probabilities of the alternatives added in order.
 
+    `columns` is a `RecordColumns`, the expectation columns that some faults change by a record, or None.
+
     Raises:
         ValueError: If the rotating mechanisms have more than `max_alternatives` alternatives in
             all. The count is (q**r - 1) per subgroup mechanism of rank r, so the message names
@@ -512,6 +519,8 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
     d = model.dimension
     an = model._axes
     rotating = _rotating(model)
+    if columns is not None:
+        rotating = [r or m in columns.mechanisms for m, r in enumerate(rotating)]
     total = sum(count_alternatives(model, m) for m in range(model.num_mechanisms) if rotating[m])
     if total > max_alternatives:
         raise ValueError(f"the line forms of this model read {total} channel alternatives of its rotating mechanisms, "
@@ -538,6 +547,8 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES) -> _Split
         laws: dict = {}
         order = []
         for alt, law in _alternative_laws(model, m, rows):
+            if columns is not None and m in columns.mechanisms:
+                law = columns.extend(m, alt, law)
             if not law.basis:
                 if law.offset:
                     key = _key(law.offset)
@@ -840,6 +851,12 @@ class LineForm:
         record_dropped (list): Per record, the first-order mass of the lines dropped by the cutoff.
         approximate (bool): Whether some Pauli channel was written as first-order lines.
         circuit (Circuit or None): The circuit it came from, for `absorbed_faults` and `absorbed_mass`.
+        expectation_columns (list): The observable index of each `PAULI_EXPECTATION` of the circuit, in
+            circuit order. They follow the circuit's own observables. When faults make an expectation 0, the
+            mean of its column is right to first order in the noise: 0.14% too small at p = 0.001 and 17.8% at
+            p = 0.01 on the d = 3 injection circuit. `ExpectationModel.value` is exact.
+        dropped_expectation_columns (list): Pairs (i, reason): declaration i, counted from 0 in circuit
+            order, has an empty column, and why.
     """
 
     dimension: int
@@ -861,6 +878,9 @@ class LineForm:
     circuit: object = field(default=None, repr=False, compare=False)
     detector_labels: list = field(default_factory=list, repr=False)
     observable_labels: list = field(default_factory=list, repr=False)
+    expectation_columns: list = field(default_factory=list, repr=False)
+    dropped_expectation_columns: list = field(default_factory=list, repr=False)
+    _empty_columns: list = field(default_factory=list, repr=False, compare=False)
     _absorbed: tuple | None = field(default=None, repr=False, compare=False)
     _dem: object = field(default=None, repr=False, compare=False)
 
@@ -1307,18 +1327,34 @@ def _write_text(form: LineForm, detector_coordinates=None, *, flips=()) -> str:
                 out.append(f"detector({_coordinate_text(coords[j])}) D{j}")
             elif not touched[j]:
                 out.append(f"detector D{j}")
+        left_out = set(form._empty_columns)
         for k in np.flatnonzero(~touched[nd:]).tolist():
+            if k in left_out:
+                continue
             out.append(f"logical_observable L{k}")
     return "\n".join(out) + "\n"
 
 
 # ------------------------------------------------------------------------------ entry points
-def _model_of(source):
-    """The model and the circuit (or None) of a source: a circuit, a `MagicModel` or a `MagicDetectorErrorModel`."""
-    from .circuit import Circuit
+def _model_of(source, expectations: bool = True, found: list | None = None):
+    """
+    The model and the circuit (or None) of a source: a circuit, a `MagicModel` or a `MagicDetectorErrorModel`.
+
+    With `expectations`, the `PAULI_EXPECTATION` declarations of a circuit are columns of the model, and
+    `found` gets the `Columns` that hold them.
+    """
+    from .circuit import Circuit, has_gate
 
     if isinstance(source, Circuit):
         from . import magic
+
+        if expectations and has_gate(source, ("PAULI_EXPECTATION",)):
+            from ._magic_columns import expectation_columns
+
+            columns = expectation_columns(source)
+            if found is not None:
+                found.append(columns)
+            return columns.model, source
 
         # A circuit that sdim.dem takes has no gate of sdim.magic, so its faults rotate nothing: its
         # detector error model gives the same lines, without the per-mechanism work of sdim.magic.
@@ -1338,7 +1374,7 @@ class _CliffordModel:
     def __init__(self, dem: DetectorErrorModel):
         self.dem = dem
         self.dimension = dem.dimension
-        self.num_mechanisms = len(dem.mechanisms)
+        self.num_mechanisms = len(_held_mechanisms(dem))
         self._axes = self
         self.num_detectors = dem.num_detectors
         self.num_observables = dem.num_observables
@@ -1346,18 +1382,19 @@ class _CliffordModel:
         self.observable_labels = list(dem.observable_labels)
 
 
-def _split_of(source, max_alternatives: int) -> tuple:
-    model, circuit = _model_of(source)
+def _split_of(source, max_alternatives: int, expectations: bool = True, found: list | None = None) -> tuple:
+    model, circuit = _model_of(source, expectations, found)
     if isinstance(model, _CliffordModel):
         dem = model.dem
         split = _Split(dem.dimension, dem.num_detectors, dem.num_observables, list(dem.mechanisms),
                        [None] * len(dem.mechanisms), [], list(dem.detector_labels), list(dem.observable_labels))
         return split, model, circuit
-    return split_records(model, max_alternatives=max_alternatives), model, circuit
+    records = found[-1].records if found else None
+    return split_records(model, max_alternatives=max_alternatives, columns=records), model, circuit
 
 
 def pattern_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LINES,
-                  approximate_disjoint_errors: bool = False) -> LineForm:
+                  approximate_disjoint_errors: bool = False, include_expectations: bool = True) -> LineForm:
     """
     The pattern-line decoder model of a noisy circuit or model, xtim's `clifford_cutoff` form, at every prime q.
 
@@ -1398,6 +1435,16 @@ def pattern_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
         max_lines (int): The budget of alternatives read and of candidate lines.
         approximate_disjoint_errors (bool): Write a Pauli channel with no exact split as
             first-order lines instead of refusing, as in Stim.
+        include_expectations (bool): Give each `PAULI_EXPECTATION` of a circuit a column after its
+            observables, in circuit order, as xtim does (`LineForm.expectation_columns`). A declaration whose
+            noiseless value changes with the outcomes is left out with a `DemWarning`, and its number stays
+            free. `ExpectationModel.to_dem` numbers the columns it keeps without a gap. Each column is right by
+            itself. A `DemWarning` names two declarations when the product of their columns is not that of their
+            expectations.
+            Two faults on one T axis can give back the value that each of them alone makes 0. The lines are
+            independent, so the mean of a column holds the expectation to first order in the noise: on the d = 3
+            injection circuit it is 0.14% too small at p = 0.001 and 17.8% at p = 0.01.
+            `ExpectationModel.value` gives the exact expectation of a set of faults.
 
     Returns:
         LineForm: The lines and the records.
@@ -1408,14 +1455,16 @@ def pattern_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
             mixes fully (p q / (q - 1) >= 1).
     """
     cutoff = _check_cutoff(clifford_cutoff)
-    split, model, circuit = _split_of(source, max_lines)
+    found: list = []
+    split, model, circuit = _split_of(source, max_lines, include_expectations, found)
     form = _build(split, cutoff=cutoff, erasure=False, max_lines=max_lines, approximate=approximate_disjoint_errors)
     _attach_absorbed(form, model, circuit)
+    _attach_columns(form, found)
     return form
 
 
 def erasure_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LINES,
-                  approximate_disjoint_errors: bool = False) -> LineForm:
+                  approximate_disjoint_errors: bool = False, include_expectations: bool = True) -> LineForm:
     """
     The erasure decoder model: one exact line per Clifford record, xtim's `erasure=True` form.
 
@@ -1426,11 +1475,17 @@ def erasure_lines(source, *, clifford_cutoff=2, max_lines: int = DEFAULT_MAX_LIN
     rotating mechanisms, q**r - 1 for one of rank r, and `max_lines` bounds that count.
     `clifford_cutoff` does not apply to erasure lines. It is checked and written in the summary
     line, as xtim does.
+
+    The columns of `PAULI_EXPECTATION` declarations are those of `pattern_lines`, and so is their mean, which is
+    right to first order in the noise when faults make an expectation 0. On the d = 3 injection circuit it is
+    0.14% too small at p = 0.001 and 17.8% at p = 0.01. `ExpectationModel.value` is exact.
     """
     cutoff = _check_cutoff(clifford_cutoff)
-    split, model, circuit = _split_of(source, max_lines)
+    found: list = []
+    split, model, circuit = _split_of(source, max_lines, include_expectations, found)
     form = _build(split, cutoff=cutoff, erasure=True, max_lines=max_lines, approximate=approximate_disjoint_errors)
     _attach_absorbed(form, model, circuit)
+    _attach_columns(form, found)
     return form
 
 
@@ -1439,18 +1494,34 @@ def _attach_absorbed(form: LineForm, model, circuit) -> None:
     form.circuit = circuit
 
 
-def _export_lines(source, cutoff, erasure, max_lines, approximate) -> tuple:
+def _attach_columns(form: LineForm, found: list) -> None:
+    """Puts the columns of the `PAULI_EXPECTATION` declarations on the form, with a warning for those left out."""
+    if not found:
+        return
+    from ._magic_columns import warn_dropped, warn_unheld
+
+    for columns in found:
+        form.expectation_columns = columns.columns
+        form.dropped_expectation_columns = columns.dropped
+        form._empty_columns = columns.empty
+        warn_dropped(columns.dropped, 4)
+        warn_unheld(columns.unheld, 4)
+
+
+def _export_lines(source, cutoff, erasure, max_lines, approximate, expectations=True) -> tuple:
     cutoff = _check_cutoff(cutoff)
-    split, _, _ = _split_of(source, max_lines)
+    found: list = []
+    split, _, _ = _split_of(source, max_lines, expectations, found)
     flips = []
     form = _build(split, cutoff=cutoff, erasure=erasure, max_lines=max_lines, approximate=approximate, flips=flips)
+    _attach_columns(form, found)
     return form, flips
 
 
 def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = False,
                               approximate_disjoint_errors: bool = False, max_lines: int = DEFAULT_MAX_LINES,
                               detector_coordinates=None, format: str = "stim", require_canonical: bool = False,
-                              provenance: bool = False, stim_info=None) -> str:
+                              provenance: bool = False, stim_info=None, include_expectations: bool = True) -> str:
     """
     xtim's `detector_error_model_text` at every prime q: Stim's DEM text at q = 2, sdim's at q > 2.
 
@@ -1485,7 +1556,9 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
     circuit that `from_stim` made, lets the provenance name the flip of a noisy measurement as xtim
     does (`M rec<k> flip`).
 
-    See `pattern_lines` and `erasure_lines` for the other arguments.
+    See `pattern_lines` and `erasure_lines` for the other arguments. The columns of
+    `PAULI_EXPECTATION` declarations have no place in an extended xdem file, which is refused with them
+    unless `include_expectations` is False.
     """
     if isinstance(source, str):
         from .stim_io import from_stim
@@ -1500,7 +1573,7 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
     if format == "stim" and (require_canonical or provenance):
         raise ValueError('require_canonical=True and provenance=True are format="xdem" options')
     if format == "xdem":
-        from .circuit import Circuit
+        from .circuit import Circuit, has_gate
         from ._magic_xdem import provenance_text, xdem_from_circuit
 
         if not isinstance(source, Circuit):
@@ -1512,13 +1585,17 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
                 raise ValueError('erasure=True is not an option of an extended xdem file (an xdem line is a fault)')
             if clifford_cutoff != 2:
                 raise ValueError("clifford_cutoff is not an option of an extended xdem file: nothing is cut")
+            if include_expectations and has_gate(source, ("PAULI_EXPECTATION",)):
+                raise ValueError("an extended xdem file has no PAULI_EXPECTATION columns, and this circuit declares some. "
+                                 "Pass include_expectations=False to write it without them")
             return xdem.to_text() + (provenance_text(prov) if prov else "")
-    form, flips = _export_lines(source, clifford_cutoff, erasure, max_lines, approximate_disjoint_errors)
+    form, flips = _export_lines(source, clifford_cutoff, erasure, max_lines, approximate_disjoint_errors,
+                                include_expectations)
     return _write_text(form, detector_coordinates, flips=flips)
 
 
 def detector_error_model(source, *, clifford_cutoff=2, approximate_disjoint_errors: bool = False,
-                         max_lines: int = DEFAULT_MAX_LINES):
+                         max_lines: int = DEFAULT_MAX_LINES, include_expectations: bool = True):
     """
     xtim's `detector_error_model`: the text of `detector_error_model_text` as a `stim.DetectorErrorModel` (q = 2).
 
@@ -1530,5 +1607,6 @@ def detector_error_model(source, *, clifford_cutoff=2, approximate_disjoint_erro
         ValueError: At q > 2, and as `pattern_lines` raises.
         ImportError: If stim is not installed.
     """
-    form, flips = _export_lines(source, clifford_cutoff, False, max_lines, approximate_disjoint_errors)
+    form, flips = _export_lines(source, clifford_cutoff, False, max_lines, approximate_disjoint_errors,
+                                include_expectations)
     return form._to_stim(flips)

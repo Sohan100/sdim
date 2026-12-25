@@ -13,7 +13,6 @@ installed.
 """
 
 import argparse
-import concurrent.futures
 import importlib
 import os
 import subprocess
@@ -112,6 +111,7 @@ def _compile_dimension(q: int) -> None:
     except ImportError:
         return
     import numpy as np
+    from sdim._signals import raised_by_signal_handler
     from sdim.dem import ErrorMechanism
 
     # The circuit's model has no line on more than two detectors.  This one has a line on four
@@ -119,6 +119,14 @@ def _compile_dimension(q: int) -> None:
     hyperedge = DetectorErrorModel(q, 4, 1, [ErrorMechanism(0.01, [{0: 1, 1: 1}]),
                                              ErrorMechanism(0.01, [{2: 1, 3: 1}]),
                                              ErrorMechanism(0.01, [{0: 1, 1: 1, 2: 1, 3: 1, 4: 1}])])
+    try:
+        # The matching decoder runs other kernels while pymatching is not loaded.
+        importlib.import_module("pymatching")
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
+        # Missing, or built for another NumPy (a ValueError). The decoder then raises an ImportError below.
+        pass
     models = [(dem, ("auto",)), (hyperedge, ("auto", "lines", "generators"))]
     for name in _DECODERS:
         for model, edge_settings in models:
@@ -132,10 +140,10 @@ def _compile_dimension(q: int) -> None:
             for edges in edge_settings:
                 try:
                     decoder = decoder_module.Decoder.create(name, edges=edges)
+                    decoder.compile_decoder_for_dem(model).decode_shots(detectors)
                 except ImportError:
-                    # A decoder whose optional dependency (pymatching) is missing.
+                    # A decoder whose optional dependency (pymatching) is missing or fails to load.
                     break
-                decoder.compile_decoder_for_dem(model).decode_shots(detectors)
 
 
 def _compile_in_subprocess(dimensions: list) -> None:
@@ -192,13 +200,21 @@ def precompile(dimensions=DIMENSIONS, processes: int | None = None) -> None:
     for q in dimensions:
         groups.setdefault(0 if q < 128 else 1 if q < 32768 else 2, []).append(q)
     if processes > 1 and len(groups) > 1:
-        with concurrent.futures.ThreadPoolExecutor(min(processes, len(groups))) as pool:
-            list(pool.map(_compile_in_subprocess, groups.values()))
+        from .dem import _run_tasks
+
+        lists = list(groups.values())
+        _run_tasks(lambda i: _compile_in_subprocess(lists[i]), len(lists), min(processes, len(lists)))
     for q in dimensions:
         _compile_dimension(q)
 
 
 def main(argv=None) -> None:
+    """
+    The command `python -m sdim.precompile`.
+
+    Args:
+        argv (list[str]): The arguments, by default those of the process.
+    """
     parser = argparse.ArgumentParser(prog="python -m sdim.precompile", description=__doc__.split("\n\n")[0])
     parser.add_argument("--dimensions", type=int, nargs="+", default=list(DIMENSIONS),
                         help="dimensions whose kernels to compile (default: %(default)s)")
