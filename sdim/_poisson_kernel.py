@@ -361,7 +361,7 @@ _POOL_BYTES = 512 << 20
 _SMALL_SHOTS, _SMALL_BYTES = 1024, 1 << 16
 _BITS = np.dtype(np.uint8)
 # The ways of the native kernel to write a sample (Write in native/src/poisson_rows.hpp).
-_WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = range(3)
+_WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = _backend.WRITE_ALL, _backend.WRITE_STREAM, _backend.WRITE_ONES
 
 
 def _checked_shots(shots) -> int:
@@ -529,7 +529,7 @@ class EventStream:
                 obs, write = np.zeros(obs_shape, dtype), _WRITE_ONES
             else:
                 obs = _backend.output_empty(obs_shape, dtype)
-                write = _WRITE_STREAM if warm and _backend.streams(bytes_, shots * bytes_) else _WRITE_ALL
+                write = _backend.write_of(bytes_, shots * bytes_) if warm else _WRITE_ALL
         with self._lock:
             first, stop = self._next, self._next + shots
             self._check(-(-stop // size))

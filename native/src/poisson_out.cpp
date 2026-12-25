@@ -72,6 +72,13 @@ void spread_plain(const uint8_t* row, int64_t size, int64_t begin, int64_t n, T*
     }
 }
 
+// Whether at most one bit in 32 is on.
+bool few_ones(const uint8_t* row, int64_t size, int64_t begin, int64_t n) {
+    int64_t ones = 0;
+    for (int64_t c = 0; c < n; c += 64) ones += std::popcount(bits_at(row, size, begin + c) & low_bits(n - c));
+    return 32 * ones <= n;
+}
+
 // Writes the ones only, to an array of zeros.
 template <class T>
 void spread_ones(const uint8_t* row, int64_t size, int64_t begin, int64_t n, T* out, bool) {
@@ -283,7 +290,7 @@ template <class T>
 void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, uint8_t* out,
                  Write how, Isa isa) {
     auto spread = how == Write::ones ? &spread_ones<T> : &spread_plain<T>;
-    bool stream = how == Write::stream;
+    bool stream = how == Write::stream || how == Write::clear;
 #if defined(SDIM_PO_X86)
     if (how == Write::ones) {
         // The same for every instruction set.
@@ -324,8 +331,15 @@ void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, 
         i = short_rows_avx2(rows, stride, n, begin, width, to);
     }
 #endif
+    const bool clear = (how == Write::all || how == Write::clear) && width * static_cast<int64_t>(sizeof(T)) >= kClearedRow;
     for (; i < n; ++i) {
-        spread(rows + i * stride, (n - i) * stride, begin, width, to + i * width, stream);
+        const uint8_t* row = rows + i * stride;
+        if (clear && few_ones(row, (n - i) * stride, begin, width)) {
+            std::memset(to + i * width, 0, static_cast<size_t>(width) * sizeof(T));
+            spread_ones(row, (n - i) * stride, begin, width, to + i * width, false);
+        } else {
+            spread(row, (n - i) * stride, begin, width, to + i * width, stream);
+        }
     }
 }
 

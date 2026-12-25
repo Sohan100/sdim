@@ -3,7 +3,7 @@ The mechanisms that fired behind the rows of the event sampler, and what each of
 
 `docs/design/noise-events.md` has the law and the draws. The rows come from the events of `sdim._poisson_kernel`. `FiredLists`
 reads the same events again and draws the rest from a stream of its own, so a row is the same with and without lists.
-Internal: no public sampler uses it.
+`sdim._dem_event_sampler` uses it for the calls with `return_fired`.
 """
 
 from __future__ import annotations

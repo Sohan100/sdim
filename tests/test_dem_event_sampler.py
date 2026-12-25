@@ -8,6 +8,7 @@ import random
 import subprocess
 import sys
 import threading
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -26,6 +27,7 @@ from sdim._poisson_plan import DEM_STREAM, MAX_PAIRS
 from sdim._poisson_plan import value_bytes as plan_value_bytes
 from sdim.circuit import Circuit
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism, PauliTable
+from sdim._poisson_fired import FiredLists
 from sdim.program import Program
 from ._streams import switched
 
@@ -71,6 +73,12 @@ def _expected(dem, seed, shots):
     return rows[:, :dem.num_detectors], rows[:, dem.num_detectors:]
 
 
+def _with_lists(dem, seed, shots):
+    """The rows of the stream and the lists of the mechanisms that fired in them."""
+    stream = EventStream(dem, seed)
+    return *_expected(dem, seed, shots), FiredLists(dem, stream.plan).draw(stream, 0, shots)
+
+
 def _equal(a, b):
     assert len(a) == len(b)
     for x, y in zip(a, b):
@@ -114,7 +122,7 @@ def test_calls_of_every_kind_continue_one_stream(q):
     dem = vectors.mixed_model(q)
     total = 6000
     want = _expected(dem, 9, total)
-    lists = _default(dem, 9).sample(total, True)
+    lists = _with_lists(dem, 9, total)
     rng = np.random.default_rng(q)
     for _ in range(6):
         sampler, at = dem.compile_sampler(9), 0
@@ -133,7 +141,6 @@ def test_calls_of_every_kind_continue_one_stream(q):
                 sampler.sample_into(*into)
                 _equal(into, part)
             elif kind == 3:
-                # The rows and the lists that the default walk has for the same shots.
                 _equal(sampler.sample(n, True), fired)
             elif kind == 4:
                 sparse, obs, got = sampler.sample_sparse(n, True)
@@ -154,9 +161,16 @@ def test_iterators_and_fired_rows_with_a_mask():
     chunks = list(dem.compile_sampler(4).iter_sample_sparse(3000, 700))
     _equal([np.concatenate([s.to_dense(dem.num_detectors) for s, _ in chunks]),
             np.concatenate([o for _, o in chunks])], want)
-    _equal(dem.compile_sampler(4).sample(900, True, postselect=[1]), _default(dem, 4).sample(900, True, postselect=[1]))
-    _equal(dem.compile_sampler(4).sample_sparse(900, True, postselect=[1]),
-           _default(dem, 4).sample_sparse(900, True, postselect=[1]))
+    det, obs, lists = _with_lists(dem, 4, 900)
+    keep = np.flatnonzero(det[:, 1] == 0)
+    assert 0 < len(keep) < 900
+    dense = dem.compile_sampler(4).sample(900, True, postselect=[1])
+    sparse, *rest = dem.compile_sampler(4).sample_sparse(900, True, postselect=[1])
+    for got in (dense, (sparse.to_dense(dem.num_detectors), *rest)):
+        _equal(got[:2], (det[keep], obs[keep]))
+        assert got[-1] == 900 - len(keep) and len(got[2].offsets) == len(keep) + 1
+        for i, k in enumerate(keep.tolist()):
+            _equal(dem_module._fired_rows(got[2], i, i + 1), dem_module._fired_rows(lists, k, k + 1))
 
 
 @pytest.mark.parametrize("q", [2, 3])
@@ -336,8 +350,8 @@ def test_later_changes_to_the_model_do_not_reach_the_sampler(read):
         m.probability = 1.0
     del dem.mechanisms[2:]
     _equal(sampler.sample(500), _expected(other, 1, 500))
-    _equal(sampler.sample(500, True), tuple(_default(other, 1).sample(1000, True)[:2][i][500:] for i in (0, 1))
-           + (dem_module._fired_rows(_default(other, 1).sample(1000, True)[2], 500, 1000),))
+    det, obs, lists = _with_lists(other, 1, 1000)
+    _equal(sampler.sample(500, True), (det[500:], obs[500:], dem_module._fired_rows(lists, 500, 1000)))
     _equal(sampler.fault_count_distribution(4), _default(other, 1).fault_count_distribution(4))
     _equal(sampler.sample_with_fault_count(2, 300), _default(other, 1).sample_with_fault_count(2, 300))
     fired = _default(other, 1).sample(200, True)
@@ -404,8 +418,8 @@ def test_later_changes_to_the_seed_do_not_reach_the_sampler(q, name, stored, nat
             if change is not None:
                 change(seed)
             _equal(call(sampler), want[i])
+        _equal(want[1], _with_lists(dem, make(), 300))
         # The default walk behind the sampler has the seed of the caller, too.
-        _equal(want[1][:2], _default(dem, make()).sample(300))
         _equal(want[2], _default(dem, make()).sample_with_fault_count(2, 300))
 
 
@@ -476,9 +490,9 @@ def test_a_list_is_copied_and_the_default_walk_packed_when_a_call_needs_it(monke
     _equal(sampler.sample(256), _expected(other, 1, 256))
     assert not made
     fired = sampler.sample(256, True)
-    assert made == [1]
-    whole = _default(other, 1).sample(512, True)
-    _equal(fired[:2], [a[256:] for a in whole[:2]])
+    assert not made
+    whole = _with_lists(other, 1, 512)
+    _equal(fired, (whole[0][256:], whole[1][256:], dem_module._fired_rows(whole[2], 256, 512)))
     _equal(sampler.fault_count_distribution(3), _default(other, 1).fault_count_distribution(3))
     assert made == [1]
 
@@ -628,7 +642,7 @@ def test_a_list_is_copied_when_the_sampler_is_made(monkeypatch, q, mechanisms, s
     made = [ErrorMechanism(p, generators) for p, generators in mechanisms]
     dem = DetectorErrorModel(q, 4, 1, made)
     same = DetectorErrorModel(q, 4, 1, [ErrorMechanism(p, [dict(g) for g in gs]) for p, gs in mechanisms])
-    want, fired = _expected(same, 7, 3000), _default(same, 7).sample(3000, True)
+    want, fired = _expected(same, 7, 3000), _with_lists(same, 7, 3000)
     monkeypatch.setattr(events_module, "_DefaultSampler", None)     # nothing of the default walk is made yet
     sampler, other = dem.compile_sampler(seed), dem.compile_sampler(seed)
     monkeypatch.undo()
@@ -1179,3 +1193,41 @@ def test_a_sparse_call_that_raises_leaves_the_stream():
         with pytest.raises(ValueError):
             events.sparse(shots, np.dtype(dtype), way)
         assert events._next == 10
+
+
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 257, 65537, 2147483629])
+def test_a_call_with_lists_has_the_rows_of_the_call_without(q, native):
+    """For every kind of output and calls in a row, and the lists always give the rows through `apply_fired`."""
+    if native and _backend._native() is None:
+        pytest.skip("needs the compiled extension")
+    dense = [ErrorMechanism(0.02, [{int(k): 1 + (i * k) % (q - 1) for k in range(40) if (k * 7 + i) % 4}, {i: 1}])
+             for i in range(12)]
+    models = vectors.mixed_model(q), DetectorErrorModel(q, 38, 2, dense)
+    kinds = [lambda s, n, *a: s.sample(n, *a), lambda s, n, *a: s.sample_sparse(n, *a),
+             lambda s, n, *a: s.sample(n, *a, postselect=[1]), lambda s, n, *a: s.sample_sparse(n, *a, postselect=[1])]
+    if q == 2:
+        kinds.append(lambda s, n, *a: s.sample(n, *a, bit_packed=True))
+    with contextlib.nullcontext() if native else _without_native():
+        for dem in models:
+            for kind in kinds:
+                for dtype in ("auto", np.int64):
+                    plain, listed, mixed = (dem.compile_sampler(3, dtype) for _ in range(3))
+                    for i, n in enumerate((1, 5, 300, 1024, 2100, 1)):
+                        want = kind(plain, n)
+                        got = kind(listed, n, True)
+                        _equal(got[:2] + got[3:], want)
+                        _equal((kind(mixed, n, True) if i % 2 else kind(mixed, n))[:2], want[:2])
+                        if kind is kinds[0]:
+                            _equal(plain.apply_fired(got[2]), got[:2])
+
+
+@pytest.mark.parametrize("q", ["3", "2", 3.0, np.int64(3), Fraction(5)], ids=repr)
+def test_a_dimension_that_is_no_int_has_the_rows_of_the_number(q):
+    gens = [(0.2, [{0: 1, 1: 1}]), (0.1, [{1: 1}, {2: 1}])]
+    made = [DetectorErrorModel(d, 2, 1, [ErrorMechanism(p, [dict(g) for g in gs]) for p, gs in gens]) for d in (q, int(q))]
+    _equal(*(dem.sample(700, 3) for dem in made))
+    samplers = [dem.compile_sampler(3) for dem in made]
+    assert type(samplers[0]) is type(samplers[1]) is EventDemSampler
+    _equal(*(s.sample(700) for s in samplers))
+    _equal(*(s.sample(70, True) for s in samplers))

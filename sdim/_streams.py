@@ -24,4 +24,8 @@ def events_at(dimension: int) -> bool:
     Whether shots of this dimension draw noise events when EVENTS is on. The records, the detectors and the error models of
     a composite q change together, by COMPOSITE, so the detectors of a seed are always those of its records.
     """
-    return COMPOSITE or isprime(int(dimension))
+    try:
+        q = int(dimension)
+        return isprime(q) or COMPOSITE and q > 1
+    except (TypeError, ValueError, OverflowError):
+        return False        # no number, and the samplers of 2.0 say what is wrong with it

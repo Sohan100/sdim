@@ -31,6 +31,32 @@ void widen_plain(const From* row, int64_t n, T* out, bool) {
     }
 }
 
+// Whether at most one word of 8 bytes in 8 has a residue that is not 0.
+template <class From>
+bool few_words(const From* row, int64_t n) {
+    constexpr int64_t kValues = 8 / static_cast<int64_t>(sizeof(From));
+    int64_t some = 0;
+    for (int64_t k = 0; k + kValues <= n; k += kValues) {
+        uint64_t word;
+        std::memcpy(&word, row + k, 8);
+        some += word != 0;
+    }
+    return 8 * kValues * some <= n;
+}
+
+// Writes the residues that are not 0, to an array of zeros.
+template <class From, class T>
+void write_words(const From* row, int64_t n, T* out) {
+    constexpr int64_t kValues = 8 / static_cast<int64_t>(sizeof(From));
+    int64_t k = 0;
+    for (; k + kValues <= n; k += kValues) {
+        uint64_t word;
+        std::memcpy(&word, row + k, 8);
+        if (word) widen_plain<From, T>(row + k, kValues, out + k, false);
+    }
+    widen_plain<From, T>(row + k, n - k, out + k, false);
+}
+
 #if defined(SDIM_PO_X86)
 template <class From, class T>
 SDIM_PO_TARGET("avx2")
@@ -130,7 +156,7 @@ void widen_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, i
 #if defined(SDIM_PO_X86)
     if (isa == Isa::avx2 || isa == Isa::avx512) {
         widen = isa == Isa::avx512 ? &widen_avx512<From, T> : &widen_avx2<From, T>;
-        stream = how == Write::stream;
+        stream = how == Write::stream || how == Write::clear;
     }
     const int64_t row_bytes = width * static_cast<int64_t>(sizeof(T));
     if (stream && shares_lines(row_bytes, out)) {
@@ -149,8 +175,15 @@ void widen_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, i
         }
         return;
     }
+    const bool clear = how != Write::stream && width * static_cast<int64_t>(sizeof(T)) >= kClearedRow && sizeof(From) < sizeof(T);
     for (int64_t i = 0; i < n; ++i) {
-        widen(reinterpret_cast<const From*>(rows + i * stride) + begin, width, to + i * width, stream);
+        const From* row = reinterpret_cast<const From*>(rows + i * stride) + begin;
+        if (clear && few_words(row, width)) {
+            std::memset(to + i * width, 0, static_cast<size_t>(width) * sizeof(T));
+            write_words(row, width, to + i * width);
+        } else {
+            widen(row, width, to + i * width, stream);
+        }
     }
 }
 

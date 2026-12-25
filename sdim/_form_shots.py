@@ -31,6 +31,7 @@ from ._pauli_run import _operations
 from ._primes import isprime
 from ._symbol_run import SymbolRun, TooManyTerms, _digit_words, circuit_arrays
 from .circuit import operations_of
+from .gatedata import SKIPPED_ANNOTATION_IDS
 
 # The run keeps up to one number for each qudit and record.  This is the most that they may take, in bytes.
 MOST_WORK = 1 << 28
@@ -47,7 +48,7 @@ _SHOT_QUDITS, _SHOT_RECORDS = 32, 1 << 12
 
 _MUL = 22
 _CLIFFORD = np.zeros(64, dtype=bool)
-_CLIFFORD[[*range(17), 19, 20, 21, _MUL]] = True
+_CLIFFORD[[*range(17), 19, 20, 21, _MUL, *SKIPPED_ANNOTATION_IDS]] = True
 
 
 class _Quiet:
@@ -174,7 +175,7 @@ def _joined(circuits: list, q: int) -> tuple | None:
             return None
         try:
             parts.append(circuit_arrays(circuit))
-        except ValueError:      # noise, or a gate that is not Clifford
+        except (ValueError, IndexError, OverflowError):     # noise, no Clifford gate, or a qudit outside the circuit
             return None
         if not _CLIFFORD[parts[-1][1]].all():
             return None
@@ -215,6 +216,8 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False, initial=None,
         return None
     acting = int(sizes[(gates >= 1) & (gates <= 16) | (gates == _MUL)].sum())
     most = _MOST_TERMS[0] + _MOST_TERMS[1] * acting
+    if q > 2:       # a term takes as long as in the relations of the search
+        most = min(most, records.most_terms(q, acting, count, most, records._MOST_TERMS[1]))
     if short:
         most = min(most, int(LONG * count) + 1024)
     try:

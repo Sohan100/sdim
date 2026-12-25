@@ -438,6 +438,7 @@ def parity_circuit(n, q, helpers=False):
 @pytest.mark.parametrize("q", (2, 3, LARGE))
 def test_the_limit_on_terms_is_exact(q, monkeypatch):
     """With and without the extension, a circuit is left out from the same number of terms on. Only relations count."""
+    monkeypatch.setattr(records, "_MOST_FOR_A_GATE", ((LARGE, None),))
     usual = records._MOST_TERMS
     long, helped = parity_circuit(90, q), parity_circuit(90, q, helpers=True)
     for circuit in (long, helped, quiet_circuit(q, 20, 200), surface_like(q, 7, 9)):
@@ -452,9 +453,67 @@ def test_the_limit_on_terms_is_exact(q, monkeypatch):
     assert len(searches(long, q)[0][1]) > 90 ** 2 // 2 > len(searches(helped, q)[0][1])
 
 
+def test_the_limit_on_terms_depends_on_the_dimension():
+    """At most 2**16 terms and 8 a record at q = 2, and else 3 a record and some for each gate, which leaves out dense circuits."""
+    limits = [records.most_terms(q, 1000, 100, *records._MOST_TERMS) for q in (2, 3, 5, 31, 37, 257, 263, 65537, LARGE)]
+    assert limits == [(1 << 16) + 800] + [3300] * 3 + [1300] * 2 + [300] * 3
+
+
+def spare_circuit(q, spare):
+    """A noisy circuit with relations of 1,744 terms for 62 records, and `spare` gates or records of one more qudit."""
+    circuit = Circuit(42, q)
+    circuit.add_gates("H", list(range(0, 41, 2)))
+    for part in parity_circuit(40, q).operations:
+        circuit.add_gate(_NAMES[part.gate_id], part.qudit_index, part.target_index)
+    circuit.add_gate("N1", 0, noise_channel="d", prob=0.2)
+    circuit.add_gates("M" if q > 257 else "H", [41] * spare)
+    circuit.add_gates("M", [0, 40])
+    return circuit
+
+
+# The fewest spare gates or records with which the circuit takes the relations. They are stored, since the rows for a seed
+# depend on the way that a circuit takes. They may not change after a release.
+BORDERS = {3: 315, 5: 315, 31: 315, 37: 1311, 257: 1311, 263: 1494, 65537: 1494, LARGE: 1494}
+
+
+@pytest.mark.parametrize("q", BORDERS)
+def test_the_way_of_a_circuit_near_the_limit_is_stored(q, monkeypatch):
+    for spare in (BORDERS[q] - 1, BORDERS[q]):
+        circuit = spare_circuit(q, spare)
+        for use_native in (True, False) if NATIVE else (False,):
+            found = records.plan_of([circuit], 42, q, use_native=use_native, tell=True)
+            assert (found is records.STOPPED) == (spare < BORDERS[q]), (spare, use_native)
+        rows = []
+        for events in (True, False):
+            monkeypatch.setattr(_streams, "EVENTS", events)
+            random.seed(5)
+            np.random.seed(5)
+            rows.append(Program(circuit).sample_measurements(40))
+        assert np.array_equal(*rows) == (spare < BORDERS[q])        # or the rows are those of the sampler with a reference shot
+
+
+@pytest.mark.parametrize("noisy", (True, False))
+def test_dense_circuits_at_large_q_keep_the_default_sampler(noisy):
+    """A random encoder over 100 qudits has about 1,900 terms, which q = 5 takes and a larger q leaves out. A code has few."""
+    for q, dense in ((5, True), (31, True), (127, False), (257, False), (LARGE, False)):
+        rng, circuit = np.random.default_rng(1), Circuit(100, q)
+        circuit.add_gates("H", list(range(0, 100, 2)))
+        for _ in range(10):
+            order = rng.permutation(100).tolist()
+            for a, b in zip(order[::2], order[1::2]):
+                circuit.add_gate("CNOT", a, b)
+            for a in range(100 if noisy else 0):
+                circuit.add_gate("N1", a, noise_channel="d", prob=0.001)
+        circuit.add_gates("M", list(range(100)))
+        for use_native in (True, False) if NATIVE else (False,):
+            assert (records.plan_of([circuit], 100, q, use_native=use_native) is not None) == dense, (q, use_native)
+            assert records.plan_of([surface_like(q, 7, 9)], surface_like(q, 7, 9).num_qudits, q, use_native=use_native)
+
+
 @pytest.mark.skipif(not NATIVE, reason="there is one search only")
 @pytest.mark.parametrize("q", (2, 3, 5, LARGE))
 def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
+    monkeypatch.setattr(records, "_MOST_FOR_A_GATE", ((LARGE, None),))
     left = []
     for seed in range(12):
         n = (20, 40, 80)[seed % 3]
@@ -484,6 +543,7 @@ def ladder_circuit(q, n, rounds, noise=0.01):
 @pytest.mark.parametrize("q", (2, 3, 5, 257, LARGE))
 def test_long_sums_give_the_same_relations_and_the_same_stop(q, monkeypatch):
     """The sums of a ladder grow by a record for each measurement, and are finished many at a time."""
+    monkeypatch.setattr(records, "_MOST_FOR_A_GATE", ((LARGE, None),))
     circuit = ladder_circuit(q, 90, 4)
     one, other = searches(circuit, q)
     assert all(map(np.array_equal, one[:3], other[:3]))
@@ -1276,6 +1336,44 @@ def test_ends_of_packed_rows():
                 assert (out[count] == 0xA5).all()
 
 
+@pytest.mark.parametrize("q", (3, 5, 7, 11, 23, 127, 131, 251, 257, 32749, 32771, 65521, 65537, 2147483629))
+def test_long_sums_with_any_factors(q):
+    """The products of a long sum add up in a wider type and are reduced when another one might not fit, at q = 127, 32749 and
+    2147483629 after four. Sums of 1 to 800 terms, where a factor of 2 is q - 2 on the other side, against integers of Python."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs the extension")
+    rng = np.random.default_rng(q)
+    free, lengths = 800, [1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 72, 73, 74, 300, 800, 0]
+    records = free + 3 * len(lengths)
+    ends, rows, factors, constants = [0], [], [], []
+    for d in range(3 * len(lengths)):
+        length = lengths[d % len(lengths)]
+        rows += np.sort(rng.permutation(free + d)[:length]).tolist()
+        factors += ([2] * length if d < len(lengths) else rng.choice([1, q - 1], length).tolist() if d < 2 * len(lengths)
+                    else rng.integers(1, q, length).tolist())
+        rows.append(free + d)
+        factors.append(1)
+        ends.append(len(rows))
+        constants.append(int(rng.integers(0, q)))
+    made = native.RecordRows(q, records, 8, *(np.array(x, dtype=np.int64) for x in (ends, rows, factors, constants)))
+    small = np.uint8 if q <= 128 else np.uint16 if q <= 1 << 15 else np.uint32
+    for count in (1, 5, 8, 9, 200, 700):
+        det = np.full((count, len(constants)), q - 1, dtype=small)
+        det[::2] = rng.integers(0, q, det[::2].shape)
+        expected = None
+        for isa in _backend.native_supported_isas():
+            out = np.full((count, records), -1, dtype=np.int64)
+            made.sample(3, 5, 0, count, det, out, False, isa, False)
+            if expected is None:
+                expected = out.astype(object)
+                for d, constant in enumerate(constants):
+                    part = slice(ends[d], ends[d + 1] - 1)
+                    total = expected[:, rows[part]] @ np.array(factors[part], dtype=object) if ends[d + 1] - 1 > ends[d] else 0
+                    expected[:, free + d] = (constant + det[:, d].astype(object) - total) % q
+            assert (out == expected).all(), (count, isa)
+
+
 @pytest.mark.parametrize("q", (2, 3, 5, 7, 11, 41, 127, 131, 257, 32749, 32771, 65537, 536870923, 2147483629))
 def test_every_form_of_the_table_gives_the_same_relations(q):
     """The search holds a large table as lists of entries. A limit of 0 bytes makes it do so for these circuits, and rows that fill
@@ -1324,3 +1422,33 @@ def test_every_form_of_the_table_gives_the_same_relations(q):
     assert longest > 4 and count > 100 and long > 50
     with pytest.raises(ValueError, match="instruction set"):
         native.record_relations(*arguments, isa="mmx")
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+def test_params_that_cannot_be_copied_are_read_again_at_every_call(q):
+    """Nothing is kept for such a circuit, and its rows are those of the same circuit with plain numbers."""
+    class Probability(float):
+        def __deepcopy__(self, memo):
+            raise TypeError("no copies")
+
+    def program(prob):
+        c = Circuit(3, q)
+        c.add_gate("H", 0)
+        c.add_gate("CNOT", 0, 1)
+        c.add_gate("N1", [0, 1], prob=0.5, noise_channel="d")
+        c.add_gate("M", [0, 1, 1])
+        c.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+        c.add_gate("DETECTOR", expr="rec[-1] - rec[-3]")
+        next(op for op in c.operations if op.name == "N1").params["prob"] = prob
+        return Program(c)
+
+    ours, plain = program(Probability(0.5)), program(0.5)
+    for shots in (1, 3, 700, 700):
+        for call in (lambda p: p.sample_measurements(shots), lambda p: p.sample_detectors(shots),
+                     lambda p: p.simulate(shots=shots + 1), lambda p: list(p.iter_detectors(shots, chunk_size=300))):
+            results = []
+            for p in (ours, plain):
+                random.seed(shots)
+                np.random.seed(shots)
+                results.append(call(p))
+            assert str(results[0]) == str(results[1])

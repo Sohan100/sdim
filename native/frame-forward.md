@@ -55,7 +55,11 @@ For many shots `make_table` goes backwards through the gates once and finds the 
 
 `Sweep` keeps a set and a factor for each X and Z of a qudit. A set never changes once it is made. H, SWAP and MUL move or scale these pairs and copy no set. A CNOT makes a new set only if both of its inputs have one. So the table has about two places for each gate of a surface code circuit.
 
-In a dense circuit a fault reaches about half of the detectors. The sweep stops when the sets have more than 16 places on average. At q = 2 it then starts again with a row of bits for each set, if a row has at most 64 words. A CNOT then costs one XOR of two rows, and so does each X or Z of an event.
+In a dense circuit a fault reaches about half of the detectors. At q = 2 a row of at most 4 words is always kept as bits. Wider rows start with places, and the sweep stops when the sets have more than 16 places on average, or more than a row has words. It then starts again with a row of bits for each set, if a row has at most 64 words. A CNOT then costs one XOR of two rows, and so does each X or Z of an event.
+
+At q > 2 long sets become rows of residues (`LongRows`, see [event-sampler.md](event-sampler.md)). There `table_cost` estimates the time of the events with the table, and `run_cost` that of the gates. The table is used only if it is estimated to take less. The constants of both come from timings with AVX2. A wrong estimate costs time only, since the rows are the same.
+
+If the output has rows of 1,024 bytes or more and few events reach each, `scatter_apart` makes a few rows at a time in 16 KB, and `scatter_out` adds the events straight into a cleared row of the output. This leaves out the tile of all rows, which is larger than the cache there.
 
 There is no table for the records of `sample_measurements`, since a fault reaches every later record of its check. There is none either if the fills reach more than one place for each 16 gates, which happens when many detectors are random without noise, or if the table has more than $2^{22}$ places or words and 32 for each gate. Then every shot runs through the gates.
 

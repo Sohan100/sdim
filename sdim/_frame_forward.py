@@ -29,8 +29,9 @@ from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
+from ._signals import raised_by_signal_handler
 from .circuit import _OperationStore, operations_of
-from .gatedata import _held_params
+from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS, _held_params
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import PendingIdentity
 from ._observable_sums import refuse
@@ -38,6 +39,8 @@ from ._observable_sums import refuse
 _N2 = 18
 _MUL = 22
 _DETECTOR, _OBSERVABLE = 19, 20
+# I, TICK and the annotations that every simulator skips.
+_SKIPPED = (0, 21, *SKIPPED_ANNOTATION_IDS, *IDENTITY_ERROR_IDS)
 _ROWS_BYTES = 1 << 18         # the rows that get their constants together
 _CONSTANT_SHOTS = 4096        # and the shots that are drawn before that
 # A run of raw records takes fewer shots together when they have more events than this.
@@ -46,7 +49,8 @@ _ONE = 1 << RATE_BITS      # the rate 1
 _NO_CELLS, _NO_CHOICES = np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.int64)
 # From this many shots on, at q = 2 and above, the table of ForwardPlan.make_table pays for itself. Its size is at most
 # _TABLE_SIZE and 32 for each gate, and that of its fills one for _GATES_PER_FILL gates. Its sets have at most
-# _MEAN_PLACES places on average, or at q = 2 they are rows of at most _ROW_WORDS words.
+# _MEAN_PLACES places on average, or at q = 2 they are rows of at most _ROW_WORDS words. The extension finds the limit on
+# places from q, the noise and the gates.
 _TABLE_SHOTS = 256, 64
 _TABLE_SIZE = 1 << 22
 _GATES_PER_FILL = 16
@@ -507,7 +511,7 @@ class ForwardPlan:
                 if sets:
                     limits = 1 << 60, 1 << 32 if sets == "places" else 0, 1 << 60 if sets == "bits" else 0
                 else:
-                    limits = gates // _GATES_PER_FILL, _MEAN_PLACES, _ROW_WORDS
+                    limits = gates // _GATES_PER_FILL, _MEAN_PLACES if self.native is None else -1, _ROW_WORDS
                 if self.native is None:
                     self._table = self.kernel_arrays().make_table(self, most, *limits[:2])
                 else:
@@ -701,6 +705,19 @@ def _native_class():
     return None if native is None else getattr(native, "FrameForward", None)
 
 
+def kept_by(program, name: str) -> tuple | None:
+    """
+    What the program keeps as `name`, with a plan as its second entry. None if the plan was made while sdim._native could not
+    be found and it can be now, so that later calls don't stay with the slower kernels.
+    """
+    kept = program.__dict__.get(name)
+    if kept is not None:
+        plan = getattr(kept[1], "noise", kept[1])
+        if getattr(plan, "native", program) is None and _native_class() is not None:
+            return None
+    return kept
+
+
 def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool | str = False,
             found: int | None = None) -> ForwardPlan | None:
     """
@@ -854,7 +871,7 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
         noise = (gate == 17) | (gate == _N2)
         acts = (gate >= 1) & (gate <= 16) | (gate == _MUL)
         annotation = (gate == _DETECTOR) | (gate == _OBSERVABLE)
-        if not (noise | acts | annotation | (gate == 0) | (gate == 21)).all():
+        if not (noise | acts | annotation | np.isin(gate, _SKIPPED)).all():
             raise _Unusual
         on_qudit = noise | acts | (gate == 0)       # an I does nothing, but its qudit has to exist
         a, b = np.where(on_qudit, a, 0), np.where(two, b, 0)
@@ -1082,9 +1099,9 @@ class ForwardShots:
         plan = self.plan
         self._check_end(first + count)
         det, obs = outs
-        stream = reference is None and _backend.streams(det.strides[0], det.nbytes + obs.nbytes)
+        write = _backend.WRITE_ALL if reference is not None else _backend.write_of(det.strides[0], det.nbytes + obs.nbytes)
 
-        def draw(lo, hi, parts, stream):
+        def draw(lo, hi, parts, write):
             if plan.native is None:
                 from ._frame_forward_kernel import write_rows
 
@@ -1095,20 +1112,20 @@ class ForwardShots:
                 plan.native.sample_object(*self.key, first + lo, hi - lo, parts[0], None if plan.of_records else parts[1], packed, words,
                                           self.isa)
             else:
-                plan.native.sample(*self.key, first + lo, hi - lo, *parts, packed, self.isa, self.from_table, stream)
+                plan.native.sample(*self.key, first + lo, hi - lo, *parts, packed, self.isa, self.from_table, write)
             if reference is not None:
                 _backend._native().add_reference(parts[0], reference, plan.q, self.isa)
 
         def task(lo, hi):
             if not plan.constants and not plan.odd:
-                draw(lo, hi, (det[lo:hi], obs[lo:hi]), stream)
+                draw(lo, hi, (det[lo:hi], obs[lo:hi]), write)
                 return
             # In steps that stay in the caches, which meet at multiples of the alignment in the stream. Many constants, and
             # detectors that are not linear, read the rows again, so those are not written around the caches.
-            around = stream and not plan.odd and plan.few_constants(det.itemsize, packed)
+            how = write if not plan.odd and plan.few_constants(det.itemsize, packed) else _backend.WRITE_ALL
             while lo < hi:
                 to = min(hi, lo + _CONSTANT_SHOTS - (first + lo) % self.alignment)
-                plan.write(partial(draw, lo, to, stream=around), det[lo:to], obs[lo:to], packed)
+                plan.write(partial(draw, lo, to, write=how), det[lo:to], obs[lo:to], packed)
                 lo = to
 
         size = self.alignment
@@ -1226,7 +1243,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     if bit_packed:
         _check_bit_packed(q)
     store = operations_of(circuit)
-    kept = state.get("_forward_plan")
+    kept = kept_by(program, "_forward_plan")
     plan = found = None
     if type(store) is _OperationStore and not store.closed:
         # Calls go from the pending ones to the rows, so in this order none is missed.
@@ -1396,12 +1413,25 @@ def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):
     return core.reference_records(held[0], pending.seed)
 
 
+class _NoCopy:
+    """In the place of `_snapshot` for circuits whose params cannot be copied. They are read again at every call."""
+
+    @staticmethod
+    def same_circuits(circuits: list) -> bool:
+        return False
+
+
 def _snapshot(circuits: list):
     """What the plan of these circuits depends on, with `same_circuits(circuits)` to compare it later."""
     from .program import _FrameCache
 
     made = object.__new__(_FrameCache)
-    made.circuits, made.fields, params, copies, plain, _ = _FrameCache.snapshot_and_kind(circuits)
+    try:
+        made.circuits, made.fields, params, copies, plain, _ = _FrameCache.snapshot_and_kind(circuits)
+    except Exception as caught:
+        if raised_by_signal_handler(caught):
+            raise
+        return _NoCopy()
     made.params, made.param_copies, made.store_params = params, copies, ()
     made.params_by_kind = (params, copies, [], []) if plain else ([], [], params, copies)
     return made
@@ -1445,7 +1475,7 @@ def _holds(program, store, key: tuple) -> bool:
 
 def _kept_answer(program, circuits: list, n: int, q: int, records: bool | str, found: int | None) -> ForwardPlan | _Refused:
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
-    kept = program.__dict__.get("_forward_plan")
+    kept = kept_by(program, "_forward_plan")
     # Other circuits than open stores without tables or arrays are compared with a copy of what the plan was made from. The
     # copy takes about as long as the plan, so the first call leaves only a note that there was one.
     copied = "copy", n, q, records

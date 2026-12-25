@@ -6,6 +6,7 @@ import os
 import numpy as np
 import pytest
 
+from sdim import _streams
 from sdim.__main__ import main
 from sdim._dem_files import read_model
 from sdim._shots import read_shots
@@ -110,6 +111,21 @@ def test_the_column_of_an_error_that_flips_nothing_holds_whether_it_happened(tmp
     assert main(argv) == 0 and (tmp_path / "o").read_bytes() == detectors          # the stream is the same
     assert main(argv + ["--err_out", str(tmp_path / "e2")]) == 0
     assert (tmp_path / "e2").read_bytes() == (tmp_path / "e").read_bytes()
+
+
+@pytest.mark.parametrize("events", [False, True])
+def test_errors_that_flip_nothing_follow_the_seed(events, monkeypatch):
+    """They were drawn without the seed after a call with a given number of faults."""
+    monkeypatch.setattr(_streams, "EVENTS", events)
+    model = DetectorErrorModel(3, 1, 0, [ErrorMechanism(0.4, [{0: 1}]), ErrorMechanism(0.5, [{}])], [""], [])
+    files = []
+    for counted in (False, False, True, True):
+        sampler, out = model.compile_sampler(seed=4), io.BytesIO()
+        if counted:
+            sampler.sample_with_fault_count(1, 3)
+        sampler.sample_write(200, err_out_file=out)
+        files.append(out.getvalue())
+    assert len(set(files)) == 1
 
 
 @pytest.mark.parametrize("q", [3, 5, 257])

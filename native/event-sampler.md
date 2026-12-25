@@ -14,6 +14,7 @@ This page is for work on the native code of the event sampler. The law and the r
 | `native/src/poisson_lanes.hpp` | what the native kernels share: the generator, the choice of source and shot, and the loop over tiles and blocks |
 | `native/src/poisson_rows.cpp` | the native kernel at q = 2, `quick_count` and the class `EventRows` for every q |
 | `native/src/poisson_rows_q.cpp` | the native kernel at q > 2 |
+| `native/src/long_rows.cpp` | `LongRows`, sets with many entries as rows of residues at q > 2, for this sampler and the forward frame sampler |
 | `native/src/poisson_out.cpp` | `write_columns`, from bit rows to the arrays of a caller |
 | `native/src/poisson_out_q.cpp` | `write_residues`, from rows of residues to the arrays of a caller |
 
@@ -101,6 +102,7 @@ After a -1, and before the first whole tile, `make_counts` makes the tables and 
 
 - `all` writes every value.
 - `stream` does the same and sends long rows past the caches. It pays when the pages exist and the array is larger than the caches. Call `write_fence` after the last one.
+- `clear` first clears a row of more than 4,096 bytes and then writes only the values that are not zero, if there are few. A row with many goes around the caches as with `stream`. `write_of` in `sdim/_backend.py` takes it for arrays of 4 to 64 MiB whose pages exist. There it took less than half the time of `stream` for the rows of a code.
 - `ones` writes only the ones, and the array must be zero before. It pays at q = 2 for values of 4 and 8 bytes in arrays above the 512 MiB of the pool, whose pages are new. Smaller values are faster with `all`, by 17 to 30 percent for bytes.
 
 ## The kernel for q > 2
@@ -119,13 +121,17 @@ A record has room for 4, 6, 8 or 16 targets. The free places have other columns 
 
 The records cost time to make, about as much as 2.5 events of each source for q up to 128 and 6 events above. `grid_tiles` finds the number of tiles from which this pays, and `EventRows` makes the records at the first call that needs them. The rows are the same with and without them.
 
+### Sources with long rows
+
+In a dense model a source has entries in a large part of the columns. `LongRows` keeps such a set as a row with one residue for each column, if it has at least 16 entries and one for each 4 columns. The kernel collects the additions of these rows for the shots of a tile and then takes shot after shot. It adds up the products in lanes of twice the size and reduces a lane only when the next product might not fit. All other sources keep their entries. The rows of a shot are the same either way, and `tests/test_long_rows.py` compares them. At q = 2 `BitRows` in `poisson_rows.hpp` does the same with rows of bits, which it XORs.
+
 ### Why no bit planes at q = 3
 
 A prototype added the same events to a tile of bytes and to one with 2 bits for each residue, and wrote the output from both. The small tile was 9 to 14 percent faster for bytes at d = 11 and 21, up to 5 percent slower for int64 there, and slower at d = 5. Most of the gain was that a smaller tile is cleared faster. Bytes reach the same time when the rows are cleared right after they are written, but in the real kernel this changed no time, since memory limits large outputs. So the tile has bytes at every q up to 256.
 
 ### Output
 
-`write_residues` in `poisson_out_q.cpp` widens the residues of a row to the type of the output with AVX2 or AVX-512. Long rows of a large array go around the caches if its pages were used before. It always writes every value. To look for the values that are not zero took up to twice the time in arrays with new pages.
+`write_residues` in `poisson_out_q.cpp` widens the residues of a row to the type of the output with AVX2 or AVX-512. Long rows of a large array go around the caches if its pages were used before. In arrays with new pages it writes every value, since looking for the values that are not zero took up to twice the time there.
 
 ### The builder
 

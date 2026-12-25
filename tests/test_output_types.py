@@ -43,13 +43,16 @@ def into(sampler, shots, width):
     return found
 
 
-@pytest.fixture(params=((True, 1), (True, 4), (False, 1), (False, 4)), ids=lambda p: f"events={p[0]}, threads={p[1]}")
+@pytest.fixture(params=((True, 1), (True, 4), (False, 1), (False, 4), (True, 1, True)),
+                ids=lambda p: f"events={p[0]}, threads={p[1]}" + ", cleared" * (len(p) > 2))
 def settings(request, monkeypatch):
-    events, threads = request.param
+    events, threads, *cleared = request.param
     monkeypatch.setattr(_streams, "EVENTS", events)
     # Small samples take the way of large ones past the caches and to the threads.
     monkeypatch.setattr(_backend, "_STREAM_BYTES", 1 << 16)
     monkeypatch.setattr(_backend, "_SHARED_STREAM_BYTES", 1 << 16)
+    # With `cleared` they are cleared first instead, if they have few values.
+    monkeypatch.setattr(_backend, "_SPARSE_STREAM_BYTES", 1 << 40 if cleared else 1 << 16)
     for name, module in list(sys.modules.items()):
         for count in ("thread_count", "_thread_count"):
             if name.startswith("sdim.") and hasattr(module, count):

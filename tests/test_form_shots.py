@@ -258,6 +258,7 @@ def parity(q, rounds):
 @pytest.mark.parametrize("q", (2, 3))
 @pytest.mark.parametrize("native", (True, False))
 def test_the_choice_between_forms_and_relations(q, native, monkeypatch):
+    monkeypatch.setattr(records, "_MOST_FOR_A_GATE", ((3, None),))      # the limits below hold at both q
     circuit = parity(q, 40)
     if not native:
         monkeypatch.setattr(_backend, "_choose", lambda name: None)

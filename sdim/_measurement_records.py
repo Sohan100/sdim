@@ -30,7 +30,13 @@ from ._arrays import same_array
 # qudits they have more. The search and the rows would then take longer than the sampler with a reference shot, which
 # serves the circuit instead. The two searches find the same relations, so this choice does not depend on the extension.
 _MOST_TERMS = 1 << 16, 8
-# In such a circuit a measurement reaches many sums of records, which shows after a few hundred records. So `_tangled` runs
+# These two numbers hold up to the first dimension here. Above it a term takes longer, and more so with larger values, while the
+# sampler with a reference shot takes the same time at any q. So there it is this many terms for each gate up to a dimension,
+# and _MOST_FOR_A_RECORD for each record. Codes have at most 2.2 for each record. Near the limit the relations are still a
+# little faster with AVX2, and more so without it. The rows for a seed depend on these numbers.
+_MOST_FOR_A_GATE = (2, None), (31, 3), (257, 1)
+_MOST_FOR_A_RECORD = 3
+# In a ladder a measurement reaches many sums of records, which shows after a few hundred records. So `_tangled` runs
 # the search on the last records only, n and this many more, and one more for every so many qudits. It counts the sums
 # that the measurements reach whose fill reaches none, since a fill that reaches sums uses one up. The circuit is left to
 # the sampler with a reference shot from this many on, and one more for each record. No circuit with fewer qudits is looked at.
@@ -162,7 +168,7 @@ class RecordPlan:
                 det, rest = room[:len(rows)], none[:len(rows)]
                 if self.rows is not None:
                     self.noise.native.sample(*key, first + lo, len(rows), det, rest, self.q == 2, isa,
-                                             self.from_table, False)
+                                             self.from_table, 0)
                 else:
                     from ._frame_forward_kernel import write_rows
 
@@ -248,10 +254,10 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
         return STOPPED
     codes = gates[::3]
     count = int(np.count_nonzero((codes >= 14) & (codes <= 16)))
-    most = _MOST_TERMS[0] + _MOST_TERMS[1] * count
     if prime:
-        relations = _relations(native, n, q, gates, factors, most)
+        relations = _relations(native, n, q, gates, factors, most_terms(q, len(codes), count, *_MOST_TERMS))
     else:
+        most = _MOST_TERMS[0] + _MOST_TERMS[1] * count
         relations = _composite_records.relations_of(q, gates, factors, most, partial(_part_relations, native, n))
     if relations is None:
         return STOPPED
@@ -317,6 +323,17 @@ def is_tangled(circuits: list, n: int, q: int, use_native: bool = True) -> bool:
     native = _backend._native() if use_native else None
     read = _read(native, circuits, n, q, use_native, False)
     return read is not None and _tangled(native, n, q, *read[:2])
+
+
+def most_terms(q: int, gates: int, count: int, usual: int, each: int) -> int:
+    """
+    The most terms of the relations of a circuit at dimension q by its numbers of gates and records (see `_MOST_FOR_A_GATE`),
+    or where that has no number, `usual` and `each` for each of its `count` records.
+    """
+    for last, terms in _MOST_FOR_A_GATE:
+        if q <= last:
+            return usual + each * count if terms is None else terms * gates + _MOST_FOR_A_RECORD * count
+    return _MOST_FOR_A_RECORD * count
 
 
 def _relations(native, n: int, q: int, gates, factors, most: int) -> tuple | None:
@@ -528,7 +545,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bo
             return out
         if plan.noisy:
             det, rest = plan.one_row if shots == 1 else plan.det_rows(shots)
-            plan.noise.native.sample(start, gamma, 0, shots, det, rest, plan.q == 2, isa, plan.from_table, False)
+            plan.noise.native.sample(start, gamma, 0, shots, det, rest, plan.q == 2, isa, plan.from_table, 0)
         plan.rows.sample(start, gamma, 0, shots, det, out, bit_packed, isa, False)
         return out
 
@@ -696,7 +713,7 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     if is_refused(program, circuits, n, q):
         return None
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
-    kept = program.__dict__.get("_record_plan")
+    kept = frame.kept_by(program, "_record_plan")
     if kept is not None and (kept[1].slots is None) is not reset_columns:
         kept = None
     if initial is not None:

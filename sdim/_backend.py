@@ -320,11 +320,24 @@ _STREAM_BYTES = 4 << 20
 # The same for rows of up to _SHARED_ROW bytes (kSharedRow in native/src/poisson_rows.hpp), which take a copy more. On a
 # Xeon with 2 MB of L2 for each core it paid between 32 and 96 MiB, and below that it took up to 1.6 times as long.
 _SHARED_ROW, _SHARED_STREAM_BYTES = 4096, 48 << 20
+# Between _STREAM_BYTES and this size, longer rows with few values that are not zero are cleared first (Write::clear in
+# native/src/poisson_rows.hpp). On the same machine they then took less than half the time of rows around the caches, up to
+# 50 MB, and at 100 MB up to 1.6 times as long.
+_SPARSE_STREAM_BYTES = 64 << 20
+# How a kernel writes its rows, the values of Write there
+WRITE_ALL, WRITE_STREAM, WRITE_ONES, WRITE_CLEAR = range(4)
 
 
 def streams(row_bytes: int, size: int) -> bool:
     """Whether a sample of `size` bytes in rows of `row_bytes`, on pages touched before, goes around the caches."""
     return size >= (_SHARED_STREAM_BYTES if row_bytes <= _SHARED_ROW else _STREAM_BYTES)
+
+
+def write_of(row_bytes: int, size: int) -> int:
+    """How a kernel writes such a sample to pages touched before if most of its values are zero."""
+    if not streams(row_bytes, size):
+        return WRITE_ALL
+    return WRITE_CLEAR if row_bytes > _SHARED_ROW and size < _SPARSE_STREAM_BYTES else WRITE_STREAM
 
 
 def output_empty(shape, dtype) -> np.ndarray:
