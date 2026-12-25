@@ -1340,7 +1340,7 @@ def test_a_call_gives_the_lock_back_without_memory(version, monkeypatch):
     a._lock = lock = _LockWithoutMemory()
     fill = engine.StateSampler._fill
 
-    def failing(self, detectors, observables, threads):
+    def failing(self, detectors, observables, threads, frame):
         raise MemoryError
     for shots in (300, 1000, 1):
         with monkeypatch.context() as patch:
