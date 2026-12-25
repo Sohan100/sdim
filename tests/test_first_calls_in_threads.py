@@ -296,6 +296,72 @@ def test_first_calls_in_threads_give_what_one_thread_gives(name):
     assert not differences(name, ROUNDS)
 
 
+# Runs in a new interpreter. One thread starts with sdim.stim_io. Where that asks for sdim.circuit before it is
+# loaded, another thread loads sdim.circuit, and the first goes on when the other is done or waits for it.
+ORDER = r'''
+import sys, threading, time
+import _frozen_importlib as boot
+import sdim, numpy
+find, asked, failed = boot._find_and_load, threading.Event(), []
+
+
+def held(name, import_):
+    if name == "sdim.circuit" and threading.current_thread() is first and not asked.is_set():
+        asked.set()
+        second.join(2)
+    return find(name, import_)
+
+
+def load(name):
+    if name == "sdim.circuit":
+        asked.wait()
+    try:
+        __import__(name)
+    except BaseException as error:
+        failed.append((name, repr(error)))
+
+
+boot._find_and_load = held
+first, second = (threading.Thread(target=load, args=(name,)) for name in ("sdim.stim_io", "sdim.circuit"))
+second.start(), first.start()
+first.join(), second.join()
+assert asked.is_set()
+assert not failed, failed
+'''
+
+
+def test_stim_io_and_circuit_load_in_two_threads():
+    done = subprocess.run([sys.executable, "-P", "-c", ORDER], capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize("first", [
+    "import sdim._ancilla as ancilla",
+    "from sdim import _ancilla as ancilla",
+    "import sdim._ancilla as ancilla; from sdim.stim_io import from_stim",
+    "import sdim.circuit; import sdim._ancilla as ancilla",
+    "import importlib, sdim.circuit; import sdim._ancilla as ancilla; importlib.reload(ancilla)",
+])
+def test_the_ancilla_module_loads_in_any_order(first):
+    code = "\n".join([
+        first,
+        "import sys",
+        "from sdim.stim_io import from_stim",
+        "assert ancilla._circuit is sys.modules['sdim.circuit']",
+        "text = 'H 0\\nMXX 0 1\\nMZZ 0 1\\n'",
+        "joined = from_stim(text)",
+        "joined += from_stim('H 2\\n' + text)",
+        "print(joined)",
+    ])
+    done = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stderr
+    from sdim.stim_io import from_stim
+    text = "H 0\nMXX 0 1\nMZZ 0 1\n"
+    joined = from_stim(text)
+    joined += from_stim("H 2\n" + text)
+    assert done.stdout.strip() == str(joined).strip()
+
+
 if __name__ == "__main__":
     for case in sys.argv[1:] or sorted(CASES):
         print("==", case, differences(case, ROUNDS) or "same", flush=True)

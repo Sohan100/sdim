@@ -20,6 +20,8 @@ import sys
 import copy
 import operator
 
+_ancilla._circuit = sys.modules[__name__]
+
 # Keyword parameters accepted by gates that take any.  Catches typos such as probability=0.1,
 # which would otherwise be stored silently while the default prob is used.
 _GATE_PARAMS = {
