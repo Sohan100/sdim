@@ -41,6 +41,9 @@ class PointCache(_FrameCache):
                 program's size, it is neither |0...0> nor an ExtendedTableau whose destabilizers
                 pair with its stabilizers, or Program._build_ir refuses the circuits.
         """
+        before = _FrameCache.snapshot_before(program.circuits, True)
+        # This one stays where a signal handler changes the circuits, since the shot below is replayed on it.
+        snapshot = _FrameCache.snapshot_after(before, program.circuits, True)
         circuits, feedback = _checked(program.circuits, program._tableau_size()[0])
         size = n, q = program._tableau_size()
         if q % 2 == 0 or q >= 2 ** 31:
@@ -56,6 +59,22 @@ class PointCache(_FrameCache):
         if (initial.num_qudits, initial.dimension) != size:
             raise ValueError(f"The initial tableau has size {(initial.num_qudits, initial.dimension)} and the "
                              f"program {size}.")
+        # Copied before it is read, as the circuits are above.
+        try:
+            kept = None if pending else _tableau_copy(initial)
+            self.kept = snapshot is not None
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
+            self.kept = False
+        if not self.kept:
+            # Params or a tableau that can't be copied: the cache serves this call only, and the call
+            # settles its shot at once, on the circuits and the tableau themselves.  An exception can stop
+            # that shot, and then `frozen_circuits` sees whether they have changed since.
+            arrays = None if pending else _tableau_arrays(initial)
+            if arrays is not None:
+                arrays = arrays[:3] + (tuple(x.copy() if type(x) is np.ndarray else x for x in arrays[3]),)
+            kept = initial, arrays
         # From |0...0> no start step is needed: its generators are Z's of phase 0, in any basis.
         self.start = None
         # P is the one of the tableau's class, so the plans are too.
@@ -67,21 +86,8 @@ class PointCache(_FrameCache):
             self.start = _phase_space.tableau_points(initial)
         ir_array, detector_info, noise_model = _rows_of(circuits, feedback, n)
         self.feedback = bool(feedback)
-        try:
-            *snapshot, plain, store_params = _FrameCache.snapshot_and_kind(program.circuits, True)
-            kept = None if pending else _tableau_copy(initial)
-            self.kept = True
-        except Exception as caught:
-            if raised_by_signal_handler(caught):
-                raise
-            # Params or a tableau that can't be copied: the cache serves this call only, and the call
-            # settles its shot at once, on the circuits and the tableau themselves.  An exception can stop
-            # that shot, and then `frozen_circuits` sees whether they have changed since.
-            arrays = None if pending else _tableau_arrays(initial)
-            if arrays is not None:
-                arrays = arrays[:3] + (tuple(x.copy() if type(x) is np.ndarray else x for x in arrays[3]),)
-            snapshot, plain, store_params, kept = ([], [], [], []), None, (), (initial, arrays)
-            self.kept = False
+        *snapshot, plain, store_params = (_FrameCache.snapshot_after(before, program.circuits, True) or snapshot
+                                          if self.kept else ([], [], [], [], None, ()))
         super().__init__(*snapshot, kept, size, ir_array, detector_info, noise_model, None, None, None, None, plain)
         self.store_params = store_params
         self.pending_size = size if pending else None
@@ -89,6 +95,9 @@ class PointCache(_FrameCache):
         gid = ir_array["gate_id"]
         self.record_qudit = np.asarray(ir_array["qudit_index"][(gid >= 14) & (gid <= 16)], dtype=np.int64)
         self.points = [None, None]
+
+    def same_circuits(self, circuits) -> bool:
+        return self.kept and super().same_circuits(circuits)
 
     def frozen_circuits(self) -> list:
         """
@@ -101,7 +110,9 @@ class PointCache(_FrameCache):
         try:
             rows = _rows_of(*_checked(self.live, self.size[0]), self.size[0])[0]
             same = np.array_equal(rows, self.ir_array)
-        except ValueError:          # a gate that no shot takes
+        except Exception as caught:     # a gate that no shot takes, or a list without its circuits
+            if raised_by_signal_handler(caught):
+                raise
             same = False
         initial, arrays = self.initial
         if not same or (arrays is not None and not _same_tableau(_tableau_arrays(initial), arrays)):

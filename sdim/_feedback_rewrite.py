@@ -472,9 +472,10 @@ class FeedbackProgram:
     def _build(self):
         """Rewrites the circuit, and notes what it was."""
         circuit = self.circuits[0]
-        rewritten = rewrite(circuit)
-        # Program's test for a changed circuit (see _FrameCache), and nothing else of its cache.
+        # Program's test for a changed circuit (see _FrameCache), and nothing else of its cache. A signal handler can change
+        # the circuit while it is rewritten, so this comes first.
         entries, fields, params, copies, plain, _ = _FrameCache.snapshot_and_kind(self.circuits)
+        rewritten = rewrite(circuit)
         self._seen = _FrameCache(entries, fields, params, copies, None, None, None, None, None, None, 0, None, None,
                                  plain)
         # The circuit for the replay of the reference shot, which may come after a change.

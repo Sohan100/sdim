@@ -223,6 +223,8 @@ CHANGES = {
     "a gate more": lambda p: p.circuits[0].add_gate("X", 0),
     "another circuit": lambda p: p.circuits.__setitem__(0, _circuit(3, True)),
     "a gate that no shot takes": lambda p: p.circuits[0].add_gate("T", 0),
+    "no circuit": lambda p: p.circuits.clear(),
+    "None for a circuit": lambda p: p.circuits.__setitem__(0, None),
     "the tableau": lambda p: p.initial_tableau.phase_vector.__setitem__(0, 1),
 }
 
@@ -270,7 +272,7 @@ def test_what_cannot_be_copied_and_changes_after_an_exception(change, start, mon
     for read in READS.values():
         with pytest.raises(RuntimeError, match="have changed since"):
             read(program)
-    if change != "a gate that no shot takes":
+    if change not in ("a gate that no shot takes", "no circuit", "None for a circuit"):
         call(program)
         assert len(program.measurement_results) == 3
 

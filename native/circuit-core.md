@@ -248,7 +248,7 @@ The same sums in 2.0.2 and now, best of four processes each:
 
 ## Ctrl+C
 
-A `SignalWatch` (`signal_watch.hpp`) in the loops of the engines runs the signal handlers of Python about 20 times a second. A handler that raises ends the run with its exception. One that returns changes nothing, even if it runs other shots. Small circuits never read the clock, and the count costs at most about 1% of a shot. `symbol_run.cpp` has a check of its own, about 10 times a second, which also lets a handler fork while threads share the work. The frame samplers' passes over a long circuit don't have it yet and hold a signal for up to about 1.5 s at 170 million operations.
+A `SignalWatch` (`signal_watch.hpp`) in the loops of the engines runs the signal handlers of Python about 20 times a second. A handler that raises ends the run with its exception. One that returns doesn't change the circuit or the tableau of the run, even if it runs other shots. Those draw from the same generator, so the rest of the stopped shot gets other outcomes than without them, also where the run has a private generator that is set for the whole thread. Its outcomes are still those of a valid shot. Small circuits never read the clock, and the count costs at most about 1% of a shot. `symbol_run.cpp` has a check of its own, about 10 times a second, which also lets a handler fork while threads share the work. The frame samplers' passes over a long circuit don't have it yet and hold a signal for up to about 1.5 s at 170 million operations.
 
 ## Order of work
 

@@ -378,3 +378,18 @@ def test_one_more_round_is_another_object(q, monkeypatch):
         for rounds in range(2, 7):
             whole += one
             assert call(whole) == rounds
+
+
+@pytest.mark.parametrize("rounds", [2 ** 30 - 2, 2 ** 30 - 1, 2 ** 30, 2 ** 30 + 1, 2 ** 31 - 3])
+def test_a_detector_after_a_very_long_loop(rounds):
+    # A list of all records before it would take gigabytes, and its reserve raised MemoryError from 2^30 - 1 on.
+    resource = pytest.importorskip("resource")
+    circuit = Circuit(1, 3)
+    circuit.add_gate("M", 0)
+    circuit *= rounds
+    circuit.add_gate("DETECTOR", expr="rec[-1] - 2*rec[-2] + rec[0]")
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    core = core_of(circuit)[0]
+    assert core.totals()[1] == rounds and core.totals()[3] == 1
+    if sys.platform == "linux":        # in KiB there
+        assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 100_000

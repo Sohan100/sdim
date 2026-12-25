@@ -36,14 +36,12 @@ struct Room {
         U64 bits;
     };
     sum_texts::Texts texts;
-    std::vector<I32> records;       // 0, 1, 2, ..., as many as there were measurements
     std::vector<I32> words;
     std::vector<sum_texts::Term> terms;
     std::vector<Seen> seen;
 
     void trim() {
         texts.trim();
-        if (records.capacity() > size_t{1} << 18) records = {};
         if (words.capacity() > size_t{1} << 18) words = {};
     }
 };
@@ -308,14 +306,7 @@ private:
             if (!PyUnicode_CheckExact(value) || !PyUnicode_IS_ASCII(value)) return false;
             const std::string_view text(reinterpret_cast<const char*>(PyUnicode_1BYTE_DATA(value)), static_cast<std::size_t>(PyUnicode_GET_LENGTH(value)));
             if (core_.in_loop() && from_start(text)) return false;
-            std::vector<I32>& records = room_->records;
-            if (static_cast<I64>(records.size()) > seen) {
-                records.resize(static_cast<std::size_t>(seen));
-            } else {
-                records.reserve(static_cast<std::size_t>(seen));
-                for (auto k = static_cast<I32>(records.size()); k < seen; ++k) records.push_back(k);
-            }
-            known = room_->texts.read(text.data(), static_cast<I64>(text.size()), q, records, terms);
+            known = room_->texts.read(text.data(), static_cast<I64>(text.size()), q, sum_texts::AllRecords{seen}, terms);
         }
         CoreKind kind;
         kind.gate = r.gate;
