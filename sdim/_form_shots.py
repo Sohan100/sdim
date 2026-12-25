@@ -10,6 +10,7 @@ we choose between forms and relations by what they cost:
 2. In a running parity a relation is short where a form has all earlier outcomes.  The run stops once the forms have
    more than about LONG terms for each record, and the circuit takes relations.
 3. If the relations have too many terms as well, we take the long forms, up to the same number of terms.
+   Where the last records already show that the relations are long, the circuit has no plan.
 
 4. A circuit with noise takes relations.
 
@@ -260,6 +261,8 @@ def first_row(program, circuit, n: int, q: int) -> np.ndarray | None:
             return None
         if ((gates == 19) | (gates == 20)).any():
             _check_simulation([circuit])
+        if records.is_tangled([circuit], n, q):
+            return None
         operations = tableau_runner.flat_operations(store, n, q, _records_needed_cached)
         if operations is None or operations.measurements != count:
             return None
@@ -288,6 +291,8 @@ def first_plan(circuits: list, n: int, q: int, reset_columns: bool = True,
     The plan of circuits in |0>, or None for those that neither forms nor relations serve.  With tell=True, STOPPED of
     sdim._measurement_records if the search has stopped.
     """
+    if records.is_tangled(circuits, n, q):
+        return records.STOPPED if tell else None
     size = 0
     for circuit in circuits:
         operations = operations_of(circuit)

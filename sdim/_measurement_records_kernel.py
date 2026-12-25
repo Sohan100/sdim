@@ -128,7 +128,7 @@ class _Search:
         self.done: list = []
         self.fresh: dict = {}       # the newest sum of a qudit, if it was made since the last gate
         self.most_clearing = most_clearing
-        self.added = self.size = self.clearing = 0
+        self.added = self.size = self.clearing = self.reached = 0
 
     def used(self) -> list:
         """The sums by their leading record."""
@@ -172,9 +172,12 @@ class _Search:
 
     def measure(self, gate: int, a: int, record: int) -> None:
         read, filled = (self.n + a, a) if gate == 15 else (a, self.n + a)
+        quiet = not self.rows[filled].any()
         self.clear_fill(filled)
         if gate != 16:
-            for s in np.flatnonzero(self.rows[read]).tolist():
+            hit = np.flatnonzero(self.rows[read]).tolist()
+            self.reached += quiet * len(hit)     # see Search::probe
+            for s in hit:
                 self.add(self.terms[s], {record: 1}, -int(self.rows[read, s]))
                 if gate == 14 and self.fresh.get(a) == s:
                     self.finish(s)
@@ -282,6 +285,24 @@ def record_relations(n: int, q: int, gates: np.ndarray, factors: np.ndarray, mos
     terms = np.array([term for relation in done for term in relation], dtype=np.int64).reshape(-1, 2)
     ends = np.cumsum([0] + [len(relation) for relation in done], dtype=np.int64)
     return ends, terms[:, 0].copy(), terms[:, 1].copy()
+
+
+def tangled_records(n: int, q: int, gates: np.ndarray, factors: np.ndarray, most: int, each: int, records: int) -> bool:
+    """What sdim._native.tangled_records gives."""
+    gates = gates.reshape(-1, 3)
+    search = _Search(n, q, 0, 0)
+    measured = np.flatnonzero((gates[:, 0] >= 14) & (gates[:, 0] <= 16))
+    end = len(gates)
+    for seen, record in enumerate(range(len(measured) - 1, max(-1, len(measured) - 1 - records), -1), 1):
+        at = int(measured[record])
+        if at + 1 < end:
+            search.pause()
+            search.back(gates, at + 1, end, factors)
+        search.measure(int(gates[at, 0]), int(gates[at, 1]), record)
+        if search.reached > most + each * seen:
+            return True
+        end = at
+    return False
 
 
 # --------------------------------------------------------------------------
