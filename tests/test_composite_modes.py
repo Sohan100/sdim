@@ -11,6 +11,7 @@ import pytest
 import sdim
 from sdim import Circuit, Program, _backend
 from sdim.tableau import _draws
+from tests._stop_lines import keeps_a_lock
 
 NATIVE = [False] + [True] * _backend.native_available()
 BLOCKS = "z_block", "x_block", "phase_vector"
@@ -114,7 +115,7 @@ def stopped(work, number: int):
     """
     The KeyboardInterrupt that work() gets at the line or return `number` of sdim or contextlib, with its traceback, or None if
     it ends before. A trace function can raise before the first line of a `finally`, where no signal handler runs, so not there.
-    Nor where kernels load, since it can raise there before a `with` gives back the lock of numba, and other threads wait then.
+    Nor at the lines of keeps_a_lock.
     """
     left = taken_away(_draws.with_chosen_outcomes) | taken_away(_draws.with_private_draws) | taken_away(Program._parted_shots)
     left, seen = left | taken_away(Program._simulate) | taken_away(_backend.with_shared_fields), 0
@@ -122,9 +123,9 @@ def stopped(work, number: int):
 
     def trace(frame, event, _):
         nonlocal seen
-        if not frame.f_code.co_filename.startswith(places) or frame.f_code.co_filename.endswith(("_jit.py", "_lazy_jit.py")):
+        if not frame.f_code.co_filename.startswith(places):
             return None
-        if event in ("line", "return") and (frame.f_code.co_filename, frame.f_lineno) not in left:
+        if event in ("line", "return") and not keeps_a_lock(frame) and (frame.f_code.co_filename, frame.f_lineno) not in left:
             seen += 1
             if seen == number:
                 sys.settrace(None)

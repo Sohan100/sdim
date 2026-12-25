@@ -15,6 +15,7 @@ import sdim
 from sdim import Circuit, Program, _backend, program
 from sdim.circuit_io import read_circuit, write_circuit
 from sdim.tableau import _draws
+from tests._stop_lines import keeps_a_lock
 
 HERE = os.path.dirname(os.path.abspath(sdim.__file__))
 needs_native = pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
@@ -83,16 +84,16 @@ def equal(one, two):
 def read_until(p, name, stop, error):
     """
     Reads p.name, with `error` raised at the line number `stop` that runs in sdim, or at the next one if that line gives a
-    thread its generator back, where Python handles no signal. False if the read ends before. Not where kernels load, since a
-    trace function can raise there before a `with` gives back the lock of numba, and other threads wait then.
+    thread its generator back, where Python handles no signal. False if the read ends before. Not at the lines of
+    keeps_a_lock either.
     """
     lines = 0
 
     def trace(frame, event, arg):
         nonlocal lines
-        if not frame.f_code.co_filename.startswith(HERE) or frame.f_code.co_filename.endswith(("_jit.py", "_lazy_jit.py")):
+        if not frame.f_code.co_filename.startswith(HERE):
             return None
-        if event == "line":
+        if event == "line" and not keeps_a_lock(frame):
             lines += 1
             if lines >= stop and not linecache.getline(frame.f_code.co_filename, frame.f_lineno).endswith("= previous\n"):
                 raise error
