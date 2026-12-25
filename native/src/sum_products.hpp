@@ -13,6 +13,7 @@
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
 #define SDIM_SP_X86 1
+#define SDIM_SP_AVX2 __attribute__((target("avx2")))
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -133,7 +134,7 @@ SDIM_SP_INLINE void reduce_sums(Sum* __restrict sum, uint64_t q) {
 #ifdef SDIM_SP_X86
 // fold_sums and finish_sums for a multiple of 8 values. GCC moves the values between widths for the loops above, which takes two
 // to four times as long.
-__attribute__((target("avx2"))) inline void close_sums_avx2(uint32_t* v, const uint64_t* sum, int64_t n, const LongSums& m) {
+SDIM_SP_AVX2 inline void close_sums_avx2(uint32_t* v, const uint64_t* sum, int64_t n, const LongSums& m) {
     const __m256i q = _mm256_set1_epi64x(m.q), nprime = _mm256_set1_epi64x(m.nprime), again = _mm256_set1_epi64x(m.again);
     const __m256i inverse = _mm256_set1_epi64x(m.inverse), q32 = _mm256_set1_epi32(static_cast<int>(m.q));
     for (int64_t k = 0; k < n; k += 8) {

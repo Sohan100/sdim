@@ -1728,7 +1728,7 @@ public:
             const size_t at = source * static_cast<size_t>(s.rank);
             if constexpr (R::kUnits != 1) {
                 if (ahead && s.rank <= 4) {
-                    if (held == kWaiting || held && s.rank != rank) held = add_waiting(table, waiting, held, rank, rows);
+                    if (held == kWaiting || (held && s.rank != rank)) held = add_waiting(table, waiting, held, rank, rows);
                     rank = s.rank;
                     Waiting& one = waiting[held++];
                     one.at = (shot - from) * stride, one.sets = s.sets.data() + at, one.scales = s.scales.data() + at;
