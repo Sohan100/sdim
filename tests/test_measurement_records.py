@@ -659,7 +659,7 @@ def test_the_search_of_a_ladder_costs_little(q, n, monkeypatch):
 
 
 @pytest.mark.skipif(not NATIVE, reason="sdim._native is not in use")
-@pytest.mark.parametrize("q", (3, 5, 127, 257, 65537, 2147483629))
+@pytest.mark.parametrize("q", (3, 5, 127, 131, 251, 257, 32771, 65521, 65537, 2147483629))
 @pytest.mark.parametrize("leave_out", (False, True))
 def test_long_rows_go_through_blocks(q, leave_out):
     """Relations that read near and far records, some of them without a column. The sums here are made one after the other."""
@@ -696,9 +696,10 @@ def test_long_rows_go_through_blocks(q, leave_out):
             made.sample(5, 7, first, 8, detectors[first:first + 8], few[first:first + 8], False, "scalar", False)
         shown = np.arange(count) if slots is None else np.flatnonzero((slots >= 0) & (slots < columns))
         for isa in {"scalar", _backend.native_isa()}:
-            for item in {dtype, np.dtype(np.uint32), np.dtype(np.int64)}:
+            # The sum of two values needs `dtype`. The values alone can fit in a smaller type.
+            for item in {np.min_scalar_type(q - 1), dtype, np.dtype(np.uint32), np.dtype(np.int64)}:
                 for stream in (False, True):
-                    many = np.empty((300, columns), dtype=item)
+                    many = np.full((300, columns), np.iinfo(item).max, dtype=item)
                     made.sample(5, 7, 0, 300, detectors, many, False, isa, stream)
                     for first in range(0, 300, 64):
                         assert np.array_equal(many[first:first + 8], few[first:first + 8])
@@ -708,6 +709,23 @@ def test_long_rows_go_through_blocks(q, leave_out):
                 terms = slice(ends[i], ends[i + 1])
                 assert ((values[:, shown[rows[terms]]] * coefs[terms]).sum(axis=1) % q
                         == (constants[i] + detectors[:, i].astype(object)) % q).all()
+
+
+@pytest.mark.parametrize("q", (127, 131, 251, 257, 32749, 32771, 65521, 65537))
+def test_large_samples_in_the_smallest_type(q):
+    """Rows that are written past the caches, in the type of dtype="auto", against those of the default type."""
+    circuit = Circuit(64, q)
+    for _ in range(65):
+        for gate in ("H", "M"):
+            circuit.add_gate(gate, list(range(64)))
+    dtype = np.min_scalar_type(q - 1)
+    shots = (16 << 20) // (65 * 64 * dtype.itemsize) + 1
+    assert not NATIVE or _backend.streams(65 * 64 * dtype.itemsize, shots * 65 * 64 * dtype.itemsize)
+    seeded(3)
+    expected = Program(circuit).sample_measurements(shots)
+    seeded(3)
+    found = Program(circuit).sample_measurements(shots, dtype="auto")
+    assert found.dtype == dtype and np.array_equal(found, expected)
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 257, 65537, LARGE))
