@@ -403,6 +403,10 @@ class EventDemSampler(CompiledDemSampler):
     _fired_arrays = property(lambda self: self._default()._fired_arrays)
     _loose = property(lambda self: self._default()._loose)
 
+    def _given_seed(self):
+        """The seed of the sampler."""
+        return self._model_args[1]
+
     def _refuse_fast(self, what: str) -> None:
         """The events offer every call with fast=True."""
 

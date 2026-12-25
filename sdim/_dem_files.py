@@ -288,7 +288,7 @@ class _Quiet:
                                              table=mechanism.table))
         self.columns = np.array(columns, dtype=np.int64)
         shadow = DetectorErrorModel(errors.q, len(columns), 0, mechanisms, [""] * len(columns), [])
-        seed = None if sampler._fault_count_args is None else sampler._fault_count_args[3]
+        seed = sampler._given_seed()
         if isinstance(seed, np.random.SeedSequence):
             seed = np.random.SeedSequence(seed.entropy, spawn_key=(*seed.spawn_key, _QUIET_STREAM))
         else:

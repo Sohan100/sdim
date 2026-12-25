@@ -3427,6 +3427,13 @@ class CompiledDemSampler:
         # keeps nothing of the model alive. Set last, as `_native_compiled_sampler` does.
         self._model_ref = weakref.ref(dem)
 
+    def _given_seed(self):
+        """The seed of the sampler, or None with fast=True."""
+        args = self._fault_count_args       # read first, since `_fault_count` lets them go after it has the draws
+        if args is not None:
+            return args[3]
+        return None if self._fault_count_made is None else self._fault_count_made._seed
+
     @property
     def _fault_count(self):
         """The `_FaultCountDraws` of the sampler (None with fast=True), made on first use."""
