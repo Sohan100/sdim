@@ -9,6 +9,12 @@ This module imports nothing of sdim, so any module can use it.
 """
 
 
+# For a call that draws while this thread is already in one: a signal handler or a finalizer made it. An RLock would let
+# it in, and then both calls get wrong rows.
+IN_A_CALL = ("the sampler is in the middle of another call of this thread, so a signal handler or finalizer can't draw "
+             "from it")
+
+
 def under_lock(lock, call, *args):
     """`call(*args)` while this thread holds `lock`, which must be an RLock."""
     outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
@@ -22,3 +28,17 @@ def under_lock(lock, call, *args):
                 lock.release()      # needs no memory
             except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
                 pass
+
+
+def alone_under_lock(lock, call, *args):
+    """`under_lock` for a call that draws rows: RuntimeError when this thread already holds the lock."""
+    if lock._is_owned():
+        raise RuntimeError(IN_A_CALL)
+    try:
+        lock.acquire()
+        return call(*args)
+    finally:
+        try:
+            lock.release()
+        except RuntimeError:
+            pass

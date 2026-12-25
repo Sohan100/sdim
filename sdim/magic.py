@@ -217,6 +217,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._arrays import same_array
+from ._locks import IN_A_CALL
 from ._signals import interrupt_behind, whole_tuple
 from ._lazy_jit import _kernel, njit
 from ._random import unread_draws
@@ -5187,6 +5188,8 @@ class MagicSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if self._lock._is_owned():
+            raise RuntimeError(IN_A_CALL)
         plain = not (return_fired or counts or threads is not None or bit_packed or return_coins or append_observables)
         if plain and postselect is None:
             return self._or_go_back(self._draw_rows, shots, False, None, False)     # `_draw`, without its frame

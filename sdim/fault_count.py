@@ -181,7 +181,7 @@ import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first
 from . import _backend
 from ._geometric import _skip_unit, log_keep as _log_keep, log_unit as _log_unit
 from ._lazy_jit import _kernel
-from ._locks import under_lock
+from ._locks import alone_under_lock, under_lock
 from ._model_store import ModelStore as _ModelStore
 from .dem import (_held_mechanisms, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
@@ -1398,7 +1398,7 @@ class _FaultCountDraws:
                 # As in `CompiledDemSampler.sample`, the stream moves on only after a call that did not raise.
                 self._next_block += 2 * n_chunks
 
-            under_lock(self._lock, draw)
+            alone_under_lock(self._lock, draw)
         if fire and return_fired:
             if not (shots and per):
                 return det, obs, _no_fired(shots)

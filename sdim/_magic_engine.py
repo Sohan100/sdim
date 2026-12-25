@@ -35,7 +35,7 @@ import numpy as np
 from . import _backend
 from . import _magic_order as _order
 from . import _magic_state as _state
-from ._locks import under_lock
+from ._locks import alone_under_lock
 from ._observable_sums import one_added_up
 from ._signals import interrupt_behind
 from ._workers import run_on_threads
@@ -1301,7 +1301,7 @@ class StateSampler:
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
         observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
-        detectors, observables = under_lock(self._lock, self._fill, detectors, observables, threads)
+        detectors, observables = alone_under_lock(self._lock, self._fill, detectors, observables, threads)
         if self.num_decisions is None:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]

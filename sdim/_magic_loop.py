@@ -30,7 +30,7 @@ import numpy as np
 
 from ._magic_correct import Composite, _add, _Data, composite, given, law, optimal, passes, r2b
 from ._magic_operator import MagicOperatorModel, operator_model
-from ._locks import under_lock
+from ._locks import IN_A_CALL, under_lock
 from .dem import _pairwise_sum
 
 __all__ = ["CliffordCorrection", "CliffordCorrector", "InfidelityResult", "MagicLoop", "MagicStatus", "compile_loop",
@@ -490,6 +490,7 @@ class MagicLoop:
         self._correctors: dict = {}
         self._counters = _zero_counters()
         self._lock = threading.RLock()      # for `under_lock`
+        self._drawing: set = set()          # the threads that are in `sample`
         self._score_cache: dict = {}
         self._open_cache: dict = {}
 
@@ -592,7 +593,14 @@ class MagicLoop:
                 With `append_observables` the first item is one array with the observables after
                 the detectors in each row, in place of the first two. The status holds both apart.
         """
-        result = self._sample_from(self._sampler, shots, postselect, counts, threads)
+        me = threading.get_ident()
+        if me in self._drawing:
+            raise RuntimeError(IN_A_CALL)
+        try:
+            self._drawing.add(me)       # a set and no lock: other threads do not wait for the statuses of this one
+            result = self._sample_from(self._sampler, shots, postselect, counts, threads)
+        finally:
+            self._drawing.discard(me)
         if append_observables:
             return (np.concatenate((result[0], result[1]), axis=1),) + result[2:]
         return result

@@ -413,7 +413,7 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
                       _store_ir)
 from . import program as _program_module
 from ._observable_sums import one_added_up
-from ._locks import under_lock
+from ._locks import IN_A_CALL, alone_under_lock, under_lock
 from ._signals import raised_by_signal_handler, whole_tuple
 from ._arrays import same_array
 
@@ -3564,48 +3564,55 @@ class CompiledDemSampler:
         native = _backend._native()
         if native is None or _backend._unpooled_threads:
             return None
-        return under_lock(self._lock, self._kept_rows, native, shots, packed)
-
-    def _kept_rows(self, native, shots: int, packed):
-        """`_next_rows` with the lock held."""
-        rest, block, spare = self._rest, self._next_block, self._spare
-        kind = type(rest)
-        if kind is _Rest:
-            det, _, obs, used, form = rest
-            if det is None or form != packed or det.shape[0] != _SAMPLE_CHUNK:
-                return None
-        elif kind is _Undrawn:
-            spare = list(spare)
-            det, obs = self._block_rows(rest.block, packed, spare)
-            used = rest.used
-        elif shots > _PARTIAL_ROWS:
-            spare = list(spare)
-            det, obs = self._block_rows(block, packed, spare)
-            used, block = 0, block + 1
-        else:
-            return None
-        next_det = next_obs = None
-        end = used + shots
-        if end > _SAMPLE_CHUNK:
-            spare = list(spare)
-            next_det, next_obs = self._block_rows(block, packed, spare)
-        rows = native.kept_rows(det, obs, used, shots, next_det, next_obs, self._dtype if packed is None else _UINT8)
-        # Nothing below can raise, and until here the sampler has not moved.
-        if end >= _SAMPLE_CHUNK:
-            spare = list(spare)
-            if spare and spare[-1][0] != packed:
-                spare.clear()
-            if det.nbytes + obs.nbytes <= _SPARE_BYTES:
-                # At most two, also when other kinds of calls made the block.
-                spare = spare[-1:] + [(packed, det, obs)]
-            if next_det is None:
-                rest = None
+        # The safe form of `sdim._locks` written out: a call of a few microseconds that a caller repeats.
+        lock = self._lock
+        if lock._is_owned():
+            raise RuntimeError(IN_A_CALL)
+        try:
+            lock.acquire()          # in the `try`, for a signal handler that raises right after it
+            rest, block, spare = self._rest, self._next_block, self._spare
+            kind = type(rest)
+            if kind is _Rest:
+                det, _, obs, used, form = rest
+                if det is None or form != packed or det.shape[0] != _SAMPLE_CHUNK:
+                    return None
+            elif kind is _Undrawn:
+                spare = list(spare)
+                det, obs = self._block_rows(rest.block, packed, spare)
+                used = rest.used
+            elif shots > _PARTIAL_ROWS:
+                spare = list(spare)
+                det, obs = self._block_rows(block, packed, spare)
+                used, block = 0, block + 1
             else:
-                rest, block = _Rest(next_det, None, next_obs, end - _SAMPLE_CHUNK, packed), block + 1
-        else:
-            rest = _Rest(det, None, obs, end, packed)
-        self._next_block, self._rest, self._spare = block, rest, spare
-        return rows
+                return None
+            next_det = next_obs = None
+            end = used + shots
+            if end > _SAMPLE_CHUNK:
+                spare = list(spare)
+                next_det, next_obs = self._block_rows(block, packed, spare)
+            rows = native.kept_rows(det, obs, used, shots, next_det, next_obs, self._dtype if packed is None else _UINT8)
+            # Nothing below can raise, and until here the sampler has not moved.
+            if end >= _SAMPLE_CHUNK:
+                spare = list(spare)
+                if spare and spare[-1][0] != packed:
+                    spare.clear()
+                if det.nbytes + obs.nbytes <= _SPARE_BYTES:
+                    # At most two, also when other kinds of calls made the block.
+                    spare = spare[-1:] + [(packed, det, obs)]
+                if next_det is None:
+                    rest = None
+                else:
+                    rest, block = _Rest(next_det, None, next_obs, end - _SAMPLE_CHUNK, packed), block + 1
+            else:
+                rest = _Rest(det, None, obs, end, packed)
+            self._next_block, self._rest, self._spare = block, rest, spare
+            return rows
+        finally:
+            try:
+                lock.release()      # needs no memory
+            except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
+                pass
 
     def _first_rows_of_core(self, core, isa: int, shots: int, bit_packed: bool):
         """The rows of a new block that `sample` draws up to `shots` only, or None. Call with the lock."""
@@ -3739,13 +3746,13 @@ class CompiledDemSampler:
             core = self._core
             if core is not None:
                 isa = _backend.native_isa()
-                rows = under_lock(self._lock, self._first_rows_of_core, core, isa, shots, bit_packed)
+                rows = alone_under_lock(self._lock, self._first_rows_of_core, core, isa, shots, bit_packed)
                 if rows is not None:
                     return rows
             if not bit_packed:
                 det = _backend.output_zeros((shots, self._num_detectors), self._dtype)
                 obs = _backend.output_zeros((shots, self._num_observables), self._dtype)
-                rows = under_lock(self._lock, self._first_rows_of_arrays, det, obs, shots)
+                rows = alone_under_lock(self._lock, self._first_rows_of_arrays, det, obs, shots)
                 if rows is not None:
                     return rows
         if 0 < shots < _SAMPLE_CHUNK and not return_fired and postselect is None and self._live:
@@ -3879,7 +3886,7 @@ class CompiledDemSampler:
         shots = len(det)
         if not self._live or shots == 0:
             return
-        under_lock(self._lock, self._fill_rows, shots, packed, det, obs)
+        alone_under_lock(self._lock, self._fill_rows, shots, packed, det, obs)
 
     def _fill_fired(self, arrays, fired_arrays, shots, det, obs, parts):
         """The part of `_sample_fired` that holds the lock."""
@@ -3930,7 +3937,7 @@ class CompiledDemSampler:
             return det, obs, _no_fired(shots)
         arrays, fired_arrays = self._arrays, self._fired_arrays
         parts = []
-        under_lock(self._lock, self._fill_fired, arrays, fired_arrays, shots, det, obs, parts)
+        alone_under_lock(self._lock, self._fill_fired, arrays, fired_arrays, shots, det, obs, parts)
         return det, obs, _join_fired(parts)
 
     def sample_sparse(self, shots: int, return_fired: bool = False, *, postselect=None):
@@ -4076,7 +4083,7 @@ class CompiledDemSampler:
         dtype, scratch = self._dtype, self._scratch
         parts = []
         fired_parts = []
-        under_lock(self._lock, self._fill_sparse, return_fired, dtype, arrays, fired_arrays, scratch, shots, parts,
+        alone_under_lock(self._lock, self._fill_sparse, return_fired, dtype, arrays, fired_arrays, scratch, shots, parts,
                    obs, fired_parts)
         sparse = _join_sparse(parts, dtype)
         return (sparse, obs, _join_fired(fired_parts)) if return_fired else (sparse, obs)

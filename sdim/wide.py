@@ -18,7 +18,7 @@ import numpy as np
 
 from .circuit import Circuit, _OperationStore, _run_lock_of, operations_of
 from .gatedata import OBSERVABLE_PART, SWEEP, _non_clifford_gate_error
-from ._locks import under_lock
+from ._locks import alone_under_lock, under_lock
 from .dem import _LINEAR_SOURCE, _linear_terms, _raise_random_targets
 from .pauli_channel import STAR, _is_stored_form, canonical_pauli_probs
 from ._observable_sums import one_added_up
@@ -378,7 +378,7 @@ class WideSampler:
         """The rows of a `_rows` iterator, each drawn with the sampler's lock held, which no yield holds."""
         lock = self._lock
         while True:
-            row = under_lock(lock, next, rows, None)
+            row = alone_under_lock(lock, next, rows, None)
             if row is None:
                 return
             yield row
@@ -434,7 +434,7 @@ class WideSampler:
                 self._rng.setstate(state)       # the rows of a stopped call come again in the next one
                 raise
 
-        under_lock(self._lock, fill)
+        alone_under_lock(self._lock, fill)
         return det, obs
 
 
