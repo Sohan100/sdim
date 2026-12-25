@@ -239,18 +239,23 @@ def in_blocks(circuit, shots: int, bit_packed: bool, table: bool) -> bool:
     store = _circuit.operations_of(circuit)
     if type(store) is not _circuit._OperationStore or store.closed:
         return False
-    unread = store.unread is not None
-    if not unread:
+    unread = store.unread
+    if unread is not None:
+        operations, _, _, detectors, observables = unread[1][0].totals()
+    else:
         if not store.folded:
             return False            # its loops, if it had any, are written out
-        # The length costs less than the object, which few_detectors takes only for many rows.
-        if (not (bit_packed and len(store.rows) >= 32 * 512) and not store.odd and not store.pending
-                and 0 <= _backend._native().store_length(store) <= _MOST_WRITTEN_FOR_FEW):
-            return False
-    held = held_core(circuit)
-    if held is None:
-        return False
-    operations, _, _, detectors, observables = held[0].totals()
+        if store.pending:
+            store._pack()
+        # Only the tuples of `odd` have the gates of its rows. The counts of the others don't need an object.
+        counts = None if store.odd else _backend._native().store_counts(store)
+        if counts is None:
+            held = held_core(circuit)
+            if held is None:
+                return False
+            operations, _, _, detectors, observables = held[0].totals()
+        else:
+            operations, detectors, observables = counts
     if operations > _MOST_WRITTEN:
         return True
     if operations > _MOST_WRITTEN_FOR_FEW and (unread or not table):
@@ -286,6 +291,43 @@ def object_plan(circuit, n: int, detectors: bool, blocks: bool = False):
         known["plans"] = plan
     plans = known["plans"]
     return None if plans is None else (core, plans[detectors])
+
+
+def core_frame(core, shots: int, objects=(), drawn: bool = True):
+    """
+    The _CoreFrame of an object for a call of so many shots, or None where FrameForward gives up too. It has the table if the
+    calls of this object have asked for enough shots, which count from this call on with `drawn`. Nobody can change `objects`.
+    """
+    if not _is_prime_dimension(core.dimension):
+        return None
+    facts = _facts(core.dimension, "auto")[2]
+    frame = core.frame(shots, facts, None, 0.0, drawn)
+    if frame is False and (plan := _plan_of(core, objects, True)) is not None:
+        frame = core.frame(shots, facts, plan.native, plan.expected, drawn)
+    return frame or None
+
+
+def _is_unread(circuit) -> bool:
+    """Whether the circuit has only been read from a text, as an object, and not into arrays."""
+    store = _circuit.operations_of(circuit)
+    return type(store) is _circuit._OperationStore and store.unread is not None
+
+
+def text_frame(circuit, n: int, shots: int):
+    """
+    (core, _CoreFrame) for the detectors of a circuit with n qudits that has only been read from a text, or None. The arrays, which
+    nobody has made yet, are not needed then.
+    """
+    if shots < 1 or not _is_unread(circuit):
+        return None
+    held = held_core(circuit)
+    # Another thread can have read the text into arrays since, whose tables somebody could change.
+    if held is None or not _is_unread(circuit) or held[0].num_qudits != n or held[2].get("frames") is False:
+        return None
+    core, objects, known = held
+    frame = core_frame(core, shots, objects)
+    known["frames"] = frame is not None
+    return None if frame is None else (core, frame)
 
 
 def counted_shot(core, seed: int, objects=()):
@@ -324,7 +366,7 @@ def _facts(q: int, dtype) -> tuple:
     return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 
 
-def frame_shots(core, shots: int, seed: int, dtype="auto", objects=(), fixed: bool = False):
+def frame_shots(core, shots: int, seed: int, dtype="auto", objects=(), fixed: bool = False, bit_packed: bool = False):
     """
     (detectors, observables) of shots 0 .. shots - 1, the rows of FrameForward for this seed. `objects` are those of the
     HeldCircuit, for noise with a table, and `fixed` says that nobody can change them. None where FrameForward gives up too, or for a detector that isn't a sum of records.
@@ -332,6 +374,8 @@ def frame_shots(core, shots: int, seed: int, dtype="auto", objects=(), fixed: bo
     if not _is_prime_dimension(core.dimension):
         return None
     facts = _facts(core.dimension, dtype)
+    if bit_packed:
+        facts = facts[0], 0, facts[2]
     if objects and not fixed:
         core = core.copy()      # which keeps the plan of this call, as the tables can be others at the next one
     out = core.frame_shots(shots, seed, *facts, _backend.native_isa(), None, 0.0)
@@ -820,16 +864,14 @@ def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, referenc
     if objects and circuit.__dict__["operations"].unread is None:
         return None
     if (ready := known.get("frames")) is None:
-        # Whether the frames can run doesn't depend on the seed. What this shot prepares stays with the object.
-        ready = known["frames"] = frame_shots(core, 1, 0, dtype, objects, True) is not None
+        # Whether the frames can run doesn't depend on the seed. They stay with the object.
+        ready = known["frames"] = core_frame(core, shots, objects, False) is not None
     if not ready:
         return None
     from ._core_reference import PendingShot
     from ._frame_forward import _draw_seed
 
-    rows = frame_shots(core, shots, _draw_seed(), dtype, objects, True)
-    if bit_packed:
-        rows = tuple(np.packbits(part, axis=1, bitorder="little") for part in rows)
+    rows = frame_shots(core, shots, _draw_seed(), dtype, objects, True, bit_packed)
     return *rows, PendingShot(core, reference_seed())
 
 

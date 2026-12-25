@@ -8,6 +8,7 @@
 #include "numpy_out.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -447,28 +448,49 @@ nb::object loop_reference_prep(nb::handle store, int64_t n, int64_t d, nb::handl
     return nb::make_tuple(total.record, fast, ints(out.gate_ids), plan, z_used, sums);
 }
 
-// The number of operations of a store with its loops written out, which this does not do, or -1 where it
-// is 2**62 or more.
-int64_t store_length(nb::handle store) {
+// The operations of a store with its loops written out, which this does not do, and the detectors and observables among them. False
+// where the operations are 2**62 or more.
+bool count_store(nb::handle store, std::array<int64_t, 3>& total) {
     check_store(store);
     StoreView view;
     if (!view.read(store.ptr())) throw nb::python_error();
-    struct Open { int64_t end, times, before; };
+    struct Open {
+        int64_t end, times;
+        std::array<int64_t, 3> before;
+    };
     std::vector<Open> open;
-    int64_t total = 0;
+    total = {};
     for (int64_t i = 0;; ++i) {
         while (!open.empty() && i >= open.back().end) {
             const Open loop = open.back();
             open.pop_back();
-            const int64_t added = total - loop.before;
-            if (added && loop.times > ((int64_t{1} << 62) - loop.before) / added) return -1;
-            total = loop.before + added * loop.times;
+            const int64_t added = total[0] - loop.before[0];
+            if (added && loop.times > ((int64_t{1} << 62) - loop.before[0]) / added) return false;
+            for (size_t k = 0; k < 3; ++k) total[k] = loop.before[k] + (total[k] - loop.before[k]) * loop.times;
         }
-        if (i >= view.count) return total;
+        if (i >= view.count) return true;
         const StoreRow& row = view.rows[i];
-        if (row.gate == kLoopGate) open.push_back({i + 1 + row.body, row.param, total});
-        else total += row.end - view.start(i);
+        if (row.gate == kLoopGate) {
+            open.push_back({i + 1 + row.body, row.param, total});
+            continue;
+        }
+        const int64_t count = row.end - view.start(i);
+        total[0] += count;
+        if (row.gate == 19 || row.gate == 20) total[static_cast<size_t>(row.gate - 18)] += count;
     }
+}
+
+// The number of operations, or -1 where it is 2**62 or more.
+int64_t store_length(nb::handle store) {
+    std::array<int64_t, 3> total;
+    return count_store(store, total) ? total[0] : -1;
+}
+
+// (operations, detectors, observables), or None where the operations are 2**62 or more.
+nb::object store_counts(nb::handle store) {
+    std::array<int64_t, 3> total;
+    if (!count_store(store, total)) return nb::none();
+    return nb::make_tuple(total[0], total[1], total[2]);
 }
 
 }  // namespace
@@ -480,6 +502,7 @@ void bind_loop_prep(nb::module_& m) {
           "pauli_b"_a.noconvert(), "skip_code"_a, "frame_table"_a.noconvert(), "two_qudit_frame_table"_a.noconvert(),
           "table_row"_a.none(), "reuse_table_rows"_a, "sum_of"_a);
     m.def("store_length", &store_length, "store"_a);
+    m.def("store_counts", &store_counts, "store"_a);
 }
 
 }  // namespace sdim_native

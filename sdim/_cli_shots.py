@@ -150,18 +150,34 @@ def _gate_ids(circuit):
     return np.array([op.gate_id for op in operations], dtype=np.int64) if fields is None else fields[0]
 
 
-def _sample(args) -> None:
-    from ._feedback_rewrite import FeedbackProgram
-    from ._sweep import without_sweep
+def _records_of(circuit):
+    """
+    (the columns of Program.sample_measurements, the places of the M and M_X records among them or None if that is all of them) for a
+    circuit that the extension holds as an object and that has no sweep value or FEEDBACK, else None. It makes no instructions.
+    """
+    from ._backend import _native
+    from ._circuit_core import held_core
     from ._magic_feedback import FEEDBACK_GATE_ID
+    from .gatedata import SWEEP_ID
+
+    held = None if _native() is None else held_core(circuit)
+    if held is None or held[0].has_gate(bytes(gate in (SWEEP_ID, FEEDBACK_GATE_ID) for gate in range(256))):
+        return None
+    _, measured, records, _, _ = held[0].totals()
+    if measured == records:
+        return records, None
+    places = held[0].measured_columns()
+    return None if places is None else (records, places)
+
+
+def _listed_records(circuit) -> tuple:
+    """(the class for the program, the circuit without its sweep values, the two of _records_of) from the instructions."""
+    from ._feedback_rewrite import FeedbackProgram
+    from ._magic_feedback import FEEDBACK_GATE_ID
+    from ._sweep import without_sweep
     from .gatedata import SWEEP_ID
     from .program import Program
 
-    circuit = _circuit(args.in_file, args)
-    if args.shots < 0:
-        _fail("--shots must not be negative")
-    if args.out_format == "ptb64" and args.shots % 64:
-        _fail(f"ptb64 holds groups of 64 shots, and {args.shots} shots are not a multiple of 64")
     ids = _gate_ids(circuit)
     # As Stim's sample, every sweep value is 0.
     if (ids == SWEEP_ID).any():
@@ -169,15 +185,33 @@ def _sample(args) -> None:
         ids = _gate_ids(circuit)
     gates = ids[(ids >= 14) & (ids <= 16)]
     records = np.flatnonzero(gates != 16)                              # a RESET has a column and no record
+    return (FeedbackProgram if (ids == FEEDBACK_GATE_ID).any() else Program, circuit, len(gates),
+            None if len(records) == len(gates) else records)
+
+
+def _sample(args) -> None:
+    from .program import Program
+
+    circuit = _circuit(args.in_file, args)
+    if args.shots < 0:
+        _fail("--shots must not be negative")
+    if args.out_format == "ptb64" and args.shots % 64:
+        _fail(f"ptb64 holds groups of 64 shots, and {args.shots} shots are not a multiple of 64")
+    known = _records_of(circuit)
+    if known is not None:
+        made, (columns, records) = Program, known
+    else:
+        made, circuit, columns, records = _listed_records(circuit)
     q = int(circuit.dimension)
     try:
-        program = (FeedbackProgram if (ids == FEEDBACK_GATE_ID).any() else Program)(circuit)
+        program = made(circuit)
         with _seeded(args.seed):
             chunks = program.iter_measurements(args.shots, dtype="auto")
             with _output(_out(args.out)) as target, \
-                    ShotWriter(target, args.out_format, num_measurements=len(records), dimension=q) as writer:
+                    ShotWriter(target, args.out_format, num_measurements=columns if records is None else len(records),
+                               dimension=q) as writer:
                 for values in chunks:
-                    writer.write(values if len(records) == len(gates) else values[:, records])
+                    writer.write(values if records is None else values[:, records])
     except ValueError as error:
         _fail(str(error), _REJECT)
 

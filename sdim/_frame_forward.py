@@ -1151,6 +1151,18 @@ class ForwardShots:
         _run_tasks(lambda i: task(edges[i], edges[i + 1]) if edges[i] < edges[i + 1] else None, parts, threads)
 
 
+class CoreShots(ForwardShots):
+    """The same rows from the frames that a circuit object keeps (see _circuit_core.core_frame)."""
+
+    def __init__(self, frame, seed: int, shots: int, isa: str | None = None):
+        super().__init__(frame, seed, shots, isa, False)
+
+    def fill(self, records: tuple, outs, packed: bool) -> None:
+        """Writes the rows of the shots (first, count) to the arrays of the detectors and the observables."""
+        first, count = map(operator.index, records)
+        self.plan.fill(*self.key, first, count, *outs, packed, _circuit_core()._share_shots, self.isa)
+
+
 def _draw_seed() -> int:
     """_random.draw_seed, without the arrays that randint makes."""
     native = _backend._native()
@@ -1259,7 +1271,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
         if (plan is None and not again and _runs_objects()
                 and _circuit_core().in_blocks(circuit, shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])):
             return None             # frame_sampler asks the same
-        if (plan is None and not again and shots < _TABLE_SHOTS[q > 2] and takes_few(store)
+        if (plan is None and not again and (shots < _TABLE_SHOTS[q > 2] or store.unread is not None) and takes_few(store)
                 and (made := _circuit_core().few_detectors(circuit, shots, n, dtype, bit_packed, program._reference_seed))):
             det, obs, state["_pending_reference"] = made
             state["_reference_records"] = state["_measurement_results"] = None
@@ -1322,11 +1334,22 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
     initial = program.__dict__.get("initial_tableau")
     if type(initial) is not PendingWeyl:
         initial = program._shot_initial()
-    made = None
+    made = frame = None
     if (detectors or reset_columns) and len(circuits) == 1 and type(initial) is PendingIdentity and _runs_objects():
         core = _circuit_core()
         blocks = detectors and core.in_blocks(circuits[0], shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])
         made = core.object_plan(circuits[0], n, detectors, blocks)
+        if made is None and detectors:
+            frame = core.text_frame(circuits[0], n, shots)
+    if frame is not None:
+        from ._core_reference import PendingShot
+
+        core, frame = frame
+        source = CoreShots(frame, _draw_seed(), shots)
+        source.pending = program._pending_reference = PendingShot(core, program._reference_seed())
+        program._measurement_results = program._stabilizer_tableau = None
+        widths = core.totals()[3:]
+        return source, lambda records, outs: source.fill(records, outs, bit_packed), widths
     if made is not None:
         core, plan = made
         seed = _draw_seed()

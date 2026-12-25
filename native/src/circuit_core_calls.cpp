@@ -300,34 +300,119 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
 
 constexpr I64 kEnoughShots = 1 << 20;      // for a table in every dimension
 
-// (detectors, observables) of shots 0 .. shots - 1, the rows of the forward frame sampler for this seed. facts is what
-// sdim._circuit_core keeps for a dimension. None if the other ways have to take the circuit, False for noise
-// that needs a plan, which comes with the next call.
-nb::object frame_shots(Handle& self, I64 shots, U64 seed, nb::handle dtype, int item, nb::tuple facts, const char* isa_name,
-                       nb::handle plan, double expected) {
-    const Isa isa = isa_of(isa_name);
+// The frame sampler of a circuit for a call of so many shots, which stays with the object. facts is what sdim._circuit_core keeps
+// for a dimension. Without `drawn` the shots are asked for again by the call that draws them. Null for noise that needs a plan, which
+// comes with the next call.
+std::shared_ptr<const CoreFrame> frame_for(Handle& self, I64 shots, const nb::tuple& facts, nb::handle plan, double expected, bool drawn) {
     const std::shared_ptr<CircuitCore> held = self.core;
-    if (shots < 1 || held->in_loop() || !numpy_out_detail::numpy().ok()) return nb::none();
-    U64 start, gamma;
-    stream_key_of(seed, start, gamma);
     std::shared_ptr<const CoreFrame> frame = self.frame;
-    const bool table = !self.full && wants_table(*held, shots + std::min(self.shots, kEnoughShots));
+    const bool table = !self.full && wants_table(*held, std::min(shots, kEnoughShots) + std::min(self.shots, kEnoughShots));
     if (!frame || table) {
         if (!plan.is_none()) frame = core_frame_of(held, nb::borrow(plan), expected, nb::cast<I64>(facts[6]), table);
         else frame = make_core_frame(held, facts[0], facts[1], nb::cast<I64>(facts[3]), nb::cast<I64>(facts[4]), nb::cast<I64>(facts[5]),
                                 nb::cast<I64>(facts[6]), table);
-        if (!frame) return nb::bool_(false);
+        if (!frame) return nullptr;
         if (self.core == held && !self.full) {      // Python code has run, which can have changed the circuit
             self.frame = frame;
             self.full = table;
         }
     }
-    if (self.core == held && !self.full) self.shots += std::min(shots, kEnoughShots);
+    if (drawn && self.core == held && !self.full) self.shots += std::min(shots, kEnoughShots);
+    return frame;
+}
+
+// (detectors, observables) of shots 0 .. shots - 1, the rows of the forward frame sampler for this seed, packed for item = 0. None if
+// the other ways have to take the circuit, False for noise that needs a plan.
+nb::object frame_shots(Handle& self, I64 shots, U64 seed, nb::handle dtype, int item, nb::tuple facts, const char* isa_name,
+                       nb::handle plan, double expected) {
+    const Isa isa = isa_of(isa_name);
+    if (shots < 1 || self.core->in_loop() || !numpy_out_detail::numpy().ok()) return nb::none();
+    U64 start, gamma;
+    stream_key_of(seed, start, gamma);
+    const std::shared_ptr<const CoreFrame> frame = frame_for(self, shots, facts, plan, expected, true);
+    if (!frame) return nb::bool_(false);
+    const CoreTotals& all = core_frame_circuit(*frame).totals();
+    const auto width = [&](I64 columns) { return static_cast<std::size_t>(item ? columns : (columns + 7) / 8); };
+    PyObject* const type = item ? dtype.ptr() : numpy_out_detail::numpy().u8;
     void *det = nullptr, *obs = nullptr;
-    const nb::object to_det = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().detectors), det);
-    const nb::object to_obs = new_array(dtype.ptr(), static_cast<std::size_t>(shots), static_cast<std::size_t>(held->totals().observables), obs);
-    draw_core_frame(*frame, facts[2], start, gamma, shots, static_cast<std::uint8_t*>(det), static_cast<std::uint8_t*>(obs), item, isa);
+    const nb::object to_det = new_array(type, static_cast<std::size_t>(shots), width(all.detectors), det);
+    const nb::object to_obs = new_array(type, static_cast<std::size_t>(shots), width(all.observables), obs);
+    draw_core_frame(*frame, facts[2], start, gamma, 0, shots, static_cast<std::uint8_t*>(det), static_cast<std::uint8_t*>(obs), item, isa);
     return nb::make_tuple(to_det, to_obs);
+}
+
+// A CoreFrame for sdim._circuit_core.CoreShots. It never changes, and holds its circuit.
+struct HeldFrame {
+    std::shared_ptr<const CoreFrame> frame;
+};
+
+nb::object held_frame(Handle& self, I64 shots, nb::tuple facts, nb::handle plan, double expected, bool drawn) {
+    if (self.core->in_loop()) return nb::none();
+    std::shared_ptr<const CoreFrame> frame = frame_for(self, shots, facts, plan, expected, drawn);
+    if (!frame) return nb::bool_(false);
+    return nb::cast(HeldFrame{std::move(frame)});
+}
+
+// Writes shots first .. first + count - 1 to the first rows of two C-contiguous arrays.
+void fill_frame(const HeldFrame& self, U64 start, U64 gamma, I64 first, I64 count, nb::handle det, nb::handle obs, bool packed,
+                nb::handle share, const char* isa_name) {
+    const Isa isa = isa_of(isa_name);
+    const CircuitCore& core = core_frame_circuit(*self.frame);
+    struct Views {
+        Py_buffer all[2];
+        int held = 0;
+        ~Views() {
+            while (held) PyBuffer_Release(&all[--held]);
+        }
+    } views;
+    const nb::handle arrays[2] = {det, obs};
+    const I64 columns[2] = {core.totals().detectors, core.totals().observables};
+    for (int part = 0; part < 2; ++part) {
+        Py_buffer& v = views.all[part];
+        if (PyObject_GetBuffer(arrays[part].ptr(), &v, PyBUF_WRITABLE | PyBUF_C_CONTIGUOUS | PyBUF_FORMAT) != 0) throw nb::python_error();
+        ++views.held;
+        // One letter is an aligned integer in the byte order of the machine. NumPy writes '<', '>' or '=' before the others.
+        const char* const format = v.format ? v.format : "B";
+        if (!format[0] || format[1] || !std::strchr("bBhHiIlLqQ", format[0]) || v.ndim != 2 || count < 0 || v.shape[0] < count
+            || v.shape[1] != (packed ? (columns[part] + 7) / 8 : columns[part]) || (packed ? v.itemsize != 1 || core.dimension() != 2
+                                                                                    : v.itemsize != views.all[0].itemsize)) {
+            throw nb::value_error("an array has the wrong shape or type");
+        }
+    }
+    draw_core_frame(*self.frame, share, start, gamma, first, count, static_cast<std::uint8_t*>(views.all[0].buf),
+                    static_cast<std::uint8_t*>(views.all[1].buf), packed ? 0 : static_cast<int>(views.all[0].itemsize), isa);
+}
+
+// The places of the M and M_X outcomes among those with the RESET ones, as int64, with the loops written out. None for a circuit with
+// gates that no engine knows.
+nb::object measured_columns(const Handle& self) {
+    if (self.core->in_loop() || !numpy_out_detail::numpy().ok()) return nb::none();
+    const std::shared_ptr<const CircuitCore> core = self.core;
+    std::vector<I64> places;
+    bool known = false;
+    without_gil([&] {
+        CoreRuns runs;
+        known = list_runs(*core, CoreList::gates, kMostRuns, runs, true);
+        if (!known) return;
+        places.reserve(static_cast<std::size_t>(core->totals().measured));
+        I64 column = 0;
+        RunWalk walk(runs);
+        while (const CoreRun* const run = walk.next()) {
+            const bool both = run->gate == kMeasureReset;
+            if (both || run->gate == kCoreM || run->gate == kCoreMX) {
+                for (I64 i = 0; i < run->count; ++i, column += 1 + both) places.push_back(column);
+            } else if (run->gate == kCoreReset) {
+                column += run->count;
+            }
+        }
+    });
+    if (!known) return nb::none();
+    void* data = nullptr;
+    numpy_out_detail::Numpy& np = numpy_out_detail::numpy();
+    nb::object out = nb::steal(np.empty(np.i64, 1, places.size(), 0, data));
+    if (!out.is_valid()) throw nb::python_error();
+    if (!places.empty()) std::memcpy(data, places.data(), 8 * places.size());
+    return out;
 }
 
 // Python's random or NumPy's global generator, by the function that gives so many bytes.
@@ -487,6 +572,11 @@ HeldCore held_core(nb::handle circuit) {
 }
 
 void bind_circuit_core(nb::module_& m) {
+    nb::class_<HeldFrame>(m, "_CoreFrame")
+        .def_prop_ro("shots", [](const HeldFrame& f) { return core_frame_tile(*f.frame); })
+        .def_prop_ro("pairs", [](const HeldFrame& f) { return core_frame_pairs(*f.frame); })
+        .def_prop_ro("q", [](const HeldFrame& f) { return core_frame_circuit(*f.frame).dimension(); })
+        .def("fill", &fill_frame);
     nb::class_<Handle>(m, "_CircuitCore")
         .def("__init__", [](Handle* at, I64 n, I64 q) { new (at) Handle{std::make_shared<CircuitCore>(n, q)}; })
         .def_static("from_text", &from_text)
@@ -543,6 +633,9 @@ void bind_circuit_core(nb::module_& m) {
         .def("noiseless_records", &noiseless_records)
         .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
              nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
+        .def("frame", &held_frame, nb::arg("shots"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("expected"),
+             nb::arg("drawn"))
+        .def("measured_columns", &measured_columns)
         .def("noisy_shot", &noisy_shot, nb::arg("python"), nb::arg("numpy"), nb::arg("tables"), nb::arg("isa"), nb::arg("noise") = true)
         .def("parted_reference", &parted_reference, nb::arg("parts"), nb::arg("isa"))
         .def("parted_shot", &parted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("parts"), nb::arg("isa"))
