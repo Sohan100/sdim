@@ -430,9 +430,10 @@ def test_calls_of_a_few_shots_have_the_first_rows(q):
 @pytest.mark.parametrize("q", (4, 6, 9, 36, 1000006))
 def test_long_rows_are_written_in_blocks(q):
     """With records that are random in part, and with RESET records that have no column, in all types."""
+    rounds = 130 if q < 128 else 60         # 256 shots of all records take more than 2**20 bytes
     rng, n, own = random.Random(q), 24, 2 if q % 2 == 0 else 3
     c = Circuit(n, q)
-    for _ in range(60):
+    for _ in range(rounds):
         for a in range(0, n, 2):
             c.add_gate("H", a)
             for _ in range(own):
@@ -444,6 +445,7 @@ def test_long_rows_are_written_in_blocks(q):
             c.add_gate("CNOT", a, (a + 3) % n)
     for on in (True, False):
         plans = [records.plan_of([c], n, q, use_native=native, reset_columns=on) for native in (True, False)]
+        assert not on or plans[0].records * 256 * (1 if q < 128 else 4) > 1 << 20
         assert (plans[0].radix == plans[1].radix).all() and ((plans[0].radix > 1) & (plans[0].radix < q)).any()
         want = np.empty((300, plans[1].columns), dtype=np.int64)
         plans[1].fill((77, 99), 0, want, False)
