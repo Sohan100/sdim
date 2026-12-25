@@ -27,6 +27,9 @@ from ._arrays import same_array
 # qudits they have more. The search and the rows would then take longer than the sampler with a reference shot, which
 # serves the circuit instead. The two searches find the same relations, so this choice does not depend on the extension.
 _MOST_TERMS = 1 << 16, 8
+# From q = 5 on a term takes longer, and more so with larger values, while the sampler with a reference shot takes the same
+# time at any q. So there the first number is at most this many terms for each gate up to a dimension, and else 0.
+_MOST_FOR_A_GATE = (3, None), (11, 8), (128, 1)
 # In such a circuit a measurement reaches many sums of records, which shows after a few hundred records. So `_tangled` runs
 # the search on the last records only, n and this many more, and one more for every so many qudits. It counts the sums
 # that the measurements reach whose fill reaches none, since a fill that reaches sums uses one up. The circuit is left to
@@ -244,7 +247,7 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
     if probe and _tangled(native, n, q, gates, factors):
         return STOPPED
     codes = gates[::3]
-    most = _MOST_TERMS[0] + _MOST_TERMS[1] * int(np.count_nonzero((codes >= 14) & (codes <= 16)))
+    most = most_terms(q, len(codes), int(np.count_nonzero((codes >= 14) & (codes <= 16))), *_MOST_TERMS)
     relations = _relations(native, n, q, gates, factors, most)
     if relations is None:
         return STOPPED
@@ -307,6 +310,17 @@ def is_tangled(circuits: list, n: int, q: int, use_native: bool = True) -> bool:
     native = _backend._native() if use_native else None
     read = _read(native, circuits, n, q, use_native, False)
     return read is not None and _tangled(native, n, q, *read[:2])
+
+
+def most_terms(q: int, gates: int, count: int, usual: int, each: int) -> int:
+    """
+    The most terms of the relations of a circuit at dimension q: `usual`, or fewer by its number of gates (see
+    `_MOST_FOR_A_GATE`), and `each` for each of its `count` records.
+    """
+    for last, terms in _MOST_FOR_A_GATE:
+        if q <= last:
+            return each * count + (usual if terms is None else min(usual, terms * gates))
+    return each * count
 
 
 def _relations(native, n: int, q: int, gates, factors, most: int) -> tuple | None:

@@ -215,6 +215,8 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False, initial=None,
         return None
     acting = int(sizes[(gates >= 1) & (gates <= 16) | (gates == _MUL)].sum())
     most = _MOST_TERMS[0] + _MOST_TERMS[1] * acting
+    if q > 3:       # a term takes as long as in the relations of the search
+        most = min(most, records.most_terms(q, acting, count, most, records._MOST_TERMS[1]))
     if short:
         most = min(most, int(LONG * count) + 1024)
     try:

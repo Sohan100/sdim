@@ -7,6 +7,7 @@
 #include "cpu.hpp"
 #include "poisson_rows.hpp"
 #include "scratch_lease.hpp"
+#include "sum_products.hpp"
 #include "transpose_values.hpp"
 
 #include <nanobind/nanobind.h>
@@ -42,6 +43,7 @@ namespace {
 
 constexpr int64_t kFillBlock = 1024;        // fills of one generator
 constexpr int kLanes = 8;
+constexpr int64_t kFewTerms = 4;            // more terms than this are added up before they are reduced
 constexpr int64_t kPlainBytes = 1 << 20;    // values of a group of shots above this go through blocks of columns
 
 inline uint64_t mix(uint64_t z) {
@@ -516,7 +518,13 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
         } else {
             std::fill_n(v, S, c);
         }
-        for (const Term* last = terms.data() + r.terms; term != last; ++term) {
+        const Term* const last = terms.data() + r.terms;
+        if (last - term > kFewTerms || std::any_of(term, last, [&](const Term& t) { return t.factor != 1 && t.factor != wide - 1; })) {
+            sum_products<kColumns ? kColumns : 64>(v, term, last, S, wide, [&](const Term& t) { return rec + int64_t{t.slot} * S; },
+                                                   [](const Term& t) { return t.factor; });
+            term = last;
+        }
+        for (; term != last; ++term) {
             const T* other = rec + int64_t{term->slot} * S;
             if (term->factor == 1) {
                 if constexpr (kColumns != 0) {
@@ -527,7 +535,7 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
                 } else {
                     add_values<T>(v, v, other, T{0}, S, q);
                 }
-            } else if (term->factor == wide - 1) {
+            } else {
                 if constexpr (kColumns != 0) {
                     for (int64_t i = 0; i < kColumns; ++i) {
                         const T sum = static_cast<T>(v[i] - other[i]);
@@ -536,9 +544,6 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
                 } else {
                     take_values(v, other, S, q);
                 }
-            } else {
-                const uint64_t f = term->factor;
-                for (int64_t i = 0; i < S; ++i) v[i] = static_cast<T>((v[i] + f * other[i]) % wide);
             }
         }
     }

@@ -438,6 +438,7 @@ def parity_circuit(n, q, helpers=False):
 @pytest.mark.parametrize("q", (2, 3, LARGE))
 def test_the_limit_on_terms_is_exact(q, monkeypatch):
     """With and without the extension, a circuit is left out from the same number of terms on. Only relations count."""
+    monkeypatch.setattr(records, "_MOST_FOR_A_GATE", ((LARGE, None),))
     usual = records._MOST_TERMS
     long, helped = parity_circuit(90, q), parity_circuit(90, q, helpers=True)
     for circuit in (long, helped, quiet_circuit(q, 20, 200), surface_like(q, 7, 9)):
@@ -452,9 +453,35 @@ def test_the_limit_on_terms_is_exact(q, monkeypatch):
     assert len(searches(long, q)[0][1]) > 90 ** 2 // 2 > len(searches(helped, q)[0][1])
 
 
+def test_the_limit_on_terms_depends_on_the_dimension():
+    """At most 2**16 terms and 8 a record, and from q = 5 on by the number of gates, which leaves out dense circuits sooner."""
+    limits = [records.most_terms(q, 1000, 100, *records._MOST_TERMS) for q in (2, 3, 5, 11, 13, 127, 131, 65537, LARGE)]
+    assert limits == [(1 << 16) + 800] * 2 + [8800] * 2 + [1800] * 2 + [800] * 3
+    assert records.most_terms(5, 1 << 20, 0, *records._MOST_TERMS) == 1 << 16
+
+
+@pytest.mark.parametrize("noisy", (True, False))
+def test_dense_circuits_at_large_q_keep_the_default_sampler(noisy):
+    """A random encoder over 100 qudits has about 1,900 terms, which q = 5 takes and a larger q leaves out. A code has few."""
+    for q, dense in ((5, True), (127, False), (257, False), (LARGE, False)):
+        rng, circuit = np.random.default_rng(1), Circuit(100, q)
+        circuit.add_gates("H", list(range(0, 100, 2)))
+        for _ in range(10):
+            order = rng.permutation(100).tolist()
+            for a, b in zip(order[::2], order[1::2]):
+                circuit.add_gate("CNOT", a, b)
+            for a in range(100 if noisy else 0):
+                circuit.add_gate("N1", a, noise_channel="d", prob=0.001)
+        circuit.add_gates("M", list(range(100)))
+        for use_native in (True, False) if NATIVE else (False,):
+            assert (records.plan_of([circuit], 100, q, use_native=use_native) is not None) == dense, (q, use_native)
+            assert records.plan_of([surface_like(q, 7, 9)], surface_like(q, 7, 9).num_qudits, q, use_native=use_native)
+
+
 @pytest.mark.skipif(not NATIVE, reason="there is one search only")
 @pytest.mark.parametrize("q", (2, 3, 5, LARGE))
 def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
+    monkeypatch.setattr(records, "_MOST_FOR_A_GATE", ((LARGE, None),))
     left = []
     for seed in range(12):
         n = (20, 40, 80)[seed % 3]
@@ -484,6 +511,7 @@ def ladder_circuit(q, n, rounds, noise=0.01):
 @pytest.mark.parametrize("q", (2, 3, 5, 257, LARGE))
 def test_long_sums_give_the_same_relations_and_the_same_stop(q, monkeypatch):
     """The sums of a ladder grow by a record for each measurement, and are finished many at a time."""
+    monkeypatch.setattr(records, "_MOST_FOR_A_GATE", ((LARGE, None),))
     circuit = ladder_circuit(q, 90, 4)
     one, other = searches(circuit, q)
     assert all(map(np.array_equal, one[:3], other[:3]))
@@ -1273,6 +1301,44 @@ def test_ends_of_packed_rows():
                 plan.rows.sample(3, 5, 0, count, det, out, True, isa, False)
                 np.testing.assert_array_equal(out[:count], expected)
                 assert (out[count] == 0xA5).all()
+
+
+@pytest.mark.parametrize("q", (3, 5, 7, 11, 23, 127, 131, 251, 257, 32749, 32771, 65521, 65537, 2147483629))
+def test_long_sums_with_any_factors(q):
+    """The products of a long sum add up in a wider type and are reduced when another one might not fit, at q = 127, 32749 and
+    2147483629 after four. Sums of 1 to 800 terms, where a factor of 2 is q - 2 on the other side, against integers of Python."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs the extension")
+    rng = np.random.default_rng(q)
+    free, lengths = 800, [1, 2, 3, 4, 5, 6, 7, 8, 9, 13, 72, 73, 74, 300, 800, 0]
+    records = free + 3 * len(lengths)
+    ends, rows, factors, constants = [0], [], [], []
+    for d in range(3 * len(lengths)):
+        length = lengths[d % len(lengths)]
+        rows += np.sort(rng.permutation(free + d)[:length]).tolist()
+        factors += ([2] * length if d < len(lengths) else rng.choice([1, q - 1], length).tolist() if d < 2 * len(lengths)
+                    else rng.integers(1, q, length).tolist())
+        rows.append(free + d)
+        factors.append(1)
+        ends.append(len(rows))
+        constants.append(int(rng.integers(0, q)))
+    made = native.RecordRows(q, records, 8, *(np.array(x, dtype=np.int64) for x in (ends, rows, factors, constants)))
+    small = np.uint8 if q <= 128 else np.uint16 if q <= 1 << 15 else np.uint32
+    for count in (1, 5, 8, 9, 200, 700):
+        det = np.full((count, len(constants)), q - 1, dtype=small)
+        det[::2] = rng.integers(0, q, det[::2].shape)
+        expected = None
+        for isa in _backend.native_supported_isas():
+            out = np.full((count, records), -1, dtype=np.int64)
+            made.sample(3, 5, 0, count, det, out, False, isa, False)
+            if expected is None:
+                expected = out.astype(object)
+                for d, constant in enumerate(constants):
+                    part = slice(ends[d], ends[d + 1] - 1)
+                    total = expected[:, rows[part]] @ np.array(factors[part], dtype=object) if ends[d + 1] - 1 > ends[d] else 0
+                    expected[:, free + d] = (constant + det[:, d].astype(object) - total) % q
+            assert (out == expected).all(), (count, isa)
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 7, 11, 41, 127, 131, 257, 32749, 32771, 65537, 536870923, 2147483629))

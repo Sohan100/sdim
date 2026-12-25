@@ -15,6 +15,7 @@
 #include "numpy_out.hpp"
 #include "poisson_rows.hpp"
 #include "scratch_lease.hpp"
+#include "sum_products.hpp"
 #include "transpose_values.hpp"
 #include "sum_texts.hpp"
 
@@ -77,6 +78,7 @@ constexpr int64_t kFewTiles = 8;    // up to here a call counts the events of a 
 constexpr int64_t kWindow = 4096;       // raw records that are written together, a multiple of 64
 constexpr int64_t kFewShots = 8;     // up to here a fill is drawn for each shot alone
 constexpr int64_t kMaxIndex = int64_t{1} << 29;
+constexpr int64_t kFewTerms = 4;        // a sum of more terms adds up its products before it reduces them
 
 inline uint64_t high(uint64_t x, uint64_t y) {      // floor(x * y / 2**64) for y < 2**32
     return ((x >> 32) * y + ((x & 0xFFFFFFFFu) * y >> 32)) >> 32;
@@ -279,7 +281,7 @@ struct Residues {
         for (int i = 0; i < n; ++i) a[i] = a[i] ? static_cast<T>(m - a[i]) : T{0};
     }
     SDIM_FF_INLINE void scale(Unit* a, uint64_t v, int n) const {
-        for (int i = 0; i < n; ++i) a[i] = static_cast<T>(a[i] * v % q);
+        scale_values(a, v, n, q);
     }
     SDIM_FF_INLINE void add_at(Unit* a, int64_t shot, uint64_t v) const {
         const uint64_t t = a[shot] + v;
@@ -1746,6 +1748,14 @@ public:
         const Unit* records = records_.get();
         const R ring = r_;
         Unit sum[U] = {};
+        if constexpr (R::kUnits == 64) {
+            if (end - term > kFewTerms ||
+                std::any_of(term, end, [&](const Term& t) { return t.coef != 1 && static_cast<uint64_t>(t.coef) + 1 != ring.q; })) {
+                sum_products<64>(sum, term, end, U, ring.q, [&](const Term& t) { return records + static_cast<size_t>(t.row) * U; },
+                                 [](const Term& t) { return t.coef; });
+                term = end;
+            }
+        }
         for (; term != end; ++term) {
             const Unit* row = records + static_cast<size_t>(term->row) * U;
             const auto factor = static_cast<uint64_t>(term->coef);
