@@ -292,8 +292,9 @@ def counted_shot(core, seed: int, objects=()):
 
 # A call of many shots writes the loops of at most this many operations out. Longer circuits run as they are.
 _MOST_WRITTEN = 1 << 26
-# The same for a call of few shots, and the most entries that such a call draws before it packs them.
-_MOST_WRITTEN_FOR_FEW = 1 << 20
+# The same for a call of few shots, and the most entries that such a call draws before it packs them. Nothing above
+# 4.1 million operations was timed for it.
+_MOST_WRITTEN_FOR_FEW = 1 << 22
 _MOST_UNPACKED = 1 << 20
 
 

@@ -424,3 +424,34 @@ def test_calls_of_a_few_shots_have_the_first_rows(q):
             records.RecordShots(plan, (77, 99), shots).fill((0, shots), out, False)
             rows.append(out)
         assert all((out == rows[0][:len(out)]).all() for out in rows)
+
+
+@pytest.mark.skipif(not NATIVE, reason="needs the extension")
+@pytest.mark.parametrize("q", (4, 6, 9, 36, 1000006))
+def test_long_rows_are_written_in_blocks(q):
+    """With records that are random in part, and with RESET records that have no column, in all types."""
+    rng, n, own = random.Random(q), 24, 2 if q % 2 == 0 else 3
+    c = Circuit(n, q)
+    for _ in range(60):
+        for a in range(0, n, 2):
+            c.add_gate("H", a)
+            for _ in range(own):
+                c.add_gate("CNOT", a, a + 1)
+            c.add_gate("N1", a + 1, prob=.1)
+            c.add_gate(rng.choice(("M", "RESET")), a + 1)
+            c.add_gate(rng.choice(("M", "M_X", "RESET")), a)
+            c.add_gate("RESET", a + 1)
+            c.add_gate("CNOT", a, (a + 3) % n)
+    for on in (True, False):
+        plans = [records.plan_of([c], n, q, use_native=native, reset_columns=on) for native in (True, False)]
+        assert (plans[0].radix == plans[1].radix).all() and ((plans[0].radix > 1) & (plans[0].radix < q)).any()
+        want = np.empty((300, plans[1].columns), dtype=np.int64)
+        plans[1].fill((77, 99), 0, want, False)
+        for dtype in (np.int64, np.int32):
+            out = np.empty_like(want, dtype=dtype)
+            plans[0].fill((77, 99), 0, out, False)
+            assert (out == want).all()
+        for shots in (1, 7):
+            out = np.empty((shots, want.shape[1]), dtype=np.int64)
+            plans[0].fill((77, 99), 0, out, False)
+            assert (out == want[:shots]).all()

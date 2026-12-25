@@ -1168,7 +1168,6 @@ NB_MODULE(_native, m) {
     sdim_native::bind_record_relations(m);
     sdim_native::bind_power_relations(m);
     sdim_native::bind_record_rows(m);
-    sdim_native::bind_record_spread(m);
     sdim_native::bind_m2d(m);
     sdim_native::bind_shot_text(m);
     sdim_native::bind_poisson_sparse(m);

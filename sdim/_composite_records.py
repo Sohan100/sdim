@@ -1,5 +1,5 @@
 """
-Relations between the measurement records at composite q, by the rules of `docs/measurement-records.md`.
+Relations between the measurement records at composite q, by the rules of `docs/design/measurement-records.md`.
 
 Each prime power Q of q has a search of its own, on the gates mod Q. Its relation for a record m_j reads
 t m_j + sum_k b_k m_k = c mod Q, where t divides Q and is as small as it can be. The Chinese remainder theorem makes one relation

@@ -8,6 +8,7 @@
 #include "cpu.hpp"
 #include "poisson_rows.hpp"
 #include "scratch_lease.hpp"
+#include "transpose_values.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -18,8 +19,10 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -40,6 +43,7 @@ namespace {
 
 constexpr int64_t kFillBlock = 1024;        // fills of one generator
 constexpr int kLanes = 8;
+constexpr int64_t kPlainBytes = 1 << 20;    // values of a group of shots above this go through blocks of columns
 
 inline uint64_t mix(uint64_t z) {
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
@@ -100,67 +104,6 @@ SDIM_RR_INLINE void transpose_all(uint64_t* m) {
     }
 }
 
-// A square of 8 / sizeof(T) values a side, one word for each row.
-template <class T>
-SDIM_RR_INLINE void transpose_values(uint64_t* w) {
-    if constexpr (sizeof(T) == 1) {
-        for (int k = 0; k < 8; k += 2) {
-            const uint64_t t = ((w[k] >> 8) ^ w[k + 1]) & 0x00FF00FF00FF00FFull;
-            w[k] ^= t << 8;
-            w[k + 1] ^= t;
-        }
-        for (int k = 0; k < 8; k += (k & 1) ? 3 : 1) {
-            const uint64_t t = ((w[k] >> 16) ^ w[k + 2]) & 0x0000FFFF0000FFFFull;
-            w[k] ^= t << 16;
-            w[k + 2] ^= t;
-        }
-        for (int k = 0; k < 4; ++k) {
-            const uint64_t t = ((w[k] >> 32) ^ w[k + 4]) & 0x00000000FFFFFFFFull;
-            w[k] ^= t << 32;
-            w[k + 4] ^= t;
-        }
-    } else if constexpr (sizeof(T) == 2) {
-        for (int k = 0; k < 4; k += 2) {
-            const uint64_t t = ((w[k] >> 16) ^ w[k + 1]) & 0x0000FFFF0000FFFFull;
-            w[k] ^= t << 16;
-            w[k + 1] ^= t;
-        }
-        for (int k = 0; k < 2; ++k) {
-            const uint64_t t = ((w[k] >> 32) ^ w[k + 2]) & 0x00000000FFFFFFFFull;
-            w[k] ^= t << 32;
-            w[k + 2] ^= t;
-        }
-    } else {
-        const uint64_t t = ((w[0] >> 32) ^ w[1]) & 0x00000000FFFFFFFFull;
-        w[0] ^= t << 32;
-        w[1] ^= t;
-    }
-}
-
-// to[j * to_stride + i] = from[i * from_stride + j] for i < n and j < width. Both rows have room for whole squares.
-template <class T>
-SDIM_RR_INLINE void transpose_rows(const T* from, int64_t from_stride, int64_t n, int64_t width, T* to, int64_t to_stride) {
-    constexpr int64_t K = 8 / sizeof(T);
-    int64_t i = 0;
-    if constexpr (std::endian::native == std::endian::little) {
-        for (; i + K <= n; i += K) {
-            int64_t j = 0;
-            for (; j + K <= width; j += K) {
-                uint64_t w[K];
-                for (int64_t k = 0; k < K; ++k) std::memcpy(w + k, from + (i + k) * from_stride + j, 8);
-                transpose_values<T>(w);
-                for (int64_t k = 0; k < K; ++k) std::memcpy(to + (j + k) * to_stride + i, w + k, 8);
-            }
-            for (; j < width; ++j) {
-                for (int64_t k = 0; k < K; ++k) to[j * to_stride + i + k] = from[(i + k) * from_stride + j];
-            }
-        }
-    }
-    for (; i < n; ++i) {
-        for (int64_t j = 0; j < width; ++j) to[j * to_stride + i] = from[i * from_stride + j];
-    }
-}
-
 struct Record {
     uint32_t constant;
     uint32_t terms;         // the end of its terms
@@ -182,6 +125,70 @@ struct Plan {
     std::vector<Term> terms;        // with the slots of the records they read
 };
 
+// The bytes of a value inside the kernel. A sum of two values must fit.
+inline int value_bytes(int64_t q) { return q <= 128 ? 1 : q <= 1 << 15 ? 2 : 4; }
+
+// A plan for q > 2 whose columns go out in blocks. Slot k < block is column k of the present block. A record that a later block
+// reads moves to a slot of its own when its block ends, and that one is free again after its last reader. So the values that
+// the kernel holds stay few on a long circuit.
+struct Blocks {
+    int64_t block = 0, slots = 0;           // block is a power of 2
+    std::vector<Record> records;
+    std::vector<Term> terms;
+    std::vector<std::pair<uint32_t, uint32_t>> moves;       // from, to
+    std::vector<size_t> move_ends;                          // for each block
+    explicit Blocks(const Plan& plan);
+};
+
+inline int64_t columns_in_block(int64_t q) { return (1 << 10) / value_bytes(q); }
+
+Blocks::Blocks(const Plan& plan) : block(columns_in_block(plan.q)), records(plan.records), terms(plan.terms) {
+    const int64_t columns = plan.columns, slots = plan.slots;
+    // The block that computes each slot, and the last one that reads it.
+    std::vector<int32_t> made(static_cast<size_t>(slots), -1), last(static_cast<size_t>(slots), -1);
+    int64_t column = 0;
+    size_t term = 0;
+    for (const Record& r : records) {
+        const auto now = static_cast<int32_t>(column / block);
+        for (; term < r.terms; ++term) last[terms[term].slot] = now;
+        if (r.slot < 0) continue;
+        made[static_cast<size_t>(r.slot)] = now;
+        column += r.slot < columns;
+    }
+    std::vector<uint32_t> place(static_cast<size_t>(slots)), open;
+    std::vector<std::vector<uint32_t>> over(static_cast<size_t>(column / block + 1));    // the places to free after a block
+    auto size = static_cast<uint32_t>(block);
+    const auto take = [&](int64_t slot) {
+        const uint32_t at = open.empty() ? size++ : open.back();
+        if (!open.empty()) open.pop_back();
+        over[static_cast<size_t>(std::max(last[static_cast<size_t>(slot)], made[static_cast<size_t>(slot)]))].push_back(at);
+        return at;
+    };
+    column = 0;
+    term = 0;
+    for (Record& r : records) {
+        for (; term < r.terms; ++term) terms[term].slot = place[terms[term].slot];
+        if (r.slot < 0) continue;
+        const int64_t slot = r.slot;
+        if (slot >= columns) {
+            r.slot = static_cast<int32_t>(place[static_cast<size_t>(slot)] = take(slot));
+            continue;
+        }
+        r.slot = static_cast<int32_t>(place[static_cast<size_t>(slot)] = static_cast<uint32_t>(column % block));
+        if (++column % block) continue;
+        const auto now = static_cast<size_t>(column / block - 1);
+        for (const uint32_t at : over[now]) open.push_back(at);
+        for (int64_t k = column - block; k < column; ++k) {
+            if (last[static_cast<size_t>(k)] <= static_cast<int32_t>(now)) continue;
+            const uint32_t to = take(k);
+            moves.emplace_back(place[static_cast<size_t>(k)], to);
+            place[static_cast<size_t>(k)] = to;
+        }
+        move_ends.push_back(moves.size());
+    }
+    this->slots = size;
+}
+
 struct Job {
     uint64_t start, gamma;
     int64_t first, count;
@@ -191,6 +198,7 @@ struct Job {
     int item;                   // the bytes of a value, 0 for packed bits
     Write how;
     Isa isa;
+    const Blocks* blocks = nullptr;
 };
 
 struct Scratch {
@@ -350,32 +358,124 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
     if (!plain) write_columns(out, out_stride, count, 0, n, job.item, job.out + done * n * job.item, job.how, job.isa);
 }
 
+// v = (a + b + c) % q and v = (v - b) % q for `n` values, where b or c is 0. The parts of a fixed size are what a compiler
+// turns into vectors without a test of n for each one.
+template <class T>
+SDIM_RR_INLINE void add_values(T* v, const T* a, const T* b, T c, int64_t n, T q) {
+    constexpr int64_t L = 64 / sizeof(T);
+    int64_t i = 0;
+    const auto part = [&](int64_t size) {
+        T sum[L], less[L];
+        for (int64_t k = 0; k < size; ++k) sum[k] = static_cast<T>(a[i + k] + (b ? b[i + k] : c));
+        for (int64_t k = 0; k < size; ++k) less[k] = static_cast<T>(sum[k] - q);
+        for (int64_t k = 0; k < size; ++k) v[i + k] = std::min(sum[k], less[k]);
+    };
+    for (; i + L <= n; i += L) part(L);
+    if (i < n) part(n - i);
+}
+template <class T>
+SDIM_RR_INLINE void take_values(T* v, const T* b, int64_t n, T q) {
+    constexpr int64_t L = 64 / sizeof(T);
+    int64_t i = 0;
+    const auto part = [&](int64_t size) {
+        T sum[L], more[L];
+        for (int64_t k = 0; k < size; ++k) sum[k] = static_cast<T>(v[i + k] - b[i + k]);
+        for (int64_t k = 0; k < size; ++k) more[k] = static_cast<T>(sum[k] + q);
+        for (int64_t k = 0; k < size; ++k) v[i + k] = std::min(sum[k], more[k]);
+    };
+    for (; i + L <= n; i += L) part(L);
+    if (i < n) part(n - i);
+}
+
 // q > 2, for the shots of `groups` groups of 64. Up to 8 shots take kColumns columns, 1 or 8, in place of the 64 of a group. The
 // first 8 values of a fill are those of the first step of its generators, whatever the others are.
-template <class T, int64_t kColumns = 0>
+// More shots of a long circuit take their detectors and write their columns in blocks (Blocks), so that the values stay in the
+// cache. Relations read the detectors in order.
+template <class T, int64_t kColumns, bool kBlocks>
 SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int64_t count, int64_t groups, Scratch& s) {
+    const Blocks* const blocks = job.blocks;
+    const std::vector<Record>& records = kBlocks ? blocks->records : p.records;
+    const std::vector<Term>& terms = kBlocks ? blocks->terms : p.terms;
     constexpr int64_t kSlack = 8 / sizeof(T);
     const int64_t n = p.columns, S = kColumns ? kColumns : 64 * groups, width = p.fill_width;
     const auto q = static_cast<T>(p.q);
     const auto wide = static_cast<uint64_t>(p.q);
     const auto words = [](int64_t values) { return static_cast<size_t>((values + kSlack - 1) / kSlack); };
     s.fills.resize(static_cast<size_t>((p.fills * width + kLanes) * groups));
-    s.records.resize(words(p.slots * S));
-    s.detectors.resize(words(std::max<int64_t>(p.detectors, 1) * S));
+    s.records.resize(words((kBlocks ? blocks->slots : p.slots) * S));
+    // Without blocks, everything is in one.
+    const int64_t block = kBlocks ? blocks->block : std::max(n, p.detectors), inside = block - 1;
+    s.detectors.resize(words(std::min(std::max<int64_t>(p.detectors, 1), block) * S));
     draw_fills(p, job, (job.first + done) / 64, groups, s.fills.data());
     auto* rec = reinterpret_cast<T*>(s.records.data());
     auto* det = reinterpret_cast<T*>(s.detectors.data());
-    if (job.det) {
-        transpose_rows(reinterpret_cast<const T*>(job.det + done * job.det_stride), job.det_stride / static_cast<int64_t>(sizeof(T)),
-                       count, p.detectors, det, S);
-    }
+    const auto* given = reinterpret_cast<const T*>(job.det + (job.det ? done * job.det_stride : 0));
+    const int64_t given_stride = job.det_stride / static_cast<int64_t>(sizeof(T)), item = job.item;
+    const bool stream = job.how == Write::stream, direct = !stream && item == static_cast<int64_t>(sizeof(T));
+    if (!direct) s.rows.resize(words(std::min(n, block) * (stream ? 64 : count)));
+    auto* rows = reinterpret_cast<T*>(s.rows.data());
+    // Writes the columns from `begin` up to `end`.
+    const auto write = [&](int64_t begin, int64_t end) {
+        const int64_t w = end - begin;
+        const T* from = rec;
+        if (direct && S == 1) {
+            std::memcpy(reinterpret_cast<T*>(job.out) + done * n + begin, from, static_cast<size_t>(w) * sizeof(T));
+            return;
+        }
+        if (direct) {
+            transpose_rows(from, S, w, count, reinterpret_cast<T*>(job.out) + done * n + begin, n);
+            return;
+        }
+        if (stream) {
+            // A transposition into the output would read each of its lines from memory first.
+            constexpr auto size = static_cast<int64_t>(sizeof(T));
+            for (int64_t at = 0; at < count; at += 64) {
+                const int64_t now = std::min<int64_t>(count - at, 64);
+                transpose_rows(from + at, S, w, now, rows, w);
+                for (int64_t i = 0; i < now; ++i) {
+                    write_residues(reinterpret_cast<const uint8_t*>(rows + i * w), static_cast<int>(size), w * size, 1, 0, w, job.item,
+                                   job.out + ((done + at + i) * n + begin) * item, job.how, job.isa);
+                }
+            }
+            return;
+        }
+        transpose_rows(from, S, w, count, rows, w);
+        const auto widen = [&](auto* to) {
+            for (int64_t i = 0; i < count; ++i) {
+                for (int64_t k = 0; k < w; ++k) {
+                    to[(done + i) * n + begin + k] = static_cast<std::remove_pointer_t<decltype(to)>>(rows[i * w + k]);
+                }
+            }
+        };
+        switch (job.item) {
+            case 1: widen(reinterpret_cast<uint8_t*>(job.out)); break;
+            case 2: widen(reinterpret_cast<uint16_t*>(job.out)); break;
+            case 4: widen(reinterpret_cast<uint32_t*>(job.out)); break;
+            default: widen(reinterpret_cast<uint64_t*>(job.out)); break;
+        }
+    };
+    int64_t column = 0;
     uint64_t* fill = s.fills.data();
-    const Term* term = p.terms.data();
-    for (const Record& r : p.records) {
+    const Term* term = terms.data();
+    // Ends the block of the last column.
+    const auto next_block = [&] {
+        write(column - block, column);
+        const auto b = static_cast<size_t>(column / block);
+        for (size_t m = b == 1 ? 0 : blocks->move_ends[b - 2]; m < blocks->move_ends[b - 1]; ++m) {
+            std::memcpy(rec + blocks->moves[m].second * S, rec + blocks->moves[m].first * S, static_cast<size_t>(S) * sizeof(T));
+        }
+    };
+    bool full = false;
+    for (const Record& r : records) {
+        if (kBlocks && full) {
+            next_block();
+            full = false;
+        }
         if (r.slot < 0) {
             fill += width * groups;
             continue;
         }
+        if (kBlocks && r.slot < block) full = (++column & inside) == 0;
         T* v = rec + int64_t{r.slot} * S;
         if (r.detector < 0) {
             if constexpr (kColumns != 0) {
@@ -397,25 +497,44 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
         }
         const auto c = static_cast<T>(r.constant);
         if (job.det) {
-            const T* d = det + r.detector * S;
-            for (int64_t i = 0; i < S; ++i) {
-                const T sum = static_cast<T>(d[i] + c);
-                v[i] = std::min(sum, static_cast<T>(sum - q));
+            const T* d;
+            if constexpr (kColumns == 1) {
+                d = given + r.detector;         // the row is the column
+            } else {
+                const int64_t at = kBlocks ? r.detector & inside : r.detector;
+                if (at == 0) transpose_rows(given + r.detector, given_stride, count, std::min(block, p.detectors - r.detector), det, S);
+                d = det + at * S;
+            }
+            if constexpr (kColumns != 0) {
+                for (int64_t i = 0; i < kColumns; ++i) {
+                    const T sum = static_cast<T>(d[i] + c);
+                    v[i] = std::min(sum, static_cast<T>(sum - q));
+                }
+            } else {
+                add_values<T>(v, d, nullptr, c, S, q);
             }
         } else {
             std::fill_n(v, S, c);
         }
-        for (const Term* last = p.terms.data() + r.terms; term != last; ++term) {
+        for (const Term* last = terms.data() + r.terms; term != last; ++term) {
             const T* other = rec + int64_t{term->slot} * S;
             if (term->factor == 1) {
-                for (int64_t i = 0; i < S; ++i) {
-                    const T sum = static_cast<T>(v[i] + other[i]);
-                    v[i] = std::min(sum, static_cast<T>(sum - q));
+                if constexpr (kColumns != 0) {
+                    for (int64_t i = 0; i < kColumns; ++i) {
+                        const T sum = static_cast<T>(v[i] + other[i]);
+                        v[i] = std::min(sum, static_cast<T>(sum - q));
+                    }
+                } else {
+                    add_values<T>(v, v, other, T{0}, S, q);
                 }
             } else if (term->factor == wide - 1) {
-                for (int64_t i = 0; i < S; ++i) {
-                    const T sum = static_cast<T>(v[i] - other[i]);
-                    v[i] = std::min(sum, static_cast<T>(sum + q));
+                if constexpr (kColumns != 0) {
+                    for (int64_t i = 0; i < kColumns; ++i) {
+                        const T sum = static_cast<T>(v[i] - other[i]);
+                        v[i] = std::min(sum, static_cast<T>(sum + q));
+                    }
+                } else {
+                    take_values(v, other, S, q);
                 }
             } else {
                 const uint64_t f = term->factor;
@@ -446,39 +565,12 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
             fill += width * groups;
         }
     }
-    if (job.how == Write::stream) {
-        // A transposition into the output would read each of its lines from memory first.
-        s.rows.resize(words(n * 64));
-        auto* rows = reinterpret_cast<T*>(s.rows.data());
-        const auto size = static_cast<int64_t>(sizeof(T));
-        for (int64_t at = 0; at < count; at += 64) {
-            const int64_t now = std::min<int64_t>(count - at, 64);
-            transpose_rows(rec + at, S, n, now, rows, n);
-            write_residues(reinterpret_cast<const uint8_t*>(rows), static_cast<int>(size), n * size, now, 0, n, job.item, job.out + (done + at) * n * job.item,
-                           job.how, job.isa);
-        }
-        return;
-    }
-    if (job.item == static_cast<int>(sizeof(T))) {
-        transpose_rows(rec, S, n, count, reinterpret_cast<T*>(job.out) + done * n, n);
-        return;
-    }
-    s.rows.resize(words(n * count));
-    auto* rows = reinterpret_cast<T*>(s.rows.data());
-    transpose_rows(rec, S, n, count, rows, n);
-    const auto widen = [&](auto* to) {
-        for (int64_t i = 0; i < n * count; ++i) to[i] = static_cast<std::remove_pointer_t<decltype(to)>>(rows[i]);
-    };
-    switch (job.item) {
-        case 1: widen(reinterpret_cast<uint8_t*>(job.out) + done * n); break;
-        case 2: widen(reinterpret_cast<uint16_t*>(job.out) + done * n); break;
-        case 4: widen(reinterpret_cast<uint32_t*>(job.out) + done * n); break;
-        default: widen(reinterpret_cast<uint64_t*>(job.out) + done * n); break;
+    if (kBlocks && full) {
+        next_block();
+    } else {
+        write(kBlocks ? column & ~inside : 0, n);
     }
 }
-
-// The bytes of a value inside the kernel. A sum of two values must fit.
-inline int value_bytes(int64_t q) { return q <= 128 ? 1 : q <= 1 << 15 ? 2 : 4; }
 
 SDIM_RR_INLINE void all_rows(const Plan& p, const Job& job, Scratch& s) {
     for (int64_t done = 0; done < job.count;) {
@@ -494,11 +586,12 @@ SDIM_RR_INLINE void all_rows(const Plan& p, const Job& job, Scratch& s) {
         } else {
             const auto rows = [&]<class T>(T) {
                 if (now == 1) {
-                    value_rows<T, 1>(p, job, done, now, 1, s);
+                    value_rows<T, 1, false>(p, job, done, now, 1, s);
                 } else if (now <= 8) {
-                    value_rows<T, 8>(p, job, done, now, 1, s);
+                    value_rows<T, 8, false>(p, job, done, now, 1, s);
                 } else {
-                    value_rows<T>(p, job, done, now, (now + 63) / 64, s);
+                    const int64_t groups = (now + 63) / 64;
+                    job.blocks ? value_rows<T, 0, true>(p, job, done, now, groups, s) : value_rows<T, 0, false>(p, job, done, now, groups, s);
                 }
             };
             switch (value_bytes(p.q)) {
@@ -638,6 +731,10 @@ public:
         if (!good) throw nb::value_error("RecordRows: an array has the wrong shape or type");
         if (count == 0 || n == 0) return;
         nb::gil_scoped_release unlocked;
+        if (q != 2 && count > 8 && plan_.slots * std::min<int64_t>((count + 63) / 64, 4) * 64 * value_bytes(q) > kPlainBytes) {
+            std::call_once(made_, [this] { blocks_ = std::make_unique<const Blocks>(plan_); });
+            job.blocks = blocks_.get();
+        }
         ScratchLease<Scratch> scratch;
 #ifdef SDIM_RR_X86
         // The AVX2 kernel uses BMI1 and BMI2, which the avx2 level does not promise.
@@ -660,6 +757,9 @@ public:
 
 private:
     Plan plan_;
+    // Made by the first call that takes blocks.
+    mutable std::once_flag made_;
+    mutable std::unique_ptr<const Blocks> blocks_;
 };
 
 template <class T>

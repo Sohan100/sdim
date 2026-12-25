@@ -1,4 +1,4 @@
-// The relations between the records of a circuit without noise mod a prime power q = p^e, for docs/measurement-records.md.
+// The relations between the records of a circuit without noise mod a prime power q = p^e, for docs/design/measurement-records.md.
 //
 // This is the search of record_relations.cpp over a ring with zero divisors. A sum of records leads with a power p^t of its last
 // record. Where a fill reaches sums with the factors v_1, v_2, .. in the order of their leading records, the sums that it no longer

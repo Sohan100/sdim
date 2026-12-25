@@ -4174,10 +4174,11 @@ _SMALL_FRAME_WORK = 1 << 20
 def _small_without_numba(plan) -> bool:
     """
     Whether to run a q = 3 frame with the int64 kernel of sdim._native rather than the packed one,
-    which is numba's and would cost more to load than the whole run.  The records are the same.
+    which is numba's and would cost more to load than the whole run.  The records are the same.  With the samplers of
+    sdim._streams few circuits come here, and those run about as fast on either, at any number of shots.
     """
     return (plan.dimension == 3 and "numba" not in _sys.modules and _backend._native() is not None
-            and plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK)
+            and (_streams.EVENTS or plan.op.shape[0] * plan.shots <= _SMALL_FRAME_WORK))
 
 
 def _measured_rows(circuits: list) -> np.ndarray:
@@ -5793,7 +5794,7 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan", "_record_shot", "_record_dense", "_added_up", "_event_sums"):
+                     "_forward_plan", "_record_plan", "_record_shot", "_record_refused", "_added_up", "_event_sums"):
             state.pop(name, None)
         return state
 
@@ -7048,13 +7049,10 @@ class Program:
             made = records.record_sampler(self, shots, bit_packed, reset_columns)
             if made is not None:
                 return made
-        if (forward := _frame_forward(self)) is not None:
-            # The forward run spreads the noise over as many qudits, so it's slower than the default sampler for a dense circuit
-            # too, but for a long one, which it runs without writing the loops out.
             n, q = self._tableau_size()
-            if (records is not None and q != 2 and n >= records.DENSE_QUDITS and not forward.is_long(self.circuits)
-                    and _sdim_module("_form_shots").dense_for(self, self.circuits, n, q)):
-                return None
+            if isprime(q) and records.is_refused(self, self.circuits, n, q):
+                return None     # its relations are long, and the forward run is slower on such a circuit too
+        if (forward := _frame_forward(self)) is not None:
             return forward.frame_sampler(self, shots, False, bit_packed, reset_columns)
         return None
 
