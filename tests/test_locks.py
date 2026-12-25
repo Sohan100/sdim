@@ -15,10 +15,15 @@ import numpy as np
 import pytest
 
 import sdim._gc
+import sdim._magic_decisions
+import sdim._magic_loop
 import sdim.dem
 from sdim._gc import _gc_paused
+from sdim._magic_decisions import compile_decision_sampler
+from sdim._magic_loop import compile_loop
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, ErrorMechanism
+from sdim.magic import compile_sampler as compile_magic_sampler
 from sdim.wide import compile_sampler as compile_wide_sampler
 
 
@@ -277,6 +282,87 @@ def test_a_wide_sampler_answers_another_thread_after_every_interrupt():
         signal.signal(signal.SIGALRM, old)
 
 
+def _decisions(q):
+    """A sampler of decisions: a coin tied to the axis of a T gate."""
+    circuit = Circuit(3, q)
+    for name, *qudits in [("H", 0), ("H", 1), ("CNOT", 0, 1), ("T", 0), ("H", 2), ("CZ", 2, 0), ("T_INV", 0),
+                          ("M_X", 2), ("M_X", 1), ("CNOT", 0, 1), ("M", 1), ("M_X", 0)]:
+        circuit.add_gate(name, *qudits)
+    circuit.add_gate("N1", 0, prob=0.2)
+    circuit.add_gate("M_X", 0)
+    return compile_decision_sampler(circuit, [1, 2], seed=11)
+
+
+def _t_gate_sampler():
+    return compile_magic_sampler(_t_gate_circuit(), seed=1)
+
+
+def _t_gate_circuit():
+    circuit = Circuit(2, 3)
+    for name, *qudits in [("H", 0), ("T", 0), ("T_INV", 0), ("M_X", 0)]:
+        circuit.add_gate(name, *qudits)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    return circuit
+
+
+_REFUSING = {
+    "dem few": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample(5)),
+    "dem blocks": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample(700)),
+    "dem fired": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample(5, return_fired=True)),
+    "dem sparse": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample_sparse(5)),
+    "fault count": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample_with_fault_count(5, 2)),
+    "wide": (lambda: _wide_sampler(), lambda s: s.sample(5)),
+    "wide rows": (lambda: _wide_sampler(), lambda s: list(s.iter_sparse(2))),
+    "T gates": (lambda: _t_gate_sampler(), lambda s: s.sample(5)),
+    "decisions": (lambda: _decisions(3), lambda s: s.sample(5)),
+}
+
+
+def _lock_of(sampler, name):
+    """The lock that the call `name` of `_REFUSING` holds while it draws."""
+    return sampler._fault_count._lock if name == "fault count" else sampler._lock
+
+
+@pytest.mark.parametrize("name", _REFUSING)
+def test_a_call_from_inside_a_call_of_the_same_thread_is_refused(name):
+    """A signal handler or a finalizer that drew from the sampler it interrupted would get rows twice or lose some."""
+    make, call = _REFUSING[name]
+    sampler, twin = make(), make()
+    with _lock_of(sampler, name):       # as the outer call holds it
+        with pytest.raises(RuntimeError, match="middle of another call"):
+            call(sampler)
+    assert repr(call(sampler)) == repr(call(twin))
+
+
+@pytest.mark.parametrize("q", [3, 5])
+def test_a_stopped_call_of_a_decision_sampler_loses_no_rows(monkeypatch, q):
+    sampler, twin = _decisions(q), _decisions(q)
+    sampler.sample(100), twin.sample(100)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sdim._magic_decisions, "_add_rotations", stop)      # after the faults are drawn
+        with pytest.raises(KeyboardInterrupt):
+            sampler.sample(300)
+    for got, want in zip(sampler.sample(500), twin.sample(500)):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_threads_that_share_a_decision_sampler_get_each_row_once():
+    sampler, twin = _decisions(3), _decisions(3)
+    drawn = []
+    threads = [threading.Thread(target=lambda: drawn.extend(sampler.sample(200) for _ in range(20))) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    expected = [twin.sample(200) for _ in range(80)]
+    assert sorted(b"".join(a.tobytes() for a in part) for part in drawn) == \
+        sorted(b"".join(a.tobytes() for a in part) for part in expected)
+
+
 def test_a_stopped_call_of_a_wide_sampler_loses_no_rows(monkeypatch):
     sampler, twin = _wide_sampler(), _wide_sampler()
     rows = sampler._rows
@@ -307,3 +393,38 @@ def test_an_interrupt_while_a_few_rows_are_drawn_keeps_the_rest_of_their_block(m
             sampler.sample(1)
     for got, want in zip(sampler.sample(600), twin.sample(600)):
         np.testing.assert_array_equal(got, want)
+
+
+def _from_inside(monkeypatch, owner, name, sampler, call):
+    """Makes `owner.name` call `call(sampler)` first, as a signal handler or finalizer there would, and notes the error."""
+    original, refused = getattr(owner, name), []
+
+    def inside(*args):
+        monkeypatch.setattr(owner, name, original)
+        with pytest.raises(RuntimeError, match="middle of another call") as caught:
+            call(sampler)
+        refused.append(caught.value)
+        return original(*args)
+
+    monkeypatch.setattr(owner, name, inside)
+    return refused
+
+
+@pytest.mark.parametrize("make, owner, name", [
+    (lambda: _surface_like().compile_sampler(seed=3), sdim.dem.CompiledDemSampler, "_fill_rows"),
+    (lambda: _surface_like().compile_sampler(seed=3), sdim.dem.CompiledDemSampler, "_first_rows_of_core"),
+    (lambda: _decisions(3), sdim._magic_decisions, "_add_rotations"),
+    (lambda: _decisions(5), sdim._magic_decisions, "_add_rotations"),
+    (lambda: compile_loop(_t_gate_circuit(), seed=1), sdim._magic_loop.MagicLoop, "_status")],
+    ids=["dem", "dem few", "decisions", "split decisions", "loop"])
+def test_the_outer_call_goes_on_with_its_own_rows(monkeypatch, make, owner, name):
+    sampler, twin = make(), make()
+    shots = 5 if name == "_first_rows_of_core" else 700
+    refused = _from_inside(monkeypatch, owner, name, sampler, lambda s: s.sample(shots))
+    for _ in range(2):
+        got, want = sampler.sample(shots), twin.sample(shots)
+        for a, b in zip(got[:2], want[:2]):
+            np.testing.assert_array_equal(a, b)
+    if name == "_first_rows_of_core" and not refused:
+        pytest.skip("the few rows of a new block are drawn so only with the extension")
+    assert len(refused) == 1

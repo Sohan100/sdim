@@ -37,6 +37,7 @@ from __future__ import annotations
 import itertools
 import operator
 import re
+import threading
 from collections.abc import Sequence
 from typing import NamedTuple
 
@@ -50,6 +51,7 @@ from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyz
                     _chain_rows, _chains_of, _expand, _law_chain, _determinism, _kept_seed, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
                     _terms, _true_kappa)
 from ._observable_sums import one_added_up
+from ._locks import alone_under_lock
 from ._signals import whole_tuple
 
 __all__ = ["DecisionModel", "DecisionSampler", "compile_decision_sampler", "decision_model"]
@@ -1335,6 +1337,11 @@ class DecisionSampler:
     A seed gives the same rows however the shots are split between calls and whatever the
     number of threads. The streams are not those of `MagicSampler`: the laws are the same.
 
+    Calls from several threads take turns: each gets its own rows, and together they are the rows
+    that one thread would draw. A call that raises leaves the stream where it was, or, if an
+    interrupt (Ctrl-C) comes just as it returns, skips the call's rows. A signal handler or
+    finalizer that calls `sample` while this thread is inside one gets a RuntimeError.
+
     When no gauge column that a decision reads is in the row kappa' of a run that can be a term,
     the decisions' coins are independent of the terms' coins. The sampler then draws the
     detectors, observables and the terms of the decisions with `MagicSampler` (and its native
@@ -1421,6 +1428,7 @@ class DecisionSampler:
             self._col_key = np.zeros(1, dtype=np.uint64)
         self._lam = int(an.lam)
         self._shot = 0
+        self._lock = threading.RLock()
         self._reference = np.ascontiguousarray(model.reference % self._dimension, dtype=np.int64)
         # The split path: when no column that a decision reads is a column of a live run's row
         # kappa', the coins of the decisions are independent of those of the terms, and the
@@ -1488,6 +1496,39 @@ class DecisionSampler:
                 decisions (shots, num_decisions), residues mod q in the sampler's dtype, then the
                 `Hypothesis` with `return_fired` and the `MagicCoins` with `return_coins`.
         """
+        return alone_under_lock(self._lock, self._go_back_on_error, shots, input_frame, return_fired, return_coins)
+
+    def _go_back_on_error(self, shots: int, input_frame, return_fired: bool, return_coins: bool):
+        """`sample` with the lock held. When it raises, the stream is where it was."""
+        place = self._place()
+        try:
+            return self._sample(shots, input_frame, return_fired, return_coins)
+        except BaseException:
+            self._go_to(place)
+            raise
+
+    def _walker(self):
+        """The sampler that draws the faults, or None."""
+        return self._magic if self._split else getattr(self, "_walk", None)
+
+    def _place(self) -> tuple:
+        """Where the streams of this sampler and of the samplers in `_others` are."""
+        walk = self._walker()
+        drawn = None if walk is None else (walk._next_block, walk._rest, walk._rest_fired)
+        return self._shot, drawn, [other._place() for other in self._others]
+
+    def _go_to(self, place: tuple) -> None:
+        """Back to a `_place`. A sampler that `_others` got since then goes back to its start."""
+        shot, drawn, others = place
+        self._shot = shot
+        walk = self._walker()
+        if walk is not None:
+            walk._next_block, walk._rest, walk._rest_fired = drawn
+        for i, other in enumerate(self._others):
+            other._go_to(others[i] if i < len(others) else (0, (0, None, None), []))
+
+    def _sample(self, shots: int, input_frame, return_fired: bool, return_coins: bool):
+        """`sample` without the lock."""
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
@@ -1595,8 +1636,9 @@ class DecisionSampler:
             if self._ties is not None:
                 offsets, column, value = self._tied_coins(offsets, column, value, free)
             result.append(MagicCoins(offsets, column, value))
+        result = tuple(result)
         self._shot += shots
-        return tuple(result)
+        return result
 
     def _start_ties(self, noiseless: bool) -> None:
         """What `_draw_tied` reads: no coin rows, and the source of the coin of each random decision."""
@@ -1707,7 +1749,7 @@ class DecisionSampler:
         `sample` when some shots come from `_others`. This sampler draws every shot, with no frame in
         those, so that its other shots are the ones it draws without them.
         """
-        out = self.sample(shots, np.where((served == 0)[:, None], frame, 0))
+        out = self._sample(shots, np.where((served == 0)[:, None], frame, 0), False, False)
         for i, other in enumerate(self._others):
             rows = np.flatnonzero(served == i + 1)
             if len(rows):
