@@ -16,14 +16,17 @@ import pytest
 
 import sdim._gc
 import sdim._magic_decisions
+import sdim._magic_engine
 import sdim._magic_loop
 import sdim.dem
+from sdim._born_decisions import DrawnSampler
 from sdim._gc import _gc_paused
 from sdim._magic_decisions import compile_decision_sampler
 from sdim._magic_loop import compile_loop
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, ErrorMechanism
-from sdim.magic import compile_sampler as compile_magic_sampler
+from sdim.magic import carried_model, compile_sampler as compile_magic_sampler
+from sdim.magic import compile_sampler_from_carried_state, input_state_of
 from sdim.wide import compile_sampler as compile_wide_sampler
 
 
@@ -305,6 +308,47 @@ def _t_gate_circuit():
     return circuit
 
 
+def _noncommuting(q=3):
+    """A circuit whose T gates do not commute, so the state engine draws its shots."""
+    circuit = Circuit(2, q)
+    for name, *qudits in [("H", 0), ("T", 0), ("H", 0), ("T", 0), ("CNOT", 0, 1), ("M", 0), ("M", 1)]:
+        circuit.add_gate(name, *qudits)
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1] - rec[-2]")
+    return circuit
+
+
+def _state_decisions(q=3):
+    return compile_decision_sampler(_noncommuting(q), [0, 1], seed=4, _state=True)
+
+
+_FRAMES = np.tile([[0, 0], [1, 0], [0, 1], [2, 1]], (10, 1))
+
+
+def _ported(q=3, *, gates=("T_INV", "H", "T", "M")) -> tuple:
+    """(consumer, state that the producer leaves on its qudit)"""
+    producer, consumer = Circuit(1, q), Circuit(1, q)
+    for name in ("H", "T"):
+        producer.add_gate(name, 0)
+    for name in gates:
+        consumer.add_gate(name, 0)
+    consumer.add_gate("DETECTOR", expr="rec[-1] - rec[-1]")
+    consumer.add_gate("DECISION", index=0, rec=-1)
+    return consumer, input_state_of(producer, [0])
+
+
+def _joined():
+    """The sampler of a circuit that no model serves, joined at a port."""
+    sampler = compile_sampler_from_carried_state(*_ported(gates=("H", "T", "M")), [0], seed=2)
+    assert type(sampler) is DrawnSampler
+    return sampler
+
+
+def _framed_sampler(q=3):
+    """A sampler with a model for a shot without a frame. No model serves the frames with an X at the port."""
+    return carried_model(*_ported(q), [0]).compile_sampler(seed=6)
+
+
 _REFUSING = {
     "dem few": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample(5)),
     "dem blocks": (lambda: _surface_like().compile_sampler(seed=3), lambda s: s.sample(700)),
@@ -315,12 +359,20 @@ _REFUSING = {
     "wide rows": (lambda: _wide_sampler(), lambda s: list(s.iter_sparse(2))),
     "T gates": (lambda: _t_gate_sampler(), lambda s: s.sample(5)),
     "decisions": (lambda: _decisions(3), lambda s: s.sample(5)),
+    "states": (lambda: compile_magic_sampler(_noncommuting(), seed=1, _state=True), lambda s: s.sample(5)),
+    "state blocks": (lambda: compile_magic_sampler(_noncommuting(), seed=1, _state=True), lambda s: s.sample(512)),
+    "state decisions": (lambda: _state_decisions(), lambda s: s.sample(256)),
+    "joined states": (lambda: _joined(), lambda s: s.sample(256)),
+    "joined states with frames": (lambda: _joined(), lambda s: s.sample(3, input_frame=_FRAMES[:3])),
+    "frames without a model": (lambda: _framed_sampler(), lambda s: s.sample(40, input_frame=_FRAMES)),
 }
 
 
 def _lock_of(sampler, name):
     """The lock that the call `name` of `_REFUSING` holds while it draws."""
-    return sampler._fault_count._lock if name == "fault count" else sampler._lock
+    if name == "fault count":
+        return sampler._fault_count._lock
+    return sampler._sampler._lock if type(sampler) is DrawnSampler else sampler._lock
 
 
 @pytest.mark.parametrize("name", _REFUSING)
@@ -348,6 +400,27 @@ def test_a_stopped_call_of_a_decision_sampler_loses_no_rows(monkeypatch, q):
             sampler.sample(300)
     for got, want in zip(sampler.sample(500), twin.sample(500)):
         np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("before", [0, 1])
+def test_a_stopped_call_loses_no_rows_of_the_frames_without_a_model(monkeypatch, before):
+    """The state vector that draws these frames has a stream of its own, which goes back too."""
+    sampler, twin = _framed_sampler(), _framed_sampler()
+    for _ in range(before):
+        sampler.sample(40, _FRAMES), twin.sample(40, _FRAMES)
+    draw = DrawnSampler.sample
+
+    def stop(*args, **options):
+        draw(*args, **options)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DrawnSampler, "sample", stop)
+        with pytest.raises(KeyboardInterrupt):
+            sampler.sample(40, _FRAMES)
+    for _ in range(10):
+        for got, want in zip(sampler.sample(40, _FRAMES), twin.sample(40, _FRAMES)):
+            np.testing.assert_array_equal(got, want)
 
 
 def test_threads_that_share_a_decision_sampler_get_each_row_once():
@@ -415,16 +488,18 @@ def _from_inside(monkeypatch, owner, name, sampler, call):
     (lambda: _surface_like().compile_sampler(seed=3), sdim.dem.CompiledDemSampler, "_first_rows_of_core"),
     (lambda: _decisions(3), sdim._magic_decisions, "_add_rotations"),
     (lambda: _decisions(5), sdim._magic_decisions, "_add_rotations"),
-    (lambda: compile_loop(_t_gate_circuit(), seed=1), sdim._magic_loop.MagicLoop, "_status")],
-    ids=["dem", "dem few", "decisions", "split decisions", "loop"])
+    (lambda: compile_loop(_t_gate_circuit(), seed=1), sdim._magic_loop.MagicLoop, "_status"),
+    (lambda: _state_decisions(), sdim._magic_engine.StateSampler, "_fill"),
+    (lambda: _state_decisions(), sdim._magic_engine.StateSampler, "_draw_short")],
+    ids=["dem", "dem few", "decisions", "split decisions", "loop", "states", "state blocks"])
 def test_the_outer_call_goes_on_with_its_own_rows(monkeypatch, make, owner, name):
     sampler, twin = make(), make()
-    shots = 5 if name == "_first_rows_of_core" else 700
+    shots = {"_first_rows_of_core": 5, "_draw_short": 256}.get(name, 700)
     refused = _from_inside(monkeypatch, owner, name, sampler, lambda s: s.sample(shots))
     for _ in range(2):
         got, want = sampler.sample(shots), twin.sample(shots)
         for a, b in zip(got[:2], want[:2]):
             np.testing.assert_array_equal(a, b)
-    if name == "_first_rows_of_core" and not refused:
-        pytest.skip("the few rows of a new block are drawn so only with the extension")
+    if name in ("_first_rows_of_core", "_draw_short") and not refused:
+        pytest.skip("rows are drawn so only with the extension")
     assert len(refused) == 1

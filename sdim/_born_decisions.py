@@ -248,6 +248,14 @@ class DrawnSampler:
     def num_decisions(self) -> int:
         return self._model.num_decisions
 
+    def _place(self) -> tuple:
+        """Where the stream is."""
+        return self._sampler._next, self._sampler._block
+
+    def _go_to(self, place: tuple) -> None:
+        """Back to a `_place`."""
+        self._sampler._next, self._sampler._block = place
+
     def sample(self, shots: int, input_frame=None, *, return_fired: bool = False, return_coins: bool = False) -> tuple:
         """The next `shots` shots as (detectors, observables, decisions), see `DecisionSampler.sample`."""
         from ._magic_decisions import _read_frame
