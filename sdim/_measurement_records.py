@@ -29,6 +29,12 @@ from ._arrays import same_array
 # qudits they have more. The search and the rows would then take longer than the sampler with a reference shot, which
 # serves the circuit instead. The two searches find the same relations, so this choice does not depend on the extension.
 _MOST_TERMS = 1 << 16, 8
+# In such a circuit a measurement reaches many sums of records, which shows after a few hundred records. So `_tangled` runs
+# the search on the last records only, n and this many more, and one more for every so many qudits. It counts the sums
+# that the measurements reach whose fill reaches none, since a fill that reaches sums uses one up. The circuit is left to
+# the sampler with a reference shot from this many on, and one more for each record. No circuit with fewer qudits is looked at.
+_PROBED, _PROBED_PER = 192, 16
+_MOST_REACHED, _FEWEST_QUDITS = 1024, 64
 # The most entries that the search for relations of more than two sums writes, at q = 2 and at the others.
 _MOST_SOLVING = 1 << 28, 1 << 22
 # At q = 2 the search stops once its fills have cleared this many entries, and this many more for each gate, and the circuit
@@ -192,17 +198,18 @@ STOPPED = object()
 
 
 def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = True, reset_columns: bool = True,
-            tell: bool = False) -> RecordPlan | None:
+            tell: bool = False, probe: bool = False) -> RecordPlan | None:
     """
     `_plan_of` with the detectors read too, which finds what is wrong with them, and else without them. The records do not
     depend on the detectors, so these can be any expressions. Without reset_columns the rows have no column for a RESET, and
     the other columns are the same. With tell=True, STOPPED in the place of None if the relations are over the limit.
+    With probe=True that is also so if `is_tangled` is True, without the search.
     """
-    plan = _plan_of(circuits, n, q, initial, use_native, True, reset_columns)
+    plan = _plan_of(circuits, n, q, initial, use_native, True, reset_columns, probe)
     if plan is STOPPED:         # the detectors have no part in that
         return STOPPED if tell else None
     if plan is None and 2 <= q < 1 << 31 and isprime(q):
-        plan = _plan_of(circuits, n, q, initial, use_native, False, reset_columns)
+        plan = _plan_of(circuits, n, q, initial, use_native, False, reset_columns, probe)
         if plan is not None:
             from .program import Program, _check_record_references
 
@@ -212,7 +219,8 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
     return plan
 
 
-def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bool, reset_columns: bool) -> RecordPlan | None:
+def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bool, reset_columns: bool,
+             probe: bool = False) -> RecordPlan | None:
     """
     The plan of circuits run one after the other on n qudits, or None for circuits that are left to the sampler with a
     reference shot: with something that `sdim._frame_forward` leaves out. STOPPED for circuits with very long relations.
@@ -225,27 +233,18 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
         use_native (bool): False leaves out the extension.
         reset_columns (bool): Whether the rows have a column for each RESET. The other columns are the same.
         sums (bool): Whether to read the detectors and observables, whose values the plan does not have.
+        probe (bool): Whether to look at the last records first at prime q, as `is_tangled` does.
     """
     if not 2 <= q < 1 << 31:
         return None
     prime = isprime(q)
     native = _backend._native() if use_native else None
-    kinds = arrays = made = None
-    if native is not None and len(circuits) == 1:
-        made, kinds = _read_store(native, circuits[0], n, q, sums)
-    if made is None:
-        kinds = frame._Kinds(q)
-        try:
-            arrays = frame._read_operations(circuits, n, q, kinds, use_native, sums)
-        except frame._Unusual:
-            return None
-        if native is not None:
-            made = native.FrameForward(n, q)
-            made.load(*arrays)
-    if made is not None:
-        gates, factors = made.gate_rows(), np.array(made.factors(), dtype=np.int64)
-    else:
-        gates, factors = arrays[:2]
+    read = _read(native, circuits, n, q, use_native, sums)
+    if read is None:
+        return None
+    gates, factors, made, kinds, arrays = read
+    if probe and prime and _tangled(native, n, q, gates, factors):
+        return STOPPED
     codes = gates[::3]
     most = _MOST_TERMS[0] + _MOST_TERMS[1] * int(np.count_nonzero((codes >= 14) & (codes <= 16)))
     if prime:
@@ -271,6 +270,51 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
         noise = frame.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
     tables = [] if made is not None and kinds is None else getattr(kinds, "tables", None)
     return RecordPlan(n, q, noise, relations, constants, tables, slots, columns)
+
+
+def _read(native, circuits: list, n: int, q: int, use_native: bool, sums: bool) -> tuple | None:
+    """
+    The gates of the circuits and their factors, with the FrameForward that has read them or None, its kinds, and the arrays
+    of `_read_operations` or None. None for circuits with something that `sdim._frame_forward` leaves out.
+    """
+    kinds = arrays = made = None
+    if native is not None and len(circuits) == 1:
+        made, kinds = _read_store(native, circuits[0], n, q, sums)
+    if made is None:
+        kinds = frame._Kinds(q)
+        try:
+            arrays = frame._read_operations(circuits, n, q, kinds, use_native, sums)
+        except frame._Unusual:
+            return None
+        if native is not None:
+            made = native.FrameForward(n, q)
+            made.load(*arrays)
+    if made is not None:
+        return made.gate_rows(), np.array(made.factors(), dtype=np.int64), made, kinds, arrays
+    return *arrays[:2], None, kinds, arrays
+
+
+def _tangled(native, n: int, q: int, gates, factors) -> bool:
+    """Whether the last records of the gates say that the relations are too long for a plan."""
+    if n < _FEWEST_QUDITS:
+        return False
+    if native is not None:
+        probe = native.tangled_records
+    else:
+        from ._measurement_records_kernel import tangled_records as probe
+    return probe(n, q, gates, factors, _MOST_REACHED, 1, n + _PROBED + n // _PROBED_PER)
+
+
+def is_tangled(circuits: list, n: int, q: int, use_native: bool = True) -> bool:
+    """
+    Whether circuits are left to the sampler with a reference shot because of the length of their relations, by a look at
+    their last records. It depends on the gates only.
+    """
+    if n < _FEWEST_QUDITS or not 2 <= q < 1 << 31 or not isprime(q):
+        return False
+    native = _backend._native() if use_native else None
+    read = _read(native, circuits, n, q, use_native, False)
+    return read is not None and _tangled(native, n, q, *read[:2])
 
 
 def _relations(native, n: int, q: int, gates, factors, most: int) -> tuple | None:
@@ -552,6 +596,7 @@ def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = 
 
 # The gate ids of the noise channels (sdim._symbol_run).
 _N1, _N2 = 17, 18
+_MUL = 22
 
 
 def has_noise(circuit) -> bool:
@@ -571,10 +616,21 @@ def has_noise(circuit) -> bool:
         return bool(((gates == _N1) | (gates == _N2)).any())
 
 
+def _has_no_mul(store) -> bool:
+    """Whether the packed rows of an open store show that it has no MUL. False for a store that they do not show all of."""
+    if store.odd:
+        return False
+    with store:
+        store._packed()
+        if store.folded or store.closed:
+            return False
+        return not bool((np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"] == _MUL).any())
+
+
 def _first_plan(circuits: list, n: int, q: int, reset_columns: bool) -> RecordPlan | None:
     """`first_plan` of sdim._form_shots with tell=True, which is only loaded for circuits that forms can serve."""
     if any(map(has_noise, circuits)):
-        return plan_of(circuits, n, q, reset_columns=reset_columns, tell=True)
+        return plan_of(circuits, n, q, reset_columns=reset_columns, tell=True, probe=True)
     from ._form_shots import first_plan
 
     return first_plan(circuits, n, q, reset_columns, tell=True)
@@ -606,7 +662,7 @@ def _refuse(program, circuits: list, n: int, q: int, stopped: bool, copy_of=None
         if stopped:
             from ._form_shots import _scalar_can_change
 
-            fixed = not _scalar_can_change(circuits[0])
+            fixed = _has_no_mul(store) or not _scalar_can_change(circuits[0])
         else:
             fixed = not frame._params_can_change(store)
         if fixed:
@@ -628,6 +684,9 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
 
         # The same choice as first_plan's, so that a copy of a program, which has its start as a tableau, gives its rows.
         if frame.is_long(circuits):
+            return None
+        if is_tangled(circuits, n, q):
+            _refuse(program, circuits, n, q, True)
             return None
         plan = plan_of(circuits, n, q, initial, reset_columns=reset_columns, tell=True)
         stopped = plan is STOPPED

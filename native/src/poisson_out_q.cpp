@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <stdexcept>
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -161,15 +162,16 @@ void widen_to(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int
             if constexpr (sizeof(From) == 1) {
                 return widen_rows<From, uint8_t>(rows, stride, n, begin, width, out, how, isa);
             }
-            return;
+            break;
         case 2:
             if constexpr (sizeof(From) <= 2) {
                 return widen_rows<From, uint16_t>(rows, stride, n, begin, width, out, how, isa);
             }
-            return;
+            break;
         case 4: return widen_rows<From, uint32_t>(rows, stride, n, begin, width, out, how, isa);
         default: return widen_rows<From, uint64_t>(rows, stride, n, begin, width, out, how, isa);
     }
+    throw std::invalid_argument("write_residues: the values of the output are smaller than those of the rows");
 }
 
 }  // namespace

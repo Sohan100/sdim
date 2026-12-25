@@ -543,7 +543,8 @@ public:
                 seen_ = records_ - --records;
                 measure(code, static_cast<size_t>(a), records);
                 measuring = true;
-                if (too_long() || costly()) return false;
+                if (too_long() || costly() || tangled()) return false;
+                if (seen_ == most_records_) return true;
                 continue;
             }
             if (measuring) {
@@ -571,6 +572,16 @@ public:
 
     // Whether the relations have too many terms. Their number only grows, so the run can stop at any point after that.
     bool too_long() const { return done_terms_.size() > most_terms_; }
+
+    // Lets the run stop, with no relations, after `records` records, and with false once the measurements whose fill reaches
+    // no sum have together reached more than `most` sums and `each` more for every record so far. In a random circuit the
+    // fills reach as many sums and use them up, so that the relations stay few.
+    void probe(int64_t most, int64_t each, int64_t records) {
+        most_reached_ = most;
+        each_reached_ = each;
+        most_records_ = records;
+    }
+    bool tangled() const { return most_records_ >= 0 && reached_sums_ > most_reached_ + each_reached_ * seen_; }
 
     // Whether the run stopped since its fills cleared more than `most_clearing` entries.
     bool costly() const { return clearing_ > most_clearing_; }
@@ -1307,7 +1318,9 @@ private:
 
     void measure(int64_t code, size_t a, int64_t record) {
         const size_t read = code == kMX ? n_ + a : a, filled = code == kMX ? a : n_ + a;
+        const size_t live = live_;
         clear_fill(filled);
+        const bool used_up = live_ < live;
         if (code == kReset) {
             sync_row(read);
             clear_row(read);
@@ -1316,6 +1329,7 @@ private:
             sync_row(read);
             hit_.clear();
             each_in(read, [&](size_t s, int64_t v) { hit_.emplace_back(s, v); });
+            if (!used_up) reached_sums_ += static_cast<int64_t>(hit_.size());
             clear_row(read);
             for (const auto& [s, v] : hit_) {
                 Sum& sum = sums_[s];
@@ -1857,6 +1871,8 @@ private:
     int64_t q_, records_ = 0, seen_ = 0;        // the records, and those that the search has come to
     Ring ring_;
     size_t most_terms_, most_solving_, most_clearing_, large_;
+    int64_t reached_sums_ = 0;  // by the measurements whose fill reaches none, all together
+    int64_t most_reached_ = 0, each_reached_ = 0, most_records_ = -1;
     size_t clearing_ = 0;       // for each fill, the other sums that it reaches times the rows that reach the sum it uses up
     size_t block_ = 1, units_ = 0, live_ = 0, added_ = 0;
     std::vector<Unit> rows_, mask_;             // the X parts, then the Z parts
@@ -1908,17 +1924,12 @@ nb::object as_array(std::vector<int64_t>& v) {
     return nb::cast(nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>(data, {size}, owner));
 }
 
-// The relations as columns (ends, records, factors, constants), each with its leading record last and the factor 1 there,
-// for qudits that start in |0>. Or None if they have more than `most_terms` terms, and an
-// empty tuple if the fills clear more than `most_clearing` entries, which the numba kernel counts too. `gates` and `factors` are
-// those of FrameForward.load.
-// `large` and `isa` are for tests, see Search. Neither changes the relations.
-nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving,
-                            int64_t most_clearing, int64_t large, const std::string& isa_text) {
+// The number of records of the gates, whose arguments are checked for `name`.
+int64_t checked_records(const char* name, bool good, int64_t n, int64_t q, const I64& gates, const I64& factors) {
     const size_t count = gates.shape(0) / 3;
     const auto inside = [](int64_t v, int64_t end) { return v >= 0 && v < end; };
-    bool good = n >= 0 && n < int64_t{1} << 31 && q >= 2 && q < int64_t{1} << 31 && gates.shape(0) % 3 == 0 &&
-                factors.shape(0) % 2 == 0 && most_terms >= 0 && most_solving >= 0 && most_clearing >= 0 && large >= 0;
+    good = good && n >= 0 && n < int64_t{1} << 31 && q >= 2 && q < int64_t{1} << 31 && gates.shape(0) % 3 == 0 &&
+           factors.shape(0) % 2 == 0;
     int64_t records = 0;
     for (size_t i = 0; good && i < count; ++i) {
         const int64_t* g = gates.data() + 3 * i;
@@ -1928,7 +1939,36 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
         records += g[0] >= kM && g[0] <= kReset;
     }
     for (size_t i = 0; good && i < factors.shape(0); ++i) good = inside(factors.data()[i], q);
-    if (!good) throw nb::value_error("record_relations: the arguments are not valid");
+    if (!good) throw nb::value_error((std::string(name) + ": the arguments are not valid").c_str());
+    return records;
+}
+
+// search(ring) with the type of the rows at q.
+template <class F>
+void with_ring(int64_t q, F search) {
+    if (q == 2) {
+        search(std::type_identity<Bits>{});
+    } else if (q == 3) {
+        search(std::type_identity<Trits>{});
+    } else if (q < 128) {
+        search(std::type_identity<Values<uint8_t>>{});
+    } else if (q < 1 << 15) {
+        search(std::type_identity<Values<uint16_t>>{});
+    } else {
+        search(std::type_identity<Values<uint32_t>>{});
+    }
+}
+
+// The relations as columns (ends, records, factors, constants), each with its leading record last and the factor 1 there,
+// for qudits that start in |0>. Or None if they have more than `most_terms` terms, and an
+// empty tuple if the fills clear more than `most_clearing` entries, which the numba kernel counts too. `gates` and `factors` are
+// those of FrameForward.load.
+// `large` and `isa` are for tests, see Search. Neither changes the relations.
+nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving,
+                            int64_t most_clearing, int64_t large, const std::string& isa_text) {
+    const size_t count = gates.shape(0) / 3;
+    const int64_t records = checked_records(
+        "record_relations", most_terms >= 0 && most_solving >= 0 && most_clearing >= 0 && large >= 0, n, q, gates, factors);
     Isa isa = best_isa();
     if (!isa_text.empty() && (!isa_from_name(isa_text, isa) || !isa_supported(isa))) {
         throw nb::value_error("record_relations: this machine has no such instruction set");
@@ -1937,7 +1977,7 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
     bool found = false, costly = false;
     try {
         nb::gil_scoped_release unlocked;
-        const auto search = [&]<class Ring>(std::type_identity<Ring>) {
+        with_ring(q, [&]<class Ring>(std::type_identity<Ring>) {
             Search<Ring> s(n, q, static_cast<size_t>(most_terms), static_cast<size_t>(most_solving),
                            static_cast<size_t>(most_clearing), static_cast<size_t>(large), isa);
             found = s.run(gates.data(), count, factors.data(), records);
@@ -1962,18 +2002,7 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
                 ends.push_back(static_cast<int64_t>(rows.size()));
                 constants.push_back(relation.constant);
             }
-        };
-        if (q == 2) {
-            search(std::type_identity<Bits>{});
-        } else if (q == 3) {
-            search(std::type_identity<Trits>{});
-        } else if (q < 128) {
-            search(std::type_identity<Values<uint8_t>>{});
-        } else if (q < 1 << 15) {
-            search(std::type_identity<Values<uint16_t>>{});
-        } else {
-            search(std::type_identity<Values<uint32_t>>{});
-        }
+        });
     } catch (const Raised&) {
         throw nb::python_error();
     }
@@ -1982,9 +2011,32 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
     return nb::make_tuple(as_array(ends), as_array(rows), as_array(coefs), as_array(constants));
 }
 
+// Whether the sums of the last `records` records, or of all if there are fewer, are so long and so many that the search is
+// not worth it: see Search::probe.
+bool tangled_records(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most, int64_t each, int64_t records) {
+    const int64_t all = checked_records("tangled_records", most >= 0 && most < int64_t{1} << 40 && each >= 0 &&
+                                        each < int64_t{1} << 20 && records >= 0, n, q, gates, factors);
+    const int64_t some = std::min(all, records);
+    if (some == 0) return false;
+    bool tangled = false;
+    try {
+        nb::gil_scoped_release unlocked;
+        with_ring(q, [&]<class Ring>(std::type_identity<Ring>) {
+            constexpr size_t kNoLimit = std::numeric_limits<size_t>::max();
+            Search<Ring> s(n, q, kNoLimit, 0, kNoLimit, kLarge, best_isa());
+            s.probe(most, each, some);
+            tangled = !s.run(gates.data(), gates.shape(0) / 3, factors.data(), all);
+        });
+    } catch (const Raised&) {
+        throw nb::python_error();
+    }
+    return tangled;
+}
+
 }  // namespace
 
 void bind_record_relations(nb::module_& m) {
+    m.def("tangled_records", &tangled_records, "n"_a, "q"_a, "gates"_a, "factors"_a, "most"_a, "each"_a, "records"_a);
     m.def("record_relations", &record_relations, "n"_a, "q"_a, "gates"_a, "factors"_a, "most_terms"_a, "most_solving"_a,
           "most_clearing"_a = std::numeric_limits<int64_t>::max(), "large"_a = static_cast<int64_t>(kLarge), "isa"_a = "");
 }

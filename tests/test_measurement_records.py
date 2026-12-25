@@ -543,12 +543,18 @@ def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 257))
-def test_a_circuit_with_long_relations_keeps_the_other_sampler(q, tmp_path, monkeypatch):
-    """Each call gives the rows of the sampler with a reference shot, whatever was called before and wherever the circuit is from."""
+@pytest.mark.parametrize("probe, noise", ((True, True), (True, False), (False, True)))
+def test_a_circuit_with_long_relations_keeps_the_other_sampler(q, probe, noise, tmp_path, monkeypatch):
+    """
+    Each call gives the rows of the sampler with a reference shot, whatever was called before and wherever the circuit is from.
+    The probe says so from the last records, and without it the search does.
+    """
     from sdim.circuit_io import read_circuit, write_circuit
 
     n, count = 300, 1500
-    circuit = ladder_circuit(q, n, 5)
+    circuit = ladder_circuit(q, n, 5, noise)
+    if not probe:
+        monkeypatch.setattr(records, "_FEWEST_QUDITS", n + 1)
     write_circuit(circuit, tmp_path / "ladder.chp")
     calls = {
         "one": lambda program: program.sample_measurements(1),
@@ -572,15 +578,59 @@ def test_a_circuit_with_long_relations_keeps_the_other_sampler(q, tmp_path, monk
         for program in (Program(circuit), ours, read, copy.deepcopy(ours), pickle.loads(pickle.dumps(ours))):
             assert np.array_equal(rows(name, program), wanted[name]), name
     # A search that was broken off is made again.
-    program, search = Program(circuit), records._relations
+    step = "_tangled" if probe else "_relations"
+    program, search = Program(circuit), getattr(records, step)
     with monkeypatch.context() as patch:
         def interrupted(*args):
             raise KeyboardInterrupt
-        patch.setattr(records, "_relations", interrupted)
+        patch.setattr(records, step, interrupted)
         with pytest.raises(KeyboardInterrupt):
             program.sample_measurements(1)
-    assert records._relations is search
+    assert getattr(records, step) is search
     assert np.array_equal(rows("one", program), wanted["one"])
+
+
+@pytest.mark.parametrize("q", (2, 3, 7, LARGE))
+def test_the_probe_is_the_same_in_both_kernels(q):
+    from sdim._measurement_records_kernel import tangled_records
+
+    probes = ([_backend._native().tangled_records] if NATIVE else []) + [tangled_records]
+    answers = set()
+    for n, circuit in ((70, ladder_circuit(q, 70, 4)), (70, dense_circuit(q, 70, (MIXING, 0.05), (ADDING, 0.05))),
+                       (90, dense_circuit(q, 90, (ADDING, 0.0), (MIXING, 0.3), (ADDING, 0.0)))):
+        gates, factors = records._read(None, [circuit], n, q, False, False)[:2]
+        for most in (0, 30, 300, 1024):
+            for each in (0, 1, 5):
+                for last in (0, 1, n + 20, 10 ** 6):
+                    said = {bool(probe(n, q, gates, factors, most, each, last)) for probe in probes}
+                    assert len(said) == 1
+                    answers |= said
+    assert answers == {False, True}
+    if NATIVE:
+        for wrong in ((n, q, gates, factors, -1, 0, 5), (n, q, gates, factors, 0, 0, -1), (n, q, gates[:-1], factors, 0, 0, 5)):
+            with pytest.raises(ValueError, match="tangled_records"):
+                probes[0](*wrong)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_the_probe_leaves_out_ladders_only(q):
+    for noise in (True, False):
+        for n in (100, 300, 1000):
+            assert records.is_tangled([ladder_circuit(q, n, 3, noise)], n, q, NATIVE)
+    # Its fills use up the sums that they reach, so few relations are left.
+    n = 130
+    for parts in (((MIXING, 0.0), (MIXING, 0.0)), ((MIXING, 0.5),)):
+        assert not records.is_tangled([dense_circuit(q, n, *parts)], n, q, NATIVE)
+    ghz = Circuit(n, q)
+    for _ in range(3):
+        ghz.add_gate("H", 0)
+        for a in range(n - 1):
+            ghz.add_gate("CNOT", a, a + 1)
+        ghz.add_gates("M", list(range(n)))
+        ghz.add_gates("RESET", list(range(n)))
+    memory = surface_like(q, 9, 9)
+    for circuit in (ghz, memory):
+        assert not records.is_tangled([circuit], circuit.num_qudits, q, NATIVE)
 
 
 @pytest.mark.skipif(not NATIVE, reason="the times are those of the extension")
@@ -609,7 +659,7 @@ def test_the_search_of_a_ladder_costs_little(q, n, monkeypatch):
 
 
 @pytest.mark.skipif(not NATIVE, reason="sdim._native is not in use")
-@pytest.mark.parametrize("q", (3, 5, 127, 257, 65537, 2147483629))
+@pytest.mark.parametrize("q", (3, 5, 127, 131, 251, 257, 32771, 65521, 65537, 2147483629))
 @pytest.mark.parametrize("leave_out", (False, True))
 def test_long_rows_go_through_blocks(q, leave_out):
     """Relations that read near and far records, some of them without a column. The sums here are made one after the other."""
@@ -646,9 +696,10 @@ def test_long_rows_go_through_blocks(q, leave_out):
             made.sample(5, 7, first, 8, detectors[first:first + 8], few[first:first + 8], False, "scalar", False)
         shown = np.arange(count) if slots is None else np.flatnonzero((slots >= 0) & (slots < columns))
         for isa in {"scalar", _backend.native_isa()}:
-            for item in {dtype, np.dtype(np.uint32), np.dtype(np.int64)}:
+            # The sum of two values needs `dtype`. The values alone can fit in a smaller type.
+            for item in {np.min_scalar_type(q - 1), dtype, np.dtype(np.uint32), np.dtype(np.int64)}:
                 for stream in (False, True):
-                    many = np.empty((300, columns), dtype=item)
+                    many = np.full((300, columns), np.iinfo(item).max, dtype=item)
                     made.sample(5, 7, 0, 300, detectors, many, False, isa, stream)
                     for first in range(0, 300, 64):
                         assert np.array_equal(many[first:first + 8], few[first:first + 8])
@@ -658,6 +709,23 @@ def test_long_rows_go_through_blocks(q, leave_out):
                 terms = slice(ends[i], ends[i + 1])
                 assert ((values[:, shown[rows[terms]]] * coefs[terms]).sum(axis=1) % q
                         == (constants[i] + detectors[:, i].astype(object)) % q).all()
+
+
+@pytest.mark.parametrize("q", (127, 131, 251, 257, 32749, 32771, 65521, 65537))
+def test_large_samples_in_the_smallest_type(q):
+    """Rows that are written past the caches, in the type of dtype="auto", against those of the default type."""
+    circuit = Circuit(64, q)
+    for _ in range(65):
+        for gate in ("H", "M"):
+            circuit.add_gate(gate, list(range(64)))
+    dtype = np.min_scalar_type(q - 1)
+    shots = (16 << 20) // (65 * 64 * dtype.itemsize) + 1
+    assert not NATIVE or _backend.streams(65 * 64 * dtype.itemsize, shots * 65 * 64 * dtype.itemsize)
+    seeded(3)
+    expected = Program(circuit).sample_measurements(shots)
+    seeded(3)
+    found = Program(circuit).sample_measurements(shots, dtype="auto")
+    assert found.dtype == dtype and np.array_equal(found, expected)
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 257, 65537, LARGE))

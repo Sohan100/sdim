@@ -411,7 +411,9 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
     auto* det = reinterpret_cast<T*>(s.detectors.data());
     const auto* given = reinterpret_cast<const T*>(job.det + (job.det ? done * job.det_stride : 0));
     const int64_t given_stride = job.det_stride / static_cast<int64_t>(sizeof(T)), item = job.item;
-    const bool stream = job.how == Write::stream, direct = !stream && item == static_cast<int64_t>(sizeof(T));
+    // T holds the sum of two values, which can need more bytes than a value of the output. write_residues takes no such output.
+    const bool stream = job.how == Write::stream && item >= static_cast<int64_t>(sizeof(T));
+    const bool direct = !stream && item == static_cast<int64_t>(sizeof(T));
     if (!direct) s.rows.resize(words(std::min(n, block) * (stream ? 64 : count)));
     auto* rows = reinterpret_cast<T*>(s.rows.data());
     // Writes the columns from `begin` up to `end`.
