@@ -181,6 +181,7 @@ import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first
 from . import _backend
 from ._geometric import _skip_unit, log_keep as _log_keep, log_unit as _log_unit
 from ._lazy_jit import _kernel
+from ._locks import under_lock
 from ._model_store import ModelStore as _ModelStore
 from .dem import (_held_mechanisms, _BlockStream, _SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD,
                   _fired_from_counts, _next_u64, _no_fired, _open_unit, _run_tasks, _thread_count)
@@ -1104,7 +1105,7 @@ class _SelectionPlan:
         self.limits = limits
         self._build = build
         self._data = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     @property
     def branch(self) -> str:
@@ -1118,10 +1119,13 @@ class _SelectionPlan:
 
     def data(self, name: str) -> tuple:
         """The arrays of a branch, built on first use. Several tasks may ask at once."""
-        with self._lock:
-            if name not in self._data:
-                self._data[name] = self._build(name)
-            return self._data[name]
+        return under_lock(self._lock, self._build_once, name)
+
+    def _build_once(self, name: str) -> tuple:
+        """`data` with the lock held."""
+        if name not in self._data:
+            self._data[name] = self._build(name)
+        return self._data[name]
 
 
 class _FaultCountDraws:
@@ -1161,8 +1165,8 @@ class _FaultCountDraws:
         # no task is using. A task takes one, or makes one, and puts it back, so a sampler ends up with
         # one per thread and no call pays for an array over all the counted mechanisms again.
         self._scratch = []
-        self._scratch_lock = threading.Lock()
-        self._lock = threading.Lock()
+        self._scratch_lock = threading.RLock()
+        self._lock = threading.RLock()
 
     def _counted(self) -> tuple:
         """(prob, counted, always, groups, members), built once. Safe to call with or without the lock."""
@@ -1377,7 +1381,7 @@ class _FaultCountDraws:
             index = np.empty(shots * per, dtype=np.int64)
         coefficients = [] if fire and return_fired else None
         if shots and per:
-            with self._lock:
+            def draw():
                 plan = self._plan_for(k)
                 if self._stream is None:
                     self._stream = _BlockStream(_fault_count_seed(self._seed), ahead=64)
@@ -1393,6 +1397,8 @@ class _FaultCountDraws:
                           det, obs, index, self._next_block, coefficients)
                 # As in `CompiledDemSampler.sample`, the stream moves on only after a call that did not raise.
                 self._next_block += 2 * n_chunks
+
+            under_lock(self._lock, draw)
         if fire and return_fired:
             if not (shots and per):
                 return det, obs, _no_fired(shots)
@@ -1453,13 +1459,15 @@ class _FaultCountDraws:
 
         def retry_states(attempt):
             """The choosing states of this call's blocks for the attempt-th redraw, made once per call."""
-            with self._scratch_lock:
+            def look_up():
                 if attempt not in retry:
                     stream = self._retry_streams.get(attempt)
                     if stream is None:
                         stream = self._retry_streams[attempt] = _BlockStream(_fault_count_seed(self._seed, attempt))
                     retry[attempt] = np.ascontiguousarray(stream.states(first_block, 2 * n_chunks)[0::2])
                 return retry[attempt]
+
+            return under_lock(self._scratch_lock, look_up)
 
         def choose(name, c_lo, c_hi, states, mark, epoch, out):
             """Runs one branch on blocks c_lo .. c_hi - 1. Returns the block it gave up on, or -1."""

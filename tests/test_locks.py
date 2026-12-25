@@ -1,7 +1,10 @@
 """No call leaves a lock held, however it ends: by a signal handler that raises or by a failed allocation."""
 
+import ast
 import gc
 import os
+import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -12,7 +15,9 @@ import pytest
 
 import sdim._gc
 from sdim._gc import _gc_paused
+from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, ErrorMechanism
+from sdim.wide import compile_sampler as compile_wide_sampler
 
 
 class _LockWithoutMemory:
@@ -121,6 +126,7 @@ _DEM_CALLS = {
     "blocks": lambda sampler: sampler.sample(700),
     "fired": lambda sampler: sampler.sample(100, return_fired=True),
     "sparse": lambda sampler: sampler.sample_sparse(100),
+    "fault_count": lambda sampler: sampler.sample_with_fault_count(100, 3),
 }
 
 
@@ -177,7 +183,9 @@ for k in range(1, 300):
         except BaseException:
             pass
         _testcapi.remove_mem_hooks()
-        if sampler._lock._is_owned() or sampler._made_lock._is_owned():
+        draws = sampler._fault_count_made
+        locks = [sampler._lock, sampler._made_lock] + ([draws._lock, draws._scratch_lock] if draws else [])
+        if any(lock._is_owned() for lock in locks):
             print("held after allocation", k, "failed", flush=True)
         os._exit(0)
     os.wait()
@@ -191,3 +199,64 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name):
     done = subprocess.run([sys.executable, "-W", "ignore", "-c", _DEM_WITHOUT_MEMORY, os.path.dirname(__file__), name],
                           capture_output=True, text=True, timeout=300)
     assert done.returncode == 0 and not done.stdout, done.stdout[-2000:] + done.stderr[-2000:]
+
+
+# The files that may still take a lock with a `with` statement, and why.
+_WITH_A_LOCK = {
+    # Samplers and programs that don't use `under_lock` yet.
+    "_circuit_core.py", "_dem_chain_sampler.py", "_dem_event_sampler.py", "_frame_forward.py",
+    "_measurement_records.py", "_poisson_kernel.py", "_sparse_events.py", "circuit.py", "program.py",
+    # The same locks of a Circuit, taken while it is read or lowered.
+    "_folded_reference.py", "_loop_text.py", "_observable_sums.py", "_repeat.py", "circuit_io.py",
+    # The locks around compiling a numba kernel, the first of them numba's own.
+    "_jit.py", "_lazy_jit.py",
+}
+
+
+def test_no_other_call_takes_a_lock_with_a_with_statement():
+    """Such a statement can leave its lock held, see `sdim._locks`."""
+    root = pathlib.Path(__file__).parent.parent
+    found = {}
+    for path in [*(root / "sdim").rglob("*.py"), *(root / "shepherd" / "src").rglob("*.py")]:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    if re.search(r"(?<!b)lock", ast.unparse(item.context_expr), re.IGNORECASE):
+                        found.setdefault(path.name, []).append(node.lineno)
+    assert set(found) == _WITH_A_LOCK, {name: found.get(name) for name in set(found) ^ _WITH_A_LOCK}
+
+
+def _wide_sampler():
+    circuit = Circuit(2, dimension=7)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-2]")
+    return compile_wide_sampler(circuit, dimension=7, seed=1)
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+def test_a_wide_sampler_answers_another_thread_after_every_interrupt():
+    sampler = _wide_sampler()
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    old = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        for k in range(1000):
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 1e-6 + (k % 97) * 2e-6)
+                for _ in range(200):
+                    sampler.sample(5)
+                    list(sampler.iter_sparse(2))
+            except KeyboardInterrupt:
+                pass
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            other = threading.Thread(target=sampler.sample, args=(1,), daemon=True)
+            other.start()
+            other.join(30)
+            assert not other.is_alive(), f"waits forever after interrupt {k}"
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)

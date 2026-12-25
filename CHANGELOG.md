@@ -1286,6 +1286,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- The fault-count sampler, the wide-integer sampler and the results files of `shepherd` give their locks back
+  after a Ctrl+C or a failed allocation too.
 - The samplers of detector error models and of circuits with T gates could keep their lock after a Ctrl+C with
   Python 3.14, or after a failed allocation with any version. The next call from another thread then waited
   forever.

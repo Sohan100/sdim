@@ -18,6 +18,7 @@ import numpy as np
 
 from .circuit import Circuit, _OperationStore, _run_lock_of, operations_of
 from .gatedata import OBSERVABLE_PART, SWEEP, _non_clifford_gate_error
+from ._locks import under_lock
 from .dem import _LINEAR_SOURCE, _linear_terms, _raise_random_targets
 from .pauli_channel import STAR, _is_stored_form, canonical_pauli_probs
 from ._observable_sums import one_added_up
@@ -347,7 +348,7 @@ class WideSampler:
         self._draws = [(law, sites, _gap_table(len(sites), law[0], law[1]))
                        for law, sites in groups.items()]
         self._rng = Random(seed)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def __reduce_ex__(self, protocol):
         # copy.copy, copy.deepcopy and pickle all end up here, since the class has no __copy__ or __deepcopy__.
@@ -377,8 +378,7 @@ class WideSampler:
         """The rows of a `_rows` iterator, each drawn with the sampler's lock held, which no yield holds."""
         lock = self._lock
         while True:
-            with lock:
-                row = next(rows, None)
+            row = under_lock(lock, next, rows, None)
             if row is None:
                 return
             yield row
@@ -422,12 +422,14 @@ class WideSampler:
         shots = _shot_count(shots)
         det = np.zeros((shots, self.num_detectors), dtype=object)
         obs = np.zeros((shots, self.num_observables), dtype=object)
-        with self._lock:
+        def fill():
             for i, (d, o) in enumerate(self._rows(shots)):
                 for t, v in d.items():
                     det[i, t] = v
                 for t, v in o.items():
                     obs[i, t] = v
+
+        under_lock(self._lock, fill)
         return det, obs
 
 
@@ -444,7 +446,9 @@ def compile_sampler(template: Circuit, *, dimension: int, seed: int | None = Non
     if q < 2:
         raise ValueError("dimension must be at least 2")
     template = one_added_up(template, dimension=q)
-    with _run_lock_of(template):
+    def build():
         ops = operations_of(template)
         with ops if type(ops) is _OperationStore else nullcontext():
             return WideSampler(q, *_compile(ops, template.num_qudits, q), seed)
+
+    return under_lock(_run_lock_of(template), build)

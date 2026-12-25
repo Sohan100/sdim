@@ -56,6 +56,8 @@ from typing import Any, Iterable, Iterator
 
 import numpy as np
 
+from sdim._locks import under_lock
+
 
 def same_settings(a: Any, b: Any, ignore: Iterable[str] = ()) -> bool:
     """
@@ -518,7 +520,7 @@ def _open_results(path: str | Path, settings: dict[str, dict | None], no_effect:
     """
     file = os.path.normcase(os.path.realpath(path))
     claim = (file, threading.get_ident(), settings, no_effect)
-    with _files_lock:
+    def add_claim():
         for other, _, theirs, their_names in _claims:
             for i in settings.keys() & theirs.keys() if other == file else ():
                 if settings[i] and theirs[i] and not same_settings(theirs[i], settings[i],
@@ -528,11 +530,15 @@ def _open_results(path: str | Path, settings: dict[str, dict | None], no_effect:
                                      f"another results file, or another decoder name")
         rows = _read_rows(path, declared)
         _claims.append(claim)
+        return rows
+
+    def drop_claim():
+        _claims[:] = [c for c in _claims if c is not claim]
+
     try:
-        yield rows
+        yield under_lock(_files_lock, add_claim)
     finally:
-        with _files_lock:
-            _claims[:] = [c for c in _claims if c is not claim]
+        under_lock(_files_lock, drop_claim)
 
 
 @dataclass
@@ -545,11 +551,14 @@ class StatsWriter:
     def __enter__(self) -> StatsWriter:
         self.path = Path(self.path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with _files_lock:
-            if self.path.exists() and self.path.stat().st_size > 0:
-                self._end_last_row()
-            self._file = open(self.path, "a", encoding="utf-8", newline="\n")
+        under_lock(_files_lock, self._open)
         return self
+
+    def _open(self) -> None:
+        """Opens the file for appending, with the lock held."""
+        if self.path.exists() and self.path.stat().st_size > 0:
+            self._end_last_row()
+        self._file = open(self.path, "a", encoding="utf-8", newline="\n")
 
     def _end_last_row(self) -> None:
         """
@@ -574,9 +583,12 @@ class StatsWriter:
     def write(self, stats: TaskStats) -> None:
         """Appends the stats to the file as one JSON line and flushes it."""
         row = json.dumps(stats.to_row(), sort_keys=True) + "\n"
-        with _files_lock:
-            self._file.write(row)
-            self._file.flush()
+        under_lock(_files_lock, self._append, row)
+
+    def _append(self, row: str) -> None:
+        """Writes one row and flushes it, with the lock held."""
+        self._file.write(row)
+        self._file.flush()
 
     def __exit__(self, *exc) -> None:
         self._file.close()
