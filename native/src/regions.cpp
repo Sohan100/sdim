@@ -153,6 +153,7 @@ private:
 
 nb::object detecting_regions(std::shared_ptr<const CircuitCore> core, nb::list objects, nb::handle resolve, nb::object chosen,
                              bool all_detectors, bool drop_random) {
+    if (!ErrorIndex::fits(*core)) return nb::none();
     Walk walk(*core);
     walk.ticks = true;
     walk.drop_random = drop_random;

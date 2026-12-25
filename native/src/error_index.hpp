@@ -162,6 +162,9 @@ struct Span {
 
 class ErrorIndex {
 public:
+    // Whether the targets of a circuit fit in 32 bits. The walk alone takes circuits with more detectors.
+    static bool fits(const CircuitCore& core) { return core.totals().detectors <= kMostFolded; }
+
     ErrorIndex(std::shared_ptr<const CircuitCore> core, const Walk& walk) : core(std::move(core)), places(*this->core),
           d(static_cast<U64>(this->core->dimension())), boundary(static_cast<U32>(this->core->totals().detectors)),
           sketches(d) {
@@ -251,6 +254,7 @@ private:
         const size_t n = rows.codes.size();
         std::vector<size_t> gate_of(n + 1);
         std::vector<std::pair<U32, U32>> column[4];
+        const std::vector<I64> offsets = walk.offsets();
         size_t probe = 0;
         for (size_t r = 0; r < n;) {
             // A gate with class keys has a row for each subgroup, the last one first. A TICK has one for each qudit.
@@ -269,7 +273,11 @@ private:
                     const auto j = static_cast<size_t>(2 * walk.probe_qudit[i] + walk.probe_kind[i]);
                     gate.present |= static_cast<std::uint8_t>(1u << j);
                     column[j].clear();
-                    sets.each(sets.probes[probe], [&](U32 target, U32 value) { column[j].emplace_back(target, value); });
+                    // With the numbers of the circuit, in the same order.
+                    sets.each(sets.probes[probe], [&](U32 target, U32 value) {
+                        column[j].emplace_back(target < kObservableTargets ? static_cast<U32>(target + offsets[end])
+                                                                           : boundary + (target - kObservableTargets), value);
+                    });
                 }
             }
             for (size_t i = end; i-- > r;) gate.p += rows.prob[i];
@@ -317,8 +325,8 @@ private:
             const size_t inner = read_level(block.inner, block.first, block.end, gate_of);
             Level& in = levels[inner];
             in.copies = block.copies;
-            in.det_shift = block.det_shift;
-            in.number_shift = block.ir_shift;
+            in.det_shift = -block.per_pass;
+            in.number_shift = -block.ops;
             if (in.low <= in.high) {
                 level.low = std::min(level.low, in.low + in.copies * in.det_shift);
                 level.high = std::max(level.high, in.high);

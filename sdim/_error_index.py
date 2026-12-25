@@ -165,9 +165,11 @@ def explain(circuit, errors, one_location: bool, info):
         return None
     folded, kinds = found
     index = folded._walk.error_index(kinds)
+    if index is None:
+        return None
     distinct = errors is None
     if distinct:
-        errors = folded.unroll()
+        errors = folded._written(True)
         if errors is None:
             return None
     if isinstance(errors, DetectorErrorModel):

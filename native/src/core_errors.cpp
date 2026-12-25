@@ -5,6 +5,7 @@
 
 #include "dem_parts.hpp"
 #include "error_explain.hpp"
+#include "error_lines.hpp"
 #include "regions.hpp"
 #include "error_walk.hpp"
 #include "signals.hpp"
@@ -81,7 +82,14 @@ namespace {
 nb::tuple block_tuple(const std::vector<Block>& blocks) {
     nb::list out;
     for (auto block = blocks.rbegin(); block != blocks.rend(); ++block)
-        out.append(nb::make_tuple(block->copies + 1, -block->det_shift, block->end - block->first, block_tuple(block->inner)));
+        out.append(nb::make_tuple(block->copies + 1, block->per_pass, block->end - block->first, block_tuple(block->inner)));
+    return nb::tuple(out);
+}
+
+// Block::span of each block, in the order of the circuit.
+nb::tuple span_tuple(const std::vector<Block>& blocks) {
+    nb::list out;
+    for (auto block = blocks.rbegin(); block != blocks.rend(); ++block) out.append(block->span);
     return nb::tuple(out);
 }
 
@@ -93,42 +101,78 @@ struct CoreErrorWalk {
     Walk walk;
     explicit CoreErrorWalk(std::shared_ptr<const CircuitCore> held) : core(std::move(held)), walk(*core) {}
 
-    // (detectors, observables, detector labels, observable labels, columns, any_table), or None.
-    nb::object columns(nb::list objects, nb::handle class_names, bool merge) const {
-        Walk::Written out;
-        if (!walk.writable()) return nb::none();
-        {
-            nb::gil_scoped_release released;
-            out = walk.write();
-        }
-        if (out.stopped) throw nb::python_error();
-        nb::object det = labels(out.det_slots, objects), obs = labels(out.obs_slots, objects);
-        if (det.is_none() || obs.is_none()) return nb::none();
-        nb::object made;
+    // What a model is made of: the columns of a ModelStore, or with tables the arguments of sdim.dem._Compiled. None
+    // where the arrays give none.
+    nb::object made(Walk::Written&& out, nb::handle class_names, bool merge) const {
         if (walk.any_table) {
-            // The arguments of sdim.dem._Compiled, for the mechanisms to be made as for any circuit with tables.
             const auto array = [](auto&& values) { return numpy_array<int64_t>(std::move(values)); };
-            made = nb::make_tuple(array(std::move(out.ir)), array(std::move(out.gates.codes)), array(std::move(out.gates.q0)),
+            return nb::make_tuple(array(std::move(out.ir)), array(std::move(out.gates.codes)), array(std::move(out.gates.q0)),
                                   array(std::move(out.gates.q1)), numpy_array<double>(std::move(out.gates.prob)),
                                   numpy_array<double>(std::move(out.gates.pi)), array(std::move(out.table_of)),
                                   array(std::move(out.probe_start)), array(std::move(out.ptr)), array(std::move(out.tgt)),
                                   array(std::move(out.val)));
-        } else {
-            made = model_columns_of_rows(out.gates, span(out.ir), class_names.ptr(), core->dimension(), merge,
-                                         span(out.probe_start), span(out.ptr), span(out.tgt), span(out.val));
-            if (made.is_none()) return made;
         }
-        return nb::make_tuple(core->totals().detectors, core->totals().observables, det, obs, made, walk.any_table);
+        return model_columns_of_rows(out.gates, span(out.ir), class_names.ptr(), core->dimension(), merge,
+                                     span(out.probe_start), span(out.ptr), span(out.tgt), span(out.val));
+    }
+
+    // (detectors, observables, detector labels, observable labels, columns, any_table), or None where the model is too
+    // large to write out. `block` >= 0 gives that block, in the order of the circuit, `passes` passes.
+    nb::object columns(nb::list objects, nb::handle class_names, bool merge, int64_t block, int64_t passes) const {
+        std::vector<int64_t> copies;
+        for (const Block& each : walk.blocks) copies.push_back(each.copies);
+        if (block >= 0) {
+            if (block >= static_cast<int64_t>(copies.size()) || passes < 1 || passes > kMostOperations) return nb::none();
+            copies[copies.size() - 1 - static_cast<size_t>(block)] = passes - 1;
+        }
+        const std::vector<Block> list = walk.with_copies(copies);
+        const auto [detectors, operations] = walk.totals_with(list);
+        if (operations > kMostOperations || detectors + core->totals().observables > kMostDetectors) return nb::none();
+        Walk::Written out;
+        {
+            nb::gil_scoped_release released;
+            out = walk.write(list);
+        }
+        if (out.stopped) throw nb::python_error();
+        nb::object det = labels(out.det_slots, objects), obs = labels(out.obs_slots, objects);
+        if (det.is_none() || obs.is_none()) return nb::none();
+        nb::object columns = made(std::move(out), class_names, merge);
+        if (columns.is_none()) return columns;
+        return nb::make_tuple(detectors, core->totals().observables, det, obs, columns, walk.any_table);
+    }
+
+    // (detectors, observables, detectors written out, blocks, sections, any_table), or None. A block is (count, shift of
+    // the detectors in a pass), a section (shift of its detectors, columns).
+    nb::object sections(nb::handle class_names) const {
+        LineSections out;
+        bool found = false;
+        {
+            nb::gil_scoped_release released;
+            found = line_sections(walk, static_cast<uint64_t>(core->dimension()), out);
+        }
+        if (out.stopped) throw nb::python_error();
+        if (!found) return nb::none();
+        nb::list blocks, parts;
+        for (const LineSections::Repeated& block : out.blocks) blocks.append(nb::make_tuple(block.count, block.per_pass));
+        for (LineSections::Section& section : out.sections) {
+            nb::object columns = made(std::move(section.gates), class_names, true);
+            if (columns.is_none()) return columns;
+            parts.append(nb::make_tuple(section.shift, columns));
+        }
+        return nb::make_tuple(core->totals().detectors, core->totals().observables, out.detectors, blocks, parts,
+                              walk.any_table);
     }
 };
 
 nb::object core_error_walk(std::shared_ptr<const CircuitCore> core, nb::list objects, nb::handle resolve, nb::list table_rows,
-                           DemInt64 probe_count, DemInt64 probe_qudit, DemInt64 probe_kind, bool fold) {
+                           DemInt64 probe_count, DemInt64 probe_qudit, DemInt64 probe_kind, bool fold,
+                          uint32_t uncompared) {
     const size_t codes = probe_count.shape(0);
     if (codes < 4 || probe_qudit.shape(0) != 4 * codes || probe_kind.shape(0) != 4 * codes) return nb::none();
     auto held = std::make_unique<CoreErrorWalk>(std::move(core));
     Walk& walk = held->walk;
     walk.fold = fold;
+    walk.uncompared = uncompared;
     walk.probe_count.assign(probe_count.data(), probe_count.data() + codes);
     walk.probe_qudit.assign(probe_qudit.data(), probe_qudit.data() + 4 * codes);
     walk.probe_kind.assign(probe_kind.data(), probe_kind.data() + 4 * codes);
@@ -159,8 +203,10 @@ void bind_core_errors(nb::module_& m) {
     nb::class_<CoreErrorWalk>(m, "_CoreErrorWalk")
         .def("columns", &CoreErrorWalk::columns)
         .def("error_index", [](const CoreErrorWalk& self, nb::list tables) { return error_index(self.core, self.walk, tables); })
+        .def("sections", &CoreErrorWalk::sections)
         .def("walked", [](const CoreErrorWalk& self) { return self.walk.gates.codes.size(); })
         .def("blocks", [](const CoreErrorWalk& self) { return block_tuple(self.walk.blocks); })
+        .def("spans", [](const CoreErrorWalk& self) { return span_tuple(self.walk.blocks); })
         .def("nbytes", [](const CoreErrorWalk& self) { return self.walk.bytes(); })
         .def("search_cost", [](const CoreErrorWalk& self) {
             const auto [compared, steps] = self.walk.search_cost();

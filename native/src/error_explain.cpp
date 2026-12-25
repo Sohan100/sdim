@@ -670,6 +670,7 @@ private:
 }  // namespace
 
 nb::object error_index(std::shared_ptr<const CircuitCore> core, const Walk& walk, nb::list tables) {
+    if (!ErrorIndex::fits(*core)) return nb::none();
     std::unordered_map<I64, I32> by_kind;
     std::vector<Table> made;
     for (nb::handle entry : tables) {

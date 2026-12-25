@@ -2,6 +2,7 @@
 The error model made from the circuit object (sdim._core_errors), against DetectorErrorModel.from_circuit: the same mechanisms
 in the same order, with the same probabilities bit for bit, and None wherever from_circuit raises.
 """
+import collections
 import random
 import signal
 import time
@@ -367,7 +368,9 @@ def test_a_loop_too_long_to_write_out_is_still_folded():
     _held(Circuit(1, 2))     # skips before the loop is built, which without the extension is a list of all its rounds
     held = _held(_long_loop(2 ** 29, {"prob": 0.001, "noise_channel": "f"}))
     folded = FoldedErrorModel.from_core(held.core, held.objects)
-    assert folded.walked < 10 and folded.unroll() is None
+    assert folded.walked < 10
+    with pytest.raises(ValueError, match="line_sections"):
+        folded.unroll()
     assert FoldedErrorModel.from_core(held.core, held.objects, fold=False) is None
 
 
@@ -599,3 +602,542 @@ def test_a_changed_shared_instruction_counts(q, join, monkeypatch):
                     check(circuit)
                 if before is not None and what != "gate":
                     assert str(DetectorErrorModel.from_circuit(pair[first])) != before
+
+
+def _lines(model, shift=0):
+    """The mechanisms of a model as sortable values, detectors moved by `shift`, probabilities bit for bit."""
+    n = model.num_detectors
+    return [(tuple(tuple(sorted((t + shift if t < n else t, c) for t, c in g.items())) for g in m.generators),
+             m.probability.hex(), m.table is not None) for m in model.mechanisms]
+
+
+def _added_up(sections):
+    """The lines that line_sections() stands for, with every pass of every block written out."""
+    out = collections.Counter()
+    for part in sections:
+        if isinstance(part, DetectorErrorModel):
+            out.update(_lines(part))
+            continue
+        for p in range(part.count):
+            out.update(_lines(part.lines, p * part.shift))
+    return out
+
+
+def _memory_blocks(seed, q, tables=False):
+    """
+    One or two loops of rounds that measure some qudits and compare with the round before. Returns the circuit that has
+    `counts` rounds in its loops, and counts to start from.
+    """
+    rng = random.Random(seed)
+    n = rng.randint(1, 5)
+
+    def noisy(circuit):
+        for _ in range(rng.randrange(4)):
+            _noise(rng, circuit, n, tables) if rng.random() < 0.7 else _carried(rng, circuit, n, q)
+
+    def block():
+        measured = [rng.randrange(n) for _ in range(rng.randint(1, 3))]
+        width = len(measured)
+        head, body = Circuit(n, q), Circuit(n, q)
+        for qudit in measured:
+            head.add_gate("RESET", qudit)
+            head.add_gate("M", qudit)
+        for qudit in measured:
+            noisy(body)
+            if rng.random() < 0.4:
+                body.add_gate("RESET", qudit)
+            body.add_gate("M", qudit)
+        for i in range(width):
+            body.add_gate("DETECTOR", expr=f"rec[-{i + 1}] + {q - 1}*rec[-{i + 1 + width}]")
+        if rng.random() < 0.4:
+            noisy(body)
+        return head, body
+
+    parts = [block() for _ in range(rng.choice((1, 1, 2)))]
+    tail = Circuit(n, q)
+    for qudit in range(n):
+        tail.add_gate("M", qudit)
+    tail.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-1] + rec[-{n + 1}]")
+
+    def made(counts):
+        out = None
+        for (head, body), k in zip(parts, counts):
+            out = head + body * k if out is None else out + head + body * k
+        return out + tail
+
+    return made, [rng.choice((8, 9, 12, 13, 17, 30, 64, 200)) for _ in parts]
+
+
+def _check_sections(circuit):
+    """line_sections() adds up to the lines of from_circuit. Returns the folded model and whether a block repeats."""
+    _held(circuit)
+    folded = FoldedErrorModel.from_circuit(circuit)
+    assert folded is not None
+    sections = folded.line_sections()
+    expected = DetectorErrorModel.from_circuit(circuit)
+    assert sections[0].num_detectors == expected.num_detectors
+    assert _added_up(sections) == collections.Counter(_lines(expected))
+    return folded, any(part.count > 1 for part in sections[1::2])
+
+
+@pytest.mark.parametrize("tables", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_line_sections_add_up(q, tables):
+    repeated = 0
+    for seed in range(25):
+        made, counts = _memory_blocks(seed, q, tables)
+        repeated += _check_sections(made(counts))[1]
+    assert repeated >= 10
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+def test_line_sections_of_loops_that_carry_errors(q, nested):
+    for seed in range(40):
+        _check_sections(loop_circuit(seed, q, nested))
+        _check_sections(compared_circuit(seed, q))
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_with_passes(q):
+    """A block with k passes is the model of the circuit with that many rounds, lines in order."""
+    checked = 0
+    for seed in range(12):
+        made, counts = _memory_blocks(seed, q)
+        _held(Circuit(1, 2))
+        folded = FoldedErrorModel.from_circuit(made(counts))
+        if not folded.blocks or len(counts) != len(folded.blocks):
+            continue
+        for block, (count, *_) in enumerate(folded.blocks):
+            for k in (1, 2, 3, count, count + 1, 12, 13):
+                # A block's pass can be several rounds of its loop.
+                expected = [str(DetectorErrorModel.from_circuit(made(counts[:block] + [n] + counts[block + 1:])))
+                            for n in (counts[block] + (k - count) * period for period in range(1, 5)) if n >= 1]
+                assert str(folded.with_passes(block, k)) in expected
+                checked += 1
+    assert checked >= 20
+
+
+def test_with_passes_refuses_what_is_no_block():
+    _held(Circuit(1, 2))     # skips without the extension
+    folded = FoldedErrorModel.from_circuit(compared_circuit(1, 3))
+    with pytest.raises(IndexError):
+        folded.with_passes(len(folded.blocks), 2)
+    with pytest.raises(ValueError, match="at least one pass"):
+        folded.with_passes(0, 0)
+
+
+def _detecting(model):
+    """The lines with a detector, each as (lowest detector, the line), observables counted from the last detector."""
+    n = model.num_detectors
+    out = collections.Counter()
+    for m in model.mechanisms:
+        gens = tuple(tuple(sorted(((0, t, c) if t < n else (1, t - n, c)) for t, c in g.items())) for g in m.generators)
+        low = min((t for g in gens for kind, t, _ in g if kind == 0), default=None)
+        if low is not None:
+            out[low, gens, m.probability.hex()] += 1
+    return out
+
+
+def _moved_line(line, s):
+    low, gens, p = line
+    return low + s, tuple(tuple((kind, t + s if kind == 0 else t, c) for kind, t, c in g) for g in gens), p
+
+
+def _passes_that_repeat(models, s):
+    """
+    Whether one threshold splits every model of `models`, of k, k + 1, ... passes, such that the next one has the lines
+    below it as they are, the others moved by `s`, and the same s detectors' worth of lines at it.
+    """
+    for t in range(models[0].num_detectors + 1):
+        added = []
+        for small, large in zip(models, models[1:]):
+            kept = collections.Counter()
+            for line, count in _detecting(small).items():
+                kept[line if line[0] < t else _moved_line(line, s)] += count
+            large = _detecting(large)
+            if kept - large or any(not t <= line[0] < t + s for line in large - kept):
+                break
+            added.append(large - kept)
+        else:
+            if all(each == added[0] for each in added):
+                return True
+    return False
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 2147483629])
+def test_passes_repeat_from_the_span_on(q):
+    """The law of native/core-error-model.md, "Lines across the border of a pass"."""
+    checked = 0
+    for seed in range(30):
+        made, _ = _memory_blocks(seed, q)
+        _held(Circuit(1, 2))     # skips without the extension
+        for circuit in (made([40, 30]), compared_circuit(seed, q), loop_circuit(seed, q)):
+            folded = FoldedErrorModel.from_circuit(circuit)
+            for block, ((_, s, *_), span) in enumerate(zip(folded.blocks, folded.spans)):
+                assert s or not span
+                if not s or span > 12:
+                    continue
+                models = [folded.with_passes(block, max(span, 1) + i) for i in range(4)]
+                assert [m.num_detectors - models[0].num_detectors for m in models] == [0, s, 2 * s, 3 * s]
+                assert _passes_that_repeat(models, s)
+                checked += 1
+    assert checked >= 30
+
+
+def _chain(seed, q, nested):
+    """
+    Rounds that move the qudits along a chain, so that an error is measured several rounds after it happens. Returns the
+    circuit with `rounds` rounds, some of which have a first and a last round that differ from the others.
+    """
+    rng = random.Random(seed)
+    n = rng.randint(3, 9)
+    chain = rng.sample(range(n), rng.randint(2, n))
+    head, body, inner, first, last, tail = (Circuit(n, q) for _ in range(6))
+    # SWAPs in the order of the chain take a value to its end in one round, and then back by one place a round. So where
+    # the noise and the measurement are decides how many rounds pass between them: none in half of the circuits.
+    far = rng.random() < 0.5
+    if far:
+        chain = rng.sample(range(n), n)
+    source, probe = (rng.choice(chain), rng.choice(chain)) if far else (chain[0], chain[-1])
+
+    def noisy(circuit, qudit):
+        if far:
+            circuit.add_gate("N1", source, prob=0.01, channel="f")
+            return
+        pick = rng.randrange(3)
+        if pick == 0:
+            circuit.add_gate("N1", qudit, prob=0.01, channel="f")
+        elif pick == 1:
+            circuit.add_gate("N1", qudit, prob=0.02, channel="d")
+        else:
+            circuit.add_gate("N2", qudit, (qudit + 1) % n, prob=0.015)
+
+    def round_(circuit, extra=0):
+        for a, b in zip(chain, chain[1:]):
+            circuit.add_gate("SWAP" if far or rng.random() < 0.85 else "CNOT", a, b)
+        for _ in range(rng.randint(1, 2) + extra):
+            noisy(circuit, chain[0] if rng.random() < 0.7 else rng.randrange(n))
+        circuit.add_gate("M", probe)
+        if far or rng.random() < 0.7:
+            circuit.add_gate("RESET", probe)
+        back = rng.randint(1, 2)
+        circuit.add_gate("DETECTOR", expr=f"rec[-1] + {rng.randrange(1, q)}*rec[-{1 + back}]")
+
+    # An error from in front of the loop that arrives rounds later has the detectors of a line of a later round.
+    for qudit in rng.sample(chain, rng.randint(1, len(chain))):
+        head.add_gate("N1", qudit, prob=0.2, channel="f")
+    for i in range(4):
+        head.add_gate("M", i % n)
+    round_(body)
+    if nested:
+        round_(inner)
+    round_(first, 1)
+    round_(last, 1)
+    # Without a measurement behind the loop, what is still on its way at the end is never seen.
+    if rng.random() < 0.5:
+        for qudit in chain:
+            tail.add_gate("M", qudit)
+        tail.add_gate("DETECTOR", expr="rec[-1]")
+        tail.add_gate("LOGICAL_OBSERVABLE", expr=f"rec[-{rng.randint(1, len(chain))}]")
+    times, ends = rng.choice((2, 9, 12)), rng.random() < 0.3
+
+    def made(rounds):
+        loop = body + inner * times if nested else body
+        out = head + first if ends else head
+        out = out + loop * rounds
+        return (out + last if ends else out) + tail
+
+    return made
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_line_sections_of_every_number_of_rounds(q, nested):
+    """From one round to well past where the walk starts to skip, errors reaching up to eight rounds ahead."""
+    _held(Circuit(1, 2))     # skips without the extension
+    far = folded_at_all = 0
+    for seed in range(24 if nested else 40):
+        made = _chain(seed, q, nested)
+        for rounds in range(1, 25 if nested else 41):
+            folded, repeats = _check_sections(made(rounds))
+            folded_at_all += repeats
+            far = max(far, *folded.spans, 0)
+    assert far >= 5 and folded_at_all >= 20
+
+
+def test_line_sections_of_errors_that_travel_for_many_rounds():
+    """Eight written passes don't show that a line repeats where an error is measured seven rounds later."""
+    _held(Circuit(1, 2))     # skips before the loop is built, which without the extension is a list of all its rounds
+    head, body = Circuit(20, 2), Circuit(20, 2)
+    head.add_gate("N2", 13, 17, prob=0.01)
+    head.add_gate("N1", 18, prob=0.2, channel="f")
+    for qudit in (1, 18, 0, 16, 3, 16, 9):
+        head.add_gate("M", qudit)
+    for qudit in (14, 15, 16, 17):
+        body.add_gate("SWAP", qudit, qudit + 1)
+    body.add_gate("N1", 14, prob=0.001, channel="f")
+    body.add_gate("M", 14)
+    body.add_gate("RESET", 14)
+    body.add_gate("DETECTOR", expr="rec[-3] + rec[-1]")
+    folded, _ = _check_sections(head + body * 200)
+    assert folded.spans == (7,) and folded.line_sections()[1].count == 186
+    assert len(folded.line_sections()[1].lines.mechanisms) > 0
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_passes_repeat_beyond_a_span_of_twelve(q):
+    """Sixteen qudits in a chain, so an error reaches further than the passes a folded decoder takes by itself."""
+    _held(Circuit(1, 2))     # skips without the extension
+    head, body, tail = Circuit(16, q), Circuit(16, q), Circuit(16, q)
+    head.add_gate("N1", 7, prob=0.2, channel="f")
+    head.add_gate("M", 0)
+    for qudit in range(15):
+        body.add_gate("SWAP", qudit, qudit + 1)
+    body.add_gate("N1", 0, prob=0.01, channel="f")
+    body.add_gate("M", 0)
+    body.add_gate("RESET", 0)
+    body.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    tail.add_gate("M", 1)
+    folded, repeats = _check_sections(head + body * 100 + tail)
+    span = folded.spans[0]
+    assert repeats and span > 12
+    assert _passes_that_repeat([folded.with_passes(0, span + i) for i in range(4)], folded.blocks[0][1])
+
+
+def _needs_part(part):
+    """A loop of 20 rounds that the walk folds wrongly, or refuses, if it leaves `part` of a state uncompared."""
+    q = 5
+    head, body, tail = Circuit(2, q), Circuit(2, q), Circuit(2, q)
+
+    def noise(qudit):
+        body.add_gate("N1", qudit, prob=0.01, channel="f")
+
+    def detector(expr):
+        tail.add_gate("DETECTOR", expr=expr)
+
+    if part in (1, 2):              # two qudits change places
+        body.add_gate("SWAP", 0, 1)
+        noise(0)
+        tail.add_gate("M", 0)
+        tail.add_gate("M", 1)
+        add = "DETECTOR" if part == 1 else "LOGICAL_OBSERVABLE"
+        tail.add_gate(add, expr="rec[-2]")
+        tail.add_gate(add, expr="rec[-1]")
+    elif part == 4:                 # one coefficient of a mechanism of two qudits doubles from round to round
+        body.add_gate("MUL", 0, a=2)
+        body.add_gate("N2", 0, 1, prob=0.01)
+        tail.add_gate("M", 0)
+        tail.add_gate("M", 1)
+        tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-2]")
+        tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    elif part == 8:                 # a record that waits lies further back after each round
+        noise(0)
+        body.add_gate("M", 0)
+        detector("rec[-3]")
+    else:                           # the detector behind that reads the last round's record breaks the pattern
+        head.add_gate("M", 0)
+        body.add_gate("RESET", 0)
+        if part == 16:
+            noise(0)
+        else:                       # of rank 2, so that the coefficient of its detector stays in the mechanism
+            body.add_gate("N2", 0, 1, prob=0.01)
+        body.add_gate("M", 0)
+        body.add_gate("DETECTOR", expr="rec[-2]")
+        if part == 16:              # without the reset, errors on qudit 1 reach a detector behind the loop for ever
+            tail.add_gate("RESET", 1)
+        tail.add_gate("M", 1)
+        if part == 16:
+            detector("rec[-1]")
+            detector("rec[-2]")
+        else:
+            tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+            detector("2*rec[-2]")
+    return head + body * 20 + tail
+
+
+@pytest.mark.parametrize("part", [1, 2, 4, 8, 16, 32])
+def test_every_part_of_a_state_is_needed(part):
+    _held(Circuit(1, 2))     # skips before the loop is built, which without the extension is a list of all its rounds
+    circuit = _needs_part(part)
+    held = _held(circuit)
+    expected = str(DetectorErrorModel.from_circuit(circuit))
+    folded = FoldedErrorModel.from_core(held.core, held.objects)
+    assert folded.walked < 20 and str(folded.unroll()) == expected
+    broken = FoldedErrorModel.from_core(held.core, held.objects, uncompared=part)
+    assert broken is None or str(broken.unroll()) != expected
+
+
+@pytest.mark.parametrize("q", [2, 3, 2147483629])
+def test_sections_of_2_to_40_rounds(q):
+    """Against the sections at 200 rounds: the same lines, more passes, and the lines behind moved along."""
+    found = 0
+    for seed in range(20):
+        made, counts = _memory_blocks(seed, q)
+        if len(counts) != 1:
+            continue
+        _held(Circuit(1, 2))
+        short = FoldedErrorModel.from_circuit(made([200]))
+        if len(short.blocks) != 1:
+            continue
+        long = FoldedErrorModel.from_circuit(made([2 ** 40]))
+        a, b = short.line_sections(), long.line_sections()
+        period = (2 ** 40 - 200) // (b[1].count - a[1].count)
+        assert (b[1].count - a[1].count) * period == 2 ** 40 - 200 and b[1].shift == a[1].shift
+        moved = (b[1].count - a[1].count) * a[1].shift
+        assert b[0].num_detectors == a[0].num_detectors + moved
+        for before, after, shift in ((a[0], b[0], 0), (a[1].lines, b[1].lines, 0), (a[2], b[2], moved)):
+            n = before.num_detectors
+            expected = collections.Counter(
+                (tuple(tuple((t + shift if t < n else t - n + after.num_detectors, c) for t, c in g) for g in gens), p, tb)
+                for gens, p, tb in _lines(before))
+            got = collections.Counter(_lines(after))
+            # A line of observables alone carries the errors of every round, so its probability moves with their number.
+
+            def alone(lines):
+                return collections.Counter((g, tb) for (g, _, tb), count in lines.items() for _ in range(count))
+
+            assert alone(got) == alone(expected)
+            assert all(p == q_ for (g, p, _), (_, q_, _) in zip(sorted(got), sorted(expected))
+                       if any(t < after.num_detectors for gen in g for t, _ in gen))
+        found += 1
+    assert found >= 8
+
+
+def test_errors_of_every_round_on_one_observable():
+    """An error that only the observable sees, in each of 2**40 rounds, is one line that has mixed fully."""
+    circuit, body, tail = Circuit(2, 2), Circuit(2, 2), Circuit(2, 2)
+    circuit.add_gate("M", 0)
+    body.add_gate("N1", 1, prob=0.001, noise_channel="f")
+    body.add_gate("N1", 0, prob=0.001, noise_channel="f")
+    body.add_gate("M", 0)
+    body.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    tail.add_gate("M", 1)
+    tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    _held(Circuit(1, 2))
+    for rounds in (50, 2 ** 40):
+        sections = FoldedErrorModel.from_circuit(circuit + body * rounds + tail).line_sections()
+        alone = [m for part in sections[::2] for m in part.mechanisms
+                 if all(t >= part.num_detectors for g in m.generators for t in g)]
+        assert len(alone) == 1
+        assert alone[0].probability == pytest.approx(1 - 0.998 ** rounds, rel=1e-12)
+
+
+def _long_stim(task, d, rounds):
+    """A generated Stim circuit of many rounds, its loop built here: from_stim writes short loops out and refuses these."""
+    stim = pytest.importorskip("stim")
+    noise = dict(before_round_data_depolarization=0.001, before_measure_flip_probability=0.002,
+                 after_reset_flip_probability=0.0015)
+    made = stim.Circuit.generated(task, distance=d, rounds=rounds, **noise)
+    short = [from_stim(str(stim.Circuit.generated(task, distance=d, rounds=r, **noise).flattened())) for r in (3, 4)]
+    x, y = (list(c.operations) for c in short)
+    size = len(y) - len(x)
+
+    def same(u, v):
+        return [str(o) for o in u] == [str(o) for o in v]
+
+    at = next(i for i in range(len(x), -1, -1) if same(y, x[:i] + y[i:i + size] + x[i:]))
+
+    def part(ops):
+        out = Circuit(short[0].num_qudits, 2)
+        for o in ops:
+            out.add_gate(short[0].gate_data.get_gate_name(o.gate_id), o.qudit_index, o.target_index, **(o.params or {}))
+        return out
+
+    _held(Circuit(1, 2))
+    return made, part(x[:at]) + part(y[at:at + size]) * (rounds - 3) + part(x[at:])
+
+
+def _stim_window(dem, lo, hi):
+    """{(detectors, observables): probability} of the errors of a folded Stim model whose first detector is in [lo, hi)."""
+    out = {}
+
+    def measure(block):
+        """(how far the block shifts the detectors, one past the last detector it names)."""
+        at = top = 0
+        for i in block:
+            if i.type == "repeat":
+                step, reach = measure(i.body_copy())
+                top = max(top, at + step * (i.repeat_count - 1) + reach)
+                at += step * i.repeat_count
+            elif i.type == "shift_detectors":
+                at += i.targets_copy()[0]
+            elif i.type == "error":
+                top = max([top] + [at + t.val + 1 for t in i.targets_copy() if t.is_relative_detector_id()])
+        return at, top
+
+    def walk(block, at):
+        for i in block:
+            if i.type == "repeat":
+                body = i.body_copy()
+                step, reach = measure(body)
+                for k in range(max(0, (lo - at - reach) // step), min(i.repeat_count, (hi - at) // step + 1)):
+                    walk(body, at + k * step)
+                at += step * i.repeat_count
+            elif i.type == "shift_detectors":
+                at += i.targets_copy()[0]
+            elif i.type == "error":
+                det = tuple(sorted(at + t.val for t in i.targets_copy() if t.is_relative_detector_id()))
+                obs = tuple(sorted(t.val for t in i.targets_copy() if t.is_logical_observable_id()))
+                if det and lo <= det[0] < hi:
+                    p, before = i.args_copy()[0], out.get((det, obs), 0.0)
+                    out[det, obs] = before * (1 - p) + p * (1 - before)
+        return at
+
+    walk(dem, 0)
+    return out
+
+
+def _sections_window(sections, lo, hi):
+    """The same of line_sections() at q=2, where a mechanism of rank r is 2**r - 1 of Stim's independent errors."""
+    out, n = {}, sections[0].num_detectors
+
+    def add(mechanism, shift):
+        generators = [({t + shift for t in g if t < n}, {t - n for t in g if t >= n}) for g in mechanism.generators]
+        rank = len(generators)
+        p = (1 - (1 - mechanism.probability) ** (1 / 2 ** (rank - 1))) / 2
+        for mask in range(1, 2 ** rank):
+            det, obs = set(), set()
+            for k in range(rank):
+                if mask >> k & 1:
+                    det ^= generators[k][0]
+                    obs ^= generators[k][1]
+            key = tuple(sorted(det)), tuple(sorted(obs))
+            if key[0] and lo <= key[0][0] < hi:
+                before = out.get(key, 0.0)
+                out[key] = before * (1 - p) + p * (1 - before)
+
+    for part in sections:
+        if isinstance(part, DetectorErrorModel):
+            for mechanism in part.mechanisms:
+                add(mechanism, 0)
+            continue
+        for mechanism in part.lines.mechanisms:
+            det = [t for g in mechanism.generators for t in g if t < n]
+            first = max(0, (lo - max(det)) // part.shift)
+            for k in range(first, min(part.count, (hi - min(det)) // part.shift + 1)):
+                add(mechanism, k * part.shift)
+    return out
+
+
+@pytest.mark.parametrize("rounds", [200, 2 ** 40])
+@pytest.mark.parametrize("task, d", [("repetition_code:memory", 3), ("repetition_code:memory", 9),
+                                     ("surface_code:rotated_memory_z", 3), ("surface_code:rotated_memory_x", 5)])
+def test_sections_of_stim_codes(task, d, rounds):
+    made, circuit = _long_stim(task, d, rounds)
+    sections = FoldedErrorModel.from_circuit(circuit).line_sections()
+    dem = made.detector_error_model()
+    n = sections[0].num_detectors
+    assert n == dem.num_detectors and sections[1].count > rounds - 20
+    for lo in (0, 37, n // 3, n // 2 + 11, n - 80):
+        ours, theirs = _sections_window(sections, lo, lo + 60), _stim_window(dem, lo, lo + 60)
+        assert set(ours) == set(theirs)
+        assert all(ours[key] == pytest.approx(theirs[key], rel=1e-12) for key in ours)
+
+
+def test_a_long_loop_that_never_repeats_is_given_up():
+    """Its sets grow to the square of the rounds, so it is refused long before it has used much memory."""
+    _held(Circuit(1, 2))
+    made, _ = _memory_blocks(18, 2147483629)
+    assert FoldedErrorModel.from_circuit(made([200])).blocks == ()
+    assert FoldedErrorModel.from_circuit(made([2 ** 40])) is None
