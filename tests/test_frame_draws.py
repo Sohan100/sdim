@@ -64,7 +64,13 @@ def random_circuit(q, seed, n=4, length=40, detectors=5):
         circuit.add_gate("M", a)
     measured += n
     for k in range(detectors):
-        terms = [f"{rng.randrange(1, min(q, 1000))}*rec[{r}]" for r in rng.sample(range(measured), min(3, measured))]
+        terms = [(rng.randrange(1, min(q, 1000)), r) for r in rng.sample(range(measured), min(3, measured))]
+        # Some name a record again, with any factor, with the same one up to q times, or with the one that takes it out.
+        factor, record = rng.choice(terms)
+        terms += [(factor, record)] * rng.choice((0, 0, 1, 2, min(q, 20) - 1)) + [(rng.randrange(1, min(q, 1000)), record)] * rng.choice((0, 0, 1))
+        terms += [(q - factor, record)] * rng.choice((0, 0, 1))
+        rng.shuffle(terms)
+        terms = [f"{v}*rec[{r}]" for v, r in terms]
         circuit.add_gate("DETECTOR" if k else "LOGICAL_OBSERVABLE", expr=" + ".join(terms))
     return circuit
 

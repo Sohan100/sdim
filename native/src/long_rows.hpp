@@ -36,11 +36,12 @@ public:
         entries_.push_back(entries);
         values_.resize(values_.size() + static_cast<size_t>(words_));
     }
+    // Adds a value below q to a column of the row that `start` made last. A set may have several entries for a column.
     void put(int64_t column, uint64_t value) {
         uint64_t* const row = values_.data() + values_.size() - words_;
-        if (bytes_ == 1) reinterpret_cast<uint8_t*>(row)[column] = static_cast<uint8_t>(value);
-        if (bytes_ == 2) reinterpret_cast<uint16_t*>(row)[column] = static_cast<uint16_t>(value);
-        if (bytes_ == 4) reinterpret_cast<uint32_t*>(row)[column] = static_cast<uint32_t>(value);
+        if (bytes_ == 1) add(reinterpret_cast<uint8_t*>(row)[column], value);
+        if (bytes_ == 2) add(reinterpret_cast<uint16_t*>(row)[column], value);
+        if (bytes_ == 4) add(reinterpret_cast<uint32_t*>(row)[column], value);
     }
 
     bool empty() const { return entries_.empty(); }
@@ -66,6 +67,12 @@ public:
     }
 
 private:
+    template <class T>
+    void add(T& to, uint64_t value) const {
+        const uint64_t sum = to + value;
+        to = static_cast<T>(sum >= q_ ? sum - q_ : sum);
+    }
+
     uint64_t q_;
     int64_t width_;
     int bytes_;

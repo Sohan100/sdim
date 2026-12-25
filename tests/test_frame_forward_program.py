@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
+from sympy import isprime
 from ._frame_reference import Frame
 from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
@@ -16,6 +17,7 @@ from .test_frame_forward import surface_like
 from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, _streams
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim.circuit import _GATE_PARAMS, operations_of
+from sdim.dem import DetectorErrorModel
 from sdim.gatedata import GateData
 from sdim.tableau.tableau_prime import ExtendedTableau
 
@@ -1198,3 +1200,64 @@ def test_equal_tables_share_their_kind_and_a_changed_one_is_read_again(q, monkey
             except ValueError as error:
                 answers.append(str(error))
     assert answers[0] == answers[1] and answers[2] == answers[3]
+
+
+def _repeated_terms(q, records, rng):
+    """The terms of a detector that names records several times: at random, twice, three times, q times, or with sum 0."""
+    kind, terms = rng.integers(5), []
+    for r in rng.choice(records, size=rng.integers(1, 3), replace=False).tolist():
+        if kind == 0:
+            terms += [(r, int(c)) for c in rng.integers(1, q, size=rng.integers(1, 5))]
+        elif kind < 4:
+            terms += [(r, int(rng.integers(1, q)))] * [2, 3, min(q, 40)][kind - 1]
+        else:
+            c = int(rng.integers(1, q))
+            terms += [(r, c), (r, q - c)]
+    return [terms[i] for i in rng.permutation(len(terms))]
+
+
+@pytest.mark.parametrize("q", [2, 3, 4, 5, 6, 131, 257, 32749, 65537, 2147483629])
+@pytest.mark.parametrize("columns, idle", [(1, 0), (8, 1000), (40, 0), (40, 1000)])       # idle gates make the table pay
+def test_columns_that_name_a_record_more_than_once(q, columns, idle, monkeypatch):
+    """The detectors and observables are the sums of the records of the same shots, and those of the circuit with its terms added up."""
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    monkeypatch.setattr("sdim._streams.COMPOSITE", True)
+    n = 4
+    for seed in range(4):
+        rng = np.random.default_rng([q, columns, idle, seed])
+        one = _repeated_terms(q, n, rng)
+        lists = [one if seed % 2 else _repeated_terms(q, n, rng) for _ in range(columns + 1)]     # one text for all, or each its own
+        circuits = []
+        for joined in (False, True):
+            c = Circuit(n + 1, q)
+            for a in range(n):
+                c.add_gate("N1", a, prob=0.6, noise_channel="d")
+            c.add_gate("CNOT", 0, 1)
+            c.add_gate("N2", 1, 2, prob=0.5)
+            for a in range(n):
+                c.add_gate("M", a)
+            for _ in range(idle):
+                c.add_gate("H", n)
+            for k, terms in enumerate(lists):
+                if joined:
+                    sums = {}
+                    for r, v in terms:
+                        sums[r] = (sums.get(r, 0) + v) % q
+                    terms = [(r, v) for r, v in sums.items() if v] or [(0, 0)]
+                c.add_gate("DETECTOR" if k < columns else "LOGICAL_OBSERVABLE", expr=" + ".join(f"{v}*rec[{r - n}]" for r, v in terms))
+            circuits.append(c)
+        for shots in (10, 2000):
+            found = []
+            for call in (lambda: Program(circuits[0]).sample_measurements(shots), lambda: Program(circuits[0]).sample_detectors(shots),
+                         lambda: Program(circuits[1]).sample_detectors(shots)):
+                np.random.seed(seed)
+                random.seed(seed)
+                found.append(call())
+            records = found[0].astype(object)
+            want = np.stack([sum((v * records[:, r] for r, v in terms), 0 * records[:, 0]) % q for terms in lists], axis=1).astype(np.int64)
+            for detectors, observables in found[1:]:
+                assert np.array_equal(np.concatenate([detectors, observables], axis=1), want)
+        if isprime(q):
+            models = [DetectorErrorModel.from_circuit(c) for c in circuits]
+            samples = [np.concatenate(m.compile_sampler(seed=seed).sample(500)[:2], axis=1) for m in models]
+            assert str(models[0]) == str(models[1]) and np.array_equal(*samples)

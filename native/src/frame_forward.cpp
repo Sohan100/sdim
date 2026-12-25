@@ -1117,18 +1117,44 @@ private:
         std::vector<uint32_t> next(at.begin(), at.end() - 1);
         t_.places.resize(c_.terms.size());
         if (!kBits) t_.coefs.resize(c_.terms.size());
+        bool twice = false;
         for (size_t column = 0; column + 1 < c_.ends.size(); ++column) {
             const uint32_t to = place(c_, static_cast<int64_t>(column));
             for (int64_t i = c_.ends[column]; i < c_.ends[column + 1]; ++i) {
                 const Term& term = c_.terms[static_cast<size_t>(i)];
                 const uint32_t k = next[static_cast<size_t>(term.row)]++;
+                twice = twice || (k > at[static_cast<size_t>(term.row)] && t_.places[k - 1] == to);
                 t_.places[k] = to;
                 if (!kBits) t_.coefs[k] = static_cast<uint32_t>(term.coef);
             }
         }
+        if (twice) join(at);
         // Set 1 + r is the one of record r. An empty one is never used.
         t_.ends.assign(1, 0);
         t_.ends.insert(t_.ends.end(), at.begin(), at.end());
+    }
+    // Adds up the entries of a record for the same place, which stand side by side, and leaves out the sums that are 0 mod q.
+    // Set r begins at at[r].
+    void join(std::vector<uint32_t>& at) {
+        uint32_t out = 0;
+        for (size_t r = 0; r + 1 < at.size(); ++r) {
+            const uint32_t end = at[r + 1];
+            uint32_t k = at[r];
+            at[r] = out;
+            while (k < end) {
+                const uint32_t to = t_.places[k];
+                uint64_t sum = 0;
+                for (; k < end && t_.places[k] == to; ++k) sum += kBits ? 1 : t_.coefs[k];
+                sum %= q_;
+                if (sum == 0) continue;
+                t_.places[out] = to;
+                if (!kBits) t_.coefs[out] = static_cast<uint32_t>(sum);
+                ++out;
+            }
+        }
+        at.back() = out;
+        t_.places.resize(out);
+        if (!kBits) t_.coefs.resize(out);
     }
     Reach of_record(int64_t r) const {
         const auto set = static_cast<uint32_t>(1 + r);
