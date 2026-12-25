@@ -1286,6 +1286,15 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- A signal handler or finalizer that draws from a sampler while a call of the same thread is drawing from it gets a
+  `RuntimeError`, and the outer call goes on. This holds for the samplers of error models, `WideSampler`, the state
+  engine, `MagicSampler`, `MagicLoop` and `DecisionSampler`. 2.0.2 has this fault: such a call waited forever in the
+  samplers of error models, `WideSampler`, `MagicSampler` and `MagicLoop`, and got wrong rows from `DecisionSampler`.
+- Threads that share a `DecisionSampler` no longer get the same rows, and a call of one that raises, by Ctrl+C for
+  example, leaves the stream where it was. 2.0.0 to 2.0.2 have this fault.
+- A `WideSampler.sample` call that raises no longer loses its rows. 2.0.2 has this fault.
+- A call for a few rows of an error model sampler that Ctrl+C stops no longer loses the rest of its block. 2.0.2 does
+  not have this fault.
 - Ctrl+C during a threaded native call of a sampler of a circuit with T gates could raise `RuntimeError: the call
   was interrupted` when another thread ended before the calling one had noted what the signal handler raised.
 - The fault-count sampler, the wide-integer sampler and the results files of `shepherd` give their locks back
