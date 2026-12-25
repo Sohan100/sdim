@@ -83,13 +83,14 @@ def equal(one, two):
 def read_until(p, name, stop, error):
     """
     Reads p.name, with `error` raised at the line number `stop` that runs in sdim, or at the next one if that line gives a
-    thread its generator back, where Python handles no signal. False if the read ends before.
+    thread its generator back, where Python handles no signal. False if the read ends before. Not where kernels load, since a
+    trace function can raise there before a `with` gives back the lock of numba, and other threads wait then.
     """
     lines = 0
 
     def trace(frame, event, arg):
         nonlocal lines
-        if not frame.f_code.co_filename.startswith(HERE):
+        if not frame.f_code.co_filename.startswith(HERE) or frame.f_code.co_filename.endswith(("_jit.py", "_lazy_jit.py")):
             return None
         if event == "line":
             lines += 1
