@@ -13,17 +13,27 @@
 
 namespace sdim_native {
 
+// What a circuit keeps for its next shots.
+class KeptShot {
+public:
+    virtual ~KeptShot() = default;
+    virtual std::size_t records() const = 0;
+    virtual std::size_t width() const = 0;          // bytes a record
+    virtual std::size_t work() const = 0;           // of a shot, in some ns
+    // Writes shot `shot` of the seed, the one of symbol_shots.cpp.
+    virtual void write(std::uint64_t seed, std::int64_t shot, unsigned char* out) const = 0;
+};
+
 // Record r is constant[r] plus the terms start[r] .. start[r + 1].  coef is empty at q = 2.
-struct KeptShots {
+struct KeptShots final : KeptShot {
     std::uint32_t q = 0, symbols = 0;
     std::vector<std::uint32_t> constant, start, symbol, coef;
 
-    std::size_t records() const { return constant.size(); }
-    std::size_t width() const { return q < 128 ? 1 : q < 32768 ? 2 : 4; }          // bytes a record
-    std::size_t work() const { return records() + symbol.size() + (q == 2 ? 1 : 300) * std::size_t{symbols}; }
+    std::size_t records() const override { return constant.size(); }
+    std::size_t width() const override { return q < 128 ? 1 : q < 32768 ? 2 : 4; }
+    std::size_t work() const override { return records() + symbol.size() + (q == 2 ? 1 : 300) * std::size_t{symbols}; }
 
-    // Writes shot `shot` of the seed, the one of symbol_shots.cpp.
-    void write(std::uint64_t seed, std::int64_t shot, unsigned char* out) const {
+    void write(std::uint64_t seed, std::int64_t shot, unsigned char* out) const override {
         constexpr std::size_t kFew = 256;
         std::uint32_t few[kFew];
         std::unique_ptr<std::uint32_t[]> many;

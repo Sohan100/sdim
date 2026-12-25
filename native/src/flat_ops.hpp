@@ -25,7 +25,7 @@ public:
     // plain rows, a gate the shots do not know, a qudit out of range, a pair of equal qudits, a detector
     // whose text is not a plain sum of records or reads a record that does not exist yet.
     // needed(text) gives the records that a detector's text needs, or None.
-    // `noiseless` stops with false at the first noise gate.
+    // `noiseless` gives false for a store with a noise gate, before anything else is read.
     bool read(PyObject* store, std::int64_t n, std::int64_t d, PyObject* needed, bool noiseless = false);
     // Whether the store still holds exactly what read saw.
     bool current(PyObject* store) const;

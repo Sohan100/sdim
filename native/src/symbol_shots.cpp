@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -34,6 +35,7 @@ using U8 = std::uint8_t;
 
 constexpr I64 kWords = 8;               // groups of 64 shots
 constexpr I64 kShots = 64 * kWords;
+constexpr I64 kLastShot = std::numeric_limits<I64>::max() - kShots + 1;      // the end of the block of a shot below is an I64
 constexpr I64 kFillBlock = 1024;        // symbols of one generator
 
 struct ShotJob {
@@ -338,7 +340,7 @@ void symbol_shots(I64 q, U64 key, U64 gamma, I64 digit_words, I64 first, I64 las
     const I64 records = static_cast<I64>(constant.shape(0));
     const I64 width = packed ? (records + 7) / 8 : records * (q < 128 ? 1 : q < 32768 ? 2 : 4);
     if (q < 2 || q >= (I64{1} << 31) || digit_words < 1 || digit_words > 64 || (q > 2 && (digit_words % 8 || 64 % digit_words)) ||
-        first < 0 || last < first || (packed && q != 2) ||
+        first < 0 || last < first || last > kLastShot || (packed && q != 2) ||
         static_cast<I64>(start.shape(0)) != records + 1 ||
         (symbol.shape(0) != coef.shape(0) && !(q == 2 && coef.shape(0) == 0)) ||
         static_cast<I64>(out.shape(0)) != last - first || static_cast<I64>(out.shape(1)) != width)
@@ -418,6 +420,7 @@ SymbolDraws::SymbolDraws(U32 q, U64 seed, I64 shot, I64 blocks) : state_(new Sta
     s.group = shot / 64;
     s.place = shot % 64;
 }
+
 SymbolDraws::~SymbolDraws() = default;
 
 I64 SymbolDraws::blocks() const { return (state_->count + kFillBlock - 1) / kFillBlock; }

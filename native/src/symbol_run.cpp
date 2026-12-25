@@ -26,6 +26,7 @@
 #include "core_engines.hpp"
 #include "frame_events_shared.hpp"
 #include "held_store.hpp"
+#include "kept_frame.hpp"
 #include "kept_shots.hpp"
 #include "numpy_out.hpp"
 #include "repeated_rows.hpp"
@@ -2211,6 +2212,12 @@ bool plain_rows(const StoreView& view) {
     return plain;
 }
 
+nb::object in_capsule(std::unique_ptr<KeptShot> kept) {
+    nb::capsule made(kept.get(), "sdim kept shots", [](void* p) noexcept { delete static_cast<KeptShot*>(p); });
+    static_cast<void>(kept.release());
+    return made;
+}
+
 // The forms of a circuit's records in a capsule for symbol_kept_shot, or None for a circuit that
 // symbol_values_of_store does not take and for records with more terms than most_terms.
 nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const char* isa_name, I64 most_terms,
@@ -2240,15 +2247,66 @@ nb::object symbol_kept_shots(nb::handle store, I64 n, I64 q, bool resets, const 
         for (const auto s : out.random) kept->symbols += s >= 0;
         good = true;
     });
-    if (!good) return nb::none();
-    nb::capsule made(kept.get(), "sdim kept shots", [](void* p) noexcept { delete static_cast<KeptShots*>(p); });
-    static_cast<void>(kept.release());
-    return made;
+    return good ? in_capsule(std::move(kept)) : nb::none();
 }
 
-// The records of symbol_values, from the forms.
-nb::object symbol_kept_shot(nb::capsule forms, U64 seed, I64 shot) {
-    const auto* kept = static_cast<const KeptShots*>(PyCapsule_GetPointer(forms.ptr(), "sdim kept shots"));
+class AllZero final : public OutcomeSource {
+public:
+    U32 outcome(I64) override {
+        ++asked;
+        return 0;
+    }
+    I64 asked = 0;
+};
+
+// The same with a KeptFrame, at q = 2. None for a circuit that it does not take, or not within `most_bytes`, as far
+// as a stopped try can tell. If it takes longer than `most_runs` runs of the circuit, about how many runs it takes, as a float.
+nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* isa_name, U64 most_bytes, I64 most_runs,
+                             int threads) {
+    using Clock = std::chrono::steady_clock;
+    check_store(store);
+    const Isa isa = checked_isa(n, 2, isa_name);
+    threads = checked_threads(threads);
+    const HeldStore held(store.ptr());
+    const StoreView& view = held.view;
+    auto kept = std::make_unique<KeptFrame>();
+    auto outcome = KeptFrame::Outcome::refused;
+    double price = 0;
+    unless_interrupted([&] {
+        nb::gil_scoped_release release;
+        if (!plain_rows(view) || !KeptFrame::fits(view, n, resets, static_cast<std::size_t>(most_bytes))) return;
+        SymbolCircuit circuit{n, 2, RowList(view.rows), view.qudits, view.targets, nullptr, nullptr,
+                              view.count, resets, std::numeric_limits<I64>::max()};
+        circuit.threads = threads;
+        circuit.handles_signals = true;
+        AllZero zeros;
+        circuit.source = &zeros;
+        const auto start = Clock::now();
+        const ShotValues reference(circuit, isa, 0, 0);
+        if (reference.error != SymbolError::none) return;
+        const auto middle = Clock::now();
+        // The clock and signals take their time too, so a run counts as 100 us at least.
+        const double run = std::max(std::chrono::duration<double>(middle - start).count(), 1e-4), most = static_cast<double>(most_runs) * run;
+        double taken = 0;
+        Signals signals(1);
+        outcome = kept->read(view, n, resets, reference.bytes, static_cast<std::size_t>(most_bytes), [&] {
+            signals.work(1);
+            taken = std::chrono::duration<double>(Clock::now() - middle).count();
+            return taken < most;
+        });
+        if (outcome != KeptFrame::Outcome::stopped) return;
+        const KeptFrame::Whole whole = kept->whole(view, resets, zeros.asked);
+        price = 1 + whole.times * taken / run;
+        // An estimate, so only a frame that is clearly too large has no other try.
+        if (whole.bytes > 2 * static_cast<double>(most_bytes)) outcome = KeptFrame::Outcome::refused;
+    });
+    if (outcome == KeptFrame::Outcome::stopped) return nb::float_(price);
+    return outcome == KeptFrame::Outcome::made ? in_capsule(std::move(kept)) : nb::none();
+}
+
+// The records of symbol_values, from what is kept.
+nb::object symbol_kept_shot(nb::capsule from, U64 seed, I64 shot) {
+    const auto* kept = static_cast<const KeptShot*>(PyCapsule_GetPointer(from.ptr(), "sdim kept shots"));
     if (kept == nullptr) throw nb::python_error();
     if (shot < 0) throw nb::value_error("shot out of range");
     PyObject* bytes = PyByteArray_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(kept->records() * kept->width()));
@@ -2350,6 +2408,7 @@ void bind_symbol_run(nb::module_& m) {
     m.def("symbol_values", &symbol_values);
     m.def("symbol_values_of_store", &symbol_values_of_store);
     m.def("symbol_kept_shots", &symbol_kept_shots);
+    m.def("symbol_kept_frame", &symbol_kept_frame);
     m.def("symbol_kept_shot", &symbol_kept_shot);
     // For tests: with 0 threads share all that they can.  Returns the number of ns before.
     m.def("symbol_shared_work", [](double ns) { return shared_work.exchange(ns); });

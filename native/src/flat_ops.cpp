@@ -129,6 +129,11 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
     StoreView view;
     if (!view.read(store)) throw nb::python_error();
     if (view.count == 0) return false;
+    if (noiseless) {        // about 1 ns a row, where the loop below takes 100
+        bool noise = false;
+        for (std::int64_t r = 0; r < view.count; ++r) noise |= view.rows[r].gate == kN1 || view.rows[r].gate == kN2;
+        if (noise) return false;
+    }
     // The operands and the rows are held from here on, so that Python code below (a detector's text of an
     // unusual kind) and later appends leave them as they are.
     rows_ = Py_NewRef(store_slot(store, store_slots.rows));
@@ -182,7 +187,6 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
                 continue;
             default: return false;
         }
-        if (noiseless && (row.gate == kN1 || row.gate == kN2)) return false;
         if (end == at) continue;
         if (!on_qudits || on_targets != pair || !in_range(qudits, at, end, n)) return false;
         if (pair) {

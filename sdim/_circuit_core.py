@@ -61,6 +61,9 @@ def core_of_text(text: str, dimension: int = 2):
 def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
     if not _is_prime_dimension(core.dimension):
         return None
+    from ._symbol_run import _check_shots
+
+    _check_shots(seed, shot, shot + 1)
     return core.noiseless_shot(seed, shot, resets, _backend.native_isa())
 
 

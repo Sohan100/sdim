@@ -18,6 +18,8 @@ Its columns are packed and sparse, those of the numba kernel here are plain arra
 
 from __future__ import annotations
 
+from math import ceil
+
 import numpy as np
 
 from . import _backend
@@ -25,12 +27,14 @@ from ._lazy_jit import _kernel, thread_count
 from ._pauli_direct import _store
 from ._pauli_run import _MUL, _SKIPPED, _GATE_IDS, _operations, mul_scalar
 from ._primes import isprime
+from ._signals import raised_by_signal_handler
 from .circuit import operations_of
 from .gatedata import feedback_label
 
 _M, _M_X, _RESET, _N1, _N2, _FEEDBACK = 14, 15, 16, 17, 18, 33
 # Shots per block, which shares its generators.
 BLOCK = 512
+_SHOTS_END = 2 ** 63 - BLOCK
 # A run with fewer qudits has no work that is worth a second thread (native/threads-in-one-run.md).
 _THREADS_FROM = 750
 
@@ -39,6 +43,14 @@ _THREADS_FROM = 750
 _KEEP_FROM = 4
 _KEPT_TERMS = 1 << 16
 _KEPT_TERMS_PER_GATE = 4
+# If they have more, call _FRAME_FROM makes a frame at q = 2.  It stops after the time of _FRAME_SHOTS shots, and knows then how
+# many shots the whole frame takes, about.  The call with that number makes it, 2 _FRAME_FROM at the earliest, so that the
+# frame takes about as long as the calls before it.  A frame may keep _FRAME_BYTES, or twice the arrays of the circuit, or
+# n^2 / 2 bytes up to _FRAME_MOST: the full tableau of a run takes about as much at each call.
+_FRAME_FROM = 8
+_FRAME_SHOTS = 4
+_FRAME_BYTES = 1 << 22
+_FRAME_MOST = 1 << 26
 _ERRORS = ("", "acts on qudit {a}{b}, which a circuit of {n} qudits does not allow",
            "acts on qudit {a} twice", "reads a record that is not there yet")
 
@@ -576,7 +588,8 @@ class SymbolRun:
         Args:
             shots (int): How many.
             seed (int): In [0, 2**64).  Shot s depends on the seed and s only.
-            first (int): The first shot, so that parts of a run can be drawn apart.
+            first (int): The first shot, so that parts of a run can be drawn apart.  first + shots is at most
+                2**63 - 512.
             bit_packed (bool): At q = 2, eight records per byte, the first in the lowest bit.
 
         Returns:
@@ -584,12 +597,9 @@ class SymbolRun:
                 (shots, ceil(num_records / 8)).
         """
         shots, first, seed = int(shots), int(first), int(seed)
-        if shots < 0 or first < 0:
-            raise ValueError("shots and first must not be negative.")
-        if first + shots >= 2 ** 63:
-            raise ValueError("first + shots must be below 2**63.")
-        if not 0 <= seed < 2 ** 64:
-            raise ValueError("seed must be in [0, 2**64).")
+        if shots < 0:
+            raise ValueError("shots must not be negative.")
+        _check_shots(seed, first, first + shots)
         if bit_packed and self.dimension != 2:
             raise ValueError("bit_packed needs dimension 2.")
         module, key = _backend._choose(self._backend), stream_key(seed)
@@ -604,6 +614,14 @@ class SymbolRun:
         out = np.zeros(shape, dtype=self.dtype)
         _shots(self.dimension, key, first, first + shots, self.num_symbols, *forms, out, bool(bit_packed))
         return out
+
+
+def _check_shots(seed, first, last):
+    """The shots first .. last of a seed.  A block of them ends below 2**63, so that its end is an int64."""
+    if not 0 <= seed < 2 ** 64:
+        raise ValueError("seed must be in [0, 2**64).")
+    if first < 0 or last > _SHOTS_END:
+        raise ValueError("The number of a shot must not be negative, and below 2**63 - 512.")
 
 
 def _shot_dtype(q):
@@ -631,24 +649,25 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
     there.  It takes less time and memory for a circuit whose records have many terms.
 
     The fourth call on a circuit that has not changed keeps the forms with it when they are small, and later calls
-    take the shot from them.
+    take the shot from them.  For larger ones the eighth call at q = 2, or a later one if that takes long, keeps one shot and
+    the Pauli strings that turn its random outcomes over, and later calls take the difference to that shot through the gates.
     """
     n, q, seed, shot = int(circuit.num_qudits), int(circuit.dimension), int(seed), int(shot)
     module = _backend._choose(backend)
     if module is None:
         return SymbolRun(circuit, resets=resets, backend=backend).sample(1, seed, first=shot, bit_packed=bit_packed)
-    if not (0 <= seed < 2 ** 64 and 0 <= shot < 2 ** 63 - 1):
-        raise ValueError("seed must be in [0, 2**64), and shot in [0, 2**63 - 1).")
+    _check_shots(seed, shot, shot + 1)
     if bit_packed and q != 2:
         raise ValueError("bit_packed needs dimension 2.")
     store = operations_of(circuit)
-    # None, 1 after a call, and then the circuit that later calls had, their number and the forms or None.  The version
-    # tells every change of a store but an added row, which the number of rows tells.  operations_of gives a list for a
-    # circuit with instructions that somebody else can change, and nothing is kept for one with parameters.
-    kept, calls = getattr(store, "shot_forms", None), 0
+    # None, 1 after a call, and then the circuit that later calls had, their number, the call that makes a frame or 0, and the
+    # forms or None.  The version tells every change of a store but an added row, which the number of rows tells.
+    # operations_of gives a list for a circuit with instructions that somebody else can change, and nothing is kept for one
+    # with parameters.
+    kept, calls, frame_at = getattr(store, "shot_forms", None), 0, _FRAME_FROM if q == 2 else 0
     if kept is not None and kept != 1:
         if kept[:5] == (n, q, bool(resets), store.version, len(store.rows)) and not store.pending and not store.folded:
-            calls, forms = kept[5:]
+            calls, frame_at, forms = kept[5:]
             if forms is not None:
                 return _as_shot(module.symbol_kept_shot(forms, seed, shot), q, bit_packed)
     if q != 2:
@@ -666,21 +685,32 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
             raise _error(error, where, fields, n, circuit.gate_data)
     elif kept is None:
         store.shot_forms = 1
-    elif calls < _KEEP_FROM:
-        _count_shot(module, store, (n, q, bool(resets), store.version, len(store.rows)), max(calls, 1) + 1, isa, threads)
+    elif calls < max(_KEEP_FROM, frame_at):
+        _count_shot(module, store, (n, q, bool(resets), store.version, len(store.rows)), max(calls, 1) + 1, frame_at, isa, threads)
     return _as_shot(shown, q, bit_packed)
 
 
-def _count_shot(module, store, key, calls, isa, threads):
-    """Notes that this is call number `calls` of one_shot on the circuit, and keeps its forms at call _KEEP_FROM."""
-    forms = None
-    if calls == _KEEP_FROM:
-        most = max(_KEPT_TERMS, _KEPT_TERMS_PER_GATE * (len(store.qudits) >> 3))
-        try:
-            forms = module.symbol_kept_shots(store, *key[:3], isa, most, threads)
-        except MemoryError:         # the shot is there, and later calls do without the forms
-            pass
-    store.shot_forms = *key, calls, forms
+def _count_shot(module, store, key, calls, frame_at, isa, threads):
+    """
+    Notes that this is call number `calls` of one_shot on the circuit.  Call _KEEP_FROM keeps its forms, and if they are
+    too large, call frame_at keeps what a Pauli frame needs, or finds out which later call does.
+    """
+    forms, (n, q, resets, _, size) = None, key
+    try:
+        if calls == _KEEP_FROM:
+            most = max(_KEPT_TERMS, _KEPT_TERMS_PER_GATE * (len(store.qudits) >> 3))
+            forms = module.symbol_kept_shots(store, n, q, resets, isa, most, threads)
+        elif calls == frame_at:
+            frame_at = 0        # without one, or without the memory for it, no other call tries again
+            most = max(_FRAME_BYTES, 2 * (size + len(store.qudits) + len(store.targets)), min(n * n // 2, _FRAME_MOST))
+            shots = _FRAME_SHOTS if calls == _FRAME_FROM else 2 * calls
+            forms = module.symbol_kept_frame(store, n, resets, isa, most, shots, threads)
+            if type(forms) is float:
+                forms, frame_at = None, max(2 * calls, ceil(forms))
+    except MemoryError as error:        # the shot is there, and later calls do without the forms
+        if raised_by_signal_handler(error):
+            raise
+    store.shot_forms = *key, calls, frame_at, forms
 
 
 def _as_shot(shown, q, bit_packed):
