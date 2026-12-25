@@ -76,6 +76,26 @@ def with_private_draws(rng: random.Random, work):
         _local.rng = previous
 
 
+class SymbolOutcomes:
+    """
+    The random outcomes of sdim._symbol_run.one_shot(circuit, seed) one after the other, as the generator of private_draws. The
+    tableau then runs the same shot.
+    """
+
+    def __init__(self, q: int, seed: int):
+        native = _backend._native()
+        if native is None:
+            from .._prime_powers import _fills
+
+            self._next = _fills(q, seed).__next__
+        else:
+            # Its argument is the number of bits, so sdim._native can call it in place of getrandbits.
+            self._next = native._SymbolDraws(q, seed).next
+
+    def choice(self, values) -> int:
+        return self._next()
+
+
 _STOCK = (random.Random, random.Random.choice, random.Random._randbelow_with_getrandbits, random.Random.getrandbits)
 
 
@@ -85,13 +105,17 @@ def stock_getrandbits(draw):
     generator it draws from (the module's or the private one) runs random.Random's own `choice`,
     `_randbelow` and `getrandbits`: draw(d) is then `_randbelow_with_getrandbits(d)` on it, whose
     loop of getrandbits(d.bit_length()) calls sdim._native can make itself, with the same outcomes
-    and the same generator state.  None otherwise (the caller then calls draw(d)).
+    and the same generator state.  For SymbolOutcomes it is their next(), whose every value is an outcome.
+    None otherwise (the caller then calls draw(d)).
     """
     if draw is not measurement_outcome:
         return None
     native = _backend._native()
     if native is not None:
-        return native.stock_getrandbits(random, _local, _STOCK)
+        found = native.stock_getrandbits(random, _local, _STOCK)
+        if found is None and type(rng := getattr(_local, "rng", None)) is SymbolOutcomes:
+            return rng._next
+        return found
     # The thread's own attributes, as getattr(_local, "rng", None) reads them, without raising and
     # catching an AttributeError when no private generator is set.
     rng = _local.__dict__.get("rng")

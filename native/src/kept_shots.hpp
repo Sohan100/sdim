@@ -22,6 +22,8 @@ public:
     virtual std::size_t work() const = 0;           // of a shot, in some ns
     // Writes shot `shot` of the seed, the one of symbol_shots.cpp.
     virtual void write(std::uint64_t seed, std::int64_t shot, unsigned char* out) const = 0;
+    // Writes 1 for each record that the earlier ones fix and 0 for a random one. For a circuit whose RESETs all have a record.
+    virtual void flags(unsigned char* out) const = 0;
 };
 
 // Record r is constant[r] plus the terms start[r] .. start[r + 1].  coef is empty at q = 2.
@@ -32,6 +34,16 @@ struct KeptShots final : KeptShot {
     std::size_t records() const override { return constant.size(); }
     std::size_t width() const override { return q < 128 ? 1 : q < 32768 ? 2 : 4; }
     std::size_t work() const override { return records() + symbol.size() + (q == 2 ? 1 : 300) * std::size_t{symbols}; }
+
+    // A random record is the next symbol and nothing else, and a fixed one has earlier symbols only.
+    void flags(unsigned char* out) const override {
+        std::uint32_t next = 0;
+        for (std::size_t r = 0; r < records(); ++r) {
+            const bool random = start[r + 1] == start[r] + 1 && symbol[start[r]] == next;
+            next += random;
+            out[r] = !random;
+        }
+    }
 
     void write(std::uint64_t seed, std::int64_t shot, unsigned char* out) const override {
         constexpr std::size_t kFew = 256;

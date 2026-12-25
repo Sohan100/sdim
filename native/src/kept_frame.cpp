@@ -275,6 +275,14 @@ void KeptFrame::turn(U8* frame, const String& string) const {
     }
 }
 
+void KeptFrame::flags(unsigned char* out) const {
+    for (const Run& run : runs_) {
+        if (run.kind == kGate || run.kind == kReset) continue;
+        std::memset(out, run.kind == kMeasure || run.kind == kResetRecord, run.count);
+        out += run.count;
+    }
+}
+
 void KeptFrame::write(U64 seed, I64 shot, unsigned char* out) const {
     constexpr std::size_t kFew = 1024;
     U8 few[kFew];

@@ -12,6 +12,7 @@ import pytest
 import sdim
 from sdim import Circuit, Program, _backend, _frame_forward, _streams, circuit as circuit_module, program as program_module
 from sdim.tableau import _draws
+from tests._stop_lines import keeps_a_lock
 
 SDIM = str(pathlib.Path(sdim.__file__).parent) + os.sep
 READS = {
@@ -71,11 +72,11 @@ def _interrupted(work, number, error) -> bool:
     def trace(frame, event, _):
         nonlocal seen
         # Not in the locks of the circuits and not where the private generator or the shared fields are taken away: a trace function can raise in a
-        # `finally` before its first line, where no signal handler runs.
+        # `finally` before its first line, where no signal handler runs. Nor at the lines of keeps_a_lock.
         if not frame.f_code.co_filename.startswith(SDIM) or frame.f_code.co_filename in (circuit_module.__file__, _draws.__file__) \
                 or frame.f_code is _backend.with_shared_fields.__code__:
             return None
-        if event == "line":
+        if event == "line" and not keeps_a_lock(frame):
             seen += 1
             if seen == number:
                 sys.settrace(None)

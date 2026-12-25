@@ -2398,6 +2398,30 @@ bool core_shot(const CircuitCore& core, bool resets, Isa isa, U64 seed, I64 shot
     return true;
 }
 
+bool store_records(const StoreView& store, I64 n, I64 q, Isa isa, U64 seed, int threads, I64 records, std::vector<I64>& values,
+                   std::vector<U8>& deterministic) {
+    if (!plain_rows(store)) return false;
+    SymbolCircuit circuit{n, q, RowList(store.rows), store.qudits, store.targets, nullptr, nullptr, store.count, true,
+                          std::numeric_limits<I64>::max()};
+    circuit.threads = checked_threads(threads);
+    circuit.handles_signals = true;
+    const RepeatedRows repeated({circuit.list, circuit.qudits, circuit.targets, circuit.first, circuit.second, circuit.rows});
+    if (!repeated.stretches().empty()) circuit.repeated = &repeated;
+    SymbolDraws draws(static_cast<U32>(q), seed, 0);
+    deterministic.assign(static_cast<std::size_t>(records), 1);
+    MarkedDraws source(draws, deterministic);
+    circuit.draws = &draws;
+    circuit.source = &source;
+    SymbolForms out;
+    I64 where = 0;
+    bool good = false;
+    unless_interrupted([&] { good = run_circuit(circuit, out, where, isa) == SymbolError::none; });
+    if (!good) return false;
+    if (out.constant.size() != deterministic.size()) throw std::logic_error("a shot has another number of records");
+    values.assign(out.constant.begin(), out.constant.end());
+    return true;
+}
+
 bool core_records(const CircuitCore& core, Isa isa, OutcomeSource& source, std::vector<U32>& records, I64& left_out, U32 part) {
     SymbolDraws unread(part ? part : static_cast<U32>(core.dimension()), 0, 0);
     SymbolForms out;

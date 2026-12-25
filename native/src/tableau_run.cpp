@@ -16,6 +16,8 @@
 #include "column_shot.hpp"
 #include "core_engines.hpp"
 #include "flat_ops.hpp"
+#include "held_store.hpp"
+#include "kept_shots.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 #include "scratch_lease.hpp"
@@ -30,6 +32,7 @@
 #include <memory>
 #include <optional>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1666,6 +1669,50 @@ FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::
     return out;
 }
 
+// The records of shot 0 of the seed (symbol_shots.cpp) for the operations of a store, by a run with values (symbol_run.cpp), or from what
+// symbol_kept_shots or symbol_kept_frame has kept of the store. None for a circuit that the other ways have to take.
+nb::object flat_symbol_shot(nb::object ops, nb::handle store, U64 seed, const std::string& isa, int threads, nb::handle kept) {
+    const FlatOps& flat = nb::cast<const FlatOps&>(ops);
+    check_store(store);
+    Isa kind;
+    if (!isa_from_name(isa, kind) || !isa_supported(kind)) throw nb::value_error("this CPU or build has no kernels for this isa");
+    if (!flat.current(store.ptr())) throw nb::value_error("the store has changed");
+    FlatRecords out{ops, &flat, {}, {}, 0};
+    if (kept.is_none()) {
+        const HeldStore held(store.ptr());
+        bool done = false;
+        {
+            nb::gil_scoped_release unlocked;
+            done = store_records(held.view, flat.n, flat.d, kind, seed, threads, flat.measurements, out.values, out.deterministic);
+        }
+        if (!done) return nb::none();
+        return nb::cast(std::move(out), nb::rv_policy::move);
+    }
+    const auto* from = static_cast<const KeptShot*>(PyCapsule_GetPointer(kept.ptr(), "sdim kept shots"));
+    if (from == nullptr) throw nb::python_error();
+    const std::size_t records = from->records(), width = from->width();
+    if (static_cast<I64>(records) != flat.measurements) throw nb::value_error("the shots are those of another circuit");
+    out.values.resize(records);
+    out.deterministic.resize(records);
+    std::vector<std::uint8_t> bytes(records * width);
+    from->write(seed, 0, bytes.data());
+    from->flags(out.deterministic.data());
+    for (std::size_t r = 0; r < records; ++r) {
+        std::uint32_t value = 0;
+        if (width == 1) {
+            value = bytes[r];
+        } else if (width == 2) {
+            std::uint16_t half;
+            std::memcpy(&half, bytes.data() + 2 * r, 2);
+            value = half;
+        } else {
+            std::memcpy(&value, bytes.data() + 4 * r, 4);
+        }
+        out.values[r] = value;
+    }
+    return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
 // Runs the operations of `records` on the state of `shot` with their recorded outcomes in place of draws, so
 // that `shot` ends with the tableau of the shot that drew them. The other outcomes and the flags have to come out
 // as they were recorded.
@@ -2024,6 +2071,7 @@ void bind_tableau_run(nb::module_& m) {
     m.def("flat_shot", &flat_shot<BitsShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_shot", &flat_shot<DenseShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_column_shot", &flat_column_shot, "ops"_a, "getrandbits"_a, "isa"_a = "", "pext"_a = true);
+    m.def("flat_symbol_shot", &flat_symbol_shot, "ops"_a, "store"_a, "seed"_a, "isa"_a, "threads"_a, "kept"_a.none());
     m.def("flat_store_shot", &flat_store_shot, "store"_a, "derived"_a, "n"_a, "d"_a, "needed"_a, "noise_on"_a,
           "getrandbits"_a, "isa"_a);
     m.def("stock_getrandbits", &stock_getrandbits, "module"_a, "local"_a, "random"_a);

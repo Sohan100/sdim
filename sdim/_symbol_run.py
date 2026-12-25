@@ -27,7 +27,7 @@ from ._lazy_jit import _kernel, thread_count
 from ._pauli_direct import _store
 from ._pauli_run import _MUL, _SKIPPED, _GATE_IDS, _operations, mul_scalar
 from ._primes import isprime
-from ._signals import raised_by_signal_handler
+from ._signals import raised_by_signal_handler, whole_tuple
 from .circuit import operations_of
 from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS, feedback_label
 
@@ -37,6 +37,8 @@ BLOCK = 512
 _SHOTS_END = 2 ** 63 - BLOCK
 # A run with fewer qudits has no work that is worth a second thread (native/threads-in-one-run.md).
 _THREADS_FROM = 750
+# With fewer qudits the column shot, which takes the random outcomes as values, is faster than a run with symbols.
+_SYMBOLS_FROM = 256
 
 # one_shot keeps the forms at this call, if they have at most so many terms.  A term takes 4 bytes at q = 2 and 8
 # above, and a gate of the circuit takes at least 16.
@@ -555,7 +557,7 @@ class SymbolRun:
             a, b = np.zeros((2 * n, n), dtype=dtype), np.zeros((2 * n, n), dtype=dtype)
             sizes = np.diff(ends, prepend=np.int64(0))
             records = int(sizes[(gates >= _M) & (gates <= _RESET)].sum())
-            error, where, *result, count, _ = _run(*fields, n, q, bool(resets), a, b, records, most_terms)
+            error, where, *result, count, _ = whole_tuple(_run(*fields, n, q, bool(resets), a, b, records, most_terms))
             constant, start, symbol, coef, random = result
             terms = start[count]
             result = [v.copy() for v in (constant[:count], start[:count + 1], symbol[:terms], coef[:terms],
@@ -666,12 +668,9 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
     # forms or None.  The version tells every change of a store but an added row, which the number of rows tells.
     # operations_of gives a list for a circuit with instructions that somebody else can change, and nothing is kept for one
     # with parameters.
-    kept, calls, frame_at = getattr(store, "shot_forms", None), 0, _FRAME_FROM if q == 2 else 0
-    if kept is not None and kept != 1:
-        if kept[:5] == (n, q, bool(resets), store.version, len(store.rows)) and not store.pending and not store.folded:
-            calls, frame_at, forms = kept[5:]
-            if forms is not None:
-                return _as_shot(module.symbol_kept_shot(forms, seed, shot), q, bit_packed)
+    calls, frame_at, forms = _kept(store, n, q, resets)
+    if forms is not None:
+        return _as_shot(module.symbol_kept_shot(forms, seed, shot), q, bit_packed)
     if q != 2:
         _check_dimension(q)
     isa, store = _backend.native_isa(), _store(circuit, backend)[1]
@@ -685,11 +684,45 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
         error, where, shown, _ = module.symbol_values(n, q, *native, bool(resets), isa, seed, shot, threads)
         if error:
             raise _error(error, where, fields, n, circuit.gate_data)
-    elif kept is None:
+    else:
+        _note_shot(module, store, n, q, resets, calls, frame_at, isa, threads)
+    return _as_shot(shown, q, bit_packed)
+
+
+def shot_records(store, operations, seed: int):
+    """
+    The shot of one_shot(circuit, seed) as FlatRecords of sdim._native, which also have the flags, and the qudits by `operations`, the
+    FlatOps of the circuit's store at a prime dimension.  It counts as a call of one_shot.  None for a circuit with noise.
+    """
+    module, isa, n, q = _backend._native(), _backend.native_isa(), operations.num_qudits, operations.dimension
+    calls, frame_at, forms = _kept(store, n, q, True)
+    if forms is not None:
+        return module.flat_symbol_shot(operations, store, seed, isa, 1, forms)
+    threads = thread_count() if n >= _THREADS_FROM else 1
+    if n < _SYMBOLS_FROM and not operations.noise:
+        records = module.flat_column_shot(operations, module._SymbolDraws(q, seed).next, isa)
+    else:
+        records = module.flat_symbol_shot(operations, store, seed, isa, threads, None)
+    if records is not None:
+        _note_shot(module, store, n, q, True, calls, frame_at, isa, threads)
+    return records
+
+
+def _kept(store, n, q, resets):
+    """(calls, frame_at, forms) that the store has from earlier calls on the same circuit, else those before the first call."""
+    kept = getattr(store, "shot_forms", None)
+    if (kept is not None and kept != 1 and kept[:5] == (n, q, bool(resets), store.version, len(store.rows))
+            and not store.pending and not store.folded):
+        return kept[5:]
+    return 0, _FRAME_FROM if q == 2 else 0, None
+
+
+def _note_shot(module, store, n, q, resets, calls, frame_at, isa, threads):
+    """Counts a call that ran the circuit, after `calls` others."""
+    if store.shot_forms is None:
         store.shot_forms = 1
     elif calls < max(_KEEP_FROM, frame_at):
         _count_shot(module, store, (n, q, bool(resets), store.version, len(store.rows)), max(calls, 1) + 1, frame_at, isa, threads)
-    return _as_shot(shown, q, bit_packed)
 
 
 def _count_shot(module, store, key, calls, frame_at, isa, threads):

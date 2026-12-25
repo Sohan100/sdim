@@ -15,6 +15,7 @@ from sdim.tableau.tableau_optimized import (
     _hadamard_kernel, _multiply_kernel, _pauli_kernel, _phase_kernel, _random_measure_kernel,
     _reduce_kernel,
 )
+from .._signals import whole_tuple
 
 
 def _typing_error():
@@ -661,7 +662,7 @@ class ExtendedTableau(Tableau):
         result = self._measure_native(qudit_index, q, d, order, po)
         if result is not None:
             return result
-        first_xpow, xpow = _first_x_kernel(x, q, d)
+        first_xpow, xpow = whole_tuple(_first_x_kernel(x, q, d))
         if first_xpow < 0:
             phase = _det_measure_kernel(x, z, phases, self.destab_x_block, q, d, order, po)
             return MeasurementResult(qudit_index, True, (-phase // po) % d)

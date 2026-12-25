@@ -15,6 +15,7 @@ import operator
 
 import numpy as np
 
+from ._locks import under_lock
 from ._magic_engine import _SHOTS, StateSampler, _room, _run, _samplers
 
 #: The refusals of `decision_model` that these decisions go around.
@@ -183,7 +184,6 @@ class BornDecisions(JoinedState):
         `walk` is what `record_walk` returns.
         """
         from . import dem
-        from ._magic_sample import under_lock
 
         walk, held, size = walk
         sampler = self.compile_sampler(seed)
@@ -247,6 +247,14 @@ class DrawnSampler:
     @property
     def num_decisions(self) -> int:
         return self._model.num_decisions
+
+    def _place(self) -> tuple:
+        """Where the stream is."""
+        return self._sampler._next, self._sampler._block
+
+    def _go_to(self, place: tuple) -> None:
+        """Back to a `_place`."""
+        self._sampler._next, self._sampler._block = place
 
     def sample(self, shots: int, input_frame=None, *, return_fired: bool = False, return_coins: bool = False) -> tuple:
         """The next `shots` shots as (detectors, observables, decisions), see `DecisionSampler.sample`."""

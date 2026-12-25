@@ -16,6 +16,7 @@ from ._primes import isprime
 from ._program_arrays import program_arrays
 from ._regions import _merge
 from .circuit import Circuit
+from ._signals import whole_tuple
 
 __all__ = ["count_determined_measurements"]
 
@@ -179,5 +180,5 @@ def count_determined_measurements(circuit: Circuit, *, unknown_input: bool = Fal
         raise ValueError(f"counting determined measurements needs a prime dimension, not {q}")
     gate, qa, qb, scalar = program_arrays(circuit, "count_determined_measurements")
     records = int(np.count_nonzero((gate == 14) | (gate == 15)))
-    out, count = _conditions(q, circuit.num_qudits, gate, qa, qb, scalar, records, not unknown_input)
+    out, count = whole_tuple(_conditions(q, circuit.num_qudits, gate, qa, qb, scalar, records, not unknown_input))
     return records - _rank(q, out[:count])

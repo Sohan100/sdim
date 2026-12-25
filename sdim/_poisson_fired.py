@@ -27,6 +27,7 @@ from ._poisson_rates import (FIXED, LINE, ONCE, event_sources, neg_log_ratio, su
                              table_rates)
 from ._poisson_tables import choice_table
 from ._primes import isprime
+from ._signals import whole_tuple
 
 _LANES = rules.LANES
 _BATCHES = rules.BATCHES
@@ -330,7 +331,7 @@ def build_fired_plan(dem, plan) -> FiredPlan:
     sizes = n_gens[~tabled] ** 2
     forms = np.empty((int((~tabled).sum()), 4), dtype=np.int64)
     matrix = np.empty(int(sizes.sum()) + 1, dtype=np.uint32)
-    nf, size = _solutions(n_gens, rank, coord_ptr, coord, q == 2, q, form, forms, matrix, ~tabled)
+    nf, size = whole_tuple(_solutions(n_gens, rank, coord_ptr, coord, q == 2, q, form, forms, matrix, ~tabled))
     forms, matrix = forms[:nf].copy(), matrix[:size].copy()
 
     effects, seen = _Effects(q), {}
@@ -813,11 +814,14 @@ class FiredLists:
     def _tiles(self, stream, counted: tuple, tile: int, n_tiles: int, lo: int, hi: int, fired) -> tuple:
         p, f = stream.plan, self.plan
         blocks, counts, guide = counted
-        return _draw_lists(tile, n_tiles, lo, hi, np.uint64(stream._start), np.uint64(stream._gamma), stream._stream,
-                           p.dimension, p.shots, rules.values_per_word(p.dimension), blocks, p.cells, counts, guide,
-                           p.choice, p.choices, f.steps, f.origin, f.element, f.form, f.forms, f.matrix, f.effect_ptr,
-                           f.effects, f.effect_rows, f.effect_cells, f.zeros, f.zero_origin, f.zero_cells,
-                           f.zero_counts, f.zero_guide, fired)
+        return whole_tuple(_draw_lists(tile, n_tiles, lo, hi, np.uint64(stream._start), np.uint64(stream._gamma),
+                                       stream._stream,
+                                       p.dimension, p.shots, rules.values_per_word(p.dimension), blocks, p.cells,
+                                       counts, guide,
+                                       p.choice, p.choices, f.steps, f.origin, f.element, f.form, f.forms, f.matrix,
+                                       f.effect_ptr,
+                                       f.effects, f.effect_rows, f.effect_cells, f.zeros, f.zero_origin, f.zero_cells,
+                                       f.zero_counts, f.zero_guide, fired))
 
 
 def _run_all(task, n: int, threads: int | None) -> None:

@@ -42,6 +42,7 @@ from sdim.dem import _merge_certified, _mod_inverse
 from shepherd.decoders._jit import _kernel, njit
 
 from shepherd.decoders.edges import _has_tables, model_store, native_input
+from sdim._signals import whole_tuple
 
 _OK = 0
 _NOT_CANONICAL = 1
@@ -503,14 +504,14 @@ def matching_edge_arrays(dem, resolved: str, hyperedges: str, min_q: float):
     merged = np.empty(n_lines, dtype=np.float64)
     hyper = np.zeros(n_lines, dtype=np.int8)
     bad = np.zeros(1, dtype=np.int64)
-    status, n_keys, n_hyper = _merged_edge_keys(prob, lptr, ltgt, lval, d, nd, rep, merged, hyper, bad)
+    status, n_keys, n_hyper = whole_tuple(_merged_edge_keys(prob, lptr, ltgt, lval, d, nd, rep, merged, hyper, bad))
     if status != _OK:
         return None
     rep, merged = rep[:n_keys], merged[:n_keys]
     dropped = int(n_hyper)
     if n_hyper and hyperedges != "drop":
-        status, dropped = _split_hyperedges(hyper, prob, lptr, ltgt, lval, d, nd, no, rep, merged, n_keys,
-                                            hyperedges == "raise")
+        status, dropped = whole_tuple(_split_hyperedges(hyper, prob, lptr, ltgt, lval, d, nd, no, rep, merged, n_keys,
+                                                        hyperedges == "raise"))
         if status != _OK:
             return None
     first = lptr[rep]

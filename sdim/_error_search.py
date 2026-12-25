@@ -24,6 +24,7 @@ import numpy as np
 from ._lazy_jit import _kernel
 from ._primes import isprime
 from .dem import DetectorErrorModel
+from ._signals import whole_tuple
 
 __all__ = ["ModelError", "ErrorSet", "shortest_graphlike_error", "shortest_error"]
 
@@ -315,9 +316,10 @@ class _Errors:
         start = np.zeros(int(many.sum()) + 1, np.int64)
         target, value = np.empty(room, np.int64), np.empty(room, np.int64)
         mechanism, bits = np.empty(len(start) - 1, np.int64), np.empty(len(start) - 1, np.int64)
-        count, pure = _simple_elements(q, nd, -1 if max_degree is None else max_degree, n_gens, first_gen, sizes,
-                                       first_entry, ent_target, ent_value, todo, start, target, value,
-                                       mechanism, bits)
+        count, pure = whole_tuple(_simple_elements(q, nd, -1 if max_degree is None else max_degree, n_gens, first_gen,
+                                                   sizes,
+                                                   first_entry, ent_target, ent_value, todo, start, target, value,
+                                                   mechanism, bits))
         self.pure = None
         if pure >= 0:
             m = int(mechanism[pure])
@@ -718,8 +720,8 @@ def _graph_search(errors: _Errors, edges: tuple, max_size: int):
     covered = np.zeros(nd + 1, np.bool_)
     covered[boundary] = True
     roots = np.concatenate([[boundary], _cover(ends, ids[label[ids].any(axis=1)], covered)])
-    length, root, slot = _shortest_cycle(nd + 1, start, other, edge_of, sign, label, roots, q,
-                                         min(max_size, 2 ** 62))
+    length, root, slot = whole_tuple(_shortest_cycle(nd + 1, start, other, edge_of, sign, label, roots, q,
+                                                     min(max_size, 2 ** 62)))
     if length > max_size:
         return None, exact
     u = int(np.searchsorted(start, slot, side="right") - 1)
@@ -1120,9 +1122,9 @@ def _truncated_search(errors: _Errors, max_size: int, max_detectors: int, no_deg
         many = np.zeros(len(errors.tabled), np.bool_)
         many[list(errors.members)] = True
         once[~errors.tabled[mechanism] & ~many[mechanism]] = -1
-    found, parent, element, coefficient = _breadth_first(
+    found, parent, element, coefficient = whole_tuple(_breadth_first(
         errors.q, len(used), start, det, val, obs, at_start, owner[order], errors.fixed[elements], once,
-        min(max_size, 2 ** 62), max_detectors, no_degree_increase, max_states)
+        min(max_size, 2 ** 62), max_detectors, no_degree_increase, max_states))
     if found == -2:
         raise ValueError(f"the truncated search stopped after {max_states} partial sets without an answer: lower "
                          "max_detectors, max_degree or max_size, or raise max_states (about 170 bytes a set)")

@@ -98,7 +98,7 @@ from shepherd.decoders.edges import edge_sources
 from shepherd.decoders._certify import _BUCKET, _MAX_PRESOLVED, _masks, certify, coboundary
 from shepherd.decoders._certify import integer_weights, presolve, tables
 from shepherd.decoders._matching_edges import matching_edge_arrays, native_matching_edges
-from sdim._signals import raised_by_signal_handler
+from sdim._signals import raised_by_signal_handler, whole_tuple
 
 if TYPE_CHECKING:
     import pymatching
@@ -1324,7 +1324,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
         for _ in range(passes):
             # PyMatching is deterministic, so each distinct set of events is decoded once and
             # its edges are reused for every row that has it.
-            active, ptr, events, rep = distinct_events(residuals, active, self._matchable)
+            active, ptr, events, rep = whole_tuple(distinct_events(residuals, active, self._matchable))
             if len(active) == 0:
                 return
             found = []
@@ -1348,10 +1348,10 @@ class CompiledMatchingDecoder(CompiledDecoder):
             if record is not None:
                 # A pass peels each matched pair once at most, so a row per pair is room enough.
                 extra = (np.zeros((len(pairs), 3), dtype=np.int64), np.zeros(1, dtype=np.int64))
-            status, x, y = lift_pass(
+            status, x, y = whole_tuple(lift_pass(
                 residuals, out, active, pairs, starts, self._adj_start,
                 self._adj_other, self._adj_edge, self._edge_u, self._edge_v, self._coef_u,
-                self._coef_v, self._inv_u, self._inv_v, self._obs, self.dimension, *extra)
+                self._coef_v, self._inv_u, self._inv_v, self._obs, self.dimension, *extra))
             if extra:
                 record.append(extra[0][:extra[1][0]])
             if status == _NO_EDGE:
@@ -1689,7 +1689,7 @@ def _graph_from_columns(decoder: CompiledMatchingDecoder, faulted: bool) -> pyma
         if type(no) is not int or no < 1 or obs.size != m * no or obs.shape[0] != m:
             return None
         obs = obs.reshape(m, no)
-    ok, indices, indptr, nodes, ids, fptr, rows = _check_columns(u, v, w, obs, _MAX_EDGE_WEIGHT)
+    ok, indices, indptr, nodes, ids, fptr, rows = whole_tuple(_check_columns(u, v, w, obs, _MAX_EDGE_WEIGHT))
     if not ok:
         return None
     check = _csc(np.ones(indices.shape[0], dtype=np.uint8), indices, indptr, (nodes, m))

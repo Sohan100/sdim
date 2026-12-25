@@ -616,7 +616,7 @@ def test_import_sdim_initializes_importlib():
 # have an observable in common.
 _START_SDIM = {
     "sdim", "sdim._ancilla", "sdim._arrays", "sdim._backend", "sdim._class_math", "sdim._extension", "sdim._gc", "sdim._geometric",
-    "sdim._lazy_jit", "sdim._observable_sums", "sdim._primes", "sdim._program_ir", "sdim._random", "sdim._records", "sdim._sampling",
+    "sdim._lazy_jit", "sdim._locks", "sdim._observable_sums", "sdim._primes", "sdim._program_ir", "sdim._random", "sdim._records", "sdim._sampling",
     "sdim._tls", "sdim.circuit", "sdim.circuit_io", "sdim.dem_fast", "sdim.frame_packed", "sdim.gatedata",
     "sdim.pauli_channel", "sdim.program", "sdim.tableau", "sdim.tableau._draws", "sdim.tableau.dataclasses",
     "sdim.tableau.tableau_composite", "sdim.tableau.tableau_gates", "sdim.tableau.tableau_optimized",

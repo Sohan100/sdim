@@ -18,6 +18,7 @@ from ._lazy_jit import thread_count
 from .dem import (_SAMPLE_CHUNK, _SAMPLE_PARALLEL_WORK, _SAMPLE_TASKS_PER_THREAD, FiredMechanisms,
                   _fired_in_index_order, _run_tasks, _sample_chunks_magic, _sample_chunks_magic_fired,
                   _sample_chunks_magic_kept)
+from ._signals import whole_tuple
 
 __all__ = ["MagicCoins"]
 
@@ -100,26 +101,6 @@ def kept_coins(coins: MagicCoins, keep) -> MagicCoins:
     return MagicCoins(offsets, coins.column[entry_keep], coins.value[entry_keep])
 
 
-def under_lock(lock, call, *args):
-    """
-    `call(*args)` while this thread holds `lock`, an RLock.
-
-    `with lock:` leaves the lock held when a signal handler raises, or memory ends, before its end has run. The next call
-    then waits forever.
-    """
-    outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
-    try:
-        if not outer:
-            lock.acquire()          # in the `try`, for a signal handler that raises right after it
-        return call(*args)
-    finally:
-        if not outer:
-            try:
-                lock.release()      # needs no memory
-            except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
-                pass
-
-
 def check_threads(threads) -> int | None:
     """Reads a `threads` argument: None (numba's thread count) or a positive integer."""
     if threads is None:
@@ -170,8 +151,9 @@ def draw(arrays, stream, first: int, det, obs, threads: int | None, fired_arrays
         info_mech, always_mech, num_draws = fired_arrays
 
         def task(i):
-            raw = _sample_chunks_magic_fired(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states, *args,
-                                             *arrays.axes, info_mech, always_mech)
+            raw = whole_tuple(_sample_chunks_magic_fired(bounds[i], bounds[i + 1], det, obs, _SAMPLE_CHUNK, states,
+                                                         *args,
+                                                         *arrays.axes, info_mech, always_mech))
             _fired_in_index_order(raw[0], raw[1], raw[2], num_draws)
             parts[i] = raw
 

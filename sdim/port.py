@@ -101,6 +101,7 @@ import numpy as np
 
 from ._lazy_jit import _kernel
 from .circuit import Circuit
+from ._signals import whole_tuple
 
 __all__ = ["Consume", "DecisionRow", "Result", "Segment", "compile_segment"]
 
@@ -790,8 +791,9 @@ def _shot_totals(fired, shots: int, rows, d: int, n_keys: int) -> tuple:
     group of each shot and first the first shot of each group, groups in the order of their first shot.
     """
     (rptr, rkey, rval), gen_ptr, tab_flat, tab_off, tab_nc, table_of = rows
-    return _record_kernel(fired.offsets, fired.mechanism_index, fired.coefficient_offsets, fired.coefficients,
-                          rptr, rkey, rval, gen_ptr, tab_flat, tab_off, tab_nc, table_of, d, n_keys, shots)
+    return whole_tuple(_record_kernel(fired.offsets, fired.mechanism_index, fired.coefficient_offsets,
+                                      fired.coefficients,
+                                      rptr, rkey, rval, gen_ptr, tab_flat, tab_off, tab_nc, table_of, d, n_keys, shots))
 
 
 @_kernel(inline="always")

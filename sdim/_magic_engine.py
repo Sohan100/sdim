@@ -35,6 +35,7 @@ import numpy as np
 from . import _backend
 from . import _magic_order as _order
 from . import _magic_state as _state
+from ._locks import alone_under_lock
 from ._observable_sums import one_added_up
 from ._signals import interrupt_behind
 from ._workers import run_on_threads
@@ -1355,7 +1356,7 @@ class StateSampler:
 
         `_frame` is int64[shots, 2 * ports] with entries mod q, or None.
         """
-        from ._magic_sample import check_threads, under_lock
+        from ._magic_sample import check_threads
 
         threads = check_threads(threads)
         shots = operator.index(shots)
@@ -1363,13 +1364,13 @@ class StateSampler:
             raise ValueError(f"cannot draw {shots} shots")
         if (_frame is None and self._short is not None and shots and shots % _SHOTS == 0 and shots <= 64 * _SHOTS
                 and (threads == 1 or threads is None and (shots == _SHOTS or self._cost * shots < _TEAM_LEAST))):
-            rows = under_lock(self._lock, self._draw_short, shots)
+            rows = alone_under_lock(self._lock, self._draw_short, shots)
             if rows is not None:
                 return rows
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
         observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
-        detectors, observables = under_lock(self._lock, self._fill, detectors, observables, threads, _frame)
+        detectors, observables = alone_under_lock(self._lock, self._fill, detectors, observables, threads, _frame)
         if self.num_decisions is None:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]

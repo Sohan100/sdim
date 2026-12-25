@@ -1683,7 +1683,7 @@ def test_native_made_sampler_is_the_one_init_makes(q, monkeypatch):
                 assert type(x) is type(y) and list(vars(x)) == list(vars(y)) and x._key == y._key
                 assert x._ahead == y._ahead and x._kept[0] == y._kept[0] and x._kept[1].shape == y._kept[1].shape
             elif name in ("_lock", "_made_lock"):
-                assert type(x) is type(y) and x is not y and not x.locked() and a["_lock"] is not a["_made_lock"]
+                assert type(x) is type(y) and x is not y and not x._is_owned() and a["_lock"] is not a["_made_lock"]
             else:
                 assert _value_key(x) == _value_key(y), (case, name)
         assert _sampler_calls(got, random.Random(case), q, 1500) == _sampler_calls(expected, random.Random(case), q,
