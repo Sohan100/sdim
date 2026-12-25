@@ -1091,8 +1091,16 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   events of a shot directly. They no longer go through every noise gate or mechanism. The shots follow the same law as
   before. For the old samples, use sdim 2.0.2.
   - Affected: `sample_detectors`, `sample_measurements`, `iter_detectors`, `iter_measurements`, `simulate` with more than
-    one shot, `DetectorErrorModel.sample` and `compile_sampler`, at prime and composite q. Circuits with T gates keep their
-    samples.
+    one shot, `DetectorErrorModel.sample` and `compile_sampler`, at prime and composite q.
+  - For circuits with T gates, `compile_sampler`, `MagicModel.sample` and `compile_loop` of `sdim.magic` still give the
+    samples of 2.0. So do `compile_fidelity`, `compile_attempts`, `compile_partitioned_sampler` and the segments of
+    `sdim.port`, as long as you ask for no decisions, groups or output register.
+  - These calls can give other samples than 2.0 for the same seed, with the same law:
+    - `compile_decision_sampler`, and `compile_fidelity`, `compile_attempts`, `compile_partitioned_sampler` and segments
+      with decisions. Some circuits keep their samples here. That depends on the circuit and q, not on the seed.
+    - `compile_sampler_from_carried_state`
+    - segments with `groups` or `output`
+    - `compile_attempts` and segments of a circuit without T gates
   - A call leaves the random generators of Python and NumPy in another state than in 2.0. So what your script draws from
     them afterwards differs too. To reproduce a call, seed `random` and `np.random`, as before.
   - Under the same seeds, `sample_detectors(n)` and `sample_measurements(n)` still give the n shots after the first of
