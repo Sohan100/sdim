@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend
+from sdim import Circuit, _backend, _error_index, _region_index, stim_io
+from sdim._circuit_core import readable_core
 from sdim._explain import _explain, explain_errors
 from sdim._flows import flow_generators
 from sdim.dem import DetectorErrorModel
@@ -308,3 +309,26 @@ assert len(explain_errors(circuit, errors[:1])[0].locations) == 1000
 def test_a_signal_ends_the_search():
     done = subprocess.run([sys.executable, "-P", "-c", _INTERRUPTED], capture_output=True, text=True, timeout=300)
     assert (done.returncode, done.stdout.strip()) == (0, "interrupted"), done.stderr
+
+
+def test_as_many_detectors_as_the_index_holds(monkeypatch):
+    """The walk goes on beyond 2**30 - 1 detectors for the error model. Explanations and regions are left to Python there."""
+    monkeypatch.setattr(stim_io, "MAX_INSTRUCTIONS", 2 ** 40)
+
+    def answers(rounds):
+        circuit = stim_io.from_stim(f"R 0 1\nM 1\nREPEAT {rounds} {{\nX_ERROR(0.01) 0\nTICK\nCX 0 1\nMR 1\nCX 0 1\nMR 1\n"
+                                    "DETECTOR rec[-1] rec[-3]\n}\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]", 2)
+        assert readable_core(circuit)[0].totals()[3] == rounds
+        error = SimpleNamespace(detectors={rounds - 3: 1}, observables={0: 1})
+        return (_error_index.explain(circuit, [error], False, None),
+                _region_index.regions(circuit, [f"D{rounds - 3}"], None, False), _region_index.regions(circuit, None, None, False))
+
+    for rounds in (20, 2 ** 30 - 1):
+        explained, one, every = answers(rounds)
+        assert [(at.tick, at.pauli.factors) for at in explained[0].locations] == [(rounds - 3, {0: (1, 0)})]
+        assert {tick: pauli.factors for tick, pauli in one[f"D{rounds - 3}"].items()} == {rounds - 3: {0: (0, 1)}}
+        assert one[f"D{rounds - 3}"] == every[f"D{rounds - 3}"]
+    assert answers(2 ** 30) == (None, None, None)
+    # And no model is written out for it.
+    assert _error_index.explain(stim_io.from_stim("REPEAT 1073741824 {\nX_ERROR(0.1) 0\nMR 0\nDETECTOR rec[-1]\n}", 2), None,
+                                False, None) is None
