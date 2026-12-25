@@ -7,7 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend
+from sdim import Circuit, _backend, _born_decisions
 from sdim._born_decisions import BornDecisions, _entries, port_decisions
 from sdim.attempts import compile_attempts, sample_until_accept
 from sdim.magic import MagicCircuitError, decision_model
@@ -15,6 +15,7 @@ from sdim.port import Consume, compile_segment
 from sdim.stim_io import to_stim
 
 from . import _statevector as sv
+from .test_magic_small_calls import _free, _LockWithoutMemory
 from .test_port_decisions import _p_value
 from .test_port_tables import _declared, _random, _record_law
 
@@ -257,3 +258,21 @@ def test_whole_blocks_have_the_dtype_of_the_sampler(d, dtype, version):
     for array, first, second in zip(whole, *parts):
         assert array.dtype == dtype
         assert np.array_equal(array, np.concatenate((first, second)))
+
+
+def test_the_record_route_gives_the_lock_back_without_memory(version, monkeypatch):
+    """`with lock:` leaves the lock held when it has no memory for its end, and all samplers of a model share it."""
+    model = port_decisions(_noisy(3), True)
+    walk = model.record_walk()
+    want = model.record(300, 7, walk)
+    model._sampler._lock = lock = _LockWithoutMemory()
+
+    def failing(*args):
+        raise MemoryError
+    with monkeypatch.context() as patch:
+        patch.setattr(_born_decisions, "_run", failing)
+        with pytest.raises(MemoryError):
+            model.record(300, 7, walk)
+    assert _free(lock)
+    assert all(map(np.array_equal, model.record(300, 7, walk), want))
+    assert _free(lock)

@@ -183,6 +183,7 @@ class BornDecisions(JoinedState):
         `walk` is what `record_walk` returns.
         """
         from . import dem
+        from ._magic_sample import under_lock
 
         walk, held, size = walk
         sampler = self.compile_sampler(seed)
@@ -212,8 +213,7 @@ class BornDecisions(JoinedState):
                     found[i] = shot[inside] + at, key[inside], value[inside]
                 engine.rows(after, 0, end - at, faults, det[at:end], keep, tight, rest[at:end])
 
-            with sampler._lock:
-                _run(task, len(found), threads, getattr(engine, "stop", None))
+            under_lock(sampler._lock, _run, task, len(found), threads, getattr(engine, "stop", None))
         shot, key, value = (np.concatenate([part[i] for part in found] or [np.zeros(0, np.int64)]) for i in range(3))
         order = np.argsort(shot * size + key, kind="stable")
         ptr = np.concatenate(([0], np.cumsum(np.bincount(shot, minlength=shots)))).astype(np.int64)
