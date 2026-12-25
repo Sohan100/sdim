@@ -122,8 +122,11 @@ def test_the_written_init_is_the_made_one(cls):
 
 
 @pytest.mark.parametrize("cls", [DetectorData, DetectorResults, SimulationOptions])
-def test_the_docstring_is_the_one_dataclass_wrote(cls):
-    assert cls.__doc__ == _reference(cls, _MADE_METHODS[cls]).__doc__
+def test_the_docstring_is_written_by_hand(cls):
+    """`@dataclass` makes one of the signature, which says nothing about the class. It keeps one that a class has."""
+    text = inspect.getdoc(cls)
+    assert text and not text.startswith(f"{cls.__name__}(")
+    assert text != _reference(cls, _MADE_METHODS[cls]).__doc__
 
 
 def _fill(cls, names, values):
