@@ -11,7 +11,7 @@ import numba
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend
+from sdim import Circuit, _backend, _circuit_core
 from sdim._symbol_run import BLOCK, SymbolRun, TooManyTerms, _shot_dtype, circuit_arrays, one_shot
 from tests import _statevector
 
@@ -510,6 +510,9 @@ def test_the_last_shots_and_the_numbers_behind_them(q):
     run, end = SymbolRun(c, backend=BACKENDS[0]), 2 ** 63 - 512
     ways = [lambda seed, shot, b=b: SymbolRun(c, backend=b).sample(1, seed, first=shot) for b in BACKENDS]
     ways += [lambda seed, shot, b=b: one_shot(c, seed, shot=shot, backend=b) for b in BACKENDS]
+    held = _circuit_core.held_of(c)
+    if held is not None:
+        ways.append(lambda seed, shot: _circuit_core.noiseless_shot(held.core, seed, shot))
     many = run.sample(600, 5, first=end - 600)
     for back in (1, 64, 65, 513, 600):
         assert all(np.array_equal(way(5, end - back)[0], many[600 - back]) for way in ways)

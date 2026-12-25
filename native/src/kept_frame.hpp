@@ -29,9 +29,13 @@ public:
     // 50 us, and `stopped` says that the answer was no.
     Outcome read(const StoreView& store, std::int64_t n, bool resets, std::vector<std::uint8_t> reference, std::size_t most_bytes,
                  const std::function<bool()>& go_on);
-    // How many times the work until read() stopped the whole reading takes, about, for a circuit with `random` random outcomes.
-    // The strings that it has not come to are taken to go on growing, or shrinking, as those until then.
-    double whole(const StoreView& store, std::int64_t random) const;
+    // After read() stopped, about, for a circuit with `random` random outcomes: how many times the work until then the whole
+    // reading takes, and the bytes that the frame keeps, 0 if too few strings were there to tell. The strings that it has not
+    // come to are taken to go on growing, or shrinking, as those until then.
+    struct Whole {
+        double times, bytes;
+    };
+    Whole whole(const StoreView& store, bool resets, std::int64_t random) const;
 
     std::size_t records() const override { return reference_.size(); }
     std::size_t width() const override { return 1; }

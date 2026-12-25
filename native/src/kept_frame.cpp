@@ -144,8 +144,8 @@ std::size_t KeptFrame::bytes() const {
            sizeof(U32) * (qubits_.size() + strings_.size()) + dense_.size();
 }
 
-bool KeptFrame::fits(const StoreView& store, I64 n, bool resets, std::size_t most_bytes) {
-    if (n > kMostQubits) return false;
+// What a frame keeps for the gates and the records, without the strings.
+static U64 bytes_of_steps(const StoreView& store, bool resets) {
     U64 bytes = 0;
     I64 start = 0;
     for (I64 row = 0; row < store.count; ++row) {
@@ -154,10 +154,14 @@ bool KeptFrame::fits(const StoreView& store, I64 n, bool resets, std::size_t mos
         bytes += kept * static_cast<U64>(end - start);
         start = end;
     }
-    return bytes <= most_bytes;
+    return bytes;
 }
 
-double KeptFrame::whole(const StoreView& store, I64 random) const {
+bool KeptFrame::fits(const StoreView& store, I64 n, bool resets, std::size_t most_bytes) {
+    return n <= kMostQubits && bytes_of_steps(store, resets) <= most_bytes;
+}
+
+KeptFrame::Whole KeptFrame::whole(const StoreView& store, bool resets, I64 random) const {
     double steps = 0;
     I64 start = 0;
     for (I64 row = 0; row < store.count; ++row) {
@@ -171,9 +175,15 @@ double KeptFrame::whole(const StoreView& store, I64 random) const {
     const double count = static_cast<double>(seen), middle = (count - 1) / 2;
     const double mean = seen ? entries_ / count : n / 2;
     const double slope = seen < 2 ? 0 : (moment_ - middle * entries_) / (count * (count * count - 1) / 12);
-    double entries = entries_;
-    for (I64 k = seen; k < random; ++k) entries += std::clamp(mean + slope * (static_cast<double>(k) - middle), 1.0, n);
-    return std::max(1.0, (steps * words + entries * words + static_cast<double>(random) * static_cast<double>(kSearch * n_)) / std::max(1.0, work_));
+    double entries = entries_, bytes = static_cast<double>(4 * strings_.size() + dense_.size());
+    for (I64 k = seen; k < random; ++k) {
+        const double size = std::clamp(mean + slope * (static_cast<double>(k) - middle), 1.0, n);
+        entries += size;
+        bytes += size > n / 16 ? n / 4 : 4 * size;
+    }
+    bytes += static_cast<double>(bytes_of_steps(store, resets)) + static_cast<double>(sizeof(String)) * static_cast<double>(random);
+    const double times = std::max(1.0, (steps * words + entries * words + static_cast<double>(random) * static_cast<double>(kSearch * n_)) / std::max(1.0, work_));
+    return {times, seen < 16 ? 0 : bytes};
 }
 
 KeptFrame::Outcome KeptFrame::read(const StoreView& store, I64 n, bool resets, std::vector<U8> reference, std::size_t most_bytes,

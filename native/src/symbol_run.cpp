@@ -2259,8 +2259,8 @@ public:
     I64 asked = 0;
 };
 
-// The same with a KeptFrame, at q = 2. None for a circuit that it does not take, or not within `most_bytes`. If it takes
-// longer than `most_runs` runs of the circuit, about how many runs it takes, as a float.
+// The same with a KeptFrame, at q = 2. None for a circuit that it does not take, or not within `most_bytes`, as far
+// as a stopped try can tell. If it takes longer than `most_runs` runs of the circuit, about how many runs it takes, as a float.
 nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* isa_name, U64 most_bytes, I64 most_runs,
                              int threads) {
     using Clock = std::chrono::steady_clock;
@@ -2294,7 +2294,11 @@ nb::object symbol_kept_frame(nb::handle store, I64 n, bool resets, const char* i
             taken = std::chrono::duration<double>(Clock::now() - middle).count();
             return taken < most;
         });
-        if (outcome == KeptFrame::Outcome::stopped) price = 1 + kept->whole(view, zeros.asked) * taken / run;
+        if (outcome != KeptFrame::Outcome::stopped) return;
+        const KeptFrame::Whole whole = kept->whole(view, resets, zeros.asked);
+        price = 1 + whole.times * taken / run;
+        // An estimate, so only a frame that is clearly too large has no other try.
+        if (whole.bytes > 2 * static_cast<double>(most_bytes)) outcome = KeptFrame::Outcome::refused;
     });
     if (outcome == KeptFrame::Outcome::stopped) return nb::float_(price);
     return outcome == KeptFrame::Outcome::made ? in_capsule(std::move(kept)) : nb::none();

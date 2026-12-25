@@ -296,9 +296,8 @@ def test_a_frame_that_takes_too_long_comes_later(monkeypatch, prices):
     assert asked == expected
 
 
-def test_the_price_of_a_frame():
-    # Strings of growing length, as in a repetition code.
-    n = 3000
+def repetition(n):
+    """Its strings grow, up to all data qubits."""
     c = Circuit(2 * n, 2)
     data, ancillas = list(range(n)), list(range(n, 2 * n - 1))
     c.add_gate("H", data)
@@ -306,9 +305,22 @@ def test_the_price_of_a_frame():
     c.add_gate("CNOT", data[1:], ancillas)
     c.add_gate("M", ancillas)
     c.add_gate("M", data)
+    return c
+
+
+def test_the_price_of_a_frame():
+    c = repetition(3000)
     early, late = kept_frame(c, True, most_bytes=1 << 30, most_runs=0), kept_frame(c, True, most_bytes=1 << 30, most_runs=2)
     # The clock of a busy machine allows no closer look.
     assert type(early) is float and type(late) is float and 1 < late < 10000
+
+
+def test_a_frame_that_will_be_too_large_is_seen_at_the_stop():
+    # The frame keeps 199 KB, 23 of them for the gates and records.  The first question comes after some 25 short strings.
+    c = repetition(600)
+    assert kept_frame(c, True, most_bytes=250000) is not None and kept_frame(c, True, most_bytes=120000) is None
+    assert type(kept_frame(c, True, most_bytes=120000, most_runs=0)) is float      # too close to say no
+    assert kept_frame(c, True, most_bytes=60000, most_runs=0) is None
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs a timer")
