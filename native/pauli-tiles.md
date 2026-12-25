@@ -61,20 +61,23 @@ more than 65,536 terms and more than 4 for each gate. Later calls draw the symbo
 records. A change of the circuit ends that, and a copy starts without forms. For the surface codes with d = 5 and 9 a
 later call takes 1.7 and 3.2 us in place of 24 and 92.
 
-At q = 2 a circuit whose forms are too large gets a frame (`kept_frame.cpp`), up to 16,384 qubits. The
-frame has the records of one shot whose random outcomes are all 0. For each random outcome it has a stabilizer of the state
-before it that does not commute with the measured Z. This string turns the outcome over and changes nothing else. A later
+At q = 2 a circuit whose forms are too large gets a frame (`kept_frame.cpp`), up to 16,384 qubits. The frame has the
+records of one shot whose random outcomes are all 0. For each random outcome it has a stabilizer of the state before
+it that does not commute with the measured Z. This string turns the outcome over and changes nothing else. A later
 call takes a Pauli frame through all gates, draws each random outcome, and multiplies the frame by the string when the
-outcome has to change. The records are the same bytes again. A circuit with a random RESET that leaves no record has no
-frame. Neither has one that keeps more than 4 MB and more than twice the arrays of the circuit.
+outcome has to change. The records are the same bytes again. A circuit with a random RESET that leaves no record has
+no frame. Neither has one that keeps more than the largest of 4 MB, twice the arrays of the circuit, and n^2 / 2 bytes
+up to 64 MB. The full tableau of a run takes about n^2 / 2 bytes at each call, so the frame keeps no more than that.
+For 8,192 data qubits it is 33 MB.
 
-Dense strings take long to find, 20 times as long as a shot for a repetition code with 3,000 data qubits. So call 8 makes the
-frame only if that takes no longer than 4 shots. Otherwise it stops and estimates the whole, from the number of gates and random
-outcomes and the length of the strings that it has seen. If the frame takes as long as F shots, call F makes it, and call 16 at the
-earliest. It estimates the memory too, and no call tries again if that is more than twice the limit. So the frame takes about as long as the calls before it. The clock decides only which call makes the frame, and
-every call gives the same shots with it and without. The reading lets Python handle signals, as a run
-does. With the frame a repetition code with 3,000 data qubits takes 2.2 ms in place of 17, and a random circuit with 3,000 qubits and
-690,000 gates 1.7 ms in place of 61.
+Dense strings take long to find, 20 times as long as a shot for a repetition code with 3,000 data qubits. So call 8
+makes the frame only if that takes no longer than 4 shots. Otherwise it stops and estimates the whole, from the number
+of gates and random outcomes and the length of the strings that it has seen. If the frame takes as long as F shots,
+call F makes it, and call 16 at the earliest. It estimates the memory too, and no call tries again if that is more
+than twice the limit. So the frame takes about as long as the calls before it. The clock decides only which call makes
+the frame, and every call gives the same shots with it and without. The reading lets Python handle signals, as a run
+does. With the frame a repetition code with 3,000 data qubits takes 2.2 ms in place of 17, and a random circuit with
+3,000 qubits and 690,000 gates 1.7 ms in place of 61.
 
 Such a run leaves out repeated rounds. `repeated_rows.cpp` looks at the row where each layer of measurements
 begins, and guesses a period from layers with the same rows before them. After the first round the run saves

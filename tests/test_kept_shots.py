@@ -308,6 +308,28 @@ def repetition(n):
     return c
 
 
+def test_the_memory_that_a_frame_may_keep(monkeypatch):
+    monkeypatch.setattr(_symbol_run, "_KEPT_TERMS", 0)
+    monkeypatch.setattr(_symbol_run, "_KEPT_TERMS_PER_GATE", 0)
+    module, limits = _backend._native(), []
+
+    class Seen:
+        def __getattr__(self, name):
+            return getattr(module, name)
+
+        def symbol_kept_frame(self, *args):
+            limits.append(args[4])
+
+    monkeypatch.setattr(_backend, "_choose", lambda backend: Seen())
+    for n in (10, 4000, 16000):
+        c = Circuit(n, 2)
+        c.add_gate("H", list(range(20)) if n > 20 else 0)
+        c.add_gate("M", list(range(20)) if n > 20 else 0)
+        for call in range(9):
+            one_shot(c, call)
+    assert limits == [1 << 22, 4000 * 4000 // 2, 1 << 26]
+
+
 def test_the_price_of_a_frame():
     c = repetition(3000)
     early, late = kept_frame(c, True, most_bytes=1 << 30, most_runs=0), kept_frame(c, True, most_bytes=1 << 30, most_runs=2)

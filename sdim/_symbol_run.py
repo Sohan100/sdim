@@ -45,10 +45,12 @@ _KEPT_TERMS = 1 << 16
 _KEPT_TERMS_PER_GATE = 4
 # If they have more, call _FRAME_FROM makes a frame at q = 2.  It stops after the time of _FRAME_SHOTS shots, and knows then how
 # many shots the whole frame takes, about.  The call with that number makes it, 2 _FRAME_FROM at the earliest, so that the
-# frame takes about as long as the calls before it.  A frame may keep 4 MB, or twice the arrays of the circuit.
+# frame takes about as long as the calls before it.  A frame may keep _FRAME_BYTES, or twice the arrays of the circuit, or
+# n^2 / 2 bytes up to _FRAME_MOST: the full tableau of a run takes about as much at each call.
 _FRAME_FROM = 8
 _FRAME_SHOTS = 4
 _FRAME_BYTES = 1 << 22
+_FRAME_MOST = 1 << 26
 _ERRORS = ("", "acts on qudit {a}{b}, which a circuit of {n} qudits does not allow",
            "acts on qudit {a} twice", "reads a record that is not there yet")
 
@@ -700,7 +702,7 @@ def _count_shot(module, store, key, calls, frame_at, isa, threads):
             forms = module.symbol_kept_shots(store, n, q, resets, isa, most, threads)
         elif calls == frame_at:
             frame_at = 0        # without one, or without the memory for it, no other call tries again
-            most = max(_FRAME_BYTES, 2 * (size + len(store.qudits) + len(store.targets)))
+            most = max(_FRAME_BYTES, 2 * (size + len(store.qudits) + len(store.targets)), min(n * n // 2, _FRAME_MOST))
             shots = _FRAME_SHOTS if calls == _FRAME_FROM else 2 * calls
             forms = module.symbol_kept_frame(store, n, resets, isa, most, shots, threads)
             if type(forms) is float:
