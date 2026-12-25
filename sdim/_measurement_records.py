@@ -564,6 +564,7 @@ def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = 
 
 # The gate ids of the noise channels (sdim._symbol_run).
 _N1, _N2 = 17, 18
+_MUL = 22
 
 
 def has_noise(circuit) -> bool:
@@ -581,6 +582,17 @@ def has_noise(circuit) -> bool:
             return False
         gates = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"]
         return bool(((gates == _N1) | (gates == _N2)).any())
+
+
+def _has_no_mul(store) -> bool:
+    """Whether the packed rows of an open store show that it has no MUL. False for a store that they do not show all of."""
+    if store.odd:
+        return False
+    with store:
+        store._packed()
+        if store.folded or store.closed:
+            return False
+        return not bool((np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"] == _MUL).any())
 
 
 def _first_plan(circuits: list, n: int, q: int, reset_columns: bool) -> RecordPlan | None:
@@ -620,7 +632,7 @@ def _refuse(program, circuits: list, n: int, q: int, stopped: bool, copy_of=None
         if stopped:
             from ._form_shots import _scalar_can_change
 
-            fixed = not _scalar_can_change(circuits[0])
+            fixed = _has_no_mul(store) or not _scalar_can_change(circuits[0])
         else:
             fixed = not frame._params_can_change(store)
         if fixed:
