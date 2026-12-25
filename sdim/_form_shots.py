@@ -307,21 +307,25 @@ class _Shot:
 
 def _known_dense(program, circuits: list, n: int, q: int) -> bool:
     """`is_dense`, which a program keeps under the keys of `_kept_plan` until a circuit changes."""
+    from . import program as program_module
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_record_dense")
     if _backend.is_store(store) and not store.closed:
         key = store, len(store.rows), len(store.pending), n, q
         if kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]:
             return kept[1]
+        before = program_module._sizes(circuits)
         dense = is_dense(circuits, n, q)
-        if not store.closed and not _scalar_can_change(circuits[0]):
+        # Nothing is kept for a circuit that a signal handler has changed meanwhile.
+        if not store.closed and program_module._sizes(circuits) == before and not _scalar_can_change(circuits[0]):
             # Reading the store can have packed its rows.
             program.__dict__["_record_dense"] = (store, len(store.rows), len(store.pending), n, q), dense
         return dense
     if kept is not None and kept[0] == ("copy", n, q) and kept[2].same_circuits(circuits):
         return kept[1]
+    copy_of = frame._snapshot(circuits)     # before the look, as a signal handler can change the circuits during it
     dense = is_dense(circuits, n, q)
-    program.__dict__["_record_dense"] = ("copy", n, q), dense, frame._snapshot(circuits)
+    program.__dict__["_record_dense"] = ("copy", n, q), dense, copy_of
     return dense
 
 

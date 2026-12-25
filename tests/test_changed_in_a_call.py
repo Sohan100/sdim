@@ -17,11 +17,14 @@ LINES = 10 ** 9 if os.environ.get("SDIM_STORE_CHANGES_FULL", "0") != "0" else 60
 SDIM = str(pathlib.Path(sdim.__file__).parent) + os.sep
 
 
-def _circuit(q, listed):
+def _circuit(q, listed, table=None):
     circuit = Circuit(3, q)
     circuit.add_gate("H", 0)
     circuit.add_gate("CNOT", 0, 1)
-    circuit.add_gate("N1", 1, prob=0.25, noise_channel="d")
+    if table is None:
+        circuit.add_gate("N1", 1, prob=0.25, noise_channel="d")
+    else:
+        circuit.add_gate("N1", 1, pauli_probs=table)
     circuit.add_gate("RESET", 2)
     circuit.add_gate("M", [0, 1, 2])
     circuit.add_gate("DETECTOR", expr="rec[-1]")
@@ -150,8 +153,37 @@ def test_later_calls_see_the_change(name, q, change, listed, monkeypatch):
         assert not wrong
 
 
+@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 6])
+@pytest.mark.parametrize("name", ["detectors", "dem", "phase space", "sampler"])
+def test_later_calls_see_a_changed_table(name, q, listed, monkeypatch):
+    """The dict of pauli_probs changes in place, which leaves the store and its size as they are."""
+    if name == "phase space" and q % 2 == 0 or name in ("dem", "sampler") and q == 6:
+        pytest.skip("not for this q")
+    monkeypatch.setattr(program_module, "_FIRST_CALL_CACHE_MIN_PLAN_BYTES", 0)
+
+    def made():
+        table = {(1, 0): 0.5}
+        circuit = _circuit(q, listed, table)
+        circuit.add_gate("DETECTOR", expr="rec[-2] - rec[-3]")
+        return table, circuit
+
+    def quiet(program):
+        rows = CALLS[name](program)
+        return (rows[:, 1] == rows[:, 2]).all() if name == "phase space" else not np.asarray(rows).any()
+    assert not quiet(Program(made()[1]))
+    lines = _run(lambda: CALLS[name](Program(made()[1])))
+    wrong = []
+    for at in lines[::1 + len(lines) // LINES]:
+        table, circuit = made()
+        program = Program(circuit)
+        if at in _run(lambda: CALLS[name](program), lambda: table.update({(1, 0): 1e-12}), at):
+            wrong += [at] * (not all(map(quiet, (program, Program(circuit), program))))
+    assert not wrong
+
+
 @pytest.mark.skipif(not _backend.native_available(), reason="only the extension leaves a tableau for later")
-@pytest.mark.parametrize("act", ["read", "shot", "copy"])
+@pytest.mark.parametrize("act", ["read", "shot", "copy", "sampler"])
 @pytest.mark.parametrize("q", [2, 3])
 def test_the_tableau_is_read_while_it_is_made(q, act):
     """An outer read gives the tableau of the last shot, also where that one was run or read inside of it."""
@@ -159,7 +191,10 @@ def test_the_tableau_is_read_while_it_is_made(q, act):
         return [np.asarray(x).tolist() for x in (tableau.x_block, tableau.z_block, tableau.phase_vector)]
 
     def made():
-        program = Program(_circuit(q, False))
+        circuit = _circuit(q, False)
+        for _ in range(3 * (act == "sampler")):
+            Program(circuit).sample_measurements(2)
+        program = Program(circuit)
         program.simulate(1)
         assert "_lazy_tableau" in program.__dict__
         return program
@@ -171,11 +206,55 @@ def test_the_tableau_is_read_while_it_is_made(q, act):
         def handler():
             if act == "shot":
                 program.simulate(1)
+            if act == "sampler":        # its reference shot waits until somebody reads the tableau
+                program.sample_measurements(2)
+                return
             inner.append(copy.deepcopy(program).stabilizer_tableau if act == "copy" else program.stabilizer_tableau)
         outer = []
         _run(lambda: outer.append(program.stabilizer_tableau), handler, at)
-        assert inner and outer and arrays(inner[0]) == arrays(program.stabilizer_tableau)
+        assert outer[0] is not None
+        if act == "sampler":
+            assert program.stabilizer_tableau is not None
+            continue
+        assert inner and arrays(inner[0]) == arrays(program.stabilizer_tableau)
         # A shot at the last lines comes after the outer read has its tableau.
         assert act == "shot" or arrays(outer[0]) == arrays(inner[0])
         assert act == "copy" or program.stabilizer_tableau is inner[0]
         assert "_lazy_tableau" not in program.__dict__
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_sampler_runs_while_the_results_are_read(q):
+    def made():
+        program = Program(_circuit(q, False))
+        program.simulate(1)
+        return program
+    for at in _run(lambda program=made(): program.measurement_results):
+        program, outer = made(), []
+        _run(lambda: outer.append(program.measurement_results), lambda: program.sample_measurements(2), at)
+        # The next read gives those of the later shot, also where the outer read had its own by then.
+        want = [[shot.measurement_value for shots in qudit for shot in shots] for qudit in program.measurement_results]
+        assert outer[0] is not None and [len(qudit) for qudit in outer[0]] == [len(values) for values in want]
+        assert "_reference_records" not in program.__dict__ or program._reference_records is None
+
+
+@pytest.mark.parametrize("circuits", [1, 2])
+def test_dense_is_kept_only_for_the_circuit_that_was_looked_at(circuits, monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs the extension")
+    from sdim import _form_shots
+    program = Program(_circuit(3, False))
+    if circuits == 2:
+        program.append_circuit(_circuit(3, False))
+    look = [True]
+
+    def is_dense(held, n, q):
+        if look.pop():
+            held[0].add_gate("CNOT", 0, 1)
+        look.append(False)
+        return len(held[0].operations if circuits == 2 else held[0].__dict__["operations"]) > 6 and not look[0] and len(calls) > 0
+    calls = []
+    monkeypatch.setattr(_form_shots, "is_dense", is_dense)
+    assert not _form_shots._known_dense(program, program.circuits, 3, 3)
+    calls.append(1)
+    assert _form_shots._known_dense(program, program.circuits, 3, 3)
