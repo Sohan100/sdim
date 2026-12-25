@@ -504,13 +504,6 @@ def _leave(program, plan: RecordPlan, initial) -> None:
     state["_stabilizer_tableau"] = None
 
 
-def _shown(circuits: list) -> np.ndarray:
-    """The columns of a row of all records that the M and M_X records have."""
-    from .program import _measured_rows
-
-    return _measured_rows(circuits)
-
-
 def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bool = True):
     """
     What `few_records` gives if the call before was one like it and nothing has changed since, or None. It takes the lock of
@@ -569,12 +562,6 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     if bit_packed:
         _check_bit_packed(q)
         dtype = np.dtype(np.uint8)
-    if shots == 1:
-        from ._form_shots import first_row
-
-        row = first_row(program, circuits[0], n, q)
-        if row is not None:
-            return (row if reset_columns else row[:, _shown(circuits)]).astype(dtype, order="C")
     plan = _kept_plan(program, circuits, n, q, None, reset_columns)
     if plan is None:
         return None
@@ -728,10 +715,11 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
             return None
         plan = plan_of(circuits, n, q, initial, reset_columns=reset_columns, tell=True)
         stopped = plan is STOPPED
-        if stopped or plan is None:
+        if plan is None or stopped and q == 2:
             plan = form_plan(circuits, n, q, initial=initial, reset_columns=reset_columns)
-        if plan is None:
+        if plan is None or plan is STOPPED:
             _refuse(program, circuits, n, q, stopped, start)
+            return None
         return plan
     if type(store) is _OperationStore and not store.closed:
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.

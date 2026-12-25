@@ -1,6 +1,5 @@
 """sdim._form_shots: the records of a program from forms, their law, and the choice between forms and relations."""
 import copy
-import functools
 import itertools
 import pickle
 import random
@@ -357,11 +356,8 @@ def calls(program, shots, seed):
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, 65537, 2147483629))
-def test_a_first_shot_of_the_tableau_is_the_row_of_the_plan(q, monkeypatch):
+def test_a_first_shot_is_the_row_of_the_plan(q, monkeypatch):
     rng = np.random.default_rng(q)
-    ran = []
-    first_row = _form_shots.first_row
-    monkeypatch.setattr(_form_shots, "first_row", lambda *args: ran.append(first_row(*args)) or ran[-1])
     for case in range(8):
         n = int(rng.integers(64, 90))
         circuit = layers(q, n, int(rng.integers(1, 6)), rng, rounds=int(rng.integers(1, 4)), measured=int(rng.integers(1, n)),
@@ -369,24 +365,20 @@ def test_a_first_shot_of_the_tableau_is_the_row_of_the_plan(q, monkeypatch):
         if case % 2:
             circuit = circuit * 3
         circuit.add_gate("DETECTOR", expr="rec[-1]")
-        with monkeypatch.context() as patch:
-            patch.setattr(_form_shots, "first_row", lambda *args: None)
-            plans = calls(Program(circuit), (1, 1, 64), case), calls(Program(circuit), (1,), case)
-        ran.clear()
         program = Program(circuit)
-        found = calls(program, (1, 1, 64), case), calls(Program(circuit), (1,), case)
-        assert found == plans
-        # The shot in C++ leaves MUL to the plan.
-        if q > 2 and _backend._native() is not None and case < 7:
-            assert [row is not None for row in ran] == [True, False, True]
-        else:
-            assert all(row is None for row in ran)
+        found = calls(program, (1, 1, 64), case)
+        # From forms, from relations, and for a circuit whose list of instructions somebody has read.
+        with monkeypatch.context() as patch:
+            patch.setattr(_form_shots, "_SMALL", (1 << 30, 1 << 30))
+            assert calls(Program(circuit), (1, 1, 64), case) == found
+            circuit.operations
+            assert calls(Program(circuit), (1, 1, 64), case) == found
+        assert calls(Program(circuit), (1,), case)[0] == found[0][:1]
         # The same key gives this row first in a call of 66 shots.
         whole = rows_of(program._record_plan[1], 66, case)
-        if ran[0] is not None:
-            with monkeypatch.context() as patch:
-                patch.setattr(records, "_seed_key", lambda: stream_key(case))
-                assert np.array_equal(Program(circuit).sample_measurements(1), whole[:1])
+        with monkeypatch.context() as patch:
+            patch.setattr(records, "_seed_key", lambda: stream_key(case))
+            assert np.array_equal(Program(circuit).sample_measurements(1), whole[:1])
 
 
 @pytest.mark.parametrize("native", (True, False))
@@ -422,33 +414,31 @@ def test_forms_without_the_columns_of_resets(q, native, monkeypatch):
                 patch.setattr(records, "plan_of", lambda *args, **kwargs: None)
 
 
-def test_what_the_first_shot_leaves_to_a_plan():
-    rng = np.random.default_rng(2)
-
-    def takes(circuit, q=3):
-        n = circuit.num_qudits
-        return _form_shots.first_row(Program(circuit), circuit, n, q) is not None
-    native = _backend._native() is not None
-    layers = functools.partial(globals()["layers"], scalars=False)
-    assert takes(layers(3, 64, 2, rng)) == native
-    for circuit in (layers(3, 31, 2, rng), layers(3, 64, 2, rng, noise=0.1), Circuit(64, 3)):
-        assert not takes(circuit)
-    # At most 4,096 records.
-    for more in (0, 1):
-        circuit = layers(3, 64, 1, rng, rounds=64)
-        for _ in range(more):
-            circuit.add_gate("M", 0)
-        assert takes(circuit) == (native and not more)
-    # A list of instructions is left out, and a circuit that has changed is new.
-    circuit = layers(3, 64, 2, rng)
-    program = Program(circuit)
-    first = _form_shots.first_row(program, circuit, 64, 3)
-    assert (first is not None) == native
-    assert _form_shots.first_row(program, circuit, 64, 3) is None
-    circuit.add_gate("M", 0)
-    assert (_form_shots.first_row(program, circuit, 64, 3) is not None) == native
+@pytest.mark.parametrize("q", (3, 31, 257, 263, 32771, 2147483629))
+@pytest.mark.parametrize("n", (31, 32, 40))
+def test_a_first_shot_near_the_limit_does_not_depend_on_the_way_it_is_made(n, q, monkeypatch):
+    """Above dimension 257 the relations of these circuits are over the limit, so each way has to leave them to the other sampler."""
+    monkeypatch.undo()
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    rng = random.Random(1)
+    circuit = Circuit(n, q)
+    for _ in range(3):
+        for _ in range(3 * n):
+            circuit.add_gate("CNOT", *rng.sample(range(n), 2))
+        for a in rng.sample(range(n), n // 2):
+            circuit.add_gate("H", a)
+        circuit.add_gate("M", list(range(n)))
+    first = calls(Program(circuit), (1, 1, 5), 1)
+    with monkeypatch.context() as patch:
+        patch.setenv("SDIM_NO_NATIVE", "1")
+        assert calls(Program(circuit), (1, 1, 5), 1) == first
     circuit.operations
-    assert _form_shots.first_row(Program(circuit), circuit, 64, 3) is None
+    assert calls(Program(circuit), (1, 1, 5), 1) == first
+    assert calls(copy.deepcopy(Program(circuit)), (1, 1, 5), 1) == first
+
+
+def test_a_first_shot_checks_the_detectors():
+    rng = np.random.default_rng(2)
     # A wrong detector raises what the default sampler raises.
     circuit = layers(3, 64, 1, rng)
     circuit.add_gate("DETECTOR", expr="rec[-65]")

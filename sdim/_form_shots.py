@@ -5,19 +5,17 @@ A form writes a record with random records only, so it is a relation as well, an
 the forms.  The random records are the same in both, and so are their fills.  The rows are therefore the same bytes, and
 we choose between forms and relations by what they cost:
 
-1. On all but small circuits the run is faster than the search for relations, so a circuit without noise starts with
-   its forms.
+1. At q = 2 the run is faster than the search for relations on all but small circuits, so a circuit without noise starts
+   with its forms.
 2. In a running parity a relation is short where a form has all earlier outcomes.  The run stops once the forms have
    more than about LONG terms for each record, and the circuit takes relations.
 3. If the relations have too many terms as well, we take the long forms, up to the same number of terms.
    Where the last records already show that the relations are long, the circuit has no plan.
 
-4. A circuit with noise takes relations.
+4. At q > 2 the search is faster, so a circuit takes relations, or no plan if they have too many terms.
+5. A circuit with noise takes relations.
 
 These rules look at the circuit only.  So a seed gives the same rows for any number of shots.
-
-The first call can be for one shot at q > 2.  `first_row` then runs one shot of the tableau, with random outcome f from
-fill f.  A row depends on the fills only, so this is the row that the plan gives, and the plan waits for the next call.
 """
 
 from __future__ import annotations
@@ -39,12 +37,8 @@ MOST_WORK = 1 << 28
 _MOST_TERMS = 1 << 22, 64
 # Relations have one to three terms for each record on codes.
 LONG = 4
-# A circuit with fewer gates than this, at q = 2 and above, and at most that many qudits looks for relations first.
-_SMALL, _FEW_QUDITS = (4096, 1024), 256
-
-# At q > 2, the qudits from which on a first shot comes from the tableau, and the records up to which some plan is sure to
-# serve the circuit later.  The forms of r records have at most (r / 2)^2 terms, and r / 2 more for the random ones.
-_SHOT_QUDITS, _SHOT_RECORDS = 32, 1 << 12
+# A circuit with fewer gates than this, at q = 2 and above, looks for relations first. At q = 2 it has at most that many qudits.
+_SMALL, _FEW_QUDITS = (4096, 1 << 62), 256
 
 _MUL = 22
 _CLIFFORD = np.zeros(64, dtype=bool)
@@ -232,62 +226,6 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False, initial=None,
     return FormPlan(n, q, tuple(part.copy() for part in arrays[:5]), run, tables, constants, reset_columns)
 
 
-def first_row(program, circuit, n: int, q: int) -> np.ndarray | None:
-    """
-    The records of one shot, of shape (1, records), for the first call of a program with one circuit in |0>, with what
-    the call draws and leaves.  None, with nothing drawn, for the calls that need a plan.
-    """
-    if q == 2 or n < _SHOT_QUDITS or not isprime(q):
-        return None
-    from .program import _check_simulation, _records_needed_cached
-    from .tableau import tableau_runner
-
-    native, store = _backend._native(), operations_of(circuit)
-    if native is None or not _backend.is_store(store) or store.closed or not tableau_runner.columns_run(n, q):
-        return None
-    if frame.is_long([circuit]):
-        return None
-    state = program.__dict__
-    with store:
-        store._packed()
-        key = store, len(store.rows), n, q
-        kept, last = state.get("_record_plan"), state.get("_record_shot")
-        if (kept is not None and kept[0][0] is store and kept[0][1] == key[1]
-                or last is not None and last[0] is store and last[1:] == key[1:]):
-            return None
-        arrays = _joined([circuit], q)
-        if arrays is None:
-            return None
-        ends, gates = arrays[:2]
-        count = int(np.diff(ends, prepend=np.int64(0))[(gates >= 14) & (gates <= 16)].sum())
-        if not 0 < count <= _SHOT_RECORDS or 4 * n * count > MOST_WORK:
-            return None
-        if ((gates == 19) | (gates == 20)).any():
-            _check_simulation([circuit])
-        if records.is_tangled([circuit], n, q):
-            return None
-        operations = tableau_runner.flat_operations(store, n, q, _records_needed_cached)
-        if operations is None or operations.measurements != count:
-            return None
-        quiet = _Quiet(n, q, tuple(part.copy() for part in arrays[:5]), count)
-        none = np.empty(0, dtype=np.int64)
-        rows = native.RecordRows(q, count, quiet.fill_width, np.zeros(1, dtype=np.int64), none, none, none)
-        fills = np.empty((1, count), dtype=np.uint8 if q < 128 else np.uint32)
-        rows.sample(*records._seed_key(), 0, 1, None, fills, False, _backend.native_isa(), False)
-        records._leave(program, _Shot(quiet), None)
-        draw = iter(fills[0].tolist()).__next__
-        row = native.flat_column_shot(operations, lambda bits: draw(), _backend.native_isa()).row()
-        state["_record_shot"] = key
-    return row % q
-
-
-class _Shot:
-    """What the shot without noise after a first row needs of a plan."""
-
-    def __init__(self, noise: _Quiet):
-        self.noise = noise
-
-
 def first_plan(circuits: list, n: int, q: int, reset_columns: bool = True,
                tell: bool = False) -> records.RecordPlan | None:
     """
@@ -304,10 +242,10 @@ def first_plan(circuits: list, n: int, q: int, reset_columns: bool = True,
                 size += operations.count()
         else:
             size += len(circuit.operations)
-    small = size < _SMALL[q > 2] and n <= _FEW_QUDITS
+    small = size < _SMALL[q > 2] and (q > 2 or n <= _FEW_QUDITS)
     plan = None if small else form_plan(circuits, n, q, short=True, reset_columns=reset_columns)
     if plan is None:
         plan = records.plan_of(circuits, n, q, reset_columns=reset_columns, tell=True)
-    if plan is None or plan is records.STOPPED:
+    if plan is None or plan is records.STOPPED and q == 2:
         plan = form_plan(circuits, n, q, reset_columns=reset_columns) or (plan if tell else None)
-    return plan
+    return None if plan is records.STOPPED and not tell else plan

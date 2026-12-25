@@ -85,15 +85,14 @@ Without noise there is a second way to relations. One run through the circuit ke
 We choose as follows, for circuits that the probe above does not leave to the default sampler:
 
 1. A circuit with noise takes the relations of the search above. At q = 2 we count the entries that the fills clear. For each fill this is the number of other sums that it reaches, times the number of X and Z parts that reach the sum it uses up. The search stops above $2^{22}$ entries and 64 more for each gate that acts, and the circuit takes its forms. A surface code memory clears about 0.2 entries for each gate, and a random circuit with 1,500 qubits and 90,000 gates about 6,000. The work until the stop is lost. In circuits just above the limit the forms do not win it back, which we expect to cost up to about 7 ms with 500 qubits and 20 rounds. If the forms are over a limit, the search starts again with the limit on terms only. At odd q the forms are not faster, so the search has no such limit there.
-2. A circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements at q = 2, or 1,024 at the other q, and at most 256 qudits starts with the search.
-3. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
-4. If the relations are over their limit as well, the circuit takes its forms up to $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. From q = 3 on the forms have the same limit as the relations. The default sampler has the rest.
+2. At q > 2 a circuit without noise takes the relations as well. The search took 0.2 to 1.8 times as long as the run of the forms on surface codes, repetition codes and random circuits, and less on nearly all of them. If the relations are over their limit, the default sampler has the circuit.
+3. At q = 2 a circuit without noise takes its forms, because the run is faster than the search on all but small circuits. A circuit with fewer than 4,096 gate statements and at most 256 qubits starts with the search.
+4. The run stops when the forms have more than 4 terms for each record and 1,024 more. This happens in a running parity, where a form has all earlier outcomes. The circuit then takes the relations of the search.
+5. If the relations are over their limit as well, the circuit takes its forms up to $2^{22}$ terms and 64 more for each gate that acts, where a measurement counts as a gate. The default sampler has the rest.
 
 A random circuit with noise takes the relations at every size. With 900 qudits, ten layers of gates and q = 3, a first shot takes 7 to 9 ms with them or without. A later one takes 0.1 ms with them and 6 ms without. With 1,500 qudits and four rounds of measurements the first shot takes 35 ms with them and 19 ms without.
 
 The memory of a surface code keeps its relations, also where the search takes longer than a shot of the default sampler. At q = 3 and distance 21 the search takes 28 ms, and a first shot of the default sampler 13. That shot can't stand in for the first one here, because its row is another one. Every later shot is faster with the relations.
-
-Without noise, a first call for one shot at q > 2 does not wait for the forms. From 32 qudits on and up to 4,096 records we run one shot of the tableau, where random outcome f is fill f. The definition of the fills makes this the same row. The next call makes the forms.
 
 The run may keep $2^{28}$ bytes, counted as one number for each qudit and record. A larger circuit takes the search. The number of shots plays no part in these rules, so a seed gives the same rows in every call. `sdim/_form_shots.py` has them.
 
@@ -125,18 +124,18 @@ Large random circuits are the hard case for the search. The next table has n qud
 | q = 2, n = 900 | 14 | 15 | 0.03 | 6.6 | 0.01 | 5.7 |
 | q = 2, n = 1,500 | 27 | 30 | 0.04 | 15 | 0.02 | 14 |
 | q = 2, n = 3,000 | 121 | 110 | 0.04 | 86 | 0.03 | 73 |
-| q = 3, n = 100 | 1.3 | 1.8 | 1.5 | 1.2 | 0.03 | 0.8 |
-| q = 3, n = 400 | 8.1 | 8.5 | 19 | 5.2 | 0.08 | 4.9 |
-| q = 3, n = 900 | 26 | 30 | 88 | 23 | 0.13 | 22 |
-| q = 3, n = 1,500 | 74 | 82 | 318 | 68 | 0.22 | 67 |
-| q = 5, n = 100 | 1.2 | 1.8 | 1.5 | 1.2 | 0.02 | 0.9 |
-| q = 5, n = 400 | 9.9 | 11 | 17 | 8.1 | 0.06 | 7.9 |
-| q = 5, n = 900 | 71 | 74 | 123 | 67 | 0.20 | 67 |
-| q = 5, n = 1,500 | 293 | 298 | 445 | 281 | 0.44 | 280 |
+| q = 3, n = 100 | 1.8 | 1.5 | 0.02 | 1.0 | 0.01 | 0.7 |
+| q = 3, n = 400 | 14 | 8.8 | 0.04 | 5.5 | 0.02 | 5.3 |
+| q = 3, n = 900 | 48 | 32 | 0.05 | 24 | 0.03 | 24 |
+| q = 3, n = 1,500 | 123 | 82 | 0.07 | 70 | 0.05 | 69 |
+| q = 5, n = 100 | 2.7 | 1.6 | 0.02 | 1.1 | 0.01 | 0.9 |
+| q = 5, n = 400 | 17 | 12 | 0.04 | 8.7 | 0.02 | 8.5 |
+| q = 5, n = 900 | 70 | 76 | 0.05 | 68 | 0.03 | 69 |
+| q = 5, n = 1,500 | 265 | 306 | 0.07 | 292 | 0.04 | 287 |
 
-At q = 3 and q = 5 the first call runs one shot of the tableau, and the second call makes the forms. So the second call is slower than with the default, and all later ones are faster. At q = 2 the first call makes the forms, which takes 1.1 times as long as the default at n = 3,000.
+At q = 3 and q = 5 the first call searches for the relations, which takes 0.9 to 1.7 times as long as the default, and all later calls are faster. At q = 2 the first call makes the forms, which takes 1.1 times as long as the default at n = 3,000.
 
-We also took random circuits with 3, 10 and 30 gates for each qudit, of which 1, 10, 30 and 50 percent are measurements. At q = 2, for 60 circuits of 30 to 1,500 qubits, the first call took 0.29 to 1.84 times as long as with the default, and 18 of them were slower. The slowest have 1,000 and 1,500 qubits and 30 gates for each. The first two calls together took 0.18 to 1.09 times as long. At q = 3 and q = 5, for 120 circuits of 30 to 200 qudits, the first call took 0.31 to 1.04 times as long, and the first two together 0.20 to 1.77 times.
+We also took random circuits with 3, 10 and 30 gates for each qudit, of which 1, 10, 30 and 50 percent are measurements. At q = 2, for 60 circuits of 30 to 1,500 qubits, the first call took 0.29 to 1.84 times as long as with the default, and 18 of them were slower. The slowest have 1,000 and 1,500 qubits and 30 gates for each. The first two calls together took 0.18 to 1.09 times as long. At q = 3 and q = 5, for 72 circuits of 30 to 200 qudits, the first call took 0.55 to 3.0 times as long, and 45 of them were slower. The first two calls together took 0.32 to 1.6 times as long.
 
 Rotated surface code memories with noise of 0.1 percent, for one shot, in milliseconds. The two samplers come from two checkouts on the same machine, 0e79200a for the fills and 7d4cf1a4 for the default, which has a faster reference shot than the one in the first table. Other changes between the two can be part of the difference.
 
