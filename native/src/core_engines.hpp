@@ -3,7 +3,9 @@
 
 #include "circuit_core.hpp"
 #include "cpu.hpp"
+#include "circuit_store.hpp"
 #include "noisy_shot.hpp"
+#include "symbol_draws.hpp"
 
 #include <nanobind/nanobind.h>
 
@@ -48,6 +50,23 @@ public:
     // The value in [0, q) of record `record`, with those of RESET counted, whose outcome is random.
     virtual std::uint32_t outcome(std::int64_t record) = 0;
 };
+// The outcomes of a shot of symbol_shots.cpp. Clears the flag of each record that it is asked for, in one byte for each record.
+class MarkedDraws final : public OutcomeSource {
+public:
+    MarkedDraws(SymbolDraws& draws, std::vector<std::uint8_t>& deterministic) : draws_(draws), deterministic_(deterministic) {}
+    std::uint32_t outcome(std::int64_t record) override {
+        deterministic_.at(static_cast<std::size_t>(record)) = 0;
+        return draws_.next();
+    }
+
+private:
+    SymbolDraws& draws_;
+    std::vector<std::uint8_t>& deterministic_;
+};
+// symbol_run.cpp: the outcomes and flags of shot 0 of the seed, those of RESET too, for the rows of a store whose qudits have been checked.
+// `records` is their number. False for a circuit that the other ways have to take. Needs no GIL.
+bool store_records(const StoreView& store, std::int64_t n, std::int64_t q, Isa isa, std::uint64_t seed, int threads, std::int64_t records,
+                   std::vector<std::int64_t>& values, std::vector<std::uint8_t>& deterministic);
 // The records of the noiseless circuit, those of RESET too, for these random outcomes, and how many operations did not run
 // since their rounds repeat earlier ones. False as in core_shot. With a prime factor `part` of q the run is mod part, which gives the
 // records mod part if part^2 does not divide q, and P is the one of WeylTableau, |k> to tau^(k^2) |k>.

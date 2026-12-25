@@ -441,6 +441,13 @@ U32 SymbolDraws::next() {
 
 void bind_symbol_shots(nb::module_& m) {
     m.def("symbol_shots", &symbol_shots);
+    nb::class_<SymbolDraws>(m, "_SymbolDraws", "The random outcomes of shot 0 of a seed, one after the other.")
+        .def("__init__", [](SymbolDraws* self, I64 q, U64 seed) {
+            if (q < 2 || q >= (I64{1} << 31)) throw nb::value_error("q out of range");
+            new (self) SymbolDraws(static_cast<U32>(q), seed, 0);
+        }, nb::arg("q"), nb::arg("seed"))
+        .def("next", [](SymbolDraws& self, nb::handle) { return self.next(); }, nb::arg("bits") = nb::none(),
+             "The next outcome. It takes the argument of random.getrandbits and does not read it.");
     m.def("forms_as_relations", &forms_as_relations);
 }
 

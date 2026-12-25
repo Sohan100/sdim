@@ -269,6 +269,35 @@ nb::object noiseless_shot(const Handle& self, U64 seed, I64 shot, bool resets, c
     return out;
 }
 
+bool has_noise(const CircuitCore& core) {
+    const auto noise = [](const CoreKind& kind) { return kind.gate == kCoreN1 || kind.gate == kCoreN2; };
+    if (std::none_of(core.kinds().begin(), core.kinds().end(), noise)) return false;
+    for (I64 row = 0; row < core.rows(); ++row)
+        if (noise(core.kind(row))) return true;
+    return false;
+}
+
+// The CoreRecords of the same shot, with the flags. None also for a circuit with noise.
+nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name) {
+    const Isa isa = isa_of(isa_name);
+    CoreRecords out;
+    out.core = self.core;
+    const CircuitCore& core = *out.core;
+    if (core.in_loop() || has_noise(core)) return nb::none();
+    bool done = false;
+    without_gil([&] {
+        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
+        SymbolDraws draws(static_cast<std::uint32_t>(core.dimension()), seed, 0);
+        MarkedDraws source(draws, out.deterministic);
+        std::vector<std::uint32_t> values;
+        done = core_records(core, isa, source, values, out.left_out);
+        out.values.assign(values.begin(), values.end());
+    });
+    if (!done) return nb::none();
+    if (out.values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
+    return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
 constexpr I64 kEnoughShots = 1 << 20;      // for a table in every dimension
 
 // (detectors, observables) of shots 0 .. shots - 1, the rows of the forward frame sampler for this seed. facts is what
@@ -510,6 +539,8 @@ void bind_circuit_core(nb::module_& m) {
         })
         .def("operations", &operations)
         .def("noiseless_shot", &noiseless_shot)
+        .def("has_noise", [](const Handle& self) { return has_noise(*self.core); })
+        .def("noiseless_records", &noiseless_records)
         .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
              nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
         .def("noisy_shot", &noisy_shot, nb::arg("python"), nb::arg("numpy"), nb::arg("tables"), nb::arg("isa"), nb::arg("noise") = true)

@@ -1,0 +1,303 @@
+"""Program.simulate() for one shot without noise while sdim._streams.EVENTS is set: the shot of sdim._symbol_run.one_shot."""
+
+import copy
+import os
+import pickle
+import random
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, Program, _backend, _streams
+from sdim._symbol_run import SymbolRun, one_shot
+from sdim.stim_io import from_stim
+from sdim._symbol_tableau import SymbolTableau
+
+PRIMES = (2, 3, 5, 131, 65537, 2147483629)
+SINGLES = ("H", "H_INV", "P", "P_INV", "X", "X_INV", "Z", "Z_INV")
+PAIRS = ("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP")
+
+
+@pytest.fixture(autouse=True)
+def switched_on(monkeypatch):
+    monkeypatch.setattr(_streams, "EVENTS", True)
+
+
+def random_circuit(rng, n, q, operations, scale=False):
+    circuit = Circuit(n, q)
+    for _ in range(operations):
+        a, kind = rng.randrange(n), rng.random()
+        if kind < 0.3:
+            circuit.add_gate(rng.choice(("M", "M_X", "RESET")), a)
+        elif kind < 0.6 and n > 1:
+            circuit.add_gate(rng.choice(PAIRS), a, (a + rng.randrange(1, n)) % n)
+        elif kind < 0.65 and scale:
+            circuit.add_gate("MUL", a, a=rng.randrange(1, q))
+        else:
+            circuit.add_gate(rng.choice(SINGLES), a)
+    circuit.add_gate("M", list(range(n)))
+    return circuit
+
+
+def in_order(circuit, results):
+    """The results that a program keeps, in the order of the circuit."""
+    rounds = [iter(own) for own in results]
+    return [next(rounds[op.qudit_index])[0] for op in circuit.operations if op.gate_id in (14, 15, 16)]
+
+
+def seed_of(state: int) -> int:
+    """The seed that a call draws after random.seed(state)."""
+    return random.Random(state).getrandbits(64)
+
+
+def check(circuit, program, state, reference=None):
+    """One call against one_shot, the flags of the forms and a tableau with the same outcomes."""
+    random.seed(state)
+    before = np.random.get_state()[2]
+    flat = program.simulate(shots=1)
+    after = random.Random(state)
+    after.getrandbits(64)
+    assert random.getstate() == after.getstate() and np.random.get_state()[2] == before
+    kept = program.measurement_results
+    assert [r for own in kept for (r,) in own] == flat and [r.qudit_index for r in flat] == sorted(r.qudit_index for r in flat)
+    ordered = in_order(circuit, kept)
+    assert [r.measurement_value for r in ordered] == one_shot(copy.deepcopy(circuit), seed_of(state))[0].tolist()
+    assert [r.deterministic for r in ordered] == (SymbolRun(circuit).random < 0).tolist()
+    return kept, program.stabilizer_tableau
+
+
+@pytest.mark.parametrize("q", PRIMES)
+@pytest.mark.parametrize("scale", (False, True))
+def test_random_circuits(q, scale):
+    rng = random.Random(q)
+    for case in range(25):
+        n = rng.choice((1, 2, 5, 12, 40))
+        circuit = random_circuit(rng, n, q, rng.randrange(1, 6 * n + 10), scale)
+        kept, tableau = check(circuit, Program(circuit), case)
+        # The gate loop in Python with the same outcomes.
+        random.seed(case)
+        slow = Program(circuit)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("sdim.tableau.tableau_runner._NATIVE_RUN", False)
+            slow.simulate(shots=1)
+        assert slow.measurement_results == kept
+        for name in ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector"):
+            assert np.array_equal(getattr(slow.stabilizer_tableau, name), getattr(tableau, name)), name
+
+
+@pytest.mark.parametrize("q", (2, 3, 131, 65537))
+def test_later_calls_take_the_same_shots(q):
+    """The forms of the fourth call and the frame of the eighth, on one program and on new ones, and after a change."""
+    rng = random.Random(q)
+    for n, operations in ((6, 60), (300, 4000)):
+        circuit = random_circuit(rng, n, q, operations)
+        program = Program(circuit)
+        for state in range(12):
+            random.seed(state)
+            program.simulate()
+            found = in_order(circuit, program.measurement_results)
+            assert [r.measurement_value for r in found] == SymbolRun(circuit).sample(1, seed_of(state))[0].tolist()
+            assert [r.deterministic for r in found] == (SymbolRun(circuit).random < 0).tolist()
+        circuit.add_gate("H", 0)
+        circuit.add_gate("M", 0)
+        check(circuit, program, 99)
+
+
+def test_a_frame_that_is_kept():
+    """Outcomes with long forms, so that call 8 keeps a frame."""
+    circuit = Circuit(400, 2)
+    rng = random.Random(4)
+    for _ in range(3):
+        circuit.add_gates("H", list(range(400)))
+        for a in range(400):
+            circuit.add_gate("CNOT", a, (a + rng.randrange(1, 400)) % 400)
+        circuit.add_gates("M", list(range(0, 400, 2)))
+        circuit.add_gates("RESET", list(range(1, 400, 5)))
+    circuit.add_gates("M", list(range(400)))
+    program = Program(circuit)
+    for state in range(12):
+        check(circuit, program, state)
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 131))
+def test_a_circuit_from_text_with_loops(q):
+    """A text that nobody has read, whose rounds repeat, and the same circuit without its loops."""
+    text = "R 0 1 2\nH 0\nREPEAT 50 {\nCX 0 2\nM 2\nR 2\nMX 1\nM 1\nDETECTOR rec[-1]\n}\nM 0 1 2\n"
+    made = from_stim(text, dimension=q)
+    plain = Circuit(3, q)
+    for op in made.operations:
+        if op.gate_id <= 16:
+            plain.add_gate(op.name, op.qudit_index, op.target_index)
+    fresh = from_stim(text, dimension=q)
+    for state in range(5):
+        random.seed(state)
+        program = Program(fresh)
+        program.simulate()
+        kept, tableau = check(plain, Program(plain), state)
+        assert program.measurement_results == kept
+        for name in ("x_block", "z_block", "phase_vector", "destab_x_block", "destab_z_block", "destab_phase_vector"):
+            assert np.array_equal(getattr(program.stabilizer_tableau, name), getattr(tableau, name)), name
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_the_row_of_the_record_sampler(q, monkeypatch):
+    """The same seed gives the row of sample_measurements, also with more than 1,024 random outcomes."""
+    circuit = random_circuit(random.Random(q), 5, q, 60)
+    long = Circuit(2, q)
+    for _ in range(1100):
+        long.add_gates("H", [0, 1])
+        long.add_gates("M", [0, 1])
+    monkeypatch.setattr("sdim._frame_forward._draw_seed", lambda: seed_of(8))
+    for one in (circuit, long):
+        rows = Program(one).sample_measurements(3)
+        kept, _ = check(one, Program(one), 8)
+        assert [r.measurement_value for r in in_order(one, kept)] == rows[0].tolist()
+
+
+@pytest.mark.parametrize("option", ("show_gate", "verbose", "show_measurement"))
+def test_printing_changes_no_value(option, capsys):
+    circuit = random_circuit(random.Random(1), 3, 3, 30)
+    random.seed(5)
+    plain = Program(circuit).simulate()
+    random.seed(5)
+    assert Program(circuit).simulate(**{option: True}) == plain
+    assert capsys.readouterr().out
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_copied_program_gives_the_same_shot(q):
+    """A copy has its start as a tableau, as the program has after somebody has read it."""
+    circuit = random_circuit(random.Random(2), 5, q, 60)
+    kept, tableau = check(circuit, Program(circuit), 4)
+    program = Program(circuit)
+    for one in (copy.deepcopy(program), pickle.loads(pickle.dumps(program)), program):
+        again, same = check(circuit, one, 4)
+        assert again == kept and np.array_equal(same.phase_vector, tableau.phase_vector)
+    random.seed(4)
+    program.simulate(shots=np.int64(1))
+    assert program.measurement_results == kept
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_a_circuit_in_two_parts(q):
+    """Two circuits, and a start that a first circuit has prepared, give the shot of the joined circuit."""
+    rng = random.Random(q)
+    first, second, joined = Circuit(4, q), Circuit(4, q), Circuit(4, q)
+    for part in (first, second):
+        for _ in range(30):
+            a, b = rng.sample(range(4), 2)
+            calls = [(rng.choice(SINGLES), a), (rng.choice(PAIRS), a, b)] + ([("M", b), ("RESET", a)] if part is second else [])
+            for call in calls:
+                part.add_gate(*call)
+                joined.add_gate(*call)
+    kept, _ = check(joined, Program(joined), 6)
+    two = Program(first)
+    two.append_circuit(second)
+    prepared = Program(first)
+    prepared.simulate()
+    for program in (two, Program(second, prepared.stabilizer_tableau)):
+        random.seed(6)
+        program.simulate()
+        assert program.measurement_results == kept
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the C++ extension")
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_a_circuit_whose_operations_were_read(q):
+    """It still runs in C++, with a tableau that is made when it is read."""
+    circuit = random_circuit(random.Random(q), 6, q, 80)
+    expected, _ = check(circuit, Program(copy.deepcopy(circuit)), 2)
+    circuit.operations[0]
+    program = Program(circuit)
+    random.seed(2)
+    program.simulate()
+    assert "_lazy_tableau" in vars(program) and program.measurement_results == expected
+
+
+def test_private_draws_stay_private():
+    """The tableau with symbols runs a shot with a generator of its own."""
+    circuit = random_circuit(random.Random(1), 3, 3, 30)
+    before = random.getstate()
+    SymbolTableau(circuit)
+    assert random.getstate() == before
+
+
+def old_and_new(make, monkeypatch, **options):
+    found = []
+    for events in (False, True):
+        monkeypatch.setattr(_streams, "EVENTS", events)
+        random.seed(3)
+        np.random.seed(3)
+        program = make()
+        made = program.simulate(shots=1, **options)
+        found.append((str(made), str(program.measurement_results), random.getstate(), np.random.get_state()[1:3][1]))
+    return found
+
+
+@pytest.mark.parametrize("q", (2, 3, 4, 6))
+def test_what_keeps_the_draws(q, monkeypatch):
+    """Noise, options that ask for the tableau, a subclass and composite q."""
+    class Own(Program):
+        def apply_gate(self, *args, **kwargs):
+            return super().apply_gate(*args, **kwargs)
+
+    circuit = random_circuit(random.Random(1), 3, q, 40)
+    noisy = random_circuit(random.Random(1), 3, q, 40)
+    noisy.add_gate("N1", 0, noise_channel="d", prob=0.5)
+    noisy.add_gate("M", 0)
+
+    cases = [(lambda: Program(noisy), {}), (lambda: Program(circuit), {"force_tableau": True}),
+             (lambda: Program(circuit), {"record_tableau": True}), (lambda: Own(circuit), {})]
+    if q in (4, 6):
+        cases.append((lambda: Program(circuit), {}))
+    for make, options in cases:
+        old, new = old_and_new(make, monkeypatch, **options)
+        assert old == new, options
+
+
+def test_errors_draw_nothing():
+    circuit = Circuit(2, 3)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(circuit)
+    circuit.add_gate("DETECTOR", expr="rec[-2]")
+    random.seed(1)
+    state = random.getstate()
+    with pytest.raises(ValueError):
+        program.simulate()
+    assert random.getstate() == state
+
+
+@pytest.mark.parametrize("q", (2, 3, 4, 5, 2147483629))
+def test_the_law_of_the_outcomes(q):
+    """Two equal outcomes of a pair and a free one: every pair of values is equally often, or every pair of quarters at a large q."""
+    circuit = Circuit(3, q)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("M", [0, 1])
+    circuit.add_gate("H", 2)
+    circuit.add_gate("M", 2)
+    parts = q if q < 100 else 4
+    counts, shots, program = np.zeros((parts, parts)), 400 * parts ** 2, Program(circuit)
+    random.seed(12)
+    np.random.seed(12)
+    for _ in range(shots):
+        a, b, c = (r.measurement_value for r in program.simulate())
+        assert a == b
+        counts[a * parts // q, c * parts // q] += 1
+    chi = ((counts - shots / parts ** 2) ** 2 / (shots / parts ** 2)).sum()
+    free = parts ** 2 - 1
+    assert abs(chi - free) < 5 * (2 * free) ** 0.5
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the C++ extension")
+@pytest.mark.parametrize("q", (2, 3, 131, 65537))
+@pytest.mark.parametrize("gate", ("H", "MUL"))
+def test_a_first_call_loads_no_numba(q, gate):
+    code = (f"import sys\nfrom sdim import Circuit, Program, _streams\n_streams.EVENTS = True\nfor n in (3, 40, 800):\n"
+            f"    c = Circuit(n, {q})\n    c.add_gate('H', 0)\n    c.add_gate('{gate}', 1{', a=1' if gate == 'MUL' else ''})\n"
+            f"    c.add_gate('M', [0, 1])\n    c.add_gate('RESET', 1)\n    p = Program(c)\n    p.simulate()\n"
+            f"    p.stabilizer_tableau\nassert 'numba' not in sys.modules")
+    subprocess.run([sys.executable, "-c", code], check=True, env=os.environ)
