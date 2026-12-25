@@ -881,7 +881,7 @@ class XdemModel:
         """Share solves by odd axes, but keep the shifts and each block's own coin stream."""
         from ._magic_xdem_kernel import block_laws, distinct_masks, draw_masks, subset_counts
 
-        indexed = distinct_masks(cuts, lines, masks, tables[7])
+        indexed = whole_tuple(distinct_masks(cuts, lines, masks, tables[7]))
         if indexed is None:
             return None
         ids, shifts, keys = indexed

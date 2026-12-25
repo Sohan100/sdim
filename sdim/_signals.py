@@ -58,15 +58,15 @@ def interrupt_behind(error: BaseException):
     return None
 
 
-def whole_tuple(result: tuple) -> tuple:
+def whole_tuple(result):
     """
-    `result`, the plain tuple that a function compiled by numba returned to Python.
+    `result`, the plain tuple or None that a function compiled by numba returned to Python.
 
     When a signal handler raises while numba builds the tuple, numba can drop what was raised and return
     the tuple with items missing, and to read a missing item ends the process. Such a tuple raises
     KeyboardInterrupt here, whatever the handler had raised, since that is lost.
     """
-    if len(get_referents(result)) != len(result):      # a missing item has no referent
+    if result is not None and len(get_referents(result)) != len(result):      # a missing item has no referent
         raise KeyboardInterrupt
     return result
 

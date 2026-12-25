@@ -305,6 +305,7 @@ def test_a_tuple_with_a_missing_item_is_an_interrupt():
     new.restype, new.argtypes = ctypes.py_object, [ctypes.c_ssize_t]
     assert whole_tuple((1, None, [])) == (1, None, [])
     assert whole_tuple(()) == ()
+    assert whole_tuple(None) is None
     with pytest.raises(KeyboardInterrupt):
         whole_tuple(new(3))
 
