@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, _backend
-from sdim._born_decisions import BornDecisions, _entries
+from sdim._born_decisions import BornDecisions, _entries, port_decisions
 from sdim.attempts import compile_attempts, sample_until_accept
 from sdim.magic import MagicCircuitError, decision_model
 from sdim.port import Consume, compile_segment
@@ -244,3 +244,16 @@ def test_a_shot_with_too_much_work_is_refused_by_its_name():
         c2.add_gate("DECISION", index=k, rec=k - 2)
     with pytest.raises(MagicCircuitError, match="STATE_TOO_LARGE"):
         compile_segment(c2, Consume(decisions=True))
+
+
+@pytest.mark.parametrize("d", [2, 3])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.uint32, np.int64])
+def test_whole_blocks_have_the_dtype_of_the_sampler(d, dtype, version):
+    model = port_decisions(_noisy(d), True)
+    assert type(model) is BornDecisions
+    whole = model.compile_sampler(7, dtype).sample(256)
+    parts = model.compile_sampler(7)
+    parts = [parts.sample(shots) for shots in (100, 156)]
+    for array, first, second in zip(whole, *parts):
+        assert array.dtype == dtype
+        assert np.array_equal(array, np.concatenate((first, second)))

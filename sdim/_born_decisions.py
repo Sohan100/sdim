@@ -95,7 +95,7 @@ class JoinedState:
 
         # The samplers of one model share its engine, and the lock with it.
         out = copy.copy(self._sampler)
-        out.dtype = dem._sample_dtype(dtype, self.dimension)
+        out._write_as(dtype)
         out._stream = dem._BlockStream(seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed))
         out._next, out._block = 0, None
         _samplers.add(out)

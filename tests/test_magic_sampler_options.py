@@ -259,6 +259,7 @@ def test_declined_native_rotation_preserves_output_and_stream(monkeypatch):
         pytest.skip("needs sdim._native")
     circuit = from_stim("RX 0\nT 0\nX_ERROR(0.5) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n")
     sampler, reference = [make(circuit, seed=93, dtype="auto") for make in (magic.compile_sampler, PythonWalk)]
+    assert sampler._arrays.axes is not None  # with its arrays read, the sampler draws the first call by `magic_walk` too
     walk = native.magic_walk
     declined = []
 

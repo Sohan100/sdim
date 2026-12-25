@@ -1,17 +1,23 @@
 // The stages of sdim.magic's compile in C++, for every prime q below 2^31.  Each returns the arrays of
 // its Python counterpart, or None for input it does not take, which then goes to the counterpart.
+#include "core_engines.hpp"
 #include "dem_parts.hpp"
+#include "dem_walk.hpp"
+#include "magic_walk.hpp"
 #include "numpy_out.hpp"
 #include "qubit_sweep.hpp"
+#include "stage_arrays.hpp"
 
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/unordered_map.h>
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -31,7 +37,13 @@ using namespace nb::literals;
 namespace sdim_native {
 namespace {
 
-using In = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using In = View<int64_t>;
+using I64 = std::vector<int64_t>;
+
+// Runs the handlers of signals that wait, so that Ctrl+C ends a long compile. Needs the GIL.
+void look_for_signals() {
+    if (PyErr_CheckSignals() != 0) throw nb::python_error();
+}
 
 // Arithmetic mod d < 2^31.  A product of two residues plus a residue is below 2^63.
 class Mod {
@@ -87,6 +99,11 @@ enum : int64_t {
 // Whether the sweep does anything at an op of this code.  Noise, detectors and the like are skipped.
 bool acts(int64_t g) { return (g >= kX && g <= kReset) || (g >= kMul && g <= kTInv) || (g >= kDiag && g <= kFeedbackZ); }
 
+// The results of the stages that have many, in the order in which Python reads them.
+using Chains = std::array<I64, 20>;
+using GaugeRows = std::tuple<I64, I64, I64, int64_t, I64, I64, I64, I64, I64, I64, I64, I64, I64>;
+using Model = std::tuple<std::vector<double>, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64, I64>;
+
 bool within(const In& a, int64_t lo, int64_t hi) {
     const int64_t* p = a.data();
     bool ok = true;
@@ -94,40 +111,40 @@ bool within(const In& a, int64_t lo, int64_t hi) {
     return ok;
 }
 
-nb::object magic_sweep(In gid, In qa, In qb, In mul_a, In mul_inv, In rec_of_op, In rptr, In rtgt, In rcoef, In visit,
+Made<I64, I64, I64, I64, I64> magic_sweep(In gid, In qa, In qb, In mul_a, In mul_inv, In rec_of_op, In rptr, In rtgt, In rcoef, In visit,
                        In probe_op, In probe_qudit, In probe_kind, In probe_dedupe, int64_t d, int64_t n_qudits,
                        int64_t n_targets, int64_t stop_probes, int64_t stop_target, int64_t class_limit) {
     const size_t n_ops = gid.shape(0), n_probes = visit.shape(0);
     constexpr int64_t kLimit = int64_t{1} << 31;
     if (d < 2 || d >= kLimit || n_qudits < 0 || n_qudits >= kLimit / 4 || n_targets < 0 || n_targets >= kLimit)
-        return nb::none();
+        return {};
     for (const In* a : {&qa, &qb, &mul_a, &mul_inv, &rec_of_op})
-        if (a->shape(0) != n_ops) return nb::none();
+        if (a->shape(0) != n_ops) return {};
     for (const In* a : {&probe_op, &probe_qudit, &probe_kind, &probe_dedupe})
-        if (a->shape(0) != n_probes) return nb::none();
+        if (a->shape(0) != n_probes) return {};
     const size_t n_entries = rtgt.shape(0);
-    if (!rptr.shape(0) || rcoef.shape(0) != n_entries || rptr(0) != 0) return nb::none();
+    if (!rptr.shape(0) || rcoef.shape(0) != n_entries || rptr(0) != 0) return {};
     const int64_t n_recs = static_cast<int64_t>(rptr.shape(0)) - 1;
     for (int64_t r = 0; r < n_recs; ++r)
-        if (rptr(r + 1) < rptr(r)) return nb::none();
+        if (rptr(r + 1) < rptr(r)) return {};
     if (rptr(n_recs) > static_cast<int64_t>(n_entries) || !within(rtgt, 0, n_targets) || !within(rcoef, 0, d) ||
         !within(mul_a, 0, d) || !within(mul_inv, 0, d) || !within(visit, 0, static_cast<int64_t>(n_probes)) ||
         !within(probe_kind, 0, 2))
-        return nb::none();
+        return {};
     int64_t n_slots = 0;
     for (size_t op = 0; op < n_ops; ++op)
         if (gid(op) == kFeedbackX || gid(op) == kFeedbackZ) {
-            if (qb(op) < 0 || qb(op) >= kLimit / 4) return nb::none();
+            if (qb(op) < 0 || qb(op) >= kLimit / 4) return {};
             n_slots = std::max(n_slots, qb(op) + 1);
         }
     for (size_t op = 0; op < n_ops; ++op) {
         const int64_t g = gid(op), b = qb(op);
         if (!acts(g)) continue;
-        if (qa(op) < 0 || qa(op) >= n_qudits) return nb::none();
+        if (qa(op) < 0 || qa(op) >= n_qudits) return {};
         if (g >= kCnot && g <= kSwap) {
-            if (b >= n_qudits || b == qa(op)) return nb::none();
+            if (b >= n_qudits || b == qa(op)) return {};
         } else if (g == kM || g == kMX || g == kT || g == kTInv) {
-            if (rec_of_op(op) < 0 || rec_of_op(op) >= n_recs || b >= n_slots) return nb::none();
+            if (rec_of_op(op) < 0 || rec_of_op(op) >= n_recs || b >= n_slots) return {};
         }
     }
     const int64_t n_maps = 2 * n_qudits + n_slots;
@@ -135,10 +152,10 @@ nb::object magic_sweep(In gid, In qa, In qb, In mul_a, In mul_inv, In rec_of_op,
     for (size_t k = 0; k < n_probes; ++k) {
         if (probe_qudit(k) < 0 || probe_qudit(k) >= n_maps || 2 * probe_qudit(k) + probe_kind(k) >= n_maps ||
             probe_dedupe(k) < 0)
-            return nb::none();
+            return {};
         n_classes = std::max(n_classes, probe_dedupe(k) - 1);
     }
-    if (n_classes > 16) return nb::none();
+    if (n_classes > 16) return {};
 
     const Mod mod(static_cast<uint64_t>(d));
     const uint32_t q = static_cast<uint32_t>(d), half = static_cast<uint32_t>((d + 1) / 2);
@@ -280,8 +297,15 @@ nb::object magic_sweep(In gid, In qa, In qb, In mul_a, In mul_inv, In rec_of_op,
     };
     {
         nb::gil_scoped_release release;
+        using Clock = std::chrono::steady_clock;
+        Clock::time_point looked = Clock::now();
         size_t v = 0;
         for (int64_t op = static_cast<int64_t>(n_ops) - 1;; --op) {
+            if ((op & 1023) == 1023 && Clock::now() - looked > std::chrono::milliseconds(100)) {
+                nb::gil_scoped_acquire gil;
+                look_for_signals();
+                looked = Clock::now();
+            }
             bool stopped = false;
             while (!stopped && v < n_probes && probe_op(visit(v)) >= op) stopped = read(visit(v++));
             if (op < 0 || stopped) break;
@@ -363,10 +387,8 @@ nb::object magic_sweep(In gid, In qa, In qb, In mul_a, In mul_inv, In rec_of_op,
         }
         ptr[k + 1] = static_cast<int64_t>(tgt.size());
     }
-    return nb::make_tuple(numpy_array(std::move(ptr)), numpy_array(std::move(tgt)), numpy_array(std::move(val)), numpy_array(std::move(phase)), numpy_array(std::move(rep)));
+    return {{std::move(ptr), std::move(tgt), std::move(val), std::move(phase), std::move(rep)}};
 }
-
-using I64 = std::vector<int64_t>;
 
 size_t at(int64_t i) { return static_cast<size_t>(i); }
 
@@ -426,19 +448,19 @@ private:
 };
 
 // sdim.magic._build_chains: the fields of _Chains in order.
-nb::object magic_chains(int64_t d, In sign, In phase, In img_ptr, In img_tgt, In img_val, In kap_ptr, In kap_col,
+std::optional<Chains> magic_chains(int64_t d, In sign, In phase, In img_ptr, In img_tgt, In img_val, In kap_ptr, In kap_col,
                         In kap_val, In parent, int64_t n_cols) {
     const size_t n = sign.shape(0);
     const int64_t count = static_cast<int64_t>(n);
     if (d < 2 || d >= int64_t{1} << 31 || n_cols < 0 || phase.shape(0) != n || parent.shape(0) != n ||
         !is_csr(img_ptr, n, img_tgt, img_val) || !is_csr(kap_ptr, n, kap_col, kap_val) || !within(kap_col, 0, n_cols) ||
         !within(kap_val, 0, d) || !within(parent, -1, count))
-        return nb::none();
+        return {};
     const uint32_t q = static_cast<uint32_t>(d);
     I64 child(n, -1), order(n), position(n), ch_end(n);
     for (size_t g = 0; g < n; ++g)
         if (parent(g) >= 0) {
-            if (parent(g) >= static_cast<int64_t>(g) || child[at(parent(g))] >= 0) return nb::none();
+            if (parent(g) >= static_cast<int64_t>(g) || child[at(parent(g))] >= 0) return {};
             child[at(parent(g))] = static_cast<int64_t>(g);
         }
     size_t pos = 0;
@@ -576,34 +598,35 @@ nb::object magic_chains(int64_t d, In sign, In phase, In img_ptr, In img_tgt, In
     // The end holds for the whole chain, also after its last live position.
     for (size_t p = 1; p < n; ++p)
         if (ch_end[p] == ch_end[p - 1]) useful_end[p] = useful_end[p - 1];
-    return nb::make_tuple(numpy_array(std::move(order)), numpy_array(std::move(position)), numpy_array(std::move(child)), numpy_array(std::move(ch_end)), numpy_array(std::move(run_of)), numpy_array(std::move(run_start)), numpy_array(std::move(run_end)),
-                          numpy_array(std::move(sign_prefix)), numpy_array(std::move(net_runs)), numpy_array(std::move(run_live)), numpy_array(std::move(run_axis)), numpy_array(std::move(run_phase)), numpy_array(std::move(r_ptr)),
-                          numpy_array(std::move(r_tgt)), numpy_array(std::move(r_val)), numpy_array(std::move(k_ptr)), numpy_array(std::move(k_col)), numpy_array(std::move(k_val)), numpy_array(std::move(live_prefix)),
-                          numpy_array(std::move(useful_end)));
+    return {{std::move(order), std::move(position), std::move(child), std::move(ch_end), std::move(run_of),
+             std::move(run_start), std::move(run_end), std::move(sign_prefix), std::move(net_runs),
+             std::move(run_live), std::move(run_axis), std::move(run_phase), std::move(r_ptr), std::move(r_tgt),
+             std::move(r_val), std::move(k_ptr), std::move(k_col), std::move(k_val), std::move(live_prefix),
+             std::move(useful_end)}};
 }
 
 // value[g] += value[parent[g]] mod d in order, the prefix sums along the chains.
-nb::object magic_chain_sums(int64_t d, In value, In parent) {
+std::optional<I64> magic_chain_sums(int64_t d, In value, In parent) {
     const size_t n = value.shape(0);
     constexpr int64_t kMost = int64_t{1} << 62;     // so that no sum passes 2^63
-    if (d < 2 || d >= int64_t{1} << 31 || parent.shape(0) != n || !within(value, -kMost, kMost)) return nb::none();
+    if (d < 2 || d >= int64_t{1} << 31 || parent.shape(0) != n || !within(value, -kMost, kMost)) return {};
     I64 out(value.data(), value.data() + n);
     for (size_t g = 0; g < n; ++g) {
-        if (parent(g) >= static_cast<int64_t>(g)) return nb::none();
+        if (parent(g) >= static_cast<int64_t>(g)) return {};
         if (parent(g) >= 0) out[g] = mod_floor(out[g] + out[at(parent(g))], d);
     }
-    return numpy_array(std::move(out));
+    return std::move(out);
 }
 
 // sdim.magic._net_run_kappas.
-nb::object magic_net_kappas(int64_t d, In order, In ch_end, In run_of, In run_start, In net_runs, In kap_ptr, In kap_col,
+Made<I64, I64, I64> magic_net_kappas(int64_t d, In order, In ch_end, In run_of, In run_start, In net_runs, In kap_ptr, In kap_col,
                             In kap_val, int64_t n_cols) {
     const size_t n = order.shape(0);
     const int64_t count = static_cast<int64_t>(n), n_runs = static_cast<int64_t>(run_start.shape(0));
     if (d < 2 || d >= int64_t{1} << 31 || n_cols < 0 || ch_end.shape(0) != n || run_of.shape(0) != n ||
         !is_csr(kap_ptr, n, kap_col, kap_val) || !within(kap_col, 0, n_cols) || !within(kap_val, 0, d) ||
         !within(order, 0, count) || !within(run_of, 0, n_runs) || !within(net_runs, 0, n_runs))
-        return nb::none();
+        return {};
     std::vector<uint8_t> want(at(n_runs));
     for (size_t k = 0; k < net_runs.shape(0); ++k) want[at(net_runs(k))] = 1;
     I64 ptr{0}, col, val;
@@ -619,7 +642,7 @@ nb::object magic_net_kappas(int64_t d, In order, In ch_end, In run_of, In run_st
             ptr.push_back(static_cast<int64_t>(col.size()));
         }
     }
-    return nb::make_tuple(numpy_array(std::move(ptr)), numpy_array(std::move(col)), numpy_array(std::move(val)));
+    return {{std::move(ptr), std::move(col), std::move(val)}};
 }
 
 struct Entry {
@@ -676,20 +699,20 @@ I64 column_basis(const int64_t* ptr, size_t n, const int64_t* tgt, const int64_t
 }
 
 // sdim.magic._column_basis.
-nb::object magic_column_basis(In cptr, In ctgt, In cval, int64_t d) {
-    if (d < 2 || d >= int64_t{1} << 31 || !cptr.shape(0)) return nb::none();
+std::optional<I64> magic_column_basis(In cptr, In ctgt, In cval, int64_t d) {
+    if (d < 2 || d >= int64_t{1} << 31 || !cptr.shape(0)) return {};
     const size_t n = cptr.shape(0) - 1;
-    if (!is_csr(cptr, n, ctgt, cval) || !within(cval, 1, d)) return nb::none();
-    return numpy_array(column_basis(cptr.data(), n, ctgt.data(), cval.data(), static_cast<uint32_t>(d)));
+    if (!is_csr(cptr, n, ctgt, cval) || !within(cval, 1, d)) return {};
+    return column_basis(cptr.data(), n, ctgt.data(), cval.data(), static_cast<uint32_t>(d));
 }
 
 // sdim.magic._gauge_shifts: the rows that are a non-zero multiple of a column.
-nb::object magic_gauge_shifts(In cptr, In ctgt, In cval, In row_ptr, In row_tgt, In row_val, int64_t d) {
-    if (d < 2 || d >= int64_t{1} << 31 || !cptr.shape(0) || !row_ptr.shape(0)) return nb::none();
+std::optional<Flag8> magic_gauge_shifts(In cptr, In ctgt, In cval, In row_ptr, In row_tgt, In row_val, int64_t d) {
+    if (d < 2 || d >= int64_t{1} << 31 || !cptr.shape(0) || !row_ptr.shape(0)) return {};
     const size_t n_cols = cptr.shape(0) - 1, n_rows = row_ptr.shape(0) - 1;
     if (!is_csr(cptr, n_cols, ctgt, cval) || !is_csr(row_ptr, n_rows, row_tgt, row_val) || !within(cval, 1, d) ||
         !within(row_val, 1, d))
-        return nb::none();
+        return {};
     const Mod mod(static_cast<uint64_t>(d));
     const auto hash = [&](const In& tgt, const In& val, size_t a, size_t b) {
         const uint32_t inverse = val(a) == 1 ? 1 : mod.inverse(static_cast<uint32_t>(val(a)));
@@ -705,7 +728,7 @@ nb::object magic_gauge_shifts(In cptr, In ctgt, In cval, In row_ptr, In row_tgt,
     while (size < 2 * n_cols) size *= 2;
     std::vector<std::pair<uint64_t, int64_t>> table(size, {0, -1});
     for (size_t c = 0; c < n_cols; ++c) {
-        if (cptr(c) == cptr(c + 1)) return nb::none();
+        if (cptr(c) == cptr(c + 1)) return {};
         const uint64_t key = hash(ctgt, cval, at(cptr(c)), at(cptr(c + 1)));
         size_t place = key & (size - 1);
         while (table[place].second >= 0) place = (place + 1) & (size - 1);
@@ -728,7 +751,7 @@ nb::object magic_gauge_shifts(In cptr, In ctgt, In cval, In row_ptr, In row_tgt,
             out[r] = e == b - a;
         }
     }
-    return numpy_bools(std::move(out));
+    return out;
 }
 
 using Set = std::vector<int64_t>;       // increasing
@@ -741,14 +764,14 @@ void toggle(Set& a, const Set& b, Set& spare) {
 
 // The query targets of sdim._magic_qubit.signs with the records they read, for its second sweep:
 // (index, detector, rptr, rtgt, rcoef).  detector is -1 for the sign of the chain target `index`.
-nb::object magic_sign_queries(In parent, In kappa_ptr, In kappa_col, In zeta_ptr, In zeta_col, In rec_ptr, In rec_tgt,
+Made<I64, I64, I64, I64, I64> magic_sign_queries(In parent, In kappa_ptr, In kappa_col, In zeta_ptr, In zeta_col, In rec_ptr, In rec_tgt,
                               In rec_coef) {
     const size_t n_axes = parent.shape(0);
-    if (!zeta_ptr.shape(0) || rec_ptr.shape(0) < n_axes + 1) return nb::none();
+    if (!zeta_ptr.shape(0) || rec_ptr.shape(0) < n_axes + 1) return {};
     const size_t n_real = zeta_ptr.shape(0) - 1, n_records = rec_ptr.shape(0) - 1, n_recs = n_records - n_axes;
     if (!is_csr(kappa_ptr, n_axes, kappa_col, kappa_col) || !is_csr(zeta_ptr, n_real, zeta_col, zeta_col) ||
         !is_csr(rec_ptr, n_records, rec_tgt, rec_coef) || !within(parent, -1, static_cast<int64_t>(n_axes)))
-        return nb::none();
+        return {};
     std::unordered_map<int64_t, size_t> pivot;
     std::vector<std::pair<Set, Set>> basis;         // a row over the columns and the chain targets it sums
     Set row, combo, gates, spare;
@@ -807,7 +830,7 @@ nb::object magic_sign_queries(In parent, In kappa_ptr, In kappa_col, In zeta_ptr
         terms.clear();
         for (size_t e = at(rec_ptr(r)); e < at(rec_ptr(r + 1)); ++e) {
             const int64_t t = rec_tgt(e);
-            if (t < 0 || t >= static_cast<int64_t>(n_real)) return nb::none();
+            if (t < 0 || t >= static_cast<int64_t>(n_real)) return {};
             if (target_query[at(t)] >= 0) terms.emplace_back(target_query[at(t)], rec_coef(e) & 3);
         }
         std::stable_sort(terms.begin(), terms.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -823,18 +846,18 @@ nb::object magic_sign_queries(In parent, In kappa_ptr, In kappa_col, In zeta_ptr
     rtgt.resize(at(rptr[n_records]));
     rcoef.resize(rtgt.size(), 1);
     for (size_t k = 0; k < record.size(); ++k) rtgt[at(next[at(record[k])]++)] = query[k];
-    return nb::make_tuple(numpy_array(std::move(index)), numpy_array(std::move(detector)), numpy_array(std::move(rptr)), numpy_array(std::move(rtgt)), numpy_array(std::move(rcoef)));
+    return {{std::move(index), std::move(detector), std::move(rptr), std::move(rtgt), std::move(rcoef)}};
 }
 
 // The determinism tests of sdim.magic._determinism and sdim._magic_qubit.determinism, and the noiseless
 // values: (random, reference, whether every value is a power of the root of unity).  c holds the phases of
 // the targets.
-nb::object magic_determinism(int64_t d, In axis_sign, In b, In c, In img_ptr, In img_tgt, In img_val, In zeta_ptr,
+Made<Flag8, I64, bool> magic_determinism(int64_t d, In axis_sign, In b, In c, In img_ptr, In img_tgt, In img_val, In zeta_ptr,
                              In zeta_col, In zeta_val, In order, In sign_prefix, In run_start, In run_end, In run_phase,
                              In net_runs, In r_ptr, In r_tgt, In r_val, In kappa_ptr, In kappa_col, In kappa_val,
                              int64_t n_cols) {
     const size_t n_axes = axis_sign.shape(0), n_net = net_runs.shape(0), n_runs = run_start.shape(0);
-    if (d < 2 || d >= int64_t{1} << 31 || !zeta_ptr.shape(0) || n_cols < 0) return nb::none();
+    if (d < 2 || d >= int64_t{1} << 31 || !zeta_ptr.shape(0) || n_cols < 0) return {};
     const size_t n_real = zeta_ptr.shape(0) - 1;
     const int64_t targets = static_cast<int64_t>(n_real), axes = static_cast<int64_t>(n_axes);
     if (b.shape(0) != n_axes || c.shape(0) < n_real || order.shape(0) != n_axes || sign_prefix.shape(0) != n_axes + 1 ||
@@ -845,7 +868,7 @@ nb::object magic_determinism(int64_t d, In axis_sign, In b, In c, In img_ptr, In
         !within(order, 0, axes) || !within(run_start, 0, axes + 1) || !within(run_end, 0, axes + 1) ||
         !within(img_val, 0, d) || !within(r_val, 0, d) || !within(zeta_val, 0, d) || !within(kappa_val, 0, d) ||
         !within(b, 0, d))
-        return nb::none();
+        return {};
     const Mod mod(static_cast<uint64_t>(d));
     const uint64_t q = static_cast<uint64_t>(d), half = (q + 1) / 2, lam = d == 3 ? 2 : 1;
     std::vector<uint8_t> random(n_real);
@@ -998,17 +1021,14 @@ nb::object magic_determinism(int64_t d, In axis_sign, In b, In c, In img_ptr, In
             reference[j] = mod_floor(reference[j] - ninth[j] / 3, 3);
         }
     }
-    nb::object flags = numpy_bools(std::move(random));
-    return nb::make_tuple(flags, numpy_array(std::move(reference)), exact);
+    return {{std::move(random), std::move(reference), exact}};
 }
 
-using Floats = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-using Flags = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 // sdim.magic._build_model.  table[i] numbers the distinct tables, -1 for a gate without one, and table_reads[k]
 // says whether a row of its table has a coefficient on probe k.  The row of a probe with shift is empty.  Gates from merge_before on stay separate.
 // Returns the arrays of MagicModel, the rows as probe indices, and the tables in the order of the model.
-nb::object magic_model(int64_t d, int64_t n_real, In probe_start, In row_ptr, In row_tgt, In row_val, Flags seen, Flags shift,
+std::optional<Model> magic_model(int64_t d, int64_t n_real, In probe_start, In row_ptr, In row_tgt, In row_val, Flags seen, Flags shift,
                                              Floats prob, Floats pi, In table, Flags table_reads, bool merge, In instruction,
                        int64_t merge_before) {
     const size_t n_gates = prob.shape(0), n_probes = seen.shape(0);
@@ -1018,9 +1038,9 @@ nb::object magic_model(int64_t d, int64_t n_real, In probe_start, In row_ptr, In
         probe_start.shape(0) != n_gates + 1 ||
         !within(probe_start, 0, probes + 1) || !is_csr(row_ptr, n_probes, row_tgt, row_val) || !within(row_val, 1, d) ||
         !within(table, -1, static_cast<int64_t>(n_gates)))
-        return nb::none();
+        return {};
     for (size_t i = 0; i < n_gates; ++i)
-        if (probe_start(i + 1) < probe_start(i)) return nb::none();
+        if (probe_start(i + 1) < probe_start(i)) return {};
     const Mod mod(static_cast<uint64_t>(d));
     struct Line {
         size_t probe;
@@ -1080,7 +1100,7 @@ nb::object magic_model(int64_t d, int64_t n_real, In probe_start, In row_ptr, In
             }
         if (!rank || prob(i) <= 0.0 || (table(i) >= 0 && rank < b - a && !reads)) continue;
         if (merge && rank == 1 && table(i) < 0 && instruction(i) < merge_before) {
-            if (shift(only) || row_ptr(only + 1) == row_ptr(only)) return nb::none();
+            if (shift(only) || row_ptr(only + 1) == row_ptr(only)) return {};
             const int64_t line = line_of(only);
             if (at(line) == probability.size())
                 probability.push_back(pi(i));
@@ -1136,22 +1156,22 @@ nb::object magic_model(int64_t d, int64_t n_real, In probe_start, In row_ptr, In
         source_ptr.push_back(source_ptr.back() + 1);
         source_gate.push_back(higher[k]);
     }
-    return nb::make_tuple(numpy_array(std::move(probability)), numpy_array(std::move(generator_ptr)), numpy_array(std::move(table_index)), numpy_array(std::move(tables)), numpy_array(std::move(f_ptr)), numpy_array(std::move(f_target)),
-                          numpy_array(std::move(f_value)), numpy_array(std::move(tau_ptr)), numpy_array(std::move(tau_axis)), numpy_array(std::move(tau_value)), numpy_array(std::move(row_probe)), numpy_array(std::move(source_ptr)),
-                          numpy_array(std::move(source_gate)));
+    return {{std::move(probability), std::move(generator_ptr), std::move(table_index), std::move(tables),
+             std::move(f_ptr), std::move(f_target), std::move(f_value), std::move(tau_ptr), std::move(tau_axis),
+             std::move(tau_value), std::move(row_probe), std::move(source_ptr), std::move(source_gate)}};
 }
 
 // sdim.magic._chain_rows: (row_ptr, row_tgt, row_val, rotates).
-nb::object magic_chain_rows(int64_t d, int64_t n_real, In f_ptr, In f_target, In f_value, In tau_ptr, In tau_axis,
+Made<I64, I64, I64, Flag8> magic_chain_rows(int64_t d, int64_t n_real, In f_ptr, In f_target, In f_value, In tau_ptr, In tau_axis,
                             In tau_value, In position, In ch_end, In useful_end, In live_prefix) {
     const size_t n_pos = position.shape(0);
     const int64_t axes = static_cast<int64_t>(n_pos);
-    if (d < 2 || d >= int64_t{1} << 31 || !f_ptr.shape(0)) return nb::none();
+    if (d < 2 || d >= int64_t{1} << 31 || !f_ptr.shape(0)) return {};
     const size_t n_rows = f_ptr.shape(0) - 1;
     if (!is_csr(f_ptr, n_rows, f_target, f_value) || !is_csr(tau_ptr, n_rows, tau_axis, tau_value) ||
         !within(tau_axis, 0, axes) || !within(position, 0, axes) || ch_end.shape(0) != n_pos ||
         useful_end.shape(0) != n_pos || live_prefix.shape(0) != n_pos + 1 || !within(ch_end, 0, axes + 1))
-        return nb::none();
+        return {};
     I64 row_ptr(n_rows + 1), row_tgt, row_val;
     std::vector<uint8_t> rotates(n_rows);
     row_tgt.reserve(f_target.shape(0) + tau_axis.shape(0));
@@ -1187,21 +1207,20 @@ nb::object magic_chain_rows(int64_t d, int64_t n_real, In f_ptr, In f_target, In
             }
         row_ptr[r + 1] = static_cast<int64_t>(row_tgt.size());
     }
-    nb::object flags = numpy_bools(std::move(rotates));
-    return nb::make_tuple(numpy_array(std::move(row_ptr)), numpy_array(std::move(row_tgt)), numpy_array(std::move(row_val)), flags);
+    return {{std::move(row_ptr), std::move(row_tgt), std::move(row_val), std::move(rotates)}};
 }
 
 // The generators of sdim.magic._sampler_arrays: (gens, generators of each mechanism, their sizes, targets,
 // values and the mechanism of each entry).
-nb::object magic_generators(In generator_ptr, In table_index, In f_ptr, Flags rotates, In row_ptr, In row_tgt,
+Made<I64, I64, I64, I64, I64, I64> magic_generators(In generator_ptr, In table_index, In f_ptr, Flags rotates, In row_ptr, In row_tgt,
                             In row_val) {
-    if (!generator_ptr.shape(0) || !f_ptr.shape(0)) return nb::none();
+    if (!generator_ptr.shape(0) || !f_ptr.shape(0)) return {};
     const size_t n_mech = generator_ptr.shape(0) - 1, n_rows = f_ptr.shape(0) - 1;
     if (table_index.shape(0) != n_mech || rotates.shape(0) != n_rows || !is_csr(row_ptr, n_rows, row_tgt, row_val) ||
         generator_ptr(0) != 0 || generator_ptr(n_mech) != static_cast<int64_t>(n_rows))
-        return nb::none();
+        return {};
     for (size_t m = 0; m < n_mech; ++m)
-        if (generator_ptr(m + 1) < generator_ptr(m)) return nb::none();
+        if (generator_ptr(m + 1) < generator_ptr(m)) return {};
     I64 gens, counts(n_mech), sizes, tgt, val, owner;
     for (size_t m = 0; m < n_mech; ++m)
         for (size_t r = at(generator_ptr(m)); r < at(generator_ptr(m + 1)); ++r) {
@@ -1215,85 +1234,88 @@ nb::object magic_generators(In generator_ptr, In table_index, In f_ptr, Flags ro
                 owner.push_back(static_cast<int64_t>(m));
             }
         }
-    return nb::make_tuple(numpy_array(std::move(gens)), numpy_array(std::move(counts)), numpy_array(std::move(sizes)), numpy_array(std::move(tgt)), numpy_array(std::move(val)), numpy_array(std::move(owner)));
+    return {{std::move(gens), std::move(counts), std::move(sizes), std::move(tgt), std::move(val), std::move(owner)}};
 }
 
-// sdim.magic._record_rows.  targets is a list of dicts {record: coefficient}, or (their number, record, target,
-// coefficient) in target order, and parents a list of ints.
-nb::object magic_records(In gid, nb::object targets, nb::list parents, int64_t d) {
-    const bool flat = nb::isinstance<nb::tuple>(targets);
-    if (!flat && !PyList_CheckExact(targets.ptr())) return nb::none();
-    const size_t n_ops = gid.shape(0), n_axes = parents.size();
-    const size_t n_real = flat ? nb::cast<size_t>(targets[0]) : nb::len(targets);
-    if (d < 2 || d >= int64_t{1} << 31) return nb::none();
+// sdim.magic._record_rows, with the targets as (record, target, coefficient) in target order.
+Made<I64, I64, I64, I64, I64, I64, I64> record_rows(In gid, int64_t n_real, In record, In target, In value, In parent, int64_t d) {
+    const size_t n_ops = gid.shape(0), n_axes = parent.shape(0), n_terms = record.shape(0);
+    if (d < 2 || d >= int64_t{1} << 31 || target.shape(0) != n_terms || value.shape(0) != n_terms) return {};
     I64 rec_of_op(n_ops, -1), child(n_axes, -1);
     int64_t n_recs = 0, axis = 0;
     for (size_t op = 0; op < n_ops; ++op)
         if (gid(op) == kM || gid(op) == kMX) rec_of_op[op] = n_recs++;
     for (size_t op = 0; op < n_ops; ++op)
         if (gid(op) == kT || gid(op) == kTInv) rec_of_op[op] = n_recs + axis++;
-    if (axis != static_cast<int64_t>(n_axes)) return nb::none();
-    const auto integer = [](PyObject* value, int64_t& out) {
-        if (!PyLong_CheckExact(value)) return false;
-        int overflow = 0;
-        out = PyLong_AsLongLongAndOverflow(value, &overflow);
-        return overflow == 0;
-    };
+    if (axis != static_cast<int64_t>(n_axes) || !within(record, 0, n_recs) || !within(value, 0, d)) return {};
     for (size_t g = 0; g < n_axes; ++g) {
-        int64_t p;
-        if (!integer(PyList_GET_ITEM(parents.ptr(), static_cast<Py_ssize_t>(g)), p) || p < -1 || p >= static_cast<int64_t>(g))
-            return nb::none();
-        if (p >= 0) child[at(p)] = static_cast<int64_t>(g);
-    }
-    I64 record, target, value;
-    if (flat) {
-        const In r = nb::cast<In>(targets[1]), t = nb::cast<In>(targets[2]), c = nb::cast<In>(targets[3]);
-        if (t.shape(0) != r.shape(0) || c.shape(0) != r.shape(0) || !within(r, 0, n_recs) || !within(c, 0, d)) return nb::none();
-        record.assign(r.data(), r.data() + r.shape(0));
-        target.assign(t.data(), t.data() + t.shape(0));
-        value.assign(c.data(), c.data() + c.shape(0));
-    }
-    for (size_t t = 0; t < n_real && !flat; ++t) {
-        PyObject* row = PyList_GET_ITEM(targets.ptr(), static_cast<Py_ssize_t>(t));
-        if (!PyDict_CheckExact(row)) return nb::none();
-        PyObject *key, *entry;
-        Py_ssize_t place = 0;
-        while (PyDict_Next(row, &place, &key, &entry)) {
-            int64_t r, c;
-            if (!integer(key, r) || !integer(entry, c) || r < 0 || r >= n_recs) return nb::none();
-            record.push_back(r);
-            target.push_back(static_cast<int64_t>(t));
-            value.push_back(mod_floor(c, d));
-        }
+        if (parent(g) < -1 || parent(g) >= static_cast<int64_t>(g)) return {};
+        if (parent(g) >= 0) child[at(parent(g))] = static_cast<int64_t>(g);
     }
     I64 ptr(at(n_recs) + n_axes + 1);
-    for (int64_t r : record) ++ptr[at(r) + 1];
+    for (size_t k = 0; k < n_terms; ++k) ++ptr[at(record(k)) + 1];
     for (size_t r = 0; r < at(n_recs); ++r) ptr[r + 1] += ptr[r];
-    I64 tgt(record.size()), coef(record.size()), next(ptr.begin(), ptr.end());
-    for (size_t k = 0; k < record.size(); ++k) {
-        const size_t e = at(next[at(record[k])]++);
-        tgt[e] = target[k];
-        coef[e] = value[k];
+    I64 tgt(n_terms), coef(n_terms), next(ptr.begin(), ptr.end());
+    for (size_t k = 0; k < n_terms; ++k) {
+        const size_t e = at(next[at(record(k))]++);
+        tgt[e] = target(k);
+        coef[e] = value(k);
     }
     I64 chain_ptr(ptr), chain_tgt(tgt), chain_coef(coef);
     for (size_t g = 0; g < n_axes; ++g) {
-        const int64_t own = static_cast<int64_t>(n_real + g);
+        const int64_t own = n_real + static_cast<int64_t>(g);
         tgt.push_back(own);
         coef.push_back(1);
         ptr[at(n_recs) + g + 1] = static_cast<int64_t>(tgt.size());
         chain_tgt.push_back(own);
         chain_coef.push_back(1);
         if (child[g] >= 0) {
-            chain_tgt.push_back(static_cast<int64_t>(n_real) + child[g]);
+            chain_tgt.push_back(n_real + child[g]);
             chain_coef.push_back(d - 1);
         }
         chain_ptr[at(n_recs) + g + 1] = static_cast<int64_t>(chain_tgt.size());
     }
-    return nb::make_tuple(numpy_array(std::move(rec_of_op)), numpy_array(std::move(ptr)), numpy_array(std::move(tgt)), numpy_array(std::move(coef)), numpy_array(std::move(chain_ptr)), numpy_array(std::move(chain_tgt)), numpy_array(std::move(chain_coef)));
+    return {{std::move(rec_of_op), std::move(ptr), std::move(tgt), std::move(coef), std::move(chain_ptr),
+             std::move(chain_tgt), std::move(chain_coef)}};
+}
+
+// The same for Python.  targets is a list of dicts {record: coefficient}, or (their number, record, target, coefficient),
+// and parents a list of ints.
+nb::object magic_records(In gid, nb::object targets, nb::list parents, int64_t d) {
+    const bool flat = nb::isinstance<nb::tuple>(targets);
+    if ((!flat && !PyList_CheckExact(targets.ptr())) || d < 2 || d >= int64_t{1} << 31) return nb::none();
+    const auto integer = [](PyObject* value, int64_t& out) {
+        if (!PyLong_CheckExact(value)) return false;
+        int overflow = 0;
+        out = PyLong_AsLongLongAndOverflow(value, &overflow);
+        return overflow == 0;
+    };
+    I64 parent(parents.size());
+    for (size_t g = 0; g < parent.size(); ++g)
+        if (!integer(PyList_GET_ITEM(parents.ptr(), static_cast<Py_ssize_t>(g)), parent[g])) return nb::none();
+    if (flat)
+        return python_value(record_rows(gid, nb::cast<int64_t>(targets[0]), nb::cast<In>(targets[1]), nb::cast<In>(targets[2]),
+                                        nb::cast<In>(targets[3]), parent, d));
+    const size_t n_real = nb::len(targets);
+    I64 record, target, value;
+    for (size_t t = 0; t < n_real; ++t) {
+        PyObject* row = PyList_GET_ITEM(targets.ptr(), static_cast<Py_ssize_t>(t));
+        if (!PyDict_CheckExact(row)) return nb::none();
+        PyObject *key, *entry;
+        Py_ssize_t place = 0;
+        while (PyDict_Next(row, &place, &key, &entry)) {
+            int64_t r, c;
+            if (!integer(key, r) || !integer(entry, c)) return nb::none();
+            record.push_back(r);
+            target.push_back(static_cast<int64_t>(t));
+            value.push_back(mod_floor(c, d));
+        }
+    }
+    return python_value(record_rows(gid, static_cast<int64_t>(n_real), record, target, value, parent, d));
 }
 
 // sdim.magic._gauge_rows.  kinds holds the numbers of a start, a reset and a record.
-nb::object magic_gauge_rows(int64_t d, int64_t n_real, int64_t n_axes, int64_t n_qudits, int64_t gauge_end, bool compress,
+std::optional<GaugeRows> magic_gauge_rows(int64_t d, int64_t n_real, int64_t n_axes, int64_t n_qudits, int64_t gauge_end, bool compress,
                             In ptr, In tgt, In val, In rep, In events, In gid, In qa, In instruction,
                             std::array<int64_t, 3> kinds) {
     const int64_t n_probes = static_cast<int64_t>(ptr.shape(0)) - 1, n_ops = static_cast<int64_t>(gid.shape(0));
@@ -1302,7 +1324,7 @@ nb::object magic_gauge_rows(int64_t d, int64_t n_real, int64_t n_axes, int64_t n
         gauge_end != n_axes + n_qudits + n_events || !is_csr(ptr, at(n_probes), tgt, val) ||
         rep.shape(0) != at(n_probes) || !within(tgt, 0, n_rows) || !within(val, 1, d) || !within(events, 0, n_ops) ||
         qa.shape(0) != gid.shape(0) || instruction.shape(0) != gid.shape(0))
-        return nb::none();
+        return {};
     I64 cptr{0}, live;
     const int64_t begin = ptr(at(n_axes)), end = ptr(at(gauge_end));
     I64 ctgt(tgt.data() + begin, tgt.data() + end), cval(val.data() + begin, val.data() + end);
@@ -1352,8 +1374,145 @@ nb::object magic_gauge_rows(int64_t d, int64_t n_real, int64_t n_axes, int64_t n
             qudit.push_back(qa(op));
         }
     }
-    return nb::make_tuple(numpy_array(std::move(cptr)), numpy_array(std::move(ctgt)), numpy_array(std::move(cval)), n_found, numpy_array(std::move(zeta_ptr)), numpy_array(std::move(zeta_col)), numpy_array(std::move(zeta_val)),
-                          numpy_array(std::move(kappa_ptr)), numpy_array(std::move(kappa_col)), numpy_array(std::move(kappa_val)), numpy_array(std::move(kind)), numpy_array(std::move(from)), numpy_array(std::move(qudit)));
+    return {{std::move(cptr), std::move(ctgt), std::move(cval), n_found, std::move(zeta_ptr), std::move(zeta_col),
+             std::move(zeta_val), std::move(kappa_ptr), std::move(kappa_col), std::move(kappa_val), std::move(kind),
+             std::move(from), std::move(qudit)}};
+}
+
+std::vector<int64_t> list_ints(const nb::object& list) {
+    I64 out(nb::len(list));
+    for (size_t i = 0; i < out.size(); ++i) out[i] = nb::cast<int64_t>(nb::handle(PyList_GET_ITEM(list.ptr(), static_cast<Py_ssize_t>(i))));
+    return out;
+}
+
+std::vector<double> list_doubles(const nb::object& list) {
+    std::vector<double> out(nb::len(list));
+    for (size_t i = 0; i < out.size(); ++i) out[i] = nb::cast<double>(nb::handle(PyList_GET_ITEM(list.ptr(), static_cast<Py_ssize_t>(i))));
+    return out;
+}
+
+// sdim.magic._table_rows of noise gates, whose params are at block_of in `params`.
+nb::object python_noise_rows(int64_t d, int64_t n_qudits, const I64& gate, const I64& q0, const I64& q1, const I64& block_of,
+                             const nb::object& params, const I64& ir_index) {
+    const auto list = [](const I64& a) {
+        nb::list out = nb::steal<nb::list>(PyList_New(static_cast<Py_ssize_t>(a.size())));
+        if (!out.is_valid()) throw nb::python_error();
+        for (size_t i = 0; i < a.size(); ++i) {
+            PyObject* const x = PyLong_FromLongLong(a[i]);
+            if (x == nullptr) throw nb::python_error();
+            PyList_SET_ITEM(out.ptr(), static_cast<Py_ssize_t>(i), x);
+        }
+        return out;
+    };
+    return nb::module_::import_("sdim.magic").attr("_table_rows")(d, n_qudits, list(gate), list(q0), list(q1), list(block_of), params,
+                                                                  list(ir_index));
+}
+
+// The rows of sdim.dem._noise_rows, a gate in each.
+struct Noise {
+    NoiseRowInts row;
+    I64 gate_id, ir_index;      // of each gate
+    nb::object lists;           // the rows themselves when a gate has class keys or a table
+
+    // The lists for Python, made once.  The numbers go then.
+    nb::object python();
+    // `noise_rows` calls noise_rows_core for the gates, and `table_rows` has sdim.magic._table_rows read them when one has a table.
+    // False where a gate has to raise.
+    template <class Rows, class Tables>
+    bool read(Rows&& noise_rows, Tables&& table_rows) {
+        row.only = true;
+        const bool plain = !noise_rows(&row).is_none();
+        if (plain && !row.classes) return true;
+        lists = row.classes ? noise_rows(nullptr) : nb::object(nb::none());
+        if (lists.is_none()) lists = table_rows();
+        if (lists.is_none()) return false;
+        row.q0 = list_ints(lists[2]);
+        row.q1 = list_ints(lists[3]);
+        row.codes = list_ints(lists[5]);
+        row.prob = list_doubles(lists[6]);
+        row.pi = list_doubles(lists[7]);
+        row.gate = list_ints(lists[9]);
+        return true;
+    }
+};
+
+nb::object Noise::python() {
+    if (lists.is_valid()) return lists;
+    static const char* const names[4] = {"d", "f", "p", "d2"};
+    const size_t n = row.codes.size();
+    nb::object channel[4], code[4], lists[10];
+    for (int c = 0; c < 4; ++c) {
+        channel[c] = nb::steal(PyUnicode_InternFromString(names[c]));
+        code[c] = nb::steal(PyLong_FromLong(c));
+        if (!channel[c].is_valid() || !code[c].is_valid()) throw nb::python_error();
+    }
+    for (nb::object& list : lists) {
+        list = nb::steal(PyList_New(static_cast<Py_ssize_t>(n)));
+        if (!list.is_valid()) throw nb::python_error();
+    }
+    const auto put = [&](int c, size_t r, PyObject* value) {
+        if (value == nullptr) throw nb::python_error();
+        PyList_SET_ITEM(lists[c].ptr(), static_cast<Py_ssize_t>(r), value);
+    };
+    // Gates that follow each other mostly have the same probability, and then share a float.
+    nb::object shared[2];
+    const auto number = [&](int c, const std::vector<double>& x, size_t r) {
+        if (r == 0 || std::memcmp(&x[r], &x[r - 1], sizeof(double)) != 0) shared[c] = nb::steal(PyFloat_FromDouble(x[r]));
+        if (!shared[c].is_valid()) throw nb::python_error();
+        return nb::object(shared[c]).release().ptr();
+    };
+    for (size_t r = 0; r < n; ++r) {
+        const size_t gate = at(row.gate[r]), kind = at(row.codes[r]);
+        put(0, r, PyLong_FromLongLong(ir_index[gate]));
+        put(1, r, PyLong_FromLongLong(gate_id[gate]));
+        put(2, r, PyLong_FromLongLong(row.q0[r]));
+        put(3, r, PyLong_FromLongLong(row.q1[r]));
+        put(4, r, channel[kind].inc_ref().ptr());
+        put(5, r, code[kind].inc_ref().ptr());
+        put(6, r, number(0, row.prob, r));
+        put(7, r, number(1, row.pi, r));
+        put(8, r, nb::none().release().ptr());
+        put(9, r, PyLong_FromLongLong(row.gate[r]));
+    }
+    nb::object made = nb::steal(PyTuple_New(10));
+    if (!made.is_valid()) throw nb::python_error();
+    for (int c = 0; c < 10; ++c) PyTuple_SET_ITEM(made.ptr(), c, lists[c].release().ptr());
+    if (!this->lists.is_valid()) {
+        this->lists = made;
+        row = {};
+        I64().swap(gate_id);
+        I64().swap(ir_index);
+    }
+    return this->lists;
+}
+
+// A circuit as read_store gives it.
+struct Store {
+    I64 gid, qa, qb, mul_a, mul_inv, instruction, t_op, t_sign, t_qudit, t_parent;
+    I64 noise;                      // rows of three
+    I64 record, target, coef;
+    nb::object sources;             // the names of the T gates
+    Noise rows;
+    int64_t n_det, n_obs;
+    nb::object det_labels, obs_labels;
+};
+
+// The ops of a gate that sdim.magic splits, as expand gives them.
+struct Part {
+    int64_t gate, qudit, target, scalar, weight;
+    nb::object name;
+};
+struct Parts {
+    nb::object key;         // held, so that its address stays its own
+    std::vector<Part> parts;
+};
+Parts parts_of(nb::object key) {
+    Parts out;
+    for (nb::handle part : key)
+        out.parts.push_back({nb::cast<int64_t>(part[0]), nb::cast<int64_t>(part[1]), nb::cast<int64_t>(part[2]),
+                             nb::cast<int64_t>(part[3]), nb::cast<int64_t>(part[4]), nb::borrow(part[5])});
+    out.key = std::move(key);
+    return out;
 }
 
 // What sdim.magic._Sweep._parse makes of a circuit held as an _OperationStore: (gid, qa, qb, mul_a, mul_inv,
@@ -1362,52 +1521,60 @@ nb::object magic_gauge_rows(int64_t d, int64_t n_real, int64_t n_axes, int64_t n
 // that they read as (record, target, coefficient)).  None where _parse takes another path or raises, and for
 // every gate whose id is set in `refused`.  expand(gate, qudit, target, params) gives the ops of the gates from
 // 25 on that are not annotations (see sdim.magic._store_expander), and names holds the names of T and T_INV.
-nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                        Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
-                       nb::handle expand, nb::tuple names) {
+                       nb::handle expand, nb::tuple names, bool tables) {
     I64 ends, ids, kinds, qudits, targets;
     // The operations of a circuit as (list, class, names), see instruction_columns, or its store.
     const bool listed = PyTuple_CheckExact(blocks.ptr()) && PyTuple_GET_SIZE(blocks.ptr()) == 3;
     const nb::object params = listed
         ? instruction_columns(blocks[0], blocks[1], blocks[2], ends, ids, kinds, qudits, targets)
         : block_columns(blocks, ends, ids, kinds, qudits, targets, true);
-    if (params.is_none()) return params;
+    if (params.is_none()) return {};
     const size_t n_blocks = ends.size(), count = qudits.size();
-    if (ids.size() != n_blocks || kinds.size() != n_blocks || targets.size() != count) return nb::none();
+    if (ids.size() != n_blocks || kinds.size() != n_blocks || targets.size() != count) return {};
     I64 gates(count);
     std::unique_ptr<bool[]> none(new bool[2 * count + 1]);
     size_t start = 0;
     for (size_t b = 0; b < n_blocks; ++b) {
         if (ids[b] < 0 || at(ids[b]) >= refused.shape(0) || refused(at(ids[b])) || ends[b] < static_cast<int64_t>(start) ||
             at(ends[b]) > count)
-            return nb::none();
+            return {};
         for (; start < at(ends[b]); ++start) {
             gates[start] = ids[b];
             none[start] = !(kinds[b] & 1);
             none[count + start] = !(kinds[b] & 2);
         }
     }
-    if (start != count) return nb::none();
+    if (start != count) return {};
     NoiseSplit split;
     if (split_noise_core(gates.data(), qudits.data(), targets.data(), none.get(), none.get() + count, count, n_qudits,
                          split, nullptr) != 0)
-        return nb::none();
+        return {};
     const size_t n_noise = split.noise_at.size();
     I64 noise_gid(n_noise), noise_q(n_noise), noise_t(n_noise), block_of(n_noise), noise(3 * n_noise);
     for (size_t k = 0; k < n_noise; ++k) {
         const size_t i = at(split.noise_at[k]);
-        if (none[i] || (gates[i] != n1_id && none[count + i])) return nb::none();
+        if (none[i] || (gates[i] != n1_id && none[count + i])) return {};
         noise_gid[k] = gates[i];
         noise_q[k] = qudits[i];
         noise_t[k] = targets[i];
         block_of[k] = std::upper_bound(ends.begin(), ends.end(), split.noise_at[k]) - ends.begin();
-        if (gates[i] != n1_id && mod_floor(noise_q[k], n_qudits) == mod_floor(noise_t[k], n_qudits)) return nb::none();
+        if (gates[i] != n1_id && mod_floor(noise_q[k], n_qudits) == mod_floor(noise_t[k], n_qudits)) return {};
         noise[3 * k] = split.noise_at[k];       // the ops before it follow below
         noise[3 * k + 2] = split.ir_index[k];
     }
-    nb::object rows = noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
-                                      span(split.ir_index), n1_id, n_qudits, den1, den2, den4, nullptr, class_rows.ptr());
-    if (rows.is_none()) return rows;
+    Noise rows;
+    const auto noise_rows = [&](NoiseRowInts* numbers) {
+        return noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), params.ptr(),
+                               span(split.ir_index), n1_id, n_qudits, den1, den2, den4, numbers, class_rows.ptr());
+    };
+    const auto table_rows = [&] {
+        return !tables ? nb::object(nb::none()) : python_noise_rows(d, n_qudits, noise_gid, noise_q, noise_t, block_of, params, split.ir_index);
+    };
+    if (!rows.read(noise_rows, table_rows)) return {};
+    rows.gate_id = std::move(noise_gid);
+    rows.ir_index = std::move(split.ir_index);
     StoreIr ir;
     StoreTerms terms;
     if (!store_ir_core(span(ends), span(ids), span(kinds), params.ptr(), span(qudits), span(targets), n_qudits, dimension,
@@ -1415,7 +1582,7 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
         !store_terms_core(span(ends), span(ids), params.ptr(), span(ir.detector_at), span(ir.detector_seen), resolve,
                           terms) ||
         !terms.error.is_none())
-        return nb::none();
+        return {};
     // The IR holds every gate but the identity.
     I64 gid, qa, qb, scalar, instruction, t_op, t_sign, t_qudit, t_parent, last(at(n_qudits), -1);
     nb::list sources = made_or_throw<nb::list>(PyList_New(0));
@@ -1435,14 +1602,6 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
         sources.append(name);
         push(weight > 0 ? kT : kTInv, q, -1, -1, from);
     };
-    struct Part {
-        int64_t gate, qudit, target, scalar, weight;
-        nb::object name;
-    };
-    struct Parts {
-        nb::object key;         // held, so that its address stays its own
-        std::vector<Part> parts;
-    };
     std::unordered_map<PyObject*, Parts> expanded;
     // The ops of record-controlled Paulis: their place, the slot of the record and the power.
     I64 fed_op, fed_power, record_op;
@@ -1453,29 +1612,29 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
         const int64_t g = gates[i];
         while (at(ends[block]) <= i) ++block;
         if (g == 0) continue;
-        if (4 * row + 3 >= ir.ir.size()) return nb::none();
+        if (4 * row + 3 >= ir.ir.size()) return {};
         const int64_t* r = ir.ir.data() + 4 * row++;
         const int64_t q = r[1];
         const bool inside = q >= 0 && q < n_qudits;
         if (g == 17 || g == 18) {
             noise[3 * noise_seen++ + 1] = static_cast<int64_t>(gid.size());
         } else if (g == kT || g == kTInv) {
-            if (!inside) return nb::none();
+            if (!inside) return {};
             push_t(q, g == kT ? 1 : -1, names[g == kT ? 0 : 1], i);
         } else if (g <= kTInv || g == 34 || g == 35 || g == 37 || g == 38 || g == 40) {
             if (g == kReset) {
-                if (!inside) return nb::none();
+                if (!inside) return {};
                 last[at(q)] = -1;
             }
             if (g == kM || g == kMX) record_op.push_back(static_cast<int64_t>(gid.size()));
             push(g, q, r[2], r[3], i);
         } else if (g == 33) {
             nb::object found = expand(g, q, r[2], nb::borrow(PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(block))));
-            if (found.is_none() || !inside) return nb::none();
+            if (found.is_none() || !inside) return {};
             int64_t record = nb::cast<int64_t>(found[0]);
             const int64_t before = static_cast<int64_t>(record_op.size());
             if (record < 0) record += before;
-            if (record < 0 || record >= before) return nb::none();
+            if (record < 0 || record >= before) return {};
             for (int64_t code = kFeedbackX; code <= kFeedbackZ; ++code) {
                 const int64_t power = nb::cast<int64_t>(found[code - kFeedbackX + 1]);
                 if (!power) continue;
@@ -1487,24 +1646,21 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
             }
         } else {
             nb::object found = expand(g, q, r[2], nb::borrow(PyList_GET_ITEM(params.ptr(), static_cast<Py_ssize_t>(block))));
-            if (found.is_none()) return nb::none();
+            if (found.is_none()) return {};
             const nb::object key = found[0], on = found[1];
             Parts& ops = expanded[key.ptr()];
             if (!ops.key.is_valid()) {
-                ops.key = key;
-                for (nb::handle part : key)
-                    ops.parts.push_back({nb::cast<int64_t>(part[0]), nb::cast<int64_t>(part[1]), nb::cast<int64_t>(part[2]),
-                                         nb::cast<int64_t>(part[3]), nb::cast<int64_t>(part[4]), nb::borrow(part[5])});
+                ops = parts_of(key);
             }
             int64_t qudit[3] = {-1, -1, -1};
             const bool mapped = !on.is_none();
             if (mapped)
                 for (size_t k = 0; k < nb::len(on) && k < 3; ++k) qudit[k] = nb::cast<int64_t>(on[k]);
             for (const Part& part : ops.parts) {
-                if (mapped && (part.qudit < 0 || part.qudit > 2 || part.target > 2)) return nb::none();
+                if (mapped && (part.qudit < 0 || part.qudit > 2 || part.target > 2)) return {};
                 const int64_t a = mapped ? qudit[part.qudit] : part.qudit;
                 const int64_t b = mapped && part.target >= 0 ? qudit[part.target] : part.target;
-                if (a < 0 || a >= n_qudits || (part.target >= 0 && (b < 0 || b >= n_qudits))) return nb::none();
+                if (a < 0 || a >= n_qudits || (part.target >= 0 && (b < 0 || b >= n_qudits))) return {};
                 if (part.weight)
                     push_t(a, part.weight, part.name, i);
                 else
@@ -1515,7 +1671,7 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
     DemPrep prep;
     if (4 * row != ir.ir.size() || !dem_prep_core(span(gid), span(qa), span(qb), span(scalar), n_qudits, d, prep) ||
         prep.error != 0)
-        return nb::none();
+        return {};
     for (int64_t op : t_op) prep.qb[at(op)] = -1;
     for (size_t k = 0; k < fed_op.size(); ++k) {
         prep.qb[at(fed_op[k])] = qb[at(fed_op[k])];
@@ -1526,16 +1682,423 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
     for (size_t k = 0; k < order.size(); ++k) order[k] = static_cast<int64_t>(k);
     std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) { return terms.tgts[at(a)] < terms.tgts[at(b)]; });
     for (int64_t k : order) {
-        if (terms.recs[at(k)] < 0 || terms.recs[at(k)] >= prep.n_recs) return nb::none();
+        if (terms.recs[at(k)] < 0 || terms.recs[at(k)] >= prep.n_recs) return {};
         record.push_back(terms.recs[at(k)]);
         target.push_back(terms.tgts[at(k)]);
         coef.push_back(terms.coefs[at(k)]);
     }
-    I64 &b2 = prep.qb, &a = prep.mul_a, &inv = prep.mul_inv;
-    return nb::make_tuple(numpy_array(std::move(gid)), numpy_array(std::move(qa)), numpy_array(std::move(b2)), numpy_array(std::move(a)), numpy_array(std::move(inv)), numpy_array(std::move(instruction)), numpy_array(std::move(t_op)), numpy_array(std::move(t_sign)),
-                          sources, numpy_array(std::move(t_qudit)),
-                          numpy_array(std::move(t_parent)), numpy_array<int64_t>(std::move(noise), n_noise, 3), rows, terms.n_det, terms.n_obs,
-                          terms.det_labels, terms.obs_labels, numpy_array(std::move(record)), numpy_array(std::move(target)), numpy_array(std::move(coef)));
+    return Store{std::move(gid), std::move(qa), std::move(prep.qb), std::move(prep.mul_a), std::move(prep.mul_inv),
+                 std::move(instruction), std::move(t_op), std::move(t_sign), std::move(t_qudit), std::move(t_parent),
+                 std::move(noise), std::move(record), std::move(target), std::move(coef), std::move(sources), std::move(rows),
+                 terms.n_det, terms.n_obs, std::move(terms.det_labels), std::move(terms.obs_labels)};
+}
+
+// The same of the circuit object, which needs no params for most gates.  Nothing where read_store has to take the circuit, or
+// where that would pass on its noise too, and then `passed` is set.
+std::optional<Store> read_circuit_core(const HeldCore& held, int64_t n_qudits, int64_t d, nb::handle resolve, int64_t n1_id, double den1,
+                                       double den2, double den4, nb::handle class_rows, nb::handle expand, nb::tuple names, bool tables,
+                                       bool& passed) {
+    const CircuitCore& core = *held.core;
+    if (core.qudits() != n_qudits || core.dimension() != d || core.totals().operations >= kMostRuns) return {};
+    const Mod mod(static_cast<uint64_t>(d));
+    const auto n_ops = static_cast<size_t>(core.totals().operations);
+    I64 gid, qa, qb, mul_a, mul_inv, instruction, t_op, t_sign, t_qudit, t_parent, last(at(n_qudits), -1);
+    for (I64* a : {&gid, &qa, &qb, &mul_a, &mul_inv, &instruction}) a->reserve(n_ops);
+    I64 noise, noise_gid, noise_q, noise_t, block_of, ir_index;
+    I64 record_op;                                      // the op of each record, when a FEEDBACK can ask for it
+    std::unordered_map<int64_t, int64_t> slot_of;       // of the records that a FEEDBACK reads
+    nb::list sources = made_or_throw<nb::list>(PyList_New(0));
+    int64_t op_index = 0, ir_seen = 0, measured = 0;    // operations, those that are no identity, and records so far
+    const auto push = [&](int64_t g, int64_t a, int64_t b) {
+        gid.push_back(g);
+        qa.push_back(a);
+        qb.push_back(b);
+        mul_a.push_back(1);
+        mul_inv.push_back(1);
+        instruction.push_back(op_index);
+    };
+    const auto push_t = [&](int64_t q, int64_t weight, nb::handle name) {
+        t_op.push_back(static_cast<int64_t>(gid.size()));
+        t_sign.push_back(weight);
+        t_qudit.push_back(q);
+        t_parent.push_back(last[at(q)]);
+        last[at(q)] = static_cast<int64_t>(t_op.size()) - 1;
+        sources.append(name);
+        push(weight > 0 ? kT : kTInv, q, -1);
+    };
+    const auto object = [&](int32_t slot) { return nb::object(held.objects[static_cast<size_t>(slot)]); };
+
+    // What needs Python, once for each kind of row, and for a Pauli product once for its words.
+    const std::vector<CoreKind>& kinds = core.kinds();
+    nb::list noise_params = made_or_throw<nb::list>(PyList_New(0));
+    I64 noise_block(kinds.size(), -1);
+    std::unordered_map<std::string, Parts> expanded;
+    const auto split = [&](int32_t kind, const int32_t* w, size_t count) -> const Parts* {
+        const CoreKind& k = kinds[static_cast<size_t>(kind)];
+        std::string key(reinterpret_cast<const char*>(&kind), sizeof kind);
+        if (k.shape == CoreShape::product) key.append(reinterpret_cast<const char*>(w), 4 * count);
+        const auto found = expanded.find(key);
+        if (found != expanded.end()) return &found->second;
+        nb::object params;
+        if (k.slot >= 0) {
+            params = object(k.slot);
+        } else if (k.shape == CoreShape::product) {
+            nb::list words = made_or_throw<nb::list>(PyList_New(0));
+            for (size_t i = 0; i < count; ++i) words.append(w[i]);
+            params = nb::module_::import_("sdim._circuit_core").attr("_params_of")(k.gate, static_cast<int>(k.shape), words, "", 0.0, 0, "", d);
+        } else {
+            params = made_or_throw<nb::dict>(PyDict_New());
+            if (k.shape == CoreShape::three) params["qudits"] = nb::make_tuple(0, 1, 2);
+        }
+        nb::object made = expand(k.gate, 0, 1, params);
+        if (made.is_none()) return nullptr;
+        // The ops of a product name the qudits of the circuit, the others the place among the qudits of the gate.
+        if (nb::object(made[1]).is_none() != (k.shape == CoreShape::product)) return nullptr;
+        return &expanded.emplace(std::move(key), parts_of(nb::object(made[0]))).first->second;
+    };
+    std::unordered_map<int32_t, std::array<int64_t, 2>> fed;       // the powers of X and Z of each kind of FEEDBACK
+
+    // The terms of the detectors and of the observables, and those that a text gives, which are read together at the end.
+    struct Sums {
+        I64 record, target, coef;
+        int64_t count = 0;
+    } sums[2];
+    struct Text {
+        int64_t target, seen;
+        int32_t slot;
+        size_t place;       // among the terms
+        bool logical;
+    };
+    std::vector<Text> texts;
+    const auto sum = [&](const CoreKind& k, const int32_t* w, size_t count) {
+        Sums& to = sums[k.gate == kCoreObservable];
+        if (k.slot >= 0 || k.shape == CoreShape::none) {
+            texts.push_back({to.count++, measured, k.slot, to.record.size(), k.gate == kCoreObservable});
+            return k.slot >= 0;
+        }
+        const size_t first = to.record.size(), step = k.shape == CoreShape::terms ? 2 : 1;
+        for (size_t i = 0; i < count; i += step) {
+            const int64_t record = measured + w[i], c = step == 2 ? w[i + 1] : 1;
+            size_t e = first;
+            while (e < to.record.size() && to.record[e] != record) ++e;
+            if (e < to.record.size()) {
+                to.coef[e] = (to.coef[e] + c) % d;
+                continue;
+            }
+            to.record.push_back(record);
+            to.target.push_back(to.count);
+            to.coef.push_back(c % d);
+        }
+        size_t kept = first;
+        for (size_t e = first; e < to.record.size(); ++e) {
+            if (to.coef[e] == 0) continue;
+            to.record[kept] = to.record[e];
+            to.coef[kept++] = to.coef[e];
+        }
+        for (I64* a : {&to.record, &to.target, &to.coef}) a->resize(kept);
+        ++to.count;
+        return true;
+    };
+
+    const bool feeds = std::any_of(kinds.begin(), kinds.end(), [](const CoreKind& k) { return k.gate == kCoreFeedback; });
+    const auto run = [&](int64_t row) {
+        const int32_t kind = core.kind_of(row);
+        const CoreKind& k = kinds[static_cast<size_t>(kind)];
+        const int32_t* w = core.words() + core.start(row);
+        const auto count = static_cast<size_t>(core.end(row) - core.start(row));
+        const auto step = static_cast<size_t>(core_step(k.shape));
+        const auto next = [&] {
+            ++op_index;
+            ++ir_seen;
+        };
+        switch (k.gate) {
+            case 0: op_index += static_cast<int64_t>(k.shape == CoreShape::none ? 1 : count); return true;
+            case kCoreN1:
+            case kCoreN2: {
+                int64_t& block = noise_block[static_cast<size_t>(kind)];
+                if (block < 0) {
+                    block = static_cast<int64_t>(nb::len(noise_params));
+                    if (k.slot >= 0) {
+                        noise_params.append(object(k.slot));
+                    } else {
+                        nb::dict params = made_or_throw<nb::dict>(PyDict_New());
+                        if (k.gate == kCoreN1) params["noise_channel"] = nb::str(&k.channel, 1);
+                        params["prob"] = k.p;
+                        noise_params.append(params);
+                    }
+                }
+                for (size_t i = 0; i < count; i += step, next()) {
+                    noise_gid.push_back(k.gate);
+                    noise_q.push_back(w[i]);
+                    noise_t.push_back(step == 2 ? w[i + 1] : -1);
+                    block_of.push_back(block);
+                    ir_index.push_back(ir_seen);
+                    noise.insert(noise.end(), {op_index, static_cast<int64_t>(gid.size()), ir_seen});
+                }
+                return true;
+            }
+            case kCoreDetector:
+            case kCoreObservable:
+                push(k.gate, -1, -1);
+                next();
+                return sum(k, w, count);
+            case kCoreTick:
+            case kCoreOutput:
+            case kCoreDecision:
+                push(k.gate, -1, -1);
+                next();
+                return true;
+            case kCoreT:
+            case kCoreTInv:
+                for (size_t i = 0; i < count; ++i, next()) push_t(w[i], k.gate == kCoreT ? 1 : -1, names[k.gate == kCoreT ? 0 : 1]);
+                return true;
+            case kMeasureReset:
+                for (size_t i = 0; i < count; ++i)
+                    for (int64_t g : {kM, kReset}) {
+                        if (g == kM) {
+                            if (feeds) record_op.push_back(static_cast<int64_t>(gid.size()));
+                            ++measured;
+                        } else {
+                            last[at(w[i])] = -1;
+                        }
+                        push(g, w[i], -1);
+                        next();
+                    }
+                return true;
+            case kCoreFeedback: {
+                auto known = fed.find(kind);
+                if (known == fed.end()) {
+                    nb::object params;
+                    if (k.slot >= 0) {
+                        params = object(k.slot);
+                    } else {
+                        const char* const pauli = k.channel == 'X' ? "X" : k.channel == 'x' ? "X_INV" : k.channel == 'Z' ? "Z"
+                                                  : k.channel == 'z' ? "Z_INV" : "Y";
+                        params = made_or_throw<nb::dict>(PyDict_New());
+                        params["rec"] = 0;
+                        params["pauli"] = pauli;
+                    }
+                    nb::object found = expand(k.gate, 0, -1, params);
+                    if (found.is_none()) return false;
+                    known = fed.emplace(kind, std::array<int64_t, 2>{nb::cast<int64_t>(found[1]), nb::cast<int64_t>(found[2])}).first;
+                }
+                for (size_t i = 0; i < count; i += 2, next()) {
+                    const int64_t record = w[i] < 0 ? w[i] + measured : w[i];
+                    if (record < 0 || record >= measured) return false;
+                    for (int64_t code = kFeedbackX; code <= kFeedbackZ; ++code) {
+                        const int64_t power = known->second[at(code - kFeedbackX)];
+                        if (!power) continue;
+                        const auto place = slot_of.emplace(record, static_cast<int64_t>(slot_of.size()));
+                        if (place.second) qb[at(record_op[at(record)])] = place.first->second;
+                        push(code, w[i + 1], place.first->second);
+                        mul_a.back() = power;
+                    }
+                }
+                return true;
+            }
+            case kCoreCS:
+            case kCoreCSInv:
+            case kCoreCCZ:
+            case kCoreCH:
+            case kCoreTPP:
+            case kCoreTPPInv:
+            case kCoreSPP:
+            case kCoreSPPInv: {
+                const Parts* ops = split(kind, w, count);
+                if (ops == nullptr) return false;
+                const bool mapped = k.shape != CoreShape::product;
+                for (size_t i = 0; i < count; i += mapped ? step : count, next())
+                    for (const Part& part : ops->parts) {
+                        const auto size = static_cast<int64_t>(step);
+                        if (mapped && (part.qudit < 0 || part.qudit >= size || part.target >= size)) return false;
+                        const int64_t a = mapped ? w[i + at(part.qudit)] : part.qudit;
+                        const int64_t b = mapped && part.target >= 0 ? w[i + at(part.target)] : part.target;
+                        if (a < 0 || a >= n_qudits || b >= n_qudits) return false;
+                        if (part.weight) {
+                            push_t(a, part.weight, part.name);
+                            continue;
+                        }
+                        push(part.gate, a, b);
+                        if (part.gate == kMul) {
+                            const uint32_t f = mod.reduce(static_cast<uint64_t>(mod_floor(part.scalar, d)));
+                            if (f == 0) return false;
+                            mul_a.back() = f;
+                            mul_inv.back() = mod.inverse(f);
+                        }
+                    }
+                return true;
+            }
+            default:
+                if (k.gate < 1 || k.gate > kMul) return false;
+                for (size_t i = 0; i < count; i += step, next()) {
+                    if (k.gate == kM || k.gate == kMX) {
+                        if (feeds) record_op.push_back(static_cast<int64_t>(gid.size()));
+                        ++measured;
+                    } else if (k.gate == kReset) {
+                        last[at(w[i])] = -1;
+                    }
+                    push(k.gate, w[i], step == 2 ? w[i + 1] : -1);
+                    if (k.gate == kMul) {
+                        mul_a.back() = k.factor;
+                        mul_inv.back() = k.inverse;
+                    }
+                }
+                return true;
+        }
+    };
+    struct Visit {
+        decltype(run)& one;
+        bool good = true;
+        void call(int64_t row) { good = good && one(row); }
+        bool round(int64_t, int64_t) const { return good; }
+    } visit{run};
+    walk_circuit(core, 0, core.rows(), visit);
+    if (!visit.good) return {};
+
+    nb::list labels[2];
+    for (int logical = 0; logical < 2; ++logical) {
+        labels[logical] = made_or_throw<nb::list>(PyList_New(static_cast<Py_ssize_t>(sums[logical].count)));
+        for (int64_t i = 0; i < sums[logical].count; ++i) {
+            PyObject* empty = PyUnicode_InternFromString("");
+            if (empty == nullptr) throw nb::python_error();
+            PyList_SET_ITEM(labels[logical].ptr(), static_cast<Py_ssize_t>(i), empty);
+        }
+    }
+    if (!texts.empty()) {
+        I64 ends, ids, place, seen;
+        nb::list params = made_or_throw<nb::list>(PyList_New(0));
+        for (const Text& t : texts) {
+            place.push_back(static_cast<int64_t>(ends.size()));
+            ends.push_back(static_cast<int64_t>(ends.size()) + 1);
+            ids.push_back(t.logical ? kCoreObservable : kCoreDetector);
+            seen.push_back(t.seen);
+            params.append(object(t.slot));
+        }
+        StoreTerms terms;
+        if (!store_terms_core(span(ends), span(ids), params.ptr(), span(place), span(seen), resolve, terms) || !terms.error.is_none())
+            return {};
+        // The terms of text i, by its number among the detectors or observables that are texts.
+        std::vector<I64> found[2];
+        found[0].resize(at(terms.n_det));
+        found[1].resize(at(terms.n_obs));
+        for (size_t e = 0; e < terms.recs.size(); ++e) {
+            const bool logical = terms.tgts[e] >= terms.n_det;
+            I64& to = found[logical][at(terms.tgts[e] - (logical ? terms.n_det : 0))];
+            to.insert(to.end(), {terms.recs[e], terms.coefs[e]});
+        }
+        size_t number[2] = {0, 0}, from[2] = {0, 0};
+        Sums merged[2];
+        const auto copy_until = [&](int k, size_t stop) {
+            const auto part = [&](const I64& a, I64& to) {
+                to.insert(to.end(), a.begin() + static_cast<std::ptrdiff_t>(from[k]), a.begin() + static_cast<std::ptrdiff_t>(stop));
+            };
+            part(sums[k].record, merged[k].record);
+            part(sums[k].target, merged[k].target);
+            part(sums[k].coef, merged[k].coef);
+            from[k] = stop;
+        };
+        for (const Text& t : texts) {
+            copy_until(t.logical, t.place);
+            const size_t i = number[t.logical]++;
+            labels[t.logical][static_cast<size_t>(t.target)] = nb::object((t.logical ? terms.obs_labels : terms.det_labels)[i]);
+            const I64& of = found[t.logical][i];
+            for (size_t e = 0; e < of.size(); e += 2) {
+                merged[t.logical].record.push_back(of[e]);
+                merged[t.logical].target.push_back(t.target);
+                merged[t.logical].coef.push_back(of[e + 1]);
+            }
+        }
+        for (int k = 0; k < 2; ++k) {
+            copy_until(k, sums[k].record.size());
+            merged[k].count = sums[k].count;
+            sums[k] = std::move(merged[k]);
+        }
+    }
+    for (int64_t& t : sums[1].target) t += sums[0].count;
+    const auto joined = [](I64& a, const I64& b) {
+        a.insert(a.end(), b.begin(), b.end());
+        return std::move(a);
+    };
+    for (int64_t r : sums[0].record)
+        if (r < 0 || r >= measured) return {};
+    for (int64_t r : sums[1].record)
+        if (r < 0 || r >= measured) return {};
+
+    Noise rows;
+    const auto noise_rows = [&](NoiseRowInts* numbers) {
+        return noise_rows_core(span(noise_gid), span(noise_q), span(noise_t), span(block_of), noise_params.ptr(), span(ir_index), n1_id,
+                               n_qudits, den1, den2, den4, numbers, class_rows.ptr());
+    };
+    const auto table_rows = [&] {
+        return !tables ? nb::object(nb::none())
+                       : python_noise_rows(d, n_qudits, noise_gid, noise_q, noise_t, block_of, noise_params, ir_index);
+    };
+    if (!rows.read(noise_rows, table_rows)) {
+        passed = true;
+        return {};
+    }
+    rows.gate_id = std::move(noise_gid);
+    rows.ir_index = std::move(ir_index);
+    return Store{std::move(gid), std::move(qa), std::move(qb), std::move(mul_a), std::move(mul_inv), std::move(instruction),
+                 std::move(t_op), std::move(t_sign), std::move(t_qudit), std::move(t_parent), std::move(noise),
+                 joined(sums[0].record, sums[1].record), joined(sums[0].target, sums[1].target), joined(sums[0].coef, sums[1].coef),
+                 std::move(sources), std::move(rows), sums[0].count, sums[1].count, std::move(labels[0]), std::move(labels[1])};
+}
+
+constexpr Py_ssize_t kReadStores = 2000;
+
+// The store of `blocks` as read_store takes them, or of a Circuit, from the circuit object that it keeps when that can hold it.
+// Without `tables`, nothing for a circuit with a noise table.
+std::optional<Store> read_circuit(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+                                  Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
+                                  nb::handle expand, nb::tuple names, bool tables) {
+    nb::object gates = nb::borrow(blocks);
+    if (nb::hasattr(blocks, "num_qudits")) {
+        // The first object of a process loads modules for .35 ms.  It saves about .2 us for each call of a circuit, so the calls of
+        // the first circuits are read from their stores until they add up to that.  All of this holds the GIL.
+        static Py_ssize_t read = 0;
+        bool store = read < kReadStores && !nb::cast<nb::dict>(nb::module_::import_("sys").attr("modules")).contains("sdim._circuit_core");
+        if (store) {
+            gates = nb::module_::import_("sdim.magic").attr("_store_gates")(blocks);
+            if (gates.is_none()) return {};
+            const nb::object calls = nb::isinstance<nb::tuple>(gates) ? nb::object(gates[0]) : gates;   // a list, or the store
+            read += static_cast<Py_ssize_t>(nb::len(calls));
+            store = read < kReadStores;
+        }
+        if (store) {
+            std::optional<Store> made = read_store(gates, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows,
+                                                   expand, names, tables);
+            if (made) return made;      // the object can hold noise that this passes on
+        }
+        if (const HeldCore held = held_core(blocks); held.core) {
+            bool passed = false;
+            std::optional<Store> made = read_circuit_core(held, n_qudits, d, resolve, n1_id, den1, den2, den4, class_rows, expand, names, tables,
+                                                          passed);
+            if (made || passed) return made;
+        }
+        gates = nb::module_::import_("sdim.magic").attr("_store_gates")(blocks);
+        if (gates.is_none()) return {};
+    }
+    return read_store(gates, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows, expand, names, tables);
+}
+
+// The arrays of a store in the order of sdim.magic._written.
+nb::object python_store(Store& s, const Lent& lent) {
+    return python_tuple(std::tuple(
+        lent(s.gid), lent(s.qa), lent(s.qb), lent(s.mul_a), lent(s.mul_inv), lent(s.instruction), lent(s.t_op), lent(s.t_sign),
+        s.sources, lent(s.t_qudit), lent(s.t_parent), lent(s.noise, s.noise.size() / 3, 3), s.rows.python(), s.n_det, s.n_obs,
+        s.det_labels, s.obs_labels, lent(s.record), lent(s.target), lent(s.coef)));
+}
+
+nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+                       Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
+                       nb::handle expand, nb::tuple names) {
+    std::optional<Store> made = read_circuit(blocks, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows,
+                                             expand, names, false);
+    if (!made) return nb::none();
+    auto kept = std::make_unique<Store>(std::move(*made));
+    Store& store = *kept;
+    return python_store(store, Lent(owned_by_python(std::move(kept))));
 }
 
 void append(std::string& out, int64_t x) {
@@ -1743,220 +2306,428 @@ nb::object magic_text(int64_t n_det, int64_t n_real, In sign, In phase, In paren
     return made;
 }
 
-// The arrays that one stage returned.
-struct Stage {
-    nb::object made;
-
-    explicit operator bool() const { return !made.is_none(); }
-    nb::object operator[](size_t i) const { return nb::borrow(PyTuple_GET_ITEM(made.ptr(), static_cast<Py_ssize_t>(i))); }
-    In ints(size_t i) const { return nb::cast<In>((*this)[i]); }
+// The ops of a sweep.
+struct Ops {
+    In gid, qa, qb, mul_a, mul_inv;
+    Ops(In gid, In qa, In qb, In mul_a, In mul_inv) : gid(gid), qa(qa), qb(qb), mul_a(mul_a), mul_inv(mul_inv) {}
+    explicit Ops(const Store& s) : Ops(s.gid, s.qa, s.qb, s.mul_a, s.mul_inv) {}
 };
 
-In as_in(const nb::object& array) { return nb::cast<In>(array); }
-
-std::vector<int64_t> list_ints(const nb::object& list) {
-    I64 out(nb::len(list));
-    for (size_t i = 0; i < out.size(); ++i) out[i] = nb::cast<int64_t>(nb::handle(PyList_GET_ITEM(list.ptr(), static_cast<Py_ssize_t>(i))));
-    return out;
-}
-
-std::vector<double> list_doubles(const nb::object& list) {
-    std::vector<double> out(nb::len(list));
-    for (size_t i = 0; i < out.size(); ++i) out[i] = nb::cast<double>(nb::handle(PyList_GET_ITEM(list.ptr(), static_cast<Py_ssize_t>(i))));
-    return out;
-}
-
-// One backward sweep in the order of _Sweep.run and _magic_qubit.run_sweep, or None.
-nb::object run_sweep(int64_t d, const Stage& store, const In& rec_of_op, const In& rptr, const In& rtgt, const In& rcoef,
-                     const I64& probe_op, I64 probe_qudit, I64 probe_kind, I64 dedupe, int64_t n_qudits, int64_t n_targets,
-                     int64_t stop_probes, int64_t stop_target) {
-    const In gid = store.ints(0), qa = store.ints(1), qb = store.ints(2), a = store.ints(3), inv = store.ints(4);
-    const size_t n_ops = gid.shape(0), n_probes = probe_op.size();
+// One backward sweep in the order of _Sweep.run and _magic_qubit.run_sweep, or nothing.
+Made<I64, I64, I64, I64, I64> run_sweep(int64_t d, const Ops& ops, const In& rec_of_op, const In& rptr, const In& rtgt,
+                                        const In& rcoef, const I64& probe_op, const I64& probe_qudit, const I64& probe_kind,
+                                        const I64& dedupe, int64_t n_qudits, int64_t n_targets, int64_t stop_probes,
+                                        int64_t stop_target, int64_t class_limit = 1) {
+    const size_t n_ops = ops.gid.shape(0), n_probes = probe_op.size();
     // The probes from the last op to the first, those of one op in their order.
     I64 start(n_ops + 2, 0), visit(n_probes);
     for (int64_t op : probe_op) ++start[n_ops - at(op + 1) + 1];
     for (size_t i = 0; i <= n_ops; ++i) start[i + 1] += start[i];
     for (size_t k = 0; k < n_probes; ++k) visit[at(start[n_ops - at(probe_op[k] + 1)]++)] = static_cast<int64_t>(k);
-    const nb::object v = numpy_array(std::move(visit)), po = numpy_array(I64(probe_op)), pq = numpy_array(std::move(probe_qudit)),
-                     pk = numpy_array(std::move(probe_kind)), pd = numpy_array(std::move(dedupe));
     if (d != 2)
-        return magic_sweep(gid, qa, qb, a, inv, rec_of_op, rptr, rtgt, rcoef, as_in(v), as_in(po), as_in(pq), as_in(pk),
-                           as_in(pd), d, n_qudits, n_targets, stop_probes, stop_target, 1);
+        return magic_sweep(ops.gid, ops.qa, ops.qb, ops.mul_a, ops.mul_inv, rec_of_op, rptr, rtgt, rcoef, visit,
+                           probe_op, probe_qudit, probe_kind, dedupe, d, n_qudits, n_targets, stop_probes, stop_target, class_limit);
     const bool narrow = n_targets <= 256 && n_qudits <= 128 && n_ops <= 4096 && n_probes <= 8192;
     const auto sweep = !narrow ? &qubit_small::sweep<0> : n_targets <= 64 ? &qubit_small::sweep<1> : &qubit_small::sweep<4>;
-    return sweep(gid, qa, qb, a, inv, rec_of_op, rptr, rtgt, rcoef, as_in(v), as_in(po), as_in(pq), as_in(pk), as_in(pd),
-                 n_qudits, n_targets, stop_probes, stop_target, 1);
+    return sweep(ops.gid, ops.qa, ops.qb, ops.mul_a, ops.mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op,
+                 probe_qudit, probe_kind, dedupe, n_qudits, n_targets, stop_probes, stop_target, class_limit);
 }
 
-// sdim.magic.model of a circuit held as an _OperationStore, by the stages above.  The first arguments are those
-// of magic_store, and probe_count, probe_qudit and probe_kind are the tables of sdim.dem._noise_probes, the last
-// two flat.  Returns None where magic_store does, and otherwise (its arrays, whether two T gates do not commute,
-// the rest).  The rest is None where the Python code has to go on from the arrays of the store, or to raise.
-nb::object magic_compile(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
+// sdim._magic_merge._sweep_round without open ports, for faults that are all direct: whether the axes fail to commute, axis_op,
+// group, lead, phase, last_anti, last_noise_op, last_noise_gate, anti_ptr, anti_src and anti_full.  Where they commute, the arrays
+// after axis_op are empty.
+Made<bool, I64, I64, I64, I64, I64, I64, I64, I64, I64, Flag8> magic_round(
+    In gid, In qa, In qb, In mul_a, In mul_inv, int64_t d, int64_t n_qudits, In site_op, In site_gate, In site_qudit, In site_kind,
+    int64_t depth) {
+    const size_t n_ops = gid.shape(0), n_sites = site_op.shape(0);
+    const auto ops = static_cast<int64_t>(n_ops);
+    if (d < 2 || d >= int64_t{1} << 31 || n_qudits < 1 || n_qudits >= int64_t{1} << 29 || qa.shape(0) != n_ops || qb.shape(0) != n_ops ||
+        mul_a.shape(0) != n_ops || mul_inv.shape(0) != n_ops || site_gate.shape(0) != n_sites || site_qudit.shape(0) != n_sites ||
+        site_kind.shape(0) != n_sites || !within(site_op, -1, ops) || depth < 1)
+        return {};
+    look_for_signals();
+    I64 axis_op, resets, meas, rec_of_op(n_ops, -1);
+    for (size_t i = 0; i < n_ops; ++i) {
+        if (gid(i) == kT || gid(i) == kTInv) axis_op.push_back(static_cast<int64_t>(i));
+        else if (gid(i) == kReset) resets.push_back(static_cast<int64_t>(i));
+        else if (gid(i) == kM || gid(i) == kMX) {
+            rec_of_op[i] = static_cast<int64_t>(meas.size());
+            meas.push_back(static_cast<int64_t>(i));
+        }
+    }
+    const size_t n_axes = axis_op.size(), n_recs = meas.size();
+    const auto axes = static_cast<int64_t>(n_axes);
+    I64 rptr(n_recs + n_axes + 1, 0), rtgt(n_axes);
+    const I64 rcoef(n_axes, 1);
+    for (size_t g = 0; g < n_axes; ++g) {
+        rec_of_op[at(axis_op[g])] = static_cast<int64_t>(n_recs + g);
+        rptr[n_recs + 1 + g] = static_cast<int64_t>(g) + 1;
+        rtgt[g] = static_cast<int64_t>(g);
+    }
+    const Ops all(gid, qa, qb, mul_a, mul_inv);
+    I64 op(axis_op), qudit, kind(n_axes, 1);
+    for (int64_t i : axis_op) qudit.push_back(qa(at(i)));
+    // A round whose axes commute needs nothing else.
+    const auto first = run_sweep(d, all, rec_of_op, rptr, rtgt, rcoef, op, qudit, kind, I64(n_axes, 0), n_qudits, axes, axes, 0, depth);
+    if (!first) return {};
+    if (std::get<0>(*first).back() == 0) return {{false, std::move(axis_op), {}, {}, {}, {}, {}, {}, {}, {}, {}}};
+
+    // The probes of sdim._magic_merge._sweep_round, in its order.
+    const auto probe = [&](int64_t o, int64_t q, int64_t k) {
+        op.push_back(o);
+        qudit.push_back(q);
+        kind.push_back(k);
+    };
+    for (int64_t k = 0; k < 2; ++k)
+        for (int64_t q = 0; q < n_qudits; ++q) probe(-1, q, k);
+    for (int64_t k = 0; k < 2; ++k)
+        for (int64_t i : resets) probe(i, qa(at(i)), k);
+    for (int64_t i : meas) probe(i, qa(at(i)), gid(at(i)) == kM);
+    for (int64_t i : meas)
+        if (qb(at(i)) >= 0) probe(i, n_qudits + qb(at(i)) / 2, qb(at(i)) % 2);
+    const size_t sites = op.size();
+    for (size_t k = 0; k < n_sites; ++k) probe(site_op(k), site_qudit(k), site_kind(k));
+    I64 classes(op.size(), 0);
+    std::fill(classes.begin(), classes.begin() + static_cast<std::ptrdiff_t>(n_axes), 2);
+    std::fill(classes.begin() + static_cast<std::ptrdiff_t>(sites), classes.end(), 3);
+    look_for_signals();
+    const auto swept = run_sweep(d, all, rec_of_op, rptr, rtgt, rcoef, op, qudit, kind, classes, n_qudits, axes, 0, 0, depth);
+    if (!swept) return {};
+    const auto& [ptr, tgt, val, phase, rep] = *swept;
+    look_for_signals();
+
+    // The rows of the probes [from, to) by target, each target's entries in the order of the probes.
+    const auto by_target = [&](size_t from, size_t to, auto&& take) {
+        I64 start(n_axes + 1, 0);
+        const size_t lo = at(ptr[from]), hi = at(ptr[to]);
+        for (size_t e = lo; e < hi; ++e) ++start[at(tgt[e]) + 1];
+        for (size_t g = 0; g < n_axes; ++g) start[g + 1] += start[g];
+        I64 next(start);
+        for (size_t p = from; p < to; ++p)
+            for (size_t e = at(ptr[p]); e < at(ptr[p + 1]); ++e) take(at(next[at(tgt[e])]++), static_cast<int64_t>(p), val[e]);
+        return start;
+    };
+    // The earlier axes that fail to commute with each one, the latest first.
+    I64 anti_src(at(ptr[n_axes])), last_anti(n_axes, -1);
+    I64 anti_ptr = by_target(0, n_axes, [&](size_t place, int64_t p, int64_t) { anti_src[place] = p; });
+    Flag8 anti_full(n_axes);
+    for (size_t g = 0; g < n_axes; ++g) {
+        std::reverse(anti_src.begin() + anti_ptr[g], anti_src.begin() + anti_ptr[g + 1]);
+        if (anti_ptr[g] < anti_ptr[g + 1]) last_anti[g] = anti_src[at(anti_ptr[g])];
+        anti_full[g] = anti_ptr[g + 1] - anti_ptr[g] >= depth;
+    }
+    // The labels, scaled to a leading 1, get numbers in the order of their first axes.
+    I64 where(at(ptr[sites] - ptr[n_axes])), value(where.size()), group(n_axes), lead(n_axes);
+    const I64 row = by_target(n_axes, sites, [&](size_t place, int64_t p, int64_t v) {
+        where[place] = p;
+        value[place] = v;
+    });
+    const Mod mod(static_cast<uint64_t>(d));
+    std::unordered_multimap<uint64_t, size_t> known;
+    int64_t groups = 0;
+    for (size_t g = 0; g < n_axes; ++g) {
+        const size_t a = at(row[g]), b = at(row[g + 1]);
+        if (a == b) return {};      // no axis is the identity
+        lead[g] = value[a];
+        const uint32_t scale = lead[g] == 1 ? 1 : mod.inverse(static_cast<uint32_t>(lead[g]));
+        uint64_t key = b - a;
+        for (size_t e = a; e < b; ++e) {
+            if (scale != 1) value[e] = mod.mul(static_cast<uint64_t>(value[e]), scale);
+            key = (key ^ (static_cast<uint64_t>(where[e]) << 32 | static_cast<uint64_t>(value[e]))) * 0x9e3779b97f4a7c15ull;
+            key ^= key >> 29;
+        }
+        const auto same = known.equal_range(key);
+        auto found = same.first;
+        const auto equal = [&](size_t h) {
+            const size_t c = at(row[h]), size = b - a;
+            return at(row[h + 1]) - c == size && std::equal(&where[a], &where[a] + size, &where[c]) &&
+                   std::equal(&value[a], &value[a] + size, &value[c]);
+        };
+        while (found != same.second && !equal(found->second)) ++found;
+        if (found != same.second) {
+            group[g] = group[found->second];
+        } else {
+            group[g] = groups++;
+            known.emplace(key, g);
+        }
+    }
+    // The latest fault that fails to commute with each axis.
+    I64 last_op(n_axes, -1), last_gate(n_axes, -1);
+    for (size_t p = sites; p < op.size(); ++p)
+        for (size_t e = at(ptr[p]); e < at(ptr[p + 1]); ++e) {
+            const size_t g = at(tgt[e]), k = p - sites;
+            if (site_op(k) < last_op[g]) continue;
+            last_op[g] = site_op(k);
+            last_gate[g] = site_gate(k);
+        }
+    return {{true, std::move(axis_op), std::move(group), std::move(lead), I64(phase), std::move(last_anti), std::move(last_op),
+             std::move(last_gate), std::move(anti_ptr), std::move(anti_src), std::move(anti_full)}};
+}
+
+// What sdim.magic._sampler_arrays makes of a model without tables: the rows of magic_chain_rows, the rows that are
+// generators, the parts of the work per shot (always, binned and on the axes) and the layout of sdim.dem._sample_plan.
+struct Layout {
+    std::tuple<I64, I64, I64, Flag8> rows;
+    I64 gens;
+    int64_t always_work = 0;
+    double binned = 0, turns = 0;
+    std::vector<int32_t> pack;
+    I64 info, always_off, bin_ptr;
+    std::vector<double> bin_pmax;
+    I64 order;
+};
+
+using Records = std::tuple<I64, I64, I64, I64, I64, I64, I64>;
+
+// The model of a circuit as the stages above make it.  A MagicSampler draws from it, and its arrays are made for Python
+// when somebody reads them.
+struct Compiled {
+    int64_t d = 0;
+    Store store;
+    bool clash = false;         // two T gates do not commute as written
+    // The rest, or nothing where the Python code has to go on from the store, or to raise.
+    struct Rest {
+        Records records;
+        GaugeRows gauge;
+        Chains chains;
+        Model model;
+        std::tuple<I64, I64, I64, I64, I64, I64> faults;        // gate, qudit and kind of the rows, then of the noise gates
+        I64 pairs;                                              // their qudits, in rows of two
+        int64_t n_shifts;
+        std::tuple<I64, I64, I64, I64, I64, I64> axes;          // the rows img, the phases and the reference
+    };
+    std::optional<Rest> rest;
+
+    // For a sampler, made by `prepare`: the layout, log(1 - p) of its bins and the work per shot.
+    std::optional<Layout> layout;
+    std::vector<double> keep;
+    double cost = 0;
+    // For its first calls, made by the first one.
+    nb::object walk;
+    std::unique_ptr<sdim_magic::Axes> chain;
+
+    int64_t n_real() const { return store.n_det + store.n_obs; }
+    size_t n_mech() const { return std::get<0>(rest->model).size(); }
+    bool prepare(nb::handle cache, nb::handle log_keep);
+    nb::object call(nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> states, int64_t shots, nb::object rest,
+                    int64_t used, int item, const std::string& isa);
+};
+
+// sdim.magic.model of a circuit held as an _OperationStore.  The first arguments are those of magic_store, and
+// probe_count, probe_qudit and probe_kind are the tables of sdim.dem._noise_probes, the last two flat.  Nothing
+// where magic_store gives None.
+std::unique_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                          Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
                          nb::handle expand, nb::tuple names, In probe_count, In probe_qudit, In probe_kind,
                          std::array<int64_t, 3> kinds, bool compress, bool merge) {
-    const Stage store{magic_store(blocks, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4, class_rows,
-                                  expand, names)};
-    if (!store) return store.made;
-    const auto leave = [&](bool clash) { return nb::make_tuple(store.made, clash, nb::none()); };
-    const In gid = store.ints(0), qa = store.ints(1), instruction = store.ints(5), t_op = store.ints(6),
-             t_sign = store.ints(7), t_qudit = store.ints(9), t_parent = store.ints(10);
-    const nb::tuple rows = nb::borrow<nb::tuple>(store[12]);
-    const int64_t n_det = nb::cast<int64_t>(store[13]), n_obs = nb::cast<int64_t>(store[14]), n_real = n_det + n_obs;
+    std::optional<Store> read = read_circuit(blocks, n_qudits, dimension, d, resolve, refused, n1_id, den1, den2, den4,
+                                             class_rows, expand, names, true);
+    if (!read) return nullptr;
+    auto made = std::make_unique<Compiled>();
+    made->d = d;
+    made->store = std::move(*read);
+    const Store& store = made->store;
+    const auto leave = [&](bool clash) {
+        made->clash = clash;
+        return std::move(made);
+    };
+    const In gid = store.gid, qa = store.qa, t_op = store.t_op, t_sign = store.t_sign, t_parent = store.t_parent;
+    const int64_t n_real = store.n_det + store.n_obs;
     const size_t n_ops = gid.shape(0), n_axes = t_op.shape(0);
     const int64_t axes = static_cast<int64_t>(n_axes);
 
-    nb::list parents = made_or_throw<nb::list>(PyList_New(0));
-    for (size_t g = 0; g < n_axes; ++g) parents.append(t_parent(g));
-    const Stage records{magic_records(gid, nb::make_tuple(n_real, store[17], store[18], store[19]), parents, d)};
+    look_for_signals();
+    auto records = record_rows(gid, n_real, store.record, store.target, store.coef, t_parent, d);
     if (!records) return leave(false);
+    const In rec_of_op = std::get<0>(*records);
 
     // sdim.dem._noise_probes and sdim.magic._read_noise.
-    I64 code = list_ints(rows[5]), q0 = list_ints(rows[2]), q1 = list_ints(rows[3]);
-    const I64 gate_row = list_ints(rows[9]);
+    const NoiseRowInts& rows = store.rows.row;
+    const I64 &code = rows.codes, &q0 = rows.q0, &q1 = rows.q1, &gate_row = rows.gate;
     const size_t n_gates = code.size(), n_kinds = probe_count.shape(0), wide = n_kinds ? probe_kind.shape(0) / n_kinds : 0;
     if (probe_qudit.shape(0) != probe_kind.shape(0)) return leave(false);
-    const auto noise = nb::cast<nb::ndarray<const int64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>>(store[11]);
-    I64 probe_start(1, 0), probe_gate, noise_qudit, noise_kind, noise_op, from(n_gates), pairs(2 * n_gates);
+    const I64& noise = store.noise;
+    // The probes of the noise come last in these lists.  What only the later stages need is made after the sweep, which takes the
+    // most memory.
+    I64 op(t_op.data(), t_op.data() + n_axes), qudit(store.t_qudit), kind(n_axes + at(n_qudits), 1);
+    op.insert(op.end(), at(n_qudits), -1);
+    for (int64_t q = 0; q < n_qudits; ++q) qudit.push_back(q);
+    for (size_t i = 0; i < n_ops; ++i) {
+        if (gid(i) != kM && gid(i) != kMX && gid(i) != kReset) continue;
+        op.push_back(static_cast<int64_t>(i));
+        qudit.push_back(qa(i));
+        kind.push_back(gid(i) != kMX);
+    }
+    const size_t gauge_end = op.size();
+    I64 probe_start(1, 0);
     for (size_t i = 0; i < n_gates; ++i) {
-        if (code[i] < 0 || at(code[i]) >= n_kinds || code[i] == 4 || code[i] == 5) return leave(false);
-        from[i] = noise(at(gate_row[i]), 0);
-        pairs[2 * i] = q0[i];
-        pairs[2 * i + 1] = q1[i];
+        if (code[i] < 0 || at(code[i]) >= n_kinds) return leave(false);
         const int64_t probes = probe_count(at(code[i]));
         if (probes < 0 || at(probes) > wide) return leave(false);
         for (size_t k = 0; k < at(probes); ++k) {
             const size_t cell = at(code[i]) * wide + k;
-            probe_gate.push_back(static_cast<int64_t>(i));
-            noise_qudit.push_back(probe_qudit(cell) == 0 ? q0[i] : q1[i]);
-            noise_kind.push_back(probe_kind(cell));
-            noise_op.push_back(noise(at(gate_row[i]), 1) - 1);
+            qudit.push_back(probe_qudit(cell) == 0 ? q0[i] : q1[i]);
+            kind.push_back(probe_kind(cell));
+            op.push_back(noise[3 * at(gate_row[i]) + 1] - 1);
         }
-        probe_start.push_back(static_cast<int64_t>(probe_gate.size()));
+        probe_start.push_back(static_cast<int64_t>(op.size() - gauge_end));
     }
 
-    // The probes of sdim.magic._analyze: the T gates, the starts of the qudits, the events and the noise.
-    I64 events, op(t_op.data(), t_op.data() + n_axes), qudit(t_qudit.data(), t_qudit.data() + n_axes),
-        kind(n_axes + at(n_qudits), 1);
-    for (size_t i = 0; i < n_ops; ++i)
-        if (gid(i) == kM || gid(i) == kMX || gid(i) == kReset) events.push_back(static_cast<int64_t>(i));
-    op.insert(op.end(), at(n_qudits), -1);
-    for (int64_t q = 0; q < n_qudits; ++q) qudit.push_back(q);
-    for (int64_t e : events) {
-        op.push_back(e);
-        qudit.push_back(qa(at(e)));
-        kind.push_back(gid(at(e)) != kMX);
-    }
-    const size_t gauge_end = op.size();
-    op.insert(op.end(), noise_op.begin(), noise_op.end());
-    qudit.insert(qudit.end(), noise_qudit.begin(), noise_qudit.end());
-    kind.insert(kind.end(), noise_kind.begin(), noise_kind.end());
+    // The probes are those of sdim.magic._analyze: the T gates, the starts of the qudits, the events and the noise.
     I64 dedupe(op.size(), 0);
     if (compress) std::fill(dedupe.begin() + static_cast<std::ptrdiff_t>(n_axes), dedupe.begin() + static_cast<std::ptrdiff_t>(gauge_end), 1);
-    const In rec_of_op = records.ints(0);
-    const Stage swept{run_sweep(d, store, rec_of_op, records.ints(4), records.ints(5), records.ints(6), op, std::move(qudit),
-                                std::move(kind), std::move(dedupe), n_qudits, n_real + axes, axes, n_real)};
+    auto swept = run_sweep(d, Ops(store), rec_of_op, std::get<4>(*records), std::get<5>(*records), std::get<6>(*records), op, qudit,
+                           kind, dedupe, n_qudits, n_real + axes, axes, n_real);
     if (!swept) return leave(false);
-    const In ptr = swept.ints(0), tgt = swept.ints(1), val = swept.ints(2), phase = swept.ints(3);
-    const size_t end = at(ptr(n_axes)), gauge_stop = at(ptr(gauge_end));
+    const auto cut = [](I64& a, size_t lo, size_t hi) {
+        I64 part(a.data() + lo, a.data() + hi);
+        I64().swap(a);
+        return part;
+    };
+    I64().swap(dedupe);
+    I64 noise_qudit = cut(qudit, gauge_end, qudit.size()), noise_kind = cut(kind, gauge_end, kind.size());
+    I64 events = cut(op, n_axes + at(n_qudits), gauge_end);
+    auto& [ptr, tgt, val, phase, rep] = *swept;
+    const size_t end = at(ptr[n_axes]), gauge_stop = at(ptr[gauge_end]);
     for (size_t e = 0; e < end; ++e)
-        if (tgt(e) >= n_real) return leave(true);
-    const auto piece = [](const In& a, size_t lo, size_t hi) { return numpy_array(I64(a.data() + lo, a.data() + hi)); };
-    const nb::object img_ptr = piece(ptr, 0, n_axes + 1), img_tgt = piece(tgt, 0, end), img_val = piece(val, 0, end);
+        if (tgt[e] >= n_real) return leave(true);
+    const auto piece = [](const I64& a, size_t lo, size_t hi) { return I64(a.data() + lo, a.data() + hi); };
+    I64 img_ptr = piece(ptr, 0, n_axes + 1), img_tgt = piece(tgt, 0, end), img_val = piece(val, 0, end);
 
-    const nb::object event_ops = numpy_array(std::move(events));
-    const Stage gauge{magic_gauge_rows(d, n_real, axes, n_qudits, static_cast<int64_t>(gauge_end), compress, ptr, tgt, val,
-                                       swept.ints(4), as_in(event_ops), gid, qa, instruction, kinds)};
+    look_for_signals();
+    std::optional<GaugeRows> gauge = magic_gauge_rows(d, n_real, axes, n_qudits, static_cast<int64_t>(gauge_end), compress, ptr,
+                                                      tgt, val, rep, events, gid, qa, store.instruction, kinds);
     if (!gauge) return leave(false);
-    const In zeta_ptr = gauge.ints(4), zeta_col = gauge.ints(5), zeta_val = gauge.ints(6), kap_ptr = gauge.ints(7),
-             kap_col = gauge.ints(8), kap_val = gauge.ints(9);
-    const int64_t n_cols = static_cast<int64_t>(nb::len(gauge[10])), some_cols = std::max<int64_t>(n_cols, 1);
+    I64().swap(rep);
+    I64().swap(events);
+    const auto& [col_ptr, col_tgt, col_val, n_found, zeta_ptr, zeta_col, zeta_val, kap_ptr, kap_col, kap_val, gauge_kind,
+                 gauge_from, gauge_qudit] = *gauge;
+    const int64_t n_cols = static_cast<int64_t>(gauge_kind.size()), some_cols = std::max<int64_t>(n_cols, 1);
 
     // The signs, sdim._magic_qubit.signs at q = 2.
-    I64 sign(phase.data() + n_real, phase.data() + n_real + axes), value(phase.data(), phase.data() + n_real);
+    I64 sign = piece(phase, at(n_real), at(n_real) + n_axes), value = piece(phase, 0, at(n_real));
     if (d == 2) {
-        const Stage asked{magic_sign_queries(t_parent, kap_ptr, kap_col, zeta_ptr, zeta_col, records.ints(1), records.ints(2),
-                                             records.ints(3))};
+        const auto asked = magic_sign_queries(t_parent, kap_ptr, kap_col, zeta_ptr, zeta_col, std::get<1>(*records),
+                                              std::get<2>(*records), std::get<3>(*records));
         if (!asked) return leave(false);
         std::fill(sign.begin(), sign.end(), 0);
         for (int64_t& x : value) x &= 3;
-        const In index = asked.ints(0), detector = asked.ints(1);
-        if (index.shape(0)) {
-            const Stage answer{run_sweep(d, store, rec_of_op, asked.ints(2), asked.ints(3), asked.ints(4), I64(), I64(), I64(),
-                                         I64(), n_qudits, static_cast<int64_t>(index.shape(0)), 0, 0)};
+        const auto& [index, detector, rptr, rtgt, rcoef] = *asked;
+        if (!index.empty()) {
+            const I64 no;
+            const auto answer = run_sweep(d, Ops(store), rec_of_op, rptr, rtgt, rcoef, no, no, no, no, n_qudits,
+                                          static_cast<int64_t>(index.size()), 0, 0);
             if (!answer) return leave(false);
-            const In t = answer.ints(3);
-            for (size_t i = 0; i < index.shape(0); ++i) {
-                if (detector(i) >= 0)
-                    value[at(index(i))] = t(i);
-                else if (t(i) & 1)
+            const I64& found = std::get<3>(*answer);
+            for (size_t i = 0; i < index.size(); ++i) {
+                if (detector[i] >= 0)
+                    value[at(index[i])] = found[i];
+                else if (found[i] & 1)
                     return leave(false);
                 else
-                    sign[at(index(i))] = t(i) >> 1;
+                    sign[at(index[i])] = found[i] >> 1;
             }
         }
     }
-    const nb::object btilde = numpy_array(std::move(sign)), target_phase = numpy_array(std::move(value));
-    const nb::object b = magic_chain_sums(d, as_in(btilde), t_parent);
-    if (b.is_none()) return leave(false);
-    const Stage chains{magic_chains(d, t_sign, as_in(b), as_in(img_ptr), as_in(img_tgt), as_in(img_val), kap_ptr, kap_col,
-                                    kap_val, t_parent, n_cols)};
+    look_for_signals();
+    std::optional<I64> b = magic_chain_sums(d, sign, t_parent);
+    if (!b) return leave(false);
+    std::optional<Chains> chains = magic_chains(d, t_sign, *b, img_ptr, img_tgt, img_val, kap_ptr, kap_col, kap_val, t_parent,
+                                                n_cols);
     if (!chains) return leave(false);
-    const Stage net{magic_net_kappas(d, chains.ints(0), chains.ints(3), chains.ints(4), chains.ints(5), chains.ints(8), kap_ptr,
-                                     kap_col, kap_val, n_cols)};
+    const Chains& ch = *chains;
+    look_for_signals();
+    const auto net = magic_net_kappas(d, ch[0], ch[3], ch[4], ch[5], ch[8], kap_ptr, kap_col, kap_val, n_cols);
     if (!net) return leave(false);
-    const Stage test{magic_determinism(d, t_sign, as_in(b), d == 2 ? as_in(target_phase) : phase, as_in(img_ptr), as_in(img_tgt),
-                                       as_in(img_val), zeta_ptr, zeta_col, zeta_val, chains.ints(0), chains.ints(7),
-                                       chains.ints(5), chains.ints(6), chains.ints(11), chains.ints(8), chains.ints(12),
-                                       chains.ints(13), chains.ints(14), net.ints(0), net.ints(1), net.ints(2), some_cols)};
-    if (!test || !nb::cast<bool>(test[2])) return leave(false);
-    const Flags random = nb::cast<Flags>(test[0]);
-    for (size_t j = 0; j < random.shape(0); ++j)
-        if (random(j)) return leave(false);
+    look_for_signals();
+    auto test = magic_determinism(d, t_sign, *b, d == 2 ? value : phase, img_ptr, img_tgt, img_val, zeta_ptr, zeta_col, zeta_val,
+                                  ch[0], ch[7], ch[5], ch[6], ch[11], ch[8], ch[12], ch[13], ch[14], std::get<0>(*net),
+                                  std::get<1>(*net), std::get<2>(*net), some_cols);
+    if (!test || !std::get<2>(*test)) return leave(false);
+    for (uint8_t random : std::get<0>(*test))
+        if (random) return leave(false);
 
+    look_for_signals();
     // The fault table and the mechanisms, as in sdim.magic._build_model without a table gate.
-    const size_t n_probes = probe_gate.size();
-    I64 row_ptr(n_probes + 1);
-    for (size_t k = 0; k <= n_probes; ++k) row_ptr[k] = ptr(gauge_end + k) - static_cast<int64_t>(gauge_stop);
-    const nb::object fault_ptr = numpy_array(I64(row_ptr)), fault_tgt = piece(tgt, gauge_stop, tgt.shape(0)),
-                     fault_val = piece(val, gauge_stop, val.shape(0));
-    const nb::object shift = magic_gauge_shifts(gauge.ints(0), gauge.ints(1), gauge.ints(2), as_in(fault_ptr), as_in(fault_tgt),
-                                                as_in(fault_val), d);
-    if (shift.is_none()) return leave(false);
-    const Flags shifted = nb::cast<Flags>(shift);
-    int64_t n_shifts = 0;
-    std::unique_ptr<bool[]> live(new bool[n_probes + 1]), unread(new bool[n_probes + 1]());
-    for (size_t k = 0; k < n_probes; ++k) {
-        n_shifts += shifted(k);
-        live[k] = row_ptr[k + 1] > row_ptr[k] && !shifted(k);
+    const size_t n_probes = noise_qudit.size();
+    I64 probe_gate, from(n_gates), pairs(2 * n_gates);
+    probe_gate.reserve(n_probes);
+    for (size_t i = 0; i < n_gates; ++i) {
+        probe_gate.insert(probe_gate.end(), at(probe_start[i + 1] - probe_start[i]), static_cast<int64_t>(i));
+        from[i] = noise[3 * at(gate_row[i])];
+        pairs[2 * i] = q0[i];
+        pairs[2 * i + 1] = q1[i];
     }
-    const nb::object starts = numpy_array(std::move(probe_start)), at_instruction = numpy_array(std::move(from)),
-                     table = numpy_array(I64(n_gates, -1));
-    const std::vector<double> prob = list_doubles(rows[6]), pi = list_doubles(rows[7]);
-    const Stage model{magic_model(d, n_real, as_in(starts), as_in(fault_ptr), as_in(fault_tgt), as_in(fault_val),
-                                  Flags(live.get(), {n_probes}), shifted, Floats(prob.data(), {n_gates}),
-                                  Floats(pi.data(), {n_gates}), as_in(table), Flags(unread.get(), {n_probes}), merge,
-                                  as_in(at_instruction), INT64_MAX)};
+    I64 row_ptr(n_probes + 1);
+    for (size_t k = 0; k <= n_probes; ++k) row_ptr[k] = ptr[gauge_end + k] - static_cast<int64_t>(gauge_stop);
+    const size_t n_entries = tgt.size() - gauge_stop;
+    const In row_tgt(tgt.data() + gauge_stop, n_entries), row_val(val.data() + gauge_stop, n_entries);
+    const std::optional<Flag8> shifted = magic_gauge_shifts(col_ptr, col_tgt, col_val, row_ptr, row_tgt, row_val, d);
+    if (!shifted) return leave(false);
+    int64_t n_shifts = 0;
+    Flag8 live(n_probes);
+    for (size_t k = 0; k < n_probes; ++k) {
+        n_shifts += (*shifted)[k];
+        live[k] = row_ptr[k + 1] > row_ptr[k] && !(*shifted)[k];
+    }
+    look_for_signals();
+    // The tables get numbers in the order of their first gates, as in sdim.magic._build_model.
+    I64 table(n_gates, -1);
+    Flag8 table_reads(n_probes);
+    if (store.rows.lists.is_valid()) {
+        const nb::object tables = store.rows.lists[8];
+        std::unordered_map<PyObject*, std::pair<int64_t, std::vector<uint8_t>>> number;
+        for (size_t i = 0; i < n_gates; ++i) {
+            const nb::handle one = PyList_GET_ITEM(tables.ptr(), static_cast<Py_ssize_t>(i));
+            if (one.is_none()) continue;
+            const auto known = number.try_emplace(one.ptr(), static_cast<int64_t>(number.size()), std::vector<uint8_t>());
+            std::vector<uint8_t>& reads = known.first->second.second;
+            if (known.second)
+                for (nb::handle column : one.attr("coefficients").attr("any")(0).attr("tolist")()) reads.push_back(nb::cast<bool>(column));
+            table[i] = known.first->second.first;
+            if (at(probe_start[i + 1] - probe_start[i]) != reads.size()) return leave(false);
+            std::copy(reads.begin(), reads.end(), table_reads.data() + probe_start[i]);
+        }
+    }
+    std::optional<Model> model = magic_model(d, n_real, probe_start, row_ptr, row_tgt, row_val, live, *shifted, rows.prob, rows.pi, table,
+                                             table_reads, merge, from, INT64_MAX);
     if (!model) return leave(false);
-    const In row_probe = model.ints(10);
+    look_for_signals();
+    const I64& row_probe = std::get<10>(*model);
     const auto taken = [&](const I64& a) {
-        I64 out(row_probe.shape(0));
-        for (size_t r = 0; r < out.size(); ++r) out[r] = a[at(row_probe(r))];
-        return numpy_array(std::move(out));
+        I64 out(row_probe.size());
+        for (size_t r = 0; r < out.size(); ++r) out[r] = a[at(row_probe[r])];
+        return out;
     };
-    nb::object faults = nb::make_tuple(taken(probe_gate), taken(noise_qudit), taken(noise_kind), at_instruction,
-                                       numpy_array(list_ints(rows[0])), numpy_array(std::move(code)),
-                                       numpy_array<int64_t>(std::move(pairs), n_gates, 2), n_shifts);
-    return nb::make_tuple(store.made, false,
-                          nb::make_tuple(records.made, gauge.made, chains.made, model.made, faults,
-                                         nb::make_tuple(img_ptr, img_tgt, img_val, b, target_phase, test[1])));
+    I64 ir_index(n_gates);
+    for (size_t i = 0; i < n_gates; ++i) ir_index[i] = store.rows.ir_index[at(gate_row[i])];
+    std::tuple faults(taken(probe_gate), taken(noise_qudit), taken(noise_kind), std::move(from), std::move(ir_index), I64(code));
+    made->rest.emplace(Compiled::Rest{
+        std::move(*records), std::move(*gauge), std::move(*chains), std::move(*model), std::move(faults), std::move(pairs), n_shifts,
+        {std::move(img_ptr), std::move(img_tgt), std::move(img_val), std::move(*b), std::move(value),
+         std::move(std::get<1>(*test))}});
+    return made;
 }
 
-// The arrays of sdim.magic._sampler_arrays for a model without tables: the rows of magic_chain_rows, the rows
-// that are generators, the parts of the work per shot (always, binned and on the axes), and the layout of
-// sdim.dem._sample_plan as (pack, info, always_off, bin_ptr, bin_pmax, order).  Rows go to 32-bit blocks.
-nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In generator_ptr, In table_index, const Csr& f,
+// The arrays of a compiled circuit for sdim.magic._native_model: (those of the store, whether two T gates do not
+// commute, the rest or None).
+nb::object python_compiled(nb::object self) {
+    Compiled* const made = nb::cast<Compiled*>(self);
+    const Lent lent(std::move(self));
+    nb::object rest = nb::none();
+    if (made->rest) {
+        const Compiled::Rest& r = *made->rest;
+        const auto& [gate, qudit, kind, from, ir_index, code] = r.faults;
+        rest = nb::make_tuple(lent(r.records), lent(r.gauge), lent(r.chains), lent(r.model),
+                              python_tuple(std::tuple(lent(gate), lent(qudit), lent(kind), lent(from), lent(ir_index), lent(code),
+                                                      lent(r.pairs, r.pairs.size() / 2, 2), r.n_shifts)),
+                              lent(r.axes));
+    }
+    return nb::make_tuple(python_store(made->store, lent), made->clash, rest);
+}
+
+// The layout of a model without tables, or nothing where the Python code has to make it.  Rows go to 32-bit blocks.
+std::optional<Layout> sampler_layout(int64_t d, int64_t n_real, Floats probability, In generator_ptr, In table_index, const Csr& f,
                          const Csr& tau, In position, In ch_end, In useful_end, In live_prefix, In run_of, In img_ptr,
                          In kap_ptr) {
     const size_t n_mech = probability.shape(0), n_pos = position.shape(0);
@@ -1964,14 +2735,16 @@ nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In gener
     if (generator_ptr.shape(0) != n_mech + 1 || table_index.shape(0) < n_mech || n_runs < 0 || kap_ptr.shape(0) != img_ptr.shape(0) ||
         run_of.shape(0) != n_pos || !within(run_of, 0, n_runs) || n_real < 0 ||
         n_real + static_cast<int64_t>(n_pos) > INT32_MAX || !within(f[1], 0, n_real))
-        return nb::none();
+        return {};
     for (size_t m = 0; m < n_mech; ++m)
-        if (probability(m) != probability(m) || table_index(m) >= 0) return nb::none();
-    const Stage rows{magic_chain_rows(d, n_real, f[0], f[1], f[2], tau[0], tau[1], tau[2], position, ch_end, useful_end, live_prefix)};
-    if (!rows) return rows.made;
-    const Stage parts{magic_generators(generator_ptr, table_index, f[0], nb::cast<Flags>(rows[3]), rows.ints(0), rows.ints(1), rows.ints(2))};
-    if (!parts) return parts.made;
-    const In n_gens = parts.ints(1), sizes = parts.ints(2), tgt = parts.ints(3), val = parts.ints(4), owner = parts.ints(5);
+        if (probability(m) != probability(m) || table_index(m) >= 0) return {};
+    auto rows = magic_chain_rows(d, n_real, f[0], f[1], f[2], tau[0], tau[1], tau[2], position, ch_end, useful_end, live_prefix);
+    if (!rows) return {};
+    auto parts = magic_generators(generator_ptr, table_index, f[0], std::get<3>(*rows), std::get<0>(*rows), std::get<1>(*rows),
+                                  std::get<2>(*rows));
+    if (!parts) return {};
+    const In n_gens = std::get<1>(*parts), sizes = std::get<2>(*parts), tgt = std::get<3>(*parts), val = std::get<4>(*parts),
+             owner = std::get<5>(*parts);
     const size_t n_gen = sizes.shape(0), n_ent = tgt.shape(0);
 
     I64 gen_ptr(n_mech + 1, 0), ent_ptr(n_gen + 1, 0), order, always;
@@ -2037,39 +2810,115 @@ nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In gener
         turns[e] = std::min(probability(at(owner(e))), 1.0) *
                    static_cast<double>(1 + img_ptr(run + 1) - img_ptr(run) + kap_ptr(run + 1) - kap_ptr(run));
     }
-    return nb::make_tuple(rows.made, parts[0], always_work, numpy_sum(terms), numpy_sum(turns),
-                          nb::make_tuple(numpy_array(std::move(pack)), numpy_array<int64_t>(std::move(info), n_live, 2),
-                                         numpy_array(std::move(always_off)), numpy_array(std::move(bin_ptr)),
-                                         numpy_array(std::move(bin_pmax)), numpy_array(std::move(order))));
+    return Layout{std::move(*rows), std::move(std::get<0>(*parts)), always_work, numpy_sum(terms), numpy_sum(turns),
+                  std::move(pack), std::move(info), std::move(always_off), std::move(bin_ptr), std::move(bin_pmax),
+                  std::move(order)};
+}
+
+nb::object python_layout(const Layout& a, const Lent& lent) {
+    return nb::make_tuple(lent(a.rows), lent(a.gens), a.always_work, a.binned, a.turns,
+                          nb::make_tuple(lent(a.pack), lent(a.info, a.info.size() / 2, 2), lent(a.always_off), lent(a.bin_ptr),
+                                         lent(a.bin_pmax), lent(a.order)));
+}
+
+nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In generator_ptr, In table_index, const Csr& f,
+                         const Csr& tau, In position, In ch_end, In useful_end, In live_prefix, In run_of, In img_ptr,
+                         In kap_ptr) {
+    auto made = sampler_layout(d, n_real, probability, generator_ptr, table_index, f, tau, position, ch_end, useful_end, live_prefix,
+                               run_of, img_ptr, kap_ptr);
+    if (!made) return nb::none();
+    auto kept = std::make_unique<Layout>(std::move(*made));
+    const Layout& layout = *kept;
+    return python_layout(layout, Lent(owned_by_python(std::move(kept))));
+}
+
+bool Compiled::prepare(nb::handle cache, nb::handle log_keep) {
+    if (!rest || layout) return layout.has_value();
+    const auto& [probability, generator_ptr, table_index, shift, f_ptr, f_target, f_value, tau_ptr, tau_axis, tau_value, row_probe,
+                 source_ptr, source_gate] = rest->model;
+    const Chains& ch = rest->chains;
+    std::optional<Layout> made = sampler_layout(d, n_real(), probability, generator_ptr, table_index, {f_ptr, f_target, f_value},
+                                                {tau_ptr, tau_axis, tau_value}, ch[1], ch[3], ch[19], ch[18], ch[4], ch[12], ch[15]);
+    if (!made) return false;
+    look_for_signals();
+    keep = bins_keep(made->bin_pmax.data(), made->bin_pmax.size(), cache, log_keep);
+    cost = static_cast<double>(made->always_work) + made->binned + made->turns;
+    layout = std::move(made);
+    return true;
+}
+
+// The next rows of a sampler, see sdim_walk::magic_call, or None for a model that is not for magic_walk.
+nb::object Compiled::call(nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> states, int64_t shots,
+                          nb::object before, int64_t used, int item, const std::string& isa) {
+    if (!layout) return nb::none();
+    const Layout& a = *layout;
+    const auto view = [](const auto& x) {
+        using T = typename std::decay_t<decltype(x)>::value_type;
+        return sdim_walk::Span<const T, 1>{x.data(), {x.size()}};
+    };
+    const sdim_walk::I64_1 always = view(a.always_off), bin_ptr = view(a.bin_ptr);
+    const sdim_walk::Pack pack{a.pack.data(), {a.pack.size()}, nb::dtype<int32_t>()};
+    const I64& target = std::get<1>(a.rows);
+    const bool turns = std::any_of(target.begin(), target.end(), [this](int64_t t) { return t >= n_real(); });
+    if (turns && (d != 2 || n_real() > 128)) return nb::none();
+    if (!walk.is_valid()) {
+        const Chains& ch = rest->chains;
+        const In tables[17] = {In(), In(), In(), ch[3], ch[4], ch[5], ch[6], ch[7], ch[8], ch[9], ch[11], ch[12], ch[13], ch[14],
+                               ch[15], ch[16], ch[17]};
+        auto made = std::make_unique<sdim_magic::Axes>();
+        if (turns && !made->read(tables, static_cast<int64_t>(std::get<10>(rest->gauge).size()), static_cast<int>(n_real())))
+            return nb::none();
+        walk = sdim_walk::plan({a.info.data(), {a.info.size() / 2, 2}}, pack, {a.info.data(), {0, 5}}, always, bin_ptr, d);
+        if (turns) chain = std::move(made);
+    }
+    if (walk.is_none()) return nb::none();
+    return sdim_walk::magic_call(walk, chain.get(), d, n_real(), bin_ptr, view(a.bin_pmax), view(keep), always, pack,
+                                 sdim_walk::span_of<const uint64_t, 2>(states), shots, std::move(before), used, store.n_det, item, isa);
 }
 
 }  // namespace
 
 void bind_magic_compile(nb::module_& m) {
-    m.def("magic_sweep", &magic_sweep, "gid"_a.noconvert(), "qa"_a.noconvert(), "qb"_a.noconvert(), "mul_a"_a.noconvert(),
+    m.def("magic_sweep", bound<&magic_sweep>, "gid"_a.noconvert(), "qa"_a.noconvert(), "qb"_a.noconvert(), "mul_a"_a.noconvert(),
           "mul_inv"_a.noconvert(), "rec_of_op"_a.noconvert(), "rptr"_a.noconvert(), "rtgt"_a.noconvert(),
           "rcoef"_a.noconvert(), "visit"_a.noconvert(), "probe_op"_a.noconvert(), "probe_qudit"_a.noconvert(),
           "probe_kind"_a.noconvert(), "probe_dedupe"_a.noconvert(), "d"_a, "n_qudits"_a, "n_targets"_a,
           "stop_probes"_a = 0, "stop_target"_a = 0, "class_limit"_a = 1,
           "The arrays of sdim.magic._magic_kernel, or None for arguments it does not take.");
     m.def("magic_store", &magic_store);
-    m.def("magic_compile", &magic_compile);
+    nb::class_<Compiled>(m, "MagicCompiled")
+        .def("arrays", &python_compiled)
+        .def("prepare", &Compiled::prepare)
+        .def("layout", [](nb::object c) { return python_layout(*nb::cast<const Compiled&>(c).layout, Lent(c)); })
+        .def("call", &Compiled::call, "states"_a.noconvert(), "shots"_a, "rest"_a.none(), "used"_a, "item"_a, "isa"_a)
+        .def("sizes", [](const Compiled& c) {
+            // (detectors, observables, mechanisms, work per shot, bins, whether a row reaches a chain, rows of the fault
+            // table, chain positions)
+            const Layout& a = *c.layout;
+            const I64& tgt = std::get<1>(a.rows);
+            return nb::make_tuple(c.store.n_det, c.store.n_obs, c.n_mech(), c.cost, a.bin_pmax.size(),
+                                  std::any_of(tgt.begin(), tgt.end(), [&](int64_t t) { return t >= c.n_real(); }),
+                                  std::get<10>(c.rest->model).size(), c.rest->chains[3].size());
+        })
+        .def_prop_ro("complete", [](const Compiled& c) { return c.rest.has_value(); });
+    m.def("magic_compile", &compile_circuit);
     m.def("magic_sampler", &magic_sampler);
     m.def("magic_check_model", &magic_check_model);
     m.def("magic_sources", &magic_sources);
     m.def("magic_text", &magic_text);
     m.def("magic_records", &magic_records);
-    m.def("magic_gauge_rows", &magic_gauge_rows);
-    m.def("magic_chains", &magic_chains);
-    m.def("magic_chain_sums", &magic_chain_sums);
-    m.def("magic_net_kappas", &magic_net_kappas);
-    m.def("magic_column_basis", &magic_column_basis);
-    m.def("magic_gauge_shifts", &magic_gauge_shifts);
-    m.def("magic_sign_queries", &magic_sign_queries);
-    m.def("magic_determinism", &magic_determinism);
-    m.def("magic_model", &magic_model);
-    m.def("magic_chain_rows", &magic_chain_rows);
-    m.def("magic_generators", &magic_generators);
+    m.def("magic_gauge_rows", bound<&magic_gauge_rows>);
+    m.def("magic_chains", bound<&magic_chains>);
+    m.def("magic_chain_sums", bound<&magic_chain_sums>);
+    m.def("magic_net_kappas", bound<&magic_net_kappas>);
+    m.def("magic_column_basis", bound<&magic_column_basis>);
+    m.def("magic_gauge_shifts", bound<&magic_gauge_shifts>);
+    m.def("magic_sign_queries", bound<&magic_sign_queries>);
+    m.def("magic_determinism", bound<&magic_determinism>);
+    m.def("magic_model", bound<&magic_model>);
+    m.def("magic_round", bound<&magic_round>);
+    m.def("magic_chain_rows", bound<&magic_chain_rows>);
+    m.def("magic_generators", bound<&magic_generators>);
 }
 
 }  // namespace sdim_native

@@ -302,6 +302,22 @@ def test_both_versions_make_the_same_plan(q):
             assert (setup.width, setup.num_coins, setup.num_outcomes) == (plan.width, plan.num_coins, plan.num_outcomes)
 
 
+@native_only
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_without_faults_the_plan_has_the_quiet_form(q):
+    """`prepare` reads the noiseless values from it then."""
+    turned = 0
+    for seed in range(40):
+        rng = np.random.default_rng([q, seed, 4])
+        sweep = _Sweep(_random_circuit(rng, q, int(rng.integers(1, 5)), int(rng.integers(8, 90))))
+        plain = engine.native_setup(NATIVE, sweep, (), 1, 1, 1 << 80).normal()
+        for a, b in zip(plain[:3], engine.native_setup(NATIVE, sweep, (), 2, -1).normal()):
+            assert a.dtype == b.dtype
+            np.testing.assert_array_equal(a, b)
+        turned += len(plain[0]) > 1
+    assert turned >= 10
+
+
 # ---------------------------------------------------------------------- numbers and limits
 def test_the_roots_of_unity():
     for n in (3, 5, 7, 9, 16, 11, 65537, 2147483629):
@@ -1196,6 +1212,110 @@ def test_a_call_takes_the_threads_that_its_work_pays_for():
     slow = engine._Pace(10**6)
     slow.add(1, 10**6, 1)
     assert slow.team(512, 2) == 2
+
+
+@native_only
+def test_a_pace_that_falls_slower_once_is_looked_at_again(monkeypatch):
+    """The shots get faster with the states that are there. One look that is hardly faster than the last must not end this."""
+    sampler, spent = engine.StateSampler(_open_layers(3, 3, 0.02), seed=8), iter([100, 99, 60, 59, 58] + [1] * 9)
+    add, team, looks = engine._Pace.add, engine._Pace.team, []
+
+    def timed(self, shots, took, threads):
+        looks.append(threads)
+        add(self, shots, 1000 * next(spent) * shots, threads)
+
+    def asked(self, shots, threads):
+        looks.append("team")
+        assert self.shot == 58_000
+        return team(self, shots, threads)
+
+    sampler._pace.look = 16
+    monkeypatch.setattr(engine._Pace, "add", timed)
+    monkeypatch.setattr(engine._Pace, "team", asked)
+    got = sampler.sample(9000, threads=2)
+    assert looks[:6] == [1] * 5 + ["team"]
+    want = engine.StateSampler(_open_layers(3, 3, 0.02), seed=8).sample(9000, threads=1)
+    assert all(map(np.array_equal, got, want))
+
+
+def _with_observable(q: int) -> Circuit:
+    """A circuit with detectors and an observable, whose T gates commute where no state of q > 7 fits."""
+    if q <= 7:
+        circuit = _open_layers(q, 3, 0.05)
+    else:
+        circuit = Circuit(2, q)
+        for name, *qudits in (("CNOT", 0, 1), ("T", 0), ("CNOT", 1, 0)):
+            circuit.add_gate("N1", 0, prob=0.3, noise_channel="d")
+            circuit.add_gate(name, *qudits)
+        for a in range(2):
+            circuit.add_gate("M", a)
+            circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return circuit
+
+
+@native_only
+@pytest.mark.parametrize("dtype", [np.int64, "auto", np.int32])
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_short_calls_of_whole_blocks_give_the_rows_of_the_others(q, dtype):
+    """One call of the extension draws them. A call from inside a block, a long one and one with threads go the other way."""
+    circuit, calls = _with_observable(q), (256, 1024, 300, 212, 512, 0, 1, 255, 768)
+    if dtype == "auto" and q == 2147483629:
+        dtype = np.uint32
+    sampler, plain, count = engine.StateSampler(circuit, 8, dtype), engine.StateSampler(circuit, 8, dtype), []
+    draw = sampler._draw_short
+    sampler._draw_short = lambda shots: count.append(shots) or draw(shots)
+    assert plain._short is None if np.dtype(sampler.dtype) == np.int32 else plain._short
+    plain._short = None
+    for n in calls:
+        got, want = sampler.sample(n, threads=1), plain.sample(n, threads=1)
+        for a, b in zip(got, want, strict=True):
+            assert a.dtype == b.dtype == sampler.dtype and a.flags.writeable and a.flags.c_contiguous
+            np.testing.assert_array_equal(a, b)
+        assert sampler._next == plain._next and (sampler._block is None) == (plain._block is None)
+    assert count == ([] if np.dtype(sampler.dtype) == np.int32 else [256, 1024, 512, 768])
+
+
+@native_only
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
+def test_a_signal_ends_a_short_call_that_takes_long():
+    """The stream stays where it was, and the next call gives its rows."""
+    circuit = _open_layers(2, 16, 0.05)
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    sampler = engine.StateSampler(circuit, 1)
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    old = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.02)
+        begin = time.perf_counter()
+        with pytest.raises(Stop):
+            sampler._draw_short(64 * 256)
+        assert time.perf_counter() - begin < 30
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert sampler._next == 0 and sampler._block is None
+    want = engine.StateSampler(circuit, 1)
+    want._short = None
+    assert all(map(np.array_equal, sampler.sample(256, threads=1), want.sample(256, threads=1)))
+
+
+@native_only
+def test_whole_refuses_arguments_that_do_not_fit():
+    sampler = engine.StateSampler(_with_observable(3), 1)
+    other = engine.StateSampler(_with_observable(2), 1)
+    good = dict(base=1, gamma=3, blocks=1, walk=sampler._walk, detectors=sampler.num_detectors, item=4, cache=1 << 19)
+    assert len(sampler._engine.whole(**good)) == 3
+    for wrong in ({"blocks": 0}, {"blocks": 65}, {"blocks": -1}, {"detectors": 0}, {"detectors": sampler.num_detectors + 1},
+                  {"item": 2}, {"walk": other._walk}):
+        with pytest.raises(ValueError, match="do not fit"):
+            sampler._engine.whole(**(good | wrong))
 
 
 @pytest.mark.parametrize("team", [1, 2, 4])

@@ -50,6 +50,13 @@ struct Axes {
             if (!nb::try_cast(axes[i], a[i], false) ||
                 reinterpret_cast<uintptr_t>(a[i].data()) % alignof(int64_t))
                 return false;
+        return read(a, cols, width);
+    }
+
+    // The same from arrays: a[3 .. 16] as in the tuple, and the number of gauge columns.
+    template <typename Vector>
+    bool read(const Vector (&a)[17], int64_t cols, int width) {
+        if (width < 0 || width > 128 || cols < 0 || cols > 64) return false;
         const size_t n = a[3].shape(0), runs = a[5].shape(0);
         if (!n || n > 256 || !runs || runs > n || a[4].shape(0) != n || a[7].shape(0) != n + 1 ||
             a[6].shape(0) != runs || a[9].shape(0) != runs || a[10].shape(0) != runs)

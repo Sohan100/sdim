@@ -985,8 +985,10 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         angles = np.rint(form.phases * turn).astype(np.int64) % turn if turn else form.phases
         axes, outputs = form.axes, form.outputs
     else:
-        axes, angles, outputs = quiet[1:] if quiet is not None else native_setup(
-            native, sweep, (), 2, -1, tables=tables).normal()[:3]
+        if quiet is None:
+            # A circuit without faults has merged all of them already.
+            quiet = tables, *(native_setup(native, sweep, (), 2, -1, tables=tables) if len(faults) else setup).normal()[:3]
+        axes, angles, outputs = quiet[1:]
 
     def draw(first, last):
         rows = np.empty((last - first, len(outputs)), dtype=np.uint8 if q == 2 else np.uint32)
@@ -1128,6 +1130,7 @@ class _Pace:
         self.shot = None            # ns, from the last calls
         self.spent, self.shots = 0, 0   # by one thread, over the first shots
         self.warm = 0               # so many threads have their states
+        self.steady = 0             # so many looks in a row were hardly faster than the one before
         self.look = max(1, min(_SHOTS, _TEAM_LOOK // cost))     # the shots of the next look, 0 when there were enough
 
     def add(self, shots: int, spent: int, team: int) -> None:
@@ -1244,15 +1247,26 @@ class StateSampler:
             self._clean = float(np.prod(1 - np.minimum(np.asarray(gates.walk[1]), 1)))
             self._gates = gates.walk
             self._walk = self._walk_over(columns)
-        self.dtype = dem._sample_dtype(dtype, q)
         self.num_detectors, self.num_observables = sweep.num_detectors, sweep.num_observables - len(decisions or ())
         self._stream = dem._BlockStream(np.random.SeedSequence(seed) if not isinstance(seed, np.random.SeedSequence)
                                         else seed)
         self._next = 0
         self._pace = _Pace(self._cost)
+        self._write_as(dtype)
         self._block = None  # (number, state after the faults, faults) of the last block with shots left
         self._lock = threading.RLock()      # for `under_lock`
         _samplers.add(self)
+
+    def _write_as(self, dtype) -> None:
+        """Sets the dtype of the rows, and what follows from it."""
+        from . import dem
+
+        self.dtype = dem._sample_dtype(dtype, self.dimension)
+        # The numbers that one thread keeps when a short call is one call of the extension, or None where it can't be.
+        self._item = {"|u1": 1, "<u4": 4, "<i8": 8}.get(self.dtype.str)
+        _, keep, tight = _room(self.dimension, self.width, 1, 1, self._limit, self._clean)
+        self._short = (None if tight or isinstance(self._engine, Engine) or self._item is None or not self.num_detectors
+                       or not self.num_observables + (self.num_decisions or 0) else keep)
 
     def _walk_over(self, columns):
         """The walk over the noise gates that writes the rows of a matrix over the unit faults."""
@@ -1309,18 +1323,21 @@ class StateSampler:
         done, paced = 0, frame is None and not isinstance(engine, Engine)
         if threads > 1 and not tight and paced:
             while pace.look and done < end:
-                # Two looks or more, until the shots no longer get much faster.
+                # Three looks or more, until two in a row are not much faster than the one before. One can be so by chance.
                 shots, before = min(pace.look, end - done), pace.shot
                 pace.add(shots, draw(done, done + shots), 1)
                 done += shots
-                steady = before is not None and pace.shot > 0.85 * before
-                pace.look = 0 if steady else 2 * pace.look
+                pace.steady = pace.steady + 1 if before is not None and pace.shot > 0.85 * before else 0
+                pace.look = 0 if pace.steady == 2 else 2 * pace.look
             if done == end:
                 return
             threads = pace.team(end - done, threads)
             if threads == 1 or pace.shot * (end - done) <= _TEAM_MOST:
                 pace.add(end - done, draw(done, end, threads), threads)
                 return
+        if threads == 1 and end <= 64 * _SHOTS and not isinstance(engine, Engine):
+            pace.add(end, draw(0, end), 1)      # which sees a signal itself
+            return
         spent = []
         size = max(1, min(64, -(-(high - low) // (4 * threads)))) * _SHOTS
         cuts = [done, *range((done // size + 1) * size, end, size), end]
@@ -1344,6 +1361,11 @@ class StateSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
+        if (_frame is None and self._short is not None and shots and shots % _SHOTS == 0 and shots <= 64 * _SHOTS
+                and (threads == 1 or threads is None and (shots == _SHOTS or self._cost * shots < _TEAM_LEAST))):
+            rows = under_lock(self._lock, self._draw_short, shots)
+            if rows is not None:
+                return rows
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
         observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
@@ -1352,16 +1374,34 @@ class StateSampler:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
 
+    def _draw_short(self, shots: int) -> tuple | None:
+        """`sample` of whole blocks on one thread in one call of the extension, or None from inside a block."""
+        block, inside = divmod(self._next, _SHOTS)
+        if inside:
+            return None
+        start, gamma = self._stream._key
+        detectors, observables, spent = self._engine.whole((start + (4 * block + 1) * gamma) % (1 << 64), gamma, shots // _SHOTS,
+                                                           self._walk, self.num_detectors, self._item, self._short)
+        self._pace.add(shots, spent, 1)
+        # The last step, so a call that raised leaves the stream as it was.
+        self._next, self._block = self._next + shots, None
+        if self.num_decisions is None:
+            return detectors, observables
+        return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
+
     def _fill(self, detectors, observables, threads: int | None, frame) -> tuple:
         """The two arrays with the next rows of the stream, in the dtype of the sampler. The caller holds the lock."""
-        from . import dem
-
         shots = len(detectors)
         first, last = self._next, self._next + shots
         low, high = first // _SHOTS, -(-last // _SHOTS)
         if shots:
             if threads is None:
-                threads = dem._thread_count() if high - low > (1 if frame is None else 4) else 1
+                threads, least = 1, 1 if frame is None else 4
+                # About the time without shared states. `_Pace.team` gives no threads for less than `_TEAM_LEAST`.
+                if high - low > least and self._cost * shots >= _TEAM_LEAST:
+                    from . import dem
+
+                    threads = dem._thread_count()
             clean = self._clean if frame is None else self._clean * float((~frame.any(axis=1)).mean())
             threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit, clean)
             block = None
@@ -1386,7 +1426,8 @@ class StateSampler:
             if high > low:
                 self._draw_whole(low, high, threads, keep, tight, detectors[low * _SHOTS - first:],
                                  observables[low * _SHOTS - first:], None if frame is None else frame[low * _SHOTS - first:])
-        detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
+        if detectors.dtype != self.dtype:
+            detectors, observables = detectors.astype(self.dtype), observables.astype(self.dtype)
         if shots and tight and hasattr(self._engine, "trim"):
             self._engine.trim(1 << 23)
         if shots:

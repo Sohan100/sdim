@@ -1,6 +1,8 @@
 // The DEM sampler's walk (sdim.dem._sample_chunks and _sample_chunks_bits) in C++.
 #pragma once
 
+#include "magic_walk.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
@@ -107,6 +109,14 @@ bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Ro
           const I64_1& always_off, const Pack& pack, int64_t d, uint64_t thresh, uint64_t nprime,
           const I64_2& tab_info, const U64_1& tab_keep, const I64_1& tab_alias, const U64_1& tab_coef,
           int64_t bits_nd, const std::string& isa);
+
+// The rows of the next `shots` shots of a model with T gates and no table: (det, obs, the last block when only its first
+// rows are used, or None), as magic_lane_call gives them.  magic_walk draws them with the `axes`, at q = 2, and dem_walk
+// without.  None for a model that it does not take.  `item` is the size of a value, 1 (uint8) or 8 (int64), `nd` the
+// number of detectors and `rest` the block drawn last, of which `used` rows were given, or None.
+nb::object magic_call(nb::handle plan, const sdim_magic::Axes* axes, int64_t d, int64_t width, const I64_1& bin_ptr, const F64_1& bin_pmax,
+                      const F64_1& bin_log_keep, const I64_1& always_off, const Pack& pack, const U64_2& states,
+                      int64_t shots, nb::object rest, int64_t used, int64_t nd, int item, const std::string& isa);
 
 // ---- Models with T gates at q = 2 in lanes, see magic_wide.hpp ----
 

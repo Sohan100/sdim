@@ -53,6 +53,8 @@ nanobind::object instruction_columns(nanobind::handle operations, nanobind::hand
 
 // sdim.dem._pairwise_sum of non-negative numbers: the additions of NumPy's sum, in its order.
 double numpy_sum(const std::vector<double>& x);
+// log(1 - p) of each bin from sdim.dem._cached_log_keep's dict and function.
+std::vector<double> bins_keep(const double* pmax, size_t n_bins, nanobind::handle cache, nanobind::handle log_keep);
 
 nanobind::object mechanisms_core(nanobind::handle cls, nanobind::handle class_names, int64_t d, bool merge,
                                  nanobind::handle codes, nanobind::handle channels, nanobind::handle ir,
@@ -123,6 +125,7 @@ struct NoiseRowInts {
     // With `only`, noise_rows_core makes no lists and also holds each row's probability and its pi.
     bool only = false;
     std::vector<double> prob, pi;
+    bool classes = false;   // whether a gate had class keys, set with `only`
 };
 // The columns of a sdim._model_store.ModelStore (as mechanisms_core gives them with `arrays`) from rows
 // read with `only`, whose gate k has the IR index ir_index[k]. None where mechanisms_core gives None.

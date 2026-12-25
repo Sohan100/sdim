@@ -6,16 +6,20 @@ counterpart takes, and a new process must not load numba for them.
 """
 from __future__ import annotations
 
+import collections
 import dataclasses
+import itertools
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _magic_qubit, magic
+from sdim import Circuit, _backend, _magic_merge, _magic_qubit, magic
 from sdim.circuit import CircuitInstruction
 from sdim import dem as dem_module
 from sdim.dem import is_store
@@ -778,7 +782,7 @@ def test_the_compile_in_one_call_gives_the_same_parts(d, native, monkeypatch):
     def counted(name, *args):
         result = stage(name, *args)
         if name == "magic_compile" and result is not None:
-            calls.append("clash" if result[1] else "left" if result[2] is None else "done")
+            calls.append("clash" if result.arrays()[1] else "left" if result.arrays()[2] is None else "done")
         return result
     monkeypatch.setattr(magic, "_native_stage", counted)
     done = 0
@@ -903,7 +907,297 @@ def test_arrays_out_of_range_are_left_to_python(native, monkeypatch):
         assert not native.magic_check_model(*good[:3], modulus, *good[4:])
     args = list(named["magic_compile"])
     at = next(i for i, a in enumerate(args) if a is magic._PROBE_COUNT)
-    assert native.magic_compile(*args)[2] is not None
+    assert native.magic_compile(*args).complete
     for count in (-1, 5, 1000):
         args[at] = np.full_like(magic._PROBE_COUNT, count)
-        assert native.magic_compile(*args)[2] is None
+        assert not native.magic_compile(*args).complete
+
+
+def test_a_model_with_too_few_table_indices_raises(native):
+    model = magic.model(noisy_memory(2, 3, 2))
+    assert model.num_mechanisms
+    model.table_index = model.table_index[:0]
+    with pytest.raises(IndexError):
+        magic.compile_sampler(model)
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
+def test_a_signal_ends_the_compile(native, monkeypatch):
+    """Ctrl+C has to end a long compile between two stages or inside the sweep, and the next one is whole."""
+    circuit = noisy_memory(2, 15, 200)
+
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    calls = []
+    stage = magic._native_stage
+    monkeypatch.setattr(magic, "_native_stage", lambda *args: calls.append(args) or stage(*args))
+    magic._native_compile(circuit, True, True)
+    name, *args = calls[0]
+    assert name == "magic_compile"
+    begin = time.perf_counter()
+    native.magic_compile(*args)
+    took = time.perf_counter() - begin
+    # No Python code runs between the end of the compile and `append`, so only the extension can stop it before.
+    done = []
+    old = signal.signal(signal.SIGALRM, stop)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.4 * took)
+        with pytest.raises(Stop):
+            collections.deque(map(done.append, itertools.starmap(native.magic_compile, [args])), maxlen=0)
+            time.sleep(1)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert not done
+    got = magic.compile_sampler(circuit, seed=1).sample(500)
+    monkeypatch.setattr(magic, "_native_stage", lambda *args: None)
+    want = magic.compile_sampler(circuit, seed=1).sample(500)
+    assert all(np.array_equal(a, b) for a, b in zip(got, want))
+
+
+def _every_row(q: int) -> Circuit:
+    """A circuit with a row of each kind that the circuit object has but loops."""
+    c = Circuit(4, q)
+    c.add_gate("I", 0)
+    c.add_gate("H", [0, 1, 2])
+    c.add_gate("MUL", 1, a=q - 1 if q > 2 else 1)
+    c.add_gate("N1", 0, noise_channel="d", prob=0.01)
+    c.add_gate("N1", 0, noise_channel="f", prob=0.0)
+    c.add_gate("N1", 1, noise_channel="p", prob=0.02)
+    c.add_gate("N2", 0, 1, prob=0.03)
+    c.add_gate("T", [0, 2])
+    c.add_gate("T_INV", 1)
+    c.add_gate("CS", 0, 1)
+    c.add_gate("CH", 1, 2) if q == 2 else c.add_gate("CS_INV", 1, 2)
+    c.add_gate("CCZ", qudits=(2, 0, 1))
+    c.add_gate("TPP", pauli="X0*Z1")
+    c.add_gate("SPP_INV", pauli="Z1*Z2")
+    c.add_gate("M", [0, 1])
+    c.add_gate("M_X", 2)
+    c.add_gate("FEEDBACK", 3, rec=-2, pauli="X")
+    c.add_gate("FEEDBACK", 3, rec=0, pauli="Y")
+    c.add_gate("RESET", 0)
+    c.add_gate("TICK")
+    c.add_gate("DETECTOR", expr="rec[-1] + rec[-2]")
+    c.add_gate("DETECTOR", expr="rec[-1]-rec[-1]")
+    c.add_gate("DETECTOR", expr="rec[0]+2*rec[1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="3*rec[-3] - rec[-2]")
+    c.add_gate("OUTPUT_QUBITS", qudits=(3, 1), name="out")
+    return c
+
+
+LOOPS = """
+R 0 1 2
+REPEAT 3 {
+    T 0
+    MR 1 2
+    CX 0 1
+    REPEAT 2 {
+        X_ERROR(0.1) 1
+        CS 0 1
+        MR 1
+        DETECTOR rec[-1] rec[-2]
+    }
+    DEPOLARIZE2(0.01) 0 2
+    TICK
+    CX rec[-1] 2
+}
+M 0 1
+DETECTOR rec[-1] rec[-3]
+OBSERVABLE_INCLUDE(0) rec[-2]
+"""
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_the_circuit_object_reads_like_the_store(native, d):
+    """What magic_store makes of the object that a circuit keeps are the arrays that it makes of the store."""
+    from sdim._circuit_core import held_core
+
+    plain = Circuit(2, d)
+    plain.add_gate("T", 0)
+    labels = plain + plain
+    labels.add_gate("M", 0)
+    labels.add_gate("DETECTOR", expr="rec[-1]", label="a")
+    circuits = [_every_row(d), from_stim(LOOPS, d), noisy_memory(d, 3, 3), noisy_memory(d, 3, 2, False), plain, Circuit(3, d), labels]
+    held = 0
+    for circuit in circuits:
+        held += held_core(circuit) is not None
+        if circuit is circuits[1]:
+            assert held == 2 and is_store(circuit.__dict__["operations"])
+        n = circuit.num_qudits
+        got, want = (native.magic_store(*magic._store_arguments(circuit, d, n, whole)) for whole in (True, False))
+        assert want is not None and len(got) == len(want)
+        for a, b in zip(got, want):
+            if isinstance(b, np.ndarray):
+                assert a.dtype == b.dtype and np.array_equal(a, b)
+            else:
+                assert type(a) is type(b) and a == b
+
+
+@pytest.mark.parametrize("d", [2, 3, 5, 7, 65537, 2147483629])
+def test_channels_with_a_table_read_like_python(native, monkeypatch, d):
+    """The store leaves a channel of class keys and a probability that is an int to Python, and the object doesn't."""
+    circuit = Circuit(4, d)
+    circuit.add_gate("H", [0, 1])
+    circuit.add_gate("CNOT", 0, 2)
+    for table in ({"X*": 0.1}, {"Z*": 0.02}):
+        circuit.add_gate("N1", 1, pauli_probs=table)
+    circuit.add_gate("N2", 0, 2, pauli_probs={"X*,I": 0.03})
+    circuit.add_gate("N1", 3, noise_channel="d", prob=0)
+    circuit.add_gate("T", 3)
+    circuit.add_gate("CNOT_INV", 0, 2)
+    circuit.add_gate("H_INV", [0, 1])
+    circuit.add_gate("M", [0, 1, 2, 3])
+    for k in range(1, 5):
+        circuit.add_gate("DETECTOR", expr=f"rec[-{k}]")
+    assert magic._native_compile(circuit, True, True) is not None
+    got = magic.compile_sampler(circuit, seed=2)
+    rows = got.sample(3000)
+    monkeypatch.setattr(magic, "_native_stage", lambda *args: None)
+    want = magic.compile_sampler(circuit, seed=2)
+    assert np.array_equal(got._model.probability, want._model.probability)
+    assert got._model.num_rows == want._model.num_rows and rows[0].any()
+    assert all(np.array_equal(a, b) for a, b in zip(rows, want.sample(3000)))
+
+
+def _with_tables(rng, q: int, bad: int | None = None) -> Circuit:
+    """A random circuit with a T gate and its inverse on some qudits and noise of every kind. Gate `bad` has no split."""
+    def pauli(width):
+        while True:
+            x = rng.integers(0, min(q, 4), 2 * width)
+            if x.any():
+                return tuple(x.tolist())
+
+    def table(width):
+        return {pauli(width): float(rng.choice([0.01, 0.002])) for _ in range(rng.integers(1, 5))}
+
+    shared = [table(1), table(2)]
+    wide = np.zeros(q**4 if q < 6 else 0)
+    if len(wide):
+        wide[rng.integers(1, len(wide), 6)] = 0.01
+        wide[0] = 1 - wide[1:].sum()
+    c, open_, count = Circuit(4, q), [], 0
+    c.add_gate("H", [0, 1])
+    for _ in range(int(rng.integers(3, 14))):
+        a, b = rng.choice(4, 2, replace=False).tolist()
+        kind = int(rng.integers(9))
+        if count == bad:
+            c.add_gate("N1", a, pauli_probs={"X*": 0.03, "Z*": 0.01})
+        elif kind == 0:
+            c.add_gate("T", a)
+            open_.append(a)
+        elif kind == 1:
+            c.add_gate("N1", a, pauli_probs=shared[0] if rng.random() < 0.5 else table(1))
+        elif kind == 2:
+            c.add_gate("N2", a, b, pauli_probs=shared[1] if rng.random() < 0.5 else table(2))
+        elif kind == 3 and len(wide):
+            c.add_gate("N2", a, b, prob_dist=wide)
+        elif kind == 4:
+            c.add_gate("N1", a, noise_channel=str(rng.choice(["d", "f", "p"])), prob=0.02)
+        elif kind == 5:
+            c.add_gate("N1", a, pauli_probs={"X*": 0.03})
+        elif kind == 6:
+            c.add_gate("N2", a, b, prob=0.03)
+        elif not open_:
+            c.add_gate("CNOT", 2, 3)
+        else:
+            c.add_gate("N1", b, pauli_probs={(0, 1): 0.0})
+        count += 1
+    for a in reversed(open_):
+        c.add_gate("T_INV", a)
+    c.add_gate("M", [0, 1, 2, 3])
+    c.add_gate("H_INV", [0, 1])
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    c.add_gate("DETECTOR", expr="rec[-2]")
+    return c
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_noise_tables_compile_in_one_call(d, native, monkeypatch):
+    """Tables of Pauli keys and a `prob_dist` give the model and the rows of the Python code, and bad ones its errors."""
+    done = 0
+    for seed in range(40):
+        def make(bad=None, seed=seed):
+            return _with_tables(np.random.default_rng([d, seed]), d, bad)
+        done += both_ways(monkeypatch, make)
+        both_ways(monkeypatch, lambda make=make: make(bad=2))
+        assert magic._native_compile(make(), True, True) is not None
+        assert magic._native_compile(make(bad=2), True, True) is None
+        with pytest.raises(ValueError, match="N1@"):
+            magic.model(make(bad=2))
+    assert done >= 20
+
+
+@pytest.mark.parametrize("d", PRIMES)
+def test_a_round_of_the_merge_pass_is_the_same_in_the_extension(d, native, monkeypatch):
+    """`magic_round` gives the arrays that `_sweep_round` reads from its sweep, also after gates have merged."""
+    sweep_round, stage, seen = _magic_merge._sweep_round, magic._native_stage, collections.Counter()
+
+    def both(*args, **kwargs):
+        got = sweep_round(*args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(magic, "_native_stage", lambda name, *a: None if name == "magic_round" else stage(name, *a))
+            want = sweep_round(*args, **kwargs)
+        for name in want._fields:
+            if name != "anti":      # a round that `_needed` reads never comes from the extension
+                assert_same(getattr(got, name), getattr(want, name), name)
+        seen[want.any_anti] += 1
+        return got
+    monkeypatch.setattr(_magic_merge, "_sweep_round", both)
+    rng = np.random.default_rng(d)
+    for seed in range(60):
+        base = from_stim(random_qubit_text(rng)) if d == 2 else noisy(random_circuit(d, seed), rng, kinds=("d", "f", "p", "d2"))[0]
+        try:
+            magic.model(base)
+        except (magic.MagicCircuitError, ValueError):
+            pass
+    assert seen[True] >= 10
+
+
+def test_a_changed_circuit_is_read_again(native):
+    """The object that a circuit keeps goes with its first call, not with a later change."""
+    circuit = noisy_memory(2, 3, 2)
+    before = magic.model(circuit)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.25)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    fresh = noisy_memory(2, 3, 2)
+    for o in circuit.operations[-3:]:
+        fresh.add_gate(o.gate_name, *(q for q in (o.qudit_index,) if q is not None), **(o.params or {}))
+    copy = Circuit(circuit.num_qudits, 2)
+    copy.operations.extend(circuit.operations)
+    try:
+        want = magic.model(copy).num_mechanisms
+    except magic.MagicCircuitError as error:
+        with pytest.raises(magic.MagicCircuitError) as got:
+            magic.model(circuit)
+        assert got.value.code == error.code
+    else:
+        assert magic.model(circuit).num_mechanisms == want != before.num_mechanisms
+
+
+def test_a_circuit_joined_after_a_sampler_gives_the_rows_of_the_new_circuit(native):
+    """One more round of a loop leaves the number of rows as it is, so a sampler must not take the circuit from before."""
+    head = "RX 0\nT 0\n"
+    part = "X_ERROR(0.02) 0\nZ_ERROR(0.01) 0\nR 1\nX_ERROR(0.1) 1\nCX 1 2\nM 1\nDETECTOR rec[-1]\n"
+    tail = "T_DAG 0\nMX 0\nDETECTOR rec[-1]\nM 2\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+
+    def same(circuit, text):
+        got, want = [magic.compile_sampler(c, seed=5).sample(64) for c in (circuit, from_stim(text))]
+        for a, b in zip(got, want, strict=True):
+            np.testing.assert_array_equal(a, b)
+        assert text.count("DETECTOR") == want[0].shape[1]
+    for first in (2, 9, 40):
+        circuit, rounds = from_stim(head) + from_stim(part) * first, first
+        for more in (0, 1, 1, 3):
+            if more:
+                circuit += from_stim(part) * more
+            rounds += more
+            same(circuit, head + part * rounds)
+            same(circuit + from_stim(tail), head + part * rounds + tail)
+        circuit += from_stim(tail)
+        same(circuit, head + part * rounds + tail)

@@ -329,3 +329,33 @@ def test_a_small_call_starts_no_threads(monkeypatch):
             assert max(used, default=1) == threads
             for a, b in zip(got, one.sample(shots, threads=1, **options), strict=True):
                 np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.parametrize("q", [2, 3, 2147483629])
+def test_a_given_number_of_threads_takes_the_walk_of_the_default(q, monkeypatch):
+    """The large calls of a model without axes and with few probabilities, for which the plan is no gain."""
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    from sdim import Circuit, _magic_sample
+    circuit = Circuit(3, q)
+    for name, a in (("T", 0), ("T_INV", 0), ("H", 1)):
+        circuit.add_gate(name, a)
+    for a in range(3):
+        circuit.add_gate("N1", a, prob=0.01 * (a + 1), noise_channel="d")
+    circuit.add_gate("H_INV" if q > 2 else "H", 1)
+    for a in range(3):
+        circuit.add_gate("M", a)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+    sizes = (5000, 20_000, 70_000, 300)
+    sampler = magic.compile_sampler(circuit, seed=5)
+    want = [sampler.sample(n) for n in sizes]
+    assert want[1][0].any()
+
+    def numba_walk(*_):
+        raise AssertionError("the call went to the numba walk")
+
+    monkeypatch.setattr(_magic_sample, "draw", numba_walk)
+    for threads in (1, 2, 4):
+        sampler = magic.compile_sampler(circuit, seed=5)
+        for n, rows in zip(sizes, want):
+            assert_rows(sampler.sample(n, threads=threads), rows)
