@@ -2016,12 +2016,19 @@ class DetectorErrorModel:
         shots * len(mechanisms). A given seed gives the same samples whatever
         the number of threads. `docs/design/noise-events.md` has the draws.
 
+        Targets and coefficients must be integers (Python or NumPy). Every
+        target must be a detector or observable of the model, and
+        coefficients are reduced mod q, whatever their size.
+
         A table mechanism fires with the total of its table. When it fires,
         one row of the table is drawn with the row's share of that total, and
         the mechanism adds that row's combination of its generators. This is
         the exact law of the channel.
 
         A few models keep the sampler of sdim 2.0 (see `compile_sampler`).
+
+        Every call checks and packs the whole model before it draws. To
+        draw many small batches, use `compile_sampler`, which does that once.
 
         Every dtype gives the same residues mod q. A narrower dtype
         (np.uint8 holds every residue for q up to 256) stores them in less
