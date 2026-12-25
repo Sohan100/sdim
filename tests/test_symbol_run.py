@@ -6,6 +6,7 @@ import itertools
 import signal
 import subprocess
 import sys
+import time
 
 import numba
 import numpy as np
@@ -890,13 +891,19 @@ def test_a_circuit_without_gates_in_a_new_process(call):
 def test_signals_are_handled_during_a_run(q):
     rng = np.random.default_rng(q)
     n = {2: 6000, 3: 1500, 5: 1500}[q]
-    circuit = Circuit(n, q)
-    for _ in range(400):       # A run of several tenths of a second, as it looks for signals in every one of them.
-        order = rng.permutation(n)
-        circuit.add_gates("H", order[::2].tolist())
-        circuit.add_gates("P", order[::3].tolist())
-        circuit.add_gates("CNOT", order[:n // 2].tolist(), order[n // 2:].tolist())
-    circuit.add_gate("M", list(range(n)))
+    # The run looks for signals every tenth of a second, so the circuit grows until it takes several of them here.
+    depth, took = 400, 0.0
+    while took < 0.35:
+        circuit = Circuit(n, q)
+        for _ in range(depth):
+            order = rng.permutation(n)
+            circuit.add_gates("H", order[::2].tolist())
+            circuit.add_gates("P", order[::3].tolist())
+            circuit.add_gates("CNOT", order[:n // 2].tolist(), order[n // 2:].tolist())
+        circuit.add_gate("M", list(range(n)))
+        start = time.perf_counter()
+        SymbolRun(circuit)
+        took, depth = time.perf_counter() - start, 2 * depth
 
     def stop(*_):
         raise KeyboardInterrupt

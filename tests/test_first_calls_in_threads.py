@@ -290,7 +290,7 @@ def differences(name: str, rounds: int) -> str:
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_first_calls_in_threads_give_what_one_thread_gives(name):
     if name.startswith(("codes", "decoder_", "hgp", "noise_model", "collect")):
-        pytest.importorskip("shepherd")
+        pytest.importorskip("shepherd.decoder")
     if name == "cirq_circuit":
         pytest.importorskip("cirq")
     assert not differences(name, ROUNDS)

@@ -53,6 +53,8 @@ def build(q, gate, qudits=(1, 2)) -> Circuit:
 
 @pytest.mark.parametrize("name, q", [(name, q) for name in CALLS for q in (2, 3) if q == 2 or name not in QUBITS_ONLY])
 def test_a_qudit_outside_of_the_circuit_is_refused(name, q, tmp_path, monkeypatch):
+    if name == "magic.detector_error_model":
+        pytest.importorskip("stim")
     monkeypatch.chdir(tmp_path)
     call = CALLS[name]
     random.seed(1)

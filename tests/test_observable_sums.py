@@ -413,6 +413,8 @@ def chains(text: str, q: int) -> list:
 @pytest.mark.parametrize("text", [CLIFFORD, T_GATES], ids=["clifford", "t"])
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_every_reader_adds_the_lines_up(entry, text, q, tmp_path):
+    if entry == "magic.detector_error_model" and q == 2:
+        pytest.importorskip("stim")
     expected = answer(ENTRIES[entry], from_stim(text * 3, q), tmp_path)
     if entry not in ("attempts.compile", "attempts.compile_attempts") and text is CLIFFORD and expected[0] != "value":
         assert q != 2, expected

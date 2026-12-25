@@ -219,11 +219,11 @@ def test_a_handler_is_found_through_the_cause_of_an_error():
     def handler(number, frame):
         raise TimeoutError
 
-    old = signal.signal(signal.SIGALRM, handler)
+    old = signal.signal(signal.SIGINT, handler)
     try:
         try:
             try:
-                signal.raise_signal(signal.SIGALRM)
+                signal.raise_signal(signal.SIGINT)
                 time.sleep(0.01)
             except TimeoutError as timeout:
                 raise SystemError("as numba makes it") from timeout
@@ -231,17 +231,17 @@ def test_a_handler_is_found_through_the_cause_of_an_error():
             assert raised_by_signal_handler(error)
             assert type(interrupt_behind(error)) is TimeoutError
     finally:
-        signal.signal(signal.SIGALRM, old)
+        signal.signal(signal.SIGINT, old)
 
 
 def test_an_error_raised_while_the_caller_handles_a_handlers_error_is_not_one():
     def handler(number, frame):
         raise TimeoutError
 
-    old = signal.signal(signal.SIGALRM, handler)
+    old = signal.signal(signal.SIGINT, handler)
     try:
         try:
-            signal.raise_signal(signal.SIGALRM)
+            signal.raise_signal(signal.SIGINT)
             time.sleep(0.01)
         except TimeoutError:
             try:
@@ -249,7 +249,7 @@ def test_an_error_raised_while_the_caller_handles_a_handlers_error_is_not_one():
             except OSError as error:
                 assert not raised_by_signal_handler(error)
     finally:
-        signal.signal(signal.SIGALRM, old)
+        signal.signal(signal.SIGINT, old)
 
 
 # The first use of sdim inside an except clause for what a handler raised, where every error that sdim expects
@@ -263,9 +263,9 @@ if sys.argv[1] == "missing":
 def handler(number, frame):
     raise TimeoutError
 
-signal.signal(signal.SIGALRM, handler)
+signal.signal(signal.SIGINT, handler)
 try:
-    signal.raise_signal(signal.SIGALRM)
+    signal.raise_signal(signal.SIGINT)
     time.sleep(0.01)
 except TimeoutError:
     from sdim.stim_io import from_stim
