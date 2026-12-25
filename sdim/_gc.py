@@ -4,6 +4,8 @@ import gc
 import os
 from _thread import RLock, get_ident
 
+from ._locks import under_lock
+
 # The collector's switch is one for the whole process. The lock makes "read the state and switch it
 # off" one step for all pauses. Without it a pause that begins while another ends could read "off",
 # switch the collector off after the other had switched it on, and leave it off for good.
@@ -27,32 +29,34 @@ class _gc_paused:
     __slots__ = ("was_enabled",)
 
     def __enter__(self):
-        global _paused_by
         self.was_enabled = False
         try:
-            with _lock:
-                self.was_enabled = gc.isenabled()
-                if self.was_enabled:
-                    _paused_by = get_ident()
-                gc.disable()
+            under_lock(_lock, self._off)
         except BaseException:       # Ctrl-C while switching: the block does not run, nor its __exit__
             self.__exit__()
             raise
 
-    def __exit__(self, *exc):
+    def _off(self):
         global _paused_by
+        self.was_enabled = gc.isenabled()
+        if self.was_enabled:
+            _paused_by = get_ident()
+        gc.disable()
+
+    def _on(self, only_mine=False):
+        global _paused_by
+        gc.enable()
+        if not only_mine or _paused_by == get_ident():
+            _paused_by = None
+
+    def __exit__(self, *exc):
         if self.was_enabled:
             # Switch the collector on first. A fork between the two steps then still finds who
             # paused it, and its child switches it on.
             try:
-                with _lock:
-                    gc.enable()
-                    _paused_by = None
+                under_lock(_lock, self._on)
             except BaseException:
-                with _lock:
-                    gc.enable()
-                    if _paused_by == get_ident():
-                        _paused_by = None
+                under_lock(_lock, self._on, True)
                 raise
         return False
 

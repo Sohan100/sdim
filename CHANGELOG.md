@@ -1286,6 +1286,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- The pause of the garbage collector, which compiling samplers and building models use, can no longer keep its
+  lock after a Ctrl+C with Python 3.14. Every later compile in another thread then
+  waited forever. 2.0.0 to 2.0.2 have this too.
 - The native fault count, fast sampler, flip simulator, symbolic run, phase space and Pauli string
   kernels, and the feedback rewrite, raise `ValueError` for most arrays whose lengths don't agree, naming the
   argument. Before, they could read or write past the end of an array. Only code that calls
