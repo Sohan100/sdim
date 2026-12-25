@@ -26,7 +26,7 @@ from ._pauli_direct import _store
 from ._pauli_run import _MUL, _SKIPPED, _GATE_IDS, _operations, mul_scalar
 from ._primes import isprime
 from .circuit import operations_of
-from .gatedata import feedback_label
+from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS, feedback_label
 
 _M, _M_X, _RESET, _N1, _N2, _FEEDBACK = 14, 15, 16, 17, 18, 33
 # Shots per block, which shares its generators.
@@ -460,6 +460,8 @@ def circuit_arrays(circuit, *, noise: bool = True) -> tuple:
     """
     q = int(circuit.dimension)
     ends, gates, qudits, targets, params = _operations(circuit)
+    if len(gates) and gates.max() >= _GATE_IDS:       # annotations with a higher number do nothing, as an I
+        gates = np.where(np.isin(gates, SKIPPED_ANNOTATION_IDS + IDENTITY_ERROR_IDS), 0, gates)
     special = _check_gates(gates, circuit, noise)
     first, second = np.zeros((2, len(gates)), dtype=np.int64)
     if not special:

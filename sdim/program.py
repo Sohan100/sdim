@@ -6859,7 +6859,7 @@ class Program:
         if not holds:
             _observable_sums.refuse(self.circuits, "This way of sampling")
         ways = []
-        if engine == "tableau" and shots < _BEYOND_INT64:
+        if shots < _BEYOND_INT64:
             if not detectors:
                 ways.append(lambda: self._event_records(shots, bit_packed, reset_columns))
             elif (events := _frame_forward(self)) is not None:
@@ -6868,8 +6868,15 @@ class Program:
                 ways.append(lambda: self._event_detectors(shots, bit_packed))
                 if forward and self.__dict__.get("_event_sums") is not None and self._kept_sums() is not None:
                     del ways[0]     # it left out these detectors in the call before
-        for make in ways:
-            sampler = self._forward_sampler(make, chunk_size, dtype, bit_packed)
+        elif _record_fills(self) is not None or _frame_forward(self) is not None:
+            raise OverflowError("int too big to convert")       # as the kernels of the reference shot say it
+
+        def first():
+            made = (self._forward_sampler(make, chunk_size, dtype, bit_packed) for make in ways)
+            return next((sampler for sampler in made if sampler is not None), None)
+
+        if ways and _frame_forward(self) is not None:
+            sampler = first() if engine == "tableau" else _sdim_module("_phase_shots").with_reference(self, first)
             if sampler is not None:
                 return sampler
         # A cache from an earlier call, when nothing it was built from has changed (see _FrameCache):

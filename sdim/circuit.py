@@ -2546,7 +2546,10 @@ def operations_of(circuit):
     _OperationStore when that list has not been made yet (reading it would make it).  The list too
     when another circuit has handed out instructions that this one shares.
     """
-    operations = circuit.__dict__.get("operations")
+    try:
+        operations = circuit.__dict__.get("operations")
+    except AttributeError:      # an object with slots that has the fields of a circuit
+        return circuit.operations
     if type(operations) is _OperationStore and operations.unread is None and operations.nodes and operations.exposed():
         return circuit.operations
     return operations

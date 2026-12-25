@@ -138,7 +138,7 @@ These rules fix every random bit. A row depends on the model, the seed and the n
 - with and without post-selection, which only leaves rows out,
 - on every instruction set, and in compiled C++, numba and plain Python.
 
-Lists of fired mechanisms are the exception. [Below](#lists-of-fired-mechanisms) is how the events give them, but no public sampler does this yet. A call with `return_fired` for the shots $a$ to $b$ of a stream returns the rows and lists that the default sampler has for its shots $a$ to $b$, and the stream moves on by as many shots. So its rows differ from those of the same call without `return_fired`. They still do not depend on how the shots are split over calls.
+A call with `return_fired` returns the same rows as one without it. [Below](#lists-of-fired-mechanisms) is how the events give the lists. They do not depend on how the shots are split over calls either. Shots with a given number of faults come from the default sampler with the same model and seed.
 
 ### 1. Tiles
 
@@ -251,7 +251,7 @@ The constants 1024, $2^{19}$, $2^{20}$, $2^{14}$, $2^{32}$ and 16, the bits of t
 
 ## Lists of fired mechanisms
 
-`return_fired` asks which mechanisms fired and what each of them drew. The events above do not say all of it. A mechanism of rank 1 leaves out the events that add nothing, but a mechanism that fires and draws the zero element belongs in the list. Generators that depend on each other can give one effect in several ways. A second draw adds what is missing. It reads the events of the first one and has its own words, $D = 3$. So it cannot change a row. `sdim._poisson_fired` draws the lists. It is internal, and no public sampler uses it.
+`return_fired` asks which mechanisms fired and what each of them drew. The events above do not say all of it. A mechanism of rank 1 leaves out the events that add nothing, but a mechanism that fires and draws the zero element belongs in the list. Generators that depend on each other can give one effect in several ways. A second draw adds what is missing. It reads the events of the first one and has its own words, $D = 3$. So it cannot change a row. `sdim._poisson_fired` draws the lists for the calls of the DEM samplers with `return_fired`.
 
 ### The law
 

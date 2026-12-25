@@ -10,7 +10,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _phase_shots
+from sdim import Circuit, Program, _phase_shots, _streams
 from sdim.tableau import _draws
 from sdim.tableau._draws import private_draws
 from sdim.tableau.tableau_composite import WeylTableau
@@ -215,7 +215,10 @@ def test_reference_shot(q):
             np.random.seed(repeat)
             b = theirs.sample_measurements(shots)
             first, second = ([r.measurement_value for r in in_order(p)] for p in (ours, theirs))
-            assert np.array_equal((a - np.array(first)) % q, (b - np.array(second)) % q)
+            if _streams.EVENTS and _streams.events_at(q):       # the rows need no reference shot
+                assert np.array_equal(a, b)
+            else:
+                assert np.array_equal((a - np.array(first)) % q, (b - np.array(second)) % q)
             assert ((a >= 0) & (a < q)).all()
             assert np.random.randint(2 ** 40, dtype=np.int64) == _after(repeat, shots, theirs)
             assert_state_of_reference(ours, c)

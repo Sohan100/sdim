@@ -243,17 +243,37 @@ def frame_shots(program, shots: int) -> tuple:
     the cache).  The reference shot takes one 64-bit draw from `random`, and the frame's draws are
     those of the other reference shot.
     """
+    cache = reference_cache(program)
+    plan = cache.frame_plan(shots)
+    values, point = cache.point_plan(False).run(random.getrandbits(64), 1)
+    stream = _FrameStream(plan, cache.noise_model, cache.stream_noise)
+    if cache.stream_noise is None:
+        cache.stream_noise = stream.noise
+    _leave(program, cache, values[0], point)
+    return _FrameShots(stream, values[0]), cache.detector_info, cache
+
+
+def reference_cache(program) -> PointCache:
+    """The cache of a program for a reference shot from the engine, or the error for one that can have none."""
     if not program._starts_in_basis_state():
         raise ValueError('reference="phase_space" needs an initial tableau that is a computational basis state, '
                          'as the frame simulator does.  sample_measurements(method="phase_space") takes any.')
     cache = _cache(program)
     if cache.feedback:
         _check_simulation(program.circuits)     # raises: a frame shot has no rule for FEEDBACK
-    plan = cache.frame_plan(shots)
-    points = cache.point_plan(False)
-    values, point = points.run(random.getrandbits(64), 1)
-    stream = _FrameStream(plan, cache.noise_model, cache.stream_noise)
-    if cache.stream_noise is None:
-        cache.stream_noise = stream.noise
-    _leave(program, cache, values[0], point)
-    return _FrameShots(stream, values[0]), cache.detector_info, cache
+    return cache
+
+
+def with_reference(program, make):
+    """
+    make(), a sampler of noise events, with a reference shot from the engine in the place of the one that it left. The
+    shot takes the draw from `random` that the other one took. None if make() gives None, and then nothing was drawn.
+    """
+    cache = reference_cache(program)
+    before = random.getstate()
+    sampler = make()
+    if sampler is not None:
+        random.setstate(before)
+        values, point = cache.point_plan(False).run(random.getrandbits(64), 1)
+        _leave(program, cache, values[0], point)
+    return sampler

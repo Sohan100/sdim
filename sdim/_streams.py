@@ -20,4 +20,7 @@ def events_at(dimension: int) -> bool:
     sdim 2.0, which are faster there, and the detectors of a seed are those of its records. An error model at composite q
     has no native plan of events yet, so its first call would import numba.
     """
-    return isprime(int(dimension))
+    try:
+        return isprime(int(dimension))
+    except (TypeError, ValueError, OverflowError):
+        return False        # no number, and the samplers of 2.0 say what is wrong with it
