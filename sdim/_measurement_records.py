@@ -27,10 +27,13 @@ from ._arrays import same_array
 # qudits they have more. The search and the rows would then take longer than the sampler with a reference shot, which
 # serves the circuit instead. The two searches find the same relations, so this choice does not depend on the extension.
 _MOST_TERMS = 1 << 16, 8
-# From q = 5 on a term takes longer, and more so with larger values, while the sampler with a reference shot takes the same
-# time at any q. So there the first number is at most this many terms for each gate up to a dimension, and else 0.
-_MOST_FOR_A_GATE = (3, None), (11, 8), (128, 1)
-# In such a circuit a measurement reaches many sums of records, which shows after a few hundred records. So `_tangled` runs
+# These two numbers hold up to the first dimension here. Above it a term takes longer, and more so with larger values, while the
+# sampler with a reference shot takes the same time at any q. So there it is this many terms for each gate up to a dimension,
+# and _MOST_FOR_A_RECORD for each record. Codes have at most 2.2 for each record. Near the limit the relations are still a
+# little faster with AVX2, and more so without it. The rows for a seed depend on these numbers.
+_MOST_FOR_A_GATE = (2, None), (31, 3), (257, 1)
+_MOST_FOR_A_RECORD = 3
+# In a ladder a measurement reaches many sums of records, which shows after a few hundred records. So `_tangled` runs
 # the search on the last records only, n and this many more, and one more for every so many qudits. It counts the sums
 # that the measurements reach whose fill reaches none, since a fill that reaches sums uses one up. The circuit is left to
 # the sampler with a reference shot from this many on, and one more for each record. No circuit with fewer qudits is looked at.
@@ -162,7 +165,7 @@ class RecordPlan:
                 det, rest = room[:len(rows)], none[:len(rows)]
                 if self.rows is not None:
                     self.noise.native.sample(*key, first + lo, len(rows), det, rest, self.q == 2, isa,
-                                             self.from_table, False)
+                                             self.from_table, 0)
                 else:
                     from ._frame_forward_kernel import write_rows
 
@@ -314,13 +317,13 @@ def is_tangled(circuits: list, n: int, q: int, use_native: bool = True) -> bool:
 
 def most_terms(q: int, gates: int, count: int, usual: int, each: int) -> int:
     """
-    The most terms of the relations of a circuit at dimension q: `usual`, or fewer by its number of gates (see
-    `_MOST_FOR_A_GATE`), and `each` for each of its `count` records.
+    The most terms of the relations of a circuit at dimension q by its numbers of gates and records (see `_MOST_FOR_A_GATE`),
+    or where that has no number, `usual` and `each` for each of its `count` records.
     """
     for last, terms in _MOST_FOR_A_GATE:
         if q <= last:
-            return each * count + (usual if terms is None else min(usual, terms * gates))
-    return each * count
+            return usual + each * count if terms is None else terms * gates + _MOST_FOR_A_RECORD * count
+    return _MOST_FOR_A_RECORD * count
 
 
 def _relations(native, n: int, q: int, gates, factors, most: int) -> tuple | None:
@@ -511,7 +514,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bo
             return out
         if plan.noisy:
             det, rest = plan.one_row if shots == 1 else plan.det_rows(shots)
-            plan.noise.native.sample(start, gamma, 0, shots, det, rest, plan.q == 2, isa, plan.from_table, False)
+            plan.noise.native.sample(start, gamma, 0, shots, det, rest, plan.q == 2, isa, plan.from_table, 0)
         plan.rows.sample(start, gamma, 0, shots, det, out, bit_packed, isa, False)
         return out
 
