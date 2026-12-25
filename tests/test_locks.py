@@ -11,9 +11,11 @@ import sys
 import threading
 import time
 
+import numpy as np
 import pytest
 
 import sdim._gc
+import sdim.dem
 from sdim._gc import _gc_paused
 from sdim.circuit import Circuit
 from sdim.dem import DetectorErrorModel, ErrorMechanism
@@ -273,3 +275,35 @@ def test_a_wide_sampler_answers_another_thread_after_every_interrupt():
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
+
+
+def test_a_stopped_call_of_a_wide_sampler_loses_no_rows(monkeypatch):
+    sampler, twin = _wide_sampler(), _wide_sampler()
+    rows = sampler._rows
+
+    def stopped(shots):
+        for i, row in enumerate(rows(shots)):
+            if i == 3:
+                raise KeyboardInterrupt
+            yield row
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sampler, "_rows", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            sampler.sample(10)
+    for got, want in zip(sampler.sample(50), twin.sample(50)):
+        np.testing.assert_array_equal(got, want)
+
+
+def test_an_interrupt_while_a_few_rows_are_drawn_keeps_the_rest_of_their_block(monkeypatch):
+    sampler, twin = _surface_like().compile_sampler(seed=5), _surface_like().compile_sampler(seed=5)
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sdim.dem, "_Undrawn", stop)
+        with pytest.raises(KeyboardInterrupt):
+            sampler.sample(1)
+    for got, want in zip(sampler.sample(600), twin.sample(600)):
+        np.testing.assert_array_equal(got, want)

@@ -423,11 +423,16 @@ class WideSampler:
         det = np.zeros((shots, self.num_detectors), dtype=object)
         obs = np.zeros((shots, self.num_observables), dtype=object)
         def fill():
-            for i, (d, o) in enumerate(self._rows(shots)):
-                for t, v in d.items():
-                    det[i, t] = v
-                for t, v in o.items():
-                    obs[i, t] = v
+            state = self._rng.getstate()
+            try:
+                for i, (d, o) in enumerate(self._rows(shots)):
+                    for t, v in d.items():
+                        det[i, t] = v
+                    for t, v in o.items():
+                        obs[i, t] = v
+            except BaseException:
+                self._rng.setstate(state)       # the rows of a stopped call come again in the next one
+                raise
 
         under_lock(self._lock, fill)
         return det, obs

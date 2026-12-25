@@ -3617,8 +3617,8 @@ class CompiledDemSampler:
             if rows is not None:
                 if bit_packed:
                     rows = _bit_packed_rows(rows[0]), _bit_packed_rows(rows[1])
-                self._next_block = block + 1
-                self._rest = _Undrawn(block, shots, self._num_detectors if bit_packed else None)
+                rest = _Undrawn(block, shots, self._num_detectors if bit_packed else None)
+                self._next_block, self._rest = block + 1, rest      # no call between the two
                 return rows
 
     def _first_rows_of_arrays(self, det, obs, shots: int):
