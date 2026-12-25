@@ -140,6 +140,18 @@ def test_analyze_errors_options(tmp_path):
     assert DetectorErrorModel.read_from_file(str(out)).num_detectors == 2
 
 
+def test_no_expectations(tmp_path, capsys):
+    path = tmp_path / "e.stim"
+    path.write_text("H 0\nX_ERROR(0.1) 0\nM 1\nDETECTOR rec[-1]\nPAULI_EXPECTATION(0) Z0\n")
+    assert main(["analyze_errors", "--in", str(path)]) == 0
+    assert "error(0.10000000000000001) L0" in capsys.readouterr().out
+    assert main(["analyze_errors", "--in", str(path), "--no-expectations"]) == 0
+    assert capsys.readouterr().out == "detector D0\n"
+    assert main(["analyze_errors", "--in", str(path), "--format", "qxdem"]) == 4
+    assert "--no-expectations" in capsys.readouterr().err
+    assert main(["analyze_errors", "--in", str(path), "--format", "qxdem", "--no-expectations"]) == 0
+
+
 def test_analyze_errors_matches_xtims_command_line(circuit_file, tmp_path):
     from ._xtim import require_xtim
     import os

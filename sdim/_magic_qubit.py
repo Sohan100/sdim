@@ -25,20 +25,19 @@ from .dem import _segments
 def _qubit_kernel(gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
                   probe_dedupe, n_qudits, n_targets, stop_probes=0, stop_target=0,
                   class_limit=1):
-    """Use bit planes for small sweeps and bounded sparse rows for larger native sweeps."""
+    """`_qubit_kernel_jit` in C++, with bit planes for small sweeps and sparse rows for larger ones."""
     args = (gid, qa, qb, mul_a, mul_inv, rec_of_op, rptr, rtgt, rcoef, visit, probe_op, probe_qudit, probe_kind,
             probe_dedupe, n_qudits, n_targets, stop_probes, stop_target, class_limit)
-    if n_targets <= 32768 and n_qudits <= 4096 and len(gid) <= 65536 and len(visit) <= 65536:
-        from ._backend import _native
-        if n_targets <= 256 and n_qudits <= 128 and len(gid) <= 4096 and len(visit) <= 8192:
-            name = "qubit_sweep_small" if n_targets <= 64 else "qubit_sweep_wide"
-        else:
-            name = "qubit_sweep_sparse"
-        sweep = getattr(_native(), name, None)
-        if sweep is not None:
-            result = sweep(*args)
-            if result is not None:
-                return result
+    from ._backend import _native
+    if n_targets <= 256 and n_qudits <= 128 and len(gid) <= 4096 and len(visit) <= 8192:
+        name = "qubit_sweep_small" if n_targets <= 64 else "qubit_sweep_wide"
+    else:
+        name = "qubit_sweep_sparse"
+    sweep = getattr(_native(), name, None)
+    if sweep is not None:
+        result = sweep(*args)
+        if result is not None:
+            return result
     return _qubit_kernel_jit(*args)
 
 
@@ -558,7 +557,7 @@ def query_phases(sweep, queries) -> np.ndarray:
 
     Query q is (gates, j): the axes of the gates (each a virtual record of the sweep, read with
     coefficient 1) and the detector or observable j (its records, with their coefficients), or
-    -1 for none. The query targets are swept backward together by `_qubit_kernel` (equation
+    -1 for none. A tuple j is the product of its targets, whose records are read mod 2. The query targets are swept backward together by `_qubit_kernel` (equation
     (19.9) of `MAGIC.md`). The cost is that of one sweep with these targets.
     """
     n_recs = int(sweep.rptr.shape[0] - 1 - sweep.num_axes)
@@ -576,7 +575,17 @@ def query_phases(sweep, queries) -> np.ndarray:
             rec.append(n_recs + g)
             tgt.append(q)
             coef.append(1)
-        if j >= 0:
+        if isinstance(j, tuple):
+            total: dict = {}
+            for t in j:
+                for r, c in reads.get(t, ()):
+                    total[r] = (total.get(r, 0) + c) % 2
+            for r, c in total.items():
+                if c:
+                    rec.append(r)
+                    tgt.append(q)
+                    coef.append(1)
+        elif j >= 0:
             for r, c in reads.get(j, ()):
                 rec.append(r)
                 tgt.append(q)

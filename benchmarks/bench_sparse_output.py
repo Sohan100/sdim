@@ -3,7 +3,7 @@ What sparse detector rows cost, by route, on rotated surface codes of d rounds w
 
 Each line of the output is one cell (route, d, p, q, shots) as JSON. The routes:
 
-* ``sparse``: `CompiledDemSampler.sample_sparse`, whatever SDIM_DEM_CHAIN makes of it.
+* ``sparse``: `CompiledDemSampler.sample_sparse`, on the stream that --chain chooses.
 * ``dense``: `sample` and then `sdim.dem._sparsify`, split into the sampling, the dense buffer
   (allocating it and touching its pages) and the conversion.
 * ``events``: the sparse rows of the event sampler, `sdim._sparse_events.SparseEventStream`,
@@ -15,7 +15,7 @@ Times are in seconds per call, the median of the repeats, on a sampler that has 
 Run one process at a time:
 
     python -P benchmarks/bench_sparse_output.py --routes sparse,dense --out none.jsonl
-    SDIM_DEM_CHAIN=1 python -P benchmarks/bench_sparse_output.py --routes sparse,dense --out chain.jsonl
+    python -P benchmarks/bench_sparse_output.py --chain --routes sparse,dense --out chain.jsonl
 """
 
 from __future__ import annotations
@@ -165,11 +165,15 @@ def main():
     parser.add_argument("--shots", type=ints, default=[1, 64, 1024, 65536])
     parser.add_argument("--budget", type=float, default=0.3, help="seconds of repeats in a cell")
     parser.add_argument("--out", default="-")
+    parser.add_argument("--chain", action="store_true", help="turn on the chain stream of the DEM samplers")
     args = parser.parse_args()
     from sdim import _backend
+    import sdim.dem
+
+    sdim.dem._CHAIN_STREAM = args.chain
 
     out = sys.stdout if args.out == "-" else open(args.out, "w")
-    info = {"backend": _backend.report(), "chain": os.environ.get("SDIM_DEM_CHAIN", "")}
+    info = {"backend": _backend.report(), "chain": args.chain}
     print(json.dumps(info), file=out, flush=True)
     for q in args.q:
         for d in args.d:

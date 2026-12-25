@@ -127,13 +127,13 @@ inline __m512i values_avx512(uint64_t w) {
 }
 
 // Rows of up to this many bytes are written in whole vectors, past their end. The next row overwrites that part.
-constexpr int64_t kShortRow = 512;
+constexpr int64_t kOverRow = 512;
 
 // The number of rows, from the first on, whose bits can be read 9 bytes at a time and whose values can be written in
 // whole vectors of `values`, all inside the arrays.
 template <class T>
 int64_t rows_with_room(int64_t stride, int64_t n, int64_t begin, int64_t width, int64_t values) {
-    if (width * static_cast<int64_t>(sizeof(T)) > kShortRow) {
+    if (width * static_cast<int64_t>(sizeof(T)) > kOverRow) {
         return 0;
     }
     const int64_t read = ((begin + (width - 1) / 64 * 64) >> 3) + 9, write = (width + values - 1) / values * values;
@@ -237,6 +237,46 @@ void spread_avx512(const uint8_t* row, int64_t size, int64_t begin, int64_t n, T
         part(c, n - c);
     }
 }
+
+// One column of rows of 8 or 16 bytes as bytes, 16 rows at a time. Returns the rows it wrote, from the first on.
+SDIM_PO_TARGET(SDIM_PO_512)
+int64_t one_column_avx512(const uint8_t* rows, int64_t stride, int64_t n, int64_t column, uint8_t* out) {
+    const __m512i bit = _mm512_set1_epi64(static_cast<int64_t>(uint64_t{1} << (column & 63)));
+    const __m128i one = _mm_set1_epi8(1);
+    int64_t i = 0;
+    for (; i + 16 <= n; i += 16, rows += 16 * stride) {
+        const auto words = [&](int k) SDIM_PO_TARGET(SDIM_PO_512) {
+            return static_cast<uint32_t>(_mm512_test_epi64_mask(_mm512_loadu_si512(rows + 64 * k), bit));
+        };
+        uint32_t on = words(0) | words(1) << 8;
+        if (stride == 16) {
+            // Every second word of 32, gathered in the low 16 bits.
+            on = (on | words(2) << 16 | words(3) << 24) >> (column >> 6) & 0x55555555u;
+            on = (on | on >> 1) & 0x33333333u;
+            on = (on | on >> 2) & 0x0F0F0F0Fu;
+            on = (on | on >> 4) & 0x00FF00FFu;
+            on = on | on >> 8;
+        }
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + i), _mm_maskz_mov_epi8(static_cast<__mmask16>(on), one));
+    }
+    return i;
+}
+
+#define SDIM_PO_STREAM(name, target, bytes, V, load, stream)                                      \
+    SDIM_PO_TARGET(target)                                                                        \
+    void name(const uint8_t* from, uint8_t* to, int64_t n) {                                      \
+        const auto past = static_cast<int64_t>(reinterpret_cast<uintptr_t>(to) & (bytes - 1));    \
+        const int64_t head = std::min<int64_t>(n, (bytes - past) & (bytes - 1));                  \
+        std::memcpy(to, from, static_cast<size_t>(head));                                         \
+        int64_t i = head;                                                                         \
+        for (; i + bytes <= n; i += bytes) {                                                      \
+            stream(reinterpret_cast<V*>(to + i), load(reinterpret_cast<const V*>(from + i)));     \
+        }                                                                                         \
+        std::memcpy(to + i, from + i, static_cast<size_t>(n - i));                                \
+    }
+
+SDIM_PO_STREAM(stream_avx2, "avx2", 32, __m256i, _mm256_load_si256, _mm256_stream_si256)
+SDIM_PO_STREAM(stream_avx512, SDIM_PO_512, 64, __m512i, _mm512_load_si512, _mm512_stream_si512)
 #endif
 
 template <class T>
@@ -252,14 +292,26 @@ void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, 
     } else if (isa == Isa::avx2) {
         spread = &spread_avx2<T>;
     }
-    stream = stream && isa != Isa::scalar && width * static_cast<int64_t>(sizeof(T)) > kShortRow;
+    stream = stream && (isa == Isa::avx512 || isa == Isa::avx2);
+    const int64_t row_bytes = width * static_cast<int64_t>(sizeof(T));
+    if (stream && width > 1 && shares_lines(row_bytes, out)) {
+        return stream_rows(n, row_bytes, out, isa, [&](int64_t i, int64_t count, uint8_t* to) {
+            spread_rows<T>(rows + i * stride, stride, count, begin, width, to, Write::all, isa);
+        });
+    }
 #else
     (void)isa;
 #endif
     T* to = reinterpret_cast<T*>(out);
     if (width == 1) {
         const uint8_t* row = rows + (begin >> 3);
-        for (int64_t i = 0; i < n; ++i) {
+        int64_t i = 0;
+#if defined(SDIM_PO_X86)
+        if (sizeof(T) == 1 && isa == Isa::avx512 && (stride == 8 || stride == 16)) {
+            i = one_column_avx512(rows, stride, n, begin, out);
+        }
+#endif
+        for (; i < n; ++i) {
             to[i] = static_cast<T>(row[i * stride] >> (begin & 7) & 1);
         }
         return;
@@ -309,6 +361,15 @@ void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin
     for (; i < n; ++i) {
         copy_bits(rows + i * stride, (n - i) * stride, begin, width, out + i * bytes);
     }
+}
+
+void stream_bytes(const uint8_t* from, uint8_t* to, int64_t n, Isa isa) {
+#if defined(SDIM_PO_X86)
+    return isa == Isa::avx512 ? stream_avx512(from, to, n) : stream_avx2(from, to, n);
+#else
+    (void)isa;
+    std::memcpy(to, from, static_cast<size_t>(n));
+#endif
 }
 
 void write_fence() {

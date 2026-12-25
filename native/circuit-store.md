@@ -15,8 +15,12 @@ them through `native/src/circuit_store.hpp`. They are private and may change bet
 | `head` | int32 | index into `heads` | 0 |
 | `end` | int64 | end of the call's entries in `qudits` and `targets` | the end of the row before |
 | `param` | int64 | slot in `params`, -1 for a call without parameters, or `-2 - t` for block `t` of `terms` | the number of repetitions |
-| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms that are lookbacks, 32 where each operation gets a params dict of its own | 8 if its rounds share their instructions, else 0 |
-| `body` | int32 | 0 | the number of rows in its body, nested loops included |
+| `kind` | int32 | 1 if it has qudits, 2 if it has targets, 4 for an odd row, 16 for terms that are lookbacks, 32 where each operation gets a params dict of its own, 64 where it gets copies of the lists and numpy arrays in it too | 8 if its rounds share their instructions, else 0 |
+| `body` | int32 | 0, or 1 + the Stim index of an observable that `from_stim` read | the number of rows in its body, nested loops included |
+
+The index in `body` goes with the row through every copy and join. An index that occurs more than once in a
+circuit, a loop included, is one observable. `sdim/_observable_sums.py` finds that out and adds the lines up
+for whatever reads the circuit. Instructions carry the index as the private attribute `_stim_index`.
 
 The entries of a row start at the `end` of the row before it.
 
@@ -100,13 +104,15 @@ code writes the loops out, the next call makes the cache again.
 
 `c * n`, `a + b`, `a += b`, `c *= n` and `c.copy()` hold the instruction objects of the circuits they are
 made of. While no list has been made, they join the arrays and not the lists.
-Circuits of a few operations are joined as lists all the same, since that takes less time (`_SMALL_CALLS` in
-`sdim/circuit.py`). Without the extension `a += b` joins arrays only where one of the two holds a loop.
+Without the extension, circuits of a few operations are joined as lists all the same, since that takes less time
+(`_SMALL_CALLS` in `sdim/circuit.py`), and `a += b` joins arrays only where one of the two holds a loop. A loop
+that is joined to a list is written out.
 
 - `share()` puts the calls that the store has so far in a `_Shared`, which the store and every circuit
   joined from it point to. Its calls never change. The C++ `circuit_again` gives it the arrays alone, and
   `_Shared.store` makes a store of them when it is first asked for.
-- `a + b` and `c.copy()` copy the arrays of the first circuit whole (`start_with`), so they take time in proportion to
+- `a + b` and `c.copy()` copy the arrays of the first circuit whole (`circuit_again` for one without loops, else
+  `start_with`), so they take time in proportion to
   its calls. Only `a += b` takes time in proportion to `b`.
 - A join that runs out of memory leaves the calls as they were. What can fail comes first, and `store_cut`
   takes out what was appended without a use of the allocator.
@@ -155,3 +161,81 @@ Circuits of a few operations are joined as lists all the same, since that takes 
   has `kind` bit 32. Each of its instructions then gets a params dict of its own when the instructions are
   made, with its own copy of a Pauli table. The compile passes only read the values and use one dict per row.
   A row with a Pauli table has the bit even with one operation, because rows can share a slot's table.
+
+The bits of `kind` are 1 (qudits), 2 (targets), 4 (odd row), 8 (rounds that share their instructions), 16 (terms
+that are lookbacks), 32 (a params dict for each operation) and 64 (only with 32, copies of the lists in that dict,
+set by `scale_noise` for a `prob_dist`). The `.chp` reader gives several gates one list, so its rows lack bit 64.
+A new bit needs a new form number in pickles once a release writes form 1.
+
+## Text and files
+
+- `to_stim` and `write_circuit` read the rows with their loops. C++ makes the lines of a loop's body once and copies
+  them for each round, and changes only what depends on the round, such as a record counted from the start. The
+  file is written in pieces, after everything that can fail.
+- `read_circuit` finds repeats in the text of a large file, from 2^20 bytes or 2^16 lines on, and stores a
+  part that repeats as a loop with its count.
+
+## In a pickle
+
+A circuit with loops, or with many calls, whose list has not been made is pickled as its arrays if all its rounds
+together have at least 65,536 operations. `copy.deepcopy` takes the same way. All other circuits are pickled with
+their list, in the bytes they always had, and so is a circuit with an odd call.
+
+`_OperationStore.listed` gives the list for code that only reads it, with the same objects in it more than once as in
+`Circuit.operations`. It is made anew and not kept, so a circuit keeps its loops when it is pickled, copied, or given to
+`without_noise` or `scale_noise`.
+
+`pickle` stores a call of `sdim.circuit._circuit_saved_by_sdim_2_1`. sdim 2.0.2 and older do not have it, so they stop
+with an AttributeError that shows the name. The state is the circuit's `__dict__` with this tuple as `operations`,
+made and read by `sdim/_circuit_pickle.py`.
+
+| place | content |
+| --- | --- |
+| 0 | the number of the form, 1 |
+| 1 | `rows`, little-endian |
+| 2, 3 | `qudits` and `targets` |
+| 4 | `heads` |
+| 5 | the slots of `params` that a row names |
+| 6, 7 | `terms` and `term_ends`, the blocks that a row names |
+| 8 | `nodes`, four numbers each |
+
+Places 2, 3, 6, 7 and 8 are pairs, the bytes per number and the little-endian numbers, with the fewest bytes
+that hold all of them. A node is `0, number of the _Shared, first row, rows` or `1, repetitions, row of the loop,
+children`, and its children follow it. So the circuit that is loaded shares instructions where the first one did.
+
+The loader does not trust the file. Before it makes a store it checks the sizes, that `end` grows and stops at the
+last operand, that heads, slots and terms exist and fit each other, that a gate id is the one in its gate table, that a
+loop ends inside the loop around it, that no lookback goes past the first record, and that nodes lie on
+equal rows. It refuses unknown bits of `kind`, other form numbers and more than 256 loops inside each other. The error is a ValueError.
+
+## Comparing and changing without a list
+
+`==` compares two stores by the numbers of their operations (`sdim/_circuit_equal.py`). Where both sides are in a loop
+with bodies of m and n operations, the first m + n - gcd(m, n) of them tell the rest. So circuits
+whose loops are cut in different ways are compared without writing the rounds out. A circuit read from text with the
+rounds written out has no loops, and the comparison reads all its operations.
+
+`without_noise` and `scale_noise` change the rows (`sdim/_circuit_noise.py`). Each different gate and parameter goes
+through `add_gate` once. Gates that would then share a list, such as a `prob_dist` in a loop, get kind bit 64, and
+each has its own copy in the list of operations. A circuit with loops and fewer than 300 gates, the rounds not counted,
+gets each of these gates by `add_gate`, once for all rounds, which is faster there. This border and the one for pickles
+are `_FEW_CALLS` and `_FEW_PICKLED` in `sdim/circuit.py`.
+
+`copy.copy` gives a circuit with the same store, since both have one list. The circuit that is read first
+makes the list, and the other takes it from `made`. Appends to either go to the same store.
+
+## Times
+
+First call in a new process, on a rotated surface code with distance 71 and 71 rounds at q = 2, on one core of a 2.3 GHz
+Xeon. The peak memory is what the call adds. Stim 1.16 is there for comparison.
+
+| call | sdim before | sdim | Stim |
+| --- | --- | --- | --- |
+| text with the rounds written out | 34.7 s, 2.1 GB | 30 to 34 ms, 108 MB | 306 ms |
+| text with `REPEAT` | | 11 ms, 10.5 MB | 10.4 ms |
+| pickle and unpickle | 14.7 s, 4.8 GB | 18 to 20 ms, 13 MB | 17 ms, 4 MB |
+| `write_circuit` | 10 s, 1.3 GB | 109 ms, 8 MB | |
+| `read_circuit` | 11 s, 5.3 GB | 120 ms, 143 MB | |
+
+`to_stim` writes the rounds out, so its time is the one to compare with 306 ms. A pickle holds the loops, as Stim's does.
+With the rounds written out in the circuit itself, 5.7 million rows, a pickle takes about 2 s in each direction.

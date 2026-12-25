@@ -344,6 +344,12 @@ class LogicalErrorRate(Experiment, name="ler"):
         self.coefficient_layout = coefficient_layout
 
     def rounds_for(self, code: CSSCode) -> int:
+        """
+        The number of rounds for a code: `rounds`, or the code distance for "d".
+
+        Raises:
+            ValueError: If rounds is "d" and the code has no finite distance.
+        """
         if self.rounds == "d":
             if not np.isfinite(code.distance):
                 raise ValueError(f"{code.label} has no finite distance; give rounds explicitly")
@@ -520,6 +526,7 @@ class LogicalErrorRate(Experiment, name="ler"):
         return out
 
     def expected_observables(self, code: CSSCode) -> np.ndarray:
+        """The noiseless values of the k observables, all zero."""
         return np.zeros(code.k, dtype=np.int64)
 
 

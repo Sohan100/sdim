@@ -24,8 +24,8 @@ program = Program(circuit) # Must be given an initial circuit as a constructor a
 result = program.simulate(show_measurement=True) # Runs the program and prints the measurement results. Also returns the results as a list of MeasurementResult objects.
 ```
 
-Output:
-```plaintext
+It prints the following, or the same with 0 in place of each 1, since the outcome of qudit 0 is random:
+```text
 Measurement results for shot 1:
 Measured qudit (0) as (1) and was random
 Measured qudit (1) as (1) and was deterministic
@@ -133,6 +133,27 @@ _LAZY_SUBMODULES = ("_jit", "_primes", "circuit", "circuit_io", "dem", "gatedata
                     "pauli_channel", "program", "random_circuit", "tableau", "unitary")
 # Keep the original star import independent of which submodules have been used.
 _STAR_NAMES = sorted(set(_LAZY_NAMES) | {n for n in _LAZY_SUBMODULES if not n.startswith("_") and n != "dem"})
+
+# For type checkers, which cannot follow __getattr__ and would see every name above as Any. Python never
+# runs this block. The name is deleted again, so that dir(sdim) is as it was.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from . import (circuit as circuit, circuit_io as circuit_io, dem as dem, gatedata as gatedata,
+                   pauli_channel as pauli_channel, program as program, random_circuit as random_circuit,
+                   tableau as tableau, unitary as unitary)
+    from .circuit import Circuit as Circuit
+    from .circuit_io import (circuit_to_cirq_circuit as circuit_to_cirq_circuit,
+                             cirq_statevector_from_circuit as cirq_statevector_from_circuit,
+                             read_circuit as read_circuit, write_circuit as write_circuit)
+    from .program import Program as Program
+    from .random_circuit import (generate_and_write_random_circuit as generate_and_write_random_circuit,
+                                 generate_random_clifford_circuit as generate_random_clifford_circuit)
+    from .tableau.dataclasses import MeasurementResult as MeasurementResult, Tableau as Tableau
+    from .tableau.tableau_composite import WeylTableau as WeylTableau
+    from .tableau.tableau_prime import ExtendedTableau as ExtendedTableau
+
+    __version__ = ""             # not annotated: an annotation would add __annotations__ to dir(sdim)
+del TYPE_CHECKING
 
 
 def __getattr__(name):

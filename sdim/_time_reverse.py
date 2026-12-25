@@ -4,8 +4,9 @@ The time reverse of a circuit, keeping its detectors, observables and chosen flo
 
 Gates are inverted and their order reversed, so a Pauli that travelled forwards travels back.  A
 reset becomes a measurement.  A measurement becomes a reset where something is sensitive to the
-qudit before it and nothing is after it, and stays a measurement otherwise.  Which records each
-detector and flow then needs follows from how its Pauli changes at the collapse.  Signs are not
+qudit before it and nothing is after it, and stays a measurement otherwise.  It becomes a reset too
+where a detector names its record more than once and the coefficients cancel, as in Stim.  Which
+records each detector and flow then needs follows from how its Pauli changes at the collapse.  Signs are not
 tracked.
 """
 
@@ -13,11 +14,15 @@ from __future__ import annotations
 
 import copy
 
+from . import _backend, _circuit_core
+from . import circuit as _circuit
 from ._flows import Flow, _require_prime
+from ._observable_sums import carry_from_store, one_added_up
 from ._pauli import Pauli
 from ._program_arrays import program_arrays
 from ._regions import _record_terms
 from .circuit import Circuit
+from .dem import _LINEAR_PART, _LINEAR_SOURCE
 
 __all__ = ["time_reversed_for_flows"]
 
@@ -70,6 +75,76 @@ def _add(entries: dict, target: int, x: int, z: int, q: int) -> None:
         entries[target] = new
 
 
+def _named_records(gate, operations, q: int) -> set:
+    """
+    The records with a coefficient other than 0 in a term of a detector or observable, also where the terms of a record
+    cancel. Texts that aren't a plain sum of records are left out.
+    """
+    named, measured = set(), 0
+    for g, op in zip(gate.tolist(), operations):
+        if g in (14, 15):
+            measured += 1
+        elif g in (19, 20):
+            text = op.params.get("expr")
+            if isinstance(text, str) and _LINEAR_SOURCE.fullmatch(text):
+                for _, left, sign, record, right in _LINEAR_PART.findall(text):
+                    if int(left or 1) * int(right or 1) % q:
+                        k = int(sign + record)
+                        named.add(measured + k if k < 0 else k)
+    return named
+
+
+def _read(circuit: Circuit):
+    """(object, store) of a circuit that have the same operations, or None. The store has the parameters."""
+    n, q = circuit.num_qudits, circuit.dimension
+    for _ in range(4):
+        store = _circuit.operations_of(circuit)
+        if type(store) is not _circuit._OperationStore:
+            found = _circuit_core._calls_of(store)
+            made = _circuit._OperationStore([((None,), *call[1:]) if not call[3] else call for call, _ in found])
+            made._packed()
+            made._number({row: number for row, (_, number) in enumerate(found) if number})
+            made = made.folded_store()
+            found = _circuit_core.core_of_store(made, n, q)
+            return found and (found[0], made)
+        if store.closed:
+            continue
+        if store.unread is not None:
+            store._read_in()
+        found = _circuit_core.held_core(circuit)
+        seen = store.version, len(store.rows)
+        if found is None or store.kept_core is None or store.kept_core[:2] != seen or store.kept_core[2] is not found:
+            if found is None:
+                return None
+            continue
+        view = store.folded_store()
+        if (store.version, len(store.rows)) == seen:
+            return found[0], view
+    return None
+
+
+def _time_reversed(circuit: Circuit, flows: list, keep_measurements: bool):
+    """time_reversed_for_flows in C++ (native/time-reverse.md), or None where Python has to answer, errors included."""
+    if _backend._native() is None or type(circuit.num_qudits) is not int or type(circuit.dimension) is not int:
+        return None
+    found = _read(circuit)
+    if found is None:
+        return None
+    core, store = found
+    q = circuit.dimension
+    out = Circuit(circuit.num_qudits, q)
+    records = core.time_reverse(store, out.__dict__["operations"], out.gate_data, flows, keep_measurements, _copied)
+    if records is None:
+        return None
+    carry_from_store(store, circuit, out)
+    return out, [Flow(dimension=q, input=Pauli(flow.output.factors, q), output=Pauli(flow.input.factors, q), records=needed)
+                 for flow, needed in zip(flows, records)]
+
+
+def _copied(value):
+    return _circuit_core._copied(value, {})
+
+
 def time_reversed_for_flows(circuit: Circuit, flows=(), *, dont_turn_measurements_into_resets: bool = False) -> tuple:
     """
     Reverses a circuit in time.
@@ -91,6 +166,20 @@ def time_reversed_for_flows(circuit: Circuit, flows=(), *, dont_turn_measurement
     """
     q = int(circuit.dimension)
     _require_prime(q)
+    circuit = one_added_up(circuit, places=False)
+    flows = list(flows)
+    try:
+        read = [f if isinstance(f, Flow) else Flow(f, q) for f in flows]
+    except (TypeError, ValueError):
+        found = None        # an error of the circuit comes before one of a flow
+    else:
+        found = _time_reversed(circuit, read, bool(dont_turn_measurements_into_resets))
+    return _reversed_in_python(circuit, flows, dont_turn_measurements_into_resets) if found is None else found
+
+
+def _reversed_in_python(circuit: Circuit, flows: list, dont_turn_measurements_into_resets: bool) -> tuple:
+    """time_reversed_for_flows for any circuit."""
+    q = int(circuit.dimension)
     gate, qa, qb, scalar = program_arrays(circuit, "time_reversed_for_flows")
     terms, num_detectors, num_observables = _record_terms(circuit)
     flows = [f if isinstance(f, Flow) else Flow(f, q) for f in flows]
@@ -116,6 +205,7 @@ def time_reversed_for_flows(circuit: Circuit, flows=(), *, dont_turn_measurement
             _add(state[a], first_flow + k, x, z, q)
 
     operations = circuit.operations
+    named = _named_records(gate, operations, q)
     out = Circuit(circuit.num_qudits, q)
     new_terms: list = [{} for _ in range(first_flow + len(flows))]
     made = 0                        # records of the reversed circuit so far
@@ -162,7 +252,7 @@ def time_reversed_for_flows(circuit: Circuit, flows=(), *, dont_turn_measurement
                     raise ValueError(f"{name_of(target)} does not hold: it anticommutes with "
                                      f"instruction {position}")
             used = [(target, value) for target, value in terms.get(record, ()) if value % q]
-            reset = used and not here and not dont_turn_measurements_into_resets
+            reset = (used or record in named) and not here and not dont_turn_measurements_into_resets
             for target, value in used:
                 _add(here, target, 0, value, q) if g == 14 else _add(here, target, -value, 0, q)
             if reset:

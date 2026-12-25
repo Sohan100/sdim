@@ -8,7 +8,7 @@ Every record of a noiseless circuit is an affine form mod q in the records that 
 The symbols u[0], u[1], ... are independent and uniform in [0, q), and each is a random record,
 in the order of the records.  random[r] is the symbol of record r, or -1 when the records before it
 fix it.  `SymbolRun` finds the forms in one run, and `sample` draws the symbols and adds up the forms.
-The symbols of the shots are the fills of docs/measurement-records.md, so that the shots are those that
+The symbols of the shots are the fills of docs/design/measurement-records.md, so that the shots are those that
 `sdim._measurement_records` has under the same key.
 sdim/tableau/SYMBOLIC.md has the method.
 
@@ -21,15 +21,24 @@ from __future__ import annotations
 import numpy as np
 
 from . import _backend
-from ._lazy_jit import _kernel
+from ._lazy_jit import _kernel, thread_count
 from ._pauli_direct import _store
 from ._pauli_run import _MUL, _SKIPPED, _GATE_IDS, _operations, mul_scalar
 from ._primes import isprime
+from .circuit import operations_of
 from .gatedata import feedback_label
 
 _M, _M_X, _RESET, _N1, _N2, _FEEDBACK = 14, 15, 16, 17, 18, 33
 # Shots per block, which shares its generators.
 BLOCK = 512
+# A run with fewer qudits has no work that is worth a second thread (native/threads-in-one-run.md).
+_THREADS_FROM = 750
+
+# one_shot keeps the forms at this call, if they have at most so many terms.  A term takes 4 bytes at q = 2 and 8
+# above, and a gate of the circuit takes at least 16.
+_KEEP_FROM = 4
+_KEPT_TERMS = 1 << 16
+_KEPT_TERMS_PER_GATE = 4
 _ERRORS = ("", "acts on qudit {a}{b}, which a circuit of {n} qudits does not allow",
            "acts on qudit {a} twice", "reads a record that is not there yet")
 
@@ -436,7 +445,7 @@ def stream_key(seed: int) -> tuple:
     module = _backend._native()
     if module is not None:
         return module.seed_stream_key(seed)
-    from .dem import _stream_key
+    from ._tasks import _stream_key
 
     return _stream_key(seed)
 
@@ -524,8 +533,9 @@ class SymbolRun:
         module = _backend._choose(backend)
         if module is not None:
             native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
+            threads = thread_count() if n >= _THREADS_FROM else 1
             error, where, *result = module.symbol_run(n, q, *native, bool(resets), _backend.native_isa(),
-                                                most_terms)
+                                                      most_terms, threads)
         else:
             dtype = np.uint8 if q <= 256 else np.uint32
             a, b = np.zeros((2 * n, n), dtype=dtype), np.zeros((2 * n, n), dtype=dtype)
@@ -619,6 +629,9 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
     """
     SymbolRun(circuit, resets=resets).sample(1, seed, first=shot), without the forms where the extension is
     there.  It takes less time and memory for a circuit whose records have many terms.
+
+    The fourth call on a circuit that has not changed keeps the forms with it when they are small, and later calls
+    take the shot from them.
     """
     n, q, seed, shot = int(circuit.num_qudits), int(circuit.dimension), int(seed), int(shot)
     module = _backend._choose(backend)
@@ -628,17 +641,51 @@ def one_shot(circuit, seed: int, *, shot: int = 0, resets: bool = True, bit_pack
         raise ValueError("seed must be in [0, 2**64), and shot in [0, 2**63 - 1).")
     if bit_packed and q != 2:
         raise ValueError("bit_packed needs dimension 2.")
-    _check_dimension(q)
+    store = operations_of(circuit)
+    # None, 1 after a call, and then the circuit that later calls had, their number and the forms or None.  The version
+    # tells every change of a store but an added row, which the number of rows tells.  operations_of gives a list for a
+    # circuit with instructions that somebody else can change, and nothing is kept for one with parameters.
+    kept, calls = getattr(store, "shot_forms", None), 0
+    if kept is not None and kept != 1:
+        if kept[:5] == (n, q, bool(resets), store.version, len(store.rows)) and not store.pending and not store.folded:
+            calls, forms = kept[5:]
+            if forms is not None:
+                return _as_shot(module.symbol_kept_shot(forms, seed, shot), q, bit_packed)
+    if q != 2:
+        _check_dimension(q)
     isa, store = _backend.native_isa(), _store(circuit, backend)[1]
-    shown = None if store is None else module.symbol_values_of_store(store, n, q, bool(resets), isa, seed, shot)
+    # The extension starts them only for a run with enough work to share.
+    threads = thread_count() if n >= _THREADS_FROM else 1
+    shown = None if store is None else module.symbol_values_of_store(store, n, q, bool(resets), isa, seed, shot,
+                                                                     threads)
     if shown is None:
         fields = circuit_arrays(circuit)
         native = [np.ascontiguousarray(a, dtype=np.int64) for a in fields]
-        error, where, shown, _ = module.symbol_values(n, q, *native, bool(resets), isa, seed, shot)
+        error, where, shown, _ = module.symbol_values(n, q, *native, bool(resets), isa, seed, shot, threads)
         if error:
             raise _error(error, where, fields, n, circuit.gate_data)
-    records = np.frombuffer(shown, dtype=_shot_dtype(q))
-    return np.packbits(records[None], axis=1, bitorder="little") if bit_packed else records[None]
+    elif kept is None:
+        store.shot_forms = 1
+    elif calls < _KEEP_FROM:
+        _count_shot(module, store, (n, q, bool(resets), store.version, len(store.rows)), max(calls, 1) + 1, isa, threads)
+    return _as_shot(shown, q, bit_packed)
+
+
+def _count_shot(module, store, key, calls, isa, threads):
+    """Notes that this is call number `calls` of one_shot on the circuit, and keeps its forms at call _KEEP_FROM."""
+    forms = None
+    if calls == _KEEP_FROM:
+        most = max(_KEPT_TERMS, _KEPT_TERMS_PER_GATE * (len(store.qudits) >> 3))
+        try:
+            forms = module.symbol_kept_shots(store, *key[:3], isa, most, threads)
+        except MemoryError:         # the shot is there, and later calls do without the forms
+            pass
+    store.shot_forms = *key, calls, forms
+
+
+def _as_shot(shown, q, bit_packed):
+    records = np.frombuffer(shown, dtype=np.uint8 if q < 128 else _shot_dtype(q))[None]
+    return np.packbits(records, axis=1, bitorder="little") if bit_packed else records
 
 
 def _gate_table():

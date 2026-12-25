@@ -1,12 +1,12 @@
 """
 Checks that the frame sampler's two streams (sdim.frame_chain's chain stream and the stream it
-replaced, SDIM_FRAME_CHAIN=1 and =0) sample the same distribution, by the two-proportion z-tests
+replaced, sdim.frame_chain.ENABLED on and off) sample the same distribution, by the two-proportion z-tests
 of `harness.compare_stats`: every detector's and observable's non-zero rate, every pair's joint
 rate and, for q > 2, every value's rate (q <= 16) and the rate of D_i + c D_j != 0 (mod q).
 
     python benchmarks/compare/frame_stream_check.py --shots 1000000
 
-Each side runs in its own process with the stream chosen by SDIM_FRAME_CHAIN, sampling every
+Each side runs in its own process with the stream chosen by --stream, sampling every
 circuit of the grid with `Program.sample_detectors` from its own seed, so the two samples are
 independent. All the tests of all the circuits form one family: the verdict is "agree" when no
 |z| passes the Bonferroni threshold for the total number of tests at family-wise level --alpha
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 import time
@@ -49,7 +48,9 @@ def worker(args) -> None:
     from sdim_adapter import to_sdim
     from sdim import Program
     import sdim
-    out = {"sdim": sdim.__file__, "stream": os.environ.get("SDIM_FRAME_CHAIN", ""), "stats": {}}
+    import sdim.frame_chain
+    sdim.frame_chain.ENABLED = args.stream == "1"
+    out = {"sdim": sdim.__file__, "stream": args.stream, "stats": {}}
     np.random.seed(args.seed)
     for spec in (Spec.from_dict(s) for s in json.loads(args.specs)):
         program = Program(to_sdim(build(spec)))
@@ -84,6 +85,7 @@ def main(argv=None) -> int:
                     help="the verdict and every circuit's test summary")
     # Internal: one side.
     ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--stream", default="0", help=argparse.SUPPRESS)
     ap.add_argument("--specs", help=argparse.SUPPRESS)
     ap.add_argument("--seed", type=int, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
@@ -100,12 +102,11 @@ def main(argv=None) -> int:
     sides = {}
     for name, flag, seed in (("chain", "1", 20261217), ("previous", "0", 777)):
         path = out / f"{name}.json"
-        print(f"{name}: SDIM_FRAME_CHAIN={flag}", file=sys.stderr, flush=True)
-        env = dict(os.environ, SDIM_FRAME_CHAIN=flag)
+        print(f"{name}: sdim.frame_chain.ENABLED={flag}", file=sys.stderr, flush=True)
         subprocess.run([sys.executable, "-I", __file__, "--worker", "--root", str(Path(args.root).resolve()),
                         "--specs", json.dumps([s.to_dict() for s in specs]), "--seed", str(seed),
-                        "--shots", str(args.shots), "--chunk", str(args.chunk), "--out", str(path)],
-                       check=True, env=env)
+                        "--shots", str(args.shots), "--chunk", str(args.chunk), "--out", str(path), "--stream", flag],
+                       check=True)
         sides[name] = json.loads(path.read_text())
     rows = {}
     for spec in specs:

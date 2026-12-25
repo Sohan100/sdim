@@ -22,6 +22,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "signals.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -1178,7 +1179,7 @@ nb::object rows_of(Py_ssize_t n, Gate gate, int64_t n1_id, int64_t n_qudits, dou
                 nb::object split =
                     nb::steal(PyObject_CallFunctionObjArgs(class_rows, table, num_qudits.ptr(), nullptr));
                 if (!split.is_valid()) {
-                    PyErr_Clear();
+                    if (!sdim_native::drop_expected_error()) throw nb::python_error();
                     return nb::none();
                 }
                 if (!PyTuple_CheckExact(split.ptr())) return nb::none();
@@ -1358,7 +1359,7 @@ nb::object noise_rows(nb::handle noise_obj, int64_t n1_id, int64_t n_qudits, dou
         for (int f = 0; f < 4; ++f) {
             attrs[f] = nb::steal(PyObject_GetAttr(instr, key(f)));
             if (!attrs[f].is_valid()) {
-                PyErr_Clear();
+                if (!sdim_native::drop_expected_error()) throw nb::python_error();
                 return false;
             }
         }

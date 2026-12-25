@@ -24,6 +24,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import operator
+from collections import deque
 import os
 import threading
 import warnings
@@ -34,6 +35,9 @@ import numpy as np
 from . import _backend
 from . import _magic_order as _order
 from . import _magic_state as _state
+from ._observable_sums import one_added_up
+from ._signals import interrupt_behind
+from ._workers import run_on_threads
 
 __all__: list = []
 
@@ -141,7 +145,7 @@ class _Qubits:
             re, im = (np.append(v, np.zeros(size - len(v))) for v in (re, im))
             x, z, turn = self._axis(t.x, t.z)
             c, s = self.half[t.angle]
-            at = np.arange(size) ^ x
+            at = np.arange(size, dtype=np.int64) ^ x
             g = np.where(self._odd(z & at) ^ bool(digit & 1) ^ (turn in (0, 3)), -1.0, 1.0) * s
             if turn & 1:
                 re, im = c * re + g * re[at], c * im + g * im[at]
@@ -152,7 +156,7 @@ class _Qubits:
     def weights(self, level, vector) -> np.ndarray:
         re, im = vector
         x, z, turn = self._axis(level.x, level.z)
-        at = np.arange(len(re)) ^ x
+        at = np.arange(len(re), dtype=np.int64) ^ x
         g = np.where(self._odd(z & at) ^ (turn in (1, 2)), -1.0, 1.0)
         parts = g * (re * im[at] - im * re[at]) if turn & 1 else g * (re * re[at] + im * im[at])
         norm, mean = _in_order(_by_four(re * re + im * im)), _in_order(_by_four(parts))
@@ -165,7 +169,7 @@ class _Qubits:
     def close(self, level, vector, outcome: int, f: float):
         re, im = vector
         x, z, turn = self._axis(level.x, level.z)
-        i, low = np.arange(1 << (len(level.x) - 1)), 1 << level.at
+        i, low = np.arange(1 << (len(level.x) - 1), dtype=np.int64), 1 << level.at
         j = (i & ~(low - 1)) << 1 | (i & (low - 1))
         if x:
             t = j ^ x
@@ -186,8 +190,8 @@ class _Qudits:
 
     def __init__(self, angles, q: int):
         self.q, self.angles = q, angles
-        self.root = _roots(np.arange(q), q)
-        self.fine = _roots(np.arange(9), 9) if q == 3 else self.root
+        self.root = _roots(np.arange(q, dtype=np.int64), q)
+        self.fine = _roots(np.arange(9, dtype=np.int64), 9) if q == 3 else self.root
         self.known: dict = {}
 
     def length(self, k: int) -> int:
@@ -196,7 +200,7 @@ class _Qudits:
     def _weights(self, angle: int) -> tuple:
         """The Fourier weights of a rotation and its angles on the eigenvalues, as (c, f)."""
         if angle not in self.known:
-            q, (re, im), k = self.q, self.fine, np.arange(self.q)
+            q, (re, im), k = self.q, self.fine, np.arange(self.q, dtype=np.int64)
             a, b, c = (int(v) for v in self.angles[angle])
             power = np.array([a, b, c]) if q == 3 else (((a * k + b) % q * k + c) % q) * k % q
             order = len(re)
@@ -210,7 +214,7 @@ class _Qudits:
     def _walk(self, x, z) -> tuple:
         """(j - x, z . j, x . z / 2) for all places j."""
         q = self.q
-        back, dot, w, digit = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64), 1, np.arange(q)[:, None]
+        back, dot, w, digit = np.zeros(1, dtype=np.int64), np.zeros(1, dtype=np.int64), 1, np.arange(q, dtype=np.int64)[:, None]
         for a, b in zip(x, z):
             back = ((digit - a) % q * w + back).reshape(-1)
             dot = ((dot + digit * b) % q).reshape(-1)
@@ -218,7 +222,7 @@ class _Qudits:
         return back, dot, sum(a * b for a, b in zip(x, z)) * ((q + 1) // 2) % q
 
     def _factors(self, c, t: int, base: int) -> tuple:
-        e = (base + t * np.arange(self.q)) % self.q
+        e = (base + t * np.arange(self.q, dtype=np.int64)) % self.q
         wr, wi = self.root[0][e], self.root[1][e]
         return c[0][t] * wr - c[1][t] * wi, c[0][t] * wi + c[1][t] * wr
 
@@ -235,7 +239,7 @@ class _Qudits:
             dots = sum(a * b for a, b in zip(turn.x, turn.z)) * ((q + 1) // 2) % q
             size = len(re)
             new = np.zeros((2, size * q if turn.grow else size))
-            at = np.arange(size)
+            at = np.arange(size, dtype=np.int64)
             for t in range(q):
                 lr, li = self._factors(c, t, (digit * t + t * t * dots) % q)
                 lr, li = lr[dot[at]], li[dot[at]]
@@ -253,7 +257,7 @@ class _Qudits:
         """The vector after each outcome, before it gets its norm."""
         q, (re, im) = self.q, vector
         back, dot, dots = self._walk(level.x, level.z)
-        i, low = np.arange(len(re) // q), q**level.at
+        i, low = np.arange(len(re) // q, dtype=np.int64), q**level.at
         first = i // low * low * q + i % low
         for m in outcomes:
             if not any(level.x):
@@ -274,10 +278,10 @@ class _Qudits:
         if q > 16 and any(level.x):
             # `_parts` for many outcomes at a time, with the same operations in the same order.
             back, dot, dots = self._walk(level.x, level.z)
-            i, low = np.arange(len(re) // q), q**level.at
+            i, low = np.arange(len(re) // q, dtype=np.int64), q**level.at
             first, out, step = i // low * low * q + i % low, [], max(1, (1 << 14) // len(i))
             for m in range(0, q, step):
-                minus = q - np.arange(m, min(q, m + step))[:, None]
+                minus = q - np.arange(m, min(q, m + step), dtype=np.int64)[:, None]
                 j, x, y = first, np.zeros((len(minus), len(i))), np.zeros((len(minus), len(i)))
                 for t in range(q):
                     e = (minus * t + (t * t * dots + t * dot[j]) % q) % q
@@ -369,7 +373,7 @@ class Engine:
         w[w < _state._TINY * np.cumsum(w)[-1]] = 0
         last, run = int(np.flatnonzero(w)[-1]), np.cumsum(w)
         r = run[:-1] / run[-1]
-        never = (np.arange(q - 1) >= last) | (r >= 1)
+        never = (np.arange(q - 1, dtype=np.int64) >= last) | (r >= 1)
         thresholds = np.where(never, 0.0, r * 2.0**64).astype(np.uint64)
         thresholds[never] = _NEVER
         norms = np.zeros(q)
@@ -650,7 +654,7 @@ def _smaller(q: int, axes, outputs) -> tuple:
     """
     size = axes.shape[1] // 2
     reduced, kept = _order._reduce(np.unique(axes[:, :size], axis=0), q)
-    free = np.setdiff1d(np.arange(size), kept)
+    free = np.setdiff1d(np.arange(size, dtype=np.int64), kept)
     kept = np.array(kept, dtype=np.int64)
     # For each free qudit c there is one such Z with a 1 at c, no other free qudit, and -reduced[:, c] at the kept ones.
     links = reduced[:, free]
@@ -717,14 +721,14 @@ def _sums(q: int, axes, angles, outputs, known, steps: int) -> tuple:
     each = max(1, int(62 / np.log2(q)))
     place = q**np.arange(each, dtype=np.int64)
 
-    owner = np.arange(len(outputs))
+    owner = np.arange(len(outputs), dtype=np.int64)
     rows = (outputs[:, :-1] % q).astype(np.int16 if q < 128 else np.int64)
     coefficients = power[outputs[:, -1] * unit % n]
     lost: set = set()
 
     def reduced(rows, generators):
         """The rows that commute with new generators, reduced by them, and which these are."""
-        keep = np.arange(len(rows))
+        keep = np.arange(len(rows), dtype=np.int64)
         for z, p in generators:
             good = rows[:, :size] @ z % q == 0
             keep, rows = keep[good], rows[good]
@@ -753,7 +757,7 @@ def _sums(q: int, axes, angles, outputs, known, steps: int) -> tuple:
 
     rows, keep = reduced(rows, known[len(axes)])
     owner, coefficients = owner[keep], coefficients[keep]
-    v = np.arange(q)
+    v = np.arange(q, dtype=np.int64)
     for t in range(len(axes) - 1, -1, -1):
         axis, row = axes[t], angles[t]
         ax, az, turn = axis[:size], axis[size:-1], int(axis[-1])
@@ -919,8 +923,9 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
 
     Args:
         limit (int): The most bytes for the vectors of one shot.
-        reference (bool): Whether the engine subtracts the values that the circuit without faults fixes, so that the
-            outputs are shifts from them, as in every sampler of the package.
+        reference (bool or sequence): Whether the engine subtracts the values that the circuit without faults fixes, so
+            that the outputs are shifts from them, as in every sampler of the package. A caller that knows these values
+            gives them, without the last `raw` outputs.
         sweep (sdim.magic._Sweep, optional): The circuit, if it is at hand.
         work (int): The most time of one shot in ns, by the count of `_work`.
         raw (int): The last so many outputs keep their values with `reference`.
@@ -931,6 +936,7 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
         MagicCircuitError: STATE_TOO_LARGE when one shot needs more than `limit` bytes or `work` steps, and
             NONDETERMINISTIC_DETECTOR with `strict`.
     """
+    circuit = one_added_up(circuit)
     from .magic import MagicCircuitError, _Sweep
 
     q, native = circuit.dimension, _backend._native()
@@ -966,8 +972,11 @@ def prepare(circuit, faults=(), limit: int = _LIMIT, grid: int = _GRID, isa: str
             "STATE_TOO_LARGE", f"one shot of this circuit would take about {cost} ns with a state of {setup.width} open "
             f"qudits of dimension {q}, and the limit is {work}.")
     plain = build([])
-    if not reference:
+    if reference is False:
         return Prepared(plain, setup, cost)
+    if reference is not True:
+        fixed = [int(v) % q for v in reference] + [0] * raw
+        return Prepared(build(fixed) if any(fixed) else plain, setup, cost)
 
     # Without faults more T gates merge, and more outputs are fixed.
     if slow:
@@ -1048,26 +1057,38 @@ class _PythonWalk:
             out[b], after[b] = python_block(self._gates, self._columns, state)
 
 
+def _cause(failures):
+    """
+    The exception that ended a call, or None. The engine ends the other tasks with an error of its own, which a thread can
+    note before the calling thread has noted what its signal handler raised.
+    """
+    return next((error for error in failures if type(error) is not RuntimeError or error.args != _INTERRUPTED),
+                failures[0] if failures else None)
+
+
+_INTERRUPTED = ("the call was interrupted",)      # what `Watch` of native/src/magic_state.cpp says
+
+
 def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
     """
     Calls task(i) for i in range(count) on up to `threads` threads, the calling one included.
 
     As `sdim.dem._run_tasks`, but a task can be long.  The calling thread waits in short steps, so it sees a signal at
-    once.  After an exception it calls `stop`, which ends the tasks that run, and does not wait for them.  A thread that
+    once.  After an exception it calls `stop`, which ends the tasks that run, and it waits for them.  A thread that
     has no memory even to note its exception leaves its task undone, and that is a MemoryError.
 
     Args:
         failures (list, optional): An empty list for the exceptions, for tests.
     """
-    places, failures = iter(range(count)), [] if failures is None else failures
-    lock, done, ended = threading.Lock(), bytearray(count), bytearray(1)  # to set a byte needs no memory
+    places, failures = deque(range(count)), [] if failures is None else failures  # popleft needs no lock
+    done = bytearray(count)  # to set a byte needs no memory
 
-    def work():
+    def work(ended):
         try:
             while not ended[0]:
-                with lock:
-                    i = next(places, None)
-                if i is None:
+                try:
+                    i = places.popleft()
+                except IndexError:
                     return
                 task(i)
                 done[i] = 1
@@ -1077,29 +1098,58 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
             finally:
                 ended[0] = 1
 
-    others, error = [], None
-    try:
-        for _ in range(min(threads, count) - 1):
-            thread = threading.Thread(target=work, name="sdim-state-worker", daemon=True)
-            try:
-                thread.start()
-            except RuntimeError:  # no more threads
-                break
-            others.append(thread)
-        work()
-        while not ended[0] and any(t.is_alive() for t in others):
-            next(t for t in others if t.is_alive() or t is others[-1]).join(0.05)
-    except BaseException as caught:
-        ended[0] = 1
-        error = caught
-    if error is None and failures:
-        error = failures[0]
+    run_on_threads(work, min(threads, count) - 1, failures, stop=stop, step=0.05)
+    error = _cause(failures)
     if error is None and 0 in done:
         error = MemoryError("a thread of the state engine ended without memory")
-    if error is not None:
         if stop is not None:
             stop()
-        raise error
+    if error is not None:
+        raise interrupt_behind(error) or error
+
+
+# What it takes to start the threads of one call and each of them, in ns, and the longest work for threads of the
+# extension. Python starts them for longer work, since it can leave them behind when a signal ends the call.
+_TEAM_START, _TEAM_THREAD, _TEAM_MOST = 150_000, 50_000, 40_000_000
+_TEAM_LEAST = 2_000_000         # shorter work ends about as soon on one thread
+_TEAM_LOOK = 200_000            # the time of a first look at the pace, in ns by the count of `_work`
+
+
+class _Pace:
+    """
+    How long the shots of a sampler take, and from that how many threads a call is worth.
+
+    Shots that share states can take a thousandth of the time that the plan says, so this is measured, on the first
+    shots and again in every call.  A thread that has not worked for the sampler makes the states for itself, and that
+    counts against it.  No row depends on any of this.
+    """
+
+    def __init__(self, cost: int):
+        self.shot = None            # ns, from the last calls
+        self.spent, self.shots = 0, 0   # by one thread, over the first shots
+        self.warm = 0               # so many threads have their states
+        self.look = max(1, min(_SHOTS, _TEAM_LOOK // cost))     # the shots of the next look, 0 when there were enough
+
+    def add(self, shots: int, spent: int, team: int) -> None:
+        # Shots get faster with the states that their thread has, so the best calls tell how long they will take.
+        if self.shot is None or shots >= _SHOTS or self.look:
+            self.shot = spent / shots if self.shot is None else min(1.1 * self.shot, spent / shots)
+        if team == 1 and self.shots < 64 * _SHOTS:
+            self.spent, self.shots = self.spent + spent, self.shots + shots
+        self.warm = max(self.warm, team)
+
+    def team(self, shots: int, threads: int) -> int:
+        """The number of threads, up to `threads`, that end so many shots first, and 1 unless they save a third."""
+        alone = self.shot * shots
+        if alone < _TEAM_LEAST:
+            return 1
+        build = 3 * max(0.0, self.spent - self.shots * self.shot)     # what a thread meets first, and the rarer states
+
+        def time(n):
+            return (alone + max(0, n - max(1, self.warm)) * build) / n + _TEAM_START + _TEAM_THREAD * n
+
+        best = min(range(1, threads + 1), key=time)
+        return best if best > 1 and time(best) < 0.67 * alone else 1
 
 
 # The samplers of this process. A child that is forked during a call finds its lock held by a thread that it lacks.
@@ -1108,7 +1158,7 @@ _samplers: weakref.WeakSet = weakref.WeakSet()
 
 def _after_fork_in_child():
     for sampler in _samplers:
-        sampler._lock = threading.Lock()
+        sampler._lock = threading.RLock()
 
 
 if hasattr(os, "register_at_fork"):
@@ -1145,7 +1195,8 @@ class StateSampler:
     """
 
     def __init__(self, circuit, seed=None, dtype=np.int64, limit: int = _LIMIT, decisions=None,
-                 strict: bool = False, _sweep=None, _quiet=None):
+                 strict: bool = False, _sweep=None, _quiet=None, _reference=None):
+        circuit = one_added_up(circuit)
         from . import dem
         from .magic import _Sweep
 
@@ -1162,27 +1213,32 @@ class StateSampler:
             faults = np.stack([gates.instruction, gates.qudit, gates.kind == 0, gates.kind != 0], axis=1).astype(np.int64)
         self.dimension = q = circuit.dimension
         self._limit = limit
-        prepared = prepare(circuit, faults, limit, reference=True, sweep=sweep, raw=len(decisions or ()),
+        prepared = prepare(circuit, faults, limit, reference=True if _reference is None else _reference, sweep=sweep, raw=len(decisions or ()),
                            strict=strict, quiet=_quiet)
         self._clean = 1.0           # about the share of the shots without a fault
         self._engine, self.width, self._cost = prepared.engine, prepared.width, max(1, prepared.cost)
         if len(faults):
             self._clean = float(np.prod(1 - np.minimum(np.asarray(gates.walk[1]), 1)))
             columns = self._engine.fault_columns()
-            self._rows = columns[0]
-            native = _backend._native()
-            if isinstance(self._engine, Engine):
-                self._walk = _PythonWalk(gates.walk, columns)
-            else:
-                self._walk = native.FaultWalk(gates.walk, columns, _fault_block.skip_tables())
+            self._rows, self._gates = columns[0], gates.walk
+            self._walk = self._walk_over(columns)
         self.dtype = dem._sample_dtype(dtype, q)
         self.num_detectors, self.num_observables = sweep.num_detectors, sweep.num_observables - len(decisions or ())
         self._stream = dem._BlockStream(np.random.SeedSequence(seed) if not isinstance(seed, np.random.SeedSequence)
                                         else seed)
         self._next = 0
+        self._pace = _Pace(self._cost)
         self._block = None  # (number, state after the faults, faults) of the last block with shots left
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()      # for `under_lock`
         _samplers.add(self)
+
+    def _walk_over(self, columns):
+        """The walk over the noise gates that writes the rows of a matrix over the unit faults."""
+        from . import _fault_block
+
+        if isinstance(self._engine, Engine):
+            return _PythonWalk(self._gates, columns)
+        return _backend._native().FaultWalk(self._gates, columns, _fault_block.skip_tables())
 
     def _whole(self, number: int) -> tuple:
         """(state after the faults, faults) of one block, kept from the last call when that ended inside it."""
@@ -1197,10 +1253,45 @@ class StateSampler:
         self._walk.blocks(states, faults, after)
         return after, faults
 
+    def _draw_whole(self, low: int, high: int, threads: int, keep: int, tight: bool, detectors, observables) -> None:
+        """Writes the shots of the blocks low .. high - 1 to the first rows of the two arrays."""
+        states = np.ascontiguousarray(self._stream.states(low, high - low))
+        engine, pace, end = self._engine, self._pace, (high - low) * _SHOTS
+
+        def draw(a, b, *team):
+            at = a // _SHOTS
+            return engine.rows(states[at:-(-b // _SHOTS)], a - at * _SHOTS, b - at * _SHOTS, self._walk, detectors[a:b],
+                               keep, tight, observables[a:b], *team)
+
+        done = 0
+        if threads > 1 and not tight and not isinstance(engine, Engine):
+            while pace.look and done < end:
+                # Two looks or more, until the shots no longer get much faster.
+                shots, before = min(pace.look, end - done), pace.shot
+                pace.add(shots, draw(done, done + shots), 1)
+                done += shots
+                steady = before is not None and pace.shot > 0.85 * before
+                pace.look = 0 if steady else 2 * pace.look
+            if done == end:
+                return
+            threads = pace.team(end - done, threads)
+            if threads == 1 or pace.shot * (end - done) <= _TEAM_MOST:
+                pace.add(end - done, draw(done, end, threads), threads)
+                return
+        spent = []
+        size = max(1, min(64, -(-(high - low) // (4 * threads)))) * _SHOTS
+        cuts = [done, *range((done // size + 1) * size, end, size), end]
+
+        def task(i):
+            spent.append(draw(cuts[i], cuts[i + 1]))
+
+        _run(task, len(cuts) - 1, threads, getattr(engine, "stop", None))
+        if spent[0] is not None:
+            pace.add(end - done, sum(spent), threads)
+
     def sample(self, shots: int, threads: int | None = None) -> tuple:
         """The next `shots` rows of the stream: (detectors, observables), and the decisions if there are any to give."""
-        from . import dem
-        from ._magic_sample import check_threads
+        from ._magic_sample import check_threads, under_lock
 
         threads = check_threads(threads)
         shots = operator.index(shots)
@@ -1209,48 +1300,46 @@ class StateSampler:
         kind = np.uint8 if self.dimension == 2 else np.uint32
         detectors = np.empty((shots, self.num_detectors), dtype=kind)
         observables = np.empty((shots, self.num_observables + (self.num_decisions or 0)), dtype=kind)
-        with self._lock:
-            first, last = self._next, self._next + shots
-            low, high = first // _SHOTS, -(-last // _SHOTS)
-            if shots:
-                if threads is None:
-                    threads = dem._thread_count() if high - low > 4 else 1
-                threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit,
-                                             self._clean)
-                block = None
-
-                def part(number):
-                    # The shots of a block that this call or the next one splits.
-                    kept = self._whole(number)
-                    lo, hi = max(first, number * _SHOTS), min(last, (number + 1) * _SHOTS)
-                    self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, kept[1],
-                                      detectors[lo - first:hi - first], keep, tight, observables[lo - first:hi - first])
-                    return (number, *kept)
-
-                if first % _SHOTS:
-                    block = part(low)
-                    low += 1
-                if last % _SHOTS and low < high:
-                    high -= 1
-                    block = part(high)
-                if high > low:
-                    size = max(1, min(64, -(-(high - low) // (4 * threads))))
-                    states = np.ascontiguousarray(self._stream.states(low, high - low))
-
-                    def task(i):
-                        a, b = i * size, min((i + 1) * size, high - low)
-                        at = (low + a) * _SHOTS - first
-                        end = at + (b - a) * _SHOTS
-                        self._engine.rows(states[a:b], 0, end - at, self._walk, detectors[at:end], keep, tight,
-                                          observables[at:end])
-
-                    _run(task, -(-(high - low) // size), threads, getattr(self._engine, "stop", None))
-            detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
-            if shots and tight and hasattr(self._engine, "trim"):
-                self._engine.trim(1 << 23)
-            if shots:
-                # The last step, so a call that raised leaves the stream as it was.
-                self._next, self._block = last, block if last % _SHOTS else None
+        detectors, observables = under_lock(self._lock, self._fill, detectors, observables, threads)
         if self.num_decisions is None:
             return detectors, observables
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
+
+    def _fill(self, detectors, observables, threads: int | None) -> tuple:
+        """The two arrays with the next rows of the stream, in the dtype of the sampler. The caller holds the lock."""
+        from . import dem
+
+        shots = len(detectors)
+        first, last = self._next, self._next + shots
+        low, high = first // _SHOTS, -(-last // _SHOTS)
+        if shots:
+            if threads is None:
+                threads = dem._thread_count() if high - low > 1 else 1
+            threads, keep, tight = _room(self.dimension, self.width, high - low, threads, self._limit,
+                                         self._clean)
+            block = None
+
+            def part(number):
+                # The shots of a block that this call or the next one splits.
+                kept = self._whole(number)
+                lo, hi = max(first, number * _SHOTS), min(last, (number + 1) * _SHOTS)
+                self._engine.rows(kept[0], lo - number * _SHOTS, hi - number * _SHOTS, kept[1],
+                                  detectors[lo - first:hi - first], keep, tight, observables[lo - first:hi - first])
+                return (number, *kept)
+
+            if first % _SHOTS:
+                block = part(low)
+                low += 1
+            if last % _SHOTS and low < high:
+                high -= 1
+                block = part(high)
+            if high > low:
+                self._draw_whole(low, high, threads, keep, tight, detectors[low * _SHOTS - first:],
+                                 observables[low * _SHOTS - first:])
+        detectors, observables = (a.astype(self.dtype, copy=False) for a in (detectors, observables))
+        if shots and tight and hasattr(self._engine, "trim"):
+            self._engine.trim(1 << 23)
+        if shots:
+            # The last step, so a call that raised leaves the stream as it was.
+            self._next, self._block = last, block if last % _SHOTS else None
+        return detectors, observables

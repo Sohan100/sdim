@@ -88,6 +88,7 @@ def rref(a, q: int) -> tuple[np.ndarray, list[int]]:
 
 
 def rank(a, q: int) -> int:
+    """The rank of the matrix `a` over GF(q), q prime."""
     return len(rref(a, q)[1])
 
 

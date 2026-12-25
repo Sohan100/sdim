@@ -9,7 +9,7 @@ timed. "again" is a call of a sampler that exists. Each value is the median of t
 turn, in the other order every second time. Without a seed Stim asks the system for one, which takes longer than a small
 circuit, so there are rows with a seed too. Pin the process to one core and run nothing next to it.
 
-The frame routes of sdim need the forward frame sampler, so the script sets SDIM_FRAME_EVENTS=1 unless it is set.
+The frame routes of sdim need the forward frame sampler, so the script turns sdim._streams.EVENTS on.
 """
 
 from __future__ import annotations
@@ -24,11 +24,14 @@ import sys
 import time
 from pathlib import Path
 
-os.environ.setdefault("SDIM_FRAME_EVENTS", "1")
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE / "compare")]
 
 import numpy as np  # noqa: E402
+
+from sdim import _streams  # noqa: E402
+
+_streams.EVENTS = True
 
 CIRCUITS = "rep-3", "rep-5", "rep-9", "rot-3", "rot-5", "rot-7"
 

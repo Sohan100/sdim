@@ -6,6 +6,7 @@ which is the oracle: equal edges, bit for bit, equal errors and equal prediction
 
 import base64
 import copy
+import functools
 import pickle
 import random
 import threading
@@ -293,15 +294,16 @@ def test_models_that_the_native_code_leaves_give_what_they_gave(monkeypatch):
 @needs_native
 def test_native_edges_refuse_arrays_that_do_not_fit():
     native = _backend._native()
-    good = (np.array([0.1]), np.array([0, 1]), np.array([0, 2]), np.array([0, 1]), np.array([1, 2]))
+    ints = functools.partial(np.array, dtype=np.int64)
+    good = (np.array([0.1]), ints([0, 1]), ints([0, 2]), ints([0, 1]), ints([1, 2]))
 
     def find(columns, d=3, nd=2, no=0):
         return native.union_find_edges(columns, d, nd, no, 100, _line_probability, True)
 
     assert find(good) is not None
-    for k, bad in ((0, np.array([1.5])), (0, np.array([np.nan])), (0, np.array([1])), (1, np.array([0, 2])),
-                   (1, np.array([0, 0])), (2, np.array([0, 3])), (2, np.array([1, 2])), (3, np.array([0])),
-                   (3, np.array([0, 2])), (3, np.array([-1, 1])), (4, np.array([1.0, 2.0]))):
+    for k, bad in ((0, np.array([1.5])), (0, np.array([np.nan])), (0, np.array([1])), (1, ints([0, 2])),
+                   (1, ints([0, 0])), (2, ints([0, 3])), (2, ints([1, 2])), (3, ints([0])),
+                   (3, ints([0, 2])), (3, ints([-1, 1])), (4, np.array([1.0, 2.0]))):
         assert find(good[:k] + (bad,) + good[k + 1:]) is None, (k, bad)
     assert find(good[:4]) is None and find({}) is None
     for options in ({"d": 4}, {"d": 1}, {"nd": -1}, {"no": -1}, {"nd": 2 ** 40}):

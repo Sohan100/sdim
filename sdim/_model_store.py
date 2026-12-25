@@ -89,6 +89,12 @@ class ModelStore:
         """The store of what sdim._native's read_dem returns."""
         return cls(probability, first, offset, target, coefficient, ModelSources(source_first, source_text, None))
 
+    @classmethod
+    def copied(cls, columns: tuple) -> ModelStore:
+        """The store of the arrays of sdim._native's unpacked_columns. Its mechanisms have an empty source."""
+        first = np.zeros(len(columns[0]) + 1, dtype=np.int64)
+        return cls(*columns, ModelSources(first, np.zeros(0, dtype=np.uint8), None))
+
     def __len__(self) -> int:
         return len(self.probability)
 

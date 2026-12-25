@@ -1,5 +1,5 @@
 """
-The measurement records of docs/measurement-records.md in plain Python, for tests.
+The measurement records of docs/design/measurement-records.md in plain Python, for tests.
 
 It finds the relations by elimination on what each fill of the frame does to each record. The package looks for them in
 another way, and by Lemma 9 the rows must be the same.

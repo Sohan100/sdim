@@ -15,6 +15,7 @@ import pytest
 
 import sdim.dem as dem_module
 import sdim.fault_count as fc
+from sdim import _streams
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from sdim.fault_count import FaultCountEstimate, stratified_logical_error_rate
 from tests.test_dem_fast_paths import _exact_distribution
@@ -752,7 +753,7 @@ def test_large_dimension_law_of_a_single_mechanism(d):
     assert rows[:, 1].tolist() == [x * gen[1] % d for x in a]
     assert rows[:, 3].tolist() == [x * gen[3] % d for x in a]
     # a is uniform on Z_q: sixteen equal ranges get equal shares.
-    counts = np.bincount(np.array(a) * 16 // d, minlength=16)
+    counts = np.bincount(np.array(a, dtype=np.int64) * 16 // d, minlength=16)
     assert stats.chisquare(counts).pvalue > 1e-4
     # Two generators on separate targets get independent uniform coefficients.
     pair = DetectorErrorModel(d, 2, 0, [ErrorMechanism(0.5, [{0: 1}, {1: d - 1}], "")])
@@ -1238,7 +1239,7 @@ def _ring_model(q):
 @pytest.fixture(params=["default", "chain", "event"])
 def _stream_of_rows(request, monkeypatch):
     monkeypatch.setattr(dem_module, "_CHAIN_STREAM", request.param == "chain")
-    monkeypatch.setattr(dem_module, "_EVENT_STREAM", request.param == "event")
+    monkeypatch.setattr(_streams, "EVENTS", request.param == "event")
 
 
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])

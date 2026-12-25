@@ -1,7 +1,7 @@
 """
 The constants of the random draws of a frame sampler that draws noise events.
 
-`docs/frame-events.md` has the rules. The constants below are the only copy of them, and with those of
+`docs/design/frame-events.md` has the rules. The constants below are the only copy of them, and with those of
 `sdim._poisson_plan` they are part of the seeded output of these draws.
 """
 

@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <new>
 #include <vector>
+#include "signals.hpp"
 
 namespace nb = nanobind;
 
@@ -759,8 +760,7 @@ int emit(PyObject* operations, StoreHint& hint, PyObject* gate_data, PyObject* g
             table = nb::steal(PyObject_Vectorcall(function, args, 4, nullptr));
             if (!table.is_valid()) {
                 // Python checks the call again and raises the error itself.
-                if (!PyErr_ExceptionMatches(PyExc_Exception)) return -1;
-                PyErr_Clear();
+                if (!sdim_native::drop_expected_error()) return -1;
                 return 0;
             }
         }
@@ -1148,7 +1148,7 @@ void keep(std::vector<Resolved>& list, PyObject* gate_name, bool has_control, bo
     r.defaults = Py_NewRef(defaults);
     r.last_given = nullptr;
     ++resolved_generation;
-    list.push_back(r);
+    list.push_back(r);      // it has the room
 }
 
 // The pristine copy that gate_data is, or nullptr.
@@ -1198,6 +1198,7 @@ int append(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* 
     PyObject* operations = PyDict_GetItemWithError(fields, s_operations);
     if (operations == nullptr || (PyObject*)Py_TYPE(operations) != store_type) return PyErr_Occurred() ? -1 : 0;
     if (store_slot(operations, store_slots.closed) != Py_False) return 0;
+    if (store_slot(operations, store_slots.rows) == nullptr) return 0;      // it has only its text yet
     PyObject* gate_data = PyDict_GetItemWithError(fields, s_gate_data);
     if (gate_data == nullptr || (PyObject*)Py_TYPE(gate_data) != gate_data_type) return PyErr_Occurred() ? -1 : 0;
     PyObject* make = PyDict_GetItemWithError(circuit_globals, s_make_instructions);
@@ -1504,14 +1505,19 @@ PyObject* gate_table_copy(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     Py_RETURN_NONE;
 }
 
-// These are plain C functions, which no C++ exception may leave.
-template <PyObject* (*function)(PyObject*, PyObject* const*, Py_ssize_t)>
-PyObject* guarded(PyObject* self, PyObject* const* args, Py_ssize_t nargs) {
+// f as a plain C function, which no C++ exception may leave.
+template <PyObject* (*f)(PyObject*, PyObject* const*, Py_ssize_t)>
+PyObject* guarded(PyObject* self, PyObject* const* args, Py_ssize_t nargs) noexcept {
     try {
-        return function(self, args, nargs);
+        return f(self, args, nargs);
+    } catch (nb::python_error& e) {
+        e.restore();
     } catch (const std::bad_alloc&) {
-        return PyErr_NoMemory();
+        PyErr_NoMemory();
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_RuntimeError, e.what());
     }
+    return nullptr;
 }
 
 PyMethodDef methods[] = {

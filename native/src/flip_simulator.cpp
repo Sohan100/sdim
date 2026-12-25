@@ -480,7 +480,7 @@ nb::tuple flip_check_qudits(int64_t n, Ints gate,
     require(len_of(qb) == count, "flip_check_qudits: qb has the wrong length");
     for (int64_t i = 0; i < count; ++i) {
         const int64_t g = gate.data()[i];
-        if ((g < 5 || g > 16) && g != 22) continue;
+        if ((g < 1 || g > 16) && g != 22) continue;
         if (a[i] < -n || a[i] >= n) return nb::make_tuple(i, 0);
         if (a[i] < 0) a[i] += n;
         if (g >= 9 && g <= 13) {

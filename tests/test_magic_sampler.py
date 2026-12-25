@@ -61,7 +61,7 @@ def rows_dem(model) -> DetectorErrorModel:
 def compiled_rows(dem, seed, shots, dtype=np.int64) -> tuple:
     """
     The rows that a MagicSampler gives when no fault rotates an axis: those of `compile_sampler` of
-    the model on the default stream. With SDIM_DEM_CHAIN=1 that sampler has another stream and
+    the model on the default stream. On the chain stream that sampler has another stream and
     MagicSampler keeps the default one, so they are the rows of the default walk itself.
     """
     if not DEM_CHAIN:

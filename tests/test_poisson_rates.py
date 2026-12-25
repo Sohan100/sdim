@@ -1,5 +1,5 @@
 """
-The law of noise events (sdim/_poisson_rates.py, docs/noise-events.md).
+The law of noise events (sdim/_poisson_rates.py, docs/design/noise-events.md).
 
 Every circuit below has two Bell pairs whose four detectors read the X and Z part of a Pauli on each of two
 qudits, so its law shows a channel completely. The law of the events is worked out here from the
@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from . import _law
-from sdim import Circuit
+from sdim import Circuit, _backend, _poisson_build
 from sdim import _poisson_rates as rates
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _class_split
 from sdim.pauli_channel import STAR
@@ -228,6 +228,221 @@ def test_the_slow_logarithm_agrees():
     for p in rng.random(200).tolist() + [1e-18, 1e-40, 0.5]:
         n, d = p.as_integer_ratio()
         assert rates._neg_log_slow(d - n, d) == rates.neg_log_ratio(d - n, d)
+
+
+def _some_probabilities():
+    rng = np.random.default_rng(2)
+    yield from (0.0, 5e-324, 2.0 ** -1022, 1e-15, 2.0 ** -129, 2.0 ** -128, 2.0 ** -127, 0.5, 0.75, 1.0 - 2.0 ** -53)
+    for e in range(1, 200):     # the edges of the binades, where the series and its length change
+        yield from (2.0 ** -e, math.nextafter(2.0 ** -e, 0.0), math.nextafter(2.0 ** -e, 1.0))
+    for r in range(64, 129):    # 1 - p = 64 / r and its neighbours, where the table of logarithms changes
+        for x in (64 / r, 32 / r):
+            yield from (1.0 - x, 1.0 - math.nextafter(x, 0.0), abs(1.0 - math.nextafter(x, 1.0)))
+    for j in range(1, 129):     # small p, where the other table changes
+        c = j / 2 ** 14
+        yield from (c, math.nextafter(c, 0.0), math.nextafter(c, 1.0))
+    yield from rng.random(2000).tolist()
+    yield from (1.0 - 2.0 ** -rng.uniform(0, 53, 1000)).tolist()
+    yield from (2.0 ** -rng.uniform(0, 200, 4000)).tolist()
+
+
+def test_the_native_rates_are_the_python_rates():
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    values = list(_some_probabilities())
+    limbs, settled = native.poisson_rates(np.array(values))
+    assert settled.mean() > 0.99
+    for p, words, sure in zip(values, limbs.tolist(), settled.tolist()):
+        assert not sure or tuple(words) == _poisson_build._limbs(rates.subgroup_rate(p)), p
+    assert not native.poisson_rates(np.array([1.0, -1e-9, 1.5, math.inf, math.nan]))[1].any()
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_the_native_plan_has_the_python_rates(q):
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(q)
+    for p in (2.0 ** -rng.uniform(0, 130, 200)).tolist() + [5e-324, 1.0 - 2.0 ** -53]:
+        for generators in ([{0: 1}], [{0: 1}, {1: 1}]):
+            dem = DetectorErrorModel(q, 2, 0, [ErrorMechanism(p, generators)])
+            made = _poisson_build._native_plan(dem.mechanisms, q, 2, 1024)
+            rate = rates.subgroup_rate(p)
+            rate = rate * (q - 1) // q if len(generators) == 1 else rate
+            assert [tuple(m) for m in made.mean.tolist()] == ([_poisson_build._limbs(rate)] if rate else [])
+
+
+@pytest.mark.parametrize("doubt", [2 ** 63, 2 ** 64 - 1])
+def test_python_decides_the_rates_that_the_native_code_does_not_settle(monkeypatch, doubt):
+    """No probability with an unsettled floor is known, so the test makes the native code doubt more than it has to."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    asked = []
+
+    def slow(p, *q):
+        asked.append(p)
+        return slow_rate(p, *q)
+
+    values = (10.0 ** -np.random.default_rng(3).uniform(0, 15, 300)).tolist()
+    expected = [rates.subgroup_rate(p) for p in values]
+    settled = native.poisson_rates(np.array(values), doubt)[1]
+    assert (settled == 0).all() if doubt == 2 ** 64 - 1 else 75 < settled.sum() < 225
+
+    class Doubting:
+        poisson_rates = staticmethod(lambda p: native.poisson_rates(p, doubt))
+        poisson_plan = staticmethod(lambda *args: native.poisson_plan(*args, doubt))
+
+    dem = DetectorErrorModel(2, 3, 0, [ErrorMechanism(p, [{0: 1}, {1: 1}]) for p in values])
+    plan = _poisson_build._native_plan(dem.mechanisms, 2, 3, 1024)
+    monkeypatch.setattr(_backend, "_native", lambda: Doubting)
+    slow_rate = rates.subgroup_rate
+    monkeypatch.setattr(rates, "subgroup_rate", slow)
+    assert rates.subgroup_rates(values) == expected
+    assert len(asked) == (settled == 0).sum()
+    asked.clear()
+    slow_rate = _poisson_build._rate_words
+    monkeypatch.setattr(_poisson_build, "_rate_words", slow)
+    doubted = _poisson_build._native_plan(dem.mechanisms, 2, 3, 1024)
+    assert len(asked) == (settled == 0).sum()
+    for a, b in zip(plan, doubted):
+        assert np.array_equal(a, b)
+
+
+def test_the_close_rates_are_below_the_exact_ones():
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(8)
+    p = np.concatenate((2.0 ** -rng.uniform(7, 30, 20000), np.arange(1, 1 << 14) / 2.0 ** 21,
+                        2.0 ** -np.arange(8, 31), 2.0 ** -np.arange(7, 30) * (1 - 2.0 ** -53)))
+    close, taken = native.poisson_close_rates(p)
+    exact, settled = native.poisson_rates(p)
+    assert taken.all() and settled.all() and not close[:, 2].any()
+    less = [int(a[1] - b[1]) * 2 ** 64 + int(a[0]) - int(b[0]) for a, b in zip(exact.astype(object), close.astype(object))]
+    assert 0 <= min(less) and max(less) < 3 * 2 ** 31 + 8     # the bound of the code, of the 2**34 that the builder allows
+    outside = np.array([0.0, 2.0 ** -7, 2.0 ** -30 * (1 - 2.0 ** -53), 0.5, 1.0, -0.001, math.nan, math.inf])
+    assert not native.poisson_close_rates(outside)[1].any()
+
+
+def _sums():
+    """Integers x below 2**128 for the rates -ln(1 - x / 2**128)."""
+    rng = np.random.default_rng(12)
+    words = [int.from_bytes(rng.bytes(16), "little") for _ in range(30000)]
+    values = [w >> int(k) for w, k in zip(words, rng.integers(0, 128, len(words)))]
+    values += words[:5000]
+    values += [sum(int(p * 2.0 ** 128) for p in 10 ** rng.uniform(-6, -1.5, 8)) for _ in range(5000)]
+    values += [(1 << k) + d for k in range(128) for d in (-1, 0, 1, 5)]
+    return values + [(1 << 128) - (1 << k) - d for k in range(3, 128) for d in (0, 1)]
+
+
+def test_the_native_rates_of_sums():
+    if _backend._native() is None:
+        pytest.skip("needs sdim._native")
+    values = _sums()
+    words = np.frombuffer(b"".join(x.to_bytes(16, "little") for x in values), dtype="<u8").reshape(-1, 2)
+    limbs, settled = _backend._native().poisson_sum_rates(words.astype(np.uint64))
+    # The rest is close to 1, or its logarithm is close to a whole number of units.
+    assert settled.mean() > 0.98
+    for x, (low, middle, high), known in zip(values, limbs.tolist(), settled.tolist()):
+        assert (low | middle << 64 | high << 128) == (rates.neg_log_ratio((1 << 128) - x, 1 << 128) if known else 0)
+    # A larger possible error leaves more to Python and changes nothing else.
+    fewer, sure = _backend._native().poisson_sum_rates(words.astype(np.uint64), 2 ** 63)
+    assert 0.5 < sure.mean() < 0.8      # the logarithm of a small sum has only zeros after its floor
+    assert np.array_equal(fewer[sure != 0], limbs[sure != 0]) and not (sure & ~settled & 1).any()
+
+
+@pytest.mark.parametrize("bits", [1, 53, 128, 129, 1074])
+def test_the_rates_of_sums(bits):
+    one = 1 << bits
+    values = sorted({0, 1, one // 3, one // 2, one - 1, *(x % one for x in _sums()[:50])})
+    expected = [rates.neg_log_ratio(one - x, one) for x in values]
+    assert rates.sum_rates(values, bits) == expected
+    with _backend._without_native():
+        assert rates.sum_rates(values, bits) == expected
+    assert rates.sum_rates([], bits) == []
+
+
+@pytest.mark.parametrize("q", [2, 3, 7, 65537, 2147483629])
+def test_the_parts_of_a_table_are_those_of_the_fractions(q):
+    rng = np.random.default_rng(q)
+    kinds = set()
+    for k in range(400):
+        n, rank = 2 * int(rng.integers(1, 3)), int(rng.integers(1, 5))
+        # Every pair of a row and a column, some of them twice, and responses that are zero or equal.
+        coefficients = rng.integers(-3 if k % 2 else 0, min(q, 2 ** 31), (int(rng.integers(1, 12)), n))
+        kind = k % 5
+        p = rng.random(len(coefficients)) * 10.0 ** rng.uniform(-5, 0) / len(coefficients)
+        if kind == 1:
+            p[:] = 0.0
+            p[0] = 1.0
+        elif kind == 2:
+            p = 2.0 ** -np.arange(1, len(p) + 1)
+            p[-1] *= 2 if k % 2 else 1
+        elif kind == 3:
+            p[0] = 1e-300
+        elif kind == 4:
+            p[rng.random(len(p)) < 0.4] = 0.0
+        coefficients = np.unique(coefficients % q, axis=0)
+        table = PauliTable(n, coefficients, p[:len(coefficients)])
+        coordinates = [tuple(int(x) for x in rng.integers(0, min(q, 3) if k % 3 else q, rank)) for _ in range(n)]
+        choices = rates.table_choices(table, coordinates, q)
+        expected = rates.table_rates(choices, q)
+        if expected is not None:
+            expected = expected, None, (), ()
+        elif choices:
+            rate, weights = rates.once_rate(choices)
+            expected = None, rate, tuple(choices), weights
+        else:
+            expected = [], None, (), ()
+        kinds.add((expected[0] is None, expected[1] is None, bool(expected[2])))
+        assert rates.table_parts(table, coordinates, q) == expected
+        with _backend._without_native():
+            assert rates.table_parts(table, coordinates, q) == expected
+    # Rates or nothing, first events with a rate, and first events in every shot.
+    assert len(kinds) == 3
+
+
+def test_a_table_above_one_has_no_parts():
+    table = PauliTable(2, [[1, 0], [0, 1]], [0.5, 0.5])
+    object.__setattr__(table, "probabilities", np.array([0.5, 0.75]))
+    for q in (2, 3):
+        with pytest.raises(ValueError, match="sum to more than 1"):
+            rates.table_parts(table, [(1, 0), (0, 1)], q)
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+@pytest.mark.parametrize("doubt", [2 ** 45, 2 ** 53, 2 ** 58, 2 ** 61, 2 ** 62])
+def test_a_wider_margin_of_the_close_rates_changes_no_plan(monkeypatch, q, doubt):
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs sdim._native")
+    rng = np.random.default_rng(q)
+    p = np.concatenate((2.0 ** -rng.uniform(1, 32, 600), 2.0 ** -np.arange(8, 30), [1e-3, 1e-3, np.nextafter(1e-3, 1)]))
+    dem = DetectorErrorModel(q, 9, 0, [
+        ErrorMechanism(x, [{int(t): 1} for t in rng.choice(9, rng.integers(1, 3), replace=False)]) for x in p.tolist()])
+    plan = _poisson_build._native_plan(dem.mechanisms, q, 9, 1024)
+    with _backend._without_native():
+        slow = _poisson_build.build_plan(dem)
+
+    class Doubting:
+        poisson_plan = staticmethod(lambda *args: native.poisson_plan(*args, doubt))
+
+    monkeypatch.setattr(_backend, "_native", lambda: Doubting)
+    for a, b, c in zip(plan, _poisson_build._native_plan(dem.mechanisms, q, 9, 1024), slow):
+        assert np.array_equal(a, b) and np.array_equal(a, c)
+
+
+def test_the_rates_of_a_list():
+    values = list(_some_probabilities())[:900] + [0.25, 1.0, 0.25]
+    expected = [rates.subgroup_rate(p) for p in values]
+    assert rates.subgroup_rates(values) == expected
+    with _backend._without_native():
+        assert rates.subgroup_rates(np.array(values)) == expected
+    assert rates.subgroup_rates([]) == []
+    for bad in (-1e-9, 1.0000001, math.nan):
+        with pytest.raises(ValueError):
+            rates.subgroup_rates([0.1, bad])
 
 
 def test_class_keys_give_the_rates_of_the_split():

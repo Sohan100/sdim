@@ -1,7 +1,7 @@
 """
 How the event sampler divides its work: shots into tiles, and sources into blocks.
 
-`docs/noise-events.md` has the rules. The constants below are the only copy of them. Compiled kernels get
+`docs/design/noise-events.md` has the rules. The constants below are the only copy of them. Compiled kernels get
 the finished plan and know none of these numbers. They are part of the seeded output of the engine.
 """
 
@@ -12,10 +12,14 @@ from functools import lru_cache
 # A tile has at most this many shots, and its packed rows at most this many bytes.
 MAX_TILE_SHOTS = 1 << 10
 MAX_TILE_BYTES = 1 << 19
-# A block has at most MAX_BLOCK_WORK / (shots of a tile) sources, and more than one source only while its
-# mean number of events in a tile is at most MAX_BLOCK_EVENTS.
+# A block has at most MAX_BLOCK_WORK / (shots of a tile) sources, and more than one source only while they have at most
+# MAX_BLOCK_EVENTS events in a tile on average, each counted with the largest rate of its class.
 MAX_BLOCK_WORK = 1 << 20
 MAX_BLOCK_EVENTS = 1 << 14
+# A class of rates joins a block only while its largest rate times 2**RATE_SPAN_BITS reaches the sum of the block.
+RATE_SPAN_BITS = 32
+# A block of several classes has about CLASS_CELLS cells for each of them.
+CLASS_CELLS = 16
 # A generator has this many lanes, and one shot step serves this many batches of events.
 LANES = 8
 BATCHES = 4

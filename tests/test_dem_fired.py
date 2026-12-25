@@ -820,7 +820,7 @@ def test_fault_count_sets_with_tables_follow_the_conditional_law(monkeypatch, br
                           len(rows) * table.probabilities / table.probability) > 1e-6
         a = fired.coefficients[fired.coefficient_offsets[:-1][fired.mechanism_index == 6]]
         cut = np.bincount(a * 3 // d, minlength=3)
-        sizes = np.diff(-(-np.arange(4) * d // 3))
+        sizes = np.diff(-(-np.arange(4, dtype=np.int64) * d // 3))
         assert chi2_p(cut, len(a) * sizes / d) > 1e-6
 
 

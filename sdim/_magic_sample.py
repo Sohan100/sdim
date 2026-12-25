@@ -100,6 +100,26 @@ def kept_coins(coins: MagicCoins, keep) -> MagicCoins:
     return MagicCoins(offsets, coins.column[entry_keep], coins.value[entry_keep])
 
 
+def under_lock(lock, call, *args):
+    """
+    `call(*args)` while this thread holds `lock`, an RLock.
+
+    `with lock:` leaves the lock held when a signal handler raises, or memory ends, before its end has run. The next call
+    then waits forever.
+    """
+    outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
+    try:
+        if not outer:
+            lock.acquire()          # in the `try`, for a signal handler that raises right after it
+        return call(*args)
+    finally:
+        if not outer:
+            try:
+                lock.release()      # needs no memory
+            except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
+                pass
+
+
 def check_threads(threads) -> int | None:
     """Reads a `threads` argument: None (numba's thread count) or a positive integer."""
     if threads is None:
@@ -265,7 +285,7 @@ def fired_hypothesis(model, fired: FiredMechanisms):
 
 #: A C++ walk at q = 2 starts its threads itself for a call that takes one thread this many ns. For a shorter call
 #: they do not pay, and for a longer one Python starts them, so an interrupt can end it between two tasks.
-_TEAM_NS = 5e5, 4e7
+_TEAM_NS = 1.5e5, 4e7
 
 
 def team_size(n_blocks: int, ns: float, threads) -> int:
@@ -275,12 +295,22 @@ def team_size(n_blocks: int, ns: float, threads) -> int:
     return min(n_blocks, thread_count() if threads is None else threads)
 
 
-def _lane_tasks(n_blocks: int, cost: float, threads) -> tuple:
+#: The lanes of a `MagicShotWalk` draw 8 blocks side by side. These are the fewest blocks of a task in lanes, those of
+#: one of several tasks for the same thread, and those for each thread with which lanes beat more tasks without them.
+_LANE_TASK = 8, 16, 6
+#: `sdim.dem._SAMPLE_PARALLEL_WORK` of a call in lanes, which take about half the time for the same work.
+_LANE_WORK = 500_000
+
+
+def _lane_tasks(n_blocks: int, cost: float, threads, lanes: bool = False) -> tuple:
     """(bounds, n_threads): the first block of every task, and the number of blocks after the last."""
     n_threads = 1
-    if n_blocks > 1 and n_blocks * _SAMPLE_CHUNK * cost > _SAMPLE_PARALLEL_WORK:
+    if n_blocks > 1 and n_blocks * _SAMPLE_CHUNK * cost > (_LANE_WORK if lanes else _SAMPLE_PARALLEL_WORK):
         n_threads = thread_count() if threads is None else threads
     n_tasks = min(n_blocks, n_threads * _SAMPLE_TASKS_PER_THREAD) if n_threads > 1 else 1
+    if lanes and n_threads > 1:
+        # The lanes draw blocks side by side, so there are several tasks for each thread only when they are long.
+        n_tasks = max(min(n_blocks // _LANE_TASK[0], n_threads), min(n_blocks // _LANE_TASK[1], n_tasks), 1)
     return [n_blocks * i // n_tasks for i in range(n_tasks + 1)], n_threads
 
 
@@ -325,23 +355,29 @@ def shot_walk(arrays, num_detectors: int):
     return native.MagicShotWalk(arrays.bins, arrays.walk, arrays.axes, logs, num_detectors, _backend.native_isa())
 
 
-def draw_walk(walk, cost: float, states, det, obs, threads) -> None:
-    """`draw_lanes` from a `MagicShotWalk`."""
-    bounds, n_threads = _lane_tasks(len(states), cost, threads)
+def draw_walk(walk, cost: float, states, det, obs, threads, lanes: bool = False, packed: bool = False) -> None:
+    """`draw_lanes` from a `MagicShotWalk`, with its `lanes` if it has them. Only these write packed rows."""
+    bounds, n_threads = _lane_tasks(len(states), cost, threads, lanes)
+    if lanes and n_threads > 1 and len(states) < _LANE_TASK[2] * n_threads and not packed:
+        lanes = False
+        bounds, n_threads = _lane_tasks(len(states), cost, threads)
 
     def task(i):
-        if not walk.rows(states, bounds[i], bounds[i + 1], det, obs):
+        lo, hi = bounds[i], bounds[i + 1]
+        if not (walk.lanes(states, lo, hi, det, obs, packed) if lanes else walk.rows(states, lo, hi, det, obs)):
             raise RuntimeError("the rows do not fit the sampler's arrays")
 
     _run_tasks(task, len(bounds) - 1, n_threads)
 
 
-def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads, ends: tuple = (0, 256)) -> tuple:
+def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads, ends: tuple = (0, 256), head=None) -> tuple:
     """
-    The rows (det, obs) of the shots in which every masked detector is 0, from a `MagicShotWalk`.
+    (det, obs, tail): the rows of the shots in which every masked detector is 0, from a `MagicShotWalk`, and its last
+    block as a `MagicWalkTail`, or None when the shots end with it.
 
     `shape` is (blocks, detectors, observables), and `states` holds the random states of the blocks. The shots start at
-    shot ends[0] of the first block and stop before shot ends[1] of the last one.
+    shot ends[0] of the first block and stop before shot ends[1] of the last one. `head` is the `MagicWalkTail` of the
+    first block with this mask, or None.
     """
     n_blocks, nd, no = shape
     bounds, n_threads = _lane_tasks(n_blocks, cost, threads)
@@ -352,16 +388,16 @@ def draw_walk_kept(walk, cost: float, states, mask, shape: tuple, dtype, threads
 
     def task(i):
         parts[i] = walk.kept(states, bounds[i], bounds[i + 1], masked, nd, 8 * dtype.itemsize,
-                              *_ends_of(ends, i, len(parts)))
+                              *_ends_of(ends, i, len(parts)), head if i == 0 else None, True)
 
     _run_tasks(task, len(parts), n_threads)
     kept = sum(part[0] for part in parts)
     det, obs = np.zeros((kept, nd), dtype=dtype), np.zeros((kept, no), dtype=dtype)
     first = 0
-    for count, at, rows in parts:
+    for count, at, rows, _ in parts:
         det[first + at], obs[first + at] = rows[:, :nd], rows[:, nd:]
         first += count
-    return det, obs
+    return det, obs, parts[-1][3]
 
 
 def _ends_of(ends: tuple, i: int, n_tasks: int) -> tuple:
@@ -369,7 +405,7 @@ def _ends_of(ends: tuple, i: int, n_tasks: int) -> tuple:
     return ends[0] if i == 0 else 0, ends[1] if i == n_tasks - 1 else 256
 
 
-def draw_kept(plan, cost: float, states, n_blocks: int, threads, ends: tuple = (0, 256)):
+def draw_kept(plan, cost: float, states, n_blocks: int, threads, ends: tuple = (0, 256), head=None, keep: bool = False):
     """
     The kept shots of `n_blocks` blocks with the random states `states`, from a `MagicKeptPlan`.
 
@@ -380,27 +416,30 @@ def draw_kept(plan, cost: float, states, n_blocks: int, threads, ends: tuple = (
         n_blocks (int): The number of blocks.
         threads (int | None): The number of threads, or None for numba's thread count.
         ends (tuple): The first shot of the first block, and the end of the shots of the last one.
+        head: The `MagicKeptTail` of the first block, or None.
+        keep (bool): Whether to draw the last block whole, for a later call that starts in it.
 
     Returns:
-        tuple: (kept, at, rows): the number of kept shots, then those with a row that is not zero, in
+        tuple: (kept, at, rows, tail): the number of kept shots, then those with a row that is not zero, in
             order: their places among the kept shots (int64) and their rows (uint64, two words each, bit t
-            of a row is target t).
+            of a row is target t). `tail` is the last block as a `MagicKeptTail`, or None.
     """
     from . import _backend
     native, isa = _backend._native(), _backend.native_isa()
     bounds, n_threads = _lane_tasks(n_blocks, cost, threads)
     n_tasks = len(bounds) - 1
     if n_tasks == 1:
-        return native.magic_kept_draw(plan, states, 0, n_blocks, isa, *ends)
+        return (*native.magic_kept_draw(plan, states, 0, n_blocks, isa, *ends, head, keep), None)[:4]
     parts = [None] * n_tasks
 
     def task(i):
-        parts[i] = native.magic_kept_draw(plan, states, bounds[i], bounds[i + 1], isa, *_ends_of(ends, i, n_tasks))
+        parts[i] = native.magic_kept_draw(plan, states, bounds[i], bounds[i + 1], isa, *_ends_of(ends, i, n_tasks),
+                                          head if i == 0 else None, keep and i == n_tasks - 1)
 
     _run_tasks(task, n_tasks, n_threads)
     starts = np.cumsum([0] + [part[0] for part in parts])
     return (int(starts[-1]), np.concatenate([part[1] + lo for part, lo in zip(parts, starts.tolist())]),
-            np.concatenate([part[2] for part in parts]))
+            np.concatenate([part[2] for part in parts]), parts[-1][3] if keep else None)
 
 
 def draw_kept_rows(arrays, stream, first: int, fixed, mask, shape: tuple, dtype, threads):

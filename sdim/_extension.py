@@ -8,6 +8,9 @@ same without the extension, so nothing would show that a whole run is slower.
 """
 
 import os
+import sys
+
+from ._signals import raised_by_signal_handler
 
 _TRUE = ("1", "true", "yes", "on")
 
@@ -25,6 +28,20 @@ def switched_off() -> bool:
     return os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE
 
 
+def absent() -> bool:
+    """Whether this process runs without the extension, as far as can be told without loading it."""
+    if switched_off():
+        return True
+    path = sys.modules[__package__].__path__
+    try:
+        return all(getattr(finder, "find_spec", lambda *_: None)(f"{__package__}._native", path) is None
+                   for finder in list(sys.meta_path))
+    except (ImportError, OSError) as caught:
+        if raised_by_signal_handler(caught):
+            raise
+        return False
+
+
 def load():
     """`sdim._native`, False if it is not to be asked for again, or None if a later call can get it."""
     global _module, _tries, _asked, error
@@ -40,8 +57,10 @@ def load():
     from importlib import import_module
     try:
         _module = import_module("._native", __package__)
-    except (ImportError, OSError, MemoryError) as raised:
-        error = f"{type(raised).__name__}: {raised}"
-        if isinstance(raised, ModuleNotFoundError) or _tries >= _MAX_TRIES:
+    except (ImportError, OSError, MemoryError) as caught:
+        if raised_by_signal_handler(caught):
+            raise
+        error = f"{type(caught).__name__}: {caught}"
+        if isinstance(caught, ModuleNotFoundError) or _tries >= _MAX_TRIES:
             _module = False
     return _module

@@ -10,7 +10,7 @@ Usage: python -P fuzz_new.py <mode> <cases> <seed> [first]
   magic   small random circuits with T gates at q = 2, 3, 5 and 7: analysis, model, export,
           text of the export and sampling.
   sparse  the matching decoder of shepherd from sparse rows, against its dense rows.
-  frame   the forward frame run (SDIM_FRAME_EVENTS=1, which the mode sets) with random circuits.
+  frame   the forward frame run (sdim._streams.EVENTS, which the mode sets) with random circuits.
           Circuits without operations are left out, see KNOWN below.
 
 Each call prints one line: a digest of what it returned, or the type and message of its exception.
@@ -32,11 +32,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # For the circuit generators of the tests. Appended, so that sdim comes from the installed wheel.
 sys.path.append(os.path.dirname(os.path.dirname(HERE)))
 
-if len(sys.argv) > 1 and sys.argv[1] == "frame":
-    os.environ["SDIM_FRAME_EVENTS"] = "1"
-
-from sdim import Circuit, Program  # noqa: E402
+from sdim import Circuit, Program, _streams  # noqa: E402
 from sdim.dem import DetectorErrorModel, ErrorMechanism  # noqa: E402
+
+if len(sys.argv) > 1 and sys.argv[1] == "frame":
+    _streams.EVENTS = True
 
 # KNOWN: an empty circuit in a new process crashes the forward frame run (frame_forward.cpp).
 SHOTS = (0, 1, 2, 63, 64, 65, 127, 128, 129)

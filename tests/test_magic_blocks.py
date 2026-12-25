@@ -161,15 +161,51 @@ def test_the_plan_continues_the_stream(isa, monkeypatch):
         pytest.skip(f"this CPU has no {isa}")
     monkeypatch.setattr(_backend, "native_isa", lambda: isa)
     model = magic.model(noisy_memory(2, 5, 4))
-    n = magic._LANE_SHOTS * model.num_mechanisms
-    sizes = (1000, n, 777, n)
+    sizes = (600, 66_900, 777, 66_900)
     want = python_rows(model, "auto", sizes, monkeypatch)
     sampler = magic.compile_sampler(model, seed=11, dtype="auto")
     assert_rows(sampler.sample(sizes[0]), want[0])
-    assert sampler._lanes is None
+    assert sampler._lanes is (False if isa == "scalar" else None)
     for shots, rows in zip(sizes[1:], want[1:]):
         assert_rows(sampler.sample(shots), rows)
     assert sampler._lanes is not None and (isa != "avx512" or sampler._lanes)
+
+
+@pytest.mark.parametrize("name", MODELS)
+def test_the_plan_is_made_when_it_has_paid_for_itself(name, monkeypatch):
+    """
+    By the counts of the model a sampler never takes more than twice the time of the better way.
+
+    The better way is the plan from the first call or no plan at all. This compares the estimates of `_lane_costs`,
+    so no clock runs.
+    """
+    if not _backend.native_available():
+        pytest.skip("needs sdim._native")
+    monkeypatch.setattr(_backend, "native_isa", lambda: "avx2")
+    model = MODELS[name]()
+    if model.dimension != 2:
+        pytest.skip("the plan is for q = 2")
+    rng = np.random.default_rng(1)
+    mixed = rng.choice([1, 100, 256, 1000, 4096, 20_000], size=60).tolist()
+    for sizes in ([1] * 700, [256] * 60, [1000] * 60, [100_000, 1000], mixed):
+        sampler = magic.compile_sampler(model, seed=1, dtype="auto")
+        build, draw, shot = sampler._lane_costs()
+        assert build > 0 and draw > 0 and shot >= 0
+        lost = 0.0  # what the plan would have saved on the draws without it
+        for n in sizes:
+            drawn = sampler._next_block
+            sampler.sample(n)
+            blocks = sampler._next_block - drawn
+            # Without axes and with few probabilities the plan does not draw the large calls.
+            saves = draw + shot * 256 * blocks if blocks and n <= sampler._lane_most else 0.0
+            # Then `_lanes` is the plan, or False for a small model that the older walk always draws faster.
+            assert (sampler._lanes is not None) == (saves > 0 and lost + saves >= build)
+            if sampler._lanes is not None:
+                break
+            lost += saves
+        # Without the plan from the start the sampler has lost less than the plan costs, and without it for good it
+        # would have lost at least that.
+        assert lost < build
 
 
 def test_the_other_calls_share_the_stream(lanes):
@@ -281,7 +317,7 @@ def test_a_small_call_starts_no_threads(monkeypatch):
     text = (Path(__file__).parent / "testdata" / "xtim" / "xdem" / "cultivation_d5.stim").read_text()
     text = "\n".join(line for line in text.splitlines() if not line.startswith("OUTPUT_QUBITS"))
     sampler, one = [magic.compile_sampler(from_stim(text), seed=2) for _ in range(2)]
-    if sampler._lane_plan(1 << 20) is None:
+    if sampler._lane_plan(4096) is None:
         pytest.skip("this CPU has no plan")
     used, run = [], _magic_sample._run_tasks
     monkeypatch.setattr(_magic_sample, "_run_tasks", lambda task, n, threads: used.append(threads) or run(task, n, threads))

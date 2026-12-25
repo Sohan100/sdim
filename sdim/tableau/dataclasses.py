@@ -1,4 +1,3 @@
-from dataclasses import dataclass, fields as _fields
 from typing import Optional, Tuple
 from functools import cached_property
 import operator
@@ -6,8 +5,10 @@ import numpy as np
 from .. import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
 from math import gcd
 from .._primes import isprime
+from .._records import _as_dataclass, _dataclass_eq, _dataclass_repr
+from .._arrays import same_array
 
-@dataclass
+@_as_dataclass()
 class Tableau:
     """
     Represents a stabilizer tableau for a quantum circuit simulation.
@@ -29,6 +30,17 @@ class Tableau:
     phase_vector: Optional[np.ndarray] = None
     z_block: Optional[np.ndarray] = None
     x_block: Optional[np.ndarray] = None
+
+    def __init__(self, num_qudits: int = 1, dimension: int = 2, phase_vector: Optional[np.ndarray] = None,
+                 z_block: Optional[np.ndarray] = None, x_block: Optional[np.ndarray] = None) -> None:
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+        self.phase_vector = phase_vector
+        self.z_block = z_block
+        self.x_block = x_block
+        self.__post_init__()
+
+    __repr__ = _dataclass_repr("Tableau", ("num_qudits", "dimension", "phase_vector", "z_block", "x_block"), generated=True)
 
     def __post_init__(self):
         """
@@ -60,7 +72,11 @@ class Tableau:
             return NotImplemented
         if self is other:
             return True
-        return all(np.array_equal(getattr(self, f.name), getattr(other, f.name)) for f in _fields(self))
+        # The fields of a subclass that is a dataclass count too, so ask dataclasses.
+        from dataclasses import fields
+        return all(same_array(getattr(self, f.name), getattr(other, f.name)) for f in fields(self))
+
+    __hash__ = None
 
     def modulo(self):
         """
@@ -193,7 +209,7 @@ class Tableau:
         self.print_x_block()
 
 
-@dataclass
+@_as_dataclass()
 class MeasurementResult:
     """
     Represents the result of a qudit measurement in a quantum circuit.
@@ -208,7 +224,17 @@ class MeasurementResult:
     deterministic: bool
     measurement_value: int
     stabilizer_tableau: Optional[Tableau] = None
-    
+
+    def __init__(self, qudit_index: int, deterministic: bool, measurement_value: int,
+                 stabilizer_tableau: Optional[Tableau] = None) -> None:
+        self.qudit_index = qudit_index
+        self.deterministic = deterministic
+        self.measurement_value = measurement_value
+        self.stabilizer_tableau = stabilizer_tableau
+
+    __eq__ = _dataclass_eq("MeasurementResult", ("qudit_index", "deterministic", "measurement_value",
+                                                 "stabilizer_tableau"))
+
     def __str__(self) -> str:
         """
         Returns a string representation of the measurement result.

@@ -2260,7 +2260,7 @@ def test_kept_scratch_does_not_change_results():
 
 @pytest.fixture
 def previous_stream(monkeypatch):
-    """The stream before sdim.frame_chain's (SDIM_FRAME_CHAIN=0), which PackedDraw2's own draw pass
+    """The stream before sdim.frame_chain's (ENABLED = False), which PackedDraw2's own draw pass
     and the Python loop of _run_native draw: the tests of that loop run on it."""
     from sdim import frame_chain
     monkeypatch.setattr(frame_chain, "ENABLED", False)

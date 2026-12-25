@@ -9,6 +9,8 @@ test, and chi-square tests at significance 1e-6.
 
 from __future__ import annotations
 
+import sys
+import threading
 import functools
 import json
 import math
@@ -490,3 +492,84 @@ def test_magic_only_clifford_gates_go_to_sdim_magic(d):
     prog = compile_attempts(c, [0])
     assert prog.backend == "magic"
     assert sample_until_accept(prog, 10, seed=1).attempts.tolist() == [1] * 10
+
+
+def test_program_keeps_its_scale_and_digest(tmp_path):
+    import hashlib
+
+    from sdim.circuit_io import read_circuit, write_circuit
+
+    c, _ = _small_law(3, False)
+    prog = compile_attempts(c, [0, 1])
+    scaled = compile_attempts(c, [0, 1], p_factor=0.5)
+    assert prog.p_factor is None and scaled.p_factor == 0.5
+    path = write_circuit(c, "c.chp", directory=str(tmp_path))
+    lines = Path(path).read_bytes().split(b"#\n", 1)[1]
+    assert prog.text_sha256 == scaled.text_sha256 == hashlib.sha256(lines).hexdigest()
+    assert compile_attempts(read_circuit(path), [0, 1]).text_sha256 == prog.text_sha256
+    c.add_gate("H", 0)
+    assert compile_attempts(c, [0, 1]).text_sha256 != prog.text_sha256
+    assert compile_attempts(prog.model, [0, 1]).text_sha256 is None
+
+
+@pytest.mark.parametrize("d", [2, 3, 5])
+@pytest.mark.parametrize("listed", [False, True])
+def test_digest_is_of_the_circuit_as_compiled(d, listed):
+    import hashlib
+
+    from sdim.circuit_io import _circuit_text
+
+    def build():
+        c = Circuit(2, d)
+        c.add_gate("H", 0)
+        c.add_gate("CNOT", 0, 1)
+        c.add_gate("N1", 1, prob=0.1)
+        c.add_gate("M", [0, 1])
+        c.add_gate("DETECTOR", expr=f"rec[-1] + {d - 1}*rec[-2]")
+        return c
+
+    # Changes after the compilation, before the digest is read for the first time.
+    def grow(c):
+        c.add_gate("M", 0)
+
+    def edit(c):
+        c.operations[2].params["prob"] = 0.2
+        c.operations[2].qudit_index = 0
+
+    want = hashlib.sha256(_circuit_text(build()).encode()).hexdigest()
+    for change in (grow, edit, lambda c: c.operations.clear()):
+        c = build()
+        if listed:
+            c.operations
+        prog = compile_attempts(c, [0])
+        change(c)
+        assert prog.text_sha256 == prog.text_sha256 == want
+        assert hashlib.sha256(_circuit_text(c).encode()).hexdigest() != want
+
+
+def test_threads_that_make_the_first_read_get_the_same_answer():
+    """The circuit of a compiled object is built at the first read, which several threads can make at once."""
+    c = Circuit(2, 3)
+    for op in (("H", 0), ("T", 0), ("CNOT", 0, 1), ("M", 1)):
+        c.add_gate(*op)
+    c.add_gate("DETECTOR", expr="rec[-1] - rec[-1]")
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for _ in range(300):
+            program, barrier, out = compile_attempts(c, [0]), threading.Barrier(8), []
+
+            def read():
+                barrier.wait()
+                try:
+                    out.append(program.text_sha256)
+                except Exception as error:
+                    out.append(error)
+            threads = [threading.Thread(target=read) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert len(out) == 8 and len(set(out)) == 1, out
+    finally:
+        sys.setswitchinterval(interval)

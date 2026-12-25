@@ -5,14 +5,14 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _streams
 from sdim import _measurement_records as records
 from sdim._pauli_direct import store_words
 
 
 @pytest.fixture(autouse=True)
 def switch(monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
 
 
 def body(q):
@@ -92,7 +92,7 @@ def test_strings_read_the_loops():
 @pytest.mark.parametrize("rounds", (3, 60))
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_kept_plan_sees_what_happens_to_loops(q, rounds, change, monkeypatch):
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     body = Circuit(2, q)
     for _ in range(5):                          # a round adds 5 to qudit 0
         body.add_gate("X", 0)
@@ -123,7 +123,7 @@ def test_a_kept_plan_sees_what_happens_to_loops(q, rounds, change, monkeypatch):
 def test_a_store_with_as_many_rows_as_before(monkeypatch):
     # A call writes two rounds of three gates out as 6 rows. The next append folds them again, to the head of a loop and
     # its 3 gates, and adds 2 gates. So the store has 6 rows again.
-    monkeypatch.setenv("SDIM_RECORD_FILLS", "1")
+    monkeypatch.setattr(_streams, "EVENTS", True)
     body, other = Circuit(2, 2), Circuit(2, 2)
     body.add_gate("X", 0)
     body.add_gate("H", 1)

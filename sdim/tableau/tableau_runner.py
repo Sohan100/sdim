@@ -59,6 +59,7 @@ from ..circuit import CircuitInstruction, _OperationStore
 from .tableau_optimized import (
     JIT_ENABLED, _exponentiate_kernel, _first_x_kernel, _pauli_kernel, _random_measure_kernel,
 )
+from .._signals import raised_by_signal_handler
 
 # Operation codes of the compiled program.  Gate ids are those of `sdim.gatedata` and
 # `Program`'s GATE_FUNCTIONS; the codes only have to be distinct.
@@ -98,7 +99,7 @@ _ONE_QUDIT = {0: _SKIP, 5: _H, 6: _H_INV, 7: _P, 8: _P_INV, 14: _MEASURE, 15: _M
               16: _RESET, 17: _NOISE, 22: _MULTIPLY}
 _TWO_QUDIT = {9: _CNOT, 10: _CNOT_INV, 11: _CZ, 12: _CZ_INV, 13: _SWAP, 18: _NOISE}
 _PAULI_POWERS = {1: (1, 0), 2: (-1, 0), 3: (0, 1), 4: (0, -1)}
-_ANNOTATIONS = (19, 20, 21, 34, 35)
+_ANNOTATIONS = (19, 20, 21, 34, 35, 40)
 _MEASUREMENTS = (_MEASURE, _MEASURE_X, _RESET)
 
 
@@ -439,7 +440,9 @@ class TableauRunner:
             # Everything else, one at a time.
             try:
                 compiled = _compile_operation(operations[i], d, n, qudit_positions)
-            except Exception:
+            except Exception as caught:
+                if raised_by_signal_handler(caught):
+                    raise
                 # Whatever Program.apply_gate makes of it, the gate-by-gate loop does the same.
                 return None
             if compiled is None:
@@ -832,7 +835,7 @@ def written_out(store) -> bool:
     return True
 
 
-def flat_operations(store, n: int, d: int, records_needed):
+def flat_operations(store, n: int, d: int, records_needed, noiseless: bool = False):
     """
     The operations of a circuit's store as sdim._native's shots read them in place (FlatOps), checked
     once and kept with the store until something is appended or a params dict of a call is made.  None
@@ -840,7 +843,7 @@ def flat_operations(store, n: int, d: int, records_needed):
 
     The check reads each operation once, O(G) for G operations, and makes no array per operation.
     `records_needed` gives the records that the text of a detector needs, for a text that is not a
-    plain sum of `rec[-k]`, or None.
+    plain sum of `rec[-k]`, or None.  With `noiseless`, None at the first noise gate that the check meets.
     """
     native = _backend._native()
     kept = store._derived.get("flat_operations")
@@ -848,7 +851,7 @@ def flat_operations(store, n: int, d: int, records_needed):
         return kept
     if not written_out(store):
         return None
-    made = native.flat_ops(store, n, d, records_needed)
+    made = native.flat_ops(store, n, d, records_needed, noiseless)
     if made is not None:
         store._derived["flat_operations"] = made
     return made
@@ -880,7 +883,7 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
         return None if lazy.records is None else (lazy, lazy.records)
     if d != 2 and n > 1024:
         return None
-    operations = flat_operations(store, n, d, records_needed)
+    operations = flat_operations(store, n, d, records_needed, noise_on)
     if operations is None or (noise_on and operations.noise) or not operations.measurements:
         return None
     lazy = LazyTableau.identity(initial, native)
@@ -1057,9 +1060,18 @@ class _Chain:
         return itertools.chain.from_iterable(self._parts)
 
 
+# 1 at the ids of N1 and N2, for store_has_gate.
+_NOISE_BYTES = bytes(k in (17, 18) for k in range(64))
+
+
 def _has_noise_gate(operations) -> bool:
     """Whether the operations (a list or an _OperationStore) hold an N1 or N2 gate."""
     if is_store(operations):
+        native = _backend._native()
+        # A look at the rows, since the first shot of a circuit needs none of the arrays.
+        found = None if native is None else native.store_has_gate(operations, _NOISE_BYTES)
+        if found is not None:
+            return found
         arrays = operations.block_arrays()
         # Kept with the store's arrays, which its next append replaces.
         kept = operations._derived.get("has_noise_gate")

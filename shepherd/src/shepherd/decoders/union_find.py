@@ -257,7 +257,7 @@ def min_weight_solution(x0: np.ndarray, kernel: np.ndarray, q: int,
     if m == 0:
         return x0
     if q ** m <= cap:
-        coeffs = np.stack(np.meshgrid(*([np.arange(q)] * m), indexing="ij"), axis=-1).reshape(-1, m)
+        coeffs = np.stack(np.meshgrid(*([np.arange(q, dtype=np.int64)] * m), indexing="ij"), axis=-1).reshape(-1, m)
         candidates = (x0 + coeffs @ kernel) % q
         return candidates[int(np.argmin(np.count_nonzero(candidates, axis=1)))]
     x = np.asarray(x0, dtype=np.int64) % q
@@ -1345,6 +1345,8 @@ class CompiledUnionFind(CompiledDecoder):
         self._uncounted = None
         # The tables of sdim's native kernel, made on the first decode (`_native_growth`).
         self._growth = False
+        # The native call that decodes a few shots, or None, made on the first decode (`_few_rows`).
+        self._few = False
 
     def _build(self) -> None:
         """
@@ -1377,7 +1379,7 @@ class CompiledUnionFind(CompiledDecoder):
                "edge_prob", "num_ambiguous", "num_invisible", "max_cluster_cells")
     _DERIVED = ("_det_edges", "_det_ptr", "_det_edge", "_edge_ptr", "_edge_det", "_edge_coef",
                 "_edge_obs", "last_sparse_rows", "last_sparse_fill", "last_dense_fallbacks",
-                "_last_info", "_uncounted", "_growth")
+                "_last_info", "_uncounted", "_growth", "_few")
 
     def _counted(self) -> tuple:
         """
@@ -1446,6 +1448,7 @@ class CompiledUnionFind(CompiledDecoder):
 
     @property
     def num_edges(self) -> int:
+        """The number of edges of the decoding graph."""
         return len(self._edge_ptr) - 1
 
     # -- decoding -------------------------------------------------------------------------------
@@ -1481,6 +1484,16 @@ class CompiledUnionFind(CompiledDecoder):
                 the run: `collect` raises it, and the rows already written to the results
                 file stay.
         """
+        few = self._few
+        if few is False:
+            few = self._few_rows()
+        if few is not None:
+            decoded = few(detections, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, ENUM_CAP)
+            if decoded is not None:
+                predictions, self.last_sparse_rows = decoded
+                self._last_info = (0, 0, 0)
+                self._uncounted = None
+                return predictions
         return self._decode_sparse(*self._fired(detections))
 
     def decode_shots_sparse(self, shot_ptr: np.ndarray, detectors: np.ndarray,
@@ -1648,6 +1661,19 @@ class CompiledUnionFind(CompiledDecoder):
                                                 *(self._weighting or ()))
         return self._growth
 
+    def _few_rows(self):
+        """
+        `GrowthRows` of sdim's native module for `_native_growth`'s tables, or None. It is
+        `decode_shots` for a few shots in one call, with work arrays that it keeps between calls.
+        It returns None for an argument that is not a plain integer or boolean array of the right
+        shape, for more shots than it takes, for a shot that `decode_growth` leaves and for a
+        cluster above `max_cluster_cells`.
+        """
+        make = getattr(sdim_native(), "GrowthRows", None)
+        growth = None if make is None else self._native_growth()
+        self._few = None if growth is None else make(growth)
+        return self._few
+
     def _fired(self, detections: np.ndarray) -> tuple:
         """`_dense_to_sparse` of a batch, after the shape check of `decode_shots`."""
         if self._weighting is not None:
@@ -1809,6 +1835,11 @@ class CompiledUnionFind(CompiledDecoder):
         return gf_q.solve(self._cluster_matrix(dets, edges), s[dets], self.dimension)
 
 
+# With fewer mechanisms than this the native code makes the edges from arrays of all lines, which is
+# faster for a small model with its first shot. The edges are the same.
+_FEWEST_ONE_PASS = 1000
+
+
 def _native_edges(dem: DetectorErrorModel, resolved: str):
     """
     The edges of `dem` from sdim._native.union_find_edges (native/src/dem_edges.cpp): those of the
@@ -1829,7 +1860,8 @@ def _native_edges(dem: DetectorErrorModel, resolved: str):
     if not (2 <= q < 2 ** 31 and 0 <= nd < 2 ** 31 and 0 <= no < 2 ** 31):
         return None
     # 10**6 is the cap of DetectorErrorModel._line_arrays on the lines of one mechanism.
-    return find(native_input(dem), q, nd, no, 10 ** 6, _line_probability, resolved == "generators")
+    return find(native_input(dem), q, nd, no, 10 ** 6, _line_probability, resolved == "generators",
+                _FEWEST_ONE_PASS)
 
 
 class QuditUnionFindDecoder(Decoder, name="union_find"):
@@ -1963,6 +1995,7 @@ class QuditUnionFindDecoder(Decoder, name="union_find"):
         return "generators" if self.edges == "auto" else self.edges
 
     def compile_decoder_for_dem(self, dem: DetectorErrorModel) -> CompiledUnionFind:
+        """The union-find decoder of a detector error model, with the edges that `edges` picks."""
         q, nd, no = dem.dimension, dem.num_detectors, dem.num_observables
         resolved = self.resolved_edges()
         # The private options read the model that the loop below makes the edges from.

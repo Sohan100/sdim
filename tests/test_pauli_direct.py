@@ -77,7 +77,13 @@ def test_words_and_single_strings_equal_the_longer_way(q, monkeypatch):
             state = draw_state(rng, n, q)
             expected = state.copy()
             phase = old.run(expected, inverse=inverse)
+            start = state.copy()
             assert string_through(c, state, inverse=inverse) == phase and np.array_equal(state, expected)
+            if q == 2:
+                # Y = i X Z, so each Y in front takes one i out of the phase.
+                signs = (phase + np.count_nonzero(start == 3) - np.count_nonzero(expected == 3)) % 4
+                assert string_through(c, start, inverse=inverse, letters=True) == signs
+                assert signs % 2 == 0 and np.array_equal(start, expected)
 
 
 @needs_native

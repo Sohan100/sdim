@@ -12,6 +12,10 @@ from shepherd.qecc import QECC
 
 
 class Experiment(ABC):
+    """
+    Base class of the experiments, which build the noiseless circuit of a code. A subclass registers
+    under a name.
+    """
     registry: ClassVar[dict[str, type[Experiment]]] = {}
 
     # name -> module that defines it; imported on first lookup only
@@ -23,6 +27,13 @@ class Experiment(ABC):
 
     @classmethod
     def lookup(cls, name: str) -> type[Experiment]:
+        """
+        The experiment class registered under `name`, importing its module on the first use.
+
+        Raises:
+            KeyError: If no experiment has that name.
+            RuntimeError: If its module does not register it.
+        """
         if name not in cls.registry:
             module_path = cls._lazy.get(name)
             if module_path is None:
@@ -34,10 +45,22 @@ class Experiment(ABC):
 
     @classmethod
     def create(cls, name: str, dimension: int, **params) -> Experiment:
+        """
+        A new experiment of the class registered under `name`.
+
+        Args:
+            name (str): The registered name.
+            dimension (int): The qudit dimension q.
+            **params: What else the class's constructor takes.
+
+        Raises:
+            KeyError: If no experiment has that name.
+        """
         return cls.lookup(name)(dimension, **params)
 
     @classmethod
     def available(cls) -> list[str]:
+        """The names of the registered experiments, sorted."""
         return sorted(set(cls.registry) | set(cls._lazy))
 
     @classmethod

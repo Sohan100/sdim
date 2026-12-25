@@ -40,12 +40,13 @@ from .program import (DetectorData, Program, _add_detector_entry, _bulk_ir_field
 from ._sampling import _check_bit_packed, _sample_dtype
 from .tableau._draws import private_draws
 from .tableau.tableau_gates import _apply_pauli_powers
+from ._observable_sums import added_up
 
 __all__ = ["M2DConverter", "compile_m2d_converter"]
 
 _M, _M_X, _RESET, _DETECTOR, _OBSERVABLE, _FEEDBACK = 14, 15, 16, 19, 20, 33
 # Gates that change no state in a noiseless run: N1, N2, DETECTOR, LOGICAL_OBSERVABLE, TICK and annotations.
-_NO_EFFECT = frozenset((17, 18, 19, 20, 21, 34, 35))
+_NO_EFFECT = frozenset((17, 18, 19, 20, 21, 34, 35, 40))
 _FILE_CELLS = 1 << 22          # values of one block of convert_file
 
 
@@ -193,6 +194,7 @@ class M2DConverter:
         q = int(circuits[0].dimension)
         if any(int(c.dimension) != q for c in circuits):
             raise ValueError("The circuits have different dimensions.")
+        circuits = added_up(circuits)
         num_qudits = max(int(c.num_qudits) for c in circuits)
         if initial is not None:
             num_qudits = max(num_qudits, int(initial.num_qudits))

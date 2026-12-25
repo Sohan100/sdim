@@ -32,6 +32,7 @@ from typing import NamedTuple
 import numpy as np
 
 from . import _magic_order as _order
+from ._observable_sums import one_added_up
 
 __all__: list = []
 
@@ -106,14 +107,14 @@ def turns(row, q: int) -> np.ndarray:
     if q <= 3:
         return row
     a, b, c = (int(v) for v in row)
-    k = np.arange(q)
+    k = np.arange(q, dtype=np.int64)
     return ((((a * k + b) % q * k + c) % q) * k % q) / q
 
 
 def _shifted(row, c: int, t: int, q: int) -> np.ndarray:
     """The row of a rotation about P, written for the axis A with P = w^t A^c."""
     if q <= 3:
-        return row[(c * np.arange(q) + t) % q]
+        return row[(c * np.arange(q, dtype=np.int64) + t) % q]
     a, b, d = (int(v) for v in row)
     return np.array([a * c**3 % q, (3 * a * t + b) * c**2 % q, ((3 * a * t + 2 * b) * t + d) * c % q], dtype=np.int64)
 
@@ -127,6 +128,7 @@ def normal_form(circuit, faults=(), angles=None) -> Normal:
         faults: Unit faults as tuples (after, qudit, x, z), after instruction `after` of the circuit.
         angles (dict, optional): {instruction: theta}, T gates to replace by diag(1, exp(i theta)), at q = 2.
     """
+    circuit = one_added_up(circuit)
     from .gatedata import SKIPPED_ANNOTATION_IDS, t_phase_exponent, t_phase_order
     from .magic import _Sweep
 
@@ -242,7 +244,7 @@ def normal_form(circuit, faults=(), angles=None) -> Normal:
         axis_faults[first:, e] = _order._dot(axes[first:, :-1], dual, q)[:, 0]
         output_faults[:, e] = _order._dot(outputs[:, :-1], dual, q)[:, 0]
     if q <= 3:
-        base = np.array([t_phase_exponent(k, q) for k in range(q)]) / t_phase_order(q)
+        base = np.array([t_phase_exponent(k, q) for k in range(q)], dtype=np.int64) / t_phase_order(q)
         phases = sweep.axis_sign[:, None] * base
         for i, theta in (angles or {}).items():
             phases[sweep.axis_instruction == i] = [0, theta / (2 * np.pi)]
@@ -264,7 +266,7 @@ def _clifford(row, q: int):
     e = np.rint(f * q).astype(np.int64) % q
     b = int(e[1] - e[q - 1]) * pow(2, -1, q) % q
     a = int(e[1] - b) % q
-    k = np.arange(q)
+    k = np.arange(q, dtype=np.int64)
     gap = f - (a * k * k + b * k) / q
     return (a, b) if np.abs(gap - np.rint(gap)).max() < 1e-9 else None
 
@@ -746,7 +748,7 @@ def _apply(psi, x, z, q: int, power: int = 1):
         if b:
             shape = [1] * psi.ndim
             shape[axis] = q
-            out = out * np.exp(2j * np.pi * (b * np.arange(q) % q) / q).reshape(shape)
+            out = out * np.exp(2j * np.pi * (b * np.arange(q, dtype=np.int64) % q) / q).reshape(shape)
         if a:
             out = np.roll(out, a, axis=axis)
     dots = sum(a * b for a, b in zip(x, z))
@@ -760,7 +762,7 @@ def rotate(psi, step: Rotate, digit: int, phases, q: int):
         grown[..., 0] = psi
         psi = grown
     # The axis has the eigenvalue w^(k + digit) where A has w^k.
-    f = np.exp(2j * np.pi * phases[(np.arange(q) + digit) % q])
+    f = np.exp(2j * np.pi * phases[(np.arange(q, dtype=np.int64) + digit) % q])
     c = np.fft.fft(f) / q                    # sum_k f_k Pi_k = sum_s c_s A^s
     return sum(c[s] * _apply(psi, step.x, step.z, q, s) for s in range(q))
 
@@ -857,7 +859,7 @@ def sample(plan: Plan, faults, u, work: list | None = None) -> np.ndarray:
     symbols[:, 0] = 1
     symbols[:, 1:first] = u[:, :plan.num_coins] * q
     axis_add = _order._dot(faults, normal.axis_faults.T, q)
-    groups = [(np.ones((), dtype=complex), np.arange(shots))]
+    groups = [(np.ones((), dtype=complex), np.arange(shots, dtype=np.int64))]
     for step in plan.steps:
         after = []
         if isinstance(step, Rotate):

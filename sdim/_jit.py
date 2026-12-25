@@ -30,6 +30,7 @@ from numba.core.dispatcher import Dispatcher
 from numba.core.typing.templates import Signature
 
 from . import _jit_words  # Register overloads before compiling any sampler.
+from ._signals import raised_by_signal_handler
 
 try:
     from numba.core.runtime import rtsys as _rtsys
@@ -128,7 +129,9 @@ def _mark_cache_file(cache_file, module: str) -> bool:
         return False
     try:
         marks = _cache_marks(module)
-    except OSError:
+    except OSError as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return False
     tag = hashlib.sha256(repr(marks).encode()).hexdigest()[:16]
     cache_file._data_name_pattern = pattern.replace(".{number:d}.nbc", f".{tag}.{{number:d}}.nbc")
@@ -152,7 +155,9 @@ def _drop_other_marks(cache_file) -> None:
         for name in _os.listdir(cache_file._cache_path):
             if data.fullmatch(name) and not name.startswith(current):
                 _os.unlink(_os.path.join(cache_file._cache_path, name))
-    except (OSError, AttributeError):  # another process removed one, or the folder cannot be written
+    except (OSError, AttributeError) as caught:  # another process removed one, or the folder cannot be written
+        if raised_by_signal_handler(caught):
+            raise
         pass
 
 # Whether a kernel without the JIT is running on this thread, with overflow warnings off.
@@ -344,7 +349,9 @@ class _CheckedCacheFile(IndexDataCacheFile):
             return super()._load_index()
         except OSError:
             raise
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return {}
 
     def load(self, key):
@@ -352,7 +359,9 @@ class _CheckedCacheFile(IndexDataCacheFile):
             data = super().load(key)
         except OSError:
             raise
-        except Exception:
+        except Exception as caught:
+            if raised_by_signal_handler(caught):
+                raise
             return None
         if data is not None and not _holds_overload_of(data, key[0]):
             return None
@@ -443,7 +452,8 @@ def _kernel(func=None, **options):
 
     With the JIT switched off (NUMBA_DISABLE_JIT=1) the kernel runs as plain Python on NumPy
     scalars.  Its uint64 arithmetic (the random number generators) wraps around as in compiled
-    code, but NumPy warns about every such overflow, so it runs with overflow warnings off.
+    code, but NumPy warns about every such overflow, so it runs with overflow warnings off. Compiled
+    code reports no underflow either, so a probability near zero raises nothing.
     """
     if func is None:
         return functools.partial(_kernel, **options)
@@ -465,7 +475,7 @@ def _kernel(func=None, **options):
             return func(*args, **kwargs)
         _quiet.on = True
         try:
-            with np.errstate(over="ignore"):
+            with np.errstate(over="ignore", under="ignore"):
                 return func(*args, **kwargs)
         finally:
             _quiet.on = False

@@ -47,9 +47,8 @@ PT="python -P -m pytest -q -p no:cacheprovider --import-mode=append"
            test_noisy_core_shot test_pauli_direct test_same_records test_store_locks; do
     echo "sdim_${f}_new_nt4 $SRC 4 $PT tests/$f.py"
   done
-  # The forward frame run, which only this switch turns on.
-  echo "sdim_test_frame_forward_program_events_nt4 $SRC 4 env SDIM_FRAME_EVENTS=1 $PT tests/test_frame_forward_program.py"
-  echo "stress_events_shared /tmp 4 env STRESS_SHARED=1 SDIM_FRAME_EVENTS=1 python -P $here/stress_cache.py 40 1234"
+  # The forward frame run, which only this switch turns on. Its tests above set it themselves.
+  echo "stress_events_shared /tmp 4 env STRESS_SHARED=1 STRESS_EVENTS=1 python -P $here/stress_cache.py 40 1234"
   echo "fuzz_threads /tmp 4 python -P $here/fuzz_b11.py threads 100 1"
   STRESS_SCRIPT=${STRESS_SCRIPT:-$here/stress_cache.py}   # shared-Program and per-thread stress
   for s in 1234 7 99; do

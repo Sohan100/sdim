@@ -1,7 +1,7 @@
 """
 Integer tables for the draws of noise events: Poisson counts and weighted choices.
 
-`docs/noise-events.md` defines every table by exact integers and floors, so any correct program makes the
+`docs/design/noise-events.md` defines every table by exact integers and floors, so any correct program makes the
 same bytes. Nothing here uses floating point or a math library. A 64-bit word u is compared with the
 thresholds of a table, and every probability is within 2**-64 of the exact one.
 """

@@ -13,6 +13,8 @@ from shepherd.qecc import QECC
 
 
 class MagicStateDistillation(Experiment, name="msd"):
+    """Magic state distillation. It is not implemented yet: `build` raises NotImplementedError."""
+
     def __init__(self, dimension: int, **params):
         self.dimension = dimension
         self.params = params

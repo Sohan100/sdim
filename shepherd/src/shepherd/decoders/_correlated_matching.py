@@ -203,8 +203,8 @@ def _probabilities(split) -> tuple:
         flips = (masks[:, None] >> np.arange(no, dtype=np.uint64)) & np.uint64(1)
         return u, v, flips.astype(np.uint8), *rest
     parts = len(split.part_ptr) - 1
-    part = np.repeat(np.arange(parts), np.diff(split.part_ptr))
-    error = np.repeat(np.arange(split.num_errors), np.diff(split.error_ptr))
+    part = np.repeat(np.arange(parts, dtype=np.int64), np.diff(split.part_ptr))
+    error = np.repeat(np.arange(split.num_errors, dtype=np.int64), np.diff(split.error_ptr))
     is_det = split.target < nd
     dets = np.bincount(part[is_det], minlength=parts)
     u, v = np.full(parts, nd, dtype=np.int64), np.full(parts, -1, dtype=np.int64)
@@ -255,8 +255,8 @@ def _probabilities(split) -> tuple:
     by_edge = np.argsort(edge, kind="stable")
     count = np.bincount(edge, minlength=n)
     size_f = count[f]
-    entry = np.repeat(np.arange(len(f)), size_f)
-    shift = np.arange(len(entry)) - np.repeat(np.cumsum(size_f) - size_f, size_f)
+    entry = np.repeat(np.arange(len(f), dtype=np.int64), size_f)
+    shift = np.arange(len(entry), dtype=np.int64) - np.repeat(np.cumsum(size_f) - size_f, size_f)
     at = by_edge[(np.cumsum(count) - count)[f[entry]] + shift]
     without = ~np.isin(error[at] * max(n, 1) + e[entry], error * max(n, 1) + edge)
     pc = _merged(entry[without], pi[at[without]], len(pair)) / 2
@@ -268,7 +268,7 @@ def _probabilities(split) -> tuple:
     edges, probs, by_edges = [np.zeros(0, dtype=np.int64)], [np.zeros(0)], []
     for k in np.unique(size[size > 0]).tolist():
         first = start[size == k]
-        sets, group = np.unique(edge[first[:, None] + np.arange(k)], axis=0, return_inverse=True)
+        sets, group = np.unique(edge[first[:, None] + np.arange(k, dtype=np.int64)], axis=0, return_inverse=True)
         half = _merged(group.reshape(-1), pi[first], len(sets)) / 2
         by_edges += zip(map(tuple, sets.tolist()), half.tolist())
         for i in range(k):
@@ -295,7 +295,7 @@ def _by_targets(split) -> list:
         if p > 0 and targets and min(targets) < split.num_detectors:
             found.setdefault(tuple(sorted(targets, reverse=True)), []).append(p)
     keys = sorted(found)
-    group = np.repeat(np.arange(len(keys)), [len(found[k]) for k in keys])
+    group = np.repeat(np.arange(len(keys), dtype=np.int64), [len(found[k]) for k in keys])
     pi = np.array([p for k in keys for p in found[k]], dtype=np.float64)
     return [(k[::-1], p / 2) for k, p in zip(keys, _merged(group, pi, len(keys)).tolist())]
 

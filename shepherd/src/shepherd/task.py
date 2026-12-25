@@ -33,9 +33,10 @@ from typing import Any
 import numpy as np
 
 from sdim import Circuit
-from sdim.circuit import has_gate
+from sdim import circuit as _circuit_module
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
-from sdim.gatedata import MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATES
+from sdim.gatedata import (MAGIC_ONLY_CLIFFORD_GATE_IDS, MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATE_IDS,
+                           NON_CLIFFORD_GATES, GateData)
 
 # Prepend to strong_id to avoid diluting results from different versions
 STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
@@ -70,6 +71,8 @@ def _decoder_version(name: str) -> int | None:
 
 
 _MAGIC_GATES = frozenset(NON_CLIFFORD_GATES + MAGIC_ONLY_CLIFFORD_GATES)
+_MAGIC_GATE_IDS = frozenset(NON_CLIFFORD_GATE_IDS + MAGIC_ONLY_CLIFFORD_GATE_IDS)
+_open_store = getattr(_circuit_module, "_open_store", None)
 
 
 def has_t_gates(circuit: Circuit) -> bool:
@@ -88,7 +91,11 @@ def has_t_gates(circuit: Circuit) -> bool:
         bool: True if any instruction is one of those gates. It does not make the
             list `circuit.operations` for a circuit without them.
     """
-    return has_gate(circuit, _MAGIC_GATES)
+    # A circuit whose instructions have not been made tells it from its arrays (sdim 2.1), and keeps its loops.
+    store = None if _open_store is None else _open_store(circuit)
+    if store is not None and type(circuit.gate_data) is GateData:
+        return store.runs_gate(_MAGIC_GATE_IDS)
+    return any(op.name in _MAGIC_GATES for op in circuit.operations)
 
 
 def circuit_model(circuit: Circuit) -> Any:
@@ -273,6 +280,7 @@ class Task:
 
     @property
     def dimension(self) -> int:
+        """The qudit dimension q of the task's circuit."""
         return self.circuit.dimension
 
     def operator_model(self) -> Any:

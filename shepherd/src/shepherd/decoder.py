@@ -136,6 +136,10 @@ class CompiledDecoder(ABC):
 
 class Decoder(ABC):
 
+    """
+    Base class of the decoders. A subclass registers under a name and compiles a CompiledDecoder for a
+    detector error model with compile_decoder_for_dem.
+    """
     registry: ClassVar[dict[str, type[Decoder]]] = {}
 
     # name -> module that defines it; imported on first lookup only
@@ -182,6 +186,13 @@ class Decoder(ABC):
 
     @classmethod
     def lookup(cls, name: str) -> type[Decoder]:
+        """
+        The decoder class registered under `name`, importing its module on the first use.
+
+        Raises:
+            KeyError: If no decoder has that name.
+            RuntimeError: If its module does not register it.
+        """
         if name not in cls.registry:
             module_path = cls._lazy.get(name)
             if module_path is None:
@@ -193,10 +204,21 @@ class Decoder(ABC):
 
     @classmethod
     def create(cls, name: str, **params) -> Decoder:
+        """
+        A new decoder of the class registered under `name`.
+
+        Args:
+            name (str): The registered name.
+            **params: What the class's constructor takes.
+
+        Raises:
+            KeyError: If no decoder has that name.
+        """
         return cls.lookup(name)(**params)
 
     @classmethod
     def available(cls) -> list[str]:
+        """The names of the registered decoders, sorted."""
         return sorted(set(cls.registry) | set(cls._lazy))
 
     @classmethod

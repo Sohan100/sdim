@@ -15,6 +15,7 @@ import numpy as np
 
 from ._pauli import Pauli
 from ._primes import isprime
+from ._arrays import same_array
 
 __all__ = ["CliffordTableau", "tableau_from_unitary", "unitary_from_tableau"]
 
@@ -74,11 +75,11 @@ class _Space:
 
     def __init__(self, q: int, n: int):
         self.q, self.n, self.size = q, n, q ** n
-        self.weight = q ** np.arange(n - 1, -1, -1)
-        self.digits = (np.arange(self.size)[:, None] // self.weight) % q      # (size, n)
+        self.weight = q ** np.arange(n - 1, -1, -1, dtype=np.int64)
+        self.digits = (np.arange(self.size, dtype=np.int64)[:, None] // self.weight) % q      # (size, n)
         # Roots of unity: powers of w at odd q, of i at q = 2 where W(1, 1) = i X Z.
         self.order = 4 if q == 2 else q
-        self.roots = np.exp(2j * np.pi * np.arange(self.order) / self.order)
+        self.roots = np.exp(2j * np.pi * np.arange(self.order, dtype=np.int64) / self.order)
         if q == 2:
             self.roots = np.array([1, 1j, -1, -1j])
 
@@ -179,7 +180,7 @@ def _check_commutators(tableau: CliffordTableau) -> None:
     want = np.zeros((2 * n, 2 * n), np.int64)
     want[:n, n:] = np.eye(n)
     want[n:, :n] = (q - 1) * np.eye(n)
-    if not np.array_equal(products, want % q):
+    if not same_array(products, want % q):
         raise ValueError("not the tableau of a unitary: its images do not commute as X and Z do")
 
 

@@ -20,12 +20,14 @@ from sdim import Circuit, _backend
 from sdim import _magic_engine as engine
 from sdim import _magic_order as _order
 from sdim import _magic_state as state
+from sdim import magic
 from sdim._magic_decisions import DecisionSampler, compile_decision_sampler
 from sdim.magic import MagicCircuitError, MagicSampler, _Sweep, compile_sampler, model
 from sdim.stim_io import from_stim
 
 from . import _merged_gates
 from . import _statevector as dense
+from .test_magic_small_calls import _free, _LockWithoutMemory
 from .test_magic_state import _density_law, _mirrored, _random_circuit
 
 NATIVE = _backend._native()
@@ -577,6 +579,36 @@ def test_a_signal_ends_a_long_call(threads):
     assert sampler._next == 0
 
 
+def test_an_interrupted_thread_does_not_hide_the_cause():
+    """A thread can note that it was interrupted before the calling thread has noted what its signal handler raised."""
+    class Stop(Exception):
+        pass
+
+    caller, busy, failures = threading.get_ident(), threading.Event(), []
+
+    def task(i):
+        if threading.get_ident() != caller:
+            busy.wait(10)
+            raise RuntimeError("the call was interrupted")
+        busy.set()
+        limit = time.monotonic() + 10
+        while not failures and time.monotonic() < limit:
+            time.sleep(0.001)
+        raise Stop
+
+    with pytest.raises(Stop):
+        engine._run(task, 100, 2, failures=failures)
+    assert [type(error) for error in failures] == [RuntimeError, Stop]
+
+
+def test_an_interrupted_call_alone_says_so():
+    def task(i):
+        raise RuntimeError("the call was interrupted")
+
+    with pytest.raises(RuntimeError, match="the call was interrupted"):
+        engine._run(task, 3, 2)
+
+
 @native_only
 @pytest.mark.parametrize("q,n,gates,count", [(2, 4, 60, 60), (2, 6, 120, 25), (3, 3, 45, 40), (5, 2, 30, 20)])
 def test_the_width_is_that_of_the_separate_count(q, n, gates, count):
@@ -1061,6 +1093,7 @@ def test_threads_go_before_shared_states():
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 @pytest.mark.parametrize("threads", [1, 3])
 def test_a_task_that_is_lost_without_memory_is_an_error(threads):
     class Full(list):
@@ -1096,7 +1129,7 @@ def test_a_child_forked_during_a_call_can_draw():
 
     thread = threading.Thread(target=call)
     thread.start()
-    while not sampler._lock.locked():
+    while _free(sampler._lock):
         time.sleep(0.001)
     time.sleep(0.1)
     child = os.fork()
@@ -1112,3 +1145,141 @@ def test_a_child_forked_during_a_call_can_draw():
         sampler._engine.stop()
         thread.join(0.05)
     assert status == 0 and ended == [1]
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
+def test_a_team_of_the_extension_draws_the_rows_of_one_thread(q):
+    """Whatever part of the blocks a call takes, and for more threads than blocks too."""
+    native = _backend._native()
+    if native is None:
+        pytest.skip("needs the extension")
+    if q < 11:
+        circuit = _open_layers(q, 3, 0.02)
+    else:                                   # no state fits, so these have none
+        circuit = Circuit(2, q)
+        for name, a, b in (("CNOT", 0, 1), ("T", 0, None), ("CNOT", 1, 0)):
+            circuit.add_gate("N1", 0, prob=0.3, noise_channel="d")
+            circuit.add_gate(name, *(x for x in (a, b) if x is not None))
+        for a in range(2):
+            circuit.add_gate("M", a)
+            circuit.add_gate("DETECTOR", expr="rec[-1]")
+    sampler = engine.StateSampler(circuit, seed=4)
+    made, walk = sampler._engine, sampler._walk
+    states = np.ascontiguousarray(sampler._stream.states(0, 9))
+    kind, width = np.uint8 if q == 2 else np.uint32, sampler.num_detectors + sampler.num_observables
+    for split in (width, width // 2):
+        def rows(first, last, threads):
+            det, obs = np.zeros((last - first, split), dtype=kind), np.zeros((last - first, width - split), dtype=kind)
+            spent = made.rows(states, first, last, walk, det, 1 << 21, False, obs, threads)
+            assert spent >= 0
+            return np.hstack([det, obs])
+
+        want = rows(0, 9 * 256, 1)
+        for first, last in ((0, 9 * 256), (255, 257), (3, 2100), (256, 512), (700, 700)):
+            for threads in (1, 2, 3, 4, 40):
+                np.testing.assert_array_equal(rows(first, last, threads), want[first:last])
+
+
+def test_a_call_takes_the_threads_that_its_work_pays_for():
+    pace = engine._Pace(1000)
+    pace.add(256, 256 * 40, 1)
+    assert pace.team(1024, 4) == 1                  # 40 us
+    assert pace.team(1 << 20, 4) == 4               # 40 ms
+    assert pace.team(1 << 20, 1) == 1
+    assert pace.team(8 * 256, 64) == 1
+    many = engine._Pace(1000)
+    many.add(256, 10**8, 1)                         # the states of one thread take 0.1 s
+    many.add(256, 256 * 40, 1)
+    assert many.team(1 << 20, 4) == 1               # each other thread would make them again
+    many.add(256, 256 * 40, 4)
+    assert many.team(1 << 20, 4) == 4               # now they have them
+    slow = engine._Pace(10**6)
+    slow.add(1, 10**6, 1)
+    assert slow.team(512, 2) == 2
+
+
+@pytest.mark.parametrize("team", [1, 2, 4])
+def test_rows_do_not_depend_on_the_team(team, monkeypatch):
+    circuit = _open_layers(3, 3, 0.02)
+    want = np.hstack(engine.StateSampler(circuit, seed=8).sample(9000, threads=1))
+    for most in (0, 1 << 60):                       # threads of Python, threads of the extension
+        monkeypatch.setattr(engine, "_TEAM_MOST", most)
+        monkeypatch.setattr(engine._Pace, "team", lambda self, shots, threads: min(team, threads))
+        sampler = engine.StateSampler(circuit, seed=8)
+        rows = [np.hstack(sampler.sample(n, threads=4)) for n in (1, 300, 3000, 0, 5699)]
+        np.testing.assert_array_equal(np.vstack(rows), want)
+
+
+LOOP = "RX 0\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+
+
+def test_a_call_gives_the_lock_back_without_memory(version, monkeypatch):
+    """`with lock:` leaves the lock held when it has no memory for its end, so no call uses it."""
+    circuit = _open_layers(3, 3, 0.02)
+    a, b = engine.StateSampler(circuit, seed=8), engine.StateSampler(circuit, seed=8)
+    a._lock = lock = _LockWithoutMemory()
+    fill = engine.StateSampler._fill
+
+    def failing(self, detectors, observables, threads):
+        raise MemoryError
+    for shots in (300, 1000, 1):
+        with monkeypatch.context() as patch:
+            patch.setattr(engine.StateSampler, "_fill", failing)
+            with pytest.raises(MemoryError):
+                a.sample(shots)
+        assert engine.StateSampler._fill is fill and _free(lock)
+        assert all(map(np.array_equal, a.sample(shots), b.sample(shots)))
+        assert _free(lock)
+    loop = magic.compile_loop(from_stim(LOOP), seed=3)
+    loop._lock = lock = _LockWithoutMemory()
+    counts = loop.counters()
+    loop._add_counts({"lines_shots": 2})
+    assert loop.counters() == counts | {"lines_shots": counts["lines_shots"] + 2} and _free(lock)
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")     # an interrupt in the callback of a weakref
+@pytest.mark.parametrize("name", ["state engine", "loop"])
+def test_a_call_gives_the_lock_back_after_an_interrupt(name):
+    """Wherever in a call a signal handler raises. The rows after it are those of the stream from its place on."""
+    if name == "loop":
+        sampler = magic.compile_loop(from_stim(LOOP), seed=3)
+
+        def call():
+            sampler._add_counts({"lines_shots": 1})
+            sampler.counters()
+    else:
+        circuit = _open_layers(3, 3, 0.02)
+        sampler = engine.StateSampler(circuit, seed=8)
+
+        def call():
+            sampler.sample(300, threads=1)
+    call()
+    calls = []
+
+    def interrupt(*args):
+        calls.append(None)
+        raise KeyboardInterrupt
+
+    def draw_until(count):
+        while len(calls) < count:
+            call()
+
+    old = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        for k in range(1000):
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 2e-5 + k % 100 * 1e-6)
+                draw_until(k + 1)
+            except KeyboardInterrupt:
+                pass
+            assert not sampler._lock._is_owned(), k
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert len(calls) == 1000 and _free(sampler._lock)
+    if name == "state engine":
+        first = sampler._next
+        assert first % 300 == 0
+        want = engine.StateSampler(circuit, seed=8).sample(first + 300)
+        assert all(np.array_equal(a, b[first:]) for a, b in zip(sampler.sample(300), want, strict=True))

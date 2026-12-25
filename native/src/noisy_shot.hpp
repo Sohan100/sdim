@@ -139,7 +139,7 @@ private:
 };
 
 // Numbers that depend on a key and their place only: the errors of shot 0 of the forward frame sampler, which come here ready,
-// and for random outcome f of the circuit fill f of docs/measurement-records.md. So the shot is row 0 of a batch with this key.
+// and for random outcome f of the circuit fill f of docs/design/measurement-records.md. So the shot is row 0 of a batch with this key.
 class CounterDraws {
 public:
     // `words` hold the 64 values of a fill at q > 2.
@@ -176,10 +176,10 @@ private:
 };
 
 // The shot of out.core. False, with nothing drawn, for a circuit that the other ways have to take. `runs` are the `noise` of the
-// circuit, if the caller has them.
+// circuit, if the caller has them. `part` is that of core_records, and then the draws give errors mod part.
 template <class Draws>
-bool noisy_records(Isa isa, Draws& draws, CoreRecords& out, const CoreRuns* runs = nullptr);
-extern template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&, const CoreRuns*);
-extern template bool noisy_records<CounterDraws>(Isa, CounterDraws&, CoreRecords&, const CoreRuns*);
+bool noisy_records(Isa isa, Draws& draws, CoreRecords& out, const CoreRuns* runs = nullptr, std::uint32_t part = 0);
+extern template bool noisy_records<ShotDraws>(Isa, ShotDraws&, CoreRecords&, const CoreRuns*, std::uint32_t);
+extern template bool noisy_records<CounterDraws>(Isa, CounterDraws&, CoreRecords&, const CoreRuns*, std::uint32_t);
 
 }  // namespace sdim_native

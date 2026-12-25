@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -73,10 +74,11 @@ except ImportError as e:
 from sdim.dem import merge_subgroup_probabilities
 
 from shepherd.decoder import CompiledDecoder, Decoder
+from shepherd.decoders import _clock
 from shepherd.decoders._jit import _kernel
 from shepherd.decoders.edges import has_tables
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import (
-    HYPEREDGE_MODES, _MIN_Q, _canonical, _check_shape, _decompose)
+    HYPEREDGE_MODES, _MIN_Q, _canonical, _check_shape, _decompose, _mends_graphs)
 
 if TYPE_CHECKING:
     from sdim.dem import DetectorErrorModel
@@ -117,14 +119,18 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         self.num_dropped_hyperedges = num_dropped_hyperedges   # for inspection only
         self._build()
 
-    def _build(self) -> None:
-        self._matching = pymatching.Matching()
+    @cached_property
+    def _matching(self) -> pymatching.Matching:
+        graph = pymatching.Matching()
         for j, (a, b, w) in enumerate(zip(self.edge_a.tolist(), self.edge_b.tolist(),
                                           self.edge_weight.tolist())):
             if b < 0:
-                self._matching.add_boundary_edge(a, fault_ids={j}, weight=w, merge_strategy="disallow")
+                graph.add_boundary_edge(a, fault_ids={j}, weight=w, merge_strategy="disallow")
             else:
-                self._matching.add_edge(a, b, fault_ids={j}, weight=w, merge_strategy="disallow")
+                graph.add_edge(a, b, fault_ids={j}, weight=w, merge_strategy="disallow")
+        return graph
+
+    def _build(self) -> None:
         self._num_nodes = self._matching.num_detectors
         has_edge = np.zeros(self.num_detectors * (self.dimension - 1), dtype=bool)
         has_edge[self.edge_a] = True
@@ -132,12 +138,13 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         self._matchable = has_edge[:self._num_nodes]
         # The observable shifts as the int64 (edges, num_observables) array that
         # _observable_shifts reads.
+        self._clock = None          # as in `pymatching`: None until the first shot, False without a limit
         self._obs = np.ascontiguousarray(np.asarray(self.edge_obs, dtype=np.int64)
                                          .reshape(len(self.edge_a), self.num_observables))
 
     def __getstate__(self) -> dict:
         state = self.__dict__.copy()
-        for k in ("_matching", "_num_nodes", "_matchable", "_obs"):
+        for k in ("_matching", "_num_nodes", "_matchable", "_obs", "_clock"):
             state.pop(k, None)
         return state
 
@@ -160,6 +167,31 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         nodes[:, ~self._matchable] = 0     # nodes without edges can never be matched
         return nodes
 
+    def _forget_graphs(self) -> None:
+        """Drops PyMatching's graphs. The next call makes them again."""
+        self.__dict__.pop("_matching", None)
+        self._clock = None
+
+    def _guard(self):
+        """The `_clock.Guard` that every shot has to pass before PyMatching gets it, or False."""
+        guard = self._clock
+        if guard is None:
+            guard = _clock.guard(self._num_nodes, self.edge_a, self.edge_b, self.edge_weight) or False
+            self._clock = guard
+        return guard
+
+    def _by_guard(self, syndromes: np.ndarray, guard) -> np.ndarray:
+        """`Matching.decode_batch` on a graph where PyMatching may not return (see `_clock`)."""
+        chosen = np.zeros((len(syndromes), len(self.edge_a)), dtype=np.uint8)
+        kinds, past = guard.rows(syndromes)
+        below = np.flatnonzero(kinds == _clock.RETURNS)
+        if len(below):
+            chosen[below] = self._matching.decode_batch(syndromes[below])
+        for row, edges in past.items():
+            chosen[row, edges] = 1
+        return chosen
+
+    @_mends_graphs
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """
         Matches each block of shots in one PyMatching call, or one shot at a time if that call
@@ -182,9 +214,14 @@ class CompiledKeppensMatchingDecoder(CompiledDecoder):
         out = np.zeros((shots, self.num_observables), dtype=np.int64)
         if self._num_nodes == 0 or self.num_observables == 0 or shots == 0:
             return out
+        guard = self._guard()
         step = max(1, _BLOCK_ENTRIES // max(1, len(self.edge_a), self._num_nodes))
         for start in range(0, shots, step):
             syndromes = self.fired_nodes(detections[start:start + step])
+            if guard:
+                chosen = self._by_guard(syndromes, guard)
+                out[start:start + step] = _observable_shifts(chosen, self._obs, self.dimension)
+                continue
             try:
                 chosen = self._matching.decode_batch(syndromes)
             except ValueError:

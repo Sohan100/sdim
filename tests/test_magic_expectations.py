@@ -11,6 +11,7 @@ from __future__ import annotations
 import cmath
 import itertools
 import math
+from collections import Counter
 
 import numpy as np
 import pytest
@@ -304,7 +305,7 @@ def test_parse_pauli():
 
 
 def test_qubit_values_match_the_statevector():
-    """q = 2: deterministic and gauge declarations, every Pauli at every noise place; rotated ones are refused."""
+    """q = 2: deterministic and gauge declarations, and rotated ones, every Pauli at every noise place."""
     d = 2
     c = magic_pair(d)
     em = expectation_model(c, [("Z1", "rec[0]"), "Z0", "Z1*Z2", "X1*X2", "Y0*Z1", "X0", "Z3"])
@@ -326,11 +327,6 @@ def test_qubit_values_match_the_statevector():
                             F[t] = (F.get(t, 0) + coef * v) % d
                         else:
                             chain[t - n_t] = (chain.get(t - n_t, 0) + coef * v) % d
-            if em.classes[k] == "rotated":
-                with pytest.raises(MagicCircuitError) as info:
-                    em._value_qubit(grp, j, k, F, chain)
-                assert info.value.code == "QUBIT_ROTATED_EXPECTATION"
-                continue
             truth = _statevector_value(c, d, em.paulis[k], em.frames[k],
                                        [sv.Fault(places[pi][0], places[pi][1], x, z) for pi, x, z in fs])
             assert abs(em._value_qubit(grp, j, k, F, chain).value - truth) < 1e-9
@@ -402,8 +398,6 @@ def test_values_of_the_listed_mechanisms_match_the_statevector(d):
             chosen = rng.choice(m.num_mechanisms, size=min(m.num_mechanisms, int(rng.integers(1, 4))), replace=False)
             sets.append(tuple((int(i), tuple(int(v) for v in rng.integers(d, size=len(m.rows(int(i)))))) for i in chosen))
         for k in range(em.num_expectations):
-            if em.classes[k] == "rotated":
-                continue
             for fs in sets:
                 faults = [sv.Fault(int(m.noise_instruction[m.fault_gate[r]]), int(m.fault_qudit[r]),
                                    v * (int(m.fault_kind[r]) == 0), v * (int(m.fault_kind[r]) == 1))
@@ -420,3 +414,58 @@ def test_values_of_the_listed_mechanisms_match_the_statevector(d):
                         assert abs(_statevector_value(c, d, em.paulis[k], em.frames[k], fault) - quiet) < 1e-9
                         unlisted += 1
     assert checked >= 50 and several >= 3
+
+
+def test_qubit_values_of_rotated_declarations_match_the_statevector():
+    """
+    The Gauss sum (24.15) on random circuits up to 8 qubits with frames, for up to four faults at once. All sizes
+    2^(-r/2) that occur, both signs and 0.
+    """
+    ranks: Counter = Counter()
+    for seed in range(260):
+        rng = np.random.default_rng([24, seed])
+        n = int(rng.integers(1, 9))
+        c = Circuit(n, 2)
+        for q in range(n):
+            if rng.random() < 0.9:
+                c.add_gate("H", q)
+        measured = 0
+        for _ in range(int(rng.integers(4, 9 + 3 * n))):
+            q, k = int(rng.integers(n)), rng.random()
+            if k < 0.35:
+                c.add_gate(("T", "T_INV")[int(rng.integers(2))], q)
+            elif k < 0.55 and n > 1:
+                c.add_gate(("CNOT", "CZ")[int(rng.integers(2))], q, (q + 1 + int(rng.integers(n - 1))) % n)
+            elif k < 0.75:
+                c.add_gate("N1", q, prob=0.01)
+            elif k < 0.95 or measured > 2:
+                c.add_gate(("H", "P", "X", "Z")[int(rng.integers(4))], q)
+            else:
+                c.add_gate(("M", "M_X")[int(rng.integers(2))], q)
+                measured += 1
+        declared = []
+        for _ in range(4):
+            on = rng.choice(n, size=int(rng.integers(1, min(n, 4) + 1)), replace=False)
+            text = "*".join("XYZ"[int(rng.integers(3))] + str(int(q)) for q in sorted(on))
+            declared.append((text, f"rec[{int(rng.integers(measured))}]") if measured and rng.random() < 0.4 else text)
+        try:
+            em = expectation_model(c, declared)
+        except MagicCircuitError:
+            continue
+        m = em.mechanisms()
+        sets = [()]
+        for _ in range(3 if m.num_mechanisms else 0):
+            chosen = rng.choice(m.num_mechanisms, size=min(m.num_mechanisms, int(rng.integers(1, 5))), replace=False)
+            sets.append(tuple((int(i), tuple(int(v) for v in rng.integers(2, size=len(m.rows(int(i)))))) for i in chosen))
+        for k in range(em.num_expectations):
+            if em.classes[k] != "rotated":
+                continue
+            for fs in sets:
+                faults = [sv.Fault(int(m.noise_instruction[m.fault_gate[r]]), int(m.fault_qudit[r]),
+                                   v * (int(m.fault_kind[r]) == 0), v * (int(m.fault_kind[r]) == 1))
+                          for i, coefs in fs for r, v in zip(m.rows(i), coefs)]
+                got = em.value(k, fs)
+                truth = _statevector_value(c, 2, em.paulis[k], em.frames[k], faults)
+                assert abs(got.value - truth) < 1e-9, (seed, k, fs)
+                ranks["zero" if got.zero else (got.rank, got.omega)] += 1
+    assert ranks["zero"] > 20 and all(ranks[r, s] > 3 for r in (0, 1, 2, 3) for s in (0, 1)), ranks

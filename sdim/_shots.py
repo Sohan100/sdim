@@ -27,16 +27,36 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import importlib
 import operator
 import os
 import re
 import stat
 import uuid
+from typing import TYPE_CHECKING
 
-import numpy as np
+from ._signals import raised_by_signal_handler
 
-from . import _backend
-from ._sampling import _sample_dtype
+if TYPE_CHECKING:
+    import numpy as np
+
+    from . import _backend
+else:
+
+    class _Later:
+        """A module under `name`, imported at its first use: `convert` of a small file needs neither."""
+
+        def __init__(self, name: str, module: str):
+            self._name, self._module = name, module
+
+        def __getattr__(self, attribute):
+            module = importlib.import_module(self._module, __package__)
+            importlib.import_module("._tls", __package__)      # right after NumPy loads; see sdim/_tls.py
+            globals()[self._name] = module
+            return getattr(module, attribute)
+
+    np = _Later("np", "numpy")
+    _backend = _Later("_backend", "._backend")
 
 __all__ = ["FORMATS", "ShotFileError", "ShotReader", "ShotWriter", "convert_shots", "iter_shots", "read_shots",
            "sample_to_file", "write_shots"]
@@ -74,10 +94,13 @@ class _Layout:
         self.columns = sum(counts)
         self.q = q
         self.width = 1 if q <= 256 else 2 if q <= 65536 else 4
-        self.values = np.dtype(f"u{self.width}")
         self.planes = (q - 1).bit_length()
         self.header = b"" if q == 2 else b"%s%d q=%d format=%s columns=%d\n" % (
             _MAGIC, _VERSION, q, format.encode(), self.columns)
+
+    @property
+    def values(self) -> np.dtype:
+        return np.dtype(f"u{self.width}")
 
 
 def _check_counts(num_measurements, num_detectors, num_observables) -> tuple:
@@ -469,7 +492,11 @@ class ShotReader:
         except BaseException:
             self.close()
             raise
-        self.dimension, self.columns, self.dtype = q, self._layout.columns, self._layout.values
+        self.dimension, self.columns = q, self._layout.columns
+
+    @property
+    def dtype(self) -> np.dtype:
+        return self._layout.values
 
     def _read_header(self, dimension, format, columns):
         def broken(what):
@@ -678,7 +705,9 @@ def _status(file):
     """os.fstat of a file object, or None for one without a file descriptor, such as io.BytesIO."""
     try:
         return os.fstat(file.fileno())
-    except (AttributeError, OSError):
+    except (AttributeError, OSError) as caught:
+        if raised_by_signal_handler(caught):
+            raise
         return None
 
 
@@ -728,6 +757,8 @@ def _converter(q: int, dtype, bit_packed: bool):
         if q != 2:
             raise ValueError(f"bit_packed=True needs qubits (dimension 2), not dimension {q}.")
         return lambda values: np.packbits(values, axis=1, bitorder="little")
+    from ._sampling import _sample_dtype
+
     out = np.dtype(bool) if q == 2 and dtype in (bool, np.bool_) else _sample_dtype(dtype, q)
     return lambda values: values.astype(out, copy=False)
 
@@ -852,8 +883,9 @@ class ShotWriter:
             self._rest = values[whole:].copy() if whole < values.shape[0] else None
             values = values[:whole]
         if layout.format == "b8" and layout.q > 2 and self._owned and self._file.seekable():
-            # The file holds the array as it is, and tofile is the fastest copy to it.
-            values.astype(f"<u{layout.width}", copy=False).tofile(self._file)
+            # The file holds the array as it is, so its buffer is written without a copy. Not with
+            # tofile, which can turn an exception raised during it into a TypeError.
+            self._file.write(values.astype(f"<u{layout.width}", copy=False).data)
             return
         piece = _default_chunk(layout)
         for start in range(0, values.shape[0], piece):
@@ -1037,6 +1069,7 @@ def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurement
     """
     from .circuit import Circuit
     from .program import Program
+    from ._observable_sums import added_up
 
     program = Program(circuit) if isinstance(circuit, Circuit) else circuit
     if not isinstance(program, Program):
@@ -1055,14 +1088,16 @@ def sample_to_file(circuit, shots: int, path, format: str = "01", *, measurement
             os.path.exists(obs_path) and os.path.exists(path) and os.path.samefile(obs_path, path))):
         raise ValueError("path and obs_path are the same file.")
     q = int(program.circuits[0].dimension)
-    gates = [op.gate_id for part in program.circuits for op in part.operations]
+    gates = [op.gate_id for part in added_up(program.circuits) for op in part.operations]
     if measurements:
         columns = [gate for gate in gates if gate in (14, 15, 16)]
         records = [i for i, gate in enumerate(columns) if gate != 16]
-        chunks = program.iter_measurements(shots, chunk_size=chunk_size, dtype="auto")
+        # The sampler leaves the columns of RESET out itself, but a subclass can have an iter_measurements of its own.
+        own = type(program).iter_measurements is not Program.iter_measurements
+        chunks = program.iter_measurements(shots, chunk_size=chunk_size, dtype="auto", **({} if own else {"_reset_columns": False}))
         with ShotWriter(path, format, num_measurements=len(records), dimension=q) as writer:
             for values in chunks:
-                writer.write(values if len(records) == len(columns) else values[:, records])
+                writer.write(values[:, records] if own else values)
         return
     nd, no = gates.count(19), gates.count(20)
     # At q = 2 a b8 file is the sampler's own packed layout, unless the observables have to be

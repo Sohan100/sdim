@@ -2,7 +2,7 @@
 The numba kernels of the event sampler, and the stream of rows that they draw. At prime q the native kernels draw the
 same bytes: native/src/poisson_rows.cpp at q = 2 and native/src/poisson_rows_q.cpp above.
 
-`docs/noise-events.md` has the rules that fix every bit. A tile of shots is drawn block by block into packed
+`docs/design/noise-events.md` has the rules that fix every bit. A tile of shots is drawn block by block into packed
 rows: bits at q = 2, the smallest unsigned integers that hold a residue otherwise. Each pair of a tile and a
 block has its own generator, so tiles can be drawn on any thread.
 """
@@ -17,7 +17,7 @@ import numpy as np
 from . import _backend
 from . import _poisson_plan as rules
 from ._lazy_jit import _kernel, njit, thread_count
-from ._poisson_build import (B_BITS, B_CELL, B_COUNT, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_RANK, B_ROOM, B_ROW,
+from ._poisson_build import (B_CELL, B_COUNT, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_MANY, B_RANK, B_ROOM, B_ROW,
                              B_THRESHOLD, B_VALUES, B_WIDTH, C_BITS, C_CELL, C_FACTOR, C_WIDTH, GUIDE_BITS, MASK_BITS,
                              _slow_counts, build_plan)
 from ._poisson_rates import FIXED, LINE, ONCE
@@ -178,8 +178,8 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
 
     Each tile is set to zero right before its events, so that it is in the cache when they land at random places.
 
-    out is flat, with `stride` items to a row: bytes of 8 bits at q = 2, residues otherwise.
-    Returns the number of events.
+    out is flat, with `stride` items to a row: bytes of 8 bits at q = 2, residues otherwise. `cells` is flat too.
+    Returns the number of candidates.
     """
     nb = blocks.shape[0]
     one = np.uint64(1)
@@ -204,6 +204,7 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
     sources = np.empty(_GROUPS * _BATCHES * _LANES, dtype=np.uint64)
     bases = np.empty(_GROUPS * _BATCHES * _LANES, dtype=np.uint64)
     picks = np.empty(_GROUPS * _BATCHES * _LANES, dtype=np.uint64)
+    which = np.empty(_GROUPS * _BATCHES * _LANES, dtype=np.int64)
     wide = np.uint64(stride)
     total = 0
     for j in range(n_tiles):
@@ -251,9 +252,11 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
             rank = blocks[b, B_RANK]
             size = blocks[b, B_WIDTH]
             entry0 = blocks[b, B_ENTRY]
-            cell0 = np.uint64(blocks[b, B_CELL])
-            rest = np.uint64(63) if every else np.uint64(64 - blocks[b, B_BITS])
-            low = (one << rest) - one
+            stays = blocks[b, B_CELL] < 0
+            cell0 = np.uint64(0) if stays else np.uint64(blocks[b, B_CELL])
+            block_many = np.uint64(blocks[b, B_MANY] & 0xFFFFFFFF)
+            in_table = np.uint64(blocks[b, B_MANY] >> 32)
+            table0 = cell0 + block_many + (block_many & one)
             # A fixed row is always taken.
             first_row = one if kind == FIXED else np.uint64(0)
             stamp += 1
@@ -261,15 +264,19 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
             while done < n:
                 now = min(n - done, _GROUPS * _BATCHES * _LANES)
                 _fill_words(state, words, (now + _BATCHES * _LANES - 1) // (_BATCHES * _LANES) * group, lanes)
-                # Which source of the block, where the row of the shot starts, and the coefficients in the field.
+                # Which source of the block, where the row of the shot starts, and the coefficients in the field, for the
+                # events that stay. Event i of them is number which[i] of the round.
+                kept = now
                 if every:
                     for i in range(now):
                         sources[i] = 0
                         bases[i] = tile_base + np.uint64(done + i) * wide
                         field = words[8 * (i >> 5) * group + (i & 7)] >> np.uint64(16 * ((i >> 3) & 3))
                         picks[i] = field >> np.uint64(_COEFFICIENT_BIT) & row_mask
+                        which[i] = i
                 else:
                     # With unsigned indices numba need not look for negative ones.
+                    to = np.uint64(0)
                     for i in range(now):
                         event = np.uint64(i)
                         lane = event & np.uint64(7)
@@ -277,19 +284,29 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
                         at = (event >> np.uint64(5)) * group_words + lane
                         field = words[at] >> (batch << np.uint64(4))
                         x = words[at + np.uint64(8) + batch * batch_words]
-                        cell = x >> rest
-                        other = cells[cell0 + cell, 1]
-                        sources[i] = cell if (x & low) < cells[cell0 + cell, 0] else other
-                        bases[i] = tile_base + (field & shot_mask) * wide
-                        picks[i] = field >> np.uint64(_COEFFICIENT_BIT) & row_mask | first_row
+                        many = block_many
+                        before = np.uint64(0)
+                        if in_table:
+                            found = cells[table0 + _high(x, in_table)]
+                            x *= in_table
+                            many = found >> np.uint64(32)
+                            before = found & np.uint64(0xFFFFFFFF)
+                        source = before + _high(x, many)
+                        sources[to] = source
+                        bases[to] = tile_base + (field & shot_mask) * wide
+                        picks[to] = field >> np.uint64(_COEFFICIENT_BIT) & row_mask | first_row
+                        which[to] = i
+                        if stays or x * many <= cells[cell0 + source]:
+                            to += one
+                    kept = np.int64(to)
                 if q == 2 and size:
-                    _flip_block(out, entry, entry0, size, sources, bases, picks, now)
+                    _flip_block(out, entry, entry0, size, sources, bases, picks, kept)
                     done += now
                     continue
-                for i in range(now):
+                for i in range(kept):
                     s = np.int64(sources[i])
                     base = bases[i]
-                    event = np.uint64(i)
+                    event = np.uint64(which[i])
                     at = (event >> np.uint64(5)) * group_words + (event & np.uint64(7)) + np.uint64(16)
                     at += (event >> np.uint64(3) & np.uint64(3)) * batch_words
                     if kind == LINE:
@@ -311,8 +328,8 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
                         x = words[at]
                         t = choice[source0 + s]
                         bits = np.uint64(64 - choices[t, C_BITS])
-                        cell = np.uint64(choices[t, C_CELL]) + (x >> bits)
-                        pick = x >> bits if (x & ((one << bits) - one)) < cells[cell, 0] else cells[cell, 1]
+                        cell = np.uint64(2) * (np.uint64(choices[t, C_CELL]) + (x >> bits))
+                        pick = x >> bits if (x & ((one << bits) - one)) < cells[cell] else cells[cell + one]
                         f = choices[t, C_FACTOR] + np.int64(pick) * choices[t, C_WIDTH]
                     for p in range(rank):
                         if kind == ONCE:
@@ -336,13 +353,12 @@ def _draw_tiles(first_tile, n_tiles, start, gamma, stream, q, shots, stride, per
 # costs more than they save up to about 1 ms. Above that it uses one thread for each _THREAD_NS ns at most.
 _SERIAL_NS = 1_000_000
 _THREAD_NS = 300_000
-# The time to write a byte of a dense sample, and the size from which its rows go around the caches.
+# The time to write a byte of a dense sample.
 _BYTE_NS = 0.05
-_STREAM_BYTES = 1 << 20
-# The most that the pool of output buffers keeps (native/src/output_pool.hpp).
+# From this size on, the first array of a size has the ones of wide types written to its new pages, which are zero.
 _POOL_BYTES = 512 << 20
-# A call for so few shots and bytes of detectors goes straight to one native call.
-_SMALL_SHOTS, _SMALL_BYTES = 64, 1 << 16
+# A call for so few shots and bytes of detectors goes straight to one native call, if it needs one tile or two cheap ones.
+_SMALL_SHOTS, _SMALL_BYTES = 1024, 1 << 16
 _BITS = np.dtype(np.uint8)
 # The ways of the native kernel to write a sample (Write in native/src/poisson_rows.hpp).
 _WRITE_ALL, _WRITE_STREAM, _WRITE_ONES = range(3)
@@ -380,7 +396,8 @@ class EventStream:
         self._next = 0
         # The last tile drawn, when a call ended inside it.
         self._kept = (-1, None)
-        self._lock = threading.Lock()
+        # Taken again by `sample` within `sample_fired`.
+        self._lock = threading.RLock()
         q = self.plan.dimension
         self._nprime = (-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 and q > 1 else 0
         self._stride = rules.row_bytes(self.plan.width, 2) if q == 2 else self.plan.width
@@ -403,8 +420,8 @@ class EventStream:
             return
         _draw_tiles(first, n_tiles, np.uint64(self._start), np.uint64(self._gamma), self._stream, p.dimension, p.shots,
                     self._stride, rules.values_per_word(p.dimension) if p.dimension > 1 else 1,
-                    np.uint64(self._nprime), p.blocks, p.cells, p.counts, p.guide, p.entries, p.entry,
-                    p.choice, p.choices, p.factors, out)
+                    np.uint64(self._nprime), p.blocks, p.cells.reshape(-1), p.counts, p.guide, p.entries,
+                    p.entry, p.choice, p.choices, p.factors, out)
 
     def tiles(self, first: int, n_tiles: int, threads: int | None = None) -> np.ndarray:
         """
@@ -493,22 +510,26 @@ class EventStream:
             det, obs = np.empty((shots, nd), dtype), np.empty((shots, no), dtype)
             with self._lock:
                 first, stop = self._next, self._next + shots
-                if first // size == (stop - 1) // size:
-                    self._check(first // size + 1)
+                last = (stop - 1) // size
+                # A call can go over the end of a tile where two tiles are not worth a thread.
+                if first // size == last or shots <= size and 2 * self._tile_cost() < _SERIAL_NS:
+                    self._check(last + 1)
                     self._rows.sample(first, 0, shots, det, obs, *columns, bit_packed, _WRITE_ALL, self._isa)
                     self._next = stop
                     return det, obs
         shape, obs_shape = (shots, nd), (shots, no)
-        # An array too large for the pool of buffers has new pages, which are zero before the first write to them. To
-        # write only the ones pays for the wide types at q = 2.
+        # Small arrays never come from the pool of buffers.
         if shots * bytes_ < _SMALL_BYTES:
             det, obs, write = np.empty(shape, dtype), np.empty(obs_shape, dtype), _WRITE_ALL
-        elif shots * bytes_ > _POOL_BYTES and q == 2 and dtype.itemsize >= 4:
-            det, obs, write = np.zeros(shape, dtype), np.zeros(obs_shape, dtype), _WRITE_ONES
         else:
-            det, warm = _backend.output_empty_warm(shape, dtype)
-            obs = _backend.output_empty(obs_shape, dtype)
-            write = _WRITE_STREAM if warm and shots * bytes_ >= _STREAM_BYTES else _WRITE_ALL
+            det, warm, zeros = _backend.output_empty_pages(shape, dtype)
+            if not warm and shots * bytes_ > _POOL_BYTES and q == 2 and dtype.itemsize >= 4:
+                # New pages are zero before the first write to them, and to write only the ones pays for the wide types.
+                det = det if zeros else np.zeros(shape, dtype)
+                obs, write = np.zeros(obs_shape, dtype), _WRITE_ONES
+            else:
+                obs = _backend.output_empty(obs_shape, dtype)
+                write = _WRITE_STREAM if warm and _backend.streams(bytes_, shots * bytes_) else _WRITE_ALL
         with self._lock:
             first, stop = self._next, self._next + shots
             self._check(-(-stop // size))
@@ -529,6 +550,20 @@ class EventStream:
             self._share(task, n_tiles, drawn * self._tile_cost() + _BYTE_NS * shots * bytes_, threads)
             self._next = stop
         return det, obs
+
+    def sample_fired(self, shots: int, lists, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
+        """
+        `sample`, and the mechanisms that fired in these shots as a `FiredMechanisms`. The rows are those of `sample`.
+
+        Args:
+            shots (int): The number of shots.
+            lists (sdim._poisson_fired.FiredLists): What the lists need, made from the same model.
+            dtype, bit_packed, threads: As for `sample`.
+        """
+        with self._lock:
+            first = self._next
+            det, obs = self.sample(shots, dtype, bit_packed, threads)
+        return det, obs, lists.draw(self, first, shots, threads)
 
     def _split(self, rows, columns, dtype, bit_packed: bool) -> tuple:
         if self.plan.dimension == 2:

@@ -16,7 +16,7 @@ from .test_frame_draws import random_circuit
 from .test_frame_forward import surface_like
 from .test_frame_forward_program import outcomes, seeded
 
-from sdim import Circuit, Program, _backend, _frame_forward
+from sdim import Circuit, Program, _backend, _frame_forward, _streams
 
 DIMENSIONS = (2, 3, 5, 7, 65537, 2147483629)
 NATIVE = _backend._native() is not None
@@ -28,8 +28,7 @@ needs_generator = pytest.mark.skipif(not GENERATOR, reason="needs np.random.get_
 
 @pytest.fixture(autouse=True)
 def frame_events(monkeypatch):
-    monkeypatch.setenv("SDIM_FRAME_EVENTS", "1")
-    monkeypatch.delenv("SDIM_FRAME_CHAIN", raising=False)
+    monkeypatch.setattr(_streams, "EVENTS", True)
 
 
 @pytest.fixture
@@ -262,7 +261,7 @@ def test_a_program_has_the_fields_of_one_made_step_by_step():
 def test_a_t_gate_is_refused_as_before(monkeypatch):
     messages = []
     for on in ("1", "0"):
-        monkeypatch.setenv("SDIM_FRAME_EVENTS", on)
+        monkeypatch.setattr(_streams, "EVENTS", on == "1")
         circuit = Circuit(2, 3)
         circuit.add_gate("H", 0)
         circuit.add_gate("T", 1)

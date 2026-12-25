@@ -1,6 +1,7 @@
 """Refusals and corner cases of the shot file commands, the .dem reader and analyze_errors --keep_tags."""
 import gc
 import io
+import os
 
 import numpy as np
 import pytest
@@ -82,8 +83,8 @@ def test_commands_give_a_message(argv, words, tmp_path, capsys):
 
 def test_dev_null_may_be_used_twice(tmp_path):
     model = _write(tmp_path, "d.dem", "error(0.1) D0 L0\n")
-    assert main(["sample_dem", "--in", model, "--out", "/dev/null", "--obs_out", "/dev/null"]) == 0
-    assert main(["convert", "--num_measurements", "1", "--in", "/dev/null", "--out", "/dev/null"]) == 0
+    assert main(["sample_dem", "--in", model, "--out", os.devnull, "--obs_out", os.devnull]) == 0
+    assert main(["convert", "--num_measurements", "1", "--in", os.devnull, "--out", os.devnull]) == 0
 
 
 @pytest.mark.parametrize("fmt", ["b8", "ptb64"])

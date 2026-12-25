@@ -48,7 +48,7 @@ def team(request, monkeypatch):
 @pytest.mark.parametrize("dtype", [np.int64, "auto"])
 @pytest.mark.parametrize("lanes", [False, True])
 def test_rows_do_not_depend_on_the_calls(model, team, lanes, dtype, monkeypatch):
-    monkeypatch.setattr(magic, "_LANE_SHOTS", 0 if lanes else 1 << 40)
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0 if lanes else np.inf, 0.0, 0.0))
     want = whole(model, 5, 40_000, dtype)
     assert want[0].any() and not want[0].all()
     rng = np.random.default_rng(3)
@@ -138,11 +138,11 @@ def test_a_call_with_a_partial_block_draws_it_with_the_others(monkeypatch):
 @pytest.mark.parametrize("isa", [i for i in ("scalar", "avx2", "avx512") if i in _backend.native_supported_isas()])
 @pytest.mark.parametrize("name", ["cultivation_d5", "distillation"])
 def test_the_rows_of_one_call_of_the_extension(name, isa, dtype, monkeypatch):
-    monkeypatch.setattr(magic, "_LANE_SHOTS", 0)
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0, 0.0, 0.0))
     monkeypatch.setenv("SDIM_NATIVE_ISA", "avx512")
     made = MODELS[name]() if name in MODELS else magic.model(cultivation("distillation_15_1_3_gatenoise"))
     sampler = magic.MagicSampler(made, seed=6, dtype=dtype)
-    plan, nd = sampler._lane_plan(1 << 30), sampler.num_detectors
+    plan, nd = sampler._lane_plan(1000), sampler.num_detectors
     if plan is None:
         pytest.skip("no plan on this machine")
     want = whole(made, 6, 40 * 256, dtype)
@@ -168,9 +168,9 @@ def test_the_rows_of_one_call_of_the_extension(name, isa, dtype, monkeypatch):
 
 @pytest.mark.skipif(native is None, reason="needs the C++ extension")
 def test_one_call_of_the_extension_refuses_wrong_sizes(monkeypatch):
-    monkeypatch.setattr(magic, "_LANE_SHOTS", 0)
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0, 0.0, 0.0))
     sampler = magic.MagicSampler(MODELS["cultivation_d5"](), seed=6, dtype=np.uint8)
-    plan, nd = sampler._lane_plan(1 << 30), sampler.num_detectors
+    plan, nd = sampler._lane_plan(1000), sampler.num_detectors
     if plan is None:
         pytest.skip("no plan on this machine")
     states, no = sampler._stream.states(0, 4), sampler.num_observables
@@ -308,7 +308,7 @@ def _distillation():
 def test_a_call_gives_the_lock_back_without_memory(name, lanes, monkeypatch):
     """`with lock:` leaves the lock held when it has no memory to call `__exit__`, so no call uses it. A call that raises
     gives the lock back too, with the stream where it was."""
-    monkeypatch.setattr(magic, "_LANE_SHOTS", 0 if lanes else 1 << 40)
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0 if lanes else float(1 << 40), 0.0, 0.0))
     model = _distillation()
     mask = np.arange(magic.MagicSampler(model).num_detectors) == 0
     call = {None: {}, "threads": {"threads": 1}, "postselect": {"postselect": mask}, "both": {"postselect": mask, "threads": 1}}.get(
@@ -369,16 +369,19 @@ def test_a_call_gives_the_lock_back_after_an_interrupt(name):
 
 
 NO_MEMORY = """
-import os, resource, signal, sys, threading
+import faulthandler, gc, os, re, resource, signal, sys, tempfile, threading, types
 import _testcapi
 import numpy as np
 from sdim import magic
 from sdim.stim_io import from_stim
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-magic._LANE_SHOTS = int(sys.argv[1])
+magic._LANE_BUILD = float(sys.argv[1]), 0.0, 0.0
 made = magic.model(from_stim("".join(x for x in sys.stdin.readlines() if not x.startswith("OUTPUT_QUBITS"))))
 raised = 0
+# Python 3.13 gives back a code object twice when a `def` finds no memory for its function. The next call then crashes.
+codes = [f.__code__ for f in gc.get_objects() if isinstance(f, types.FunctionType)]
+codes = [c for code in codes for c in code.co_consts if isinstance(c, types.CodeType)] * 100
 mask = np.arange(magic.MagicSampler(made).num_detectors) == 0
 for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=True)):
     a, b = magic.MagicSampler(made, seed=3), magic.MagicSampler(made, seed=3)
@@ -386,9 +389,11 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
     b.sample(1000, **call)
     want = b.sample(1000, **call)
     for k, stop in [(k, k + 1) for k in range(1, 260)] + [(k, 0) for k in range(1, 260, 5)]:     # 0: all from k on
+        said = tempfile.TemporaryFile()
         child = os.fork()
         if child == 0:
-            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            os.dup2(said.fileno(), 2)
+            faulthandler.enable(said.fileno(), all_threads=False)
             signal.signal(signal.SIGALRM, signal.SIG_DFL)
             signal.alarm(60)        # ends a child that waits for a lock
             # The end of a `with` makes a tuple of three. Without spare ones it allocates.
@@ -414,8 +419,16 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
         status = os.waitpid(child, 0)[1]
         if os.WIFSIGNALED(status):
             assert os.WTERMSIG(status) != signal.SIGALRM, (call, k, stop)
-            # nanobind ends the process when it has no memory for the arguments of a call, and NumPy 1.23 does not
-            # check every allocation of its own. Such a call says nothing about the stream.
+            # nanobind ends the process, with a message, when it has no memory for the arguments of a call, and NumPy
+            # 1.23 does not check every allocation of its own. Every other signal would be a fault of sdim.
+            said.seek(0)
+            said = said.read().decode(errors="replace")
+            top = re.search('File "([^"]*)"', said)
+            if os.WTERMSIG(status) == signal.SIGABRT:
+                known = "Critical nanobind error" in said or "could not allocate" in said
+            else:
+                known = top is not None and "/numpy/" in top[1]
+            assert known, (call, k, stop, status, said[-1500:])
             continue
         code = os.WEXITSTATUS(status)
         assert code < 2, (call, k, stop, code)
@@ -427,6 +440,11 @@ print(raised)
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
 @pytest.mark.parametrize("lanes", [False, True])
 def test_a_call_without_memory_leaves_the_stream(lanes):
+    """
+    A call that finds no memory raises MemoryError and leaves the stream where it was, whichever allocation fails.
+
+    Each allocation fails in a process of its own. One that a signal ends must have ended in nanobind or NumPy.
+    """
     testcapi = pytest.importorskip("_testcapi")
     if not hasattr(testcapi, "set_nomemory"):
         pytest.skip("this Python has no set_nomemory")
@@ -434,3 +452,65 @@ def test_a_call_without_memory_leaves_the_stream(lanes):
                           input=(XDEM / "distillation_15_1_3_gatenoise.stim").read_text(), text=True, env={**os.environ, "NUMBA_NUM_THREADS": "1"})
     assert done.returncode == 0, done.stderr[-2000:]
     assert int(done.stdout) > 20
+
+
+@pytest.mark.parametrize("threads", (1, 3))
+@pytest.mark.parametrize("name", ("cultivation_d5", "distillation_15_1_3", "memory", "memory_q3"))
+def test_kept_shots_of_a_block_shared_by_two_calls(name, threads):
+    """Post-selected calls that end inside a block leave it to the next one, and no kept row depends on that."""
+    from .test_magic_dem import noisy_memory
+    if name.startswith("memory"):
+        model = magic.model(noisy_memory(3 if name.endswith("q3") else 2, 5, 3))
+    elif name == "cultivation_d5":
+        model = magic.model(cultivation(name))
+    else:
+        text = (XDEM / f"{name}.stim").read_text()
+        model = magic.model(from_stim("".join(x for x in text.splitlines(True) if not x.startswith("OUTPUT_QUBITS"))))
+    sampler = magic.compile_sampler(model, seed=8, dtype="auto")
+    every, some = np.arange(sampler.num_detectors), np.arange(0, sampler.num_detectors, 3)
+    sizes = (1000, 1000, 300, 257, 511, 1000, 24, 1000, 9000, 1000)
+    det, obs = magic.compile_sampler(model, seed=8, dtype="auto").sample(2 * sum(sizes) + 300)
+    at = 0
+    for i, shots in enumerate(2 * sizes):
+        mask = every if i < 5 or i % 4 else some  # a call with another mask must not take the block left behind
+        if i == 7:
+            got = sampler.sample(300)
+            assert np.array_equal(got[0], det[at:at + 300]) and np.array_equal(got[1], obs[at:at + 300])
+            at += 300
+        got = sampler.sample(shots, postselect=mask, threads=threads)
+        keep = ~det[at:at + shots, mask].any(axis=1)
+        assert np.array_equal(got[0], det[at:at + shots][keep]) and np.array_equal(got[1], obs[at:at + shots][keep])
+        assert got[2] == shots - keep.sum()
+        at += shots
+    assert at == len(det)
+
+
+@pytest.mark.parametrize("d", (2, 3, 65537))
+def test_calls_served_from_the_drawn_block(d):
+    """A call whose rows are all in the block drawn last returns copies of them, and an own list of the faults later."""
+    from .test_magic_dem import noisy_memory
+    circuit = noisy_memory(d, 3, 2)
+    det, obs, fired = magic.compile_sampler(circuit, seed=5, dtype="auto").sample(512, return_fired=True)
+    sampler = magic.compile_sampler(circuit, seed=5, dtype="auto")
+    done = 0
+    for shots in (1, 1, 0, 60, 194, 1, 100, 155):  # ends on the end of a block twice
+        got_det, got_obs = sampler.sample(shots)
+        assert np.array_equal(got_det, det[done:done + shots]) and np.array_equal(got_obs, obs[done:done + shots])
+        assert got_det.dtype == det.dtype and got_det.flags.owndata and got_obs.flags.owndata
+        got_det[...] = 1  # the array belongs to the caller
+        got_obs[...] = 1
+        done += shots
+    assert done == 512
+    sampler = magic.compile_sampler(circuit, seed=5, dtype="auto")
+    sampler.sample(1)
+    sampler.sample(3)
+    again = sampler.sample(20, return_fired=True)
+    start, end = fired.offsets[4], fired.offsets[24]
+    assert np.array_equal(again[0], det[4:24]) and np.array_equal(again[2].mechanism_index, fired.mechanism_index[start:end])
+
+
+@pytest.mark.parametrize("blocks, tasks", [(3, 1), (17, 2), (40, 4), (100, 6), (4000, 32)])
+def test_tasks_in_lanes_have_enough_blocks(blocks, tasks):
+    bounds, threads = _magic_sample._lane_tasks(blocks, 1e6, 4, True)
+    assert threads == 4 and len(bounds) == tasks + 1 and bounds[0] == 0 and bounds[-1] == blocks
+    assert min(np.diff(bounds)) >= min(blocks, 8)

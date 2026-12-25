@@ -24,6 +24,7 @@ _FORKS = r'''
 import json, os, pickle, sys
 sys.path.insert(0, sys.argv[1])
 import numpy as np
+import sdim._streams
 from sdim import Circuit, Program
 from sdim import circuit as module
 
@@ -84,7 +85,7 @@ CALLS = {
     "flat_store_shot": lambda s, c: (s, {}, 2, 3, {}, False, (1, 1), "scalar"),
     "loop_reference_prep": lambda s, c: (s, 2, 2, 2, "", flags, table, table, flags, flags, table, table, 0, flags, flags,
                                          None, False, {}),
-    "pauli_store_string_qubits": lambda s, c: (s, bits, False),
+    "pauli_store_string_qubits": lambda s, c: (s, bits, False, True),
     "pauli_store_string_qudits": lambda s, c: (s, wide, 3, False),
     "pauli_store_words_qubits": lambda s, c: (s, bits),
     "pauli_store_words_qudits": lambda s, c: (s, 2, 3),
@@ -109,7 +110,7 @@ CALLS = {
     "store_terms_rows": lambda s, c: (s, (), none, none, none, 2, 0),
     "store_tuples": lambda s, c: (s, 0, 0),
     "store_unfold": lambda s, c: (s, 0, 0),
-    "write_chp": lambda s, c: (s, str),
+    "write_chp": lambda s, c: (s, [], str, str),
 }
 
 def case(name, make):
@@ -168,7 +169,7 @@ def seeded(run):
     return run()
 
 def samples(name, shots, fills, circuit):
-    os.environ["SDIM_RECORD_FILLS"] = "1" if fills else "0"
+    sdim._streams.EVENTS = bool(fills)
     return seeded(lambda: np.asarray(getattr(Program(circuit), name)(shots)).tolist())
 
 def detectors(circuit):
@@ -254,7 +255,7 @@ print(json.dumps([in_forks(cases), after_an_append(cases)]))
 
 
 def child(code, given, native=True):
-    environment = {k: v for k, v in os.environ.items() if k not in ("SDIM_RECORD_FILLS", "SDIM_NO_NATIVE")}
+    environment = {k: v for k, v in os.environ.items() if k != "SDIM_NO_NATIVE"}
     if not native:
         environment["SDIM_NO_NATIVE"] = "1"
     done = subprocess.run([sys.executable, "-c", code, ROOT], input=json.dumps(given), capture_output=True, text=True,

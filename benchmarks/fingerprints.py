@@ -60,7 +60,7 @@ instruction set the extension supports on this CPU (SDIM_NATIVE_ISA), the last o
 dimensions of `--isa-q` only. It exits with status 1 if any mode fails. CI runs it on every
 platform, so every output must be the same on Linux, Windows and macOS.
 
-`--chains` turns on the optional sampler streams (the variables in CHAIN_SWITCHES). They draw other
+`--chains` turns on the optional sampler streams (the names in CHAIN_SWITCHES). They draw other
 seeded rows, so with it `--check` replaces the values of the keys in fingerprints-chains.json before
 it compares, and `--write` writes only the keys whose values differ from fingerprints.json. Every
 key that is not in fingerprints-chains.json must keep its value with the switches on:
@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import itertools
 import json
 import math
@@ -92,9 +93,8 @@ from sdim_adapter import to_sdim  # noqa: E402
 
 DEFAULT_PATH = os.path.join(HERE, "fingerprints.json")
 CHAINS_PATH = os.path.join(HERE, "fingerprints-chains.json")
-# The variables that turn on the optional sampler streams. sdim reads each when it first loads the
-# module of that stream, after main has set them.
-CHAIN_SWITCHES = ("SDIM_FRAME_CHAIN", "SDIM_DEM_CHAIN")
+# The modules and their names that turn on the chain streams.
+CHAIN_SWITCHES = (("sdim.frame_chain", "ENABLED"), ("sdim.dem", "_CHAIN_STREAM"))
 QS = (2, 3, 5, 7, 65537, 1000003, 2147483629)
 SEED = 20261211
 FRAME_SHOTS = 400
@@ -1050,9 +1050,21 @@ def parity_feature_fingerprints(q: int, out: dict) -> None:
             put(f"cli/analyze_errors/{name}", analyze_errors)
 
 
-def _comparison_case(spec, dump_dir) -> dict:
+def _turn_on_chains() -> None:
+    for module, name in CHAIN_SWITCHES:
+        setattr(importlib.import_module(module), name, True)
+
+
+def _chains_on() -> bool:
+    return all(getattr(importlib.import_module(module), name) for module, name in CHAIN_SWITCHES)
+
+
+def _comparison_case(spec, dump_dir, chains: bool = False) -> dict:
+    """The fingerprints of one circuit. With `chains` it turns the chain streams on, which a new process needs."""
     global DUMP_DIR
     DUMP_DIR = dump_dir
+    if chains:
+        _turn_on_chains()
     out = {}
     circuit_fingerprints(to_sdim(build(spec)), out, f"q={spec.d}/{spec.key()}")
     return out
@@ -1071,7 +1083,7 @@ def fingerprints(qs, log=None) -> dict:
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor
                 with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
-                    out.update(pool.submit(_comparison_case, spec, DUMP_DIR).result())
+                    out.update(pool.submit(_comparison_case, spec, DUMP_DIR, _chains_on()).result())
             else:
                 out.update(_comparison_case(spec, DUMP_DIR))
         if q == 2:
@@ -1149,9 +1161,8 @@ def main(argv=None) -> int:
     parser.add_argument("--isa-q", type=int, nargs="+", default=[2, 3, 65537, 2147483629],
                         help="dimensions for the extra instruction sets of --all-modes")
     args = parser.parse_args(argv)
-    # Without --chains the outputs are those of the default streams, whatever the caller's environment.
-    for name in CHAIN_SWITCHES:
-        os.environ[name] = "1" if args.chains else "0"
+    if args.chains:
+        _turn_on_chains()
     if args.all_modes:
         if not args.check:
             parser.error("--all-modes needs --check")

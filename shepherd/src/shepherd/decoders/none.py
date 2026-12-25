@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 
 class CompiledZeroDecoder(CompiledDecoder):
+    """The compiled "none" decoder, which predicts 0 for every observable."""
     # Every syndrome gets the same prediction, so finding the distinct ones would be wasted work.
     deduplicate_syndromes = False
     # Only the number of shots is read, so the sampler's narrow arrays need no int64 copy.
@@ -28,6 +29,7 @@ class CompiledZeroDecoder(CompiledDecoder):
         self.num_observables = num_observables
 
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
+        """Zeros of shape (shots, num_observables)."""
         return np.zeros((detections.shape[0], self.num_observables), dtype=np.int64)
 
 

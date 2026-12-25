@@ -53,11 +53,16 @@ struct Numpy {
     // Takes the C API from the capsule, and keeps it only if it makes what numpy.empty makes here:
     // an exact ndarray of the dtype and shape asked for, whose buffer starts at data_of.
     void load_api() {
-        PyObject* module = PyImport_ImportModule("numpy._core._multiarray_umath");
-        if (module == nullptr) {
-            PyErr_Clear();
-            module = PyImport_ImportModule("numpy.core._multiarray_umath");
-        }
+        // NumPy is imported, so the module is looked up and not imported: an import runs Python code, in
+        // which a signal handler can raise, and the errors here are cleared.
+        const auto loaded = [](const char* name) -> PyObject* {
+            PyObject* key = PyUnicode_FromString(name);
+            PyObject* found = key ? PyImport_GetModule(key) : nullptr;
+            Py_XDECREF(key);
+            return found;
+        };
+        PyObject* module = loaded("numpy._core._multiarray_umath");
+        if (module == nullptr) module = loaded("numpy.core._multiarray_umath");
         PyObject* capsule = module ? PyObject_GetAttrString(module, "_ARRAY_API") : nullptr;
         Py_XDECREF(module);
         void** api = nullptr;

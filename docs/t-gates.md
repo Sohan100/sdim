@@ -173,7 +173,7 @@ shepherd samples tasks with T gates in dense batches, since the exact sampler ha
 
 xtim's twirl sampler samples a detector that is random without noise as a gauge detector, and its `detector_error_model()` refuses it (`XtimDemError`). sdim refuses it in every function of `sdim.magic` (`NONDETERMINISTIC_DETECTOR`, `err.twirl_class` is None).
 
-Not covered, so not offered: at q = 2, random decisions and expectations that read a T axis (`QUBIT_ROTATED_DECISION`, `QUBIT_ROTATED_EXPECTATION`, section 24.9 of `MAGIC.md`), which xtim samples as its `BORN` columns, and at every q, decisions whose law is a cubic exponential sum (`BORN_DECISION`, section 24.4).
+`decision_model` and `compile_decision_sampler` do not cover decisions on a T axis whose law is not uniform on a coset, xtim's `BORN` columns. They refuse them with `QUBIT_ROTATED_DECISION` at q = 2 and `BORN_DECISION` at odd q (sections 24.4 and 24.9 of `MAGIC.md`). `sdim.port` and `sdim.attempts` draw them.
 
 ## Merged rotations
 
@@ -404,6 +404,7 @@ The exact pattern form of a record has (q**v - 1) / (q - 1) lines, or q**v with 
 
 At q = 2, `detector_error_model_text(source)` is the text xtim writes, and `detector_error_model(source)` the same as a `stim.DetectorErrorModel`. Stim and pymatching read it. On a Clifford circuit it is Stim's own flattened DEM, line for line: same lines, same order, and probabilities that agree with Stim's to about 1e-13, the size of Stim's own rounding error (sdim's are within a few ulps of the real numbers). Pass `detector_coordinates=info.detector_coords` from `from_stim(..., return_info=True)` to get Stim's coordinate lines too. Against xtim's text the lines, their order and the headers are the same, the `loc=` and `alt=` names follow sdim's circuit, and the probabilities agree to a few ulps. A circuit in Stim text goes through `sdim.stim_io.from_stim`:
 
+<!-- needs: stim -->
 ```python
 import stim
 from sdim.magic import detector_error_model_text
@@ -515,7 +516,8 @@ until.aborts        # int64[4096, 3]: the aborts of each row by stage
 - `compile_attempts` reads a circuit with T gates through `sdim.magic` and any other circuit through `sdim.dem`, so a Clifford circuit runs at q = 2 too. Both are exact samplers. Both refuse a circuit with a detector that is random without noise, where xtim accepts it when the detector is not checked.
 - It proves that an attempt is accepted with positive probability, or refuses with `AttemptRefusal` `ATTEMPT_ACCEPT_NOT_PROVABLE` and names the mechanism. The proof counts, for each mechanism, the probability `h` of a harmless fault: one that changes no checked detector and rotates no T gate axis that a checked detector sees. Then `P(accept) >= prod h` (section 25 of `MAGIC.md`). A subgroup mechanism always has `h > 0`, since it adds zero with probability at least `q**-rank`. So only a table that fires with probability 1 and whose every row is harmful is refused. xtim's proof uses the probability that a mechanism does not fire, which is never larger, so every circuit that xtim accepts is accepted here. `program.accept_lower_bound` and `log10_accept_lower_bound` keep the bound.
 - The round rule is xtim's, with its constants (`min_round="auto"`: 24 and 4096). Each row reads its own shots of one stream up to its first accept, so the attempts of a row are geometric with parameter P(accept), the stages of its aborts follow the law of an abort, and rows are independent. The stream is that of `program.compile_sampler(seed)`, whose values do not depend on how its shots are split or on the number of threads. The result is a function of (program, seed, rows, `min_round`), and these rules are frozen: a different rule gets a new value of `min_round`.
-- `p_factor=` scales the noise of a circuit first, as xtim's does.
+- `p_factor=` scales the noise of a circuit first, as xtim's does. `program.p_factor` keeps it, and `program.text_sha256` is the SHA-256 of the circuit in the .chp format before the scaling. Store it with a result to check later that the result belongs to this circuit.
+- xtim cuts its stream into pieces of 2^40 shots, and `segment_seed` gives the seed of each. sdim has one stream per seed, so it needs none. The internal `sdim.attempts._segment_seed` has the same rule and the same values, for a run that you split yourself as xtim does. For independent runs of one program use `numpy.random.SeedSequence(seed, spawn_key=(k,))` as the seed of run k.
 
 The statistics agree with xtim's at q = 2 on the examples below, the magic forms and their Clifford twins (`tests/test_attempts.py`, with stored xtim data and a live comparison when `SDIM_XTIM_PYTHON` is set).
 
@@ -533,11 +535,40 @@ run.group_law(0)          # the exact law of the shots of group 0 (a CosetLaw)
 run.group_totals(0)       # their totals (F, T)
 ```
 
-`detectors` and `observables` come from the exact sampler. `groups` runs the record route: it draws the faults of each shot, adds their rows into the totals (F, T) of section 4 of `MAGIC.md`, and groups the shots by their totals. Shots with equal totals have one law, so the group key, the canonical bytes of the totals, is the sdim counterpart of xtim's record keys. The route draws each shot exactly from its group's law, a second exact stream of the same law, as xtim's record surface is. `model` puts the model on the segment. xtim's plan contents, layout-3 keys, `group_prefix`, `group_outcomes`, `signs` and plan read model describe its engine's stored output state, which sdim does not keep. Section 25.5 of `MAGIC.md` gives the sdim meaning of each.
+`detectors` and `observables` come from the exact sampler. `groups` runs the record route: it draws the faults of each shot, adds their rows into the totals (F, T) of section 4 of `MAGIC.md`, and groups the shots by their totals. Shots with equal totals have one law, so the group key, the canonical bytes of the totals, is the sdim counterpart of xtim's record keys. The route draws each shot exactly from its group's law, a second exact stream of the same law, as xtim's record surface is. `model` puts the model on the segment. xtim's plan contents and layout-3 keys describe its engine's stored output state, which sdim does not keep. Section 25.5 of `MAGIC.md` gives the sdim meaning of each.
+
+`group_outcomes(g)` gives the coins of each shot of group g on the basis of `group_law(g)`. xtim's groups are finer than sdim's: its keys hold the coins, so they are equal in a group there.
+
+`output` reads the circuit's `OUTPUT_QUBITS` register:
+
+```python
+from sdim import Circuit
+
+c = Circuit(2, 3)
+c.add_gate("H", 0)
+c.add_gate("CNOT", 0, 1)        # a pair: Z0 and Z1 agree
+c.add_gate("T", 0)
+c.add_gate("N1", 0, prob=0.1)
+c.add_gate("T_INV", 0)
+c.add_gate("M", 1)
+c.add_gate("DECISION", index=0, rec=-1)
+c.add_gate("OUTPUT_QUBITS", name="out", qudits=[0])
+
+segment = compile_segment(c, Consume(decisions=True, groups=True, output=True))
+run = segment.run(shots=1000, seed=1)
+s = run.signs(["Z0", "X0"])                       # also (x powers, z powers) per output qudit
+s.definite, s.exponent                            # Z0 |psi> = w^k |psi>, k the exponent
+run.group_prefix                                  # the residual Pauli of each group, X then Z powers
+segment.plan_structure(run.group_keys[0])         # the axes a group rotates, by how much, and their Paulis
+```
+
+Each axis of a plan is `w^p W(paulis[i])` with `p = phases[i] + reads[i] . y`, where `y` is the shot's row of detectors, observables and decisions. So the power of w can depend on a measured value, for example after a Pauli that a record controls. `fixed[i]` is False when no rotation of the register alone stands for the axis: it changes a record, it needs a record that is not declared, or it acts on a qudit that is never read.
+
+A Pauli is definite when one relation with the declared records gives its exponent for every shot with the same faults (section 25.6 of `MAGIC.md`). Without the `DECISION` above Z0 would have no sign, as in xtim. `s.signs()` is xtim's table of +1, -1 and 0 at q = 2. With `output` the groups are finer and a seed gives other rows than without it, because the residual Pauli belongs to the key.
 
 ## Reports
 
-`sdim.reports.report(obj)` gives the sizes of a model, sampler, attempt program or port segment, and the counters of a port result: the axes, chains, runs and runs with a net sign of section 15, the gauge columns, the rows and entries of the fault table, the bytes the arrays hold, and for the record route the fired faults, the shots that rotate an axis, the terms of section 15.3 and the coins drawn. `engine_report(obj)` names the code that serves the object (`sdim.magic` or `sdim.dem`, native or numba). These are sdim's counterparts of xtim's `record_report()`, `engine_report()`, `live_state_bytes` and `state_budget_bytes`. sdim keeps no state vector, so its memory is the model's arrays and, per call, the output.
+`sdim.reports.report(obj)` gives the sizes of a model, sampler, attempt program or port segment, and the counters of a port result: the axes, chains, runs and runs with a net sign of section 15, the gauge columns, the rows and entries of the fault table, the bytes the arrays hold, and for the record route the fired faults, the shots that rotate an axis, the terms of section 15.3 and the coins drawn. For a `PartitionedSampler` it lists the compiled patterns of the driving inputs, with the shots and the decision classes of each. `engine_report(obj)` names the code that serves the object (`sdim.magic` or `sdim.dem`, native or numba). These are sdim's counterparts of xtim's `record_report()` and `engine_report()`. xtim's `live_state_bytes` and `state_budget_bytes` are the bytes of the state vectors in its process and the limit on them. sdim keeps no state vector and has neither. Its memory is the model's arrays and, per call, the output.
 
 ## Examples
 
@@ -604,15 +635,15 @@ The laws of sdim equal xtim's `XdemSampler.law` on every line set of ten stored 
 
 Sampling time per shot, the median of four interleaved runs of 100,000 shots, each the best of three calls, on one pinned core of a Xeon at 2.1 GHz with AVX-512. The surface memories have d rounds at p = 0.001 with a layer of `T`, a depolarizing gate and `T_DAG` on the data qubits halfway.
 
-| Circuit | sdim `compile_sampler` | xtim `compile_twirl_sampler` | xtim `XdemSampler` |
-|---|---|---|---|
-| `cultivation_d3_faithful` | 0.023 us | 0.046 us | 0.036 us |
-| surface memory, d = 3 | 0.011 us | 0.026 us | 0.016 us |
-| surface memory, d = 5 | 0.048 us | 0.075 us | 0.049 us |
-| surface memory, d = 7 | 0.24 us | 0.16 us | 0.11 us |
-| surface memory, d = 11 | 0.95 us | 2.2 us | 0.38 us |
+| Circuit | sdim `compile_sampler` | sdim, `bit_packed=True` | xtim `compile_twirl_sampler` | xtim `XdemSampler` |
+|---|---|---|---|---|
+| `cultivation_d3_faithful` | 0.023 us | 0.028 us | 0.045 us | 0.036 us |
+| surface memory, d = 3 | 0.011 us | 0.013 us | 0.027 us | 0.016 us |
+| surface memory, d = 5 | 0.047 us | 0.049 us | 0.069 us | 0.047 us |
+| surface memory, d = 7 | 0.13 us | 0.088 us | 0.17 us | 0.11 us |
+| surface memory, d = 11 | 0.63 us | 0.32 us | 2.3 us | 0.39 us |
 
-sdim is faster than `XdemSampler` on the first two circuits, equal at d = 5, and 2 to 2.6 times slower at d = 7 and 11. The models of the last two have more than 128 detectors and observables and go to a slower walk. `MagicSampler` returns one byte per detector and xtim bit-packed rows. With `bit_packed=True` sdim takes 0.28 us at d = 7 and 1.1 us at d = 11.
+`compile_sampler` returns one byte per detector and xtim bit-packed rows. With packed rows sdim is faster than `XdemSampler` on four of the circuits and about equal at d = 5.
 
 ## Exact output fidelity
 
@@ -647,7 +678,7 @@ state = output_state(noisy, [0])
 print(state.rotations, state.clifford_paulis)    # (('Z0', 1),) (('X0', 0),)
 ```
 
-`evaluate(shots, correction=c)` applies the Pauli `X**x Z**z` to the output first, with `c[shot, 0]` the powers of X and `c[shot, 1]` the powers of Z of the output qudits in register order. `correction_from_observables(fidelity, predictions, duals)` builds `c` from a decoder's predicted observable shifts, with `duals[j]` the output Pauli that undoes a shift 1 of observable j. `evaluate` takes any detectors, observables and faults that belong together, with the faults as a `Hypothesis` on the rows of `fidelity.model`. It costs what `ExactCorrector.correct` costs for the faults of a shot, about 1 us per shot on the example above at q = 5 and at q = 2147483629, and a shot without faults costs nothing.
+`evaluate(shots, correction=c)` applies the Pauli `X**x Z**z` to the output first, with `c[shot, 0]` the powers of X and `c[shot, 1]` the powers of Z of the output qudits in register order. `correction_from_observables(fidelity, predictions, duals)` builds `c` from a decoder's predicted observable shifts, with `duals[j]` the output Pauli that undoes a shift 1 of observable j. `evaluate` takes any detectors, observables and faults that belong together, with the faults as a `Hypothesis` on the rows of `fidelity.model`. It costs what `ExactCorrector.correct` costs for the faults of a shot, and a shot without faults costs nothing.
 
 `compile_fidelity` accepts a circuit in which the noiseless output is one pure state given the detectors and observables (section 22.4 of `MAGIC.md`). T gates on other qudits are allowed. The refusals are `MagicCircuitError`s with xtim's codes:
 
@@ -660,7 +691,7 @@ print(state.rotations, state.clifford_paulis)    # (('Z0', 1),) (('X0', 0),)
 | `RF_BORN_RECORD` | `RecordFidelity` only: a combination of records has a law that is not uniform on a coset given the faults, as an `M_X` of a qudit in a T state has |
 | `RF_CORRECTION_ROTATES_OUTPUT` | `RecordFidelity` only: a correction rotates an axis of the undo and the shots hold no coins. Use `OutputFidelity.sample` to draw shots for replay. Shots with decisions have no replay coins. |
 
-Four helpers describe the noiseless output of a circuit on any list of qudits, with xtim's names. `output_candidates(circuit)` lists the qudits whose last event is a gate, not a measurement or a reset. `output_is_deterministic(circuit, qudits)` decides whether their state is pure and the same for every outcome, and raises `RF_OUTPUT_UNDECIDED` when it can prove neither answer, as when a rotation acts on the qudits and on the rest of the circuit together. `output_state(circuit, qudits)` returns the state as `R |S>`: the rotations R about output Paulis, the Pauli stabilizers of the state in reduced row echelon form, and the Paulis that complete them to the stabilizers of `|S>`. `extract_frame(circuit, pauli)` returns the records whose combination fixes the value of a Pauli at the end of the circuit, as pairs `(k, alpha)` for `rec[-k]`, preferring the earliest records. A qudit measured after its last gate raises `RF_OUTPUT_MEASURED`, and a Pauli that no records fix raises `RF_NO_FRAME`.
+Four helpers describe the noiseless output of a circuit on any list of qudits, with xtim's names. `output_candidates(circuit)` lists the qudits whose last event is a gate, not a measurement or a reset. `output_is_deterministic(circuit, qudits)` decides whether their state is pure and the same for every outcome, and raises `RF_OUTPUT_UNDECIDED` when it can prove neither answer, as when a rotation acts on the qudits and on the rest of the circuit together. `output_state(circuit, qudits)` returns the state as `R |S>`: the rotations R about output Paulis, the Pauli stabilizers of the state in reduced row echelon form, and the Paulis that complete them to the stabilizers of `|S>`. `extract_frame(circuit, pauli)` returns the records whose combination fixes the value of a Pauli at the end of the circuit, as pairs `(k, alpha)` for `rec[-k]`, preferring the earliest records, and raises `RF_NO_FRAME` for a Pauli that no records fix. `output_state` and `output_is_deterministic` raise `RF_OUTPUT_MEASURED` for a qudit measured after its last gate.
 
 `evaluate` conditions on the detectors and the observables, the values a decoder reads. `RecordFidelity(fidelity).evaluate(shots)` conditions on every measurement record of the shot, as xtim's `RecordFidelity` does (Theorem 22.8 of `MAGIC.md`). It needs no records: `sample` keeps the shifts of the Paulis `V_k` that each shot drew (`OutputShots.outputs`), and they carry what the records say about the output. A circuit with `DECISION` records gets their values too (`OutputShots.decisions`, raw values in Z_q), drawn with the detectors and the `V_k` by the decision model of `sdim.magic`, as xtim's `buf.decisions()`. Per shot the two fidelities differ where a record outside the detectors and observables tells about the output, and their means over any post-selection on the detectors and observables are equal when the correction reads the detectors and observables only (Proposition 22.5):
 
@@ -670,6 +701,8 @@ from sdim.magic import RecordFidelity
 given_records = RecordFidelity(fidelity).evaluate(shots)   # the shots and fidelity of the example above
 assert abs(given_records.mean() - F.mean()) < 0.01
 ```
+
+`stats()` of a `RecordFidelity` counts the shots it scored, the patterns of rotation totals it computed and the entries it holds, `content_structures()` lists the patterns, each with its fidelity and the number of parities that a shot must pass, and `clear()` drops them.
 
 The tests check `evaluate` against a statevector at q = 2, 3, 5 and 7, for every single fault and for pairs of faults, with and without a correction, and the closed forms of a T state at q = 65537, 1000003 and 2147483629.
 
@@ -761,11 +794,11 @@ print(int(result.applied.sum()), int(result.lossy.any(axis=1).sum()))  # 1026 0
 
 A shot in which neither the faults nor the hypothesis rotate an axis that reaches a detector or an observable is scored on arrays. The others run the per-shot code of section 20, whose cost follows the rotated axes and does not depend on q. shepherd runs the same loop: `Task(circuit, decoder, correction="r2b")` or `"optimal"` samples the operator model in its workers, decodes on its first-order lines (the genie takes the fired faults), and draws whether each kept shot fails from its pass (see [Circuits with T gates](shepherd.md#circuits-with-t-gates)).
 
-`MagicSampler.sample` also takes `return_fired=True` (the fired faults of each shot), `return_coins=True` (the coins each shot drew for its rotation terms, a `MagicCoins` of gauge columns in the coordinates of section 15.4 of `MAGIC.md` and their values, which with the fired faults give the shot's values exactly), `counts=True` with `postselect` (the dict of attempted, passed and discarded shots and those whose faults alone rejected them, xtim's `early`), `threads` (the rows do not depend on it), `append_observables=True` (one array with the observables after the detectors, Stim's layout) and, at q = 2, `bit_packed`. With the extension the other calls draw their shots in C++ at every q. At q = 2 a model with at most 128 detectors and observables, 64 gauge columns and 256 axes that a fault can rotate, and without general channels (`pauli_probs`, `prob_dist`), takes a faster walk that draws several blocks at a time. Just above 128 detectors and observables a shot takes 1.1 times as long at a noise of 0.001 per qudit and 1.4 times as long at 0.005. With every detector masked it takes 1.4 and 2 times as long. The other limits cost at most 1.3 times at 0.001. Calls with `return_fired` or `return_coins`, and those with `counts` and a mask, run the numba walk at every q and take longer. Their rows are the same. `MagicSampler.seed` and `MagicLoop.seed` report the seed of the stream, also one drawn from the operating system with `seed=None`, so that a run can be repeated. `law(faults, postselect=mask)` adds the acceptance of the mask, the probability that each observable is not 0 given acceptance and the probability that all are 0, as xtim's `XdemLaw`.
+`MagicSampler.sample` also takes `return_fired=True` (the fired faults of each shot), `return_coins=True` (the coins each shot drew for its rotation terms, a `MagicCoins` of gauge columns in the coordinates of section 15.4 of `MAGIC.md` and their values, which with the fired faults give the shot's values exactly), `counts=True` with `postselect` (the dict of attempted, passed and discarded shots and those whose faults alone rejected them, xtim's `early`), `threads` (the rows do not depend on it), `append_observables=True` (one array with the observables after the detectors, Stim's layout) and, at q = 2, `bit_packed`. With the extension the other calls draw their shots in C++ at every q. At q = 2 a model with at most 128 detectors and observables, 64 gauge columns and 256 axes that a fault can rotate, and without general channels (`pauli_probs`, `prob_dist`), takes a faster walk that draws several blocks at a time. Larger models take a second walk. It also draws several blocks at a time when at most 256 axes can be rotated and few faults rotate one. On a repetition memory with T gates, going from 128 to 129 detectors and observables makes a shot take 1.1 times as long, 0.9 times as long with `bit_packed=True`, and twice as long with every detector masked. The other limits cost at most 1.3 times at 0.001. Calls with `return_fired` or `return_coins`, and those with `counts` and a mask, run the numba walk at every q and take longer. Their rows are the same. `MagicSampler.seed` and `MagicLoop.seed` report the seed of the stream, also one drawn from the operating system with `seed=None`, so that a run can be repeated. `law(faults, postselect=mask)` adds the acceptance of the mask, the probability that each observable is not 0 given acceptance and the probability that all are 0, as xtim's `XdemLaw`.
 
 ## Decisions, expectations and partitioned circuits
 
-Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`, and `sdim.magic` exports them. They work at every odd prime q. At q = 2 they serve decisions that commute with every T axis (and the IF partitions and carried states built on them), and Pauli expectations that are deterministic or read no T axis. They refuse decisions on a T axis (`QUBIT_ROTATED_DECISION`) and random expectations on a T axis (`QUBIT_ROTATED_EXPECTATION`) by name.
+Section 24 of `sdim/tableau/MAGIC.md` has the theory of this part: the joint law of random records with the detectors, the exact value of a Pauli expectation, and how circuits with input digits and carried states reduce to it. The functions below are in `sdim._magic_decisions`, `sdim._magic_expectations` and `sdim._magic_branches`, and `sdim.magic` exports them. They work at every odd prime q. At q = 2 they serve every decision whose law with the detectors is uniform on a coset, on a T axis or not (and the IF partitions and carried states built on them), and every Pauli expectation. They refuse Born decisions (`QUBIT_ROTATED_DECISION`) by name.
 
 ### Decision records
 
@@ -794,13 +827,46 @@ sampler = compile_decision_sampler(c, ["rec[0]"], seed=1)
 detectors, observables, decisions = sampler.sample(10_000)
 ```
 
-What is accepted: everything `sdim.magic` accepts, plus decisions that pass condition (D1) of section 7. Their law with the detectors is uniform on a coset for every fault set (Theorem 24.1), so the sampler is exact. A decision that reads a T-rotated axis in a way that fails (D1), such as `H; T; H_INV; M`, has Born probabilities given by cubic exponential sums with no closed form, and is refused with `BORN_DECISION`. xtim samples the q = 2 case of such records as its `BORN` columns.
+What is accepted: everything `sdim.magic` accepts, plus decisions whose law with the detectors is uniform on a coset for every fault set. These are the ones that pass condition (D1) of section 7 (Theorem 24.1), and records on a T axis that are plain coins, or coins tied to other records and detectors (Theorem 24.5 at q = 2 and Theorem 24.6 at odd q). The sampler is exact. A record such as that of `H; T; H_INV; M` has Born probabilities, at odd q cubic exponential sums with no closed form, and is refused with `BORN_DECISION`, at q = 2 with `QUBIT_ROTATED_DECISION`. `sdim.port.compile_segment(circuit, Consume(decisions=True))` and `compile_attempts(circuit, stages, decisions=True)` draw these too, xtim's `BORN` columns, with a state vector of the qudits that have to stay open. Its size grows as a power of q, and a circuit that needs too much is refused with `STATE_TOO_LARGE`.
+
+`sdim.port` and `sdim.attempts` return the decisions too: `compile_segment(c, Consume(detectors=True, decisions=True)).run(shots, seed).decisions`, and `compile_attempts(c, stages, decisions=True)`, whose `compile_sampler(seed).sample(shots)` gives them as its third array. The values are raw residues mod q, xtim's bits at q = 2. With decisions the detectors come from another stream, so a seed gives other rows than without them. `Segment.decision_table` lists what each decision is without noise: its kind, its record expression, its value with all coins 0, and the coins it reads.
 
 With `compress=False` and no noise, a decision keeps its values at every shot index across circuits that share the text up to its records, for the same seed (Proposition 24.4). This is the qudit form of xtim's `NOISELESS_PREFIX_CONTRACT`, without its conditions on the classes of earlier records.
 
 ### Pauli expectations
 
 `expectation_model(circuit, ["X0*Z1^2", ("Z3", "rec[-1]")])` declares Pauli products read at the end of the circuit, with an optional frame of records, xtim's `PAULI_EXPECTATION`. `value(k, faults)` is the exact expectation of declaration k for a fault set, a quadratic Gauss sum in closed form (equation (24.9)). Each declaration has a class: `deterministic` (an ordinary column), `gauge` (expectation 0 without noise) or `born` (it reads a rotated axis, for example `X0` on `T|+>`, of modulus q^(-1/2)). `to_dem()` exports the deterministic ones as observables of the extended detector error model, drops the gauge ones (xtim's `drop_gauge_observables`) and refuses the Born ones (`BORN_EXPECTATION`).
+
+A circuit can hold the declarations itself, and then the line models have a column for each one after the observables, with xtim's numbers:
+
+```python
+from sdim import Circuit
+from sdim.magic import detector_error_model_text, pattern_lines
+
+c = Circuit(2, 3)
+c.add_gate("H", 0)
+c.add_gate("CNOT", 0, 1)
+c.add_gate("N1", 0, prob=0.01, noise_channel="f")
+c.add_gate("M", 1)
+c.add_gate("PAULI_EXPECTATION", index=0, pauli="Z0", expr="2*rec[-1]")   # Z0 times the frame of the record
+
+print(detector_error_model_text(c).splitlines()[-1])                      # ERROR(0.015) L0=1
+pattern_lines(c).expectation_columns                                     # [0], the observable of each declaration
+```
+
+`from_stim` and `to_stim` read and write xtim's `PAULI_EXPECTATION(0) Z0 rec[-1]`, and .chp files hold `PAULI_EXPECTATION 0 Z0 expr="2*rec[-1]"`. A declaration whose value depends on records that its frame leaves out has no column: a `DemWarning` names the frame it needs, and `dropped_expectation_columns` lists it. `include_expectations=False`, or `--no-expectations` on the command line, writes the model without the columns. `ExpectationModel.to_dem` numbers its columns without a gap, so its numbers can differ.
+
+A declaration that reads a rotated T axis, such as `X0` on `T|+>`, has an expectation of size q^(-r/2) or 0. Its column holds the phase by which each fault multiplies it. A fault that makes it 0 is a Clifford record, whose coin reaches the column. Records of different gates are independent coins, as for the detectors, so two faults on one axis are right to first order only. Two cases are refused with `ROTATED_EXPECTATION`, and the message names the faults and the sizes: a fault gives a value to an expectation that is 0 without noise, or the phases of two gates do not add up when both fire. `ExpectationModel.value` is exact for every set of faults in all of these. The column is about the mean over the measurement outcomes. Section 24.6 of `MAGIC.md` has the rule.
+
+Five things differ from xtim's columns at q = 2. Nothing warns about them, and only the fourth is refused. Each example is Stim text for both tools, with `;` between the lines.
+
+| what | example | xtim writes | sdim writes |
+|---|---|---|---|
+| A declaration whose expectation is 0 whatever faults fire. Its column holds the Pauli that a fault leaves, and several Paulis stand for the same fault. The tools can pick different ones when a fault that rotates a T gate comes before a random measurement. No expectation changes. | `X_ERROR(0.03) 0; T 0; MX 0; PAULI_EXPECTATION(0) Y0 rec[-1]` | no line with `L0` | `error(0.03) L0` |
+| The Paulis of one noise gate that turn a column into the same coin. xtim writes a Clifford record for each Pauli, as if they were independent. sdim writes one record, since only one of them can fire. | `H 0; T 0; DEPOLARIZE1(0.3) 0; T_DAG 0; MX 0; PAULI_EXPECTATION(0) X0` | two records, `error(0.05) L0` each, for `X0` and `Y0` | one record, `error(0.1) L0`, for `X0\|Y0` |
+| A Clifford record that flips one column and makes another one a coin. xtim writes its outcomes as independent lines, right to first order in the probability, and marks the record `first_order=1`. sdim writes the exact split and gives the probability of the line that it leaves out as `qW`. | `H 1; T 1; X_ERROR(0.02) 1; T_DAG 1; CX 0 1; CX 0 1; MX 1; PAULI_EXPECTATION(1) X1; PAULI_EXPECTATION(0) Z1*Y0` | `error(0.01) L0 L1` and `error(0.01) L1` | `error(0.010102...) L0 L1` and `error(0.010102...) L1`, `qW=-0.000104...` |
+| Two faults on one axis whose phases do not add up. Each one alone keeps the size of the expectation. xtim writes the phase of each one, and a shot with both then has the wrong phase. | `H 0; T 0; X_ERROR(0.02) 0; T 0; X_ERROR(0.02) 0; T 0; PAULI_EXPECTATION(0) X0` | `error(0.0392) L0` | refuses, `ROTATED_EXPECTATION` |
+| An expectation whose sign follows a random record that comes after a T gate on the same qubit, while its mean is not 0. | `H 0; T 0; MX 0; T 0; PAULI_EXPECTATION(0) X0` | drops the declaration and names the frame `rec[-1]` | keeps the column, the phase of the mean |
 
 ### IF blocks and carried states
 
@@ -811,8 +877,14 @@ A `BranchedCircuit` holds segments, some guarded by `input[i] == v` on digits of
 | xtim | sdim |
 |---|---|
 | `DECISION(k) rec[-j]`, `compile_twirl_sampler(..., decisions=True)` | `decision_model`, `compile_decision_sampler(circuit, decisions)` |
+| `port.Consume(decisions=True)`, `Result.decisions` | `sdim.port.Consume(decisions=True)`, `Result.decisions`, `Result.group_decisions` |
+| `Result.signs`, `Result.group_signs`, `Result.group_prefix`, `Segment.plan_structure` | the same names, with `Consume(output=True)` |
+| `Result.group_outcomes` | `Result.group_outcomes(g)`, per shot of the group |
+| `Segment.born_dec` | `Segment.decision_table`, whose rows are of the kind `deterministic`, `coin` or `born`. The operators are in the internal `Segment._decision_operators` |
+| `Result.group_plan_content` | the internal `Result._group_plans`, per group the totals of its axes as bytes and their digest |
 | `record_report()["classes"]` | `DecisionModel.classes` (`deterministic`, `coin`) and `ExpectationModel.classes` |
 | `NOISELESS_PREFIX_CONTRACT` | `compile_decision_sampler(..., compress=False)` on a noiseless circuit |
-| `PAULI_EXPECTATION`, `include_expectations`, `drop_gauge_observables`, `expectation_columns`, `num_expectations` | `expectation_model`, `ExpectationModel.to_dem(drop_gauge=True)` (the columns), `num_expectations`, `value` |
+| `PAULI_EXPECTATION(k) P rec[...]`, `include_expectations=`, `dropped_expectation_columns`, `XtimDemWarning`, `--no-expectations` | the same names, `DemWarning`, `LineForm.expectation_columns` |
+| `drop_gauge_observables`, `num_expectations`, exact values | `expectation_model`, `ExpectationModel.to_dem(drop_gauge=True)` (the columns), `num_expectations`, `value` |
 | `IF` blocks, `PartitionedTwirlSampler`, `sampler_for_pattern` | `BranchedCircuit`, `compile_partitioned_sampler`, `PartitionedSampler.sampler_for_pattern` |
 | `INPUT_QUBITS`, `compile_twirl_sampler_from_ideal_state`, `input_state_of`, `bare_state_of`, `input_pauli` | `compile_sampler_from_carried_state`, `input_state_of`, `bare_state_of`, `sample(input_frame=)` |
