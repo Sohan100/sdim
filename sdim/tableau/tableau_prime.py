@@ -6,9 +6,9 @@ import numpy as np
 import random
 from sdim import _backend
 from ._draws import measurement_outcome as measurement_outcome_draw
-from dataclasses import dataclass
 from typing import Optional
 from sdim.tableau.dataclasses import MeasurementResult, Tableau
+from sdim._records import _as_dataclass, _dataclass_repr
 from sdim.tableau.tableau_optimized import hadamard_optimized, phase_optimized, hadamard_inv_optimized, phase_inv_optimized, cnot_optimized, cnot_inv_optimized
 from sdim.tableau.tableau_optimized import (
     JIT_ENABLED, _cnot_kernel, _det_measure_kernel, _exponentiate_kernel, _first_x_kernel,
@@ -38,7 +38,7 @@ _H, _H_INV, _P, _P_INV, _CNOT, _CNOT_INV, _PAULI, _MULTIPLY = range(8)
 
 
 # eq=False keeps Tableau.__eq__, since the one that @dataclass makes fails on arrays.
-@dataclass(eq=False)
+@_as_dataclass(eq=False)
 class ExtendedTableau(Tableau):
     """
     Represents an extended stabilizer tableau for quantum circuit simulation.
@@ -61,6 +61,24 @@ class ExtendedTableau(Tableau):
     # Cache for _fast_params: the six arrays, the dimension, the number of qudits and the answer.
     # A plain class attribute without an annotation, so it is not a dataclass field.
     _fast_key = None
+
+    def __init__(self, num_qudits: int = 1, dimension: int = 2, phase_vector: Optional[np.ndarray] = None,
+                 z_block: Optional[np.ndarray] = None, x_block: Optional[np.ndarray] = None,
+                 destab_phase_vector: Optional[np.ndarray] = None, destab_z_block: Optional[np.ndarray] = None,
+                 destab_x_block: Optional[np.ndarray] = None) -> None:
+        self.num_qudits = num_qudits
+        self.dimension = dimension
+        self.phase_vector = phase_vector
+        self.z_block = z_block
+        self.x_block = x_block
+        self.destab_phase_vector = destab_phase_vector
+        self.destab_z_block = destab_z_block
+        self.destab_x_block = destab_x_block
+        self.__post_init__()
+
+    __repr__ = _dataclass_repr("ExtendedTableau", ("num_qudits", "dimension", "phase_vector", "z_block", "x_block",
+                                                  "destab_phase_vector", "destab_z_block", "destab_x_block"),
+                               generated=True)
 
     def __getstate__(self):
         # Copies and pickles leave the cache behind and check their own arrays on first use, so a

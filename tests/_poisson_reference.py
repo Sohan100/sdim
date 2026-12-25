@@ -1,5 +1,5 @@
 """
-The event sampler of docs/noise-events.md in plain Python, small and slow: the reference of its kernels.
+The event sampler of docs/design/noise-events.md in plain Python, small and slow: the reference of its kernels.
 
 It follows the text rule by rule, with Python integers, and shares with the kernels only the rates, the tables
 (both tested on their own) and the constants. `rows(dem, seed, shots)` gives the first rows of the stream of a
@@ -119,7 +119,7 @@ class Block:
         return before + i if rest < self.bound(number, members[i]) else None
 
 
-def blocks(sources, shots, q):
+def blocks(sources, shots, q, sort_key=sort_key):
     """The sources in blocks."""
     out = []
     events, most_sources = plan.MAX_BLOCK_EVENTS << RATE_BITS, plan.MAX_BLOCK_WORK // shots
@@ -183,6 +183,12 @@ def coefficients(source, field, words, q):
 
 def events(block, generator, shots, q):
     """The events of one tile and block that count, as (source, shot, factors), in order."""
+    for _, source, shot, factors in numbered_events(block, generator, shots, q):
+        yield source, shot, factors
+
+
+def numbered_events(block, generator, shots, q):
+    """`events` with the number of the candidate in front."""
     first = generator.step()
     if block.every:
         n = shots
@@ -208,7 +214,7 @@ def events(block, generator, shots, q):
                 if (index, shot) in seen:
                     continue
                 seen.add((index, shot))
-            yield source, shot, coefficients(source, field, [v[lane] for v in values], q)
+            yield i + lane, source, shot, coefficients(source, field, [v[lane] for v in values], q)
 
 
 def tile(sources, key, stream, number, n, q):

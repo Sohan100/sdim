@@ -1,5 +1,5 @@
 // What the event kernels at q = 2 and at larger q share: the generator, the source and the row of each event, and the
-// loop over tiles and blocks. docs/noise-events.md has the rules.
+// loop over tiles and blocks. docs/design/noise-events.md has the rules.
 #pragma once
 
 #include <algorithm>

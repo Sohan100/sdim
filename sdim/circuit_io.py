@@ -1,17 +1,23 @@
 from . import _backend, _streams, gatedata
 from . import circuit as circuit_module
-from .circuit import Circuit, _OperationStore
+from .circuit import Circuit, _OperationStore, _block_instructions, _instructions_of, _open_store
 from ._gc import _gc_paused
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
+from .pauli_channel import _LazyPattern
 from .pauli_channel import format_pauli_key as _format_pauli_key
-from .gatedata import GateData, IDENTITY_ERRORS, OBSERVABLE_PART, OBSERVABLE_PART_ID, _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
+from .gatedata import GateData, IDENTITY_ERRORS, OBSERVABLE_PART, _check_t_dimension, PAULI_PRODUCT_GATES, FEEDBACK_GATE_OF_PAULI
 import numpy as np
 from . import _tls  # noqa: F401  (right after NumPy loads; see sdim/_tls.py)
+from ._observable_sums import one_added_up
 import ast
+import copy
 from functools import partial
+import io
 import os
 import re
 import shlex
+from itertools import chain
+from operator import attrgetter, is_
 
 
 # How write_circuit writes a gate parameter, and how read_circuit reads it back:
@@ -39,7 +45,7 @@ _FLOAT_LIST_PARAMS = {"prob_dist"}
 _PAULI_PROBS_PARAMS = {"pauli_probs"}
 # One probability of a pauli_probs entry: a plain decimal or exponent float literal, as repr writes
 # it (float() would also take underscores, "inf" and "nan").
-_PROBABILITY = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII)
+_PROBABILITY = _LazyPattern(globals(), "_PROBABILITY", r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII)
 _LITERALS = {"None": None, "True": True, "False": False}
 
 # The expr of a DETECTOR or LOGICAL_OBSERVABLE is a Python expression that sdim evaluates (see
@@ -54,6 +60,8 @@ _SAFE_EXPRESSION = re.compile(rf"\s*[+-]?\s*{_TERM}(?:\s*[+-]\s*{_TERM})*\s*", r
 _EXPRESSION_NODES = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp, ast.Constant,
                      ast.Subscript, ast.Name, ast.List, ast.Load, ast.operator, ast.unaryop, ast.boolop, ast.cmpop)
 _MAX_EXPONENT = 64
+# Characters that write_circuit encodes at once.
+_PIECE = 1 << 20
 
 
 def _check_expression(text: str) -> None:
@@ -308,7 +316,8 @@ def _share_pauli_probs(circuit: Circuit, gate_name: str, params: dict, stored_ta
 
 # The names of the gates that take a Pauli product (with their aliases), and a measurement record word.
 _PAULI_PRODUCT_NAMES = frozenset(PAULI_PRODUCT_GATES) | {"TPP_DAG", "SPP_DAG"}
-_RECORD_WORD = re.compile(r"rec\[[+-]?[0-9]+\]")
+_NAMES_WITH_PAULI = frozenset((*_PAULI_PRODUCT_NAMES, "PAULI_EXPECTATION"))
+_RECORD_WORD = _LazyPattern(globals(), "_RECORD_WORD", r"rec\[[+-]?[0-9]+\]")
 # A qudit index. No index has more than 18 digits, and int() refuses text of thousands of digits.
 _INDEX = re.compile(r"-?[0-9]{1,18}")
 
@@ -412,10 +421,15 @@ def _read_circuit(filename) -> Circuit:
         if os.path.exists(fallback):
             path = fallback
 
+    native = _backend._native()
+    if native is not None and hasattr(native, "ChpScan"):
+        with open(path, "rb") as file:
+            data = file.read()
+        if not data.isascii() or b"\r" in data:
+            # What reading the file as text gives: every kind of line break as \n.
+            data = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read().encode("utf-8")
+        return _read_native(native, data, filename)
     with open(path, 'r', encoding='utf-8') as file:
-        native = _backend._native()
-        if native is not None and hasattr(native, "ChpScan"):
-            return _read_native(native, file.read(), filename)
         lines = file.readlines()
 
     # Find the line with only '#'
@@ -449,21 +463,27 @@ def _read_circuit(filename) -> Circuit:
 # sampler reads the arrays for its first shot, and up to here two readings and one more module take longer than they save.
 _SMALL_TEXT = 12_000
 
+# read_circuit keeps text that repeats as a loop in files of at least so many bytes, if it saves so many bytes.
+_LOOPS_FROM = (1 << 20, 1 << 16)
 
-def _read_native(native, text: str, filename) -> Circuit:
+# Gates that no loop is made around: their place in the circuit counts, or each of them has a name of its own.
+_ONCE = frozenset({"LOGICAL_OBSERVABLE", OBSERVABLE_PART, "OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION"})
+
+
+def _read_native(native, data: bytes, filename) -> Circuit:
     """
-    read_circuit's work on the text of a file, with sdim.native holding the plain lines as records and
-    appending them without a Python object for each gate. The other lines go through the code of the
-    loop over the lines.
+    read_circuit's work on the text of a file as UTF-8, with sdim._native holding the plain lines as runs of equal
+    lines and appending them without a Python object for each gate, and long text that repeats as a loop.  The other
+    lines go through the code of the loop over the lines.
     """
     dimension = 2
     declared_qudits = 0
     skip = None                 # the lines of the header
     number = end = 0
     hashed = False
-    while end < len(text):
-        start, end = end, text.find("\n", end) + 1 or len(text)
-        line = text[start:end]
+    while end < len(data):
+        start, end = end, data.find(b"\n", end) + 1 or len(data)
+        line = data[start:end].decode("utf-8")
         number += 1
         if not hashed:
             hashed = line.strip() == '#'
@@ -486,13 +506,22 @@ def _read_native(native, text: str, filename) -> Circuit:
         return _read_gate_line(line, filename, prob_dist_cache) if _is_gate_line(line) else None
 
     def in_full(gate_data=None) -> Circuit:
-        scan = native.ChpScan(text, skip, declared_qudits > 0, params_of, other)
+        gate_data = Circuit(1, dimension).gate_data if gate_data is None else gate_data
+        measurements = {gate_data.get_gate_id("M"), gate_data.get_gate_id("M_X")}
+
+        def kind_of(gate_name):
+            gate_id = gate_data.get_gate_id(gate_name)
+            if gate_id is None:
+                return 0        # add_gate refuses it
+            return 1 if gate_id in measurements else 2 if gate_data.get_gate_name(gate_id) in _ONCE else 0
+
+        scan = native.ChpScan(data, skip, declared_qudits > 0, params_of, other, kind_of, _LOOPS_FROM)
         circuit = Circuit(max(scan.qudits, _num_qudits(scan.others, declared_qudits)), dimension, None, gate_data)
         if circuit_module._append_known is circuit_module._first_append_known:
             # The first append sets up the store's C++ side.
             circuit_module._first_append_known(Circuit(1), "H", 0, None, {})
         adder = _GateAdder(circuit, filename)
-        scan.append(circuit, adder.is_measurement, adder.add)
+        scan.append(circuit, circuit.__dict__["operations"], adder.add)
         return circuit
 
     def store_in_full(gate_data) -> _OperationStore:
@@ -505,11 +534,11 @@ def _read_native(native, text: str, filename) -> Circuit:
             store = in_full(fresh).__dict__["operations"]
             return store._with_table(fresh, gate_data)
 
-    if ((len(text) >= _SMALL_TEXT or _streams.EVENTS) and Circuit.add_gate is _ADD_GATE
+    if ((len(data) >= _SMALL_TEXT or _streams.EVENTS) and Circuit.add_gate is _ADD_GATE
             and circuit_module._make_instructions is circuit_module._new_instructions):
         from ._circuit_core import core_of_chp
 
-        found = core_of_chp(text, skip, declared_qudits, dimension, lambda line: _read_gate_line(line, filename, prob_dist_cache))
+        found = core_of_chp(data.decode(), skip, declared_qudits, dimension, lambda line: _read_gate_line(line, filename, prob_dist_cache))
         if found is not None:
             # The engines run the object. The arrays for all other code are read when it asks for them.
             circuit = Circuit(found[0].num_qudits, dimension)
@@ -538,13 +567,29 @@ def _read_gate_line(line: str, filename, prob_dist_cache: dict) -> tuple:
     """
     if line.split(None, 1)[0].upper() == "OUTPUT_QUBITS":
         # The name may hold any character but a space, so the line is not split like a gate line.
-        words = line.split()[1:]
+        text, tagged = line, {}
+        # With tags on, tag="..." may follow the name and the qudits.  A word that starts with # begins a comment.
+        found = re.match(r'(\s*\S+\s+\S+(?:\s+[^\s#]\S*)*?)\s+(tag=".*)', line.rstrip("\n")) if gatedata._TAGS else None
+        if found:
+            text = found[1]
+            tagged = _line_params(_tokens("OUTPUT_QUBITS " + found[2], filename), filename, line, prob_dist_cache)
+            if set(tagged) != {"tag"}:
+                raise ValueError(f"{filename}: gate line {line.strip()!r}: only tag= may follow the qudits")
+        words = text.split()[1:]
         end = next((i for i, word in enumerate(words) if i and word[0] == "#"), len(words))
         if not words or not all(_INDEX.fullmatch(word) for word in words[1:end]):
             raise ValueError(f"{filename}: gate line {line.strip()!r}: expected OUTPUT_QUBITS <name> <qudit> ...")
-        return ("OUTPUT_QUBITS", [], {"name": words[0], "qudits": [int(w) for w in words[1:end]]}, line.strip())
+        return ("OUTPUT_QUBITS", [], {"name": words[0], "qudits": [int(w) for w in words[1:end]], **tagged},
+                line.strip())
     tokens = _tokens(line, filename)
     gate_name = tokens[0][0].upper()
+    tagged = {}
+    if gatedata._TAGS and (gate_name in IDENTITY_ERRORS or gate_name in ("DECISION", "PAULI_EXPECTATION")):
+        # These take their words as parameters, so tag= is set apart first.
+        apart = [token for token in tokens[1:] if token[0] == "tag" and token[1] is not None]
+        if apart:
+            tagged = _line_params([tokens[0], *apart], filename, line, prob_dist_cache)
+            tokens = [token for token in tokens if token not in apart]
     if gate_name in IDENTITY_ERRORS and gatedata._IDENTITY_ERRORS:
         # I_ERROR 0 1 args="0.1 0.2": any number of qudits, which are parameters.
         words = [word for word, value, _ in tokens[1:] if value is None]
@@ -552,15 +597,23 @@ def _read_gate_line(line: str, filename, prob_dist_cache: dict) -> tuple:
         if not all(_INDEX.fullmatch(word) for word in words) or set(named) - {"args"}:
             raise ValueError(f"{filename}: gate line {line.strip()!r}: expected {gate_name} <qudit> ... args=\"p ...\"")
         return (gate_name, [], {"qudits": [int(word) for word in words],
-                                "args": [float(p) for p in named.get("args", "").split()]}, line.strip())
+                                "args": [float(p) for p in named.get("args", "").split()], **tagged}, line.strip())
     if gate_name == "DECISION":
         # DECISION <index> rec[k]: an annotation whose words are parameters.
         words = [word for word, value, _ in tokens[1:] if value is None]
         if len(words) == 2 and len(tokens) == 3 and _INDEX.fullmatch(words[0]):
-            params = {"index": int(words[0]), "rec": words[1]}
+            params = {"index": int(words[0]), "rec": words[1], **tagged}
         else:
             raise ValueError(f"{filename}: gate line {line.strip()!r}: expected DECISION <index> rec[k]")
         return (gate_name, [], params, line.strip())
+    if gate_name == "PAULI_EXPECTATION":
+        # PAULI_EXPECTATION <index> <Pauli product> expr="rec[k] ...", the expression left out when there is none.
+        words = [word for word, value, _ in tokens[1:] if value is None]
+        values = _line_params(tokens, filename, line, prob_dist_cache) or {}
+        if len(words) != 2 or not _INDEX.fullmatch(words[0]) or set(values) - {"expr"}:
+            raise ValueError(f"{filename}: gate line {line.strip()!r}: expected PAULI_EXPECTATION <index> "
+                             '<Pauli product> expr="rec[k]"')
+        return (gate_name, [], {"index": int(words[0]), "pauli": words[1], **values, **tagged}, line.strip())
     if gate_name in _PAULI_PRODUCT_NAMES:
         # The words before the parameters: one or more Pauli products, with spaces allowed around '*'.
         words = " ".join(word for word, value, _ in tokens[1:] if value is None)
@@ -600,7 +653,7 @@ def _num_qudits(gates: list, declared_qudits: int) -> int:
                + [qudit + 1 for _, qubits, _, line in gates for q in qubits if type(q) is _PauliText
                   for qudit in _pauli_qudits(q)]
                + [qudit + 1 for name, _, params, _ in gates
-                  if name in _PAULI_PRODUCT_NAMES and params and isinstance(params.get("pauli"), str)
+                  if name in _NAMES_WITH_PAULI and params and isinstance(params.get("pauli"), str)
                   for qudit in _pauli_qudits(params["pauli"])]
                + [qudit + 1 for name, _, params, _ in gates
                   if name in IDENTITY_ERRORS and gatedata._IDENTITY_ERRORS for qudit in params["qudits"]])
@@ -665,9 +718,10 @@ class _GateAdder:
 
 def _magic_gate_words(gate):
     """
-    The line of a CCZ, TPP, TPP_INV, SPP, SPP_INV, FEEDBACK, OUTPUT_QUBITS or DECISION instruction,
+    The line of a CCZ, TPP, TPP_INV, SPP, SPP_INV, FEEDBACK, OUTPUT_QUBITS, DECISION or PAULI_EXPECTATION instruction,
     whose qudits are in its parameters: CCZ a b c, TPP X0*Y1*Z2, CNOT rec[-1] 3 for a FEEDBACK of
-    X (CNOT_INV, CZ, CZ_INV or CY for the other Paulis), OUTPUT_QUBITS out 0 1 and DECISION 0 rec[-1].
+    X (CNOT_INV, CZ, CZ_INV or CY for the other Paulis), OUTPUT_QUBITS out 0 1, DECISION 0 rec[-1] and
+    PAULI_EXPECTATION 0 X0*Z1 expr="rec[-1]".
     None for every other gate.
     """
     params = gate.params
@@ -689,25 +743,237 @@ def _magic_gate_words(gate):
         return " ".join(words + (['args="' + " ".join(map(repr, params["args"])) + '"'] if params["args"] else []))
     if name == "DECISION" and "index" in params and "rec" in params:
         return f"{gate.gate_name} {params['index']} rec[{params['rec']}]"
+    if name == "PAULI_EXPECTATION" and "index" in params and "pauli" in params:
+        frame = f' expr="{params["expr"]}"' if params.get("expr") else ""
+        return f"{gate.gate_name} {params['index']} {params['pauli']}{frame}"
     return None
+
+
+# The gates whose lines _magic_gate_words makes, by their names in the gate table.
+_WORD_GATES = frozenset({"CCZ", "FEEDBACK", "OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION", OBSERVABLE_PART, *PAULI_PRODUCT_GATES,
+                         *IDENTITY_ERRORS})
+
+
+def _gate_line(gate, pauli_texts: dict) -> str:
+    """The line of an instruction, without its line break."""
+    special = _magic_gate_words(gate)
+    if special is not None:
+        # A LOGICAL_OBSERVABLE part writes all its parameters, the others none but those in their words.
+        if gatedata._TAGS and gate.name != OBSERVABLE_PART and "tag" in gate.params:
+            special += " " + _format_param("tag", gate.params["tag"], pauli_texts)
+        return special
+    line = gate.gate_name
+    if gate.target_index is not None:
+        line += f" {gate.qudit_index} {gate.target_index}"
+    elif gate.qudit_index is not None:
+        line += f" {gate.qudit_index}"
+    if gate.params is not None:
+        for key, value in gate.params.items():
+            line += " " + _format_param(key, value, pauli_texts)
+    return line
 
 
 def _write_native(circuit: Circuit, pauli_texts: dict):
     """
-    The gate lines of a circuit whose operations are still in its store, written by sdim._native from the
-    rows, or None for the loop over the instructions.
+    The gate lines of a circuit whose operations are still in its store, made by sdim._native from the rows and
+    their loops, or None for the loop over the instructions.  The method `to` of the result gives them to a
+    function that writes bytes.
     """
-    store = circuit.__dict__.get("operations")
     native = _backend._native()
-    if (type(store) is not _OperationStore or native is None or not hasattr(native, "write_chp")
-            or store.pending or store.odd or store.exposed()
-            or any(head[1] >= OBSERVABLE_PART_ID for head in store.heads)):
+    if native is None or not hasattr(native, "write_chp"):
         return None
+    store = _open_store(circuit)
+    if store is None or store.exposed():
+        return None
+    store = store.folded_store()
+    if store.open_loops:
+        return None
+    names = [None if head[2] in _WORD_GATES else head[3].upper() for head in store.heads]
+    if store.odd or None in names:
+        # The dicts that store_tuples keeps in it are of no use to the circuit.
+        store.params = store.params[:]
 
-    def suffix(row):
-        return "".join(" " + _format_param(key, value, pauli_texts) for key, value in store._params(row).items())
+    def lines(row):
+        return "".join(_gate_line(gate, pauli_texts) + "\n"
+                       for gate in _block_instructions(native.store_tuples(store, row, row + 1)))
 
-    return native.write_chp(store, suffix)
+    return native.write_chp(store, names, lines, lambda key, value: _format_param(key, value, pauli_texts))
+
+
+def _chp_text(circuit: Circuit) -> tuple:
+    """
+    The dimension line of a circuit in the .chp format, with the gate lines, and None. Or without them, and what
+    _write_native made of them.
+    """
+    # Older readers take the dimension from the second token and ignore the rest of the line.
+    head = f"d {circuit.dimension} qudits={circuit.num_qudits}\n"
+    pauli_texts: dict = {}
+    written = _write_native(circuit, pauli_texts)
+    if written is None:
+        head += "".join([_gate_line(gate, pauli_texts) + "\n" for gate in _instructions_of(circuit)])
+    return head, written
+
+
+def _circuit_text(circuit: Circuit) -> str:
+    """The dimension line and the gate lines of a circuit in the .chp format."""
+    head, written = _chp_text(one_added_up(circuit, places=False))
+    if written is None:
+        return head
+    parts: list = []
+    written.to(lambda part: parts.append(bytes(part)))
+    return head + b"".join(parts).decode("utf-8")
+
+
+_FIELDS = tuple(attrgetter(name) for name in ("gate_name", "name", "gate_id", "qudit_index", "target_index"))
+_PARAMS = attrgetter("params")
+_PLAIN_TYPES = frozenset((int, float, str, bool, type(None)))
+_DICT_TYPE = frozenset((dict,))
+
+
+def _own_value(value, made: dict):
+    """
+    A parameter value that later changes to `value` do not reach: a copy of each dict, list and array in it, at
+    any depth. `made` holds {id: (object, copy)}, so what several instructions share is copied once.
+    """
+    if type(value) in _PLAIN_TYPES:
+        return value
+    if type(value) is tuple:
+        items = [_own_value(item, made) for item in value]
+        return value if all(map(is_, items, value)) else tuple(items)
+    found = made.get(id(value))
+    if found is None:
+        if type(value) is dict:
+            if _PLAIN_TYPES.issuperset(map(type, value.values())):
+                own = value.copy()
+            else:
+                own = {key: _own_value(item, made) for key, item in value.items()}
+        elif type(value) is list:
+            own = [_own_value(item, made) for item in value]
+        else:
+            own = copy.deepcopy(value)
+        found = made[id(value)] = (value, own)
+    return found[1]
+
+
+class Snapshot:
+    """
+    A circuit as it is when this is made, whatever happens later to the circuit, its instructions or their
+    parameters. For the objects that read their circuit again after the compile.
+
+    Making one only copies fields, a few percent of a compile. `circuit()` builds the circuit when it is first
+    asked for. `names` is the set of the gate table's names in it, or None where that takes a loop.
+    """
+    __slots__ = ("num_qudits", "dimension", "names", "_gate_data", "_parts", "_circuit")
+
+    def __init__(self, circuit: Circuit):
+        self.num_qudits, self.dimension, self._gate_data = circuit.num_qudits, circuit.dimension, circuit.gate_data
+        self._circuit = None
+        made: dict = {}
+        store = _open_store(circuit)
+        kept = None if store is None else store.folded_store()
+        if kept is not None and not kept.open_loops:
+            # The slice has its loops, and no instruction that it shares with the circuit.
+            kept = kept._slice(0, len(kept.rows) >> 5)
+            kept.params = [_own_value(value, made) for value in kept.params]
+            kept.heads = [(*head[:5], _own_value(head[5], made)) for head in kept.heads]
+            kept.odd = {row: (*block[:4], _own_value(block[4], made), *block[5:]) for row, block in kept.odd.items()}
+            self.names = {head[2] for head in kept.heads} | {block[7] for block in kept.odd.values()}
+            self._parts = kept
+            return
+        operations = circuit.operations
+        # The arrays are those that the compile passes read too (see shared_instruction_fields). The other
+        # fields are flat lists: a tuple per instruction would set off more passes of the garbage collector.
+        arrays = _backend.instruction_fields(operations)
+        operations = list(operations)
+        fields = [list(map(field, operations)) for field in (_FIELDS if arrays is None else _FIELDS[:1])]
+        ids = None if arrays is None else arrays[0]
+        if ids is not None and ids.size and ids.min() >= 0 and ids.max() < 4096:
+            self.names = {self._gate_data.get_gate_name(g) for g in np.flatnonzero(np.bincount(ids)).tolist()}
+        else:
+            self.names = None
+        params = list(map(_PARAMS, operations))
+        # A dict that is empty now has no copy, and is read as empty.
+        held = list(filter(None, params))
+        self._parts = operations, fields, arrays, params, held, self._own_params(held)
+
+    @staticmethod
+    def _own_params(held: list):
+        """What `held`, the params that are not empty, hold now: sdim._native's flat list, or {id: copy}."""
+        native = _backend._native()
+        if native is not None:
+            listed = native.store_frame_params(held, len(held))
+            if listed is not None:
+                return listed
+        made: dict = {}
+        if not _DICT_TYPE.issuperset(map(type, held)):
+            return {id(value): _own_value(value, made) for value in held}
+        with _gc_paused():
+            copies = dict(zip(map(id, held), map(dict.copy, held)))
+            inner = [value for value in chain.from_iterable(map(dict.values, copies.values()))
+                     if type(value) not in _PLAIN_TYPES]
+            if not inner:
+                return copies
+            if (_DICT_TYPE.issuperset(map(type, inner))
+                    and _PLAIN_TYPES.issuperset(map(type, chain.from_iterable(map(dict.values, inner))))):
+                made = dict(zip(map(id, inner), zip(inner, map(dict.copy, inner))))
+            else:
+                for value in inner:
+                    _own_value(value, made)
+        return copies, made
+
+    def circuit(self) -> Circuit:
+        """
+        The circuit. Callers only read it.
+
+        The first call makes it and later calls return the same object. Threads that make the first call at
+        the same time can get different objects with equal contents.
+        """
+        parts = self._parts             # before the test: another thread sets it to None after `_circuit`
+        if self._circuit is None:
+            made = Circuit(self.num_qudits, self.dimension, [], self._gate_data)
+            if type(parts) is _OperationStore:
+                # The store gives its list of instructions to one circuit, so its lock lets one thread make that.
+                with parts.lock:
+                    if self._circuit is None:
+                        made.__dict__["operations"] = parts
+                        self._circuit = made
+            else:
+                made.operations = self._instructions(*parts)
+                self._circuit = made
+            self._parts = None
+        return self._circuit
+
+    @staticmethod
+    def _instructions(operations, fields, arrays, params, held, copies) -> list:
+        if type(copies) is list:
+            from .program import _listed_params
+            copies = dict(zip(map(id, held), _listed_params(copies)))
+        elif type(copies) is tuple:
+            copies, inner = copies
+            for values in copies.values():
+                for key, value in values.items():
+                    if type(value) not in _PLAIN_TYPES:
+                        values[key] = _own_value(value, inner)
+        if arrays is not None:
+            gid, qudit, target, no_qudit, no_target = (array.tolist() for array in arrays)
+            names = {g: operations[0].gate_data.get_gate_name(g) for g in set(gid)}
+            fields = [*fields, [names[g] for g in gid], gid,
+                      [None if none else v for v, none in zip(qudit, no_qudit)],
+                      [None if none else v for v, none in zip(target, no_target)]]
+        made = []
+        for op, values, gate_name, name, gate_id, a, b in zip(operations, params, *fields):
+            op = copy.copy(op)
+            op.gate_name, op.name, op.gate_id, op.qudit_index, op.target_index = gate_name, name, gate_id, a, b
+            op.params = copies[id(values)] if id(values) in copies else {} if type(values) is dict else values
+            made.append(op)
+        return made
+
+    def __getstate__(self):
+        return self.num_qudits, self.dimension, self.names, self.circuit()
+
+    def __setstate__(self, state):
+        self.num_qudits, self.dimension, self.names, self._circuit = state
+        self._gate_data, self._parts = self._circuit.gate_data, None
 
 
 def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", comment: str = "", directory: str = None):
@@ -739,34 +1005,15 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     Returns:
         str: The path to the written file.
     """
+    circuit = one_added_up(circuit, places=False)
     chp_content = ""
     if comment:
         chp_content += f"{comment}\n#\n"
     else:
         chp_content += "Randomly-generated Clifford group quantum circuit\n#\n"
-    # Older readers take the dimension from the second token and ignore the rest of the line.
-    chp_content += f"d {circuit.dimension} qudits={circuit.num_qudits}\n"
-
-    pauli_texts = {}
-    written = _write_native(circuit, pauli_texts)
-    if written is not None:
-        chp_content += written
-    for gate in circuit.operations if written is None else ():
-        gate_str = gate.gate_name
-        special = _magic_gate_words(gate)
-        if special is not None:
-            chp_content += f"{special}\n"
-            continue
-        if gate.target_index is not None:
-            gate_str += f" {gate.qudit_index} {gate.target_index}"
-        elif gate.qudit_index is not None:
-            gate_str += f" {gate.qudit_index}"
-        # Writing extra parameters
-        if not (gate.params is None):
-            for key, value in gate.params.items():
-                gate_str += " " + _format_param(key, value, pauli_texts)
-
-        chp_content += f"{gate_str}\n"
+    # All of it is made before the file is opened, so an error leaves an older file as it is.
+    head, written = _chp_text(circuit)
+    chp_content += head
 
     if directory is None:
         # Not next to the package, which for an installed sdim is inside site-packages.
@@ -779,8 +1026,11 @@ def write_circuit(circuit: Circuit, output_file: str = "random_circuit.chp", com
     output_path = os.path.join(directory, output_file)
 
     # Write the content to the .chp file
-    with open(output_path, "w", encoding="utf-8", newline="\n") as file:
-        file.write(chp_content)
+    with open(output_path, "wb") as file:
+        for start in range(0, len(chp_content), _PIECE):
+            file.write(chp_content[start:start + _PIECE].encode("utf-8"))
+        if written is not None:
+            written.to(file.write)
 
     return output_path
 
@@ -848,8 +1098,8 @@ def circuit_to_cirq_circuit(circuit, measurement=False, print_circuit=False, ign
 
     # Apply each gate in the circuit.
     for op in circuit.operations:
-        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION", OBSERVABLE_PART,
-                       *IDENTITY_ERRORS):
+        if op.name in ("TICK", "DETECTOR", "LOGICAL_OBSERVABLE", "OUTPUT_QUBITS", "DECISION", "PAULI_EXPECTATION",
+                       OBSERVABLE_PART, *IDENTITY_ERRORS):
             continue
         if op.name in ("N1", "N2"):
             if ignore_noise:

@@ -9,7 +9,9 @@ import pytest
 
 from sdim import Circuit, Program, _backend
 from sdim._circuit_core import HeldCircuit, circuit_of, core_of_text, frame_shots, held_of, new_core, noiseless_shot
+from sdim._flows import flow_generators
 from sdim._frame_forward import plan_of
+from sdim._regions import detecting_regions
 from sdim._symbol_run import one_shot
 from sdim.circuit_io import write_circuit
 from sdim.dem import DetectorErrorModel
@@ -414,3 +416,65 @@ def test_params_that_change_between_two_calls():
 def test_a_register_name_ends_at_a_brace():
     for text in "OUTPUT_QUBITS out{ ", "OUTPUT_QUBITS out{ 0", "OUTPUT_QUBITS a} 0", "OUTPUT_QUBITS out {":
         assert core_of_text("M 0\n" + text) is None
+
+
+JOINED = "R 0 1\nX_ERROR(0.3) 0 1\nM 0 1\nOBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(1) rec[-2] rec[-1]\n"
+
+
+def indices(circuit):
+    return [getattr(op, "_stim_index", None) for op in circuit.operations if op.name == "LOGICAL_OBSERVABLE"]
+
+
+@pytest.mark.parametrize("q", PRIMES)
+def test_observables_keep_their_index(q):
+    c = from_stim(JOINED, q) + from_stim(JOINED, q)
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    c = c + from_stim("M 0\nOBSERVABLE_INCLUDE(3) rec[-1]\n", q) * 3
+    want = indices(from_stim(JOINED, q)) * 2 + [None] + [0, 1, 2, 3] * 3
+    held = held_of(c)
+    assert indices(circuit_of(held)) == want
+    assert fields(circuit_of(held)) == fields(c)
+    assert indices(circuit_of(held.copy())) == want
+    loaded = pickle.loads(pickle.dumps(c))          # a list of instructions
+    assert indices(circuit_of(held_of(loaded))) == indices(c) == want
+    loaded.operations[0]._stim_index = 0            # an index on another gate
+    assert held_of(loaded) is None
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_frames_refuse_an_observable_of_several_lines(q):
+    one = from_stim(JOINED, q)
+    apart = from_stim("M 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n", q)
+    plain = Circuit(2, q)
+    plain.add_gate("M", 0)
+    plain.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    for circuit in one, plain * 4, one + plain * 3:
+        held = held_of(circuit)
+        assert frame_shots(held.core, 3, 1, "auto", held.objects) is not None
+    for circuit in one + one, one * 5, apart + one, one + plain + apart:
+        held = held_of(circuit)
+        assert frame_shots(held.core, 3, 1, "auto", held.objects) is None
+        assert noiseless_shot(held.core, 5).shape == (1, held.core.totals()[2])     # which reads no observable
+        # The lines add up before the frames of the library run.
+        assert Program(circuit).sample_detectors(4)[1].shape == (4, len(set(indices(circuit)) - {None}) + indices(circuit).count(None))
+
+
+class Letter(str):
+    pass
+
+
+@pytest.mark.parametrize("letter", [np.str_, Letter])
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_noise_channel_of_another_class_of_strings(q, letter):
+    def circuit(kind):
+        c = Circuit(2, q)
+        for name in "dfp":
+            c.add_gate("N1", 0, noise_channel=kind(name), prob=0.1)
+        c.add_gate("M", 0)
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        return c
+    assert repr(detecting_regions(circuit(letter))) == repr(detecting_regions(circuit(str)))
+    assert repr(flow_generators(circuit(letter))) == repr(flow_generators(circuit(str)))
+    want, made = circuit(letter), circuit_of(held_of(circuit(letter)))
+    assert fields(made) == fields(want)
+    assert [type(op.params["noise_channel"]) for op in made.operations if op.gate_id == 17] == [letter] * 3

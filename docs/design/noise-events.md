@@ -1,6 +1,6 @@
 # Noise events
 
-Part of the [sdim documentation](../README.md).
+Part of the [sdim documentation](../../README.md).
 
 This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it when `sdim._streams.EVENTS` is true (`sdim/_dem_event_sampler.py`). That is a switch for tests, off by default, and without it their seeded output is that of 2.0.
 
@@ -138,7 +138,7 @@ These rules fix every random bit. A row depends on the model, the seed and the n
 - with and without post-selection, which only leaves rows out,
 - on every instruction set, and in compiled C++, numba and plain Python.
 
-Lists of fired mechanisms are the exception. The events do not give them yet. A call with `return_fired` for the shots $a$ to $b$ of a stream returns the rows and lists that the default sampler has for its shots $a$ to $b$, and the stream moves on by as many shots. So its rows differ from those of the same call without `return_fired`. They still do not depend on how the shots are split over calls.
+Lists of fired mechanisms are the exception. [Below](#lists-of-fired-mechanisms) is how the events give them, but no public sampler does this yet. A call with `return_fired` for the shots $a$ to $b$ of a stream returns the rows and lists that the default sampler has for its shots $a$ to $b$, and the stream moves on by as many shots. So its rows differ from those of the same call without `return_fired`. They still do not depend on how the shots are split over calls.
 
 ### 1. Tiles
 
@@ -251,7 +251,7 @@ The constants 1024, $2^{19}$, $2^{20}$, $2^{14}$, $2^{32}$ and 16, the bits of t
 
 ## Lists of fired mechanisms
 
-`return_fired` asks which mechanisms fired and what each of them drew. The events above do not say all of it. A mechanism of rank 1 leaves out the events that add nothing, but a mechanism that fires and draws the zero element belongs in the list. Generators that depend on each other can give one effect in several ways. A second draw adds what is missing. It reads the events of the first one and has its own words, $D = 3$. So it cannot change a row. Nothing of it is built yet.
+`return_fired` asks which mechanisms fired and what each of them drew. The events above do not say all of it. A mechanism of rank 1 leaves out the events that add nothing, but a mechanism that fires and draws the zero element belongs in the list. Generators that depend on each other can give one effect in several ways. A second draw adds what is missing. It reads the events of the first one and has its own words, $D = 3$. So it cannot change a row. `sdim._poisson_fired` draws the lists. It is internal, and no public sampler uses it.
 
 ### The law
 
@@ -281,9 +281,30 @@ A mechanism without any entry in its generators is not in the lists, as today. A
 The stream $D = 3$ has $B$ blocks of marks, one for each block of the first draw, and $B'$ blocks of zero events. In tile $j$ their pair numbers are $j(B + B') + b$ and $j(B + B') + B + b'$.
 
 - **Generators and solutions.** Go through the generators of a mechanism in order. One that is a combination of the basic ones before it is free, and the others are basic. $\varphi^{-1}(h)$ is one solution that uses basic generators only, plus $\sum_f c_f k_f$ over the free generators in order. $k_f$ has 1 at $f$ and minus the combination that makes $g_f$ at the basic ones. The $c_f$ are the values of the event's value words, as for a span.
-- **Marks of block $b$.** Event $i$ keeps its batch and lane. Each batch has $V'$ value steps, and there is no part for the count or the shot. $V'$ is 1 for a block of tables, and otherwise the largest number of value words that a mechanism of the block needs for its $c_f$. Without free generators there is one solution, $V' = 0$ and nothing is drawn. This is the usual case, and at $q = 2$ the coefficients in the field are then the answer.
-- **Rows of tables with $h \ne 0$.** The value word of the table's first event in the shot picks the row, from a choice table of the rows with effect $h$. First means the smallest pair of block and event number.
-- **Zero events.** The sources are the mechanisms of step 2 with rate $\lfloor \lambda_m / |H| \rfloor$, and the tables with $z > 0$ and a generator entry. They are sorted by these keys: with a rate before one in every shot, mechanisms before tables, the number of value steps, model order. They are cut into blocks as in rule 2, and drawn as in rule 4 with $D = 3$. Their value words give the $c_f$, or pick the row from the table's rows without effect.
+- **Marks of block $b$.** An event keeps the batch and lane of its candidate. Each batch has $V'$ value steps, and there is no part for the count or the shot. $V'$ is the largest need of a source of the block. A mechanism without a table needs the words for its $c_f$. A table needs 1 if some effect other than 0 has more than one row, and else 0. Without free generators there is one solution, $V' = 0$ and nothing is drawn. This is the usual case, and at $q = 2$ the coefficients in the field are then the answer.
+- **Rows of tables with $h \ne 0$.** The value word of the table's first event in the shot picks the row, from a choice table of the rows with effect $h$. First means the smallest pair of block and candidate number. Candidates that are dropped do not count.
+- **Zero events.** The sources are the mechanisms of step 2 with rate $\lfloor \lambda_m / |H| \rfloor$, and the tables with $z > 0$ and a generator entry. Step 2 is for rank 1 with a rate and for rank 0, where $|H| = 1$. A mechanism of rank 0 with $\pi = 1$, and a table with $z \ge 1 - s'$, have one event in every shot. Three keys make the groups: with a rate before one in every shot, mechanisms before tables, and the number of value steps. Each group is divided into classes and blocks as in rule 2, by the rates of the zero events. They are drawn as in rule 4 with $D = 3$, so a candidate can be dropped here too. Their value words give the $c_f$, or pick the row from the table's rows without effect. A table has a value step only if it has more than one such row.
+- **Composite $q$.** The basic generators are the ones that aren't empty, and the empty ones are free. The rows of a table count as different effects if their coefficients on the generators that aren't empty differ.
+
+### Kept lists
+
+The lists of one shot need the events of its whole tile. So a stream that is read a few shots at a time draws ahead and keeps what is left for the next calls. The first call draws its own shots only. After it, a call that finds nothing kept draws 8 times as many shots as the last draw, up to the end of the tile. This is a rule for speed, and the lists of a shot do not depend on it. It keeps the lists of one tile at most.
+
+## Weights of shots
+
+A rare event of a model shows up more often in a model with larger probabilities $\pi'$. Draw the shots there, and give a shot the weight $w = P / P'$, the ratio of its probabilities in the two models. The mean of $w$ over the shots with the event is then its probability in the first model, without bias.
+
+**Lemma 6.** Let the two models have the same generators and the same table rows. For the shot with the fired set $F$,
+
+$$w = \prod_{m \in F} \frac{\pi_m}{\pi'_m} \prod_{m \notin F} \frac{1 - \pi_m}{1 - \pi'_m},$$
+
+where a table in $F$ with the row $k$ has the factor $p_k / p'_k$ in place of $\pi_m / \pi'_m$.
+
+Proof. The mechanisms are independent. The coefficients of a fired mechanism without a table are uniform on $\mathbb{Z}_q^r$ in both models, so they cancel. $\square$
+
+So $\ln w$ is one number of the two models plus one term for each fired mechanism, and the lists are all it needs. `sdim._poisson_weights` does this. It refuses a pair of models where the first has an outcome that the second never gives, because no weight makes up for it. It also refuses $\pi_m = 1$ with $\pi'_m < 1$, where all shots without $m$ have the weight 0. $\pi_m = \pi'_m = 1$ is fine. Mechanisms without any entry in their generators change no row and have no part in the weight. This module is internal too.
+
+The weight of a row alone would be a sum over all fired sets that give it, which is hard to compute. Given the row, the mean of the weight of the lists is the weight of the row. So the estimate has the same mean, and its variance is at least as large.
 
 ## Known limits
 

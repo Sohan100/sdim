@@ -1050,9 +1050,21 @@ def parity_feature_fingerprints(q: int, out: dict) -> None:
             put(f"cli/analyze_errors/{name}", analyze_errors)
 
 
-def _comparison_case(spec, dump_dir) -> dict:
+def _turn_on_chains() -> None:
+    for module, name in CHAIN_SWITCHES:
+        setattr(importlib.import_module(module), name, True)
+
+
+def _chains_on() -> bool:
+    return all(getattr(importlib.import_module(module), name) for module, name in CHAIN_SWITCHES)
+
+
+def _comparison_case(spec, dump_dir, chains: bool = False) -> dict:
+    """The fingerprints of one circuit. With `chains` it turns the chain streams on, which a new process needs."""
     global DUMP_DIR
     DUMP_DIR = dump_dir
+    if chains:
+        _turn_on_chains()
     out = {}
     circuit_fingerprints(to_sdim(build(spec)), out, f"q={spec.d}/{spec.key()}")
     return out
@@ -1071,7 +1083,7 @@ def fingerprints(qs, log=None) -> dict:
                 import multiprocessing
                 from concurrent.futures import ProcessPoolExecutor
                 with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as pool:
-                    out.update(pool.submit(_comparison_case, spec, DUMP_DIR).result())
+                    out.update(pool.submit(_comparison_case, spec, DUMP_DIR, _chains_on()).result())
             else:
                 out.update(_comparison_case(spec, DUMP_DIR))
         if q == 2:
@@ -1149,8 +1161,8 @@ def main(argv=None) -> int:
     parser.add_argument("--isa-q", type=int, nargs="+", default=[2, 3, 65537, 2147483629],
                         help="dimensions for the extra instruction sets of --all-modes")
     args = parser.parse_args(argv)
-    for module, name in CHAIN_SWITCHES if args.chains else ():
-        setattr(importlib.import_module(module), name, args.chains)
+    if args.chains:
+        _turn_on_chains()
     if args.all_modes:
         if not args.check:
             parser.error("--all-modes needs --check")

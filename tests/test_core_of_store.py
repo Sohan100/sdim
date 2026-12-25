@@ -6,7 +6,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core
+from sdim import Circuit, Program, _backend, _circuit_core, _streams
 from sdim._circuit_core import core_of_store, counted_shot, frame_shots, held_of, noiseless_shot, noisy_shot
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim.stim_io import from_stim
@@ -364,7 +364,7 @@ def test_the_kept_object_follows_every_change():
 
 @pytest.mark.parametrize("q", [2, 3])
 def test_one_more_round_is_another_object(q, monkeypatch):
-    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    monkeypatch.setattr(_streams, "EVENTS", True)
     monkeypatch.setattr("sdim._frame_forward.takes_few", lambda store: True)
     one = Circuit(1, q)
     one.add_gate("M", 0)

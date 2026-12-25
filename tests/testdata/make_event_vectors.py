@@ -1,7 +1,7 @@
 """
 Writes event_vectors.json: rows of the event sampler's streams, from the reference in tests/_poisson_reference.py.
 
-Run it from the root of the repository after a change of the rules in docs/noise-events.md:
+Run it from the root of the repository after a change of the rules in docs/design/noise-events.md:
 
     python -m tests.testdata.make_event_vectors
 

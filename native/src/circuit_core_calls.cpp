@@ -1,10 +1,15 @@
 // What Python calls of the circuit object (circuit_core.hpp): the class _CircuitCore, whose methods are one call each. Private.
 #include "compile.hpp"
 #include "core_engines.hpp"
+#include "core_errors.hpp"
+#include "circuit_store.hpp"
+#include "flows.hpp"
+#include "time_reverse.hpp"
 #include "frame_small.hpp"
 #include "long_run.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
+#include "regions.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -16,6 +21,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -145,6 +151,9 @@ void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const ch
         }
         kind.factor = static_cast<std::uint32_t>(scalar);
         kind.inverse = static_cast<std::uint32_t>(inverse);
+    } else if (gate == kCoreObservable) {
+        if (scalar < 0 || scalar > std::numeric_limits<I32>::max()) throw nb::value_error("the number of an observable is out of range");
+        kind.factor = static_cast<std::uint32_t>(scalar);
     }
     kind.slot = slot;
     kind.head = head;
@@ -314,7 +323,8 @@ private:
 // The CoreRecords of one noisy shot with the draws of the tableau. None, with nothing drawn, if other ways
 // have to take the circuit.
 // `tables` has None or (bounds, powers, uniform) for each slot (NoiseTable), as bytes of uint64 and uint32 numbers.
-nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name) {
+// With `noise` false the shot is that of the circuit without its noise, which draws nothing from `numpy`.
+nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, nb::list tables, const char* isa_name, bool noise) {
     const Isa isa = isa_of(isa_name);
     if (self.core->in_loop()) return nb::none();
     Generator python_owner(python), numpy_owner(numpy);
@@ -335,8 +345,10 @@ nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, n
     draws.set_tables(held);
     CoreRecords out;
     out.core = self.core;
+    CoreRuns gates;
+    if (!noise && !list_runs(*self.core, CoreList::gates, kMostRuns, gates)) return nb::none();
     // With the GIL, since the generators need it.
-    if (!noisy_records(isa, draws, out)) return nb::none();
+    if (!noisy_records(isa, draws, out, noise ? nullptr : &gates)) return nb::none();
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
@@ -491,7 +503,7 @@ void bind_circuit_core(nb::module_& m) {
         .def("noiseless_shot", &noiseless_shot)
         .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
              nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
-        .def("noisy_shot", &noisy_shot)
+        .def("noisy_shot", &noisy_shot, nb::arg("python"), nb::arg("numpy"), nb::arg("tables"), nb::arg("isa"), nb::arg("noise") = true)
         .def("parted_reference", &parted_reference, nb::arg("parts"), nb::arg("isa"))
         .def("parted_shot", &parted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("parts"), nb::arg("isa"))
         .def("counted_shot", &counted_shot, nb::arg("seed"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("isa"))
@@ -507,7 +519,27 @@ void bind_circuit_core(nb::module_& m) {
                 if (kind.channel == 't' && (kind.gate == kCoreN1 || kind.gate == kCoreN2)) out.append(nb::make_tuple(kind.slot, kind.gate == kCoreN2 ? 2 : 1));
             }
             return out;
-        });
+        })
+        .def("error_walk", [](const Handle& h, nb::list objects, nb::handle resolve, nb::list table_rows, DemInt64 probe_count,
+                              DemInt64 probe_qudit, DemInt64 probe_kind, bool fold) -> nb::object {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            if (held->in_loop()) return nb::none();
+            return core_error_walk(held, objects, resolve, table_rows, probe_count, probe_qudit, probe_kind, fold);
+        })
+        .def("regions", [](const Handle& h, nb::list objects, nb::handle resolve, nb::object chosen, bool all_detectors,
+                           bool drop_random) -> nb::object {
+            const std::shared_ptr<CircuitCore> held = h.core;
+            if (held->in_loop()) return nb::none();
+            return detecting_regions(held, objects, resolve, chosen, all_detectors, drop_random);
+        }, nb::arg("objects"), nb::arg("resolve"), nb::arg("chosen").none(), nb::arg("all_detectors"), nb::arg("drop_random"))
+        .def("time_reverse", [](const Handle& h, nb::handle store, nb::handle out, nb::handle gate_data, nb::list flows, bool keep, nb::handle copied) {
+            check_store(store);
+            return time_reverse(h.core, store, out, gate_data, flows, keep, copied);
+        })
+        .def("flows_hold", [](const Handle& h, nb::list flows, bool is_unsigned) { return flows_hold(h.core, flows, is_unsigned); })
+        .def("flow_generators", [](const Handle& h, nb::handle flow, nb::handle pauli) { return flow_generators(h.core, flow, pauli); })
+        .def("solve_flows", [](const Handle& h, nb::list flows) { return solve_flows(h.core, flows); });
+    bind_core_errors(m);
 }
 
 }  // namespace sdim_native

@@ -1,6 +1,12 @@
 // The Python module sdim._native.
 //
 // sdim imports it lazily, through sdim._backend, and never at `import sdim`.
+// The build forces array_args.hpp into every source. The editable build's check of the sources alone
+// compiles without it and without this definition.
+#if defined(SDIM_FORCES_ARRAY_ARGS) && !defined(SDIM_ARRAY_ARGS)
+#error "compile every source of the extension with array_args.hpp forced in (native/CMakeLists.txt)"
+#endif
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
@@ -22,6 +28,7 @@
 #include <utility>
 #include <vector>
 
+#include "flip_simulator.hpp"
 #include "axpy_mod.hpp"
 #include "numpy_out.hpp"
 #include "qubit_sweep.hpp"
@@ -58,6 +65,9 @@ using sdim_native::xdem_index;
 using sdim_native::xdem_probability;
 
 namespace sdim_native {
+void bind_clifford_string(nb::module_& m);  // clifford_string.cpp
+void bind_pauli_bits(nb::module_& m);   // pauli_bits.cpp
+void bind_pauli_string(nb::module_& m);  // pauli_string.cpp
 void bind_pauli_digits(nb::module_& m); // pauli_digits.cpp
 void bind_pauli_run(nb::module_& m);    // pauli_run.cpp
 void bind_pauli_rows(nb::module_& m);   // pauli_rows.cpp
@@ -68,6 +78,7 @@ void bind_prime_power_frame(nb::module_& m);     // prime_power_frame.cpp
 void bind_symbol_shots(nb::module_& m); // symbol_shots.cpp
 void bind_feedback_rewrite(nb::module_& m); // feedback_rewrite.cpp
 void bind_tableau_algebra(nb::module_& m);  // tableau_algebra.cpp
+void bind_worker_wait(nb::module_& m);      // worker_wait.cpp
 void bind_state_values(nb::module_& m);  // state_values.cpp
 }
 
@@ -1048,6 +1059,7 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
 NB_MODULE(_native, m) {
     sdim_native::bind_qubit_sweep(m);
     sdim_native::bind_magic_compile(m);
+    sdim_native::bind_worker_wait(m);
     (void)sdim_native::best_isa();       // asks the CPU now, not in the first call of a kernel
     tls_generation_touch = 1;
     m.doc() = "The optional C++ kernels of sdim. Use them through sdim._backend.";
@@ -1089,6 +1101,9 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_prep(m);
     sdim_native::bind_first_call(m);
     sdim_native::bind_circuit_append(m);
+    sdim_native::bind_clifford_string(m);
+    sdim_native::bind_pauli_bits(m);
+    sdim_native::bind_pauli_string(m);
     sdim_native::bind_circuit_store(m);
     sdim_native::bind_circuit_loops(m);
     sdim_native::bind_state_echelon(m);
@@ -1102,14 +1117,18 @@ NB_MODULE(_native, m) {
     sdim_native::bind_frame_packed_out(m);
     sdim_native::bind_cache_checks(m);
     sdim_native::bind_store_checks(m);
+    sdim_native::bind_observable_indices(m);
     sdim_native::bind_fault_checks(m);
     sdim_native::bind_dem_edges(m);
     sdim_native::bind_graphlike_split(m);
+    sdim_native::bind_correlated_match(m);
     sdim_native::bind_frame_first(m);
     sdim_native::bind_decode_growth(m);
     sdim_native::bind_decode_lift(m);
     sdim_native::bind_dem_fast(m);
     sdim_native::bind_decode_match(m);
+    sdim_native::bind_decode_match_folded(m);
+    sdim_native::bind_match_reach(m);
     sdim_native::bind_decode_presolve(m);
     sdim_native::bind_decode_tables(m);
     sdim_native::bind_phase_space(m);
@@ -1126,13 +1145,16 @@ NB_MODULE(_native, m) {
     sdim_native::bind_state_values(m);
     sdim_native::bind_output_pool(m);
     sdim_native::bind_text_write(m);
+    sdim_native::bind_stim_write(m);
     sdim_native::bind_periods(m);
     sdim_native::bind_text_read(m);
+    sdim_native::bind_dem_text_read(m);
     sdim_native::bind_stim_read(m);
     sdim_native::bind_frame_kernel(m);
     sdim_native::bind_fault_count(m);
     sdim_native::bind_chp_text(m);
     sdim_native::bind_tableau_gates(m);
+    sdim_native::bind_flip_simulator(m);
 
     sdim_native::bind_frame_events(m);
     sdim_native::bind_poisson_rows(m);
@@ -1146,10 +1168,12 @@ NB_MODULE(_native, m) {
     sdim_native::bind_record_relations(m);
     sdim_native::bind_power_relations(m);
     sdim_native::bind_record_rows(m);
+    sdim_native::bind_record_spread(m);
     sdim_native::bind_m2d(m);
     sdim_native::bind_shot_text(m);
     sdim_native::bind_poisson_sparse(m);
     sdim_native::bind_poisson_marks(m);
+    sdim_native::bind_poisson_fired(m);
 
     bind_dense_rows<uint8_t>(m);
     bind_dense_rows<uint16_t>(m);

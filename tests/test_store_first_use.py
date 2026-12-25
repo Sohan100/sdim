@@ -63,11 +63,12 @@ assert [op.gate_name for op in circuit.operations] == ["H"]
 
 # Function: the other arguments of a call with a store.
 CALLS = {
-    "write_chp": "str", "store_has_gate": "bytes(64)", "flat_ops": "1, 2, {}", "periods_maybe": "1, 20, [14]",
+    "write_chp": "[], str, str", "store_has_gate": "bytes(64)", "flat_ops": "1, 2, {}", "periods_maybe": "1, 20, [14]",
     "store_length": "", "store_arrays": "", "store_tuples": "0, 0", "store_params_list": "0", "store_params": "0",
     "store_instructions": "object, 0, 0", "store_unfold": "0, 0", "store_slice": "store, 0, 0", "store_again": "store, 0",
     "store_put_calls": "store, None", "store_cut": "0, 0", "store_open_loop": "1", "store_close_loop": "",
-    "store_append": "()",
+    "store_append": "()", "symbol_values_of_store": "1, 2, True, 'scalar', 0, 0, 1",
+    "symbol_kept_shots": "1, 2, True, 'scalar', 0, 1",
 }
 
 

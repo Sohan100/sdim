@@ -16,11 +16,15 @@ if TYPE_CHECKING:
 
 
 class CompiledPerfectDecoder(CompiledDecoder):
+    """The compiled perfect decoder. It is not implemented yet: decoding raises NotImplementedError."""
+
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         raise NotImplementedError("the perfect decoder is not implemented yet")
 
 
 class PerfectDecoder(Decoder, name="perfect"):
+    """The perfect decoder. It is not implemented yet: compiling it raises NotImplementedError."""
+
     def __init__(self, **settings):
         super().__init__(**settings)
 

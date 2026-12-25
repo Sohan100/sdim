@@ -287,6 +287,8 @@ def _skip(n, lk, limit):
     is limit or more, any value >= limit may come back instead.
     """
     inv = 1.0 / lk
+    if inv < -1e300:     # lk within 1e-300 of 0: the tests below could take inf from inf
+        return _skip_exact(n, lk)
     x = _ln_fast(n) * inv
     delta = (x + abs(inv)) * _MARGIN
     if x - delta >= limit:

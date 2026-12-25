@@ -72,9 +72,13 @@ def test_rounds_of_a_repeated_circuit(monkeypatch):
 
 
 def test_what_is_written_out():
-    for text in ("M 0\nREPEAT 3 {\nCX rec[-1] 0\nM 0\n}\n", "H 0\n"):
-        circuit = from_stim(text)
-        assert to_stim_loops(circuit) == to_stim(from_stim(text))
+    assert to_stim_loops(from_stim("H 0\n")) == "H 0\n"
+    text = "M 0\nREPEAT 3 {\nCX rec[-1] 0\nM 0\n}\n"
+    folded = to_stim_loops(from_stim(text))
+    if _backend._native() is None:
+        assert folded == to_stim(from_stim(text))
+    else:
+        assert folded == "M 0\nREPEAT 3 {\n    CX rec[-1] 0\n    M 0\n}\n"
     circuit = Circuit(2) * 3
     assert to_stim_loops(circuit) == to_stim(circuit)
     with pytest.raises(ValueError):

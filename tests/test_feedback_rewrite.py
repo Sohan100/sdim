@@ -10,7 +10,7 @@ import re
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend
+from sdim import Circuit, Program, _backend, _streams
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 from sdim._feedback_rewrite import (_REFERENCE_STATE, FeedbackProgram, _rewrite_store, detector_error_model,
@@ -18,13 +18,14 @@ from sdim._feedback_rewrite import (_REFERENCE_STATE, FeedbackProgram, _rewrite_
 from tests import _statevector
 from tests.test_phase_space_feedback import deferred
 
+
 @pytest.mark.parametrize("q", (2, 3))
 def test_the_streams_leave_the_one_reference_shot(q, monkeypatch):
-    """The state of `random` moves neither a row nor the shot, with the default stream and with the noise events."""
+    """With and without noise events the state of `random` moves no row and no value of the shot, and nothing is drawn from it."""
     c = corrected_memory(q)
+    calls = []
     for on in (False, True):
-        calls = []
-        monkeypatch.setattr("sdim._streams.EVENTS", on)
+        monkeypatch.setattr(_streams, "EVENTS", on)
         for seed in (1, 2):
             fed = FeedbackProgram(c)
             random.seed(seed)
@@ -33,9 +34,10 @@ def test_the_streams_leave_the_one_reference_shot(q, monkeypatch):
             out = []
             for shots in (1, 20, 600):
                 out += [fed.sample_measurements(shots), *fed.sample_detectors(shots), *fed.iter_measurements(shots)]
-            assert random.getstate() == state and fed._program.kept
+            assert random.getstate() == state and (on or fed._program.kept)
             calls.append((out, [[r.measurement_value for rounds in qudit for r in rounds] for qudit in fed.measurement_results]))
-        assert calls[1][1] == calls[0][1] and all(map(np.array_equal, calls[1][0], calls[0][0]))
+    for (out, shot), (other, again) in zip(calls[::2], calls[1::2], strict=True):
+        assert shot == again and all(map(np.array_equal, out, other))
 
 
 GATES = ("H", "H_INV", "P", "X", "Z", "CNOT", "CZ", "SWAP")

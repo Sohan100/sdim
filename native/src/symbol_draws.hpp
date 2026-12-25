@@ -9,13 +9,13 @@ namespace sdim_native {
 
 class SymbolDraws {
 public:
-    // From shot 64 on the values depend on how many symbols the circuit has.
-    SymbolDraws(std::uint32_t q, std::uint64_t seed, std::int64_t shot, std::int64_t symbols = 0);
+    // `blocks` is the number of blocks of 1024 symbols that the circuit has.  Shots below 64 do not depend on it.
+    SymbolDraws(std::uint32_t q, std::uint64_t seed, std::int64_t shot, std::int64_t blocks = 1);
     ~SymbolDraws();
     // The value of the next symbol, from symbol 0 on.
     std::uint32_t next();
-    // How many there have been.
-    std::int64_t count() const;
+    // The blocks that the values drawn so far fill.
+    std::int64_t blocks() const;
 
 private:
     struct State;

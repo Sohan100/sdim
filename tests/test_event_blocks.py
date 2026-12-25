@@ -1,4 +1,4 @@
-"""The blocks of docs/noise-events.md: the bounds of its lemmas, by exact integers, and the law of classes of rates."""
+"""The blocks of docs/design/noise-events.md: the bounds of its lemmas, by exact integers, and the law of classes of rates."""
 
 import random
 from fractions import Fraction

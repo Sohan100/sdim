@@ -11,6 +11,7 @@ for N2 gates with a custom prob_dist.
 
 from .circuit import Circuit
 from .program import Program, _refuse_non_clifford_gates
+from ._observable_sums import one_added_up
 from enum import Enum
 from dataclasses import dataclass, field
 from typing import Optional, Tuple, Union
@@ -375,6 +376,7 @@ class DetectorErrorModel:
         Raises:
             ValueError: If the circuit holds T or T_INV, which are not Clifford gates (see sdim.magic).
         """
+        circuit = one_added_up(circuit)
         _refuse_non_clifford_gates([circuit], "sdim.dem_legacy")
         dimension = circuit.dimension
         noise_probabilities = []

@@ -77,6 +77,7 @@ from ._lazy_jit import _kernel
 from . import _backend
 from .program import (_NOISE_ALWAYS, _NOISE_GEOMETRIC, _NOISE_N1_D, _NOISE_N1_F, _NOISE_N1_P,
                       _NOISE_PAULI_CLASS, _NOISE_PAULI_TABLE, _NOISE_PER_SHOT, _Z_A, _rng_below, _rng_double)
+from ._arrays import same_array
 
 # The dimensions with a packed kernel.  Every other dimension keeps the int64 kernel.
 PACKED_DIMENSIONS = (2, 3)
@@ -507,8 +508,10 @@ def _expected_events_per_shot(stream) -> float:
     geometric = modes == _NOISE_GEOMETRIC
     if geometric.all():
         # The array of the general case below, entry for entry, in fewer NumPy calls.
-        return float((-np.expm1(log_q)).sum())
-    fire = np.where(geometric, -np.expm1(log_q), 0.0)
+        with np.errstate(under="ignore"):      # as in frame_events
+            return float((-np.expm1(log_q)).sum())
+    with np.errstate(under="ignore"):
+        fire = np.where(geometric, -np.expm1(log_q), 0.0)
     fire[modes == _NOISE_ALWAYS] = 1.0
     per_shot = np.flatnonzero(modes == _NOISE_PER_SHOT)
     if per_shot.shape[0]:
@@ -921,7 +924,7 @@ class PackedTargets:
             rows = coefs = consts = np.zeros(0, dtype=np.int64)
         else:
             offsets, rows, coefs, consts, cols = linear
-            if not np.array_equal(cols, np.arange(num_columns)):
+            if not same_array(cols, np.arange(num_columns)):
                 raise ValueError("The packed frame sampler needs every column to be linear.")
         self.offsets = np.ascontiguousarray(offsets, dtype=np.int64)
         self.rows = np.ascontiguousarray(rows, dtype=np.int64)

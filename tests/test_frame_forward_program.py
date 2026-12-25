@@ -13,7 +13,7 @@ from ._frame_reference import Frame
 from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
 
-from sdim import Circuit, Program, _backend, _frame_forward, _streams
+from sdim import Circuit, Program, _backend, _circuit_core, _frame_forward, _streams
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim.circuit import _GATE_PARAMS, operations_of
 from sdim.gatedata import GateData
@@ -73,7 +73,7 @@ def test_records_are_the_reference_shot_plus_the_frame(q, every_dimension, recor
         circuit = random_circuit(q, seed)
         reference = [next(rounds[op.qudit_index])[0].measurement_value for op in circuit.operations
                      if op.gate_id in (14, 15, 16)]
-        assert ((np.array(shifts) + reference) % q == records).all()
+        assert ((np.array(shifts, dtype=np.int64) + reference) % q == records).all()
         if q == 2:
             seeded(seed)
             packed = Program(random_circuit(q, seed)).sample_measurements(70, bit_packed=True)
@@ -229,6 +229,22 @@ def test_a_changed_array_with_one_number_is_seen(shots):
         assert program.sample_detectors(shots)[0].all()
 
 
+@pytest.mark.parametrize("zero, plain", (("rec[-0]", "rec[0]"), ("2*rec[-0] + rec[-1]", "2*rec[0] + rec[-1]"),
+                                         ("rec[ - 00 ]", "rec[0]")))
+@pytest.mark.parametrize("listed", (False, True))
+def test_a_lookback_of_zero_is_record_0_every_time(zero, plain, listed):
+    rows = []
+    for expr in (zero, plain):
+        circuit = Circuit(1, 3)
+        for _ in range(3):
+            circuit.add_gate("N1", 0, noise_channel="f", prob=0.4)
+            circuit.add_gate("M", 0)
+            circuit.add_gate("DETECTOR", expr=expr)
+        if listed:
+            circuit.operations
+        seeded(2)
+        rows.append(Program(circuit).sample_detectors(500)[0])
+    assert (rows[0] == rows[1]).all()
 @pytest.mark.parametrize("q", (2, 3, 7, 127, 65537, 2147483629))
 @pytest.mark.parametrize("native", (True, False))
 def test_functions_of_records_belong_to_the_linear_columns_of_their_shot(q, native):
@@ -870,9 +886,9 @@ def test_calls_keep_the_plan_of_an_open_circuit(monkeypatch):
     for order in ((1, 50, 1, 3000), (3000, 1, 50)):
         program = Program(changing_circuit(3))
         program.sample_detectors(order[0])
-        # A small first call makes its plan in the extension, the others make it with plan_of.
+        # A small first call makes its plan in the extension, if NumPy has get_bit_generator. The others make it with plan_of.
         first, made[:] = made[:], []
-        assert len(first) == (order[0] == 3000)
+        assert len(first) == (order[0] == 3000 or not hasattr(np.random, "get_bit_generator"))
         plan = program.__dict__["_forward_plan"][1]
         for shots in order[1:]:
             program.sample_detectors(shots)
@@ -988,19 +1004,24 @@ def test_a_gate_added_while_the_plan_is_made(method, as_list, after, monkeypatch
     reads = []
     shots = 3000 if method == "sample_detectors" else 50        # small calls for detectors have another way to a plan
 
+    # Records of a circuit that is a store come from its object, whose plan is that of the circuit it was read from.
+    of_object = method == "sample_measurements" and not as_list and _backend._native() is not None
+    name = "sdim._circuit_core.held_core" if of_object else "sdim._frame_forward.plan_of"
+    make = _circuit_core.held_core if of_object else plan_of
+
     def read(*args, **kwargs):
         reads.append(1)
-        monkeypatch.setattr("sdim._frame_forward.plan_of", plan_of)
+        monkeypatch.setattr(name, make)
         if not after:
             add()
-        plan = plan_of(*args, **kwargs)
+        made = make(*args, **kwargs)
         if after:
             add()
-        return plan
+        return made
     for _ in range(2):
         getattr(program, method)(shots)
     circuit.add_gate("X", 1)
-    monkeypatch.setattr("sdim._frame_forward.plan_of", read)
+    monkeypatch.setattr(name, read)
     rows = getattr(program, method)(shots)
     if method == "sample_measurements":
         assert rows.shape == (shots, 2 if after else 3)

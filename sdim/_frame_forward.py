@@ -1,5 +1,5 @@
 """
-The forward frame sampler: detector samples of a circuit from the draws of `docs/frame-events.md`, gate by gate.
+The forward frame sampler: detector samples of a circuit from the draws of `docs/design/frame-events.md`, gate by gate.
 
 `plan_of` reads the circuits once and looks at nothing backwards, so the first shot is ready at once. The native class
 FrameForward (native/src/frame_forward.cpp) reads the arrays of a circuit and runs the shots. Python reads what it leaves,
@@ -12,9 +12,9 @@ from __future__ import annotations
 import copy
 import operator
 import random
+import sys
 import re
 import threading
-from fractions import Fraction
 from functools import lru_cache, partial
 from itertools import groupby
 from math import lcm
@@ -23,20 +23,25 @@ from typing import NamedTuple
 import numpy as np
 
 from . import _backend, _streams
+from ._arrays import same_array
 from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
+from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
 from .circuit import _OperationStore, operations_of
 from .gatedata import _held_params
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import PendingIdentity
+from ._observable_sums import refuse
 
 _N2 = 18
 _MUL = 22
 _DETECTOR, _OBSERVABLE = 19, 20
 _ROWS_BYTES = 1 << 18         # the rows that get their constants together
 _CONSTANT_SHOTS = 4096        # and the shots that are drawn before that
+# A run of raw records takes fewer shots together when they have more events than this.
+_MOST_EVENTS = 1 << 22
 _ONE = 1 << RATE_BITS      # the rate 1
 _NO_CELLS, _NO_CHOICES = np.empty(0, dtype=np.uint64), np.empty(0, dtype=np.int64)
 # From this many shots on, at q = 2 and above, the table of ForwardPlan.make_table pays for itself. Its size is at most
@@ -53,6 +58,12 @@ _THREAD_NS = 1_000_000
 _EVENT_NS = 17, 60
 _VALUE_NS = 0.1, 0.5
 _ROW_NS = 14, 150
+
+
+def _work_ns(count: int, large: bool, records: int, columns: int, events: float, from_table: bool) -> float:
+    """About the time of `count` shots on one thread in ns. `large` says that q > 2, and `events` are those of a shot."""
+    rows = count * columns * _VALUE_NS[large] if from_table else count / 64 * (records + columns) * _ROW_NS[large]
+    return count * events * _EVENT_NS[large] + rows
 
 
 class _Unusual(Exception):
@@ -82,7 +93,7 @@ class Kind(NamedTuple):
     weights: tuple = ()
 
 
-def _first_rate(s: Fraction) -> int | None:
+def _first_rate(s) -> int | None:
     """The rate of first events of total probability s, None for s of 1 or more."""
     return neg_log_ratio(s.denominator - s.numerator, s.denominator) if s < 1 else None
 
@@ -95,11 +106,14 @@ def _uniform_kind(channel: str, p: float, q: int) -> Kind | None:
     form, rank = forms[channel]
     if p <= 0:
         return None
-    top, bottom = (min(p, 2.0) if p == p else 2.0).as_integer_ratio()
-    paulis = q ** rank
-    pi = top * paulis / (bottom * (paulis - 1))     # rounded to the nearest binary64 number
+    # min(p, 2) / (1 - q**-rank) in integers, without `fractions`, which a first shot need not load.
+    n, d = (min(p, 2.0) if p == p else 2.0).as_integer_ratio()
+    count = q ** rank
+    pi = n * count / (d * (count - 1))              # rounded to the nearest binary64 number
     if pi > 1:
-        return Kind(rules.FIRST + 1 + rank, _first_rate(Fraction(p)) if p < 1 else None, rank, channel == "p")
+        if p < 1:
+            n, d = p.as_integer_ratio()
+        return Kind(rules.FIRST + 1 + rank, neg_log_ratio(d - n, d) if p < 1 else None, rank, channel == "p")
     rate = subgroup_rate(pi)
     if rate is not None and rank == 1:
         rate = rate // 2 if q == 2 else rate * (q - 1) // q
@@ -161,6 +175,7 @@ def _known_table(items: tuple, types: tuple, two: bool, q: int) -> Kind | None:
 
 
 def _new_table(params: dict, two: bool, q: int) -> Kind | None:
+    from fractions import Fraction
     from .pauli_channel import MixedTableError, pauli_table_sampler
 
     stars = False
@@ -230,16 +245,23 @@ def _counter(means: list):
 
 
 # The types of parameters that nobody can change in place.
-_FIXED = frozenset((int, float, bool, str, type(None), Fraction))
+_FIXED = frozenset((int, float, str, bool, type(None)))
 
 
 def _is_fixed(value) -> bool:
-    """Whether the owner of this value of a param cannot change it in place, as a table or an array with one number can be."""
-    return type(value) in _FIXED or isinstance(value, np.generic)
+    """Whether the owner of this value of a param cannot change it in place."""
+    if type(value) in _FIXED or isinstance(value, np.generic):
+        return True
+    # A Fraction is fixed too. Where `fractions` is not loaded, nobody has made one.
+    return type(value) is getattr(sys.modules.get("fractions"), "Fraction", None)
 
 
 def _can_change(params: dict) -> bool:
-    return not all(map(_is_fixed, params.values()))
+    """Whether a parameter could be changed in place, as a table or an array with one number can."""
+    for value in params.values():           # called for each noise gate: no generator, and nothing made
+        if type(value) not in _FIXED and not _is_fixed(value):
+            return True
+    return False
 
 
 class _Kinds:
@@ -334,12 +356,13 @@ class ForwardPlan:
         extra (int): The number of those records.
     """
 
+    shown = None            # the records that have a column, or None for all
+    of_core = False         # if True, the plan has the object of a circuit in place of its gates
     of_records = False      # if True, a fault reaches every later record of a check, so the sets would be long
     can_change = False
     odd = constants = ()
     extra = 0
-    arrays = None
-    _circuit = None
+    arrays = _circuit = None
     _table: bool | None = None
     _arrays = None          # of the numba twin
 
@@ -504,7 +527,7 @@ class ForwardPlan:
         Whether a call of this many shots uses the table. The rows are the same either way, so this rule only has to be
         fast. It uses nothing but the circuit, q and the number of shots.
         """
-        return shots >= _TABLE_SHOTS[self.q > 2] and not self.of_records and self.make_table()
+        return shots >= _TABLE_SHOTS[self.q > 2] and not self.of_records and not self.of_core and self.make_table()
 
     def gates(self) -> list:
         """The gates as (gate id, qudits, targets) for each run of equal ones. The target of a MUL is its number."""
@@ -673,13 +696,12 @@ class ForwardPlan:
         return self.n_blocks - (-(self.n + self.records) // rules.FILL_BLOCK)
 
 
-
 def _native_class():
     native = _backend._native()
     return None if native is None else getattr(native, "FrameForward", None)
 
 
-def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool = False,
+def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bool | str = False,
             found: int | None = None) -> ForwardPlan | None:
     """
     The plan of circuits run one after the other on n qudits, or None for a circuit that is left to the frame sampler of
@@ -690,8 +712,8 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
         n (int): The number of qudits.
         q (int): The dimension.
         use_native (bool): False leaves out the extension.
-        records (bool): Whether the columns are the M, M_X and RESET outcomes, as shifts from the reference shot, in
-            the place of the detectors and observables.
+        records (bool | str): Whether the columns are the M, M_X and RESET outcomes, as shifts from the reference shot, in
+            the place of the detectors and observables. MEASURED leaves out those of RESET.
         found (int | None): What FrameForward.read_plain has already said about the store, 0 or 2.
     """
     if not 2 <= q < 1 << 31:
@@ -723,16 +745,37 @@ def plan_of(circuits: list, n: int, q: int, use_native: bool = True, records: bo
                 made.load(*arrays)
     except _Unusual:
         return None
+    shown = None
     if made is not None:
-        if records:
+        if records == MEASURED:
+            shown = _measured_rows(made.gate_rows())
+            made.take_relations(np.arange(len(shown) + 1), shown, np.ones(len(shown), dtype=np.int64))
+        elif records:
             made.take_records()
-        return ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), records, first)
-    if records:
-        count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
-        ends, places = np.arange(count + 1, dtype=np.int64), np.arange(count, dtype=np.int64)
-        arrays = (*arrays[:3], ends, places, np.ones(count, dtype=np.int64), count)
-    counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
-    return ForwardPlan(n, q, None, arrays, kinds, counts, records, first)
+        plan = ForwardPlan(n, q, made, None, kinds, None if kinds is None else made.counts(len(kinds.kinds)), bool(records), first)
+    else:
+        if records:
+            count = int(((arrays[0][::3] >= 14) & (arrays[0][::3] <= 16)).sum())
+            rows = shown = np.arange(count)
+            if records == MEASURED:
+                rows = shown = _measured_rows(arrays[0])
+            count = len(rows)
+            arrays = (*arrays[:3], np.arange(count + 1), rows, np.ones(count, dtype=np.int64), count)
+        counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
+        plan = ForwardPlan(n, q, None, arrays, kinds, counts, bool(records), first)
+    if records == MEASURED:
+        plan.shown = shown
+    return plan
+
+
+# `records` of a plan whose columns are the M and M_X outcomes, without those of RESET.
+MEASURED = "measured"
+
+
+def _measured_rows(gates: np.ndarray) -> np.ndarray:
+    """The places of the M and M_X records among all records, from the gates as rows (code, a, b) of one array."""
+    codes = gates.reshape(-1, 3)[:, 0]
+    return np.flatnonzero(codes[(codes >= 14) & (codes <= 16)] != 16)
 
 
 def _fields(operations: list) -> tuple:
@@ -780,7 +823,7 @@ def _store_fields(circuit):
     return (gates[block], a[:size], b[:size]), lambda i: params[block[i]]
 
 
-_ABSOLUTE_RECORD = re.compile(r"rec\s*\[(?!\s*-\s*\d+\s*\])")
+_ABSOLUTE_RECORD = re.compile(r"rec\s*\[(?!\s*-\s*0*[1-9][0-9]*\s*\])")     # rec[-0] is record 0
 
 
 def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: bool = True, sums_too: bool = True) -> tuple:
@@ -790,6 +833,7 @@ def _read_operations(circuits: list, n: int, q: int, kinds: _Kinds, use_native: 
     """
     from .program import _cached_linear_form, _compile_detector, _resolve_record_references
 
+    refuse(circuits, "The frame event stream")
     gate_parts, site_parts, factors = [], [], []
     columns: tuple = ([], [])
     measured = np.empty(0, dtype=np.int64)
@@ -977,13 +1021,14 @@ class FixedFrame(PendingFrame):
 
 def _is_default(tableau) -> bool:
     """Whether a tableau is that of |0...0> with the Z of each qudit as its generators."""
-    return not (tableau.x_block.any() or tableau.phase_vector.any()) and np.array_equal(
+    return not (tableau.x_block.any() or tableau.phase_vector.any()) and same_array(
         tableau.z_block, np.eye(tableau.num_qudits, dtype=tableau.z_block.dtype))
 
 
-def _pending(program, plan: ForwardPlan, initial) -> PendingFrame:
-    """The reference shot of a call that starts in `initial`. It takes the draw of `Program._reference_seed` in any case."""
-    seed = program._reference_seed()
+def _pending(plan: ForwardPlan, initial, seed: int) -> PendingFrame:
+    """The reference shot of a call that starts in `initial`. The seed is drawn also where the shot has no use for it."""
+    from . import program
+
     if type(initial) is PendingIdentity:
         return PendingFrame(plan, seed, None)
     if _streams.COMPOSITE and type(initial) in (PendingWeyl, WeylTableau):
@@ -1028,21 +1073,31 @@ class ForwardShots:
             self.position += count
         return first, count
 
-    def fill(self, records: tuple, outs, packed: bool, threads: int | None = None) -> None:
-        """Writes the rows of the shots (first, count) to the arrays of the detectors and the observables."""
+    def fill(self, records: tuple, outs, packed: bool, threads: int | None = None, reference=None) -> None:
+        """
+        Writes the rows of the shots (first, count) to the arrays of the detectors and the observables. With the extension it adds
+        `reference` to each row of the first one.
+        """
         first, count = map(operator.index, records)
         plan = self.plan
         self._check_end(first + count)
         det, obs = outs
-        stream = _backend.streams(det.strides[0], det.nbytes + obs.nbytes)
+        stream = reference is None and _backend.streams(det.strides[0], det.nbytes + obs.nbytes)
 
         def draw(lo, hi, parts, stream):
             if plan.native is None:
                 from ._frame_forward_kernel import write_rows
 
                 write_rows(plan, self.key, first + lo, hi - lo, *parts, packed, self.from_table)
+                return
+            if plan.of_core:
+                words = int(min(_MOST_EVENTS / (64 * plan.expected + 1), 8))
+                plan.native.sample_object(*self.key, first + lo, hi - lo, parts[0], None if plan.of_records else parts[1], packed, words,
+                                          self.isa)
             else:
                 plan.native.sample(*self.key, first + lo, hi - lo, *parts, packed, self.isa, self.from_table, stream)
+            if reference is not None:
+                _backend._native().add_reference(parts[0], reference, plan.q, self.isa)
 
         def task(lo, hi):
             if not plan.constants and not plan.odd:
@@ -1061,12 +1116,7 @@ class ForwardShots:
         if count > size:
             from ._lazy_jit import thread_count
 
-            large, columns = plan.q > 2, sum(plan.widths)
-            work = count * plan.expected * _EVENT_NS[large]
-            if self.from_table:
-                work += count * columns * _VALUE_NS[large]
-            else:
-                work += count / 64 * (plan.records + columns) * _ROW_NS[large]
+            work = _work_ns(count, plan.q > 2, plan.records, sum(plan.widths), plan.expected, self.from_table)
             threads = min(thread_count() if threads is None else threads, max(1, int(work / _THREAD_NS)))
             parts = 1 if threads <= 1 else min(4 * threads, -(-count // size))
         if parts == 1:
@@ -1081,17 +1131,19 @@ class ForwardShots:
         _run_tasks(lambda i: task(edges[i], edges[i + 1]) if edges[i] < edges[i + 1] else None, parts, threads)
 
 
-_bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
-
-
 def _draw_seed() -> int:
-    """int(np.random.randint(0, 2 ** 64, dtype=np.uint64)), without the arrays that randint makes."""
+    """_random.draw_seed, without the arrays that randint makes."""
     native = _backend._native()
-    if native is not None and _bit_generator is not None:
-        generator = _bit_generator()
-        with generator.lock:
-            return native.next_uint64(generator.capsule)
-    return int(np.random.randint(0, 2 ** 64, dtype=np.uint64))
+    # Looked at first: np.random.anything loads numpy.random (see draw_seed). numpy.random is an attribute of numpy
+    # only once it has loaded in full, while sys.modules has it from the start of its load: a signal handler that
+    # samples then would ask numpy's __getattr__ for it, which asks itself again.
+    if native is not None and "random" in vars(np):
+        bit_generator = getattr(np.random, "get_bit_generator", None)     # from NumPy 1.24 on
+        if bit_generator is not None:
+            generator = bit_generator()
+            with generator.lock:
+                return native.next_uint64(generator.capsule)
+    return draw_seed()
 
 
 @lru_cache(maxsize=64)
@@ -1101,6 +1153,19 @@ def _small_facts(q: int) -> tuple:
 
 
 _made_calls: tuple = (None, None)      # the extension and its SmallCalls
+
+
+def _small_generator():
+    """NumPy's global bit generator, for SmallCalls to draw from, or the drawn 64 bits while it is not loaded."""
+    if "random" in vars(np):
+        return np.random.get_bit_generator()
+    return draw_seed()
+
+
+# What SmallCalls draws from, or None before NumPy 1.24, which brought get_bit_generator. Those releases load
+# numpy.random with `import numpy`, so a process without it is not one of them.
+_bit_generator = (None if "random" in vars(np) and not hasattr(np.random, "get_bit_generator")
+                  else _small_generator)
 
 
 def _small_calls():
@@ -1128,7 +1193,12 @@ def takes_few(store) -> bool:
     Whether few_detectors of _circuit_core is the faster way for an open store. FrameForward reads the arrays about as fast, but it writes loops
     out, and there are no arrays yet for a text that has only been read as an object.
     """
-    return store.unread is not None or store.folded and len(store.rows) >= 32 * 512
+    if store.unread is not None:
+        return True
+    if not store.folded:
+        return False
+    # Written out, a long circuit takes more memory than time. Those with more operations don't come here (see in_blocks).
+    return len(store.rows) >= 32 * 512
 
 
 def few_detectors(program, shots: int, dtype, bit_packed: bool):
@@ -1159,13 +1229,16 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
     kept = state.get("_forward_plan")
     plan = found = None
     if type(store) is _OperationStore and not store.closed:
-        # The key of _kept_plan. Calls go from the pending ones to the rows, so in this order none is missed.
+        # Calls go from the pending ones to the rows, so in this order none is missed.
         pending = 0 if store.unread is not None else len(store.pending)
-        again = False
-        if kept is not None and kept[0][0] is store:
-            # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
-            again = not store.folded and kept[0] == (store, len(store.rows), pending, len(store.params), n, q, False)
-            plan = kept[1] if again and kept[2] else None       # else _kept_plan looks for dicts first
+        again = kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == _store_key(store, n, q, False)[1:]
+        if again and kept[2]:           # else _kept_plan looks for dicts first
+            plan = kept[1]
+        if plan is None and store.unread is None:       # a .chp file has no observable of several lines
+            refuse(circuits, "The frame event stream")
+        if (plan is None and not again and _runs_objects()
+                and _circuit_core().in_blocks(circuit, shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])):
+            return None             # frame_sampler asks the same
         if (plan is None and not again and shots < _TABLE_SHOTS[q > 2] and takes_few(store)
                 and (made := _circuit_core().few_detectors(circuit, shots, n, dtype, bit_packed, program._reference_seed))):
             det, obs, state["_pending_reference"] = made
@@ -1175,15 +1248,14 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
             return det, obs
         if plan is None and not again and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
-                with store:
-                    store._packed()
-            params = len(store.params)      # before the plan is made, as in _kept_plan
+                store._packed()
+            key = _store_key(store, n, q, False)
             found = calls.first(store, n, *_small_facts(q), shots, dtype, bit_packed)
             if type(found) is tuple:
                 native, rows, det, obs, expected = found
                 plan = ForwardPlan.of_prepared(n, q, native, expected)
-                # The size of the rows as len(store.rows) has it.
-                state["_forward_plan"] = (store, rows << 5, 0, params, n, q, False), plan, False
+                # The rows that it read, with their size as len(store.rows) has it.
+                state["_forward_plan"] = (*key[:2], rows << 5, 0, *key[4:]), plan, False
             elif found < 0:
                 found = None
     if type(found) is not tuple:
@@ -1207,14 +1279,14 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
             plan.add_constants((det, obs), bit_packed)
         if plan.odd:
             plan.fill_odd(shifts, det, obs, bit_packed)
-    state["_pending_reference"] = _pending(program, plan, state["initial_tableau"])
+    state["_pending_reference"] = _pending(plan, state["initial_tableau"], program._reference_seed())
     state["_reference_records"] = state["_measurement_results"] = None
     state.pop("_lazy_tableau", None)
     state["_stabilizer_tableau"] = None
     return det, obs
 
 
-def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
+def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_columns: bool = True):
     """
     The source, the compute function and the widths of an `_ArraySampler` for a call of a Program, or None for one that is
     left to the other frame sampler. Nothing has been drawn then, and nothing about the program has changed.
@@ -1227,14 +1299,26 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
         return None
     if not detectors and program._keeps_fixed_reference():
         return None         # the other frame sampler makes such records faster, and it has the fixed reference too
-    plan = _kept_plan(program, circuits, n, q, not detectors)
-    if plan is None:
-        return None
     initial = program.__dict__.get("initial_tableau")
     if type(initial) is not PendingWeyl:
         initial = program._shot_initial()
-    seed = _draw_seed()
-    pending = _pending(program, plan, initial)
+    made = None
+    if (detectors or reset_columns) and len(circuits) == 1 and type(initial) is PendingIdentity and _runs_objects():
+        core = _circuit_core()
+        blocks = detectors and core.in_blocks(circuits[0], shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])
+        made = core.object_plan(circuits[0], n, detectors, blocks)
+    if made is not None:
+        core, plan = made
+        seed = _draw_seed()
+        from ._core_reference import PendingShot
+
+        pending = PendingShot(core, program._reference_seed())
+    else:
+        plan = _kept_plan(program, circuits, n, q, not detectors if reset_columns or detectors else MEASURED)
+        if plan is None:
+            return None
+        seed = _draw_seed()
+        pending = _pending(plan, initial, program._reference_seed())
     source = ForwardShots(plan, seed, shots)
     source.pending = program._pending_reference = pending
     program._measurement_results = program._stabilizer_tableau = None
@@ -1243,19 +1327,73 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool):
             source.fill(records, outs, bit_packed)
         return source, compute, plan.widths
     # The records themselves need the reference shot at once.
-    reference = pending.values(program.measurement_results)
+    if made is not None:
+        reference = _circuit_core().reference_records(core, pending.seed)
+    else:
+        reference = _reference_of(circuits, plan, pending)
+        if reference is None:
+            reference = pending.values(program.measurement_results)
+        if plan.shown is not None:
+            reference = reference[plan.shown]
     packed = np.packbits(reference.astype(np.uint8), bitorder="little") if bit_packed else None
 
     def compute(records, outs):
         out, = outs
-        source.fill(records, (out, out[:, :0]), bit_packed)
+        source.fill(records, (out, out[:, :0]), bit_packed, reference=None if bit_packed else reference)
         if bit_packed:
             out ^= packed
+            return
+        if plan.native is not None:
             return
         for lo in range(0, len(out), 1024):
             part = out[lo:lo + 1024]
             part[...] = (part.astype(np.int64) + reference) % q
     return source, compute, plan.widths[:1]
+
+
+# Raw records of circuits with more operations than this come from the forward run here, and shorter ones from the tables of
+# sdim._measurement_records. The forward run doesn't write loops out: its first call is faster and takes less memory. The
+# tables are faster for later calls and for many shots of a short circuit. The two draw other rows for a seed, so the rule
+# only counts operations, which are as many in every form of a circuit.
+_LONG = 1 << 20
+
+
+def is_long(circuits: list) -> bool:
+    """Whether circuits have more than _LONG operations, with their loops counted and left as they are."""
+    native, total = _backend._native(), 0
+    for circuit in circuits:
+        store = operations_of(circuit)
+        if type(store) is not _OperationStore or store.closed:
+            total += len(circuit.operations)
+        elif (unread := store.unread) is not None:
+            total += unread[1][0].totals()[0]
+        else:
+            length = -2 if native is None or store.odd or store.pending else native.store_length(store)
+            if length == -1:
+                return True
+            total += len(store) if length < 0 else length
+    return total > _LONG
+
+
+def _runs_objects() -> bool:
+    """Whether the reference shot may run on the object of a circuit."""
+    if _backend._native() is None:
+        return False
+    from .tableau import tableau_runner
+
+    return bool(tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED)
+
+
+def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):
+    """The outcomes that `pending` gives, from the object of the circuit, or None. The results and the tableau then still wait."""
+    if len(circuits) != 1 or pending.initial is not None or not _runs_objects():
+        return None
+    core = _circuit_core()
+    held = core.held_core(circuits[0])
+    # The circuit can have grown since the plan was made. Without another outcome that changes nothing here.
+    if held is None or held[0].num_qudits != plan.n or held[0].totals()[2] != plan.records:
+        return None
+    return core.reference_records(held[0], pending.seed)
 
 
 def _snapshot(circuits: list):
@@ -1280,13 +1418,32 @@ def _params_can_change(store) -> bool:
     return not all(all(map(_is_fixed, value)) if type(value) is tuple else _is_fixed(value) for value in store.params)
 
 
-def _kept_plan(program, circuits: list, n: int, q: int, records: bool, found: int | None = None) -> ForwardPlan | None:
+def _kept_plan(program, circuits: list, n: int, q: int, records: bool | str, found: int | None = None) -> ForwardPlan | None:
     """`plan_of` for a call, or the answer of the call before it if nothing can have changed since. See plan_of for `found`."""
     made = _kept_answer(program, circuits, n, q, records, found)
     return None if type(made) is _Refused else made
 
 
-def _kept_answer(program, circuits: list, n: int, q: int, records: bool, found: int | None = None) -> ForwardPlan | _Refused:
+def _store_key(store, n: int, q: int, records: bool | str) -> tuple:
+    """What the plan of an open store is kept under. A change in place raises the version."""
+    return store, store.version, len(store.rows), len(store.pending), len(store.params), n, q, records
+
+
+def _holds(program, store, key: tuple) -> bool:
+    """Whether the plan that the program keeps for this open store is still right."""
+    kept = program.__dict__["_forward_plan"]
+    # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
+    if store.folded or kept[0][1:] != key[1:]:
+        return False
+    # The look for dicts waits for the second call, and is enough once, since the sizes are those of the first call.
+    if not kept[2]:
+        if store.odd or dict in map(type, store.params):
+            return False
+        program.__dict__["_forward_plan"] = kept[0], kept[1], True
+    return True
+
+
+def _kept_answer(program, circuits: list, n: int, q: int, records: bool | str, found: int | None) -> ForwardPlan | _Refused:
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
     kept = program.__dict__.get("_forward_plan")
     # Other circuits than open stores without tables or arrays are compared with a copy of what the plan was made from. The
@@ -1298,16 +1455,12 @@ def _kept_answer(program, circuits: list, n: int, q: int, records: bool, found: 
         # Rows are only added to an open store. Its owner can change a dict of a noise table, and any dict of params that
         # somebody has asked for. The store makes those when it is asked and adds them to its params.
         # The sizes are read before the plan is made, so that what another thread adds meanwhile is seen by the next call.
-        if store.pending:
-            with store:
-                store._packed()
-        key = store, len(store.rows), len(store.pending), len(store.params), n, q, records
-        again = kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
-        if again:
-            # The look for dicts waits for the second call, and is enough once, since the sizes are those of the first call.
-            if kept[2] or not store.odd and dict not in map(type, store.params):
-                program.__dict__["_forward_plan"] = key, kept[1], True
-                return kept[1]
+        if store.pending or store.folded or store.unread is not None:
+            store._packed()
+        key = _store_key(store, n, q, records)
+        again = kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]
+        if again and _holds(program, store, key):
+            return kept[1]
         plan = plan_of(circuits, n, q, records=records, found=found) or _Refused()
         # The reader stopped somewhere, or it asked for the params of a detector, which makes a dict of them.
         some = type(plan) is _Refused or plan.odd or plan.constants

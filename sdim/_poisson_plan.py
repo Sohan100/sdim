@@ -1,7 +1,7 @@
 """
 How the event sampler divides its work: shots into tiles, and sources into blocks.
 
-`docs/noise-events.md` has the rules. The constants below are the only copy of them. Compiled kernels get
+`docs/design/noise-events.md` has the rules. The constants below are the only copy of them. Compiled kernels get
 the finished plan and know none of these numbers. They are part of the seeded output of the engine.
 """
 

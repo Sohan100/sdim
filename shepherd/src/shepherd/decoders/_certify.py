@@ -598,6 +598,7 @@ def certify(words, n, weights, scale, head, wide, shift, ball_ptr, ball_node, ba
         weights: (shots,) float64 weights decode_batch returned for them.
         scale: 2 * c of `integer_weights`, so that weights * scale are PyMatching's integers.
         head, shift: From `_heads`.
+        wide: As head, from `_heads` with more nodes in each row.
         ball_ptr, ball_node, ball_dist, radius: From `_balls`.
         cycle: From `tables`.
         ties: (w,) uint64 bit-packed nodes x with m1(x) = m2(x) < _INF (`tie_words`).
@@ -1244,6 +1245,7 @@ def tables(num_nodes, edge_u, edge_v, edge_weight, edge_obs, num_observables, ad
     Args:
         num_nodes: PyMatching's number of detectors; every edge end is below it.
         edge_u, edge_v, edge_weight: The edges (edge_v < 0 for the boundary).
+        num_observables: The number of observables.
         edge_obs: (edges, num_observables) observables of each edge mod 2.
         adj_start, adj_other, adj_edge: Every node's edges, as `CompiledMatchingDecoder` keeps them.
 

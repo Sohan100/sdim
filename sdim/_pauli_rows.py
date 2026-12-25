@@ -13,7 +13,6 @@ them against native/src/pauli_rows.cpp, the same in fewer lines.
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -70,14 +69,14 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
 def _in_parts(part, count, tile, threads):
     """part(first, end) for all of 0 .. count, in multiples of a tile, on at most this many threads."""
     tiles = (count + tile - 1) // tile
-    threads = min(threads, tiles)
-    if threads <= 1:
+    if min(threads, tiles) <= 1:
         part(0, count)
         return
-    cuts = [min(count, tiles * i // threads * tile) for i in range(threads + 1)]
-    with ThreadPoolExecutor(threads) as pool:
-        for done in [pool.submit(part, *cut) for cut in zip(cuts, cuts[1:])]:
-            done.result()
+    from ._tasks import _run_tasks
+
+    parts = min(tiles, 4 * threads)
+    cuts = [min(count, tiles * i // parts * tile) for i in range(parts + 1)]
+    _run_tasks(lambda i: part(cuts[i], cuts[i + 1]), parts, threads)
 
 
 def _run_one_by_one(run, x, z, phase, inverse):

@@ -1,4 +1,4 @@
-"""The rules of docs/frame-events.md: the plain Python reference of the draws, forwards, backwards and against exact laws."""
+"""The rules of docs/design/frame-events.md: the plain Python reference of the draws, forwards, backwards and against exact laws."""
 
 import itertools
 import random

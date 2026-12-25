@@ -1462,7 +1462,7 @@ nb::object magic_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension
         } else if (g == kT || g == kTInv) {
             if (!inside) return nb::none();
             push_t(q, g == kT ? 1 : -1, names[g == kT ? 0 : 1], i);
-        } else if (g <= kTInv || g == 34 || g == 35 || g == 37 || g == 38) {
+        } else if (g <= kTInv || g == 34 || g == 35 || g == 37 || g == 38 || g == 40) {
             if (g == kReset) {
                 if (!inside) return nb::none();
                 last[at(q)] = -1;
@@ -1782,7 +1782,6 @@ nb::object run_sweep(int64_t d, const Stage& store, const In& rec_of_op, const I
     if (d != 2)
         return magic_sweep(gid, qa, qb, a, inv, rec_of_op, rptr, rtgt, rcoef, as_in(v), as_in(po), as_in(pq), as_in(pk),
                            as_in(pd), d, n_qudits, n_targets, stop_probes, stop_target, 1);
-    if (n_targets > 32768 || n_qudits > 4096 || n_ops > 65536 || n_probes > 65536) return nb::none();
     const bool narrow = n_targets <= 256 && n_qudits <= 128 && n_ops <= 4096 && n_probes <= 8192;
     const auto sweep = !narrow ? &qubit_small::sweep<0> : n_targets <= 64 ? &qubit_small::sweep<1> : &qubit_small::sweep<4>;
     return sweep(gid, qa, qb, a, inv, rec_of_op, rptr, rtgt, rcoef, as_in(v), as_in(po), as_in(pq), as_in(pk), as_in(pd),
@@ -1962,7 +1961,7 @@ nb::object magic_sampler(int64_t d, int64_t n_real, Floats probability, In gener
                          In kap_ptr) {
     const size_t n_mech = probability.shape(0), n_pos = position.shape(0);
     const int64_t n_runs = static_cast<int64_t>(img_ptr.shape(0)) - 1;
-    if (generator_ptr.shape(0) != n_mech + 1 || n_runs < 0 || kap_ptr.shape(0) != img_ptr.shape(0) ||
+    if (generator_ptr.shape(0) != n_mech + 1 || table_index.shape(0) < n_mech || n_runs < 0 || kap_ptr.shape(0) != img_ptr.shape(0) ||
         run_of.shape(0) != n_pos || !within(run_of, 0, n_runs) || n_real < 0 ||
         n_real + static_cast<int64_t>(n_pos) > INT32_MAX || !within(f[1], 0, n_real))
         return nb::none();

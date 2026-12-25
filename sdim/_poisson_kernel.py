@@ -2,7 +2,7 @@
 The numba kernels of the event sampler, and the stream of rows that they draw. At prime q the native kernels draw the
 same bytes: native/src/poisson_rows.cpp at q = 2 and native/src/poisson_rows_q.cpp above.
 
-`docs/noise-events.md` has the rules that fix every bit. A tile of shots is drawn block by block into packed
+`docs/design/noise-events.md` has the rules that fix every bit. A tile of shots is drawn block by block into packed
 rows: bits at q = 2, the smallest unsigned integers that hold a residue otherwise. Each pair of a tile and a
 block has its own generator, so tiles can be drawn on any thread.
 """
@@ -396,7 +396,8 @@ class EventStream:
         self._next = 0
         # The last tile drawn, when a call ended inside it.
         self._kept = (-1, None)
-        self._lock = threading.Lock()
+        # Taken again by `sample` within `sample_fired`.
+        self._lock = threading.RLock()
         q = self.plan.dimension
         self._nprime = (-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 and q > 1 else 0
         self._stride = rules.row_bytes(self.plan.width, 2) if q == 2 else self.plan.width
@@ -549,6 +550,20 @@ class EventStream:
             self._share(task, n_tiles, drawn * self._tile_cost() + _BYTE_NS * shots * bytes_, threads)
             self._next = stop
         return det, obs
+
+    def sample_fired(self, shots: int, lists, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
+        """
+        `sample`, and the mechanisms that fired in these shots as a `FiredMechanisms`. The rows are those of `sample`.
+
+        Args:
+            shots (int): The number of shots.
+            lists (sdim._poisson_fired.FiredLists): What the lists need, made from the same model.
+            dtype, bit_packed, threads: As for `sample`.
+        """
+        with self._lock:
+            first = self._next
+            det, obs = self.sample(shots, dtype, bit_packed, threads)
+        return det, obs, lists.draw(self, first, shots, threads)
 
     def _split(self, rows, columns, dtype, bit_packed: bool) -> tuple:
         if self.plan.dimension == 2:

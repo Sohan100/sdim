@@ -319,6 +319,7 @@ private:
         }
         CoreKind kind;
         kind.gate = r.gate;
+        kind.factor = static_cast<std::uint32_t>(std::max(r.body, 0));
         kind.shape = CoreShape::none;
         if (known) {
             for (const sum_texts::Term& t : terms) ones &= t.coef == 1;

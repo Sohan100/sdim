@@ -4,11 +4,16 @@ signal handler can.  Each circuit must have the calls of the one or the other or
 
     python tests/test_store_changes.py          every operation on every circuit, some minutes
     python tests/test_store_changes.py 0 4      the first of four parts of that
+
+A test run takes each line of each operation, but with some of the handlers and on some of the circuits.  With
+SDIM_STORE_CHANGES_FULL=1 it takes far more of them, about half an hour on one core.
 """
 import dis
+import functools
 import inspect
 import itertools
 import linecache
+import os
 import random
 import signal
 import sys
@@ -17,7 +22,7 @@ import time
 import pytest
 
 import sdim.circuit as module
-from sdim import Circuit, _ancilla
+from sdim import Circuit, _ancilla, _backend
 from sdim.circuit import _OperationStore
 from sdim.stim_io import from_stim
 
@@ -199,6 +204,16 @@ OF_A_STORE = ("cover", "join", "count", "text", "arrays", "runs_gate")
 HANDLERS = ("read", "copy", "join", "gate", "list", "arrays", "product")
 # The same with an exception of its own afterwards, and one that only raises.
 RAISING = ("raise", *[name + " raise" for name in HANDLERS])
+FULL = os.environ.get("SDIM_STORE_CHANGES_FULL", "0") != "0"
+# In the short form a handler has one of so many lines, at most as many as there are handlers, which have the rest.
+EVERY = {"native": 3, "python": 7}
+# And where a test goes on from line to line, it takes so many at a time.
+STEP = 1 if FULL else 3
+
+
+def _before_first(*case):
+    """What a test's line number starts from, so that with STEP added its cases begin at different lines."""
+    return 1 - STEP + sum(len(str(part)) for part in case) % STEP
 
 
 class _Stop(Exception):
@@ -236,6 +251,27 @@ def free_module_locks(line):
             lock.release()
 
 
+@pytest.fixture(autouse=True)
+def nothing_stays_handled():
+    before = sys.exception()
+    yield
+    assert sys.exception() is before
+
+
+_CATCHES = {}
+
+
+def _catches(frame):
+    """
+    Whether the frame is at the first or the last step of an except block.  No signal handler runs there, and an
+    exception raised there would leave the caught one in sys.exception() for good.
+    """
+    code = frame.f_code
+    if code not in _CATCHES:
+        _CATCHES[code] = {step.offset for step in dis.get_instructions(code) if step.opname in ("PUSH_EXC_INFO", "POP_EXCEPT")}
+    return frame.f_lasti in _CATCHES[code]
+
+
 def _at_line(number, act, work, files=(module.__file__,)):
     """Runs work() with act() before the line `number` that circuit.py runs in it.  (the line or None, the result)"""
     seen, line = [0], [None]
@@ -243,7 +279,7 @@ def _at_line(number, act, work, files=(module.__file__,)):
     def trace(frame, event, _):
         if frame.f_code.co_filename not in files:
             return None
-        if event == "line":
+        if event == "line" and not _catches(frame):
             seen[0] += 1
             if seen[0] == number:
                 line[0] = f"{frame.f_lineno} {linecache.getline(module.__file__, frame.f_lineno).strip()[:100]}"
@@ -260,10 +296,11 @@ def _at_line(number, act, work, files=(module.__file__,)):
     return line[0], made
 
 
-def _check(make, operation, handler, step=1, first=1, viewed=False):
+def _check(make, operation, handler, step=1, first=1, viewed=False, numbers=None):
     """
     The number of lines, and those before which `handler` gave a circuit other calls than it should have.  With
-    `viewed` something views the rows meanwhile, so that they can't grow in their place.
+    `viewed` something views the rows meanwhile, so that they can't grow in their place.  With `numbers` only the
+    lines of these numbers, where one behind the last line is no error.
     """
     raises = handler.endswith("raise")
     handler = handler.removesuffix("raise").strip()
@@ -314,7 +351,7 @@ def _check(make, operation, handler, step=1, first=1, viewed=False):
         results = {calls for calls, _, _ in made_states} if result else None
     # What the handler can find: the circuit before or after the operation, or its list without all of its calls.
     wrong, number = [], first
-    while True:
+    for number in itertools.count(first, step) if numbers is None else numbers:
         circuit, taken = make(), []
         _piece_of[0] = _piece()
         view = memoryview(store_of(circuit).rows) if viewed else None
@@ -331,7 +368,7 @@ def _check(make, operation, handler, step=1, first=1, viewed=False):
         if view is not None:
             view.release()
         if line is None:
-            return number - 1, wrong
+            break
         now = _calls(circuit)
         # An exception comes out, and leaves the calls as they were before or after the operation.
         good = (now in finals or raised and now == base + more) and raises == raised and _in_arrays(circuit, now)
@@ -349,7 +386,53 @@ def _check(make, operation, handler, step=1, first=1, viewed=False):
             good = good and _state(made) in made_states
         if not good:
             wrong.append((number, line, len(base), len(now)))
-        number += step
+    return number - 1, wrong
+
+
+@functools.cache
+def _places(python, operation, names):
+    """
+    For each line of circuit.py that an operation runs, in order, where: the circuit and the number of the line there,
+    of the first and of the last time in each circuit.  `python` is only for the cache.
+    """
+    places = {}
+    for name in names:
+        circuit, first, last, number = CIRCUITS[name](), {}, {}, 0
+        _piece_of[0] = _piece()
+
+        def trace(frame, event, _):
+            nonlocal number
+            if frame.f_code.co_filename != module.__file__:
+                return None
+            if event == "line" and not _catches(frame):
+                number += 1
+                first.setdefault(frame.f_lineno, number)
+                last[frame.f_lineno] = number
+            return trace
+        old = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            OPERATIONS[operation][0](circuit)
+        finally:
+            sys.settrace(old)
+        for line in first:
+            places.setdefault(line, []).extend((name, number) for number in sorted({first[line], last[line]}))
+    return [places[line] for line in sorted(places)]
+
+
+def _check_some(mode, operation, handler, names=tuple(CIRCUITS), viewed=False):
+    """
+    _check before some of the lines.  The handlers share the lines of an operation, so that all of them together have
+    each line that it runs, and change the circuit from line to line.
+    """
+    every, turn, chosen = EVERY[mode], (HANDLERS + RAISING).index(handler), {}
+    for k, places in enumerate(_places(mode == "python", operation, names)):
+        if k % every == turn % every:
+            name, number = places[(k // every + turn) % len(places)]
+            chosen.setdefault(name, []).append(number)
+    for name, numbers in chosen.items():
+        lines, wrong = _check(CIRCUITS[name], operation, handler, viewed=viewed, numbers=numbers)
+        assert not wrong, name
 
 
 def _line_of(error):
@@ -383,6 +466,8 @@ def mode(request, monkeypatch):
 @pytest.mark.parametrize("handler", RAISING)
 @pytest.mark.parametrize("operation", OPERATIONS)
 def test_an_exception_at_every_line_goes_out(mode, operation, handler):
+    if not FULL:
+        return _check_some(mode, operation, handler)
     names = list(CIRCUITS)
     for k, name in enumerate(names):
         lines, wrong = _check(CIRCUITS[name], operation, handler, 11, 1 + (3 * k + len(operation) + len(handler)) % 11)
@@ -392,16 +477,19 @@ def test_an_exception_at_every_line_goes_out(mode, operation, handler):
 @pytest.mark.parametrize("handler", HANDLERS + ("raise", "gate raise"))
 @pytest.mark.parametrize("operation", ["join", "iadd", "gate"])
 def test_rows_that_something_views(mode, operation, handler):
+    if not FULL:
+        return _check_some(mode, operation, handler, ("plain", "held", "joined"), viewed=True)
     for name in ("plain", "held", "joined"):
         lines, wrong = _check(CIRCUITS[name], operation, handler, viewed=True)
         assert not wrong, name
 
 
 def _lines_back():
-    """The lines of _take_behind from its first `except` to its last `raise`."""
+    """The lines of _take_behind from its first `except` to the one that takes back the rows and nodes."""
     lines, first = inspect.getsourcelines(_OperationStore._take_behind)
     names = [text.strip() for text in lines]
-    return range(first + names.index("except BufferError:"), first + names.index("raise") + 1)
+    last = max(k for k, name in enumerate(names) if name.startswith("else: del self.nodes[past]"))
+    return range(first + names.index("except BufferError:"), first + last + 1)
 
 
 _WAY_BACK = _lines_back()
@@ -421,17 +509,20 @@ def test_a_join_that_fails_half_way(mode, handler, monkeypatch):
     """
     An error in the last line of a join, as out of memory, with a use of the circuit before each line.  Not
     between the error and the call that takes back what the line has done: a signal handler runs after a call, at the
-    start of a function or at a jump back, and test_no_handler_before_the_way_back sees that there is none.
+    start of a function or at a jump back, and test_no_handler_before_the_way_back sees that there is none.  The
+    lines after that call, which take the entries out of the dicts, have a use of the circuit before them too.
     """
+    lines, first = inspect.getsourcelines(_OperationStore._take_behind)
+    loops = {first + k for k, text in enumerate(lines) if text.strip().startswith(("for table, key in", "for key, value in"))}
     take, base, late, piece = _OperationStore._take_behind, _calls(_held()), _calls(_late()), None
     one = Circuit(2, 2)
     one.add_gate("X", 0)
     after = {"join": late, "gate": _calls(one)}.get(handler, ())
-    held, wrong, skipped, number, line = None, [], [], 0, ""
+    held, wrong, skipped, number, line, seen = None, [], [], 0, "", set()
 
     def take_behind(store, tail, *args, **given):
         if store is held:
-            tail.joined = 5                 # no dict takes it, after the rows and nodes have grown
+            tail.joined = [5]               # no dict takes it, after the rows and nodes have grown
         return take(store, tail, *args, **given)
     monkeypatch.setattr(_OperationStore, "_take_behind", take_behind)
     while line is not None:
@@ -450,6 +541,8 @@ def test_a_join_that_fails_half_way(mode, handler, monkeypatch):
             if frame.f_code is take.__code__ and frame.f_lineno in _WAY_BACK:
                 skipped.append(number)
                 return
+            if frame.f_code is take.__code__:
+                seen.add(frame.f_lineno)
             store, held = held, None        # the handler's own join is a good one
             _act(handler, circuit)
             held = store
@@ -463,6 +556,160 @@ def test_a_join_that_fails_half_way(mode, handler, monkeypatch):
         if not good:
             wrong.append((number, line))
     assert number > 10 and skipped and not wrong
+    assert len(loops) == 2 and loops <= seen
+
+
+def test_the_same_nodes_joined_while_a_join_is_taken_back(mode, monkeypatch):
+    """What a signal handler joins stays whole when the join that it has interrupted takes the same entries back."""
+    take, piece, hit = _OperationStore._take_behind, _held(), 0
+    failing = None
+
+    def take_behind(store, tail, *args, **given):
+        if store is failing:
+            tail.joined = [*tail.joined, 5]
+        return take(store, tail, *args, **given)
+    monkeypatch.setattr(_OperationStore, "_take_behind", take_behind)
+    line, number = "", 0
+    while line is not None:
+        number, circuit = number + 1, _plain()
+        base, store, nodes, acted = _calls(circuit), store_of(circuit), store_of(piece).share(), False
+        failing = store
+
+        def act():
+            nonlocal failing, acted
+            frame = sys._getframe(1).f_locals["frame"]
+            if frame.f_code is take.__code__ and frame.f_lineno > _WAY_BACK[-1]:
+                failing, acted = None, True
+                assert store.join(nodes)
+                failing = store
+
+        def work():
+            with pytest.raises(TypeError):
+                store.join(nodes)
+        line, _ = _at_line(number, act, work)
+        failing, hit = None, hit + acted
+        inside = {id(node) for node in store.nodes if type(node) is module._Shared}
+        assert inside <= set(store.leaves) and (acted or inside == set(store.leaves)), line      # one more does no harm
+        now = base + (_calls(piece) if acted else ())
+        assert _calls(circuit) == now and _in_arrays(circuit, now), line
+    assert hit > 3
+
+
+class _Half:
+    """The `joined` of a tail, which a dict takes whole before the error."""
+    def __init__(self, table):
+        self.table = table
+
+    def __iter__(self):
+        return iter(self.table)
+
+    def __getitem__(self, key):
+        if key is None:
+            raise MemoryError
+        return self.table[key]
+
+    def keys(self):
+        return [*self.table, None]
+
+
+def _after_a_failed_join(monkeypatch, make, change):
+    """
+    Lets a join fail behind its entries in `joined`, with change(circuit) before each line after the cut in turn.  For
+    each: the line, the circuit before and after, and the circuit whose nodes were joined.
+    """
+    take, failing, line, number = _OperationStore._take_behind, None, "", 0
+
+    def take_behind(store, tail, *args, **given):
+        if store is failing and args:       # with nodes, so not where the store packs calls of its own
+            tail.joined = _Half(tail.joined)
+        return take(store, tail, *args, **given)
+    monkeypatch.setattr(_OperationStore, "_take_behind", take_behind)
+    while line is not None:
+        number, (circuit, more), acted = number + 1, make(), False
+        base, store, nodes = _calls(circuit), store_of(circuit), store_of(more).share()
+        failing, views = store, [memoryview(store.terms), memoryview(store.term_ends)]
+
+        def act():
+            nonlocal failing, acted
+            frame = sys._getframe(1).f_locals["frame"]
+            if frame.f_code is take.__code__ and frame.f_lineno > _WAY_BACK[-1]:
+                failing, acted = None, True
+                change(circuit)
+
+        def work():
+            with pytest.raises(MemoryError):
+                store.join(nodes)
+        line, _ = _at_line(number, act, work)
+        failing = None
+        del views
+        if acted:
+            yield line, base, circuit, more
+
+
+SUMS = "M 0 1\nDETECTOR(%d) rec[-1]\nDETECTOR(%d) rec[-1] rec[-2]\n"
+
+
+def _with_sums():
+    return from_stim(SUMS % (1, 2)), from_stim("H 0\n" + SUMS % (3, 4))
+
+
+def _with_sums_joined():
+    """A circuit that has the nodes of the other one between two others."""
+    circuit, more = _with_sums()
+    circuit += more
+    circuit += from_stim("X 0\n" + SUMS % (5, 6))
+    return circuit, more
+
+
+def test_an_entry_that_stays_after_a_failed_join_is_whole(mode, monkeypatch):
+    """A gate that a signal handler adds keeps the join from taking its entries back."""
+    one, hit = Circuit(2, 2), 0
+    one.add_gate("X", 0)
+    for line, base, circuit, more in _after_a_failed_join(monkeypatch, _with_sums, lambda circuit: circuit.add_gate("X", 0)):
+        store = store_of(circuit)
+        assert set(store.joined) <= set(store.leaves), line
+        circuit += more
+        now = base + _calls(one) + _calls(more)
+        assert _in_arrays(circuit, now) and _calls(circuit) == now, line
+        hit += 1
+    assert hit > 3
+
+
+def test_no_old_entry_comes_back_without_its_node(mode, monkeypatch):
+    """`_keep` lets the nodes go, and another one can get the id of one of them."""
+    hit = 0
+    for line, base, circuit, more in _after_a_failed_join(monkeypatch, _with_sums_joined, lambda circuit: store_of(circuit)._keep(0)):
+        store = store_of(circuit)
+        assert set(store.joined) <= set(store.leaves), line
+        circuit += more
+        now = base + _calls(more)
+        assert _in_arrays(circuit, now) and _calls(circuit) == now, line
+        hit += "self.joined[key] = value" in line
+    assert hit
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_the_width_of_a_join_that_a_handler_has_finished_stays(again, monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs the C++ extension")
+    more, other, make, calls = from_stim("X 4\nM 4", 2), from_stim("Z 0", 2), module._store_from, []
+    other += more                       # the node of `more` keeps arrays alone now, of which Python makes a store
+    node, = store_of(more).nodes
+    assert type(node._store) is tuple
+    circuit = Circuit(2, 2)
+
+    def store_from(arrays):
+        if not calls:
+            calls.append(1)
+            if again:
+                circuit.__iadd__(more)
+            raise KeyboardInterrupt
+        return make(arrays)
+    monkeypatch.setattr(module, "_store_from", store_from)
+    with pytest.raises(KeyboardInterrupt):
+        circuit += more
+    assert calls and _calls(circuit) == (_calls(more) if again else ())
+    assert circuit.num_qudits == (5 if again else 2)
 
 
 @pytest.mark.parametrize("handler", ["join", "gate raise", "join raise"])
@@ -532,7 +779,7 @@ def test_a_circuit_is_used_after_an_exception(mode, change, body):
 
     def stop():
         raise _Stop
-    start, late, number, line = CIRCUITS[body]() * 3, gates(7, 1), 0, ""
+    start, late, number, line = CIRCUITS[body]() * 3, gates(7, 1), _before_first(mode, change, body), ""
     before, more = _calls(start), _calls(late)
     one = Circuit(2, 2)
     one.add_gate("X", 1)
@@ -541,7 +788,7 @@ def test_a_circuit_is_used_after_an_exception(mode, change, body):
     work()
     done = _calls(done)
     while line is not None:
-        number += 1
+        number += STEP
         circuit, other = start.copy(), gates(16, 0)
         str(store_of(circuit))
         try:
@@ -584,7 +831,7 @@ def test_the_mark_of_a_product_while_calls_come(mode, change, in_place, as_list)
             circuit *= 3
             return circuit
         return circuit * 3
-    good, wrong, number, line = set(), [], 0, ""
+    good, wrong, number, line = set(), [], _before_first(change, in_place, as_list), ""
     for early in (True, False):
         circuit = make()
         if early:
@@ -594,7 +841,7 @@ def test_the_mark_of_a_product_while_calls_come(mode, change, in_place, as_list)
             act(circuit)
         good.add((_state(circuit), _state(made)))
     while line is not None:
-        number, circuit = number + 1, make()
+        number, circuit = number + STEP, make()
         line, made = _at_line(number, lambda: act(circuit), lambda: repeat(circuit), (module.__file__, _ancilla.__file__))
         if line is None:
             break
@@ -629,7 +876,7 @@ def test_a_handler_takes_the_mark_away(mode, work, again, as_list):
             return {"product": lambda: circuit * 3, "sum": lambda: circuit + piece, "sum_behind": lambda: piece + circuit}[work]()
         return circuit
     for piece in (_late(), from_stim("MPP Z0*Z1\nMPP X0*X1\n"))[:1 if work in ("product", "imul") else 2]:
-        good, number, line = set(), 0, ""
+        good, number, line = set(), _before_first(work, again, as_list), ""
         for early in (True, False):
             circuit = make()
             if early:
@@ -639,7 +886,7 @@ def test_a_handler_takes_the_mark_away(mode, work, again, as_list):
                 act(circuit)
             good.add((_state(circuit), _state(made)))
         while line is not None:
-            number, circuit = number + 1, make()
+            number, circuit = number + STEP, make()
             line, made = _at_line(number, lambda: act(circuit), lambda: result(circuit), (module.__file__, _ancilla.__file__))
             assert line is None or (_state(circuit), _state(made)) in good, (number, line)
         assert number > 20
@@ -696,6 +943,8 @@ def test_reads_do_not_hold_up_a_product(mode, monkeypatch):
 @pytest.mark.parametrize("handler", HANDLERS)
 @pytest.mark.parametrize("operation", OPERATIONS)
 def test_a_circuit_is_used_at_every_line(mode, operation, handler):
+    if not FULL:
+        return _check_some(mode, operation, handler)
     names = list(CIRCUITS)
     # Every third line of each circuit, another third for the next one: all are run by the main program below.
     for k, name in enumerate(names):
@@ -787,6 +1036,21 @@ def test_a_count_that_no_list_takes(mode, read):
             circuit.operations
         with pytest.raises(OverflowError):
             product(circuit)
+
+
+@pytest.mark.parametrize("handler", HANDLERS)
+@pytest.mark.parametrize("name", ["plain", "joined", "looped", "stim"])
+def test_has_gate_while_a_handler_uses_the_circuit(mode, name, handler):
+    """The handler can move the calls from where they wait to the arrays, between the reads of the two."""
+    for gate, wanted in (("T", True), ("CCZ", False)):
+        for number in itertools.count(1 if FULL else 1 + (len(name) + len(handler)) % 5, 1 if FULL else 5):
+            circuit = CIRCUITS[name]()
+            circuit.add_gate("T", 0)
+            line, found = _at_line(number, lambda: _act(handler, circuit), lambda: module.has_gate(circuit, frozenset([gate])))
+            assert found == wanted, line
+            if line is None:
+                break
+        assert number > 5
 
 
 if __name__ == "__main__":

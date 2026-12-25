@@ -19,6 +19,7 @@ from ._statevector import record_law
 from .test_frame_draws import random_circuit
 from .test_frame_forward import surface_like
 from .test_measurement_records import assert_close, chi_squared, seeded
+from .test_reset_columns import check
 
 NATIVE = _backend._native() is not None
 LARGE = 2147483645, 2147483646      # 5 * 19 * 22605091 and 2 * 3**2 * 7 * 11 * 31 * 151 * 331
@@ -384,3 +385,42 @@ def test_the_first_shot_of_simulate_is_drawn(q, monkeypatch):
     for _ in range(100 * q):
         seen[Program(c).simulate(shots=2)[0][0][0][0].measurement_value] += 1
     assert (abs(seen - 100) < 60).all()
+
+
+@pytest.mark.parametrize("native", (True, False))
+@pytest.mark.parametrize("q", (4, 6, 9, 12, 36))
+def test_the_other_columns_are_the_same_without_those_of_resets(q, native, monkeypatch):
+    """Also where a relation leaves a RESET record random in part, which then has a fill."""
+    if native and not NATIVE:
+        pytest.skip("needs the extension")
+    if not native:
+        monkeypatch.setattr(_backend, "_native", lambda: None)
+    dropped = 0
+    for seed in range(12):
+        part = Circuit(2, q)            # k times the outcome of the RESET is known, and nothing reads it
+        part.add_gate("H", 1)
+        for _ in range(divisors(q)[1]):
+            part.add_gate("CNOT", 1, 0)
+        for gate, qudit in (("RESET", 0), ("H", 0), ("M", 0), ("H", 0), ("M", 0)):
+            part.add_gate(gate, qudit)
+        for circuit in (*small_circuit(q, seed), *([part] if seed == 0 else [])):
+            check(circuit, (1, 3, 8, 9, 100, 700))
+            check([circuit, circuit], (1, 100), dtype="auto")
+            check(circuit, (1, 3), method="tableau")
+            plans = [records.plan_of([circuit], 2, q, reset_columns=on) for on in (True, False)]
+            if plans[1].slots is not None:
+                dropped += int(((plans[0].radix < q) & (plans[0].radix > 1) & (plans[1].slots == -1)).sum())
+    assert dropped
+
+
+@pytest.mark.parametrize("q", (4, 6, 9, 12, 36))
+def test_calls_of_a_few_shots_have_the_first_rows(q):
+    """Up to 8 shots compute 1 or 8 columns, also of the records that are random in part."""
+    for seed in range(12):
+        plan = records.plan_of([small_circuit(q, seed)[0]], 2, q)
+        rows = []
+        for shots in (100, 9, 8, 5, 1):
+            out = np.empty((shots, plan.columns), dtype=np.int64)
+            records.RecordShots(plan, (77, 99), shots).fill((0, shots), out, False)
+            rows.append(out)
+        assert all((out == rows[0][:len(out)]).all() for out in rows)

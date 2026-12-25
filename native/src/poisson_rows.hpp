@@ -1,4 +1,4 @@
-// The event sampler of docs/noise-events.md at prime q, the native twin of sdim/_poisson_kernel.py.
+// The event sampler of docs/design/noise-events.md at prime q, the native twin of sdim/_poisson_kernel.py.
 #pragma once
 
 #include <nanobind/nanobind.h>
@@ -335,5 +335,8 @@ void bind_poisson_build(nanobind::module_& m);
 
 // Adds event_rows_of_model, the EventRows of a model in one call (poisson_new.cpp).
 void bind_poisson_new(nanobind::module_& m);
+
+// Adds the class FiredRows, the lists of fired mechanisms (poisson_fired.cpp).
+void bind_poisson_fired(nanobind::module_& m);
 
 }  // namespace sdim_native

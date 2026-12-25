@@ -574,7 +574,7 @@ def test_signals_are_handled_during_the_search():
     try:
         signal.setitimer(signal.ITIMER_REAL, 0.15)
         with pytest.raises(KeyboardInterrupt):
-            program.sample_measurements(1)
+            records.plan_of([circuit], n, LARGE)
         # Signals that wait for the end of the search would make one call.
         signal.signal(signal.SIGALRM, count)
         signal.setitimer(signal.ITIMER_REAL, 0.05, 0.05)
@@ -907,6 +907,24 @@ def test_a_factor_changed_in_place_is_seen(shots):
         assert (program.sample_measurements(shots) == 3).all()
 
 
+@pytest.mark.parametrize("q", (2, 3, 257, LARGE))
+def test_the_shots_drawn_at_once_change_no_row(q, monkeypatch):
+    """With many detectors at q > 2 a piece has fewer shots. A repeated call of several pieces gives the rows of a first one."""
+    circuit = surface_like(q, 60, 20)
+    rows, pieces = [], []
+    for most in (1 << 40, records._MOST_PIECE_BYTES, 1):
+        monkeypatch.setattr(records, "_MOST_PIECE_BYTES", most)
+        program = Program(circuit)
+        for shots in (1, 256, 257, 700, 1024, 1500):
+            for _ in range(2):
+                seeded(shots)
+                rows.append((most, shots, program.sample_measurements(shots)))
+        pieces.append(program._record_plan[1].piece)
+    assert pieces[0] >= pieces[1] >= pieces[2] and (pieces[2] == pieces[0] if q == 2 else pieces[2] < 1024)
+    first = {shots: row for most, shots, row in reversed(rows)}
+    assert all((row == first[shots]).all() for _, shots, row in rows)
+
+
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_noisy_circuit_with_many_gates_has_one_plan(q, monkeypatch):
     """Making the plan does not ask for the params of a noise gate, so the next calls can trust the kept plan."""
@@ -919,7 +937,7 @@ def test_a_noisy_circuit_with_many_gates_has_one_plan(q, monkeypatch):
     circuit.add_gate("M", [0, 1])
     made = []
     plan_of = _measurement_records.plan_of
-    monkeypatch.setattr(_measurement_records, "plan_of", lambda *args: made.append(1) or plan_of(*args))
+    monkeypatch.setattr(_measurement_records, "plan_of", lambda *args, **options: made.append(1) or plan_of(*args, **options))
     program = Program(circuit)
     # A list without the extension.
     store = circuit.__dict__["operations"] if _backend._native() is not None else None

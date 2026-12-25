@@ -146,9 +146,9 @@ def test_indices_outside_the_arrays_are_refused(position, value):
 def test_distinct_events_refuse_rows_and_nodes_outside_residuals():
     residuals = np.ones((2, 3), dtype=np.int64)
     with pytest.raises(ValueError, match="a row outside"):
-        native.decode_distinct_events(residuals, np.array([2]), np.ones(3, dtype=bool))
+        native.decode_distinct_events(residuals, np.array([2], dtype=np.int64), np.ones(3, dtype=bool))
     with pytest.raises(ValueError, match="more matching nodes"):
-        native.decode_distinct_events(residuals, np.array([0]), np.ones(4, dtype=bool))
+        native.decode_distinct_events(residuals, np.array([0], dtype=np.int64), np.ones(4, dtype=bool))
 
 
 ALLOCATIONS = r"""

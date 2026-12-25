@@ -348,7 +348,7 @@ def test_the_ancilla_of_circuits_that_could_share_their_arrays(monkeypatch):
 @pytest.mark.parametrize("q", (2, 3))
 def test_a_circuit_from_a_file(q, join, used, monkeypatch, tmp_path):
     """Its detector shots run on the object of the store, which has read no gates before the change."""
-    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    monkeypatch.setattr(_streams, "EVENTS", True)
     monkeypatch.setattr(_frame_forward, "takes_few", lambda store: True)
     write_circuit(_body(q), "c.chp", directory=str(tmp_path))
     for what in ("prob", "qudit"):

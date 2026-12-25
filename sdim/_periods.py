@@ -60,7 +60,8 @@ class Period(NamedTuple):
 
 _DETECTOR, _OBSERVABLE, _MEASURE = 19, 20, (14, 15)
 _FEEDBACK, _DECISION = GateData().get_gate_id("FEEDBACK"), GateData().get_gate_id("DECISION")
-_RECORD_GATES = (_DETECTOR, _FEEDBACK, _DECISION)      # their parameters name records
+_EXPECTATION = GateData().get_gate_id("PAULI_EXPECTATION")    # declared once per index, so no two rows are equal
+_RECORD_GATES = (_DETECTOR, _FEEDBACK, _DECISION, _EXPECTATION)      # their parameters name records
 _UNKNOWN = -2 ** 63
 _PEEK = 256             # rows from the end of a chunk searched for a noise row that differs
 _WINDOW = 8             # rows a probe compares before it takes a distance as a candidate
@@ -193,6 +194,8 @@ class _Rows:
     def _param_id(self, row: int) -> int:
         """A number equal for rows with equal parameters; -1 - row for one that equals nothing."""
         params, extra = self.params_of(row)
+        if self.gates[row] == _EXPECTATION:
+            return -1 - row
         if not params:
             key = extra
         else:
@@ -263,7 +266,8 @@ class _Rows:
         unknown = rows[pid[rows] == _UNKNOWN]
         if self.slots is not None and len(unknown):
             gates = self.gates[unknown]
-            shared = ~((gates == _DETECTOR) | (gates == _OBSERVABLE) | (gates == _FEEDBACK) | (gates == _DECISION))
+            shared = ~((gates == _DETECTOR) | (gates == _OBSERVABLE) | (gates == _FEEDBACK) | (gates == _DECISION)
+                       | (gates == _EXPECTATION))
             plain = unknown[shared]
             slots = self.slots[plain]
             by_slot = self._slot_ids
@@ -311,7 +315,7 @@ class _Rows:
             rows = np.arange(max(lo, hi - _PEEK), hi)
             gates = self.gates[rows]
             noise = rows[(self.slots[rows] >= 0) & (gates != _DETECTOR) & (gates != _OBSERVABLE)
-                         & (gates != _FEEDBACK) & (gates != _DECISION) & (self.gates[rows - p] == gates)]
+                         & (gates != _FEEDBACK) & (gates != _DECISION) & (gates != _EXPECTATION) & (self.gates[rows - p] == gates)]
             for row in noise[:-3:-1].tolist():
                 if self._param(row) != self._param(row - p):
                     return row

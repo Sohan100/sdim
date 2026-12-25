@@ -2,7 +2,7 @@
 Rates of the noise events of a detector error model, as exact integers.
 
 A mechanism that adds a uniform element of a group H with probability pi has the law of a Poisson
-number of events with mean -ln(1 - pi), each adding its own uniform element of H. `docs/noise-events.md` has
+number of events with mean -ln(1 - pi), each adding its own uniform element of H. `docs/design/noise-events.md` has
 the proof, the rate of every noise channel and the channels without a rate.
 
 `event_sources` turns a model into a list of `Source`s, in most cases one for each mechanism. A rate is an
@@ -13,7 +13,6 @@ platform.
 from __future__ import annotations
 
 import operator
-from fractions import Fraction
 from typing import NamedTuple
 
 import numpy as np
@@ -178,6 +177,8 @@ def qubit_channel_rates(probabilities: list) -> list | None:
     Returns:
         list or None: 2**r integers in units of 2**-RATE_BITS, with 0 for the element 0.
     """
+    from fractions import Fraction
+
     size = len(probabilities)
     values = _walsh([Fraction(p) for p in probabilities])
     if min(values) <= 0:
@@ -253,6 +254,8 @@ def table_choices(table, coordinates: list, q: int) -> dict:
         dict: {response: probability} with exact Fractions, in the order of the table. Rows without a
             response are left out, and rows with equal responses are added.
     """
+    from fractions import Fraction
+
     out: dict = {}
     for coefficients, probability in zip(table.coefficients.tolist(), table.probabilities.tolist()):
         if probability <= 0.0:
@@ -270,6 +273,8 @@ def table_rates(choices: dict, q: int) -> list | None:
     Raises:
         ValueError: If the choices sum to more than 1.
     """
+    from fractions import Fraction
+
     total = sum(choices.values())
     if total > 1:
         raise ValueError("the probabilities of a table sum to more than 1")

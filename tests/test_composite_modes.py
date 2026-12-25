@@ -184,7 +184,8 @@ def test_a_stopped_call_leaves_no_outcomes_behind(call, monkeypatch):
 @pytest.mark.parametrize("shots", [1, 3])
 @pytest.mark.parametrize("native", [True, False])
 @pytest.mark.parametrize("q", [2, 3, 6])
-def test_a_stopped_shot_leaves_a_program_with_results_and_a_tableau(q, native, shots, monkeypatch):
+@pytest.mark.parametrize("kind", ["plain", "subclass", "events"])
+def test_a_stopped_shot_leaves_a_program_with_results_and_a_tableau(q, native, shots, kind, monkeypatch):
     """After Ctrl+C at any line of a tableau shot the program has a tableau and results, and its next shots are right."""
     if native and _backend._native() is None:
         pytest.skip("needs the extension")
@@ -198,21 +199,31 @@ def test_a_stopped_shot_leaves_a_program_with_results_and_a_tableau(q, native, s
         random.seed(k)
         np.random.seed(k)
 
+    class Sub(Program):
+        pass
+
+    monkeypatch.setattr("sdim._streams.EVENTS", kind == "events")
+    make = Sub if kind == "subclass" else Program
     calls = {"array": lambda p: p.sample_measurements(shots, method="tableau"), "simulate": lambda p: p.simulate(shots=shots)}
+    if kind == "events":
+        calls["frames"] = lambda p: p.sample_measurements(shots)
     for name, call in calls.items():
-        used = Program(c)
+        used = make(c)
         for _ in range(2):              # a kept runner takes other ways
             seed(1)
             call(used)
         seed(2)
-        want = Program(c).sample_measurements(3, method="tableau").tolist()
+        want = make(c).sample_measurements(3, method="tableau").tolist()
         hits = 0
-        for start in ("new", "read", "unread"):
+        for start in ("new", "read", "unread", "frames"):
             number = 1
             while True:
-                p = Program(c)
+                p = make(c)
                 seed(3)
-                if start != "new":
+                if start == "frames":           # a reference shot that nobody has read
+                    p.sample_detectors(2)
+                    p.sample_detectors(2)
+                elif start != "new":
                     call(p)
                 if start == "read":
                     assert p.stabilizer_tableau is not None and p.measurement_results is not None
@@ -225,5 +236,5 @@ def test_a_stopped_shot_leaves_a_program_with_results_and_a_tableau(q, native, s
                 assert results is not None and len(results) in (0, 2), at
                 seed(2)
                 assert p.sample_measurements(3, method="tableau").tolist() == want, at
-                number += 1 + number // 40
+                number += 1 + number // 15
         assert hits > 30

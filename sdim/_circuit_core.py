@@ -8,7 +8,9 @@ sampler for the same seed, or None for a circuit that those have to take.
 """
 from __future__ import annotations
 
+import copy
 import random
+import sys
 from array import array
 from functools import lru_cache
 from threading import RLock
@@ -25,7 +27,7 @@ from .pauli_channel import pauli_table_sampler
 from ._prime_powers import part_seeds, prime_powers
 from .gatedata import GateData, _held_params, _is_prime_dimension, _pauli_product, parse_pauli_product
 from .tableau import tableau_runner
-from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits
+from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits, with_private_draws
 
 _GATE_IDS = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9, "CNOT_INV": 10,
              "CZ": 11, "CZ_INV": 12, "SWAP": 13, "M": 14, "M_X": 15, "RESET": 16, "N1": 17, "N2": 18, "TICK": 21}
@@ -62,18 +64,20 @@ def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
     return core.noiseless_shot(seed, shot, resets, _backend.native_isa())
 
 
-_PYTHON_BYTES, _NUMPY_BYTES = random._inst.randbytes, np.random.bytes
+_PYTHON_BYTES = random._inst.randbytes
 _PYTHON_DRAWS = tuple((name, getattr(random, name)) for name in ("random", "uniform", "randint", "getrandbits"))
-_NUMPY_DRAWS = tuple((name, getattr(np.random, name)) for name in ("uniform", "randint"))
 
 
 def _own_generators() -> bool:
     """Whether the noise of a tableau shot comes from Python's and NumPy's own global generators, and nobody replaced them."""
+    # NumPy's own functions are those of its global RandomState. (They are compared here and not kept at
+    # import, which would load numpy.random for every process that builds a circuit.)
+    own = np.random.mtrand._rand
     # Before get_bit_generator there was no way to set another one.
     kind = getattr(np.random, "get_bit_generator", None)
     return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
             and all(getattr(random, name) == call for name, call in _PYTHON_DRAWS)
-            and all(getattr(np.random, name) == call for name, call in _NUMPY_DRAWS)
+            and all(getattr(np.random, name) == getattr(own, name) for name in ("uniform", "randint"))
             and (kind is None or type(kind()) is np.random.MT19937))
 
 
@@ -119,7 +123,19 @@ def noisy_records(core, objects=()):
         tables = [None] * len(objects)
         for slot, qudits in core.tables():
             tables[slot] = _table_of(objects[slot], qudits, core.dimension)
-    return core.noisy_shot(_PYTHON_BYTES, _NUMPY_BYTES, tables, _backend.native_isa())
+    return core.noisy_shot(_PYTHON_BYTES, np.random.mtrand._rand.bytes, tables, _backend.native_isa())
+
+
+def reference_records(core, seed: int):
+    """
+    The outcomes of every M, M_X and RESET, in the order of the circuit, of the shot without noise that a tableau gives when its outcomes
+    are drawn from random.Random(seed) (with_private_draws of sdim.tableau._draws). None where the older ways have to run.
+    """
+    rng = random.Random(seed)
+    if not _is_prime_dimension(core.dimension) or with_private_draws(rng, lambda: stock_getrandbits(measurement_outcome)) is None:
+        return None
+    records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False)
+    return None if records is None else records.row()[0]
 
 
 def tableau_shot(circuit, initial):
@@ -147,7 +163,7 @@ def noisy_shot(core, objects=()):
 def counted_records(core, seed: int, objects=()):
     """
     `noisy_records` with the counter based numbers of a 64-bit seed, and nothing drawn from a generator. The errors are those of
-    shot 0 of the forward frame sampler, and the random outcomes shot 0 of the fills of docs/measurement-records.md.
+    shot 0 of the forward frame sampler, and the random outcomes shot 0 of the fills of docs/design/measurement-records.md.
     """
     if not _is_prime_dimension(core.dimension):
         return None
@@ -211,6 +227,64 @@ def _plan_of(core, objects, frames: bool):
     return ForwardPlan(core.num_qudits, core.dimension, native, None, kinds, native.counts(len(kinds.kinds)))
 
 
+def in_blocks(circuit, shots: int, bit_packed: bool, table: bool) -> bool:
+    """
+    Whether the detectors of a call come from object_plan, in blocks of columns. `table` says whether the call has enough shots for the
+    table of the arrays, which is faster for circuits that it can be made for. But a long text that nobody has read into arrays stays
+    unread, as reading it takes longer than the shots.
+    """
+    store = _circuit.operations_of(circuit)
+    if type(store) is not _circuit._OperationStore or store.closed:
+        return False
+    unread = store.unread is not None
+    if not unread:
+        if not store.folded:
+            return False            # its loops, if it had any, are written out
+        # The length costs less than the object, which few_detectors takes only for many rows.
+        if (not (bit_packed and len(store.rows) >= 32 * 512) and not store.odd and not store.pending
+                and 0 <= _backend._native().store_length(store) <= _MOST_WRITTEN_FOR_FEW):
+            return False
+    held = held_core(circuit)
+    if held is None:
+        return False
+    operations, _, _, detectors, observables = held[0].totals()
+    if operations > _MOST_WRITTEN:
+        return True
+    if operations > _MOST_WRITTEN_FOR_FEW and (unread or not table):
+        return True
+    # Few shots are packed here in place of an array of whole numbers.
+    return not table and bit_packed and shots * (detectors + observables) > _MOST_UNPACKED
+
+
+def object_plan(circuit, n: int, detectors: bool, blocks: bool = False):
+    """
+    (core, ForwardPlan) for the shots of a circuit with n qudits, or None for a circuit that the object or its frames can't take. The
+    columns are the detectors and observables, or else the M, M_X and RESET outcomes. The plan stays with the object. Detectors are left
+    to the arrays and their table unless the circuit is too long to write its loops out, or `blocks` (see in_blocks).
+    """
+    held = held_core(circuit)
+    if held is None or stock_getrandbits(measurement_outcome) is None:
+        return None
+    core, objects, known = held
+    if core.num_qudits != n or not _is_prime_dimension(core.dimension):
+        return None
+    # The other way compares its plan with tables that somebody could change.
+    if objects and circuit.__dict__["operations"].unread is None:
+        return None
+    if detectors and not blocks and core.totals()[0] <= _MOST_WRITTEN:
+        return None
+    if "plans" not in known:
+        plan = _plan_of(core, objects, True)
+        if plan is not None:
+            sums = copy.copy(plan)
+            plan.of_core = sums.of_core = plan.of_records = True
+            plan.widths, sums.widths = (plan.records, 0), core.totals()[3:]
+            plan = plan, sums
+        known["plans"] = plan
+    plans = known["plans"]
+    return None if plans is None else (core, plans[detectors])
+
+
 def counted_shot(core, seed: int, objects=()):
     records = counted_records(core, seed, objects)
     return None if records is None else records.row()
@@ -218,14 +292,16 @@ def counted_shot(core, seed: int, objects=()):
 
 # A call of many shots writes the loops of at most this many operations out. Longer circuits run as they are.
 _MOST_WRITTEN = 1 << 26
+# The same for a call of few shots, and the most entries that such a call draws before it packs them.
+_MOST_WRITTEN_FOR_FEW = 1 << 20
+_MOST_UNPACKED = 1 << 20
 
 
-def _share_shots(draw, count: int, size: int, columns: int, events: float, large: bool) -> None:
-    """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill. `large` is q > 2."""
-    from ._frame_forward import _EVENT_NS, _ROW_NS, _THREAD_NS
+def _share_shots(draw, count: int, size: int, *facts) -> None:
+    """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill. `facts` go to _work_ns."""
+    from ._frame_forward import _THREAD_NS, _work_ns
 
-    work = count * events * _EVENT_NS[large] + count / 64 * columns * _ROW_NS[large]
-    threads = min(thread_count(), max(1, int(work / _THREAD_NS)))
+    threads = min(thread_count(), max(1, int(_work_ns(count, *facts) / _THREAD_NS)))
     if threads <= 1:
         draw(0, count)
         return
@@ -241,11 +317,7 @@ def _facts(q: int, dtype) -> tuple:
     from ._frame_forward import _digits, _plain_rate, _slow_count
 
     dtype = _sample_dtype(dtype, q)
-    share, large = _share_shots, q > 2
-
-    def shared(*args):
-        share(*args, large)
-    return dtype, dtype.itemsize, (_plain_rate, _slow_count, shared, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
+    return dtype, dtype.itemsize, (_plain_rate, _slow_count, _share_shots, *_digits(q), rules.MAX_BLOCK_WORK, _MOST_WRITTEN)
 
 
 def frame_shots(core, shots: int, seed: int, dtype="auto", objects=(), fixed: bool = False):
@@ -328,7 +400,9 @@ def _row_of(gate_id: int, controls, targets, params: dict, q: int):
 def _params_of(gate_id: int, shape: int, words, channel: str, p: float, factor: int, tag: str, q: int) -> dict:
     """The params that a row without a slot stands for."""
     if gate_id == 17:
-        return {"noise_channel": channel, "prob": p}
+        # Before Python 3.12 a letter made in C++ isn't the object of the literal, and a pickle would write it again. The caller
+        # can have given a string of another class, such as np.str_, which can't be interned.
+        return {"noise_channel": sys.intern(channel) if type(channel) is str else channel, "prob": p}
     if gate_id == 18:
         return {"prob": p}
     if gate_id == 22:
@@ -456,7 +530,11 @@ def _instructions(core, gate_data, heads, objects) -> list:
             row = core.row(first)
             first += 1
             if row[0] != -1:
-                made += _circuit._block_instructions(calls(row))
+                new = _circuit._block_instructions(calls(row))
+                if row[0] == 20 and row[5]:
+                    for op in new:
+                        op._stim_index = row[5] - 1
+                made += new
                 continue
             _, rounds, body, own = row
             if own:
@@ -487,10 +565,11 @@ class HeldCircuit:
         self.heads, self.objects, self.nodes, self.covered, self.lock = [], [], [], 0, RLock()
         self._slots, self._copies, self._head_slots, self._joined = {}, {}, {}, {}
 
-    def append(self, block) -> bool:
+    def append(self, block, number: int = 0) -> bool:
         """
         Appends a call as `_OperationStore.blocks` gives it. False, with no change, if the object can't hold it: a gate that
-        isn't in the usual table, a negative qudit, or a number that has no int32.
+        isn't in the usual table, a negative qudit, or a number that has no int32. `number` is the index of an observable in
+        Stim's text + 1, or 0.
         """
         controls, targets, gate_id, kind, params, gate_data, gate_name, name = block
         q = self.core.dimension
@@ -502,8 +581,10 @@ class HeldCircuit:
             row = _row_of(gate_id, controls, targets, params, q)
         except (KeyError, TypeError, ValueError, OverflowError):
             return False
-        if row is None or (gate_id in (17, 18) and row[2] not in "fpdt"):
+        if row is None or (gate_id in (17, 18) and row[2] not in ("", "f", "p", "d", "t")) or (number and gate_id != 20):
             return False
+        if number:
+            row = *row[:4], number, *row[5:]
         with self.lock:
             head = -1
             if gate_data is not self.gate_data or gate_name != name or gate_data.get_gate_name(gate_id) is not name:
@@ -516,7 +597,7 @@ class HeldCircuit:
             if self._put(gate_id, row, params, head, own):
                 return True
             # A sum that reaches before the first record. It can still be right in a longer circuit.
-            return gate_id in (19, 20) and self._put(gate_id, (_NONE, [], "", 0.0, 0, 0, ""), params, head, own)
+            return gate_id in (19, 20) and self._put(gate_id, (_NONE, [], "", 0.0, number, 0, ""), params, head, own)
 
     def _put(self, gate_id, row, params, head, own) -> bool:
         shape, words, channel, p, factor, inverse, tag = row
@@ -720,10 +801,10 @@ def any_core(circuit):
     return None if held is None else (held.core, held.objects)
 
 
-def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, reference_seed=lambda: random.getrandbits(64)):
+def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, reference_seed):
     """
     (detectors, observables, pending reference) of sdim._frame_forward.few_detectors from the object of the circuit, after a draw
-    from NumPy's generator and the one of `reference_seed`. None, with nothing drawn, for a circuit that the object or its frames can't take.
+    from NumPy's generator and the call reference_seed() for the seed of the reference shot. None, with nothing drawn, for a circuit that the object or its frames can't take.
     """
     held = held_core(circuit)
     if held is None:
@@ -758,7 +839,7 @@ def held_of(circuit):
         return None
     held, operations = HeldCircuit(core, circuit.gate_data), _circuit.operations_of(circuit)
     if type(operations) is not _circuit._OperationStore:
-        return held if all(map(held.append, _calls_of(operations))) else None
+        return held if all(held.append(*call) for call in _calls_of(operations)) else None
     view, ends, row = operations.folded_store(), [], 0
     if view.open_loops:
         return None
@@ -772,7 +853,7 @@ def held_of(circuit):
         gate_id, _, _, times, kind, body = rows[row]
         row += 1
         if gate_id != _circuit._LOOP_GATE:
-            if not held.append(_call_at(view, row - 1)):
+            if not held.append(_call_at(view, row - 1), body):
                 return None
         elif times and body:
             core.open_loop(times, not kind & _circuit._SHARED_ROUNDS)
@@ -780,6 +861,18 @@ def held_of(circuit):
         else:
             row += body
     return held
+
+
+def readable_core(circuit):
+    """
+    (core, objects) of a circuit for code that reads its rows, or None if no object can hold it. It is the one that the circuit
+    keeps, or a new one where its operations are a list.
+    """
+    kept = held_core(circuit)
+    if kept is not None:
+        return kept[:2]
+    held = held_of(circuit)
+    return held and (held.core, held.objects)
 
 
 def _call_at(view, row: int) -> tuple:
@@ -795,14 +888,18 @@ def _call_at(view, row: int) -> tuple:
 
 
 _FIELDS = ["gate_data", "gate_name", "qudit_index", "target_index", "gate_id", "name", "params"]
+_INDEXED = [*_FIELDS, "_stim_index"]
 
 
 def _calls_of(operations):
-    """The calls of a list of instructions, as `append` takes them. () for a list with something else in it."""
+    """The arguments of `append` for the calls of a list of instructions. A call without qudits for a list with something else in it."""
     calls, last = [], None
     for op in operations:
-        if type(op) is not _circuit.CircuitInstruction or list(vars(op)) != _FIELDS:
-            return [((), None, None, 0, None, None, None, None)]
+        number, fields = 0, list(vars(op)) if type(op) is _circuit.CircuitInstruction else ()
+        if fields == _INDEXED and op.gate_id == 20 and type(op._stim_index) is int and op._stim_index >= 0:
+            number, fields = op._stim_index + 1, _FIELDS
+        if fields != _FIELDS:
+            return [(((), None, None, 0, None, None, None, None), 0)]
         control, target = op.qudit_index, op.target_index
         kind = (control is not None) | (target is not None) << 1
         if (last is not None and kind and last[3] == kind and last[4] is op.params and last[5] is op.gate_data
@@ -812,7 +909,7 @@ def _calls_of(operations):
                 last[1].append(target)
             continue
         last = ([control], [target] if kind & 2 else None, op.gate_id, kind, op.params, op.gate_data, op.gate_name, op.name)
-        calls.append(last)
+        calls.append((last, number))
     return calls
 
 

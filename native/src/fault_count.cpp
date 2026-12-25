@@ -7,6 +7,7 @@
 
 #include "geo_skip.hpp"
 #include "numpy_out.hpp"
+#include "lengths.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -76,6 +77,8 @@ inline double skip_unit(double u, double lk, int64_t limit) {
 // ------------------------------------------------------------------ the law of K
 
 nb::tuple group_pmfs(In<int64_t> group_n, In<double> p, In<double> odds) {
+    require(len_of(p) == len_of(group_n), "group_pmfs: p has the wrong length");
+    require(len_of(odds) == len_of(group_n), "group_pmfs: odds has the wrong length");
     const auto n_groups = static_cast<int64_t>(group_n.shape(0));
     std::vector<int64_t> win_lo(n_groups), win_hi(n_groups), mode(n_groups), ptr(n_groups + 1);
     std::vector<double> pmf;
@@ -134,6 +137,8 @@ nb::tuple group_pmfs(In<int64_t> group_n, In<double> p, In<double> odds) {
 nb::tuple convolve_groups(In<int64_t> win_lo, In<int64_t> ptr, In<double> pmf, int64_t kmax, bool keep_rows) {
     const auto n_groups = static_cast<int64_t>(win_lo.shape(0));
     if (kmax < 0 || kmax >= (int64_t{1} << 40)) throw nb::value_error("kmax out of range");
+    require(len_of(ptr) == n_groups + 1, "convolve_groups: ptr has the wrong length");
+    require(len_of(pmf) >= ptr.data()[n_groups], "convolve_groups: pmf has the wrong length");
     const auto columns = static_cast<size_t>(kmax) + 1;
     const size_t kept = keep_rows ? static_cast<size_t>(n_groups) : 0;
     std::vector<double> table(kept * columns), cur(columns), next(columns), suffix;
@@ -246,6 +251,11 @@ int64_t select_by_rejection(int64_t c_lo, int64_t c_hi, int64_t shots, int64_t c
     const int64_t per = k + n_always;
     check_blocks(c_lo, c_hi, shots, chunk, states, k, per, out.shape(0));
     const auto n_u = static_cast<uint64_t>(accept.shape(0));
+    require(len_of(alias) == len_of(accept), "select_by_rejection: alias has the wrong length");
+    require(len_of(counted) >= len_of(accept), "select_by_rejection: counted has the wrong length");
+    require(k == 0 || len_of(accept) > 0, "select_by_rejection: accept has the wrong length");
+    require(len_of(mark) >= len_of(accept), "select_by_rejection: mark has the wrong length");
+    require(len_of(epoch) >= 1, "select_by_rejection: epoch has the wrong length");
     nb::gil_scoped_release release;
     int64_t stamp = epoch.data()[0];
     int64_t* const marks = mark.data();
@@ -299,6 +309,16 @@ int64_t select_by_groups(int64_t c_lo, int64_t c_hi, int64_t shots, int64_t chun
     if (static_cast<int64_t>(table.shape(0)) != n_groups || static_cast<int64_t>(table.shape(1)) <= k)
         throw nb::value_error("fault_count: a group table of the wrong shape");
     const auto columns = static_cast<int64_t>(table.shape(1));
+    require(len_of(group_start) == n_groups, "select_by_groups: group_start has the wrong length");
+    require(len_of(cum_n) == n_groups, "select_by_groups: cum_n has the wrong length");
+    require(len_of(win_lo) == n_groups, "select_by_groups: win_lo has the wrong length");
+    require(len_of(mode) == n_groups, "select_by_groups: mode has the wrong length");
+    require(len_of(ptr) == n_groups + 1, "select_by_groups: ptr has the wrong length");
+    require(len_of(pmf) >= ptr.data()[n_groups], "select_by_groups: pmf has the wrong length");
+    require(n_groups == 0 || len_of(members) >= cum_n.data()[n_groups - 1],
+            "select_by_groups: members has the wrong length");
+    require(len_of(mark) >= len_of(members), "select_by_groups: mark has the wrong length");
+    require(len_of(epoch) >= 1, "select_by_groups: epoch has the wrong length");
     nb::gil_scoped_release release;
     int64_t stamp = epoch.data()[0];
     int64_t* const marks = mark.data();
@@ -472,6 +492,16 @@ void fire_listed(int64_t c_lo, int64_t c_hi, Rows det, Rows obs, int64_t chunk, 
     const auto no = static_cast<int64_t>(obs.shape(1));
     const auto d_u = static_cast<uint64_t>(d);
     const bool record = coef_ptr.shape(0) > 0;
+    // The rows of these blocks, the fired mechanisms of them all, and what is recorded for them.
+    const int64_t listed = std::max<int64_t>(std::min(shots, c_hi * chunk) - c_lo * chunk, 0);
+    require(len_of(offsets) > listed, "fire_listed: offsets has the wrong length");
+    const int64_t fired = offsets.data()[listed];
+    require(len_of(mechanism_index) >= fired, "fire_listed: mechanism_index has the wrong length");
+    require(len_of(tab_alias) == len_of(tab_keep), "fire_listed: tab_alias has the wrong length");
+    if (record) {
+        require(len_of(coef_ptr) > fired, "fire_listed: coef_ptr has the wrong length");
+        require(len_of(coef_out) >= coef_ptr.data()[fired], "fire_listed: coef_out has the wrong length");
+    }
     with_item_type(det, obs, [&](auto zero) {
         using T = decltype(zero);
         nb::gil_scoped_release release;
@@ -557,6 +587,16 @@ void replay_fired(Rows det, Rows obs, int64_t d, In<int64_t> offsets, In<int64_t
     const auto nd = static_cast<int64_t>(det.shape(1));
     const auto no = static_cast<int64_t>(obs.shape(1));
     if (static_cast<int64_t>(offsets.shape(0)) != shots + 1) throw nb::value_error("replay_fired: offsets of the wrong length");
+    const int64_t fired = offsets.data()[shots], n_mech = len_of(mech_table);
+    require(len_of(mechanism_index) >= fired, "replay_fired: mechanism_index has the wrong length");
+    require(len_of(coefficient_offsets) > fired, "replay_fired: coefficient_offsets has the wrong length");
+    require(len_of(coefficients) >= coefficient_offsets.data()[fired],
+            "replay_fired: coefficients has the wrong length");
+    require(len_of(gen_ptr) == n_mech + 1, "replay_fired: gen_ptr has the wrong length");
+    const int64_t n_gens = gen_ptr.data()[n_mech];
+    require(len_of(ent_ptr) > n_gens, "replay_fired: ent_ptr has the wrong length");
+    require(len_of(ent_tgt) >= ent_ptr.data()[n_gens], "replay_fired: ent_tgt has the wrong length");
+    require(len_of(ent_val) >= ent_ptr.data()[n_gens], "replay_fired: ent_val has the wrong length");
     with_item_type(det, obs, [&](auto zero) {
         using T = decltype(zero);
         nb::gil_scoped_release release;
@@ -586,6 +626,8 @@ void replay_fired(Rows det, Rows obs, int64_t d, In<int64_t> offsets, In<int64_t
 // sdim.dem._pack_sizes.
 template <class P>
 void pack_sizes(In<P> pack, In<int64_t> block_start, In<int64_t> first_gen, In<int64_t> n_gens, Out<int64_t> sizes) {
+    require(len_of(first_gen) == len_of(block_start), "pack_sizes: first_gen has the wrong length");
+    require(len_of(n_gens) == len_of(block_start), "pack_sizes: n_gens has the wrong length");
     nb::gil_scoped_release release;
     for (size_t k = 0; k < block_start.shape(0); ++k) {
         int64_t at = block_start.data()[k] + 1;

@@ -57,7 +57,12 @@ def _stop_at(number, work):
     seen, before = [0], {}
 
     def points(frame):
-        """Whether the last instruction was one that looks for signals after it."""
+        """
+        Whether the last instruction was one that looks for signals after it.  A call that raises does not, and its
+        exception goes to a PUSH_EXC_INFO.  Another one raised there would leave the first in sys.exception() for good.
+        """
+        if names(frame.f_code).get(frame.f_lasti) == "PUSH_EXC_INFO":
+            return False
         name = names(frame.f_code).get(before.get(frame))
         return name is None or name.startswith(("CALL", "RESUME", "JUMP_BACKWARD")) and "INTRINSIC" not in name
 
@@ -128,7 +133,7 @@ def test_an_exception_leaves_no_lock_held(mode, kind):
         number += 1
         stopped, points = _stop_at(number, work)
         # Without the extension the locks of several circuits can wait for the end of the traceback.
-        assert _free(stores, locks), number
+        assert _free(stores, locks) and sys.exception() is None, number
     # The start of _with, and after the call of body and the one of __exit__, at least.
     assert number > 3 and number == points + 1 and inside and all(inside)
 

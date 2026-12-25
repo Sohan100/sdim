@@ -92,6 +92,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/frame_packed_setup.cpp
     src/frame_packed_out.cpp
     src/cache_checks.cpp
+    src/observable_indices.cpp
     src/store_checks.cpp
     src/fault_checks.cpp
     src/frame_first.cpp
@@ -99,10 +100,15 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/decode_lift.cpp
     src/dem_fast.cpp
     src/decode_match.cpp
+    src/decode_match_folded.cpp
     src/decode_presolve.cpp
+    src/match_reach.cpp
     src/decode_tables.cpp
     src/output_pool.cpp
     src/pauli_digits.cpp
+    src/clifford_string.cpp
+    src/pauli_bits.cpp
+    src/pauli_string.cpp
     src/pauli_run.cpp
     src/pauli_rows.cpp
     src/pauli_store.cpp
@@ -119,11 +125,13 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/magic_compile.cpp src/magic_shots.cpp
     src/magic_order.cpp src/magic_state.cpp
     src/text_write.cpp
-    src/text_read.cpp
+    src/circuit_text.cpp src/stim_write.cpp
+    src/text_read.cpp src/dem_text_read.cpp
     src/stim_read.cpp
     src/tableau_gates.cpp
     src/flat_ops.cpp
-    src/column_shot.cpp
+    src/column_shot.cpp src/core_errors.cpp src/error_explain.cpp src/circuit_places.cpp
+    src/regions.cpp src/flows.cpp src/time_reverse.cpp
     src/residue_shot.cpp
     src/prime_power_frame.cpp
     src/composite_shot.cpp
@@ -151,10 +159,13 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/kept_rows.cpp
     src/circuit_loops.cpp src/state_echelon.cpp src/store_detectors.cpp src/loop_prep.cpp
     src/feedback_rewrite.cpp
-    src/record_relations.cpp src/power_relations.cpp src/record_rows.cpp
+    src/record_relations.cpp src/power_relations.cpp src/record_rows.cpp src/record_spread.cpp
     src/m2d.cpp src/shot_text.cpp
     src/graphlike_split.cpp
-    src/poisson_sparse.cpp src/poisson_marks.cpp)
+    src/poisson_sparse.cpp src/poisson_marks.cpp
+    src/worker_wait.cpp
+    src/correlated_match.cpp
+    src/flip_simulator.cpp src/poisson_fired.cpp)
 
 # A build that fails is retried without CMake (pyproject.toml), and for an editable install that
 # retry has no .pth file, so it falls back to scikit-build-core's own import hook, which imports
@@ -192,7 +203,15 @@ if(MSVC)
 endif()
 nanobind_add_module(_native NB_STATIC NOMINSIZE PROTECT_STACK ${SDIM_SOURCES})
 target_compile_features(_native PRIVATE cxx_std_20)
-# team.hpp starts threads, which an older glibc has in a library of its own.
+# Every source loads an array argument as array_args.hpp says, so that with NumPy before 2.1 what a
+# signal handler raises while it loads is not lost.
+target_compile_definitions(_native PRIVATE SDIM_FORCES_ARRAY_ARGS)
+if(MSVC)
+  target_compile_options(_native PRIVATE "/FI${CMAKE_CURRENT_SOURCE_DIR}/src/array_args.hpp")
+else()
+  target_compile_options(_native PRIVATE "SHELL:-include \"${CMAKE_CURRENT_SOURCE_DIR}/src/array_args.hpp\"")
+endif()
+# team.hpp and run_team.hpp start threads, which an older glibc has in a library of its own.
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 target_link_libraries(_native PRIVATE Threads::Threads)
@@ -207,18 +226,16 @@ if(APPLE)
     target_link_options(_native PRIVATE "LINKER:-U,_${sdim_sym}")
   endforeach()
 endif()
-# The DEM walk, the frame sampler's geometric skips and the decoder's certificates must round every
-# binary64 operation on its own, as numba and sdim._geometric do: no fused multiply-add.
+# Every binary64 operation is rounded on its own, in all sources, as numba and Python do: no fused multiply-add.
+# With one, a platform that has it (arm64, or AVX2 code) could draw other rows from the same seed.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/dem_fast.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp src/frame_kernel.cpp src/fault_count.cpp src/magic_shots.cpp src/magic_state.cpp src/fault_checks.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  target_compile_options(_native PRIVATE -ffp-contract=off)
 elseif(MSVC)
-  set_source_files_properties(src/dem_fast.cpp src/dem_walk.cpp src/dem_chain.cpp src/dem_edges.cpp src/frame_events.cpp src/frame_events_q.cpp src/dem_build.cpp src/dem_core.cpp src/dem_sampler.cpp src/frame_packed_setup.cpp src/frame_packed.cpp src/decode_tables.cpp src/phase_space.cpp src/frame_kernel.cpp src/fault_count.cpp src/magic_shots.cpp src/magic_state.cpp src/fault_checks.cpp PROPERTIES COMPILE_OPTIONS "/fp:precise")
+  target_compile_options(_native PRIVATE /fp:precise)
 endif()
-# The decoder's exact solver and tables compute in int64 as numba does, where + and * wrap around
-# (APPEND keeps decode_tables.cpp's -ffp-contract=off above).
+# The decoder's exact solver and tables compute in int64 as numba does, where + and * wrap around.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  set_source_files_properties(src/decode_presolve.cpp src/decode_lift.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
-  set_property(SOURCE src/decode_tables.cpp APPEND PROPERTY COMPILE_OPTIONS "-fwrapv")
+  set_source_files_properties(src/decode_presolve.cpp src/decode_lift.cpp src/decode_tables.cpp PROPERTIES COMPILE_OPTIONS "-fwrapv")
 endif()
 set_target_properties(_native PROPERTIES CXX_EXTENSIONS OFF)
 # No -march: the extension targets the baseline of its architecture, and the kernels choose

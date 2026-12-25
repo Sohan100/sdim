@@ -3,12 +3,15 @@ The code of the guide to non-Clifford circuits (docs/t-gates.md, linked from the
 and prints what its comments say.
 
 The guide's ```python blocks are run in order in one namespace, as a reader would paste them.
+A block that needs an optional package has the line `<!-- needs: name -->` before its fence
+and is left out when the package is missing.
 A line `print(...)  # text` must print a line that `text` starts with. The refusals that the
 guide's table lists for sdim are raised as it says.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
 from pathlib import Path
 
@@ -30,8 +33,12 @@ def section() -> str:
 def test_section_examples_run_and_print_what_they_say():
     # A checkout without shepherd installed imports its shepherd/ folder as a namespace package.
     pytest.importorskip("shepherd.decoder")
-    blocks = re.findall(r"```python\n(.*?)```", section(), flags=re.S)
-    assert len(blocks) >= 6
+    marked = re.findall(r"^(?:<!-- needs: (\w+) -->\n)?```python\n(.*?)```", section(),
+                        flags=re.S | re.M)
+    assert len(marked) >= 6
+    missing = sorted({needs for needs, _ in marked
+                      if needs and importlib.util.find_spec(needs) is None})
+    blocks = [block for needs, block in marked if needs not in missing]
     expected = [m.group(1) for block in blocks
                 for m in re.finditer(r"^\s*print\(.*\)\s+# (.*)$", block, flags=re.M)]
     assert len(expected) >= 5
@@ -44,6 +51,8 @@ def test_section_examples_run_and_print_what_they_say():
         assert comment == out or comment.startswith(out + ":"), (out, comment)
     result = namespace["result"]
     assert result.predictions.shape == namespace["obs"].shape
+    if missing:
+        pytest.skip(f"the blocks that need {', '.join(missing)} were left out; the others ran")
 
 
 def test_section_names_every_magic_refusal_code():

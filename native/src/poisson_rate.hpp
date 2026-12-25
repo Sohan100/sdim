@@ -1,4 +1,4 @@
-// Exact rates of the noise events of docs/noise-events.md, the native twin of sdim._poisson_rates.subgroup_rate.
+// Exact rates of the noise events of docs/design/noise-events.md, the native twin of sdim._poisson_rates.subgroup_rate.
 #pragma once
 
 #include <nanobind/nanobind.h>

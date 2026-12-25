@@ -1,0 +1,54 @@
+"""
+Tells an error that a signal handler raised from the error a fallback expects.
+
+A handler runs between any two steps of the main thread, also inside a `try` whose `except Exception`
+means "do it the other way". What it raises (a TimeoutError of an alarm, say) is not about that
+code and has to reach the caller, so such a clause starts with
+
+    if raised_by_signal_handler(error):
+        raise
+
+KeyboardInterrupt needs no such line: `except Exception` does not catch it.
+"""
+import _signal      # built in. To import signal reads a file, which can fail for the same reason as what is looked at here.
+
+
+def raised_by_signal_handler(error: BaseException) -> bool:
+    """
+    Whether a handler set with `signal.signal` is among the frames that `error` passed through. A
+    handler written in C has no frame and is not seen.
+    """
+    codes = set()
+    for number in _signal.valid_signals():
+        handler = _signal.getsignal(number)
+        for function in (handler, getattr(handler, "func", None), getattr(type(handler), "__call__", None)):
+            code = getattr(getattr(function, "__func__", function), "__code__", None)
+            if code is not None:
+                codes.add(code)
+    # Also the errors that `error` was made from: numba raises a SystemError from what a handler raised. Not its
+    # context, which is also whatever the caller of sdim is handling at the time.
+    left, seen = [error], set()
+    while left:
+        error = left.pop()
+        if error is None or id(error) in seen:
+            continue
+        seen.add(id(error))
+        traceback = error.__traceback__
+        while traceback is not None:
+            if traceback.tb_frame.f_code in codes:
+                return True
+            traceback = traceback.tb_next
+        left.append(error.__cause__)
+    return False
+
+
+def interrupt_behind(error: BaseException):
+    """
+    The interrupt that `error` stands for, or None. A function compiled by numba that a signal handler
+    interrupts can raise a SystemError whose cause is what the handler raised.
+    """
+    cause = error.__cause__
+    if type(error) is SystemError and cause is not None:
+        if isinstance(cause, KeyboardInterrupt) or raised_by_signal_handler(cause):
+            return cause
+    return None

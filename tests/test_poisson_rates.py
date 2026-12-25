@@ -1,5 +1,5 @@
 """
-The law of noise events (sdim/_poisson_rates.py, docs/noise-events.md).
+The law of noise events (sdim/_poisson_rates.py, docs/design/noise-events.md).
 
 Every circuit below has two Bell pairs whose four detectors read the X and Z part of a Pauli on each of two
 qudits, so its law shows a channel completely. The law of the events is worked out here from the

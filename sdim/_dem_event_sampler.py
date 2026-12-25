@@ -4,7 +4,7 @@ The DEM sampler on the noise events of `sdim._poisson_kernel`, which `sdim._stre
 `sdim.dem` hands over here when that is true and the chain walk is off: `DetectorErrorModel.sample`
 calls `sample_model`, a `CompiledDemSampler` becomes an `EventDemSampler`, and `Program` keeps a `ModelEvents` for
 `method="dem"`. The rows have the law of the default walk
-and come from another random stream, so a seed gives other rows. `docs/noise-events.md` has the law and the streams.
+and come from another random stream, so a seed gives other rows. `docs/design/noise-events.md` has the law and the streams.
 
 A model that the events do not take keeps the default walk: one with a probability below 0 or above 1, which that walk
 reads as never and always, and one that it refuses with its own error. So do the calls that ask for fired mechanisms.

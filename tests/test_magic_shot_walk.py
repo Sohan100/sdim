@@ -17,8 +17,10 @@ from scipy import stats
 import sdim
 from sdim import _backend, magic
 from sdim._magic_sample import shot_walk
+from sdim.dem import _native_walk_plan
 
 from . import _magic_circuits as circuits
+from ._jit_mode import sized
 from .test_magic_blocks import MODELS
 from .test_magic_model import noisy, noisy_memory
 from .test_magic_sampler import noisy_law
@@ -224,12 +226,13 @@ def test_qubit_models_on_both_sides_of_each_limit(circuit, want, p):
     assert (new._shot_walk() is not None) == large
     with _backend._without_native():
         assert old._shot_walk() is None
-        rows = [old.sample(n) for n in (700, 3000)]
-        kept = [old.sample(3000, postselect=mask) for mask in masks(old)]
-    for got, wanted in zip([new.sample(n) for n in (700, 3000)], rows):
+        sizes = (700, sized(3000, 900))
+        rows = [old.sample(n) for n in sizes]
+        kept = [old.sample(sizes[1], postselect=mask) for mask in masks(old)]
+    for got, wanted in zip([new.sample(n) for n in sizes], rows):
         assert_same(got, wanted)
     for mask, wanted in zip(masks(new), kept):
-        assert_same(new.sample(3000, postselect=mask, threads=2), wanted)
+        assert_same(new.sample(sizes[1], postselect=mask, threads=2), wanted)
 
 
 @pytest.mark.parametrize("p", (0.01, 0.4))
@@ -237,7 +240,7 @@ def test_qubit_models_on_both_sides_of_each_limit(circuit, want, p):
 def test_qubit_models_with_general_channels(circuit, p):
     model = magic.model(ring(*circuit, p=p, table=True))
     assert (model.table_index >= 0).any()
-    check(model, np.int64)
+    check(model, np.int64, sized(SIZES, (100, 700, 256, 1, 37, 0, 500)))
 
 
 def test_qubit_memories():
@@ -463,3 +466,123 @@ def test_masked_shots_with_many_generators_in_a_mechanism(name, size):
     bins = (np.array([0, 30]), np.array([p]), np.array([np.log1p(-p)]), info, a.bins[4], np.zeros(0, dtype=np.int64))
     arrays = a._replace(bins=bins, walk=(np.array(joined, dtype=np.asarray(a.walk[0]).dtype), *a.walk[1:]))
     assert_kept(arrays, sampler.num_detectors, sampler.num_observables)
+
+
+def widened(sampler):
+    """The `MagicShotWalk` of a sampler's arrays with lanes, or None when they do not take the model."""
+    a = sampler._arrays
+    walk = shot_walk(a, sampler.num_detectors)
+    plan = _native_walk_plan(_backend._native(), a.bins[3], a.walk[0], a.walk[4], a.bins[5], a.bins[0], 2, False)
+    return walk if walk.widen(plan, a.bins) else None
+
+
+@pytest.mark.parametrize("isa", ["scalar", "avx2", "avx512"])
+@pytest.mark.parametrize("circuit", [
+    ring(3, (1,), 0, 0.3), ring(20, (1,), 109, 0.02), ring(65, (), 0, 0.4), ring(31, (1, 2, 3), 0, 0.1),
+    ring(32, (1, 2, 3), 9, 0.4), ring(12, (1, 2, 3), 150, 0.004), noisy_memory(2, 12, 12), noisy_memory(2, 3, 2),
+], ids=lambda c: str(c.num_qudits))
+def test_the_lanes_draw_the_same_rows(circuit, isa, monkeypatch):
+    """Rows of every integer type and bit-packed ones, for any number of blocks, also from the middle of the states."""
+    if isa not in _backend.native_supported_isas():
+        pytest.skip(f"needs {isa}")
+    monkeypatch.setattr(_backend, "_default_isa", isa)
+    sampler = magic.MagicSampler(magic.model(circuit), seed=1)
+    walk, nd, no = widened(sampler), sampler.num_detectors, sampler.num_observables
+    states = np.random.default_rng(5).integers(0, 2 ** 64, size=(40, 4), dtype=np.uint64)
+    for lo, hi, dtype in ((0, 40, np.uint8), (0, 1, np.int8), (3, 5, np.uint16), (1, 10, np.int32), (0, 17, np.int64), (4, 4, np.uint8)):
+        want, got = [[np.full((256 * hi, n), 7, dtype=dtype) for n in (nd, no)] for _ in range(2)]
+        assert walk.rows(states, lo, hi, *want) and walk.lanes(states, lo, hi, *got)
+        assert_same(got, want)
+        packed = [np.full((256 * hi, (n + 7) // 8), 7, dtype=np.uint8) for n in (nd, no)]
+        assert walk.lanes(states, lo, hi, *packed, packed=True)
+        for bits, rows in zip(packed, want):
+            np.testing.assert_array_equal(bits[256 * lo:], np.packbits(rows[256 * lo:].astype(np.uint8), axis=1, bitorder="little"))
+
+
+def test_the_lanes_refuse_what_they_do_not_draw():
+    many = magic.MagicSampler(magic.model(ring(33, (1, 2, 3))), seed=1)
+    general = magic.MagicSampler(magic.model(ring(20, (1, 2), table=True)), seed=1)
+    for sampler in (many, general):
+        assert widened(sampler) is None and not sampler._shot_walk().lanes_pay()
+    memory = magic.MagicSampler(magic.model(noisy_memory(2, 12, 12)), seed=1)
+    states = memory._stream.states(0, 2)
+    det, obs = np.zeros((512, memory.num_detectors), dtype=np.uint8), np.zeros((512, memory.num_observables), dtype=np.uint8)
+    bits = np.zeros((512, (memory.num_detectors + 7) // 8), dtype=np.uint8), np.zeros((512, 1), dtype=np.uint8)
+    assert not memory._shot_walk().lanes(states, 0, 2, det, obs)
+    walk = widened(memory)
+    assert walk.lanes(states, 0, 2, det, obs) and walk.lanes(states, 0, 2, *bits, packed=True)
+    assert not walk.lanes(states, 0, 2, det[:511], obs) and not walk.lanes(states, 0, 2, bits[0][:511], bits[1], packed=True)
+    assert not walk.lanes(states, 0, 2, det, obs, packed=True) and not walk.lanes(states, 0, 2, *bits)
+    assert not walk.lanes(states, 0, 2, bits[0].astype(np.int8), bits[1].astype(np.int8), packed=True)
+    with pytest.raises(ValueError, match="states"):
+        walk.lanes(states, 0, 3, det, obs)
+
+
+def test_the_lanes_leave_circuits_that_turn_often_to_the_other_walk():
+    """A shot with a rotation costs more in lanes, so they take a model only where few faults turn one."""
+    assert magic.MagicSampler(magic.model(noisy_memory(2, 12, 12)), seed=1)._shot_walk().lanes_pay()
+    for circuit in (ring(65, ()), ring(31, (1, 2, 3))):
+        sampler = magic.MagicSampler(magic.model(circuit), seed=1)
+        assert widened(sampler) and not widened(sampler).lanes_pay()
+
+
+def test_the_width_of_a_value_decides_whether_the_lanes_draw_a_call(monkeypatch):
+    monkeypatch.setattr(magic, "_WIDE_BUILD", (0.0, 0.0))
+    model = magic.model(noisy_memory(2, 12, 12))
+    narrow, wide = [magic.MagicSampler(model, seed=4, dtype=dtype) for dtype in ("auto", np.int64)]
+    values = narrow.num_detectors + narrow.num_observables
+    monkeypatch.setattr(magic, "_WIDE_BYTES", 2 * values / (narrow._draw_cost() / 8.0))
+    assert narrow._wide_candidates(5000, False) > 0 == wide._wide_candidates(5000, False)
+    assert wide._wide_candidates(5000, True) > 0
+    assert all(map(np.array_equal, narrow.sample(5000), wide.sample(5000)))
+    assert narrow._wide and wide._wide is None
+    bits = wide.sample(5000, bit_packed=True)
+    assert wide._wide           # packed rows are the same for any dtype
+    assert_same(bits, tuple(np.packbits(x, axis=1, bitorder="little") for x in narrow.sample(5000)))
+    assert all(map(np.array_equal, narrow.sample(5000), wide.sample(5000)))
+
+
+@pytest.mark.parametrize("error", [MemoryError, KeyboardInterrupt])
+def test_an_exception_while_the_lanes_are_made_does_not_rule_them_out(error, monkeypatch):
+    monkeypatch.setattr(magic, "_WIDE_BUILD", (0.0, 0.0))
+    model = magic.model(noisy_memory(2, 12, 12))
+    sampler, other = [magic.MagicSampler(model, seed=4) for _ in range(2)]
+    plan = magic._native_walk_plan
+
+    def fails(*args):
+        raise error
+
+    monkeypatch.setattr(magic, "_native_walk_plan", fails)
+    with pytest.raises(error):
+        sampler.sample(5000)
+    assert sampler._wide is None
+    monkeypatch.setattr(magic, "_native_walk_plan", plan)
+    assert_same(sampler.sample(5000), other.sample(5000, threads=1))
+    assert sampler._wide
+
+
+def test_a_sampler_makes_the_lanes_when_they_have_paid_for_themselves(monkeypatch):
+    """Counts decide, not a clock, and no row or place in the stream depends on it."""
+    monkeypatch.setattr(magic, "_WIDE_BUILD", (20.0, 30.0))  # with much noise the first call pays for them
+    model = magic.model(noisy_memory(2, 12, 12))
+    sizes = (1500, 300, 70, 9000, 256, 1279, 1280, 20000, 1)
+    with _backend._without_native():
+        old = magic.MagicSampler(model, seed=4, dtype="auto")
+        rows = [old.sample(n) for n in sizes]
+    new, bits = [magic.MagicSampler(model, seed=4, dtype="auto") for _ in range(2)]
+    needed = magic._WIDE_BUILD[0] * model.num_mechanisms
+    drawn, made = 0.0, []
+    for shots, want in zip(sizes, rows):
+        drawn += new._wide_candidates(shots)
+        assert_same(new.sample(shots), want)
+        made.append(bool(new._wide))
+        assert made[-1] == (drawn >= needed)
+        assert_same(bits.sample(shots, bit_packed=True), tuple(np.packbits(x, axis=1, bitorder="little") for x in want))
+        # A packed call that comes before the packed limit draws dense rows, for which the lanes pay earlier.
+        assert bool(bits._wide) == (drawn >= needed)
+    assert not made[0] and made[-1]
+    assert new._wide_candidates(1279) == 0
+    want = magic.MagicSampler(model, seed=9, dtype="auto").sample(70_000, threads=1)
+    for threads in (1, 3):
+        got = magic.MagicSampler(model, seed=9, dtype="auto").sample(70_000, threads=threads, bit_packed=True)
+        assert_same(got, tuple(np.packbits(x, axis=1, bitorder="little") for x in want))

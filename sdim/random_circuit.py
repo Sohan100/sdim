@@ -26,7 +26,8 @@ def generate_random_clifford_circuit(num_qudits, num_gates, dimension, measureme
         dimension (int): The Hilbert space dimension of each qudit.
         measurement_rounds (int, optional): Number of measurement rounds to add at the end.
             In each round, every qudit is measured. Defaults to 0.
-        seed (int, optional): Seed for reproducibility. Defaults to None.
+        seed (int, optional): Seed for reproducibility. It leaves Python's `random` module as it is.
+            Defaults to None, which draws from that module.
         gate_set (list of str, optional): Gates to sample from instead of the list above, by name or
             alias, placed on qudits as the note above says. Noise gates (N1, N2) take their default
             parameters; MUL needs a scalar, so it cannot be in the set. Defaults to None.
@@ -37,9 +38,8 @@ def generate_random_clifford_circuit(num_qudits, num_gates, dimension, measureme
     Raises:
         Any exceptions that may be raised by the Circuit class.
     """
-    # Set the random seed if provided
-    if seed is not None:
-        random.seed(seed)
+    # A generator of its own for a seed, so that other threads and the caller's random numbers have no part in it.
+    rng = random if seed is None else random.Random(seed)
     
     # Define the list of implemented Clifford gates.
     available_gates = gate_set or ["H", "P", "CNOT", "X", "Z", "H_INV", "P_INV", "CNOT_INV", "X_INV", "Z_INV", "CZ", "CZ_INV"]
@@ -58,14 +58,14 @@ def generate_random_clifford_circuit(num_qudits, num_gates, dimension, measureme
     
     # Uniformly select num_gates gates.
     for _ in range(num_gates):
-        gate = random.choice(available_gates)
+        gate = rng.choice(available_gates)
         if gate in two_qudit_gates:
             # For two-qudit gates, choose two distinct qudits.
-            qudits = random.sample(range(num_qudits), 2)
+            qudits = rng.sample(range(num_qudits), 2)
             circuit.add_gate(gate, qudits[0], qudits[1])
         else:
             # For single-qudit gates, choose one qudit.
-            qudit = random.randint(0, num_qudits - 1)
+            qudit = rng.randint(0, num_qudits - 1)
             circuit.add_gate(gate, qudit)
     
     # Add measurement rounds (if any)

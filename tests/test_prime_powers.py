@@ -7,7 +7,7 @@ from math import prod
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _streams
 from sdim._prime_powers import outcome_by_parts, part_seeds, prime_powers, seeded_outcomes
 from sdim.tableau._draws import outcome_chooser, with_chosen_outcomes
 from sdim.tableau.tableau_composite import WeylTableau
@@ -123,13 +123,13 @@ def test_a_value_that_is_not_allowed_is_refused_and_the_chooser_ends_with_its_wo
 
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 97, 65537, 2147483629])
 def test_at_a_prime_the_outcomes_are_those_of_the_record_fills(q, monkeypatch):
-    """Row 0 of the sampler of docs/measurement-records.md, on more random outcomes than a block has."""
+    """Row 0 of the sampler of docs/design/measurement-records.md, on more random outcomes than a block has."""
     n = 40
     c = Circuit(n, q)
     for _ in range(30):
         c.add_gate("H", list(range(n)))
         c.add_gate("M", list(range(n)))
-    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    monkeypatch.setattr(_streams, "EVENTS", True)
     np.random.seed(5)
     row = np.asarray(Program(c).sample_measurements(1)).reshape(-1).tolist()
     np.random.seed(5)

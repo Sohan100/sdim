@@ -6,7 +6,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core, _core_reference
+from sdim import Circuit, Program, _backend, _circuit_core, _core_reference, _streams
 from sdim.circuit import operations_of
 
 NOISE = "N1"
@@ -132,7 +132,7 @@ def told(program, seed):
 
 def run(seed, edits, events, monkeypatch):
     rng = random.Random(seed)
-    monkeypatch.setattr("sdim._streams.EVENTS", events == "1")
+    monkeypatch.setattr(_streams, "EVENTS", events == "1")
     monkeypatch.setattr("sdim._frame_forward.takes_few", lambda store: True)
     done, objects = 0, 0
     while done < edits:

@@ -7,6 +7,8 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <unordered_set>
+#include <utility>
 
 namespace sdim_native {
 namespace {
@@ -333,9 +335,9 @@ namespace {
 
 class Lister {
 public:
-    Lister(const CircuitCore& core, CoreList what, I64 most, CoreRuns& out)
+    Lister(const CircuitCore& core, CoreList what, I64 most, CoreRuns& out, bool folded)
         : c_(core), frames_(what == CoreList::frames), noise_(what != CoreList::gates),
-          paulis_(what == CoreList::gates || what == CoreList::all), most_(most), out_(out) {}
+          paulis_(what == CoreList::gates || what == CoreList::all), most_(most), out_(out), folded_(folded) {}
 
     bool list(I64 first, I64 end) {
         std::size_t begin = out_.runs.size();       // a run stays in its round
@@ -353,6 +355,7 @@ public:
             if (gate == kCoreDetector || gate == kCoreObservable) {
                 if (!frames_) continue;
                 if (kind.shape == CoreShape::none) return false;
+                if (gate == kCoreObservable && kind.factor && (repeats_ || !numbers_.insert(kind.factor).second)) return false;
                 if (out_.runs.size() > begin && out_.runs.back().gate == gate && out_.runs.back().row + out_.runs.back().count == row) {
                     ++out_.runs.back().count;
                     continue;
@@ -375,11 +378,18 @@ public:
             }
             out_.runs.push_back({gate, c_.kind_of(row), at, count, row});
         }
-        return static_cast<I64>(out_.runs.size()) <= most_;
+        return static_cast<I64>(out_.runs.size()) + more_ <= most_;
     }
 
 private:
     bool loop(I64 row, I64 body) {
+        const bool repeats = std::exchange(repeats_, repeats_ || c_.rounds(row) > 1);
+        const bool listed = folded_ ? fold(row, body) : unroll(row, body);
+        repeats_ = repeats;
+        return listed;
+    }
+
+    bool unroll(I64 row, I64 body) {
         const std::size_t first = out_.runs.size(), inner = out_.rounds.size();
         if (!list(row + 1, row + 1 + body)) return false;
         const std::size_t size = out_.runs.size() - first, loops = out_.rounds.size() - inner;
@@ -404,18 +414,38 @@ private:
         return true;
     }
 
+    bool fold(I64 row, I64 body) {
+        const std::size_t first = out_.runs.size();
+        const I64 before = more_, rounds = c_.rounds(row);
+        out_.runs.push_back({kRunLoop, 0, nullptr, rounds, 0});
+        if (!list(row + 1, row + 1 + body)) return false;
+        const I64 size = static_cast<I64>(out_.runs.size() - first) - 1, all = size + more_ - before;
+        if (size == 0) {
+            out_.runs.pop_back();
+            return true;
+        }
+        if (rounds > most_ / all) return false;
+        more_ += all * (rounds - 1);
+        out_.runs[first].row = size;
+        return true;
+    }
+
     const CircuitCore& c_;
     bool frames_, noise_, paulis_;
+    bool repeats_ = false;                      // inside a loop of several rounds
+    std::unordered_set<std::uint32_t> numbers_; // of the observables so far
     I64 most_;
     CoreRuns& out_;
+    bool folded_;
+    I64 more_ = 0;      // the runs of the rounds that are not in the list
 };
 
 }  // namespace
 
-bool list_runs(const CircuitCore& core, CoreList what, I64 most, CoreRuns& out) {
+bool list_runs(const CircuitCore& core, CoreList what, I64 most, CoreRuns& out, bool folded) {
     out.runs.clear();
     out.rounds.clear();
-    return Lister(core, what, most, out).list(0, core.rows());
+    return Lister(core, what, most, out, folded).list(0, core.rows());
 }
 
 // --------------------------------------------------------------------------
@@ -698,8 +728,9 @@ private:
         }
     }
 
-    I32 kind(I32 gate, CoreShape shape, I32 tag, char channel = 0, double p = 0.0) {
+    I32 kind(I32 gate, CoreShape shape, I32 tag, char channel = 0, double p = 0.0, std::uint32_t factor = 0) {
         CoreKind k;
+        k.factor = factor;
         k.gate = gate;
         k.shape = shape;
         k.channel = channel;
@@ -709,13 +740,13 @@ private:
         return c_.kind_index(k);
     }
 
-    // The sum of the words, which are lookbacks in any order with repeats, as a row.
-    void sum(I32 gate, I32 tag) {
+    // The sum of the words, which are lookbacks in any order with repeats, as a row. `number` is the one of an observable + 1.
+    void sum(I32 gate, I32 tag, std::uint32_t number = 0) {
         const std::size_t n = words_.size();
         if (n > 1 && !std::is_sorted(words_.begin(), words_.end())) std::sort(words_.begin(), words_.end());
         bool twice = false;
         for (std::size_t i = 1; i < n; ++i) twice |= words_[i] == words_[i - 1];
-        if (!twice) return c_.append(kind(gate, CoreShape::records, tag), words_.data(), static_cast<I64>(n));
+        if (!twice) return c_.append(kind(gate, CoreShape::records, tag, 0, 0.0, number), words_.data(), static_cast<I64>(n));
         std::vector<I32> pairs;
         for (std::size_t i = 0; i < n;) {
             std::size_t j = i;
@@ -724,7 +755,7 @@ private:
             if (factor) pairs.insert(pairs.end(), {words_[i], static_cast<I32>(factor)});
             i = j;
         }
-        c_.append(kind(gate, CoreShape::terms, tag), pairs.data(), static_cast<I64>(pairs.size()));
+        c_.append(kind(gate, CoreShape::terms, tag, 0, 0.0, number), pairs.data(), static_cast<I64>(pairs.size()));
     }
 
     // A loop with nothing in it counts as one line for each round, as in from_stim, so that no text has an endless walk.
@@ -852,6 +883,7 @@ private:
 
     // Each observable as the sum of all its lines, at the end of the circuit.
     void write_observables() {
+        std::uint32_t number = 0;
         for (const std::vector<I64>& records : observables_) {
             words_.clear();
             for (const I64 r : records) {
@@ -859,7 +891,7 @@ private:
                 if (back < std::numeric_limits<I32>::min()) throw Leave{};
                 words_.push_back(static_cast<I32>(back));
             }
-            sum(kCoreObservable, -1);
+            sum(kCoreObservable, -1, ++number);
         }
     }
 

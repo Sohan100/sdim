@@ -263,6 +263,25 @@ def test_the_vector_at_a_large_dimension_keeps_its_norm():
     np.testing.assert_allclose(abs(np.fft.fft(f) / q) ** 2, want, atol=1e-12)
 
 
+class WindowsNumPy:
+    """NumPy before 2 as on Windows, where np.arange gives 32-bit integers."""
+
+    def __getattr__(self, name):
+        return getattr(np, name)
+
+    @staticmethod
+    def arange(*args, dtype=np.int32):
+        return np.arange(*args, dtype=dtype)
+
+
+def test_paulis_at_a_large_dimension_with_32_bit_ranges(monkeypatch):
+    q, z = 65537, 65536
+    psi = np.ones(q, dtype=complex)
+    want = np.exp(-2j * np.pi * np.arange(q, dtype=np.int64) / q)      # Z^-1
+    monkeypatch.setattr(engine, "np", WindowsNumPy())
+    np.testing.assert_allclose(engine._apply(psi, (0,), (z,), q), want, atol=1e-9)
+
+
 # Noisy circuits that undo themselves, with T gates about products of Paulis and correlated noise between them.
 def _mirrored(seed: int):
     rng = random.Random(seed)

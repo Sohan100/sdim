@@ -280,7 +280,7 @@ def test_a_read_leaves_the_state_alone():
         DetectorErrorModel.from_circuit(c)
 
 
-@pytest.mark.parametrize("names", [("events",), ("chain", "events")])
+@pytest.mark.parametrize("names", [("events",), ("chain",), ("chain", "events")])
 @pytest.mark.parametrize("q", [2, 3, 5])
 def test_a_read_leaves_the_state_alone_in_every_stream(q, names, monkeypatch):
     """The short ways for few shots start from the circuit alone and would give the ancilla of the reads a random Z."""
@@ -593,7 +593,7 @@ def test_powers_at_odd_q():
 
 def test_an_index_for_every_text(monkeypatch):
     text = "R 0\nX_ERROR(0.1) 0\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
-    assert DetectorErrorModel.from_circuit(from_stim(text) * 2).num_observables == 2
+    assert DetectorErrorModel.from_circuit(from_stim(text) * 2).num_observables == 1
     monkeypatch.setattr(stim_io, "_INDEX_EVERY_TEXT", True)
     assert DetectorErrorModel.from_circuit(from_stim(text) * 2).num_observables == 1
     assert to_stim(from_stim(text)) == text.replace("rec[-1]", "rec[-1]")

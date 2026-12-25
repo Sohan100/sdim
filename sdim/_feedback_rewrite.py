@@ -29,8 +29,9 @@ from ._primes import isprime
 from .circuit import Circuit, CircuitInstruction, _NO_PARAMS, _ROW_TYPE, _OperationStore
 from .gatedata import (FEEDBACK_PAULI_NAMES, FEEDBACK_PAULIS, NON_CLIFFORD_GATE_IDS,
                        MAGIC_ONLY_CLIFFORD_GATE_IDS, _non_clifford_gate_error)
-from .program import Program, _FrameCache, _FrameShots, _FrameStream, _PROGRAM_REFUSAL
+from .program import Program, _FrameCache, _FrameShots, _FrameStream, _PROGRAM_REFUSAL, _measured_rows
 from .tableau.tableau_gates import _apply_pauli_powers
+from ._observable_sums import one_added_up
 
 _UNITS = {FEEDBACK_PAULI_NAMES[gate]: units for gate, units in FEEDBACK_PAULIS.items()}
 _M, _M_X, _RESET = 14, 15, 16
@@ -268,6 +269,7 @@ def rewrite(circuit: Circuit) -> Rewritten:
             Clifford.
         IndexError: If a gate acts on a qudit outside the circuit.
     """
+    circuit = one_added_up(circuit)
     # Sizes set by hand since the circuit was made, in the words of Circuit.
     for name in ("num_qudits", "dimension"):
         value = getattr(circuit, name)
@@ -505,8 +507,9 @@ class FeedbackProgram:
         if state != self._state or self._replayed is not self._frozen or not kept:
             self._state, self._replayed, self._shot = state, self._frozen, None
 
-    def _columns(self, records: np.ndarray, bit_packed: bool) -> np.ndarray:
-        records = records[:, self._rewritten.kept]
+    def _columns(self, records: np.ndarray, bit_packed: bool, reset_columns: bool = True) -> np.ndarray:
+        kept = self._rewritten.kept
+        records = records[:, kept if reset_columns else kept[_measured_rows([self._rewritten.circuit])]]
         return np.packbits(records.astype(np.uint8), axis=1, bitorder="little") if bit_packed else records
 
     def sample_measurements(self, shots: int, *, bit_packed: bool = False, **options) -> np.ndarray:
@@ -514,7 +517,8 @@ class FeedbackProgram:
         if bit_packed and self.dimension != 2:
             return Program(self._rewritten.stripped).sample_measurements(shots, bit_packed=True, **options)
         self._before_call(options)
-        return self._columns(self._program.sample_measurements(shots, **options), bit_packed)
+        return self._columns(self._program.sample_measurements(shots, **options), bit_packed,
+                             options.get("_reset_columns", True))
 
     def iter_measurements(self, shots: int, *, bit_packed: bool = False, **options):
         self._refresh()
@@ -522,7 +526,7 @@ class FeedbackProgram:
             return Program(self._rewritten.stripped).iter_measurements(shots, bit_packed=True, **options)
         self._before_call(options)
         chunks = self._program.iter_measurements(shots, **options)
-        return (self._columns(chunk, bit_packed) for chunk in chunks)
+        return (self._columns(chunk, bit_packed, options.get("_reset_columns", True)) for chunk in chunks)
 
     def sample_detectors(self, shots: int, **options) -> tuple:
         self._refresh()

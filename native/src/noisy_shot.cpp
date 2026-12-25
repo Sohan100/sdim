@@ -189,7 +189,7 @@ public:
         shifts_.reserve(static_cast<std::size_t>(core.totals().records));
         out_.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
         for (std::size_t k = 0; k < kinds_.size(); ++k) {
-            if (kinds_[k].gate == kCoreN1 || kinds_[k].gate == kCoreN2) rates_[k] = draws.rate(kinds_[k]);
+            if ((kinds_[k].gate == kCoreN1 || kinds_[k].gate == kCoreN2) && draws.knows(kinds_[k])) rates_[k] = draws.rate(kinds_[k]);
         }
     }
 
@@ -226,6 +226,10 @@ private:
                 for (I64 k = 0; k < n; ++k) gate(f + 2 * std::size_t(w[2 * k]), f + 2 * std::size_t(w[2 * k + 1]));
             };
             switch (run.gate) {
+                case 1:
+                case 2:
+                case 3:
+                case 4: break;      // no Pauli changes an error, and most lists leave them out
                 case 5: each([&](T* a) { const T x = a[0]; a[0] = r.minus(a[1]); a[1] = x; }); break;
                 case 6: each([&](T* a) { const T x = a[0]; a[0] = a[1]; a[1] = r.minus(x); }); break;
                 case 7: each([&](T* a) { a[1] = r.add(a[1], a[0]); }); break;
@@ -316,8 +320,8 @@ bool noisy_records(Isa isa, Draws& draws, CoreRecords& out, const CoreRuns* runs
         if (!list_runs(*out.core, CoreList::noise, kMostRuns, listed)) return false;
         runs = &listed;
     }
-    for (const CoreKind& kind : out.core->kinds()) {
-        if ((kind.gate == kCoreN1 || kind.gate == kCoreN2) && !draws.knows(kind)) return false;
+    for (const CoreRun& run : runs->runs) {
+        if ((run.gate == kCoreN1 || run.gate == kCoreN2) && !draws.knows(out.core->kinds()[static_cast<std::size_t>(run.kind)])) return false;
     }
     if ((part ? part : out.core->dimension()) == 2) shot<true>(runs->runs, isa, draws, out, part);
     else shot<false>(runs->runs, isa, draws, out, part);

@@ -1,13 +1,14 @@
 // Shots of a circuit from its records as affine forms of uniform symbols (symbol_run.cpp): a block of shots
 // draws the symbols, and each record is a sum of a few of them.  sdim/_symbol_run.py has the numba twin.
 //
-// The symbols are the fills of docs/measurement-records.md: symbol f belongs to random record f, and a group of 64
+// The symbols are the fills of docs/design/measurement-records.md: symbol f belongs to random record f, and a group of 64
 // shots takes it from the generator with the number group * blocks + f / 1024.  So shot s depends on the key and s
 // only, and it is the shot that record_rows.cpp gives.  At q = 2 a row of symbols is a bit per shot, otherwise an
 // integer per shot.  Up to kWords groups go through the records at once.
 #include "frame_events_shared.hpp"
 #include "frame_small.hpp"
 #include "symbol_draws.hpp"
+#include "lengths.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -342,6 +343,7 @@ void symbol_shots(I64 q, U64 key, U64 gamma, I64 digit_words, I64 first, I64 las
         (symbol.shape(0) != coef.shape(0) && !(q == 2 && coef.shape(0) == 0)) ||
         static_cast<I64>(out.shape(0)) != last - first || static_cast<I64>(out.shape(1)) != width)
         throw std::invalid_argument("the arrays do not belong together");
+    require(len_of(symbol) >= start.data()[records], "symbol_shots: symbol has the wrong length");
     const ShotJob job{static_cast<U32>(q), key, gamma, digit_words, first, last, records, symbols, constant.data(), start.data(),
                       symbol.data(), coef.data(), out.data(), width, packed};
     if (records == 0) return;
@@ -390,42 +392,43 @@ void forms_as_relations(I64 q, In<I64> constant, In<I64> start, In<std::int32_t>
 
 }  // namespace
 
-// The words that hold the 64 values of a symbol (sdim._symbol_run._digit_words).
-static I64 digit_words(U64 q) {
+// The words that hold 64 values of a symbol, _digit_words of sdim/_symbol_run.py.
+static I64 digit_words_of(U32 q) {
     if (q == 2) return 1;
-    I64 digits = 1;         // of one word: the most with q^digits <= 2^32
-    for (U64 power = q * q; power <= U64{1} << 32; power *= q) ++digits;
-    I64 words = 8;
-    while (64 / words > digits) words *= 2;
+    I64 values = 1, words = 8;
+    for (U64 x = U64{q} * q; x <= U64{1} << 32; x *= q) ++values;
+    while (64 / words > values) words *= 2;
     return words;
 }
 
 struct SymbolDraws::State {
-    ShotJob job;            // its key and its number of symbols
+    ShotJob job{};
     I64 group, place;       // of the shot
-    I64 symbol = 0;
-    Generators from{};
-    U64 words[8] = {};
+    I64 count = 0;
+    Generators from;
+    U64 words[8];           // at q = 2, those of eight symbols
 };
 
-SymbolDraws::SymbolDraws(U32 q, U64 seed, I64 shot, I64 symbols) : state_(new State{ShotJob{}, shot / 64, shot % 64}) {
-    ShotJob& job = state_->job;
-    job.q = q;
-    stream_key_of(seed, job.key, job.gamma);
-    job.digit_words = digit_words(q);
-    job.symbols = symbols;
+SymbolDraws::SymbolDraws(U32 q, U64 seed, I64 shot, I64 blocks) : state_(new State) {
+    State& s = *state_;
+    s.job.q = q;
+    stream_key_of(seed, s.job.key, s.job.gamma);
+    s.job.digit_words = digit_words_of(q);
+    s.job.symbols = blocks * kFillBlock;
+    s.group = shot / 64;
+    s.place = shot % 64;
 }
 SymbolDraws::~SymbolDraws() = default;
 
-I64 SymbolDraws::count() const { return state_->symbol; }
+I64 SymbolDraws::blocks() const { return (state_->count + kFillBlock - 1) / kFillBlock; }
 
 U32 SymbolDraws::next() {
     State& s = *state_;
-    if (s.symbol % kFillBlock == 0) s.from.seed(s.job, s.group, s.symbol);
-    const I64 lane = s.symbol++ % 8;
+    const I64 symbol = s.count++;
+    if (symbol % kFillBlock == 0) s.from.seed(s.job, s.group, symbol);
     if (s.job.q == 2) {
-        if (lane == 0) s.from.step(s.words);
-        return static_cast<U32>(s.words[lane] >> s.place & 1);
+        if (symbol % 8 == 0) s.from.step(s.words);
+        return static_cast<U32>(s.words[symbol % 8] >> s.place & 1);
     }
     // The type of the row does not change what is drawn.
     U32 value;

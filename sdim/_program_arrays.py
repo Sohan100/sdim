@@ -20,7 +20,7 @@ def _check_qudits(n, gate, qa, qb):
     """
     for i in range(gate.shape[0]):
         g = gate[i]
-        if (g < 5 or g > 16) and g != 22:
+        if (g < 1 or g > 16) and g != 22:
             continue
         a = qa[i]
         if a < -n or a >= n:
