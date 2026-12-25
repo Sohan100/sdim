@@ -163,17 +163,19 @@ def test_a_dem_sampler_answers_another_thread_after_every_interrupt(name):
         signal.signal(signal.SIGALRM, old)
 
 
-# One allocation in the call fails, each of them in turn, in a child process of its own.
+# One allocation in the call fails, each of them in turn, in a child process of its own. Another thread looks at the
+# locks, which works for a Lock and an RLock.
 _DEM_WITHOUT_MEMORY = """
-import os, sys, _testcapi
+import os, sys, threading, _testcapi
 sys.path.insert(0, sys.argv[1])
-from test_locks import _DEM_CALLS, _surface_like
+from test_locks import _DEM_CALLS, _held, _surface_like
 
 model = _surface_like()
 model.compile_sampler(seed=4).sample(5000)
 call = _DEM_CALLS[sys.argv[2]]
 for k in range(1, 300):
     if os.fork() == 0:
+        quiet = os.dup(2)
         os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
         sampler = model.compile_sampler(seed=4)
         spare = [(i, i, i) for i in range(5000)]      # none left for the arguments of an `__exit__`
@@ -183,13 +185,24 @@ for k in range(1, 300):
         except BaseException:
             pass
         _testcapi.remove_mem_hooks()
+        os.dup2(quiet, 2)
         draws = sampler._fault_count_made
         locks = [sampler._lock, sampler._made_lock] + ([draws._lock, draws._scratch_lock] if draws else [])
-        if any(lock._is_owned() for lock in locks):
+        if any(map(_held, locks)):
             print("held after allocation", k, "failed", flush=True)
         os._exit(0)
-    os.wait()
+    if os.wait()[1]:
+        print("the child of allocation", k, "did not end well", flush=True)
 """
+
+
+def _held(lock):
+    """Whether a thread holds `lock`."""
+    free = []
+    other = threading.Thread(target=lambda: free.append(lock.acquire(False) and (lock.release() or True)))
+    other.start()
+    other.join()
+    return free != [True]
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
