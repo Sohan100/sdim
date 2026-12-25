@@ -20,7 +20,7 @@ import pytest
 
 from sdim import Circuit, Program
 from sdim._arrays import same_array
-from sdim._signals import interrupt_behind, raised_by_signal_handler, whole_tuple
+from sdim._signals import call_for_tuple, interrupt_behind, raised_by_signal_handler, whole_tuple
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim, to_stim
 
@@ -307,3 +307,19 @@ def test_a_tuple_with_a_missing_item_is_an_interrupt():
     assert whole_tuple(()) == ()
     with pytest.raises(KeyboardInterrupt):
         whole_tuple(new(3))
+
+
+def test_a_call_of_numba_that_was_interrupted_raises_the_interrupt():
+    def interrupted():
+        error = SystemError("as numba makes it")
+        error.__cause__ = KeyboardInterrupt()
+        raise error
+
+    def broken():
+        raise SystemError("another one")
+
+    with pytest.raises(KeyboardInterrupt):
+        call_for_tuple(interrupted)
+    with pytest.raises(SystemError, match="another one"):
+        call_for_tuple(broken)
+    assert call_for_tuple(divmod, 7, 2) == (3, 1)

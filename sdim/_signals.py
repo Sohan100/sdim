@@ -69,3 +69,18 @@ def whole_tuple(result: tuple) -> tuple:
     if len(get_referents(result)) != len(result):      # a missing item has no referent
         raise KeyboardInterrupt
     return result
+
+
+def call_for_tuple(kernel, *args) -> tuple:
+    """
+    `whole_tuple(kernel(*args))`, with the SystemError that numba makes of a signal handler's error turned
+    back into that error.
+    """
+    try:
+        result = kernel(*args)
+    except SystemError as caught:
+        interrupt = interrupt_behind(caught)
+        if interrupt is None:
+            raise
+        raise interrupt from None
+    return whole_tuple(result)

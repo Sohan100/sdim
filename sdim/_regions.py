@@ -22,7 +22,7 @@ from ._pauli import Pauli
 from ._primes import isprime
 from ._program_arrays import program_arrays
 from ._observable_sums import one_added_up
-from ._signals import whole_tuple
+from ._signals import call_for_tuple
 
 __all__ = ["Regions", "detecting_regions"]
 
@@ -347,10 +347,9 @@ def _detecting_regions(circuit: Circuit, q: int, targets, ticks, ignore_anticomm
     if ticks is not None:
         wanted_tick[:] = False
         wanted_tick[[t for t in ticks if 0 <= t < num_ticks]] = True
-    out, count, target, qudit = whole_tuple(_sweep(q, n, gate, qa, qb, scalar, record_start, record_entries,
-                                                   wanted_tick,
-                                                   bool(ignore_anticommutation_errors),
-                                                   num_detectors + num_observables))
+    out, count, target, qudit = call_for_tuple(_sweep, q, n, gate, qa, qb, scalar, record_start, record_entries,
+                                               wanted_tick, bool(ignore_anticommutation_errors),
+                                               num_detectors + num_observables)
     if target >= 0:
         raise ValueError(f"{name(int(target))} is not deterministic: it anticommutes with a measurement, "
                          f"a reset or the start on qudit {qudit}")
