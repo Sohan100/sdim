@@ -37,6 +37,8 @@ BLOCK = 512
 _SHOTS_END = 2 ** 63 - BLOCK
 # A run with fewer qudits has no work that is worth a second thread (native/threads-in-one-run.md).
 _THREADS_FROM = 750
+# With fewer qudits the column shot, which takes the random outcomes as values, is faster than a run with symbols.
+_SYMBOLS_FROM = 256
 
 # one_shot keeps the forms at this call, if they have at most so many terms.  A term takes 4 bytes at q = 2 and 8
 # above, and a gate of the circuit takes at least 16.
@@ -695,7 +697,10 @@ def shot_records(store, operations, seed: int):
     if forms is not None:
         return module.flat_symbol_shot(operations, store, seed, isa, 1, forms)
     threads = thread_count() if n >= _THREADS_FROM else 1
-    records = module.flat_symbol_shot(operations, store, seed, isa, threads, None)
+    if n < _SYMBOLS_FROM and not operations.noise:
+        records = module.flat_column_shot(operations, module._SymbolDraws(q, seed).next, isa)
+    else:
+        records = module.flat_symbol_shot(operations, store, seed, isa, threads, None)
     if records is not None:
         _note_shot(module, store, n, q, True, calls, frame_at, isa, threads)
     return records

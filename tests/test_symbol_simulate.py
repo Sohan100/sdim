@@ -216,6 +216,22 @@ def test_a_circuit_whose_operations_were_read(q):
     assert "_lazy_tableau" in vars(program) and program.measurement_results == expected
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs the C++ extension")
+@pytest.mark.parametrize("q", PRIMES)
+def test_the_column_shot_and_the_run_with_symbols_agree(q, monkeypatch):
+    """Both sides of the limit in qudits give the same shot."""
+    rng = random.Random(q)
+    for case in range(12):
+        n = rng.choice((1, 3, 20, 70, 140))
+        circuit = random_circuit(rng, n, q, rng.randrange(1, 5 * n + 10))
+        found = []
+        for limit in (0, n, n + 1):
+            monkeypatch.setattr("sdim._symbol_run._SYMBOLS_FROM", limit)
+            kept, tableau = check(circuit, Program(copy.deepcopy(circuit)), case)
+            found.append((kept, tableau.x_block.tolist(), tableau.z_block.tolist(), tableau.phase_vector.tolist()))
+        assert found[0] == found[1] == found[2]
+
+
 def test_private_draws_stay_private():
     """The tableau with symbols runs a shot with a generator of its own."""
     circuit = random_circuit(random.Random(1), 3, 3, 30)

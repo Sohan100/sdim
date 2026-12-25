@@ -6423,9 +6423,9 @@ class Program:
         of 146,414 operations on 881 qudits (see _FrameCache).
 
         With method="tableau" the method runs every shot on the stabilizer tableau instead, as
-        `simulate(shots=1)` does, noise included, and returns its outcomes as an array without
+        `simulate(shots=1, force_tableau=True)` does, noise included, and returns its outcomes as an array without
         building a `MeasurementResult` per measurement.  Row s holds the outcomes of the s-th of
-        `shots` successive `simulate(shots=1)` calls, in the column order above: the call makes
+        `shots` successive calls of that kind, in the column order above: the call makes
         the same random draws from `random` and `np.random`, in the same order, as those calls,
         and leaves the same `measurement_results` and `stabilizer_tableau` as the last of them
         (the result objects are made when `measurement_results` is first read).  If a draw
@@ -6470,7 +6470,7 @@ class Program:
                 but not used.  False by default.
             method (str, optional): "frame" (the default) samples with the Pauli frame
                 simulator after a reference shot, "tableau" runs each shot on the tableau
-                as `simulate(shots=1)` does, and "phase_space" follows one point of phase space
+                as `simulate(shots=1, force_tableau=True)` does, and "phase_space" follows one point of phase space
                 per shot (see above).
             reference (str, optional): "tableau" (the default) runs the reference shot on the
                 tableau.  "phase_space" makes it with the phase space engine, at odd q
@@ -6529,7 +6529,7 @@ class Program:
     def _tableau_measurements(self, shots, chunk_size, dtype, bit_packed: bool, reset_columns: bool = True, *,
                               tried: bool = False) -> np.ndarray:
         """
-        sample_measurements(method="tableau"): `shots` shots of simulate(shots=1), as one array.  `tried`:
+        sample_measurements(method="tableau"): `shots` shots of simulate(shots=1, force_tableau=True), as one array.  `tried`:
         _lazy_array_shot has just returned None for this call.
         """
         shots = operator.index(shots)
