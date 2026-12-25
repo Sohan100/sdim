@@ -4,7 +4,7 @@ Part of the [sdim documentation](../../README.md).
 
 This page has the theory and the random streams of a sampler that draws noise events directly. `sdim/_poisson_rates.py` holds the rates, `sdim/_poisson_tables.py` the tables and `sdim/_poisson_plan.py` every constant of the rules. `tests/_poisson_reference.py` is the whole sampler in plain Python. The DEM samplers draw from it from sdim 2.1 on (`sdim/_dem_event_sampler.py`). `sdim._streams.EVENTS` turns this off for tests and for comparisons with 2.0.2. Without it their seeded output is that of 2.0.
 
-Today's samplers ask of every mechanism in which shots it fires. The event sampler takes a block of many mechanisms and a tile of many shots together. It draws how many events fall into the block and tile, and then the mechanism and the shot of each event. The cost follows the number of events. It does not depend on q. The number of different probabilities in the model has little effect, since a block can hold sources of any rates.
+The samplers of sdim 2.0 ask of every mechanism in which shots it fires. The event sampler takes a block of many mechanisms and a tile of many shots together. It draws how many events fall into the block and tile, and then the mechanism and the shot of each event. The cost follows the number of events. It does not depend on q. The number of different probabilities in the model has little effect, since a block can hold sources of any rates.
 
 ## The law
 
@@ -201,7 +201,7 @@ The number of words $x$ that give a kept candidate of source $i$ is exact up to 
 
 Each pair of a tile $j$ and a block $b$ has its own generator. So tiles and blocks can run in any order and on any thread.
 
-- `_stream_key(seed)` gives the 64-bit words `start` and `gamma`, as for today's samplers. Word $n$ of the seeding sequence is `mix(start + (n + 1) * gamma)` mod $2^{64}$, with the output function `mix` of SplitMix64. `gamma` is odd and `mix` is one to one, so all $2^{64}$ words differ.
+- `_stream_key(seed)` gives the 64-bit words `start` and `gamma`, as for the samplers of 2.0. Word $n$ of the seeding sequence is `mix(start + (n + 1) * gamma)` mod $2^{64}$, with the output function `mix` of SplitMix64. `gamma` is odd and `mix` is one to one, so all $2^{64}$ words differ.
 - The generator of $(j, b)$ has eight lanes. Lane $l$ is a xoshiro256++ generator whose state is the four words from $2^{63} + 2^{61} D + 32 (jB + b) + 4l$ on. $D$ is 0 for the DEM sampler, 1 for the frame sampler, 2 for circuits with T gates and for the fills of [measurement records](measurement-records.md), and 3 for the lists of fired mechanisms.
 - $jB + b$ has to stay below $2^{56}$, and a call that would pass this raises an error.
 - A step advances all eight lanes once. Step $r$ gives the words $8r + l$, $l = 0 .. 7$.
@@ -210,11 +210,11 @@ The words of the seeding sequence are divided as follows.
 
 | Words | Used by |
 |---|---|
-| $0$ to $2^{62} - 1$ | today's DEM sampler, from 0 up, four for each block of 256 shots |
+| $0$ to $2^{62} - 1$ | the DEM sampler of 2.0, from 0 up, four for each block of 256 shots |
 | $2^{62}$ to $2^{63} - 1$ | reserved for `Program._sample_row` with a seed, one tableau row, from $2^{62}$ up |
 | $2^{63} + 2^{61} D$ to $2^{63} + 2^{61} (D + 1) - 1$ | the event stream $D = 0 .. 3$ |
 
-The limit on $jB + b$ keeps each event stream in its own range, since $32 \cdot 2^{56} = 2^{61}$. Today's DEM sampler would need $2^{68}$ shots to reach word $2^{62}$. So no two lanes of any tiles, blocks or samplers with one seed start from the same state, and none starts from the zero state.
+The limit on $jB + b$ keeps each event stream in its own range, since $32 \cdot 2^{56} = 2^{61}$. The DEM sampler of 2.0 would need $2^{68}$ shots to reach word $2^{62}$. So no two lanes of any tiles, blocks or samplers with one seed start from the same state, and none starts from the zero state.
 
 ### 4. The draws of one tile and block
 
@@ -274,7 +274,7 @@ Proof. The events give $h$ the law of the effect of the table, by Lemma 3 or by 
 
 The second case uses events too, with rate $-\ln(1 - z / (1 - s'))$. The first such event in a shot counts, and only if $h = 0$. With $z = 1 - s'$ there is one in every shot.
 
-A mechanism without any entry in its generators is not in the lists, as today. A mechanism with $\pi = 1$ has exactly one event in every shot, a span or a first event, and only step 1 applies to it.
+A mechanism without any entry in its generators is not in the lists, as in 2.0. A mechanism with $\pi = 1$ has exactly one event in every shot, a span or a first event, and only step 1 applies to it.
 
 ### The draws
 
@@ -308,12 +308,12 @@ The weight of a row alone would be a sum over all fired sets that give it, which
 
 ## Known limits
 
-The set-up of a sampler takes longer than that of today's sampler in the following two cases. The times are in microseconds, with the native code on one Xeon at 2.1 GHz.
+The set-up of a sampler takes longer than that of the sampler of 2.0 in the following two cases. The times are in microseconds, with the native code on one Xeon at 2.1 GHz.
 
-- **Tables.** The times are for one mechanism of a model with 300. A mechanism with a `PauliTable` needs the rates of its rows, and today's sampler needs only their probabilities.
+- **Tables.** The times are for one mechanism of a model with 300. A mechanism with a `PauliTable` needs the rates of its rows, and the sampler of 2.0 needs only their probabilities.
 - **Many different probabilities.** Each one has its own exact rate. The times are for a model with a plain list of 12,000 mechanisms, all with different probabilities. They are drawn log-uniformly from the range in the table.
 
-| Set-up | Events | Today |
+| Set-up | Events | 2.0 |
 |---|---|---|
 | A table at $q = 2$ with 4 rows | 61 | 13 |
 | A table at $q = 2$ with 16 rows | 75 | 14 |

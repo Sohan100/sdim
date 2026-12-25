@@ -2010,35 +2010,22 @@ class DetectorErrorModel:
         """
         Samples detector and observable values.
 
-        Mechanisms are grouped into bins of similar probability. Within a bin
-        the sampler jumps straight to the next candidate firing with a
-        geometric skip, and a mechanism whose probability is below the bin's
-        maximum keeps each candidate with probability pi / pi_max. Each shot
-        only visits the bins that have a candidate in it (found in a bitmap
-        of the bins), so the cost grows with the number of firings plus one
-        skip per bin per block of shots, not with shots * len(mechanisms) or
-        shots * (number of bins).
-
-        Shots are split into fixed blocks of 256, and large jobs spread the
-        blocks over several threads (numba's thread count, see
-        `_thread_count`). Each block draws from its own xoshiro256**
-        generator, started from a state that depends on `seed` and the
-        block's index alone (see `_BlockStream`), so a given seed gives the
-        same samples whatever the number of threads.
+        The sampler draws the noise events of many mechanisms and many shots
+        together: how many there are, and then the mechanism and the shot of
+        each one. So the cost grows with the number of firings, not with
+        shots * len(mechanisms). A given seed gives the same samples whatever
+        the number of threads. `docs/design/noise-events.md` has the draws.
 
         Targets and coefficients must be integers (Python or NumPy). Every
         target must be a detector or observable of the model, and
         coefficients are reduced mod q, whatever their size.
 
-        A table mechanism fires with the total of its table, in the same
-        bins. When it fires, one row of the table is drawn from the table's
-        alias table (`PauliTable.alias_table`) and the mechanism adds that
-        row's combination of its generators. This is the exact law of the
-        channel. The alias table is built once per `PauliTable`, in time
-        linear in its rows, and a firing costs two draws and the entries of
-        the generators, whatever the number of rows. A model without a
-        table mechanism draws the same samples for a seed as it did before
-        tables existed.
+        A table mechanism fires with the total of its table. When it fires,
+        one row of the table is drawn with the row's share of that total, and
+        the mechanism adds that row's combination of its generators. This is
+        the exact law of the channel.
+
+        A few models keep the sampler of sdim 2.0 (see `compile_sampler`).
 
         Every call checks and packs the whole model before it draws. To
         draw many small batches, use `compile_sampler`, which does that once.
@@ -3299,30 +3286,21 @@ class CompiledDemSampler:
     draws. The arrays are a copy: later changes to the model do not reach
     the sampler.
 
-    The shots come in blocks of 256, block c drawn from a xoshiro256**
-    state that depends on the seed and c alone (see `_BlockStream`), so
-    consecutive calls continue one stream: their rows, put together, are
+    Consecutive calls continue one stream: their rows, put together, are
     the rows of `DetectorErrorModel.sample(total, seed)`, however the shots
-    are split between the calls and whatever the number of threads. No two
-    of the first 2**62 blocks (2**70 shots) start from the same state, so
-    the stream does not repeat. Samplers with different seeds share no
-    block state unless the gammas that `_stream_key` takes from their
-    seeds' SeedSequence pools agree: about one pair of seeds in 2**63,
-    besides seeds that SeedSequence does not tell apart, such as 5 and
-    [5, 0], or child i of `np.random.SeedSequence(5).spawn` and
-    [5, 0, 0, 0, i]. A call that raises leaves the stream where it was,
+    are split between the calls and whatever the number of threads. Seeds
+    that SeedSequence does not tell apart, such as 5 and [5, 0], or child i
+    of `np.random.SeedSequence(5).spawn` and [5, 0, 0, 0, i], give the same
+    rows. A call that raises leaves the stream where it was,
     or, if an interrupt (Ctrl-C) comes just as it returns, skips the
     call's rows: no row is ever returned twice. A call on several threads
     raises once the tasks that run have ended, also after a second Ctrl-C:
     each thread finishes the one task it has, so the wait is at most that
     of one task and grows with the size of the call.
 
-    A call that ends inside a block draws the whole block and keeps the
-    rows it does not return for the next call, so between calls a sampler
-    holds up to one block: 256 rows of the model's detectors and
-    observables. A `sample` call that ends within the first 32 rows of a
-    new block draws only those rows, and the next call that needs the
-    block draws it whole again (the same rows). Calls from several threads take turns. A sampler cannot
+    The sampler draws a tile of at most 1024 shots at a time. A call that
+    ends inside a tile returns the first part of it, and the next call
+    returns the rest. Calls from several threads take turns. A sampler cannot
     be copied or pickled (copy.copy, copy.deepcopy and pickle raise
     TypeError), since a copy would return the same rows as the original.
     To sample in several threads or processes at once, compile one sampler
@@ -3858,7 +3836,7 @@ class CompiledDemSampler:
 
         Raises:
             ValueError: For an unknown format, two outputs in one file, or a sampler with fast=True
-                asked for errors.
+                asked for errors, if its model keeps the sampler of sdim 2.0.
             ShotFileError: If the replayed file is broken or has fewer shots. The outputs are then left
                 as they were, unless they are pipes or file objects.
         """
@@ -3984,14 +3962,8 @@ class CompiledDemSampler:
         row first. The output is one number per shot and two per non-zero
         detector, and the rows are copied once from the kernels' buffers.
 
-        Dense output with dtype uint8 (`compile_sampler(dtype="auto")` up
-        to q = 256) is faster when speed alone matters: both forms draw
-        the same random numbers, and the dense kernel writes a narrow row
-        that stays in the cache. Use the sparse form for its memory, which
-        follows the non-zero count, and for decoders that take sparse
-        syndromes.
-        Taking rows that a dense call left in the sampler's last block
-        reads those dense rows (at most 255 of them, once).
+        Use the sparse form for its memory, which follows the non-zero count,
+        and for decoders that take sparse syndromes.
 
         With `return_fired` the call also returns the `FiredMechanisms`
         of the shots, as `sample` does. With `postselect` the call keeps
