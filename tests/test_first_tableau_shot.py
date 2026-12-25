@@ -43,7 +43,7 @@ def test_the_first_shot_makes_no_arrays(monkeypatch, make):
         assert shot.shape[0] == 1 and not calls
 
 
-def test_the_check_stops_at_a_noise_gate():
+def test_the_check_looks_for_a_noise_gate_first():
     native = _backend._native()
     c = by_gates()
     store = store_of(c)
