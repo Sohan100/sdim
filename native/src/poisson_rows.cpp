@@ -122,12 +122,29 @@ void flip_lists(const EventPlan2<Entry>& p, const int64_t* b, const Where& w, co
     }
 }
 
+// Flips with the rows of a BitRows.
+template <class Plan>
+SDIM_PR_INLINE void flip_rows(const Plan& p, const int64_t* f, const Round& at, int n, uint8_t* out) {
+    const int64_t words = p.bit_rows->words;
+    const uint64_t* first = p.bit_rows->bits.data() + p.bit_rows->first[static_cast<size_t>((f - p.blocks) / kBlockFields)];
+    for (int i = 0; i < n; ++i) {
+        const uint64_t* own = first + 4 * static_cast<int64_t>(at.source[i]) * words;
+        uint8_t* const row = out + at.base[i];
+        for (unsigned pick = at.pick[i]; pick; pick &= pick - 1) {
+            const auto* from = reinterpret_cast<const uint8_t*>(own + std::countr_zero(pick) * words);
+            for (int64_t k = 0; k < p.stride; ++k) row[k] ^= from[k];
+        }
+    }
+}
+
 template <class Entry, class V>
 SDIM_PR_INLINE bool draw(const EventPlan2<Entry>& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
     return draw_tiles<V>(p, first, n, out, few, [](const int64_t* f) { return f[kWidth] != 0; },
                          [&p](const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int events,
                               const int* which, Seen& seen, uint8_t* tile) {
-                             if (f[kWidth]) {
+                             if (f[kWidth] && p.bit_rows && p.bit_rows->first[static_cast<size_t>((f - p.blocks) / kBlockFields)] >= 0) {
+                                 flip_rows(p, f, at, events, tile);
+                             } else if (f[kWidth]) {
                                  fetch_entries(p.entry + f[kEntry], f[kWidth], w.many, at, events);
                                  flip_block<Entry, V>(tile, p.entry + f[kEntry], f[kWidth], at, events);
                              } else {
@@ -476,7 +493,7 @@ public:
             to > static_cast<int64_t>(std::min(det.shape(0), obs.shape(0)))) {
             throw std::invalid_argument("det and obs must have the columns and hold the shots");
         }
-        if (write < 0 || write > static_cast<int>(Write::ones)) {
+        if (write < 0 || write > static_cast<int>(Write::clear)) {
             throw std::invalid_argument("write must be a way to write");
         }
         // With 8 blocks or fewer the tiles of a stream can reach shot 2**63, which this call cannot count.
@@ -760,7 +777,7 @@ private:
                 false, [&](const auto& p) { return draw_few_rows(p, only, begin, to - from, few.get(), isa); });
             if (drawn) {
                 put(few.get(), from, to - from);
-                if (how == Write::stream) {
+                if (how == Write::stream || how == Write::clear) {
                     write_fence();
                 }
                 return;
@@ -804,7 +821,7 @@ private:
             counted = true;
             write_all();
         }
-        if (how == Write::stream) {
+        if (how == Write::stream || how == Write::clear) {
             write_fence();
         }
     }
@@ -845,16 +862,27 @@ private:
     // Makes the matrices of the sources at q > 2, once, when a call for this many tiles and the calls before it are worth
     // them. The caller holds the GIL.
     void need_grid(int64_t tiles) {
-        if (q_ == 2 || own_grid_) {
+        tiles_ = std::min(tiles_, INT64_MAX - 1 - tiles) + tiles;
+        if (q_ == 2) {
+            if (long_from_ < 0) long_from_ = bit_tiles(at_.blocks, n_blocks_, at_.mean, shots_, stride_);
+            if (!own_bits_ && tiles_ >= long_from_) {
+                own_bits_ = wide_ ? make_bit_rows(plan<uint64_t>(false)) : make_bit_rows(plan<uint32_t>(false));
+                bits_.store(own_bits_.get(), std::memory_order_release);
+            }
             return;
         }
-        const EventPlanQ p{plan<uint64_t>(true), q_, nprime_, per_word_, nullptr};
+        if (own_grid_ && (own_long_ || long_from_ == INT64_MAX)) return;
+        const EventPlanQ p{plan<uint64_t>(true), q_, nprime_, per_word_, nullptr, nullptr};
         const int64_t rows = n_entries_ - 1;
         if (grid_from_ < 0) {
             grid_from_ = grid_tiles(p, rows);
+            long_from_ = long_tiles(p, rows);
         }
-        tiles_ += tiles;
-        if (tiles_ >= grid_from_) {
+        if (!own_long_ && tiles_ >= long_from_) {
+            own_long_ = make_long_rows(p, rows);
+            long_.store(own_long_.get(), std::memory_order_release);
+        }
+        if (!own_grid_ && tiles_ >= grid_from_) {
             own_grid_ = std::make_unique<SourceGrid>(make_grid(p, rows));
             grid_.store(own_grid_.get(), std::memory_order_release);
         }
@@ -865,6 +893,9 @@ private:
         return with_plan(counted, [&](auto p) {
             if constexpr (std::is_same_v<decltype(p), EventPlanQ>) {
                 p.grid = grid_.load(std::memory_order_acquire);
+                p.long_rows = long_.load(std::memory_order_acquire);
+            } else {
+                p.bit_rows = bits_.load(std::memory_order_acquire);
             }
             return draw_event_rows(p, first, n, out, isa);
         });
@@ -874,7 +905,7 @@ private:
     template <class Use>
     bool with_plan(bool counted, Use use) {
         if (q_ != 2) {
-            return use(EventPlanQ{plan<uint64_t>(counted), q_, nprime_, per_word_, nullptr});
+            return use(EventPlanQ{plan<uint64_t>(counted), q_, nprime_, per_word_, nullptr, nullptr});
         }
         return wide_ ? use(plan<uint64_t>(counted)) : use(plan<uint32_t>(counted));
     }
@@ -932,6 +963,12 @@ private:
     std::unique_ptr<SourceGrid> own_grid_;
     int64_t tiles_ = 0, grid_from_ = -1;
     std::atomic<const SourceGrid*> grid_{nullptr};
+    // The same for the rows of many entries, which bits_ has at q = 2.
+    std::unique_ptr<LongRows> own_long_;
+    std::unique_ptr<BitRows> own_bits_;
+    int64_t long_from_ = -1;
+    std::atomic<const LongRows*> long_{nullptr};
+    std::atomic<const BitRows*> bits_{nullptr};
     // The rows of the tile that the last sample ended in.
     std::mutex kept_lock_;
     std::unique_ptr<uint8_t[]> kept_;

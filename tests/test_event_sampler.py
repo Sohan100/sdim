@@ -16,7 +16,7 @@ import pytest
 from sdim import _poisson_build as build
 from sdim import _poisson_plan as plan
 from sdim import _poisson_rates as rates
-from sdim._backend import _native, _without_native, native_supported_isas
+from sdim._backend import WRITE_CLEAR, _native, _without_native, native_supported_isas
 from sdim._poisson_kernel import _WRITE_ALL, _WRITE_STREAM, EventStream
 from sdim._poisson_tables import count_table
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable, _block_states, _stream_key
@@ -687,12 +687,12 @@ def test_samples_mix_with_packed_rows_and_other_dimensions():
             assert np.array_equal(np.hstack(stream.sample(4400, np.uint16)), whole[1600:])
 
 
-@pytest.mark.parametrize("columns", [6, 9, 81, 700])
+@pytest.mark.parametrize("columns", [6, 9, 81, 700, 4999, 5000])
 @pytest.mark.parametrize("q", [2, 3, 257, 65537])
 def test_rows_go_around_the_caches_unchanged(q, columns, monkeypatch):
     monkeypatch.setattr("sdim._backend.streams", lambda row_bytes, size: True)
-    dem = _random_model(q, columns, 900, 4)
-    most = sized(1 << 14, 1 << 11)
+    dem = _random_model(q, columns, 20 if columns == 5000 else 900, 4)      # with 20 the rows are cleared
+    most = sized(1 << 14, 1 << 11) // (8 if columns > 1000 else 1)
     with _without_native():
         expected = EventStream(dem, 2).rows(most)
     for stream in _streams(dem, 2)[1:]:
@@ -722,15 +722,19 @@ def test_the_size_of_the_detectors_decides_how_a_sample_is_written(monkeypatch):
         def sample(self, *args):
             ways.append(args[8])
 
-    # Rows of up to 4,096 bytes from 48 MiB on, and longer ones from 4 MiB on.
-    for columns, dtype, limit in ((4_096, np.uint8, 12_288), (512, np.int64, 12_288), (256, np.uint8, 196_608),
-                                  (8_192, np.uint8, 512), (1_024, np.int64, 512)):
+    # Rows of up to 4,096 bytes go around the caches from 48 MiB on. Longer ones are cleared or go around them from 4 MiB on,
+    # and all go around them from 64 MiB on.
+    for columns, dtype, limit, below, above in (
+            (4_096, np.uint8, 12_288, _WRITE_ALL, _WRITE_STREAM), (512, np.int64, 12_288, _WRITE_ALL, _WRITE_STREAM),
+            (256, np.uint8, 196_608, _WRITE_ALL, _WRITE_STREAM), (8_192, np.uint8, 512, _WRITE_ALL, WRITE_CLEAR),
+            (1_024, np.int64, 512, _WRITE_ALL, WRITE_CLEAR), (8_192, np.uint8, 8_192, WRITE_CLEAR, _WRITE_STREAM),
+            (1_024, np.int64, 8_192, WRITE_CLEAR, _WRITE_STREAM)):
         stream = EventStream(DetectorErrorModel(2, columns, 1000, [ErrorMechanism(0.1, [{0: 1, columns + 9: 1}])]), 1)
         stream._rows = Rows()
         for warm in (True, False):
             for shots in (limit - 1, limit):
                 stream.sample(shots, dtype, threads=1)
-                assert len(ways) == 1 and ways.pop() == (_WRITE_STREAM if warm and shots == limit else _WRITE_ALL)
+                assert len(ways) == 1 and ways.pop() == (_WRITE_ALL if not warm else above if shots == limit else below)
 
 
 def test_the_native_writer_checks_its_arrays():
@@ -740,7 +744,7 @@ def test_the_native_writer_checks_its_arrays():
     det, obs = np.zeros((40, 10), dtype=np.int64), np.zeros((40, 1), dtype=np.int64)
     good = (0, 0, 40, det, obs, 10, 1, False, 0, "scalar")
     rows.sample(*good)
-    bad = {0: -1, 1: -1, 2: 41, 3: det[:, :9].copy(), 4: obs.astype(np.uint8), 5: 9, 6: 0, 7: True, 8: 3, 9: "none"}
+    bad = {0: -1, 1: -1, 2: 41, 3: det[:, :9].copy(), 4: obs.astype(np.uint8), 5: 9, 6: 0, 7: True, 8: 4, 9: "none"}
     for at, value in bad.items():
         with pytest.raises(ValueError):
             rows.sample(*good[:at], value, *good[at + 1:])

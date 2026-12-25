@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cpu.hpp"
+#include "long_rows.hpp"
 
 namespace sdim_native {
 
@@ -144,6 +145,7 @@ struct EventPlan2 {
     const uint64_t* mean;   // the rate of each block in 3 limbs, in units of 2**-128
     // draw_few_rows asks it for each block that it reads. The callers of draw_event_rows have asked for all.
     BlockParts* parts = nullptr;
+    const struct BitRows* bit_rows = nullptr;       // at q = 2, or null
 };
 
 constexpr int kBlockFields = 13;
@@ -217,6 +219,7 @@ struct EventPlanQ : EventPlan2<uint64_t> {
     uint64_t q, nprime;  // nprime = -1 / q mod 2**32 at odd q
     int64_t per_word;    // residues of one value word
     const struct SourceGrid* grid;  // or null
+    const LongRows* long_rows;      // of the rows of `entries` that have many, or null
 };
 
 // The sources of 2 to 4 rows at q > 2 a second time, as small matrices of one shape for each block. The kernel is
@@ -237,6 +240,23 @@ struct SourceGrid {
 
 // The matrices of a plan with `rows` rows in all.
 SourceGrid make_grid(const EventPlanQ& plan, int64_t rows);
+
+// The rows of a plan with `rows` rows in all that have many entries, as residues for every column. Null if there are none.
+std::unique_ptr<LongRows> make_long_rows(const EventPlanQ& plan, int64_t rows);
+
+// The same at q = 2, for the blocks whose events pick rows with a mask.
+struct BitRows {
+    // The first word of each block, or -1. A source has 4 rows of `words` words each, one for each bit of a mask.
+    std::vector<int64_t> first;
+    std::vector<uint64_t> bits;
+    int64_t words = 0;
+};
+std::unique_ptr<BitRows> make_bit_rows(const EventPlan2<uint32_t>& plan);
+std::unique_ptr<BitRows> make_bit_rows(const EventPlan2<uint64_t>& plan);
+
+// The number of tiles from which such rows save the time that it takes to make them, INT64_MAX if there are none.
+int64_t long_tiles(const EventPlanQ& plan, int64_t rows);
+int64_t bit_tiles(const int64_t* blocks, int64_t n_blocks, const uint64_t* mean, int64_t shots, int64_t stride);
 
 // The number of tiles from which the matrices save the time that it takes to make them.
 int64_t grid_tiles(const EventPlanQ& plan, int64_t rows);
@@ -283,12 +303,17 @@ private:
 void make_counts(int64_t* blocks, size_t nb, const uint64_t* mean, int64_t shots, nanobind::handle slow_counts,
                  std::vector<uint64_t>& counts, std::vector<int32_t>& guide);
 
+// Rows of this many bytes or more in which few values are not zero are cleared before these are written, unless they go around
+// the caches. memset does not read the memory of such a row first.
+constexpr int64_t kClearedRow = 4096;
+
 // Columns begin .. begin + width - 1 of n rows of `stride` bytes, as values of `item` bytes, 1, 2, 4 or 8, or packed
 // with item 0 (poisson_out.cpp). out is aligned to the values. write_fence comes after the last call with `stream`.
 enum class Write {
     all,     // every value
     stream,  // the same, long rows around the caches
     ones,    // only the ones, to an array of zeros. Packed rows are written in full
+    clear,   // every value. Of the rows of kClearedRow bytes or more, those with few values as in `all`, and others around the caches
 };
 void write_columns(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, int item, uint8_t* out,
                    Write how, Isa isa);

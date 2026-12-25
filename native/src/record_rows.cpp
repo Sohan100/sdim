@@ -521,7 +521,7 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
         const Term* const last = terms.data() + r.terms;
         if (last - term > kFewTerms || std::any_of(term, last, [&](const Term& t) { return t.factor != 1 && t.factor != wide - 1; })) {
             sum_products<kColumns ? kColumns : 64>(v, term, last, S, wide, [&](const Term& t) { return rec + int64_t{t.slot} * S; },
-                                                   [](const Term& t) { return t.factor; });
+                                                   [](const Term& t) { return t.factor; }, job.isa);
             term = last;
         }
         for (; term != last; ++term) {

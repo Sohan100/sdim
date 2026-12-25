@@ -23,7 +23,7 @@ struct Odd {
         const uint64_t t = a * value;
         const uint64_t m = (t & 0xFFFFFFFFu) * nprime & 0xFFFFFFFFu;
         const uint64_t r = (t + m * q) >> 32;
-        return r >= q ? r - q : r;
+        return std::min(r, r - q);
     }
 };
 
@@ -43,7 +43,7 @@ SDIM_PR_INLINE void add_entries(T* row, const uint64_t* e, int64_t n, uint64_t a
     for (int64_t k = 0; k < n; ++k) {
         T& to = row[e[k] & 0xFFFFFFFFu];
         const uint64_t sum = to + mod.times(a, e[k] >> 32);
-        to = static_cast<T>(sum >= mod.q ? sum - mod.q : sum);
+        to = static_cast<T>(std::min(sum, sum - mod.q));
     }
 }
 
@@ -59,19 +59,45 @@ void add_lines(uint8_t* out, const uint64_t* entry, const Where& w, const uint64
     }
 }
 
+// The same with the products of kBatch entries at a time, if V has them and q is odd.
+template <class V, class T, class Mod>
+SDIM_PR_INLINE void add_long(T* row, const uint64_t* e, int64_t n, uint64_t a, const Mod& mod) {
+    if constexpr (V::kProducts && std::is_same_v<Mod, Odd>) {
+        constexpr int kBatch = 8;
+        const auto q = static_cast<uint32_t>(mod.q);
+        for (; n >= kBatch; n -= kBatch, e += kBatch) {
+            alignas(32) uint32_t by[kBatch];
+            V::products(e, a, mod.q, mod.nprime, by);
+            for (int k = 0; k < kBatch; ++k) {
+                T& to = row[static_cast<uint32_t>(e[k])];
+                const uint32_t sum = to + by[k];
+                to = static_cast<T>(std::min(sum, sum - q));
+            }
+        }
+    }
+    add_entries(row, e, n, a, mod);
+}
+
 // Any other sources, whose rows are lists of entries.
-template <class T, class Mod>
+template <class V, class T, class Mod>
 void add_lists(const EventPlanQ& p, const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
-               const int* which, Seen& seen, uint8_t* out, const Mod& mod) {
+               const int* which, Seen& seen, uint8_t* out, const Mod& mod, LongAdds& later) {
     const int64_t rank = f[kRank];
+    // factor * row number `of` of `entries` for the event at `base`, now or with the others of its shot.
+    const auto add = [&](uint64_t base, int64_t of, uint64_t factor) {
+        if (p.long_rows && p.long_rows->number(static_cast<size_t>(of)) >= 0) {
+            later.add(base / static_cast<uint64_t>(p.stride), p.long_rows->number(static_cast<size_t>(of)), factor);
+        } else {
+            add_long<V>(reinterpret_cast<T*>(out + base), p.entry + p.entries[of], p.entries[of + 1] - p.entries[of], factor, mod);
+        }
+    };
     for (int j = 0; j < n; ++j) {
         const int i = which ? which[j] : j;
         const auto source = static_cast<int64_t>(at.source[j]);
         const uint64_t* value = w.values(words, i);
-        const int64_t* row = p.entries + f[kRow] + source * rank;
-        T* to = reinterpret_cast<T*>(out + at.base[j]);
+        const int64_t row = f[kRow] + source * rank;
         if (f[kKind] == kLine) {
-            add_entries(to, p.entry + row[0], row[1] - row[0], 1 + high(value[0], mod.q - 1), mod);
+            add(at.base[j], row, 1 + high(value[0], mod.q - 1));
             continue;
         }
         const uint64_t* factor = nullptr;
@@ -94,7 +120,7 @@ void add_lists(const EventPlanQ& p, const int64_t* f, const Where& w, const uint
                 x *= mod.q;
             }
             if (a) {
-                add_entries(to, p.entry + row[r], row[r + 1] - row[r], a, mod);
+                add(at.base[j], row + r, a);
             }
         }
     }
@@ -189,6 +215,8 @@ struct Records {
 // q <= kSmallResidue. The quotient by inverse = floor(2**16 / q) is at most 1 too small. large does the same for
 // odd q < 2**31 and values in Montgomery form. Its sums are below 4 q**2, so their high halves are below 2 q.
 struct PlainSums : Scalar {
+    static constexpr Isa kIsa = Isa::scalar;
+    static constexpr bool kProducts = false;
     template <int kRoom, int kRows>
     static void small(const Records& r, uint16_t* sums) {
         const uint32_t inverse = 65536 / r.q;
@@ -227,6 +255,25 @@ struct PlainSums : Scalar {
 
 #if defined(SDIM_PR_X86)
 struct Avx2Sums : Avx2 {
+    static constexpr Isa kIsa = Isa::avx2;
+    static constexpr bool kProducts = true;
+
+    // a times the values of 8 entries, mod q.
+    SDIM_PR_TARGET("avx2") static void products(const uint64_t* e, uint64_t a, uint64_t q, uint64_t nprime, uint32_t* to) {
+        const __m256i by = _mm256_set1_epi64x(static_cast<int64_t>(a)), n = _mm256_set1_epi64x(static_cast<int64_t>(nprime)),
+                      all = _mm256_set1_epi64x(static_cast<int64_t>(q));
+        const auto four = [&](const uint64_t* from) SDIM_PR_TARGET("avx2") {
+            const __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(from));
+            const __m256i t = _mm256_mul_epu32(_mm256_srli_epi64(x, 32), by);
+            const __m256i sum = _mm256_add_epi64(t, _mm256_mul_epu32(_mm256_mul_epu32(t, n), all));      // its low halves are 0
+            return _mm256_min_epu32(sum, _mm256_sub_epi64(sum, _mm256_slli_epi64(all, 32)));
+        };
+        // The high halves of 0 .. 3 and 4 .. 7, as 0 4 1 5 2 6 3 7, then in order.
+        const __m256i both = _mm256_blend_epi32(_mm256_srli_epi64(four(e), 32), four(e + 4), 0xAA);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(to),
+                           _mm256_permutevar8x32_epi32(both, _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7)));
+    }
+
     template <int kRoom, int kRows>
     SDIM_PR_TARGET("avx2") static void small(const Records& r, uint16_t* sums) {
         const auto q = static_cast<short>(r.q), inverse = static_cast<short>(65536 / r.q);
@@ -295,6 +342,12 @@ struct Avx2Sums : Avx2 {
 };
 
 struct Avx512Sums : Avx512 {
+    static constexpr Isa kIsa = Isa::avx512;
+    static constexpr bool kProducts = true;
+    SDIM_PR_TARGET("avx2") static void products(const uint64_t* e, uint64_t a, uint64_t q, uint64_t nprime, uint32_t* to) {
+        Avx2Sums::products(e, a, q, nprime, to);
+    }
+
     template <int kRoom, int kRows>
     SDIM_PR_TARGET(SDIM_PR_512) static void small(const Records& r, uint16_t* sums) {
         Avx2Sums::small<kRoom, kRows>(r, sums);
@@ -329,6 +382,8 @@ struct Avx512Sums : Avx512 {
 };
 #elif defined(SDIM_PR_NEON)
 struct NeonSums : Neon {
+    static constexpr Isa kIsa = Isa::neon;
+    static constexpr bool kProducts = false;
     template <int kRoom, int kRows>
     static void small(const Records& r, uint16_t* sums) {
         const auto q = static_cast<uint16_t>(r.q), inverse = static_cast<uint16_t>(65536 / r.q);
@@ -427,6 +482,17 @@ template <class V, class T, class Mod>
 struct Add {
     const EventPlanQ& p;
     Mod mod;
+    LongAdds& later;
+    Isa isa;
+
+    // Brings what waits to the rows at `tile`.
+    void flush(uint8_t* tile) const {
+        later.flush(*p.long_rows, reinterpret_cast<T*>(tile), p.stride / static_cast<int64_t>(sizeof(T)), isa,
+                    [&](const LongAdd& a, T* row) {
+                        const int64_t* own = p.entries + p.long_rows->set(a.row);
+                        add_long<V>(row, p.entry + own[0], own[1] - own[0], a.factor, mod);
+                    });
+    }
 
     SDIM_PR_INLINE void operator()(const int64_t* f, const Where& w, const uint64_t* words, const Round& at, int n,
                                    const int* which, Seen& seen, uint8_t* tile) const {
@@ -452,15 +518,28 @@ struct Add {
             case 4: return add_lines<4, T>(tile, entry, w, words, at, n, which, mod);
             case 6: return add_lines<6, T>(tile, entry, w, words, at, n, which, mod);
             case 8: return add_lines<8, T>(tile, entry, w, words, at, n, which, mod);
-            default: return add_lists<T>(p, f, w, words, at, n, which, seen, tile, mod);
+            default:
+                add_lists<V, T>(p, f, w, words, at, n, which, seen, tile, mod, later);
+                if (later.full()) flush(tile);
         }
     }
 };
 
 template <class V, class T, class Mod>
 SDIM_PR_INLINE bool draw(const EventPlanQ& p, int64_t first, int64_t n, uint8_t* out, Few* few) {
-    return draw_tiles<V>(p, first, n, out, few, [](const int64_t*) { return false; },
-                         Add<V, T, Mod>{p, {p.q, p.nprime}});
+    LongAdds later;
+    const Add<V, T, Mod> add{p, {p.q, p.nprime}, later, V::kIsa};
+    const auto tiles = [&](int64_t at, int64_t some, uint8_t* to) {
+        return draw_tiles<V>(p, at, some, to, few, [](const int64_t*) { return false; }, add);
+    };
+    if (!p.long_rows) return tiles(first, n, out);
+    // What waits belongs to one tile.
+    for (int64_t j = 0; j < n; ++j) {
+        uint8_t* const tile = out + static_cast<size_t>(j) * static_cast<size_t>(p.shots * p.stride);
+        if (!tiles(first + j, 1, tile)) return false;
+        add.flush(tile);
+    }
+    return true;
 }
 
 // `draw` for the type of a row and the parity of q.
@@ -585,6 +664,124 @@ SourceGrid make_grid(const EventPlanQ& p, int64_t rows) {
         }
     }
     return grid;
+}
+
+namespace {
+
+// use(b, first row, last row) for the blocks whose rows add_lists reads, if the matrices are not there.
+template <class Use>
+void for_lists(const EventPlanQ& p, int64_t rows, const Use& use) {
+    for (int64_t b = 0; b < p.n_blocks; ++b) {
+        const int64_t* f = p.blocks + b * kBlockFields;
+        if (f[kKind] == kLine && f[kWidth]) continue;
+        use(b, f[kRow], b + 1 < p.n_blocks ? f[kBlockFields + kRow] : rows);
+    }
+}
+
+}  // namespace
+
+std::unique_ptr<LongRows> make_long_rows(const EventPlanQ& p, int64_t rows) {
+    auto made = std::make_unique<LongRows>(p.q, p.stride / residue_bytes(p.q), static_cast<size_t>(rows));
+    const Odd odd{p.q, p.nprime};
+    for_lists(p, rows, [&](int64_t, int64_t first, int64_t last) {
+        for (int64_t r = first; r < last; ++r) {
+            const int64_t begin = p.entries[r], end = p.entries[r + 1];
+            if (!made->takes(end - begin)) continue;
+            made->start(static_cast<size_t>(r), end - begin);
+            for (int64_t e = begin; e < end; ++e) {
+                const uint64_t v = p.entry[e] >> 32;
+                made->put(static_cast<int64_t>(p.entry[e] & 0xFFFFFFFFu), p.nprime ? odd.times(1, v) : v);
+            }
+        }
+    });
+    if (made->empty()) made.reset();
+    return made;
+}
+
+namespace {
+
+double block_mean(const uint64_t* mean, int64_t b) {
+    return static_cast<double>(mean[3 * b + 2]) + static_cast<double>(mean[3 * b + 1]) * 0x1p-64;
+}
+
+// To make a row takes about as long as an event saves with it.
+constexpr double kRowPays = 2;
+
+int64_t tiles_for(double sources, double events) {
+    return sources == 0 ? INT64_MAX : static_cast<int64_t>(std::min(kRowPays * sources / std::max(events, 1e-9), 1e15));
+}
+
+}  // namespace
+
+int64_t long_tiles(const EventPlanQ& p, int64_t rows) {
+    const LongRows shape(p.q, p.stride / residue_bytes(p.q), 0);
+    double sources = 0, events = 0;
+    for_lists(p, rows, [&](int64_t b, int64_t first, int64_t last) {
+        int64_t found = 0;
+        for (int64_t r = first; r < last; ++r) found += shape.takes(p.entries[r + 1] - p.entries[r]);
+        if (found) {
+            sources += static_cast<double>(found);
+            events += block_mean(p.mean, b) * static_cast<double>(p.shots) * static_cast<double>(found * p.blocks[b * kBlockFields + kRank]) /
+                      static_cast<double>(last - first);
+        }
+    });
+    return tiles_for(sources, events);
+}
+
+namespace {
+
+// Whether the sources of a block at q = 2 get rows of bits: with masks for 16 columns or more, and one in 16 of all or more.
+bool has_bit_rows(const int64_t* f, int64_t stride) { return f[kWidth] >= 16 && 2 * f[kWidth] >= stride; }
+
+// The sources of a block. One with an event in every shot has a single source and 0 in kMany.
+int64_t sources_of(const int64_t* f) { return f[kEvery] ? 1 : f[kMany] & 0xFFFFFFFF; }
+
+// The mean number of events of a block in a tile.
+double events_of(const int64_t* f, const uint64_t* mean, int64_t b, int64_t shots) {
+    return (f[kEvery] ? 1.0 : block_mean(mean, b)) * static_cast<double>(shots);
+}
+
+template <class Entry>
+std::unique_ptr<BitRows> bit_rows(const EventPlan2<Entry>& p) {
+    auto made = std::make_unique<BitRows>();
+    made->words = (p.stride + 7) / 8;
+    made->first.assign(static_cast<size_t>(p.n_blocks), -1);
+    for (int64_t b = 0; b < p.n_blocks; ++b) {
+        const int64_t* f = p.blocks + b * kBlockFields;
+        if (!has_bit_rows(f, p.stride)) continue;
+        const int64_t many = sources_of(f), size = f[kWidth];
+        const size_t first = made->bits.size();
+        made->first[static_cast<size_t>(b)] = static_cast<int64_t>(first);
+        made->bits.resize(first + static_cast<size_t>(4 * many * made->words));
+        for (int64_t s = 0; s < many; ++s) {
+            auto* rows = reinterpret_cast<uint8_t*>(made->bits.data() + first + static_cast<size_t>(4 * s * made->words));
+            for (int64_t k = 0; k < size; ++k) {
+                const Entry x = p.entry[f[kEntry] + s * size + k];
+                for (int t = 0; t < 4; ++t) {
+                    rows[static_cast<size_t>(8 * t * made->words) + static_cast<size_t>(x >> (kMaskBits + 3))] ^=
+                        static_cast<uint8_t>(((x >> t) & 1) << ((x >> kMaskBits) & 7));
+                }
+            }
+        }
+    }
+    return made;
+}
+
+}  // namespace
+
+std::unique_ptr<BitRows> make_bit_rows(const EventPlan2<uint32_t>& plan) { return bit_rows(plan); }
+std::unique_ptr<BitRows> make_bit_rows(const EventPlan2<uint64_t>& plan) { return bit_rows(plan); }
+
+int64_t bit_tiles(const int64_t* blocks, int64_t n_blocks, const uint64_t* mean, int64_t shots, int64_t stride) {
+    double sources = 0, events = 0;
+    for (int64_t b = 0; b < n_blocks; ++b) {
+        const int64_t* f = blocks + b * kBlockFields;
+        if (has_bit_rows(f, stride)) {
+            sources += static_cast<double>(sources_of(f));
+            events += events_of(f, mean, b, shots);
+        }
+    }
+    return tiles_for(sources, events);
 }
 
 int64_t grid_tiles(const EventPlanQ& p, int64_t rows) {
