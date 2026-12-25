@@ -4234,18 +4234,30 @@ bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Ro
 }  // namespace sdim_walk
 
 // Test hook: how often on_team runs each of n tasks when the start of thread `fail_start` (from 1 on, 0 for none) throws
-// std::bad_alloc, and task `fail_task` (from 0 on, -1 for none) throws std::runtime_error.
-std::vector<int64_t> team_test(int64_t n, int64_t threads, int64_t fail_start, int64_t fail_task) {
+// std::bad_alloc, and task `fail_task` (from 0 on, -1 for none) throws std::runtime_error. With `interrupted`, every
+// task of another thread than the caller's throws std::runtime_error at once, and the caller's own task throws
+// std::invalid_argument after one of them has, as when only the caller runs a signal handler.
+std::vector<int64_t> team_test(int64_t n, int64_t threads, int64_t fail_start, int64_t fail_task, bool interrupted) {
     if (n < 0) throw nb::value_error("team_test: n is negative");
     std::vector<std::atomic<int64_t>> runs(static_cast<size_t>(n));
     {
         nb::gil_scoped_release release;
         int64_t started = 0;
+        const auto caller = std::this_thread::get_id();
+        std::atomic<bool> thrown{false};
         sdim_native::on_team(
             n, threads,
             [&](int64_t i) {
                 std::this_thread::sleep_for(std::chrono::microseconds(200));  // so that all threads take tasks
                 if (i == fail_task) throw std::runtime_error("team_test: the task fails");
+                if (interrupted && std::this_thread::get_id() != caller) {
+                    thrown = true;
+                    throw std::runtime_error("team_test: interrupted");
+                }
+                if (interrupted) {
+                    for (int k = 0; !thrown && k < 50000; k++) std::this_thread::sleep_for(std::chrono::microseconds(200));
+                    throw std::invalid_argument("team_test: the caller's");
+                }
                 ++runs[static_cast<size_t>(i)];
             },
             [&](std::vector<std::thread>& team, const auto& work) {
@@ -4279,7 +4291,7 @@ std::pair<bool, bool> turn_cache_test() {
 
 void register_dem_walk(nb::module_& m) {
     m.def("turn_cache_test", &turn_cache_test);
-    m.def("team_test", &team_test, "n"_a, "threads"_a, "fail_start"_a, "fail_task"_a);
+    m.def("team_test", &team_test, "n"_a, "threads"_a, "fail_start"_a, "fail_task"_a, "interrupted"_a = false);
     nb::class_<Plan>(m, "DemWalkPlan", "What dem_walk reads of a DEM sampler's arrays, made once per sampler.");
     m.def("dem_walk_tables", &set_tables, "ln_c"_a.noconvert(), "ln_c_lo"_a.noconvert(), "inv_c"_a.noconvert(),
           "inv_k_hi"_a.noconvert(), "inv_k_lo"_a.noconvert(), "ln2"_a, "ln2_lo"_a,

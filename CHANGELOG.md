@@ -1286,6 +1286,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- Ctrl+C during a threaded native call of a sampler of a circuit with T gates could raise `RuntimeError: the call
+  was interrupted` when another thread ended before the calling one had noted what the signal handler raised.
 - The fault-count sampler, the wide-integer sampler and the results files of `shepherd` give their locks back
   after a Ctrl+C or a failed allocation too.
 - The samplers of detector error models and of circuits with T gates could keep their lock after a Ctrl+C with
