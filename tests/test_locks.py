@@ -503,3 +503,49 @@ def test_the_outer_call_goes_on_with_its_own_rows(monkeypatch, make, owner, name
     if name in ("_first_rows_of_core", "_draw_short") and not refused:
         pytest.skip("rows are drawn so only with the extension")
     assert len(refused) == 1
+
+
+_FORK_IN_LOOP = r"""
+import os, sys, threading, warnings
+sys.path.insert(0, sys.argv[1])
+from sdim._magic_loop import MagicLoop, compile_loop
+from test_locks import _t_gate_circuit
+
+warnings.simplefilter("ignore", DeprecationWarning)     # a fork with threads, which is the point here
+loop = compile_loop(_t_gate_circuit(), seed=1)
+loop.sample(10)
+inside, done, status = threading.Event(), threading.Event(), MagicLoop._status
+
+def held(*args):
+    MagicLoop._status = status
+    inside.set()
+    done.wait()
+    return status(*args)
+
+MagicLoop._status = held
+other = threading.Thread(target=loop.sample, args=(10,))
+other.start()
+inside.wait()
+if os.fork() == 0:
+    errors = []
+    def draw():
+        try:
+            loop.sample(10)
+        except RuntimeError as error:
+            errors.append(error)
+    for _ in range(4):          # new threads of the child, which may get the identity of the lost one
+        thread = threading.Thread(target=draw)
+        thread.start()
+        thread.join()
+    os._exit(1 if errors else 0)
+code = os.waitstatus_to_exitcode(os.wait()[1])
+done.set()
+other.join()
+sys.exit(code)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_can_draw_from_a_loop_that_another_thread_was_in():
+    here = str(pathlib.Path(__file__).parent)
+    subprocess.run([sys.executable, "-c", _FORK_IN_LOOP, here], check=True, timeout=600)
