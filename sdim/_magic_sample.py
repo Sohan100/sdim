@@ -101,26 +101,6 @@ def kept_coins(coins: MagicCoins, keep) -> MagicCoins:
     return MagicCoins(offsets, coins.column[entry_keep], coins.value[entry_keep])
 
 
-def under_lock(lock, call, *args):
-    """
-    `call(*args)` while this thread holds `lock`, an RLock.
-
-    `with lock:` leaves the lock held when a signal handler raises, or memory ends, before its end has run. The next call
-    then waits forever.
-    """
-    outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
-    try:
-        if not outer:
-            lock.acquire()          # in the `try`, for a signal handler that raises right after it
-        return call(*args)
-    finally:
-        if not outer:
-            try:
-                lock.release()      # needs no memory
-            except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
-                pass
-
-
 def check_threads(threads) -> int | None:
     """Reads a `threads` argument: None (numba's thread count) or a positive integer."""
     if threads is None:

@@ -35,6 +35,7 @@ import numpy as np
 from . import _backend
 from . import _magic_order as _order
 from . import _magic_state as _state
+from ._locks import under_lock
 from ._observable_sums import one_added_up
 from ._signals import interrupt_behind
 from ._workers import run_on_threads
@@ -1291,7 +1292,7 @@ class StateSampler:
 
     def sample(self, shots: int, threads: int | None = None) -> tuple:
         """The next `shots` rows of the stream: (detectors, observables), and the decisions if there are any to give."""
-        from ._magic_sample import check_threads, under_lock
+        from ._magic_sample import check_threads
 
         threads = check_threads(threads)
         shots = operator.index(shots)

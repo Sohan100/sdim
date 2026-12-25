@@ -13,6 +13,7 @@ import copy
 
 import numpy as np
 
+from ._locks import under_lock
 from ._magic_engine import _SHOTS, StateSampler, _room, _run, _samplers
 
 #: The refusals of `decision_model` that these decisions go around.
@@ -187,8 +188,7 @@ class BornDecisions:
                     found[i] = shot[inside] + at, key[inside], value[inside]
                 engine.rows(after, 0, end - at, faults, det[at:end], keep, tight, rest[at:end])
 
-            with sampler._lock:
-                _run(task, len(found), threads, getattr(engine, "stop", None))
+            under_lock(sampler._lock, _run, task, len(found), threads, getattr(engine, "stop", None))
         shot, key, value = (np.concatenate([part[i] for part in found] or [np.zeros(0, np.int64)]) for i in range(3))
         order = np.argsort(shot * size + key, kind="stable")
         ptr = np.concatenate(([0], np.cumsum(np.bincount(shot, minlength=shots)))).astype(np.int64)

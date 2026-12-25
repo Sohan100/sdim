@@ -1286,6 +1286,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- The samplers of detector error models and of circuits with T gates could keep their lock after a Ctrl+C with
+  Python 3.14, or after a failed allocation with any version. The next call from another thread then waited
+  forever.
 - Ctrl+C during a call that runs numba kernels could end the process with a segmentation fault: numba can
   return a tuple with items missing. Such a call now raises `KeyboardInterrupt`, also when the signal handler
   had raised something else, which numba has lost.
