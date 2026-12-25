@@ -8,13 +8,10 @@ name: wheels
 # On main and dev, publish.yml and publish_test.yml call this workflow, so the wheels they upload
 # are the ones built and tested in their own run, once per push. They also call it on pull
 # requests into main, so those are left out here and nothing is built twice.
-#
-# A push to any other branch builds no wheels, since there are few Mac runners and each push would
-# hold them for hours. Start the workflow by hand there.
 
 on:
   push:
-    branches: [merged-upgrades, "upgrades-*"]
+    branches-ignore: [main, dev]
     tags: ["**"]
   pull_request:
     branches-ignore: [main]
