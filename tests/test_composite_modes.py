@@ -116,7 +116,7 @@ def stopped(work, number: int):
     it ends before. A trace function can raise before the first line of a `finally`, where no signal handler runs, so not there.
     """
     left = taken_away(_draws.with_chosen_outcomes) | taken_away(_draws.with_private_draws) | taken_away(Program._parted_shots)
-    left, seen = left | taken_away(Program._simulate), 0
+    left, seen = left | taken_away(Program._simulate) | taken_away(_backend.with_shared_fields), 0
     places = str(pathlib.Path(sdim.__file__).parent), contextlib.__file__
 
     def trace(frame, event, _):

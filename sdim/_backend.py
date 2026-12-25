@@ -399,28 +399,27 @@ def make_instructions(cls, gate_data, gate_name, controls, targets, gate_id, nam
 _FIELDS = threading.local()
 
 
-class shared_instruction_fields:
+def with_shared_fields(work):
     """
-    While this context is open (in this thread), `instruction_fields` reads each list of
-    operations once and gives later calls on the same, unchanged list copies of what it read.  For
-    one compile that reads its circuits in several places: nothing changes the circuits inside it.
-    A list of another length, or another list at the same address, is read again.  A class rather
-    than a contextlib generator, which costs microseconds per use on a first call.
+    work(), during which `instruction_fields` reads each list of operations once (in this thread) and gives later
+    calls on the same, unchanged list copies of what it read.  For one compile that reads its circuits in several
+    places: nothing changes the circuits inside it.  A list of another length, or another list at the same address,
+    is read again.
+
+    It is no context manager, since a Ctrl+C that comes as the `with` ends could leave the fields there, and a later
+    call would not see an instruction that has been replaced in its list.
     """
-    __slots__ = ("_outer",)
-
-    def __enter__(self):
-        outer = self._outer = getattr(_FIELDS, "memo", None)
-        if outer is None:
-            _FIELDS.memo = {}
-
-    def __exit__(self, *exc_info):
-        if self._outer is None:
-            _FIELDS.memo = None
+    if getattr(_FIELDS, "memo", None) is not None:
+        return work()
+    try:
+        _FIELDS.memo = {}
+        return work()
+    finally:
+        _FIELDS.memo = None
 
 
 def shared_fields(operations):
-    """`instruction_fields(operations)` inside `shared_instruction_fields`, else None (not read)."""
+    """`instruction_fields(operations)` inside `with_shared_fields`, else None (not read)."""
     if getattr(_FIELDS, "memo", None) is None:
         return None
     return instruction_fields(operations)

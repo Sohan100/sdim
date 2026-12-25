@@ -6882,18 +6882,20 @@ class Program:
                        reset_columns: bool = True) -> _ArraySampler:
         if type(reference) is not str or reference != "tableau":
             _check_reference(reference, "frame")
-        # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
-        with _backend.shared_instruction_fields():
-            shots = operator.index(shots)
-            if shots < _BEYOND_INT64 or _native_seeded_int64:
-                return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
+        def make():
+            count = operator.index(shots)
+            if count < _BEYOND_INT64 or _native_seeded_int64:
+                return self._frame_array_sampler(count, chunk_size, dtype, detectors, bit_packed,
                                                  engine=reference, forward=forward, reset_columns=reset_columns)
             # Without an earlier signed specialisation (or with the JIT off), numba can
             # accept an unsigned count and fail later. Let the fallback decide where and how.
             with _backend._without_native():
-                return self._frame_array_sampler(shots, chunk_size, dtype, detectors, bit_packed,
+                return self._frame_array_sampler(count, chunk_size, dtype, detectors, bit_packed,
                                                  _FallbackArraySampler, engine=reference, forward=forward,
                                                  reset_columns=reset_columns)
+
+        # The checks, the reference shot and the IR all read the circuits' fields: once is enough.
+        return _backend.with_shared_fields(make)
 
     def _frame_array_sampler(self, shots, chunk_size, dtype, detectors: bool, bit_packed: bool,
                              sampler_type=_ArraySampler, engine: str = "tableau",

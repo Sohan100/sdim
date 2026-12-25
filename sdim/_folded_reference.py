@@ -158,9 +158,8 @@ class _State:
                                     t.destab_z_block, t.destab_phase_vector, self.d, self.order, self.po, self.d == 2,
                                     ops, values, deterministic, self.xcount, _zero, None)
         else:
-            from .tableau._draws import private_draws
-            with private_draws(_Zero):
-                ops, values, deterministic = block.runner().run_records(t, None, False)
+            from .tableau._draws import with_private_draws
+            ops, values, deterministic = with_private_draws(_Zero, lambda: block.runner().run_records(t, None, False))
             t.modulo()
         return _Records(values[block.recorded] % self.d, deterministic[block.recorded])
 

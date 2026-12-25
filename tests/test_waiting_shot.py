@@ -3,6 +3,7 @@ import os
 import pathlib
 import pickle
 import random
+import signal
 import sys
 
 import numpy as np
@@ -69,9 +70,10 @@ def _interrupted(work, number, error) -> bool:
 
     def trace(frame, event, _):
         nonlocal seen
-        # Not in the locks of the circuits and not where the private generator is taken away: a trace function can raise in a
+        # Not in the locks of the circuits and not where the private generator or the shared fields are taken away: a trace function can raise in a
         # `finally` before its first line, where no signal handler runs.
-        if not frame.f_code.co_filename.startswith(SDIM) or frame.f_code.co_filename in (circuit_module.__file__, _draws.__file__):
+        if not frame.f_code.co_filename.startswith(SDIM) or frame.f_code.co_filename in (circuit_module.__file__, _draws.__file__) \
+                or frame.f_code is _backend.with_shared_fields.__code__:
             return None
         if event == "line":
             seen += 1
@@ -210,3 +212,50 @@ def test_an_exception_at_any_line_of_a_call(shots, q, loops, monkeypatch):
         assert program.sample_measurements(4).shape[0] == 4
         number += 1 + hits // 150
     assert hits > 20
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_the_shared_fields_go_after_an_exception(nested):
+    """A list of instructions that somebody changes in place later is read again."""
+    circuit = Circuit(1, 5)
+    circuit.add_gate("X", 0)
+    circuit.add_gate("M", 0)
+    circuit.operations = list(circuit.operations)
+
+    def read():
+        return Program(circuit).sample_measurements(1).tolist()
+
+    def stop():
+        assert read() == [[1]]
+        assert _backend._FIELDS.memo or _backend._FIELDS.memo == {} and not _backend.native_available()
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt) as kept:
+        _backend.with_shared_fields((lambda: _backend.with_shared_fields(stop)) if nested else stop)
+    assert _backend._FIELDS.memo is None and kept.value is not None
+    other = Circuit(1, 5)
+    other.add_gate("X_INV", 0)
+    circuit.operations[0] = other.operations[0]
+    assert read() == [[4]]
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer") or not hasattr(signal, "SIGALRM"), reason="needs a timer")
+def test_a_signal_at_any_moment_leaves_no_shared_fields():
+    """A handler can run as a `with` ends, and before 2.1 the fields stayed then."""
+    def stop(*_):
+        raise KeyboardInterrupt
+    before, left, kept = signal.signal(signal.SIGALRM, stop), 0, []
+    rng = random.Random(3)
+    try:
+        for _ in range(3000):
+            try:
+                signal.setitimer(signal.ITIMER_REAL, rng.uniform(2e-6, 6e-5))
+                while True:
+                    _backend.with_shared_fields(int)
+            except KeyboardInterrupt as error:
+                kept.append(error)
+            left += _backend._FIELDS.memo is not None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+        _backend._FIELDS.memo = None
+    assert left == 0 and len(kept) == 3000

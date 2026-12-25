@@ -38,7 +38,7 @@ from .gatedata import SWEEP_ID, _MAGIC_ONLY_GATE_IDS, _is_prime_dimension, _magi
 from .program import (DetectorData, Program, _add_detector_entry, _bulk_ir_fields, _detector_batch, _detector_caches,
                       _detector_value, _DetectorProgram)
 from ._sampling import _check_bit_packed, _sample_dtype
-from .tableau._draws import private_draws
+from .tableau._draws import with_private_draws
 from .tableau.tableau_gates import _apply_pauli_powers
 from ._observable_sums import added_up
 
@@ -532,8 +532,7 @@ def _run_compiled(program, tableau, circuits, sample, reduced) -> bool:
         return False
     native = _backend._native()
     if native is None or not runners._NATIVE_RUN:
-        with private_draws(_Zero()):
-            values = runner.run_records(tableau, program._shot_gate(), False)[1]
+        values = with_private_draws(_Zero(), lambda: runner.run_records(tableau, program._shot_gate(), False))[1]
     else:
         if not reduced:                # a given initial tableau may hold entries of any size
             tableau.modulo()
@@ -554,7 +553,9 @@ def _run_gates(program, tableau, operations, num_qudits, q, sample) -> np.ndarra
     records = []             # the M and M_X values so far
     column = 0
     program._tableau_noise_enabled = False
-    with private_draws(_Zero()):
+
+    def run():
+        nonlocal column
         for time, instruction in enumerate(operations):
             gate = instruction.gate_id
             if time % 32 == 0:
@@ -577,4 +578,6 @@ def _run_gates(program, tableau, operations, num_qudits, q, sample) -> np.ndarra
             column += 1
             if gate != _RESET:
                 records.append(value)
+
+    with_private_draws(_Zero(), run)
     return sample

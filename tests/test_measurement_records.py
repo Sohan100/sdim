@@ -1091,9 +1091,10 @@ def test_params_that_somebody_asked_for_are_seen(q, asked, shots):
         return rows
 
     def ask():
-        with _backend.shared_instruction_fields():
+        def params():
             store = circuit.__dict__["operations"]
             return next(block[4] for block in store.blocks if block[2] == 17) if _backend.is_store(store) else store[0].params
+        return _backend.with_shared_fields(params)
     noise = ask() if asked == "before" else None
     same()
     if asked == "between":
