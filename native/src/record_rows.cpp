@@ -9,6 +9,7 @@
 #include "poisson_rows.hpp"
 #include "record_draw.hpp"
 #include "record_plan.hpp"
+#include "record_shifts.hpp"
 #include "scratch_lease.hpp"
 #include "sum_products.hpp"
 #include "transpose_values.hpp"
@@ -18,6 +19,7 @@
 #include <nanobind/stl/string.h>
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -48,6 +50,8 @@ namespace {
 constexpr int64_t kFillBlock = 1024;        // fills of one generator
 constexpr int kLanes = 8;
 constexpr int64_t kFewTerms = 4;            // more terms than this are added up before they are reduced
+constexpr int64_t kFewestShifted = 64;      // shots of a call from which on the records are summed by shifts
+constexpr int64_t kFewestRecords = 512;     // of a plan, for the same
 constexpr int64_t kPlainBytes = 1 << 20;    // values of a group of shots above this go through blocks of columns
 
 inline uint64_t mix(uint64_t z) {
@@ -204,6 +208,7 @@ struct Job {
     Write how;
     Isa isa;
     const Blocks* blocks = nullptr;
+    const ShiftRows* shifts = nullptr;      // sums the records in rows, for more than 8 shots at q > 2
 };
 
 struct Scratch {
@@ -582,6 +587,55 @@ SDIM_RR_INLINE void value_rows(const Plan& p, const Job& job, int64_t done, int6
     }
 }
 
+// q > 2, by the shifts of record_shifts.hpp, for up to 64 shots.
+template <class T>
+SDIM_RR_INLINE void shifted_rows(const Plan& p, const Job& job, int64_t done, int64_t count, Scratch& s) {
+    const ShiftRows& shifts = *job.shifts;
+    constexpr auto size = static_cast<int64_t>(sizeof(T));
+    const auto words = [](int64_t values) { return static_cast<size_t>((values * size + 7) / 8); };
+    const int64_t n = p.columns, width = p.fill_width, before = shifts.lanes(), stride = shifts.fill_width();
+    const auto wide = static_cast<uint64_t>(p.q);
+    // The random values as those of value_rows, a column for each record that has them, and then as rows.
+    s.fills.resize(static_cast<size_t>(p.fills * width + kLanes));
+    s.records.resize(words(p.fills * 64));
+    s.rows.resize(words(stride * 64 + shifts.room()));
+    draw_fills(p, job, (job.first + done) / 64, 1, s.fills.data());
+    auto* columns = reinterpret_cast<T*>(s.records.data());
+    auto* fills = reinterpret_cast<T*>(s.rows.data());
+    T* const room = fills + stride * 64;
+    for (int64_t f = 0; f < p.fills; ++f) {
+        uint64_t* const own = s.fills.data() + f * width;
+        for (int64_t i = 0; i < 64; i += width) {
+            for (int64_t w = 0; w < width; ++w) {
+                columns[f * 64 + i + w] = static_cast<T>(high(own[w], wide));
+                own[w] *= wide;
+            }
+        }
+    }
+    transpose_rows(columns, 64, p.fills, count, fills + before, stride);
+    const bool stream = job.how == Write::stream && job.item >= size;
+    for (int64_t i = 0; i < count; ++i) {
+        const T* det = job.det ? reinterpret_cast<const T*>(job.det + (done + i) * job.det_stride) : nullptr;
+        const T* const row = shifts.run(det, fills + before + i * stride, room);
+        uint8_t* const out = job.out + (done + i) * n * job.item;
+        const auto widen = [&](auto* to) {
+            for (int64_t k = 0; k < n; ++k) to[k] = static_cast<std::remove_pointer_t<decltype(to)>>(row[k]);
+        };
+        if (stream) {
+            write_residues(reinterpret_cast<const uint8_t*>(row), static_cast<int>(size), n * size, 1, 0, n, job.item, out, job.how, job.isa);
+        } else if (job.item == size) {
+            std::memcpy(out, row, static_cast<size_t>(n * size));
+        } else {
+            switch (job.item) {
+                case 1: widen(out); break;
+                case 2: widen(reinterpret_cast<uint16_t*>(out)); break;
+                case 4: widen(reinterpret_cast<uint32_t*>(out)); break;
+                default: widen(reinterpret_cast<uint64_t*>(out)); break;
+            }
+        }
+    }
+}
+
 SDIM_RR_INLINE void all_rows(const Plan& p, const Job& job, Scratch& s) {
     for (int64_t done = 0; done < job.count;) {
         const int64_t left = job.count - done;
@@ -595,6 +649,10 @@ SDIM_RR_INLINE void all_rows(const Plan& p, const Job& job, Scratch& s) {
             }
         } else {
             const auto rows = [&]<class T>(T) {
+                if (job.shifts) {
+                    for (int64_t at = 0; at < now; at += 64) shifted_rows<T>(p, job, done + at, std::min<int64_t>(now - at, 64), s);
+                    return;
+                }
                 if (now == 1) {
                     value_rows<T, 1, false>(p, job, done, now, 1, s);
                 } else if (now <= 8) {
@@ -765,14 +823,19 @@ public:
         const int64_t count = job.count, q = plan_.q;
         if (count == 0 || plan_.columns == 0) return;
         nb::gil_scoped_release unlocked;
-        if (q != 2 && count > 8 && plan_.slots * std::min<int64_t>((count + 63) / 64, 4) * 64 * value_bytes(q) > kPlainBytes) {
+#ifdef SDIM_RR_X86
+        const Isa kernel = x86_bmi_kernel(isa_name(job.isa), x86_words());
+#else
+        const Isa kernel = Isa::scalar;
+#endif
+        job.shifts = q == 2 || count < kFewestShifted ? nullptr : shifts_for(kernel);
+        if (!job.shifts && q != 2 && count > 8 && plan_.slots * std::min<int64_t>((count + 63) / 64, 4) * 64 * value_bytes(q) > kPlainBytes) {
             std::call_once(made_, [this] { blocks_ = std::make_unique<const Blocks>(plan_); });
             job.blocks = blocks_.get();
         }
         ScratchLease<Scratch> scratch;
 #ifdef SDIM_RR_X86
         // The AVX2 kernel uses BMI1 and BMI2, which the avx2 level does not promise.
-        const Isa kernel = x86_bmi_kernel(isa_name(job.isa), x86_words());
         if (kernel == Isa::avx512) {
             rows_avx512(plan_, job, *scratch);
         } else if (kernel == Isa::avx2) {
@@ -789,8 +852,49 @@ public:
     int64_t detectors() const { return plan_.detectors; }
     int bytes() const { return plan_.q == 2 ? 1 : value_bytes(plan_.q); }
 
+    // For the tests: 1 takes shifts wherever they can be taken, 0 never, and -1 is the own choice.
+    void choose_shifts(int way) { way_.store(way, std::memory_order_relaxed); }
+    // Whether a call of many shots takes them.
+    bool shifted(const std::string& isa_text) const {
+        Isa isa;
+        if (!isa_from_name(isa_text, isa)) throw nb::value_error("RecordRows: unknown instruction set");
+        return plan_.q != 2 && shifts_for(x86_bmi_kernel(isa_name(isa), x86_words())) != nullptr;
+    }
+
 private:
+    const ShiftRows* shifts_for(Isa kernel) const {
+        const int way = way_.load(std::memory_order_relaxed);
+        const auto records = static_cast<int64_t>(plan_.records.size());
+        const int item = value_bytes(plan_.q);
+        const bool wide = kernel == Isa::avx512;
+        const int64_t lanes = (wide ? 64 : 32) / item;
+        if (way == 0 || (!wide && kernel != Isa::avx2) || plan_.columns != records || plan_.slots != records || plan_.detectors < lanes ||
+            (way < 0 && records < kFewestRecords)) {
+            return nullptr;
+        }
+        Shifts& own = shifts_[wide];
+        std::call_once(own.made, [&] {
+            std::vector<ShiftRows::Record> all;
+            all.reserve(plan_.records.size());
+            for (const Record& r : plan_.records) {
+                if (r.slot < 0 || (r.detector >= 0 && r.radix != 1)) return;
+                all.push_back({r.constant, r.terms, r.detector});
+            }
+            std::vector<ShiftRows::Term> terms;
+            terms.reserve(plan_.terms.size());
+            for (const Term& t : plan_.terms) terms.push_back({t.slot, t.factor});
+            own.rows = std::make_unique<const ShiftRows>(plan_.q, plan_.detectors, item, kernel, all, terms);
+        });
+        return own.rows && (way > 0 || own.rows->worth()) ? own.rows.get() : nullptr;
+    }
+
     Plan plan_;
+    struct Shifts {
+        std::once_flag made;
+        std::unique_ptr<const ShiftRows> rows;
+    };
+    mutable Shifts shifts_[2];      // for avx2 and avx512
+    std::atomic<int> way_{-1};
     // Made by the first call that takes blocks.
     mutable std::once_flag made_;
     mutable std::unique_ptr<const Blocks> blocks_;
@@ -939,6 +1043,8 @@ void bind_record_rows(nb::module_& m) {
         .def("sample", &RecordRows::sample, "start"_a, "gamma"_a, "first"_a, "count"_a, "det"_a.none(), "out"_a, "packed"_a,
              "isa"_a, "stream"_a)
         .def("fills", &RecordRows::fills)
+        .def("_choose_shifts", &RecordRows::choose_shifts)
+        .def("_shifted", &RecordRows::shifted)
         .def("detectors", &RecordRows::detectors)
         .def("value_bytes", &RecordRows::bytes);
 }

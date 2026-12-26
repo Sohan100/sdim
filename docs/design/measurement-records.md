@@ -44,6 +44,10 @@ The forward run that gives the detectors of the relations takes 0 for all its ow
 
 At q > 2 and above 4,096 records the kernel goes through the records in blocks of 1024 bytes a shot, with the detectors before and the output after each block. A record that a later block reads gets a place that is free again after its last reader. Calls of up to 8 shots do without the blocks.
 
+In a circuit of equal rounds, neighbouring records have their terms at the same distances. At q > 2, where each relation fixes its record in full, the kernel can then stay in the row of a shot (`native/src/record_shifts.hpp`). A vector of records is the sum of a few vectors that begin at a distance from it, in the same row, in the row of the detectors and in that of the random values. Each has a mask for the records that take part. Terms inside the vector come after what they read, by their depth, and a term with a factor other than 1 and q - 1 is added alone. So neither the detectors nor the records are turned. Only the random values are, which have their columns in the generator.
+
+This needs AVX2 or AVX-512, a column for each record, and at least 64 shots and 512 records. The plan takes it if the steps for each record are below a limit that was measured for each size of a value, 0.1 to 0.5. Short circuits stay above it, because their first and last rounds have few records with the same distances. The rows are the same both ways.
+
 The key is that of the events, made from one 64-bit draw of NumPy's global generator. A row depends on the circuit, q, the seed and the number of the shot, and on nothing else.
 
 ## Two other ways

@@ -161,7 +161,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/kept_rows.cpp
     src/circuit_loops.cpp src/state_echelon.cpp src/store_detectors.cpp src/loop_prep.cpp
     src/feedback_rewrite.cpp
-    src/record_relations.cpp src/power_relations.cpp src/record_rows.cpp src/core_records.cpp src/noise_rates.cpp src/fixed_detectors.cpp src/first_row.cpp src/next_records.cpp
+    src/record_relations.cpp src/power_relations.cpp src/record_rows.cpp src/record_shifts.cpp src/core_records.cpp src/noise_rates.cpp src/fixed_detectors.cpp src/first_row.cpp src/next_records.cpp
     src/m2d.cpp src/shot_text.cpp
     src/graphlike_split.cpp
     src/poisson_sparse.cpp src/poisson_marks.cpp

@@ -525,11 +525,13 @@ class RecordShots:
         self.position = first + count
         return first, count
 
-    def fill(self, records: tuple, out, packed: bool, threads: int | None = None) -> None:
+    def fill(self, records: tuple, out, packed: bool, threads: int | None = None, warm: bool = True) -> None:
         """Writes the rows of the shots (first, count)."""
         first, count = records
         plan = self.plan
         stream = _backend.streams(out.strides[0], out.nbytes)
+        if stream and not warm and plan.rows is not None and plan.rows._shifted(_backend.native_isa()):
+            stream = False      # whole rows go to pages that the system has just cleared, so that they are in the caches
         size = plan.piece
         if count > size:
             from ._lazy_jit import thread_count
@@ -660,8 +662,10 @@ def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = 
     _leave(program, plan, initial)
     source.pending = program._pending_reference
 
-    def compute(records, outs):
-        source.fill(records, outs[0], bit_packed)
+    def compute(records, outs, warm=True):
+        source.fill(records, outs[0], bit_packed, warm=warm)
+
+    compute.asks_warm = True        # whether the pages of the output were touched before
     return source, compute, (plan.columns,)
 
 

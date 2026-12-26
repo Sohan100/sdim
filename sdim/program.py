@@ -4254,8 +4254,8 @@ class _ArraySampler:
         source = self.source
         whole = self.rest is None and 0 < count <= self.piece and count == source.shots - source.position
         if whole and self.warm_output:
-            det, warm = _backend.output_empty_warm((count, self.widths[0]), self.dtype)
-            outs = det, self.alloc((count, self.widths[1]), dtype=self.dtype)
+            first, warm = _backend.output_empty_warm((count, self.widths[0]), self.dtype)
+            outs = first, *(self.alloc((count, width), dtype=self.dtype) for width in self.widths[1:])
             self.compute(source.next(count), outs, warm)
             self.returned += count
             return outs
@@ -7336,7 +7336,7 @@ class Program:
         if bit_packed:
             widths = tuple((width + 7) // 8 for width in widths)
             dtype = np.dtype(np.uint8)
-        sampler = _ArraySampler(source, compute, widths, dtype, source.piece)
+        sampler = _ArraySampler(source, compute, widths, dtype, source.piece, warm_output=getattr(compute, "asks_warm", False))
         sampler.chunk_size = (_default_chunk_size(sum(widths), dtype.itemsize, source.alignment)
                               if chunk_size is None else chunk_size)
         return sampler
