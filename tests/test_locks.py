@@ -153,6 +153,18 @@ _DEM_CALLS = {
 }
 
 
+def _raises_once(armed):
+    """
+    A signal handler that raises where `armed` holds True, and then sets it to False. A signal can come late, after the
+    calls or with the next one, and what it raises outside of the `try` would end the whole run of the tests.
+    """
+    def interrupt(*_):
+        if armed[0]:
+            armed[0] = False
+            raise KeyboardInterrupt
+    return interrupt
+
+
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
 @pytest.mark.parametrize("name", _DEM_CALLS)
 def test_a_dem_sampler_answers_another_thread_after_every_interrupt(name):
@@ -165,18 +177,18 @@ def test_a_dem_sampler_answers_another_thread_after_every_interrupt(name):
         call(sampler)
     span = (time.perf_counter() - start) / 20
 
-    def interrupt(*_):
-        raise KeyboardInterrupt
-
-    old = signal.signal(signal.SIGALRM, interrupt)
+    armed, stopped = [False], 0
+    old = signal.signal(signal.SIGALRM, _raises_once(armed))
     try:
         for k in range(2000):
             try:
+                armed[0] = True
                 signal.setitimer(signal.ITIMER_REAL, 1e-6 + span * (k % 97) / 97)
                 for _ in range(200):        # not for ever: Python drops what a handler raises inside some callbacks
                     call(sampler)
+                armed[0] = False
             except KeyboardInterrupt:
-                pass
+                stopped += 1
             other = threading.Thread(target=call, args=(sampler,), daemon=True)
             other.start()
             other.join(30)
@@ -184,6 +196,7 @@ def test_a_dem_sampler_answers_another_thread_after_every_interrupt(name):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
+    assert stopped
 
 
 def test_the_thread_count_takes_no_lock_of_numba():
@@ -386,20 +399,19 @@ def _wide_sampler():
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
 def test_a_wide_sampler_answers_another_thread_after_every_interrupt():
     sampler = _wide_sampler()
-
-    def interrupt(*_):
-        raise KeyboardInterrupt
-
-    old = signal.signal(signal.SIGALRM, interrupt)
+    armed, stopped = [False], 0
+    old = signal.signal(signal.SIGALRM, _raises_once(armed))
     try:
         for k in range(1000):
             try:
+                armed[0] = True
                 signal.setitimer(signal.ITIMER_REAL, 1e-6 + (k % 97) * 2e-6)
                 for _ in range(200):
                     sampler.sample(5)
                     list(sampler.iter_sparse(2))
+                armed[0] = False
             except KeyboardInterrupt:
-                pass
+                stopped += 1
             signal.setitimer(signal.ITIMER_REAL, 0)
             other = threading.Thread(target=sampler.sample, args=(1,), daemon=True)
             other.start()
@@ -408,6 +420,7 @@ def test_a_wide_sampler_answers_another_thread_after_every_interrupt():
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
+    assert stopped
 
 
 def _decisions(q):
