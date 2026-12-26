@@ -1859,14 +1859,16 @@ def test_int_seeded_sampler_matches_its_seed_sequence(q, monkeypatch):
 
             def touch():
                 barrier.wait()
-                made.append((sampler._fault_count, sampler._scratch))
+                # A sampler of events leaves the calls that need scratch rows to one of the default walk.
+                walk = sampler if hasattr(sampler, "_scratch_made") else sampler._default()
+                made.append((sampler._fault_count, walk._scratch))
 
             threads = [threading.Thread(target=touch) for _ in range(4)]
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join()
-            assert all(a is made[0][0] and b is made[0][1] for a, b in made)
+            assert len(made) == 4 and all(a is made[0][0] and b is made[0][1] for a, b in made)
             if isinstance(want, str):
                 with pytest.raises(ValueError) as raised:
                     sampler.sample_with_fault_count(k, 50)

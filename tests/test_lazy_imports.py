@@ -632,6 +632,7 @@ _START_STDLIB = {
     "numbers", "operator", "os", "random", "re", "re._casefix", "re._compiler", "re._constants", "re._parser",
     "reprlib", "shlex", "struct", "typing", "types", "warnings", "weakref",
     "typing.io", "typing.re",       # typing adds these two itself before Python 3.13
+    "importlib._bootstrap", "importlib._bootstrap_external",        # and importlib these, where NumPy hasn't loaded it
 }
 
 
