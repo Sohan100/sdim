@@ -178,7 +178,7 @@ def test_a_wrong_reference_is_refused():
     if not source.plan.of_core:
         pytest.skip("the plan has no object of a circuit")
     out = np.empty((4, width), dtype=np.int64)
-    for wrong in (np.zeros(width + 1, dtype=np.int64), np.full(width, 5), np.full(width, -1)):
+    for wrong in (np.zeros(width + 1, dtype=np.int64), np.full(width, 5, np.int64), np.full(width, -1, np.int64)):
         with pytest.raises(ValueError, match="a value below q"):
             source.plan.native.sample_object(*source.key, 0, 4, out, None, False, 8, source.isa, wrong)
 

@@ -128,7 +128,7 @@ def test_a_change_between_two_calls_is_seen(q, monkeypatch):
                 try:
                     change(program)
                     rows += [program.sample_measurements(2) for _ in range(3)]
-                    end = [random.getrandbits(64), int(np.random.randint(1 << 60))]
+                    end = [random.getrandbits(64), int(np.random.randint(1 << 60, dtype=np.int64))]
                 except Exception as error:
                     end = [type(error), str(error)]
                 found.append(([(r.shape, r.tobytes()) for r in rows], end))
@@ -186,7 +186,7 @@ def test_wrong_arguments_give_the_same_error_and_draw_nothing(options, monkeypat
             program.sample_measurements(1)
             with pytest.raises(Exception) as error:
                 program.sample_measurements(1, **options)
-            errors.append((error.type, str(error.value), random.getrandbits(64), int(np.random.randint(1 << 60))))
+            errors.append((error.type, str(error.value), random.getrandbits(64), int(np.random.randint(1 << 60, dtype=np.int64))))
     assert errors[0] == errors[1]
 
 
