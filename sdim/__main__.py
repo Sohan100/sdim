@@ -13,7 +13,8 @@ is in the file, and `--dimension`, if given, must match it). A circuit with non-
 `sdim.magic`, any other to `sdim.dem`.
 
 `detect` samples the detectors to `--out` (default stdout) and, with `--obs_out`, the observables, from
-one run of the exact sampler, as shifts from their noiseless values. The output formats at q = 2 are
+one run, as shifts from their noiseless values. The rows are those of `Program.sample_detectors` after `random` and
+NumPy's generator are seeded as for `sample`, or of `sdim.magic` for a circuit with non-Clifford gates. The output formats at q = 2 are
 Stim's, byte for byte:
 
 - `01`: one line per shot of `0` and `1` characters.
@@ -133,15 +134,42 @@ def _refusal(error: Exception) -> _Exit:
     return _Exit(_NO_DEM, str(error))
 
 
-def _sampler(circuit, seed):
+def _check_fixed(circuit) -> None:
+    """Refuses a circuit without a detector error model, such as one with a detector that is random without noise."""
+    from . import _backend
+
+    native = _backend._native()
+    if native is not None:
+        from ._circuit_object import held_core
+
+        held = held_core(circuit)
+        if held is not None and gatedata._is_prime_dimension(held[0].dimension) and native.has_fixed_detectors(held[0]):
+            return
+    from .dem import DetectorErrorModel
+
+    DetectorErrorModel.from_circuit(circuit)
+
+
+def _batches(circuit, args, whole: bool):
+    """
+    The detectors and observables of `detect`, as pairs of arrays, at least one. The rows are those of `Program.sample_detectors`
+    with both global generators seeded. A circuit that only sdim.magic runs gets the rows of its sampler. With `whole` there is one pair.
+    """
     try:
         if _has_magic(circuit):
             from .magic import compile_sampler
 
-            return compile_sampler(circuit, seed=seed, dtype="auto")
-        from .dem import DetectorErrorModel
+            yield compile_sampler(circuit, seed=args.seed, dtype="auto").sample(args.shots)
+            return
+        _check_fixed(circuit)
+        from ._cli_shots import _seeded
+        from .program import Program
 
-        return DetectorErrorModel.from_circuit(circuit).compile_sampler(seed=seed, dtype="auto")
+        with _seeded(args.seed):
+            if whole or not args.shots:
+                yield Program(circuit).sample_detectors(args.shots, dtype="auto")
+            else:
+                yield from Program(circuit).iter_detectors(args.shots, dtype="auto")
     except ValueError as error:
         raise _refusal(error) from None
 
@@ -155,46 +183,20 @@ def _check_format(fmt: str, q: int) -> None:
 
 def _write_rows(rows: np.ndarray, out, fmt: str, label: str, q: int) -> None:
     """Writes the shot rows (shots x n residues) in one of the formats of the module docstring."""
-    if fmt in ("hits", "ptb64"):
+    _check_format(fmt, q)
+    if fmt == "txt":
+        out.writelines((" ".join(map(str, row.tolist())) + "\n").encode() for row in rows)
+    elif q > 2 and fmt == "dets":
+        for row in rows:
+            places = np.flatnonzero(row)
+            parts = [f" {label}{k}={v}" for k, v in zip(places.tolist(), row[places].tolist())]
+            out.write(("shot" + "".join(parts) + "\n").encode())
+    else:
         from ._shots import ShotWriter
 
         counts = {"num_detectors" if label == "D" else "num_observables": rows.shape[1]}
         with ShotWriter(out, fmt, dimension=q, **counts) as writer:
             writer.write(rows)
-        return
-    n = rows.shape[1]
-    _check_format(fmt, q)
-    if fmt == "01":
-        for row in rows:
-            out.write(("".join("1" if v else "0" for v in row) + "\n").encode())
-    elif fmt == "b8":
-        packed = np.packbits(rows.astype(bool), axis=1, bitorder="little")
-        out.write(packed.tobytes())
-    elif fmt == "dets":
-        for row in rows:
-            nz = np.flatnonzero(row)
-            if q == 2:
-                parts = [f"{label}{k}" for k in nz]
-            else:
-                parts = [f"{label}{k}={int(row[k])}" for k in nz]
-            out.write((" ".join(["shot"] + parts) + "\n").encode())
-    elif fmt == "r8":
-        buf = bytearray()
-        for row in rows:
-            last = -1
-            for k in list(np.flatnonzero(row)) + [n]:
-                gap = int(k) - last - 1
-                while gap >= 255:
-                    buf.append(255)
-                    gap -= 255
-                buf.append(gap)
-                last = int(k)
-        out.write(bytes(buf))
-    elif fmt == "txt":
-        for row in rows:
-            out.write((" ".join(str(int(v)) for v in row) + "\n").encode())
-    else:
-        raise _Exit(_USAGE, f"unknown --out_format {fmt}")
 
 
 def _open_out(path):
@@ -218,14 +220,10 @@ def _detect(args) -> None:
         _check_format(obs_fmt, q)
     if "ptb64" in (fmt, obs_fmt if args.obs_out is not None else fmt) and args.shots % 64:
         raise _Exit(_USAGE, f"ptb64 holds groups of 64 shots, and {args.shots} shots are not a multiple of 64")
-    sampler = _sampler(circuit, args.seed)
     if args.append_observables or args.obs_out_format or "hits" in (fmt, obs_fmt) or "ptb64" in (fmt, obs_fmt):
-        _detect_files(args, sampler, fmt, obs_fmt, q)
+        _detect_files(args, circuit, fmt, obs_fmt, q)
         return
-    try:
-        det, obs = sampler.sample(args.shots)
-    except ValueError as error:
-        raise _refusal(error) from None
+    (det, obs), = _batches(circuit, args, True)
     out, close = _open_out(args.out)
     try:
         _write_rows(np.asarray(det), out, fmt, "D", q)
@@ -241,43 +239,33 @@ def _detect(args) -> None:
                 out.close()
 
 
-def _detect_files(args, sampler, fmt: str, obs_fmt: str, q: int) -> None:
+def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
     """
     detect with the options that came with sample_dem and m2d, through the shot writers and in blocks. Their
     files at q > 2 have the header and the end line of docs/shot-files.md.
     """
-    import contextlib
-
     from ._shots import ShotWriter, _output, _same_file
 
     if _same_file(args.out, args.obs_out):
         raise _Exit(_USAGE, "--out and --obs_out need two files")
     if "txt" in (fmt, obs_fmt):
         raise _Exit(_USAGE, "txt does not go with --append_observables, --obs_out_format, hits or ptb64")
-    # The DEM sampler's blocks give the rows of one call; other samplers are asked once.
-    block = max(64, args.shots) if _has_magic_sampler(sampler) else 1 << 14
+    batches = _batches(circuit, args, False)
+    det, obs = next(batches)            # before a file is opened, for the errors
+    nd, no = det.shape[1], obs.shape[1]
     obs_out = contextlib.nullcontext() if args.obs_out is None else _output(args.obs_out)
-    with _output(sys.stdout.buffer if args.out is None else args.out) as target, obs_out as obs_target:
+    with _output(sys.stdout.buffer if args.out is None else args.out) as target, obs_out as obs_target, \
+            contextlib.closing(batches):
         writer = observables = None
-        done = 0
         try:
-            while writer is None or done < args.shots:
-                n = min(block, args.shots - done)
-                try:
-                    det, obs = sampler.sample(n)
-                except ValueError as error:
-                    raise _refusal(error) from None
-                det, obs = np.asarray(det), np.asarray(obs)
-                if writer is None:
-                    nd, no = det.shape[1], obs.shape[1]
-                    writer = ShotWriter(target, fmt, num_detectors=nd,
-                                        num_observables=no if args.append_observables else 0, dimension=q)
-                    if obs_target is not None:
-                        observables = ShotWriter(obs_target, obs_fmt, num_observables=no, dimension=q)
+            writer = ShotWriter(target, fmt, num_detectors=nd, num_observables=no if args.append_observables else 0, dimension=q)
+            if obs_target is not None:
+                observables = ShotWriter(obs_target, obs_fmt, num_observables=no, dimension=q)
+            while det is not None:
                 writer.write(np.concatenate((det, obs), axis=1) if args.append_observables else det)
                 if observables is not None:
                     observables.write(obs)
-                done += n
+                det, obs = next(batches, (None, None))
             writer.close()
             if observables is not None:
                 observables.close()
@@ -285,12 +273,6 @@ def _detect_files(args, sampler, fmt: str, obs_fmt: str, q: int) -> None:
             for each in (writer, observables):
                 if each is not None:
                     each._release()
-
-
-def _has_magic_sampler(sampler) -> bool:
-    from .dem import CompiledDemSampler
-
-    return not isinstance(sampler, CompiledDemSampler)
 
 
 def _analyze(args) -> None:

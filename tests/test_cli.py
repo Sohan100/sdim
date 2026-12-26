@@ -4,14 +4,17 @@ Tests of the command line, python -m sdim.
 The bit formats at q = 2 are compared byte for byte with Stim's writer on the same shots, and the DEM text
 with sdim's own text. Exit codes follow xtim's: 2 parse, 3 a refused circuit, 4 no DEM, 1 the rest.
 """
+import random
 import subprocess
 import sys
 
 import numpy as np
 import pytest
 
+from sdim._shots import read_shots
 from sdim.__main__ import main
 from sdim.dem import DetectorErrorModel
+from sdim.program import Program
 from sdim.stim_io import from_stim
 
 stim = pytest.importorskip("stim")
@@ -61,11 +64,59 @@ def test_bit_formats_match_stims_writer(circuit_file, tmp_path, fmt):
     assert ours_obs.read_bytes() == stim_obs.read_bytes()
 
 
-def test_detect_rows_are_the_samplers_rows(circuit_file, tmp_path):
+def program_rows(circuit, shots: int, seed: int) -> tuple:
+    random.seed(seed)
+    np.random.seed([seed])
+    return Program(circuit).sample_detectors(shots)
+
+
+def test_detect_rows_are_the_programs_rows(circuit_file, tmp_path):
     out = tmp_path / "d01"
     assert main(["detect", "--in", str(circuit_file), "--shots", "500", "--seed", "9", "--out", str(out)]) == 0
-    det, _ = DetectorErrorModel.from_circuit(from_stim(_CIRCUIT)).compile_sampler(seed=9, dtype="auto").sample(500)
-    assert np.array_equal(_bits_01(out, 2), det.astype(bool))
+    det, _ = program_rows(from_stim(_CIRCUIT), 500, 9)
+    assert det.any() and np.array_equal(_bits_01(out, 2), det.astype(bool))
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 257])
+def test_every_way_of_detect_has_the_rows_of_the_program(q, tmp_path):
+    """Written whole or in blocks, with both generators left as they were."""
+    path = tmp_path / "c.stim"
+    path.write_text("R 0 1 2\nREPEAT 5 {\nDEPOLARIZE1(0.2) 0 1 2\nCX 0 1 2 1\nMR 1\nDETECTOR rec[-1]\n}\n"
+                    "M 0 2\nOBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(1) rec[-2]\n")
+    shots = 40_000
+    det, obs = program_rows(from_stim(path.read_text(), q), shots, 3)
+    before = random.getstate(), np.random.get_state()[1].tolist()
+    d, o, both = tmp_path / "d", tmp_path / "o", tmp_path / "both"
+    args = ["detect", "--in", str(path), "--dimension", str(q), "--shots", str(shots), "--seed", "3", "--out_format", "dets"]
+    assert main([*args, "--out", str(d), "--obs_out", str(o)]) == 0
+    assert main([*args, "--out", str(both), "--append_observables"]) == 0
+    assert (random.getstate(), np.random.get_state()[1].tolist()) == before
+
+    def lines(rows, label):
+        return [" ".join(["shot", *(f"{label}{k}" + (f"={row[k]}" if q > 2 else "") for k in np.flatnonzero(row))]) for row in rows]
+    assert d.read_text().splitlines() == lines(det, "D") and o.read_text().splitlines() == lines(obs, "L")
+    found = read_shots(both, "dets", num_detectors=det.shape[1], num_observables=2, dimension=q)
+    assert np.array_equal(found, np.concatenate((det, obs), axis=1))
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("body, code", [
+    ("H 0\nM 0\nDETECTOR rec[-1]\n", 4),                         # random without noise
+    ("M 0\nOBSERVABLE_INCLUDE(0) rec[-1]\nH 0\nM 0\nOBSERVABLE_INCLUDE(1) rec[-1]\n", 4),
+    ("H 0\nM 0\nH 0\nH 0\nM 0\nDETECTOR rec[-1] rec[-2]\n", None), ("M 0\n", 0), ("X 0\nM 0\nDETECTOR rec[-1]\n", 0)])
+def test_detect_refuses_what_has_no_error_model(q, body, code, tmp_path, capsys):
+    path = tmp_path / "c.stim"
+    path.write_text(body)
+    try:
+        DetectorErrorModel.from_circuit(from_stim(body, q))
+        want, message = 0, ""
+    except ValueError as error:
+        want, message = 4, str(error)
+    assert code is None or want == code
+    for shots in 0, 1, 64:
+        for more in [], ["--append_observables", "--out_format", "dets"]:
+            args = ["detect", "--in", str(path), "--dimension", str(q), "--shots", str(shots), "--out", str(tmp_path / "o"), *more]
+            assert main(args) == want and message in capsys.readouterr().err
 
 
 def test_odd_dimension_text_and_dets(tmp_path):
