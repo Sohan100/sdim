@@ -66,7 +66,7 @@ def random_text(rng, q, lines=25, magic=False):
         elif kind == 8 and measured and magic:
             out.append(f"CX rec[-{rng.randrange(1, min(measured, 9) + 1)}] {rng.randrange(n)}")
         elif kind == 9:
-            out.append(f"DEPOLARIZE1(0.1) {some}")
+            out.append(f"DEPOLARIZE1(0.1) {some}" if q > 2 or rng.random() < 0.4 else f"Y_ERROR({p}) {some}")
         elif kind == 10 and magic:
             out.append(f"T {rng.randrange(n)}")
         else:
@@ -198,7 +198,7 @@ def test_a_file_is_the_same(tmp_path):
 
 @pytest.mark.parametrize("text", ["MPP X0*X0", "MPP X0*Z0*X1*Z1", "MPP !X0*X0", "MPP(0.7) X0*X1", "M(0.9) 0", "M(0.1) !0", "MPP[a] X0",
                                   "MPP X16777215", "MPP X0 * X1", "mpp X0", "MR(0.1) 0", "MPP(0) X0", "MPP", "M(0.1)", "MPP(-0) Z0",
-                                  "MXX 0 1", "REPEAT 3 {\nREPEAT 5 {\nMPP X0\n}\nM(0.1) 1\n}", "M(0.1) 0\nM 0\nMX(0.1) 0", "MPAD 0"])
+                                  "MXX 0 1", "REPEAT 3 {\nREPEAT 5 {\nMPP X0\n}\nM(0.1) 1\n}", "M(0.1) 0\nM 0\nMX(0.1) 0", "MPAD 0", "Y_ERROR(0.1) 0 1 0", "Y_ERROR(0) 0 5", "Y_ERROR(0.7) 0", "Y_ERROR[a](0.1) 1", "Y_ERROR(0.1)", "MX(0.1) 0\nY_ERROR(0.1) 3"])
 def test_what_the_object_takes_and_what_it_leaves(text):
     same(from_stim(text), through_arrays(text))
 
@@ -208,7 +208,8 @@ def test_what_the_object_takes_and_what_it_leaves(text):
     "MPP X0*", "MPP *X0", "MPP X", "MPP W0", "MPP 0", "MPP x0", "MPP !!X0", "MPP X0**X1", "MPP X0*Y0", "MPP X0*Z0*Y1", "MPP X0,X1", "MPP X-1", "MPP X0 rec[-1]",
     "MPP(2) X0", "MPP(-0.1) X0", "MPP(0.1, 0.2) X0", "MPP() X0", "MPP(x) X0", "MPP(nan) X0", "MPP(0.1 X0", "MPP X16777216", "MPP X0*X1 {",
     "M(2) 0", "M(-1) 0", "MX(0.1, 0.1) 0", "M(0.1) x", "M(0.1) -1", "M(0.8) 0\nNOPE", "MPP X0\nDETECTOR rec[-2]", "REPEAT 2 {\nMPP X0",
-    "MPP X0\n}", "M(0.1) 0 rec[-1]", "M(0.1) !0", "MPP X0"])
+    "MPP X0\n}", "M(0.1) 0 rec[-1]", "M(0.1) !0", "MPP X0", "Y_ERROR 0", "Y_ERROR(2) 0", "Y_ERROR(0.8) 0", "Y_ERROR(0.1, 0.1) 0", "Y_ERROR(0) x",
+    "Y_ERROR(0.1) !0", "Y_ERROR(0.1) rec[-1]"])
 def test_wrong_text_gives_the_same_error(text, q):
     found = []
     for read in (from_stim, lambda text, q: stim_io._from_stim_python(text, q)):

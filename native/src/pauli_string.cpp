@@ -3,6 +3,7 @@
 // Arrays of strings are never held.  Without the extension a Python base stands in.
 
 #include "held.hpp"
+#include "utf8_of.hpp"
 
 #include <nanobind/nanobind.h>
 
@@ -413,9 +414,10 @@ nb::object weyl(nb::handle self) {
 
 // The string of a dense form at q = 2 with no spaces, "-iXY_Z", or None for any other text.
 nb::object dense(nb::handle type, nb::str text) {
-    Py_ssize_t size = 0;
-    const char* s = PyUnicode_AsUTF8AndSize(text.ptr(), &size);
-    if (!s) throw nb::python_error();
+    const auto bytes = utf8_of(text.ptr());
+    if (!bytes) return nb::none();
+    const char* const s = bytes->data();
+    const auto size = static_cast<Py_ssize_t>(bytes->size());
     Py_ssize_t first = 0;
     U64 phase = 0;
     if (first < size && (s[first] == '+' || s[first] == '-')) phase = s[first++] == '-' ? 2 : 0;

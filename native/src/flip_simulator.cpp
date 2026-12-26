@@ -18,6 +18,7 @@
 
 #include "numpy_out.hpp"
 #include "lengths.hpp"
+#include "utf8_of.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -523,13 +524,11 @@ nb::tuple flip_number_noise(nb::list params, Ints two) {
                     const double x = PyFloat_AS_DOUBLE(value);
                     key.push_back('f');
                     bytes(&x, sizeof x);
-                } else if (PyUnicode_CheckExact(value)) {
-                    Py_ssize_t size = 0;
-                    const char* text = PyUnicode_AsUTF8AndSize(value, &size);
-                    if (text == nullptr) throw nb::python_error();
+                } else if (const auto text = PyUnicode_CheckExact(value) ? utf8_of(value) : std::nullopt) {
+                    const std::size_t size = text->size();
                     key.push_back('s');
                     bytes(&size, sizeof size);
-                    bytes(text, static_cast<size_t>(size));
+                    bytes(text->data(), size);
                 } else {
                     key.push_back('o');
                     bytes(&value, sizeof value);

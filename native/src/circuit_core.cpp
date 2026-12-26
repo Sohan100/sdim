@@ -313,7 +313,6 @@ void CircuitCore::join(const CircuitCore& other, I64 first, I64 last, I64 count_
     widen(other.n_);
 }
 
-// Adds the rows first .. last - 1 to the totals.
 void CircuitCore::move_last(I32 from, I32 to) {
     if (I64{from} != n_ - 1 || to < 0 || to > from) throw std::invalid_argument("this isn't the last qudit");
     for (I64 row = 0; row < rows(); ++row) {
@@ -325,6 +324,7 @@ void CircuitCore::move_last(I32 from, I32 to) {
     n_ = I64{to} + 1;
 }
 
+// Adds the rows first .. last - 1 to the totals.
 void CircuitCore::count_rows(I64 first, I64 last) {
     struct Visit {
         CircuitCore& c;
@@ -494,7 +494,7 @@ constexpr Name kNames[] = {
     {"TPP_INV", Name::product, kCoreTPPInv, CoreShape::product, 0, false}, {"SPP", Name::product, kCoreSPP, CoreShape::product, 0, false},
     {"SPP_DAG", Name::product, kCoreSPPInv, CoreShape::product, 0, false}, {"SPP_INV", Name::product, kCoreSPPInv, CoreShape::product, 0, false},
     {"CY", Name::feedback}, {"ZCY", Name::feedback}, {"I", Name::nothing, 0, CoreShape::none, 0, false}, {"OUTPUT_QUBITS", Name::output}, {"DECISION", Name::decision},
-    {"MPP", Name::measure_product},
+    {"MPP", Name::measure_product}, {"Y_ERROR", Name::noise1, kCoreN1, CoreShape::one, 'y'},
 };
 
 constexpr std::size_t kSlots = 128;
@@ -976,6 +976,7 @@ private:
             return c_.append(kind(name.id, name.shape, tag), nullptr, 0);
         }
         qudits();
+        if (name.channel == 'y' && q_ != 2) throw Leave{};
         if (noise) {
             const auto q = static_cast<double>(q_);
             const double most = name.what == Name::noise2 ? 1.0 - 1.0 / (q * q * q * q) : name.channel == 'd' ? 1.0 - 1.0 / (q * q) : 1.0 - 1.0 / q;
@@ -997,6 +998,13 @@ private:
             for (const I32 a : words_) {
                 c_.append(reset, &a, 1);
                 c_.append(h, &a, 1);
+            }
+            return;
+        }
+        if (name.channel == 'y') {              // a flip between P_INV and P, qudit by qudit
+            const I32 before = kind(8, CoreShape::one, tag), flip = kind(kCoreN1, CoreShape::one, tag, 'f', value), after = kind(7, CoreShape::one, tag);
+            for (const I32 a : words_) {
+                for (const I32 k : {before, flip, after}) c_.append(k, &a, 1);
             }
             return;
         }
