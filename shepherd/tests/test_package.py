@@ -226,3 +226,23 @@ def test_every_public_name_of_the_package_is_its_own():
     assert modules & set(shepherd.__all__) == {"collect"}
     for name, module in shepherd._EXPORTS.items():
         assert getattr(shepherd, name) is getattr(sys.modules[module], name)
+
+
+def test_logical_operators_with_entries_near_2_to_the_31():
+    q = 2147483629
+
+    class Large(QECC):
+        def stabilizers(self):
+            # Sums of three or four products of these entries do not fit int64.
+            return [PauliString(q, 0, [q - 1] * 4, [0] * 4), PauliString(q, 0, [0] * 4, [q - 1] * 3 + [3])]
+
+    xs, zs = Large(q).logical_operators()
+    rows = Large(q).stabilizers()
+
+    def product(a, b):
+        return sum(x * z for x, z in zip(a.x_powers, b.z_powers)) - sum(z * x for z, x in zip(a.z_powers, b.x_powers))
+
+    assert len(xs) == len(zs) == 2
+    assert all(product(p, row) % q == 0 for p in xs + zs for row in rows)
+    assert [[product(x, z) % q for z in zs] for x in xs] == [[1, 0], [0, 1]]
+    assert all(product(a, b) % q == 0 for a in xs for b in xs)

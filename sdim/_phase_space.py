@@ -37,6 +37,7 @@ import numpy as np
 from . import _backend
 from ._geometric import _skip_unit
 from ._lazy_jit import _kernel
+from ._matmul_mod import matmul
 from ._primes import isprime
 
 # Shots in a block at q = 3 and at the other q.  Part of what a seed means: changing one changes the shots.
@@ -957,11 +958,6 @@ class PointPlan:
         return out, point if last == shots and last > first else None
 
 
-def _dot(a, b, q: int):
-    """a @ b mod q for int64 matrices with entries in [0, q), q < 2**31: exact, in two halves of a."""
-    return ((((a >> 16) @ b) % q << 16) + (a & 0xFFFF) @ b) % q
-
-
 def _generators(x_block, z_block, q: int):
     """Generators in the columns of a tableau's blocks as the rows of (a, b) mod q."""
     return _as(x_block).T % q, _as(z_block).T % q
@@ -982,13 +978,13 @@ def tableau_points(tableau) -> tuple:
     q, n = tableau.dimension, tableau.num_qudits
     a, b = _generators(tableau.x_block, tableau.z_block, q)
     da, db = _generators(tableau.destab_x_block, tableau.destab_z_block, q)
-    if ((_dot(da, b.T, q) - _dot(db, a.T, q) - np.eye(n, dtype=np.int64)) % q).any():
+    if ((matmul(da, b.T, q) - matmul(db, a.T, q) - np.eye(n, dtype=np.int64)) % q).any():
         raise ValueError("The destabilizers of the initial tableau don't pair with its stabilizers.")
     factors = (_half_products(a, b, q) - _as(tableau.phase_vector)) % q
     stabilizers = np.empty((n, 2 * n), dtype=np.int64)
     stabilizers[:, 0::2], stabilizers[:, 1::2] = a, b
     constants = np.empty(2 * n, dtype=np.int64)
-    constants[0::2], constants[1::2] = _dot(factors, da, q), _dot(factors, db, q)
+    constants[0::2], constants[1::2] = matmul(factors, da, q), matmul(factors, db, q)
     return stabilizers, constants
 
 
@@ -1000,13 +996,13 @@ def _half_products(a, b, q: int):
 def weyl_phases(x_block, z_block, point, q: int):
     """The same for the generators of a WeylTableau: the values b x - a z of its Weyl operators."""
     a, b = _generators(x_block, z_block, q)
-    return (_dot(b, point[0::2], q) - _dot(a, point[1::2], q)) % q
+    return (matmul(b, point[0::2], q) - matmul(a, point[1::2], q)) % q
 
 
 def tableau_phases(x_block, z_block, point, q: int):
     """The phase vector that makes stabilizers with these blocks hold at a point (PHASE_SPACE.md, section 6)."""
     a, b = _generators(x_block, z_block, q)
-    return (_half_products(a, b, q) - _dot(b, point[0::2], q) + _dot(a, point[1::2], q)) % q
+    return (_half_products(a, b, q) - matmul(b, point[0::2], q) + matmul(a, point[1::2], q)) % q
 
 
 def compile_ir(ir_array, n: int, q: int, noise_model=None, start=None, weyl=None) -> PointPlan:

@@ -107,6 +107,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/output_pool.cpp
     src/pauli_digits.cpp
     src/clifford_string.cpp
+    src/matmul_mod.cpp
     src/pauli_bits.cpp
     src/pauli_string.cpp
     src/pauli_run.cpp

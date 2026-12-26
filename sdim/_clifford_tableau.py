@@ -21,9 +21,10 @@ import numpy as np
 
 from . import _backend
 from ._lazy_jit import thread_count
+from ._matmul_mod import matmul
 from ._pauli_direct import generators
 from ._pauli_run import PauliRun
-from ._pauli_string import PauliString, check_dimension, dot, matmul
+from ._pauli_string import PauliString, check_dimension, dot
 from ._tableau_entries import TableauEntries
 from .circuit import Circuit
 from .tableau.tableau_prime import ExtendedTableau
