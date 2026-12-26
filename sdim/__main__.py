@@ -227,14 +227,15 @@ def _detect(args) -> None:
         return
     batches = _batches(circuit, args)
     det, obs = next(batches)            # before a file is opened, for the errors
-    kept = [obs]
+    kept = [obs] if args.obs_out is not None else None
     out, close = _open_out(args.out)
     try:
         with contextlib.closing(batches), _row_writer(out, fmt, "D", q, det.shape[1]) as write:
             write(np.asarray(det))
             for det, obs in batches:
                 write(np.asarray(det))
-                kept.append(obs)
+                if kept is not None:
+                    kept.append(obs)
     finally:
         if close:
             out.close()
