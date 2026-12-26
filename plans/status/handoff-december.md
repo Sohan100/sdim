@@ -1,6 +1,6 @@
 # Handoff plan for sdim 2.1
 
-For Codex or Copilot, from the planner. Version of 2026-12-26, 19:05 UTC.
+For Codex or Copilot, from the planner. Last version, 2026-12-26, 20:40 UTC.
 The planner and its sessions pause on the evening of
 Dec 26 Pacific time and come back on **Dec 30 at 14:00 Pacific (22:00 UTC)**. This file says what
 is done, what to do in between and in which order. The board is `plans/status/copilot.md` on this
@@ -12,40 +12,33 @@ q is the qudit dimension and d the code distance everywhere.
 
 The base for all new work is
 
-`poisson-sampler-qudits` **64bae9d233b9035256ed3aa517278632dd37c036** (fork `Sohan100/sdim`)
+`poisson-sampler-qudits` **7cc2786520121e1f93e1bfab7aa5b87921217a70** (fork `Sohan100/sdim`)
 
 It is a fast forward from 672ab57ffdb2c86ebec5f4e46438629b4252bb3c, where `merged-upgrades` still
-stands. What it has on top of that is
+stands, and from 64bae9d2, the base in the first version of this plan. What it has on top of 672ab57f is
 
 - first calls and set-up in one C++ way from a circuit to its samples, and rows written tile by tile
-  into the caller's array or file (`samples-in-one-call` 1d70d4af)
-- an exact matrix product mod q with integers in C++ (`threads-in-one-tableau` 13a2a30b). NumPy 1.23
-  brings an OpenBLAS that multiplies float64 matrices wrongly on Intel Cooper Lake, and
-  `sdim/_pauli_string.py` used that product
-- the reader of `MPP`, `M(p)` and `MX(p)` straight into the C++ circuit (`library-on-circuit-core`
-  306ba474)
+  into the caller's array or file
+- an exact matrix product mod q with integers in C++. NumPy 1.23 brings an OpenBLAS that multiplies
+  float64 matrices wrongly on Intel Cooper Lake, and `sdim/_pauli_string.py` used that product
+- the reader of `MPP`, `M(p)`, `MX(p)` and `Y_ERROR` straight into the C++ circuit
+- decoders of long memories that are set up from one round (private entries, `collect` and
+  `run_batch` don't use them yet)
+- samples of error models, detectors and raw records on an NVIDIA GPU with the bytes of the CPU
+  (private, tested on a stand-in for the driver only)
+- faster whole calls of small circuits with T gates
 - repairs of tests on Windows, on the Macs and around signals
 
-Tests on it. The whole suite on Linux, Python 3.13 with the extension, 35,839 passed, 0 failed.
-Without the extension 256 affected files, 15,872 passed, 0 failed. All fingerprints are equal with every
-instruction set and with numba alone.
-On Python 3.11 with the oldest supported versions 33,287 passed and 2 failed, both faults of the tests.
+Tests. On 0e329279, two commits before, the whole suite on Linux, Python 3.13 with the extension, 36,285 passed
+and 1 failed. The failure was a real fault, plain `with` statements around the locks of the GPU code. 7cc27865
+repairs it, and the files that touch it passed after that (794 passed, 0 failed). Without the extension 282
+affected files, 19,137 passed, 0 failed. All fingerprints are equal. On 64bae9d2 Python 3.11 with the oldest
+supported versions had 33,287 passed and 2 failed, both faults of tests and repaired since.
+Python 3.11, 3.12 and 3.14, the sanitizers, Windows, Arm, both Macs and a real GPU haven't seen this commit yet.
 The CI on GitHub runs for hours. `upgrades-2.1` and `main` are unchanged.
 
-Branches with finished or running work that isn't in that base yet
-
-| Branch | Commit | What | State |
-|---|---|---|---|
-| `gpu-sampling` | 87a9ece0b367dba96e42918a3298afb9b45ad90a | samples of error models, detectors and raw records on an NVIDIA GPU, same bytes as the CPU | tested on a stand-in for the driver only, in review |
-| `library-on-circuit-core` | 53c716f6d62feeafe476bc6ffd852d67a0ca121e | texts with a lone surrogate, `Y_ERROR` in the C++ circuit | reviewed |
-| `t-gate-sampler-in-one-call` | c9f6cedb1e0ae29b57bc0534dd84ecc8a170f01d | faster whole calls of small circuits with T gates | in review |
-| `decoding-of-repeated-rounds` | e94dd00be0de7bd825c695f721aede14882008d6 | decoders of long memories set up from one round | reviewed |
-
-**This base moves once more tonight.** We merge the four branches of the table ourselves, as far as their
-reviews pass, with repairs of tests that failed for a reason of their own, and push the result to
-`poisson-sampler-qudits` at about 21:30 UTC on Dec 26 as a fast forward. After that nobody of ours
-pushes there until Dec 30. An entry on the board then names the new commit. A branch that you begin
-before that from 64bae9d2 is fine and stays where it is. Later branches start from the new tip.
+Nobody of ours pushes to `poisson-sampler-qudits` until Dec 30. All branches that were open in the first version
+of this plan are merged there.
 
 One more part exists only on the machine of one session, sampling and decoding in one loop. It
 changes `run_batch` and `collect` of shepherd and how the decoders are fed. Please leave these alone.
@@ -54,9 +47,8 @@ changes `run_batch` and `collect` of shepherd and how the decoders are fed. Plea
 
 1. Work only on the fork `Sohan100/sdim`. Nothing goes to `events555/sdim`, no pull request, no comment
    on GitHub.
-2. Each task gets a branch of its own from the base commit (the new tip once it is there), with a readable name that says what it
-   does. No push to `main`, `upgrades-2.1`, `merged-upgrades`, `poisson-sampler-qudits`,
-   `benchmark-grid` or a branch in the table above. No force push, no rewritten history, no deleted
+2. Each task gets a branch of its own from the base commit, with a readable name that says what it does. No push to `main`, `upgrades-2.1`, `merged-upgrades`, `poisson-sampler-qudits`,
+   `benchmark-grid` or another branch of ours. No force push, no rewritten history, no deleted
    branch.
 3. Commits are by Sohan100 only, author and committer, with no co-author line and no name of an
    assistant or a model in commits, code, comments or branch names. A commit message says what the
@@ -79,7 +71,7 @@ changes `run_batch` and `collect` of shepherd and how the decoders are fed. Plea
 
 ```bash
 git clone https://github.com/Sohan100/sdim && cd sdim
-git checkout -b my-readable-name 64bae9d233b9035256ed3aa517278632dd37c036   # or the new tip
+git checkout -b my-readable-name 7cc2786520121e1f93e1bfab7aa5b87921217a70
 python -m venv .venv && . .venv/bin/activate          # Python 3.11 to 3.14
 pip install -e . pytest==9.2.0 stim==1.16.0 ruff==0.17.7   # builds the C++ extension, about 10 minutes
 pip install -e "./shepherd[mwpm]"
@@ -105,49 +97,47 @@ ruff check sdim shepherd/src
 
 ## 4. Tasks, in this order
 
-Take them from the top, HANDOFF-1 and 2 once the new tip is there. Each stands alone, so if one is stuck, write why and take the next one.
+Take them from the top. Each stands alone, so if one is stuck, write why and take the next one.
 
-### HANDOFF-1. Read the CI of the new tip and find the cause of each red line
+### HANDOFF-1. Read the CI of the base commit and find the cause of each red line
 
-Begin once the push of about 21:30 UTC is there. Until then start with HANDOFF-4 or HANDOFF-5.
-
-**Goal.** The CI of the new tip of `poisson-sampler-qudits` is green on Linux, Arm, Windows and both Macs, or each
+**Goal.** The CI of 7cc27865 is green on Linux, Arm, Windows and both Macs, or each
 red line has its cause on the board.
 
 **What is known.** No Mac has run the whole suite yet. On 672ab57f both Mac jobs stopped at half of it, since a
 timer in `tests/test_locks.py` raised KeyboardInterrupt after the calls. That is repaired since, so expect
-findings in the second half. These faults of tests get their repair in tonight's push, don't do them again.
+findings in the second half. These faults of tests are repaired in the base commit, don't do them again.
 `tests/test_store_locks.py` (a trace function lost at a line, a signal that Python 3.11 loses, an expected failure on
 3.14), `test_the_short_way_takes_more_shots_only_for_small_outputs` with NumPy before 1.24,
 `test_ctrl_c_ends_a_long_run[3]`, `test_signals_are_handled_during_the_search`, and the three tests of the job `sanitize`.
+`test_signals_are_handled_during_the_search` was never reproduced, so its repair rests on the likely cause. 25 tests of
+`tests/test_locks.py` need `_testcapi`, so look whether they ran.
 The job `speed` can fail in one copy at the row rot-d11 frame_sample 65,536 on a slow runner.
 
 **Steps.**
-1. List the runs of `poisson-sampler-qudits` at the new tip and read the log of each red job to the end.
+1. List the runs of `poisson-sampler-qudits` at 7cc27865 and read the log of each red job to the end.
 2. For each failure decide with a small program whether sdim or the test is wrong. An int32 array that
    a test makes on Windows, a list of modules at the start and a limit in seconds are the usual faults of
    tests. A different number is never one.
-3. Repairs of tests go to a branch `platform-test-repairs` from the new tip, one commit for each cause.
+3. Repairs of tests go to a branch `platform-test-repairs` from the base commit, one commit for each cause.
 4. A fault of sdim itself gets a branch of its own, a test that fails without the repair, and an
    entry on the board with the smallest example.
 
 **Done when** each red line of the CI has a cause, and the branch passes on the platform it was red on. The
 CI runs on every pushed branch, so a push shows it.
 
-### HANDOFF-2. Run the whole suite on the new tip
+### HANDOFF-2. Run the whole suite on the base commit
 
-**Goal.** Counts of the whole suite for the new tip, since tonight only the files of the changed parts are run
-on it.
+**Goal.** Counts of the whole suite for 7cc27865, since the last commits saw only the files that they touch.
 
 **Steps.**
-1. Build the new tip and run the whole suite once with the extension on Python 3.13, and once on 3.11 with
+1. Build the base commit and run the whole suite once with the extension on Python 3.13, and once on 3.11 with
    the oldest versions that `pyproject.toml` allows (the job `test` in tests.yml shows how the CI gets them).
 2. Run the files of the T gate engine, of the decoders and of the circuit reader once more with
    `SDIM_NO_NATIVE=1`, then the fingerprints in all modes.
 3. Look at each failure as in HANDOFF-1. Repairs go to `platform-test-repairs` too.
 
-**Limits.** Merge nothing. If a branch of the table was left out of tonight's push, leave it, it waits for its
-review. **Done when** the board has the tip, both counts and the cause of each failure.
+**Limits.** Merge nothing. **Done when** the board has both counts and the cause of each failure.
 
 ### HANDOFF-3. Time every cell again on the new base
 
@@ -158,7 +148,7 @@ last full tables are from commits with the old samplers.
 **Steps.**
 1. Linux on x86 with nothing else running, or WSL if there is no other machine (say so in the
    table). Use the environments of `benchmarks/compare/README.md`, with xtim as its wheel from PyPI.
-2. Check out `benchmark-grid` in one worktree and the new tip, built, in another, and pass the second one
+2. Check out `benchmark-grid` in one worktree and the base commit, built, in another, and pass the second one
    with `--sdim-repo`.
 3. Run `--set quick` first, then `--mode first` for the first calls, then the warm cells, then memory.
    Both run orders of the tools, as the script does it.
@@ -188,14 +178,14 @@ docstring first. What is left is
 - an interrupt inside `np.unique` in `_look_up` (`sdim/_magic_decisions.py`), which comes out as a TypeError
 - numba's own compiler lock around `_Kernel.resolve`, where sdim can guard its own use only
 - the lock of the circuit store on Python 3.14, which looks for signals between `__enter__` and the block. A plain
-  `RLock` in a `with` stayed held there after 6,808 of 17,602 signals. Tonight's push marks
+  `RLock` in a `with` stayed held there after 6,808 of 17,602 signals. The base commit marks
   `test_signals_at_random_times` in `tests/test_store_locks.py` as an expected failure on 3.14 for that reason, and the
   mark goes with the repair
 - a form that is wrong on Python 3.13 only. There the backward jump of a loop at the end of a `try` or `with`
   body can lie outside the range of the exception table, and a signal at that jump skips the `finally`, the
   `except` or the `__exit__`. `with lock:` around a plain `while` loop left its lock held after 1,999 of 2,000
   signals on 3.13.18, and after none on 3.11.18, 3.12.3 and 3.14.6. With the loop in a function of its own,
-  called inside the `with`, none was left on 3.13 either. At 64bae9d2 these places have the form.
+  called inside the `with`, none was left on 3.13 either. At 7cc27865 these places have the form.
   `sdim/__main__.py` 237 and 275, `sdim/_dem_files.py` 469, `sdim/_poisson_kernel.py` 263, `sdim/_shots.py` 801,
   `sdim/circuit.py` 1310 and 1357, `sdim/dem.py` 1574, `sdim/tableau/tableau_runner.py` 752,
   `shepherd/src/shepherd/collect.py` 486, `shepherd/src/shepherd/decoders/_jit.py` 45. Start with this point. Add a
@@ -223,7 +213,7 @@ from a trace function at that line and compares with the same edits made one aft
 
 ### HANDOFF-6. xdem samples on the GPU
 
-Only after the board says that `gpu-sampling` passed its review, and only on Linux with a C++ compiler. No GPU is
+Only on Linux with a C++ compiler. No GPU is
 needed, `tests/gpu` runs the PTX on a stand-in for the driver. If the owner's machine has an NVIDIA GPU, run
 the whole of `tests/test_gpu.py` on it first and post the result, that would be the first real one.
 **Goal.** `XdemModel.sample` on the GPU at every prime q, the same bytes as the CPU for the same seed.
@@ -233,8 +223,7 @@ the whole of `tests/test_gpu.py` on it first and post the result, that would be 
 does and how many instructions a candidate takes, then the kernel, then tests in `tests/test_gpu.py` at
 q = 2, 3, 257 and 65537 with 0, 1 and 100,000 shots, then the row in `benchmarks/gpu/compare.py`.
 **Limits.** Nothing public. No import of the GPU files for a user who doesn't ask for them. No code from
-other GPU simulators. **Branch** `xdem-on-gpu` from the new tip if it has the GPU files, else from
-`gpu-sampling`.
+other GPU simulators. New locks go through `sdim/_locks.py`, as in 7cc27865. **Branch** `xdem-on-gpu`.
 
 ### HANDOFF-7. Smaller pieces, any order
 
