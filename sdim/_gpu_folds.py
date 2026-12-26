@@ -107,9 +107,10 @@ def fold(sizes, labels, numbers, factors, at=None) -> tuple:
     keys = [labels.astype(np.uint64) * np.uint64(1 << 32) + sizes.astype(np.uint64) for _ in range(2)]
     np.add.at(keys[0], owner, weights)
     np.add.at(keys[1], owner, weights * ((numbers - begin[owner]).astype(np.uint64) + np.uint64(1)))
-    # The third one has the way from the item before too, which tells a round from a row of equal items.
+    # The third one has the way from the item before, which tells a round from a row of equal items. It has no other numbers,
+    # since one that stays has another distance in every round.
     way = np.diff(begin, prepend=begin[:1]).astype(np.uint64)
-    keys.append(keys[1] + way * np.uint64(0xD6E8FEB86659FD93))
+    keys.append(keys[0] + way * np.uint64(0xD6E8FEB86659FD93))
     # For each item the period that leaves out the most of those after it.
     saved, best, found = np.zeros(n, np.int64), np.zeros(n, np.int64), []
     for period in _candidates(keys):

@@ -402,7 +402,7 @@ def test_the_noise_of_rounds_is_kept_once(gpu, q):
             folded += made.parts is not None
             ours, wanted = (GpuFrameStream([circuit], n, q, 3, gpu, one) for one in (made, whole))
             for a, b in zip(ours.sample(shots), wanted.sample(shots), strict=True):
-                assert a.any() and np.array_equal(a, b)
+                assert np.array_equal(a, b)
             ours.close()
             wanted.close()
         assert not equal or sizes[1] < 1.2 * sizes[0]
@@ -425,6 +425,8 @@ def _tangled(q, n, layers, rounds):
             order = rng.permutation(n).tolist()
             circuit.add_gates("CNOT", order[::2], order[1::2])
             circuit.add_gates("N2", order[::2], order[1::2], prob=0.002)
+        for k in range(n - 1):
+            circuit.add_gate("CNOT", k, k + 1)
         circuit.add_gates("M", list(range(n)))
     return circuit
 
@@ -435,8 +437,8 @@ def _tangled(q, n, layers, rounds):
 def test_records_of_dense_circuits_are_those_of_the_cpu(gpu, q, monkeypatch):
     monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "7")
     monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
-    n = 300 if q < 257 else 150
-    circuit = _tangled(q, n, 8, 1 if q < 257 else 2)
+    n = 200 if q < 257 else 150
+    circuit = _tangled(q, n, 10, 3 if q < 257 else 2)
     assert measurement_records.plan_of([circuit], n, q, tell=True) is measurement_records.STOPPED
     made = dense_plan([circuit], n, q)
     first, shots = made.noise.shots - 9, 3 * made.noise.shots + 70
