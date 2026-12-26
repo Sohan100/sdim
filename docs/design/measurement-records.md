@@ -186,7 +186,7 @@ For n qudits and r records there are at most 2en sums at a time, each with at mo
 
 If the relations of a circuit have too many terms, its records come from the forward run of [frame-events.md](frame-events.md). The private switch `sdim._streams.FRAMES` turns this off, and then the sampler with a reference shot takes these circuits. It is for the tests.
 
-The run carries the fills $u$ in the frame, so a record comes out as $A_j u + N_j e$, and we add the record $m_{0,j}$ of one fixed shot without noise. We take the shot whose random outcomes are all 0, or at composite q the least allowed ones of each prime power. It depends on the circuit and its start alone, so the plan keeps it and a later call runs no tableau.
+The run carries the fills $u$ in the frame, so a record comes out as $A_j u + N_j e$, and we add the record $m_{0,j}$ of one fixed shot without noise. We take the shot whose random outcomes are all 0, or at composite q the least allowed ones of each prime power. It depends on the circuit and its start alone, so the plan keeps it and a later call runs no tableau. A circuit with more than $2^{22}$ operations keeps a reference shot whose random outcomes are drawn instead, since the fixed shot would write out its loops.
 
 **Lemma 11.** The rows have the law of the circuit. Proof. We take prime q first. By the first section the records of a shot are $m_0 + Au + Ne$ with uniform fills $u$, for any possible shot $m_0$ without noise. The shot with zeros is possible, since a random outcome is uniform given the earlier ones. The fills and the noise come from blocks of the stream that do not overlap, so they are independent. At composite q a random outcome is uniform on a coset of a subgroup $\eta \mathbb{Z}_q$, where $\eta$ generates the commutators of the measured operator with the stabilizer group. A uniform element of that group in the frame moves the outcome by a uniform element of $\eta \mathbb{Z}_q$. The frame starts with one, and each measurement adds a uniform multiple of the new stabilizer, so this holds for every measurement, and the same argument applies. $\square$
 
@@ -196,7 +196,7 @@ The search goes backwards, and the relations of an encoder with one round of mea
 
 ## The first row
 
-This section is about prime q. At composite q a dense circuit has its first row from the frames too, whatever the number of shots.
+This section is about prime q and circuits of up to $2^{22}$ operations. At composite q a dense circuit has its first row from the frames too, whatever the number of shots. So does a longer circuit, and its first row is not the one that the relations would give. The records and the detectors of a call still belong to the same shots.
 
 `simulate()` for one shot gives the first row of the sampler, and it draws a fill for each random outcome. So the first row of a call has to be the one that the relations give, also for a dense circuit. The random records of that row are the fills $f_r$ of the relations, and a fixed record follows from the earlier ones and its detector. We make this row from the first row $y$ of the frames, which has the same noise.
 
