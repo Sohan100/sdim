@@ -47,7 +47,7 @@ CASES = [(q, d) for qs in ((2, 3), (5, 257)) for d in (3, 11, 21, 31, 51) for q 
 CALL_BYTES = 1 << 32        # the most output of one call, so larger numbers of shots take several calls
 # What the CPU gave on another machine, x86-64 with AVX-512.
 EXPECTED = {"Random models": "daa4e9d266434629", "Surface codes": "00e9879094fec09c", "Circuits": "110e3a58c94f0352",
-            "Records": "d2b7d744cf41df7b"}
+            "Records": "d2b7d744cf41df7b", "Dense records": "58d3584c9a872e24"}
 LONGEST = 2.0               # seconds: a size that should take longer is left out
 
 
@@ -92,9 +92,10 @@ class Launches:
 
         _gpu.Device.kernel, _gpu.launch = kernel, counted
 
-    def check(self, say):
+    def check(self, say, without=()):
+        """`without` are the kernels that this version of sdim has no use for."""
         say("Launches: " + ", ".join(f"{name.removeprefix('sdim_')} {n}" for name, n in self.count.items()))
-        if unused := [name for name, n in self.count.items() if not n]:
+        if unused := [name for name, n in self.count.items() if not n and name not in without]:
             say.failed = True
             say(f"FAILED: this run never used {', '.join(unused)}, so it says nothing about them.")
 
@@ -649,11 +650,11 @@ def main():
     part(compare, "Surface codes", models, range(2 if quick else 3), quick)
     part(compare_circuits, quick)
     part(compare_records, quick)
-    if hasattr(forward, "_zero_records"):
+    if dense := hasattr(forward, "_zero_records"):
         part(compare_dense_records, quick)
     else:
         say("Dense records: not compared, since the CPU of this version has no frames with fills of records")
-    launches.check(say)
+    launches.check(say, () if dense else ("sdim_record_frame_fills",))
     if not quick:
         say()
         part(pieces)

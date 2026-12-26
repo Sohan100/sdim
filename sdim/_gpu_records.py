@@ -25,6 +25,7 @@ from .tableau.tableau_prime import PendingIdentity
 
 _FILL_BLOCK = 1024
 _ROW_RECORDS = 32
+_VALUE_SHOTS = 16
 _MOVES = 1 << 31
 
 
@@ -182,7 +183,7 @@ class RecordTiles(EventTiles):
         fills, sums, turn = self._own
         self._draw_fills(piece, fills, args, first, tiles)
         for begin, end in zip(levels[:-1].tolist(), levels[1:].tolist()):
-            args.first, args.items = begin, (end - begin) * (args.groups if two else shots)
+            args.first, args.items = begin, (end - begin) * (args.groups if two else shots // _VALUE_SHOTS)
             _gpu.launch(self.gpu, sums, args, piece.stream)
         args.items = (shots // 32 if two else shots) * -(-plan.records // _ROW_RECORDS)
         _gpu.launch(self.gpu, turn, args, piece.stream)

@@ -8,7 +8,7 @@
 
 namespace sdim_gpu {
 
-enum { kFillsOfBlock = 1024, kRowRecords = 32 };
+enum { kFillsOfBlock = 1024, kRowRecords = 32, kValueShots = 16 };
 // A part of the sorted relations: its first one, the number of that one among those that are kept, the relations of a round, and
 // how far the records move from a round to the next.
 enum { kFrom, kKept, kRound, kStep, kPartFields };
@@ -40,8 +40,7 @@ struct RecordArgs {
     u64 tile_pairs, tile_groups, first_tile;
 };
 
-SDIM_FN u32 value_at(const RecordArgs& a, const u8* columns, u64 c, u64 shot) {
-    const u8* at = columns + c * a.column;
+SDIM_FN u32 value_of(const RecordArgs& a, const u8* at, u64 shot) {
     if (a.value_bytes == 1) return at[shot];
     if (a.value_bytes == 2) return reinterpret_cast<const u16*>(at)[shot];
     return reinterpret_cast<const u32*>(at)[shot];
@@ -135,25 +134,36 @@ SDIM_FN void sdim_record_bits_item(const RecordArgs& a, u64 item) {
     *own = x;
 }
 
-// Odd q. An item is a shot of a relation.
+// Odd q. An item is kValueShots shots of a relation.
 SDIM_FN void sdim_record_values_item(const RecordArgs& a, u64 item) {
-    const u64 most = a.q << 32, shots = 64 * a.groups, shot = item % shots;
-    const Relation r = relation_of(a, a.first + item / shots);
-    const u64 own = a.own[r.kept] + r.moved;
-    u64 sum = 0;                // below 2^32 q, and a product is below q^2 < 2^31 q
+    const u64 most = a.q << 32, many = 64 / kValueShots * a.groups, shot = item % many * kValueShots;
+    const Relation r = relation_of(a, a.first + item / many);
+    u64 sum[kValueShots];       // each below 2^32 q, and a product is below q^2 < 2^31 q
+    SDIM_UNROLL
+    for (u32 i = 0; i < kValueShots; ++i) sum[i] = 0;
     for (i64 t = a.ends[r.kept]; t < a.ends[r.kept + 1]; ++t) {
-        sum += static_cast<u64>(a.factors[t]) * value_at(a, a.made, record_of(a.terms[t], r.moved), shot);
-        if (sum >= most) sum -= most;
+        const u8* column = a.made + record_of(a.terms[t], r.moved) * a.column;
+        const u64 factor = a.factors[t];
+        SDIM_UNROLL
+        for (u32 i = 0; i < kValueShots; ++i) {
+            sum[i] += factor * value_of(a, column, shot + i);
+            if (sum[i] >= most) sum[i] -= most;
+        }
     }
-    // sum / 2^32 mod q, with the two halves of the sum apart since the whole one could need 65 bits.
-    const u64 m = (sum & 0xFFFFFFFFu) * a.nprime & 0xFFFFFFFFu;
-    u64 x = (sum >> 32) + (m * a.q >> 32) + ((sum & 0xFFFFFFFFu) != 0);
-    if (x >= a.q) x -= a.q;
-    x += value_at(a, a.made, own, shot);
-    if (x >= a.q) x -= a.q;
-    x += a.constants[r.kept];
-    if (x >= a.q) x -= a.q;
-    put(a, a.made + own * a.column, shot, static_cast<u32>(x));
+    u8* own = a.made + (a.own[r.kept] + r.moved) * a.column;
+    const u32 constant = a.constants[r.kept];
+    SDIM_UNROLL
+    for (u32 i = 0; i < kValueShots; ++i) {
+        // sum / 2^32 mod q, with the two halves of the sum apart since the whole one could need 65 bits.
+        const u32 low = static_cast<u32>(sum[i]), m = low * static_cast<u32>(a.nprime);
+        u64 x = (sum[i] >> 32) + (u64{m} * a.q >> 32) + (low != 0);
+        if (x >= a.q) x -= a.q;
+        x += value_of(a, own, shot + i);
+        if (x >= a.q) x -= a.q;
+        x += constant;
+        if (x >= a.q) x -= a.q;
+        put(a, own, shot + i, static_cast<u32>(x));
+    }
 }
 
 // Swaps bits i + J of word k with bits i of word k + J.
@@ -197,7 +207,7 @@ SDIM_FN void sdim_record_bit_rows_item(const RecordArgs& a, u64 item) {
 SDIM_FN void sdim_record_value_rows_item(const RecordArgs& a, u64 item) {
     const u64 many = 64 * a.groups, shot = item % many, first = item / many * kRowRecords;
     const u64 end = first + kRowRecords < a.records ? first + kRowRecords : a.records;
-    for (u64 r = first; r < end; ++r) put(a, a.rows + shot * a.stride, r, value_at(a, a.made, r, shot));
+    for (u64 r = first; r < end; ++r) put(a, a.rows + shot * a.stride, r, value_of(a, a.made + r * a.column, shot));
 }
 
 SDIM_KERNEL(sdim_record_fills, RecordArgs)
