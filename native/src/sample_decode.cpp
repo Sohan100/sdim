@@ -8,6 +8,8 @@
 #include <nanobind/stl/string.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -47,11 +49,20 @@ private:
     int64_t observables_;
 };
 
-// The shots of a tile that the decoder left.
+// The shots of a task that the decoder left.
 struct Left {
-    int64_t tile = 0;
+    int64_t place = 0;      // of the task in the order of the shots
     std::vector<int64_t> shots, sizes, cols;    // sizes: the number of fired detectors of each shot
     std::vector<uint32_t> values, obs;
+};
+
+// A tile that several threads decode in parts. The first one to come draws it, and the last one to leave drops its rows.
+struct Shared {
+    std::once_flag drawn;
+    SparseOut rows;
+    std::vector<int64_t> offsets;       // of the parts in `rows`, for their first shots
+    std::atomic<int64_t> parts{kParts};
+    static constexpr int64_t kParts = 16;
 };
 
 // What a thread keeps from tile to tile.
@@ -114,31 +125,14 @@ nb::tuple sample_decode(nb::handle rows, nb::handle tables, int64_t max_cells, i
         std::vector<std::unique_ptr<Work>> idle;
         const auto caller = std::this_thread::get_id();
         const auto columns = static_cast<std::size_t>(observables);
-        on_team(end - begin, threads, [&](int64_t task) {
-            std::unique_ptr<Work> work;
-            {
-                const std::lock_guard<std::mutex> hold(lock);
-                if (!idle.empty()) {
-                    work = std::move(idle.back());
-                    idle.pop_back();
-                }
-            }
-            if (!work) {
-                work = std::make_unique<Work>();
-                work->decoder = kind.make();
-                work->predicted.resize(columns);
-            }
-            Work& w = *work;
-            Left rest;
-            rest.tile = task;
-            const int64_t tile = begin + task, base = tile * size - first;     // the number of the tile's first shot in the call
-            w.rows.clear();
-            source->draw_tile(tile, detectors, detectors + observables, isa, w.rows);
-            const int64_t* cols = w.rows.cols.data();
-            const uint32_t* values = q == 2 ? nullptr : w.rows.values.data();
-            const uint32_t* obs = w.rows.obs.data();
-            for (int64_t s = 0; s < size; ++s, obs += columns) {
-                const auto fired = static_cast<std::size_t>(w.rows.counts[static_cast<std::size_t>(s)]);
+        // Decodes the shots from .. from + count - 1 of a tile. The events of the first one begin at `at_first` of the rows.
+        const auto decode = [&](Work& w, Left& rest, const SparseOut& tile_rows, int64_t base, int64_t from, int64_t count,
+                                int64_t at_first) {
+            const int64_t* cols = tile_rows.cols.data() + at_first;
+            const uint32_t* values = q == 2 ? nullptr : tile_rows.values.data() + at_first;
+            const uint32_t* obs = tile_rows.obs.data() + static_cast<std::size_t>(from) * columns;
+            for (int64_t s = from; s < from + count; ++s, obs += columns) {
+                const auto fired = static_cast<std::size_t>(tile_rows.counts[static_cast<std::size_t>(s)]);
                 const int64_t* const at = cols;
                 const uint32_t* const own = values;
                 cols += fired;
@@ -164,16 +158,83 @@ nb::tuple sample_decode(nb::handle rows, nb::handle tables, int64_t max_cells, i
                                         [](int64_t a, uint32_t b) { return a == static_cast<int64_t>(b); });
                 if (to) std::copy(w.predicted.begin(), w.predicted.end(), to + static_cast<std::size_t>(shot) * columns);
             }
+        };
+        // Runs `body` with what a thread keeps, and files the shots that it leaves.
+        const auto with_work = [&](int64_t place, const auto& body) {
+            std::unique_ptr<Work> work;
+            {
+                const std::lock_guard<std::mutex> hold(lock);
+                if (!idle.empty()) {
+                    work = std::move(idle.back());
+                    idle.pop_back();
+                }
+            }
+            if (!work) {
+                work = std::make_unique<Work>();
+                work->decoder = kind.make();
+                work->predicted.resize(columns);
+            }
+            Left rest;
+            rest.place = place;
+            body(*work, rest);
             const std::lock_guard<std::mutex> hold(lock);
             if (!rest.shots.empty()) left.push_back(std::move(rest));
             idle.push_back(std::move(work));
-        });
+        };
+        const int64_t tiles = end - begin;
+        if (threads < 2 || tiles >= threads || size < Shared::kParts) {
+            on_team(tiles, threads, [&](int64_t task) {
+                with_work(task, [&](Work& w, Left& rest) {
+                    const int64_t tile = begin + task;
+                    w.rows.clear();
+                    source->draw_tile(tile, detectors, detectors + observables, isa, w.rows);
+                    decode(w, rest, w.rows, tile * size - first, 0, size, 0);
+                });
+            });
+        } else {
+            // Few tiles: the threads share them, so that none waits for another one's tile.
+            const std::unique_ptr<Shared[]> shared(new Shared[static_cast<std::size_t>(tiles)]);
+            const int64_t each = size / Shared::kParts;
+            // The first shots of the first tile can lie before the call, so the caller starts in the middle of the tile.
+            const int64_t middle = std::clamp<int64_t>((first % size + std::min(n, size - first % size) / 2) / each, 0, Shared::kParts - 1);
+            const int64_t probe = middle * tiles;
+            double took = 0;    // of the probe, in ns, without the draw
+            const auto part = [&](int64_t task) {
+                const int64_t t = task % tiles, k = task / tiles;
+                Shared& now = shared[static_cast<std::size_t>(t)];
+                std::call_once(now.drawn, [&] {
+                    now.rows.clear();
+                    source->draw_tile(begin + t, detectors, detectors + observables, isa, now.rows);
+                    int64_t sum = 0;
+                    for (int64_t s = 0; s < size; ++s) {
+                        if (s % each == 0) now.offsets.push_back(sum);
+                        sum += now.rows.counts[static_cast<std::size_t>(s)];
+                    }
+                });
+                with_work(t * Shared::kParts + k, [&](Work& w, Left& rest) {
+                    const auto start = std::chrono::steady_clock::now();
+                    decode(w, rest, now.rows, (begin + t) * size - first, k * each, each, now.offsets[static_cast<std::size_t>(k)]);
+                    if (task == probe) took = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
+                });
+                if (now.parts.fetch_sub(1) == 1) now.rows = SparseOut();
+            };
+            const int64_t tasks = tiles * Shared::kParts;
+            const auto turned = [&](int64_t i) { return i == 0 ? probe : i <= probe ? i - 1 : i; };
+            const auto run = [&](int64_t i) { part(turned(i)); };
+            run(0);
+            const double share = static_cast<double>(n) / static_cast<double>(tasks * each);
+            const double rest = took * static_cast<double>(tasks - 1) * share;
+            const int64_t team = std::min(threads, tasks - 1);
+            // Threads that share tiles also wait for the draws and take more turns, so this asks for more than on_team_if_paid.
+            const bool pays = rest * (1.0 - 1.0 / static_cast<double>(team)) > 2 * kTeamPays;
+            on_team(tasks - 1, pays ? team : 1, [&](int64_t i) { run(i + 1); });
+        }
         for (const auto& work : idle) {
             errors += work->errors;
             discards += work->discards;
             large += work->large;
         }
-        std::sort(left.begin(), left.end(), [](const Left& a, const Left& b) { return a.tile < b.tile; });
+        std::sort(left.begin(), left.end(), [](const Left& a, const Left& b) { return a.place < b.place; });
     }
     std::vector<int64_t> shots, offsets{0}, cols;
     std::vector<uint32_t> values, obs;

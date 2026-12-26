@@ -178,6 +178,10 @@ public:
 
 `native/src/sample_decode.cpp` has the loop and knows only these two. A new decoder needs a `ShotDecoder` and a line in the function that makes it.
 
+### Few tiles
+
+A tile has up to 1,024 shots, and fewer where a dense tile would be larger than 512 KiB, 256 at d = 21. A run with fewer tiles than threads shares each tile in 16 parts. The first thread that comes draws it. The caller decodes one part alone and starts threads only if that saves more than twice what they cost. A batch of 1,024 shots at d = 11 and p = 0.005 takes 3.9 ms instead of 8.3 with matching and four threads.
+
 ## Pieces
 
 Each piece can be merged alone. The loop is internal, in modules or names that start with an underscore. No default prediction changes in any of them.
@@ -216,9 +220,18 @@ ns for each shot in `run_batch`, surface codes with d rounds, q = 2, later batch
 | 11 | 0.001 | 2614 | 1039 | 338 |
 | 11 | 0.005 | 9482 | 7499 | 2643 |
 | 21 | 0.001 | 23214 | 12272 | 3970 |
-| 21 | 0.005 | 131036 | 114687 | 66127 |
+| 21 | 0.005 | 131036 | 114687 | 37000 |
 
-Most of the gain on one thread is from the rows. `run_batch` drew dense rows for this decoder and merged equal syndromes, which takes longer than the solver at low p. The last row has 1,024 shots, which are at most two tiles, so two threads at most. The memory of a batch at d = 5 is the same from 1,000,000 to 40,000,000 shots, 37 MB, which is PyMatching itself, loaded for the first tie.
+Most of the gain on one thread is from the rows. `run_batch` drew dense rows for this decoder and merged equal syndromes, which takes longer than the solver at low p. In the last row the number for four threads is from a later run with the tables already made. The memory of a batch at d = 5 is the same from 1,000,000 to 40,000,000 shots, 37 MB, which is PyMatching itself, loaded for the first tie.
+
+PyMatching takes nearly none of the time. The solver leaves 0 to 0.05 % of the shots at d = 11, and none or one of up to 4,096 shots at d = 21 and 31, for p = 0.005 and 0.01. So neither fewer leftovers nor PyMatching on several threads would help on these codes. us for each shot in the loop, tables made:
+
+| d | p | 1 thread | 2 threads | 4 threads |
+|---|---|---|---|---|
+| 11 | 0.01 | 30 | 21 | 10 |
+| 21 | 0.005 | 158 | 98 | 43 |
+| 21 | 0.01 | 654 | 427 | 201 |
+| 31 | 0.005 | 1143 | 732 | 397 |
 
 On square and cubic lattices where all weights are equal the solver leaves up to 4 % of the shots, and the loop is still faster than before.
 

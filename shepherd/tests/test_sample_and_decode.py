@@ -436,3 +436,19 @@ def test_a_run_whose_shots_are_nearly_all_left(monkeypatch):
     monkeypatch.setattr(loop, "_two_calls", lambda *args: calls.append(args[2]) or two(*args))
     check(dem, decoder, 5000, 30)
     assert sum(calls) == 5000 - (1024 - 30)
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_threads_share_the_tiles_of_a_short_run(q):
+    """Shots that take long to decode, in fewer tiles than threads: each tile is decoded in parts, and drawn once."""
+    dem = chain(q, 400, 0.05)
+    decoder = compiled("union_find", dem)
+    for before, shots in ((0, 1024), (0, 1500), (1000, 30), (1000, 1100), (500, 3000), (960, 64), (1023, 1026)):
+        check(dem, decoder, shots, before, threads=8)
+    check(dem, decoder, 1500, 700, postselect=np.arange(20), threads=8)
+    made = compiled("union_find", dem, max_cluster_cells=1)
+    with pytest.MonkeyPatch.context() as patch:
+        want = apart(dem, made, 1500, 700)
+        patch.setattr(union_find, "DENSE_FALLBACK_MAX_CELLS", 60)
+        got = loop.count_errors(sampler_of(dem, 700), made, 1500, predictions=True, threads=8)
+    assert got[:4] == want[0] and np.array_equal(got.predictions, want[1])
