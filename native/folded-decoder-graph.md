@@ -437,39 +437,41 @@ gives the same answer. Time and memory then grow with the rounds. Our own circui
 memory 11 of 1,000 shots had one at d = 3 and 1,000 rounds, 40 at 4,000 rounds, and 1 at d = 5 and 1,000 rounds. At d = 3, 10,000 rounds and 300 shots,
 set-up, first shot and batch still took 1.7 s in sum against 3.3 s. Union-find never needs the whole graph for a tie.
 
-**Where the short graph is not taken**, set-up is still about 3 times faster than before from 1,000 rounds on. The
+**Where the short graph is not taken**, set-up still takes less than half of the time from before. The
 walk is done already, and it writes the model of `from_circuit` out in less time.
 
 <!-- circuit tables -->
 Times in ms and set-up memory in MiB, one run for each cell in a fresh warm process, at p = 0.001. "Set-up" starts from a circuit
 object and ends with a compiled decoder. "Batch" is 1,000 shots. In every row that has both ways the predictions of the batch were equal.
+At d = 5 and 100,000 rounds the way before needs about 19 GiB, more than this machine has, so only the way after was timed. Its events are those
+of 10,000 rounds ten times. Matching at q = 3 was left out there.
 
 | decoder | code | q | rounds | set-up before | after | first shot before | after | batch before | after | MiB before | after |
 | :-- | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| union-find | surface 3 | 2 | 100 | 7.5 | 1.8 | 0.2 | 0.2 | 2.0 | 2.0 | 6.0 | 1.0 |
-| union-find | surface 3 | 3 | 100 | 11.0 | 3.2 | 0.3 | 0.2 | 5.0 | 4.0 | 7.0 | 1.0 |
-| matching | surface 3 | 2 | 100 | 6.6 | 2.0 | 0.2 | 0.5 | 3.0 | 3.0 | 6.0 | 0.0 |
-| matching | surface 3 | 3 | 100 | 14.1 | 26.3 | 4.2 | 4.2 | 18.0 | 16.0 | 6.0 | 0.0 |
-| union-find | surface 5 | 2 | 100 | 24.0 | 7.1 | 0.6 | 0.9 | 11.0 | 9.0 | 21.0 | 6.0 |
-| union-find | surface 5 | 3 | 100 | 23.6 | 7.8 | 1.1 | 0.6 | 13.0 | 20.0 | 22.0 | 7.0 |
-| matching | surface 5 | 2 | 100 | 30.2 | 6.2 | 1.3 | 0.6 | 24.0 | 21.0 | 21.0 | 4.0 |
-| matching | surface 5 | 3 | 100 | 24.5 | 32.9 | 20.5 | 14.3 | 97.0 | 87.0 | 22.0 | 3.0 |
-| union-find | repetition 9 | 2 | 100 | 5.7 | 1.4 | 0.2 | 0.2 | 1.0 | 1.0 | 5.0 | 0.0 |
-| union-find | repetition 9 | 3 | 100 | 7.8 | 1.4 | 0.3 | 0.2 | 1.0 | 1.0 | 5.0 | 0.0 |
-| matching | repetition 9 | 2 | 100 | 6.1 | 1.4 | 0.3 | 0.2 | 4.0 | 3.0 | 5.0 | 1.0 |
-| matching | repetition 9 | 3 | 100 | 7.3 | 5.4 | 3.0 | 3.4 | 18.0 | 17.0 | 5.0 | 1.0 |
-| union-find | surface 3 | 2 | 1,000 | 84.1 | 6.1 | 1.8 | 0.4 | 31.0 | 30.0 | 72.0 | 1.0 |
-| union-find | surface 3 | 3 | 1,000 | 70.9 | 7.2 | 1.6 | 0.3 | 46.0 | 45.0 | 74.0 | 1.0 |
-| matching | surface 3 | 2 | 1,000 | 87.8 | 11.6 | 1.5 | 0.3 | 37.0 | 19.0 | 72.0 | 1.0 |
-| matching | surface 3 | 3 | 1,000 | 96.1 | 40.0 | 73.6 | 39.6 | 223 | 182 | 74.0 | 13.0 |
-| union-find | surface 5 | 2 | 1,000 | 241 | 8.8 | 6.6 | 0.5 | 174 | 99.0 | 225 | 3.0 |
-| union-find | surface 5 | 3 | 1,000 | 235 | 8.1 | 6.7 | 0.5 | 221 | 162 | 231 | 3.0 |
-| matching | surface 5 | 2 | 1,000 | 217 | 21.6 | 5.1 | 0.4 | 183 | 65.0 | 225 | 5.0 |
-| matching | surface 5 | 3 | 1,000 | 240 | 82.7 | 167 | 161 | 1,265 | 1,001 | 232 | 61.0 |
-| union-find | repetition 9 | 2 | 1,000 | 46.9 | 12.1 | 1.4 | 1.2 | 8.0 | 8.0 | 52.0 | 11.0 |
-| union-find | repetition 9 | 3 | 1,000 | 49.7 | 14.0 | 1.7 | 1.3 | 13.0 | 10.0 | 53.0 | 11.0 |
-| matching | repetition 9 | 2 | 1,000 | 48.8 | 9.0 | 1.3 | 0.3 | 26.0 | 9.0 | 52.0 | 4.0 |
-| matching | repetition 9 | 3 | 1,000 | 51.4 | 19.2 | 34.4 | 30.1 | 186 | 217 | 53.0 | 13.0 |
+| union-find | surface 3 | 2 | 100 | 7.5 | 1.5 | 0.2 | 0.3 | 2.0 | 2.0 | 6.0 | 0.0 |
+| union-find | surface 3 | 3 | 100 | 11.0 | 1.6 | 0.3 | 0.2 | 5.0 | 3.0 | 7.0 | 1.0 |
+| matching | surface 3 | 2 | 100 | 6.6 | 1.6 | 0.2 | 0.2 | 3.0 | 3.0 | 6.0 | 1.0 |
+| matching | surface 3 | 3 | 100 | 14.1 | 1.9 | 4.2 | 2.5 | 18.0 | 14.0 | 6.0 | 0.0 |
+| union-find | surface 5 | 2 | 100 | 24.0 | 5.6 | 0.6 | 0.5 | 11.0 | 7.0 | 21.0 | 5.0 |
+| union-find | surface 5 | 3 | 100 | 23.6 | 6.0 | 1.1 | 0.6 | 13.0 | 11.0 | 22.0 | 6.0 |
+| matching | surface 5 | 2 | 100 | 30.2 | 5.5 | 1.3 | 0.6 | 24.0 | 18.0 | 21.0 | 6.0 |
+| matching | surface 5 | 3 | 100 | 24.5 | 4.2 | 20.5 | 9.7 | 97.0 | 64.0 | 22.0 | 0.0 |
+| union-find | repetition 9 | 2 | 100 | 5.7 | 0.9 | 0.2 | 0.2 | 1.0 | 1.0 | 5.0 | 0.0 |
+| union-find | repetition 9 | 3 | 100 | 7.8 | 0.8 | 0.3 | 0.2 | 1.0 | 1.0 | 5.0 | 0.0 |
+| matching | repetition 9 | 2 | 100 | 6.1 | 1.3 | 0.3 | 0.2 | 4.0 | 3.0 | 5.0 | 1.0 |
+| matching | repetition 9 | 3 | 100 | 7.3 | 1.6 | 3.0 | 1.9 | 18.0 | 14.0 | 5.0 | 0.0 |
+| union-find | surface 3 | 2 | 1,000 | 84.1 | 5.3 | 1.8 | 0.3 | 31.0 | 22.0 | 72.0 | 0.0 |
+| union-find | surface 3 | 3 | 1,000 | 70.9 | 5.5 | 1.6 | 0.3 | 46.0 | 36.0 | 74.0 | 0.0 |
+| matching | surface 3 | 2 | 1,000 | 87.8 | 7.7 | 1.5 | 0.3 | 37.0 | 16.0 | 72.0 | 2.0 |
+| matching | surface 3 | 3 | 1,000 | 96.1 | 11.1 | 73.6 | 29.1 | 223 | 133 | 74.0 | 0.0 |
+| union-find | surface 5 | 2 | 1,000 | 241 | 7.5 | 6.6 | 0.4 | 174 | 85.0 | 225 | 2.0 |
+| union-find | surface 5 | 3 | 1,000 | 235 | 7.8 | 6.7 | 0.5 | 221 | 130 | 231 | 2.0 |
+| matching | surface 5 | 2 | 1,000 | 217 | 21.2 | 5.1 | 0.4 | 183 | 59.0 | 225 | 6.0 |
+| matching | surface 5 | 3 | 1,000 | 240 | 45.8 | 167 | 150 | 1,265 | 967 | 232 | 16.0 |
+| union-find | repetition 9 | 2 | 1,000 | 46.9 | 10.3 | 1.4 | 1.1 | 8.0 | 6.0 | 52.0 | 9.0 |
+| union-find | repetition 9 | 3 | 1,000 | 49.7 | 11.4 | 1.7 | 1.2 | 13.0 | 9.0 | 53.0 | 9.0 |
+| matching | repetition 9 | 2 | 1,000 | 48.8 | 7.8 | 1.3 | 0.2 | 26.0 | 8.0 | 52.0 | 4.0 |
+| matching | repetition 9 | 3 | 1,000 | 51.4 | 10.6 | 34.4 | 29.4 | 186 | 160 | 53.0 | 1.0 |
 | union-find | surface 3 | 2 | 10,000 | 754 | 5.9 | 15.5 | 0.7 | 565 | 233 | 614 | 1.0 |
 | union-find | surface 3 | 3 | 10,000 | 776 | 5.8 | 14.4 | 0.9 | 720 | 374 | 618 | 1.0 |
 | matching | surface 3 | 2 | 10,000 | 683 | 7.7 | 10.7 | 0.6 | 335 | 160 | 617 | 1.0 |
@@ -482,6 +484,17 @@ object and ends with a compiled decoder. "Batch" is 1,000 shots. In every row th
 | union-find | repetition 9 | 3 | 10,000 | 563 | 5.2 | 15.4 | 0.5 | 245 | 113 | 432 | 0.0 |
 | matching | repetition 9 | 2 | 10,000 | 577 | 8.7 | 14.1 | 0.5 | 321 | 84.0 | 433 | 4.0 |
 | matching | repetition 9 | 3 | 10,000 | 608 | 207 | 436 | 439 | 2,601 | 2,806 | 432 | 141 |
+| union-find | repetition 9 | 2 | 100,000 | 5,123 | 5.0 | 120 | 1.1 | 3,691 | 634 | 4,321 | 0.0 |
+| union-find | repetition 9 | 3 | 100,000 | 5,279 | 5.2 | 124 | 1.4 | 4,098 | 878 | 4,325 | 0.0 |
+| matching | repetition 9 | 2 | 100,000 | 5,161 | 8.1 | 171 | 1.4 | 4,122 | 756 | 4,325 | 4.0 |
+| matching | repetition 9 | 3 | 100,000 | 6,029 | 2,407 | 4,925 | 4,932 | 35,366 | 35,989 | 4,321 | 1,311 |
+| union-find | surface 3 | 2 | 100,000 | 7,022 | 5.7 | 153 | 2.8 | 10,235 | 2,219 | 6,089 | 1.0 |
+| union-find | surface 3 | 3 | 100,000 | 7,267 | 5.5 | 168 | 4.0 | 12,719 | 3,582 | 6,089 | 1.0 |
+| matching | surface 3 | 2 | 100,000 | 7,139 | 7.9 | 142 | 2.1 | 5,367 | 1,573 | 6,089 | 1.0 |
+| matching | surface 3 | 3 | 100,000 | 7,299 | 2,165 | 5,054 | 4,996 | 38,609 | 39,009 | 6,089 | 1,990 |
+| union-find | surface 5 | 2 | 100,000 | - | 8.1 | - | 9.5 | - | 8,902 | - | 3.0 |
+| union-find | surface 5 | 3 | 100,000 | - | 8.0 | - | 14.4 | - | 13,285 | - | 3.0 |
+| matching | surface 5 | 2 | 100,000 | - | 22.2 | - | 7.2 | - | 5,688 | - | 5.0 |
 
 The same from the text of Stim's own memory circuits, q = 2. "Ready" is from the text to the decoder, "first" goes on to the
 first prediction. MiB is the growth up to there, which misses memory that the process had free before. Stim with PyMatching gets packed bits and ours lists of events.
@@ -498,6 +511,8 @@ first prediction. MiB is the growth up to there, which misses memory that the pr
 | surface 5 | 10,000 | 1,185 | 2,627 | 5,036 | 554 | 37.9 | 39.1 | 3,329 | 0.0 | 8.1 | 9.7 | 1,039 | 0.0 |
 | repetition 9 | 10,000 | 67.6 | 392 | 379 | 133 | 7.7 | 8.2 | 75.0 | 1.0 | 5.4 | 5.7 | 70.0 | 0.0 |
 | surface 3 | 100,000 | 5,684 | 10,456 | 21,467 | 1,526 | 13.8 | 6,476 | 24,813 | 2,338 | 7.3 | 10.6 | 2,662 | 0.0 |
+| surface 5 | 100,000 | 15,069 | 35,039 | 104,254 | 5,760 | 41.4 | 50.0 | 33,489 | 0.0 | 7.9 | 18.0 | 9,093 | 0.0 |
+| repetition 9 | 100,000 | 594 | 3,695 | 7,305 | 1,363 | 7.8 | 8.9 | 769 | 1.0 | 5.3 | 6.2 | 629 | 0.0 |
 <!-- end -->
 Still missing:
 
