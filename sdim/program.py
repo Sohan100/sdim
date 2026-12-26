@@ -985,6 +985,8 @@ def _chain():
 
 # Calls of at most this many shots have a shorter way to the forward frame sampler (sdim._frame_forward.few_detectors).
 _FEW_SHOTS = 512
+# What answers the later calls for records of a program (sdim._measurement_records.next_calls), once a first one has had a plan.
+_RECORD_CALLS = None
 
 
 def _frame_forward(program):
@@ -6505,11 +6507,12 @@ class Program:
                 if row is not None:
                     return row
             records = None
-            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                    and reference == "tableau" and (records := _record_fills(self)) is not None):
-                rows = records.same_records(self, shots, dtype, bool(bit_packed), bool(_reset_columns))
-                if rows is not None:
-                    return rows
+            if type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame" and reference == "tableau":
+                if _RECORD_CALLS is not None and "_record_plan" in self.__dict__:
+                    rows = _RECORD_CALLS.next(self, shots, dtype, bit_packed, _reset_columns)
+                    if rows is not None:
+                        return rows
+                records = _record_fills(self)
             with self._lock, _circuit_locks(self.circuits):
                 if reference != "tableau":
                     _check_reference(reference, method)
@@ -6523,6 +6526,8 @@ class Program:
                 if records is not None:
                     rows = records.few_records(self, shots, dtype, bool(bit_packed), bool(_reset_columns))
                     if rows is not None:
+                        if _RECORD_CALLS is None:
+                            globals()["_RECORD_CALLS"] = records.next_calls()
                         return rows
                 sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
                                               reference=reference, reset_columns=bool(_reset_columns))

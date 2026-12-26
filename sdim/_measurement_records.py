@@ -17,7 +17,7 @@ from functools import partial
 
 import numpy as np
 
-from . import _backend, _composite_records, _streams
+from . import _backend, _composite_records, _sampling, _streams
 from . import _frame_forward as frame
 from ._locks import alone_under_lock
 from ._primes import isprime
@@ -129,12 +129,10 @@ class RecordPlan:
         self.dtype = _DETECTORS[0 if q <= 128 else 1 if q <= 1 << 15 else 2]
         self.width = (detectors + 7) // 8 if q == 2 else detectors
         self.packed_width = (self.columns + 7) // 8
-        # For `same_records`, which has the lock of the only program with this plan.
-        self.one_row = self.det_rows(1)
         self.from_table = False
         self._calls = 0
         row = max(1, self.width * self.dtype.itemsize)
-        # `same_records` takes calls of up to `few` shots.
+        # The calls of `next_calls` have up to `few` shots.
         self.few = self.piece = _PIECE_SHOTS * max(1, _PIECE_BYTES // row // _PIECE_SHOTS)
         while q > 2 and self.piece * row > _MOST_PIECE_BYTES and self.piece > max(_FEWEST_SHOTS, noise.shots):
             self.piece //= 2
@@ -584,47 +582,24 @@ def _leave(program, plan: RecordPlan, initial) -> None:
     state["_stabilizer_tableau"] = None
 
 
-def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bool = True):
+_made_calls: tuple = None, None        # the extension and its _RecordCalls
+# A first call for more values than this takes its array from the pool of large ones.
+_SMALL_OUTPUT = 1 << 17
+
+
+def next_calls():
     """
-    What `few_records` gives if the call before was one like it and nothing has changed since, or None. It takes the lock of
-    the program alone. Rows are only added to an open store, so the numbers read here are those of one moment.
+    The _RecordCalls of the extension (native/src/next_records.cpp), or None without it. Its `next` gives what `few_records` gives for
+    a program that keeps its plan, if the call before was one like it and nothing has changed since, or None.
     """
-    state = program.__dict__
-    with program._lock:
-        kept, pending, circuits = state.get("_record_plan"), state.get("_pending_reference"), program.circuits
-        if kept is None or (kept[1].slots is None) is not reset_columns or type(pending) is not _Pending or len(circuits) != 1:
-            return None
-        key, plan, circuit = kept[0], kept[1], circuits[0]
-        store = key[0]
-        of_core = store == "core"
-        if of_core:
-            store = circuit.__dict__.get("operations")
-        if (pending.plan is not plan.noise or pending.initial is not None or not pending.results or not pending.tableau
-                or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
-                or circuit.__dict__.get("operations") is not store or store.closed
-                or (not _is_core(store, circuit.num_qudits, plan.q, key) if of_core else
-                    store.folded or store.nodes and store.exposed()
-                    or key[1:] != frame._store_key(store, plan.n, plan.q, None)[1:]) or circuit.dimension != plan.q
-                or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
-            return None
-        native = _backend._native()
-        if native is None or plan.rows is None or plan.few < shots:
-            return None
-        dtype = _sample_dtype(dtype, plan.q)
-        if plan._calls < _TABLE_CALLS:
-            plan.expect(shots)
-        start, gamma = native.seed_stream_key(frame._draw_seed())
-        state["_pending_reference"] = _Pending(plan, program._reference_seed(), None)
-        out = np.empty((shots, plan.packed_width), np.uint8) if bit_packed else np.empty((shots, plan.columns), dtype)
-        isa, det = _backend.native_isa(), None
-        if shots > plan.piece:
-            plan.fill((start, gamma), 0, out, bit_packed, isa=isa)
-            return out
-        if plan.noisy:
-            det, rest = plan.one_row if shots == 1 else plan.det_rows(shots)
-            plan.noise.native.sample(start, gamma, 0, shots, det, rest, plan.q == 2, isa, plan.from_table, 0)
-        plan.rows.sample(start, gamma, 0, shots, det, out, bit_packed, isa, False)
-        return out
+    global _made_calls
+    native = _backend._native()
+    if _made_calls[0] is not native:
+        from . import program
+
+        _made_calls = native, native and native._RecordCalls(vars(program), globals(), vars(frame), vars(_sampling),
+                                                            vars(_streams), vars(_backend))
+    return _made_calls[1]
 
 
 def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bool = True):
@@ -642,13 +617,16 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     circuits = program.circuits
     if len(circuits) != 1 or circuits[0].dimension != q:
         return None
-    dtype = _sample_dtype(dtype, q)
+    given, dtype = dtype, _sample_dtype(dtype, q)
     if bit_packed:
         _check_bit_packed(q)
         dtype = np.dtype(np.uint8)
     plan = _kept_plan(program, circuits, n, q, None, reset_columns)
     if plan is None:
         return None
+    calls = next_calls() if isprime(q) and shots * plan.columns < _SMALL_OUTPUT else None
+    if calls is not None and (rows := calls.next(program, shots, given, bit_packed, reset_columns, True)) is not None:
+        return rows
     key = _seed_key()
     _leave(program, plan, None)
     plan.expect(shots)

@@ -236,7 +236,7 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name):
 # The files that may still take a lock with a `with` statement, and why.
 _WITH_A_LOCK = {
     # Samplers and programs that don't use `under_lock` yet.
-    "_circuit_core.py", "_frame_forward.py", "_measurement_records.py", "circuit.py", "program.py",
+    "_circuit_core.py", "_frame_forward.py", "circuit.py", "program.py",
     # The same locks of a Circuit, taken while it is read or lowered.
     "_folded_reference.py", "_loop_text.py", "_observable_sums.py", "_repeat.py", "circuit_io.py",
     # The locks around compiling a numba kernel, the first of them numba's own.

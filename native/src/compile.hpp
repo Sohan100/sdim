@@ -97,6 +97,7 @@ void bind_noise_rates(nanobind::module_& m);     // noise_rates.cpp
 void bind_core_records(nanobind::module_& m);    // core_records.cpp
 void bind_fixed_detectors(nanobind::module_& m); // fixed_detectors.cpp
 void bind_first_row(nanobind::module_& m);       // first_row.cpp
+void bind_next_records(nanobind::module_& m);    // next_records.cpp
 void bind_m2d(nanobind::module_& m);             // m2d.cpp
 void bind_shot_text(nanobind::module_& m);       // shot_text.cpp
 void bind_graphlike_split(nanobind::module_& m);  // graphlike_split.cpp

@@ -7,6 +7,7 @@
 #include "compile.hpp"
 #include "cpu.hpp"
 #include "poisson_rows.hpp"
+#include "record_draw.hpp"
 #include "record_plan.hpp"
 #include "scratch_lease.hpp"
 #include "sum_products.hpp"
@@ -751,7 +752,18 @@ public:
             if (plan_.detectors == 0) job.det = nullptr;
         }
         if (!good) throw nb::value_error("RecordRows: an array has the wrong shape or type");
-        if (count == 0 || n == 0) return;
+        draw(job);
+    }
+
+    RecordSizes sizes() const {
+        const int item = plan_.q == 2 ? 0 : value_bytes(plan_.q);
+        return {plan_.q, plan_.columns, plan_.detectors, item ? plan_.detectors * item : (plan_.detectors + 7) / 8, item};
+    }
+
+    // The arrays of the job have to be right.
+    void draw(Job& job) const {
+        const int64_t count = job.count, q = plan_.q;
+        if (count == 0 || plan_.columns == 0) return;
         nb::gil_scoped_release unlocked;
         if (q != 2 && count > 8 && plan_.slots * std::min<int64_t>((count + 63) / 64, 4) * 64 * value_bytes(q) > kPlainBytes) {
             std::call_once(made_, [this] { blocks_ = std::make_unique<const Blocks>(plan_); });
@@ -760,7 +772,7 @@ public:
         ScratchLease<Scratch> scratch;
 #ifdef SDIM_RR_X86
         // The AVX2 kernel uses BMI1 and BMI2, which the avx2 level does not promise.
-        const Isa kernel = x86_bmi_kernel(isa_name(isa), x86_words());
+        const Isa kernel = x86_bmi_kernel(isa_name(job.isa), x86_words());
         if (kernel == Isa::avx512) {
             rows_avx512(plan_, job, *scratch);
         } else if (kernel == Isa::avx2) {
@@ -770,7 +782,7 @@ public:
         {
             rows_plain(plan_, job, *scratch);
         }
-        if (stream) write_fence();
+        if (job.how == Write::stream) write_fence();
     }
 
     int64_t fills() const { return plan_.fills; }
@@ -787,6 +799,17 @@ private:
 void FreeRows::operator()(RecordRows* rows) const { delete rows; }
 RowsPointer make_record_rows(int64_t q, int64_t records, int64_t fill_width, const Relations& relations) {
     return RowsPointer(new RecordRows(q, records, fill_width, relations));
+}
+bool record_sizes(nb::handle rows, RecordSizes& out) {
+    if (!nb::isinstance<RecordRows>(rows)) return false;
+    out = nb::inst_ptr<RecordRows>(rows)->sizes();
+    return true;
+}
+void draw_records(nb::handle rows, uint64_t start, uint64_t gamma, int64_t count, const uint8_t* det, uint8_t* out, int item, Isa isa) {
+    const RecordRows& from = *nb::inst_ptr<RecordRows>(rows);
+    const RecordSizes sizes = from.sizes();
+    Job job{start, gamma, 0, count, sizes.detectors ? det : nullptr, sizes.det_stride, out, item, Write::all, isa};
+    from.draw(job);
 }
 nb::object own_rows(RowsPointer rows) { return nb::cast(rows.release(), nb::rv_policy::take_ownership); }
 
