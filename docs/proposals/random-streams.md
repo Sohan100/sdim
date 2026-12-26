@@ -28,7 +28,7 @@ The columns are the number of shots of a call. The rows of a call never depend o
 The following things decide, and nothing else does.
 
 - The call and its arguments.
-- The circuit. `Program` keeps the 2.0 sampler for initial tableaus that are not a computational basis state, at composite $q$, and for circuits whose relations are too long. The error model keeps it at composite $q$ too, where a plan of events would need numba, and for a probability below 0 or above 1.
+- The circuit. `Program` keeps the 2.0 sampler for initial tableaus that are not a computational basis state. The records of circuits whose relations are too long come from frames with fills ([measurement-records.md](../design/measurement-records.md)). The error model keeps the 2.0 sampler at composite $q$ too, where a plan of events would need numba, and for a probability below 0 or above 1.
 
 The clock, the threads, the instruction set and the extension never decide. The limit on the relations counts terms, and the search takes the same steps with and without the extension.
 
@@ -54,7 +54,7 @@ The counter based source changes what a noisy tableau shot takes from NumPy's ge
 We ran 2.0.2 and the new samplers with equal seeds at $q = 2$ and 3. Two promises of the 2.0 documentation broke with the switches.
 
 1. `sample(n, return_fired=True)` has the rows of `sample(n)` in 2.0. With events it has other rows. The second draw repairs this, since it reads the events and never changes a row.
-2. `sample_detectors(n)` has the values of `simulate(shots=n + 1)` in 2.0. `simulate` now takes the records of `sample_measurements` and computes its detectors from them, so this holds again. Two cases are left. A linear detector that is random without noise has uniform values in both calls, but not the same ones, since the two calls use other fills. And in a circuit that mixes very many qudits, or some twenty at a large q, the records keep the sampler of 2.0, so `sample_detectors` gives other shots than `simulate` ([measurement-records.md](../design/measurement-records.md)).
+2. `sample_detectors(n)` has the values of `simulate(shots=n + 1)` in 2.0. `simulate` now takes the records of `sample_measurements` and computes its detectors from them, so this holds again. One case is left. A linear detector that is random without noise has uniform values in both calls, but not the same ones, since the two calls use other fills.
 
 The following promises hold.
 

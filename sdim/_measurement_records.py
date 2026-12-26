@@ -28,11 +28,11 @@ from .tableau.tableau_prime import PendingIdentity
 from ._arrays import same_array
 
 # The relations of a circuit have at most this many terms, and this many more for each record. In a ladder of CNOTs over all
-# qudits they have more. The search and the rows would then take longer than the sampler with a reference shot, which
-# serves the circuit instead. The two searches find the same relations, so this choice does not depend on the extension.
+# qudits they have more. The search and the rows would then take longer than the frames of sdim._frame_forward, which
+# serve the circuit instead (_streams.FRAMES). The two searches find the same relations, so this choice does not depend on the extension.
 _MOST_TERMS = 1 << 16, 8
 # These two numbers hold up to the first dimension here. Above it a term takes longer, and more so with larger values, while the
-# sampler with a reference shot takes the same time at any q. So there it is this many terms for each gate up to a dimension,
+# sampler with a reference shot, which had these circuits when we took the numbers, takes the same time at any q. So there it is this many terms for each gate up to a dimension,
 # and _MOST_FOR_A_RECORD for each record. Codes have at most 2.2 for each record. Near the limit the relations are still a
 # little faster with AVX2, and more so without it. The rows for a seed depend on these numbers.
 _MOST_FOR_A_GATE = (2, None), (31, 3), (257, 1)
@@ -40,7 +40,7 @@ _MOST_FOR_A_RECORD = 3
 # In a ladder a measurement reaches many sums of records, which shows after a few hundred records. So `_tangled` runs
 # the search on the last records only, n and this many more, and one more for every so many qudits. It counts the sums
 # that the measurements reach whose fill reaches none, since a fill that reaches sums uses one up. The circuit is left to
-# the sampler with a reference shot from this many on, and one more for each record. No circuit with fewer qudits is looked at.
+# the frames from this many on, and one more for each record. No circuit with fewer qudits is looked at.
 _PROBED, _PROBED_PER = 192, 16
 _MOST_REACHED, _FEWEST_QUDITS = 1024, 64
 # The most entries that the search for relations of more than two sums writes, at q = 2 and at the others.
@@ -268,8 +268,8 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
 def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bool, reset_columns: bool,
              probe: bool = False) -> RecordPlan | None:
     """
-    The plan of circuits run one after the other on n qudits, or None for circuits that are left to the sampler with a
-    reference shot: with something that `sdim._frame_forward` leaves out. STOPPED for circuits with very long relations.
+    The plan of circuits run one after the other on n qudits, or None for circuits that are left to another
+    sampler: with something that `sdim._frame_forward` leaves out. STOPPED for circuits with very long relations.
 
     Args:
         circuits (list): The circuits.
@@ -354,8 +354,7 @@ def _tangled(native, n: int, q: int, gates, factors) -> bool:
 
 def is_tangled(circuits: list, n: int, q: int, use_native: bool = True) -> bool:
     """
-    Whether circuits are left to the sampler with a reference shot because of the length of their relations, by a look at
-    their last records. It depends on the gates only.
+    Whether circuits are left to the frames because of the length of their relations, by a look at their last records. It depends on the gates only.
     """
     if n < _FEWEST_QUDITS or not 2 <= q < 1 << 31 or not isprime(q):
         return False
@@ -400,6 +399,9 @@ def _part_relations(native, n: int, p: int, e: int, gates, factors, most: int) -
     """What `_relations` gives mod the prime power p**e, for sdim._composite_records.relations_of."""
     if e == 1:
         return _relations(native, n, p, gates, factors, most)
+    # The search mod p is many times faster. On all circuits that we tried, the one mod p**e has too many terms where it has.
+    if n >= _FEWEST_QUDITS and _relations(native, n, p, gates, factors % p, most) is None:
+        return None
     if native is not None:
         search = native.power_relations
     else:
@@ -630,7 +632,7 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
 def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = True):
     """
     The source, the compute function and the widths of an `_ArraySampler` for a call of a Program, or None for one that is
-    left to the sampler with a reference shot. Nothing has been drawn then, and nothing about the program has changed.
+    left to another sampler. Nothing has been drawn then, and nothing about the program has changed.
 
     A call takes one draw of 64 bits from NumPy's global generator and one from `random`.
     """

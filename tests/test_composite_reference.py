@@ -329,8 +329,9 @@ def test_the_event_sampler_has_the_reference_of_the_tableau(q, native, monkeypat
 
 
 def test_the_event_sampler_leaves_records_to_the_other_one(monkeypatch):
-    """It is slower for them. Without the record fills the rows and the reference are the same with its switch on and off."""
+    """Without FRAMES. Without the record fills the rows and the reference are the same with its switch on and off."""
     monkeypatch.setattr(program, "_record_fills", lambda program: None)
+    monkeypatch.setattr(_streams, "FRAMES", False)
     for k, q in enumerate((4, 6, 9, 12)):
         c, seen = random_circuit(q, 4, 30, random.Random(k)), []
         for events in "01":

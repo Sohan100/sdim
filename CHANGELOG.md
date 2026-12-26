@@ -1105,13 +1105,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
     them afterwards differs too. To reproduce a call, seed `random` and `np.random`, as before.
   - Under the same seeds, `sample_detectors(n)` and `sample_measurements(n)` still give the n shots after the first of
     `simulate(shots=n + 1)`. `sample(n)` still has the rows of `sample(n, return_fired=True)`.
-  - There are two exceptions. If you need records and detectors from the same shots there, use `simulate`.
-    - A detector that is random without noise can have other values in `sample_detectors` than in `simulate`. Its values
-      depend on the seed of `random` too.
-    - In a circuit that mixes very many qudits, such as a random encoder on some hundred qudits, or on some twenty at a
-      large q, the records keep the sampler of 2.0. `sample_detectors(n)` then gives other shots than
-      `sample_measurements(n)` and `simulate`.
-      `docs/design/measurement-records.md` has the rule.
+  - There is one exception. A detector that is random without noise can have other values in `sample_detectors` than in
+    `simulate`. Its values depend on the seed of `random` too. If you need records and such detectors from the same shots,
+    use `simulate`.
+  - `simulate` is much faster for dense circuits at composite q. At q = 15 and 200 qudits, 21 shots take 0.04 s instead of 17 s.
   - At a prime q without noise, `simulate(shots=1)` now takes its outcomes from one 64-bit seed, drawn from `random`. So it
     gives another shot than 2.0 for the same seed, and it is not shot 0 of `simulate(shots=n + 1)`.
     `simulate(shots=1, force_tableau=True)` still gives the shot of 2.0, and `sample_measurements(1, method="tableau")`

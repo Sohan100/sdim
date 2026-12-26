@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 from sympy import isprime
+
 from ._frame_reference import Frame
 from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
@@ -19,6 +20,7 @@ from sdim._frame_forward import ForwardShots, _runs_objects, plan_of
 from sdim.circuit import _GATE_PARAMS, operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.gatedata import GateData
+from sdim.tableau._draws import with_private_draws, zero_outcomes
 from sdim.tableau.tableau_prime import ExtendedTableau
 
 
@@ -63,20 +65,28 @@ def test_detectors_are_those_of_the_reference(q, every_dimension):
         assert np.concatenate((det, obs), axis=1).tolist() == rows
 
 
+@pytest.mark.parametrize("frames", (False, True))
 @pytest.mark.parametrize("q", (2, 3, 5, 6, 2147483629))
-def test_records_are_the_reference_shot_plus_the_frame(q, every_dimension, records_of_frames, monkeypatch):
+def test_records_are_the_reference_shot_plus_the_frame(q, frames, every_dimension, records_of_frames, monkeypatch):
+    """With FRAMES at a prime q it is the shot whose random outcomes are 0, and tests/test_first_row.py has the first row."""
+    monkeypatch.setattr(_streams, "FRAMES", frames)
+    fixed = frames and q != 6
     monkeypatch.setattr(_streams, "COMPOSITE", False)      # else the program keeps a shot of its own at q = 6
     for seed in range(6):
         number, _ = seeded(seed)
         program = Program(random_circuit(q, seed))
         records = program.sample_measurements(70)
         shifts, _ = Frame(random_circuit(q, seed)).forward(number, 0, 70)
+        if fixed:
+            program = Program(random_circuit(q, seed))
+            program._tableau_noise_enabled = False
+            with_private_draws(zero_outcomes(), lambda: program.simulate(force_tableau=True))
         # The records in the order of the circuit, from the results of the program.
         rounds = [iter(own) for own in program.measurement_results]
         circuit = random_circuit(q, seed)
         reference = [next(rounds[op.qudit_index])[0].measurement_value for op in circuit.operations
                      if op.gate_id in (14, 15, 16)]
-        assert ((np.array(shifts, dtype=np.int64) + reference) % q == records).all()
+        assert ((np.array(shifts, dtype=np.int64) + reference) % q == records)[int(fixed):].all()
         if q == 2:
             seeded(seed)
             packed = Program(random_circuit(q, seed)).sample_measurements(70, bit_packed=True)
@@ -1263,3 +1273,29 @@ def test_columns_that_name_a_record_more_than_once(q, columns, idle, monkeypatch
             models = [DetectorErrorModel.from_circuit(c) for c in circuits]
             samples = [np.concatenate(m.compile_sampler(seed=seed).sample(500)[:2], axis=1) for m in models]
             assert str(models[0]) == str(models[1]) and np.array_equal(*samples)
+
+
+@pytest.mark.parametrize("q", (3, 5, 257, 65537, 2147483629))
+def test_long_rows_have_the_values_of_short_ones(q, monkeypatch):
+    """Rows of 4096 bytes or more go through rows of small values, for all shots of a run and for a part of one."""
+    n, rng, made = 600, random.Random(q), []
+    circuit = Circuit(n, q)
+    circuit.add_gates("H", list(range(0, n, 2)))
+    for _ in range(4):
+        order = rng.sample(range(n), n)
+        for a, b in zip(order[::2], order[1::2]):
+            circuit.add_gate("CNOT", a, b)
+        circuit.add_gates("N1", list(range(n)), noise_channel="d", prob=0.02)
+        circuit.add_gates("M", list(range(n)))
+    for a in range(n):
+        circuit.add_gate("DETECTOR", expr=f"rec[{a - n}] - rec[{a - 2 * n}]")
+    for native in (True, False) if _backend._native() is not None else (False,):
+        with monkeypatch.context() as patch:
+            if not native:
+                patch.setenv("SDIM_NO_NATIVE", "1")
+            for dtype in (np.int64, np.int32, np.uint32, np.uint8 if q < 256 else np.uint64):
+                seeded(5)
+                made.append(Program(circuit).sample_detectors(150, dtype=dtype)[0])
+                assert made[-1].dtype == dtype
+    assert made[0].any()
+    assert all(np.array_equal(made[0], rows) for rows in made[1:])

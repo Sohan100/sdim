@@ -2855,8 +2855,18 @@ SDIM_FF_INLINE void write_rows(const Run<R>& run, int64_t from, int64_t to, cons
                               out.item, out.data[part], out.how, isa);
             }
         } else {
-            write_values<R, W>([&](int64_t c, Unit* column) { run.template column<W>(base + c, column); }, width, from, to,
-                               out.data[part], out.item, width);
+            using Value = typename R::Value;
+            constexpr int kSize = sizeof(Value);
+            const auto column = [&](int64_t c, Unit* units) { run.template column<W>(base + c, units); };
+            if (width * out.item >= kClearedRow && out.item > kSize) {
+                // The squares go to small rows first. In long ones each square would touch as many pages as it has shots.
+                rows.resize((static_cast<size_t>(width * (to - from)) * sizeof(Value) + 7) / 8);
+                auto* const small = reinterpret_cast<uint8_t*>(rows.data());
+                write_values<R, W>(column, width, from, to, small, kSize, width);
+                write_residues(small, kSize, width * kSize, to - from, 0, width, out.item, out.data[part], out.how, isa);
+            } else {
+                write_values<R, W>(column, width, from, to, out.data[part], out.item, width);
+            }
         }
         base += width;
     }

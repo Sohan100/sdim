@@ -6111,7 +6111,7 @@ class Program:
                 if events is None:
                     self._simulate_tableau(tableau_options)
                 elif self._pending_reference is not None or options.verbose or options.show_gate:
-                    with_private_draws(random.Random(events[1].seed), lambda: self._simulate_tableau(tableau_options))
+                    self._drawn_reference(events[1].seed, tableau_options)
             finally:
                 self._tableau_noise_enabled = True
             
@@ -6177,11 +6177,8 @@ class Program:
         Python's `random` module and NumPy's global generator, so seed both with `random.seed`
         and `np.random.seed` to reproduce a call.  sdim 2.0 gives other rows for
         the same seeds, with the same law.  The values do not depend on chunk_size or dtype.  A
-        detector that is random without noise can have other values here than in `simulate`.  In
-        a circuit that mixes very many qudits, or some twenty at a large q
-        (docs/design/measurement-records.md), the records keep the sampler of
-        2.0, and the rows here are those of other shots than in `simulate` and
-        `sample_measurements`.  To have records and detectors from the same shots, use `simulate`.
+        detector that is random without noise can have other values here than in `simulate`.  To
+        have such detectors and the records from the same shots, use `simulate`.
 
         Detectors and observables that are linear in their records (sums of integer multiples
         of rec[k] and integers, with % only by multiples of q and ** only of constants or by 0
@@ -6189,8 +6186,8 @@ class Program:
         number of terms.  Any other expression is evaluated by its compiled function, as in
         `simulate`.
 
-        Some programs still run gate by gate in the Pauli frame simulator, above all those with
-        very long relations between their records.  This depends on the program only.  At
+        Some programs still run gate by gate in the Pauli frame simulator, such as those of a
+        subclass that makes its own frame shots.  This depends on the program only.  At
         dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
         plane at dimension 2, two at dimension 3) and runs each gate on whole words.  It makes the
         same random draws, and so returns the same values, as the kernel of the other dimensions,
@@ -6404,8 +6401,8 @@ class Program:
         and `np.random.seed` to reproduce a call.  sdim 2.0 gives other rows for
         the same seeds, with the same law.  The values do not depend on chunk_size or dtype.
 
-        Some programs still run gate by gate in the Pauli frame simulator, above all those with
-        very long relations between their records.  This depends on the program only.  At
+        Some programs still run gate by gate in the Pauli frame simulator, such as those of a
+        subclass that makes its own frame shots.  This depends on the program only.  At
         dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
         plane at dimension 2, two at dimension 3) and runs each gate on whole words.  It makes the
         same random draws, and so returns the same values, as the kernel of the other dimensions,
@@ -7304,6 +7301,23 @@ class Program:
             write(source.next(shots), (rows,))
             return rows
         return records, source.pending
+
+    def _drawn_reference(self, seed: int, options) -> None:
+        """
+        The reference shot of `simulate` for shots whose records come from _event_shots, without noise and with outcomes from
+        the seed. At composite q each prime power has outcomes of its own, and sdim._native runs them one by one.
+        """
+        n, q = self._tableau_size()
+        if not _streams.COMPOSITE or isprime(q):
+            with_private_draws(random.Random(seed), lambda: self._simulate_tableau(options))
+            return
+        initial = self.__dict__.get("initial_tableau")
+        if (len(self.circuits) == 1 and not (options.verbose or options.show_gate)
+                and (type(initial) is PendingWeyl or type(initial) is WeylTableau and _sdim_module("_frame_forward")._is_default(initial))
+                and (records := _sdim_module("_circuit_core").composite_reference(self.circuits[0], seed)) is not None):
+            self._keep_shot(_LazyWeyl(n, q, records), _FlatShotRecords(n, records))
+            return
+        with_chosen_outcomes(_sdim_module("_prime_powers").seeded_outcomes(q, seed), lambda: self._simulate_tableau(options))
 
     def _drawn_frame(self, reference: np.ndarray, shots: int, num_qudits: int) -> tuple | None:
         """
