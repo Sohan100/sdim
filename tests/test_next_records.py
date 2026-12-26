@@ -247,3 +247,26 @@ def test_circuits_without_a_dict(q):
         program = Program(each)
         rows.append([program.sample_measurements(3).tolist() for _ in range(4)])
     assert rows[0] == rows[1]
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_large_output_leaves_the_short_way(q, monkeypatch):
+    """Above 512 shots at most 8 MiB is for one thread."""
+    circuit = Circuit(20, q)
+    for a in range(20):
+        circuit.add_gate("H", a)
+    for _ in range(40):
+        for a in range(20):
+            circuit.add_gate("M", a)
+    answers = answered(monkeypatch)
+    program = Program(circuit)
+    program.sample_measurements(1)
+    del answers[:]
+    # 800 records in a shot, 8 bytes each.
+    rows = [program.sample_measurements(shots) for shots in (1, 512, 1000, 1400, 4096)]
+    assert answers == [True, True, True, False, False]
+    del answers[:]
+    program.sample_measurements(1000, dtype="auto")
+    assert answers == [True]
+    without(monkeypatch)
+    assert [r.shape for r in rows] == [(shots, 800) for shots in (1, 512, 1000, 1400, 4096)]

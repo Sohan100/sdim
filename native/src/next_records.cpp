@@ -26,6 +26,7 @@ namespace {
 
 #define SDIM_NEXT_NAMES(X) \
     X(COMPOSITE) X(EVENTS) X(PendingIdentity) X(Program) X(_OperationStore) X(_PROGRAM_APPLY_GATE) X(_Pending) X(_SAMPLE_DTYPES) \
+    X(_FEW_SHOTS) X(_SMALL_BYTES) X(_THREAD_NS) X(shot_ns) \
     X(_TABLE_CALLS) X(_TABLE_SHOTS) X(__dict__) X(_lock) X(acquire) X(release) X(_calls) X(_chain) X(_default_isa) X(_draw_seed) \
     X(_fallback_threads) X(_native) X(_native_module) X(_own_shots) X(_pending_reference) X(_record_plan) X(_reference_seed) \
     X(_reference_records) X(_measurement_results) X(_lazy_tableau) X(_stabilizer_tableau) X(_sample_dtype) X(apply_gate) X(circuits) \
@@ -151,6 +152,14 @@ public:
         Isa isa;
         if (!usual_isa(isa)) return nb::none();
         const nb::object type = dtype_of(dtype, q);
+        // Above _FEW_SHOTS a large output or much work is for the way with threads. few_records has asked if it calls this.
+        if (!made && shots > number(global(program_, N._FEW_SHOTS))) {
+            // RecordPlan.is_small
+            const int64_t row = packed ? (sizes.columns + 7) / 8 : sizes.columns * number(attr(type, N.itemsize));
+            if (shots * row > number(global(records_, N._SMALL_BYTES))) return nb::none();
+            const double work = static_cast<double>(shots) * nb::cast<double>(attr(plan, N.shot_ns));
+            if (work >= 2 * static_cast<double>(number(global(frames_, N._THREAD_NS)))) return nb::none();
+        }
         const bool noisy = truth(attr(plan, N.noisy));
         if (noisy && !fits(*events, sizes)) return nb::none();
         return answer(program, state, plan, noise, rows, *events, sizes, shots, type, packed, noisy, isa);

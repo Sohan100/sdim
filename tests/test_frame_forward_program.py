@@ -644,6 +644,7 @@ def test_the_short_way_takes_more_shots_only_for_small_outputs(monkeypatch):
         monkeypatch.setattr(module, name, told)
     for small in (1 << 20, 0):
         monkeypatch.setattr(_frame_forward, "_SMALL_BYTES", small)
+        monkeypatch.setattr(_measurement_records, "_SMALL_BYTES", small)
         for shots in (512, 600, 4096, 4097):
             program.sample_detectors(shots, dtype="auto")
             monkeypatch.setattr("sdim.program._RECORD_CALLS", None)         # which answers calls of a few shots before that
