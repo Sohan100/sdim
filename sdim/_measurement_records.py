@@ -536,12 +536,14 @@ class RecordShots:
 
 
 def _seed_key() -> tuple:
-    from ._tasks import _stream_key
-
     seed = frame._draw_seed()
     native = _backend._native()
     key = native.seed_stream_key(seed) if native is not None else None
-    return tuple(map(int, _stream_key(seed))) if key is None else key
+    if key is None:
+        from ._tasks import _stream_key     # which takes a third of a short first call to import
+
+        key = tuple(map(int, _stream_key(seed)))
+    return key
 
 
 class _Pending(frame.PendingFrame):

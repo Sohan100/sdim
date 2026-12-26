@@ -849,6 +849,22 @@ def test_the_block_for_type_checkers_does_not_run():
                 "sorted(m for m in sys.modules if m.startswith('sdim.')))") == ["False []"]
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="Python makes the key of a stream without the extension")
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_first_records_import_nothing_after_the_program(q):
+    """The modules for threads take as long to import as the rest of a short first call."""
+    assert _run(f"""
+import sys
+from sdim.program import Program
+from sdim.stim_io import from_stim
+c = from_stim("H 0\\nCNOT 0 1\\nDEPOLARIZE1(0.01) 0 1\\nM 0 1\\nDETECTOR rec[-1] rec[-2]\\n", {q})
+before = set(sys.modules)
+Program(c).sample_measurements(1)
+Program(c).sample_measurements(300)
+print(sorted(set(sys.modules) - before))
+""") == ["[]"]
+
+
 @pytest.mark.skipif(_backend._native() is None, reason="without the extension the samplers are numba kernels")
 @pytest.mark.parametrize("call", ("records", "detectors", "model"))
 @pytest.mark.parametrize("q", (2, 3, 4, 5, 7, 9))

@@ -1061,13 +1061,15 @@ class ForwardShots:
 
     def __init__(self, plan: ForwardPlan, seed, shots: int, isa: str | None = None,
                  from_table: bool | None = None):
-        from ._tasks import _stream_key
-
         shots = operator.index(shots)       # a NumPy integer would wrap in the sums below
         self.plan, self.shots, self.dimension = plan, shots, plan.q
         native = _backend._native()
         key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
-        start, gamma = _stream_key(seed) if key is None else key
+        if key is None:
+            from ._tasks import _stream_key
+
+            key = _stream_key(seed)
+        start, gamma = key
         self.key = int(start), int(gamma)
         self.position = 0
         # Rows do not depend on where a call begins, but whole runs cost less.
