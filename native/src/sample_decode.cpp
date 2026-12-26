@@ -90,7 +90,7 @@ nb::tuple sample_decode(nb::handle rows, nb::handle tables, int64_t max_cells, i
     if (tables.is_none()) {
         kind.q = q, kind.detectors = detectors, kind.observables = observables;
         kind.make = [observables] { return std::make_unique<ZeroDecoder>(observables); };
-    } else if (!growth_decoder(tables, max_cells, limit, cap, kind)) {
+    } else if (!growth_decoder(tables, max_cells, limit, cap, kind) && !match_decoder(tables, kind)) {
         throw std::invalid_argument("sample_decode: not the tables of a decoder");
     }
     if (kind.q != q || source->dimension() != q || kind.detectors != detectors || kind.observables != observables) {
@@ -100,6 +100,8 @@ nb::tuple sample_decode(nb::handle rows, nb::handle tables, int64_t max_cells, i
         (out && (static_cast<int64_t>(out->shape(0)) != n || static_cast<int64_t>(out->shape(1)) != observables))) {
         throw std::invalid_argument("sample_decode: an array of the wrong shape");
     }
+    // The threads read them without the GIL, whatever the decoder does meanwhile.
+    const nb::object kept = nb::borrow(tables);
     source->prepare(first, n, detectors, observables);      // checks the numbers too
     const bool* const dropped = mask ? mask->data() : nullptr;
     int64_t* const to = out ? out->data() : nullptr;

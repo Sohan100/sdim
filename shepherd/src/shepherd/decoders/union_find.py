@@ -1647,7 +1647,7 @@ class CompiledUnionFind(CompiledDecoder):
             self._det_edge, self._edge_ptr, self._edge_det, self._edge_coef, self._edge_obs,
             *settings, out, sparse_rows, info, *record)
 
-    def _loop_tables(self) -> tuple | None:
+    def _loop_tables(self, shots: int) -> tuple | None:
         """The tables and limits for the loop that samples and decodes (_sample_decode.py), or None."""
         growth = self._native_growth()
         return None if growth is None else (growth, self.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, ENUM_CAP)

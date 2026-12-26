@@ -21,6 +21,8 @@ from shepherd.decoders._jit import sdim_native
 _LEFT_BYTES = 64 << 20
 # A run of fewer tiles takes the two ordinary calls. The loop draws whole tiles, which costs more than a few shots.
 _FEWEST_TILES = 1
+# The shots of two ordinary calls in a longer run, once the loop leaves more than half of the shots.
+_APART = 1 << 14
 
 
 class Counts(NamedTuple):
@@ -36,11 +38,14 @@ class Counts(NamedTuple):
     predictions: np.ndarray | None
 
 
-def _tables(decoder) -> tuple | None:
-    """The tables and limits of a decoder for `sample_decode`, or None for one that the loop does not take."""
+def _tables(decoder, shots: int) -> tuple | None:
+    """
+    The tables and limits of a decoder for `sample_decode` and `shots` more shots, or None for one that the loop does not take,
+    or not yet.
+    """
     # Of the class itself: a subclass can decode in another way.
     tables = type(decoder).__dict__.get("_loop_tables")
-    return None if tables is None else tables(decoder)
+    return None if tables is None else tables(decoder, shots)
 
 
 def _team() -> int:
@@ -58,7 +63,16 @@ def _decoded(decoder, offsets, detectors, values, observables: int) -> tuple:
         shots = len(offsets) - 1
         return np.zeros((shots, observables), dtype=np.int64), np.zeros(shots, dtype=np.bool_)
     found = decoder.decode_shots_sparse(offsets, detectors, values)
-    return found, decoder.last_sparse_rows
+    large = getattr(decoder, "last_sparse_rows", None)
+    return found, np.zeros(len(found), dtype=np.bool_) if large is None else large
+
+
+def _decoded_left(decoder, offsets, detectors, values, observables: int) -> tuple:
+    """`_decoded` for the shots that a native call left."""
+    ask = getattr(decoder, "_loop_left", None)      # what the decoder does with a shot that its kernel leaves
+    if ask is None:
+        return _decoded(decoder, offsets, detectors, values, observables)
+    return ask(offsets, detectors, values), np.zeros(len(offsets) - 1, dtype=np.bool_)
 
 
 def _two_calls(events, decoder, shots: int, mask, observables: int, predictions: bool) -> Counts:
@@ -81,7 +95,7 @@ def count_errors(sampler, decoder, shots: int, *, postselect=None, predictions: 
                  threads: int | None = None) -> Counts | None:
     """
     Draws the next `shots` shots of a compiled sampler, decodes them and counts the logical errors. None, with nothing drawn,
-    for a sampler or decoder that the loop does not take.
+    for a sampler or decoder that the loop does not take, or not yet.
 
     Args:
         sampler: A sampler of `DetectorErrorModel.compile_sampler` for the model that the decoder was compiled for.
@@ -104,7 +118,7 @@ def count_errors(sampler, decoder, shots: int, *, postselect=None, predictions: 
     if predictions and postselect is not None:
         raise ValueError("the shots that postselect drops have no predictions")
     native = getattr(sdim_native(), "sample_decode", None)
-    tables = None if native is None or type(sampler) is not EventDemSampler else _tables(decoder)
+    tables = None if native is None or type(sampler) is not EventDemSampler else _tables(decoder, shots)
     if tables is None:
         return None
     q, detectors, observables = sampler._dimension, sampler._num_detectors, sampler._num_observables
@@ -130,7 +144,16 @@ def count_errors(sampler, decoder, shots: int, *, postselect=None, predictions: 
         room = 16 + 32 * rows.events + 8 * observables
         step = max(threads, int(_LEFT_BYTES / (room * size))) * size
         errors = discards = large = done = 0
+        pays = True
         while done < shots:
+            if not pays:
+                now = min(shots - done, _APART)
+                part = _two_calls(events, decoder, now, mask, observables, predictions)
+                errors, discards, large = errors + part.errors, discards + part.discards, large + part.sparse_path_shots
+                if out is not None:
+                    out[done:done + now] = part.predictions
+                done += now
+                continue
             first = events._next
             now = min(shots - done, step - first % size)
             events._check(-(-(first + now) // size))
@@ -138,7 +161,7 @@ def count_errors(sampler, decoder, shots: int, *, postselect=None, predictions: 
                 rows, *tables, first, now, q, detectors, observables, mask, None if out is None else out[done:done + now],
                 threads, events._isa)
             if len(left):
-                part, big_part = _decoded(decoder, offsets, found, values, observables)
+                part, big_part = _decoded_left(decoder, offsets, found, values, observables)
                 wrong += int((part != obs.reshape(len(left), observables)).any(axis=1).sum())
                 big += int(np.count_nonzero(big_part))
                 if out is not None:
@@ -146,6 +169,7 @@ def count_errors(sampler, decoder, shots: int, *, postselect=None, predictions: 
             errors, discards, large = errors + wrong, discards + dropped, large + big
             events._next = first + now
             done += now
+            pays = 2 * len(left) <= now
         return Counts(shots, errors, discards, large, out)
 
     return sampler._in_one_loop(run)

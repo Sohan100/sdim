@@ -104,7 +104,7 @@ A decoder is inside the loop if it can predict one shot in C++ without the GIL.
 |---|---|---|
 | `union_find`, also with weights | yes, for graphs where an edge has at most two detectors (`growth_tables` returns None for the others) | Shots that `Grower::decode` leaves, which are those with a very large cluster |
 | `none` | yes, it predicts 0. It is the only decoder at composite q today. Only the tests use it, see piece 3 | nothing |
-| `pymatching` at q = 2 | the exact matcher in `match_kernel.hpp` | Shots that it leaves, among them all ties, go to PyMatching |
+| `pymatching` at q = 2, not `fast` | the exact matcher in `match_kernel.hpp` | Shots that it leaves, among them all ties, go to PyMatching |
 | `pymatching` at q > 2, `pymatching_keppens` | no | They run as today |
 | Folded decoders | later, piece 6 | They run as today |
 | Decoders in Python, decoders that read the fired errors, tasks with `correction` | no | They run as today |
@@ -196,13 +196,31 @@ A and B of the section above, each as a commit of its own, in `Grower` in `nativ
 
 ### 3. The worker (built)
 
-`run_batch` takes the loop for `union_find` and at least 1,024 shots. `AnonTaskStats` has to be the same but for `seconds`. `sparse_path_shots` is the number of shots with a large cluster, those of the leftovers included. Tests: `test_collect.py`, `test_worker_sparse.py`, `test_worker_postselect.py` and `test_worker_dtype.py` and the last part of `test_sample_and_decode.py`. In a process that `multiprocessing` started the loop has one thread, because others run beside it.
+`run_batch` takes the loop for `union_find`, and for `pymatching` after piece 4, from 1,024 shots on. `AnonTaskStats` has to be the same but for `seconds`. `sparse_path_shots` is the number of shots with a large cluster, those of the leftovers included. Tests: `test_collect.py`, `test_worker_sparse.py`, `test_worker_postselect.py` and `test_worker_dtype.py` and the last part of `test_sample_and_decode.py`. In a process that `multiprocessing` started the loop has one thread, because others run beside it.
 
 `none` keeps the old way. It reads no syndrome, so sampling dense rows for it is 1.5 to 3.3 times faster than the loop on one thread.
 
-### 4. Matching at q = 2
+### 4. Matching at q = 2 (built)
 
-A `ShotDecoder` around `Matcher`. The tables are those of `CompiledMatchingDecoder._near` or `_local`, and the leftovers go through `_predict_packed`. Before the draw, events outside of the graph and detectors that aren't matchable are left out, as in `decode_shots_sparse`. The decoder chooses its tables by the time of earlier blocks, and that choice stays in Python between two calls of the loop. PyMatching has to be installed for its tests. Limit: at most 64 observables, as for `match_tables_local`.
+`MatchShots` and `MatchDecoder` in `native/src/decode_match.cpp` are a `ShotDecoder` around `Matcher`. The tables are those of `CompiledMatchingDecoder._near`. Events outside of the graph and detectors that aren't matchable are left out, as in `decode_shots_sparse`. The leftovers go through `_predict_packed`, so PyMatching decodes them in blocks on the calling thread. Limit: at most 64 observables, as for `match_tables_local`.
+
+The loop takes the decoder only where `_certifies` says that the solver pays now. Before that, `run_batch` samples dense rows and decodes them as before, so that the decoder learns its speed as before. A long batch does this in pieces of at least 4,096 shots and asks again after each. A first version decoded these pieces from sparse rows, and small first batches got up to 3.2 times slower, because `decode_shots_sparse` neither merges equal syndromes nor makes its tables as early.
+
+ns for each shot in `run_batch`, surface codes with d rounds, q = 2, later batches of 262,144 shots at d = 3 and 5, 32,768 at d = 11 and 4,096 at d = 21, a quarter of these at p = 0.005, medians of three processes:
+
+| d | p | before | loop, one thread | loop, four threads |
+|---|---|---|---|---|
+| 3 | 0.001 | 127 | 22 | 8 |
+| 5 | 0.001 | 380 | 101 | 27 |
+| 5 | 0.005 | 870 | 498 | 156 |
+| 11 | 0.001 | 2614 | 1039 | 338 |
+| 11 | 0.005 | 9482 | 7499 | 2643 |
+| 21 | 0.001 | 23214 | 12272 | 3970 |
+| 21 | 0.005 | 131036 | 114687 | 66127 |
+
+Most of the gain on one thread is from the rows. `run_batch` drew dense rows for this decoder and merged equal syndromes, which takes longer than the solver at low p. The last row has 1,024 shots, which are at most two tiles, so two threads at most. The memory of a batch at d = 5 is the same from 1,000,000 to 40,000,000 shots, 37 MB, which is PyMatching itself, loaded for the first tie.
+
+On square and cubic lattices where all weights are equal the solver leaves up to 4 % of the shots, and the loop is still faster than before.
 
 ### 5. The way in
 

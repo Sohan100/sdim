@@ -30,6 +30,9 @@ struct DecoderKind {
 // For the tables of decode_growth.cpp. False for another object.
 bool growth_decoder(nanobind::handle tables, int64_t max_cells, int64_t limit, int64_t cap, DecoderKind& out);
 
+// For a MatchShots of decode_match.cpp. False for another object.
+bool match_decoder(nanobind::handle tables, DecoderKind& out);
+
 void bind_sample_decode(nanobind::module_& m);
 
 }  // namespace sdim_native

@@ -29,6 +29,8 @@ MAX_COMPILED_TASKS = 8
 
 # Batches from this size can take the loop that samples and decodes tile by tile (decoders/_sample_decode.py).
 _LOOP_SHOTS = 1024
+# A larger batch whose decoder is not ready for the loop goes the other way in pieces of so many shots or detector values.
+_APART_SHOTS, _APART_VALUES = 1 << 12, 1 << 23
 
 # A fault-count stratum is drawn in chunks of at most this many detector and observable values
 # (a multiple of 256 shots, and at least 256 shots), so a batch's memory does not grow with it.
@@ -512,7 +514,7 @@ def _counted_in_one_loop(compiled: _Compiled, shots: int) -> AnonTaskStats | Non
     """The totals of a batch, without `seconds`, from the loop that samples and decodes, or None if it does not take the task."""
     # "none" has tables too, but reads no rows, and drawing dense ones for it is up to three times faster than the loop.
     if (shots < _LOOP_SHOTS or compiled.corrector is not None or not hasattr(type(compiled.decoder), "_loop_tables")
-            or not _use_sparse_rows(compiled.decoder)):
+            or not callable(getattr(compiled.decoder, "decode_shots_sparse", None))):
         return None
     from shepherd.decoders._sample_decode import count_errors
     found = count_errors(compiled.sampler, compiled.decoder, shots,
@@ -535,10 +537,28 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
         errors, discards = run_loop_batch(compiled, shots, state.tasks[strong_id].correction)
         return strong_id, AnonTaskStats(shots=shots, errors=errors, discards=discards,
                                         seconds=time.perf_counter() - start)
-    totals = _counted_in_one_loop(compiled, shots)
-    if totals is not None:
-        totals.seconds = time.perf_counter() - start
-        return strong_id, totals
+    totals = AnonTaskStats()
+    while True:
+        left = shots - totals.shots
+        part = _counted_in_one_loop(compiled, left)
+        if part is None:
+            part = _counted_apart(compiled, _shots_apart(compiled, left))
+        totals = totals + part
+        if totals.shots >= shots:
+            break
+    totals.seconds = time.perf_counter() - start
+    return strong_id, totals
+
+
+def _shots_apart(compiled: _Compiled, shots: int) -> int:
+    """How many of the next `shots` shots to sample and then decode: all, or some if the loop may take the others after them."""
+    if shots <= _APART_SHOTS or not hasattr(type(compiled.decoder), "_loop_tables"):
+        return shots
+    return min(shots, max(_APART_SHOTS, _APART_VALUES // max(1, compiled.sampler.num_detectors)))
+
+
+def _counted_apart(compiled: _Compiled, shots: int) -> AnonTaskStats:
+    """The totals of a batch, without `seconds`, from a call of the sampler and one of the decoder."""
     # The sampler drops the shots in which a post-selected detector is non-zero. `shots` counts the
     # attempted shots, so the stream and the statistics are those of sampling them all and filtering.
     if needs_fired(compiled.decoder):
@@ -564,7 +584,4 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
         predictions, sparse_path_shots = _decode_batch_counted(compiled.decoder, detections,
                                                                observables.shape[1], compiled.corrector)
     wrong = _wrong(predictions, observables, compiled.dimension)
-    seconds = time.perf_counter() - start
-    return strong_id, AnonTaskStats(shots=shots, errors=int(wrong.sum()),
-                                    discards=discards, seconds=seconds,
-                                    sparse_path_shots=sparse_path_shots)
+    return AnonTaskStats(shots=shots, errors=int(wrong.sum()), discards=discards, sparse_path_shots=sparse_path_shots)

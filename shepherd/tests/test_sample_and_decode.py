@@ -329,3 +329,110 @@ def test_ctrl_c_leaves_the_sampler_as_it_was(threads):
     text = STOPPED.format(path=[os.path.dirname(__file__), *sys.path], threads=threads)
     done = subprocess.run([sys.executable, "-c", text], capture_output=True, text=True, timeout=300)
     assert done.stdout.strip() == "stopped", done.stderr[-2000:]
+
+
+@pytest.fixture
+def matching(monkeypatch):
+    """The matching decoder of a model, with its solver's tables, and with the shots that the loop left to PyMatching."""
+    pytest.importorskip("pymatching")
+    from shepherd.decoders import pymatching_binarized_qudit_syndromes as module
+
+    monkeypatch.setattr(module, "_BUILD_SCALE", 0)      # the tables are made at once
+    monkeypatch.setattr(module, "_RETRY_FRACTION", 1)   # and used however many shots they leave
+    left = []
+    ask = module.CompiledMatchingDecoder._loop_left
+    monkeypatch.setattr(module.CompiledMatchingDecoder, "_loop_left",
+                        lambda self, ptr, *rest: left.append(len(ptr) - 1) or ask(self, ptr, *rest))
+
+    def make(dem, **options):
+        decoder = compiled("pymatching", dem, **options)
+        assert decoder._loop_tables(5000)
+        return decoder
+
+    make.left = left
+    return make
+
+
+@pytest.mark.parametrize("threads", (1, 4))
+@pytest.mark.parametrize("p", (0.02, 0.1))
+def test_matching(matching, p, threads):
+    dem = chain(2, p=p)
+    decoder = matching(dem)
+    assert check(dem, decoder, 9 * 1024 + 17, threads=threads).errors > 0
+    for before, shots in ((0, 1), (0, 1023), (0, 1024), (0, 1025), (1023, 2), (5, 1019), (3, 3072), (7, 0)):
+        check(dem, decoder, shots, before, threads=threads)
+    for chosen in ([0, 5, 39], list(range(40))):
+        check(dem, decoder, 5000, 100, postselect=np.array(chosen), threads=threads)
+
+
+@pytest.mark.parametrize("threads", (1, 4))
+def test_matching_with_ties(matching, threads, monkeypatch):
+    """Equal weights on a square with an observable on some edges: many shots have two corrections of least weight."""
+    side = 6
+    def at(x, y):
+        return x * side + y
+    errors = [ErrorMechanism(0.06, [{at(x, y): 1, at(x + 1, y): 1, **({36: 1} if y == 2 and x == 3 else {})}])
+              for x in range(side - 1) for y in range(side)]
+    errors += [ErrorMechanism(0.06, [{at(x, y): 1, at(x, y + 1): 1, **({37: 1} if x == y else {})}])
+               for x in range(side) for y in range(side - 1)]
+    errors += [ErrorMechanism(0.06, [{at(x, 0): 1, 36: 1}]) for x in range(side)]
+    errors += [ErrorMechanism(0.06, [{at(x, side - 1): 1}]) for x in range(side)]
+    dem = DetectorErrorModel(2, 36, 2, errors)
+    decoder = matching(dem)
+    for shots in (3000, 9000):
+        check(dem, decoder, shots, 40, threads=threads)
+    assert sum(matching.left) > 50
+    monkeypatch.setattr(loop, "_LEFT_BYTES", 1)     # many native calls
+    check(dem, decoder, 9000, 40, threads=threads)
+
+
+def test_matching_leaves_out_detectors_without_an_edge(matching):
+    dem = chain(2, 40)
+    wider = DetectorErrorModel(2, 45, 2, [ErrorMechanism(m.probability, [{(k if k < 40 else k + 5): v for k, v in g.items()} for g in
+                                                                  m.generators]) for m in dem.mechanisms]
+                               + [ErrorMechanism(0.05, [{41: 1, 42: 1, 43: 1}])])
+    decoder = matching(wider, hyperedges="drop")
+    check(wider, decoder, 4000, 10, threads=2)
+
+
+@pytest.mark.parametrize("chosen", ((), (0, 7)))
+def test_run_batch_with_matching(chosen, monkeypatch):
+    """Ready or not, and in pieces or not, the counts are those of the ordinary calls."""
+    pytest.importorskip("pymatching")
+    from shepherd.decoders import pymatching_binarized_qudit_syndromes as module
+    dem, shots = chain(2), (1, 5000, 1024, 20000, 3000)
+    monkeypatch.setattr(worker, "_LOOP_SHOTS", 1 << 60)
+    want = batch(dem, "pymatching", shots, 11, chosen)
+    monkeypatch.setattr(worker, "_LOOP_SHOTS", 1024)
+    monkeypatch.setattr(worker, "_APART_VALUES", 1)
+    taken = []
+    native = loop.sdim_native().sample_decode
+    for scale in (0, 1, 1e9):
+        monkeypatch.setattr(module, "_BUILD_SCALE", scale)
+        with monkeypatch.context() as patch:
+            patch.setattr(loop.sdim_native(), "sample_decode", lambda *args: taken.append(scale) or native(*args))
+            made = batch(dem, "pymatching", shots, 11, chosen)
+        assert made[0] == want[0] and np.array_equal(made[1], want[1])
+    assert 0 in taken and 1e9 not in taken
+
+
+@pytest.mark.parametrize("q, options", ((2, {"fast": True}), (3, {})))
+def test_matching_that_the_loop_does_not_take(q, options):
+    pytest.importorskip("pymatching")
+    dem = chain(q)
+    decoder = compiled("pymatching", dem, **options)
+    assert loop.count_errors(sampler_of(dem), decoder, 5000) is None
+
+
+def test_a_run_whose_shots_are_nearly_all_left(monkeypatch):
+    """After a native call that leaves more than half of its shots the rest of the run takes the ordinary calls."""
+    dem = chain(3, p=0.2)
+    decoder = compiled("union_find", dem, max_cluster_cells=1)
+    monkeypatch.setattr(union_find, "DENSE_FALLBACK_MAX_CELLS", 1)
+    monkeypatch.setattr(loop, "_LEFT_BYTES", 1)
+    monkeypatch.setattr(loop, "_APART", 1500)
+    calls = []
+    two = loop._two_calls
+    monkeypatch.setattr(loop, "_two_calls", lambda *args: calls.append(args[2]) or two(*args))
+    check(dem, decoder, 5000, 30)
+    assert sum(calls) == 5000 - (1024 - 30)
