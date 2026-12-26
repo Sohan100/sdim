@@ -18,6 +18,7 @@ import re
 import numpy as np
 
 from . import _backend
+from ._matmul_mod import matmul
 from ._pauli_direct import through_once
 from ._pauli_items import PauliItems
 from ._pauli_rows import _pack, _state_type, _unpack, run_rows
@@ -213,16 +214,6 @@ def check_dimension(q) -> int:
 def dot(a, b, q: int):
     """Sums of a * b mod q over the last axis, for entries in [0, q)."""
     return (a * b % q).sum(axis=-1) % q
-
-
-def matmul(a, b, q: int):
-    """a @ b mod q, for int64 matrices with entries in [0, q)."""
-    largest = a.shape[-1] * (q - 1) ** 2
-    if largest < 2 ** 53:
-        kind = np.float32 if largest < 2 ** 24 else np.float64
-        return (a.astype(kind) @ b.astype(kind)).astype(np.int64) % q
-    # Halves of b keep each sum below 2**63.
-    return ((a @ (b >> 16)) % q * (2 ** 16 % q) + a @ (b & 0xFFFF)) % q
 
 
 def _integers(values, name):

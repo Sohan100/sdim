@@ -66,6 +66,7 @@ using sdim_native::xdem_probability;
 
 namespace sdim_native {
 void bind_clifford_string(nb::module_& m);  // clifford_string.cpp
+void bind_matmul_mod(nb::module_& m);  // matmul_mod.cpp
 void bind_pauli_bits(nb::module_& m);   // pauli_bits.cpp
 void bind_pauli_string(nb::module_& m);  // pauli_string.cpp
 void bind_pauli_digits(nb::module_& m); // pauli_digits.cpp
@@ -1102,6 +1103,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_first_call(m);
     sdim_native::bind_circuit_append(m);
     sdim_native::bind_clifford_string(m);
+    sdim_native::bind_matmul_mod(m);
     sdim_native::bind_pauli_bits(m);
     sdim_native::bind_pauli_string(m);
     sdim_native::bind_circuit_store(m);

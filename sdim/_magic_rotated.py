@@ -1202,7 +1202,8 @@ def _one_fault(products, part: tuple, kept: list, free: np.ndarray, law, start: 
         for p, column in zip(more, products.columns(more)):
             if p in names or column is None or column == "zero":
                 continue
-            row = recorded(column, int(np.dot(coefficients, column.values[units]) % q))
+            shifts = _product_mod(np.array([coefficients], dtype=np.int64), column.values[units][:, None], q)
+            row = recorded(column, int(shifts[0, 0]))
             line = np.zeros((1, len(part)), dtype=np.int64)
             for i, a in p:
                 line[0, part.index(i)] = a
