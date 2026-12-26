@@ -16,6 +16,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # Of one test before it ends the run (tests/conftest.py). Tests are far slower here than elsewhere.
+  SDIM_TEST_SECONDS: 14400
   NUMBA_DISABLE_JIT: "1"
   SDIM_REQUIRE_NATIVE: "1"
 

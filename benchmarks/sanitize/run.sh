@@ -10,6 +10,7 @@ export PATH=$D/$variant/bin:$PATH VIRTUAL_ENV=$D/$variant
 # threads. A caller's NUMBA_NUM_THREADS is deliberately not inherited, so stray environments stay single-threaded.
 export OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=${SAN_NUMBA_THREADS:-1} OPENBLAS_NUM_THREADS=1 SDIM_REQUIRE_NATIVE=1
 export PYTHONSAFEPATH=1   # child processes import the installed wheel too, not the source folder
+export SDIM_TEST_SECONDS=${SDIM_TEST_SECONDS:-0}   # no limit for a test, which is slow here; suite.sh has one for a file
 export PYTHONMALLOC=malloc   # route CPython's small objects through ASan/TSan's allocator too
 case $variant in
   asan)
