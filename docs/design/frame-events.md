@@ -88,6 +88,10 @@ A fill block has 1024 fills. In it, fill $f$ has the values of the 64 shots $64u
 
 $m$ and the digits are those of the spans in [noise-events.md](noise-events.md).
 
+Only $H$, its inverse and `M_X` bring a Z part of the frame to an X part or a record. A run on the object of a circuit finds the last of them. After it the Z parts reach no record, so the run leaves them out of the gates and draws no more fills. In an encoder whose $H$ gates come first this is half of the work. The other fills keep their numbers, so the rows stay the same. The numba kernel does not do this, and the tests compare the two.
+
+A block of fills has $128W$ generator steps for each run of 64 shots, whether its fills are used or not, at q > 2, where $W$ is the number of words of a fill. If at least 512 steps at the end are unused, we jump over them with a linear map over GF(2), which a plan makes once.
+
 A run that asks for detectors can leave out all fills once it knows that none reaches a detector. A run that does not know draws them, and they cancel. If a fill does reach a detector, which happens for a detector that is random without noise, the table keeps that fill in the list of the detector and reads its word. So these circuits too have the same rows both ways.
 
 ## 6. What a call reads and leaves

@@ -1128,6 +1128,49 @@ nb::object read_list_sums(nb::list operations, I64 at, I64 seen, I64 measured, i
 // --------------------------------------------------------------------------
 // The run.
 
+// The rest of a block of fills that no fill has, as one linear map of the state of a generator over GF(2). The map is a sum of a
+// row for each group of 4 bits. A plan makes it when a tile first draws a second word of shots.
+class FillJump {
+public:
+    void apply(Lanes& lanes, int64_t steps) {
+        std::call_once(made_, [&] { make(steps); });
+        for (int lane = 0; lane < kLanes; ++lane) {
+            uint64_t to[4] = {};
+            const uint64_t* row = rows_.data();
+            for (int k = 0; k < 4; ++k) {
+                uint64_t word = lanes.s[k][lane];
+                for (int i = 0; i < 16; ++i, row += 64, word >>= 4) {
+                    const uint64_t* from = row + 4 * (word & 15);
+                    for (int j = 0; j < 4; ++j) to[j] ^= from[j];
+                }
+            }
+            for (int k = 0; k < 4; ++k) lanes.s[k][lane] = to[k];
+        }
+    }
+
+private:
+    void make(int64_t steps) {
+        std::vector<uint64_t> rows(size_t{64} * 64);
+        for (int bit = 0; bit < 256; bit += kLanes) {       // the states with one bit
+            Lanes lanes{};
+            for (int lane = 0; lane < kLanes; ++lane) lanes.s[bit / 64][lane] = uint64_t{1} << (bit + lane) % 64;
+            lanes.skip(steps);
+            for (int lane = 0; lane < kLanes; ++lane) {
+                const int at = bit + lane;
+                for (int value = 0; value < 16; ++value) {
+                    if (!(value >> at % 4 & 1)) continue;
+                    for (int k = 0; k < 4; ++k) rows[static_cast<size_t>(at / 4 * 64 + 4 * value + k)] ^= lanes.s[k][lane];
+                }
+            }
+        }
+        rows_ = std::move(rows);
+    }
+
+    std::once_flag made_;
+    std::vector<uint64_t> rows_;
+};
+constexpr int64_t kJump = 512;      // steps from which the map is faster
+
 struct Plan {
     Circuit circuit;
     std::vector<Block> blocks;
@@ -1145,7 +1188,32 @@ struct Plan {
     std::vector<int64_t> group_sizes;
     bool by_run = false;                // whether the groups have the kinds of their gates, in runs, which first events need
     std::vector<std::pair<int32_t, uint32_t>> noise;    // by kind of the circuit object: the group, or -1, and the kind here
+    // From run `quiet` on, no gate brings a Z part to an X part and no measurement reads one. Those runs leave the Z parts out, and
+    // the tile only draws the first `live_fills` fills. Below 0 without a circuit object.
+    int64_t quiet = -1, live_fills = -1;
+    std::shared_ptr<FillJump> fill_jump = std::make_shared<FillJump>();     // over the end of the last block of fills
 };
+
+// Sets the last two for the runs of a plan. A loop counts as one run here.
+void find_quiet(Plan& p) {
+    const std::vector<CoreRun>& runs = p.runs.runs;
+    size_t quiet = 0;
+    for (size_t i = 0, next; i < runs.size(); i = next) {
+        next = i + 1 + (runs[i].gate == kRunLoop ? static_cast<size_t>(runs[i].row) : 0);
+        for (size_t k = i; k < next; ++k) {
+            const int32_t gate = runs[k].gate;
+            if (gate == kH || gate == kHInv || gate == kMX) quiet = next;
+        }
+    }
+    p.quiet = static_cast<int64_t>(quiet);
+    p.live_fills = quiet ? p.circuit.n : 0;
+    RunWalk walk(p.runs);
+    while (const CoreRun* const run = walk.next()) {
+        if (run - runs.data() >= p.quiet) break;
+        if (run->gate == kM || run->gate == kMX || run->gate == kReset) p.live_fills += run->count;
+        if (run->gate == kMeasureReset) p.live_fills += 2 * run->count;
+    }
+}
 
 // --------------------------------------------------------------------------
 // What every source and fill adds to the columns, from one sweep backwards through the gates.
@@ -1750,7 +1818,10 @@ public:
         columns_.resize(static_cast<size_t>(window + observables) * U);
         fills_.resize(static_cast<size_t>(kFillBlock) * U);
         Unit* f = frame_.data();
-        for (size_t a = 0; a < n; ++a) std::memcpy(f + (2 * a + 1) * U, fill(static_cast<int64_t>(a), U), U * sizeof(Unit));
+        for (size_t a = 0; a < (p_.quiet ? n : 0); ++a) {
+            std::memcpy(f + (2 * a + 1) * U, fill(static_cast<int64_t>(a), U), U * sizeof(Unit));
+        }
+        const CoreRun* const all_runs = p_.runs.runs.data();
         int64_t record = 0, measured = 0;       // the second counts those in records_
         // Up to kWindow detectors or raw records wait in columns_ for their place in the rows.
         int64_t written = 0, waiting = 0;
@@ -1777,6 +1848,7 @@ public:
             const CoreRun& run = *now_run;
             const auto* words = reinterpret_cast<const uint32_t*>(run.at);
             const int32_t code = run.gate;
+            const bool quiet = now_run - all_runs >= p_.quiet;
             if (code == kN1 || code == kN2) {
                 const auto [group, kind] = p_.noise[static_cast<size_t>(run.kind)];
                 if (group < 0) continue;
@@ -1816,6 +1888,10 @@ public:
                 }
             } else if (code >= kCnot && code <= kSwap) {
                 const auto* g = reinterpret_cast<const Group::Pair*>(words);
+                if (quiet) {
+                    x_parts_of<W>(static_cast<uint32_t>(code), g, g + run.count, f);
+                    continue;
+                }
                 gates_of<W>(static_cast<uint32_t>(code), g, g + run.count, f, record, measured);
             } else if (code == kMeasureReset) {
                 if (!out.raw) make_room(run.count);
@@ -1830,7 +1906,7 @@ public:
                         to_record += U;
                     }
                     std::memset(a, 0, U * sizeof(Unit));
-                    std::memcpy(a + U, fill(c.n + record + 1, U), U * sizeof(Unit));
+                    if (!quiet) std::memcpy(a + U, fill(c.n + record + 1, U), U * sizeof(Unit));
                     record += 2;
                 }
                 if (!out.raw) measured += run.count;
@@ -1841,6 +1917,19 @@ public:
                     r_.scale(a, kind.factor, U);
                     r_.scale(a + U, kind.inverse, U);
                 }
+            } else if (quiet) {
+                if (code == kM && !out.raw) make_room(run.count);
+                if (code != kM && code != kReset) continue;
+                for (int64_t k = 0; k < run.count; ++k) {
+                    Unit* const a = f + size_t{2} * words[k] * U;
+                    if (out.raw) {
+                        keep(a);
+                    } else if (code == kM) {
+                        std::memcpy(records_.get() + measured++ * U, a, U * sizeof(Unit));
+                    }
+                    if (code == kReset) std::memset(a, 0, U * sizeof(Unit));
+                }
+                record += run.count;
             } else {
                 const auto* g = reinterpret_cast<const Single*>(words);
                 if (out.raw) {
@@ -2264,6 +2353,19 @@ private:
         }
     }
 
+    // Gates on two qudits where nothing reads a Z part any more
+    template <int W>
+    SDIM_FF_INLINE void x_parts_of(uint32_t code, const Group::Pair* g, const Group::Pair* end, Unit* f) {
+        constexpr int U = W * R::kUnits;
+        const R ring = r_;
+        const auto both = [&](auto&& act) {
+            for (; g != end; ++g) act(f + size_t{2} * g->a * U, f + size_t{2} * g->b * U);
+        };
+        if (code == kCnot) both([&](Unit* a, Unit* b) { ring.add(b, a, U); });
+        if (code == kCnotInv) both([&](Unit* a, Unit* b) { ring.subtract(b, a, U); });
+        if (code == kSwap) both([&](Unit* a, Unit* b) { std::swap_ranges(a, a + U, b); });
+    }
+
     // The values of fill i, U units. The fills are asked for in order, a block of them at a time. They are 0 if no column depends
     // on them. A block of fills has a generator of its own, so the rows are the same.
     SDIM_FF_INLINE const Unit* fill(int64_t i, int U) {
@@ -2276,7 +2378,8 @@ private:
         const int64_t block = i / kFillBlock;
         if (block != filled_) {
             filled_ = block;
-            const int64_t last = std::min(kFillBlock, p_.circuit.n + p_.circuit.records - block * kFillBlock);
+            const int64_t all = p_.live_fills < 0 ? p_.circuit.n + p_.circuit.records : p_.live_fills;
+            const int64_t last = std::min(kFillBlock, all - block * kFillBlock);
             const int64_t width = p_.fill_width;
             // At q = 2 a step has the fills of 8 numbers, otherwise a fill has whole steps.
             const bool bits = width == 1;
@@ -2300,7 +2403,11 @@ private:
                                                        static_cast<uint64_t>(block));
                 }
                 for (; g < low_ + groups_; ++g) {
-                    if (g) lanes.skip(skip);
+                    if (g && skip >= kJump) {       // only the last block has a rest
+                        p_.fill_jump->apply(lanes, skip);
+                    } else if (g) {
+                        lanes.skip(skip);
+                    }
                     if (g < low_) {
                         lanes.skip(steps);
                         continue;
@@ -2988,6 +3095,7 @@ public:
             plain_[own].count += run.count;
             if ((p.group_sizes[static_cast<size_t>(group)] += run.count) >= int64_t{1} << 40) return false;
         }
+        find_quiet(p);
         return true;
     }
 
@@ -3028,6 +3136,7 @@ public:
             if ((size += run.count) >= int64_t{1} << 40) return false;
         }
         p.by_run = true;
+        find_quiet(p);
         held_core_ = std::move(held);
         p.core = held_core_.get();
         return true;
