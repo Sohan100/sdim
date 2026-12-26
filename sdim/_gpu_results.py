@@ -182,13 +182,13 @@ class Results:
 
     def _fill(self, begin: int, n: int, at: int) -> None:
         tiles, each = self.tiles, self.tiles.plan.shots * self.tiles._stride
-        # The rows of a piece start at a multiple of 4 bytes, which short tiles of odd rows need four of.
+        # The rows of a piece start at a multiple of 4 bytes, which short tiles of odd rows need four of. One piece starts at 0.
         step, usual = 4 if each % 4 else 1, tiles.piece_tiles
         try:
-            if step > 1:
-                tiles.piece_tiles = max(1, tiles._make_pieces(n) // step * step)
-                if tiles.piece_tiles % step and tiles.piece_tiles < n:
+            if step > 1 and (most := tiles._make_pieces(n)) < n:
+                if most < step:
                     raise _gpu.GpuMemoryError("the memory of the GPU is too small for these rows")
+                tiles.piece_tiles = most // step * step
             tiles.run(begin, n, lambda piece, i, now: tiles._draw(piece, begin + i, now, at + i * each), lambda *_: None)
         finally:
             tiles.piece_tiles = usual

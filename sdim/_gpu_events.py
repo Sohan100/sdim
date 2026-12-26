@@ -226,22 +226,27 @@ class EventTiles:
         with self.gpu.current():
             tiles = self._make_pieces(n_tiles)
             pieces = self._pieces[2]
-            started = 0
-            waiting: list = []
+            waits = _gpu.waits(self.gpu, [piece.stream for piece in pieces])
             try:
-                while started < n_tiles or waiting:
-                    while started < n_tiles and len(waiting) < len(pieces):
-                        now = min(tiles, n_tiles - started)
-                        piece = pieces[started // tiles % len(pieces)]
-                        waiting.append((piece, started, now))
-                        start(piece, started, now)
-                        started += now
-                    self.gpu.driver.cuStreamSynchronize(waiting[0][0].stream)
-                    finish(*waiting[0])
-                    del waiting[0]
+                # Not a loop here: Ctrl+C at the jump back to its start would skip the `finally` in Python 3.13.
+                self._run_pieces(pieces, tiles, n_tiles, start, finish)
             finally:
                 # After an error or Ctrl+C the arrays are free again only when the GPU is done with them.
-                _gpu.wait(self.gpu, [piece.stream for piece, _, _ in waiting])
+                _gpu.drain(waits)
+
+    def _run_pieces(self, pieces: list, tiles: int, n_tiles: int, start, finish) -> None:
+        started = 0
+        waiting: list = []
+        while started < n_tiles or waiting:
+            while started < n_tiles and len(waiting) < len(pieces):
+                now = min(tiles, n_tiles - started)
+                piece = pieces[started // tiles % len(pieces)]
+                waiting.append((piece, started, now))
+                start(piece, started, now)
+                started += now
+            self.gpu.driver.cuStreamSynchronize(waiting[0][0].stream)
+            finish(*waiting[0])
+            del waiting[0]
 
     def tiles(self, first: int, n_tiles: int) -> np.ndarray:
         """The rows of `EventStream.tiles`."""

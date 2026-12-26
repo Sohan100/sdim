@@ -670,6 +670,8 @@ def main():
         "\ndetectors that are not zero, on the host, with all threads for the CPU. gpu rows: packed rows that stay on the GPU."
         "\ngpu totals: how often each column is not zero. gpu obs: the observables of the shots in which the first eighth of"
         "\nthe detectors is zero."
+        "\nFor error models the CPU draws the tiles that a call takes in part, so with tiles of 1024 shots the column gpu is a"
+        "\ntime of the CPU at 1000 shots."
         f"\nOne call for arrays writes at most {CALL_BYTES >> 30} GiB, and more shots take several calls.")
     skipped, timed_any = [], False
     codes = [(times, (q, d, threads), f"q={q} d={d}") for q, d in CASES]

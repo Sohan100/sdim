@@ -168,8 +168,9 @@ int cuMemcpyHtoD_v2(u64 to, const void* from, size_t n) {
     std::memcpy(reinterpret_cast<void*>(to), from, n);
     return 0;
 }
-int cuStreamCreate(void** s, unsigned) {
+int cuStreamCreate(void** s, unsigned flags) {
     NEEDS_CONTEXT("cuStreamCreate");
+    if (flags) return kInvalid;     // see Memory.stream in sdim/_gpu.py
     auto* made = new Stream;
     streams[made] = made;
     return *s = made, 0;
@@ -210,6 +211,14 @@ int cuLaunchKernel(void* f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, 
     std::vector<unsigned char> args(from, from + argument_bytes.at(f));
     streams[s]->work.push_back([=] { run(reinterpret_cast<Kernel>(f), args, u64{gx} * bx); });
     return 0;
+}
+
+// The launches, copies and fills that no call has waited for yet.
+int sdim_test_queued(void) {
+    const std::lock_guard<std::mutex> hold(lock);
+    size_t n = 0;
+    for (const auto& [_, stream] : streams) n += stream->work.size();
+    return static_cast<int>(n);
 }
 
 // What is not given back yet: memory of the GPU, pinned pieces and streams.

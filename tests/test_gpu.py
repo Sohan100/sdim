@@ -5,6 +5,7 @@ Each test of rows runs twice, with the kernels compiled as C++ and with the PTX 
 turns into C. What is left for a real GPU is its own compiler and its memory. benchmarks/gpu/perlmutter.sh looks at those.
 """
 
+import dis
 import gc
 import importlib.util
 import json
@@ -13,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -669,23 +671,122 @@ def test_an_interrupt_while_memory_is_given_back(gpu):
 
 
 @needs_compiler
-def test_nothing_waits_for_a_stream_that_is_gone(gpu, monkeypatch):
-    memory, calls = _gpu.Memory(gpu), []
-    with gpu.current(), monkeypatch.context() as m:
+@pytest.mark.parametrize("how", ("close", "finalizer"))
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_an_interrupt_between_two_frees_loses_nothing(gpu, monkeypatch, how):
+    held, calls = gpu.driver.library.sdim_test_held, []
+    start = held()
+    memory = _gpu.Memory(gpu)
+
+    def interrupted(name):
+        call = gpu.driver.raw[name]
+
+        def run(handle):
+            calls.append(name)
+            call(handle)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+        return run
+
+    for name in ("cuStreamSynchronize", "cuStreamDestroy_v2", "cuMemFree_v2", "cuMemFreeHost"):
+        monkeypatch.setitem(gpu.driver.raw, name, interrupted(name))
+    with gpu.current():
+        memory.room(100)
+        memory.pinned(100)
         memory.stream()
-        end, destroy = gpu.driver.close, gpu.driver.raw["cuStreamDestroy_v2"]
-        m.setattr(gpu.driver, "close", lambda name, *arguments: calls.append(name) or end(name, *arguments))
-
-        def interrupted(handle):
-            calls.append("destroy")
-            destroy(handle)
-            raise KeyboardInterrupt
-
-        m.setitem(gpu.driver.raw, "cuStreamDestroy_v2", interrupted)
+    if how == "close":
         with pytest.raises(KeyboardInterrupt):
             memory.close()
-        memory.close()
-    assert [name for name in calls if "Pop" not in name] == ["cuStreamSynchronize", "destroy"]
+    else:
+        del memory
+        gc.collect()
+    assert held() == start
+    # Nothing waits for a stream that is gone.
+    assert calls == ["cuStreamSynchronize", "cuStreamDestroy_v2", "cuMemFreeHost", "cuMemFree_v2"]
+
+
+@needs_compiler
+def test_an_interrupt_at_a_jump_waits_for_the_gpu(gpu):
+    """Python looks for signals where a loop jumps back, and in 3.13 the exception table of a `try` can leave that out."""
+    drawn, queued = on_gpu(vectors.mixed_model(3), 4, gpu), gpu.driver.library.sdim_test_queued
+    wanted = EventStream(vectors.mixed_model(3), 4).tiles(0, 5)
+    drawn.piece_tiles = 1
+    names: dict = {}
+
+    def interrupted(number):
+        """Whether the call had so many places where Python looks for signals."""
+        left = [number]
+
+        def trace(frame, event, argument):
+            code = frame.f_code
+            if code.co_filename != _gpu_events.__file__ or code.co_name not in ("run", "_run_pieces"):
+                return None
+            frame.f_trace_opcodes = True
+            if event == "opcode":
+                if code not in names:
+                    names[code] = {i.offset: i.opname for i in dis.get_instructions(code)}
+                if names[code].get(frame.f_lasti, "").startswith(("JUMP_BACKWARD", "RESUME")):
+                    left[0] -= 1
+                    if left[0] < 0:
+                        sys.settrace(None)
+                        raise KeyboardInterrupt
+            return trace
+
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            drawn.tiles(0, 5)
+        except KeyboardInterrupt:
+            return True
+        finally:
+            sys.settrace(before)
+        return False
+
+    number = 0
+    while interrupted(number):
+        assert queued() == 0, number
+        assert np.array_equal(drawn.tiles(0, 5), wanted)
+        number += 1
+    assert number >= 5
+    drawn.close()
+
+
+@needs_compiler
+def test_a_collection_can_give_memory_back_while_a_kernel_is_looked_up(gpu, monkeypatch):
+    look = gpu.driver.cuModuleGetFunction
+
+    def collected(*arguments):
+        gc.collect()
+        look(*arguments)
+
+    monkeypatch.setattr(gpu.driver, "cuModuleGetFunction", collected)
+    made = []
+
+    def work():
+        with gpu.current():
+            memory = _gpu.Memory(gpu)
+            memory.room(100)
+            memory.itself = memory
+            del memory
+            made.append(gpu.kernel("events", "sdim_event_counts"))
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(60)
+    assert made
+
+
+@needs_compiler
+def test_a_few_short_tiles_of_odd_rows_stay_on_the_gpu(gpu):
+    """The rows of one tile are no multiple of 4 bytes, and the call has fewer than four tiles."""
+    dem = DetectorErrorModel(3, 300000, 1, [ErrorMechanism(0.3, [{i: 1}]) for i in range(0, 300001, 1000)])
+    ours, cpu = GpuEventStream(dem, 3, gpu), EventStream(dem, 3)
+    assert ours.tiles.plan.shots == 1 and ours.tiles._stride % 4
+    for shots in (2, 3, 1, 5):
+        rows = ours.on_gpu(shots)
+        assert np.array_equal(rows.to_host(), cpu.packed(shots))
+        rows.close()
+    ours.close()
 
 
 @needs_compiler
@@ -699,29 +800,11 @@ def test_a_closed_stream_raises(gpu):
         with pytest.raises(ValueError, match="closed"):
             call(3000)
     with pytest.raises(ValueError, match="closed"):
+        ours.sample(1)      # which the CPU would draw
+    with pytest.raises(ValueError, match="closed"):
         ours.tiles.tiles(0, 1)
     assert rows.to_host().shape[0] == 3000
     rows.close()
-
-
-@needs_compiler
-def test_a_second_interrupt_still_waits_for_every_stream(gpu, monkeypatch):
-    waited, end = [], gpu.driver.close
-
-    def close(name, *arguments):
-        waited.append(arguments[0])
-        if len(waited) == 1:
-            raise KeyboardInterrupt
-        end(name, *arguments)
-
-    memory = _gpu.Memory(gpu)
-    with gpu.current(), monkeypatch.context() as m:
-        streams = [memory.stream(), memory.stream()]
-        m.setattr(gpu.driver, "close", close)
-        with pytest.raises(KeyboardInterrupt):
-            _gpu.wait(gpu, streams)
-        assert waited == [streams[0], *streams]
-    memory.close()
 
 
 @needs_compiler

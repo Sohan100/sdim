@@ -14,6 +14,7 @@ import collections
 import contextlib
 import ctypes
 import functools
+import itertools
 import operator
 import os
 import sys
@@ -60,6 +61,9 @@ _FUNCTIONS = {
 }
 
 _CALL = operator.methodcaller("__call__")
+# Runs an iterator to its end. Python looks for signals between its own instructions only, so with functions in C there is no
+# Ctrl+C before the end.
+drain = functools.partial(collections.deque, maxlen=0)
 
 
 class GpuError(RuntimeError):
@@ -128,7 +132,8 @@ class Device:
         driver.cuDeviceGetName(text, len(text), self._id)
         self.name = text.value.decode(errors="replace")
         self.memory = driver.number(driver.cuDeviceTotalMem_v2, c_size_t, self._id)
-        self._lock = threading.Lock()
+        # The garbage collector can give a Memory back in a thread that has the lock.
+        self._lock = threading.RLock()
         self._context = None
         self._modules: dict = {}
 
@@ -196,7 +201,9 @@ class Memory:
         """What make(address, *arguments) writes to the address. The driver's function `end` gives it back."""
         # Ctrl+C can come right after the call, so the place of the handle is held before it.
         handle = kind()
-        self._held.append((end, handle))
+        call = functools.partial(self.gpu.driver.raw[end], handle)
+        call.end = end
+        self._held.append(call)
         make(ctypes.byref(handle), *arguments)
         return handle.value
 
@@ -218,46 +225,38 @@ class Memory:
         return np.ctypeslib.as_array(ctypes.cast(at, ctypes.POINTER(ctypes.c_ubyte)), (size,))
 
     def stream(self) -> int:
+        # The flag has to be 0. The launches then wait for the copies of `copy_of`, which can return before the data has arrived
+        # when they come from ordinary memory of the host.
         return self._new("cuStreamDestroy_v2", c_void_p, self.gpu.driver.cuStreamCreate, 0)
 
 
-def wait(gpu: Device, streams) -> None:
-    """Waits for all the streams, also when Ctrl+C comes in between, which it raises after that."""
-    stopped = None
-    for stream in streams:
-        while True:
-            try:
-                gpu.driver.close("cuStreamSynchronize", stream)
-                break
-            except KeyboardInterrupt as error:
-                stopped = error
-    if stopped is not None:
-        raise stopped
+def waits(gpu: Device, streams) -> map:
+    """
+    For `drain`, which then waits for all the streams. Make it before the work starts: drain(it) in a `finally` is one call
+    without any instruction of Python, so Ctrl+C cannot end it early.
+    """
+    return map(gpu.driver.raw["cuStreamSynchronize"], streams)
 
 
 def _give_back(gpu: Device, held: list) -> None:
-    """Waits for the streams of `held` and gives everything in it back. Ctrl+C is raised after that."""
-    if not held or os.getpid() != _process:
+    """Waits for the streams of `held` and gives everything in it back, also when Ctrl+C comes in between, which it raises."""
+    if os.getpid() != _process:
         return      # they belong to the process that this one was forked from
-    calls = stopped = None
-    while True:
-        try:
-            with gpu.current():
-                if calls is None:
-                    with contextlib.suppress(GpuError):
-                        wait(gpu, [handle.value for end, handle in held if end == "cuStreamDestroy_v2" and handle.value])
-                    calls = map(_CALL, [functools.partial(gpu.driver.raw[end], handle) for end, handle in reversed(held) if handle.value])
-                # Python looks for signals between its own instructions only. The deque calls the driver without any, and what
-                # `calls` has handed out is not given back again.
-                collections.deque(calls, 0)
-                held.clear()
-            break
-        except KeyboardInterrupt as error:
-            stopped = error
-        except GpuError:
-            break
-    if stopped is not None:
-        raise stopped
+    try:
+        _free(gpu, held)
+    finally:
+        if held:
+            _free(gpu, held)
+
+
+def _free(gpu: Device, held: list) -> None:
+    if not held:
+        return
+    with contextlib.suppress(GpuError), gpu.current():
+        held[:] = [call for call in held if call.args[0].value]         # not those of a call that failed
+        drain(waits(gpu, [call.args[0] for call in held if call.end == "cuStreamDestroy_v2"]))
+        # The last one leaves the list before it is called, so nothing is given back twice.
+        drain(map(_CALL, map(held.pop, itertools.repeat(-1, len(held)))))
 
 
 def launch(gpu: Device, kernel: int, arguments: ctypes.Structure, stream: int) -> None:
