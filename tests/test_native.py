@@ -277,9 +277,10 @@ def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
                 names = set(features.split(","))
                 if names & {"bmi", "bmi2", "lzcnt"} and len(names) > 1 and "avx512f" not in names:
                     found.add(name)
-                    # column_shot takes the answer of has_fast_pext, which asks for the three too, from its caller.
-                    assert "x86_bmi_kernel(" in text or name == "column_shot.cpp", (name, features)
-    assert found == {"column_shot.cpp", "dem_chain.cpp", "dem_fast.cpp", "frame_forward.cpp", "record_rows.cpp"}
+                    # column_shot takes the answer of has_fast_pext, which asks for the three too, from its caller, and
+                    # record_shifts that of x86_bmi_kernel.
+                    assert "x86_bmi_kernel(" in text or name in ("column_shot.cpp", "record_shifts.cpp"), (name, features)
+    assert found == {"column_shot.cpp", "dem_chain.cpp", "dem_fast.cpp", "frame_forward.cpp", "record_rows.cpp", "record_shifts.cpp"}
     with open(os.path.join(src, "column_shot.cpp"), encoding="utf-8") as f:
         assert re.findall(r"return .*run_avx2_pext.*", f.read()) == ["return pext ? run_avx2_pext<Bmi> : run_avx2<State>;"]
     calls = []
@@ -288,6 +289,19 @@ def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
             with open(os.path.join(src, name), encoding="utf-8") as f:
                 calls += re.findall(r"\bcolumn_shot\(.*", f.read())
     assert calls and all("pext && has_fast_pext()" in call for call in calls)
+    makers = []
+    for name in sorted(os.listdir(src)):
+        if name.endswith((".cpp", ".hpp")) and not name.startswith("record_shifts"):
+            with open(os.path.join(src, name), encoding="utf-8") as f:
+                makers += [name] * len(re.findall(r"make_\w+<(?:const )?ShiftRows>|\bShiftRows\s*\w*[({]", f.read()))
+    assert makers == ["record_rows.cpp"]
+    with open(os.path.join(src, "record_rows.cpp"), encoding="utf-8") as f:
+        text = f.read()
+    assert text.count("shifts_for(") == 3        # its definition and two calls
+    kernels = set(re.findall(r"\bshifts_for\((?!Isa )(.*?)\)(?:;| !=)", text))
+    assert kernels == {"kernel", "x86_bmi_kernel(isa_name(isa), x86_words())"}
+    made = set(re.findall(r"\bIsa kernel = (.*);", text))
+    assert made == {"x86_bmi_kernel(isa_name(job.isa), x86_words())", "Isa::scalar"}
 
 
 def test_pext_is_used_only_where_it_is_fast():

@@ -8,6 +8,8 @@
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 #include <immintrin.h>
 #define SDIM_SHIFT_X86 1
+#define SDIM_SHIFT_FOR(x) __attribute__((target(x)))
+#define SDIM_SHIFT_INLINE inline __attribute__((always_inline))
 #endif
 
 namespace sdim_native {
@@ -16,10 +18,13 @@ namespace {
 
 constexpr double kOneCost = 4;      // of a step for a single record, in steps for a vector
 
+// Which record of a vector the step has.
+[[maybe_unused]] constexpr int only_lane(uint64_t mask) { return std::countr_zero(mask); }
+
 #ifdef SDIM_SHIFT_X86
 namespace avx512 {
-#define SDIM_SHIFT_TARGET __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi,bmi2")))
-#define SDIM_SHIFT_OP SDIM_SHIFT_TARGET inline __attribute__((always_inline)) static
+#define SDIM_SHIFT_TARGET SDIM_SHIFT_FOR("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi,bmi2")
+#define SDIM_SHIFT_OP SDIM_SHIFT_TARGET SDIM_SHIFT_INLINE static
 template <class T>
 struct Lanes {
     static constexpr int64_t kLanes = 64 / sizeof(T);
@@ -67,7 +72,7 @@ struct Lanes {
 }  // namespace avx512
 
 namespace avx2 {
-#define SDIM_SHIFT_TARGET __attribute__((target("avx2,bmi,bmi2")))
+#define SDIM_SHIFT_TARGET SDIM_SHIFT_FOR("avx2,bmi,bmi2")
 template <class T>
 struct Lanes {
     static constexpr int64_t kLanes = 32 / sizeof(T);

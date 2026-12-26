@@ -32,7 +32,8 @@ public:
         uint32_t record, factor;
     };
 
-    // The records have a column each and either a detector or a random value. `item` is the size of a value, and `isa` avx2 or avx512.
+    // The records have a column each and either a detector or a random value. `item` is the size of a value, and `isa` avx2 or avx512,
+    // as x86_bmi_kernel gives it, since both kernels use BMI.
     ShiftRows(int64_t q, int64_t detectors, int item, Isa isa, const std::vector<Record>& records, const std::vector<Term>& terms);
 
     // Whether this is faster than columns. It was measured for each size and instruction set.
