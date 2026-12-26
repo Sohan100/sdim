@@ -63,11 +63,24 @@ What this rules out:
 
 Union-find is 1.14, 1.25 and 1.35 times as fast at d = 5, 11 and 21 with p = 0.001 and q = 2, and 1.08 to 1.13 times at p = 0.005. At q = 3 it is 1.10 to 1.34 and 1.07 to 1.12 times. The first version had a branch for each fired neighbour. About half of the gain was lost there, because no processor can predict that branch. Now the edge is written always and the length of the list grows by 0 or 1.
 
-**B. Lighter solutions with bits.** A cluster with loops tries the combinations of its free edges and keeps the first lightest one. Each step walks over a list of columns. 89 to 99 % of these clusters have at most 64 edges at q = 2, so a solution and each free row fit in one word, or two words at q = 3. A step is then an exclusive or and a count of bits. The order of the combinations stays, so the first lightest one is the same. Estimate: the part for up to 64 edges takes a fifth to a third of its time. That is about 25 % of the total at d = 5 and p = 0.005, 15 to 18 % at d = 11, 11 to 13 % at d = 21, and 6 to 9 % at p = 0.001. Larger clusters with a few words more give up to 8 % more at p = 0.005.
+**B. Lighter solutions with bits (built).** A cluster with loops tries the combinations of its free edges and keeps the first lightest one, or goes down step by step if there are too many. Each step walked over a list of edges. 89 to 99 % of these clusters have at most 64 edges at q = 2. `native/src/light_solution.hpp` now holds a solution and each free row in words of bits, for up to 64, 128 and 256 edges, with a second plane at q = 3. A step is a few logic operations and a count of bits. The order of the combinations stays, so the first lightest one is the same. Larger clusters and q > 3 use the lists.
+
+This makes union-find 1.11 to 1.16 times as fast at p = 0.001 and 1.18 to 1.54 times at p = 0.005, on top of A.
 
 **C. Many shots side by side.** For round 1 an edge with two fired ends is the "and" of the rows of its two detectors, for 512 shots at once. This needs the dense rows by detector, so it goes against the sparse rows of the loop, and it can only save what A leaves of round 1, up to about 8 % of the total. Later rounds differ from shot to shot, and there it gives nothing.
 
-The numbers for B and C are estimates from the profile.
+ns for each shot on one thread before A and after B:
+
+| d | p | q = 2 | times as fast | q = 3 | times as fast |
+|---|---|---|---|---|---|
+| 5 | 0.001 | 246 to 201 | 1.23 | 374 to 295 | 1.27 |
+| 5 | 0.005 | 2523 to 1561 | 1.62 | 3215 to 2199 | 1.46 |
+| 11 | 0.001 | 2758 to 1953 | 1.41 | 4061 to 3001 | 1.35 |
+| 11 | 0.005 | 33161 to 22360 | 1.48 | 44709 to 32448 | 1.38 |
+| 21 | 0.001 | 26033 to 16950 | 1.54 | 35158 to 24403 | 1.44 |
+| 21 | 0.005 | 294730 to 208861 | 1.41 | 382781 to 293539 | 1.30 |
+
+The number for C is an estimate from the profile, and nothing of it is built.
 
 ## What is there already
 
@@ -177,9 +190,9 @@ The call is `count_errors(sampler, decoder, shots)`. A run shorter than one tile
 
 Limits: a sampler with the native `EventRows`, no `return_fired`, no `correction`. Everything else returns None before a draw, and the caller goes on as today.
 
-### 2. Faster union-find (A built)
+### 2. Faster union-find (built)
 
-A and B of the section above, each as a commit of its own, in `Grower` in `native/src/decode_growth.cpp`. They change the default decoder's speed and none of its predictions. Tests: `test_growth_kernel.py`, `test_union_find.py`, `test_union_find_kernel.py`, `test_folded_graph.py`, and the predictions of the parent commit on random models at q = 2, 3, 5 and 65537. Limits: `Slider` calls the same growth with a cut, and the decoder with weights has a growth of its own, so A has to keep the first and leaves out the second. B is for q = 2 and 3.
+A and B of the section above, each as a commit of its own, in `Grower` in `native/src/decode_growth.cpp`. They change the default decoder's speed and none of its predictions. Tests: `test_growth_kernel.py`, `test_union_find.py`, `test_union_find_kernel.py`, `test_folded_graph.py`, and the predictions of the parent commit on random models at q = 2, 3, 5 and 65537. `Slider` calls the same growth with a cut and gets A too. The decoder with weights has a growth of its own, so it gets only B. B is for q = 2 and 3.
 
 ### 3. The worker (built)
 

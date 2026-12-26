@@ -39,6 +39,7 @@
 
 #include "decode_rows.hpp"
 #include "interrupt.hpp"
+#include "light_solution.hpp"
 #include "shot_decoder.hpp"
 
 namespace nb = nanobind;
@@ -839,6 +840,10 @@ class Grower {
         for (int32_t k = 0; k < rows && all; ++k) {
             total *= static_cast<int64_t>(q_);
             all = total <= cap_;
+        }
+        if (q_ <= 3 && n <= sdim_native::light::kMostEdges && rows <= (all ? 62 : n)) {
+            sdim_native::light::lighten({n, rows, row_begin_.data(), row_col_.data(), row_val_.data(), x_.data(), weight, least, all}, q_ == 3);
+            return;
         }
         if (all)
             try_all(n, rows, weight, least);
