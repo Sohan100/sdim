@@ -168,7 +168,8 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/poisson_sparse.cpp src/poisson_marks.cpp
     src/worker_wait.cpp
     src/correlated_match.cpp
-    src/flip_simulator.cpp src/poisson_fired.cpp)
+    src/flip_simulator.cpp src/poisson_fired.cpp
+    src/gpu_out.cpp)
 
 # No source uses C++ modules. Without this CMake 4 and GCC 15 also build the module `std`, with the options of the
 # extension, and array_args.hpp doesn't compile there.
