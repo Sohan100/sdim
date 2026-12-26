@@ -1314,6 +1314,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   other threads run meanwhile. A text is no longer read a second time for it. The rows for a seed stay the same.
 - The first `sample_measurements` of a new process takes about half as long for small circuits, since it no longer imports the
   modules for threads.
+- `sdim.program` and `sdim.stim_io` load the C++ extension when they are imported. This moves about 2 ms from the first call to the
+  import, and a process as a whole takes as long as before. `import sdim` alone doesn't load it.
 - The first `sample_measurements` of a circuit with many equal rounds finds the relations between its records from a few of them,
   whether they are in a REPEAT block or written out. At d = 21 the first shot takes about 30 % less time. The rows stay the same.
 - `python -m sdim detect` gives the rows of `Program.sample_detectors`, with both global generators seeded as for `sample`. So

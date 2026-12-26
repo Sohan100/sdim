@@ -635,6 +635,10 @@ _START_STDLIB = {
 }
 
 
+# sdim.program and sdim.stim_io load the extension too, if there is one.
+_EXTENSION = set() if _backend._native() is None else {"sdim._native"}
+
+
 def _loaded_by(statements: str) -> list[str]:
     return _run("\n".join([
         "import sys",
@@ -647,8 +651,37 @@ def _loaded_by(statements: str) -> list[str]:
 
 def test_the_start_loads_only_these_modules():
     loaded = _loaded_by("from sdim import Circuit, Program, read_circuit")
-    assert {m for m in loaded if m.split(".")[0] == "sdim"} == _START_SDIM
+    assert {m for m in loaded if m.split(".")[0] == "sdim"} == _START_SDIM | _EXTENSION
     assert {m for m in loaded if m.split(".")[0] not in ("sdim", "numpy")} <= _START_STDLIB
+
+
+def test_import_sdim_and_a_circuit_class_leave_the_extension_unloaded():
+    for statement in ("import sdim", "from sdim import Circuit, read_circuit"):
+        assert "sdim._native" not in _loaded_by(statement)
+
+
+@pytest.mark.parametrize("module", ("program", "stim_io"))
+def test_the_import_that_loads_the_extension_decides_nothing(module):
+    """A missing, broken or switched off extension is found by the first use, with the message of before."""
+    ask = "from sdim import _backend; print(_backend._native() is None, _backend._native_error)"
+    at_import = f"import sdim.{module}"
+    for before, message in (
+        ("sys.modules['sdim._native'] = None", "True ModuleNotFoundError: "),
+        ("import sdim._extension as e, importlib; real = importlib.import_module\n"
+         "def broken(name, package=None):\n"
+         "    if name == '._native': raise ImportError('broken')\n"
+         "    return real(name, package)\n"
+         "importlib.import_module = broken", "True ImportError: broken"),
+        ("import os; os.environ['SDIM_NO_NATIVE'] = '1'", "True SDIM_NO_NATIVE is set"),
+    ):
+        for order in ((before, at_import, ask), (at_import, before, ask)):
+            if order[0] is at_import and "SDIM_NO_NATIVE" not in before:
+                continue        # it is loaded by then
+            out = _run("\n".join(("import sys", *order)))[-1]
+            assert out.startswith(message), (before, out)
+    if _EXTENSION:      # switched on again before the first use
+        assert _run("\n".join(("import os; os.environ['SDIM_NO_NATIVE'] = '1'", at_import, "del os.environ['SDIM_NO_NATIVE']", ask))) == [
+            "False None"]
 
 
 def test_from_stim_adds_only_these_modules():

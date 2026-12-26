@@ -8890,3 +8890,8 @@ from . import _pauli_run as _pauli  # noqa: E402,F401
 from .tableau import tableau_runner as _tableau_runner  # noqa: E402,F401
 from ._signals import raised_by_signal_handler
 from ._arrays import same_array
+from . import _extension
+
+# Who imports this module is about to use the extension. Its load takes about 2 ms here and as long in the first call otherwise.
+# Only the first use decides whether it runs, so an error or SDIM_NO_NATIVE does there what it did without this line.
+_extension.load()

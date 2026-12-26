@@ -11,8 +11,8 @@ cannot be loaded is asked for again later (see sdim._extension). SDIM_NATIVE_ISA
 the instruction set the native kernels use instead of the widest one, from
 `native_supported_isas()`.
 
-`import sdim` imports neither this module nor the extension, and this module loads the extension
-only on the first call that needs it, so the extension never slows `import sdim`.
+`import sdim` imports neither this module nor the extension, so the extension never slows it. sdim.program and
+sdim.stim_io load the extension at the end of their import, and this module asks for it on the first call that needs it.
 """
 
 from __future__ import annotations
