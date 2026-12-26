@@ -26,15 +26,19 @@ import numpy as np
 from report import Report
 
 import sdim
-from sdim import Circuit, _backend, _gpu, _gpu_events
+from sdim import Circuit, Program, _backend, _gpu, _gpu_events
+from sdim import _frame_forward as forward
+from sdim import _measurement_records as measurement_records
 from sdim import _poisson_plan as rules
 from sdim._codes import generated
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim._gpu_events import GpuEventStream
 from sdim._gpu_frames import GpuFrameStream, frame_plan
+from sdim._gpu_records import GpuDenseStream, GpuRecordStream, dense_plan, record_plan
 from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
 from sdim._sparse_events import SparseEventStream
+from sdim._tasks import _stream_key
 from sdim.dem import DetectorErrorModel, ErrorMechanism, PauliTable
 
 BIG = 2147483629        # the largest prime below 2^31
@@ -42,7 +46,8 @@ SIZES = [10 ** k for k in range(3, 9)]
 CASES = [(q, d) for qs in ((2, 3), (5, 257)) for d in (3, 11, 21, 31, 51) for q in qs]
 CALL_BYTES = 1 << 32        # the most output of one call, so larger numbers of shots take several calls
 # What the CPU gave on another machine, x86-64 with AVX-512.
-EXPECTED = {"Random models": "daa4e9d266434629", "Surface codes": "00e9879094fec09c", "Circuits": "110e3a58c94f0352"}
+EXPECTED = {"Random models": "daa4e9d266434629", "Surface codes": "00e9879094fec09c", "Circuits": "110e3a58c94f0352",
+            "Records": "d2b7d744cf41df7b"}
 LONGEST = 2.0               # seconds: a size that should take longer is left out
 
 
@@ -94,8 +99,12 @@ class Launches:
             say(f"FAILED: this run never used {', '.join(unused)}, so it says nothing about them.")
 
 
-def surface_circuit(q, d, p=1e-3):
-    return generated("surface_code:rotated_memory_z", distance=d, rounds=d, dimension=q, after_clifford_depolarization=p,
+# Codes whose records are timed, as (q, d, rounds).
+RECORD_CASES = [(2, 3, 3), (3, 3, 3), (2, 21, 21), (3, 21, 21), (2, 5, 1000), (3, 5, 1000), (257, 11, 11)]
+
+
+def surface_circuit(q, d, p=1e-3, rounds=None):
+    return generated("surface_code:rotated_memory_z", distance=d, rounds=rounds or d, dimension=q, after_clifford_depolarization=p,
                         before_round_data_depolarization=p, before_measure_flip_probability=p, after_reset_flip_probability=p)
 
 
@@ -287,6 +296,106 @@ def compare_circuits(say, quick):
     say("Seconds for the last call of each surface code, all threads of the CPU against arrays from the GPU:\n" + "\n".join(lines))
 
 
+class CpuRecords:
+    """The records of a circuit from the CPU, with the calls of an `EventStream`."""
+
+    def __init__(self, circuit, seed):
+        self.plan = measurement_records.plan_of([circuit], circuit.num_qudits, circuit.dimension)
+        self.key, self._next = tuple(map(int, _stream_key(seed))), 0
+
+    def sample(self, shots, dtype, packed=False):
+        # The CPU starts at a multiple of 64 shots.
+        early = self._next % 64
+        out = np.empty((early + shots, self.plan.packed_width if packed else self.plan.columns), dtype)
+        self.plan.expect(len(out))
+        self.plan.fill(self.key, self._next - early, out, packed)
+        self._next += shots
+        return out[early:]
+
+
+def compare_records(say, quick):
+    """Measurement records from relations, with calls that cut tiles, and the results that a GPU makes of them."""
+    digest, calls, folded = hashlib.sha256(), 0, 0
+    circuits = [(f"surface code d={d}, {rounds} rounds", q, surface_circuit(q, d, rounds=rounds)) for q in ((2, 3, BIG) if quick else (2, 3, 5, 257, BIG))
+                for d, rounds in (((3, 12),) if quick else ((3, 3), (9, 9), (5, 100), (21, 21)))]
+    circuits += [(f"random circuit {k}", q, random_circuit(q, k))
+                 for q in ((2, 3, BIG) if quick else (2, 3, 5, 257, 65537, BIG)) for k in range(3 if quick else 8)]
+    for name, q, circuit in circuits:
+        n, (dtype, packed) = circuit.num_qudits, output(q)
+        what = f"records, {name}, q={q}"
+        watch(what)
+        plan = record_plan([circuit], n, q)
+        tile = plan.noise.shots
+        folded += len(plan.relations.own) < plan.many_relations
+        for seed in range(2):
+            gpu, cpu = GpuRecordStream([circuit], n, q, seed, plan=plan), CpuRecords(circuit, seed)
+            for shots in (3 * tile + 5, 6 * tile, max(9 * tile, 5000)):
+                first, a, b = cpu._next, gpu.sample(shots, dtype, packed), cpu.sample(shots, dtype, packed)
+                same(f"{what}, seed {seed}", first, a, b, tile)
+                digest.update(b.tobytes())
+                calls += 1
+            if seed == 0:
+                rows = cpu.sample(tile + 5, dtype)
+                same(f"{what}, totals", 0, gpu.totals(tile + 5)[0], np.count_nonzero(rows, axis=0), 0)
+                shot, column = np.nonzero(cpu.sample(tile + 5, dtype))
+                same(f"{what}, records that are not zero", 0, gpu.fired(tile + 5)[1], column.astype(np.uint32), 0)
+                calls += 2
+            gpu.close()
+    if not folded:
+        raise RuntimeError("no circuit had rounds that a GPU keeps once")
+    say(f"Records: {calls} calls, EQUAL, sha256 {digest.hexdigest()[:16]}")
+    expect(say, "Records", digest, quick)
+
+
+def dense_circuit(q, n, layers, rounds):
+    """Random pairs of CNOT with noise between measurements of every qudit, so that relations have many records."""
+    rng, circuit = random.Random(q), Circuit(n, q)
+    circuit.add_gates("H", [k for k in range(n) if rng.random() < 0.5])
+    circuit.add_gate("X", 0)
+    for _ in range(rounds):
+        for _ in range(layers):
+            order = rng.sample(range(n), n)
+            circuit.add_gates("CNOT", order[::2], order[1::2])
+            circuit.add_gates("N2", order[::2], order[1::2], prob=0.002)
+        for k in range(n - 1):
+            circuit.add_gate("CNOT", k, k + 1)
+        circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+def compare_dense_records(say, quick):
+    """Records of circuits whose relations are too long, which come from frames with fills."""
+    digest, calls, lines = hashlib.sha256(), 0, []
+    for q in (2, 3, BIG) if quick else (2, 3, 5, 257, 65537, BIG):
+        n, (dtype, packed) = 300, output(q)
+        circuit, what = dense_circuit(q, n, 10, 3), f"records of a dense circuit, q={q}"
+        watch(what)
+        if measurement_records.plan_of([circuit], n, q, tell=True) is not measurement_records.STOPPED:
+            raise RuntimeError(f"{what}: it has short relations")
+        plan = dense_plan([circuit], n, q)
+        program = Program(circuit)
+        shots = 1 << 14 if quick else 1 << 16
+        for seed in range(2):
+            np.random.seed(seed)
+            own = forward._draw_seed()
+            gpu, out, ours = GpuDenseStream([circuit], n, q, own, plan=plan), [], []
+            np.random.seed(seed)
+            now = [seconds(lambda: out.append(program.sample_measurements(shots, bit_packed=packed)))]
+            at = 0
+            for some in (1, 3 * plan.noise.shots + 5):
+                same(f"{what}, seed {seed}", at, gpu.sample(some, dtype, packed), out[0][at:at + some].astype(dtype), plan.noise.shots)
+                at += some
+            now.append(seconds(lambda: ours.append(gpu.sample(shots - at, dtype, packed))))
+            same(f"{what}, seed {seed}", at, ours[0], out[0][at:].astype(dtype), plan.noise.shots)
+            digest.update(out[0].astype(dtype).tobytes())
+            calls += 3
+            gpu.close()
+        lines.append(f"  q={q}, {n} qudits, {shots} shots: cpu {text(now[0])}, gpu {text(now[1])}")
+    say(f"Dense records: {calls} calls, EQUAL, sha256 {digest.hexdigest()[:16]}")
+    expect(say, "Dense records", digest, quick)
+    say("Seconds for one call. That of the CPU gives int64 at q > 2:\n" + "\n".join(lines))
+
+
 def seconds(call):
     start = time.perf_counter()
     call()
@@ -359,6 +468,35 @@ def times(say, q, d, threads):
     for shots in SIZES:
         # Ten times the shots take at most ten times the time, up to the scatter of a run.
         now = [None if t is None or 10 * t > LONGEST else timed(lambda w=w: w(shots)) for w, t in zip(ways, last, strict=True)]
+        if not any(now):
+            break
+        last = now
+        say(f"{shots:10d}" + "".join(text(t).rjust(12) for t in now))
+    gpu.close()
+
+
+def record_times(say, q, d, rounds):
+    """The times of records: arrays from the CPU with all threads and from the GPU, and what stays on the GPU."""
+    what = f"records of q={q} d={d}, {rounds} rounds"
+    watch(f"times of {what}")
+    circuit, (dtype, packed) = surface_circuit(q, d, rounds=rounds), output(q)
+    made = []
+    plan_time = seconds(lambda: made.append(record_plan([circuit], circuit.num_qudits, q)))
+    plan, = made
+    gpu, cpu = GpuRecordStream([circuit], circuit.num_qudits, q, 1, plan=plan), CpuRecords(circuit, 1)
+    row = (plan.records + 7) // 8 if packed else plan.records * np.dtype(dtype).itemsize
+    shots = max(plan.noise.shots, min(1 << 20, (1 << 27) // row))
+    same(what, 0, gpu.sample(shots, dtype, packed), cpu.sample(shots, dtype, packed), plan.noise.shots)
+    noise = sum(part.nbytes for part in plan.noise if isinstance(part, np.ndarray))
+    say(f"\n{what}: {row} bytes a shot, {shots} shots compared: EQUAL. {plan.many_relations} relations, {len(plan.relations.own)} of them"
+        f"\nkept, {plan.relations.nbytes} bytes, noise {noise} bytes, plan {text(plan_time)} s")
+    ways = [lambda n: cpu.sample(n, dtype, packed), lambda n: gpu.sample(n, dtype, packed), lambda n: kept(gpu.tiles, n), gpu.totals]
+    say("shots".rjust(10) + "".join(name.rjust(12) for name in ("cpu", *KINDS[:3])))
+    last = [0.0] * len(ways)
+    for shots in SIZES:
+        # No more than one call can hold.
+        now = [None if t is None or 10 * t > LONGEST or way in ways[:2] and shots * row > CALL_BYTES else timed(lambda w=way: w(shots))
+               for way, t in zip(ways, last, strict=True)]
         if not any(now):
             break
         last = now
@@ -492,7 +630,7 @@ def main():
             raise SystemExit(1) from None
         except Exception:
             say.failed = True
-            say(f"FAILED: {run.__name__}{arguments[:2] if run is times else ''}\n{traceback.format_exc()}")
+            say(f"FAILED: {run.__name__}{arguments[:3 if run is record_times else 2] if run in (times, record_times) else ''}\n{traceback.format_exc()}")
 
     part(first_calls, _gpu._LIBRARIES[:1] if options.driver else ())
     say()
@@ -508,6 +646,11 @@ def main():
     models = [(f"surface code d={d} p={p}", q, surface(q, d, p)) for q in (2, 3, 5, 257) for d in ds for p in ps]
     part(compare, "Surface codes", models, range(2 if quick else 3), quick)
     part(compare_circuits, quick)
+    part(compare_records, quick)
+    if hasattr(forward, "_zero_records"):
+        part(compare_dense_records, quick)
+    else:
+        say("Dense records: not compared, since the CPU of this version has no frames with fills of records")
     launches.check(say)
     if not quick:
         say()
@@ -519,12 +662,15 @@ def main():
         "\nthe detectors is zero."
         f"\nOne call for arrays writes at most {CALL_BYTES >> 30} GiB, and more shots take several calls.")
     skipped, timed_any = [], False
-    for q, d in CASES[:4] if quick else CASES:
+    codes = [(times, (q, d, threads), f"q={q} d={d}") for q, d in CASES]
+    codes_records = [(record_times, case, "records of q={} d={}, {} rounds".format(*case)) for case in RECORD_CASES]
+    # The records come after the codes of q = 2 and 3.
+    for run, arguments, name in codes[:4] + codes_records[:2] if quick else codes[:10] + codes_records + codes[10:]:
         if time.monotonic() - start > 60 * options.minutes:
-            skipped.append(f"q={q} d={d}")
+            skipped.append(name)
         else:
             timed_any = True
-            part(times, q, d, threads)
+            part(run, *arguments)
     if skipped:
         say("\nNot timed, out of time: " + ", ".join(skipped))
     if not timed_any:

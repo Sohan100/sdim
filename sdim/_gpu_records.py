@@ -17,7 +17,7 @@ from . import _gpu_folds as folds
 from . import _measurement_records as records
 from . import _poisson_plan as rules
 from ._gpu_events import EventArgs, EventTiles, GpuStream
-from ._gpu_frames import FramePlan, FrameTiles, _packed, arrays_of, with_rounds
+from ._gpu_frames import FramePlan, FrameTiles, _packed, arrays_of, with_columns, with_rounds
 from ._primes import isprime
 from ._tasks import _stream_key
 from .tableau.tableau_prime import PendingIdentity
@@ -31,14 +31,16 @@ class RecordArgs(ctypes.Structure):
     """RecordArgs of native/src/gpu/records.cpp. Every field has 8 bytes."""
 
     _fields_ = [(name, ctypes.c_uint64) for name in (
-        "items parts many_parts ends own constants terms factors random fills found made column groups first_group start gamma "
+        "items parts many_parts first ends own constants terms factors random fills made column groups first_group start gamma "
         "stream q nprime value_bytes fill_words records rows stride").split()]
 
 
 class Relations(NamedTuple):
     """
-    The relations as records.cpp reads them. A row of `parts` is (first relation that is kept, last one + 1, times, the step of
-    the records, the step of the relations, the number of the first relation in the circuit). `own` has the record of each relation that is kept, and a term with the bit _MOVES moves too.
+    The relations as records.cpp reads them, sorted by levels: a relation of level k reads records of lower levels only. The
+    relations levels[k] .. levels[k + 1] - 1 have level k. A row of `parts` is (first relation, its number among those that are
+    kept, relations of a round, step of the records). `own` is the record that a kept relation gives. Its terms are
+    ends[i] .. ends[i + 1] - 1, and a term with the bit `_MOVES` moves with the round. The factors are times 2^32 mod q.
     """
 
     parts: np.ndarray
@@ -47,14 +49,16 @@ class Relations(NamedTuple):
     constants: np.ndarray
     terms: np.ndarray
     factors: np.ndarray
+    levels: np.ndarray
 
     @property
     def nbytes(self) -> int:
-        return sum(part.nbytes for part in self)
+        """What goes to the GPU."""
+        return sum(part.nbytes for part in self[:-1])
 
 
 class GpuRecordPlan(NamedTuple):
-    """The noise with a column for each relation, the relations, and the records that have a fill."""
+    """The noise with a column for each record, the relations, and the records that have a fill."""
 
     dimension: int
     records: int
@@ -64,8 +68,18 @@ class GpuRecordPlan(NamedTuple):
     random: np.ndarray
 
 
+def _levels(ends, own, terms) -> np.ndarray:
+    """For each relation 1 more than the highest level of a relation whose record it reads, or 0."""
+    level, out, terms = {}, [], terms.tolist()
+    ends = ends.tolist()
+    for i, record in enumerate(own.tolist()):
+        level[record] = now = 1 + max((level.get(t, -1) for t in terms[ends[i]:ends[i + 1]]), default=-1)
+        out.append(now)
+    return np.array(out, np.int64)
+
+
 def fold(ends, rows, coefs, constants, q: int) -> Relations:
-    """The relations (ends, records, factors) of a `RecordPlan` with those that come again kept once."""
+    """The relations (ends, records, factors) of a `RecordPlan` by levels, with those that come again kept once."""
     ends, rows, coefs, constants = (np.asarray(part, np.int64) for part in (ends, rows, coefs, constants))
     own = rows[ends[1:] - 1]
     keep = np.ones(len(rows), bool)
@@ -73,17 +87,23 @@ def fold(ends, rows, coefs, constants, q: int) -> Relations:
     terms, factors = rows[keep], (q - coefs[keep]) % q
     sizes = np.diff(ends) - 1
     first = np.cumsum(sizes) - sizes
+    level = _levels(np.append(first, len(terms)), own, terms)
+    order = np.argsort(level, kind="stable")
+    here = folds.ranges(first[order], sizes[order])
+    own, constants, sizes, terms, factors = own[order], constants[order], sizes[order], terms[here], factors[here]
+    first = np.cumsum(sizes) - sizes
     parts, moves = folds.fold(sizes, constants, terms, factors, own)
     table, at = [], 0
     for p in parts:
-        table.append((at, at + p.last - p.first, p.times, p.step, p.last - p.first, p.first))
+        table.append((p.first, at, p.last - p.first, p.step))
         at += p.last - p.first
     which = folds.kept(parts)
     here = folds.ranges(first[which], sizes[which])
-    return Relations(np.array(table, np.int64).reshape(-1, 6), np.concatenate([[0], np.cumsum(sizes[which])]).astype(np.int64),
+    return Relations(np.array(table, np.int64).reshape(-1, 4), np.concatenate([[0], np.cumsum(sizes[which])]).astype(np.int64),
                      own[which].astype(np.uint32), constants[which].astype(np.uint32),
                      (terms[here] + moves[here] * _MOVES).astype(np.uint32),
-                     ((factors[here].astype(np.uint64) << np.uint64(32)) % np.uint64(q)).astype(np.uint32))
+                     ((factors[here].astype(np.uint64) << np.uint64(32)) % np.uint64(q)).astype(np.uint32),
+                     np.concatenate([[0], np.cumsum(np.bincount(level))]).astype(np.int64))
 
 
 def record_plan(circuits: list, n: int, q: int) -> GpuRecordPlan:
@@ -107,7 +127,9 @@ def record_plan(circuits: list, n: int, q: int) -> GpuRecordPlan:
         arrays = forward._read_operations(circuits, n, q, kinds, True, False)
         counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
         noise = forward.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
-    return GpuRecordPlan(q, plan.records, with_rounds(arrays_of(noise)), fold(*relations, constants, q), len(constants),
+    ends, rows, _ = relations
+    noise = with_rounds(with_columns(arrays_of(noise), np.asarray(rows)[np.asarray(ends)[1:] - 1], plan.records))
+    return GpuRecordPlan(q, plan.records, noise, fold(*relations, constants, q), len(constants),
                          plan.random.astype(np.uint32))
 
 
@@ -119,7 +141,7 @@ class RecordTiles(EventTiles):
 
     def __init__(self, plan: GpuRecordPlan, key: tuple, gpu: _gpu.Device | None = None):
         self.records = plan
-        super().__init__(plan.noise._replace(width=plan.records), key, rules.FRAME_STREAM, gpu)
+        super().__init__(plan.noise, key, rules.FRAME_STREAM, gpu)
         if self.empty:
             return
         q, shots, value = plan.dimension, self.plan.shots, self._dtype.itemsize
@@ -127,7 +149,7 @@ class RecordTiles(EventTiles):
         self.pairs = max(self.pairs, shots // 64 * blocks)
         # The bytes of a column for a tile. A tile has a multiple of 64 shots.
         self._column = shots // 8 if q == 2 else shots * value
-        self._column_bytes = self._column * (plan.many_relations + plan.records)
+        self._column_bytes = self._column * plan.records
         names = ("sdim_record_bits", "sdim_record_bit_rows") if q == 2 else ("sdim_record_values", "sdim_record_value_rows")
         with self.gpu.current():
             self._own = [self.gpu.kernel("records", name) for name in ("sdim_record_fills", *names)]
@@ -145,18 +167,20 @@ class RecordTiles(EventTiles):
 
     def _draw(self, piece, first: int, tiles: int, rows: int | None = None) -> None:
         plan, shots, two = self.records, tiles * self.plan.shots, self.records.dimension == 2
-        column = tiles * self._column
-        found = piece.columns
-        self._draw_events(piece, first, tiles, found, column * plan.many_relations, (1, shots) if two else (self._dtype.itemsize, column))
+        column, levels = tiles * self._column, plan.relations.levels
+        self._draw_events(piece, first, tiles, piece.columns, column * plan.records, (1, shots) if two else (self._dtype.itemsize, column))
         args = RecordArgs.from_buffer_copy(self._record_args)
-        args.found, args.made, args.column = found, found + column * plan.many_relations, column
+        args.made, args.column = piece.columns, column
         args.groups, args.first_group = shots // 64, first * self.plan.shots // 64
         args.rows = piece.rows if rows is None else rows
         fills, sums, turn = self._own
-        for kernel, items in ((fills, self._fill_items * args.groups), (sums, args.groups if two else shots),
-                              (turn, (shots // 32 if two else shots) * -(-plan.records // _ROW_RECORDS))):
-            args.items = items
-            _gpu.launch(self.gpu, kernel, args, piece.stream)
+        args.items = self._fill_items * args.groups
+        _gpu.launch(self.gpu, fills, args, piece.stream)
+        for begin, end in zip(levels[:-1].tolist(), levels[1:].tolist()):
+            args.first, args.items = begin, (end - begin) * (args.groups if two else shots)
+            _gpu.launch(self.gpu, sums, args, piece.stream)
+        args.items = (shots // 32 if two else shots) * -(-plan.records // _ROW_RECORDS)
+        _gpu.launch(self.gpu, turn, args, piece.stream)
 
 
 class GpuRecordStream(GpuStream):

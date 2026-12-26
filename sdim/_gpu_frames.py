@@ -182,6 +182,20 @@ def arrays_of(plan, more=()) -> FramePlan:
         n_rows + len(fills) if constants else -1, plan.fill_width, detectors)
 
 
+def with_columns(plan: FramePlan, columns: np.ndarray, width: int) -> FramePlan:
+    """The plan with column k at columns[k] of `width` ones."""
+    entry, own = plan.entry.astype(np.uint64), columns.astype(np.uint64)
+    if plan.dimension == 2:
+        # An entry that only fills up a source has column 0 and no mask.
+        mask, column = entry & np.uint64((1 << MASK_BITS) - 1), entry >> np.uint64(MASK_BITS)
+        entry[mask != 0] = own[column[mask != 0].astype(np.int64)] << np.uint64(MASK_BITS) | mask[mask != 0]
+        entry = entry.astype(np.uint32 if width < 1 << 32 - MASK_BITS else np.uint64)
+    else:
+        low = np.uint64(0xFFFFFFFF)
+        entry = entry & ~low | own[(entry & low).astype(np.int64)]
+    return plan._replace(entry=entry, width=width)
+
+
 def _numbers(values) -> np.ndarray:
     """Equal numbers from 0 on for equal values."""
     return np.unique(values, axis=0, return_inverse=True)[1].reshape(-1)

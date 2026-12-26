@@ -1,14 +1,17 @@
 // Measurement records from relations (docs/design/measurement-records.md), for prime q. The kernels of events.cpp and
-// frames.cpp write the detectors of the relations, and those here the fills and the records, all of them as columns: the
-// values of a record for all shots of a piece lie together. The last kernel turns the columns into rows.
+// frames.cpp write what the noise adds to each record that a relation gives. Those here write the fills to the random records and
+// then add the terms of the relations. All of that is in columns: the values of a record for all shots of a piece lie together.
+// The last kernel turns the columns into rows.
+//
+// The relations are sorted by levels. One of level k reads records of lower levels only, so a launch takes a whole level.
 #include "events.hpp"
 
 namespace sdim_gpu {
 
 enum { kFillsOfBlock = 1024, kRowRecords = 32 };
-// A part of the relations that comes `kTimes` times: kFrom .. kTo - 1 of those that are kept, how far the numbers of the records
-// and of the relations move from one time to the next, and the number of the first relation, which is also its detector.
-enum { kFrom, kTo, kTimes, kRecordStep, kRelationStep, kNumber, kPartFields };
+// A part of the sorted relations: its first one, the number of that one among those that are kept, the relations of a round, and
+// how far the records move from a round to the next.
+enum { kFrom, kKept, kRound, kStep, kPartFields };
 enum : u32 { kMoves = u32{1} << 31 };       // in a term: its record moves too
 
 // All fields have 8 bytes, as in sdim/_gpu_records.py.
@@ -16,15 +19,15 @@ struct RecordArgs {
     u64 items;
     const i64* parts;
     u64 many_parts;
-    const i64* ends;            // where the terms of each relation start
+    u64 first;                  // relation of this launch
+    const i64* ends;            // where the terms of each relation start. This and the next four have the kept ones only.
     const u32* own;             // the record that a relation gives
     const u32* constants;
     const u32* terms;           // records
     const u32* factors;         // times 2^32 mod q. Not read at q = 2.
     const u32* random;          // the records that have a fill
     u64 fills;
-    u8* found;                  // the columns of the detectors, and of the records
-    u8* made;
+    u8* made;                   // the columns of the records
     u64 column;                 // bytes of a column
     u64 groups, first_group;    // of 64 shots
     u64 start, gamma, stream;
@@ -71,52 +74,56 @@ SDIM_FN void sdim_record_fills_item(const RecordArgs& a, u64 item) {
     }
 }
 
-// use(relation, number of the relation, its record, how far the records of the terms move), in the order of the records.
-template <class Use>
-SDIM_FN void each_relation(const RecordArgs& a, Use use) {
-    for (u64 p = 0; p < a.many_parts; ++p) {
-        const i64* part = a.parts + p * kPartFields;
-        for (i64 time = 0; time < part[kTimes]; ++time) {
-            const u64 moved = static_cast<u64>(time * part[kRecordStep]);
-            for (i64 r = part[kFrom]; r < part[kTo]; ++r) {
-                use(r, static_cast<u64>(part[kNumber] + r - part[kFrom] + time * part[kRelationStep]), a.own[r] + moved, moved);
-            }
-        }
+// A kept relation, and how far the records are from its own.
+struct Relation {
+    u64 kept, moved;
+};
+
+SDIM_FN Relation relation_of(const RecordArgs& a, u64 number) {
+    u64 lo = 0, hi = a.many_parts;
+    while (hi - lo > 1) {
+        const u64 mid = (lo + hi) / 2;
+        (static_cast<u64>(a.parts[kPartFields * mid + kFrom]) <= number ? lo : hi) = mid;
     }
+    const i64* part = a.parts + kPartFields * lo;
+    const u32 from = static_cast<u32>(number - static_cast<u64>(part[kFrom])), size = static_cast<u32>(part[kRound]);
+    const u32 round = from / size;
+    return {static_cast<u64>(part[kKept]) + (from - round * size), round * static_cast<u64>(part[kStep])};
 }
 
 SDIM_FN u64 record_of(u32 term, u64 moved) { return (term & ~kMoves) + (term & kMoves ? moved : 0); }
 
-// q = 2. An item is 64 shots.
+// q = 2. An item is 64 shots of a relation.
 SDIM_FN void sdim_record_bits_item(const RecordArgs& a, u64 item) {
-    each_relation(a, [&](i64 r, u64 number, u64 own, u64 moved) {
-        u64 x = reinterpret_cast<const u64*>(a.found + number * a.column)[item] ^ (u64{0} - a.constants[r]);
-        for (i64 t = a.ends[r]; t < a.ends[r + 1]; ++t) {
-            x ^= reinterpret_cast<const u64*>(a.made + record_of(a.terms[t], moved) * a.column)[item];
-        }
-        reinterpret_cast<u64*>(a.made + own * a.column)[item] = x;
-    });
+    const u64 g = item % a.groups;
+    const Relation r = relation_of(a, a.first + item / a.groups);
+    u64* own = reinterpret_cast<u64*>(a.made + (a.own[r.kept] + r.moved) * a.column) + g;
+    u64 x = *own ^ (u64{0} - a.constants[r.kept]);
+    for (i64 t = a.ends[r.kept]; t < a.ends[r.kept + 1]; ++t) {
+        x ^= reinterpret_cast<const u64*>(a.made + record_of(a.terms[t], r.moved) * a.column)[g];
+    }
+    *own = x;
 }
 
-// Odd q. An item is a shot.
+// Odd q. An item is a shot of a relation.
 SDIM_FN void sdim_record_values_item(const RecordArgs& a, u64 item) {
-    const u64 most = a.q << 32;
-    each_relation(a, [&](i64 r, u64 number, u64 own, u64 moved) {
-        u64 sum = 0;            // below 2^32 q, and a product is below q^2 < 2^31 q
-        for (i64 t = a.ends[r]; t < a.ends[r + 1]; ++t) {
-            sum += static_cast<u64>(a.factors[t]) * value_at(a, a.made, record_of(a.terms[t], moved), item);
-            if (sum >= most) sum -= most;
-        }
-        // sum / 2^32 mod q. The first sum of the last line could need 65 bits, so it goes by halves.
-        const u64 m = (sum & 0xFFFFFFFFu) * a.nprime & 0xFFFFFFFFu;
-        u64 x = (sum >> 32) + (m * a.q >> 32) + ((sum & 0xFFFFFFFFu) != 0);
-        if (x >= a.q) x -= a.q;
-        x += value_at(a, a.found, number, item);
-        if (x >= a.q) x -= a.q;
-        x += a.constants[r];
-        if (x >= a.q) x -= a.q;
-        put(a, a.made + own * a.column, item, static_cast<u32>(x));
-    });
+    const u64 most = a.q << 32, shots = 64 * a.groups, shot = item % shots;
+    const Relation r = relation_of(a, a.first + item / shots);
+    const u64 own = a.own[r.kept] + r.moved;
+    u64 sum = 0;                // below 2^32 q, and a product is below q^2 < 2^31 q
+    for (i64 t = a.ends[r.kept]; t < a.ends[r.kept + 1]; ++t) {
+        sum += static_cast<u64>(a.factors[t]) * value_at(a, a.made, record_of(a.terms[t], r.moved), shot);
+        if (sum >= most) sum -= most;
+    }
+    // sum / 2^32 mod q, with the two halves of the sum apart since the whole one could need 65 bits.
+    const u64 m = (sum & 0xFFFFFFFFu) * a.nprime & 0xFFFFFFFFu;
+    u64 x = (sum >> 32) + (m * a.q >> 32) + ((sum & 0xFFFFFFFFu) != 0);
+    if (x >= a.q) x -= a.q;
+    x += value_at(a, a.made, own, shot);
+    if (x >= a.q) x -= a.q;
+    x += a.constants[r.kept];
+    if (x >= a.q) x -= a.q;
+    put(a, a.made + own * a.column, shot, static_cast<u32>(x));
 }
 
 // Swaps bits i + J of word k with bits i of word k + J.

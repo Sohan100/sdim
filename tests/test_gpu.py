@@ -326,18 +326,25 @@ def test_records_are_those_of_the_cpu(gpu, q, monkeypatch):
     assert folded and len(made.random) == 1200
 
 
-def _written_out(made, q):
-    """The relations as (record, constant, terms, factors) from the parts of `Relations`."""
-    out = []
-    for begin, end, times, step, by, number in made.parts.tolist():
-        for k in range(times):
-            for i in range(begin, end):
-                at = slice(made.ends[i], made.ends[i + 1])
-                terms = made.terms[at].astype(np.int64)
-                terms = (terms & ~_MOVES) + (terms >= _MOVES) * k * step
-                assert len(out) == number + k * by + i - begin
-                out.append((int(made.own[i]) + k * step, int(made.constants[i]), terms.tolist(), made.factors[at].tolist()))
-    return out
+def _written_out(made):
+    """The relations as (record, constant, terms, factors), sorted by record, from the parts of `Relations`."""
+    out, given = [], set()
+    ends = [*made.parts[1:, 0].tolist(), int(made.levels[-1])]
+    for (first, kept, size, step), end in zip(made.parts.tolist(), ends, strict=True):
+        for number in range(first, end):
+            time, i = divmod(number - first, size)
+            i += kept
+            at = slice(made.ends[i], made.ends[i + 1])
+            terms = made.terms[at].astype(np.int64)
+            terms = (terms & ~_MOVES) + (terms >= _MOVES) * time * step
+            out.append((int(made.own[i]) + time * step, int(made.constants[i]), terms.tolist(), made.factors[at].tolist()))
+    # A relation reads no record that its own level or a later one gives.
+    given = {}
+    for k, (begin, end) in enumerate(zip(made.levels[:-1].tolist(), made.levels[1:].tolist())):
+        given |= {out[i][0]: k for i in range(begin, end)}
+    for record, _, terms, _ in out:
+        assert all(given.get(t, -1) < given[record] for t in terms)
+    return sorted(out)
 
 
 @pytest.mark.parametrize("q", (2, 7))
@@ -346,7 +353,7 @@ def test_relations_that_come_again_are_kept_once(q):
     for rounds in (40, 400):
         ends, rows, coefs, constants = measurement_records.plan_of([surface_like(q, 12, rounds)], 24, q).relations
         made = fold(ends, rows, coefs, constants, q)
-        assert _written_out(made, q) == _written_out(fold_nothing(ends, rows, coefs, constants, q), q)
+        assert _written_out(made) == _written_out(fold_nothing(ends, rows, coefs, constants, q))
         sizes.append(made.nbytes)
     assert sizes[0] == sizes[1]
     # Terms that stay, and one that moves only from some place on.
@@ -359,7 +366,7 @@ def test_relations_that_come_again_are_kept_once(q):
         arrays = np.arange(201) * 3, np.concatenate(relations), np.concatenate(factors), constants
         made = fold(*arrays, q)
         assert len(made.own) < 60
-        assert _written_out(made, q) == _written_out(fold_nothing(*arrays, q), q)
+        assert _written_out(made) == _written_out(fold_nothing(*arrays, q))
 
 
 def _rounds(q, rounds):
@@ -437,7 +444,7 @@ def _tangled(q, n, layers, rounds):
 def test_records_of_dense_circuits_are_those_of_the_cpu(gpu, q, monkeypatch):
     monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "7")
     monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
-    n = 200 if q < 257 else 150
+    n = {2: 300, 3: 200}.get(q, 150)
     circuit = _tangled(q, n, 10, 3 if q < 257 else 2)
     assert measurement_records.plan_of([circuit], n, q, tell=True) is measurement_records.STOPPED
     made = dense_plan([circuit], n, q)
