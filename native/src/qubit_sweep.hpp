@@ -99,14 +99,13 @@ struct SparseRow {
 };
 
 struct SparsePhase {
-    std::vector<int64_t> values;
+    Ints values;
     void add(const SparseRow& row) {
         for (auto [t, v] : row.terms) values[t] = (values[t] + v) & 3;
     }
 };
 
 using Vec = View<int64_t>;
-using Ints = std::vector<int64_t>;
 
 template <size_t Words>
 inline Made<Ints, Ints, Ints, Ints, Ints> sweep(Vec gid, Vec qa, Vec qb, Vec a, Vec inv, Vec rec, Vec rp, Vec rt, Vec rc,
@@ -159,7 +158,7 @@ inline Made<Ints, Ints, Ints, Ints, Ints> sweep(Vec gid, Vec qa, Vec qb, Vec a, 
     std::conditional_t<sparse, SparsePhase, Row> phase;
     if constexpr (sparse) phase.values.resize(nt);
     std::vector<Bits> rows(p);
-    std::vector<int64_t> rep(p, -1);
+    Ints rep(p, -1);
     // Equality must cover every word, including words where the response is empty.
     struct Hash {
         size_t operator()(const Bits& bits) const noexcept {
@@ -179,7 +178,7 @@ inline Made<Ints, Ints, Ints, Ints, Ints> sweep(Vec gid, Vec qa, Vec qb, Vec a, 
     int64_t classes = 0;
     for (size_t k = 0; k < p; ++k) classes = std::max(classes, dedupe(k) - 1);
     if (classes > 64) return {};
-    std::vector<int64_t> class_op(static_cast<size_t>(classes * nt), -2), class_count(class_op.size());
+    Ints class_op(static_cast<size_t>(classes * nt), -2), class_count(class_op.size());
     auto class_keeps = [&](int64_t j, int64_t t) {
         const auto at = static_cast<size_t>((dedupe(j) - 2) * nt + t);
         if (class_op[at] != po(j) && class_count[at] < class_limit) {
@@ -282,7 +281,7 @@ inline Made<Ints, Ints, Ints, Ints, Ints> sweep(Vec gid, Vec qa, Vec qb, Vec a, 
     }
     for (int64_t u = 0; u < nq; ++u)
         phase.add(maps[2 * u].product(maps[2 * u + 1]).times(-1));
-    std::vector<int64_t> phases, ptr(p + 1), tgt;
+    Ints phases, ptr(p + 1), tgt;
     if constexpr (sparse) {
         phases = std::move(phase.values);
     } else {
@@ -300,7 +299,7 @@ inline Made<Ints, Ints, Ints, Ints, Ints> sweep(Vec gid, Vec qa, Vec qb, Vec a, 
         }
         ptr[j + 1] = static_cast<int64_t>(tgt.size());
     }
-    std::vector<int64_t> val(tgt.size(), 1);
+    Ints val(tgt.size(), 1);
     return {{std::move(ptr), std::move(tgt), std::move(val), std::move(phases), std::move(rep)}};
 }
 }  // namespace qubit_small

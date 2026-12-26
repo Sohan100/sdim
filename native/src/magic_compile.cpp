@@ -38,7 +38,12 @@ namespace sdim_native {
 namespace {
 
 using In = View<int64_t>;
-using I64 = std::vector<int64_t>;
+using I64 = Ints;
+using Plain = std::vector<int64_t>;     // as the stages of other files take them
+
+I64Span span(const I64& a) { return {a.data(), a.size()}; }
+I64Span span(const Plain& a) { return sdim_native::span(a); }
+I64 kept(const Plain& a) { return I64(a.begin(), a.end()); }
 
 // Runs the handlers of signals that wait, so that Ctrl+C ends a long compile. Needs the GIL.
 void look_for_signals() {
@@ -159,14 +164,14 @@ Made<I64, I64, I64, I64, I64> magic_sweep(In gid, In qa, In qb, In mul_a, In mul
 
     const Mod mod(static_cast<uint64_t>(d));
     const uint32_t q = static_cast<uint32_t>(d), half = static_cast<uint32_t>((d + 1) / 2);
-    std::vector<int64_t> phase(static_cast<size_t>(n_targets)), rep(n_probes, -1);
+    I64 phase(static_cast<size_t>(n_targets)), rep(n_probes, -1);
     std::vector<Span> maps(static_cast<size_t>(n_maps)), found(n_probes);
     std::vector<Term> pool(static_cast<size_t>(std::max<int64_t>(1024, 2 * n_maps))), next, out;
     size_t used = 0;
     // The stored deduplicated probes by a hash of their response, open addressing.
     std::vector<std::pair<uint64_t, int64_t>> table;
     size_t stored = 0;
-    std::vector<int64_t> first_op, class_count;
+    I64 first_op, class_count;
     const auto shift_phase = [&](const Span& m, uint32_t f) {
         for (size_t i = m.start; i < m.start + m.size; ++i) {
             int64_t& p = phase[static_cast<size_t>(pool[i].target)];
@@ -377,7 +382,7 @@ Made<I64, I64, I64, I64, I64> magic_sweep(In gid, In qa, In qb, In mul_a, In mul
             }
         }
     }
-    std::vector<int64_t> ptr(n_probes + 1), tgt, val;
+    I64 ptr(n_probes + 1), tgt, val;
     tgt.reserve(out.size());
     val.reserve(out.size());
     for (size_t k = 0; k < n_probes; ++k) {
@@ -754,7 +759,7 @@ std::optional<Flag8> magic_gauge_shifts(In cptr, In ctgt, In cval, In row_ptr, I
     return out;
 }
 
-using Set = std::vector<int64_t>;       // increasing
+using Set = I64;       // increasing
 
 void toggle(Set& a, const Set& b, Set& spare) {
     spare.clear();
@@ -1380,7 +1385,7 @@ std::optional<GaugeRows> magic_gauge_rows(int64_t d, int64_t n_real, int64_t n_a
 }
 
 std::vector<int64_t> list_ints(const nb::object& list) {
-    I64 out(nb::len(list));
+    std::vector<int64_t> out(nb::len(list));
     for (size_t i = 0; i < out.size(); ++i) out[i] = nb::cast<int64_t>(nb::handle(PyList_GET_ITEM(list.ptr(), static_cast<Py_ssize_t>(i))));
     return out;
 }
@@ -1524,7 +1529,7 @@ Parts parts_of(nb::object key) {
 std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle dimension, int64_t d, nb::handle resolve,
                        Flags refused, int64_t n1_id, double den1, double den2, double den4, nb::handle class_rows,
                        nb::handle expand, nb::tuple names, bool tables) {
-    I64 ends, ids, kinds, qudits, targets;
+    Plain ends, ids, kinds, qudits, targets;
     // The operations of a circuit as (list, class, names), see instruction_columns, or its store.
     const bool listed = PyTuple_CheckExact(blocks.ptr()) && PyTuple_GET_SIZE(blocks.ptr()) == 3;
     const nb::object params = listed
@@ -1570,11 +1575,11 @@ std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle 
                                span(split.ir_index), n1_id, n_qudits, den1, den2, den4, numbers, class_rows.ptr());
     };
     const auto table_rows = [&] {
-        return !tables ? nb::object(nb::none()) : python_noise_rows(d, n_qudits, noise_gid, noise_q, noise_t, block_of, params, split.ir_index);
+        return !tables ? nb::object(nb::none()) : python_noise_rows(d, n_qudits, noise_gid, noise_q, noise_t, block_of, params, kept(split.ir_index));
     };
     if (!rows.read(noise_rows, table_rows)) return {};
     rows.gate_id = std::move(noise_gid);
-    rows.ir_index = std::move(split.ir_index);
+    rows.ir_index = kept(split.ir_index);
     StoreIr ir;
     StoreTerms terms;
     if (!store_ir_core(span(ends), span(ids), span(kinds), params.ptr(), span(qudits), span(targets), n_qudits, dimension,
@@ -1687,7 +1692,7 @@ std::optional<Store> read_store(nb::handle blocks, int64_t n_qudits, nb::handle 
         target.push_back(terms.tgts[at(k)]);
         coef.push_back(terms.coefs[at(k)]);
     }
-    return Store{std::move(gid), std::move(qa), std::move(prep.qb), std::move(prep.mul_a), std::move(prep.mul_inv),
+    return Store{std::move(gid), std::move(qa), kept(prep.qb), kept(prep.mul_a), kept(prep.mul_inv),
                  std::move(instruction), std::move(t_op), std::move(t_sign), std::move(t_qudit), std::move(t_parent),
                  std::move(noise), std::move(record), std::move(target), std::move(coef), std::move(sources), std::move(rows),
                  terms.n_det, terms.n_obs, std::move(terms.det_labels), std::move(terms.obs_labels)};
@@ -2057,7 +2062,9 @@ std::optional<Store> read_circuit(nb::handle blocks, int64_t n_qudits, nb::handl
         // The first object of a process loads modules for .35 ms.  It saves about .2 us for each call of a circuit, so the calls of
         // the first circuits are read from their stores until they add up to that.  All of this holds the GIL.
         static Py_ssize_t read = 0;
-        bool store = read < kReadStores && !nb::cast<nb::dict>(nb::module_::import_("sys").attr("modules")).contains("sdim._circuit_core");
+        if (read < kReadStores && nb::cast<nb::dict>(nb::module_::import_("sys").attr("modules")).contains("sdim._circuit_core"))
+            read = kReadStores;
+        bool store = read < kReadStores;
         if (store) {
             gates = nb::module_::import_("sdim.magic").attr("_store_gates")(blocks);
             if (gates.is_none()) return {};
@@ -2479,6 +2486,8 @@ struct Layout {
 
 using Records = std::tuple<I64, I64, I64, I64, I64, I64, I64>;
 
+constexpr int64_t kCallBlocks = 64;     // the most of a Compiled::call, whose states are on the stack
+
 // The model of a circuit as the stages above make it.  A MagicSampler draws from it, and its arrays are made for Python
 // when somebody reads them.
 struct Compiled {
@@ -2509,8 +2518,8 @@ struct Compiled {
     int64_t n_real() const { return store.n_det + store.n_obs; }
     size_t n_mech() const { return std::get<0>(rest->model).size(); }
     bool prepare(nb::handle cache, nb::handle log_keep);
-    nb::object call(nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> states, int64_t shots, nb::object rest,
-                    int64_t used, int item, const std::string& isa);
+    nb::object call(uint64_t base, uint64_t gamma, int64_t blocks, int64_t shots, nb::object rest, int64_t used, int item,
+                    const std::string& isa);
 };
 
 // sdim.magic.model of a circuit held as an _OperationStore.  The first arguments are those of magic_store, and
@@ -2543,7 +2552,7 @@ std::unique_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
 
     // sdim.dem._noise_probes and sdim.magic._read_noise.
     const NoiseRowInts& rows = store.rows.row;
-    const I64 &code = rows.codes, &q0 = rows.q0, &q1 = rows.q1, &gate_row = rows.gate;
+    const Plain &code = rows.codes, &q0 = rows.q0, &q1 = rows.q1, &gate_row = rows.gate;
     const size_t n_gates = code.size(), n_kinds = probe_count.shape(0), wide = n_kinds ? probe_kind.shape(0) / n_kinds : 0;
     if (probe_qudit.shape(0) != probe_kind.shape(0)) return leave(false);
     const I64& noise = store.noise;
@@ -2701,7 +2710,7 @@ std::unique_ptr<Compiled> compile_circuit(nb::handle blocks, int64_t n_qudits, n
     };
     I64 ir_index(n_gates);
     for (size_t i = 0; i < n_gates; ++i) ir_index[i] = store.rows.ir_index[at(gate_row[i])];
-    std::tuple faults(taken(probe_gate), taken(noise_qudit), taken(noise_kind), std::move(from), std::move(ir_index), I64(code));
+    std::tuple faults(taken(probe_gate), taken(noise_qudit), taken(noise_kind), std::move(from), std::move(ir_index), kept(code));
     made->rest.emplace(Compiled::Rest{
         std::move(*records), std::move(*gauge), std::move(*chains), std::move(*model), std::move(faults), std::move(pairs), n_shifts,
         {std::move(img_ptr), std::move(img_tgt), std::move(img_val), std::move(*b), std::move(value),
@@ -2847,10 +2856,20 @@ bool Compiled::prepare(nb::handle cache, nb::handle log_keep) {
     return true;
 }
 
-// The next rows of a sampler, see sdim_walk::magic_call, or None for a model that is not for magic_walk.
-nb::object Compiled::call(nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> states, int64_t shots,
-                          nb::object before, int64_t used, int item, const std::string& isa) {
+// The next rows of a sampler, see sdim_walk::magic_call, or None for a model that is not for magic_walk.  The states of the
+// blocks are those of sdim.dem._block_states: word j of block c is output 4 c + j of the SplitMix64 from `base` with the
+// step `gamma`.
+nb::object Compiled::call(uint64_t base, uint64_t gamma, int64_t blocks, int64_t shots, nb::object before, int64_t used,
+                          int item, const std::string& isa) {
     if (!layout) return nb::none();
+    if (blocks < 0 || blocks > kCallBlocks) throw nb::value_error("MagicCompiled.call: too many blocks");
+    uint64_t states[4 * kCallBlocks];
+    for (size_t k = 0; k < 4 * at(blocks); ++k) {
+        uint64_t z = base + static_cast<uint64_t>(k) * gamma;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        states[k] = z ^ (z >> 31);
+    }
     const Layout& a = *layout;
     const auto view = [](const auto& x) {
         using T = typename std::decay_t<decltype(x)>::value_type;
@@ -2873,7 +2892,7 @@ nb::object Compiled::call(nb::ndarray<const uint64_t, nb::ndim<2>, nb::c_contig,
     }
     if (walk.is_none()) return nb::none();
     return sdim_walk::magic_call(walk, chain.get(), d, n_real(), bin_ptr, view(a.bin_pmax), view(keep), always, pack,
-                                 sdim_walk::span_of<const uint64_t, 2>(states), shots, std::move(before), used, store.n_det, item, isa);
+                                 sdim_walk::U64_2{states, {at(blocks), 4}}, shots, std::move(before), used, store.n_det, item, isa);
 }
 
 }  // namespace
@@ -2890,7 +2909,8 @@ void bind_magic_compile(nb::module_& m) {
         .def("arrays", &python_compiled)
         .def("prepare", &Compiled::prepare)
         .def("layout", [](nb::object c) { return python_layout(*nb::cast<const Compiled&>(c).layout, Lent(c)); })
-        .def("call", &Compiled::call, "states"_a.noconvert(), "shots"_a, "rest"_a.none(), "used"_a, "item"_a, "isa"_a)
+        .def("call", &Compiled::call, "base"_a, "gamma"_a, "blocks"_a, "shots"_a, "rest"_a.none(), "used"_a,
+             "item"_a, "isa"_a)
         .def("sizes", [](const Compiled& c) {
             // (detectors, observables, mechanisms, work per shot, bins, whether a row reaches a chain, rows of the fault
             // table, chain positions)
