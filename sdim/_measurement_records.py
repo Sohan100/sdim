@@ -49,9 +49,6 @@ _MOST_SOLVING = 1 << 28, 1 << 22
 # takes its forms (sdim._form_shots), which give the same rows. A memory experiment clears less than one entry for each gate,
 # and a random circuit with thousands of qudits clears thousands.
 _MOST_CLEARING = 1 << 22, 64
-# The relations of a circuit over the limit serve the first row of its frames up to this many terms and bytes. A larger circuit
-# runs a shot on the tableau for each first row. This doesn't change the row.
-_MOST_KEPT_TERMS, _MOST_KEPT_BYTES = 1 << 23, 1 << 26
 # The rows of detectors between the two samplers have about this many bytes, and at least this many shots.
 _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
 # Each thread holds such rows. At q > 2 those of many detectors have fewer shots, to stay near this many bytes, but no fewer
@@ -209,15 +206,14 @@ STOPPED = object()
 
 
 def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = True, reset_columns: bool = True,
-            tell: bool = False, probe: bool = False, kept: list | None = None) -> RecordPlan | None:
+            tell: bool = False, probe: bool = False) -> RecordPlan | None:
     """
     `_plan_of` with the detectors read too, which finds what is wrong with them, and else without them. The records do not
     depend on the detectors, so these can be any expressions. Without reset_columns the rows have no column for a RESET, and
     the other columns are the same. With tell=True, STOPPED in the place of None if the relations are over the limit.
     With probe=True that is also so if `is_tangled` is True, without the search.
-    `kept` is a list that gets the relations over the limit, for `first_row`, if the search in C++ finds them.
     """
-    plan = _plan_of(circuits, n, q, initial, use_native, True, reset_columns, probe, kept)
+    plan = _plan_of(circuits, n, q, initial, use_native, True, reset_columns, probe)
     if plan is STOPPED:         # the detectors have no part in that
         return STOPPED if tell else None
     if plan is None and 2 <= q < 1 << 31 and isprime(q):
@@ -232,7 +228,7 @@ def plan_of(circuits: list, n: int, q: int, initial=None, use_native: bool = Tru
 
 
 def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bool, reset_columns: bool,
-             probe: bool = False, kept: list | None = None) -> RecordPlan | None:
+             probe: bool = False) -> RecordPlan | None:
     """
     The plan of circuits run one after the other on n qudits, or None for circuits that are left to the sampler with a
     reference shot: with something that `sdim._frame_forward` leaves out. STOPPED for circuits with very long relations.
@@ -246,7 +242,6 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
         reset_columns (bool): Whether the rows have a column for each RESET. The other columns are the same.
         sums (bool): Whether to read the detectors and observables, whose values the plan does not have.
         probe (bool): Whether to look at the last records first at prime q, as `is_tangled` does.
-        kept (list | None): As in `plan_of`.
     """
     if not 2 <= q < 1 << 31:
         return None
@@ -262,7 +257,7 @@ def _plan_of(circuits: list, n: int, q: int, initial, use_native: bool, sums: bo
     count = int(np.count_nonzero((codes >= 14) & (codes <= 16)))
     most = most_terms(q, len(codes), count, *_MOST_TERMS)
     if prime:
-        relations = _relations(native, n, q, gates, factors, most, kept)
+        relations = _relations(native, n, q, gates, factors, most)
     else:
         relations = _composite_records.relations_of(q, gates, factors, most, partial(_part_relations, native, n))
     if relations is None:
@@ -342,10 +337,10 @@ def most_terms(q: int, gates: int, count: int, usual: int, each: int) -> int:
     return _MOST_FOR_A_RECORD * count
 
 
-def _relations(native, n: int, q: int, gates, factors, most: int, kept: list | None = None) -> tuple | None:
+def _relations(native, n: int, q: int, gates, factors, most: int) -> tuple | None:
     """
     The relations between the records of the gates as (ends, records, factors, constants), or None if they have more than
-    `most` terms. Without the extension the constants of the search are None. `kept` is as in `plan_of`.
+    `most` terms. Without the extension the constants of the search are None.
     """
     if native is not None:
         search = native.record_relations
@@ -353,36 +348,14 @@ def _relations(native, n: int, q: int, gates, factors, most: int, kept: list | N
         from ._measurement_records_kernel import record_relations as search
 
     arguments = n, q, gates, factors, most, _MOST_SOLVING[q > 2]
-    if kept is not None and native is not None:
-        search = partial(search, keep_terms=_MOST_KEPT_TERMS)
     found = search(*arguments, _MOST_CLEARING[0] + _MOST_CLEARING[1] * (len(gates) // 3)) if q == 2 else search(*arguments)
     if found == ():
         from ._form_shots import relations_of_gates
 
         found = relations_of_gates(n, q, gates, factors, most) or search(*arguments)
-    if found is not None and len(found) == 5:       # over the limit
-        if (row := _compact(native, q, gates, found)) is not None:
-            kept.append(row)
-        return None
     if found is None or native is not None:
         return found
     return found if len(found) == 4 else (*found, None)
-
-
-def _compact(native, q: int, gates, found: tuple):
-    """The relations of a search in the form that a first row reads, or None if they are too large to keep."""
-    row = native._FirstRow(q, int(np.count_nonzero((gates[::3] >= 14) & (gates[::3] <= 16))), *found[:3])
-    return row if row.bytes <= _MOST_KEPT_BYTES else None
-
-
-def find_first_row(native, circuits: list, n: int, q: int):
-    """The same from a search of its own, for circuits that `_tangled` refuses. None if there are too many relations."""
-    read = _read(native, circuits, n, q, True, False)
-    if read is None:
-        return None
-    gates, factors = read[:2]
-    found = native.record_relations(n, q, gates, factors, _MOST_KEPT_TERMS, _MOST_SOLVING[q > 2])
-    return None if found is None else _compact(native, q, gates, found)
 
 
 def _part_relations(native, n: int, p: int, e: int, gates, factors, most: int) -> tuple | None:
@@ -691,13 +664,13 @@ def _has_no_mul(store) -> bool:
         return not bool((np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)["gate"] == _MUL).any())
 
 
-def _first_plan(circuits: list, n: int, q: int, reset_columns: bool, kept: list | None) -> RecordPlan | None:
+def _first_plan(circuits: list, n: int, q: int, reset_columns: bool) -> RecordPlan | None:
     """`first_plan` of sdim._form_shots with tell=True, which is only loaded for circuits that forms can serve."""
     if any(map(has_noise, circuits)):
-        return plan_of(circuits, n, q, reset_columns=reset_columns, tell=True, probe=True, kept=kept)
+        return plan_of(circuits, n, q, reset_columns=reset_columns, tell=True, probe=True)
     from ._form_shots import first_plan
 
-    return first_plan(circuits, n, q, reset_columns, tell=True, kept=kept)
+    return first_plan(circuits, n, q, reset_columns, tell=True)
 
 
 def is_refused(program, circuits: list, n: int, q: int) -> bool:
@@ -728,13 +701,12 @@ def _start(circuits: list, n: int, q: int) -> tuple:
     return None, None, frame._snapshot(circuits)
 
 
-def _refuse(program, circuits: list, n: int, q: int, stopped: bool, start: tuple, kept: list | None = None) -> None:
+def _refuse(program, circuits: list, n: int, q: int, stopped: bool, start: tuple) -> None:
     """
     Keeps that these circuits have no plan, with a copy of them if something in them can change in place. A search that has
     stopped has only seen the gates. `start` is from `_start`. Nothing is kept for a store that has changed since.
     """
     store, key, copy_of = start
-    program.__dict__["_first_row"] = kept[0] if kept else None
     if copy_of is None:
         now = operations_of(circuits[0]) if len(circuits) == 1 else None
         if now is not store or store.closed or _gates_only(frame._store_key(store, n, q, None)[1:]) != _gates_only(key):
@@ -756,7 +728,6 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     if is_refused(program, circuits, n, q):
         return None
     store = operations_of(circuits[0]) if len(circuits) == 1 else None
-    relations = [] if _streams.FRAMES else None
     kept = frame.kept_by(program, "_record_plan")
     if kept is not None and (kept[1].slots is None) is not reset_columns:
         kept = None
@@ -770,12 +741,12 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
         if is_tangled(circuits, n, q):
             _refuse(program, circuits, n, q, True, start)
             return None
-        plan = plan_of(circuits, n, q, initial, reset_columns=reset_columns, tell=True, kept=relations)
+        plan = plan_of(circuits, n, q, initial, reset_columns=reset_columns, tell=True)
         stopped = plan is STOPPED
         if plan is None or stopped and q == 2:
             plan = form_plan(circuits, n, q, initial=initial, reset_columns=reset_columns)
         if plan is None or plan is STOPPED:
-            _refuse(program, circuits, n, q, stopped, start, relations)
+            _refuse(program, circuits, n, q, stopped, start)
             return None
         return plan
     if type(store) is _OperationStore and not store.closed:
@@ -795,9 +766,9 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
             return None
         if not store.odd and dict not in map(type, store.params):
             start = store, key[1:], None
-            plan = _first_plan(circuits, n, q, reset_columns, relations)
+            plan = _first_plan(circuits, n, q, reset_columns)
             if plan is None or plan is STOPPED:
-                _refuse(program, circuits, n, q, plan is STOPPED, start, relations)
+                _refuse(program, circuits, n, q, plan is STOPPED, start)
                 return None
             if plan.tables is not None and not store.closed:
                 program.__dict__["_record_plan"] = key, plan
@@ -807,10 +778,10 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
     if frame.is_long(circuits):
         return None
     copy_of = frame._snapshot(circuits)
-    plan = _first_plan(circuits, n, q, reset_columns, relations)
+    plan = _first_plan(circuits, n, q, reset_columns)
     if plan is None or plan is STOPPED:
         program.__dict__["_record_plan"] = None
-        _refuse(program, circuits, n, q, plan is STOPPED, (None, None, copy_of), relations)
+        _refuse(program, circuits, n, q, plan is STOPPED, (None, None, copy_of))
         return None
     program.__dict__["_record_plan"] = ("copy", n, q), plan, copy_of
     return plan

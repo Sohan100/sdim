@@ -513,14 +513,13 @@ class Search {
     using Item = typename Ring::Item;
 
 public:
-    // `most_terms` is the most terms of all relations together. With `keep_terms` above it, relations with more terms are refused,
-    // and the search goes on up to `keep_terms`. `most_solving` is the most entries that the search for sums
+    // `most_terms` is the most terms of all relations together. `most_solving` is the most entries that the search for sums
     // that more than one other sum clears may write. sdim/_measurement_records_kernel.py goes through the same steps and
     // counts the same, so the relations and the choice to stop are the same there.
     // A table of more than `large` bytes has lists for its rows. That changes how long the search takes and nothing else.
     Search(int64_t n, int64_t q, size_t most_terms, size_t most_solving, size_t most_clearing, size_t large = kLarge,
-           Isa isa = best_isa(), size_t keep_terms = 0)
-        : n_(static_cast<size_t>(n)), q_(q), ring_(q, isa), most_terms_(most_terms), keep_terms_(std::max(most_terms, keep_terms)), most_solving_(most_solving),
+           Isa isa = best_isa())
+        : n_(static_cast<size_t>(n)), q_(q), ring_(q, isa), most_terms_(most_terms), most_solving_(most_solving),
           most_clearing_(most_clearing), large_(large) {
         grow(std::clamp<size_t>(n_, 64, 4096));
         if constexpr (kBits) {
@@ -544,7 +543,7 @@ public:
                 seen_ = records_ - --records;
                 measure(code, static_cast<size_t>(a), records);
                 measuring = true;
-                if (stops() || tangled()) return false;
+                if (too_long() || costly() || tangled()) return false;
                 if (seen_ == most_records_) return true;
                 continue;
             }
@@ -554,7 +553,7 @@ public:
                 for (const size_t a : touched_) fresh_[a] = kNone;
                 touched_.clear();
                 if (4 * added_ >= std::max<size_t>(live_ + 32, 192)) settle();
-                if (stops(false)) return false;
+                if (too_long()) return false;
             }
             gate(code, a, b, factors);
         }
@@ -568,25 +567,11 @@ public:
         for (size_t r = 0; r < n_; ++r) clear_row(r);
         settle();
         solve(n_, 2 * n_);
-        return !stops(false);
+        return !too_long();
     }
 
     // Whether the relations have too many terms. Their number only grows, so the run can stop at any point after that.
-    bool too_long() const { return done_terms_.size() > keep_terms_; }
-
-    // Whether the relations have more than `most_terms` terms. The number of entries that the fills clear is no reason to stop then.
-    bool refused() const { return refused_; }
-
-    // Whether the run stops here. It notes that the relations are refused.
-    bool stops(bool also_costly = true) {
-        if (!refused_) {
-            if (also_costly && costly()) return true;
-            if (done_terms_.size() <= most_terms_) return false;
-            if (costly()) return true;
-            refused_ = true;
-        }
-        return too_long();
-    }
+    bool too_long() const { return done_terms_.size() > most_terms_; }
 
     // Lets the run stop, with no relations, after `records` records, and with false once the measurements whose fill reaches
     // no sum have together reached more than `most` sums and `each` more for every record so far. In a random circuit the
@@ -1885,7 +1870,7 @@ private:
     size_t n_;
     int64_t q_, records_ = 0, seen_ = 0;        // the records, and those that the search has come to
     Ring ring_;
-    size_t most_terms_, keep_terms_, most_solving_, most_clearing_, large_;
+    size_t most_terms_, most_solving_, most_clearing_, large_;
     int64_t reached_sums_ = 0;  // by the measurements whose fill reaches none, all together
     int64_t most_reached_ = 0, each_reached_ = 0, most_records_ = -1;
     size_t clearing_ = 0;       // for each fill, the other sums that it reaches times the rows that reach the sum it uses up
@@ -1917,7 +1902,6 @@ private:
     size_t span_ = 0;
     bool listed_ = false;
     bool final_ = false;
-    bool refused_ = false;
     std::vector<Sum> sums_;
     std::vector<size_t> free_;
     std::vector<std::pair<size_t, int64_t>> hit_;
@@ -1979,27 +1963,25 @@ void with_ring(int64_t q, F search) {
 // for qudits that start in |0>. Or None if they have more than `most_terms` terms, and an
 // empty tuple if the fills clear more than `most_clearing` entries, which the numba kernel counts too. `gates` and `factors` are
 // those of FrameForward.load.
-// With `keep_terms` above `most_terms`, relations between the two limits come with a fifth entry, True.
 // `large` and `isa` are for tests, see Search. Neither changes the relations.
 nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving,
-                            int64_t most_clearing, int64_t large, const std::string& isa_text, int64_t keep_terms) {
+                            int64_t most_clearing, int64_t large, const std::string& isa_text) {
     const size_t count = gates.shape(0) / 3;
     const int64_t records = checked_records(
-        "record_relations", most_terms >= 0 && keep_terms >= 0 && most_solving >= 0 && most_clearing >= 0 && large >= 0, n, q, gates, factors);
+        "record_relations", most_terms >= 0 && most_solving >= 0 && most_clearing >= 0 && large >= 0, n, q, gates, factors);
     Isa isa = best_isa();
     if (!isa_text.empty() && (!isa_from_name(isa_text, isa) || !isa_supported(isa))) {
         throw nb::value_error("record_relations: this machine has no such instruction set");
     }
     std::vector<int64_t> ends{0}, rows, coefs, constants;
-    bool found = false, costly = false, refused = false;
+    bool found = false, costly = false;
     try {
         nb::gil_scoped_release unlocked;
         with_ring(q, [&]<class Ring>(std::type_identity<Ring>) {
             Search<Ring> s(n, q, static_cast<size_t>(most_terms), static_cast<size_t>(most_solving),
-                           static_cast<size_t>(most_clearing), static_cast<size_t>(large), isa, static_cast<size_t>(keep_terms));
+                           static_cast<size_t>(most_clearing), static_cast<size_t>(large), isa);
             found = s.run(gates.data(), count, factors.data(), records);
-            refused = s.refused();
-            costly = !found && !refused && s.costly();
+            costly = !found && s.costly();
             if (!found) return;
             // The leading records are different, so each has a place.
             std::vector<int64_t> place(static_cast<size_t>(records), -1);
@@ -2026,7 +2008,6 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
     }
     if (costly) return nb::make_tuple();
     if (!found) return nb::none();
-    if (refused) return nb::make_tuple(as_array(ends), as_array(rows), as_array(coefs), as_array(constants), true);
     return nb::make_tuple(as_array(ends), as_array(rows), as_array(coefs), as_array(constants));
 }
 
@@ -2057,7 +2038,7 @@ bool tangled_records(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most,
 void bind_record_relations(nb::module_& m) {
     m.def("tangled_records", &tangled_records, "n"_a, "q"_a, "gates"_a, "factors"_a, "most"_a, "each"_a, "records"_a);
     m.def("record_relations", &record_relations, "n"_a, "q"_a, "gates"_a, "factors"_a, "most_terms"_a, "most_solving"_a,
-          "most_clearing"_a = std::numeric_limits<int64_t>::max(), "large"_a = static_cast<int64_t>(kLarge), "isa"_a = "", "keep_terms"_a = 0);
+          "most_clearing"_a = std::numeric_limits<int64_t>::max(), "large"_a = static_cast<int64_t>(kLarge), "isa"_a = "");
 }
 
 }  // namespace sdim_native

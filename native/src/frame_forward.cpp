@@ -1189,8 +1189,8 @@ struct Plan {
     bool by_run = false;                // whether the groups have the kinds of their gates, in runs, which first events need
     std::vector<std::pair<int32_t, uint32_t>> noise;    // by kind of the circuit object: the group, or -1, and the kind here
     // From run `quiet` on, no gate brings a Z part to an X part and no measurement reads one. Those runs leave the Z parts out, and
-    // the tile only draws the first `live_fills` fills. Below 0 without a circuit object.
-    int64_t quiet = -1, live_fills = -1;
+    // the tile only draws the first `live_fills` fills, or all of them below 0. find_quiet sets both.
+    int64_t quiet = std::numeric_limits<int64_t>::max(), live_fills = -1;
     std::shared_ptr<FillJump> fill_jump = std::make_shared<FillJump>();     // over the end of the last block of fills
 };
 
