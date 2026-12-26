@@ -13,7 +13,7 @@ from . import _frame_draws as rules
 from . import _poisson_plan as events
 from . import frame_packed
 from ._lazy_jit import _kernel
-from ._poisson_kernel import _fill_words, _high, _seed_lanes
+from ._poisson_draw import _fill_words, _high, _seed_lanes
 
 _LANES = events.LANES
 _FILL_BLOCK = rules.FILL_BLOCK

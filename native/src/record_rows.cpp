@@ -710,17 +710,18 @@ public:
         const bool some = !slots.is_none();
         if (some && (!nb::try_cast(slots, given) || static_cast<int64_t>(given.shape(0)) != records)) throw invalid();
         const auto all = [](const I64& a) { return std::span<const int64_t>(a.data(), a.shape(0)); };
-        fill(q, records, fill_width, all(ends), all(rows), all(factors), all(constants), some ? given.data() : nullptr, columns);
+        fill<int64_t>(q, records, fill_width, all(ends), all(rows), all(factors), all(constants), some ? given.data() : nullptr, columns);
     }
     // A column for each record. This needs no GIL.
     RecordRows(int64_t q, int64_t records, int64_t fill_width, const Relations& r) {
-        fill(q, records, fill_width, r.ends, r.rows, r.factors, r.constants, nullptr, 0);
+        fill<int32_t>(q, records, fill_width, r.ends, r.rows, r.factors, r.constants, nullptr, 0);
     }
 
 private:
     using Numbers = std::span<const int64_t>;
     static nb::builtin_exception invalid() { return nb::value_error("RecordRows: the relations are not valid"); }
-    void fill(int64_t q, int64_t records, int64_t fill_width, Numbers ends, Numbers rows, Numbers factors, Numbers constants,
+    template <class T>
+    void fill(int64_t q, int64_t records, int64_t fill_width, Numbers ends, std::span<const T> rows, std::span<const T> factors, Numbers constants,
               const int64_t* slot_of, int64_t columns) {
         const auto inside = [](int64_t v, int64_t end) { return v >= 0 && v < end; };
         const size_t n = constants.size(), terms = rows.size();
@@ -749,6 +750,10 @@ private:
             good = good && column == columns;
         } else {
             plan_.slots = records;
+        }
+        if (good) {
+            plan_.terms.reserve(terms - std::min(terms, n));      // without the leading ones
+            plan_.records.reserve(static_cast<size_t>(records));
         }
         int64_t next = 0;
         const auto random_to = [&](int64_t end) {

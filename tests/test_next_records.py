@@ -71,7 +71,7 @@ def session(program, calls, seed=3):
 
 
 CALLS = [(1, {}), (1, {}), (3, {"dtype": np.uint32}), (64, {}), (1, {"dtype": "auto"}), (65, {"dtype": np.int32}), (300, {}), (512, {}), (2, {}),
-         (513, {}), (1, {})]
+         (513, {}), (4097, {}), (1, {})]
 
 
 @pytest.mark.parametrize("q", PRIMES)
@@ -95,7 +95,7 @@ def test_the_rows_the_draws_and_the_shot_are_those_of_the_longer_way(q, form, mo
             short = answered(patch)
             assert session(Program(fresh()), calls) == wanted
             if form in ("object", "file"):         # the others are compared with a copy in the longer way
-                assert sum(short) == len(calls) - 1     # all but the one with 513 shots
+                assert sum(short) == len(calls) - 1     # all but the one with 4097 shots
 
 
 def changed_ways(q):
@@ -247,3 +247,26 @@ def test_circuits_without_a_dict(q):
         program = Program(each)
         rows.append([program.sample_measurements(3).tolist() for _ in range(4)])
     assert rows[0] == rows[1]
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_large_output_leaves_the_short_way(q, monkeypatch):
+    """Above 512 shots at most 8 MiB is for one thread."""
+    circuit = Circuit(20, q)
+    for a in range(20):
+        circuit.add_gate("H", a)
+    for _ in range(40):
+        for a in range(20):
+            circuit.add_gate("M", a)
+    answers = answered(monkeypatch)
+    program = Program(circuit)
+    program.sample_measurements(1)
+    del answers[:]
+    # 800 records in a shot, 8 bytes each.
+    rows = [program.sample_measurements(shots) for shots in (1, 512, 1000, 1400, 4096)]
+    assert answers == [True, True, True, False, False]
+    del answers[:]
+    program.sample_measurements(1000, dtype="auto")
+    assert answers == [True]
+    without(monkeypatch)
+    assert [r.shape for r in rows] == [(shots, 800) for shots in (1, 512, 1000, 1400, 4096)]

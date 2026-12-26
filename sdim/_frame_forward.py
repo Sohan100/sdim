@@ -61,6 +61,7 @@ _ROW_WORDS = 64
 # A thread is worth it for this many ns of work. The other times are in ns too, at q = 2 and above: an event and a value of
 # the output with the table, and a record or a column for 64 shots with the run through the gates.
 _THREAD_NS = 1_000_000
+_SMALL_BYTES = 1 << 20       # see is_small
 _EVENT_NS = 17, 60
 _VALUE_NS = 0.1, 0.5
 _ROW_NS = 14, 150
@@ -1236,10 +1237,19 @@ def takes_few(store) -> bool:
     return len(store.rows) >= 32 * 512
 
 
-def few_detectors(program, shots: int, dtype, bit_packed: bool):
+def is_small(shots: int, values: int, dtype, bit_packed: bool, work: float) -> bool:
+    """
+    Whether a call of more than `sdim.program._FEW_SHOTS` shots takes the way of few. That one has one thread and writes through the
+    caches, so it is for little `work` in ns and few bytes. It saves about 0.02 ms.
+    """
+    return shots * ((values + 7) // 8 if bit_packed else values * dtype.itemsize) <= _SMALL_BYTES and work < 2 * _THREAD_NS
+
+
+def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = False):
     """
     The arrays of `Program.sample_detectors` for at most `sdim.program._FEW_SHOTS` shots, None for a call that
     `frame_sampler` has to look at, or False if that would refuse the circuits. The caller holds the lock of the program.
+    With `more` there are more shots, up to `sdim.program._MORE_SHOTS`. They need a plan from an earlier call, see is_small.
     It gives what `frame_sampler` gives and leaves the program
     and both generators in the same state, with less work before the first shot.
     """
@@ -1269,6 +1279,14 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
         again = kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == _store_key(store, n, q, False)[1:]
         if again and kept[2]:           # else _kept_plan looks for dicts first
             plan = kept[1]
+        if more and plan is None:
+            # The frames of an object share the shots among threads by themselves.
+            values = None if again or store.unread is None or not _runs_objects() else _circuit_core().framed_columns(circuit)
+            if values is None or not is_small(shots, values, dtype, bit_packed, 0):
+                return None
+        elif more and (type(plan) is not ForwardPlan or plan.native is None or not is_small(shots, sum(plan.widths), dtype, bit_packed,
+                _work_ns(shots, q > 2, plan.records, sum(plan.widths), plan.expected, plan.takes_table(shots)))):
+            return None
         if plan is None and store.unread is None:       # a .chp file has no observable of several lines
             refuse(circuits, "The frame event stream")
         if (plan is None and not again and _runs_objects()
@@ -1281,7 +1299,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
             state.pop("_lazy_tableau", None)
             state["_stabilizer_tableau"] = None
             return det, obs
-        if plan is None and not again and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
+        if plan is None and not again and not more and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
                 store._packed()
             key = _store_key(store, n, q, False)
@@ -1293,6 +1311,8 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool):
                 state["_forward_plan"] = (*key[:2], rows << 5, 0, *key[4:]), plan, False
             elif found < 0:
                 found = None
+    if more and plan is None:
+        return None
     if type(found) is not tuple:
         if type(plan) is _Refused:
             return False

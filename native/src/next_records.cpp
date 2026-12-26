@@ -6,14 +6,18 @@
 #include "compile.hpp"
 #include "frame_small.hpp"
 #include "numpy_out.hpp"
+#include "output_pool.hpp"
 #include "record_draw.hpp"
+#include "scratch_lease.hpp"
 
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
 
 #include <array>
 #include <cstdint>
 #include <memory>
 #include <utility>
+#include <vector>
 
 namespace nb = nanobind;
 
@@ -22,6 +26,7 @@ namespace {
 
 #define SDIM_NEXT_NAMES(X) \
     X(COMPOSITE) X(EVENTS) X(PendingIdentity) X(Program) X(_OperationStore) X(_PROGRAM_APPLY_GATE) X(_Pending) X(_SAMPLE_DTYPES) \
+    X(_FEW_SHOTS) X(_SMALL_BYTES) X(_THREAD_NS) X(shot_ns) \
     X(_TABLE_CALLS) X(_TABLE_SHOTS) X(__dict__) X(_lock) X(acquire) X(release) X(_calls) X(_chain) X(_default_isa) X(_draw_seed) \
     X(_fallback_threads) X(_native) X(_native_module) X(_own_shots) X(_pending_reference) X(_record_plan) X(_reference_seed) \
     X(_reference_records) X(_measurement_results) X(_lazy_tableau) X(_stabilizer_tableau) X(_sample_dtype) X(apply_gate) X(circuits) \
@@ -82,6 +87,12 @@ int64_t number(nb::handle value) {
 bool is_size(nb::handle value, nb::handle of) { return number(value) == length(of); }
 bool is_type(nb::handle value, nb::handle type) { return reinterpret_cast<PyObject*>(Py_TYPE(value.ptr())) == type.ptr(); }
 
+// The detectors of a call, for values of any size. A thread keeps it, since new pages for each call take longer than the shots.
+struct Room {
+    std::vector<uint64_t> words;
+    void trim() { trim_vectors(size_t{4} << 20, words); }
+};
+
 // The lock of a program for a block. No code of Python runs between the lock and the block, so a signal handler can't leave it held.
 class Held {
 public:
@@ -141,6 +152,14 @@ public:
         Isa isa;
         if (!usual_isa(isa)) return nb::none();
         const nb::object type = dtype_of(dtype, q);
+        // Above _FEW_SHOTS a large output or much work is for the way with threads. few_records has asked if it calls this.
+        if (!made && shots > number(global(program_, N._FEW_SHOTS))) {
+            // RecordPlan.is_small
+            const int64_t row = packed ? (sizes.columns + 7) / 8 : sizes.columns * number(attr(type, N.itemsize));
+            if (shots * row > number(global(records_, N._SMALL_BYTES))) return nb::none();
+            const double work = static_cast<double>(shots) * nb::cast<double>(attr(plan, N.shot_ns));
+            if (work >= 2 * static_cast<double>(number(global(frames_, N._THREAD_NS)))) return nb::none();
+        }
         const bool noisy = truth(attr(plan, N.noisy));
         if (noisy && !fits(*events, sizes)) return nb::none();
         return answer(program, state, plan, noise, rows, *events, sizes, shots, type, packed, noisy, isa);
@@ -188,15 +207,23 @@ private:
         void* data = nullptr;
         const int bytes = packed ? 1 : static_cast<int>(number(attr(type, N.itemsize)));
         const int64_t columns = packed ? (sizes.columns + 7) / 8 : sizes.columns;
-        nb::object out = checked(np.empty(packed ? np.u8 : type.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(columns), data));
+        nb::object out;
+        if (static_cast<uint64_t>(shots * columns) * static_cast<uint64_t>(bytes) >= output_pool::kMinBytes) {
+            const Py_ssize_t dims[2] = {static_cast<Py_ssize_t>(shots), static_cast<Py_ssize_t>(columns)};
+            out = checked(output_pool::new_array(packed ? np.u8 : type.ptr(), 2, dims, false, nullptr));
+            data = nb::cast<nb::ndarray<nb::c_contig, nb::ndim<2>>>(out).data();
+        } else {
+            out = checked(np.empty(packed ? np.u8 : type.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(columns), data));
+        }
         const bool from_table = truth(attr(plan, N.from_table));
         const int item = packed ? 0 : bytes;
         if (noisy && draw_records(rows, start, gamma, shots, events, from_table, static_cast<uint8_t*>(data), item, isa)) return out;
-        std::unique_ptr<uint64_t[]> room;       // for values of any size
+        ScratchLease<Room> room;
         uint8_t* det = nullptr;
         if (noisy) {
-            room.reset(new uint64_t[static_cast<size_t>(shots * sizes.det_stride) / 8 + 1]);
-            det = reinterpret_cast<uint8_t*>(room.get());
+            const size_t words = static_cast<size_t>(shots * sizes.det_stride) / 8 + 1;
+            if (room->words.size() < words) room->words.resize(words);
+            det = reinterpret_cast<uint8_t*>(room->words.data());
             events.draw(start, gamma, shots, det, det, sizes.det_item, isa, from_table);
         }
         draw_records(rows, start, gamma, shots, det, static_cast<uint8_t*>(data), item, isa);

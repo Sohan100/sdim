@@ -8,7 +8,9 @@ This page is for work on the native code of the event sampler. The law and the r
 | `sdim/_poisson_tables.py` | the count and choice tables in exact integers |
 | `sdim/_poisson_plan.py` | how shots, blocks and words are divided |
 | `sdim/_poisson_build.py` | `build_plan`, from a model to an `EventPlan`, in numba |
-| `sdim/_poisson_kernel.py` | `EventStream` and the numba kernel for every q |
+| `sdim/_poisson_kernel.py` | `EventStream` |
+| `sdim/_poisson_draw.py` | the numba kernel for every q, imported at the first draw without the native one |
+| `sdim/_poisson_rows.py` | the native rows of a model without the arrays of a plan |
 | `native/src/poisson_build.cpp` | the native builder for prime q, and `make_counts` |
 | `native/src/poisson_new.cpp` | `event_rows_of_model`, the `EventRows` of a model in one call |
 | `native/src/poisson_lanes.hpp` | what the native kernels share: the generator, the choice of source and shot, and the loop over tiles and blocks |

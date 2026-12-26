@@ -56,6 +56,8 @@ _PIECE_BYTES, _PIECE_SHOTS = 1 << 18, 1024
 _MOST_PIECE_BYTES, _FEWEST_SHOTS = 1 << 20, 256
 # The first call of a plan makes the table of the noise from this many shots on.
 _TABLE_SHOTS = 256
+# Records of up to this many bytes are faster with one thread and no writes around the caches, see RecordPlan.is_small.
+_SMALL_BYTES = 1 << 23
 # or for small calls from this one on, since it takes about as long as it saves in three of them
 _TABLE_CALLS = 4
 _DETECTORS = np.dtype(np.uint8), np.dtype(np.uint16), np.dtype(np.uint32)
@@ -126,6 +128,7 @@ class RecordPlan:
         self.dtype = _DETECTORS[0 if q <= 128 else 1 if q <= 1 << 15 else 2]
         self.width = (detectors + 7) // 8 if q == 2 else detectors
         self.packed_width = (self.columns + 7) // 8
+        self.shot_ns = self.records / 32 + 20 * noise.expected     # about the time of a shot on one thread
         self.from_table = False
         self._calls = 0
         row = max(1, self.width * self.dtype.itemsize)
@@ -154,6 +157,15 @@ class RecordPlan:
         self._calls += 1
         if not self.from_table and self.noisy and (self._calls == _TABLE_CALLS or shots >= _TABLE_SHOTS):
             self.from_table = self.noise.make_table()
+
+    def work_ns(self, count: int) -> float:
+        """About the time of `count` shots on one thread in ns, for the number of threads."""
+        return count * self.shot_ns
+
+    def is_small(self, count: int, itemsize: int, bit_packed: bool) -> bool:
+        """Whether a call of more than `sdim.program._FEW_SHOTS` shots takes the way of few, which has one thread. `next_calls` has the same rule."""
+        row = self.packed_width if bit_packed else self.columns * itemsize
+        return count * row <= _SMALL_BYTES and self.work_ns(count) < 2 * frame._THREAD_NS
 
     def det_rows(self, count: int) -> tuple:
         """Room for the detectors of some shots, and for no observables."""
@@ -529,8 +541,7 @@ class RecordShots:
         if count > size:
             from ._lazy_jit import thread_count
 
-            work = count * (plan.records / 32 + 20 * plan.noise.expected)
-            threads = min(thread_count() if threads is None else threads, max(1, int(work / frame._THREAD_NS)))
+            threads = min(thread_count() if threads is None else threads, max(1, int(plan.work_ns(count) / frame._THREAD_NS)))
             if threads > 1:
                 from ._tasks import _run_tasks
 
@@ -597,13 +608,15 @@ def next_calls():
     return _made_calls[1]
 
 
-def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bool = True):
+def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bool = True, more: bool = False):
     """
     The array of `Program.sample_measurements` for a few shots, or None for a call that `record_sampler` or the sampler
     with a reference shot has to answer. It gives what `record_sampler` gives and leaves the program and both generators in
-    the same state, with less work before the first shot.
+    the same state, with less work before the first shot. `more` as for `sdim._frame_forward.few_detectors`.
     """
     state = program.__dict__
+    if more and "_record_plan" not in state:
+        return None
     if type(state.get("initial_tableau")) not in (PendingIdentity, PendingWeyl):
         return None
     n, q = program._tableau_size()
@@ -619,13 +632,16 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     plan = _kept_plan(program, circuits, n, q, None, reset_columns)
     if plan is None:
         return None
+    width = plan.packed_width if bit_packed else plan.columns
+    if more and (getattr(plan, "rows", None) is None or not plan.is_small(shots, dtype.itemsize, bit_packed)):
+        return None
     calls = next_calls() if isprime(q) and shots * plan.columns < _SMALL_OUTPUT else None
     if calls is not None and (rows := calls.next(program, shots, given, bit_packed, reset_columns, True)) is not None:
         return rows
     key = _seed_key()
     _leave(program, plan, None)
     plan.expect(shots)
-    out = _backend.output_empty((shots, plan.packed_width if bit_packed else plan.columns), dtype)
+    out = _backend.output_empty((shots, width), dtype)
     plan.fill(key, 0, out, bit_packed)
     return out
 

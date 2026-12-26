@@ -985,6 +985,8 @@ def _chain():
 
 # Calls of at most this many shots have a shorter way to the forward frame sampler (sdim._frame_forward.few_detectors).
 _FEW_SHOTS = 512
+# So have later calls of at most this many, if their output is small and one thread does them (sdim._frame_forward.is_small).
+_MORE_SHOTS = 4096
 # What answers the later calls for records of a program (sdim._measurement_records.next_calls), once a first one has had a plan.
 _RECORD_CALLS = None
 
@@ -6280,11 +6282,11 @@ class Program:
         """
         try:
             rows = None
-            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
+            if (type(shots) is int and 0 < shots <= _MORE_SHOTS and chunk_size is None and method == "frame"
                     and reference == "tableau" and self.__dict__.get("_event_sums") is None
                     and (forward := _frame_forward(self)) is not None):
                 with self._lock:
-                    rows = forward.few_detectors(self, shots, dtype, bool(bit_packed))
+                    rows = forward.few_detectors(self, shots, dtype, bool(bit_packed), shots > _FEW_SHOTS)
                 if rows:
                     return rows
             with self._lock, _circuit_locks(self.circuits):
@@ -6505,7 +6507,7 @@ class Program:
                 if row is not None:
                     return row
             records = None
-            if type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame" and reference == "tableau":
+            if type(shots) is int and 0 < shots <= _MORE_SHOTS and chunk_size is None and method == "frame" and reference == "tableau":
                 if _RECORD_CALLS is not None and "_record_plan" in self.__dict__:
                     rows = _RECORD_CALLS.next(self, shots, dtype, bit_packed, _reset_columns)
                     if rows is not None:
@@ -6522,7 +6524,7 @@ class Program:
                 if method != "frame":
                     raise ValueError(f'method must be "frame", "tableau" or "phase_space", not {method!r}.')
                 if records is not None:
-                    rows = records.few_records(self, shots, dtype, bool(bit_packed), bool(_reset_columns))
+                    rows = records.few_records(self, shots, dtype, bool(bit_packed), bool(_reset_columns), shots > _FEW_SHOTS)
                     if rows is not None:
                         if _RECORD_CALLS is None:
                             globals()["_RECORD_CALLS"] = records.next_calls()

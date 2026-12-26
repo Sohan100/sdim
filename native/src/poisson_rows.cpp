@@ -1,5 +1,5 @@
 // The kernel of the event sampler at q = 2, and the class EventRows for every q. docs/design/noise-events.md has the rules
-// that fix every bit, and sdim/_poisson_kernel.py is the same kernel in numba.
+// that fix every bit, and sdim/_poisson_draw.py is the same kernel in numba.
 //
 // The work of a block and a tile has three steps: the words of the eight lanes, then the source, the row and the
 // coefficients of each event, then the flips. An instruction set replaces the first two. With AVX2 and AVX-512

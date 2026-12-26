@@ -26,8 +26,8 @@ from . import _backend
 from . import _poisson_kernel as kernel
 from ._locks import alone_under_lock, under_lock
 from ._model_store import ModelStore
-from ._poisson_build import build_plan, native_rows
 from ._poisson_plan import DEM_STREAM, value_bytes
+from ._poisson_rows import native_rows
 from .dem import (
     CompiledDemSampler,
     DetectorErrorModel,
@@ -266,6 +266,8 @@ class ModelEvents:
         if type(q) is not int or not 2 <= q < 1 << 31:
             return None
         try:
+            from ._poisson_build import build_plan
+
             return cls(dem, build_plan(dem))
         except (TypeError, ValueError):
             return None

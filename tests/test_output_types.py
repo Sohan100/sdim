@@ -12,7 +12,7 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism
 # Both sides of the largest q of each type, for values and for the sum of two values. 128 and 256 are not prime.
 DIMENSIONS = 2, 3, 127, 128, 131, 251, 256, 257, 32749, 32771, 65521, 65537, 2147483629
 TYPES = "auto", np.int8, np.uint8, np.int16, np.uint16, np.int32, np.uint32, np.uint64
-# Up to 512 shots (sdim.program._FEW_SHOTS) take a way of their own, which never goes around the caches.
+# Up to 512 shots (sdim.program._FEW_SHOTS), or 4096 with a small output, take a way of their own, which never goes around the caches.
 SHOTS = 3, 300, 1100
 # Rows of 512 values share their first and last lines of memory with others when they go around the caches, rows of 4,224
 # have more than _SHARED_ROW bytes in each type.

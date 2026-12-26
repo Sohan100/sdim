@@ -135,16 +135,21 @@ size_t usable_memory() {
 #endif
 
 // The largest buffer above kCapBytes that stays with its pages on offer: kSpareBytes, but at most a quarter of the
-// memory that the process may use. Read once.
-size_t spare_most() {
+// memory that the process may use. Read when the first such buffer comes back, since the files of the control groups take
+// longer than a short call. Two threads may both read them, so a fork in between leaves no lock held.
+constexpr size_t kNotRead = SIZE_MAX;
+std::atomic<size_t> spare_known{kNotRead};
+size_t spare_most() noexcept {
 #if defined(__linux__) && defined(MADV_FREE)
-    static const size_t most = [] {
+    size_t most = spare_known.load(std::memory_order_relaxed);
+    if (most == kNotRead) {
         try {
-            return std::min(kSpareBytes, usable_memory() / 4);
+            most = std::min(kSpareBytes, usable_memory() / 4);
         } catch (...) {
-            return size_t{0};
+            most = 0;
         }
-    }();
+        spare_known.store(most, std::memory_order_relaxed);
+    }
     return most;
 #else
     return 0;
@@ -203,8 +208,8 @@ struct State {
     uint64_t clock = 0;
     std::vector<Entry> entries;  // at most one per size class
     Entry spare{};               // the last released buffer above kCapBytes, whose pages are on offer. Not in `retained`
-    size_t spare_most = output_pool::spare_most();   // its largest size
-    bool spare_set = false;      // a test has set spare_most, so the limit on the address space does not count
+    size_t spare_most = 0;       // its largest size, if a test has set it, and else that of output_pool::spare_most()
+    bool spare_set = false;      // a test has set it, so the limit on the address space does not count
     bool refused = false;        // the system had no memory once, so no buffer is kept as `spare` any more
     uint64_t hits = 0, misses = 0, kept = 0, replaced = 0, evicted = 0, dropped = 0;
     // For tests: a byte that fills every buffer handed out for output_empty, -1 for none.
@@ -248,8 +253,8 @@ bool release_all();
 
 // Whether a released buffer of this class becomes the spare one. Call with the lock held.
 bool spare_locked(State& s, size_t cls) {
-    return mode_locked(s) == kOn && s.cap >= kCapBytes && cls > s.cap && cls <= s.spare_most && !s.refused &&
-           (s.spare_set || cls <= address_share());
+    return mode_locked(s) == kOn && s.cap >= kCapBytes && cls > s.cap && !s.refused &&
+           (s.spare_set ? cls <= s.spare_most : cls <= spare_most() && cls <= address_share());
 }
 
 // A buffer of at least `bytes` bytes, whose size class goes to *cls: the pool's buffer of that
@@ -344,6 +349,7 @@ void give(void* p, size_t cls) noexcept {
     if (cls > kCapBytes) {
         Entry old{};
         bool spare = false;
+        (void)spare_most();     // reads files the first time, so not under the lock
         {
             std::lock_guard<std::mutex> lock(*s.mu);
             spare = spare_locked(s, cls);
@@ -855,13 +861,15 @@ void bind_output_pool_impl(nb::module_& m) {
         int mode = 0;
         size_t cap = 0, retained = 0, buffers = 0, spare = 0, spare_most = 0;
         uint64_t counts[6] = {};
+        const bool limits_read = spare_known.load() != kNotRead;
+        const size_t own = output_pool::spare_most();
         {
             std::lock_guard<std::mutex> lock(*s.mu);
             mode = mode_locked(s);
             cap = s.cap;
             retained = s.retained;
             spare = s.spare.bytes;
-            spare_most = s.spare_most;
+            spare_most = s.spare_set ? s.spare_most : own;
             buffers = s.entries.size();
             const uint64_t now[6] = {s.hits, s.misses, s.kept, s.replaced, s.evicted, s.dropped};
             std::copy(now, now + 6, counts);
@@ -871,6 +879,7 @@ void bind_output_pool_impl(nb::module_& m) {
         out["cap"] = cap;
         out["spare_bytes"] = spare;
         out["spare_most"] = spare_most;
+        out["limits_read"] = limits_read;       // before this call, which reads them itself
         out["retained_bytes"] = retained;
         out["retained_buffers"] = buffers;
         out["hits"] = counts[0];

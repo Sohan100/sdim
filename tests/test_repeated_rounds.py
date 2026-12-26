@@ -174,3 +174,76 @@ def test_long_sums_that_end_after_a_skip(q, code):
             for options in ({}, {"large": 0}):
                 (_, *_), skipped = check(n, q, gates, **options)
                 assert skipped > 0
+
+
+def check_without_the_extension(n, q, gates):
+    """The relations next to those of the numba kernel, with the constants from a shot of the circuit."""
+    from sdim import Circuit
+    from sdim import _measurement_records as records
+    from sdim._measurement_records_kernel import record_relations
+
+    names = {H: "H", H_INV: "H_INV", P: "P", P_INV: "P_INV", CNOT: "CNOT", CNOT_INV: "CNOT_INV", CZ: "CZ", CZ_INV: "CZ_INV",
+             SWAP: "SWAP", M: "M", M_X: "M_X", RESET: "RESET"}
+    found, _ = search(n, q, gates, ())
+    want = record_relations(n, q, np.array(gates, dtype=np.int64).ravel(), np.zeros(0, dtype=np.int64), 1 << 40, 1 << 30)
+    assert [column.tolist() for column in want[:3]] == found[:3]
+    circuit = Circuit(n, q)
+    for code, a, b in gates:
+        circuit.add_gate(names[code], a, *([b] if code in TWO else []))
+    relations = tuple(np.array(column, dtype=np.int64) for column in found[:3])
+    assert records._shot_constants([circuit], None, q, relations).tolist() == found[3]
+    same, _ = search(n, q, gates, (), rounds=True, large=0)
+    assert same == found
+    return found
+
+
+def test_a_solve_of_the_sums_that_can_cancel_gives_the_relations_of_the_way_without_the_extension():
+    """The search leaves out sums that are alone in a row before it solves."""
+    # The last look at the sums solves here, after the X parts became 0.
+    last = [(H, 4, 0), (CNOT_INV, 4, 0), (M_X, 5, 0), (CNOT, 2, 6), (CNOT, 5, 3), (P_INV, 3, 0), (H_INV, 2, 0), (CNOT, 2, 6),
+            (SWAP, 1, 0), (H, 3, 0), (CNOT, 1, 6), (RESET, 1, 0), (M, 2, 0), (M, 3, 0), (M, 5, 0), (M, 6, 0)]
+    check_without_the_extension(7, 2, last)
+    rng, several = random.Random(29), 0
+    for case in range(400):
+        q, n = (2, 2, 2, 3, 257, 65537)[case % 6], rng.randint(3, 20)
+        gates = []
+        for _ in range(rng.randint(1, 3)):
+            some = []
+            for _ in range(rng.randint(3, 4 * n)):
+                a, b = rng.sample(range(n), 2)
+                c = (b + 1) % n if (b + 1) % n != a else b
+                some += [(RESET, a, 0), (CNOT, b, a), (CNOT, c, a), (M, a, 0)] if rng.random() < 0.6 else \
+                    [(RESET, a, 0), (H, a, 0), (CNOT, a, b), (H_INV, a, 0), (M, a, 0)]
+            gates += some * rng.choice((1, 1, 2, 7))
+        gates += [(M, a, 0) for a in range(n) if rng.random() < 0.8]
+        several += len(check_without_the_extension(n, q, gates)[3]) > 5
+    assert several > 50
+
+
+def test_a_search_with_a_guard_ends_like_the_probe_and_the_search_after_it():
+    rng, ends = random.Random(31), {"tangled": 0, "costly": 0, "found": 0}
+    for case in range(600):
+        q, n = (2, 2, 3, 5, 257, 65537)[case % 6], rng.randint(2, 14)
+        if case % 3 == 0:
+            gates = [gate for _ in range(rng.randint(2, 12)) for gate in
+                     [(CNOT, a, a + 1) for a in range(n - 1)] + [(rng.choice((M, M_X)), a, 0) for a in range(n)]]
+        else:
+            part = checks(rng, max(n, 3), 2) if case % 3 == 1 else some_gates(rng, n, 5 * n, 1)
+            part = [gate for gate in part if gate[0] != MUL]
+            gates = some_gates(rng, n, 4, 1) + part * rng.randint(1, 12) + some_gates(rng, n, 9, 1)
+            gates = [gate for gate in gates if gate[0] != MUL]
+        n = max(n, 3)
+        flat, none = np.array(gates, dtype=np.int64).ravel(), np.zeros(0, dtype=np.int64)
+        for _ in range(6):
+            guard = rng.choice((0, 3, 20, 100)), rng.choice((0, 1, 2)), rng.choice((1, n, 40, 10 ** 6))
+            limits = {"terms": rng.choice((40, NO_LIMIT)), "solving": rng.choice((0, 10 ** 4, 1 << 30)), "clearing": rng.choice((9, NO_LIMIT))}
+            for rounds in (False, True):
+                found, _ = search(n, q, gates, (), rounds=rounds, guard=guard, **limits)
+                if native.tangled_records(n, q, flat, none, *guard):
+                    assert found is None
+                    ends["tangled"] += 1
+                else:
+                    want, _ = search(n, q, gates, (), **limits)
+                    assert found == want
+                    ends["costly" if found == () else "found"] += found is not None
+    assert min(ends.values()) > 100, ends

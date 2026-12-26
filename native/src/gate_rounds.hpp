@@ -4,17 +4,12 @@
 #include "record_plan.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <unordered_map>
 #include <vector>
 
 namespace sdim_native {
-
-// Runs [first, end) of the list repeat after `size` runs. The hashes say so, and same_gates() is sure.
-struct GateRounds {
-    std::size_t first, size, end;
-};
 
 inline std::size_t run_start(const GateList& gates, std::size_t run) { return run ? gates.runs[run - 1].end : 0; }
 
@@ -41,13 +36,12 @@ inline std::vector<GateRounds> find_rounds(const GateList& gates) {
     }
     // The run before each one with the same key.
     constexpr std::size_t kNone = ~std::size_t{0};
-    std::unordered_map<std::uint64_t, std::size_t> last;
-    last.reserve(std::min<std::size_t>(count, 4096));
-    std::vector<std::size_t> before(count);
+    std::vector<std::size_t> before(count), last(std::bit_ceil(2 * count), kNone);      // an open table with the last run of each key
     for (std::size_t r = 0; r < count; ++r) {
-        const auto [at, fresh] = last.try_emplace(key[r], r);
-        before[r] = fresh ? kNone : at->second;
-        at->second = r;
+        std::size_t at = static_cast<std::size_t>(key[r] >> 32) & (last.size() - 1);
+        while (last[at] != kNone && key[last[at]] != key[r]) at = (at + 1) & (last.size() - 1);
+        before[r] = last[at];
+        last[at] = r;
     }
     std::size_t work = 16 * count;
     for (std::size_t end = count; end >= 6;) {

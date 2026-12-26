@@ -1,5 +1,5 @@
 // The kernel of the event sampler at q > 2, with rows of residues. docs/design/noise-events.md has the rules that fix every
-// value, and sdim/_poisson_kernel.py is the same kernel in numba.
+// value, and sdim/_poisson_draw.py is the same kernel in numba.
 #include "poisson_rows.hpp"
 
 #include "poisson_lanes.hpp"

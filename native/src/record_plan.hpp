@@ -23,6 +23,11 @@ struct GateRun {    // consecutive gates of one code
     std::size_t end;
 };
 
+// Runs [first, end) of a list repeat after `size` runs. The hashes of find_rounds() or a loop say so, and same_gates() is sure.
+struct GateRounds {
+    std::size_t first, size, end;
+};
+
 // The gates of a circuit without its noise, as FrameForward holds them, or as rows (code, a, b) in `rows`.
 struct GateList {
     std::size_t count = 0;
@@ -30,15 +35,19 @@ struct GateList {
     const GateRun* runs = nullptr;
     std::size_t run_count = 0;
     const std::int64_t* rows = nullptr;
+    const std::vector<GateRounds>* rounds = nullptr;    // the last one first, if the circuit says them
 };
 
 // Relation i is on the records rows[ends[i] .. ends[i + 1]) with their factors, the last of which it fixes.
 struct Relations {
-    std::vector<std::int64_t> ends{0}, rows, factors, constants;
+    std::vector<std::int64_t> ends{0}, constants;
+    std::vector<std::int32_t> rows, factors;
 };
 
 struct SearchLimits {
     std::int64_t terms = 0, solving = 0, clearing = std::numeric_limits<std::int64_t>::max();
+    // With `probed` records the search also stops, as too long, where tangled_gates(.., reached, each, probed) is true.
+    std::int64_t reached = 0, each = 0, probed = 0;
 };
 enum class SearchEnd { found, too_long, costly };
 

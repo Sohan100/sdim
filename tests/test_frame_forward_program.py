@@ -20,6 +20,7 @@ from sdim._frame_forward import ForwardShots, _runs_objects, plan_of
 from sdim.circuit import _GATE_PARAMS, operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.gatedata import GateData
+from sdim.stim_io import from_stim
 from sdim.tableau._draws import with_private_draws, zero_outcomes
 from sdim.tableau.tableau_prime import ExtendedTableau
 
@@ -594,6 +595,72 @@ def test_a_call_for_a_few_shots_gives_what_a_long_way_gives(monkeypatch):
                     after = int(np.random.randint(1 << 60, dtype=np.int64)), random.random()
                     found.append((det.dtype, obs.dtype, det.tolist(), obs.tolist(), after, outcomes(program)))
                 assert found[0] == found[1]
+
+
+@pytest.mark.parametrize("q", [2, 3, 4, 6, 7, 257, 65537])
+def test_later_calls_around_the_limits_of_the_short_way_give_what_the_long_way_gives(monkeypatch, q):
+    """Detectors and records of first and later calls: the arrays, the state of both generators and the reference shot."""
+    from sdim import program as module
+
+    calls = [(name, shots, options) for shots in (512, 513, 1000, 1024, 2048, 4096, 4097)
+             for name in ("sample_detectors", "sample_measurements")
+             for options in ({}, dict(dtype="auto"), dict(bit_packed=True))[:3 if q == 2 else 2]]
+    for case in range(3):
+        if q in (4, 6):
+            circuit = Circuit(3, q)
+            rng = random.Random(case)
+            for _ in range(30):
+                gate = rng.choice(["H", "P", "CNOT", "M", "N1"])
+                circuit.add_gate(gate, *rng.sample(range(3), 2 if gate == "CNOT" else 1),
+                                 **({"prob": 0.2, "noise_channel": "d"} if gate == "N1" else {}))
+            names = ("sample_measurements",)
+        else:
+            circuit, names = random_circuit(q, case), ("sample_detectors", "sample_measurements")
+        found = []
+        for more in (4096, 0):
+            monkeypatch.setattr(module, "_MORE_SHOTS", more)
+            for first in (0, 3):                    # as the first call of a program, and as a later one
+                rows = []
+                for name, shots, options in calls:
+                    if name not in names:
+                        continue
+                    seeded(shots)
+                    program = Program(circuit)
+                    if first:
+                        getattr(program, name)(first)
+                        seeded(shots)
+                    arrays = getattr(program, name)(shots, **options)
+                    arrays = arrays if type(arrays) is tuple else (arrays,)
+                    after = int(np.random.randint(1 << 60, dtype=np.int64)), random.random()
+                    rows.append(([(a.dtype, a.shape, a.tobytes()) for a in arrays], after, outcomes(program)))
+                found.append(rows)
+        assert found[0] == found[2] and found[1] == found[3]
+
+
+def test_the_short_way_takes_more_shots_only_for_small_outputs(monkeypatch):
+    from sdim import _frame_forward, _measurement_records
+
+    if _backend._native() is None:
+        pytest.skip("the short way needs the extension")
+    program = Program(from_stim("R 0 1\nREPEAT 9 {\nDEPOLARIZE1(0.1) 0 1\nCX 0 1\nMR 1\nDETECTOR rec[-1]\n}\n"))
+    program.sample_detectors(3)
+    program.sample_measurements(3)
+    taken = []
+    for module, name in ((_frame_forward, "few_detectors"), (_measurement_records, "few_records")):
+        def told(*args, _made=getattr(module, name), **options):
+            rows = _made(*args, **options)
+            taken.append(rows is not None)
+            return rows
+        monkeypatch.setattr(module, name, told)
+    for small in (1 << 20, 0):
+        monkeypatch.setattr(_frame_forward, "_SMALL_BYTES", small)
+        monkeypatch.setattr(_measurement_records, "_SMALL_BYTES", small)
+        for shots in (512, 600, 4096, 4097):
+            program.sample_detectors(shots, dtype="auto")
+            monkeypatch.setattr("sdim.program._RECORD_CALLS", None)         # which answers calls of a few shots before that
+            program.sample_measurements(shots, dtype="auto")
+        assert taken == ([True, True] * 3 if small else [True, True] + [False, False] * 2)
+        taken.clear()
 
 
 @pytest.mark.skipif(not hasattr(np.random, "set_bit_generator"), reason="NumPy 1.24 brought it")
