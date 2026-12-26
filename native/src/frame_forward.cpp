@@ -1369,7 +1369,7 @@ public:
         for (size_t a = n; a-- > 0;) fill(static_cast<int64_t>(a), f[2 * a + 1]);
         if (too_large()) return false;
         std::reverse(fills.begin(), fills.end());
-        t_.places.resize(t_.places.size() + 4);     // a reader copies four places at once
+        if (!kRows) t_.places.resize(t_.places.size() + 4);     // a reader copies four places at once
         return true;
     }
 
@@ -1573,6 +1573,13 @@ struct Target {
     int most_words = 0;     // if not 0, at most this many words of shots together, but whole tiles
     bool raw = false;       // the columns are the M, M_X and RESET outcomes of a circuit object, all in data[0]
     const int64_t* reference = nullptr;     // with raw, values below q that are added to the columns, or null
+    // At q = 2 without observables: in place of the rows, the columns of a block of 1 << column_shift shots, one after the other. A run
+    // starts at bit 0 of word `word` of each.
+    uint64_t* columns = nullptr;
+    int column_shift = 0;
+    int64_t word = 0;
+
+    uint64_t* column(int64_t c) const { return columns + (c << (column_shift - 6)) + word; }
 };
 
 inline void put(uint8_t* out, int item, int64_t i, uint64_t v) {
@@ -1978,6 +1985,10 @@ public:
         constexpr int U = W * R::kUnits;
         const int64_t bytes = out.item ? out.width[part] * out.item : (out.width[part] + 7) / 8;
         if constexpr (R::kUnits == 1) {
+            if (out.columns) {
+                for (int64_t c = 0; c < count; ++c) std::memcpy(out.column(first + c), columns + c * U, U * sizeof(Unit));
+                return;
+            }
             const int64_t stride = (count + 63) / 64;
             std::vector<uint64_t>& rows = work_->rows;
             rows.resize(static_cast<size_t>(stride * 64 * W));
@@ -2058,8 +2069,10 @@ public:
     // The rows of the tiles first .. first + tiles - 1 from a table, `stride` words or values for each shot. rows is the
     // row of shot `from`.
     // With `apart` the rows stay as they are, and the additions wait in later() in any order, with the sets as their rows.
+    // With a `shift`, at q = 2, `rows` is the word of the first tile in the first of the columns that Target describes, of 1 << shift bits.
     SDIM_FF_INLINE void scatter(const Table& table, int64_t first, int64_t tiles, int64_t from, int64_t to,
-                                typename R::Value* rows, int64_t stride, [[maybe_unused]] Isa isa, [[maybe_unused]] bool apart = false) {
+                                typename R::Value* rows, int64_t stride, [[maybe_unused]] Isa isa, [[maybe_unused]] bool apart = false,
+                                [[maybe_unused]] int shift = 0) {
         const uint32_t *ends = table.ends.data(), *places = table.places.data(), *coefs = table.coefs.data();
         const uint64_t q = r_.q, inverse = inverse_64(q);
         [[maybe_unused]] const LongRows* const long_rows = table.long_rows.get();
@@ -2079,6 +2092,12 @@ public:
                 if (long_rows && long_rows->number(set) >= 0) {
                     later.add(static_cast<uint64_t>(shot - from), long_rows->number(set), v);
                     if (later.full()) flush();
+                    return;
+                }
+            }
+            if constexpr (R::kUnits == 1) {
+                if (shift) {
+                    for (uint32_t k = ends[set]; k < ends[set + 1]; ++k) rows[(uint64_t{places[k]} << (shift - 6)) + static_cast<uint64_t>(shot / 64)] ^= uint64_t{1} << (shot & 63);
                     return;
                 }
             }
@@ -2128,13 +2147,14 @@ public:
         }, [&](const Block& block, int64_t base, int64_t events, Lanes& lanes) SDIM_FF_INLINE_LAMBDA {
             if constexpr (R::kUnits == 1) {
                 const Table::Sources& s = table.groups[static_cast<size_t>(block.group)];
-                uint64_t* const to = rows + (base - from) * stride;
+                uint64_t* const to = rows + (shift ? base / 64 : (base - from) * stride);
                 if (block.form >= kFirstEvent) {
                     if (s.kinds.empty()) return false;
-                    scatter_first(table, s, block, events, lanes, to, stride);
+                    scatter_first(table, s, block, events, lanes, to, stride, shift);
                     return true;
                 }
-                scatter_bits(table, s.sets.data() + block.first * s.rank, block.equal ? nullptr : s.bounds.data() + block.first, s.rank, block, events, lanes, to, stride);
+                scatter_bits(table, s.sets.data() + block.first * s.rank, block.equal ? nullptr : s.bounds.data() + block.first, s.rank, block, events, lanes, to, stride,
+                             shift);
                 return true;
             } else {
                 return false;
@@ -2468,10 +2488,10 @@ private:
     // Paulis that are there, then their places, then the bits. bounds is null if the rates are equal. A candidate that is not
     // kept has no Pauli.
     SDIM_FF_INLINE void scatter_bits(const Table& table, const uint32_t* sets, const uint64_t* bounds, int rank, const Block& block, int64_t events,
-                                     Lanes& lanes, uint64_t* rows, int64_t stride) {
+                                     Lanes& lanes, uint64_t* rows, int64_t stride, int shift) {
         constexpr int kBatch = kBatches * kLanes;
         const auto count = static_cast<uint64_t>(block.count), mask = static_cast<uint64_t>(p_.shots - 1);
-        const auto row_bits = static_cast<uint64_t>(stride) * 64;
+        const uint64_t row_bits = shift ? 1 : static_cast<uint64_t>(stride) * 64;
         const bool one = block.form < kOne;
         const uint64_t fixed = one ? uint64_t{1} << (block.form == kPhase) : 0, some = one ? 0 : (uint64_t{1} << rank) - 1;
         alignas(64) uint64_t raw[kGroups * (kLanes + kBatch)], source[kEvents], at[kEvents], bits[kEvents];
@@ -2496,15 +2516,15 @@ private:
                     }
                 }
             }
-            scatter_sets(table, sets, rank, now, source, at, bits, rows, stride);
+            scatter_sets(table, sets, rank, now, source, at, bits, rows, stride, shift);
         }
     }
 
     // The same for a block of first events with choice tables. A second event of a gate in a shot has no Pauli.
     SDIM_FF_INLINE void scatter_first(const Table& table, const Table::Sources& s, const Block& block, int64_t events, Lanes& lanes,
-                                      uint64_t* rows, int64_t stride) {
+                                      uint64_t* rows, int64_t stride, int shift) {
         const auto count = static_cast<uint64_t>(block.count), shots = static_cast<uint64_t>(p_.shots);
-        const auto row_bits = static_cast<uint64_t>(stride) * 64;
+        const uint64_t row_bits = shift ? 1 : static_cast<uint64_t>(stride) * 64;
         const auto rank = static_cast<uint64_t>(s.rank);
         const uint32_t* const kinds = s.kinds.data() + block.first;
         const uint64_t* const bounds = block.equal ? nullptr : s.bounds.data() + block.first;
@@ -2534,15 +2554,16 @@ private:
                 at[i] = shot * row_bits;
                 bits[i] = kept ? table.paulis[static_cast<size_t>(kind.row) + cell] : 0;
             }
-            scatter_sets(table, s.sets.data() + static_cast<uint64_t>(block.first) * rank, s.rank, now, source, at, bits, rows, stride);
+            scatter_sets(table, s.sets.data() + static_cast<uint64_t>(block.first) * rank, s.rank, now, source, at, bits, rows, stride, shift);
         }
     }
 
     // Adds events 0 .. now - 1 to the rows. bits says which of the `rank` sets from sets + source on an event has, and `at` is
     // the first bit of its shot.
     SDIM_FF_INLINE void scatter_sets(const Table& table, const uint32_t* sets, int rank, int now, const uint64_t* source, const uint64_t* at,
-                                     const uint64_t* bits, uint64_t* rows, int64_t stride) {
+                                     const uint64_t* bits, uint64_t* rows, int64_t stride, int shift) {
         constexpr int kNear = 4;        // so many places are copied at once
+        const bool whole = table.words && !shift;
         const uint32_t *ends = table.ends.data(), *places = table.places.data();
         alignas(64) uint64_t set_at[4 * kEvents + 4];
         alignas(64) uint32_t set[4 * kEvents + 4];
@@ -2556,12 +2577,12 @@ private:
             }
         }
         // For rows or tables beyond the caches each step fetches what the next one reads, for all events.
-        const bool ahead = !table.words && p_.shots * stride * 8 > kFarBytes;
+        const bool ahead = !whole && (shift ? int64_t{1} << shift : p_.shots) * stride * 8 > kFarBytes;
         if (ahead) {
             for (size_t i = 0; i < n; ++i) SDIM_FF_FETCH(ends + set[i]);
             for (size_t i = 0; i < n; ++i) SDIM_FF_FETCH(places + ends[set[i]]);
         }
-        if (table.words) {
+        if (whole) {
             for (size_t i = 0; i < n; ++i) {
                 uint64_t* row = rows + (set_at[i] >> 6);
                 const uint64_t* own = table.bits.data() + static_cast<size_t>(set[i]) * static_cast<size_t>(stride);
@@ -2575,9 +2596,9 @@ private:
             const size_t size = ends[set[i] + 1] - ends[set[i]];
             if (targets_.size() < m + size + kNear) targets_.resize(2 * (m + size) + 4096);
             uint64_t* to = targets_.data() + m;
-            for (int k = 0; k < kNear; ++k) to[k] = set_at[i] + from[k];
+            for (int k = 0; k < kNear; ++k) to[k] = set_at[i] + (uint64_t{from[k]} << shift);
             if (size > kNear) {
-                for (size_t k = kNear; k < size; ++k) to[k] = set_at[i] + from[k];
+                for (size_t k = kNear; k < size; ++k) to[k] = set_at[i] + (uint64_t{from[k]} << shift);
             }
             m += size;
         }
@@ -2913,6 +2934,12 @@ SDIM_FF_INLINE void run_shots(const Plan& p, Run<R>& run, int64_t first, int64_t
     } else {
         run.template go<W>(tile, tiles, low, from, from + count);
     }
+    if constexpr (R::kUnits == 1) {
+        if (out.columns) {
+            for (int64_t c = 0; c < out.width[0]; ++c) run.template column<W>(c, out.column(c));
+            return;
+        }
+    }
     write_rows<R, W>(run, from - 64 * low, from - 64 * low + count, out, isa, rows);
 }
 
@@ -2923,6 +2950,12 @@ SDIM_FF_INLINE void run_width(const Plan& p, const Table* table, Run<R>& run, in
         const int64_t tile = first / p.shots, from = first - tile * p.shots;
         using Value = typename R::Value;
         const int64_t stride = R::kUnits == 1 ? (out.width[0] + 63) / 64 + (out.width[1] + 63) / 64 : out.width[0] + out.width[1];
+        if constexpr (R::kUnits == 1) {
+            if (out.columns) {
+                run.scatter(*table, tile, words * 64 / p.shots, from, from + count, out.column(0), stride, isa, false, out.column_shift);
+                return;
+            }
+        }
         const bool apart = run.takes_apart(*table, count, stride);
         const int64_t some = apart ? std::max<int64_t>(1, kBlock / (stride * static_cast<int64_t>(sizeof(Value)))) : count;
         rows.assign((static_cast<size_t>(stride * some) * sizeof(Value) + 7) / 8, 0);
@@ -2994,7 +3027,8 @@ Isa kernel_of(Isa isa, const X86Words& words) {
 constexpr int64_t kTableBytes = 1 << 19, kFrameBytes = 1 << 19;
 
 template <class R>
-void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, int64_t first, int64_t count, Target out, Isa isa) {
+void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, int64_t first, int64_t count, Target out, Isa isa,
+               const SmallFrame::ColumnReader* reader) {
     Run<R> run(p, ring, start, gamma, slow_count, kept_counts);
     std::vector<uint64_t>& rows = run.rows();
     [[maybe_unused]] const Isa kernel = kernel_of(isa, x86_words());
@@ -3014,28 +3048,41 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
     // Short rows of a table are faster with 256 bits, up to 1.7 times at d = 3. The rows are the same.
     const bool narrow = table && out.width[0] + out.width[1] < 512 && kernel_of(Isa::avx2, x86_words()) == Isa::avx2;
 #endif
-    while (count > 0) {
-        const int64_t skip = first % p.shots;
-        // Fewer words than a tile has are enough for a few shots in the gates.
-        int words = table ? least : 1;
-        const auto reach = [&] { return (skip / 64 / words + 1) * words * 64 - skip; };
-        while (words < most && reach() < count) words *= 2;
-        const int64_t now = std::min(count, reach());
+    const auto draw = [&](int64_t count) {
+        while (count > 0) {
+            const int64_t skip = first % p.shots;
+            // Fewer words than a tile has are enough for a few shots in the gates.
+            int words = table ? least : 1;
+            const auto reach = [&] { return (skip / 64 / words + 1) * words * 64 - skip; };
+            while (words < most && reach() < count) words *= 2;
+            const int64_t now = std::min(count, reach());
 #ifdef SDIM_FF_X86
-        if (kernel == Isa::avx512 && !narrow) {
-            run_avx512(p, table, run, words, first, now, out, isa, rows);
-        } else if (kernel == Isa::avx512 || kernel == Isa::avx2) {
-            run_avx2(p, table, run, words, first, now, out, isa, rows);
-        } else
+            if (kernel == Isa::avx512 && !narrow) {
+                run_avx512(p, table, run, words, first, now, out, isa, rows);
+            } else if (kernel == Isa::avx512 || kernel == Isa::avx2) {
+                run_avx2(p, table, run, words, first, now, out, isa, rows);
+            } else
 #endif
-        {
-            run_plain(p, table, run, words, first, now, out, isa, rows);
+            {
+                run_plain(p, table, run, words, first, now, out, isa, rows);
+            }
+            out.word += now / 64;
+            for (int part = 0; part < 2 && !out.columns; ++part) {
+                out.data[part] += now * (out.item ? out.width[part] * out.item : (out.width[part] + 7) / 8);
+            }
+            first += now;
+            count -= now;
         }
-        for (int part = 0; part < 2; ++part) {
-            out.data[part] += now * (out.item ? out.width[part] * out.item : (out.width[part] + 7) / 8);
-        }
-        first += now;
-        count -= now;
+    };
+    if (!reader) return draw(count);
+    const int64_t block = int64_t{1} << out.column_shift;
+    const auto size = static_cast<size_t>(out.width[0] * (block / 64));
+    for (int64_t done = 0; done < count; done += block) {
+        const int64_t now = std::min(count - done, block);
+        out.word = 0;
+        if (table) std::memset(out.columns, 0, size * sizeof(uint64_t));
+        draw(now);
+        (*reader)(done, now);
     }
 }
 
@@ -3543,6 +3590,7 @@ public:
                 if (!made && row_words(plan_.circuit) <= most_words) sweep(std::integral_constant<Sets, Sets::bits>{});
             }
         }
+        if (made && made->words && !has_observables()) list_places(*made);
         if (made && plan_.circuit.q == 2) {
             made->paulis.resize(plan_.choices.size() / 4);
             for (size_t i = 0; i < plan_.choices.size(); ++i) made->paulis[i / 4] |= static_cast<uint8_t>((plan_.choices[i] != 0) << (i % 4));
@@ -3614,10 +3662,7 @@ public:
             (packed && c.q != 2) || (write != static_cast<int>(Write::all) && write != static_cast<int>(Write::stream) && write != static_cast<int>(Write::clear))) {
             throw nb::value_error("FrameForward: the arguments of a draw are not valid");
         }
-        // A stream has 2^56 pair numbers (sdim/_poisson_plan.py), and a shot has a number below 2^63.
-        const uint64_t end = static_cast<uint64_t>(first) + static_cast<uint64_t>(count);
-        if (end >> 63 || end / static_cast<uint64_t>(plan_.shots) + 1 > (uint64_t{1} << 56) / std::max<uint64_t>(1, plan_pairs(plan_)))
-            throw nb::value_error("the stream of this seed has no more shots");
+        check_end(first, count);
         const int64_t columns = static_cast<int64_t>(c.ends.size()) - 1;
         Py_buffer views[2];
         int held = 0;
@@ -3665,6 +3710,24 @@ public:
         observables = static_cast<int64_t>(c.ends.size()) - 1 - c.detectors;
         q = c.q;
         return ready_;
+    }
+
+    int64_t column_words(bool from_table) const override {
+        if (!ready_ || plan_.circuit.q != 2 || has_observables() || (from_table && (!table_ || table_->places.empty()))) return 0;
+        return std::max<int64_t>(8, plan_.shots / 64);
+    }
+    void draw_columns(uint64_t start, uint64_t gamma, int64_t first, int64_t count, uint64_t* columns, Isa isa, bool from_table,
+                      const ColumnReader& reader) const override {
+        check_end(first, count);
+        const int64_t words = column_words(from_table);
+        if (!words || first % (64 * words)) {
+            throw nb::value_error("FrameForward: the arguments of a draw are not valid");
+        }
+        Target out{};
+        out.width[0] = plan_.circuit.detectors;
+        out.columns = columns;
+        out.column_shift = std::countr_zero(static_cast<uint64_t>(64 * words));
+        run(start, gamma, first, count, out, isa, from_table, &reader);
     }
 
     void draw(uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa,
@@ -3887,13 +3950,40 @@ private:
     }
 
     // The run of sample() and draw(), without the GIL.
-    void run(uint64_t start, uint64_t gamma, int64_t first, int64_t count, const Target& out, Isa isa, bool from_table) const {
+    bool has_observables() const { return static_cast<int64_t>(plan_.circuit.ends.size()) - 1 != plan_.circuit.detectors; }
+
+    // The places of sets that are rows of bits, which draw_columns() needs. None for sets with many places, which are slow one by one.
+    static void list_places(Table& t) {
+        const auto words = static_cast<size_t>(t.words), sets = t.bits.size() / words;
+        size_t all = 0;
+        for (const uint64_t w : t.bits) all += static_cast<size_t>(std::popcount(w));
+        if (all > sets * (8 + 4 * words)) return;
+        t.ends.assign(1, 0);
+        t.ends.reserve(sets + 1);
+        t.places.clear();
+        t.places.reserve(all + 4);
+        for (size_t i = 0; i < t.bits.size(); ++i) {
+            for (uint64_t w = t.bits[i]; w; w &= w - 1) t.places.push_back(static_cast<uint32_t>(i % words * 64) + static_cast<uint32_t>(std::countr_zero(w)));
+            if (i % words == words - 1) t.ends.push_back(static_cast<uint32_t>(t.places.size()));
+        }
+        t.places.resize(all + 4);       // a reader copies four places at once
+    }
+
+    // A stream has 2^56 pair numbers (sdim/_poisson_plan.py), and a shot has a number below 2^63.
+    void check_end(int64_t first, int64_t count) const {
+        const uint64_t end = static_cast<uint64_t>(first) + static_cast<uint64_t>(count);
+        if (end >> 63 || end / static_cast<uint64_t>(plan_.shots) + 1 > (uint64_t{1} << 56) / std::max<uint64_t>(1, plan_pairs(plan_)))
+            throw nb::value_error("the stream of this seed has no more shots");
+    }
+
+    void run(uint64_t start, uint64_t gamma, int64_t first, int64_t count, const Target& out, Isa isa, bool from_table,
+             const ColumnReader* reader = nullptr) const {
         // The sums cost as much as some ten counts without them.
         const bool kept_counts = count > kFewTiles * plan_.shots;
         if (kept_counts) std::call_once(counted_, [&] { set_counts(); });
         const auto as = [&](auto ring) {
             nb::gil_scoped_release unlocked;
-            sample_as(plan_, from_table ? table_.get() : nullptr, ring, start, gamma, slow_count_, kept_counts, first, count, out, isa);
+            sample_as(plan_, from_table ? table_.get() : nullptr, ring, start, gamma, slow_count_, kept_counts, first, count, out, isa, reader);
             if (out.how != Write::all) write_fence();
         };
         const int64_t q = plan_.circuit.q;

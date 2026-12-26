@@ -6,6 +6,7 @@
 // detector, goes through the records with up to 512 shots at a time, and turns the records back into rows of shots.
 #include "compile.hpp"
 #include "cpu.hpp"
+#include "frame_small.hpp"
 #include "poisson_rows.hpp"
 #include "record_draw.hpp"
 #include "record_plan.hpp"
@@ -50,6 +51,7 @@ namespace {
 constexpr int64_t kFillBlock = 1024;        // fills of one generator
 constexpr int kLanes = 8;
 constexpr int64_t kFewTerms = 4;            // more terms than this are added up before they are reduced
+constexpr int64_t kFewestInColumns = 5;     // shots of a call from which on the noise at q = 2 comes in columns
 constexpr int64_t kFewestShifted = 64;      // shots of a call from which on the records are summed by shifts
 constexpr int64_t kFewestRecords = 512;     // of a plan, for the same
 constexpr int64_t kPlainBytes = 1 << 20;    // values of a group of shots above this go through blocks of columns
@@ -209,11 +211,13 @@ struct Job {
     Isa isa;
     const Blocks* blocks = nullptr;
     const ShiftRows* shifts = nullptr;      // sums the records in rows, for more than 8 shots at q > 2
+    const uint64_t* columns = nullptr;      // in place of `det` for up to 512 shots at q = 2: their 8 words, column_words from detector to detector
+    int64_t column_words = 0;
 };
 
 struct Scratch {
-    std::vector<uint64_t> fills, records, detectors, rows;
-    void trim() { trim_vectors(size_t{1} << 23, fills, records, detectors, rows); }
+    std::vector<uint64_t> fills, records, detectors, rows, columns;
+    void trim() { trim_vectors(size_t{1} << 23, fills, records, detectors, rows, columns); }
 };
 
 // The fills of `groups` groups of 64 shots: word w of fill f of group g goes to out[(f * width + w) * groups + g].
@@ -262,8 +266,9 @@ SDIM_RR_INLINE void store_word(uint8_t* to, uint64_t w, int64_t bytes) {
     }
 }
 
-// q = 2, for the shots of W words. All says that each record has a column, so that its slot is its number.
-template <int W, bool All>
+// q = 2, for the shots of W words. All says that each record has a column, so that its slot is its number. Given says that the
+// detectors come as columns.
+template <int W, bool All, bool Given>
 SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_t count, Scratch& s) {
     const int64_t n = p.columns, group = (job.first + done) / 64;
     s.fills.resize(static_cast<size_t>((p.fills + kLanes) * W));
@@ -281,7 +286,7 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
         s.rows.resize(static_cast<size_t>(out_stride / 8 * count));
         out = reinterpret_cast<uint8_t*>(s.rows.data());
     }
-    if (!rows) std::memset(det, 0, static_cast<size_t>(kBlocks * 64 * W) * 8);
+    if (!Given && !rows) std::memset(det, 0, static_cast<size_t>(kBlocks * 64 * W) * 8);
     // The next detectors, in blocks of 64 rows of W words. The rows of the shots are far apart, so a visit takes a cache line.
     const auto load = [&](int64_t d) {
         const int64_t at = d / 8, bytes = std::min<int64_t>(8 * kBlocks, job.det_stride - at), blocks = (bytes + 7) / 8;
@@ -327,8 +332,12 @@ SDIM_RR_INLINE void bit_rows(const Plan& p, const Job& job, int64_t done, int64_
                 std::memcpy(v, fill, sizeof v);
                 fill += W;
             } else {
-                if (rows && r.detector % (64 * kBlocks) == 0) load(r.detector);
-                std::memcpy(v, det + r.detector % (64 * kBlocks) * W, sizeof v);
+                if constexpr (Given) {
+                    std::memcpy(v, job.columns + int64_t{r.detector} * job.column_words, sizeof v);
+                } else {
+                    if (rows && r.detector % (64 * kBlocks) == 0) load(r.detector);
+                    std::memcpy(v, det + r.detector % (64 * kBlocks) * W, sizeof v);
+                }
                 const uint64_t flip = uint64_t{0} - uint64_t{r.constant};
                 for (int w = 0; w < W; ++w) v[w] ^= flip;
                 for (const Term* last = p.terms.data() + r.terms; term != last; ++term) {
@@ -642,11 +651,14 @@ SDIM_RR_INLINE void all_rows(const Plan& p, const Job& job, Scratch& s) {
         const int64_t now = std::min<int64_t>(left, p.q == 2 ? 512 : 256);
         if (p.q == 2) {
             const bool all = p.columns == static_cast<int64_t>(p.records.size());
-            if (now <= 64) {
-                all ? bit_rows<1, true>(p, job, done, now, s) : bit_rows<1, false>(p, job, done, now, s);
-            } else {
-                all ? bit_rows<8, true>(p, job, done, now, s) : bit_rows<8, false>(p, job, done, now, s);
-            }
+            const auto rows = [&]<bool Given>(std::bool_constant<Given>) {
+                if (now <= 64) {
+                    all ? bit_rows<1, true, Given>(p, job, done, now, s) : bit_rows<1, false, Given>(p, job, done, now, s);
+                } else {
+                    all ? bit_rows<8, true, Given>(p, job, done, now, s) : bit_rows<8, false, Given>(p, job, done, now, s);
+                }
+            };
+            job.columns ? rows(std::true_type{}) : rows(std::false_type{});
         } else {
             const auto rows = [&]<class T>(T) {
                 if (job.shifts) {
@@ -776,8 +788,10 @@ public:
     // The shots first .. first + count - 1 of the stream of a key, to the first rows of out. `det` has the detectors of these
     // shots as FrameForward.sample writes them, packed at q = 2 and else in values of value_bytes() bytes, or is None if they
     // are all 0. first is a multiple of 64.
-    void sample(uint64_t start, uint64_t gamma, int64_t first, int64_t count, nb::handle det, nb::handle out, bool packed,
-                const std::string& isa_text, bool stream) const {
+    // With `noise`, a FrameForward for these detectors, from its table with `from_table`, it draws them itself in place of `det`. It
+    // returns False and writes nothing if that is not the way for these shots.
+    bool sample(uint64_t start, uint64_t gamma, int64_t first, int64_t count, nb::handle det, nb::handle out, bool packed,
+                const std::string& isa_text, bool stream, nb::handle noise, bool from_table) const {
         Isa isa;
         const int64_t n = plan_.columns, q = plan_.q;
         if (!isa_from_name(isa_text, isa) || !isa_supported(isa) || first < 0 || first % 64 || count < 0 || (packed && q != 2)) {
@@ -809,8 +823,12 @@ public:
             if (good) job.det_stride = from.shape[1] * bytes;
             if (plan_.detectors == 0) job.det = nullptr;
         }
+        const SmallFrame* const source = noise.is_none() ? nullptr : small_frame_of(noise);
+        if (!noise.is_none() && (!source || !det.is_none())) good = false;
         if (!good) throw nb::value_error("RecordRows: an array has the wrong shape or type");
+        if (source) return draw_columns(job, *source, from_table);
         draw(job);
+        return true;
     }
 
     RecordSizes sizes() const {
@@ -834,18 +852,40 @@ public:
             job.blocks = blocks_.get();
         }
         ScratchLease<Scratch> scratch;
-#ifdef SDIM_RR_X86
-        // The AVX2 kernel uses BMI1 and BMI2, which the avx2 level does not promise.
-        if (kernel == Isa::avx512) {
-            rows_avx512(plan_, job, *scratch);
-        } else if (kernel == Isa::avx2) {
-            rows_avx2(plan_, job, *scratch);
-        } else
-#endif
-        {
-            rows_plain(plan_, job, *scratch);
-        }
+        write_rows(job, kernel, *scratch);
         if (job.how == Write::stream) write_fence();
+    }
+
+    // The same with the detectors that `noise` draws. At q = 2 they come as columns, so that nothing turns them into rows and back.
+    // False if that is not the way for these shots, before anything is written.
+    bool draw_columns(const Job& job, const SmallFrame& noise, bool from_table) const {
+        const int64_t words = noise.column_words(from_table), row = job.item ? plan_.columns * job.item : (plan_.columns + 7) / 8;
+        int64_t detectors, observables, q;
+        if (plan_.q != 2 || !words || job.count < kFewestInColumns || job.first % (64 * words) || plan_.columns == 0 ||
+            !noise.sizes(detectors, observables, q) || detectors != plan_.detectors) {
+            return false;
+        }
+#ifdef SDIM_RR_X86
+        const Isa kernel = x86_bmi_kernel(isa_name(job.isa), x86_words());
+#else
+        const Isa kernel = Isa::scalar;
+#endif
+        ScratchLease<Scratch> scratch;
+        scratch->columns.resize(static_cast<size_t>(detectors * words));
+        Job part = job;
+        part.det = nullptr;
+        part.column_words = words;
+        noise.draw_columns(job.start, job.gamma, job.first, job.count, scratch->columns.data(), job.isa, from_table, [&](int64_t done, int64_t now) {
+            for (int64_t at = 0; at < now; at += 512) {
+                part.first = job.first + done + at;
+                part.count = std::min<int64_t>(now - at, 512);
+                part.columns = scratch->columns.data() + at / 64;
+                part.out = job.out + (done + at) * row;
+                write_rows(part, kernel, *scratch);
+            }
+        });
+        if (job.how == Write::stream) write_fence();
+        return true;
     }
 
     int64_t fills() const { return plan_.fills; }
@@ -862,6 +902,20 @@ public:
     }
 
 private:
+    void write_rows(const Job& job, [[maybe_unused]] Isa kernel, Scratch& scratch) const {
+#ifdef SDIM_RR_X86
+        // The AVX2 kernel uses BMI1 and BMI2, which the avx2 level does not promise.
+        if (kernel == Isa::avx512) {
+            rows_avx512(plan_, job, scratch);
+        } else if (kernel == Isa::avx2) {
+            rows_avx2(plan_, job, scratch);
+        } else
+#endif
+        {
+            rows_plain(plan_, job, scratch);
+        }
+    }
+
     const ShiftRows* shifts_for(Isa kernel) const {
         const int way = way_.load(std::memory_order_relaxed);
         const auto records = static_cast<int64_t>(plan_.records.size());
@@ -914,6 +968,11 @@ void draw_records(nb::handle rows, uint64_t start, uint64_t gamma, int64_t count
     const RecordSizes sizes = from.sizes();
     Job job{start, gamma, 0, count, sizes.detectors ? det : nullptr, sizes.det_stride, out, item, Write::all, isa};
     from.draw(job);
+}
+bool draw_records(nb::handle rows, uint64_t start, uint64_t gamma, int64_t count, const SmallFrame& noise, bool from_table, uint8_t* out,
+                  int item, Isa isa) {
+    const Job job{start, gamma, 0, count, nullptr, 0, out, item, Write::all, isa};
+    return nb::inst_ptr<RecordRows>(rows)->draw_columns(job, noise, from_table);
 }
 nb::object own_rows(RowsPointer rows) { return nb::cast(rows.release(), nb::rv_policy::take_ownership); }
 
@@ -1041,7 +1100,7 @@ void bind_record_rows(nb::module_& m) {
         .def(nb::init<int64_t, int64_t, int64_t, I64, I64, I64, I64, nb::object, int64_t>(), "q"_a, "records"_a, "fill_width"_a,
              "ends"_a, "rows"_a, "factors"_a, "constants"_a, "slots"_a = nb::none(), "columns"_a = 0)
         .def("sample", &RecordRows::sample, "start"_a, "gamma"_a, "first"_a, "count"_a, "det"_a.none(), "out"_a, "packed"_a,
-             "isa"_a, "stream"_a)
+             "isa"_a, "stream"_a, "noise"_a = nb::none(), "from_table"_a = false)
         .def("fills", &RecordRows::fills)
         .def("_choose_shifts", &RecordRows::choose_shifts)
         .def("_shifted", &RecordRows::shifted)

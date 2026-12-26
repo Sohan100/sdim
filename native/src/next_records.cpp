@@ -190,6 +190,8 @@ private:
         const int64_t columns = packed ? (sizes.columns + 7) / 8 : sizes.columns;
         nb::object out = checked(np.empty(packed ? np.u8 : type.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(columns), data));
         const bool from_table = truth(attr(plan, N.from_table));
+        const int item = packed ? 0 : bytes;
+        if (noisy && draw_records(rows, start, gamma, shots, events, from_table, static_cast<uint8_t*>(data), item, isa)) return out;
         std::unique_ptr<uint64_t[]> room;       // for values of any size
         uint8_t* det = nullptr;
         if (noisy) {
@@ -197,7 +199,7 @@ private:
             det = reinterpret_cast<uint8_t*>(room.get());
             events.draw(start, gamma, shots, det, det, sizes.det_item, isa, from_table);
         }
-        draw_records(rows, start, gamma, shots, det, static_cast<uint8_t*>(data), packed ? 0 : bytes, isa);
+        draw_records(rows, start, gamma, shots, det, static_cast<uint8_t*>(data), item, isa);
         return out;
     }
 

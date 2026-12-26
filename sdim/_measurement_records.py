@@ -164,6 +164,9 @@ class RecordPlan:
         """Writes the records of the shots from `first` on, a multiple of 64, to the rows of out."""
         isa = isa or _backend.native_isa()
         count = len(out)
+        if self.noisy and self.rows is not None and self.rows.sample(*key, first, count, None, out, packed, isa, stream,
+                                                                     self.noise.native, self.from_table):
+            return
         room, none = self.det_rows(min(count, self.piece)) if self.noisy else (None, None)
         for lo in range(0, count, self.piece):
             rows = out[lo:lo + self.piece] if count > self.piece else out

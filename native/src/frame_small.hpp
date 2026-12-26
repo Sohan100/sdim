@@ -7,6 +7,7 @@
 #include <nanobind/nanobind.h>
 
 #include <cstdint>
+#include <functional>
 
 namespace sdim_native {
 
@@ -28,6 +29,15 @@ public:
     // The caller holds the GIL, and the run releases it.
     virtual void draw(uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa,
                       bool from_table) const = 0;
+
+    // At q = 2 without observables also as columns, a block of 64 * column_words(from_table) shots at a time, 512 or 1024. That is 0 for other plans
+    // and tables.
+    // After each block `columns` has so many words for each detector, and reader(done, now) gets the number of its first shot, counted
+    // from `first`, and of its shots. The bits after them can be anything. `first` is a multiple of a block. The reader runs without the GIL.
+    using ColumnReader = std::function<void(int64_t done, int64_t now)>;
+    virtual int64_t column_words(bool from_table) const = 0;
+    virtual void draw_columns(uint64_t start, uint64_t gamma, int64_t first, int64_t count, uint64_t* columns, Isa isa, bool from_table,
+                              const ColumnReader& reader) const = 0;
 };
 
 // A new FrameForward for n qudits, or a null object with a Python error, and its SmallFrame. The class of the object is the one
