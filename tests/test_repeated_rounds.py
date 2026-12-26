@@ -81,6 +81,34 @@ def test_random_rounds(q):
     assert skipped > 25
 
 
+def wide_rounds(rng):
+    """Rounds of products of X or Z on 60 to 220 qudits, whose sums can have more records than a word has bits."""
+    n = rng.randint(60, 220)
+    checks_ = rng.randint(n // 3, n * 2 // 3)
+    code, x = rng.choice((M, M_X, RESET)), rng.random() < 0.6
+    one = [(H, a, 0) for a in range(checks_)] * x
+    for part in range(rng.randint(1, 3)):
+        data = [checks_ + (a + part) % (n - checks_) for a in range(checks_)]
+        one += [(rng.choice((CNOT, CNOT_INV)), *((a, b) if x else (b, a))) for a, b in enumerate(data)]
+    one += [(H_INV, a, 0) for a in range(checks_)] * x + [(code, a, 0) for a in range(checks_)]
+    one += [(RESET, a, 0) for a in range(checks_)] * (rng.random() < 0.7) + [(SWAP, *rng.sample(range(n), 2))] * (rng.random() < 0.2)
+    before = [(M, rng.randrange(n), 0) for _ in range(rng.randint(0, 2))]
+    after = [(rng.choice((M, M_X)), a, 0) for a in range(rng.choice((0, 0, 1, n)))]
+    return n, before + one * max(4, 2100 // len(one) + rng.randint(1, 12)) + after
+
+
+@pytest.mark.parametrize("q", (2, 3, 257, 65537))
+def test_random_rounds_of_wide_circuits(q):
+    rng = random.Random(q)
+    skipped = long = 0
+    for _ in range(150):
+        n, gates = wide_rounds(rng)
+        (ends, *_), left_out = check(n, q, gates)
+        skipped += left_out > 0
+        long += len(ends) > 1 and max(np.diff(ends)) > 66
+    assert skipped > 75 and long > 0
+
+
 @pytest.mark.parametrize("q", (2, 3, 65537))
 def test_limits_end_the_search_at_the_same_place(q):
     """Also when the limit falls into rounds that would be skipped."""
