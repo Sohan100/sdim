@@ -40,6 +40,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -553,7 +554,9 @@ public:
         done_.reserve(room);
         done_terms_.reserve(std::min(4 * room, most_terms_));
         if (most_records_ < 0 || guarded_) start_rounds(gates);
-        const int64_t all = records;
+        if (guarded_) look_ = [this, &gates, factors, records] {
+            return probe_gates(static_cast<int64_t>(n_), q_, gates, factors, records, most_reached_, each_reached_, most_records_);
+        };
         bool measuring = false;
         size_t r = gates.run_count;
         for (size_t i = gates.count; i-- > 0;) {
@@ -586,14 +589,7 @@ public:
                 for (const size_t a : touched_) fresh_[a] = kNone;
                 touched_.clear();
                 if (4 * added_ >= std::max<size_t>(live_ + 32, 192)) settle();
-                if (parted_) {
-                    parted_ = false;
-                    if (probe_gates(static_cast<int64_t>(n_), q_, gates, factors, all, most_reached_, each_reached_, most_records_)) {
-                        reached_sums_ = std::numeric_limits<int64_t>::max();
-                        return false;
-                    }
-                    end_guard();
-                }
+                if (tangled()) return false;
                 if (too_long()) return false;
             }
             gate(code, a, b, factors);
@@ -622,8 +618,8 @@ public:
         each_reached_ = each;
         most_records_ = records;
     }
-    // The same next to the search itself, which goes on after these records. Both take the same steps until solve() finishes sums,
-    // which the probe keeps. Then the probe runs alone.
+    // The same next to the search itself, which goes on after these records. Both take the same steps until solve() can finish sums,
+    // which the probe keeps. Then the probe runs alone, before the work of solve().
     void guard(int64_t most, int64_t each, int64_t records) {
         probe(most, each, records);
         guarded_ = true;
@@ -1544,12 +1540,26 @@ private:
             made_bits_[span_ + i] ^= z2;
         };
         if (listed_) {
+            // For one qudit: the power of i by x1, z1, x2 and z2, as word() counts it.
+            static constexpr std::array<int8_t, 16> kPower = [] {
+                std::array<int8_t, 16> made{};
+                for (int v = 0; v < 16; ++v) {
+                    const bool x1 = v & 1, z1 = v & 2, x2 = v & 4, z2 = v & 8;
+                    const bool up = (x1 && z1 && z2 && !x2) || (x1 && !z1 && z2 && x2) || (!x1 && z1 && x2 && !z2);
+                    const bool down = (x1 && z1 && x2 && !z2) || (x1 && !z1 && z2 && !x2) || (!x1 && z1 && x2 && z2);
+                    made[static_cast<size_t>(v)] = static_cast<int8_t>(up - down);
+                }
+                return made;
+            }();
             const auto rows = list_of(other);
             const size_t middle = static_cast<size_t>(std::lower_bound(rows.begin(), rows.end(), n_) - rows.begin());
             for (size_t i = 0, k = middle; i < middle || k < rows.size();) {     // qudit by qudit
                 const size_t z = i < middle ? rows[i] : n_, x = k < rows.size() ? rows[k] - n_ : n_, a = std::min(x, z);
-                const uint64_t bit = uint64_t{1} << (a % 64);
-                word(a / 64, x == a ? bit : 0, z == a ? bit : 0);
+                const uint64_t x2 = x == a, z2 = z == a;
+                uint64_t &xs = made_bits_[a / 64], &zs = made_bits_[span_ + a / 64];
+                more += kPower[(xs >> (a % 64) & 1) | (zs >> (a % 64) & 1) << 1 | x2 << 2 | z2 << 3];
+                xs ^= x2 << (a % 64);
+                zs ^= z2 << (a % 64);
                 i += z == a;
                 k += x == a;
             }
@@ -2015,7 +2025,7 @@ private:
 
     // Takes the sums out of `order` that are in no combination that is 0: one that is the only sum in a row has the factor 0 in
     // each, so the row does not count for the others, and so on. In a memory experiment few sums are left.
-    // Returns whether starts_ and columns_ have the lists of gather() then.
+    // Returns whether starts_ and columns_ have the lists that gather() would make.
     bool leave_bound(std::vector<size_t>& order) {
         std::vector<uint32_t> count(2 * n_, 0), ready;
         std::vector<size_t> joined(2 * n_, 0);              // the sums of a row that are left, by exclusive or
@@ -2046,7 +2056,7 @@ private:
             }
         }
         std::erase_if(order, [&](size_t s) { return bound[s] != 0; });
-        return true;
+        return entries < 2 * ((n_ + 63) / 64) * slots();      // as in gather()
     }
 
     // Finishes each sum that is a combination of sums with earlier leading records, by the rows begin .. end - 1.
@@ -2079,6 +2089,13 @@ private:
             m = order.size();
         }
         if (m == 0) return;
+        if (guarded_ && counted) {
+            if (look_()) {
+                reached_sums_ = std::numeric_limits<int64_t>::max();
+                return;
+            }
+            end_guard();
+        }
         std::vector<size_t> place(slots(), kNone);
         for (size_t i = 0; i < m; ++i) place[order[i]] = i;
         // Row i has the parts that reach sum i.
@@ -2156,9 +2173,6 @@ private:
             add_panel(m - to, left, [&](size_t i, size_t u) { return part(to + i) + u; }, [](size_t) { return size_t{0}; });
         }
         if (solved.empty()) return;
-        if (guarded_ && counted) {
-            parted_ = true;
-        }
         // They are made of sums that are not solved themselves.
         mask_.assign(units_, Unit{});
         if constexpr (kBits) {
@@ -2222,7 +2236,7 @@ private:
     int64_t reached_sums_ = 0;  // by the measurements whose fill reaches none, all together
     int64_t most_reached_ = 0, each_reached_ = 0, most_records_ = -1;
     bool guarded_ = false;
-    bool parted_ = false;       // solve() has finished sums since then
+    std::function<bool()> look_;                // the probe alone
     bool full_ = false;         // the last step was left out
     size_t clearing_ = 0;       // for each fill, the other sums that it reaches times the rows that reach the sum it uses up
     size_t block_ = 1, units_ = 0, live_ = 0, added_ = 0;
