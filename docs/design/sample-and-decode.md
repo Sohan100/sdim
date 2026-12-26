@@ -182,6 +182,40 @@ public:
 
 A tile has up to 1,024 shots, and fewer where a dense tile would be larger than 512 KiB, 256 at d = 21. A run with fewer tiles than threads shares each tile in 16 parts. The first thread that comes draws it. The caller decodes one part alone and starts threads only if that saves more than twice what they cost. A batch of 1,024 shots at d = 11 and p = 0.005 takes 3.9 ms instead of 8.3 with matching and four threads.
 
+## From a circuit to the number of logical errors
+
+Rotated surface code, memory in Z, d rounds, q = 2, the same Stim file for all. `after_clifford_depolarization`, `before_measure_flip_probability` and `after_reset_flip_probability` are p. sdim runs `run_batch` with `pymatching`. 2.0.2 is its wheel with the shepherd of its release commit 880846a0. Stim 1.16.0 samples with `compile_detector_sampler` into packed bits, and PyMatching 2.4.0 decodes them with `decode_batch`. Four cores with AVX-512, medians of five new processes for each cell in both orders. For four, sdim has one process with four threads, and the others have four processes that start each batch together, of which the slowest counts.
+
+ns for each shot in later batches, of 131,072 shots at d = 3 down to 1,024 at d = 21 and p = 0.005:
+
+| d | p | sdim, 1 | 2.0.2, 1 | Stim and PyMatching, 1 | sdim, 4 | 2.0.2, 4 | Stim and PyMatching, 4 | sinter, 4 workers |
+|---|---|---|---|---|---|---|---|---|
+| 3 | 0.001 | 23 | 3204 | 116 | 9 | 1514 | 55 | 43 |
+| 3 | 0.005 | 55 | 3080 | 272 | 19 | 1398 | 113 | 70 |
+| 5 | 0.001 | 104 | 13666 | 633 | 37 | 6182 | 268 | 197 |
+| 5 | 0.005 | 507 | 8585 | 2157 | 157 | 3660 | 801 | 802 |
+| 11 | 0.001 | 1048 | 27580 | 9996 | 388 | 12517 | 5424 | 2275 |
+| 11 | 0.005 | 7588 | 39486 | 32592 | 2741 | 14509 | 12252 | 10670 |
+| 21 | 0.001 | 10866 | 65067 | 94244 | 4000 | 27261 | 45968 | 21597 |
+| 21 | 0.005 | 101159 | 344962 | 294776 | 45830 | 148658 | 124008 | 133760 |
+
+sinter 1.16.0 chooses its own batches, so its column isn't made the same way. It is the difference of two calls of `collect`, one with eight times the shots, without the start of the workers, the median of three.
+
+ms for a whole new process that reads the circuit, sets everything up and counts the errors of 1,000 shots, with all imports, medians of seven:
+
+| d | p | sdim | 2.0.2 | Stim and PyMatching |
+|---|---|---|---|---|
+| 3 | 0.001 | 142 | 345 | 326 |
+| 3 | 0.005 | 144 | 344 | 325 |
+| 5 | 0.001 | 143 | 345 | 322 |
+| 5 | 0.005 | 128 | 325 | 321 |
+| 11 | 0.001 | 142 | 392 | 355 |
+| 11 | 0.005 | 178 | 442 | 390 |
+| 21 | 0.001 | 261 | 933 | 612 |
+| 21 | 0.005 | 499 | 1288 | 878 |
+
+sdim loads PyMatching only when a shot needs it, for example at the first tie. This took place in 6 of these 56 processes, all at p = 0.005 and d up to 11, and then the process takes about 180 ms longer. The medians don't show this. Without the imports Stim and PyMatching are ready sooner at d = 3, with 2 ms against 5 for the first 1,000 shots.
+
 ## Pieces
 
 Each piece can be merged alone. The loop is internal, in modules or names that start with an underscore. No default prediction changes in any of them.
@@ -242,6 +276,40 @@ One call from a circuit or model with a decoder to the counts, for example for a
 ### 6. Folded models
 
 `Slider` and `MatchSlider` decode a shot from sorted events too. They keep a list of open clusters, which has to become a part of the leftovers. The sampler still draws from the whole model, so its plan grows with the number of passes. A sampler that draws from a folded model is a piece of its own.
+
+### 7. The first decode, and one shot in each call (finding, not built)
+
+ms in a new process, q = 2, p = 0.001, one run each:
+
+| Step | d = 3 | d = 5 | d = 11 | d = 21 |
+|---|---|---|---|---|
+| import numpy and sdim | 93 | 86 | 87 | 76 |
+| import the decoder | 4.6 | 4.5 | 4.4 | 3.8 |
+| error model from the circuit | 0.6 | 1.4 | 7.3 | 39 |
+| compile the decoder | 0.1 | 0.4 | 0.9 | 4.5 |
+| first shot | 0.1 | 0.1 | 0.3 | 1.6 |
+| the solver's tables, not made for the first shot | 0.4 | 1.2 | 7.7 | 41 |
+
+The tables aren't part of the first decode, because the decoder makes them only once they pay. The first decode is mostly the imports, and from d = 21 on also the error model.
+
+us for each shot with one shot in a call:
+
+| d | p | now, 2,000 calls | with the tables made | PyMatching's `decode_batch` |
+|---|---|---|---|---|
+| 3 | 0.001 | 1.0 | 0.9 | 2.0 |
+| 5 | 0.001 | 1.3 | 1.1 | 2.4 |
+| 11 | 0.001 | 5.3 | 2.6 | 8.1 |
+| 21 | 0.001 | 40 | 20 | 50 |
+| 21 | 0.005 | 263 | 241 | 350 |
+
+At d = 11 and 21 and p = 0.001 the tables halve the time and pay after about 2,900 and 2,000 calls. At d = 3 and 5 the call itself takes most of the time.
+
+Plan:
+
+1. Count which share of the tables the first 10, 100 and 1,000 shots read. This isn't measured yet, and parts only help if it is small.
+2. If it is, make the tables in parts, for blocks of neighbouring detectors at the first shot that reads one. The arrays are allocated whole, and a flag for each block says whether it is made. Predictions must be those of the whole tables, so a test compares them after every shot.
+3. Threads may only read finished blocks. The loop makes all blocks before it starts, as now.
+4. Look at the imports on their own. They are the largest part up to d = 11, and no change of the decoder helps there.
 
 ### Not planned
 
