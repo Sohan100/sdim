@@ -5,6 +5,9 @@ Each test states the expected behaviour. The command line maps a circuit that ca
 exit code 2, a refused circuit to 3, a circuit with no detector error model to 4 and anything else
 to 1, and prints a one-line message instead of a traceback (sdim/__main__.py).
 """
+import subprocess
+import sys
+
 import pytest
 
 from sdim.__main__ import main
@@ -200,11 +203,58 @@ def test_cli_refuses_a_bad_seed_as_a_usage_error(tmp_path, capsys, seed):
     assert info.value.code == 1 and "--seed" in capsys.readouterr().err
 
 
-def test_cli_reports_a_batch_that_does_not_fit_in_memory(tmp_path, capsys):
+# Runs the command after argv[1] with room for that many more bytes than the process has once it has sampled a small circuit.
+_LIMITED = """
+import resource, sys
+from sdim.__main__ import main
+room, small, *command = sys.argv[1:]
+main([command[0], "--in", small, "--shots", "1025", "--out", small + ".out"])
+size = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
+resource.setrlimit(resource.RLIMIT_AS, (size + int(room),) * 2)
+sys.exit(main(command))
+"""
+
+
+def _limited(tmp_path, room, *command, **options):
+    small = tmp_path / "small.stim"
+    small.write_text("X_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]\n")
+    return subprocess.Popen([sys.executable, "-c", _LIMITED, str(room), str(small), *command], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, **options)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="sets a limit on the memory of a process")
+@pytest.mark.parametrize("verb", ["sample", "detect"])
+def test_cli_reports_a_batch_that_does_not_fit_in_memory(verb, tmp_path):
+    # The files are written in pieces of at least 1024 shots, here of 300 MB.
+    path, count = tmp_path / "c.stim", 300000
+    path.write_text("M " + " ".join(map(str, range(count))) + "\n"
+                    + "".join(f"DETECTOR rec[-{k}]\n" for k in range(1, count + 1)))
+    process = _limited(tmp_path, 1 << 27, verb, "--in", str(path), "--shots", "1024", "--out", str(tmp_path / "out"))
+    try:
+        _, err = process.communicate(timeout=120)
+    finally:
+        process.kill()
+    assert process.returncode == 1 and b"not enough memory" in err, err[-2000:]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="sets a limit on the memory of a process")
+@pytest.mark.parametrize("verb", ["sample", "detect"])
+def test_cli_writes_until_the_reader_has_enough(verb, tmp_path):
+    # As in `python -m sdim detect --shots 1000000000000 | head`. After 100 MB the reader closes, and the process never had
+    # more than its 512 MB.
     path = tmp_path / "c.stim"
-    path.write_text("M 0\nDETECTOR rec[-1]\n")
-    code, err = _run(capsys, ["detect", "--in", str(path), "--shots", str(2 ** 60)])
-    assert code == 1 and "not enough memory" in err
+    path.write_text("M 0\nDETECTOR rec[-1]\n" + "".join(f"OBSERVABLE_INCLUDE({k}) rec[-1]\n" for k in range(20)))
+    process = _limited(tmp_path, 1 << 29, verb, "--in", str(path), "--shots", str(2 ** 60))
+    try:
+        for _ in range(100):
+            assert process.stdout.read(10 ** 6) == b"0\n" * 500000
+        process.stdout.close()
+        assert process.wait(timeout=60) == 0
+        assert b"Traceback" not in process.stderr.read()
+    finally:
+        process.kill()
+        process.wait()
+        process.stderr.close()
 
 
 # --- files that would run until memory ends ---------------------------------------------------------
