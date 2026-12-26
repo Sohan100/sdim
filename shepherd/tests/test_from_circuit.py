@@ -11,6 +11,7 @@ import pickle
 import random
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -330,6 +331,96 @@ def test_spans_that_are_too_small(always, name):
     circuit = far_circuit(2, 14, 400)
     folded = FoldedErrorModel.from_circuit(circuit)
     assert _on_a_short_graph(Decoder.create(name), Planted(folded, spans=(1,) * len(folded.blocks))) is None
+
+
+@native
+@pytest.mark.parametrize("name", DECODERS)
+def test_twelve_passes_are_too_few_for_a_long_reach(always, name):
+    """
+    Models of 12 and 13 passes of `far_circuit` whose detectors reach 14 back: each round compares with the records before
+    the loop, so all passes look alike and the comparison of the two finds nothing. Yet they lack the edges between
+    rounds i and i + 14 and the errors on four detectors in two rounds, and some predictions are wrong. The reach that
+    sdim gives has to set the length, and with it they are right.
+    """
+    class Handed:
+        dimension, blocks = 2, ((400, 3, 4, ()),)
+
+        def __init__(self, span):
+            self.spans = (span,)
+
+        def with_passes(self, block, k):
+            return DetectorErrorModel.from_circuit(far_circuit(2, 14, k))
+
+    decoder, model = Decoder.create(name), DetectorErrorModel.from_circuit(far_circuit(2, 14, 400))
+    rows = shots_of(model, 200, 1)
+    want = decoder.compile_decoder_for_dem(model).decode_shots(rows)
+    few, enough = (_on_a_short_graph(decoder, Handed(span)) for span in (1, 14))
+    assert (few.short, enough.short) == (12, 60)
+    assert (few.decode_shots(rows) != want).any()
+    np.testing.assert_array_equal(enough.decode_shots(rows), want)
+
+
+@native
+@pytest.mark.parametrize("name", DECODERS)
+@pytest.mark.parametrize("span", (13, 20, 30))
+def test_twelve_passes_of_a_walked_circuit_are_refused(always, monkeypatch, name, span):
+    """`FoldedErrorModel` writes out the first rounds until they are alike, so too few passes are seen here."""
+    monkeypatch.setattr(_from_circuit, "short_passes", lambda span: 12)
+    folded = FoldedErrorModel.from_circuit(far_circuit(2, span, 400))
+    assert folded.spans == (span,)
+    assert _on_a_short_graph(Decoder.create(name), folded) is None
+
+
+def in_every_way(made, rows) -> list[np.ndarray]:
+    """The predictions of one call, of four threads in it, of a call for each shot, and of such calls at the same time."""
+    single = [rows[i:i + 1] for i in range(len(rows))]
+    out = [made.decode_shots(rows), made._decode_shots_threads(rows, 4),
+           np.concatenate([made.decode_shots(row) for row in single])]
+    with ThreadPoolExecutor(4) as pool:
+        out.append(np.concatenate(list(pool.map(made.decode_shots, single))))
+    return out
+
+
+@native
+@pytest.mark.parametrize("equal", (False, True))
+@pytest.mark.parametrize("name, q", (("union_find", 2), ("union_find", 3), ("pymatching", 2)))
+def test_both_sides_of_the_border(name, q, equal):
+    """The longest loop that is written out and the shortest one that is not, with the border as it is set."""
+    decoder = Decoder.create(name)
+
+    def make(passes):
+        return decoder_for_circuit(decoder, random_circuit(3, q, passes, equal=equal))
+
+    low, high = 20, 20_000
+    assert not isinstance(make(low), _Folded) and isinstance(make(high), _Folded)
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (low, middle) if isinstance(make(middle), _Folded) else (middle, high)
+    for passes in (low, high):
+        model = DetectorErrorModel.from_circuit(random_circuit(3, q, passes, equal=equal))
+        rows, flat = shots_of(model, 24, 5), decoder.compile_decoder_for_dem(model)
+        want, made = flat.decode_shots(rows), make(passes)
+        assert isinstance(made, _Folded) == (passes == high)
+        for got in in_every_way(made, rows):
+            np.testing.assert_array_equal(got, want)
+
+
+@native
+@pytest.mark.parametrize("equal", (False, True))
+def test_calls_across_the_change_to_the_whole_graph(always, monkeypatch, equal):
+    """One shot a call, and calls at the same time, while the decoder goes over to the whole graph between two of them."""
+    circuit = random_circuit(5, 2, 400, equal=equal)
+    decoder, model = Decoder.create("pymatching"), DetectorErrorModel.from_circuit(circuit)
+    rows = shots_of(model, 60, 2)
+    want = decoder.compile_decoder_for_dem(model).decode_shots(rows)
+    made = decoder_for_circuit(decoder, circuit)
+    edges = made.passes * made.period.edges
+    for part in (0.3, 0.6, 2.4):                       # of the events of one round over all shots
+        monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", part * np.count_nonzero(rows) / edges)
+        made = decoder_for_circuit(decoder, circuit)
+        for got in in_every_way(made, rows):
+            np.testing.assert_array_equal(got, want)
+        assert made._whole_pays(0)
 
 
 @native

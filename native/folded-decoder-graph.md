@@ -399,7 +399,7 @@ ties. So the folded decoders run with `as_whole=True`. The way of the written-ou
 
 - a circuit that the folded error model refuses, and one without a loop that repeats,
 - matching at q > 2. A tie can fall differently on the short graph there, and `as_whole` is refused,
-- union-find with lines on more than two detectors,
+- union-find with lines on more than two detectors, for which its kernel on the short graph has no edges,
 - any other decoder, and options that change union-find,
 - a loop that is too short to pay.
 
@@ -410,6 +410,11 @@ on which way was taken.
 of the other page has the reason. We don't rest on it alone. K and K + 1 passes still have to differ by exactly one period, bit
 for bit. The tests change the noise of one round at the start, in the middle and at the end, and hand over a wrong period and a w that is too small.
 Each time the predictions are those of the written-out model, or the short graph is refused.
+
+The comparison can't replace the right w. In a model whose detectors reach 14 passes back, 12 and 13 passes can look alike
+because every detector still compares with the records before the loop. A test hands over such a model with w = 1, and some
+predictions are wrong. With w = 14 they are right. The w of a walked circuit is the farthest detector of the state, so it is exact, and the walk
+writes out the first passes until they are alike. With 12 passes such a circuit is refused.
 
 **Edges in two places.** `from_circuit` writes all lines of rank 1 first and those of higher rank behind them. Union-find
 keeps the order of the lines, so the edges of a pass lie in two places. `find_periods` cuts the edges where the lowest
