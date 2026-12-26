@@ -47,7 +47,7 @@ CASES = [(q, d) for qs in ((2, 3), (5, 257)) for d in (3, 11, 21, 31, 51) for q 
 CALL_BYTES = 1 << 32        # the most output of one call, so larger numbers of shots take several calls
 # What the CPU gave on another machine, x86-64 with AVX-512.
 EXPECTED = {"Random models": "daa4e9d266434629", "Surface codes": "00e9879094fec09c", "Circuits": "110e3a58c94f0352",
-            "Records": "d2b7d744cf41df7b", "Dense records": "58d3584c9a872e24"}
+            "Records": "db6491969b9d1e0f", "Dense records": "58d3584c9a872e24"}
 LONGEST = 2.0               # seconds: a size that should take longer is left out
 
 
@@ -321,10 +321,16 @@ def compare_records(say, quick):
                 for d, rounds in (((3, 12),) if quick else ((3, 3), (9, 9), (5, 100), (21, 21)))]
     circuits += [(f"random circuit {k}", q, random_circuit(q, k))
                  for q in ((2, 3, BIG) if quick else (2, 3, 5, 257, 65537, BIG)) for k in range(3 if quick else 8)]
+    # Relations with many terms and constants. The CPU takes frames for some of these at large q, depending on the version.
+    small = "small dense circuit"
+    circuits += [(small, q, dense_circuit(q, *((24, 4) if q < 257 else (40, 6)), 3)) for q in ((2, 3, BIG) if quick else (2, 3, 5, 257, 65537, BIG))]
     for name, q, circuit in circuits:
         n, (dtype, packed) = circuit.num_qudits, output(q)
         what = f"records, {name}, q={q}"
         watch(what)
+        depends = name == small and q >= 257
+        if depends and measurement_records.plan_of([circuit], n, q) is None:
+            continue
         plan = record_plan([circuit], n, q)
         tile = plan.noise.shots
         folded += len(plan.relations.own) < plan.many_relations
@@ -333,7 +339,8 @@ def compare_records(say, quick):
             for shots in (3 * tile + 5, 6 * tile, max(9 * tile, 5000)):
                 first, a, b = cpu._next, gpu.sample(shots, dtype, packed), cpu.sample(shots, dtype, packed)
                 same(f"{what}, seed {seed}", first, a, b, tile)
-                digest.update(b.tobytes())
+                if not depends:
+                    digest.update(b.tobytes())
                 calls += 1
             if seed == 0:
                 rows = cpu.sample(tile + 5, dtype)

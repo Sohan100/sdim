@@ -18,7 +18,32 @@ No kernel has floating point. `quick_count` uses doubles, so it stays on the CPU
 
 An event at $q = 2$ is an atomic XOR of a 32-bit word. At $q > 2$ it is an addition mod $q$ with compare and swap, and a row has its final 1, 2 or 4 bytes for each value. Both commute, so the order of the work items does not show (Lemma 6 of [frame-events.md](frame-events.md)). A first event needs the smallest candidate number of its source and shot. One launch writes the numbers to a hash table with an atomic minimum, and the next launch reads it.
 
-`sdim/_gpu_frames.py` turns the table of a circuit into the arrays of an error model, where a noise gate is a source and its rows are what the X and Z of its qudits reach. So circuits take the same kernels with $D = 1$, and three more in `frames.cpp` for first events, fills and constants. The table comes from the numba twin of the frame sampler, which has it as arrays. Circuits with a detector that is not linear in the records stay on the CPU. For records, one work item takes 64 shots through the relations in order, with the fills of $D = 2$. Records are not written yet.
+`sdim/_gpu_frames.py` turns the table of a circuit into the arrays of an error model, where a noise gate is a source and its rows are what the X and Z of its qudits reach. So circuits take the same kernels with $D = 1$, and three more in `frames.cpp` for first events, fills and constants. The table comes from the numba twin of the frame sampler, which has it as arrays. Circuits with a detector that is not linear in the records stay on the CPU.
+
+## Measurement records
+
+`sdim/_gpu_records.py` draws the records of circuits at prime $q$, from the relations of [measurement-records.md](measurement-records.md). The values of a record for all shots of a piece lie together as a column, so one operation at $q = 2$ handles 64 shots. A piece is drawn as follows.
+
+1. The kernels for circuits add the noise. They write $D_j$ to the column of the record that relation $j$ gives, since an event can step through columns as well as through rows.
+2. One work item for each lane, each 64 shots and each 1,024 fills writes the fills to the columns of the random records.
+3. The relations are sorted by levels. One of level $k$ reads records of lower levels only, so one launch takes a whole level. A work item takes 64 shots of a relation at $q = 2$ and 16 at odd $q$. It adds the terms and the constant to the column.
+4. The last launch turns the columns into packed rows.
+
+A surface code has as many levels as rounds. At $d = 21$ there are 19,362 relations in 21 levels.
+
+**Rounds.** The rounds of a memory give the same relations and the same noise again, with records that have moved. `sdim/_gpu_folds.py` finds them in the arrays. The GPU gets one round, how many sources or relations it has and how far the records move. Each term has a bit that says whether it moves, since some records stay. A work item finds its round with a binary search and a division. The table has these sizes in bytes for $d = 5$.
+
+| $q$ | Rounds | Relations | Relations that are kept | Their arrays | Arrays of the noise |
+|---|---:|---:|---:|---:|---:|
+| 2 | 30 | 1,490 | 123 | 3,472 | 49,092 |
+| 2 | 1,000 | 48,050 | 123 | 3,472 | 143,456 |
+| 3 | 1,000 | 48,050 | 123 | 3,472 | 134,064 |
+
+Three things still grow with the rounds. The count tables have about 100 bytes for each round here, since there are more blocks. Each random record has 4 bytes for its place, which matters for circuits with new random outcomes in every round. The columns are as long as the output. The CPU also still makes the whole arrays before it folds them. Noise whose rates differ from round to round is not folded, and neither are the detectors of circuits yet, although `with_rounds` does it for those without fills and constants.
+
+**Dense circuits.** If the relations have too many terms, the CPU draws the records as frames with fills. Record $c$ is then $m_c = r_c + D_c + \sum_f a_{cf} u_f$ with the reference $r_c$, the noise $D_c$ and fills $u_f$. This is a relation of level 0 that reads fills, so the fills get columns of their own and the kernels above do the rest. One more kernel writes these fills in the order in which the frame sampler draws them. The first shot of a seed is another one, as in [measurement-records.md](measurement-records.md). The CPU works out its difference, and the GPU adds it to the row. This needs a version of sdim whose CPU sampler has these fills, and `dense_plan` raises an error in others. It also needs the table of the frame sampler, which has a limit for its size. A circuit with 400 qudits, 40 layers of gates and 4 rounds of measurements is over it.
+
+Composite $q$ and records without the columns of RESET stay on the CPU.
 
 ## Calls, memory and errors
 
@@ -40,7 +65,7 @@ The tests need no GPU. A test without clang compares the hash of the C++ sources
 
 ## What it can gain
 
-The counts are from rotated surface codes with $r = d$ and noise of 0.1 percent. We ran the PTX with counters and found 143 instructions for a candidate at $q = 2$ and 286 at $q = 3$, for $d = 21$. The estimate for an A100 divides counts by peak rates from the documents below: 19.5 T integer operations, 1555 GB/s of memory and 31.5 GB/s of PCIe. A 64-bit instruction counts as two operations, and an atomic as 64 bytes read and 64 written. Real kernels stay below peak rates, so expect longer times. The CPU was measured on one thread of a Xeon at 2.1 GHz with AVX2, with the arrays of the caller written. The column for 64 threads divides this by 64, which no real CPU reaches.
+The counts are from rotated surface codes with $r = d$ and noise of 0.1 percent. We ran the PTX with counters and found 178 instructions for a candidate at $q = 2$ and 335 at $q = 3$, for $d = 21$. The estimate for an A100 divides counts by peak rates from the documents below: 19.5 T integer operations, 1555 GB/s of memory and 31.5 GB/s of PCIe. A 64-bit instruction counts as two operations, and an atomic as 64 bytes read and 64 written. Real kernels stay below peak rates, so expect longer times. The CPU was measured on one thread of a Xeon at 2.1 GHz with AVX2, with the arrays of the caller written. The column for 64 threads divides this by 64, which no real CPU reaches.
 
 Times are nanoseconds for a shot.
 
@@ -58,6 +83,23 @@ Times are nanoseconds for a shot.
 1. Against one thread, copied rows can gain at most 7 to 63 times in this table, and rows that stay on the GPU more.
 2. Against 64 threads, dense rows that are copied to the host gain nothing. PCIe alone takes as long or longer. At $q = 3$ and $d = 21$ only 198 of 9,241 values are not zero, so sparse rows of 4 bytes for each would take 25 ns there.
 3. Without the copy, memory traffic of the atomics is the limit, not arithmetic.
+
+For records the counts are of the kernels above, and the bytes are those of the columns, the rows and the atomics. The CPU was measured on the same processor with one thread. In the last column the larger one of the times for integers and memory counts for the rows.
+
+| $q$, $d$, rounds | Bytes of a row | Launches for the relations | CPU, 1 thread, measured | CPU, 64 threads, divided | GPU, rows stay there, estimate | PCIe for the copy, estimate |
+|---|---:|---:|---:|---:|---:|---:|
+| 2, 3, 3 | 10 | 3 | 11 | 0.17 | 0.08 | 0.3 |
+| 2, 11, 11 | 376 | 11 | 460 | 7.2 | 4.2 | 12 |
+| 2, 21, 21 | 2,476 | 21 | 5,600 | 87 | 53 | 79 |
+| 2, 5, 1000 | 6,010 | 1,000 | 13,400 | 210 | 66 | 190 |
+| 3, 3, 3 | 74 | 3 | 84 | 1.3 | 0.4 | 2.3 |
+| 3, 11, 11 | 3,002 | 11 | 2,900 | 45 | 18 | 95 |
+| 3, 21, 21 | 19,802 | 21 | 16,700 | 260 | 140 | 630 |
+| 257, 21, 21 | 39,604 | 21 | 25,900 | 400 | 250 | 1,260 |
+
+Times are nanoseconds for a shot again. So records look like detectors. Rows that stay on the GPU can gain at most 2 to 4 times against 64 perfect threads, and copied rows gain nothing there. The atomics of the noise are most of the traffic at $q = 2$. A launch has a fixed cost that the estimate leaves out. With 1,000 levels it can be the largest part, so the benchmark times that case.
+
+A dense circuit with 300 qudits, 30 layers and 3 rounds gains less. One event of its noise reaches about a third of the records. The estimate is 240 ns for a shot at $q = 2$ and 440 ns at $q = 3$, against 220 ns and 1,340 ns measured with 4 threads of the CPU.
 
 There are three ways to have less of that traffic. We build none of them before a real A100 has shown that it matters.
 
