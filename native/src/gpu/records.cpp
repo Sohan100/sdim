@@ -25,7 +25,7 @@ struct RecordArgs {
     const u32* constants;
     const u32* terms;           // records
     const u32* factors;         // times 2^32 mod q. Not read at q = 2.
-    const u32* random;          // the records that have a fill
+    const u32* random;          // the records that have a fill. For the fills of frames see sdim_record_frame_fills.
     u64 fills;
     u8* made;                   // the columns of the records
     u64 column;                 // bytes of a column
@@ -35,6 +35,9 @@ struct RecordArgs {
     u64 records;
     u8* rows;
     u64 stride;
+    // Only for the fills of frames: the numbers of their blocks in a tile, the pairs of a tile, its groups, and the first tile.
+    const i64* fill_blocks;
+    u64 tile_pairs, tile_groups, first_tile;
 };
 
 SDIM_FN u32 value_at(const RecordArgs& a, const u8* columns, u64 c, u64 shot) {
@@ -70,6 +73,33 @@ SDIM_FN void sdim_record_fills_item(const RecordArgs& a, u64 item) {
         for (u64 s = at % a.fill_words; s < 64; s += a.fill_words) {
             put(a, column, 64 * g + s, static_cast<u32>(high(x, a.q)));
             x *= a.q;
+        }
+    }
+}
+
+// The fills of frames, which a tile draws one group of 64 shots after the other. An item is a lane of the generator of a tile and
+// a block of 1024 fills. Each of these has 0 in `random`, or 1 plus the column that it goes to.
+SDIM_FN void sdim_record_frame_fills_item(const RecordArgs& a, u64 item) {
+    const u64 tiles = a.groups / a.tile_groups, lane = item % kLanes, b = item / kLanes / tiles, t = item / kLanes % tiles;
+    const u32* to = a.random + b * kFillsOfBlock;
+    Lane l = seeded_pair(a, (a.first_tile + t) * a.tile_pairs + static_cast<u64>(a.fill_blocks[b]), lane);
+    for (u64 g = t * a.tile_groups; g < (t + 1) * a.tile_groups; ++g) {
+        if (a.q == 2) {
+            for (u64 fill = lane; fill < kFillsOfBlock; fill += kLanes) {
+                const u64 x = step(l);
+                if (to[fill]) reinterpret_cast<u64*>(a.made + (to[fill] - 1) * a.column)[g] = x;
+            }
+            continue;
+        }
+        for (u64 fill = 0; fill < kFillsOfBlock; ++fill) {
+            for (u64 word = lane; word < a.fill_words; word += kLanes) {
+                u64 x = step(l);
+                if (!to[fill]) continue;
+                for (u64 s = word; s < 64; s += a.fill_words) {
+                    put(a, a.made + (to[fill] - 1) * a.column, 64 * g + s, static_cast<u32>(high(x, a.q)));
+                    x *= a.q;
+                }
+            }
         }
     }
 }
@@ -171,6 +201,7 @@ SDIM_FN void sdim_record_value_rows_item(const RecordArgs& a, u64 item) {
 }
 
 SDIM_KERNEL(sdim_record_fills, RecordArgs)
+SDIM_KERNEL(sdim_record_frame_fills, RecordArgs)
 SDIM_KERNEL(sdim_record_bits, RecordArgs)
 SDIM_KERNEL(sdim_record_values, RecordArgs)
 SDIM_KERNEL(sdim_record_bit_rows, RecordArgs)

@@ -17,7 +17,8 @@ from . import _gpu_folds as folds
 from . import _measurement_records as records
 from . import _poisson_plan as rules
 from ._gpu_events import EventArgs, EventTiles, GpuStream
-from ._gpu_frames import FramePlan, FrameTiles, _packed, arrays_of, with_columns, with_rounds
+from ._gpu_frames import FramePlan, _packed, arrays_of, with_columns, with_rounds
+from ._poisson_build import MASK_BITS
 from ._primes import isprime
 from ._tasks import _stream_key
 from .tableau.tableau_prime import PendingIdentity
@@ -32,7 +33,7 @@ class RecordArgs(ctypes.Structure):
 
     _fields_ = [(name, ctypes.c_uint64) for name in (
         "items parts many_parts first ends own constants terms factors random fills made column groups first_group start gamma "
-        "stream q nprime value_bytes fill_words records rows stride").split()]
+        "stream q nprime value_bytes fill_words records rows stride fill_blocks tile_pairs tile_groups first_tile").split()]
 
 
 class Relations(NamedTuple):
@@ -138,6 +139,7 @@ class RecordTiles(EventTiles):
 
     _FIRST_EVENTS = "sdim_frame_events"
     _MODULE = "frames"
+    _FILLS = "sdim_record_fills"
 
     def __init__(self, plan: GpuRecordPlan, key: tuple, gpu: _gpu.Device | None = None):
         self.records = plan
@@ -149,10 +151,11 @@ class RecordTiles(EventTiles):
         self.pairs = max(self.pairs, shots // 64 * blocks)
         # The bytes of a column for a tile. A tile has a multiple of 64 shots.
         self._column = shots // 8 if q == 2 else shots * value
-        self._column_bytes = self._column * plan.records
+        self._columns = self._many_columns()
+        self._column_bytes = self._column * self._columns
         names = ("sdim_record_bits", "sdim_record_bit_rows") if q == 2 else ("sdim_record_values", "sdim_record_value_rows")
         with self.gpu.current():
-            self._own = [self.gpu.kernel("records", name) for name in ("sdim_record_fills", *names)]
+            self._own = [self.gpu.kernel("records", name) for name in (self._FILLS, *names)]
             copy = self._memory.copy_of
             r = plan.relations
             self._record_args = RecordArgs(
@@ -162,25 +165,32 @@ class RecordTiles(EventTiles):
                 fill_words=plan.noise.fill_words, records=plan.records, stride=self._stride)
         self._fill_items = rules.LANES * blocks
 
+    def _many_columns(self) -> int:
+        return self.records.records
+
     def _draws(self) -> bool:
         return self.records.records > 0
 
     def _draw(self, piece, first: int, tiles: int, rows: int | None = None) -> None:
         plan, shots, two = self.records, tiles * self.plan.shots, self.records.dimension == 2
         column, levels = tiles * self._column, plan.relations.levels
-        self._draw_events(piece, first, tiles, piece.columns, column * plan.records, (1, shots) if two else (self._dtype.itemsize, column))
+        self._draw_events(piece, first, tiles, piece.columns, column * self._columns, (1, shots) if two else (self._dtype.itemsize, column))
         args = RecordArgs.from_buffer_copy(self._record_args)
         args.made, args.column = piece.columns, column
         args.groups, args.first_group = shots // 64, first * self.plan.shots // 64
         args.rows = piece.rows if rows is None else rows
         fills, sums, turn = self._own
-        args.items = self._fill_items * args.groups
-        _gpu.launch(self.gpu, fills, args, piece.stream)
+        self._draw_fills(piece, fills, args, first, tiles)
         for begin, end in zip(levels[:-1].tolist(), levels[1:].tolist()):
             args.first, args.items = begin, (end - begin) * (args.groups if two else shots)
             _gpu.launch(self.gpu, sums, args, piece.stream)
         args.items = (shots // 32 if two else shots) * -(-plan.records // _ROW_RECORDS)
         _gpu.launch(self.gpu, turn, args, piece.stream)
+
+
+    def _draw_fills(self, piece, kernel, args, first: int, tiles: int) -> None:
+        args.items = self._fill_items * args.groups
+        _gpu.launch(self.gpu, kernel, args, piece.stream)
 
 
 class GpuRecordStream(GpuStream):
@@ -197,11 +207,14 @@ class GpuRecordStream(GpuStream):
 
 class DensePlan(NamedTuple):
     """
-    A circuit whose relations are too long, so that its records are frames with fills. `noise` has a column for each record, and
-    the records of the shot whose random outcomes are 0 as constants. The rest is what the CPU needs for the first row.
+    A circuit whose relations are too long, so that its records are frames with fills. In `records` a relation gives the sum of
+    the fills that reach a record. The fills have columns of their own after those of the records, and `random` has for each fill
+    of the blocks `fill_blocks` 0 or 1 plus its column. The rest is what the CPU needs for the first row.
     """
 
-    noise: FramePlan
+    records: GpuRecordPlan
+    fill_blocks: np.ndarray
+    fills: int
     circuits: list
     frames: forward.ForwardPlan
     reference: np.ndarray
@@ -216,27 +229,47 @@ def dense_plan(circuits: list, n: int, q: int) -> DensePlan:
         ValueError: As `frame_plan`, at composite q, and in a version of sdim whose CPU sampler has no fills of the records in
             its frames, since there are no bytes to agree with.
     """
-    if not hasattr(forward, "_zero_records"):
-        raise ValueError("a GPU cannot draw the records of this circuit: this version of sdim has no frames with fills of records")
     if not isprime(q):
         raise ValueError("a GPU cannot draw the records of this circuit: its dimension is not a prime")
-    twin = forward.plan_of(circuits, n, q, use_native=False, records=True)
-    if twin is None:
-        raise ValueError("a GPU cannot run this circuit: it has a gate that is not linear")
+    if not hasattr(forward, "_zero_records"):
+        raise ValueError("a GPU cannot draw the records of this circuit: this version of sdim has no frames with fills of records")
+    noise = arrays_of(forward.plan_of(circuits, n, q, use_native=False, records=True))
+    if noise.constants >= 0:
+        raise AssertionError("the frames of records have constants")
     frames = forward.plan_of(circuits, n, q, records=True)
     reference, deterministic = forward._zero_records(circuits, frames, PendingIdentity(n, q))
-    return DensePlan(arrays_of(twin, reference), circuits, frames, reference, deterministic)
+    # From the records of each fill to the fills of each record.
+    fills = np.flatnonzero(noise.fill_rows)
+    rows = noise.fill_rows.reshape(-1)[fills].astype(np.int64) - 1
+    sizes = noise.entries[rows + 1] - noise.entries[rows]
+    entry = noise.entry[folds.ranges(noise.entries[rows], sizes)].astype(np.uint64)
+    low = np.uint64(MASK_BITS if q == 2 else 32)
+    record = (entry >> low if q == 2 else entry & np.uint64(0xFFFFFFFF)).astype(np.int64)
+    order = np.argsort(record, kind="stable")
+    terms = (noise.width + np.repeat(np.arange(len(fills)), sizes)[order]).astype(np.uint32)
+    factors = np.ones(len(order), np.uint32) if q == 2 else (entry[order] >> low).astype(np.uint32)
+    ends = np.concatenate([[0], np.cumsum(np.bincount(record, minlength=noise.width))]).astype(np.int64)
+    relations = Relations(np.array([[0, 0, max(1, noise.width), 0]], np.int64), ends, np.arange(noise.width, dtype=np.uint32),
+                          np.asarray(reference, np.uint32), terms, factors, np.array([0, noise.width], np.int64))
+    columns = np.zeros(noise.fill_rows.size, np.uint32)
+    columns[fills] = noise.width + 1 + np.arange(len(fills))
+    blocks = len(noise.blocks) + noise.fill_blocks
+    noise = with_rounds(noise._replace(fill_blocks=noise.fill_blocks[:0], fill_rows=noise.fill_rows[:0]))
+    return DensePlan(GpuRecordPlan(q, noise.width, noise, relations, noise.width, columns), blocks, len(fills), circuits, frames, reference,
+                     deterministic)
 
 
-class DenseTiles(FrameTiles):
+class DenseTiles(RecordTiles):
     """The records of a `DensePlan`. The first shot of a seed gets what makes its random records the fills of the relations."""
 
+    _FILLS = "sdim_record_frame_fills"
+
     def __init__(self, plan: DensePlan, seed, gpu: _gpu.Device | None = None):
-        super().__init__(plan.noise, _stream_key(seed), gpu)
-        self._first = None
+        self.dense, self._first = plan, None
+        super().__init__(plan.records, _stream_key(seed), gpu)
         if self.empty:
             return
-        q, frames = plan.noise.dimension, plan.frames
+        q, frames = self.records.dimension, plan.frames
         row = np.zeros((1, frames.widths[0]), np.int64)
         forward.ForwardShots(frames, seed, 1).fill((0, 1), (row, row[:, :0]), False)
         row = (row + plan.reference) % q
@@ -244,13 +277,24 @@ class DenseTiles(FrameTiles):
         forward._first_row(None, plan.circuits, frames, PendingIdentity(frames.n, q), seed, plan.reference, plan.deterministic)(first, False)
         change = (first - row[0]) % q
         column = np.flatnonzero(change)
-        if not len(column):
-            return
         with self.gpu.current():
-            self._first = EventArgs.from_buffer_copy(self._constants)
-            self._first.entries = self._memory.copy_of(np.array([0, len(column)], np.int64))
-            self._first.entry = self._memory.copy_of(_packed(column, change[column], q).astype(plan.noise.entry.dtype))
-            self._first.first_block, self._first.items = 0, 1
+            args = self._record_args
+            args.fill_blocks = self._memory.copy_of(plan.fill_blocks)
+            args.stream, args.tile_pairs, args.tile_groups = rules.FRAME_STREAM, self.plan.pairs, self.plan.shots // 64
+            if len(column):
+                self._kernels["sdim_frame_constants"] = self.gpu.kernel("frames", "sdim_frame_constants")
+                self._first = EventArgs.from_buffer_copy(self._args)
+                self._first.entries = self._memory.copy_of(np.array([0, len(column)], np.int64))
+                self._first.entry = self._memory.copy_of(_packed(column, change[column], q))
+                self._first.wide, self._first.parts = 1, 0
+                self._first.first_block, self._first.items = 0, 1
+
+    def _many_columns(self) -> int:
+        return self.records.records + self.dense.fills
+
+    def _draw_fills(self, piece, kernel, args, first: int, tiles: int) -> None:
+        args.first_tile, args.items = first, rules.LANES * len(self.dense.fill_blocks) * tiles
+        _gpu.launch(self.gpu, kernel, args, piece.stream)
 
     def _draw(self, piece, first: int, tiles: int, rows: int | None = None) -> None:
         super()._draw(piece, first, tiles, rows)
@@ -265,4 +309,4 @@ class GpuDenseStream(GpuRecordStream):
 
     def __init__(self, circuits: list, n: int, q: int, seed, gpu: _gpu.Device | None = None, plan: DensePlan | None = None):
         plan = dense_plan(circuits, n, q) if plan is None else plan
-        GpuStream.__init__(self, DenseTiles(plan, seed, gpu), (plan.noise.width, 0))
+        GpuStream.__init__(self, DenseTiles(plan, seed, gpu), (plan.records.records, 0))

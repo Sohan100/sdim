@@ -448,7 +448,7 @@ def test_records_of_dense_circuits_are_those_of_the_cpu(gpu, q, monkeypatch):
     circuit = _tangled(q, n, 10, 3 if q < 257 else 2)
     assert measurement_records.plan_of([circuit], n, q, tell=True) is measurement_records.STOPPED
     made = dense_plan([circuit], n, q)
-    first, shots = made.noise.shots - 9, 3 * made.noise.shots + 70
+    first, shots = made.records.noise.shots - 9, 3 * made.records.noise.shots + 70
     np.random.seed(5)
     wanted = Program(circuit).sample_measurements(shots)
     np.random.seed(5)

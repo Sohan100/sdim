@@ -301,14 +301,14 @@ class CpuRecords:
 
     def __init__(self, circuit, seed):
         self.plan = measurement_records.plan_of([circuit], circuit.num_qudits, circuit.dimension)
-        self.key, self._next = tuple(map(int, _stream_key(seed))), 0
+        self.shots, self._next = measurement_records.RecordShots(self.plan, tuple(map(int, _stream_key(seed))), 1 << 62), 0
 
-    def sample(self, shots, dtype, packed=False):
+    def sample(self, shots, dtype, packed=False, threads=None):
         # The CPU starts at a multiple of 64 shots.
         early = self._next % 64
         out = np.empty((early + shots, self.plan.packed_width if packed else self.plan.columns), dtype)
         self.plan.expect(len(out))
-        self.plan.fill(self.key, self._next - early, out, packed)
+        self.shots.fill((self._next - early, len(out)), out, packed, threads)
         self._next += shots
         return out[early:]
 
@@ -382,11 +382,11 @@ def compare_dense_records(say, quick):
             np.random.seed(seed)
             now = [seconds(lambda: out.append(program.sample_measurements(shots, bit_packed=packed)))]
             at = 0
-            for some in (1, 3 * plan.noise.shots + 5):
-                same(f"{what}, seed {seed}", at, gpu.sample(some, dtype, packed), out[0][at:at + some].astype(dtype), plan.noise.shots)
+            for some in (1, 3 * plan.records.noise.shots + 5):
+                same(f"{what}, seed {seed}", at, gpu.sample(some, dtype, packed), out[0][at:at + some].astype(dtype), plan.records.noise.shots)
                 at += some
             now.append(seconds(lambda: ours.append(gpu.sample(shots - at, dtype, packed))))
-            same(f"{what}, seed {seed}", at, ours[0], out[0][at:].astype(dtype), plan.noise.shots)
+            same(f"{what}, seed {seed}", at, ours[0], out[0][at:].astype(dtype), plan.records.noise.shots)
             digest.update(out[0].astype(dtype).tobytes())
             calls += 3
             gpu.close()
@@ -475,8 +475,8 @@ def times(say, q, d, threads):
     gpu.close()
 
 
-def record_times(say, q, d, rounds):
-    """The times of records: arrays from the CPU with all threads and from the GPU, and what stays on the GPU."""
+def record_times(say, q, d, rounds, threads):
+    """The times of records: arrays from the CPU and from the GPU, and what stays on the GPU."""
     what = f"records of q={q} d={d}, {rounds} rounds"
     watch(f"times of {what}")
     circuit, (dtype, packed) = surface_circuit(q, d, rounds=rounds), output(q)
@@ -490,13 +490,15 @@ def record_times(say, q, d, rounds):
     noise = sum(part.nbytes for part in plan.noise if isinstance(part, np.ndarray))
     say(f"\n{what}: {row} bytes a shot, {shots} shots compared: EQUAL. {plan.many_relations} relations, {len(plan.relations.own)} of them"
         f"\nkept, {plan.relations.nbytes} bytes, noise {noise} bytes, plan {text(plan_time)} s")
-    ways = [lambda n: cpu.sample(n, dtype, packed), lambda n: gpu.sample(n, dtype, packed), lambda n: kept(gpu.tiles, n), gpu.totals]
-    say("shots".rjust(10) + "".join(name.rjust(12) for name in ("cpu", *KINDS[:3])))
+    ways = [lambda n, t=t: cpu.sample(n, dtype, packed, t) for t in threads]
+    arrays = len(ways) + 1
+    ways += [lambda n: gpu.sample(n, dtype, packed), lambda n: kept(gpu.tiles, n), gpu.totals]
+    say("shots".rjust(10) + "".join(name.rjust(12) for name in [*(f"cpu {t}" for t in threads), *KINDS[:3]]))
     last = [0.0] * len(ways)
     for shots in SIZES:
         # No more than one call can hold.
-        now = [None if t is None or 10 * t > LONGEST or way in ways[:2] and shots * row > CALL_BYTES else timed(lambda w=way: w(shots))
-               for way, t in zip(ways, last, strict=True)]
+        now = [None if t is None or 10 * t > LONGEST or k < arrays and shots * row > CALL_BYTES else timed(lambda w=way: w(shots))
+               for k, (way, t) in enumerate(zip(ways, last, strict=True))]
         if not any(now):
             break
         last = now
@@ -663,7 +665,7 @@ def main():
         f"\nOne call for arrays writes at most {CALL_BYTES >> 30} GiB, and more shots take several calls.")
     skipped, timed_any = [], False
     codes = [(times, (q, d, threads), f"q={q} d={d}") for q, d in CASES]
-    codes_records = [(record_times, case, "records of q={} d={}, {} rounds".format(*case)) for case in RECORD_CASES]
+    codes_records = [(record_times, (*case, threads), "records of q={} d={}, {} rounds".format(*case)) for case in RECORD_CASES]
     # The records come after the codes of q = 2 and 3.
     for run, arguments, name in codes[:4] + codes_records[:2] if quick else codes[:10] + codes_records + codes[10:]:
         if time.monotonic() - start > 60 * options.minutes:
