@@ -216,32 +216,53 @@ def test_a_signal_while_it_waits(mode):
     assert _after_store(second).readers == 0
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
-def test_signals_at_random_times(mode):
-    circuits = [_circuit(), _circuit()]
-    stores = [_after_store(circuit) for circuit in circuits]
-    stopped, end = 0, time.monotonic() + 1
+def _stop_at_random_times(work, free):
+    """
+    Runs work() over and over for a second, with a signal handler that raises about 0.1 ms after each start. Gives how often it
+    raised, and whether free() was true every time. It ends at the first time that it was not.
+    """
+    stopped, end, armed = 0, time.monotonic() + 1, [False]
 
     def handler(*_):
-        raise _Stop
+        if armed[0]:
+            armed[0] = False
+            raise _Stop
 
     def rounds():
-        while True:
-            _with(stores[0], int)
-            if mode == "native":
-                _with(program._circuit_locks(circuits), int)
+        # CPython 3.11 can overlook a signal until the next one, so the time ends the loop too.
+        late = time.monotonic() + 0.01
+        while time.monotonic() < late:
+            work()
     before = signal.signal(signal.SIGALRM, handler)
     try:
         while time.monotonic() < end:
             try:
+                armed[0] = True
                 signal.setitimer(signal.ITIMER_REAL, 1e-4)
                 rounds()
+                armed[0] = False
             except _Stop:
                 stopped += 1
-            assert _free(stores, [store.lock for store in stores])
+            if not free():
+                return stopped, False
     finally:
+        armed[0] = False
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, before)
+    return stopped, True
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
+def test_signals_at_random_times(mode):
+    circuits = [_circuit(), _circuit()]
+    stores = [_after_store(circuit) for circuit in circuits]
+
+    def work():
+        _with(stores[0], int)
+        if mode == "native":
+            _with(program._circuit_locks(circuits), int)
+    stopped, free = _stop_at_random_times(work, lambda: _free(stores, [store.lock for store in stores]))
+    assert free
     assert stopped > 10
 
 
