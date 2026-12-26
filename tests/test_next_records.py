@@ -225,3 +225,25 @@ def test_a_call_gives_the_lock_back_after_an_error(monkeypatch):
     thread.start()
     thread.join()
     assert free == [True]
+
+
+class _Slotted:
+    __slots__ = ("num_qudits", "dimension", "operations", "gate_data")
+
+
+@pytest.mark.parametrize("q", (2, 3))
+def test_circuits_without_a_dict(q):
+    source = Circuit(2, q)
+    source.add_gate("H", 0)
+    source.add_gate("CNOT", 0, 1)
+    source.add_gate("M", [0, 1])
+    circuit = _Slotted()
+    circuit.num_qudits, circuit.dimension, circuit.gate_data = 2, q, source.gate_data
+    circuit.operations = list(source.operations)
+    rows = []
+    for each in source, circuit:
+        np.random.seed(5)
+        random.seed(5)
+        program = Program(each)
+        rows.append([program.sample_measurements(3).tolist() for _ in range(4)])
+    assert rows[0] == rows[1]

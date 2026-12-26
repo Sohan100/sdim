@@ -220,7 +220,16 @@ private:
     // Whether the circuit is as it was when the plan was made with this key, see _is_core and _store_key.
     bool is_same(nb::handle circuit, nb::handle q, nb::handle key) const {
         const Names& N = names();
-        const nb::object store = entry(attr(circuit, N.__dict__), N.operations);
+        // A circuit of another class can be without one.
+        PyObject* const own = PyObject_GetAttr(circuit.ptr(), N.__dict__);
+        if (own == nullptr) {
+            if (!PyErr_ExceptionMatches(PyExc_AttributeError)) throw nb::python_error();
+            PyErr_Clear();
+            return false;
+        }
+        const nb::object state = nb::steal(own);
+        if (!PyDict_Check(state.ptr())) return false;
+        const nb::object store = entry(state, N.operations);
         if (!store.is_valid() || !is_type(store, global(program_, N._OperationStore)) || truth(attr(store, N.closed))) return false;
         const nb::object first = item(key, 0), n = attr(circuit, N.num_qudits);
         if (!PyUnicode_Check(first.ptr())) {        // (store, version, rows, pending, params, n, q, None)
