@@ -2,7 +2,10 @@
 
 import ast
 import contextlib
+import faulthandler
+import functools
 import gc
+import linecache
 import os
 import pathlib
 import re
@@ -15,6 +18,7 @@ import time
 import numpy as np
 import pytest
 
+import sdim._backend
 import sdim._dem_chain_sampler
 import sdim._dem_event_sampler
 import sdim._gc
@@ -182,37 +186,118 @@ def test_a_dem_sampler_answers_another_thread_after_every_interrupt(name):
         signal.signal(signal.SIGALRM, old)
 
 
-# One allocation in the call fails, each of them in turn, in a child process of its own. Another thread looks at the
+# Allocations in the call fail, from each of them on in turn, in a child process of its own. Another thread looks at the
 # locks, which works for a Lock and an RLock.
 _DEM_WITHOUT_MEMORY = """
-import os, sys, threading, _testcapi
+import faulthandler, os, sys, tempfile, _testcapi
 sys.path.insert(0, sys.argv[1])
-from test_locks import _DEM_CALLS, _held, _surface_like
+from test_locks import _DEM_CALLS, _dem_locks, _dem_sampler, _died_outside_of_sdim, _held
 
-model = _surface_like()
-model.compile_sampler(seed=4).sample(5000)
-call = _DEM_CALLS[sys.argv[2]]
+call, stream, fails = _DEM_CALLS[sys.argv[2]], sys.argv[3], int(sys.argv[4])
+_dem_sampler(stream).sample(5000)
+outside = whole = 0
 for k in range(1, 300):
-    if os.fork() == 0:
-        quiet = os.dup(2)
-        os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
-        sampler = model.compile_sampler(seed=4)
-        spare = [(i, i, i) for i in range(5000)]      # none left for the arguments of an `__exit__`
-        _testcapi.set_nomemory(k, k + 1)
-        try:
-            call(sampler)
-        except BaseException:
-            pass
-        _testcapi.remove_mem_hooks()
-        os.dup2(quiet, 2)
-        draws = sampler._fault_count_made
-        locks = [sampler._lock, sampler._made_lock] + ([draws._lock, draws._scratch_lock] if draws else [])
-        if any(map(_held, locks)):
-            print("held after allocation", k, "failed", flush=True)
-        os._exit(0)
-    if os.wait()[1]:
-        print("the child of allocation", k, "did not end well", flush=True)
+    with tempfile.TemporaryFile("w+") as said:
+        if os.fork() == 0:
+            quiet = os.dup(2)
+            os.dup2(said.fileno(), 2)
+            faulthandler.enable()
+            sampler = _dem_sampler(stream)
+            spare = [(i, i, i) for i in range(5000)]      # none left for the arguments of an `__exit__`
+            failed = False
+            _testcapi.set_nomemory(k, k + fails)
+            try:
+                call(sampler)
+            except BaseException:
+                failed = True
+            _testcapi.remove_mem_hooks()
+            os.dup2(quiet, 2)
+            held = [name for name, lock in _dem_locks(sampler).items() if _held(lock)]
+            if held:
+                print("held after allocation", k, "failed:", *held, flush=True)
+            os._exit(3 if failed else 0)
+        ended = os.waitstatus_to_exitcode(os.wait()[1])
+        said.seek(0)
+        words = said.read()
+    if ended not in (0, 3):
+        if _died_outside_of_sdim(ended, words):
+            outside += 1
+        else:
+            print("the child of allocation", k, "ended with", ended, words[:1500], flush=True)
+    whole = whole + 1 if ended == 0 else 0
+    if whole == 40:             # the call has no more allocations
+        break
+print("children that died in nanobind or NumPy 1:", outside, file=sys.stderr)
 """
+
+
+def _dem_locks(sampler) -> dict:
+    """Every lock that a call of the sampler takes, by name. An attribute that is not there is an error of this test."""
+    kind = type(sampler).__name__
+    locks = {f"{kind}._lock": sampler._lock, f"{kind}._made_lock": sampler._made_lock}
+    if isinstance(sampler, sdim._dem_event_sampler.EventDemSampler):
+        locks["events._lock"] = sampler._events._lock
+        if sampler._lists_made is not None:
+            locks["lists._lock"] = sampler._lists_made[1]._lock
+        if sampler._default_made is not None:
+            locks.update(_dem_locks(sampler._default_made))
+    elif sampler._fault_count_made is not None:
+        locks["fault_count._lock"] = sampler._fault_count_made._lock
+        locks["fault_count._scratch_lock"] = sampler._fault_count_made._scratch_lock
+    return locks
+
+
+# nanobind 3.1 ends the process at two places when there is no memory, and sdim can't catch that:
+#   - a call of a C++ function aborts, with a message of its own,
+#   - the lookup of a method of a C++ object reads the null pointer of the bound method that it could not allocate.
+# NumPy 1 has such places too: np.sum and np.cumsum of 1.23 read a null pointer without memory. The innermost Python frame
+# is then in numpy/core/, where only NumPy 1 has its code. An index with two arrays, as in `_sparsify`, dies in the same
+# function of NumPy but has no frame of its own. `a[rows, cols]` without memory dies there without sdim too.
+# Such a child says nothing about the locks, so it is counted apart. Every other death is a failure.
+def _died_outside_of_sdim(ended: int, words: str) -> bool:
+    """Whether a child that ended with `ended` and wrote `words` died at one of these places."""
+    if ended == -signal.SIGABRT:
+        return re.match(r"\s*Critical nanobind error: (scoped_pymalloc|PyMem_Malloc)\(\): (could not allocate|out of memory)",
+                        words) is not None
+    where = re.search(r'File "(.+)", line (\d+) in (.+)', words)       # the first frame is the one that died
+    if ended != -signal.SIGSEGV or where is None:
+        return False
+    if where[1].startswith(os.path.join(os.path.dirname(np.__file__), "core", "")):
+        return True
+    if np.__version__.startswith("1.") and where[1] == sdim.dem.__file__ and where[3] == "_sparsify":
+        return True
+    if not _lookup_without_memory_dies():
+        return False
+    line = linecache.getline(where[1], int(where[2]))
+    return any(name in _native_methods() for name in re.findall(r"\.(\w+)\(", line))
+
+
+@functools.lru_cache(None)
+def _native_methods() -> frozenset:
+    """The names of the methods of the C++ classes of sdim."""
+    native = sdim._backend._native() if sdim._backend.native_available() else None
+    classes = [value for value in vars(native).values() if isinstance(value, type)] if native else []
+    return frozenset(name for cls in classes for name, value in vars(cls).items() if type(value).__name__ == "nb_method")
+
+
+@functools.lru_cache(None)
+def _lookup_without_memory_dies() -> bool:
+    """Whether this nanobind still ends the process when it can't allocate a bound method."""
+    import _testcapi
+
+    rows = _dem_sampler("events")._events._rows
+    if type(rows).__module__ != "sdim._native":
+        return False
+    child = os.fork()
+    if child == 0:
+        faulthandler.disable()
+        _testcapi.set_nomemory(0, 0)
+        try:
+            rows.sample
+        except MemoryError:
+            pass
+        os._exit(0)
+    return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == -signal.SIGSEGV
 
 
 def _held(lock):
@@ -225,12 +310,14 @@ def _held(lock):
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.parametrize("fails", [1, 12])
+@pytest.mark.parametrize("stream", ["events", "walk"])
 @pytest.mark.parametrize("name", _DEM_CALLS)
-def test_a_dem_sampler_gives_its_lock_back_without_memory(name):
+def test_a_dem_sampler_gives_its_lock_back_without_memory(name, stream, fails):
     pytest.importorskip("_testcapi")
-    done = subprocess.run([sys.executable, "-W", "ignore", "-c", _DEM_WITHOUT_MEMORY, os.path.dirname(__file__), name],
-                          capture_output=True, text=True, timeout=300)
-    assert done.returncode == 0 and not done.stdout, done.stdout[-2000:] + done.stderr[-2000:]
+    done = subprocess.run([sys.executable, "-W", "ignore", "-c", _DEM_WITHOUT_MEMORY, os.path.dirname(__file__), name, stream,
+                           str(fails)], capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0 and not done.stdout, done.stdout[-3000:] + done.stderr[-2000:]
 
 
 # The files that may still take a lock with a `with` statement, and why.
