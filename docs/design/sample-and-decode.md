@@ -186,7 +186,7 @@ A tile has up to 1,024 shots, and fewer where a dense tile would be larger than 
 
 Rotated surface code, memory in Z, d rounds, q = 2, the same Stim file for all. `after_clifford_depolarization`, `before_measure_flip_probability` and `after_reset_flip_probability` are p. sdim runs `run_batch` with `pymatching`. 2.0.2 is its wheel with the shepherd of its release commit 880846a0. Stim 1.16.0 samples with `compile_detector_sampler` into packed bits, and PyMatching 2.4.0 decodes them with `decode_batch`. Four cores with AVX-512, medians of five new processes for each cell in both orders. For four, sdim has one process with four threads, and the others have four processes that start each batch together, of which the slowest counts.
 
-ns for each shot in later batches, of 131,072 shots at d = 3 down to 1,024 at d = 21 and p = 0.005:
+ns for each shot in later batches. A batch has 131,072 shots at d = 3, 65,536 at d = 5, 16,384 and 8,192 at d = 11 for p = 0.001 and 0.005, and 4,096 and 1,024 at d = 21. Each process first runs at least eight such batches, or three seconds of them, and then the median of three counts:
 
 | d | p | sdim, 1 | 2.0.2, 1 | Stim and PyMatching, 1 | sdim, 4 | 2.0.2, 4 | Stim and PyMatching, 4 | sinter, 4 workers |
 |---|---|---|---|---|---|---|---|---|
@@ -198,6 +198,8 @@ ns for each shot in later batches, of 131,072 shots at d = 3 down to 1,024 at d 
 | 11 | 0.005 | 7588 | 39486 | 32592 | 2741 | 14509 | 12252 | 10670 |
 | 21 | 0.001 | 10866 | 65067 | 94244 | 4000 | 27261 | 45968 | 21597 |
 | 21 | 0.005 | 101159 | 344962 | 294776 | 45830 | 148658 | 124008 | 133760 |
+
+A new decoder needs some batches to reach these times. At d = 21 and p = 0.005 on one thread, calls of 1,024 shots with the tables made take 299, 168, 146, 136, 128 us for each shot and about 100 from the tenth on. A new decoder with a used sampler starts at 308 again. The likely reason is the solver's longer lists, which it makes when a shot first needs them, but this wasn't measured apart.
 
 sinter 1.16.0 chooses its own batches, so its column isn't made the same way. It is the difference of two calls of `collect`, one with eight times the shots, without the start of the workers, the median of three.
 
@@ -258,7 +260,7 @@ ns for each shot in `run_batch`, surface codes with d rounds, q = 2, later batch
 
 Most of the gain on one thread is from the rows. `run_batch` drew dense rows for this decoder and merged equal syndromes, which takes longer than the solver at low p. In the last row the number for four threads is from a later run with the tables already made. The memory of a batch at d = 5 is the same from 1,000,000 to 40,000,000 shots, 37 MB, which is PyMatching itself, loaded for the first tie.
 
-PyMatching takes nearly none of the time. The solver leaves 0 to 0.05 % of the shots at d = 11, and none or one of up to 4,096 shots at d = 21 and 31, for p = 0.005 and 0.01. So neither fewer leftovers nor PyMatching on several threads would help on these codes. us for each shot in the loop, tables made:
+PyMatching takes nearly none of the time. The solver leaves 0 to 0.05 % of the shots at d = 11, and none or one of up to 4,096 shots at d = 21 and 31, for p = 0.005 and 0.01. So neither fewer leftovers nor PyMatching on several threads would help on these codes. us for each shot in the loop, tables made, one run each of 16,384 and 8,192 shots at d = 11, 4,096 and 1,024 at d = 21 and 1,024 at d = 31. The columns ran from left to right with one decoder, so the first one also has its warm-up, and the ratio between them says less about the threads than it seems:
 
 | d | p | 1 thread | 2 threads | 4 threads |
 |---|---|---|---|---|
