@@ -71,12 +71,23 @@ left_tests=(
   tests/test_magic_small_calls.py::test_a_compile_without_memory_raises_and_the_next_one_is_right
   # It runs test_dem_sparse.py again in a process of its own, with the resident memory test above.
   tests/test_chain_streams.py::test_file_passes_on_the_chain_streams[test_dem_sparse.py]
+  # nanobind does not check an allocation in nb_method_descr_get and nb_func_error_overload, so a child that runs out
+  # of memory there crashes and leaves a report. These run only with a Python that has _testcapi.
+  'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[one-events-1]'
+  'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[one-events-12]'
+  'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[few-events-1]'
+  'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[few-events-12]'
+  'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[blocks-events-1]'
+  'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[blocks-events-12]'
+  'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[sparse-events-1]'
+  'tests/test_locks.py::test_a_dem_sampler_gives_its_lock_back_without_memory[sparse-events-12]'
+  tests/test_magic_small_calls.py::test_a_call_without_memory_leaves_the_stream
   # It bounds a wait by 5 s, and under ASan the calls are too slow for that.
   tests/test_workers.py::test_signals_faster_than_the_clock_do_not_hold_the_last_wait
 )
 deselect=()
 for t in "${left_tests[@]}"; do deselect+=(--deselect "$t"); done
-left_message="NOT RUN under ASan: ${#left_tests[@]} test functions and the files $left_out (see ci.sh)"
+left_message="NOT RUN under ASan: ${#left_tests[@]} test functions or cases and the files $left_out (see ci.sh)"
 echo "$left_message"
 SAN_HALT=0 LIST=$SAN_DIR/ci.list LOG_TAG=ci "$here/suite.sh" asan "$P" "${deselect[@]}"
 L=$SAN_DIR/logs/ci
