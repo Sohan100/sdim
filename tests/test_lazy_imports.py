@@ -761,7 +761,8 @@ def _numpy_loads_random() -> bool:
 @pytest.mark.skipif(_numpy_loads_random(), reason="this NumPy loads numpy.random with `import numpy`")
 @pytest.mark.parametrize("switches", _SWITCHES)
 @pytest.mark.parametrize("method", ["frame", "dem"])
-def test_shots_without_a_seed_do_not_load_numpy_random(switches, method):
+def test_shots_without_a_seed_do_not_load_numpy_random(monkeypatch, switches, method):
+    monkeypatch.setenv("NUMBA_DISABLE_JIT", "0")        # the samplers of 2.0 load it without the JIT
     lines = _run("\n".join([
         switches, _SHOTS,
         f"rows = [shot({method!r}, shots) for shots in (1, 64, 64)]",
@@ -845,6 +846,7 @@ def test_a_first_frame_shot_needs_no_fractions():
 @pytest.mark.skipif(_numpy_loads_random(), reason="this NumPy loads numpy.random with `import numpy`")
 @pytest.mark.parametrize("switches", _SWITCHES)
 def test_a_handler_may_sample_while_numpy_random_is_loading(monkeypatch, switches):
+    monkeypatch.setenv("NUMBA_DISABLE_JIT", "0")        # as above
     # numpy.random is in sys.modules from the start of its load, and an attribute of numpy only at the end.
     if _without_extension():
         assert _run("import sys; from sdim import Program; print('numpy.random' in sys.modules)") == ["True"]

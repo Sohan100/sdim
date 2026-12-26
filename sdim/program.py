@@ -5874,7 +5874,7 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan", "_record_refused", "_added_up", "_event_sums"):
+                     "_forward_plan", "_record_plan", "_record_refused", "_first_row", "_added_up", "_event_sums"):
             state.pop(name, None)
         return state
 
@@ -6175,8 +6175,10 @@ class Program:
         Python's `random` module and NumPy's global generator, so seed both with `random.seed`
         and `np.random.seed` to reproduce a call.  sdim 2.0 gives other rows for
         the same seeds, with the same law.  The values do not depend on chunk_size or dtype.  A
-        detector that is random without noise can have other values here than in `simulate`.  To
-        have records and such detectors from the same shots, use `simulate`.
+        detector that is random without noise can have other values here than in `simulate`.  In
+        a circuit that mixes very many qudits (docs/design/measurement-records.md) the records keep
+        the sampler of 2.0, and the rows here are those of other shots than in `simulate` and
+        `sample_measurements`.  To have records and detectors from the same shots, use `simulate`.
 
         Detectors and observables that are linear in their records (sums of integer multiples
         of rec[k] and integers, with % only by multiples of q and ** only of constants or by 0
@@ -7204,7 +7206,7 @@ class Program:
             if made is not None:
                 return made
             n, q = self._tableau_size()
-            if isprime(q) and records.is_refused(self, self.circuits, n, q):
+            if not _streams.FRAMES and isprime(q) and records.is_refused(self, self.circuits, n, q):
                 return None     # its relations are long, and the forward run is slower on such a circuit too
         if (forward := _frame_forward(self)) is not None:
             return forward.frame_sampler(self, shots, False, bit_packed, reset_columns)

@@ -1171,6 +1171,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_core_records(m);
     sdim_native::bind_fixed_detectors(m);
     sdim_native::bind_noise_rates(m);
+    sdim_native::bind_first_row(m);
     sdim_native::bind_m2d(m);
     sdim_native::bind_shot_text(m);
     sdim_native::bind_poisson_sparse(m);

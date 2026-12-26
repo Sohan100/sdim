@@ -186,12 +186,37 @@ For n qudits and r records there are at most 2en sums at a time, each with at mo
 
 `sdim._streams.COMPOSITE` turns this part off, and then the frame sampler runs these circuits.
 
+## Frames with fills
+
+A circuit whose relations have too many terms keeps the sampler with a reference shot. With the private switch `sdim._streams.FRAMES` its records come from the forward run of [frame-events.md](frame-events.md) instead, at prime $q$. The switch is off by default.
+
+The run carries the fills $u$ in the frame, so a record comes out as $A_j u + N_j e$, and we add the record $m_{0,j}$ of one fixed shot without noise. We take the shot whose random outcomes are all 0. It depends on the circuit and its start alone, so the plan keeps it and a later call runs no tableau.
+
+**Lemma 11.** The rows have the law of the circuit. Proof. By the first section the records of a shot are $m_0 + Au + Ne$ with uniform fills $u$, for any possible shot $m_0$ without noise. The shot with zeros is possible, since a random outcome is uniform given the earlier ones. The fills and the noise come from blocks of the stream that do not overlap, so they are independent. $\square$
+
+The rows for a seed do not depend on the instructions, the number of shots taken together or the chunks of a call. The run takes fewer shots together when the frame would leave the cache, and the generator of a block of fills then waits for the next part of its tile.
+
+## The first row
+
+`simulate()` for one shot gives the first row of the sampler, and it draws a fill for each random outcome. So the first row of a call has to be the one that the relations give, also for a dense circuit. The random records of that row are the fills $f_r$ of the relations, and a fixed record follows from the earlier ones and its detector. We make this row from the first row $y$ of the frames, which has the same noise.
+
+**Lemma 12.** Let $\delta_r = f_r - y_r$ for each random record $r$, and $\delta_j = \sum_k b_{jk} \delta_k$ for each fixed record $j$ with the relation $m_j = c_j + \sum_k b_{jk} m_k + d_j$. Then $y + \delta$ is the row of the relations. Proof. The detectors $d_j$ depend on the noise alone, so $y_j = c_j + \sum_k b_{jk} y_k + d_j$. We add the equation for $\delta_j$ and see that $y + \delta$ satisfies the relation with the same detector. Its random records are the fills. The relations give only one such row. $\square$
+
+There are two ways to $\delta$, and they give the same row.
+
+1. **A product.** The search for the relations goes on when it is over the limit on terms, up to $2^{23}$ terms. The program then keeps them if they take at most 64 MB. A relation is a row of bits at q = 2 and a row of numbers of 1, 2 or 4 bytes at the other q, or a list of terms if that is shorter. The product took 0.01 to 0.16 ms for random encoders with 1,000 qudits, on one core of a Xeon at 2.1 GHz.
+2. **A shot on the tableau.** Let $z$ be the shot without noise whose random outcomes are $f_r - (y_r - m_{0,r})$, where $m_0$ is the fixed shot. Then $z + y - m_0$ has the noise of $y$ and the random records $f_r$, so it is the same row. We take this way for a circuit that the probe refuses, since its search takes long, for relations over 64 MB, and without the extension.
+
+A call of 1,000 shots of an encoder with 300 or 1,000 qudits took 4 to 12 % longer with its first row than without. For ladders of CNOT gates over 300 qudits, which run the tableau, it took 4 to 38 % longer.
+
+The records and the detectors of a call have the same noise events. So the rows of `sample_detectors(n)` are the detectors of `sample_measurements(n)` for a dense circuit as well, apart from a detector that is random without noise.
+
 ## What it changes
 
 - **Seeds.** `Program` has no argument for a seed. Its calls draw from the global generators of NumPy and `random`, and it cannot know whether somebody has seeded them. So the rows under a seed changed in 2.1 for every caller. sdim 2.0.2 gives the old ones.
 - **`measurement_results`.** They are still a possible shot without noise, drawn from `random` when they are read, but the rows are no longer shifts from it. The difference of a row and `measurement_results` still satisfies every linear relation of the outcomes, so detectors computed from it are right.
 - **`deterministic` flags.** They stay as they are. They come from the tableau, and say the same as the split above.
 - **Detectors.** Their values are shifts and never needed the reference. An expression is evaluated on the shifts of its records, not on the records, in `simulate` and in `sample_detectors` alike, so with a record that is always 1 and a random one `rec[-1] * rec[-2]` is always 0, because the shift of the fixed record is 0. The records do not depend on them, so a circuit may have detectors of any form.
-- **`simulate` with several shots.** Its records are the rows of `sample_measurements(n)` for the same seeds, after the reference shot. Its detectors are computed from these records. They are the values of `sample_detectors(n)`, except for a linear detector that is random without noise, whose values come from other fills there. Both are uniform.
+- **`simulate` with several shots.** Its records are the rows of `sample_measurements(n)` for the same seeds, after the reference shot. Its detectors are computed from these records. They are the values of `sample_detectors(n)`, except for a linear detector that is random without noise, whose values come from other fills there. Both are uniform. A circuit whose relations have too many terms is the second exception. Its records come from the sampler with a reference shot, and `sample_detectors` draws other shots.
 - **Feedback.** `RESET` is a measurement with a correction, and the frame has it. `Program` refuses `FEEDBACK` and T gates. `sdim.magic` runs them with its own samplers, which this page leaves alone.
 - **Initial tableaus** that are not a computational basis state keep the shots on the tableau.

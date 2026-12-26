@@ -227,10 +227,10 @@ def form_plan(circuits: list, n: int, q: int, short: bool = False, initial=None,
 
 
 def first_plan(circuits: list, n: int, q: int, reset_columns: bool = True,
-               tell: bool = False) -> records.RecordPlan | None:
+               tell: bool = False, kept: list | None = None) -> records.RecordPlan | None:
     """
     The plan of circuits in |0>, or None for those that neither forms nor relations serve.  With tell=True, STOPPED of
-    sdim._measurement_records if the search has stopped.
+    sdim._measurement_records if the search has stopped. `kept` is as in its plan_of.
     """
     if records.is_tangled(circuits, n, q):
         return records.STOPPED if tell else None
@@ -245,7 +245,7 @@ def first_plan(circuits: list, n: int, q: int, reset_columns: bool = True,
     small = size < _SMALL[q > 2] and (q > 2 or n <= _FEW_QUDITS)
     plan = None if small else form_plan(circuits, n, q, short=True, reset_columns=reset_columns)
     if plan is None:
-        plan = records.plan_of(circuits, n, q, reset_columns=reset_columns, tell=True)
+        plan = records.plan_of(circuits, n, q, reset_columns=reset_columns, tell=True, kept=kept)
     if plan is None or plan is records.STOPPED and q == 2:
         plan = form_plan(circuits, n, q, reset_columns=reset_columns) or (plan if tell else None)
     return None if plan is records.STOPPED and not tell else plan

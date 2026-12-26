@@ -7,7 +7,7 @@ import random
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, program as program_module
+from sdim import Circuit, Program, _backend, _streams, program as program_module
 from sdim.circuit import operations_of
 from sdim.stim_io import from_stim
 from sdim.tableau import tableau_runner
@@ -49,7 +49,7 @@ def no_shared_cache(monkeypatch):
     monkeypatch.setattr(program_module, "_SHARE_FRAME_CACHES", False)
 
 
-@pytest.mark.usefixtures("streams_of_2_0")
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
 @pytest.mark.parametrize("form", ["text", "product"])
 def test_the_loops_stay_and_the_samples_are_the_same(q, form):
@@ -61,7 +61,8 @@ def test_the_loops_stay_and_the_samples_are_the_same(q, form):
         random.seed(5)
         program = Program(circuit)
         results.append([program.sample_detectors(3) for _ in range(4)] + [(program.sample_measurements(2),)])
-    assert operations_of(kept).folded and operations_of(kept).short is None
+    # The default samplers write the loops of a circuit of this length out.
+    assert _streams.EVENTS or operations_of(kept).folded and operations_of(kept).short is None
     for a, b in zip(*results):
         assert all(x.dtype == y.dtype and np.array_equal(x, y) for x, y in zip(a, b))
 

@@ -23,7 +23,8 @@ def search(n, q, gates, factors, terms=NO_LIMIT, solving=1 << 30, clearing=NO_LI
                                     clearing, **options)
     if not found:
         return found, 0
-    return [column.tolist() for column in found[:4]], found[4] if len(found) > 4 else 0
+    refused = len(found) > 4 and found[4]       # more terms than `terms`, kept for `keep_terms`
+    return [*(column.tolist() for column in found[:4]), refused], found[5] if len(found) > 5 else 0
 
 
 def check(n, q, gates, factors=(), **limits):
@@ -96,6 +97,9 @@ def test_limits_end_the_search_at_the_same_place(q):
             check(n, q, gates, factors, solving=solving)
         check(n, q, gates, factors, terms=rng.randint(0, ends[-1] + 1), clearing=rng.randint(0, 20_000), solving=rng.randint(0, 1 << 20))
         check(n, q, gates, factors, large=0)
+        for terms in (0, rng.randint(0, ends[-1])):         # relations over the limit that are kept
+            keep = rng.randint(terms, ends[-1] + 1)
+            check(n, q, gates, factors, terms=terms, keep_terms=keep, clearing=rng.randint(0, 20_000))
     assert min(ended.values()) > 20
 
 

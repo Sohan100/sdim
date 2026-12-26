@@ -15,7 +15,7 @@ import numpy as np
 
 from . import _backend
 from ._blocks import BLOCK, SMALL_BLOCKS as _SMALL_BLOCKS, block_rows, blocks_for, whole_rows
-from ._locks import alone_under_lock
+from ._locks import alone_under_lock, under_lock
 from .dem import (
     CompiledDemSampler,
     _BlockStream,
@@ -84,29 +84,32 @@ class ChainDemSampler(CompiledDemSampler):
         """The sampler's `sdim.dem_chain.ChainWalk`, made on first use. Call only for a model with mechanisms."""
         walk = self._walk[0]
         if walk is None:
-            with self._made_lock:
-                walk = self._walk[0]
-                if walk is None:
-                    from .dem_chain import ChainWalk
-                    # The walk reads the sampler through a weak reference: the sampler holds the walk, and
-                    # a cycle would keep both (and the model's packed arrays) until the next collection.
-                    ref = weakref.ref(self)
+            def make():
+                if self._walk[0] is not None:
+                    return self._walk[0]
+                from .dem_chain import ChainWalk
+                # The walk reads the sampler through a weak reference: the sampler holds the walk, and
+                # a cycle would keep both (and the model's packed arrays) until the next collection.
+                ref = weakref.ref(self)
 
-                    def source():
-                        sampler = ref()
-                        info_mech, always_mech, _ = sampler._flat()[1]
-                        return sampler._arrays, np.concatenate((info_mech, always_mech))
+                def source():
+                    sampler = ref()
+                    info_mech, always_mech, _ = sampler._flat()[1]
+                    return sampler._arrays, np.concatenate((info_mech, always_mech))
 
-                    core = self._core
-                    if core is not None and core.chain() is not None:
-                        walk = ChainWalk.from_core(core, self._dimension, self._num_detectors, self._num_observables,
-                                                   lambda: ref()._flat()[1][2], source)
-                    else:
-                        arrays, mech = source()
-                        walk = ChainWalk(arrays, mech, self._num_detectors, self._num_observables,
-                                         self._flat()[1][2])
-                    # Made whole, then published: another thread sees None or the walk.
-                    self._walk[0] = walk
+                core = self._core
+                if core is not None and core.chain() is not None:
+                    walk = ChainWalk.from_core(core, self._dimension, self._num_detectors, self._num_observables,
+                                               lambda: ref()._flat()[1][2], source)
+                else:
+                    arrays, mech = source()
+                    walk = ChainWalk(arrays, mech, self._num_detectors, self._num_observables,
+                                     self._flat()[1][2])
+                # Made whole, then published: another thread sees None or the walk.
+                self._walk[0] = walk
+                return walk
+
+            walk = under_lock(self._made_lock, make)
         return walk
 
     def _kept(self):

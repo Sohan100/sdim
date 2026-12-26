@@ -1088,34 +1088,51 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 ### Changed
 
 - **Samples for the same seed differ from 2.0.** The samplers of `Program` and of detector error models now draw the noise
-  events of a shot directly instead of going through every noise gate or mechanism. This holds for `sample_detectors`,
-  `sample_measurements`, `iter_detectors`, `iter_measurements`, `simulate` with more than one shot,
-  `DetectorErrorModel.sample` and `compile_sampler`, at prime and composite q. The law of the shots is the same. sdim 2.0.2
-  gives the old samples. Circuits with T gates keep their samples.
-  - A call leaves the generators of Python and NumPy in another state than in 2.0, so what a script draws from them
-    afterwards differs too. Seed `random` and `np.random` to reproduce a call, as before.
-  - `sample_detectors(n)` and `sample_measurements(n)` still give the n shots after the first of `simulate(shots=n + 1)` for
-    the same seeds, and `sample(n)` still has the rows of `sample(n, return_fired=True)`. There is one exception. A detector
-    that is random without noise can have other values in `sample_detectors` than in `simulate`, and its values depend on the
-    seed of `random` too. To have records and such detectors from the same shots, use `simulate`.
-  - `simulate(shots=1)` for a circuit without noise at a prime q takes its outcomes from one 64-bit seed, drawn from
-    `random`. So the shot for a seed differs from 2.0, and it is not shot 0 of `simulate(shots=n + 1)`.
-    `simulate(shots=1, force_tableau=True)` still gives the shot of 2.0, and `sample_measurements(1, method="tableau")` equals
-    it. With noise at a prime q, `simulate(shots=1)` gives the shot of 2.0. At composite q each of these calls gives another
-    shot than 2.0, and they still agree with each other.
+  events of a shot directly. They no longer go through every noise gate or mechanism. The shots follow the same law as
+  before. For the old samples, use sdim 2.0.2.
+  - Affected: `sample_detectors`, `sample_measurements`, `iter_detectors`, `iter_measurements`, `simulate` with more than
+    one shot, `DetectorErrorModel.sample` and `compile_sampler`, at prime and composite q.
+  - For circuits with T gates, `compile_sampler`, `MagicModel.sample` and `compile_loop` of `sdim.magic` still give the
+    samples of 2.0. So do `compile_fidelity`, `compile_attempts`, `compile_partitioned_sampler` and the segments of
+    `sdim.port`, as long as you ask for no decisions or groups.
+  - These calls can give other samples than 2.0 for the same seed, with the same law:
+    - `compile_decision_sampler`, and `compile_fidelity`, `compile_attempts`, `compile_partitioned_sampler` and segments
+      with decisions. Some circuits keep their samples here. That depends on the circuit and q, not on the seed.
+    - `compile_sampler_from_carried_state`
+    - segments with `groups`
+    - `compile_attempts` and segments of a circuit without T gates
+  - A call leaves the random generators of Python and NumPy in another state than in 2.0. So what your script draws from
+    them afterwards differs too. To reproduce a call, seed `random` and `np.random`, as before.
+  - Under the same seeds, `sample_detectors(n)` and `sample_measurements(n)` still give the n shots after the first of
+    `simulate(shots=n + 1)`. `sample(n)` still has the rows of `sample(n, return_fired=True)`.
+  - There are two exceptions. If you need records and detectors from the same shots there, use `simulate`.
+    - A detector that is random without noise can have other values in `sample_detectors` than in `simulate`. Its values
+      depend on the seed of `random` too.
+    - In a circuit that mixes very many qudits, such as a random encoder on some hundred qudits, the records keep the
+      sampler of 2.0. `sample_detectors(n)` then gives other shots than `sample_measurements(n)` and `simulate`.
+      `docs/design/measurement-records.md` has the rule.
+  - At a prime q without noise, `simulate(shots=1)` now takes its outcomes from one 64-bit seed, drawn from `random`. So it
+    gives another shot than 2.0 for the same seed, and it is not shot 0 of `simulate(shots=n + 1)`.
+    `simulate(shots=1, force_tableau=True)` still gives the shot of 2.0, and `sample_measurements(1, method="tableau")`
+    equals it.
+  - At a prime q with noise, `simulate(shots=1)` still gives the shot of 2.0.
+  - At composite q, each of these one-shot calls gives another shot than 2.0. They still agree with each other.
   - The rows of `sample_measurements` are no longer shifts from the shot in `measurement_results`. The difference of the two
-    still satisfies every linear relation of the outcomes, up to the noise of the row. At composite q the array calls leave the
-    same noiseless shot there every time.
-  - `import sdim.program` takes about 2.5 ms longer, since it loads the new samplers. A first call would have to load them
-    otherwise.
-  - Four or more small calls on the same circuit build a table of the noise once, which takes about 1 ms.
-  - The first call on some circuits takes longer than before, and later calls are faster. For ladders of CNOT gates over 300
-    qubits it takes 0.2 to 0.5 ms longer, once for each circuit. From 1,000 qudits on it is faster than in 2.0.2. On random
-    circuits with 1,500 to 4,000 qudits it takes 1.2 to 2 times as long.
+    still satisfies every linear relation of the outcomes, up to the noise of the row. At composite q the array calls leave
+    the same noiseless shot in `measurement_results` every time.
   - `fast=True` of `compile_sampler` and `sample` gives the rows of the default. Such a sampler no longer refuses
-    `return_fired`, `sample_sparse`, fault counts and files of errors, except for the few models that keep the samplers of 2.0.
-  - A number of shots above the range of int64 raises an OverflowError in the `sample_` and `iter_` methods of `Program`. It
-    was a ValueError or an error of numba in some.
+    `return_fired`, `sample_sparse`, fault counts and files of errors, except for the few models that keep the samplers of
+    2.0.
+  - A number of shots above the range of int64 raises an OverflowError in the `sample_` and `iter_` methods of `Program`.
+    Some of them raised a ValueError or an error of numba before. With `method="tableau"` or `method="dem"` it is still a
+    ValueError.
+  - Time of set-up and first calls:
+    - `import sdim.program` takes about 2.5 ms longer, since it loads the new samplers. Otherwise a first call would have to
+      load them.
+    - Four or more small calls on the same circuit build a table of the noise once, which takes about 1 ms.
+    - On some circuits the first call takes longer than before, and later calls are faster. For ladders of CNOT gates over
+      300 qubits it takes 0.2 to 0.5 ms longer, once for each circuit. From 1,000 qudits on it is faster than in 2.0.2.
+    - On random circuits with 1,500 to 4,000 qudits the first call takes 1.2 to 2 times as long.
 - Large circuits with loops are written, read, pickled, copied and compared from their stored arrays, and no list of
   instructions is made. The texts, circuits and errors are the same, and the circuit keeps its loops afterwards. On a
   surface code of distance 71 with 71 rounds at q = 2, on one core of a 2.3 GHz Xeon:
