@@ -1426,6 +1426,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - An interrupt that comes out of numba's code as a `SystemError` is raised as itself by the threaded calls and by
   `MagicSampler`.
 - `MagicLoop` of `sdim.magic.compile_loop` gives its lock back also when a signal such as Ctrl+C ends a call at any point. Before, `counters` and the scores could then wait forever
+- Ctrl+C during a call that asked for Numba's thread count could leave a lock of Numba held once its thread pool ran. Every later call in another thread that asked for the count then waited forever, also with the C++ extension and also in 2.0.2.
 - With Python 3.14, a Ctrl+C during `StateSampler.sample` of the state engine could leave its lock held, so that
   the next call waited forever.
 - With Python 3.11, a magic sampler that ran out of memory at the end of a call could keep its lock, so that

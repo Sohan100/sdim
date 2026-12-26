@@ -186,6 +186,36 @@ def test_a_dem_sampler_answers_another_thread_after_every_interrupt(name):
         signal.signal(signal.SIGALRM, old)
 
 
+def test_the_thread_count_takes_no_lock_of_numba():
+    """
+    numba.get_num_threads() takes a lock of the process, which a stopped call can leave held.
+
+    Another thread that asks for the thread count must get it while the lock is held.
+    """
+    numba = pytest.importorskip("numba")
+    from numba.np.ufunc import parallel
+    from sdim._lazy_jit import thread_count
+
+    numba.get_num_threads()     # starts the pool
+    got = []
+    with parallel._backend_init_process_lock, parallel._backend_init_thread_lock:
+        other = threading.Thread(target=lambda: got.append(thread_count()), daemon=True)
+        other.start()
+        other.join(30)
+        assert len(got) == 1, "waits for the lock"
+
+
+def test_the_thread_count_of_a_numba_without_the_private_name(monkeypatch):
+    numba = pytest.importorskip("numba")
+    from numba.np.ufunc import parallel
+    from sdim._lazy_jit import thread_count
+
+    count = numba.get_num_threads()         # starts the pool
+    monkeypatch.delattr(parallel, "_get_num_threads")
+    monkeypatch.setattr(numba, "get_num_threads", lambda: count + 1)
+    assert thread_count() == count + 1
+
+
 # Allocations in the call fail, from each of them on in turn, in a child process of its own. Another thread looks at the
 # locks, which works for a Lock and an RLock.
 _DEM_WITHOUT_MEMORY = """
