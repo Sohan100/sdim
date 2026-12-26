@@ -507,6 +507,17 @@ Still missing:
   keeps the clusters of the 32 passes before it, and with that at most 1 shot in a cell began again),
 - tables of the exact kernel that are made only around the events, which would shorten the set-up at q = 2.
 
+### Open: a tie without the whole graph
+
+This is an idea, and nothing of it is tested. The edges of matching are sorted by their two detectors. So the edges around a detector have the
+same order in the piece as in the whole graph, and pass and place give their numbers. The weights are the same too. That leaves the
+order in which PyMatching handles steps at the same time as the likely cause of the 60 shots of 68,661 with a tie that differed at d = 5. Events
+far away may change that order. We have not shown this. The way to an answer:
+
+1. Decode the tied shots of the table with only the events near the tie, then with more and more of the others, and see which ones change the answer.
+2. If only events in reach of the tied part count, write out the passes that they need and decode them there. The tests above can then check it.
+3. If far events count, no part of the graph is enough. Then a tie needs the whole graph, or a rule of our own, which would change predictions.
+
 ## Where the time goes today
 
 Times are in milliseconds and memory is the peak above the start in MiB. Base commit 495ad40c, one
