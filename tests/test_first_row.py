@@ -138,6 +138,42 @@ def test_a_changed_circuit_takes_new_relations(monkeypatch):
     assert np.array_equal(found[0], Program(circuit).sample_measurements(5)[0])
 
 
+@pytest.mark.parametrize("q", (2, 3, 257))
+def test_a_circuit_can_change_before_its_first_row_is_written(q, monkeypatch):
+    """The rows are those of the circuit at the call."""
+    for way in ("kept", "shot"):
+        take(monkeypatch, way)
+        seeded(6)
+        wanted = Program(dense_circuit(q, 12, 6)).sample_measurements(200)
+        circuit = dense_circuit(q, 12, 6)
+        operations = circuit.operations
+        program = Program(circuit)
+        seeded(6)
+        chunks = program.iter_measurements(200, chunk_size=64)
+        i, j = (next(k for k, op in enumerate(operations) if op.name == name) for name in ("H", "CNOT"))
+        operations[i], operations[j] = operations[j], operations[i]
+        assert np.array_equal(np.concatenate(list(chunks)), wanted)
+
+
+@pytest.mark.skipif(not NATIVE, reason="only the extension keeps relations")
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_a_refused_circuit_gets_its_relations_after_some_calls(q, monkeypatch):
+    """The probe refuses the ladder. The first rows stay the same when the relations take over from the tableau."""
+    circuit = ladder_circuit(q, 300, 5)
+    monkeypatch.setattr(_frame_forward, "_SHOTS_BEFORE_SEARCH", 100)
+    never = Program(circuit)
+    seeded(2)
+    wanted = [never.sample_measurements(3) for _ in range(4)]
+    assert never.__dict__["_first_row"] is None
+    monkeypatch.setattr(_frame_forward, "_SHOTS_BEFORE_SEARCH", 1)
+    soon = Program(ladder_circuit(q, 300, 5))
+    seeded(2)
+    assert np.array_equal(wanted[0], soon.sample_measurements(3))
+    assert soon.__dict__["_first_row"] is not None
+    monkeypatch.setattr(_frame_forward, "_quiet_shot", None)        # no shot from here on
+    assert all(np.array_equal(one, soon.sample_measurements(3)) for one in wanted[1:])
+
+
 # Where the reviewed release began to leave a circuit to the sampler with a reference shot, for each q.
 @pytest.mark.parametrize("q, n", ((65537, 24), (LARGE, 20), (257, 100), (37, 100), (5, 200), (3, 400), (2, 300)))
 def test_records_and_detectors_have_the_same_shots(q, n):

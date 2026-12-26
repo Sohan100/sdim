@@ -201,9 +201,9 @@ The rows for a seed do not depend on the instructions, the number of shots taken
 There are two ways to $\delta$, and they give the same row.
 
 1. **A product.** The search for the relations goes on when it is over the limit on terms, up to $2^{23}$ terms. The program then keeps them if they take at most 64 MB. A relation is a row of bits at q = 2 and a row of numbers of 1, 2 or 4 bytes at the other q, or a list of terms if that is shorter. The product took 0.01 to 0.16 ms for random encoders with 1,000 qudits, on one core of a Xeon at 2.1 GHz.
-2. **A shot on the tableau.** Let $z$ be the shot without noise whose random outcomes are $f_r - (y_r - m_{0,r})$, where $m_0$ is the fixed shot. Then $z + y - m_0$ has the noise of $y$ and the random records $f_r$, so it is the same row. We take this way for a circuit that the probe refuses, since its search takes long, for relations over 64 MB, and without the extension.
+2. **A shot on the tableau.** Let $z$ be the shot without noise whose random outcomes are $f_r - (y_r - m_{0,r})$, where $m_0$ is the fixed shot. Then $z + y - m_0$ has the noise of $y$ and the random records $f_r$, so it is the same row. We take this way for the first two calls of a circuit that the probe refuses, for relations over 64 MB, and without the extension. The second of these calls also searches the relations, and later calls use them. The shot runs at the call, so a circuit that changes before its rows are read does not change them.
 
-A call of 1,000 shots of an encoder with 300 or 1,000 qudits took 4 to 12 % longer with its first row than without. For ladders of CNOT gates over 300 qudits, which run the tableau, it took 4 to 38 % longer.
+A call of 1,000 shots of an encoder with 300 or 1,000 qudits took 4 to 12 % longer with its first row than without. For ladders of CNOT gates over 300 qudits it took 4 to 38 % longer while the row came from the tableau.
 
 The records and the detectors of a call have the same noise events. So the rows of `sample_detectors(n)` are the detectors of `sample_measurements(n)` for a dense circuit as well, apart from a detector that is random without noise.
 

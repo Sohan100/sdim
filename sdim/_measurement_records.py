@@ -361,14 +361,28 @@ def _relations(native, n: int, q: int, gates, factors, most: int, kept: list | N
 
         found = relations_of_gates(n, q, gates, factors, most) or search(*arguments)
     if found is not None and len(found) == 5:       # over the limit
-        count = int(np.count_nonzero((gates[::3] >= 14) & (gates[::3] <= 16)))
-        row = native._FirstRow(q, count, *found[:3])
-        if row.bytes <= _MOST_KEPT_BYTES:
+        if (row := _compact(native, q, gates, found)) is not None:
             kept.append(row)
         return None
     if found is None or native is not None:
         return found
     return found if len(found) == 4 else (*found, None)
+
+
+def _compact(native, q: int, gates, found: tuple):
+    """The relations of a search in the form that a first row reads, or None if they are too large to keep."""
+    row = native._FirstRow(q, int(np.count_nonzero((gates[::3] >= 14) & (gates[::3] <= 16))), *found[:3])
+    return row if row.bytes <= _MOST_KEPT_BYTES else None
+
+
+def find_first_row(native, circuits: list, n: int, q: int):
+    """The same from a search of its own, for circuits that `_tangled` refuses. None if there are too many relations."""
+    read = _read(native, circuits, n, q, True, False)
+    if read is None:
+        return None
+    gates, factors = read[:2]
+    found = native.record_relations(n, q, gates, factors, _MOST_KEPT_TERMS, _MOST_SOLVING[q > 2])
+    return None if found is None else _compact(native, q, gates, found)
 
 
 def _part_relations(native, n: int, p: int, e: int, gates, factors, most: int) -> tuple | None:

@@ -1464,34 +1464,69 @@ def _first_row(program, circuits: list, plan: ForwardPlan, initial, seed: int, r
 
         if relations.records != len(reference) or not is_refused(program, circuits, plan.n, q):
             relations = None
-    whole = None
+    whole = plan
     if shown is not None:       # the relations also read the records of RESET
         whole = plan.__dict__.get("_whole")
         if whole is None:
             whole = plan.__dict__["_whole"] = plan_of(circuits, plan.n, q, records=True)
 
-    def write(out, packed: bool) -> None:
-        if whole is not None:
-            row = np.empty((1, whole.records), dtype=np.int64)
-            ForwardShots(whole, seed, 1).fill((0, 1), (row, row[:, :0]), False)
-            row = (row[0, :len(reference)] + reference) % q
-        elif packed:
-            row = np.unpackbits(out, count=len(reference), bitorder="little").astype(np.int64)
-        else:
-            row = out.astype(np.int64)
-        if relations is not None:
-            relations.fill(seed, row)
-        else:
-            # A shot without noise. The change of the row is added to it, so its random outcomes are the fills less that.
-            from .tableau._draws import SymbolOutcomes
+    def change() -> np.ndarray:
+        """What the frame of the first shot adds to the records of the reference."""
+        row = np.empty((1, whole.widths[0]), dtype=np.int64)
+        ForwardShots(whole, seed, 1).fill((0, 1), (row, row[:, :0]), False)
+        return row[0, :len(reference)]
 
-            change = (row - reference) % q
-            values, _ = _quiet_shot(circuits, plan, initial, SymbolOutcomes(q, seed, change[~deterministic]))
-            row = (values + change) % q
+    made = None
+    if relations is None:
+        # At once, since the owner can change the circuit before the first row is written.
+        made = _shot_with(circuits, plan, initial, seed, change(), deterministic)
+        _look_for_relations(program, circuits, plan)
+
+    def write(out, packed: bool) -> None:
+        if made is not None:
+            row = made
+        else:
+            if shown is not None:
+                row = (change() + reference) % q
+            elif packed:
+                row = np.unpackbits(out, count=len(reference), bitorder="little").astype(np.int64)
+            else:
+                row = out.astype(np.int64)
+            relations.fill(seed, row)
         if shown is not None:
             row = row[shown]
         out[...] = np.packbits(row.astype(np.uint8), bitorder="little") if packed else row
     return write
+
+
+def _shot_with(circuits: list, plan: ForwardPlan, initial, seed: int, change: np.ndarray, deterministic: np.ndarray) -> np.ndarray:
+    """The records of a shot that differs from one without noise by `change`, and whose random records are the fills of the seed."""
+    from .tableau._draws import SymbolOutcomes
+
+    values, _ = _quiet_shot(circuits, plan, initial, SymbolOutcomes(plan.q, seed, change[~deterministic]))
+    return (values + change) % plan.q
+
+
+# The first rows of a dense circuit that come from a shot on the tableau, before the search for its relations.
+_SHOTS_BEFORE_SEARCH = 2
+
+
+def _look_for_relations(program, circuits: list, plan: ForwardPlan) -> None:
+    """
+    Searches the relations for the first rows of later calls, once `_SHOTS_BEFORE_SEARCH` calls have run a shot on the tableau.
+    The first row is the same either way, so this only changes the time.
+    """
+    native = _backend._native()
+    shots = plan.__dict__.get("_shots", 0) + 1
+    if native is None or shots > _SHOTS_BEFORE_SEARCH:
+        return
+    plan.__dict__["_shots"] = shots
+    if shots < _SHOTS_BEFORE_SEARCH:
+        return
+    from ._measurement_records import find_first_row, is_refused
+
+    if is_refused(program, circuits, plan.n, plan.q):
+        program.__dict__["_first_row"] = find_first_row(native, circuits, plan.n, plan.q)
 
 
 def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):
