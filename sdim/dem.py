@@ -450,8 +450,8 @@ _CHAIN_STREAM = _os.environ.get("SDIM_DEM_CHAIN", "") == "1"
 _EVENT_STREAM = _os.environ.get("SDIM_DEM_EVENTS", "") == "1"
 
 
-def _sample_threads(blocks: int, shots: int, cost: float) -> int:
-    return _thread_count() if blocks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+def _sample_threads(blocks: int, shots: int, cost: float, threads: int | None = None) -> int:
+    return threads or _thread_count() if blocks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
 
 
 def _run_tasks(task, n_tasks: int, n_threads: int) -> None:

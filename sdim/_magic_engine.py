@@ -1107,8 +1107,8 @@ def _run(task, count: int, threads: int, stop=None, failures=None) -> None:
 
 # What it takes to start the threads of one call and each of them, in ns, and the longest work for threads of the
 # extension. Python starts them for longer work, since it can leave them behind when a signal ends the call.
-_TEAM_START, _TEAM_THREAD, _TEAM_MOST = 150_000, 50_000, 40_000_000
-_TEAM_LEAST = 2_000_000         # shorter work ends about as soon on one thread
+_TEAM_START, _TEAM_THREAD, _TEAM_MOST = 60_000, 25_000, 40_000_000
+_TEAM_LEAST = 400_000           # shorter work ends about as soon on one thread
 _TEAM_LOOK = 200_000            # the time of a first look at the pace, in ns by the count of `_work`
 
 
@@ -1118,13 +1118,14 @@ class _Pace:
 
     Shots that share states can take a thousandth of the time that the plan says, so this is measured, on the first
     shots and again in every call.  A thread that has not worked for the sampler makes the states for itself, and that
-    counts against it.  No row depends on any of this.
+    counts against it until the calls so far would have saved as much with it.  No row depends on any of this.
     """
 
     def __init__(self, cost: int):
         self.shot = None            # ns, from the last calls
         self.spent, self.shots = 0, 0   # by one thread, over the first shots
         self.warm = 0               # so many threads have their states
+        self.missed = 0.0           # ns that more threads would have saved in the calls so far, had they had their states
         self.steady = 0             # so many looks in a row were hardly faster than the one before
         self.look = max(1, min(_SHOTS, _TEAM_LOOK // cost))     # the shots of the next look, 0 when there were enough
 
@@ -1136,18 +1137,37 @@ class _Pace:
             self.spent, self.shots = self.spent + spent, self.shots + shots
         self.warm = max(self.warm, team)
 
-    def team(self, shots: int, threads: int) -> int:
-        """The number of threads, up to `threads`, that end so many shots first, and 1 unless they save a third."""
+    def work(self, cost: int, shots: int) -> float:
+        """About the time of so many shots in ns. Until the looks are done this is by the plan, whose `cost` can be high."""
+        return shots * (cost if self.look or self.shot is None else self.shot)
+
+    def team(self, shots: int, threads: int, fresh: bool = False) -> int:
+        """
+        The number of threads, up to `threads`, that end so many shots first, and 1 unless they save a third.
+
+        With `fresh` the sampler has few states, so that a thread without any is hardly behind the others.
+        """
         alone = self.shot * shots
         if alone < _TEAM_LEAST:
             return 1
-        build = 3 * max(0.0, self.spent - self.shots * self.shot)     # what a thread meets first, and the rarer states
+        # What a thread meets first, and the rarer states.
+        build = 0.0 if fresh else 3 * max(0.0, self.spent - self.shots * self.shot)
 
-        def time(n):
+        def time(n, build):
             return (alone + max(0, n - max(1, self.warm)) * build) / n + _TEAM_START + _TEAM_THREAD * n
 
-        best = min(range(1, threads + 1), key=time)
-        return best if best > 1 and time(best) < 0.67 * alone else 1
+        best = min(range(1, threads + 1), key=lambda n: time(n, build))
+        if best > 1 and time(best, build) < 0.67 * alone:
+            return best
+        best = min(range(1, threads + 1), key=lambda n: time(n, 0.0))
+        later = time(best, 0.0)
+        if best == 1 or later >= 0.67 * alone:
+            return 1
+        self.missed += alone - later
+        if self.missed < time(best, build) - later:
+            return 1
+        self.missed = 0.0
+        return best
 
 
 # The samplers of this process. A child that is forked during a call finds its lock held by a thread that it lacks.
@@ -1251,33 +1271,38 @@ class StateSampler:
         self._walk.blocks(states, faults, after)
         return after, faults
 
-    def _draw_whole(self, low: int, high: int, threads: int, keep: int, tight: bool, detectors, observables) -> None:
-        """Writes the shots of the blocks low .. high - 1 to the first rows of the two arrays."""
+    def _draw_whole(self, low: int, start: int, end: int, threads: int, keep: int, tight: bool, detectors, observables) -> None:
+        """Writes the shots start .. end - 1, counted from the first of block `low`, to the first rows of the two arrays."""
+        high = low - (-end // _SHOTS)
         states = np.ascontiguousarray(self._stream.states(low, high - low))
-        engine, pace, end = self._engine, self._pace, (high - low) * _SHOTS
+        engine, pace = self._engine, self._pace
 
         def draw(a, b, *team):
             at = a // _SHOTS
-            return engine.rows(states[at:-(-b // _SHOTS)], a - at * _SHOTS, b - at * _SHOTS, self._walk, detectors[a:b],
-                               keep, tight, observables[a:b], *team)
+            return engine.rows(states[at:-(-b // _SHOTS)], a - at * _SHOTS, b - at * _SHOTS, self._walk,
+                               detectors[a - start:b - start], keep, tight, observables[a - start:b - start], *team)
 
-        done = 0
+        done = start
         if threads > 1 and not tight and not isinstance(engine, Engine):
-            while pace.look and done < end:
+            fresh = False
+            while pace.look and done < end and not fresh:
                 # Three looks or more, until two in a row are not much faster than the one before. One can be so by chance.
                 shots, before = min(pace.look, end - done), pace.shot
-                pace.add(shots, draw(done, done + shots), 1)
+                spent = draw(done, done + shots)
+                pace.add(shots, spent, 1)
                 done += shots
                 pace.steady = pace.steady + 1 if before is not None and pace.shot > 0.85 * before else 0
                 pace.look = 0 if pace.steady == 2 else 2 * pace.look
+                # The next look would be long enough for threads, and most of the states are still to come.
+                fresh = pace.look > 0 and spent >= _TEAM_LEAST
             if done == end:
                 return
-            threads = pace.team(end - done, threads)
+            threads = pace.team(end - done, threads, fresh)
             if threads == 1 or pace.shot * (end - done) <= _TEAM_MOST:
                 pace.add(end - done, draw(done, end, threads), threads)
                 return
         if threads == 1 and end <= 64 * _SHOTS and not isinstance(engine, Engine):
-            pace.add(end, draw(0, end), 1)      # which sees a signal itself
+            pace.add(end - start, draw(start, end), 1)      # which sees a signal itself
             return
         spent = []
         size = max(1, min(64, -(-(high - low) // (4 * threads)))) * _SHOTS
@@ -1298,8 +1323,9 @@ class StateSampler:
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"cannot draw {shots} shots")
-        if (self._short is not None and shots and shots % _SHOTS == 0 and shots <= 64 * _SHOTS
-                and (threads == 1 or threads is None and (shots == _SHOTS or self._cost * shots < _TEAM_LEAST))):
+        # A call of fewer shots than a block mostly reads on in the block that `_fill` has kept.
+        if (self._short is not None and _SHOTS <= shots <= 64 * _SHOTS
+                and (threads == 1 or threads is None and shots == _SHOTS or self._pace.work(self._cost, shots) < _TEAM_LEAST)):
             rows = under_lock(self._lock, self._draw_short, shots)
             if rows is not None:
                 return rows
@@ -1312,12 +1338,12 @@ class StateSampler:
         return detectors, observables[:, :self.num_observables], observables[:, self.num_observables:]
 
     def _draw_short(self, shots: int) -> tuple | None:
-        """`sample` of whole blocks on one thread in one call of the extension, or None from inside a block."""
+        """`sample` on one thread in one call of the extension, or None for shots of more than 64 blocks."""
         block, inside = divmod(self._next, _SHOTS)
-        if inside:
+        if inside + shots > 64 * _SHOTS:
             return None
         start, gamma = self._stream._key
-        detectors, observables, spent = self._engine.whole((start + (4 * block + 1) * gamma) % (1 << 64), gamma, shots // _SHOTS,
+        detectors, observables, spent = self._engine.whole((start + (4 * block + 1) * gamma) % (1 << 64), gamma, inside, shots,
                                                            self._walk, self.num_detectors, self._item, self._short)
         self._pace.add(shots, spent, 1)
         # The last step, so a call that raised leaves the stream as it was.
@@ -1351,14 +1377,19 @@ class StateSampler:
                                   detectors[lo - first:hi - first], keep, tight, observables[lo - first:hi - first])
                 return (number, *kept)
 
-            if first % _SHOTS:
+            # One call of the extension draws a split block with the others, which can be on several threads.
+            whole = not tight and not isinstance(self._engine, Engine) and shots >= _SHOTS
+            if whole:
+                self._draw_whole(low, first - low * _SHOTS, last - low * _SHOTS, threads, keep, tight, detectors, observables)
+                high = low
+            elif first % _SHOTS:
                 block = part(low)
                 low += 1
-            if last % _SHOTS and low < high:
+            if not whole and last % _SHOTS and low < high:
                 high -= 1
                 block = part(high)
             if high > low:
-                self._draw_whole(low, high, threads, keep, tight, detectors[low * _SHOTS - first:],
+                self._draw_whole(low, 0, (high - low) * _SHOTS, threads, keep, tight, detectors[low * _SHOTS - first:],
                                  observables[low * _SHOTS - first:])
         if detectors.dtype != self.dtype:
             detectors, observables = detectors.astype(self.dtype), observables.astype(self.dtype)

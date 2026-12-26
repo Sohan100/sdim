@@ -1201,3 +1201,66 @@ def test_a_circuit_joined_after_a_sampler_gives_the_rows_of_the_new_circuit(nati
             same(circuit + from_stim(tail), head + part * rounds + tail)
         circuit += from_stim(tail)
         same(circuit, head + part * rounds + tail)
+
+
+def _rows_or_error(make, circuit, **options):
+    try:
+        sampler = make(circuit, seed=3, **options)
+    except (magic.MagicCircuitError, ValueError) as error:
+        return type(error), str(error)
+    return type(sampler).__name__, *sampler.sample(300), *sampler.sample(1)
+
+
+@pytest.mark.parametrize("path", CIRCUITS, ids=lambda path: path.stem)
+def test_the_state_option_changes_only_circuits_that_need_states(path, native, monkeypatch):
+    """`_state=True` compiles once too, and gives the same rows and errors where the T gates commute."""
+    calls, stage = [], magic._native_stage
+
+    def counted(name, *args):
+        calls.append(name)
+        return stage(name, *args)
+
+    circuit = from_stim(path.read_text())
+    monkeypatch.setattr(magic, "_native_stage", counted)
+    plain = _rows_or_error(magic.compile_sampler, circuit)
+    assert calls.count("magic_compile") == 1
+    calls.clear()
+    states = _rows_or_error(magic.compile_sampler, circuit, _state=True)
+    assert calls.count("magic_compile") == 1
+    if states[0] == "StateSampler":
+        assert plain[0] is magic.MagicCircuitError
+        return
+    assert len(plain) == len(states) and plain[0] == states[0]
+    assert all(map(np.array_equal, plain[1:], states[1:]))
+
+
+@pytest.mark.parametrize("blocks", [1, 2, 63, 64, 65, 200])
+def test_the_first_call_makes_the_states_of_its_blocks(blocks, native, monkeypatch):
+    """The extension makes them for up to 64 blocks. Longer first calls are drawn another way, with the same rows."""
+    text = "RX 0\nX_ERROR(0.1) 0\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"
+    model, drawn = magic.model(from_stim(text)), []
+    call = magic.MagicSampler._first_call
+
+    def counted(self, shots, threads):
+        rows = call(self, shots, threads)
+        drawn.append((shots, rows is not None))
+        return rows
+
+    monkeypatch.setattr(magic.MagicSampler, "_first_call", counted)
+    monkeypatch.setattr(magic, "_LANE_BUILD", (np.inf, 0.0, 0.0))       # no plan takes over
+    for start in (0, 100, 256):
+        first, plain = magic.compile_sampler(from_stim(text), seed=9), magic.MagicSampler(model, seed=9)
+        for shots in (start, 256 * blocks, 256 * blocks - 7):
+            got, want = first.sample(shots, threads=1), plain.sample(shots, threads=1)
+            assert all(map(np.array_equal, got, want))
+    assert ((256 * blocks, True) in drawn) == (blocks <= 64)
+
+
+def test_the_call_of_a_compiled_circuit_refuses_too_many_blocks(native):
+    sampler = magic.compile_sampler(from_stim("RX 0\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"), seed=1)
+    sampler.sample(1)                               # which gives the extension its tables
+    compiled = sampler._compiled
+    assert compiled.held.call(1, 3, 64, 64 * 256, None, 0, 1, _backend.native_isa()) is not None
+    for blocks in (-1, 65, 1 << 40):
+        with pytest.raises(ValueError, match="too many blocks"):
+            compiled.held.call(1, 3, blocks, 256, None, 0, 1, _backend.native_isa())

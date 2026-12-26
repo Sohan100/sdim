@@ -5356,11 +5356,12 @@ class MagicSampler:
         mask = None if postselect is None else _postselect_indices(postselect, self._num_detectors)
         early_needed = counts and mask is not None and len(mask) > 0
         fired = return_fired or return_coins or early_needed
-        a = self._arrays
-        packed = (bit_packed and not fired and mask is None and not append_observables and shots >= _SAMPLE_CHUNK
-                  and (self._wide_walk(shots, True, threads) if _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is None
-                       # With `threads` only the plan writes packed rows. Once made it stays.
-                       else threads is None or self._has_mechanisms and self._lane_plan(shots) is not None))
+        packed = False
+        if bit_packed and not fired and mask is None and not append_observables and shots >= _SAMPLE_CHUNK:
+            a = self._arrays        # which end the calls from the compiled circuit, so the others don't read them
+            packed = (self._wide_walk(shots, True, threads) if _native_magic_walk(a.axes, a.walk[0], a.walk[1], a.walk[4]) is None
+                      # With `threads` only the plan writes packed rows. Once made it stays.
+                      else threads is None or self._has_mechanisms and self._lane_plan(shots) is not None)
         kept = None if fired or mask is None else self._draw_kept(shots, mask, threads)
         result = self._draw(shots, fired, threads, packed) if kept is None else kept
         coins = None
@@ -5694,7 +5695,7 @@ class MagicSampler:
         compiled = self._compiled
         saves = self._lane_saves(shots)
         if (self._dimension != 2 and not self._axis_free or not self._num_detectors or not item
-                or (threads or _sample_threads(-(-shots // _SAMPLE_CHUNK), shots, compiled.sizes[3])) > 1
+                or threads != 1 and _sample_threads(-(-shots // _SAMPLE_CHUNK), shots, compiled.sizes[3], threads) > 1
                 or self._lane_saved + saves >= self._lane_least + _LANE_ARRAYS and self._lane_plan(shots) is not None
                 or "_arrays" in self.__dict__ or _native_walk() is None):
             self._first = False
@@ -5732,7 +5733,9 @@ class MagicSampler:
             if n * _SAMPLE_CHUNK * ns > _TEAM_NS[1]:
                 return None  # `draw_lanes` takes long calls apart
             team = team_size(n, ns, threads)
-        det, obs, last = native.magic_lane_call(self._lanes, self._stream.states(block, n), shots, rest, used,
+        # With the states of the next blocks a small call draws them too, for the calls after it.
+        states = self._stream.states(block, n + 8 if n <= 4 else n)
+        det, obs, last = native.magic_lane_call(self._lanes, states, shots, rest, used,
                                                 self._num_detectors, self._lane_item, _backend.native_isa(), team)
         return self._given(det, obs, last, shots, n, used)
 

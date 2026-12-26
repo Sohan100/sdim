@@ -12,6 +12,7 @@ import threading
 import time
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -704,10 +705,18 @@ def test_threads_and_failed_calls_leave_the_rows_alone(version):
         # The last conversion fails, as it does without memory.
         sampler = engine.StateSampler(circuit, 5)
         first = np.hstack(sampler.sample(100))
-        sampler.dtype, kept = "no dtype", sampler.dtype
+        # Short calls of the extension have the dtype from the start, so this one goes the other way.
+        sampler.dtype, sampler._short, kept = "no dtype", None, (sampler.dtype, sampler._short)
         with pytest.raises(TypeError):
             sampler.sample(500)
-        sampler.dtype = kept
+        sampler.dtype, sampler._short = kept
+        if sampler._short is not None:
+            # A short call that fails after its draws.
+            made = sampler._engine
+            sampler._engine = SimpleNamespace(whole=lambda *args: (made.whole(*args), 1 // 0))
+            with pytest.raises(ZeroDivisionError):
+                sampler.sample(500, threads=1)
+            sampler._engine = made
         np.testing.assert_array_equal(np.vstack([first, np.hstack(sampler.sample(1400))]), want)
 
 
@@ -1171,16 +1180,27 @@ def test_a_call_takes_the_threads_that_its_work_pays_for():
     assert pace.team(1024, 4) == 1                  # 40 us
     assert pace.team(1 << 20, 4) == 4               # 40 ms
     assert pace.team(1 << 20, 1) == 1
-    assert pace.team(8 * 256, 64) == 1
+    assert pace.team(8 * 256, 64) == 1              # 82 us
     many = engine._Pace(1000)
     many.add(256, 10**8, 1)                         # the states of one thread take 0.1 s
     many.add(256, 256 * 40, 1)
     assert many.team(1 << 20, 4) == 1               # each other thread would make them again
+    assert many.team(1 << 20, 4, fresh=True) == 4   # and so would this one
+    later = [many.team(1 << 20, 4) for _ in range(40)]
+    assert 4 in later                               # over many calls that pays
     many.add(256, 256 * 40, 4)
     assert many.team(1 << 20, 4) == 4               # now they have them
     slow = engine._Pace(10**6)
     slow.add(1, 10**6, 1)
     assert slow.team(512, 2) == 2
+
+
+def test_the_work_of_a_call_is_measured_after_the_looks():
+    pace = engine._Pace(1000)
+    pace.add(256, 256 * 40, 1)
+    assert pace.look and pace.work(1000, 512) == 512_000
+    pace.look = 0
+    assert pace.work(1000, 512) == 512 * 40
 
 
 @native_only
@@ -1193,10 +1213,10 @@ def test_a_pace_that_falls_slower_once_is_looked_at_again(monkeypatch):
         looks.append(threads)
         add(self, shots, 1000 * next(spent) * shots, threads)
 
-    def asked(self, shots, threads):
+    def asked(self, shots, threads, fresh=False):
         looks.append("team")
         assert self.shot == 58_000
-        return team(self, shots, threads)
+        return team(self, shots, threads, fresh)
 
     sampler._pace.look = 16
     monkeypatch.setattr(engine._Pace, "add", timed)
@@ -1226,8 +1246,8 @@ def _with_observable(q: int) -> Circuit:
 @native_only
 @pytest.mark.parametrize("dtype", [np.int64, "auto", np.int32])
 @pytest.mark.parametrize("q", [2, 3, 5, 7, 65537, 2147483629])
-def test_short_calls_of_whole_blocks_give_the_rows_of_the_others(q, dtype):
-    """One call of the extension draws them. A call from inside a block, a long one and one with threads go the other way."""
+def test_short_calls_give_the_rows_of_the_others(q, dtype):
+    """One call of the extension draws them, from inside a block too. One of less than a block goes the other way."""
     circuit, calls = _with_observable(q), (256, 1024, 300, 212, 512, 0, 1, 255, 768)
     if dtype == "auto" and q == 2147483629:
         dtype = np.uint32
@@ -1242,7 +1262,7 @@ def test_short_calls_of_whole_blocks_give_the_rows_of_the_others(q, dtype):
             assert a.dtype == b.dtype == sampler.dtype and a.flags.writeable and a.flags.c_contiguous
             np.testing.assert_array_equal(a, b)
         assert sampler._next == plain._next and (sampler._block is None) == (plain._block is None)
-    assert count == ([] if np.dtype(sampler.dtype) == np.int32 else [256, 1024, 512, 768])
+    assert count == ([] if np.dtype(sampler.dtype) == np.int32 else [256, 1024, 300, 512, 768])
 
 
 @native_only
@@ -1279,9 +1299,9 @@ def test_a_signal_ends_a_short_call_that_takes_long():
 def test_whole_refuses_arguments_that_do_not_fit():
     sampler = engine.StateSampler(_with_observable(3), 1)
     other = engine.StateSampler(_with_observable(2), 1)
-    good = dict(base=1, gamma=3, blocks=1, walk=sampler._walk, detectors=sampler.num_detectors, item=4, cache=1 << 19)
+    good = dict(base=1, gamma=3, first=0, shots=256, walk=sampler._walk, detectors=sampler.num_detectors, item=4, cache=1 << 19)
     assert len(sampler._engine.whole(**good)) == 3
-    for wrong in ({"blocks": 0}, {"blocks": 65}, {"blocks": -1}, {"detectors": 0}, {"detectors": sampler.num_detectors + 1},
+    for wrong in ({"shots": 0}, {"shots": 64 * 256 + 1}, {"first": -1}, {"first": 256}, {"first": 1, "shots": 64 * 256}, {"detectors": 0}, {"detectors": sampler.num_detectors + 1},
                   {"item": 2}, {"walk": other._walk}):
         with pytest.raises(ValueError, match="do not fit"):
             sampler._engine.whole(**(good | wrong))
@@ -1293,7 +1313,7 @@ def test_rows_do_not_depend_on_the_team(team, monkeypatch):
     want = np.hstack(engine.StateSampler(circuit, seed=8).sample(9000, threads=1))
     for most in (0, 1 << 60):                       # threads of Python, threads of the extension
         monkeypatch.setattr(engine, "_TEAM_MOST", most)
-        monkeypatch.setattr(engine._Pace, "team", lambda self, shots, threads: min(team, threads))
+        monkeypatch.setattr(engine._Pace, "team", lambda self, shots, threads, fresh=False: min(team, threads))
         sampler = engine.StateSampler(circuit, seed=8)
         rows = [np.hstack(sampler.sample(n, threads=4)) for n in (1, 300, 3000, 0, 5699)]
         np.testing.assert_array_equal(np.vstack(rows), want)

@@ -3673,6 +3673,36 @@ bool walk_of(const Plan& plan, int64_t c_lo, int64_t c_hi, const Rows& det, cons
     return false;
 }
 
+// An array argument of a call that a sampler makes for every few shots. The call takes the object and reads it here, because
+// nanobind describes all arguments when it can't read one, and crashes when that is for lack of memory.
+template <typename T>
+struct Given { using type = T; };
+template <typename... Ts>
+struct Given<nb::ndarray<Ts...>> { using type = nb::handle; };
+
+template <typename T, typename G>
+decltype(auto) read_given(G& given) {
+    if constexpr (std::is_same_v<std::decay_t<T>, std::decay_t<G>>) {
+        return static_cast<T>(given);
+    } else {
+        std::decay_t<T> array;
+        if (nb::try_cast(given, array, false)) return array;
+        nb::ndarray<nb::ro> any;
+        if (nb::ndarray_check(given) && !nb::try_cast(given, any, false)) throw std::bad_alloc();
+        throw nb::type_error("an array has the wrong type, size or order");
+    }
+}
+
+template <auto Function>
+struct Reading;
+template <typename R, typename... Args, R (*Function)(Args...)>
+struct Reading<Function> {
+    static R call(std::conditional_t<std::is_same_v<std::decay_t<Args>, typename Given<std::decay_t<Args>>::type>, Args,
+                                     typename Given<std::decay_t<Args>>::type>... args) {
+        return Function(read_given<Args>(args)...);
+    }
+};
+
 bool magic_walk(const Plan& plan, int64_t c_lo, int64_t c_hi, AnyRows det, AnyRows obs, int64_t chunk,
                 ConstU64_2 states, ConstI64_1 bin_ptr, ConstF64_1 bin_pmax, ConstF64_1 bin_log_keep,
                 ConstI64_1 always_off, AnyPack pack, nb::tuple axes, const std::string& isa, int bits_nd,
@@ -4017,6 +4047,59 @@ nb::object whole_call(int64_t width, const sdim_walk::U64_2& states, int64_t sho
     return nb::make_tuple(det, obs, more);
 }
 
+// lane_blocks for a call of few blocks, on one thread. From the second such call in a row on it draws kBlocks blocks at once
+// and keeps the rows for the calls after it. A block is known by its state, which says what its rows are, so no call gets the
+// rows of another one. False when lane_blocks has to draw. `st` holds the states of n_states blocks, the first n for this call.
+bool drawn_ahead(const KeptPlan& plan, const uint64_t* st, int64_t n_states, int64_t n, const RowsOut& out, int level) {
+    constexpr int64_t kBlocks = DrawnAhead::kBlocks;
+    const auto block_bytes = static_cast<size_t>(kKeptChunk * (out.ds + out.os));
+    if (n > DrawnAhead::kMost || n_states < kBlocks + n || level == kLevelScalar || plan.candidates > 2000 ||
+        block_bytes * kBlocks > size_t{1} << 18)
+        return false;
+    DrawnAhead mine;
+    {
+        const std::lock_guard<std::mutex> guard(plan.lock);
+        std::swap(mine, plan.ahead);
+    }
+    const auto copy = [&](int64_t from, int64_t to, int64_t count) {
+        const auto part = [&](uint8_t* rows, int64_t stride, const uint8_t* all) {
+            const auto bytes = static_cast<size_t>(kKeptChunk * stride);
+            if (bytes) std::memcpy(rows + static_cast<size_t>(to) * bytes, all + static_cast<size_t>(from) * bytes, static_cast<size_t>(count) * bytes);
+        };
+        part(out.det, out.ds, mine.rows.data());
+        part(out.obs, out.os, mine.rows.data() + kBlocks * kKeptChunk * out.ds);
+    };
+    const bool follows = std::equal(st, st + 4, mine.next);
+    bool drew = true;
+    // The blocks that are here, and then those of another round.
+    int64_t done = 0;
+    const auto held = static_cast<int64_t>(mine.states.size() / 4);
+    if (follows && mine.item == out.item && mine.nd == out.nd) {
+        int64_t from = 0;
+        while (from < held && !std::equal(st, st + 4, mine.states.data() + 4 * from)) ++from;
+        while (done < n && from + done < held && std::equal(st + 4 * done, st + 4 * done + 4, mine.states.data() + 4 * (from + done))) ++done;
+        if (done) copy(from, 0, done);
+    }
+    if (done < n && follows) {
+        mine.states.clear();
+        mine.rows.resize(block_bytes * kBlocks);
+        RowsOut all = out;
+        all.det = mine.rows.data();
+        all.obs = all.det + kBlocks * kKeptChunk * out.ds;
+        lane_blocks(plan, st + 4 * done, kBlocks, all, level, 1);
+        mine.states.assign(st + 4 * done, st + 4 * (done + kBlocks));
+        mine.item = out.item;
+        mine.nd = out.nd;
+        copy(0, done, n - done);
+    } else if (done < n) {
+        drew = false;
+    }
+    std::copy_n(st + 4 * n, 4, mine.next);
+    const std::lock_guard<std::mutex> guard(plan.lock);
+    std::swap(mine, plan.ahead);
+    return drew;
+}
+
 template <typename T>
 nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb::object rest, int64_t used, int64_t nd,
                      const std::string& isa, int64_t threads) {
@@ -4026,7 +4109,8 @@ nb::object lane_call(const KeptPlan& plan, ConstU64_2 states, int64_t shots, nb:
         const RowsOut out{det, obs, static_cast<int>(nd), plan.width, static_cast<int>(sizeof(T)), static_cast<int64_t>(ds),
                           static_cast<int64_t>(os), nullptr};
         nb::gil_scoped_release release;
-        lane_blocks(plan, given.data(), n, out, level, threads);
+        if (!drawn_ahead(plan, given.data(), static_cast<int64_t>(given.shape(0)), n, out, level))
+            lane_blocks(plan, given.data(), n, out, level, threads);
         return true;
     });
 }
@@ -4325,7 +4409,7 @@ void register_dem_walk(nb::module_& m) {
           "always_off"_a.noconvert(), "bin_ptr"_a.noconvert(), "d"_a,
           "The DemWalkPlan of a sampler's arrays (see sdim.dem._sampler_arrays), or None when dem_walk does "
           "not take them.");
-    m.def("magic_walk", &magic_walk, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
+    m.def("magic_walk", &Reading<&magic_walk>::call, "plan"_a, "c_lo"_a, "c_hi"_a, "det"_a.noconvert(), "obs"_a.noconvert(),
           "chunk"_a, "states"_a.noconvert(), "bin_ptr"_a.noconvert(), "bin_pmax"_a.noconvert(),
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "pack"_a.noconvert(), "axes"_a, "isa"_a,
           "bits_nd"_a = -1, "threads"_a = 1,
@@ -4351,7 +4435,7 @@ void register_dem_walk(nb::module_& m) {
     m.def("magic_lane_rows", &magic_lane_rows, "plan"_a, "states"_a.noconvert(), "c_lo"_a, "c_hi"_a, "det"_a.noconvert(),
           "obs"_a.noconvert(), "isa"_a, "bits_nd"_a = -1, "threads"_a = 1,
           "Write the shots of magic_walk on whole blocks of 256 shots into arrays, or return False.");
-    m.def("magic_lane_call", &magic_lane_call, "plan"_a, "states"_a.noconvert(), "shots"_a, "rest"_a.none(), "used"_a,
+    m.def("magic_lane_call", &Reading<&magic_lane_call>::call, "plan"_a, "states"_a.noconvert(), "shots"_a, "rest"_a.none(), "used"_a,
           "nd"_a, "item"_a, "isa"_a, "threads"_a,
           "The rows (det, obs, rest) of the next shots of a sampler with a plan, after those left of its last block.");
     m.def("magic_kept_rows", &magic_kept_rows, "at"_a.noconvert(), "rows"_a.noconvert(), "det"_a.noconvert(), "obs"_a.noconvert(),

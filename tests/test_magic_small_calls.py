@@ -644,3 +644,68 @@ def test_the_model_and_arrays_of_a_compiled_circuit_are_made_once():
     assert "_model" in sampler.__dict__ and "_arrays" in sampler.__dict__
     with pytest.raises(AttributeError):
         sampler._no_such_name
+
+
+@pytest.mark.parametrize("dtype", [np.int64, "auto"])
+@pytest.mark.parametrize("isa", [i for i in ("scalar", "avx2", "avx512") if i in _backend.native_supported_isas()])
+def test_blocks_drawn_ahead_give_the_rows_of_their_calls(isa, dtype, monkeypatch):
+    """Small calls in a row draw eight blocks at once. Longer calls, other samplers and other layouts come between them."""
+    monkeypatch.setattr(_backend, "_default_isa", isa)
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0, 0.0, 0.0))
+    model = MODELS["cultivation_d5"]()
+    want = whole(model, 5, 60_000, dtype)
+    rng = np.random.default_rng(8)
+    for sizes in ([256], [1024], [100], [256, 768, 1024, 1025, 2048, 1], [1024, 5000]):
+        sampler, at = magic.MagicSampler(model, seed=5, dtype=dtype), 0
+        for _ in range(40):
+            n = int(rng.choice(sizes))
+            if at + n > 60_000:
+                break
+            det, obs = sampler.sample(n, threads=1)
+            assert bool(sampler._lanes) == (isa != "scalar")
+            assert np.array_equal(det, want[0][at:at + n]) and np.array_equal(obs, want[1][at:at + n]), (sizes, at, n)
+            det[...], obs[...] = 1, 1       # not the rows that are kept
+            at += n
+
+
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+def test_kept_blocks_are_known_by_state_and_layout(monkeypatch):
+    """Calls of one plan with other states, integers or numbers of detectors get their own rows."""
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0, 0.0, 0.0))
+    samplers = [magic.MagicSampler(MODELS["cultivation_d5"](), seed=seed, dtype="auto") for seed in (5, 6)]
+    plan, isa = samplers[0]._lane_plan(1000), _backend.native_isa()
+    if plan is None:
+        pytest.skip("no plan on this machine")
+    states = [sampler._stream.states(0, 40) for sampler in samplers]
+    nd, width = samplers[0]._num_detectors, samplers[0]._num_detectors + samplers[0]._num_observables
+    assert width > 1
+
+    def call(which, at, item, detectors, ahead):
+        det, obs, _ = native.magic_lane_call(plan, states[which][at:at + 1 + ahead], 256, None, 0, detectors, item, isa, 1)
+        return np.hstack([det] if obs is None else [det, obs]).astype(np.int64)
+
+    want = {(w, at): call(w, at, 8, nd, 0) for w in (0, 1) for at in range(24)}
+    rng = np.random.default_rng(4)
+    at = 0
+    for _ in range(400):
+        which, item, detectors = int(rng.random() < 0.1), int(rng.choice([1, 8], p=[0.9, 0.1])), nd
+        if rng.random() < 0.1:
+            detectors = nd - 1 if nd > 1 else width
+        at = (at + 1) % 24 if rng.random() < 0.9 else int(rng.integers(24))
+        np.testing.assert_array_equal(call(which, at, item, detectors, 8), want[which, at])
+
+
+@pytest.mark.skipif(native is None, reason="needs the C++ extension")
+def test_the_calls_of_a_sampler_refuse_arrays_of_another_type(monkeypatch):
+    """They read their arrays themselves, so this is one short error without a list of all arguments."""
+    monkeypatch.setattr(magic, "_LANE_BUILD", (0.0, 0.0, 0.0))
+    sampler = magic.MagicSampler(MODELS["cultivation_d5"](), seed=5, dtype="auto")
+    plan = sampler._lane_plan(1000)
+    if plan is None:
+        pytest.skip("no plan on this machine")
+    states = sampler._stream.states(0, 1)
+    args = (256, None, 0, sampler._num_detectors, 1, _backend.native_isa(), 1)
+    assert len(native.magic_lane_call(plan, states, *args)) == 3
+    for wrong in (states.astype(np.int64), states[0], states.tolist(), np.asfortranarray(np.ones((3, 4), np.uint64))):
+        with pytest.raises(TypeError, match="wrong type, size or order"):
+            native.magic_lane_call(plan, wrong, *args)
