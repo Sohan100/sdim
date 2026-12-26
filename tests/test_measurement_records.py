@@ -514,6 +514,32 @@ def test_simulate_has_the_rows_of_the_array_calls_on_both_sides_of_the_limit(q, 
         assert np.array_equal(np.array(columns).T, rows)
 
 
+@pytest.mark.parametrize("q, n", ((65538, 16), (65537, 24), (36, 100), (257, 100), (5, 200)))
+def test_simulate_has_records_and_detectors_of_the_same_shots(q, n):
+    """Also where the records keep the sampler with a reference shot, and `sample_detectors` draws other shots."""
+    rng = random.Random(1)
+    circuit = Circuit(n, q)
+    circuit.add_gates("H", list(range(0, n, 2)))
+    for _ in range(5 * n):
+        circuit.add_gate("CNOT", *rng.sample(range(n), 2))
+    for _ in range(2):
+        for a in range(n):
+            circuit.add_gate("N1", a, noise_channel="d", prob=0.05)
+        circuit.add_gates("M", list(range(n)))
+    for a in range(n):
+        circuit.add_gate("DETECTOR", expr=f"rec[{a - n}] - rec[{a - 2 * n}]")
+    seeded(3)
+    program = Program(circuit)
+    rows = program.sample_measurements(20)
+    assert records.is_refused(program, program.circuits, n, q)
+    seeded(3)
+    measured, (detectors, _) = Program(circuit).simulate(shots=21, raw_detector_output=True)
+    own = np.array([[[shot.measurement_value for shot in one[1:]] for one in rounds] for rounds in measured])
+    first, second = own[:, 0].T, own[:, 1].T
+    assert np.array_equal(np.concatenate((first, second), axis=1), rows)
+    assert np.any(detectors) and np.array_equal((second - first) % q, np.transpose(detectors))
+
+
 @pytest.mark.parametrize("noisy", (True, False))
 def test_dense_circuits_at_large_q_keep_the_default_sampler(noisy):
     """A random encoder over 100 qudits has about 1,900 terms, which q = 5 takes and a larger q leaves out. A code has few."""
