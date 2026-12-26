@@ -11,11 +11,6 @@
 
 namespace sdim_native {
 
-// Runs [first, end) of the list repeat after `size` runs. The hashes say so, and same_gates() is sure.
-struct GateRounds {
-    std::size_t first, size, end;
-};
-
 inline std::size_t run_start(const GateList& gates, std::size_t run) { return run ? gates.runs[run - 1].end : 0; }
 
 // In a shorter circuit the search takes less time than it takes to look for rounds.

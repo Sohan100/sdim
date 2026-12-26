@@ -612,7 +612,7 @@ public:
     }
 
     // Whether the relations have too many terms. Their number only grows, so the run can stop at any point after that.
-    bool too_long() const { return full_ || done_terms_.size() > most_terms_; }
+    bool too_long() const { return full_ || done_terms_.size() + repeated_terms_ > most_terms_; }
 
     // Lets the run stop, with no relations, after `records` records, and with false once the measurements whose fill reaches
     // no sum have together reached more than `most` sums and `each` more for every record so far. In a random circuit the
@@ -639,8 +639,42 @@ public:
         int64_t lead, constant;
         size_t begin, size;         // of its terms in terms()
     };
-    const std::vector<Relation>& relations() const { return done_; }       // in no order
-    const std::vector<Term>& terms() const { return done_terms_; }
+    // All of them by their leading records, which are different.
+    void write(Relations& out) const {
+        struct From {
+            uint32_t relation = 0, period = 0;      // each plus 1, or 0 for none
+            int64_t by = 0;
+        };
+        std::vector<From> place(static_cast<size_t>(records_));
+        for (size_t i = 0; i < done_.size(); ++i) place[static_cast<size_t>(done_[i].lead)] = {static_cast<uint32_t>(i + 1), 0, 0};
+        for (size_t p = 0; p < periods_.size(); ++p) {
+            const Period& one = periods_[p];
+            for (size_t k = 1; k <= one.times; ++k) {
+                const int64_t by = static_cast<int64_t>(k) * one.shift;
+                for (size_t i = one.begin; i < one.end; ++i) {
+                    const int64_t lead = done_[i].lead;
+                    place[static_cast<size_t>(lead < one.stay ? lead - by : lead)] = {static_cast<uint32_t>(i + 1), static_cast<uint32_t>(p + 1), by};
+                }
+            }
+        }
+        const size_t count = done_.size() + repeated_, terms = done_terms_.size() + repeated_terms_;
+        out.ends.reserve(count + 1);
+        out.constants.reserve(count);
+        out.rows.reserve(terms);
+        out.factors.reserve(terms);
+        for (const From& from : place) {
+            if (!from.relation) continue;
+            const Relation& relation = done_[from.relation - 1];
+            const int64_t stay = from.period ? periods_[from.period - 1].stay : 0;
+            for (size_t t = relation.begin; t < relation.begin + relation.size; ++t) {
+                const auto& [record, factor] = done_terms_[t];
+                out.rows.push_back(record < stay ? record - from.by : record);
+                out.factors.push_back(factor);
+            }
+            out.ends.push_back(static_cast<int64_t>(out.rows.size()));
+            out.constants.push_back(relation.constant);
+        }
+    }
     size_t skipped() const { return skipped_; }     // the gates of the rounds that skip_rounds() wrote
 
 private:
@@ -666,7 +700,7 @@ private:
     };
 
     SDIM_SELDOM void start_rounds(const GateList& gates) {
-        rounds_ = find_rounds(gates);
+        rounds_ = gates.rounds ? *gates.rounds : find_rounds(gates);
         round_ = 0;
         next_rounds(gates);
     }
@@ -769,7 +803,7 @@ private:
                 if (used) times = std::min(times, room / used);
             };
             const size_t terms = state_.terms - old_.terms, clearing = state_.clearing - old_.clearing, solving = old_.solving - state_.solving;
-            most(most_terms_ - state_.terms, terms);
+            most(most_terms_ - state_.terms - repeated_terms_, terms);
             most(most_clearing_ - state_.clearing, clearing);
             most(state_.solving, solving);
             // The guard passes a period again if its sums grow no faster than their limit. If they do, it looks at each round.
@@ -807,24 +841,13 @@ private:
         return left;
     }
 
-    // Appends the relations since old_ `times` more, with the records before `stay` moved, and moves those of the sums.
+    // Keeps that the relations since old_ come `times` more, with the records before `stay` moved, and moves those of the sums.
     SDIM_SELDOM void write_periods(size_t times, int64_t shift, int64_t stay) {
         const size_t relations = done_.size() - old_.relations, terms = done_terms_.size() - old_.terms;
-        done_.resize(done_.size() + times * relations);
-        done_terms_.resize(done_terms_.size() + times * terms);
-        signals_.work(times * (relations + terms));
+        periods_.push_back({old_.relations, done_.size(), times, shift, stay});
+        repeated_ += times * relations;
+        repeated_terms_ += times * terms;
         const auto back = [stay](int64_t record, int64_t by) { return record < stay ? record - by : record; };
-        for (size_t k = 1; k <= times; ++k) {
-            const int64_t by = static_cast<int64_t>(k) * shift;
-            const Relation* const from = done_.data() + old_.relations;
-            Relation* const to = done_.data() + old_.relations + k * relations;
-            for (size_t i = 0; i < relations; ++i) {
-                to[i] = {back(from[i].lead, by), from[i].constant, from[i].begin + k * terms, from[i].size};
-            }
-            const Term* const listed = done_terms_.data() + old_.terms;
-            Term* const written = done_terms_.data() + old_.terms + k * terms;
-            for (size_t i = 0; i < terms; ++i) written[i] = {back(listed[i].first, by), listed[i].second};
-        }
         const int64_t by = static_cast<int64_t>(times) * shift;
         for (auto& [s, lead] : order_) {
             lead = back(lead, by);
@@ -2237,6 +2260,13 @@ private:
     std::vector<size_t> fresh_, touched_;       // the newest sum of a qudit, if it was made since the last gate
     std::vector<Relation> done_;
     std::vector<Term> done_terms_;
+    // Relations begin .. end - 1 come `times` more, each time `shift` records earlier where they are before `stay`.
+    struct Period {
+        size_t begin, end, times;
+        int64_t shift, stay;
+    };
+    std::vector<Period> periods_;
+    size_t repeated_ = 0, repeated_terms_ = 0;          // the relations and terms of all periods
     std::vector<std::pair<size_t, int64_t>> order_;     // the sums by their leading records, the last one first
     std::vector<Hash> keys_, hash_;
     std::vector<size_t> table_, ready_, reached_;
@@ -2307,25 +2337,7 @@ SearchEnd search_relations(int64_t n, int64_t q, const GateList& gates, const in
         open = !found && s.guarded() && !s.tangled();
         costly = !found && s.costly() && !s.tangled();
         if (!found) return;
-        // The leading records are different, so each has a place.
-        std::vector<int64_t> place(static_cast<size_t>(records), -1);
-        const auto& done = s.relations();
-        for (size_t i = 0; i < done.size(); ++i) place[static_cast<size_t>(done[i].lead)] = static_cast<int64_t>(i);
-        out.ends.reserve(done.size() + 1);
-        out.constants.reserve(done.size());
-        out.rows.reserve(s.terms().size());
-        out.factors.reserve(s.terms().size());
-        for (const int64_t i : place) {
-            if (i < 0) continue;
-            const auto& relation = done[static_cast<size_t>(i)];
-            for (size_t t = 0; t < relation.size; ++t) {
-                const auto& [record, factor] = s.terms()[relation.begin + t];
-                out.rows.push_back(record);
-                out.factors.push_back(factor);
-            }
-            out.ends.push_back(static_cast<int64_t>(out.rows.size()));
-            out.constants.push_back(relation.constant);
-        }
+        s.write(out);
     });
     // It stopped at another limit first. The answer of the probe still counts before that.
     if (open && costly && probe_gates(n, q, gates, factors, records, limits.reached, limits.each, std::min(limits.probed, records))) costly = false;

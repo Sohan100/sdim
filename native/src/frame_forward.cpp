@@ -10,6 +10,7 @@
 #include "circuit_store.hpp"
 #include "cpu.hpp"
 #include "frame_counts.hpp"
+#include "gate_rounds.hpp"
 #include "core_engines.hpp"
 #include "noise_rates.hpp"
 #include "record_plan.hpp"
@@ -17,6 +18,7 @@
 #include "long_rows.hpp"
 #include "numpy_out.hpp"
 #include "poisson_rows.hpp"
+#include "repeat_rows.hpp"
 #include "scratch_lease.hpp"
 #include "sum_products.hpp"
 #include "transpose_values.hpp"
@@ -552,6 +554,20 @@ struct Group {
         if (runs.empty() || runs.back().kind != kind) runs.push_back({before, 0, kind});
         while (static_cast<int64_t>(guide.size()) << kGuide < before + n) guide.push_back(static_cast<uint32_t>(runs.size() - 1));
     }
+    // Appends the gates from number `pairs_before` on and the runs from `runs_before` on `times` more, each time `gates` later.
+    void repeat(size_t pairs_before, size_t runs_before, int64_t times, int64_t gates) {
+        const auto size = static_cast<int64_t>(pairs.size() - pairs_before);
+        if (size == 0) return;
+        repeat_rows(pairs, pairs_before, times);
+        repeat_rows(runs, runs_before, times, [&](const Run& r, int64_t k) {
+            return Run{r.first + k * size, static_cast<uint32_t>(r.at + k * gates), r.kind};
+        });
+        size_t r = guide.empty() ? 0 : guide.back();
+        for (size_t i = guide.size() << kGuide; i < pairs.size(); i += size_t{1} << kGuide) {
+            while (r + 1 < runs.size() && runs[r + 1].first <= static_cast<int64_t>(i)) ++r;
+            guide.push_back(static_cast<uint32_t>(r));
+        }
+    }
     SDIM_FF_INLINE const Run& run(uint64_t i) const {
         size_t r = guide[i >> kGuide];
         while (r + 1 < runs.size() && runs[r + 1].first <= static_cast<int64_t>(i)) ++r;
@@ -621,6 +637,8 @@ struct Circuit {
     int64_t n = 0, q = 2, records = 0;
     std::vector<Group::Pair> gates;             // the qudits, and for a MUL the number of its factor
     std::vector<GateRun> gate_runs;
+    std::vector<GateRounds> rounds;             // of gate_runs, the last one first, if `loops`
+    bool loops = false;                         // whether the loops of the circuit say all rounds of its gates
     std::vector<uint64_t> factors;              // a and its inverse for each MUL, whose b is its number
     std::vector<Group> groups;                  // by form and rate class
     std::vector<Term> terms;                    // of the detectors, then of the observables
@@ -645,6 +663,8 @@ struct Circuit {
         q = 2;
         gates.clear();
         gate_runs.clear();
+        rounds.clear();
+        loops = false;
         factors.clear();
         terms.clear();
         ends.clear();
@@ -3122,7 +3142,7 @@ public:
         p.circuit.records = core.totals().records;
         p.circuit.detectors = core.totals().detectors;
         // A tile has blocks of fills for all of them.
-        if (core.totals().records >= int64_t{1} << 40 || !list_runs(core, what, kMostRuns, p.runs, what == CoreList::frames)) return false;
+        if (core.totals().records >= int64_t{1} << 40 || !list_runs(core, what, kMostRuns, p.runs, what != CoreList::noise)) return false;
         const std::vector<CoreKind>& kinds = core.kinds();
         p.noise.assign(kinds.size(), {-1, 0});
         std::vector<char> known(kinds.size(), 0);
@@ -3170,7 +3190,7 @@ public:
         const CircuitCore& core = *held;
         Plan& p = plan_;
         if (ready_ || p.core || core.qudits() != p.circuit.n || core.dimension() != p.circuit.q ||
-            core.totals().records >= int64_t{1} << 40 || !list_runs(core, what, kMostRuns, p.runs, what == CoreList::frames)) {
+            core.totals().records >= int64_t{1} << 40 || !list_runs(core, what, kMostRuns, p.runs, what != CoreList::noise)) {
             return false;
         }
         p.circuit.records = core.totals().records;
@@ -3448,6 +3468,7 @@ public:
         }
         if (!good) throw nb::value_error("FrameForward: the relations are not valid");
         c.terms.clear();
+        c.terms.reserve(terms);
         for (size_t i = 0; i < terms; ++i) {
             c.terms.push_back({static_cast<int32_t>(rows.data()[i]), static_cast<int32_t>(factors.data()[i])});
         }
@@ -3476,12 +3497,13 @@ public:
         out.pairs = c.gates.data();
         out.runs = c.gate_runs.data();
         out.run_count = c.gate_runs.size();
+        if (c.loops) out.rounds = &c.rounds;
         return out;
     }
 
 private:
     bool only_gates() {
-        write_out();
+        write_out(false);
         plan_.core = nullptr;
         plan_.by_run = false;
         plan_.runs = CoreRuns{};
@@ -3883,13 +3905,28 @@ private:
         if (!rows->empty()) t.long_rows = std::move(rows);
     }
 
-    // The gates, noise and sums of the circuit object, as read_store() leaves them.
-    void write_out() {
+    // What a loop has written so far.
+    struct Written {
+        size_t gates = 0, runs = 0, last_end = 0, measured = 0;
+        int64_t record = 0;
+        std::vector<std::pair<size_t, size_t>> groups;      // the gates and runs of each
+    };
+    // A loop in write_out(). The rounds after the second one are copies of it, unless `whole`.
+    struct OpenLoop {
+        const CoreRun *body, *stop;
+        int64_t left, done;
+        bool whole;
+        size_t first = 0;       // of its gate runs, the first one that is its own
+        Written before = {};    // the second round
+    };
+
+    // The gates, noise and sums of the circuit object, as read_store() leaves them. Without `sums` it has none.
+    void write_out(bool sums = true) {
         Plan& p = plan_;
         Circuit& c = p.circuit;
         const CircuitCore& core = *p.core;
         std::vector<int32_t> measured;      // the row of each record that lookbacks count
-        measured.reserve(static_cast<size_t>(core.totals().measured));
+        if (sums) measured.reserve(static_cast<size_t>(core.totals().measured));
         std::vector<Term> logical;
         std::vector<int64_t> logical_ends;
         int64_t record = 0;
@@ -3902,9 +3939,70 @@ private:
                 for (int64_t i = 0; i < count; ++i) to[i] = {w[i], second};
             }
         };
-        RunWalk walk(p.runs);
-        while (const CoreRun* const now_run = walk.next()) {
-            const CoreRun& run = *now_run;
+        const auto written = [&] {
+            Written now{c.gates.size(), c.gate_runs.size(), c.gates.size(), measured.size(), record, {}};
+            for (const Group& g : c.groups) now.groups.emplace_back(g.pairs.size(), g.runs.size());
+            return now;
+        };
+        size_t known = 0;           // the gates of c.rounds
+        // Writes the rounds after the second one.
+        const auto repeat = [&](const OpenLoop& loop) {
+            const Written& old = loop.before;
+            const int64_t times = loop.left, gates = static_cast<int64_t>(c.gates.size() - old.gates), records = record - old.record;
+            const size_t runs = c.gate_runs.size() - old.runs;
+            repeat_rows(c.gates, old.gates, times);
+            // A round can begin with more gates of the last run.
+            const size_t joined = old.runs ? c.gate_runs[old.runs - 1].end - old.last_end : 0;
+            if (runs == 0) {
+                if (gates) c.gate_runs.back().end = c.gates.size();
+            } else {
+                const std::vector<GateRun> round(c.gate_runs.begin() + static_cast<std::ptrdiff_t>(old.runs), c.gate_runs.end());
+                c.gate_runs.reserve(c.gate_runs.size() + runs * static_cast<size_t>(times));
+                for (int64_t k = 1; k <= times; ++k) {
+                    c.gate_runs.back().end += joined;
+                    for (const GateRun& r : round) c.gate_runs.push_back({r.code, r.end + static_cast<size_t>(k * gates)});
+                }
+                const size_t end = c.gate_runs.size() - 1, first = loop.first + (joined > 0);    // the last run can still get longer
+                if (end > first && end - first >= 3 * runs) {
+                    c.rounds.push_back({first, runs, end});
+                    known += static_cast<size_t>(times + 2) * static_cast<size_t>(gates);
+                }
+            }
+            for (size_t g = 0; g < c.groups.size(); ++g) c.groups[g].repeat(old.groups[g].first, old.groups[g].second, times, gates);
+            repeat_rows(measured, old.measured, times, [&](int32_t row, int64_t k) { return static_cast<int32_t>(row + k * records); });
+            record += times * records;
+        };
+        std::vector<OpenLoop> open;
+        bool nested = false;
+        const CoreRun *at = p.runs.runs.data(), *const stop = at + p.runs.runs.size();
+        while (true) {
+            if (!open.empty() && at == open.back().stop) {
+                OpenLoop& loop = open.back();
+                ++loop.done;
+                --loop.left;
+                if (loop.left > 0 && !loop.whole) {
+                    if (loop.done == 1) loop.before = written();
+                    if (loop.done == 2) {
+                        repeat(loop);
+                        loop.left = 0;
+                    }
+                }
+                if (loop.left > 0) at = loop.body;
+                else open.pop_back();
+                continue;
+            }
+            if (at == stop) break;
+            const CoreRun& run = *at++;
+            if (run.gate == kRunLoop) {
+                // Lookbacks can leave a round, and each MUL has a number of its own.
+                const CoreRun* const end = at + run.row;
+                const bool whole = std::any_of(at, end, [](const CoreRun& r) {
+                    return r.gate == kRunLoop || r.gate == kDetector || r.gate == kObservable || r.gate == kMul;
+                });
+                nested = nested || !open.empty();
+                open.push_back({at, end, run.count, 0, whole, c.gate_runs.size()});
+                continue;
+            }
             const auto* words = reinterpret_cast<const uint32_t*>(run.at);
             const int32_t code = run.gate;
             if (run.count == 0) continue;
@@ -3926,7 +4024,7 @@ private:
                 for (int64_t i = 0; i < run.count; ++i) {
                     *c.add(kM, 1) = {words[i], 0};
                     *c.add(kReset, 1) = {words[i], 0};
-                    measured.push_back(static_cast<int32_t>(record));
+                    if (sums) measured.push_back(static_cast<int32_t>(record));
                     record += 2;
                 }
             } else {
@@ -3938,12 +4036,15 @@ private:
                     c.factors.push_back(kind.inverse);
                 }
                 take(c.add(static_cast<uint32_t>(code), run.count), words, run.count, code >= kCnot && code <= kSwap, second);
-                if (code == kM || code == kMX) {
+                if (sums && (code == kM || code == kMX)) {
                     for (int64_t i = 0; i < run.count; ++i) measured.push_back(static_cast<int32_t>(record + i));
                 }
                 if (code >= kM && code <= kReset) record += run.count;
             }
         }
+        // Other stretches that repeat are found in the gates, if they can matter next to the loops.
+        c.loops = !nested && known > 0 && c.gates.size() - known <= std::max(known, kLeastGates);
+        std::reverse(c.rounds.begin(), c.rounds.end());
         const auto base = static_cast<int64_t>(c.terms.size());
         c.terms.insert(c.terms.end(), logical.begin(), logical.end());
         for (const int64_t e : logical_ends) c.ends.push_back(base + e);

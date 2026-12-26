@@ -750,6 +750,10 @@ private:
         } else {
             plan_.slots = records;
         }
+        if (good) {
+            plan_.terms.reserve(terms - std::min(terms, n));      // without the leading ones
+            plan_.records.reserve(static_cast<size_t>(records));
+        }
         int64_t next = 0;
         const auto random_to = [&](int64_t end) {
             for (; next < end; ++next) {
