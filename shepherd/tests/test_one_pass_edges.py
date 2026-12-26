@@ -367,11 +367,13 @@ def test_first_shots_on_threads(q, monkeypatch):
 
 def test_local_tables_refuse_what_they_cannot_hold():
     make = _backend._native().match_tables_local
-    u, v, w, obs = np.array([0, 0]), np.array([1, -1]), np.array([1.5, 2.5]), np.array([[1], [0]])
+    # int64 as the decoder passes them, since NumPy 1 makes int32 on Windows.
+    u, v, far, obs = (np.array(a, dtype=np.int64) for a in ([0, 0], [1, -1], [1, -2], [[1], [0]]))
+    w = np.array([1.5, 2.5])
     assert make(2, u, v, w, obs).usable
     for bad in (0.0, -1.0, np.nan, np.inf):
         assert not make(2, u, v, np.array([1.0, bad]), obs).usable
-    for args in ((1, u, v, w, obs), (2, u, v[:1], w, obs), (2, u, np.array([1, -2]), w, obs), (2, u, v, w, obs[:1]),
+    for args in ((1, u, v, w, obs), (2, u, v[:1], w, obs), (2, u, far, w, obs), (2, u, v, w, obs[:1]),
                  (2, u, v, w, np.zeros((2, 65), dtype=np.int64))):
         with pytest.raises(ValueError):
             make(*args)

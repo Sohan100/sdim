@@ -232,8 +232,10 @@ def test_the_quick_check_clears_no_graph_with_a_guard(monkeypatch):
         seen.add((quick, exact))
     assert seen == {(True, True), (False, True), (False, False)}
     # A node without an edge is no way past the limit, and a part without a boundary is not decided here.
-    u, v, w = np.array([0]), np.array([-1]), np.array([1.5])
-    assert near(3, u, v, w, _clock.LIMIT) and not near(3, np.array([0, 1]), np.array([-1, 2]), np.array([1.5, 1.5]), _clock.LIMIT)
+    # The arrays have the type that `_clock.guard` gives them, since NumPy 1 makes int32 on Windows.
+    u, v, w = np.array([0], dtype=np.int64), np.array([-1], dtype=np.int64), np.array([1.5])
+    assert near(3, u, v, w, _clock.LIMIT)
+    assert not near(3, np.array([0, 1], dtype=np.int64), np.array([-1, 2], dtype=np.int64), np.array([1.5, 1.5]), _clock.LIMIT)
     # PyMatching leaves out an edge with a larger weight than 2**24 - 1, so it is no way to the boundary.
     for weight, clear in ((2.0 ** 24 - 1, True), (-2.0 ** 24 + 1, True), (2.0 ** 24, False), (-3e8, False), (np.inf, False),
                           (np.nan, False)):

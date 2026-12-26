@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import collections
 import random
-import resource
+import sys
 
 import numpy as np
 import pytest
@@ -125,6 +125,16 @@ def test_what_is_refused():
             rp.circuit(d, 1, [("H", 0), ("T", 0), ("H", 0), ("M", 0), ("DETECTOR", [(1, 1)])]), state, [0])
 
 
+def _peak() -> int:
+    """The most memory that the process used, in KiB. 0 on Windows, which has no `resource`."""
+    if sys.platform == "win32":
+        return 0
+    import resource
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak // 1024 if sys.platform == "darwin" else peak       # macOS gives bytes
+
+
 @pytest.mark.parametrize("d, n", ((2, 40), (3, 24), (5, 16)))
 def test_a_state_that_is_too_large_is_refused_before_it_is_made(version, d, n):  # noqa: F811
     producer = [(name, a) for a in range(n) for name in ("H", "T")]
@@ -133,11 +143,11 @@ def test_a_state_that_is_too_large_is_refused_before_it_is_made(version, d, n): 
     body += [("CZ", a, b) for a in range(n) for b in range(a)] + [(name, a) for a in range(n) for name in ("H", "T", "H", "M")]
     consumer = rp.circuit(d, n, body)
     state = input_state_of(rp.circuit(d, n, producer), range(n))
-    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    before = _peak()
     with pytest.raises(MagicCircuitError, match=rf"\d+ (open )?qudits of dimension {d}") as info:
         compile_sampler_from_carried_state(consumer, state, range(n), decisions=range(-n, 0))
     assert info.value.code == "STATE_TOO_LARGE"
-    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 200_000        # KiB, and the limit is 1 GiB
+    assert _peak() - before < 200_000        # KiB, and the limit is 1 GiB
 
 
 def test_live_xtim_has_the_same_laws():
