@@ -196,3 +196,15 @@ def test_a_replaced_gate_lookup_is_asked_for_every_line(tmp_path, monkeypatch):
     monkeypatch.setattr(GateData, "get_gate_id", lambda self, name: asked.append(name) or original(self, name))
     circuit = read_circuit(str(path))
     assert asked.count("H") >= 3 and len(circuit.operations) == 7
+
+
+@pytest.mark.parametrize("index", ["9" * 18, "9223372036854775808", "9" * 40], ids=["18", "19", "40"])
+def test_a_long_index_in_a_run_of_equal_lines(tmp_path, index):
+    """A run of equal lines reads its indices itself: 18 digits are an index, and more are refused as on a single line."""
+    path = tmp_path / "long.chp"
+    path.write_text(f"#\nd 3\nH 0\nH 1\nH {index}\n")
+    result = _both(lambda: read_circuit(str(path)))
+    if len(index) == 18:
+        assert result[0] == "value" and result[1].num_qudits == 10 ** 18, result[0]
+    else:
+        assert result[0] == "error" and f"'{index}' is neither a qudit index" in result[2], result
