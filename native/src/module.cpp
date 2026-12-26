@@ -53,6 +53,7 @@
 #include "text_write.hpp"
 #include "poisson_rows.hpp"
 #include "poisson_sparse.hpp"
+#include "utf8_of.hpp"
 
 namespace sdim_native {
 void bind_magic_compile(nanobind::module_& m);   // magic_compile.cpp
@@ -425,11 +426,10 @@ nb::object flat_generators(nb::handle mechanisms) {
 nb::object xdem_axis(nb::handle line, int expected, int nd, int no, int gauge, int hidden) {
     if (nd < 0 || no < 0 || no > INT32_MAX - nd ||
         !PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return nb::none();
-    Py_ssize_t size;
-    const char* at = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
-    if (!at) throw nb::python_error();
-    const char* end = at + size;
-    if (!std::string_view(at, size).starts_with("axis Q")) return nb::none();
+    const auto text = sdim_native::utf8_of(line.ptr());
+    if (!text || !text->starts_with("axis Q")) return nb::none();
+    const char* at = text->data();
+    const char* end = at + text->size();
     at += 6;
     int id;
     if (!xdem_index(at, end, INT32_MAX, id) || id != expected) return nb::none();
@@ -558,13 +558,12 @@ bool XdemErrorReader::read(nb::handle line, int nd, int no, int axes, Row& row, 
                            std::vector<int64_t>* columns, size_t min_suffix) {
     if (nd < 0 || no < 0 || no > INT32_MAX - nd || axes <= 0 ||
         !PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return false;
-    Py_ssize_t size;
-    const char* data = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
-    if (!data) throw nb::python_error();
-    std::string_view text(data, static_cast<size_t>(size));
+    const auto bytes = sdim_native::utf8_of(line.ptr());
+    if (!bytes) return false;
+    const std::string_view text = *bytes;
     const char* at = xdem_probability(text, row.p, cache);
     if (!at) return false;
-    const char* end = data + size - (cache && text.ends_with('\n'));
+    const char* end = text.data() + text.size() - (cache && text.ends_with('\n'));
     // Batches build the final frozenset directly. The single-line API returns
     // a list because the Python reader also needs the sorted columns.
     row.targets = nb::steal(cache ? PyFrozenSet_New(nullptr) : PyList_New(0));
@@ -693,18 +692,17 @@ nb::object XdemErrorReader::batch(nb::tuple rows, int nd, int no, int axes, nb::
 nb::object compact_xdem(nb::handle block, int nd, int no, int64_t offset) {
     if (nd < 0 || no < 0 || no > INT32_MAX - nd || offset < 0 ||
         !PyUnicode_CheckExact(block.ptr()) || !PyUnicode_IS_ASCII(block.ptr())) return nb::none();
-    Py_ssize_t size;
-    const char* at = PyUnicode_AsUTF8AndSize(block.ptr(), &size);
-    if (!at) throw nb::python_error();
-    if (!size) return nb::none();
-    const char* end = at + size;
+    const auto text = sdim_native::utf8_of(block.ptr());
+    if (!text || text->empty()) return nb::none();
+    const char* at = text->data();
+    const char* end = at + text->size();
     std::vector<double> prob;
     std::vector<int64_t> ptr, idx;
-    prob.reserve(size / 24);
-    ptr.reserve(size / 24);
-    idx.reserve(size / 8);
+    prob.reserve(text->size() / 24);
+    ptr.reserve(text->size() / 24);
+    idx.reserve(text->size() / 8);
     XdemProbabilities probabilities;
-    auto* cache = size >= 1024 ? &probabilities : nullptr;
+    auto* cache = text->size() >= 1024 ? &probabilities : nullptr;
     while (at != end) {
         double p;
         if (prob.size() == 512 && probabilities.hits < 64) cache = nullptr;
@@ -744,16 +742,15 @@ nb::object plain_xdem(nb::tuple lines, int nd, int no, int64_t offset) {
     auto* cache = PyTuple_CheckExact(lines.ptr()) && lines.size() >= 64 ? &probabilities : nullptr;
     for (nb::handle line : lines) {
         if (!PyUnicode_CheckExact(line.ptr()) || !PyUnicode_IS_ASCII(line.ptr())) return nb::none();
-        Py_ssize_t size;
-        const char* data = PyUnicode_AsUTF8AndSize(line.ptr(), &size);
-        if (!data) throw nb::python_error();
-        std::string_view text(data, static_cast<size_t>(size));
+        const auto bytes = sdim_native::utf8_of(line.ptr());
+        if (!bytes) return nb::none();
+        const std::string_view text = *bytes;
         double p;
         // Do not pay a hash per line in models with mostly distinct probabilities.
         if (prob.size() == 512 && probabilities.hits < 64) cache = nullptr;
         const char* at = xdem_probability(text, p, cache);
         if (!at) return nb::none();
-        const char* end = data + size - text.ends_with('\n');
+        const char* end = text.data() + text.size() - text.ends_with('\n');
         int64_t prev = -1;
         do {
             if (end - at < 3 || *at != ' ' || (at[1] != 'D' && at[1] != 'L')) return nb::none();

@@ -6,6 +6,7 @@
 #include "core_engines.hpp"
 #include "scratch_lease.hpp"
 #include "sum_texts.hpp"
+#include "utf8_of.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string_view.h>
@@ -196,9 +197,9 @@ private:
         CoreKind kind;
         kind.gate = r.gate;
         kind.shape = r.kind & kHasTargets ? CoreShape::two : CoreShape::one;
-        const std::string_view channel = nb::cast<std::string_view>(made[0]);
-        if (channel.size() > 1) return -1;
-        kind.channel = channel.empty() ? 0 : channel[0];
+        const auto channel = utf8_of(nb::object(made[0]).ptr());
+        if (!channel || channel->size() > 1) return -1;
+        kind.channel = channel->empty() ? 0 : (*channel)[0];
         kind.p = nb::cast<double>(made[1]);
         kind.factor = nb::cast<std::uint32_t>(made[2]);
         kind.inverse = nb::cast<std::uint32_t>(made[3]);
@@ -242,11 +243,12 @@ private:
         // (channel, p, factor, inverse, slot, shape, words, tag)
         const nb::object made = kind_of_(r.gate, nb::handle(head(r)), nb::handle(PyList_GET_ITEM(view_.params, r.param)));
         if (made.is_none()) return false;
-        const std::string_view channel = nb::cast<std::string_view>(made[0]);
-        kind.channel = channel.empty() ? 0 : channel[0];
+        const auto channel = utf8_of(nb::object(made[0]).ptr()), tag = utf8_of(nb::object(made[7]).ptr());
+        if (!channel || !tag) return false;
+        kind.channel = channel->empty() ? 0 : (*channel)[0];
         kind.slot = nb::cast<I32>(made[4]);
         kind.shape = static_cast<CoreShape>(nb::cast<int>(made[5]));
-        if (!nb::cast<std::string_view>(made[7]).empty()) kind.tag = core_.tag_index(nb::cast<std::string_view>(made[7]));
+        if (!tag->empty()) kind.tag = core_.tag_index(*tag);
         if (!read_again()) return false;
         const I32 index = core_.kind_index(kind);
         if (feedback) return feedback_words(index, nb::cast<I32>(made[6][0]), from, r.end);

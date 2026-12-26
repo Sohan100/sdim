@@ -9,6 +9,7 @@
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 #include "regions.hpp"
+#include "utf8_of.hpp"
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
@@ -133,15 +134,17 @@ void append_sum(Handle& self, bool logical, nb::sequence records, nb::sequence c
 }
 
 // A row that sdim._circuit_core has checked against the gate table. The words are ints of the shape.
-void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const char* channel, double p, I64 scalar, I64 inverse, I32 slot,
-                I32 head, bool own, std::string_view tag) {
+void append_row(Handle& self, I32 gate, int shape, nb::sequence values, nb::handle channel, double p, I64 scalar, I64 inverse, I32 slot,
+                I32 head, bool own, nb::handle tag) {
+    const auto channel_text = utf8_of(channel.ptr()), tag_text = utf8_of(tag.ptr());
+    if (!channel_text || !tag_text) throw nb::value_error("the text can't be written as UTF-8");
     if (gate < 0 || gate > kCoreDecision || shape < 0 || shape > static_cast<int>(CoreShape::qudits)) throw nb::value_error("no such gate");
     std::vector<I32> words;
     for (nb::handle v : values) words.push_back(nb::cast<I32>(v));
     CoreKind kind;
     kind.gate = gate;
     kind.shape = static_cast<CoreShape>(shape);
-    kind.channel = channel_of(channel);
+    kind.channel = channel_of(channel_text->data());
     kind.p = p;
     if (gate == kCoreMul) {
         const auto q = static_cast<U64>(self.core->dimension());
@@ -159,7 +162,7 @@ void append_row(Handle& self, I32 gate, int shape, nb::sequence values, const ch
     kind.head = head;
     kind.own = own;
     CircuitCore& core = self.own();
-    kind.tag = core.tag_index(tag);
+    kind.tag = core.tag_index(*tag_text);
     core.append(core.kind_index(kind), words.data(), static_cast<I64>(words.size()));
 }
 
@@ -433,9 +436,11 @@ nb::object parted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handle
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
-nb::object from_text(std::string_view text, I64 q, I64 most) {
+nb::object from_text(nb::handle text, I64 q, I64 most) {
+    const auto bytes = utf8_of(text.ptr());
+    if (!bytes) return nb::none();
     I64 uses = 0;
-    std::shared_ptr<CircuitCore> core = read_core(text, q, most, uses);
+    std::shared_ptr<CircuitCore> core = read_core(*bytes, q, most, uses);
     if (!core) return nb::none();
     Handle made{std::move(core)};
     made.ancilla_uses = uses;
