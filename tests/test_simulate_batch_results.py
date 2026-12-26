@@ -72,9 +72,14 @@ def test_a_replaced_result_class_is_called(monkeypatch):
     assert len(made) >= 6 * 8 and all(type(one) is Own for one in results[0][0][1:])
 
 
+def int64(values) -> np.ndarray:
+    """The type that `extend_results` takes, which is not the default of NumPy 1 on Windows."""
+    return np.array(values, dtype=np.int64)
+
+
 def arguments(**changed) -> list:
-    given = dict(cls=MeasurementResult, results=[[[], []], [[]]], qudits=np.array([0, 1, 0]), rounds=np.array([0, 0, 5]),
-                 deterministic=np.array([True, False, True]), reference=np.array([0, 2, 1]),
+    given = dict(cls=MeasurementResult, results=[[[], []], [[]]], qudits=int64([0, 1, 0]), rounds=int64([0, 0, 5]),
+                 deterministic=np.array([True, False, True]), reference=int64([0, 2, 1]),
                  records=np.array([[1, 2], [1, 0], [1, 1]], dtype=np.int32), dimension=3)
     given.update(changed)
     return list(given.values())
@@ -88,8 +93,8 @@ def test_rounds_and_values():
     assert values == [[[(0, True, 1), (0, True, 2)], []], [[(1, False, 0), (1, False, 2)]]]     # and none for round 5
 
 
-@pytest.mark.parametrize("changed", (dict(qudits=np.array([0, 2, 0])), dict(qudits=np.array([0, -1, 0])),
-                                     dict(rounds=np.array([0, -1, 0])), dict(results=([[], []], [[]])),
+@pytest.mark.parametrize("changed", (dict(qudits=int64([0, 2, 0])), dict(qudits=int64([0, -1, 0])),
+                                     dict(rounds=int64([0, -1, 0])), dict(results=([[], []], [[]])),
                                      dict(results=[[[], ()], [()]])))
 def test_other_lists_are_left_alone(changed):
     args = arguments(**changed)
@@ -98,7 +103,7 @@ def test_other_lists_are_left_alone(changed):
 
 
 @pytest.mark.parametrize("changed, error", (
-    (dict(rounds=np.array([0])), ValueError), (dict(reference=np.array([0, 1])), ValueError),
+    (dict(rounds=int64([0])), ValueError), (dict(reference=int64([0, 1])), ValueError),
     (dict(dimension=0), ValueError), (dict(dimension=1 << 31), ValueError), (dict(cls=int), TypeError),
     (dict(cls=3), TypeError), (dict(records=np.zeros((3, 2))), TypeError)))
 def test_wrong_arguments_raise(changed, error):

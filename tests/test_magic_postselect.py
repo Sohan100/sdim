@@ -46,10 +46,11 @@ def assert_same(got, want):
 def masks(sampler):
     """All detectors, those no axis touches, those an axis touches, and a random part."""
     nd = sampler.num_detectors
-    touched = np.intersect1d(np.arange(nd), sampler._arrays.axes[12])
-    fixed = np.setdiff1d(np.arange(nd), touched)
-    some = np.sort(np.random.default_rng(3).permutation(nd)[:(nd + 1) // 2])
-    return [m for m in (np.arange(nd), fixed, touched, some) if len(m)]
+    every = np.arange(nd, dtype=np.int64)
+    touched = np.intersect1d(every, sampler._arrays.axes[12])
+    fixed = np.setdiff1d(every, touched)
+    some = np.sort(np.random.default_rng(3).permutation(every)[:(nd + 1) // 2])
+    return [m for m in (every, fixed, touched, some) if len(m)]
 
 
 def check(model, dtype="auto", sizes=SIZES, threads=(None,)):
