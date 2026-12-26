@@ -11,7 +11,7 @@
 #include <nanobind/stl/tuple.h>
 
 #include <algorithm>
-#include <cstring>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -26,13 +26,14 @@ namespace {
 using I64 = std::int64_t;
 using Column = nb::ndarray<const I64, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
-nb::object column(const std::vector<I64>& values) {
+template <class T>
+nb::object column(const std::vector<T>& values) {
     numpy_out_detail::Numpy& np = numpy_out_detail::numpy();
     if (!np.ok()) throw nb::python_error();
     void* data = nullptr;
     nb::object out = nb::steal(np.empty(np.i64, 1, values.size(), 0, data));
     if (!out.is_valid()) throw nb::python_error();
-    if (!values.empty()) std::memcpy(data, values.data(), 8 * values.size());
+    std::copy(values.begin(), values.end(), static_cast<I64*>(data));
     return out;
 }
 
@@ -73,7 +74,10 @@ public:
             return;
         }
         const auto given = nb::cast<std::tuple<Column, Column, Column, Column>>(found);
-        const auto copy = [](std::vector<I64>& to, const Column& from) { to.assign(from.data(), from.data() + from.shape(0)); };
+        const auto copy = []<class T>(std::vector<T>& to, const Column& from) {
+            to.resize(from.shape(0));
+            std::transform(from.data(), from.data() + from.shape(0), to.begin(), [](I64 v) { return static_cast<T>(v); });
+        };
         copy(relations_.ends, std::get<0>(given));
         copy(relations_.rows, std::get<1>(given));
         copy(relations_.factors, std::get<2>(given));

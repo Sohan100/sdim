@@ -664,8 +664,8 @@ public:
             const int64_t stay = from.period ? periods_[from.period - 1].stay : 0;
             for (size_t t = relation.begin; t < relation.begin + relation.size; ++t) {
                 const auto& [record, factor] = done_terms_[t];
-                out.rows.push_back(record < stay ? record - from.by : record);
-                out.factors.push_back(factor);
+                out.rows.push_back(static_cast<int32_t>(record < stay ? record - from.by : record));
+                out.factors.push_back(static_cast<int32_t>(factor));
             }
             out.ends.push_back(static_cast<int64_t>(out.rows.size()));
             out.constants.push_back(relation.constant);
@@ -2294,8 +2294,9 @@ private:
 
 using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
-nb::object as_array(std::vector<int64_t>& v) {
-    auto kept = std::make_unique<std::vector<int64_t>>(std::move(v));
+template <class T>
+nb::object as_array(const std::vector<T>& v) {
+    auto kept = std::make_unique<std::vector<int64_t>>(v.begin(), v.end());
     int64_t* data = kept->data();
     const size_t size = kept->size();
     nb::capsule owner(kept.release(), [](void* p) noexcept { delete static_cast<std::vector<int64_t>*>(p); });

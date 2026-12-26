@@ -40,7 +40,8 @@ struct GateList {
 
 // Relation i is on the records rows[ends[i] .. ends[i + 1]) with their factors, the last of which it fixes.
 struct Relations {
-    std::vector<std::int64_t> ends{0}, rows, factors, constants;
+    std::vector<std::int64_t> ends{0}, constants;
+    std::vector<std::int32_t> rows, factors;
 };
 
 struct SearchLimits {
