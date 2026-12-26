@@ -2799,6 +2799,7 @@ public:
         }
     }
     const CoreRuns& runs() const { return plan_.runs; }
+    uint64_t pairs() const { return plan_pairs(plan_); }
     CoreRuns take_runs() { return std::move(plan_.runs); }
     // What sdim._frame_forward.ForwardPlan does before finish(), for the kinds of read_plain. slow_count(three limbs of the
     // mean, word) is the number of candidates that quick_count leaves open. Returns the expected number of events in a shot.
@@ -3264,9 +3265,9 @@ public:
         run(start, gamma, 0, count, out, isa, from_table);
     }
 
-    // The rows from .. to - 1 of the arrays of a call of `count` shots.
-    void draw_core(uint64_t start, uint64_t gamma, int64_t from, int64_t to, int64_t count, uint8_t* det, uint8_t* obs, int item,
-                   Isa isa, bool from_table, double expected) const {
+    // The rows from .. to - 1 of the arrays of a call of `count` shots, whose first row is shot `first`.
+    void draw_core(uint64_t start, uint64_t gamma, int64_t first, int64_t from, int64_t to, int64_t count, uint8_t* det, uint8_t* obs,
+                   int item, Isa isa, bool from_table, double expected) const {
         Target out{};
         // With more events than _MOST_EVENTS of sdim._frame_forward, a run takes fewer shots together.
         out.most_words = static_cast<int>(std::clamp(static_cast<double>(int64_t{1} << 22) / (64 * expected + 1), 1.0, 8.0));
@@ -3280,7 +3281,7 @@ public:
         const auto large = [&](int64_t least) { return row(0) + row(1) >= least / std::max<int64_t>(count, 1); };
         out.how = row(0) <= kSharedRow ? (large(kSharedStreamBytes) ? Write::stream : Write::all)
                   : large(kSparseStreamBytes) ? Write::stream : large(kStreamBytes) ? Write::clear : Write::all;
-        run(start, gamma, from, to - from, out, isa, from_table);
+        run(start, gamma, first + from, to - from, out, isa, from_table);
     }
 
     // Shots first .. first + count - 1 of a circuit object. Without `obs` the columns of `det` are the M, M_X and RESET outcomes as
@@ -3533,6 +3534,9 @@ struct CoreFrame {
 bool wants_table(const CircuitCore& core, int64_t shots) { return shots >= (core.dimension() == 2 ? kTableShots : kTableShotsAbove); }
 
 size_t core_frame_bytes(const CoreFrame& f) { return f.frame->bytes(); }
+int64_t core_frame_tile(const CoreFrame& f) { return f.frame->shots(); }
+uint64_t core_frame_pairs(const CoreFrame& f) { return f.frame->pairs(); }
+const CircuitCore& core_frame_circuit(const CoreFrame& f) { return *f.core; }
 
 std::shared_ptr<const CoreFrame> make_core_frame(std::shared_ptr<const CircuitCore> core, nb::handle rate_of, nb::object slow_count,
                                                  int64_t per_word, int64_t fill_width, int64_t most_work, int64_t most_written, bool table) {
@@ -3558,10 +3562,16 @@ std::shared_ptr<const CoreFrame> core_frame_of(std::shared_ptr<const CircuitCore
     return made;
 }
 
-void draw_core_frame(const CoreFrame& f, nb::handle share, uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa) {
+void draw_core_frame(const CoreFrame& f, nb::handle share, uint64_t start, uint64_t gamma, int64_t first, int64_t count, uint8_t* det,
+                     uint8_t* obs, int item, Isa isa) {
+    // As FrameForward::sample says.
+    const uint64_t stop = static_cast<uint64_t>(first) + static_cast<uint64_t>(count);
+    if (first < 0 || count < 0 || stop >> 63 ||
+        stop / static_cast<uint64_t>(f.frame->shots()) + 1 > (uint64_t{1} << 56) / std::max<uint64_t>(1, f.frame->pairs()))
+        throw nb::value_error("the stream of this seed has no more shots");
     const auto draw = [&](int64_t from, int64_t to) {
         if (from < 0 || to > count || from > to) throw nb::value_error("these aren't shots of the call");
-        f.frame->draw_core(start, gamma, from, to, count, det, obs, item, isa, f.from_table, f.expected);
+        f.frame->draw_core(start, gamma, first, from, to, count, det, obs, item, isa, f.from_table, f.expected);
     };
     // The parts meet at multiples of `size`, so that no tile is drawn twice.
     const int64_t size = std::max<int64_t>(f.frame->shots(), 512);

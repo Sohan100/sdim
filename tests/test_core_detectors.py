@@ -349,3 +349,133 @@ def test_loops_stay_loops():
         assert plan.records == 2 * rounds + 1 and plan.native.bytes() < size + (1 << 20) or rounds == 40
         size = plan.native.bytes()
         del plan, core, circuit
+
+
+def forms(circuit, tmp_path) -> dict:
+    """The circuit from a text, from a file, as a list of instructions, as a copy and from a pickle."""
+    path = tmp_path / "circuit.chp"
+    write_circuit(circuit, str(path))
+    listed = read_circuit(str(path))
+    assert listed.operations
+    return {"file": read_circuit(str(path)), "object": listed, "copy": read_circuit(str(path)).copy(),
+            "pickle": pickle.loads(pickle.dumps(read_circuit(str(path)))), "built": circuit}
+
+
+def without_text_frames(monkeypatch):
+    """The way through the arrays."""
+    monkeypatch.setattr(_circuit_core, "text_frame", lambda *args: None)
+    monkeypatch.setattr(_circuit_core, "few_detectors", lambda *args: None)
+
+
+@pytest.mark.parametrize("tables", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 5, 257, 65537])
+def test_many_shots_of_a_file(q, tables, monkeypatch, tmp_path):
+    """The table that is made from the object gives the rows of the one from the arrays, in one array and in pieces."""
+    if tables and q > 100:
+        pytest.skip("no tables of this size")
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    rng, used, found = random.Random(q), [], _circuit_core.text_frame
+    for k in range(6):
+        circuit = random_circuit(rng, q, rng.choice([2, 5]), rng.choice([10, 80]), tables)
+        add_sums(circuit, rng, q, held_of(circuit).core.totals()[1], k % 3 == 0)
+        circuit = circuit * (1 + 3 * (k % 2))
+        calls = [(70, {}), (300, {"dtype": "auto"}), (1300, {"chunk_size": 100}), (5, {}), (2100, {"dtype": np.uint32})]
+        if q == 2:
+            calls += [(count, {"bit_packed": True}) for count in (3, 300, 1300)]
+        with monkeypatch.context() as patch:
+            without_text_frames(patch)
+            want = told(Program(named(circuit)), calls)
+        monkeypatch.setattr(_circuit_core, "text_frame", lambda *args: used.append(found(*args)) or used[-1])
+        for made in forms(named(circuit), tmp_path).values():
+            assert told(Program(made), calls) == want
+        monkeypatch.setattr(_circuit_core, "text_frame", found)
+    assert any(x is not None for x in used)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("threads", [1, 3])
+def test_pieces_of_a_text(q, threads, monkeypatch):
+    text = ("R 0 1\nH 0\nREPEAT 40 {\nCX 0 1\nDEPOLARIZE2(0.05) 0 1\nMR 1\nDETECTOR rec[-1]\n}\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n"
+            "DETECTOR rec[-1]\n")       # the last one is random without noise, so the table keeps fills
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    monkeypatch.setattr(_circuit_core, "thread_count", lambda: threads)
+    monkeypatch.setattr(_frame_forward, "_THREAD_NS", 1)
+
+    def pieces(size):
+        np.random.seed(4)
+        random.seed(4)
+        got = list(Program(from_stim(text, q)).iter_detectors(5000, chunk_size=size))
+        return [np.concatenate(part) for part in zip(*got)]
+
+    with monkeypatch.context() as patch:
+        without_text_frames(patch)
+        patch.setattr(_streams, "EVENTS", True)
+        want = pieces(5000)
+    for size in 100, 512, 1024, 5000:
+        assert all((a == b).all() for a, b in zip(pieces(size), want))
+    held = _circuit_core.held_core(from_stim(text, q))[0]
+    start, gamma = _backend._native().seed_stream_key(9)
+    for shots in 100, 3000:     # without the table and with it
+        frame = _circuit_core.core_frame(held, shots)
+        assert frame.q == q and frame.shots >= 64 and frame.pairs > 0
+        rows = []
+        for isa in _backend.native_supported_isas():
+            det, obs = np.empty((700, 41), np.uint8), np.empty((700, 1), np.uint8)
+            frame.fill(start, gamma, 1024, 700, det, obs, False, _circuit_core._share_shots, isa)
+            rows.append((det.tolist(), obs.tolist()))
+        assert all(row == rows[0] for row in rows)
+        for det, obs in ((np.empty((700, 40), np.uint8), np.empty((700, 1), np.uint8)),
+                         (np.empty((699, 41), np.uint8), np.empty((700, 1), np.uint8)),
+                         (np.empty((700, 41), np.uint8), np.empty((700, 1), np.uint16)),
+                         (np.empty((700, 41), np.float64), np.empty((700, 1), np.float64))):
+            with pytest.raises(ValueError):
+                frame.fill(start, gamma, 0, 700, det, obs, False, _circuit_core._share_shots, _backend.native_isa())
+        with pytest.raises(ValueError, match="no more shots"):
+            frame.fill(start, gamma, 1 << 62, 1, *(np.empty((1, n), np.uint8) for n in (41, 1)), False, _circuit_core._share_shots,
+                       _backend.native_isa())
+
+
+def test_a_text_that_grows_between_calls(monkeypatch):
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    text = "R 0\nREPEAT 9 {\nDEPOLARIZE1(0.1) 0\nMR 0\nDETECTOR rec[-1]\n}\n"
+
+    def rows(way):
+        out, circuit = [], from_stim(text, 3)
+        program = Program(circuit)
+        way()
+        for step in range(4):
+            out += told(program, [(200, {}), (600, {"dtype": "auto"}), (2, {})])
+            if step == 1:
+                circuit.operations
+            circuit.add_gate("N1", 0, prob=0.25, noise_channel="d")
+            circuit.add_gate("M", 0)
+            circuit.add_gate("DETECTOR", expr="rec[-1]")
+        return out
+
+    want = rows(lambda: without_text_frames(monkeypatch))
+    monkeypatch.undo()
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    assert rows(lambda: None) == want
+
+
+@pytest.mark.parametrize("q", [2, 5])
+def test_counts_and_columns_of_a_store(q):
+    rng = random.Random(q)
+    native = _backend._native()
+    for k in range(10):
+        circuit = random_circuit(rng, q, 4, 60, False)
+        add_sums(circuit, rng, q, held_of(circuit).core.totals()[1], False)
+        circuit = named(circuit * (1 + k % 3))
+        gates = np.array([op.gate_id for op in circuit.operations])
+        core = held_of(circuit).core
+        columns = gates[(gates >= 14) & (gates <= 16)]
+        assert core.measured_columns().tolist() == np.flatnonzero(columns != 16).tolist()
+        again = pickle.loads(pickle.dumps(circuit))
+        store = again.__dict__["operations"]
+        if type(store) is _OperationStore and not store.pending and not store.odd:
+            totals = core.totals()
+            assert native.store_counts(store) == (totals[0], *totals[3:])
+    text = "MR 0 1\nREPEAT 3 {\nR 0\nMX 1 0\nREPEAT 2 {\nMR 1\n}\n}\nM 0\n"
+    core = _circuit_core.held_core(from_stim(text, q))[0]
+    gates = np.array([op.gate_id for op in from_stim(text, q).operations])
+    assert core.measured_columns().tolist() == np.flatnonzero(gates[(gates >= 14) & (gates <= 16)] != 16).tolist()

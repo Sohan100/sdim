@@ -98,6 +98,7 @@ CALLS = {
     "store_has_gate": lambda s, c: (s, bytes(64)),
     "store_instructions": lambda s, c: (s, CircuitInstruction, 0, 0),
     "store_length": lambda s, c: (s,),
+    "store_counts": lambda s, c: (s,),
     "store_open_loop": lambda s, c: (s, 2),
     "store_params": lambda s, c: (s, 0),
     "store_params_list": lambda s, c: (s, 0),

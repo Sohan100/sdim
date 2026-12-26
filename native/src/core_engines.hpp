@@ -106,11 +106,16 @@ bool core_read_kinds(std::shared_ptr<const CircuitCore> core, nanobind::handle f
 // Whether a call of so many shots is worth the table.
 bool wants_table(const CircuitCore& core, std::int64_t shots);
 std::size_t core_frame_bytes(const CoreFrame& frame);
-// Shots 0 .. count - 1, the rows that FrameForward gives for this key, the same with and without the table. The rows have `item`
-// bytes for a value, or packed bits with item = 0. share is sdim._circuit_core._share_shots, which spreads a large call over
-// threads. The caller holds the GIL.
-void draw_core_frame(const CoreFrame& frame, nanobind::handle share, std::uint64_t start, std::uint64_t gamma, std::int64_t count,
-                     std::uint8_t* det, std::uint8_t* obs, int item, Isa isa);
+// The shots of a tile, and the pair numbers that a tile takes from the stream.
+std::int64_t core_frame_tile(const CoreFrame& frame);
+std::uint64_t core_frame_pairs(const CoreFrame& frame);
+const CircuitCore& core_frame_circuit(const CoreFrame& frame);
+// Shots first .. first + count - 1, the rows that FrameForward gives for this key, the same with and without the table. The rows
+// have `item` bytes for a value, or packed bits with item = 0. share is sdim._circuit_core._share_shots, which spreads a large call
+// over threads. `first` is a multiple of the larger of a tile and 512, or some tiles are drawn twice. Raises value_error if the
+// stream ends before. The caller holds the GIL.
+void draw_core_frame(const CoreFrame& frame, nanobind::handle share, std::uint64_t start, std::uint64_t gamma, std::int64_t first,
+                     std::int64_t count, std::uint8_t* det, std::uint8_t* obs, int item, Isa isa);
 
 // frame_forward.cpp: the errors of shot 0 of FrameForward for this key, by the number of their noise gate, and the `noise` runs of
 // the circuit. The arguments after `runs` are those of make_core_frame. False for noise that needs a plan,
