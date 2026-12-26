@@ -45,6 +45,8 @@ done > "$SAN_DIR/ci.list"
 left_tests=(
   # ASan's redzones and quarantine count as resident memory.
   tests/test_dem_postselect.py::test_peak_memory_stays_at_one_call_of_rows
+  # The same, over results that the test keeps.
+  tests/test_dem_sparse.py::test_output_memory_follows_the_nonzero_count
   # ASan's operator new stops the process under RLIMIT_AS, where a release build raises MemoryError.
   tests/test_lift_kernels.py::test_a_failing_allocation_is_a_memory_error_and_writes_nothing
   # ASan cannot map its shadow memory under an RLIMIT_AS of 3 GiB.
