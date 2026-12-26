@@ -81,11 +81,13 @@ def _stop_at(number, work):
         return trace
     old, stopped = sys.gettrace(), False
     # CPython 3.13 sends the instructions of a function only once a trace function has asked for them, and forgets that
-    # when tracing ends.  So the first call only asks.
+    # when tracing ends.  So the first call only asks.  In 3.12 the first trace function of a process that asks gets none
+    # until the next sys.settrace.
     sys.settrace(trace)
     try:
         number, first = 0, number
         work()
+        sys.settrace(trace)
         number, seen[0] = first, 0
         before.clear()
         work()
