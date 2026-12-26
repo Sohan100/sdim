@@ -85,8 +85,11 @@ def frame_plan(circuits: list, n: int, q: int) -> FramePlan:
     return arrays_of(forward.plan_of(circuits, n, q, use_native=False))
 
 
-def arrays_of(plan) -> FramePlan:
-    """The arrays for a `ForwardPlan` of the numba twin, or for None. It raises the errors of `frame_plan`."""
+def arrays_of(plan, more=()) -> FramePlan:
+    """
+    The arrays for a `ForwardPlan` of the numba twin, or for None. `more` has a value for each of the first columns that every
+    shot gets on top. It raises the errors of `frame_plan`.
+    """
     if plan is None or plan.odd:
         raise ValueError("a GPU cannot run this circuit: it has a gate or a detector that is not linear")
     if not plan.make_table("places"):
@@ -167,6 +170,7 @@ def arrays_of(plan) -> FramePlan:
     fill_rows[at, fills[:, 0] % _FILL_BLOCK] = n_rows + 1 + np.arange(len(fills))
     sizes, made = lists(fills[:, 1], fills[:, 2])
     constants = [(c + which * detectors, value) for which, c, value in plan.constants]
+    constants += [(int(c), int(more[c])) for c in np.flatnonzero(more)]
     row_sizes += [sizes, np.array([len(constants)])]
     entries += [made, _packed([c for c, _ in constants], [value for _, value in constants], q)]
     entry = np.concatenate(entries)
@@ -206,6 +210,8 @@ def with_rounds(plan: FramePlan) -> FramePlan:
         first, last = int(firsts[b]), int(lasts[end - 1])
         count, rank, wide = last - first, int(blocks[b, B_RANK]), int(blocks[b, B_WIDTH])
         kinds = plan.choice[first:last]
+        if blocks[b, B_KIND] != ONCE:        # only first events look at their kind
+            kinds = np.zeros_like(kinds)
         if wide:
             starts = (blocks[b:end, B_ENTRY] - (blocks[b:end, B_FIRST] - first) * wide).tolist()
             places = starts[0] + np.arange(count * wide)

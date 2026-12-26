@@ -18,14 +18,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sdim import Circuit, _gpu
+from sdim import Circuit, Program, _gpu
+from sdim import _frame_forward as forward
 from sdim import _measurement_records as measurement_records
 from sdim import _poisson_plan as rules
 from sdim._backend import _without_native
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim._gpu_events import EventArgs, EventTiles, GpuEventStream
-from sdim._gpu_frames import GpuFrameStream, frame_plan
-from sdim._gpu_records import _MOVES, GpuRecordStream, RecordArgs, fold, record_plan
+from sdim._gpu_frames import GpuFrameStream, frame_plan, with_rounds
+from sdim._gpu_records import _MOVES, GpuDenseStream, GpuRecordStream, RecordArgs, dense_plan, fold, record_plan
 from sdim._gpu_results import ResultArgs
 from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
@@ -359,6 +360,103 @@ def test_relations_that_come_again_are_kept_once(q):
         made = fold(*arrays, q)
         assert len(made.own) < 60
         assert _written_out(made, q) == _written_out(fold_nothing(*arrays, q), q)
+
+
+def _rounds(q, rounds):
+    """A repetition memory of 6 qudits with first events: an unequal table and a depolarizing error on every pair."""
+    circuit, data, ancillas = Circuit(12, q), list(range(6)), list(range(6, 12))
+    for r in range(rounds):
+        circuit.add_gates("N1", data, pauli_probs={(1, 0): 0.01, (0, 1): 0.002, (q - 1, 1): 0.02})
+        for step in (0, 1):
+            targets = [(k + step) % 6 for k in data]
+            circuit.add_gates("CNOT" if step == 0 else "CNOT_INV", targets, ancillas)
+            circuit.add_gates("N2", targets, ancillas, prob=0.004)
+        circuit.add_gates("M", ancillas)
+        circuit.add_gates("RESET", ancillas)
+        for k in data:
+            circuit.add_gate("DETECTOR", expr=f"rec[{k - 6}]" + (f" - rec[{k - 12}]" if r else ""))
+    return circuit
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (2, 3, 257))
+def test_the_noise_of_rounds_is_kept_once(gpu, q):
+    """With equal rates, with first events, and with rates of their own, which stay as they are."""
+    folded = 0
+    for make, n, equal in ((lambda r: _rounds(q, r), 12, True), (lambda r: surface_like(q, 12, r), 24, True),
+                           (lambda r: surface_like(q, 12, r, own_rates=True), 24, False)):
+        sizes = []
+        for rounds in (40, 80):
+            circuit = make(rounds)
+            plan = record_plan([circuit], n, q)
+            noise = plan.noise
+            sizes.append(noise.entry.nbytes + noise.entries.nbytes + noise.choice.nbytes + (0 if noise.parts is None else noise.parts.nbytes))
+            shots = 3 * noise.shots + 7
+            ours = GpuRecordStream([circuit], n, q, 3, gpu, plan)
+            assert np.array_equal(ours.sample(shots), _records(circuit, n, q, 3, shots))
+            ours.close()
+            whole = frame_plan([circuit], n, q)
+            if whole.fill_rows.any() or whole.constants >= 0:
+                continue
+            made = with_rounds(whole)
+            folded += made.parts is not None
+            ours, wanted = (GpuFrameStream([circuit], n, q, 3, gpu, one) for one in (made, whole))
+            for a, b in zip(ours.sample(shots), wanted.sample(shots), strict=True):
+                assert a.any() and np.array_equal(a, b)
+            ours.close()
+            wanted.close()
+        assert not equal or sizes[1] < 1.2 * sizes[0]
+    assert folded
+
+
+def test_a_plan_with_constants_keeps_its_rounds():
+    with pytest.raises(ValueError, match="without fills and constants"):
+        with_rounds(frame_plan([_with_constants(3, 0.01)], 3, 3))
+
+
+def _tangled(q, n, layers, rounds):
+    """Random pairs of CNOT with noise between measurements of every qudit, so that relations have many records."""
+    rng = np.random.default_rng(q)
+    circuit = Circuit(n, q)
+    circuit.add_gates("H", np.flatnonzero(rng.random(n) < 0.5).tolist())
+    circuit.add_gate("X", 0)
+    for _ in range(rounds):
+        for _ in range(layers):
+            order = rng.permutation(n).tolist()
+            circuit.add_gates("CNOT", order[::2], order[1::2])
+            circuit.add_gates("N2", order[::2], order[1::2], prob=0.002)
+        circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+@needs_compiler
+@pytest.mark.skipif(not hasattr(forward, "_zero_records"), reason="the frames of the CPU have no fills of records")
+@pytest.mark.parametrize("q", (2, 3, 257, 65537, 2147483629))
+def test_records_of_dense_circuits_are_those_of_the_cpu(gpu, q, monkeypatch):
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "7")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    n = 300 if q < 257 else 150
+    circuit = _tangled(q, n, 8, 1 if q < 257 else 2)
+    assert measurement_records.plan_of([circuit], n, q, tell=True) is measurement_records.STOPPED
+    made = dense_plan([circuit], n, q)
+    first, shots = made.noise.shots - 9, 3 * made.noise.shots + 70
+    np.random.seed(5)
+    wanted = Program(circuit).sample_measurements(shots)
+    np.random.seed(5)
+    seed = forward._draw_seed()
+    for dtype, packed in [(np.int64, False)] + [(np.uint8, True)] * (q == 2):
+        ours = GpuDenseStream([circuit], n, q, seed, gpu, made)
+        rows = np.concatenate([ours.sample(some, dtype, packed) for some in (1, first, shots - first - 1)])
+        assert np.array_equal(rows, np.packbits(wanted.astype(np.uint8), axis=1, bitorder="little") if packed else wanted)
+        ours.close()
+    ours = GpuDenseStream([circuit], n, q, seed, gpu, made)
+    assert np.array_equal(ours.totals(shots)[0], np.count_nonzero(wanted, axis=0))
+    ours.close()
+
+
+def test_dense_circuits_that_the_gpu_refuses():
+    with pytest.raises(ValueError, match="not a prime|no frames"):
+        dense_plan([_coins(6, 2, 1)], 2, 6)
 
 
 def fold_nothing(*arguments):

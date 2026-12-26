@@ -16,10 +16,11 @@ from . import _gpu
 from . import _gpu_folds as folds
 from . import _measurement_records as records
 from . import _poisson_plan as rules
-from ._gpu_events import EventTiles, GpuStream
-from ._gpu_frames import FramePlan, arrays_of, with_rounds
+from ._gpu_events import EventArgs, EventTiles, GpuStream
+from ._gpu_frames import FramePlan, FrameTiles, _packed, arrays_of, with_rounds
 from ._primes import isprime
 from ._tasks import _stream_key
+from .tableau.tableau_prime import PendingIdentity
 
 _FILL_BLOCK = 1024
 _ROW_RECORDS = 32
@@ -168,3 +169,76 @@ class GpuRecordStream(GpuStream):
     def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False) -> np.ndarray:
         """The next `shots` rows of records."""
         return super().sample(shots, dtype, bit_packed)[0]
+
+
+class DensePlan(NamedTuple):
+    """
+    A circuit whose relations are too long, so that its records are frames with fills. `noise` has a column for each record, and
+    the records of the shot whose random outcomes are 0 as constants. The rest is what the CPU needs for the first row.
+    """
+
+    noise: FramePlan
+    circuits: list
+    frames: forward.ForwardPlan
+    reference: np.ndarray
+    deterministic: np.ndarray
+
+
+def dense_plan(circuits: list, n: int, q: int) -> DensePlan:
+    """
+    The arrays for the records of dense circuits at prime q. The CPU takes this way when `record_plan` finds no short relations.
+
+    Raises:
+        ValueError: As `frame_plan`, at composite q, and in a version of sdim whose CPU sampler has no fills of the records in
+            its frames, since there are no bytes to agree with.
+    """
+    if not hasattr(forward, "_zero_records"):
+        raise ValueError("a GPU cannot draw the records of this circuit: this version of sdim has no frames with fills of records")
+    if not isprime(q):
+        raise ValueError("a GPU cannot draw the records of this circuit: its dimension is not a prime")
+    twin = forward.plan_of(circuits, n, q, use_native=False, records=True)
+    if twin is None:
+        raise ValueError("a GPU cannot run this circuit: it has a gate that is not linear")
+    frames = forward.plan_of(circuits, n, q, records=True)
+    reference, deterministic = forward._zero_records(circuits, frames, PendingIdentity(n, q))
+    return DensePlan(arrays_of(twin, reference), circuits, frames, reference, deterministic)
+
+
+class DenseTiles(FrameTiles):
+    """The records of a `DensePlan`. The first shot of a seed gets what makes its random records the fills of the relations."""
+
+    def __init__(self, plan: DensePlan, seed, gpu: _gpu.Device | None = None):
+        super().__init__(plan.noise, _stream_key(seed), gpu)
+        self._first = None
+        if self.empty:
+            return
+        q, frames = plan.noise.dimension, plan.frames
+        row = np.zeros((1, frames.widths[0]), np.int64)
+        forward.ForwardShots(frames, seed, 1).fill((0, 1), (row, row[:, :0]), False)
+        row = (row + plan.reference) % q
+        first = row[0].copy()
+        forward._first_row(None, plan.circuits, frames, PendingIdentity(frames.n, q), seed, plan.reference, plan.deterministic)(first, False)
+        change = (first - row[0]) % q
+        column = np.flatnonzero(change)
+        if not len(column):
+            return
+        with self.gpu.current():
+            self._first = EventArgs.from_buffer_copy(self._constants)
+            self._first.entries = self._memory.copy_of(np.array([0, len(column)], np.int64))
+            self._first.entry = self._memory.copy_of(_packed(column, change[column], q).astype(plan.noise.entry.dtype))
+            self._first.first_block, self._first.items = 0, 1
+
+    def _draw(self, piece, first: int, tiles: int, rows: int | None = None) -> None:
+        super()._draw(piece, first, tiles, rows)
+        if first == 0 and self._first is not None:
+            args = EventArgs.from_buffer_copy(self._first)
+            args.rows = piece.rows if rows is None else rows
+            _gpu.launch(self.gpu, self._kernels["sdim_frame_constants"], args, piece.stream)
+
+
+class GpuDenseStream(GpuRecordStream):
+    """The records of a dense circuit and a seed, as `sdim._frame_forward.frame_sampler` gives them at prime q."""
+
+    def __init__(self, circuits: list, n: int, q: int, seed, gpu: _gpu.Device | None = None, plan: DensePlan | None = None):
+        plan = dense_plan(circuits, n, q) if plan is None else plan
+        GpuStream.__init__(self, DenseTiles(plan, seed, gpu), (plan.noise.width, 0))
