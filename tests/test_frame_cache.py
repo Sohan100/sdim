@@ -21,7 +21,7 @@ import numba
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program
+from sdim import Circuit, Program, _streams
 from sdim import program as sdim_program
 from sdim._backend import _native
 from tests._jit_mode import JIT, compiled_only
@@ -144,7 +144,7 @@ def _check_against_fresh(program, method, shots, make_fresh):
     return fresh
 
 
-@pytest.mark.usefixtures("streams_of_2_0")
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("d", DIMENSIONS)
 def test_repeated_calls_equal_fresh_programs(d):
     c = _memory(d)
@@ -157,7 +157,7 @@ def test_repeated_calls_equal_fresh_programs(d):
         fresh = _check_against_fresh(program, method, 50 + 13 * k, lambda: Program(c))
         assert _values(program.measurement_results) == _values(fresh.measurement_results)
         assert all(np.array_equal(a, b) for a, b in zip(_tableau(program), _tableau(fresh)))
-    assert program._frame_cache is not None
+    assert _streams.EVENTS or program._frame_cache is not None
 
 
 @pytest.mark.usefixtures("streams_of_2_0")
@@ -731,7 +731,7 @@ def test_model_product_of_repeated_records():
         assert not product(np.packbits(mbits, axis=1, bitorder="little").view(np.uint64))[0]
 
 
-@pytest.mark.usefixtures("streams_of_2_0")
+@pytest.mark.usefixtures("both_streams")
 @pytest.mark.parametrize("calls", [1, 3])
 @pytest.mark.parametrize("change", ["add_gate", "params_in_place", "params_replaced", "instruction_in_place",
                                     "initial_tableau", "append_circuit", "dimension_of_params",
@@ -745,7 +745,7 @@ def test_changes_between_calls(change, calls):
     program = Program(c)
     for _ in range(calls):
         _call(program, "sample_detectors", 30)
-    assert program._frame_cache is not None
+    assert _streams.EVENTS or program._frame_cache is not None
     if change == "add_gate":
         c.add_gate("N1", 0, prob=0.3)
         c.add_gate("M", 1)

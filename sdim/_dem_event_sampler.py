@@ -24,7 +24,7 @@ import numpy as np
 
 from . import _backend
 from . import _poisson_kernel as kernel
-from ._locks import alone_under_lock
+from ._locks import alone_under_lock, under_lock
 from ._model_store import ModelStore
 from ._poisson_build import build_plan, native_rows
 from ._poisson_plan import DEM_STREAM, value_bytes
@@ -366,7 +366,7 @@ class EventDemSampler(CompiledDemSampler):
         # What `_fired_lists` returns, made on first use.
         self._lists_made = None
         self._lock = threading.RLock()
-        self._made_lock = threading.Lock()
+        self._made_lock = threading.RLock()
 
     def _model(self) -> DetectorErrorModel:
         """A model of the sampler's own. The caller's can have made its list since then and changed it."""
@@ -380,10 +380,12 @@ class EventDemSampler(CompiledDemSampler):
         """The sampler of the default walk with the same model and seed, made on first use."""
         made = self._default_made
         if made is None:
-            with self._made_lock:
-                made = self._default_made
-                if made is None:
-                    made = self._default_made = _DefaultSampler(self._model(), self._model_args[1], self._dtype)
+            def make():
+                if self._default_made is None:
+                    self._default_made = _DefaultSampler(self._model(), self._model_args[1], self._dtype)
+                return self._default_made
+
+            made = under_lock(self._made_lock, make)
         return made
 
     def _fired_lists(self) -> tuple:
@@ -392,15 +394,17 @@ class EventDemSampler(CompiledDemSampler):
         if made is None:
             from ._poisson_fired import FiredLists
 
-            with self._made_lock:
-                made = self._lists_made
-                if made is None:
+            def make():
+                if self._lists_made is None:
                     model, stream = self._model(), self._events
                     if stream._made is not None:
                         # The native rows hold the arrays of the plan, and the lists read them.
                         stream = kernel.EventStream(model, 0)
                         stream._start, stream._gamma = self._events._start, self._events._gamma
-                    made = self._lists_made = FiredLists(model, stream.plan), stream
+                    self._lists_made = FiredLists(model, stream.plan), stream
+                return self._lists_made
+
+            made = under_lock(self._made_lock, make)
         return made
 
     # What the default walk keeps, for the calls that read it: files of errors, reports and shots of given fault counts.
