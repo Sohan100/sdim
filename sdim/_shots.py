@@ -129,6 +129,9 @@ def _encode(layout: _Layout, values: np.ndarray):
             return np.packbits(values, axis=1, bitorder="little").tobytes()
         return np.ascontiguousarray(values, dtype=f"<u{layout.width}")
     if format == "01" and q == 2:
+        native = _backend._native()
+        if native is not None and values.dtype == np.uint8:
+            return native.shots_lines(values)
         lines = np.full((shots, n + 1), ord("\n"), dtype=np.uint8)
         lines[:, :n] = values + ord("0")
         return lines.tobytes()

@@ -150,6 +150,18 @@ def _gate_ids(circuit):
     return np.array([op.gate_id for op in operations], dtype=np.int64) if fields is None else fields[0]
 
 
+# The bytes of the rows that a command samples before it writes them, which stay in the caches, and the fewest shots, a block of the
+# frame samplers or more.
+_PIECE_BYTES, _PIECE_SHOTS = 1 << 21, 1024
+_DETECTOR = 19        # the id of DETECTOR
+
+
+def piece_shots(columns: int, dimension: int) -> int:
+    """How many shots a command samples at a time. The rows do not depend on it."""
+    width = 1 if dimension <= 256 else 2 if dimension <= 1 << 16 else 4
+    return max(1, _PIECE_BYTES // (max(columns, 1) * width * _PIECE_SHOTS)) * _PIECE_SHOTS
+
+
 def _records_of(circuit):
     """
     (the columns of Program.sample_measurements, the places of the M and M_X records among them or None if that is all of them) for a
@@ -168,6 +180,15 @@ def _records_of(circuit):
         return records, None
     places = held[0].measured_columns()
     return None if places is None else (records, places)
+
+
+def detector_count(circuit) -> int:
+    """The detectors of a circuit, without making its instructions if the extension holds it as an object."""
+    from ._backend import _native
+    from ._circuit_core import held_core
+
+    held = None if _native() is None else held_core(circuit)
+    return int((_gate_ids(circuit) == _DETECTOR).sum()) if held is None else held[0].totals()[3]
 
 
 def _listed_records(circuit) -> tuple:
@@ -207,10 +228,11 @@ def _sample(args) -> None:
         program = made(circuit)
         with _seeded(args.seed):
             packed = q == 2 and args.out_format == "b8"
-            chunks = program.iter_measurements(args.shots, dtype="auto", bit_packed=packed, _reset_columns=records is None)
+            width = columns if records is None else len(records)
+            chunks = program.iter_measurements(args.shots, chunk_size=piece_shots((width + 7) // 8 if packed else width, q), dtype="auto",
+                                               bit_packed=packed, _reset_columns=records is None)
             with _output(_out(args.out)) as target, \
-                    ShotWriter(target, args.out_format, num_measurements=columns if records is None else len(records),
-                               dimension=q) as writer:
+                    ShotWriter(target, args.out_format, num_measurements=width, dimension=q) as writer:
                 for values in chunks:
                     writer.write(values, bit_packed=packed)
     except ValueError as error:

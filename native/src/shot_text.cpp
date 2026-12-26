@@ -342,6 +342,23 @@ nb::bytes shots_encode(int format, uint64_t q, std::tuple<size_t, size_t, size_t
     return nb::bytes(w.out.data(), w.out.size());
 }
 
+// The 01 lines of rows of bits, one byte for each.
+nb::bytes shots_lines(nb::ndarray<const uint8_t, nb::ro, nb::c_contig, nb::ndim<2>, nb::device::cpu> values) {
+    const size_t shots = values.shape(0), n = values.shape(1);
+    if (shots > static_cast<size_t>(PY_SSIZE_T_MAX) / (n + 1)) throw nb::value_error("shots: size");
+    nb::bytes made = nb::steal<nb::bytes>(PyBytes_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(shots * (n + 1))));
+    if (!made.is_valid()) throw nb::python_error();
+    // Nothing else has seen the object yet, so its bytes can still be written.
+    auto* to = reinterpret_cast<uint8_t*>(PyBytes_AS_STRING(made.ptr()));
+    const uint8_t* from = values.data();
+    nb::gil_scoped_release release;
+    for (size_t i = 0; i < shots; ++i, from += n, to += n + 1) {
+        for (size_t k = 0; k < n; ++k) to[k] = static_cast<uint8_t>(from[k] + '0');
+        to[n] = '\n';
+    }
+    return made;
+}
+
 // (shots read into out, bytes consumed, error code, error position, detail).  Stops at the last
 // whole shot of `data`, at the last row of `out`, or at an error.
 template <class T>
@@ -492,6 +509,7 @@ void shots_unpack_planes(int planes, nb::bytes data, size_t start, Values out) {
 }  // namespace
 
 void bind_shot_text(nb::module_& m) {
+    m.def("shots_lines", &shots_lines, "values"_a.noconvert());
     m.def("shots_encode", &shots_encode, "format"_a, "q"_a, "counts"_a, "width"_a, "values"_a.noconvert());
     m.def("shots_pack_planes", &shots_pack_planes, "planes"_a, "values"_a.noconvert());
     m.def("shots_unpack_planes", &shots_unpack_planes, "planes"_a, "data"_a, "start"_a, "out"_a.noconvert());

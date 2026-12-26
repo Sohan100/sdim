@@ -150,10 +150,10 @@ def _check_fixed(circuit) -> None:
     DetectorErrorModel.from_circuit(circuit)
 
 
-def _batches(circuit, args, whole: bool):
+def _batches(circuit, args):
     """
     The detectors and observables of `detect`, as pairs of arrays, at least one. The rows are those of `Program.sample_detectors`
-    with both global generators seeded. A circuit that only sdim.magic runs gets the rows of its sampler. With `whole` there is one pair.
+    with both global generators seeded. A circuit that only sdim.magic runs gets the rows of its sampler, in one pair.
     """
     try:
         if _has_magic(circuit):
@@ -162,14 +162,15 @@ def _batches(circuit, args, whole: bool):
             yield compile_sampler(circuit, seed=args.seed, dtype="auto").sample(args.shots)
             return
         _check_fixed(circuit)
-        from ._cli_shots import _seeded
+        from ._cli_shots import _seeded, detector_count, piece_shots
         from .program import Program
 
         with _seeded(args.seed):
-            if whole or not args.shots:
+            if not args.shots:
                 yield Program(circuit).sample_detectors(args.shots, dtype="auto")
             else:
-                yield from Program(circuit).iter_detectors(args.shots, dtype="auto")
+                size = piece_shots(detector_count(circuit), int(circuit.dimension))
+                yield from Program(circuit).iter_detectors(args.shots, chunk_size=size, dtype="auto")
     except ValueError as error:
         raise _refusal(error) from None
 
@@ -181,22 +182,23 @@ def _check_format(fmt: str, q: int) -> None:
                             "use txt or dets")
 
 
-def _write_rows(rows: np.ndarray, out, fmt: str, label: str, q: int) -> None:
-    """Writes the shot rows (shots x n residues) in one of the formats of the module docstring."""
-    _check_format(fmt, q)
+@contextlib.contextmanager
+def _row_writer(out, fmt: str, label: str, q: int, columns: int):
+    """A function that writes shot rows (shots x columns residues) in one of the formats of the module docstring, piece by piece."""
     if fmt == "txt":
-        out.writelines((" ".join(map(str, row.tolist())) + "\n").encode() for row in rows)
+        yield lambda rows: out.writelines((" ".join(map(str, row.tolist())) + "\n").encode() for row in rows)
     elif q > 2 and fmt == "dets":
-        for row in rows:
-            places = np.flatnonzero(row)
-            parts = [f" {label}{k}={v}" for k, v in zip(places.tolist(), row[places].tolist())]
-            out.write(("shot" + "".join(parts) + "\n").encode())
+        def write(rows):
+            for row in rows:
+                places = np.flatnonzero(row)
+                parts = [f" {label}{k}={v}" for k, v in zip(places.tolist(), row[places].tolist())]
+                out.write(("shot" + "".join(parts) + "\n").encode())
+        yield write
     else:
         from ._shots import ShotWriter
 
-        counts = {"num_detectors" if label == "D" else "num_observables": rows.shape[1]}
-        with ShotWriter(out, fmt, dimension=q, **counts) as writer:
-            writer.write(rows)
+        with ShotWriter(out, fmt, dimension=q, **{"num_detectors" if label == "D" else "num_observables": columns}) as writer:
+            yield writer.write
 
 
 def _open_out(path):
@@ -223,17 +225,25 @@ def _detect(args) -> None:
     if args.append_observables or args.obs_out_format or "hits" in (fmt, obs_fmt) or "ptb64" in (fmt, obs_fmt):
         _detect_files(args, circuit, fmt, obs_fmt, q)
         return
-    (det, obs), = _batches(circuit, args, True)
+    batches = _batches(circuit, args)
+    det, obs = next(batches)            # before a file is opened, for the errors
+    kept = [obs]
     out, close = _open_out(args.out)
     try:
-        _write_rows(np.asarray(det), out, fmt, "D", q)
+        with contextlib.closing(batches), _row_writer(out, fmt, "D", q, det.shape[1]) as write:
+            write(np.asarray(det))
+            for det, obs in batches:
+                write(np.asarray(det))
+                kept.append(obs)
     finally:
         if close:
             out.close()
     if args.obs_out is not None:
         out, close = _open_out(args.obs_out)
         try:
-            _write_rows(np.asarray(obs), out, fmt, "L", q)
+            with _row_writer(out, fmt, "L", q, obs.shape[1]) as write:
+                for obs in kept:
+                    write(np.asarray(obs))
         finally:
             if close:
                 out.close()
@@ -250,7 +260,7 @@ def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
         raise _Exit(_USAGE, "--out and --obs_out need two files")
     if "txt" in (fmt, obs_fmt):
         raise _Exit(_USAGE, "txt does not go with --append_observables, --obs_out_format, hits or ptb64")
-    batches = _batches(circuit, args, False)
+    batches = _batches(circuit, args)
     det, obs = next(batches)            # before a file is opened, for the errors
     nd, no = det.shape[1], obs.shape[1]
     obs_out = contextlib.nullcontext() if args.obs_out is None else _output(args.obs_out)
