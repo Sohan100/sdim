@@ -121,3 +121,30 @@ def test_rounds_that_differ_in_one_gate():
         changed[at] = (H, 1, 0)
         _, skipped = check(9, 2, changed)
         assert 0 < skipped < len(gates)
+
+
+def toric_code(d, rounds, code, before=0):
+    """X checks only, from the first gate on. The first outcomes have product 1, so one sum at the end has d * d terms."""
+    def data(k, i, j):
+        return k * d * d + i % d * d + j % d
+
+    checks = [(2 * d * d + i * d + j, i, j) for i in range(d) for j in range(d)]
+    one = [(H, a, 0) for a, _, _ in checks]
+    for k, down, right in ((0, 0, 0), (0, -1, 0), (1, 0, 0), (1, 0, -1)):
+        one += [(CNOT if k == right == 0 or k and right else CNOT_INV, a, data(k, i + down, j + right)) for a, i, j in checks]
+    one += [(H_INV, a, 0) for a, _, _ in checks] + [(code, a, 0) for a, _, _ in checks]
+    if code != RESET:
+        one += [(RESET, a, 0) for a, _, _ in checks]
+    return 3 * d * d, [(M, 0, 0)] * before + one * rounds
+
+
+@pytest.mark.parametrize("q", (2, 3, 257, 65537))
+@pytest.mark.parametrize("code", (M, M_X, RESET))
+def test_long_sums_that_end_after_a_skip(q, code):
+    """No measurement comes after the skipped rounds, and the last sums are long enough to become rows."""
+    for d in (9, 12):
+        for before in (0, 1):
+            n, gates = toric_code(d, 12, code, before)
+            for options in ({}, {"large": 0}):
+                (_, *_), skipped = check(n, q, gates, **options)
+                assert skipped > 0

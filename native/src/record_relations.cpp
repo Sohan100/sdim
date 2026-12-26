@@ -760,6 +760,7 @@ private:
                 clearing_ += times * clearing;
                 most_solving_ -= times * solving;
                 records -= static_cast<int64_t>(times) * shift;
+                seen_ = records_ - records;         // a sum that becomes a row makes room by it
                 run_ -= times * size;
                 left = run_start(gates, run_);
                 skipped_ += boundary_ - left;
