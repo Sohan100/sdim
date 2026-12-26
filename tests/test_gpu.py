@@ -12,6 +12,7 @@ import json
 import multiprocessing
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -40,6 +41,7 @@ from .gpu.ptx_to_c import translate
 from .test_frame_draws import random_circuit
 from .test_frame_forward import surface_like
 from .test_event_sampler import _random_model
+from .test_signals import SIGNAL, _at_line
 from .testdata import make_event_vectors as vectors
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -507,6 +509,119 @@ def test_a_call_that_raises_leaves_the_stream(driver):
     expected.sample(100)
     assert np.array_equal(ours.sample(5000)[0], expected.sample(5000)[0])
     ours.close()
+
+
+@pytest.fixture
+def on_signal():
+    """on_signal(what) makes what() the handler of the signal that tests/test_signals.py sends."""
+    old = signal.getsignal(SIGNAL)
+    yield lambda what: signal.signal(SIGNAL, lambda *_: what())
+    signal.signal(SIGNAL, old)
+
+
+@needs_compiler
+@pytest.mark.parametrize("name", ["sample", "close"])
+def test_a_signal_handler_that_uses_the_stream_it_stops_is_refused(driver, on_signal, name):
+    """It must not wait for the call that it stops, nor free the memory that this one goes on with."""
+    dem = vectors.mixed_model(3)
+    ours, expected, refused = GpuEventStream(dem, 6), EventStream(dem, 6), []
+
+    def handler():
+        with pytest.raises(RuntimeError, match="in the middle of another call"):
+            ours.sample(10) if name == "sample" else ours.close()
+        refused.append(True)
+
+    on_signal(handler)
+    launch = _gpu_events._gpu.launch
+
+    def stopped(*arguments):
+        launch(*arguments)
+        signal.raise_signal(SIGNAL)
+
+    with driver.context() as inside:
+        inside.setattr(_gpu, "launch", stopped)
+        rows = ours.sample(20000)
+    assert refused
+    assert np.array_equal(rows[0], expected.sample(20000)[0])
+    assert np.array_equal(ours.sample(5000)[0], expected.sample(5000)[0])
+    ours.close()
+
+
+@needs_compiler
+def test_a_signal_handler_that_looks_for_gpus_during_the_first_look(driver, on_signal):
+    """Its devices stay the devices of the process."""
+    seen, init = [], _gpu._Driver.__init__
+
+    def slow(self):
+        init(self)
+        if not seen:
+            seen.append(None)
+            signal.raise_signal(SIGNAL)
+
+    driver.setattr(_gpu._Driver, "__init__", slow)
+    on_signal(lambda: seen.append(_gpu.devices()[0]))
+    assert _gpu.devices()[0] is seen[1]
+
+
+def _place(name):
+    """(the call that a signal stops, its lock, the same call afterwards) for a place that takes a lock of the GPU code."""
+    if name == "look":
+        _gpu._found = _gpu._process = None
+
+        def look():
+            assert (_gpu._found is None) == (_gpu._process is None)
+            assert len(_gpu.devices()) == 1 and _gpu._process == os.getpid()
+        return _gpu._look, _gpu._lock, look
+    device = _gpu.device()
+    if name in ("context", "kernel"):
+        def use():
+            with device.current():
+                if name == "kernel":
+                    assert device.kernel("events", "sdim_event_counts")
+        device._context = None
+        device._modules.clear()
+        return use, device._lock, use
+    dem = vectors.mixed_model(3)
+    ours = GpuEventStream(dem, 6, device)
+    if name == "close":
+        ours.sample(5000)
+
+        def closed():
+            ours.close()
+            with pytest.raises(ValueError):
+                ours.sample(5000)
+        return ours.close, ours._lock, closed
+
+    def rows():
+        assert np.array_equal(ours.sample(5000)[0], EventStream(dem, 6).sample(5000)[0])
+        ours.close()
+    return lambda: ours.sample(5000), ours._lock, rows
+
+
+@needs_compiler
+@pytest.mark.parametrize("name", ["look", "context", "kernel", "sample", "close"])
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")      # a signal in a finalizer
+def test_no_lock_stays_held_after_a_signal(driver, on_signal, name):
+    """A signal at up to 150 lines spread over a call. The same call then works."""
+    class Stop(Exception):
+        pass
+
+    def stop():
+        raise Stop
+
+    on_signal(stop)
+    _place(name)[0]()                               # what a process does once
+    _, total = _at_line(_place(name)[0], 0)
+    stopped = 0
+    for k in sorted({1 + i * total // 150 for i in range(150)}):
+        call, lock, again = _place(name)
+        try:
+            _at_line(call, k)
+        except Stop:
+            stopped += 1
+        assert not lock._is_owned(), k
+        again()
+    assert stopped > 5
 
 
 @needs_compiler

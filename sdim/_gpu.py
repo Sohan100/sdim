@@ -26,6 +26,8 @@ import numpy as np
 
 from ctypes import c_int, c_size_t, c_uint, c_uint64, c_void_p
 
+from ._locks import under_lock
+
 _LIBRARIES = ("nvcuda.dll",) if sys.platform == "win32" else ("libcuda.so.1", "libcuda.so")
 _KERNELS = Path(__file__).with_name("_gpu_ptx")
 # The work items of a group. The kernels do not depend on it.
@@ -144,27 +146,31 @@ class Device:
     def current(self):
         """The calling thread talks to this GPU in the block."""
         _check_process()
-        with self._lock:
-            if self._context is None:
-                self._context = self.driver.number(self.driver.cuDevicePrimaryCtxRetain, c_void_p, self._id)
+        under_lock(self._lock, self._retain)
         self.driver.cuCtxPushCurrent_v2(self._context)
         try:
             yield self
         finally:
             self.driver.close("cuCtxPopCurrent_v2", ctypes.byref(c_void_p()))
 
+    def _retain(self) -> None:
+        if self._context is None:
+            self._context = self.driver.number(self.driver.cuDevicePrimaryCtxRetain, c_void_p, self._id)
+
     def kernel(self, module: str, name: str) -> int:
         """The kernel `name` of sdim/_gpu_ptx/<module>.ptx. Call it in a `current` block."""
-        with self._lock:
-            loaded = self._modules.get(module)
-            if loaded is None:
-                text = (_KERNELS / f"{module}.ptx").read_bytes()
-                loaded = self._load(module, text), {}
-                self._modules[module] = loaded
-            handle, kernels = loaded
-            if name not in kernels:
-                kernels[name] = self.driver.number(self.driver.cuModuleGetFunction, c_void_p, handle, name.encode())
-            return kernels[name]
+        return under_lock(self._lock, self._kernel, module, name)
+
+    def _kernel(self, module: str, name: str) -> int:
+        loaded = self._modules.get(module)
+        if loaded is None:
+            text = (_KERNELS / f"{module}.ptx").read_bytes()
+            loaded = self._load(module, text), {}
+            self._modules[module] = loaded
+        handle, kernels = loaded
+        if name not in kernels:
+            kernels[name] = self.driver.number(self.driver.cuModuleGetFunction, c_void_p, handle, name.encode())
+        return kernels[name]
 
     def _load(self, module: str, text: bytes) -> int:
         log = ctypes.create_string_buffer(8192)
@@ -267,7 +273,7 @@ def launch(gpu: Device, kernel: int, arguments: ctypes.Structure, stream: int) -
         gpu.driver.cuLaunchKernel(kernel, groups, 1, 1, _GROUP, 1, 1, 0, stream, pointers, None)
 
 
-_lock = threading.Lock()
+_lock = threading.RLock()
 _process: int | None = None     # that called cuInit
 _found: tuple | None = None     # the devices and why there are none
 
@@ -279,20 +285,25 @@ def _check_process() -> None:
 
 
 def _look() -> tuple:
-    global _process, _found
     if _found is not None:
         _check_process()
         return _found
-    with _lock:
-        if _found is None:
-            try:
-                _process = os.getpid()
-                driver = _Driver()
-                made = [Device(driver, i) for i in range(driver.number(driver.cuDeviceGetCount))]
-                _found = made, None if made else "the CUDA driver has no GPU"
-            except GpuError as error:
-                _process, _found = None, ([], str(error))
-        return _found
+    return under_lock(_lock, _look_once)
+
+
+def _look_once() -> tuple:
+    global _process, _found
+    if _found is None:
+        process = os.getpid()
+        try:
+            driver = _Driver()
+            made = [Device(driver, i) for i in range(driver.number(driver.cuDeviceGetCount))]
+            found = made, None if made else "the CUDA driver has no GPU"
+        except GpuError as error:
+            process, found = None, ([], str(error))
+        if _found is None:          # else a signal handler has looked in the meantime, and may use its devices
+            _process, _found = process, found
+    return _found
 
 
 def available() -> bool:

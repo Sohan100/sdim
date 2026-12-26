@@ -18,6 +18,7 @@ from . import _poisson_kernel as kernel
 from . import _poisson_plan as rules
 from ._gpu_results import Results
 from ._lazy_jit import thread_count
+from ._locks import alone_under_lock
 from ._poisson_build import B_EVERY, B_KIND, B_ROOM, B_WIDTH, EventPlan, build_plan
 from ._poisson_rates import ONCE
 from ._tasks import _run_tasks, _stream_key
@@ -271,7 +272,7 @@ class GpuStream:
     def __init__(self, tiles: EventTiles, columns: tuple):
         self.tiles, self.columns = tiles, columns
         self.results = Results(tiles, *columns)
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._next = 0
 
     def _arrays(self, first: int, shots: int, dtype, bit_packed: bool) -> tuple:
@@ -304,12 +305,14 @@ class GpuStream:
     def _taken(self, shots: int, draw):
         """draw(first, shots) for the next shots of the stream, which moves on only when that has succeeded."""
         shots = kernel._checked_shots(shots)
-        with self._lock:
-            self.tiles.check()
-            if -(-(self._next + shots) // self.tiles.plan.shots) * max(1, self.tiles.pairs) > rules.MAX_PAIRS:
-                raise ValueError("the stream of this seed has no more shots")
-            out = draw(self._next, shots)
-            self._next += shots
+        return alone_under_lock(self._lock, self._take, shots, draw)
+
+    def _take(self, shots: int, draw):
+        self.tiles.check()
+        if -(-(self._next + shots) // self.tiles.plan.shots) * max(1, self.tiles.pairs) > rules.MAX_PAIRS:
+            raise ValueError("the stream of this seed has no more shots")
+        out = draw(self._next, shots)
+        self._next += shots
         return out
 
     def on_gpu(self, shots: int):
@@ -359,7 +362,10 @@ class GpuStream:
         _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)
 
     def close(self) -> None:
-        """Gives the memory back. Later calls raise ValueError, and rows from `on_gpu` stay."""
+        """Gives the memory back after a call of another thread. Later calls raise ValueError, and rows from `on_gpu` stay."""
+        alone_under_lock(self._lock, self._close)
+
+    def _close(self) -> None:
         try:
             self.results.close()
         finally:
