@@ -29,6 +29,9 @@ Circuits with T gates, at q = 2 and at every odd q of the list, add the text of 
 detector error model, the output of `sdim.magic.compile_sampler`, and their shepherd task ids
 (every decoder, and the exact correction where a decoder offers it).
 
+Dense circuits, whose records come from frames with their own fills, have keys under `q=<q>/dense/`: records, detectors and
+`simulate` from |0> and from another state, with the composite dimensions 6 and 9 under q = 2.
+
 The features of the xtim parity work have keys under `q=<q>/parity/` at q = 2, 3, 5 and 2147483629
 (`parity_fingerprints`): a circuit with every new gate (its text, circuit file, `sdim.magic` model
 text, lines and samples), the decompositions of `sdim._magic_gates`, `sdim.attempts` and the
@@ -376,6 +379,75 @@ def circuit_fingerprints(circuit, out: dict, prefix: str, *, decode_shots: int =
         put(f"task_id/{name}",
             lambda name=name: Task(circuit, name, json_metadata={"q": circuit.dimension},
                                    detector_error_model=dem).strong_id())
+
+
+def dense_circuit(q: int, n: int):
+    """
+    Two rounds of measurements after 5 n random CNOT gates. A record depends on so many others that the samplers keep no
+    list of the relations between them.
+    """
+    from sdim import Circuit
+
+    circuit = Circuit(n, q)
+    circuit.add_gates("H", list(range(0, n, 2)))
+    state = 1
+    for _ in range(5 * n):
+        state = state * 48271 % 2147483647      # a generator of our own, the same with every Python
+        control = state % n
+        state = state * 48271 % 2147483647
+        target = state % (n - 1)
+        circuit.add_gate("CNOT", control, target + (target >= control))
+    for _ in range(2):
+        for qudit in range(n):
+            circuit.add_gate("N1", qudit, prob=0.02)
+        for qudit in range(n):
+            circuit.add_gate("M", qudit)
+    for k in range(n):
+        circuit.add_gate("DETECTOR", expr=f"rec[-{k + 1}] - rec[-{k + 1 + n}]")
+    return circuit
+
+
+def dense_fingerprints(q: int, out: dict) -> None:
+    """
+    The records of dense circuits, which come from frames with their own fills (docs/design/measurement-records.md). The
+    composite dimensions 6 and 9 are made with q = 2.
+    """
+    from sdim import Circuit, Program
+
+    cases = [(q, {2: 1200}.get(q, 200 if q < 32_768 else 24))]
+    if q == 2:
+        cases += [(6, 150), (9, 200)]
+    for dimension, n in cases:
+        circuit = dense_circuit(dimension, n)
+        prefix = f"q={q}/dense/q{dimension}_n{n}"
+
+        def measurements():
+            _seed(4)
+            return Program(circuit).sample_measurements(FRAME_SHOTS)
+
+        def detectors():
+            _seed(5)
+            return Program(circuit).sample_detectors(FRAME_SHOTS)
+
+        def simulate():
+            _seed(6)
+            meas, dets = Program(circuit).simulate(shots=5, raw_detector_output=True)
+            return (*_measurement_values(meas), *dets)
+
+        def simulate_from_another_state():
+            start = Circuit(n, dimension)
+            start.add_gate("X", list(range(0, n, 3)))
+            initial = Program(start)
+            initial.simulate()
+            _seed(7)
+            meas, dets = Program(circuit, initial.stabilizer_tableau).simulate(shots=5, raw_detector_output=True)
+            return (*_measurement_values(meas), *dets)
+
+        outputs = dict(measurements=measurements, detectors=detectors, simulate=simulate)
+        if dimension == q or n < 200:       # at composite q this start takes the tableau, which is slow
+            outputs["simulate_from_another_state"] = simulate_from_another_state
+        for name, fn in outputs.items():
+            record(out, f"{prefix}/{name}", fn())
 
 
 def shepherd_fingerprints(q: int, out: dict) -> None:
@@ -1089,6 +1161,7 @@ def fingerprints(qs, log=None) -> dict:
         if q == 2:
             spec = Spec("surface", 4, d=q, rounds=3, p=0.03)
             circuit_fingerprints(to_sdim(build(spec)), out, f"q={q}/{spec.key()}", decode_shots=4096)
+        dense_fingerprints(q, out)
         shepherd_fingerprints(q, out)
         if q % 2 == 1 or q == 2:
             magic_fingerprints(q, out)
