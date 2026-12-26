@@ -7206,7 +7206,7 @@ class Program:
             if made is not None:
                 return made
             n, q = self._tableau_size()
-            if isprime(q) and records.is_refused(self, self.circuits, n, q):
+            if not _streams.FRAMES and isprime(q) and records.is_refused(self, self.circuits, n, q):
                 return None     # its relations are long, and the forward run is slower on such a circuit too
         if (forward := _frame_forward(self)) is not None:
             return forward.frame_sampler(self, shots, False, bit_packed, reset_columns)

@@ -76,6 +76,13 @@ def with_private_draws(rng: random.Random, work):
         _local.rng = previous
 
 
+def zero_outcomes() -> random.Random:
+    """A generator for private_draws whose random outcomes are all 0. The Mersenne Twister gives zeros from a state of zeros."""
+    made = random.Random(0)
+    made.setstate((made.VERSION, (0,) * 624 + (624,), None))
+    return made
+
+
 class SymbolOutcomes:
     """
     The random outcomes of sdim._symbol_run.one_shot(circuit, seed) one after the other, as the generator of private_draws. The

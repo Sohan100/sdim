@@ -437,16 +437,17 @@ def _point_shots(circuits: list, count: int | None) -> np.ndarray:
     return PointCache(_joined(circuits, None)).point_plan(False).run(0, 2)[0][:, :count]
 
 
-def _shot(circuits: list, initial, count: int | None = None) -> tuple:
+def _shot(circuits: list, initial, count: int | None = None, outcomes=None) -> tuple:
     """
     The outcomes of one shot without noise in the order of the circuits, and whether each was deterministic. With `count`
     those of the first records only, since a signal handler can add gates between the look at the gates and the shot.
+    `outcomes` is what private_draws takes the random outcomes from.
     """
     from .program import SimulationOptions
     from .tableau._draws import with_private_draws
 
     helper = _joined(circuits, initial)
-    records = with_private_draws(random.Random(0), lambda: helper._simulate_tableau(SimulationOptions(shots=1), records=True))
+    records = with_private_draws(outcomes or random.Random(0), lambda: helper._simulate_tableau(SimulationOptions(shots=1), records=True))
     if records is not None:
         return records.values[:count] % helper._tableau_size()[1], records.deterministic[:count]
     rounds = [iter(own) for own in helper._measurement_results]

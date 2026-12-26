@@ -182,6 +182,16 @@ For n qudits and r records there are at most 2en sums at a time, each with at mo
 
 `sdim._streams.COMPOSITE` turns this part off, and then the frame sampler runs these circuits.
 
+## Frames with fills
+
+A circuit whose relations have too many terms keeps the sampler with a reference shot. With the private switch `sdim._streams.FRAMES` its records come from the forward run of [frame-events.md](frame-events.md) instead, at prime $q$. The switch is off, since the first row of a call is not yet the one of the relations.
+
+The run carries the fills $u$ in the frame, so a record comes out as $A_j u + N_j e$, and we add the record $m_{0,j}$ of one fixed shot without noise. We take the shot whose random outcomes are all 0. It depends on the circuit and its start alone, so the plan keeps it and a later call runs no tableau.
+
+**Lemma 11.** The rows have the law of the circuit. Proof. By the first section the records of a shot are $m_0 + Au + Ne$ with uniform fills $u$, for any possible shot $m_0$ without noise. The shot with zeros is possible, since a random outcome is uniform given the earlier ones. The fills and the noise come from blocks of the stream that do not overlap, so they are independent. $\square$
+
+The rows for a seed do not depend on the instructions, the number of shots taken together or the chunks of a call. The run takes fewer shots together when the frame would leave the cache, and the generator of a block of fills then waits for the next part of its tile.
+
 ## What it changes
 
 - **Seeds.** `Program` has no argument for a seed. Its calls draw from the global generators of NumPy and `random`, and it cannot know whether somebody has seeded them. So the rows under a seed changed in 2.1 for every caller. sdim 2.0.2 gives the old ones.

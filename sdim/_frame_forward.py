@@ -35,6 +35,7 @@ from .circuit import _OperationStore, operations_of
 from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS, _held_params
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import PendingIdentity
+from ._primes import isprime
 from ._observable_sums import refuse
 
 _N2 = 18
@@ -1096,7 +1097,7 @@ class ForwardShots:
     def fill(self, records: tuple, outs, packed: bool, threads: int | None = None, reference=None) -> None:
         """
         Writes the rows of the shots (first, count) to the arrays of the detectors and the observables. With the extension it adds
-        `reference` to each row of the first one.
+        `reference` to each row of the first one, which can be packed only for a plan of the object of a circuit.
         """
         first, count = map(operator.index, records)
         plan = self.plan
@@ -1113,9 +1114,9 @@ class ForwardShots:
             if plan.of_core:
                 words = int(min(_MOST_EVENTS / (64 * plan.expected + 1), 8))
                 plan.native.sample_object(*self.key, first + lo, hi - lo, parts[0], None if plan.of_records else parts[1], packed, words,
-                                          self.isa)
-            else:
-                plan.native.sample(*self.key, first + lo, hi - lo, *parts, packed, self.isa, self.from_table, write)
+                                          self.isa, reference)
+                return
+            plan.native.sample(*self.key, first + lo, hi - lo, *parts, packed, self.isa, self.from_table, write)
             if reference is not None:
                 _backend._native().add_reference(parts[0], reference, plan.q, self.isa)
 
@@ -1346,21 +1347,24 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         def compute(records, outs):
             source.fill(records, outs, bit_packed)
         return source, compute, plan.widths
-    # The records themselves need the reference shot at once.
-    if made is not None:
+    # The records themselves need a reference shot at once.
+    if _streams.FRAMES and isprime(q):
+        reference = _zero_records(circuits, plan, initial)
+    elif made is not None:
         reference = _circuit_core().reference_records(core, pending.seed)
     else:
         reference = _reference_of(circuits, plan, pending)
         if reference is None:
             reference = pending.values(program.measurement_results)
-        if plan.shown is not None:
-            reference = reference[plan.shown]
-    packed = np.packbits(reference.astype(np.uint8), bitorder="little") if bit_packed else None
+    if made is None and plan.shown is not None:
+        reference = reference[plan.shown]
+    in_run = plan.of_core or not bit_packed
+    packed = None if in_run else np.packbits(reference.astype(np.uint8), bitorder="little")
 
     def compute(records, outs):
         out, = outs
-        source.fill(records, (out, out[:, :0]), bit_packed, reference=None if bit_packed else reference)
-        if bit_packed:
+        source.fill(records, (out, out[:, :0]), bit_packed, reference=reference if in_run else None)
+        if not in_run:
             out ^= packed
             return
         if plan.native is not None:
@@ -1402,6 +1406,34 @@ def _runs_objects() -> bool:
     from .tableau import tableau_runner
 
     return bool(tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED)
+
+
+def _zero_records(circuits: list, plan: ForwardPlan, initial) -> np.ndarray:
+    """
+    The records of the shot without noise whose random outcomes are all 0, for a prime q. They depend on the circuit and its
+    start alone, so the plan keeps them.
+    """
+    default = type(initial) is PendingIdentity
+    if default and (kept := plan.__dict__.get("_zero_records")) is not None:
+        return kept
+    from ._measurement_records import _shot
+    from .tableau._draws import with_private_draws, zero_outcomes
+
+    # A signal handler can add gates after the plan was made. Those come last, and so do their records.
+    values, store = None, operations_of(circuits[0]) if default and len(circuits) == 1 else None
+    if type(store) is _OperationStore and not store.closed:
+        # The run without a tableau.
+        from .program import _records_needed_cached
+        from .tableau.tableau_runner import flat_shot
+
+        ran = with_private_draws(zero_outcomes(), lambda: flat_shot(store, PendingIdentity(plan.n, plan.q), False, _records_needed_cached))
+        if ran is not None:
+            values = ran[1].row()[0][:plan.records]
+    if values is None:
+        values, _ = _shot(circuits, None if default else initial, plan.records, zero_outcomes())
+    if default:
+        plan.__dict__["_zero_records"] = values
+    return values
 
 
 def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):
