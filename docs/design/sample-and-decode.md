@@ -31,7 +31,7 @@ On one thread the loop saves about 4 %, because decoding is 90 to 98 % of the ti
 
 ## Where union-find spends its time
 
-ns for each shot on one thread inside `decode_growth`, same circuits, measured with the clock of the processor around each part. "Rest" is reading the rows, starting the shot and writing the result. The clocks themselves add up to 20 % to the totals at d = 5 and p = 0.001, and less elsewhere.
+ns for each shot on one thread inside `decode_growth` before A below was built, same circuits, measured with the clock of the processor around each part. "Rest" is reading the rows, starting the shot and writing the result. The clocks themselves add up to 20 % to the totals at d = 5 and p = 0.001, and less elsewhere.
 
 | q | d | p | fired | total | growth, round 1 | growth, later rounds | one edge and sums | peeling | clusters with loops | of these, lighter solutions | rest |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -59,13 +59,15 @@ What this rules out:
 
 ### What would take the time away
 
-**A. Round 1 by reading only.** In round 1 every fired detector grows all of its edges by a half. That writes a state for each edge and puts it on a list, although nearly all of these edges are never full. After round 1 the growth of an edge is the number of its ends that fired. So the round can look only for edges with two fired ends and join them, in the order of today's list. The state of an edge is made when a later round first touches it, from the marks of its two ends. The clusters, their order and the order of their edges stay the same, so the predictions do too. Estimate: round 1 takes a fifth to a quarter of its time, which is about 35 % of the total at d = 21 and p = 0.001, 28 % at d = 11, 20 % at d = 5, and 12 to 17 % at p = 0.005.
+**A. Round 1 by reading only (built).** In round 1 every fired detector grows all of its edges by a half. That wrote a state for each edge and put it on a list, although nearly all of these edges are never full. After round 1 the growth of an edge is the number of its ends that fired. So the round now looks only for edges with two fired ends and joins them, in the order of the earlier list. The state of an edge is made when a later round first touches it, from the marks of its two ends. The clusters, their order and the order of their edges stay the same, so the predictions do too.
+
+Union-find is 1.14, 1.25 and 1.35 times as fast at d = 5, 11 and 21 with p = 0.001 and q = 2, and 1.08 to 1.13 times at p = 0.005. At q = 3 it is 1.10 to 1.34 and 1.07 to 1.12 times. The first version had a branch for each fired neighbour. About half of the gain was lost there, because no processor can predict that branch. Now the edge is written always and the length of the list grows by 0 or 1.
 
 **B. Lighter solutions with bits.** A cluster with loops tries the combinations of its free edges and keeps the first lightest one. Each step walks over a list of columns. 89 to 99 % of these clusters have at most 64 edges at q = 2, so a solution and each free row fit in one word, or two words at q = 3. A step is then an exclusive or and a count of bits. The order of the combinations stays, so the first lightest one is the same. Estimate: the part for up to 64 edges takes a fifth to a third of its time. That is about 25 % of the total at d = 5 and p = 0.005, 15 to 18 % at d = 11, 11 to 13 % at d = 21, and 6 to 9 % at p = 0.001. Larger clusters with a few words more give up to 8 % more at p = 0.005.
 
 **C. Many shots side by side.** For round 1 an edge with two fired ends is the "and" of the rows of its two detectors, for 512 shots at once. This needs the dense rows by detector, so it goes against the sparse rows of the loop, and it can only save what A leaves of round 1, up to about 8 % of the total. Later rounds differ from shot to shot, and there it gives nothing.
 
-A and B together should make union-find 1.3 to 1.7 times as fast, depending on the row of the table. These are estimates from the profile, nothing of it is built. A comes first because it is the larger one at low p.
+The numbers for B and C are estimates from the profile.
 
 ## What is there already
 
@@ -175,7 +177,7 @@ The call is `count_errors(sampler, decoder, shots)`. A run shorter than one tile
 
 Limits: a sampler with the native `EventRows`, no `return_fired`, no `correction`. Everything else returns None before a draw, and the caller goes on as today.
 
-### 2. Faster union-find
+### 2. Faster union-find (A built)
 
 A and B of the section above, each as a commit of its own, in `Grower` in `native/src/decode_growth.cpp`. They change the default decoder's speed and none of its predictions. Tests: `test_growth_kernel.py`, `test_union_find.py`, `test_union_find_kernel.py`, `test_folded_graph.py`, and the predictions of the parent commit on random models at q = 2, 3, 5 and 65537. Limits: `Slider` calls the same growth with a cut, and the decoder with weights has a growth of its own, so A has to keep the first and leaves out the second. B is for q = 2 and 3.
 
