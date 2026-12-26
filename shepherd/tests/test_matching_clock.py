@@ -121,7 +121,7 @@ def test_a_refused_shot_leaves_the_others_of_its_block():
 def grid(length, q, equal=False, width=6, closed=False):
     """A strip with random weights, with boundaries at its two narrow sides or without any."""
     rng = np.random.default_rng(3)
-    at = np.arange(length * width).reshape(length, width)
+    at = np.arange(length * width, dtype=np.int64).reshape(length, width)
     u, v = [at[:, :-1].ravel(), at[:-1].ravel()], [at[:, 1:].ravel(), at[1:].ravel()]
     if not closed:
         u, v = u + [at[0], at[-1]], v + [np.full(2 * width, -1)]
