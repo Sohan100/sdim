@@ -11,6 +11,7 @@
 #include "cpu.hpp"
 #include "frame_counts.hpp"
 #include "core_engines.hpp"
+#include "record_plan.hpp"
 #include "frame_small.hpp"
 #include "long_rows.hpp"
 #include "numpy_out.hpp"
@@ -35,6 +36,7 @@
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -324,9 +326,7 @@ struct Group {
         uint32_t at;    // the number of gates before it that are not noise
         uint32_t kind;  // index into the kinds of sdim._frame_forward
     };
-    struct Pair {
-        uint32_t a, b;
-    };
+    using Pair = GatePair;
     static constexpr int kGuide = 8;
     std::vector<Pair> pairs;
     std::vector<Run> runs;
@@ -412,11 +412,6 @@ struct Seen {
         key[slot] = k;
         return true;
     }
-};
-
-struct GateRun {    // consecutive gates of one code
-    uint32_t code;
-    size_t end;
 };
 
 struct Circuit {
@@ -3009,9 +3004,13 @@ public:
     // rows[ends[i] .. ends[i + 1]) with their factors. constant says that without noise each sum is a constant for a start in |0>,
     // as record_relations finds them. The fills cancel then, and the run leaves them out.
     void take_relations(I64 ends, I64 rows, I64 factors, bool constant) {
+        const auto all = [](const I64& a) { return std::span<const int64_t>(a.data(), a.shape(0)); };
+        take_sums(all(ends), all(rows), all(factors), constant);
+    }
+    void take_sums(std::span<const int64_t> ends, std::span<const int64_t> rows, std::span<const int64_t> factors, bool constant) {
         Circuit& c = plan_.circuit;
-        const size_t n = ends.shape(0), terms = rows.shape(0);
-        bool good = !ready_ && n > 0 && factors.shape(0) == terms && ends.data()[0] == 0 &&
+        const size_t n = ends.size(), terms = rows.size();
+        bool good = !ready_ && n > 0 && factors.size() == terms && ends.data()[0] == 0 &&
                     ends.data()[n - 1] == static_cast<int64_t>(terms) && n <= size_t{1} << 31;
         for (size_t i = 1; good && i < n; ++i) good = ends.data()[i - 1] <= ends.data()[i];
         for (size_t i = 0; good && i < terms; ++i) {
@@ -3025,6 +3024,29 @@ public:
         c.ends.assign(ends.data(), ends.data() + n);
         c.detectors = static_cast<int64_t>(n) - 1;
         c.only_relations = constant;
+    }
+
+    // The gates and the noise of a circuit object with its loops written out, and no detectors. The object isn't needed after this.
+    // take_sums() and prepare() come next. False as in read_core.
+    bool read_gates(const CircuitCore& core, nb::handle rate_of) {
+        if (!read_core(core, CoreList::all, rate_of)) return false;
+        {
+            nb::gil_scoped_release unlocked;
+            write_out();
+        }
+        plan_.core = nullptr;
+        plan_.runs = CoreRuns{};
+        plan_.circuit.detectors = 0;
+        return true;
+    }
+    GateList gate_list() const {
+        const Circuit& c = plan_.circuit;
+        GateList out;
+        out.count = c.gates.size();
+        out.pairs = c.gates.data();
+        out.runs = c.gate_runs.data();
+        out.run_count = c.gate_runs.size();
+        return out;
     }
 
     // The number of sites of each kind.
@@ -3532,6 +3554,20 @@ struct CoreFrame {
 };
 
 bool wants_table(const CircuitCore& core, int64_t shots) { return shots >= (core.dimension() == 2 ? kTableShots : kTableShotsAbove); }
+
+nb::object frame_of_gates(const CircuitCore& core, nb::handle rate_of) {
+    nb::object made = nb::cast(new FrameForward(core.qudits(), core.dimension()), nb::rv_policy::take_ownership);
+    if (!nb::cast<FrameForward&>(made).read_gates(core, rate_of)) return nb::none();
+    return made;
+}
+GateList frame_gates(nb::handle frame) { return nb::cast<const FrameForward&>(frame).gate_list(); }
+std::vector<int64_t> frame_factors(nb::handle frame) { return nb::cast<const FrameForward&>(frame).factors(); }
+double prepare_relations(nb::handle frame, const Relations& relations, int64_t per_word, int64_t fill_width, int64_t most_work,
+                         nb::object slow_count) {
+    auto& made = nb::cast<FrameForward&>(frame);
+    made.take_sums(relations.ends, relations.rows, relations.factors, true);
+    return made.prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
+}
 
 size_t core_frame_bytes(const CoreFrame& f) { return f.frame->bytes(); }
 int64_t core_frame_tile(const CoreFrame& f) { return f.frame->shots(); }

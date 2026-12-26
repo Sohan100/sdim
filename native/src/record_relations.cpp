@@ -24,7 +24,9 @@
 // random circuit, where the search goes through most of the table at each measurement. This changes no step of the search.
 #include "compile.hpp"
 #include "cpu.hpp"
+#include "long_run.hpp"
 #include "numpy_out.hpp"
+#include "record_plan.hpp"
 #include "signals.hpp"
 
 #include <nanobind/ndarray.h>
@@ -530,15 +532,22 @@ public:
     }
 
     // False if it stopped at a limit.
-    bool run(const int64_t* gates, size_t count, const int64_t* factors, int64_t records) {
+    bool run(const GateList& gates, const int64_t* factors, int64_t records) {
         records_ = records;
         // Most relations of a code have a few terms. A list that grows would take new memory several times.
         const auto room = static_cast<size_t>(std::min(records, int64_t{1} << 20));
         done_.reserve(room);
         done_terms_.reserve(std::min(4 * room, most_terms_));
         bool measuring = false;
-        for (size_t i = count; i-- > 0;) {
-            const int64_t code = gates[3 * i], a = gates[3 * i + 1], b = gates[3 * i + 2];
+        size_t r = gates.run_count;
+        for (size_t i = gates.count; i-- > 0;) {
+            int64_t code, a, b;
+            if (gates.rows) {
+                code = gates.rows[3 * i], a = gates.rows[3 * i + 1], b = gates.rows[3 * i + 2];
+            } else {
+                while (r == gates.run_count || (r > 0 && gates.runs[r - 1].end > i)) --r;
+                code = gates.runs[r].code, a = gates.pairs[i].a, b = gates.pairs[i].b;
+            }
             if (code >= kM && code <= kReset) {
                 seen_ = records_ - --records;
                 measure(code, static_cast<size_t>(a), records);
@@ -1959,56 +1968,80 @@ void with_ring(int64_t q, F search) {
     }
 }
 
+// Without the GIL. `large` and `isa` are for tests, see Search. Neither changes the relations.
+SearchEnd search_relations(int64_t n, int64_t q, const GateList& gates, const int64_t* factors, int64_t records, const SearchLimits& limits,
+                           size_t large, Isa isa, Relations& out) {
+    bool found = false, costly = false;
+    out = Relations{};
+    with_ring(q, [&]<class Ring>(std::type_identity<Ring>) {
+        Search<Ring> s(n, q, static_cast<size_t>(limits.terms), static_cast<size_t>(limits.solving), static_cast<size_t>(limits.clearing),
+                       large, isa);
+        found = s.run(gates, factors, records);
+        costly = !found && s.costly();
+        if (!found) return;
+        // The leading records are different, so each has a place.
+        std::vector<int64_t> place(static_cast<size_t>(records), -1);
+        const auto& done = s.relations();
+        for (size_t i = 0; i < done.size(); ++i) place[static_cast<size_t>(done[i].lead)] = static_cast<int64_t>(i);
+        out.ends.reserve(done.size() + 1);
+        out.constants.reserve(done.size());
+        out.rows.reserve(s.terms().size());
+        out.factors.reserve(s.terms().size());
+        for (const int64_t i : place) {
+            if (i < 0) continue;
+            const auto& relation = done[static_cast<size_t>(i)];
+            for (size_t t = 0; t < relation.size; ++t) {
+                const auto& [record, factor] = s.terms()[relation.begin + t];
+                out.rows.push_back(record);
+                out.factors.push_back(factor);
+            }
+            out.ends.push_back(static_cast<int64_t>(out.rows.size()));
+            out.constants.push_back(relation.constant);
+        }
+    });
+    return found ? SearchEnd::found : costly ? SearchEnd::costly : SearchEnd::too_long;
+}
+
 // The relations as columns (ends, records, factors, constants), each with its leading record last and the factor 1 there,
 // for qudits that start in |0>. Or None if they have more than `most_terms` terms, and an
 // empty tuple if the fills clear more than `most_clearing` entries, which the numba kernel counts too. `gates` and `factors` are
 // those of FrameForward.load.
-// `large` and `isa` are for tests, see Search. Neither changes the relations.
 nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving,
                             int64_t most_clearing, int64_t large, const std::string& isa_text) {
-    const size_t count = gates.shape(0) / 3;
     const int64_t records = checked_records(
         "record_relations", most_terms >= 0 && most_solving >= 0 && most_clearing >= 0 && large >= 0, n, q, gates, factors);
     Isa isa = best_isa();
     if (!isa_text.empty() && (!isa_from_name(isa_text, isa) || !isa_supported(isa))) {
         throw nb::value_error("record_relations: this machine has no such instruction set");
     }
-    std::vector<int64_t> ends{0}, rows, coefs, constants;
-    bool found = false, costly = false;
+    GateList list;
+    list.count = gates.shape(0) / 3;
+    list.rows = gates.data();
+    Relations found;
+    SearchEnd end;
     try {
         nb::gil_scoped_release unlocked;
-        with_ring(q, [&]<class Ring>(std::type_identity<Ring>) {
-            Search<Ring> s(n, q, static_cast<size_t>(most_terms), static_cast<size_t>(most_solving),
-                           static_cast<size_t>(most_clearing), static_cast<size_t>(large), isa);
-            found = s.run(gates.data(), count, factors.data(), records);
-            costly = !found && s.costly();
-            if (!found) return;
-            // The leading records are different, so each has a place.
-            std::vector<int64_t> place(static_cast<size_t>(records), -1);
-            const auto& done = s.relations();
-            for (size_t i = 0; i < done.size(); ++i) place[static_cast<size_t>(done[i].lead)] = static_cast<int64_t>(i);
-            ends.reserve(done.size() + 1);
-            constants.reserve(done.size());
-            rows.reserve(s.terms().size());
-            coefs.reserve(s.terms().size());
-            for (const int64_t i : place) {
-                if (i < 0) continue;
-                const auto& relation = done[static_cast<size_t>(i)];
-                for (size_t t = 0; t < relation.size; ++t) {
-                    const auto& [record, factor] = s.terms()[relation.begin + t];
-                    rows.push_back(record);
-                    coefs.push_back(factor);
-                }
-                ends.push_back(static_cast<int64_t>(rows.size()));
-                constants.push_back(relation.constant);
-            }
-        });
+        end = search_relations(n, q, list, factors.data(), records, {most_terms, most_solving, most_clearing}, static_cast<size_t>(large), isa,
+                               found);
     } catch (const Raised&) {
         throw nb::python_error();
     }
-    if (costly) return nb::make_tuple();
-    if (!found) return nb::none();
-    return nb::make_tuple(as_array(ends), as_array(rows), as_array(coefs), as_array(constants));
+    if (end == SearchEnd::costly) return nb::make_tuple();
+    if (end == SearchEnd::too_long) return nb::none();
+    return nb::make_tuple(as_array(found.ends), as_array(found.rows), as_array(found.factors), as_array(found.constants));
+}
+
+bool probe_gates(int64_t n, int64_t q, const GateList& gates, const int64_t* factors, int64_t records, int64_t most, int64_t each,
+                 int64_t some) {
+    if (some == 0) return false;
+    bool tangled = false;
+    with_ring(q, [&]<class Ring>(std::type_identity<Ring>) {
+        constexpr size_t kNoLimit = std::numeric_limits<size_t>::max();
+        Search<Ring> s(n, q, kNoLimit, 0, kNoLimit, kLarge, best_isa());
+        s.probe(most, each, some);
+        tangled = !s.run(gates, factors, records);
+    });
+    return tangled;
 }
 
 // Whether the sums of the last `records` records, or of all if there are fewer, are so long and so many that the search is
@@ -2016,24 +2049,36 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
 bool tangled_records(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most, int64_t each, int64_t records) {
     const int64_t all = checked_records("tangled_records", most >= 0 && most < int64_t{1} << 40 && each >= 0 &&
                                         each < int64_t{1} << 20 && records >= 0, n, q, gates, factors);
-    const int64_t some = std::min(all, records);
-    if (some == 0) return false;
-    bool tangled = false;
+    GateList list;
+    list.count = gates.shape(0) / 3;
+    list.rows = gates.data();
     try {
         nb::gil_scoped_release unlocked;
-        with_ring(q, [&]<class Ring>(std::type_identity<Ring>) {
-            constexpr size_t kNoLimit = std::numeric_limits<size_t>::max();
-            Search<Ring> s(n, q, kNoLimit, 0, kNoLimit, kLarge, best_isa());
-            s.probe(most, each, some);
-            tangled = !s.run(gates.data(), gates.shape(0) / 3, factors.data(), all);
-        });
+        return probe_gates(n, q, list, factors.data(), all, most, each, std::min(all, records));
     } catch (const Raised&) {
         throw nb::python_error();
     }
-    return tangled;
 }
 
 }  // namespace
+
+SearchEnd find_relations(int64_t n, int64_t q, const GateList& gates, const int64_t* factors, int64_t records, const SearchLimits& limits,
+                         Relations& out) {
+    try {
+        return search_relations(n, q, gates, factors, records, limits, kLarge, best_isa(), out);
+    } catch (const Raised&) {     // of this file only
+        throw Interrupted{};
+    }
+}
+
+bool tangled_gates(int64_t n, int64_t q, const GateList& gates, const int64_t* factors, int64_t records, int64_t most, int64_t each,
+                   int64_t some) {
+    try {
+        return probe_gates(n, q, gates, factors, records, most, each, some);
+    } catch (const Raised&) {
+        throw Interrupted{};
+    }
+}
 
 void bind_record_relations(nb::module_& m) {
     m.def("tangled_records", &tangled_records, "n"_a, "q"_a, "gates"_a, "factors"_a, "most"_a, "each"_a, "records"_a);

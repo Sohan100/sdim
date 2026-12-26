@@ -7,6 +7,7 @@
 #include "compile.hpp"
 #include "cpu.hpp"
 #include "poisson_rows.hpp"
+#include "record_plan.hpp"
 #include "scratch_lease.hpp"
 #include "sum_products.hpp"
 #include "transpose_values.hpp"
@@ -21,6 +22,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -623,6 +625,8 @@ void rows_avx512(const Plan& p, const Job& job, Scratch& s) { all_rows(p, job, s
 
 using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
+}  // namespace
+
 class RecordRows {
 public:
     // The relations are columns (ends, rows, factors) as record_relations gives them, with the constant of each. The factor of the
@@ -631,21 +635,31 @@ public:
     // The slots below `columns` are those of the output, in order. None is for a column of each record.
     RecordRows(int64_t q, int64_t records, int64_t fill_width, I64 ends, I64 rows, I64 factors, I64 constants, nb::object slots,
                int64_t columns) {
+        I64 given;
+        const bool some = !slots.is_none();
+        if (some && (!nb::try_cast(slots, given) || static_cast<int64_t>(given.shape(0)) != records)) throw invalid();
+        const auto all = [](const I64& a) { return std::span<const int64_t>(a.data(), a.shape(0)); };
+        fill(q, records, fill_width, all(ends), all(rows), all(factors), all(constants), some ? given.data() : nullptr, columns);
+    }
+    // A column for each record. This needs no GIL.
+    RecordRows(int64_t q, int64_t records, int64_t fill_width, const Relations& r) {
+        fill(q, records, fill_width, r.ends, r.rows, r.factors, r.constants, nullptr, 0);
+    }
+
+private:
+    using Numbers = std::span<const int64_t>;
+    static nb::builtin_exception invalid() { return nb::value_error("RecordRows: the relations are not valid"); }
+    void fill(int64_t q, int64_t records, int64_t fill_width, Numbers ends, Numbers rows, Numbers factors, Numbers constants,
+              const int64_t* slot_of, int64_t columns) {
         const auto inside = [](int64_t v, int64_t end) { return v >= 0 && v < end; };
-        const size_t n = constants.shape(0), terms = rows.shape(0);
-        bool good = q >= 2 && q < int64_t{1} << 31 && inside(records, int64_t{1} << 31) && ends.shape(0) == n + 1 &&
-                    factors.shape(0) == terms && terms < size_t{1} << 32 && ends.data()[0] == 0 &&
+        const size_t n = constants.size(), terms = rows.size();
+        bool good = q >= 2 && q < int64_t{1} << 31 && inside(records, int64_t{1} << 31) && ends.size() == n + 1 &&
+                    factors.size() == terms && terms < size_t{1} << 32 && ends.data()[0] == 0 &&
                     static_cast<size_t>(ends.data()[n]) == terms && (fill_width == 1) == (q == 2) &&
                     (q == 2 || (fill_width >= 8 && fill_width <= 64 && std::has_single_bit(static_cast<uint64_t>(fill_width))));
         plan_.q = q;
         plan_.fill_width = fill_width;
         plan_.detectors = static_cast<int64_t>(n);
-        I64 given;
-        const int64_t* slot_of = nullptr;
-        if (!slots.is_none()) {
-            good = good && nb::try_cast(slots, given) && static_cast<int64_t>(given.shape(0)) == records;
-            if (good) slot_of = given.data();
-        }
         plan_.columns = slot_of ? columns : records;
         const auto slot = [&](int64_t r) { return slot_of ? slot_of[r] : r; };
         // Each slot once, and those of the columns in the order of the records.
@@ -695,10 +709,11 @@ public:
             plan_.fills += radix > 1;
             ++next;
         }
-        if (!good) throw nb::value_error("RecordRows: the relations are not valid");
+        if (!good) throw invalid();
         random_to(records);
     }
 
+public:
     // The shots first .. first + count - 1 of the stream of a key, to the first rows of out. `det` has the detectors of these
     // shots as FrameForward.sample writes them, packed at q = 2 and else in values of value_bytes() bytes, or is None if they
     // are all 0. first is a multiple of 64.
@@ -768,6 +783,14 @@ private:
     mutable std::once_flag made_;
     mutable std::unique_ptr<const Blocks> blocks_;
 };
+
+void FreeRows::operator()(RecordRows* rows) const { delete rows; }
+RowsPointer make_record_rows(int64_t q, int64_t records, int64_t fill_width, const Relations& relations) {
+    return RowsPointer(new RecordRows(q, records, fill_width, relations));
+}
+nb::object own_rows(RowsPointer rows) { return nb::cast(rows.release(), nb::rv_policy::take_ownership); }
+
+namespace {
 
 template <class T>
 nb::object as_array(std::vector<T>&& values) {
