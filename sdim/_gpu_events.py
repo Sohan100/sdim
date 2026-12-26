@@ -33,7 +33,7 @@ class EventArgs(ctypes.Structure):
 
     _fields_ = [(name, ctypes.c_uint64) for name in (
         "items first_block blocks cells counts guide entries entry choice choices factors number seen seen_at rows wide "
-        "first_tile tiles all_blocks shots stride start gamma stream q nprime per_word value_bytes").split()]
+        "first_tile tiles all_blocks shots shot_step column_step start gamma stream q nprime per_word value_bytes").split()]
 
 
 def _steps(plan, first_events: str) -> list:
@@ -63,7 +63,7 @@ def _steps(plan, first_events: str) -> list:
 class _Piece:
     """The arrays of one piece, on the GPU and on the host."""
 
-    def __init__(self, memory: _gpu.Memory, tiles: int, tile_bytes: int, blocks: int, slots: int):
+    def __init__(self, memory: _gpu.Memory, tiles: int, tile_bytes: int, blocks: int, slots: int, columns: int = 0):
         self.stream = memory.stream()
         self.size = -(-tiles * tile_bytes // 4) * 4
         self.rows = memory.room(self.size)
@@ -71,6 +71,7 @@ class _Piece:
         self.seen_bytes = 8 * tiles * slots
         self.seen = memory.room(self.seen_bytes)
         self.host = memory.pinned(self.size)
+        self.columns = memory.room(columns) if columns else 0
 
 
 class EventTiles:
@@ -90,6 +91,8 @@ class EventTiles:
         self._pieces: tuple | None = None
         self._memory: _gpu.Memory | None = None
         self._steps = _steps(plan, self._FIRST_EVENTS)
+        # What a subclass needs on the GPU for a tile, on top of its rows.
+        self._column_bytes = 0
         # The pair numbers of a tile. Those of a circuit have more than its blocks of events.
         self.pairs = getattr(plan, "pairs", len(plan.blocks))
         # Whether every row is zero.
@@ -112,7 +115,8 @@ class EventTiles:
                 blocks=copy(plan.blocks), cells=copy(plan.cells), counts=copy(plan.counts), guide=copy(plan.guide),
                 entries=copy(plan.entries), entry=copy(plan.entry), choice=copy(plan.choice), choices=copy(plan.choices),
                 factors=copy(plan.factors), wide=plan.entry.dtype.itemsize == 8, all_blocks=self.pairs,
-                shots=plan.shots, stride=self._stride, start=int(key[0]), gamma=int(key[1]), stream=stream, q=q,
+                shots=plan.shots, shot_step=self._stride * (8 if q == 2 else 1),
+                column_step=1 if q == 2 else self._dtype.itemsize, start=int(key[0]), gamma=int(key[1]), stream=stream, q=q,
                 nprime=(-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 else 0, per_word=rules.values_per_word(q),
                 value_bytes=self._dtype.itemsize)
 
@@ -133,7 +137,7 @@ class EventTiles:
     def _make_pieces(self, tiles: int) -> int:
         """The arrays for pieces of up to `tiles` tiles, or fewer if the memory is short. Returns the tiles of a piece."""
         tile_bytes, blocks = self.plan.shots * self._stride, len(self.plan.blocks)
-        each = tile_bytes + 4 * blocks + 8 * self._slots
+        each = tile_bytes + 4 * blocks + 8 * self._slots + self._column_bytes
         tiles = min(tiles, self.piece_tiles)
         if self._pieces is not None and self._pieces[0] >= tiles:
             return min(tiles, self._pieces[0])
@@ -145,7 +149,7 @@ class EventTiles:
         while True:
             memory = _gpu.Memory(self.gpu)
             try:
-                pieces = [_Piece(memory, tiles, tile_bytes, blocks, self._slots) for _ in range(_PIECES)]
+                pieces = [_Piece(memory, tiles, tile_bytes, blocks, self._slots, tiles * self._column_bytes) for _ in range(_PIECES)]
                 for piece in pieces:
                     first = (np.cumsum(self._slot_sizes, dtype=np.uint64) - self._slot_sizes) * np.uint64(tiles)
                     piece.seen_at = memory.copy_of(np.stack([first, self._slot_sizes], axis=1))
@@ -166,8 +170,14 @@ class EventTiles:
 
     def _draw(self, piece: _Piece, first: int, tiles: int, rows: int | None = None) -> None:
         """Puts the draw of some tiles on the stream of a piece, into its rows or to another address."""
-        rows = piece.rows if rows is None else rows
-        gpu, size = self.gpu, tiles * self.plan.shots * self._stride
+        self._draw_events(piece, first, tiles, piece.rows if rows is None else rows, tiles * self.plan.shots * self._stride)
+
+    def _draw_events(self, piece: _Piece, first: int, tiles: int, rows: int, size: int, steps: tuple | None = None) -> None:
+        """
+        Clears `size` bytes at the address `rows` and adds what the events reach. `steps` are the steps from a shot to the next
+        one and from a column to the next one, if these are not whole rows (native/src/gpu/events.hpp).
+        """
+        gpu = self.gpu
         driver = gpu.driver
         driver.cuMemsetD8Async(rows, 0, -(-size // 4) * 4, piece.stream)
         if piece.seen_bytes:
@@ -175,6 +185,8 @@ class EventTiles:
         args = EventArgs.from_buffer_copy(self._args)
         args.number, args.seen, args.seen_at, args.rows = piece.number, piece.seen, piece.seen_at, rows
         args.first_tile, args.tiles = first, tiles
+        if steps is not None:
+            args.shot_step, args.column_step = steps
         for name, block, blocks in [("sdim_event_counts", 0, 0), *self._steps]:
             args.first_block = block
             args.items = tiles * (blocks * rules.LANES or len(self.plan.blocks))

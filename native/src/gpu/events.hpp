@@ -33,7 +33,10 @@ struct EventArgs {
     u32* rows;
     u64 wide;
     u64 first_tile, tiles, all_blocks;
-    u64 shots, stride;      // of a tile, and the bytes of a row
+    u64 shots;              // of a tile
+    // The rows are bits at q = 2 and bytes at the others. From a shot to the next one, and from a column to the next one, the
+    // place moves by this many of them. So a launch can write whole rows or whole columns.
+    u64 shot_step, column_step;
     u64 start, gamma, stream;
     u64 q, nprime, per_word, value_bytes;
 };
@@ -51,11 +54,16 @@ struct Lane {
     u64 s0, s1, s2, s3;
 };
 
-SDIM_FN Lane seeded(const EventArgs& a, u64 block, u64 tile, u64 lane) {
-    const u64 pair = (a.first_tile + tile) * a.all_blocks + block;
+// Args has the key and the stream.
+template <class Args>
+SDIM_FN Lane seeded_pair(const Args& a, u64 pair, u64 lane) {
     const u64 first = ((4 + a.stream) << 61) + 32 * pair + 4 * lane + 1;
     return {mix(a.start + first * a.gamma), mix(a.start + (first + 1) * a.gamma), mix(a.start + (first + 2) * a.gamma),
             mix(a.start + (first + 3) * a.gamma)};
+}
+
+SDIM_FN Lane seeded(const EventArgs& a, u64 block, u64 tile, u64 lane) {
+    return seeded_pair(a, (a.first_tile + tile) * a.all_blocks + block, lane);
 }
 
 SDIM_FN u64 step(Lane& l) {
@@ -123,11 +131,12 @@ SDIM_FN u64 entry_at(const EventArgs& a, u64 i) {
     return a.wide ? static_cast<const u64*>(a.entry)[i] : static_cast<const u32*>(a.entry)[i];
 }
 
-SDIM_FN u64 row_of(const EventArgs& a, u64 tile, u64 shot) { return (tile * a.shots + shot) * a.stride; }
+// Where the columns of a shot start.
+SDIM_FN u64 row_of(const EventArgs& a, u64 tile, u64 shot) { return (tile * a.shots + shot) * a.shot_step; }
 
-// Bit number `bit` of the row that starts at byte `row`.
+// Column number `bit` of the row that starts at `row`.
 SDIM_FN void flip_bit(const EventArgs& a, u64 row, u64 bit) {
-    const u64 at = row * 8 + bit;
+    const u64 at = row + bit * a.column_step;
     flip(a.rows + (at >> 5), 1u << (at & 31));
 }
 
@@ -154,9 +163,9 @@ SDIM_FN bool is_first(const EventArgs& a, const Event& e, u64 block, u64 tile) {
     }
 }
 
-// Value number `target` of the row that starts at byte `row` gets `add` more, mod q. Both are below q < 2^31.
+// Column number `target` of the row that starts at `row` gets `add` more, mod q. Both are below q < 2^31.
 SDIM_FN void add_value(const EventArgs& a, u64 row, u64 target, u32 add) {
-    const u64 at = row + target * a.value_bytes;
+    const u64 at = row + target * a.column_step;
     u32* word = a.rows + (at >> 2);
     const u32 shift = static_cast<u32>(at & 3) * 8, q = static_cast<u32>(a.q);
     const u32 mask = ~u32{0} >> (32 - 8 * static_cast<u32>(a.value_bytes));

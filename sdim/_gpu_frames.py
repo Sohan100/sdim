@@ -81,12 +81,16 @@ def frame_plan(circuits: list, n: int, q: int) -> FramePlan:
             the forward sampler leaves to another one, or with too many places in the table.
     """
     # The numba twin has the blocks and the table as arrays.
-    plan = forward.plan_of(circuits, n, q, use_native=False)
+    return arrays_of(forward.plan_of(circuits, n, q, use_native=False))
+
+
+def arrays_of(plan) -> FramePlan:
+    """The arrays for a `ForwardPlan` of the numba twin, or for None. It raises the errors of `frame_plan`."""
     if plan is None or plan.odd:
         raise ValueError("a GPU cannot run this circuit: it has a gate or a detector that is not linear")
     if not plan.make_table("places"):
         raise ValueError("a GPU cannot run this circuit: its table is too large")
-    a = plan.kernel_arrays()
+    q, a = plan.q, plan.kernel_arrays()
     set_ends, places, coefs, sets, scales, fills, _ = a.table
     detectors, width = a.detectors, len(a.ends) - 1
     set_ends = np.asarray(set_ends, np.int64)

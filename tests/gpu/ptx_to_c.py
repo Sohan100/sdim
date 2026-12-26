@@ -138,6 +138,9 @@ def translate(text: str) -> str:
             if label := re.fullmatch(r"\$(\w+):", line):
                 out.append(f"{label[1]}:;")
                 continue
+            if half := re.fullmatch(r"\{ \.reg \.b16 tmp; mov\.b32 \{tmp, %(rs\d+)\}, %(r\d+); \}", line):
+                out.append(f"  {half[1]} = (u16)({half[2]} >> 16);")
+                continue
             made = re.fullmatch(r"(?:@(!?)%(p\d+)\s+)?([a-z][\w.]*)\s*(.*);", line)
             if not made:
                 raise ValueError(f"unknown line {line}")

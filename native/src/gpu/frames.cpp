@@ -78,7 +78,7 @@ SDIM_FN void sdim_frame_fills_item(const EventArgs& a, u64 item) {
 
 // Adds the last row of `entries`, number `first_block`, to every shot. An item is a shot.
 SDIM_FN void sdim_frame_constants_item(const EventArgs& a, u64 item) {
-    add_list(a, item * a.stride, static_cast<i64>(a.first_block), 1);
+    add_list(a, item * a.shot_step, static_cast<i64>(a.first_block), 1);
 }
 
 SDIM_KERNEL(sdim_frame_events, EventArgs)
