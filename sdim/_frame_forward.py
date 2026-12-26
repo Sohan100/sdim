@@ -1355,7 +1355,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
     elif made is not None:
         reference = _circuit_core().reference_records(core, pending.seed)
     elif type(pending) is FixedFrame:
-        reference = _fixed_values(program, circuits, plan, pending)
+        reference = _fixed_values(circuits, plan, pending)
     else:
         reference = _reference_of(circuits, plan, pending)
         if reference is None:
@@ -1529,16 +1529,19 @@ def _shot_with(circuits: list, plan: ForwardPlan, initial, seed: int, change: np
     return (values + change) % plan.q
 
 
-def _fixed_values(program, circuits: list, plan: ForwardPlan, pending: FixedFrame) -> np.ndarray:
-    """The records of the fixed shot at composite q. They depend on the circuit and its start alone, so the plan keeps those from |0>."""
+def _fixed_values(circuits: list, plan: ForwardPlan, pending: FixedFrame) -> np.ndarray:
+    """
+    The records of the fixed shot at composite q. They depend on the circuit and its start alone, so the plan keeps those from |0>.
+    Another program runs the shot. It still waits in this one, so `Program.simulate` knows that it has to draw its first shot.
+    """
     kept = plan.__dict__
     if pending.initial is not None:
-        return pending.values(program.measurement_results)
+        return pending.values(pending.shot().measurement_results)
     if "_fixed_values" not in kept:
         if "_fixed_records" not in kept and len(circuits) == 1:
             kept["_fixed_records"] = _circuit_core().composite_reference(circuits[0])
         records = pending.fixed_records
-        kept["_fixed_values"] = (pending.values(program.measurement_results) if records is None
+        kept["_fixed_values"] = (pending.values(pending.shot().measurement_results) if records is None
                                  else records.arrays()[1][:plan.records])
     return kept["_fixed_values"]
 

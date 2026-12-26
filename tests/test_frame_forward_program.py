@@ -1276,7 +1276,7 @@ def test_columns_that_name_a_record_more_than_once(q, columns, idle, monkeypatch
 
 
 @pytest.mark.parametrize("q", (3, 5, 257, 65537, 2147483629))
-def test_long_rows_have_the_values_of_short_ones(q, monkeypatch):
+def test_long_rows_have_the_values_of_short_ones(q):
     """Rows of 4096 bytes or more go through rows of small values, for all shots of a run and for a part of one."""
     n, rng, made = 600, random.Random(q), []
     circuit = Circuit(n, q)
@@ -1290,9 +1290,7 @@ def test_long_rows_have_the_values_of_short_ones(q, monkeypatch):
     for a in range(n):
         circuit.add_gate("DETECTOR", expr=f"rec[{a - n}] - rec[{a - 2 * n}]")
     for native in (True, False) if _backend._native() is not None else (False,):
-        with monkeypatch.context() as patch:
-            if not native:
-                patch.setenv("SDIM_NO_NATIVE", "1")
+        with contextlib.nullcontext() if native else _backend._without_native():
             for dtype in (np.int64, np.int32, np.uint32, np.uint8 if q < 256 else np.uint64):
                 seeded(5)
                 made.append(Program(circuit).sample_detectors(150, dtype=dtype)[0])
