@@ -27,7 +27,7 @@ def frames(monkeypatch):
 
 def zero_records(circuits, n, q, initial=None):
     plan = _frame_forward.plan_of(circuits, n, q, records=True)
-    return _frame_forward._zero_records(circuits, plan, _frame_forward.PendingIdentity(n, q) if initial is None else initial)
+    return _frame_forward._zero_records(circuits, plan, _frame_forward.PendingIdentity(n, q) if initial is None else initial)[0]
 
 
 @pytest.mark.parametrize("q", (2, 3, 5))
@@ -105,7 +105,11 @@ def twin_rows(circuit, n, q, key, first, shots):
 @pytest.mark.parametrize("n, noise", ((5, True), (40, False), (700, True)))
 @pytest.mark.parametrize("q", PRIMES)
 def test_every_kernel_gives_the_rows_of_the_twin(q, n, noise, monkeypatch):
-    """At n = 700 the frame takes fewer words of shots together than a tile has, so its fills come in parts."""
+    """
+    At n = 700 the frame takes fewer words of shots together than a tile has, so its fills come in parts. The first row stays
+    that of the frames here, and tests/test_first_row.py has the other one.
+    """
+    monkeypatch.setattr(_frame_forward, "_first_row", lambda *args: None)
     if n == 5:
         circuit = random_circuit(q, 3, n=n, length=80)
     else:

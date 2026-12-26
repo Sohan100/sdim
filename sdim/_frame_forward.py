@@ -1348,8 +1348,10 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
             source.fill(records, outs, bit_packed)
         return source, compute, plan.widths
     # The records themselves need a reference shot at once.
+    first_row = None
     if _streams.FRAMES and isprime(q):
-        reference = _zero_records(circuits, plan, initial)
+        reference, deterministic = _zero_records(circuits, plan, initial)
+        first_row = _first_row(program, circuits, plan, initial, seed, reference, deterministic)
     elif made is not None:
         reference = _circuit_core().reference_records(core, pending.seed)
     else:
@@ -1361,8 +1363,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
     in_run = plan.of_core or not bit_packed
     packed = None if in_run else np.packbits(reference.astype(np.uint8), bitorder="little")
 
-    def compute(records, outs):
-        out, = outs
+    def write(records, out):
         source.fill(records, (out, out[:, :0]), bit_packed, reference=reference if in_run else None)
         if not in_run:
             out ^= packed
@@ -1372,6 +1373,12 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         for lo in range(0, len(out), 1024):
             part = out[lo:lo + 1024]
             part[...] = (part.astype(np.int64) + reference) % q
+
+    def compute(records, outs):
+        out, = outs
+        write(records, out)
+        if first_row is not None and records[0] == 0 and records[1] > 0:
+            first_row(out[0], bit_packed)
     return source, compute, plan.widths[:1]
 
 
@@ -1408,32 +1415,83 @@ def _runs_objects() -> bool:
     return bool(tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED)
 
 
-def _zero_records(circuits: list, plan: ForwardPlan, initial) -> np.ndarray:
+def _zero_records(circuits: list, plan: ForwardPlan, initial) -> tuple:
     """
-    The records of the shot without noise whose random outcomes are all 0, for a prime q. They depend on the circuit and its
-    start alone, so the plan keeps them.
+    The records of the shot without noise whose random outcomes are all 0, for a prime q, and whether each is deterministic. They
+    depend on the circuit and its start alone, so the plan keeps them.
     """
+    from .tableau._draws import zero_outcomes
+
     default = type(initial) is PendingIdentity
     if default and (kept := plan.__dict__.get("_zero_records")) is not None:
         return kept
+    made = _quiet_shot(circuits, plan, initial, zero_outcomes())
+    if default:
+        plan.__dict__["_zero_records"] = made
+    return made
+
+
+def _quiet_shot(circuits: list, plan: ForwardPlan, initial, outcomes) -> tuple:
+    """The records of the shot without noise whose random outcomes come from `outcomes`, and whether each is deterministic."""
     from ._measurement_records import _shot
-    from .tableau._draws import with_private_draws, zero_outcomes
+    from .tableau._draws import with_private_draws
+
+    default = type(initial) is PendingIdentity
 
     # A signal handler can add gates after the plan was made. Those come last, and so do their records.
-    values, store = None, operations_of(circuits[0]) if default and len(circuits) == 1 else None
+    store = operations_of(circuits[0]) if default and len(circuits) == 1 else None
     if type(store) is _OperationStore and not store.closed:
         # The run without a tableau.
         from .program import _records_needed_cached
         from .tableau.tableau_runner import flat_shot
 
-        ran = with_private_draws(zero_outcomes(), lambda: flat_shot(store, PendingIdentity(plan.n, plan.q), False, _records_needed_cached))
+        ran = with_private_draws(outcomes, lambda: flat_shot(store, PendingIdentity(plan.n, plan.q), False, _records_needed_cached))
         if ran is not None:
-            values = ran[1].row()[0][:plan.records]
-    if values is None:
-        values, _ = _shot(circuits, None if default else initial, plan.records, zero_outcomes())
-    if default:
-        plan.__dict__["_zero_records"] = values
-    return values
+            return tuple(part[:plan.records] for part in ran[1].arrays()[1:3])
+    return _shot(circuits, None if default else initial, plan.records, outcomes)
+
+
+def _first_row(program, circuits: list, plan: ForwardPlan, initial, seed: int, reference: np.ndarray, deterministic: np.ndarray):
+    """
+    What turns the first row of a call at a prime q into the one whose random records are the fills of a seed, as in
+    `sdim._measurement_records`, by "The first row" in docs/design/measurement-records.md. A function of the row, in the
+    layout of the output.
+    """
+    q, state = plan.q, program.__dict__
+    shown, relations = plan.shown, state.get("_first_row")
+    if relations is not None:
+        from ._measurement_records import is_refused
+
+        if relations.records != len(reference) or not is_refused(program, circuits, plan.n, q):
+            relations = None
+    whole = None
+    if shown is not None:       # the relations also read the records of RESET
+        whole = plan.__dict__.get("_whole")
+        if whole is None:
+            whole = plan.__dict__["_whole"] = plan_of(circuits, plan.n, q, records=True)
+
+    def write(out, packed: bool) -> None:
+        if whole is not None:
+            row = np.empty((1, whole.records), dtype=np.int64)
+            ForwardShots(whole, seed, 1).fill((0, 1), (row, row[:, :0]), False)
+            row = (row[0, :len(reference)] + reference) % q
+        elif packed:
+            row = np.unpackbits(out, count=len(reference), bitorder="little").astype(np.int64)
+        else:
+            row = out.astype(np.int64)
+        if relations is not None:
+            relations.fill(seed, row)
+        else:
+            # A shot without noise. The change of the row is added to it, so its random outcomes are the fills less that.
+            from .tableau._draws import SymbolOutcomes
+
+            change = (row - reference) % q
+            values, _ = _quiet_shot(circuits, plan, initial, SymbolOutcomes(q, seed, change[~deterministic]))
+            row = (values + change) % q
+        if shown is not None:
+            row = row[shown]
+        out[...] = np.packbits(row.astype(np.uint8), bitorder="little") if packed else row
+    return write
 
 
 def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):
