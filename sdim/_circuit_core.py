@@ -779,6 +779,12 @@ def any_core(circuit):
     return None if held is None else (held.core, held.objects)
 
 
+def framed_columns(circuit) -> int | None:
+    """The detectors and observables of a circuit whose frames an earlier call has made, else None."""
+    held = held_core(circuit)
+    return sum(held[0].totals()[3:]) if held is not None and held[2].get("frames") else None
+
+
 def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, reference_seed):
     """
     (detectors, observables, pending reference) of sdim._frame_forward.few_detectors from the object of the circuit, after a draw

@@ -71,7 +71,7 @@ def session(program, calls, seed=3):
 
 
 CALLS = [(1, {}), (1, {}), (3, {"dtype": np.uint32}), (64, {}), (1, {"dtype": "auto"}), (65, {"dtype": np.int32}), (300, {}), (512, {}), (2, {}),
-         (513, {}), (1, {})]
+         (513, {}), (4097, {}), (1, {})]
 
 
 @pytest.mark.parametrize("q", PRIMES)
@@ -95,7 +95,7 @@ def test_the_rows_the_draws_and_the_shot_are_those_of_the_longer_way(q, form, mo
             short = answered(patch)
             assert session(Program(fresh()), calls) == wanted
             if form in ("object", "file"):         # the others are compared with a copy in the longer way
-                assert sum(short) == len(calls) - 1     # all but the one with 513 shots
+                assert sum(short) == len(calls) - 1     # all but the one with 4097 shots
 
 
 def changed_ways(q):

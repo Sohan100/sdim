@@ -155,6 +155,10 @@ class RecordPlan:
         if not self.from_table and self.noisy and (self._calls == _TABLE_CALLS or shots >= _TABLE_SHOTS):
             self.from_table = self.noise.make_table()
 
+    def work_ns(self, count: int) -> float:
+        """About the time of `count` shots on one thread in ns, for the number of threads."""
+        return count * (self.records / 32 + 20 * self.noise.expected)
+
     def det_rows(self, count: int) -> tuple:
         """Room for the detectors of some shots, and for no observables."""
         det = np.empty((count, self.width), dtype=self.dtype)
@@ -526,8 +530,7 @@ class RecordShots:
         if count > size:
             from ._lazy_jit import thread_count
 
-            work = count * (plan.records / 32 + 20 * plan.noise.expected)
-            threads = min(thread_count() if threads is None else threads, max(1, int(work / frame._THREAD_NS)))
+            threads = min(thread_count() if threads is None else threads, max(1, int(plan.work_ns(count) / frame._THREAD_NS)))
             if threads > 1:
                 from ._tasks import _run_tasks
 
@@ -594,13 +597,15 @@ def next_calls():
     return _made_calls[1]
 
 
-def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bool = True):
+def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bool = True, more: bool = False):
     """
     The array of `Program.sample_measurements` for a few shots, or None for a call that `record_sampler` or the sampler
     with a reference shot has to answer. It gives what `record_sampler` gives and leaves the program and both generators in
-    the same state, with less work before the first shot.
+    the same state, with less work before the first shot. `more` as for `sdim._frame_forward.few_detectors`.
     """
     state = program.__dict__
+    if more and "_record_plan" not in state:
+        return None
     if type(state.get("initial_tableau")) not in (PendingIdentity, PendingWeyl):
         return None
     n, q = program._tableau_size()
@@ -616,13 +621,16 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     plan = _kept_plan(program, circuits, n, q, None, reset_columns)
     if plan is None:
         return None
+    width = plan.packed_width if bit_packed else plan.columns
+    if more and (getattr(plan, "rows", None) is None or not frame.is_small(shots, width, dtype, False, plan.work_ns(shots))):
+        return None
     calls = next_calls() if isprime(q) and shots * plan.columns < _SMALL_OUTPUT else None
     if calls is not None and (rows := calls.next(program, shots, given, bit_packed, reset_columns, True)) is not None:
         return rows
     key = _seed_key()
     _leave(program, plan, None)
     plan.expect(shots)
-    out = _backend.output_empty((shots, plan.packed_width if bit_packed else plan.columns), dtype)
+    out = _backend.output_empty((shots, width), dtype)
     plan.fill(key, 0, out, bit_packed)
     return out
 
