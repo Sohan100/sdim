@@ -1,7 +1,8 @@
 # A decoder graph that stores one period
 
 This page began as a plan. Union-find and matching on the short graph are built since then, behind
-internal names (`shepherd/src/shepherd/decoders/_folded.py`). No public call uses them yet. The section
+internal names (`shepherd/src/shepherd/decoders/_folded.py`). A circuit with a `REPEAT` leads to them through
+`_from_circuit.py` beside it (see [below](#from-a-circuit)). No public call uses either yet. The section
 "What is built" has their measurements and what is missing. The section "What we expect" keeps the
 estimates from before.
 
@@ -386,9 +387,117 @@ Times with more threads at d = 5, q = 2, p = 0.001, for 300 shots of 10,000 roun
 | union-find | 0.26 | 0.14 | 0.071 |
 | matching | 0.16 | 0.086 | 0.047 |
 
+### From a circuit
+
+`decoder_for_circuit(decoder, circuit)` takes an sdim circuit or a Stim text and gives a compiled decoder. sdim walks
+the circuit and keeps its error model as one pass of each loop with a count ([The error model from the circuit
+object](core-error-model.md)). From that we write out the models of K and K + 1 passes, and `_folded` makes its graph from
+them. `decoder_for_folded` does the same for a folded error model.
+
+The promise is the predictions of `compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))`, bit for bit and with
+ties. So the folded decoders run with `as_whole=True`. The way of the written-out model stays, without a message, for
+
+- a circuit that the folded error model refuses, and one without a loop that repeats,
+- matching at q > 2. A tie can fall differently on the short graph there, and `as_whole` is refused,
+- union-find with lines on more than two detectors,
+- any other decoder, and options that change union-find,
+- a loop that is too short to pay.
+
+Of several loops the one with the most detectors is folded. The others are written out. A prediction never depends
+on which way was taken.
+
+**The period.** K is max(12, 4w + 4), where w is how many passes a noise gate reaches ahead. [Part 4](core-error-model.md#4-lines-across-the-border-of-a-pass)
+of the other page has the reason. We don't rest on it alone. K and K + 1 passes still have to differ by exactly one period, bit
+for bit. The tests change the noise of one round at the start, in the middle and at the end, and hand over a wrong period and a w that is too small.
+Each time the predictions are those of the written-out model, or the short graph is refused.
+
+**Edges in two places.** `from_circuit` writes all lines of rank 1 first and those of higher rank behind them. Union-find
+keeps the order of the lines, so the edges of a pass lie in two places. `find_periods` cuts the edges where the lowest
+detector falls back by more than half of the model, and every stretch has to pass the checks alone. A wrong cut can
+only lead to a refusal. The kernel breaks ties by detectors and never by edge numbers, so the predictions don't change.
+
+**The border.** Union-find takes the short graph from 25,000 edges of the whole graph on, and from 3 times the passes of the
+piece. At 12,000 to 15,000 edges its batches were up to 28 % slower there, from 24,000 edges on they were within -14 to
++8 % or faster. Matching at q = 2 takes it from 5 times the passes of the piece on, where making it takes as long as making the whole
+graph. The whole graph with its tables can decode many shots up to 3 times as fast. So matching changes over to it after
+15 events for each edge, while that graph takes less than 1 GiB. It also does when more than half of the shots needed the
+whole graph for a tie. From 1 GiB on, which is about 9,900 rounds at d = 5, only ties and rounded shots can still ask for it.
+
+**Very long models.** The guard of the flat graph got no usable bound from 2^23 detectors on, and every
+shot would have needed the whole graph. Now we look at the short graph once. If each detector has a path to the boundary
+that is shorter than PyMatching's limit, no shot can be rounded, and the whole graph is not needed for that.
+
+**What a tie costs.** Set-up never builds the whole graph, but matching needs it for the first shot with a tie, as only PyMatching on that graph
+gives the same answer. Time and memory then grow with the rounds. Our own circuits had no tie in 1,000 shots. On Stim's rotated
+memory 11 of 1,000 shots had one at d = 3 and 1,000 rounds, 40 at 4,000 rounds, and 1 at d = 5 and 1,000 rounds. At d = 3, 10,000 rounds and 300 shots,
+set-up, first shot and batch still took 1.7 s in sum against 3.3 s. Union-find never needs the whole graph for a tie.
+
+**Where the short graph is not taken**, set-up is still about 3 times faster than before from 1,000 rounds on. The
+walk is done already, and it writes the model of `from_circuit` out in less time.
+
+<!-- circuit tables -->
+Times in ms and set-up memory in MiB, one run for each cell in a fresh warm process, at p = 0.001. "Set-up" starts from a circuit
+object and ends with a compiled decoder. "Batch" is 1,000 shots. In every row that has both ways the predictions of the batch were equal.
+
+| decoder | code | q | rounds | set-up before | after | first shot before | after | batch before | after | MiB before | after |
+| :-- | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| union-find | surface 3 | 2 | 100 | 7.5 | 1.8 | 0.2 | 0.2 | 2.0 | 2.0 | 6.0 | 1.0 |
+| union-find | surface 3 | 3 | 100 | 11.0 | 3.2 | 0.3 | 0.2 | 5.0 | 4.0 | 7.0 | 1.0 |
+| matching | surface 3 | 2 | 100 | 6.6 | 2.0 | 0.2 | 0.5 | 3.0 | 3.0 | 6.0 | 0.0 |
+| matching | surface 3 | 3 | 100 | 14.1 | 26.3 | 4.2 | 4.2 | 18.0 | 16.0 | 6.0 | 0.0 |
+| union-find | surface 5 | 2 | 100 | 24.0 | 7.1 | 0.6 | 0.9 | 11.0 | 9.0 | 21.0 | 6.0 |
+| union-find | surface 5 | 3 | 100 | 23.6 | 7.8 | 1.1 | 0.6 | 13.0 | 20.0 | 22.0 | 7.0 |
+| matching | surface 5 | 2 | 100 | 30.2 | 6.2 | 1.3 | 0.6 | 24.0 | 21.0 | 21.0 | 4.0 |
+| matching | surface 5 | 3 | 100 | 24.5 | 32.9 | 20.5 | 14.3 | 97.0 | 87.0 | 22.0 | 3.0 |
+| union-find | repetition 9 | 2 | 100 | 5.7 | 1.4 | 0.2 | 0.2 | 1.0 | 1.0 | 5.0 | 0.0 |
+| union-find | repetition 9 | 3 | 100 | 7.8 | 1.4 | 0.3 | 0.2 | 1.0 | 1.0 | 5.0 | 0.0 |
+| matching | repetition 9 | 2 | 100 | 6.1 | 1.4 | 0.3 | 0.2 | 4.0 | 3.0 | 5.0 | 1.0 |
+| matching | repetition 9 | 3 | 100 | 7.3 | 5.4 | 3.0 | 3.4 | 18.0 | 17.0 | 5.0 | 1.0 |
+| union-find | surface 3 | 2 | 1,000 | 84.1 | 6.1 | 1.8 | 0.4 | 31.0 | 30.0 | 72.0 | 1.0 |
+| union-find | surface 3 | 3 | 1,000 | 70.9 | 7.2 | 1.6 | 0.3 | 46.0 | 45.0 | 74.0 | 1.0 |
+| matching | surface 3 | 2 | 1,000 | 87.8 | 11.6 | 1.5 | 0.3 | 37.0 | 19.0 | 72.0 | 1.0 |
+| matching | surface 3 | 3 | 1,000 | 96.1 | 40.0 | 73.6 | 39.6 | 223 | 182 | 74.0 | 13.0 |
+| union-find | surface 5 | 2 | 1,000 | 241 | 8.8 | 6.6 | 0.5 | 174 | 99.0 | 225 | 3.0 |
+| union-find | surface 5 | 3 | 1,000 | 235 | 8.1 | 6.7 | 0.5 | 221 | 162 | 231 | 3.0 |
+| matching | surface 5 | 2 | 1,000 | 217 | 21.6 | 5.1 | 0.4 | 183 | 65.0 | 225 | 5.0 |
+| matching | surface 5 | 3 | 1,000 | 240 | 82.7 | 167 | 161 | 1,265 | 1,001 | 232 | 61.0 |
+| union-find | repetition 9 | 2 | 1,000 | 46.9 | 12.1 | 1.4 | 1.2 | 8.0 | 8.0 | 52.0 | 11.0 |
+| union-find | repetition 9 | 3 | 1,000 | 49.7 | 14.0 | 1.7 | 1.3 | 13.0 | 10.0 | 53.0 | 11.0 |
+| matching | repetition 9 | 2 | 1,000 | 48.8 | 9.0 | 1.3 | 0.3 | 26.0 | 9.0 | 52.0 | 4.0 |
+| matching | repetition 9 | 3 | 1,000 | 51.4 | 19.2 | 34.4 | 30.1 | 186 | 217 | 53.0 | 13.0 |
+| union-find | surface 3 | 2 | 10,000 | 754 | 5.9 | 15.5 | 0.7 | 565 | 233 | 614 | 1.0 |
+| union-find | surface 3 | 3 | 10,000 | 776 | 5.8 | 14.4 | 0.9 | 720 | 374 | 618 | 1.0 |
+| matching | surface 3 | 2 | 10,000 | 683 | 7.7 | 10.7 | 0.6 | 335 | 160 | 617 | 1.0 |
+| matching | surface 3 | 3 | 10,000 | 773 | 232 | 469 | 498 | 2,621 | 2,978 | 618 | 207 |
+| union-find | surface 5 | 2 | 10,000 | 2,421 | 8.2 | 55.9 | 1.8 | 3,734 | 988 | 1,874 | 3.0 |
+| union-find | surface 5 | 3 | 10,000 | 2,289 | 8.8 | 59.8 | 2.1 | 4,202 | 1,460 | 1,884 | 3.0 |
+| matching | surface 5 | 2 | 10,000 | 2,293 | 33.4 | 63.3 | 1.6 | 2,975 | 649 | 1,884 | 5.0 |
+| matching | surface 5 | 3 | 10,000 | 2,440 | 789 | 1,717 | 1,962 | 19,014 | 22,413 | 1,878 | 651 |
+| union-find | repetition 9 | 2 | 10,000 | 524 | 5.1 | 12.9 | 0.4 | 163 | 72.0 | 432 | 0.0 |
+| union-find | repetition 9 | 3 | 10,000 | 563 | 5.2 | 15.4 | 0.5 | 245 | 113 | 432 | 0.0 |
+| matching | repetition 9 | 2 | 10,000 | 577 | 8.7 | 14.1 | 0.5 | 321 | 84.0 | 433 | 4.0 |
+| matching | repetition 9 | 3 | 10,000 | 608 | 207 | 436 | 439 | 2,601 | 2,806 | 432 | 141 |
+
+The same from the text of Stim's own memory circuits, q = 2. "Ready" is from the text to the decoder, "first" goes on to the
+first prediction. MiB is the growth up to there, which misses memory that the process had free before. Stim with PyMatching gets packed bits and ours lists of events.
+
+| code | rounds | Stim + PyMatching: ready | first | batch | MiB | matching: ready | first | batch | MiB | union-find: ready | first | batch | MiB |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| surface 3 | 100 | 6.0 | 7.5 | 3.0 | 0.0 | 4.4 | 12.9 | 8.0 | 2.0 | 2.0 | 2.2 | 2.0 | 2.0 |
+| surface 5 | 100 | 22.7 | 29.3 | 11.0 | 0.0 | 6.5 | 7.3 | 21.0 | 6.0 | 7.7 | 8.2 | 8.0 | 6.0 |
+| repetition 9 | 100 | 1.2 | 2.1 | 1.0 | 0.0 | 1.4 | 1.6 | 3.0 | 1.0 | 1.0 | 1.2 | 1.0 | 0.0 |
+| surface 3 | 1,000 | 31.6 | 50.6 | 42.0 | 0.0 | 13.2 | 13.5 | 122 | 3.0 | 8.6 | 9.0 | 31.0 | 2.0 |
+| surface 5 | 1,000 | 118 | 248 | 188 | 36.0 | 33.0 | 34.4 | 340 | 4.0 | 9.6 | 10.0 | 113 | 1.0 |
+| repetition 9 | 1,000 | 8.5 | 35.6 | 27.0 | 8.0 | 10.1 | 10.4 | 8.0 | 4.0 | 13.0 | 14.1 | 7.0 | 10.0 |
+| surface 3 | 10,000 | 286 | 598 | 734 | 140 | 15.5 | 883 | 736 | 192 | 9.5 | 10.2 | 305 | 0.0 |
+| surface 5 | 10,000 | 1,185 | 2,627 | 5,036 | 554 | 37.9 | 39.1 | 3,329 | 0.0 | 8.1 | 9.7 | 1,039 | 0.0 |
+| repetition 9 | 10,000 | 67.6 | 392 | 379 | 133 | 7.7 | 8.2 | 75.0 | 1.0 | 5.4 | 5.7 | 70.0 | 0.0 |
+| surface 3 | 100,000 | 5,684 | 10,456 | 21,467 | 1,526 | 13.8 | 6,476 | 24,813 | 2,338 | 7.3 | 10.6 | 2,662 | 0.0 |
+<!-- end -->
 Still missing:
 
-- a public way in, and hyperedges,
+- a public way in. `Task`, `collect` and `run_batch` still sample from the written-out model, so they have it anyway,
+- hyperedges for union-find, matching at q > 2 from a circuit, and a second long loop in one circuit,
 - a union-find shot that starts again from a point near the far cluster and not from its beginning (a window now
   keeps the clusters of the 32 passes before it, and with that at most 1 shot in a cell began again),
 - tables of the exact kernel that are made only around the events, which would shorten the set-up at q = 2.
