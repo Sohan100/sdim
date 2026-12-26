@@ -5,6 +5,7 @@ Each test of rows runs twice, with the kernels compiled as C++ and with the PTX 
 turns into C. What is left for a real GPU is its own compiler and its memory. benchmarks/gpu/perlmutter.sh looks at those.
 """
 
+import gc
 import importlib.util
 import json
 import multiprocessing
@@ -18,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _gpu
+from sdim import Circuit, Program, _gpu, _gpu_events, _gpu_results
 from sdim import _frame_forward as forward
 from sdim import _measurement_records as measurement_records
 from sdim import _poisson_plan as rules
@@ -609,6 +610,98 @@ def test_an_interrupt_after_an_allocation_loses_nothing(gpu, monkeypatch, name):
         with pytest.raises(KeyboardInterrupt):
             drawn.tiles(0, 3)
     drawn.close()       # the fixture sees whether something is still held
+
+
+@needs_compiler
+def test_an_interrupt_while_memory_is_given_back(gpu):
+    """At every line of the code that does it: nothing is lost, and no later call uses what is gone."""
+    dem, held = vectors.mixed_model(3), gpu.driver.library.sdim_test_held
+    size, code = build_plan(dem).shots, {_gpu.__file__, _gpu_events.__file__, _gpu_results.__file__}
+
+    def interrupted(call, line):
+        """Whether `call` had so many lines."""
+        left = [line]
+
+        def trace(frame, event, argument):
+            if frame.f_code.co_filename not in code or frame.f_code.co_name == "current":
+                return None
+            if event == "line":
+                left[0] -= 1
+                if left[0] < 0:
+                    sys.settrace(None)
+                    raise KeyboardInterrupt
+            return trace
+
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            call()
+        except KeyboardInterrupt:
+            return True
+        finally:
+            sys.settrace(before)
+        return False
+
+    wanted = EventStream(dem, 5).sample(size, np.uint32)
+    for what in ("pieces", "results", "stream", "rows"):
+        line, more = 0, True
+        while more:
+            start = held()
+            ours = GpuEventStream(dem, 5, gpu)
+            ours.sample(size)
+            ours._next = 0
+            ours.fired(size)
+            rows = ours.on_gpu(size)
+            more = interrupted({"pieces": ours.tiles.drop_pieces, "results": ours.results.close, "stream": ours.close, "rows": rows.close}[what], line)
+            if not ours.tiles.closed:
+                ours._next = 0
+                for a, b in zip(ours.sample(size, np.uint32), wanted, strict=True):
+                    assert np.array_equal(a, b)
+                ours._next = 0
+                assert np.array_equal(ours.fired(size)[1], np.nonzero(wanted[0])[1])
+            ours.close()
+            rows.close()
+            del rows, ours
+            gc.collect()
+            assert held() == start, (what, line)
+            line += 1
+        assert line > 5
+
+
+@needs_compiler
+def test_nothing_waits_for_a_stream_that_is_gone(gpu, monkeypatch):
+    memory, calls = _gpu.Memory(gpu), []
+    with gpu.current(), monkeypatch.context() as m:
+        memory.stream()
+        end, destroy = gpu.driver.close, gpu.driver.raw["cuStreamDestroy_v2"]
+        m.setattr(gpu.driver, "close", lambda name, *arguments: calls.append(name) or end(name, *arguments))
+
+        def interrupted(handle):
+            calls.append("destroy")
+            destroy(handle)
+            raise KeyboardInterrupt
+
+        m.setitem(gpu.driver.raw, "cuStreamDestroy_v2", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            memory.close()
+        memory.close()
+    assert [name for name in calls if "Pop" not in name] == ["cuStreamSynchronize", "destroy"]
+
+
+@needs_compiler
+def test_a_closed_stream_raises(gpu):
+    ours = GpuEventStream(vectors.mixed_model(3), 5, gpu)
+    ours.sample(3000)
+    rows = ours.on_gpu(3000)
+    ours.close()
+    ours.close()
+    for call in (ours.sample, ours.packed, ours.totals, ours.observables, ours.fired, ours.on_gpu):
+        with pytest.raises(ValueError, match="closed"):
+            call(3000)
+    with pytest.raises(ValueError, match="closed"):
+        ours.tiles.tiles(0, 1)
+    assert rows.to_host().shape[0] == 3000
+    rows.close()
 
 
 @needs_compiler

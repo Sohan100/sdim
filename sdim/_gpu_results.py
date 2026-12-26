@@ -56,9 +56,9 @@ class GpuRows:
             raise ValueError("the memory of these rows was given back")
 
     def close(self) -> None:
-        if self._memory is not None:
-            self._memory.close()
-            self._memory = None
+        memory, self._memory = self._memory, None
+        if memory is not None:
+            memory.close()
 
 
 class _Room:
@@ -81,9 +81,9 @@ class _Room:
         return self
 
     def close(self) -> None:
-        if self.memory is not None:
-            self.memory.close()
-            self.memory, self.size = None, 0
+        memory, self.memory, self.size = self.memory, None, 0
+        if memory is not None:
+            memory.close()
 
 
 def _places(*sizes) -> tuple:

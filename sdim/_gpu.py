@@ -10,8 +10,11 @@ the driver compiles for its GPU. `docs/design/gpu.md` has the plan, and says how
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import ctypes
+import functools
+import operator
 import os
 import sys
 import threading
@@ -56,6 +59,8 @@ _FUNCTIONS = {
     "cuLaunchKernel": (c_void_p, *(c_uint,) * 7, c_void_p, ctypes.POINTER(c_void_p), c_void_p),
 }
 
+_CALL = operator.methodcaller("__call__")
+
 
 class GpuError(RuntimeError):
     """A GPU that is not there, or a call of the CUDA driver that failed."""
@@ -69,6 +74,7 @@ class _Driver:
     """The loaded driver library after cuInit. A call raises for every result but success."""
 
     def __init__(self):
+        self.raw: dict = {}         # the functions without a check of the result
         errors = []
         for name in _LIBRARIES:
             try:
@@ -84,6 +90,7 @@ class _Driver:
             for name, arguments in _FUNCTIONS.items():
                 function = getattr(library, name)
                 function.argtypes, function.restype = arguments, c_int
+                self.raw[name] = function
                 setattr(self, name, self._checked(name, function))
         except AttributeError as error:
             raise GpuError(f"the CUDA driver is too old for sdim ({error})") from None
@@ -180,8 +187,10 @@ class Memory:
     def __init__(self, gpu: Device):
         self.gpu = gpu
         self._held: list = []
-        self.close = weakref.finalize(self, _give_back, gpu, self._held)
-        self.close.atexit = False       # the process gives it back
+        weakref.finalize(self, _give_back, gpu, self._held).atexit = False      # the process gives it back
+
+    def close(self) -> None:
+        _give_back(self.gpu, self._held)
 
     def _new(self, end: str, kind, make, *arguments) -> int:
         """What make(address, *arguments) writes to the address. The driver's function `end` gives it back."""
@@ -227,19 +236,28 @@ def wait(gpu: Device, streams) -> None:
 
 
 def _give_back(gpu: Device, held: list) -> None:
-    if os.getpid() != _process:
+    """Waits for the streams of `held` and gives everything in it back. Ctrl+C is raised after that."""
+    if not held or os.getpid() != _process:
         return      # they belong to the process that this one was forked from
-    try:
-        with gpu.current():
-            made = [(end, handle.value) for end, handle in held if handle.value]    # not those of a call that failed
-            try:
-                wait(gpu, [handle for end, handle in made if end == "cuStreamDestroy_v2"])
-            finally:
-                for end, handle in reversed(made):
-                    gpu.driver.close(end, handle)
-    except GpuError:
-        pass
-    held.clear()
+    calls = stopped = None
+    while True:
+        try:
+            with gpu.current():
+                if calls is None:
+                    with contextlib.suppress(GpuError):
+                        wait(gpu, [handle.value for end, handle in held if end == "cuStreamDestroy_v2" and handle.value])
+                    calls = map(_CALL, [functools.partial(gpu.driver.raw[end], handle) for end, handle in reversed(held) if handle.value])
+                # Python looks for signals between its own instructions only. The deque calls the driver without any, and what
+                # `calls` has handed out is not given back again.
+                collections.deque(calls, 0)
+                held.clear()
+            break
+        except KeyboardInterrupt as error:
+            stopped = error
+        except GpuError:
+            break
+    if stopped is not None:
+        raise stopped
 
 
 def launch(gpu: Device, kernel: int, arguments: ctypes.Structure, stream: int) -> None:

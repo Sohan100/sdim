@@ -49,7 +49,7 @@ Composite $q$ and records without the columns of RESET stay on the CPU.
 
 - **Pieces.** A call is cut into pieces of whole tiles, at most 256 MiB and an eighth of the free memory. Two pieces are under way at a time. The CPU uses the rows of one while the GPU draws the other.
 - **Full memory.** If an allocation fails, the piece is halved, down to one tile of at most 512 KiB of rows. The results below do the same if their arrays do not fit next to the rows, and then start again. After that the call raises `GpuMemoryError`, which is also a `MemoryError`.
-- **Ctrl+C.** Python looks for signals between two pieces. The call waits for the pieces under way before it frees or reuses their memory. The stream moves on only when a call has succeeded.
+- **Ctrl+C.** Python looks for signals between two pieces. The call waits for the pieces under way before it frees or reuses their memory. The stream moves on only when a call has succeeded. A stream that was closed raises `ValueError`.
 - **No driver or no GPU.** `available()` is false and `why_not()` has the reason. A call that asks for a GPU raises `GpuError` with it.
 - **Fork.** CUDA does not work in a process that was forked after `cuInit`. sdim compares process numbers and raises an error that says so.
 - **Results.** `GpuEventStream` in `sdim/_gpu_events.py` gives the arrays of the CPU, packed rows on the host, and rows that stay on the GPU. These have `__cuda_array_interface__`, so CuPy reads them without a copy. DLPack needs a structure with a callback in C, so it waits until somebody needs it.

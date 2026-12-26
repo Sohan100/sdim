@@ -90,6 +90,7 @@ class EventTiles:
         # The most tiles of a piece, on top of the limits of the memory. The rows do not depend on it.
         self.piece_tiles = rules.MAX_PAIRS
         self._pieces: tuple | None = None
+        self.closed = False
         self._memory: _gpu.Memory | None = None
         self._steps = _steps(plan, self._FIRST_EVENTS)
         # What a subclass needs on the GPU for a tile, on top of its rows.
@@ -128,18 +129,27 @@ class EventTiles:
         return len(self.plan.blocks) > 0
 
     def close(self) -> None:
-        """Gives the memory of the GPU back, which also happens when the object goes away."""
-        self.drop_pieces()
-        if self._memory is not None:
-            self._memory.close()
+        """Gives the memory of the GPU back, which also happens when the object goes away. Later draws raise ValueError."""
+        self.closed = True
+        try:
+            self.drop_pieces()
+        finally:
+            if self._memory is not None:
+                self._memory.close()
+
+    def check(self) -> None:
+        if self.closed:
+            raise ValueError("this stream was closed")
 
     def drop_pieces(self) -> None:
-        if self._pieces is not None:
-            self._pieces[1].close()
-            self._pieces = None
+        # Ctrl+C can come out of `close`, and nothing may use the pieces then.
+        held, self._pieces = self._pieces, None
+        if held is not None:
+            held[1].close()
 
     def _make_pieces(self, tiles: int) -> int:
         """The arrays for pieces of up to `tiles` tiles, or fewer if the memory is short. Returns the tiles of a piece."""
+        self.check()
         tile_bytes, blocks = self.plan.shots * self._stride, len(self.plan.blocks)
         each = tile_bytes + 4 * blocks + 8 * self._slots + self._column_bytes
         tiles = min(tiles, self.piece_tiles)
@@ -290,6 +300,7 @@ class GpuStream:
         """draw(first, shots) for the next shots of the stream, which moves on only when that has succeeded."""
         shots = kernel._checked_shots(shots)
         with self._lock:
+            self.tiles.check()
             if -(-(self._next + shots) // self.tiles.plan.shots) * max(1, self.tiles.pairs) > rules.MAX_PAIRS:
                 raise ValueError("the stream of this seed has no more shots")
             out = draw(self._next, shots)
@@ -343,8 +354,11 @@ class GpuStream:
         _run_tasks(lambda i: task(edges[i], edges[i + 1]), parts, threads)
 
     def close(self) -> None:
-        self.results.close()
-        self.tiles.close()
+        """Gives the memory back. Later calls raise ValueError, and rows from `on_gpu` stay."""
+        try:
+            self.results.close()
+        finally:
+            self.tiles.close()
 
 
 class GpuEventStream(GpuStream):
