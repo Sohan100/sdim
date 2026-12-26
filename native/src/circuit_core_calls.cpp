@@ -44,6 +44,7 @@ struct Handle {
     std::shared_ptr<const CoreFrame> frame = nullptr;
     I64 shots = 0;
     bool full = false;
+    I64 ancilla_uses = 0;       // from_text: the operations on the last qudit, if that is an ancilla
 
     CircuitCore& own() {
         frame.reset();      // it holds the circuit too
@@ -542,9 +543,12 @@ nb::object parted_shot(const Handle& self, U64 seed, nb::tuple facts, nb::handle
 }
 
 nb::object from_text(std::string_view text, I64 q, I64 most) {
-    std::shared_ptr<CircuitCore> core = read_core(text, q, most);
+    I64 uses = 0;
+    std::shared_ptr<CircuitCore> core = read_core(text, q, most, uses);
     if (!core) return nb::none();
-    return nb::cast(Handle{std::move(core)});
+    Handle made{std::move(core)};
+    made.ancilla_uses = uses;
+    return nb::cast(std::move(made));
 }
 
 nb::object from_store(nb::handle store, I64 n, I64 q, nb::handle kind_of) {
@@ -580,6 +584,7 @@ void bind_circuit_core(nb::module_& m) {
     nb::class_<Handle>(m, "_CircuitCore")
         .def("__init__", [](Handle* at, I64 n, I64 q) { new (at) Handle{std::make_shared<CircuitCore>(n, q)}; })
         .def_static("from_text", &from_text)
+        .def_ro("ancilla_uses", &Handle::ancilla_uses)
         .def_static("of_circuit", [](nb::handle circuit) -> nb::object {      // held_core for the tests
             const HeldCore held = held_core(circuit);
             if (!held.core) return nb::none();
