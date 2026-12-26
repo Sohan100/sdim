@@ -1339,6 +1339,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - `python -m sdim sample` and `detect` sample about 2 MB of rows at a time and write them before the next ones. A million shots of a rotated surface code of distance 5 at q = 2 need about 55 MB of memory instead of 150 to 195, and `01` files take less time. The files are the same.
 - The first sampler output of 64 KiB or more in a process takes about 0.1 ms less, since the limits on memory are read only when an output of more than 512 MiB is released.
 - Later calls of `Program.sample_detectors` and `sample_measurements` with 513 to 4,096 shots and an output of up to 1 MiB take about 0.015 ms less, which halves the time on small codes. Calls for records of a few hundred shots at q > 2 take up to a third less. The rows are the same.
+- The first call of `Program.sample_measurements` no longer runs the last part of its search for relations twice. On a surface code of distance 11 it takes about 0.15 ms less. The relations and the rows are the same.
 - `python -m sdim sample` samples only the measured columns, and packed ones for `b8`. 10^6 shots of a surface code at d = 5 take 0.15 s in
   place of 0.87.
 - `sdim.program` and `sdim.stim_io` load the C++ extension when they are imported. This moves about 2 ms from the first call to the

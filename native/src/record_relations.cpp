@@ -34,6 +34,7 @@
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
 
 #include <algorithm>
 #include <array>
@@ -442,6 +443,9 @@ private:
     void (*mix_)(Unit*, const Unit* const*, const uint32_t*, size_t, size_t, Unit);
 };
 
+bool probe_gates(int64_t n, int64_t q, const GateList& gates, const int64_t* factors, int64_t records, int64_t most, int64_t each,
+                 int64_t some);
+
 // A row of a large table: the list of its entries that are not 0, in order, or all of its units. A short list is in the
 // object itself, which takes one cache line.
 template <class Ring>
@@ -548,9 +552,10 @@ public:
         const auto room = static_cast<size_t>(std::min(records, int64_t{1} << 20));
         done_.reserve(room);
         done_terms_.reserve(std::min(4 * room, most_terms_));
+        if (most_records_ < 0 || guarded_) start_rounds(gates);
+        const int64_t all = records;
         bool measuring = false;
         size_t r = gates.run_count;
-        if (most_records_ < 0) start_rounds(gates);
         for (size_t i = gates.count; i-- > 0;) {
             if (i + 1 == boundary_) {
                 i = skip_rounds(gates, records) - 1;
@@ -567,8 +572,12 @@ public:
                 seen_ = records_ - --records;
                 measure(code, static_cast<size_t>(a), records);
                 measuring = true;
-                if (too_long() || costly() || tangled()) return false;
-                if (seen_ == most_records_) return true;
+                if (tangled()) return false;
+                if (seen_ == most_records_) {
+                    if (!guarded_) return true;
+                    end_guard();
+                }
+                if (too_long() || costly()) return false;
                 continue;
             }
             if (measuring) {
@@ -577,6 +586,14 @@ public:
                 for (const size_t a : touched_) fresh_[a] = kNone;
                 touched_.clear();
                 if (4 * added_ >= std::max<size_t>(live_ + 32, 192)) settle();
+                if (parted_) {
+                    parted_ = false;
+                    if (probe_gates(static_cast<int64_t>(n_), q_, gates, factors, all, most_reached_, each_reached_, most_records_)) {
+                        reached_sums_ = std::numeric_limits<int64_t>::max();
+                        return false;
+                    }
+                    end_guard();
+                }
                 if (too_long()) return false;
             }
             gate(code, a, b, factors);
@@ -605,6 +622,14 @@ public:
         each_reached_ = each;
         most_records_ = records;
     }
+    // The same next to the search itself, which goes on after these records. Both take the same steps until solve() finishes sums,
+    // which the probe keeps. Then the probe runs alone.
+    void guard(int64_t most, int64_t each, int64_t records) {
+        probe(most, each, records);
+        guarded_ = true;
+    }
+    // Whether the search has not come to the end of the probe.
+    bool guarded() const { return guarded_; }
     bool tangled() const { return most_records_ >= 0 && reached_sums_ > most_reached_ + each_reached_ * seen_; }
 
     // Whether the run stopped since its fills cleared more than `most_clearing` entries.
@@ -621,12 +646,18 @@ public:
 private:
     static constexpr bool kBits = std::is_same_v<Ring, Bits>;
 
+    void end_guard() {
+        guarded_ = false;
+        most_records_ = -1;
+    }
+
     // The search between two rounds: its sums by their leading records, the last one first, with what later steps depend on. The
     // number of a sum's slot, and whether rows and sums are lists, change no relation.
     struct State {
         size_t run = 0;                                 // the first one that the search has gone through
         int64_t records = 0;                            // before it
         size_t relations = 0, terms = 0, clearing = 0, solving = 0, added = 0;
+        int64_t reached = 0;
         std::vector<std::pair<int64_t, int64_t>> sums;  // the leading record, and the phase with whether it is dirty
         std::vector<size_t> ends;
         std::vector<Term> listed;                       // of all sums
@@ -665,6 +696,7 @@ private:
         to.clearing = clearing_;
         to.solving = most_solving_;
         to.added = added_;
+        to.reached = reached_sums_;
         to.sums.clear();
         to.ends.clear();
         to.listed.clear();
@@ -740,12 +772,17 @@ private:
             most(most_terms_ - state_.terms, terms);
             most(most_clearing_ - state_.clearing, clearing);
             most(state_.solving, solving);
+            // The guard passes a period again if its sums grow no faster than their limit. If they do, it looks at each round.
+            const int64_t reached = state_.reached - old_.reached;
+            if (guarded_ && reached > each_reached_ * shift) times = 0;
             if (times && same_gates(gates, run_ - times * size, run_, size)) {
                 write_periods(times, shift, stay);
                 clearing_ += times * clearing;
                 most_solving_ -= times * solving;
+                reached_sums_ += static_cast<int64_t>(times) * reached;
                 records -= static_cast<int64_t>(times) * shift;
                 seen_ = records_ - records;         // a sum that becomes a row makes room by it
+                if (guarded_ && seen_ >= most_records_) end_guard();
                 run_ -= times * size;
                 left = run_start(gates, run_);
                 skipped_ += boundary_ - left;
@@ -1433,10 +1470,24 @@ private:
         }
     }
 
+    // The rows that reach each sum, one sum after the other. starts_ has their numbers, each one place later.
+    void list_columns(size_t entries) {
+        for (size_t s = 0; s < slots(); ++s) starts_[s + 1] += starts_[s];
+        columns_.resize(entries);
+        for (size_t r = 0; r < 2 * n_; ++r) {
+            each_in(r, [&](size_t s, int64_t) { columns_[starts_[s]++] = r; });
+        }
+        for (size_t s = slots(); s > 0; --s) starts_[s] = starts_[s - 1];
+        starts_[0] = 0;
+    }
+
     // Keeps the products of all sums, as n bits of X and n of Z for each slot, or as lists of the qudits with a part if those
     // take less room, as in a code.
-    void gather() {
+    void gather(bool lists = false) {
         span_ = (n_ + 63) / 64;
+        made_bits_.assign(2 * span_, 0);
+        listed_ = lists;
+        if (lists) return;          // of leave_bound()
         size_t entries = 0;
         starts_.assign(slots() + 1, 0);
         for (size_t r = 0; r < 2 * n_; ++r) {
@@ -1446,17 +1497,7 @@ private:
             });
         }
         listed_ = entries < 2 * span_ * slots();
-        made_bits_.assign(2 * span_, 0);
-        if (listed_) {
-            for (size_t s = 0; s < slots(); ++s) starts_[s + 1] += starts_[s];
-            columns_.resize(entries);
-            for (size_t r = 0; r < 2 * n_; ++r) {
-                each_in(r, [&](size_t s, int64_t) { columns_[starts_[s]++] = r; });
-            }
-            for (size_t s = slots(); s > 0; --s) starts_[s] = starts_[s - 1];
-            starts_[0] = 0;
-            return;
-        }
+        if (listed_) return list_columns(entries);
         columns_.assign(2 * span_ * slots(), 0);
         for (size_t r = 0; r < 2 * n_; ++r) {
             const size_t at = place_of(r);
@@ -1949,28 +1990,80 @@ private:
         return entries > most_terms_ && terms / kSure > most_terms_;
     }
 
+    // Takes the sums out of `order` that are in no combination that is 0: one that is the only sum in a row has the factor 0 in
+    // each, so the row does not count for the others, and so on. In a memory experiment few sums are left.
+    // Returns whether starts_ and columns_ have the lists of gather() then.
+    bool leave_bound(std::vector<size_t>& order) {
+        std::vector<uint32_t> count(2 * n_, 0), ready;
+        std::vector<size_t> joined(2 * n_, 0);              // the sums of a row that are left, by exclusive or
+        size_t entries = 0;
+        starts_.assign(slots() + 1, 0);
+        for (size_t r = 0; r < 2 * n_; ++r) {
+            each_in(r, [&](size_t s, int64_t) {
+                ++count[r];
+                joined[r] ^= s;
+                ++starts_[s + 1];
+                ++entries;
+            });
+            if (count[r] == 1) ready.push_back(static_cast<uint32_t>(r));
+        }
+        // Rows with many entries have few sums for themselves, and then the lists cost more than they save.
+        if (ready.empty() || entries > 16 * (order.size() + count.size())) return false;
+        list_columns(entries);
+        std::vector<char> bound(slots(), 0);
+        while (!ready.empty()) {
+            const size_t row = ready.back();
+            ready.pop_back();
+            if (count[row] != 1) continue;          // its last sum has gone by another row
+            const size_t s = joined[row];
+            bound[s] = 1;
+            for (const uint64_t r : list_of(s)) {
+                joined[r] ^= s;
+                if (--count[r] == 1) ready.push_back(static_cast<uint32_t>(r));
+            }
+        }
+        std::erase_if(order, [&](size_t s) { return bound[s] != 0; });
+        return true;
+    }
+
     // Finishes each sum that is a combination of sums with earlier leading records, by the rows begin .. end - 1.
     void solve(size_t begin, size_t end) {
         clean();
         std::vector<size_t> order;
         for (size_t i = order_.size(); i-- > 0;) order.push_back(order_[i].first);
-        const size_t m = order.size(), high = end - begin;
+        size_t m = order.size();
+        const size_t high = end - begin;
         const auto round = [](size_t entries) { return (entries + Ring::kEntries - 1) / Ring::kEntries; };
         const size_t left = round(high);
         const bool last = begin > 0;
+        bool counted = false;       // in the limit, so that a probe leaves this out
+        bool lists = false;
         if (!last) {
             const size_t work = m * m / 2 * (high + m);
             for (const size_t s : order) sums_[s].dirty = false;
             if (work > most_solving_) return;
             most_solving_ -= work;
+            counted = work > 0;
+            if (final_) {       // the products are those from before the X parts became 0
+                std::vector<uint64_t> columns = std::move(columns_);
+                std::vector<size_t> starts = std::move(starts_);
+                leave_bound(order);
+                columns_ = std::move(columns);
+                starts_ = std::move(starts);
+            } else {
+                lists = leave_bound(order);
+            }
+            m = order.size();
         }
         if (m == 0) return;
-        std::vector<size_t> place(slots(), 0);
+        std::vector<size_t> place(slots(), kNone);
         for (size_t i = 0; i < m; ++i) place[order[i]] = i;
         // Row i has the parts that reach sum i.
         std::vector<Unit> work(m * left);
         for (size_t r = begin; r < end; ++r) {
-            each_in(r, [&](size_t s, int64_t v) { Ring::set(work.data() + place[s] * left, r - begin, v); });
+            each_in(r, [&](size_t s, int64_t v) {
+                if (place[s] != kNone) Ring::set(work.data() + place[s] * left, r - begin, v);
+            });
         }
         if (last && fills_up(work, m, left)) {
             full_ = true;
@@ -2040,10 +2133,13 @@ private:
             add_panel(m - to, left, [&](size_t i, size_t u) { return part(to + i) + u; }, [](size_t) { return size_t{0}; });
         }
         if (solved.empty()) return;
+        if (guarded_ && counted) {
+            parted_ = true;
+        }
         // They are made of sums that are not solved themselves.
         mask_.assign(units_, Unit{});
         if constexpr (kBits) {
-            if (!final_) gather();
+            if (!final_) gather(lists);
         }
         std::vector<std::pair<size_t, int64_t>> others;
         std::vector<Unit> open(wide), own(few);
@@ -2102,6 +2198,8 @@ private:
     size_t most_terms_, most_solving_, most_clearing_, large_;
     int64_t reached_sums_ = 0;  // by the measurements whose fill reaches none, all together
     int64_t most_reached_ = 0, each_reached_ = 0, most_records_ = -1;
+    bool guarded_ = false;
+    bool parted_ = false;       // solve() has finished sums since then
     bool full_ = false;         // the last step was left out
     size_t clearing_ = 0;       // for each fill, the other sums that it reaches times the rows that reach the sum it uses up
     size_t block_ = 1, units_ = 0, live_ = 0, added_ = 0;
@@ -2198,14 +2296,16 @@ void with_ring(int64_t q, F search) {
 // Without the GIL. `large` and `isa` are for tests, see Search. Neither changes the relations.
 SearchEnd search_relations(int64_t n, int64_t q, const GateList& gates, const int64_t* factors, int64_t records, const SearchLimits& limits,
                            size_t large, Isa isa, Relations& out, size_t* skipped = nullptr) {
-    bool found = false, costly = false;
+    bool found = false, costly = false, open = false;
     out = Relations{};
     with_ring(q, [&]<class Ring>(std::type_identity<Ring>) {
         Search<Ring> s(n, q, static_cast<size_t>(limits.terms), static_cast<size_t>(limits.solving), static_cast<size_t>(limits.clearing),
                        large, isa);
+        if (limits.probed > 0 && records > 0) s.guard(limits.reached, limits.each, std::min(limits.probed, records));
         found = s.run(gates, factors, records);
         if (skipped) *skipped = s.skipped();
-        costly = !found && s.costly();
+        open = !found && s.guarded() && !s.tangled();
+        costly = !found && s.costly() && !s.tangled();
         if (!found) return;
         // The leading records are different, so each has a place.
         std::vector<int64_t> place(static_cast<size_t>(records), -1);
@@ -2227,6 +2327,8 @@ SearchEnd search_relations(int64_t n, int64_t q, const GateList& gates, const in
             out.constants.push_back(relation.constant);
         }
     });
+    // It stopped at another limit first. The answer of the probe still counts before that.
+    if (open && costly && probe_gates(n, q, gates, factors, records, limits.reached, limits.each, std::min(limits.probed, records))) costly = false;
     return found ? SearchEnd::found : costly ? SearchEnd::costly : SearchEnd::too_long;
 }
 
@@ -2235,11 +2337,15 @@ SearchEnd search_relations(int64_t n, int64_t q, const GateList& gates, const in
 // empty tuple if the fills clear more than `most_clearing` entries, which the numba kernel counts too. `gates` and `factors` are
 // those of FrameForward.load.
 // `large` and `isa` are for tests, see Search. Neither changes the relations.
+// `guard` has most, each and records of tangled_records. If that is true the answer is None.
 // With `rounds` it looks for rounds that repeat, as find_relations does, and gives the number of gates that it skipped too.
 nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving,
-                            int64_t most_clearing, int64_t large, const std::string& isa_text, bool rounds) {
+                            int64_t most_clearing, int64_t large, const std::string& isa_text, bool rounds,
+                            const std::tuple<int64_t, int64_t, int64_t>& guard) {
+    const auto [reached, each, probed] = guard;
     const int64_t records = checked_records(
-        "record_relations", most_terms >= 0 && most_solving >= 0 && most_clearing >= 0 && large >= 0, n, q, gates, factors);
+        "record_relations", most_terms >= 0 && most_solving >= 0 && most_clearing >= 0 && large >= 0 && reached >= 0 &&
+                            reached < int64_t{1} << 40 && each >= 0 && each < int64_t{1} << 20 && probed >= 0, n, q, gates, factors);
     Isa isa = best_isa();
     if (!isa_text.empty() && (!isa_from_name(isa_text, isa) || !isa_supported(isa))) {
         throw nb::value_error("record_relations: this machine has no such instruction set");
@@ -2258,12 +2364,13 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
         }
         list = {list.count, pairs.data(), runs.data(), runs.size(), nullptr};
     }
+    const SearchLimits most{most_terms, most_solving, most_clearing, reached, each, probed};
     size_t skipped = 0;
     Relations found;
     SearchEnd end;
     try {
         nb::gil_scoped_release unlocked;
-        end = search_relations(n, q, list, factors.data(), records, {most_terms, most_solving, most_clearing}, static_cast<size_t>(large), isa,
+        end = search_relations(n, q, list, factors.data(), records, most, static_cast<size_t>(large), isa,
                                found, &skipped);
     } catch (const Raised&) {
         throw nb::python_error();
@@ -2328,7 +2435,7 @@ void bind_record_relations(nb::module_& m) {
     m.def("tangled_records", &tangled_records, "n"_a, "q"_a, "gates"_a, "factors"_a, "most"_a, "each"_a, "records"_a);
     m.def("record_relations", &record_relations, "n"_a, "q"_a, "gates"_a, "factors"_a, "most_terms"_a, "most_solving"_a,
           "most_clearing"_a = std::numeric_limits<int64_t>::max(), "large"_a = static_cast<int64_t>(kLarge), "isa"_a = "",
-          "rounds"_a = false);
+          "rounds"_a = false, "guard"_a = std::tuple<int64_t, int64_t, int64_t>(0, 0, 0));
 }
 
 }  // namespace sdim_native

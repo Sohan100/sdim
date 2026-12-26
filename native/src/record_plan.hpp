@@ -39,6 +39,8 @@ struct Relations {
 
 struct SearchLimits {
     std::int64_t terms = 0, solving = 0, clearing = std::numeric_limits<std::int64_t>::max();
+    // With `probed` records the search also stops, as too long, where tangled_gates(.., reached, each, probed) is true.
+    std::int64_t reached = 0, each = 0, probed = 0;
 };
 enum class SearchEnd { found, too_long, costly };
 

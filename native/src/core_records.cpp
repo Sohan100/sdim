@@ -102,10 +102,10 @@ private:
         gates_ = static_cast<I64>(gates.count);
         SearchLimits most{most_terms(), limits_.solving};
         if (q_ == 2) most.clearing = limits_.clearing + limits_.clearing_for_gate * gates_;
-        if (n_ >= limits_.fewest_qudits
-            && tangled_gates(n_, q_, gates, made_->gate_factors().data(), records_, limits_.reached, 1,
-                             std::min(records_, n_ + limits_.probed + n_ / limits_.probed_per))) {
-            return;
+        if (n_ >= limits_.fewest_qudits) {
+            most.reached = limits_.reached;
+            most.each = 1;
+            most.probed = n_ + limits_.probed + n_ / limits_.probed_per;
         }
         look(most);
     }
