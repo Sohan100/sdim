@@ -576,6 +576,18 @@ def test_long_sums_give_the_same_relations_and_the_same_stop(q, monkeypatch):
         assert [found is None for found in searches(circuit, q)] == [most < terms] * 2
 
 
+def count_core_plans(monkeypatch, found: list) -> None:
+    """Appends to `found` for each plan, or search that stops, from the object of a circuit."""
+    plan = records._core_plan
+
+    def counted(*args):
+        made = plan(*args)
+        if made is not None:
+            found.append(1)
+        return made
+    monkeypatch.setattr(records, "_core_plan", counted)
+
+
 @pytest.mark.parametrize("q", (2, 3, 5, LARGE))
 @pytest.mark.parametrize("kind", ("store", "table", "list", "start"))
 def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
@@ -585,6 +597,7 @@ def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
     searched = []
     search = records._relations
     monkeypatch.setattr(records, "_relations", lambda *args: searched.append(1) or search(*args))
+    count_core_plans(monkeypatch, searched)
     monkeypatch.setattr(records, "_MOST_TERMS", (100, 0))
     monkeypatch.setattr(_form_shots, "form_plan", lambda *args, **kwargs: None)
 
@@ -846,6 +859,7 @@ def forms_only(native, n, q, gates, factors, most):
 @pytest.mark.parametrize("q", (2, 3, 5, LARGE))
 def test_forms_give_the_rows_of_the_search(q, monkeypatch):
     """A row depends on the noise and the fills, and not on the relations. So circuits with noise can take the forms."""
+    monkeypatch.setattr(records, "_core_plan", lambda *args: None)      # whose search is in C++
     own = records._relations
     other = 0
     for seed in range(16):
@@ -1318,6 +1332,7 @@ def test_a_noisy_circuit_with_many_gates_has_one_plan(q, monkeypatch):
     made = []
     plan_of = _measurement_records.plan_of
     monkeypatch.setattr(_measurement_records, "plan_of", lambda *args, **options: made.append(1) or plan_of(*args, **options))
+    count_core_plans(monkeypatch, made)
     program = Program(circuit)
     # A list without the extension.
     store = circuit.__dict__["operations"] if _backend._native() is not None else None

@@ -84,7 +84,7 @@ def any_circuit(rng, q, noise, tables):
 def test_random_circuits(q, noise, monkeypatch, tmp_path):
     rng, plans = random.Random(q), counted(monkeypatch)
     for k in range(8):
-        circuit = any_circuit(rng, q, noise, noise and k == 7 and q in (2, 3))
+        circuit = any_circuit(rng, q, noise, noise and k > 4 and q in (2, 3))
         if q in (2, 3, 257, 65537):
             add_sums(circuit, rng, q, held_of(circuit).core.totals()[1], k % 3 == 0)
         circuit = named(circuit * (1 + 3 * (k % 2)))
@@ -157,6 +157,39 @@ def test_relations_over_the_limit(q, noise, monkeypatch, tmp_path):
             assert plans == [records.STOPPED] and program.__dict__["_record_refused"] is not None
 
 
+@pytest.mark.parametrize("unread", [False, True])
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_circuit_that_changes_during_the_search(q, unread, monkeypatch):
+    """As a signal handler can. Neither a plan nor a refusal is kept for the circuit after the change."""
+    def make():
+        return from_stim(ROUNDS, q) if unread else built(q)
+
+    way = records._core_plan
+    for stopped in False, True:
+        for changes in False, True:
+            program = Program(make())
+            left = [lambda circuit: circuit.add_gate("M", 0)] if changes else []
+
+            def plan(circuit, *args, left=left, stopped=stopped):
+                key, found = way(circuit, *args)
+                if left:
+                    left.pop()(circuit)
+                return key, records.STOPPED if stopped else found
+            with monkeypatch.context() as patch:
+                patch.setattr(records, "_core_plan", plan)
+                program.sample_measurements(1)
+                assert records.is_refused(program, program.circuits, program.circuits[0].num_qudits, q) is (stopped and not changes)
+            fresh = Program(make())
+            if changes:
+                fresh.circuits[0].add_gate("M", 0)
+            if changes or not stopped:
+                for each in program, fresh:
+                    np.random.seed(1)
+                    random.seed(1)
+                    each.rows = each.sample_measurements(50).tolist()
+                assert program.rows == fresh.rows
+
+
 @pytest.mark.parametrize("forms_serve", [False, True])
 def test_a_search_that_clears_too_much(forms_serve, monkeypatch):
     monkeypatch.setattr(records, "_MOST_CLEARING", (0, 0))
@@ -169,6 +202,86 @@ def test_a_search_that_clears_too_much(forms_serve, monkeypatch):
     assert type(plans[0]) is records.CoreRecordPlan
     with pytest.raises(ValueError, match="didn't stop"):
         plans[0].made.go_on(None)
+
+
+TABLE = {(1, 0): 0.2, (0, 1): 0.1}
+
+
+def built(q, table=None, rounds=1):
+    circuit = Circuit(3, q)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("CNOT", 0, 1)
+    circuit.add_gate("N1", 1, **({"pauli_probs": table} if table is not None else {"prob": 0.3, "noise_channel": "d"}))
+    circuit.add_gate("N1", 2, prob=0.99, noise_channel="d")      # a rate that needs a table
+    circuit.add_gate("RESET", 2)
+    for a in 0, 1, 2:
+        circuit.add_gate("M", a)
+    return circuit * rounds if rounds > 1 else circuit
+
+
+@pytest.mark.parametrize("rounds", [1, 50])
+@pytest.mark.parametrize("tables", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_circuits_built_in_python(q, tables, rounds, monkeypatch):
+    """They take the object too, also with tables, and one plan serves all calls until something changes, a table included."""
+    def make():
+        return Program(built(q, dict(TABLE) if tables else None, rounds))
+
+    def rate(circuit):
+        params = next(op.params for op in circuit.operations if op.gate_id == 17)
+        if tables:
+            params["pauli_probs"][1, 0] = 0.8
+        else:
+            params["prob"] = 0.9
+
+    changes = {"nothing": None, "gate": lambda c: c.add_gate("M", 0), "rate": rate, "rounds": lambda c: c.__imul__(2),
+               "written out": lambda c: operations_of(c)._packed(), "listed": lambda c: c.operations}
+    for name, change in changes.items():
+        want = by_arrays(monkeypatch, make, CALLS, change)
+        with monkeypatch.context() as patch:
+            plans = counted(patch)
+            assert told(make(), CALLS, change) == want, name
+        assert type(plans[0]) is records.CoreRecordPlan
+        if change is None:
+            assert len(plans) == 1
+
+
+def test_a_table_in_the_hands_of_its_owner(monkeypatch):
+    """The circuit has a copy, so the rows stay."""
+    for way in None, records._core_plan:
+        with monkeypatch.context() as patch:
+            if way is None:
+                patch.setattr(records, "_core_plan", lambda *args: None)
+            table = dict(TABLE)
+            program, rows = Program(built(3, table)), []
+            for p in 0.2, 0.2, 0.8, 0.0:
+                table[1, 0] = p
+                np.random.seed(2)
+                random.seed(2)
+                rows.append(program.sample_measurements(200).tolist())
+        if way is None:
+            want = rows
+    assert rows == want and rows == rows[:1] * 4
+
+
+def test_params_that_somebody_asks_for_between_calls(monkeypatch):
+    """A rate that changes in the params of one row of an open store."""
+    for q in 2, 3:
+        found = []
+        for way in records._core_plan, lambda *args: None:
+            with monkeypatch.context() as patch:
+                patch.setattr(records, "_core_plan", way)
+                circuit = built(q)
+                program, rows = Program(circuit), []
+                for p in None, None, 1.0, 0.0:
+                    if p is not None:
+                        row = next(i for i in range(len(circuit.operations)) if circuit.operations[i].gate_id == 17)
+                        circuit.operations[row].params["prob"] = p
+                    np.random.seed(2)
+                    random.seed(2)
+                    rows.append(program.sample_measurements(200).tolist())
+            found.append(rows)
+        assert found[0] == found[1] and found[0][1] != found[0][3]
 
 
 @pytest.mark.parametrize("options", [{"_reset_columns": False}, {"method": "tableau"}, {"reference": "phase"}, {"dtype": np.int8}])
@@ -223,12 +336,12 @@ def test_signals_and_threads_during_the_search(tmp_path):
             program.sample_measurements(1)
         signal.signal(signal.SIGALRM, lambda *_: calls.append(None))
         signal.setitimer(signal.ITIMER_REAL, 0.03, 0.03)
-        found = records._core_plan(circuit, 1000, LARGE)
+        _, found = records._core_plan(circuit, 1000, LARGE)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, before)
-    assert found is not None and len(calls) > 1
-    assert _circuit_core._is_unread(circuit) and program.sample_measurements(2).shape == (2, found[1].records)
+    assert found is not records.STOPPED and len(calls) > 1
+    assert _circuit_core._is_unread(circuit) and program.sample_measurements(2).shape == (2, found.records)
 
     ran, done = [0], threading.Event()
 

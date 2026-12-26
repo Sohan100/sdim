@@ -57,14 +57,23 @@ using RowsPointer = std::unique_ptr<RecordRows, FreeRows>;
 RowsPointer make_record_rows(std::int64_t q, std::int64_t records, std::int64_t fill_width, const Relations& relations);
 nanobind::object own_rows(RowsPointer rows);
 
-// frame_forward.cpp: a new FrameForward with the gates and the noise of a circuit object, its loops written out. None for noise that
-// needs tables or large rates, and for gates that no engine knows. The caller holds the GIL.
-nanobind::object frame_of_gates(const CircuitCore& core, nanobind::handle rate_of);
-// Its gates, which stay valid while it lives, and the factors of its MUL gates.
-GateList frame_gates(nanobind::handle frame);
-std::vector<std::int64_t> frame_factors(nanobind::handle frame);
-// Makes the relations its detectors and gets it ready to draw them. The events in a shot.
-double prepare_relations(nanobind::handle frame, const Relations& relations, std::int64_t per_word, std::int64_t fill_width,
-                         std::int64_t most_work, nanobind::object slow_count);
+// The part of FrameForward (frame_forward.cpp) that the records of a circuit object use. Only what takes an object of Python needs the GIL,
+// but read_gates() can ask rate_of without it.
+class RecordFrame {
+public:
+    virtual ~RecordFrame() = default;
+
+    // Reads the gates and the noise, with the loops written out. False for noise that needs tables or large rates, and for gates that no
+    // engine knows. The object is of no use then.
+    virtual bool read_gates(const CircuitCore& core, nanobind::handle rate_of) = 0;
+    // The same for noise of any kind, see FrameForward::read_core_kinds. ForwardPlan calls finish() after take().
+    virtual bool read_gates_kinds(std::shared_ptr<const CircuitCore> core, nanobind::handle kind_of) = 0;
+    virtual GateList gate_list() const = 0;     // valid until the plan is ready
+    virtual std::vector<std::int64_t> gate_factors() const = 0;
+    virtual void take(const Relations& relations) = 0;      // which become its detectors
+    virtual double get_ready(std::int64_t per_word, std::int64_t fill_width, std::int64_t most_work) = 0;    // the events in a shot
+    virtual void ask_for_counts(nanobind::object slow_count) = 0;
+};
+nanobind::object new_record_frame(std::int64_t n, std::int64_t q, RecordFrame*& made);
 
 }  // namespace sdim_native

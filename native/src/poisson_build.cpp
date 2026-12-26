@@ -6,6 +6,7 @@
 // bits. A floor comes from a lower bound of known error, and where that does not decide it, from a product.
 #include "numpy_out.hpp"
 #include "model_store.hpp"
+#include "noise_rates.hpp"
 #include "poisson_rate.hpp"
 #include "poisson_rows.hpp"
 #include "signals.hpp"
@@ -1578,6 +1579,15 @@ nb::object entry_array(RawArray<uint32_t>&& values, size_t n) {
 }
 
 }  // namespace
+
+bool exact_poisson_count(const uint64_t* mean, uint64_t word, int64_t& count) {
+    Wide of;
+    std::copy(mean, mean + 3, of.w);
+    Counts c;
+    if (!count_table(of, c)) return false;
+    count = c.first + (std::upper_bound(c.thresholds.begin(), c.thresholds.end(), word) - c.thresholds.begin());
+    return true;
+}
 
 void make_counts(int64_t* blocks, size_t nb, const uint64_t* mean, int64_t shots, nb::handle slow_counts,
                  std::vector<uint64_t>& counts, std::vector<int32_t>& guide) {

@@ -189,17 +189,19 @@ class RecordPlan:
 
 class CoreRecordPlan(RecordPlan):
     """
-    The RecordPlan of the _PlannedRecords of a circuit object, which has a column for each record. It has no tables, since only
-    plain noise comes this way. Its arrays are made when something asks for them.
+    The RecordPlan of the _PlannedRecords of a circuit object, which has a column for each record. `kinds` are those of noise that
+    `sdim._frame_forward` makes tables for. The arrays of the relations are made when something asks for them.
     """
 
     slots = None
-    tables = ()
 
-    def __init__(self, n: int, q: int, made):
-        self.n, self.q, self.made = n, q, made
+    def __init__(self, n: int, q: int, made, kinds=None, tables=()):
+        self.n, self.q, self.made, self.tables = n, q, made, tables
         self.records = self.columns = made.records
-        self.noise = frame.ForwardPlan.of_prepared(n, q, made.frame, made.expected)
+        if made.expected is None:
+            self.noise = frame.ForwardPlan(n, q, made.frame, None, kinds, made.frame.counts(len(kinds.kinds)))
+        else:
+            self.noise = frame.ForwardPlan.of_prepared(n, q, made.frame, made.expected)
         self.noisy = made.detectors > 0 and self.noise.n_blocks > 0
         self.rows = made.rows
         self._make_room(made.detectors)
@@ -584,7 +586,7 @@ def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bo
         if (pending.plan is not plan.noise or pending.initial is not None or not pending.results or not pending.tableau
                 or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
                 or circuit.__dict__.get("operations") is not store or store.closed
-                or (circuit.num_qudits != plan.n or not _is_core(store, key[1]) if of_core else
+                or (not _is_core(store, circuit.num_qudits, plan.q, key) if of_core else
                     store.folded or store.nodes and store.exposed()
                     or key[1:] != frame._store_key(store, plan.n, plan.q, None)[1:]) or circuit.dimension != plan.q
                 or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
@@ -765,36 +767,69 @@ def _refuse(program, circuits: list, n: int, q: int, stopped: bool, start: tuple
 _NOISE_BYTES = bytes(gate in (_N1, _N2) for gate in range(256))
 
 
+def _tables_of(store, objects: list) -> list | None:
+    """The tables in the params of a store's object, each with a copy, or None if anything else in the store could change in place."""
+    tables = []
+    for params in objects:
+        for value in params.values():
+            if type(value) is dict:
+                tables.append((value, dict(value)))
+            elif not isinstance(value, (str, float, int, type(None))):
+                return None
+    known = {id(held) for held, _ in tables}
+    # Params that somebody has asked for are a dict in the store.
+    return tables if all([id(value) in known for value in store.params if type(value) is dict]) else None
+
+
 def _core_plan(circuit, n: int, q: int):
     """
-    (core, plan) for a circuit that has only been read from a text, with the plan of `_first_plan` made from its object. The arrays
-    are not needed then. STOPPED in the place of the plan if the relations are over the limit. None for a circuit that the way
-    through the arrays has to take. That is also so for one without noise that forms may serve.
+    (key, plan) for an open circuit, with the plan of `_first_plan` made from its object (sdim._circuit_core), and the key that
+    `_is_core` takes. A text that nobody has read into arrays stays unread, and loops stay folded in the store. STOPPED in the
+    place of the plan if the relations are over the limit. None for a circuit that the way through the arrays has to take. That is
+    also so for one without noise that forms may serve.
     """
     native = _backend._native()
     store = operations_of(circuit)
-    if native is None or type(store) is not _OperationStore or not 2 <= q < 1 << 31 or not isprime(q):
+    if native is None or type(store) is not _OperationStore or store.closed or not 2 <= q < 1 << 31 or not isprime(q):
         return None
+    size = None         # of an unread text
     unread = store.unread       # which another thread may take away
     if unread is None:
-        return None
-    core, objects = unread[1][:2]
-    if objects or core.num_qudits != n or core.dimension != q:
-        return None
-    noisy = core.has_gate(_NOISE_BYTES)
-    if not noisy and q == 2:
-        from ._form_shots import _FEW_QUDITS, _SMALL
-
-        if core.totals()[0] >= _SMALL[0] or n > _FEW_QUDITS:
+        if store.odd or store.exposed():
             return None
+        size = len(store.params)
+        if q == 2 and not store.pending and _has_forms(native.store_has_gate(store, _NOISE_BYTES), native.store_counts(store), n):
+            return None         # without making an object
+        from ._circuit_object import held_core
+
+        held = held_core(circuit)
+    else:
+        held = unread[1]
+    if held is None or held[0].num_qudits != n or held[0].dimension != q:
+        return None
+    core, objects = held[:2]
+    noisy = core.has_gate(_NOISE_BYTES)
+    if q == 2 and _has_forms(noisy, core.totals(), n):
+        return None
+    tables = [] if size is None else _tables_of(store, objects)
+    if tables is None:
+        return None
     # The numbers of most_terms().
     for_gate, for_record = next((terms for last, terms in _MOST_FOR_A_GATE if q <= last), 0), _MOST_FOR_A_RECORD
     usual = 0
     if for_gate is None:
         usual, for_gate, for_record = _MOST_TERMS[0], 0, _MOST_TERMS[1]
     ways = frame._plain_rate, frame._slow_count, *frame._digits(q), frame.rules.MAX_BLOCK_WORK
-    made = native.planned_records(core, ways, (usual, for_gate, for_record, _MOST_SOLVING[q > 2], *_MOST_CLEARING, _MOST_REACHED,
-                                               _FEWEST_QUDITS, _PROBED, _PROBED_PER))
+    kinds = frame._Kinds(q)
+
+    def kind_of(gate, channel, p, slot):
+        return kinds.noise(objects[slot] if channel == "t" else {"prob": p, "noise_channel": channel}, gate == _N2)
+
+    try:
+        made = native.planned_records(core, ways, (usual, for_gate, for_record, _MOST_SOLVING[q > 2], *_MOST_CLEARING,
+                                                   _MOST_REACHED, _FEWEST_QUDITS, _PROBED, _PROBED_PER), kind_of)
+    except frame._Unusual:
+        return None
     if made is None:
         return None
     if made.state == "costly":
@@ -803,19 +838,41 @@ def _core_plan(circuit, n: int, q: int):
         gates, factors = made.frame.gate_rows(), np.array(made.frame.factors(), dtype=np.int64)
         found = relations_of_gates(n, q, gates, factors, made.most_terms)
         made.go_on(tuple(np.ascontiguousarray(part, dtype=np.int64) for part in found) if found else None)
+    key = "core", core, n, q, size
     if made.state != "ready":
-        return (core, STOPPED) if noisy or q > 2 else None      # at q = 2 forms may still serve it
-    return core, CoreRecordPlan(n, q, made)
+        return (key, STOPPED) if noisy or q > 2 else None      # at q = 2 forms may still serve it
+    return key, CoreRecordPlan(n, q, made, kinds, tables)
 
 
-def _is_core(store, core) -> bool:
-    """Whether an open store still has the operations of the object that it was read as."""
+def _has_forms(noisy: bool, counts: tuple | None, n: int) -> bool:
+    """Whether `_form_shots.first_plan` may start with the forms of a circuit at q = 2. `counts` has its number of operations first."""
+    if noisy is not False or counts is None:
+        return False
+    from ._form_shots import _FEW_QUDITS, _SMALL
+
+    return counts[0] >= _SMALL[0] or n > _FEW_QUDITS
+
+
+def _is_core(store, n: int, q: int, key: tuple) -> bool:
+    """Whether an open store still has the operations of the object in a key of `_core_plan`, for n qudits of dimension q."""
+    _, core, width, dimension, params = key
+    if width != n or dimension != q:
+        return False
     unread = store.unread       # which another thread may take away
     if unread is not None:
         return unread[1][0] is core
-    kept = store.kept_core
-    return (kept is not None and kept[2] is not None and kept[2][0] is core and not store.pending and not store.folded
-            and kept[:2] == (store.version, len(store.rows)) and not store.exposed())
+    kept = store.kept_core      # that of these rows and this version
+    return (kept is not None and kept[2] is not None and kept[2][0] is core and not store.pending
+            and kept[:2] == (store.version, len(store.rows)) and not store.exposed()
+            # The store adds a dict of params that somebody asks for.
+            and (dict not in map(type, store.params) if params is None else params == len(store.params)))
+
+
+def _is_kept(store, n: int, q: int, kept: tuple | None) -> bool:
+    """Whether `_kept_plan` has kept a plan for an open store as it is now."""
+    # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
+    return (kept is not None and kept[0][0] is store and not store.folded
+            and kept[0][1:] == frame._store_key(store, n, q, None)[1:] and kept[1].same_noise())
 
 
 def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: bool = True) -> RecordPlan | None:
@@ -845,33 +902,29 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
             return None
         return plan
     if type(store) is _OperationStore and not store.closed:
+        if kept is not None and kept[0][0] == "core" and _is_core(store, n, q, kept[0]) and kept[1].same_noise():
+            return kept[1]
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         # So can that of any dict of params that somebody has asked for. The store adds those to its params.
         # The sizes are read before the plan is made, since making it can ask for params too.
-        if store.unread is not None or store.pending or store.folded:     # the others read a text that is unread
-            if kept is not None and kept[0][0] == "core" and kept[0][2:] == (n, q) and _is_core(store, kept[0][1]):
-                return kept[1]
-            if frame.is_long(circuits):
-                return None
-            found = _core_plan(circuits[0], n, q) if reset_columns else None
-            if found is not None:
-                core, plan = found
-                if plan is not STOPPED:
-                    program.__dict__["_record_plan"] = ("core", core, n, q), plan
-                    return plan
-                if _is_core(store, core):       # a signal handler can have changed it
-                    _refuse(program, circuits, n, q, True, _start(circuits, n, q))
-                    return None
-            store._packed()
-        elif kept is not None and kept[0][0] == "core" and kept[0][2:] == (n, q) and _is_core(store, kept[0][1]):
-            return kept[1]
-        key = frame._store_key(store, n, q, None)
-        # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
-        if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
-                and kept[1].same_noise()):
+        if store.unread is None and not store.folded and not store.pending and _is_kept(store, n, q, kept):
             return kept[1]
         if frame.is_long(circuits):
             return None
+        # A circuit that is compared with a copy has something that the object leaves out.
+        found = _core_plan(circuits[0], n, q) if reset_columns and (kept is None or kept[0][0] != "copy") else None
+        if found is not None:
+            key, plan = found
+            if plan is not STOPPED:
+                program.__dict__["_record_plan"] = key, plan
+                return plan
+            if _is_core(store, n, q, key):       # a signal handler can have changed it
+                _refuse(program, circuits, n, q, True, _start(circuits, n, q))
+                return None
+        store._packed()
+        key = frame._store_key(store, n, q, None)
+        if _is_kept(store, n, q, kept):         # before its loops were written out again
+            return kept[1]
         if not store.odd and dict not in map(type, store.params):
             start = store, key[1:], None
             plan = _first_plan(circuits, n, q, reset_columns)

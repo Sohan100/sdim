@@ -93,6 +93,7 @@ void bind_kept_rows(nanobind::module_& m);       // kept_rows.cpp
 void bind_record_relations(nanobind::module_& m);  // record_relations.cpp
 void bind_power_relations(nanobind::module_& m);   // power_relations.cpp
 void bind_record_rows(nanobind::module_& m);     // record_rows.cpp
+void bind_noise_rates(nanobind::module_& m);     // noise_rates.cpp
 void bind_core_records(nanobind::module_& m);    // core_records.cpp
 void bind_m2d(nanobind::module_& m);             // m2d.cpp
 void bind_shot_text(nanobind::module_& m);       // shot_text.cpp

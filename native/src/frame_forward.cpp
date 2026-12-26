@@ -11,6 +11,7 @@
 #include "cpu.hpp"
 #include "frame_counts.hpp"
 #include "core_engines.hpp"
+#include "noise_rates.hpp"
 #include "record_plan.hpp"
 #include "frame_small.hpp"
 #include "long_rows.hpp"
@@ -563,14 +564,15 @@ struct Plain {
     int64_t count = 0;          // of the gates
 };
 
-// What rate_of (sdim._frame_forward._plain_rate) says about a channel, a text of one letter or none for two qudits, with the
-// probability of these bits. A thread keeps the last answers, since each circuit asks for a few and most ask for the same.
+// What sdim._frame_forward._plain_rate says about a channel, 2 for two qudits, with the probability of these bits. rate_of is that
+// function, for the few cases that uniform_rate leaves to it, and no other needs the GIL. A thread keeps the last answers, since
+// each circuit asks for a few and most ask for the same.
 struct PlainRate {
     enum Found : int32_t { none, some, other } found = none;
     Plain plain{};
 };
 
-PlainRate plain_rate(nb::handle rate_of, PyObject* text, uint64_t bits, int64_t q) {
+PlainRate plain_rate(nb::handle rate_of, char channel, uint64_t bits, int64_t q) {
     struct Kept {
         uint64_t bits = 0;
         int64_t q = 0;      // 0 for nothing
@@ -578,29 +580,51 @@ PlainRate plain_rate(nb::handle rate_of, PyObject* text, uint64_t bits, int64_t 
         PlainRate rate;
     };
     thread_local std::array<Kept, 64> kept;
-    if (text && (!PyUnicode_IS_ASCII(text) || PyUnicode_GET_LENGTH(text) != 1)) return {PlainRate::other, {}};
-    const char channel = text ? static_cast<char>(*PyUnicode_1BYTE_DATA(text)) : '2';
-    if (text && channel == '2') return {PlainRate::other, {}};
     Kept& own = kept[mix(bits ^ static_cast<uint64_t>(q) << 8 ^ static_cast<uint64_t>(channel)) >> 58];
     if (own.q == q && own.bits == bits && own.channel == channel) return own.rate;
     double p;
     std::memcpy(&p, &bits, 8);
-    const nb::object made = rate_of(nb::str(&channel, 1), p, q);
     PlainRate rate;
-    if (made.is(nb::handle(Py_False))) {
-        rate.found = PlainRate::other;
-    } else if (!made.is_none()) {
-        rate.found = PlainRate::some;
-        Plain& to = rate.plain;
-        to.form = nb::cast<int32_t>(made[0]);
-        to.rate.w[0] = nb::cast<uint64_t>(made[1]);
-        to.rate.w[1] = nb::cast<uint64_t>(made[2]);
-        to.rate_class = nb::cast<int32_t>(made[3]);
-        to.rank = nb::cast<int32_t>(made[4]);
-        to.phase = nb::cast<bool>(made[5]);
+    Plain& to = rate.plain;
+    UniformRate found;
+    switch (uniform_rate(channel, p, q, found)) {
+        case RateFound::none: break;
+        case RateFound::other: rate.found = PlainRate::other; break;
+        case RateFound::some:
+            rate.found = PlainRate::some;
+            to.form = found.form;
+            to.rate.w[0] = found.low;
+            to.rate.w[1] = found.high;
+            to.rate_class = found.rate_class;
+            to.rank = found.rank;
+            to.phase = found.phase;
+            break;
+        case RateFound::ask: {
+            const nb::gil_scoped_acquire held;
+            const nb::object made = rate_of(nb::str(&channel, 1), p, q);
+            if (made.is(nb::handle(Py_False))) {
+                rate.found = PlainRate::other;
+            } else if (!made.is_none()) {
+                rate.found = PlainRate::some;
+                to.form = nb::cast<int32_t>(made[0]);
+                to.rate.w[0] = nb::cast<uint64_t>(made[1]);
+                to.rate.w[1] = nb::cast<uint64_t>(made[2]);
+                to.rate_class = nb::cast<int32_t>(made[3]);
+                to.rank = nb::cast<int32_t>(made[4]);
+                to.phase = nb::cast<bool>(made[5]);
+            }
+        }
     }
-    own = {bits, q, channel, rate};
+    kept[mix(bits ^ static_cast<uint64_t>(q) << 8 ^ static_cast<uint64_t>(channel)) >> 58] = {bits, q, channel, rate};
     return rate;
+}
+
+// The same for a channel from Python, null for two qudits.
+PlainRate plain_rate(nb::handle rate_of, PyObject* text, uint64_t bits, int64_t q) {
+    if (text && (!PyUnicode_IS_ASCII(text) || PyUnicode_GET_LENGTH(text) != 1)) return {PlainRate::other, {}};
+    const char channel = text ? static_cast<char>(*PyUnicode_1BYTE_DATA(text)) : '2';
+    if (text && channel == '2') return {PlainRate::other, {}};
+    return plain_rate(rate_of, channel, bits, q);
 }
 
 // Writes the entries from .. end - 1 of the qudits, with b, and returns whether all qudits are below n. The loops here and in
@@ -2202,7 +2226,7 @@ private:
                 int64_t n = p_.shots;
                 if (!block.every) {
                     n = kept_counts_ ? p_.counts[block.counts](head[0]) : KeptCounts::count(block.mean, head[0]);
-                    if (n < 0) {
+                    if (n < 0 && (p_.means.empty() || !exact_poisson_count(p_.means[b].data(), head[0], n))) {
                         nb::gil_scoped_acquire gil;
                         if (p_.means.empty()) {
                             n = nb::cast<int64_t>(slow_count_(b, head[0]));
@@ -2662,7 +2686,7 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
     }
 }
 
-class FrameForward final : public SmallFrame {
+class FrameForward final : public SmallFrame, public RecordFrame {
 public:
     FrameForward(int64_t n, int64_t q) {
         if (n < 0 || q < 2 || q >= int64_t{1} << 31) throw nb::value_error("FrameForward: a size is out of range");
@@ -2712,11 +2736,10 @@ public:
                 known[k] = 1;
                 const char channel = kinds[k].channel;
                 if (channel == 't') return false;
-                nb::object text;
-                if (run.gate == kN1) text = nb::steal(PyUnicode_FromStringAndSize(&channel, 1));
+                if (run.gate == kN1 && channel == '2') return false;
                 uint64_t bits;
                 std::memcpy(&bits, &kinds[k].p, 8);
-                const PlainRate rate = plain_rate(rate_of, run.gate == kN1 ? text.ptr() : nullptr, bits, q);
+                const PlainRate rate = plain_rate(rate_of, run.gate == kN1 ? channel : '2', bits, q);
                 if (rate.found == PlainRate::other) return false;
                 if (rate.found == PlainRate::some) {
                     Plain now = rate.plain;
@@ -2800,6 +2823,12 @@ public:
     // mean, word) is the number of candidates that quick_count leaves open. Returns the expected number of events in a shot.
     double prepare(int64_t per_word, int64_t fill_width, int64_t least_events, int64_t most_work, int64_t most_events,
                    nb::object slow_count) override {
+        const double expected = make_ready(per_word, fill_width, least_events, most_work, most_events);
+        slow_count_ = std::move(slow_count);
+        return expected;
+    }
+    // The same without the GIL.
+    double make_ready(int64_t per_word, int64_t fill_width, int64_t least_events, int64_t most_work, int64_t most_events) {
         Plan& p = plan_;
         const int64_t q = p.circuit.q;
         if (per_word < 1 || fill_width < 1 || fill_width > 64 || (fill_width == 1) != (q == 2) || least_events != 256 ||
@@ -2886,7 +2915,6 @@ public:
                 p.means.push_back({mean.w[0], mean.w[1], mean.w[2]});
             }
         }
-        slow_count_ = std::move(slow_count);
         ready_ = true;
         return total.value();
     }
@@ -3027,19 +3055,19 @@ public:
     }
 
     // The gates and the noise of a circuit object with its loops written out, and no detectors. The object isn't needed after this.
-    // take_sums() and prepare() come next. False as in read_core.
-    bool read_gates(const CircuitCore& core, nb::handle rate_of) {
-        if (!read_core(core, CoreList::all, rate_of)) return false;
-        {
-            nb::gil_scoped_release unlocked;
-            write_out();
-        }
-        plan_.core = nullptr;
-        plan_.runs = CoreRuns{};
-        plan_.circuit.detectors = 0;
-        return true;
+    // take() and prepare() come next. False as in read_core.
+    bool read_gates(const CircuitCore& core, nb::handle rate_of) override { return read_core(core, CoreList::all, rate_of) && only_gates(); }
+    // For noise of any kind as in read_core_kinds, with take() and finish() to come next.
+    bool read_gates_kinds(std::shared_ptr<const CircuitCore> core, nb::handle kind_of) override {
+        return read_core_kinds(std::move(core), CoreList::all, kind_of) && only_gates();
     }
-    GateList gate_list() const {
+    void take(const Relations& relations) override { take_sums(relations.ends, relations.rows, relations.factors, true); }
+    double get_ready(int64_t per_word, int64_t fill_width, int64_t most_work) override {
+        return make_ready(per_word, fill_width, kEvents, most_work, int64_t{1} << 14);
+    }
+    void ask_for_counts(nb::object slow_count) override { slow_count_ = std::move(slow_count); }
+    std::vector<int64_t> gate_factors() const override { return factors(); }
+    GateList gate_list() const override {
         const Circuit& c = plan_.circuit;
         GateList out;
         out.count = c.gates.size();
@@ -3049,6 +3077,18 @@ public:
         return out;
     }
 
+private:
+    bool only_gates() {
+        write_out();
+        plan_.core = nullptr;
+        plan_.by_run = false;
+        plan_.runs = CoreRuns{};
+        plan_.circuit.detectors = 0;
+        held_core_.reset();
+        return true;
+    }
+
+public:
     // The number of sites of each kind.
     int64_t group_size(int64_t g) const {
         return plan_.core ? plan_.group_sizes[static_cast<size_t>(g)] : plan_.circuit.groups[static_cast<size_t>(g)].size();
@@ -3555,20 +3595,6 @@ struct CoreFrame {
 
 bool wants_table(const CircuitCore& core, int64_t shots) { return shots >= (core.dimension() == 2 ? kTableShots : kTableShotsAbove); }
 
-nb::object frame_of_gates(const CircuitCore& core, nb::handle rate_of) {
-    nb::object made = nb::cast(new FrameForward(core.qudits(), core.dimension()), nb::rv_policy::take_ownership);
-    if (!nb::cast<FrameForward&>(made).read_gates(core, rate_of)) return nb::none();
-    return made;
-}
-GateList frame_gates(nb::handle frame) { return nb::cast<const FrameForward&>(frame).gate_list(); }
-std::vector<int64_t> frame_factors(nb::handle frame) { return nb::cast<const FrameForward&>(frame).factors(); }
-double prepare_relations(nb::handle frame, const Relations& relations, int64_t per_word, int64_t fill_width, int64_t most_work,
-                         nb::object slow_count) {
-    auto& made = nb::cast<FrameForward&>(frame);
-    made.take_sums(relations.ends, relations.rows, relations.factors, true);
-    return made.prepare(per_word, fill_width, kEvents, most_work, int64_t{1} << 14, std::move(slow_count));
-}
-
 size_t core_frame_bytes(const CoreFrame& f) { return f.frame->bytes(); }
 int64_t core_frame_tile(const CoreFrame& f) { return f.frame->shots(); }
 uint64_t core_frame_pairs(const CoreFrame& f) { return f.frame->pairs(); }
@@ -3649,6 +3675,12 @@ nb::object new_small_frame(int64_t n, int64_t q, SmallFrame*& made) {
     nb::object object = nb::cast(own.release(), nb::rv_policy::take_ownership);
     made = frame;
     return object;
+}
+
+nb::object new_record_frame(int64_t n, int64_t q, RecordFrame*& made) {
+    auto own = std::make_unique<FrameForward>(n, q);
+    made = own.get();
+    return nb::cast(own.release(), nb::rv_policy::take_ownership);
 }
 
 SmallFrame* small_frame_of(nb::handle plan) {

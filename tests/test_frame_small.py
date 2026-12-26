@@ -371,13 +371,13 @@ def test_nothing_is_left_behind_after_an_error():
         raise KeyError("rate")
 
     calls = _backend._native().SmallCalls("scalar", bad, bad, 256, 1, 1, np.random.get_bit_generator, np.empty)
-    circuit = plain_circuit(2, 0)
-    circuit.add_gate("N1", 0, noise_channel="d", prob=0.012345678)      # a rate that nobody has asked for yet
+    circuit = plain_circuit(3, 0)
+    circuit.add_gate("MUL", 0, a=2)     # C++ asks for its factor
     store = circuit.__dict__["operations"]
     store._packed()
     state = np.random.get_state()[2]
     with pytest.raises(KeyError):
-        calls.first(store, circuit.num_qudits, 2, 51, 1, _frame_forward._small_facts(2)[-1], 1, byte, False)
+        calls.first(store, circuit.num_qudits, *_frame_forward._small_facts(3)[:-1], bad, 1, byte, False)
     assert store.readers == 0 and np.random.get_state()[2] == state
     with ThreadPoolExecutor(1) as pool:
         assert pool.submit(lambda: store.lock.acquire(blocking=False) and (store.lock.release() or True)).result()

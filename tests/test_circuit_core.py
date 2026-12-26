@@ -433,17 +433,16 @@ def test_many_small_calls_make_the_table(q, limit, line):
 
 
 def test_a_change_during_the_first_batch(monkeypatch):
-    # A rate that no other test has, since a thread keeps the last ones.
     core = core_of_text(MEMORY + "X_ERROR(0.0123456789) 1\nM 1")
-    rate = _frame_forward._plain_rate
+    share = _circuit_core._share_shots
 
-    def changing(*args):
+    def changing(*args):        # C++ calls it for the parts of a call with many shots
         if core.rows() == rows:
             core.append_row(17, 1, [0], "f", 0.5)
-        return rate(*args)
+        return share(*args)
 
     rows = core.rows()
-    monkeypatch.setattr(_frame_forward, "_plain_rate", changing)
+    monkeypatch.setattr(_circuit_core, "_share_shots", changing)
     _circuit_core._facts.cache_clear()
     try:
         got = frame_shots(core, 1000, 8)

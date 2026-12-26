@@ -113,6 +113,7 @@ def test_more_random_records_than_a_fill_block(q):
 @pytest.mark.parametrize("q", (2, 3, 65537))
 def test_programs_give_the_same_and_leave_the_same_generators(q, monkeypatch):
     monkeypatch.setattr(_streams, "EVENTS", True)
+    monkeypatch.setattr(records, "_core_plan", lambda *args: None)      # it comes before first_plan
     rng = np.random.default_rng(q)
     for case in range(4):
         circuit = random_records(rng, 5, q, 150, 0.3)

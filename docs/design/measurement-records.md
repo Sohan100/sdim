@@ -70,7 +70,7 @@ The search goes backwards through the gates (`native/src/record_relations.cpp`).
 
 The factors of a sum are also a product of Pauli operators. Its phase gives the constant $c_j$, so no shot has to run on the tableau. All sums commute, since each one was cleared at every later measurement.
 
-A circuit that has only been read from a text gives its gates to the search from its object, without arrays of Python (`native/src/core_records.cpp`). It is the same search with the same limits, so the rows are the same too.
+With the extension a circuit gives its gates to the search from its object, without arrays of Python (`native/src/core_records.cpp`). It is the same search with the same limits, so the rows are the same too.
 
 In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2, two at q = 3, and 8, 16 or 32 at larger q. At odd q the fills of measurements in a row wait for each other if they reach many sums, and up to 32 of them change the table at once. The elimination at the end takes 32 sums at once at every q. Both only save time, and the relations stay the same. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
 
