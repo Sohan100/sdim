@@ -71,6 +71,17 @@ assert module._NATIVE_STORE == [extension._module]
 """)
 
 
+# The import of sdim.program would load the extension. Here that fails, so that the first use has to.
+_UNLOADED = """
+import importlib
+import_module = importlib.import_module
+def failing(name, package=None):
+    if name == "._native":
+        raise ImportError("not now")
+    return import_module(name, package)
+importlib.import_module = failing
+"""
+
 _ROWS = """
 import random, resource
 import numpy as np
@@ -133,7 +144,8 @@ assert len(circuit.operations) == 1
 @pytest.mark.parametrize("moment", ["no file descriptor", "without native"])
 def test_one_moment_without_the_extension_is_not_kept(moment):
     """What asks for the extension first in such a moment gets it later, with the same rows."""
-    _run(_ROWS + f"""
+    _run(_UNLOADED + _ROWS + f"""
+importlib.import_module = import_module
 first = {moment!r}
 import contextlib
 

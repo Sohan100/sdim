@@ -3,6 +3,7 @@
 
 #include "cpu.hpp"
 #include "flat_ops.hpp"
+#include "phase_log.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -33,9 +34,9 @@ constexpr std::int64_t kSmallColumns = 128;
 // The same at an odd prime d < 2^31, on n entries mod d per string. A gate costs O(n) or O(1) additions mod d, a
 // deterministic measurement O(n) and a random one O(n^2) at worst, whatever d is. An entry takes 2 bits at d = 3,
 // 2 bytes below 2^15 and 4 above. Returns how many blocks of 64 bytes the additions took, which depends on neither isa
-// nor the draws.
+// nor the draws. With a log it also notes there what happens to the phases.
 std::int64_t residue_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, ColumnDraw draw,
-                  std::vector<std::int64_t>& values, std::vector<std::uint8_t>& deterministic);
+                  std::vector<std::int64_t>& values, std::vector<std::uint8_t>& deterministic, PhaseLog* log = nullptr);
 
 // Which strings something reads after each operation, one byte per operand of ops and then one per qudit for
 // the start: bits 0 and 1 for the Z and X strings of the qudit, 2 and 3 for those of the target. O(G + n).

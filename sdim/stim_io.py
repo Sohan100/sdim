@@ -119,7 +119,7 @@ import warnings
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from . import _ancilla, _backend, _tags, circuit as circuit_module, gatedata, pauli_channel as _pauli_channel
+from . import _ancilla, _backend, _extension, _tags, circuit as circuit_module, gatedata, pauli_channel as _pauli_channel
 from ._gc import _gc_paused
 from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr
 from ._observables import has_parts, lowered
@@ -1790,3 +1790,7 @@ def _noise2(params: dict, a: int, b: int) -> str:
 
 
 _PYTHON_READER = _python_reader()
+
+# Who imports this module is about to use the extension. Its load takes about 2 ms here and as long in the first call otherwise.
+# Only the first use decides whether it runs, so an error or SDIM_NO_NATIVE does there what it did without this line.
+_extension.load()

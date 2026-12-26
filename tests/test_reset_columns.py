@@ -24,7 +24,7 @@ def switch(request, monkeypatch):
     monkeypatch.setattr(_streams, "EVENTS", request.param in ("events", "frames"))
     monkeypatch.setattr(frame_chain, "ENABLED", request.param == "chain")
     if request.param == "frames":
-        for name in ("same_records", "few_records", "record_sampler"):
+        for name in ("few_records", "record_sampler"):
             monkeypatch.setattr(records, name, lambda *args, **options: None)
     return request.param
 

@@ -1838,6 +1838,33 @@ nb::object flat_store_shot(nb::handle store, nb::dict derived, I64 n, I64 d, nb:
     return nb::cast(flat_column_shot(ops, getrandbits, isa, true), nb::rv_policy::move);
 }
 
+// The records and flags of the shot of flat_store_shot whose random outcomes are all 0, at an odd prime d, and the PhaseLog of
+// that run, or None for a log of more than `most_bytes`. None in the place of the pair as in flat_store_shot.
+nb::object flat_store_log(nb::handle store, nb::dict derived, I64 n, I64 d, nb::handle needed, const std::string& isa, size_t most_bytes) {
+    static PyObject* const key = PyUnicode_InternFromString("flat_operations");
+    if (!key) throw nb::python_error();
+    if (d < 3 || !(d & 1)) throw nb::value_error("a log needs an odd prime dimension");
+    Isa kind;
+    if (!isa_from_name(isa, kind) || !isa_supported(kind)) throw nb::value_error("unknown instruction set");
+    nb::object ops = nb::borrow(PyDict_GetItemWithError(derived.ptr(), key));
+    if (!ops.is_valid() && PyErr_Occurred()) throw nb::python_error();
+    FlatOps* flat = nullptr;
+    if (!ops.is_valid() || !nb::try_cast(ops, flat) || !flat || flat->n != n || flat->d != d || !flat->current(store.ptr())) {
+        ops = flat_ops(store, n, d, needed, false);
+        if (ops.is_none()) return ops;
+        flat = nb::cast<FlatOps*>(ops);
+        if (PyDict_SetItem(derived.ptr(), key, ops.ptr()) < 0) throw nb::python_error();
+    }
+    if (!flat->measurements) return nb::none();
+    if (flat->live.empty()) flat->live = column_liveness(*flat);
+    std::vector<I64> values;
+    std::vector<std::uint8_t> deterministic;
+    auto log = std::make_unique<PhaseLog>(d, static_cast<size_t>(2 * n), most_bytes);
+    residue_shot(*flat, flat->live.data(), kind, ColumnDraw{[](void*) { return 0; }, nullptr}, values, deterministic, log.get());
+    nb::object kept = log->full() ? nb::none() : nb::cast(log.release(), nb::rv_policy::take_ownership);
+    return nb::make_tuple(numpy_array<I64>(std::move(values)), numpy_bools(std::move(deterministic)), kept);
+}
+
 // sdim.tableau._draws.stock_getrandbits after its look at `draw`: the bound getrandbits of the generator that
 // `local`, a threading.local, holds as rng, else of the one behind module.choice, where choice, _randbelow and
 // getrandbits are those of `random`, a tuple of random.Random and the three. None for any other generator.
@@ -2074,6 +2101,18 @@ void bind_tableau_run(nb::module_& m) {
     m.def("flat_symbol_shot", &flat_symbol_shot, "ops"_a, "store"_a, "seed"_a, "isa"_a, "threads"_a, "kept"_a.none());
     m.def("flat_store_shot", &flat_store_shot, "store"_a, "derived"_a, "n"_a, "d"_a, "needed"_a, "noise_on"_a,
           "getrandbits"_a, "isa"_a);
+    nb::class_<PhaseLog>(m, "_PhaseLog", "What the phases of a noiseless shot went through, for shots with other random outcomes.")
+        .def_prop_ro("bytes", &PhaseLog::bytes)
+        .def_prop_ro("records", &PhaseLog::records)
+        .def("fill", [](const PhaseLog& log, U64 seed, nb::ndarray<I64, nb::ndim<1>, nb::c_contig, nb::device::cpu> row) {
+            if (static_cast<I64>(row.shape(0)) != log.records()) throw nb::value_error("the row has another number of records");
+            const I64 q = log.dimension();
+            for (size_t k = 0; k < row.shape(0); ++k)
+                if (row.data()[k] < 0 || row.data()[k] >= q) throw nb::value_error("a record outside 0 .. q - 1");
+            SymbolDraws draws(static_cast<std::uint32_t>(q), seed, 0);
+            log.replay(row.data(), [&] { return static_cast<I64>(draws.next()); });
+        }, "seed"_a, "row"_a.noconvert(), "Turns a row into the one with the same noise whose random records are the fills of shot 0 of the seed.");
+    m.def("flat_store_log", &flat_store_log, "store"_a, "derived"_a, "n"_a, "d"_a, "needed"_a, "isa"_a, "most_bytes"_a);
     m.def("stock_getrandbits", &stock_getrandbits, "module"_a, "local"_a, "random"_a);
     m.def("flat_replay", &flat_replay<BitsShot>, "records"_a, "shot"_a);
     m.def("flat_replay", &flat_replay<DenseShot>, "records"_a, "shot"_a);

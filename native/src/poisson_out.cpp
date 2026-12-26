@@ -331,7 +331,9 @@ void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, 
         i = short_rows_avx2(rows, stride, n, begin, width, to);
     }
 #endif
-    const bool clear = (how == Write::all || how == Write::clear) && width * static_cast<int64_t>(sizeof(T)) >= kClearedRow;
+    // Not for values of up to 4 bytes with vectors, which write a whole row in less time than its ones.
+    const bool whole = sizeof(T) <= 4 && (isa == Isa::avx512 || isa == Isa::avx2);
+    const bool clear = !whole && (how == Write::all || how == Write::clear) && width * static_cast<int64_t>(sizeof(T)) >= kClearedRow;
     for (; i < n; ++i) {
         const uint8_t* row = rows + i * stride;
         if (clear && few_ones(row, (n - i) * stride, begin, width)) {

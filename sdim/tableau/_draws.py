@@ -76,21 +76,37 @@ def with_private_draws(rng: random.Random, work):
         _local.rng = previous
 
 
+def zero_outcomes() -> random.Random:
+    """A generator for private_draws whose random outcomes are all 0. The Mersenne Twister gives zeros from a state of zeros."""
+    made = random.Random(0)
+    made.setstate((made.VERSION, (0,) * 624 + (624,), None))
+    return made
+
+
 class SymbolOutcomes:
     """
     The random outcomes of sdim._symbol_run.one_shot(circuit, seed) one after the other, as the generator of private_draws. The
-    tableau then runs the same shot.
+    tableau then runs the same shot. With `less`, an int64 array, each outcome is less by the next of its numbers, modulo q.
     """
 
-    def __init__(self, q: int, seed: int):
+    def __init__(self, q: int, seed: int, less=None):
         native = _backend._native()
         if native is None:
             from .._prime_powers import _fills
 
-            self._next = _fills(q, seed).__next__
+            fills = _fills(q, seed)
+            self._next = (fills if less is None else self._shifted(fills, q, less.tolist())).__next__
+        elif less is not None:
+            self._next = native._ShiftedDraws(q, seed, less).next
         else:
             # Its argument is the number of bits, so sdim._native can call it in place of getrandbits.
             self._next = native._SymbolDraws(q, seed).next
+
+    @staticmethod
+    def _shifted(fills, q: int, less: list):
+        for x in less:
+            yield (next(fills) - x) % q
+        yield from fills
 
     def choice(self, values) -> int:
         return self._next()

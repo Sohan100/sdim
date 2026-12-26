@@ -304,7 +304,7 @@ void make_counts(int64_t* blocks, size_t nb, const uint64_t* mean, int64_t shots
                  std::vector<uint64_t>& counts, std::vector<int32_t>& guide);
 
 // Rows of this many bytes or more in which few values are not zero are cleared before these are written, unless they go around
-// the caches. memset does not read the memory of such a row first.
+// the caches. memset does not read the memory of such a row first. With AVX2 or AVX-512 only values of 8 bytes at q = 2 need that.
 constexpr int64_t kClearedRow = 4096;
 
 // Columns begin .. begin + width - 1 of n rows of `stride` bytes, as values of `item` bytes, 1, 2, 4 or 8, or packed

@@ -1,0 +1,176 @@
+"""
+The search for the relations between records leaves out rounds that repeat (`skip_rounds` of native/src/record_relations.cpp). It has to
+give the relations of the search through all gates, and stop at the same limits.
+"""
+import random
+
+import numpy as np
+import pytest
+
+from sdim import _backend
+
+native = _backend._native()
+pytestmark = pytest.mark.skipif(native is None, reason="needs the extension")
+H, H_INV, P, P_INV, CNOT, CNOT_INV, CZ, CZ_INV, SWAP, M, M_X, RESET, MUL = 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 22
+ONE = (1, 3, H, H_INV, P, P_INV, MUL, M, M, M_X, RESET, RESET)
+TWO = (CNOT, CNOT, CNOT_INV, CZ, CZ_INV, SWAP)
+NO_LIMIT = 1 << 60
+
+
+def search(n, q, gates, factors, terms=NO_LIMIT, solving=1 << 30, clearing=NO_LIMIT, **options):
+    """(the relations as lists or how the search ended, the gates that it skipped)"""
+    found = native.record_relations(n, q, np.array(gates, dtype=np.int64).ravel(), np.array(factors, dtype=np.int64), terms, solving,
+                                    clearing, **options)
+    if not found:
+        return found, 0
+    return [column.tolist() for column in found[:4]], found[4] if len(found) > 4 else 0
+
+
+def check(n, q, gates, factors=(), **limits):
+    want, _ = search(n, q, gates, factors, **limits)
+    found, skipped = search(n, q, gates, factors, rounds=True, **limits)
+    assert found == want
+    return want, skipped
+
+
+def some_gates(rng, n, count, factors):
+    gates = []
+    for _ in range(count):
+        code = rng.choice(ONE + 2 * TWO)
+        if code in TWO:
+            if n > 1:
+                gates.append((code, *rng.sample(range(n), 2)))
+        else:
+            gates.append((code, rng.randrange(n), rng.randrange(factors) if code == MUL else 0))
+    return gates
+
+
+def checks(rng, n, parts):
+    """The rounds of a code on a line whose checks change places from part to part."""
+    gates = []
+    for part in range(parts):
+        for a in range(part % 2, n - 2, 2):
+            gates += [(RESET, a + 1, 0)] * rng.randint(0, 1) + [(CNOT, a, a + 1), (CNOT_INV, a + 2, a + 1), (M, a + 1, 0)]
+        if rng.random() < 0.3:
+            gates += [(H, a, 0) for a in range(n)]
+    return gates
+
+
+def random_rounds(rng, q):
+    n = rng.randint(1, 8)
+    values = [rng.randrange(1, q) for _ in range(3)]
+    factors = [v for a in values for v in (a, pow(a, -1, q))]
+    gates = some_gates(rng, n, rng.randint(0, 9), 3)
+    for _ in range(rng.randint(1, 2)):
+        one = some_gates(rng, n, rng.randint(2, 14), 3)
+        if rng.random() < 0.6:
+            one = checks(rng, n, rng.randint(1, 3)) + one[:rng.randint(0, 3)]
+        if rng.random() < 0.3:          # a loop in a loop
+            one = one * rng.randint(2, 40) + some_gates(rng, n, rng.randint(1, 4), 3)
+        gates += one * (2500 // max(len(one), 1) + rng.randint(3, 9)) + some_gates(rng, n, rng.randint(0, 6), 3)
+    return n, gates + [(M, a, 0) for a in range(n)], factors
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 257, 65537))
+def test_random_rounds(q):
+    rng = random.Random(q)
+    skipped = 0
+    for _ in range(80):
+        skipped += check(*(lambda n, gates, factors: (n, q, gates, factors))(*random_rounds(rng, q)))[1] > 0
+    assert skipped > 25
+
+
+def wide_rounds(rng):
+    """Rounds of products of X or Z on 60 to 220 qudits, whose sums can have more records than a word has bits."""
+    n = rng.randint(60, 220)
+    checks_ = rng.randint(n // 3, n * 2 // 3)
+    code, x = rng.choice((M, M_X, RESET)), rng.random() < 0.6
+    one = [(H, a, 0) for a in range(checks_)] * x
+    for part in range(rng.randint(1, 3)):
+        data = [checks_ + (a + part) % (n - checks_) for a in range(checks_)]
+        one += [(rng.choice((CNOT, CNOT_INV)), *((a, b) if x else (b, a))) for a, b in enumerate(data)]
+    one += [(H_INV, a, 0) for a in range(checks_)] * x + [(code, a, 0) for a in range(checks_)]
+    one += [(RESET, a, 0) for a in range(checks_)] * (rng.random() < 0.7) + [(SWAP, *rng.sample(range(n), 2))] * (rng.random() < 0.2)
+    before = [(M, rng.randrange(n), 0) for _ in range(rng.randint(0, 2))]
+    after = [(rng.choice((M, M_X)), a, 0) for a in range(rng.choice((0, 0, 1, n)))]
+    return n, before + one * max(4, 2100 // len(one) + rng.randint(1, 12)) + after
+
+
+@pytest.mark.parametrize("q", (2, 3, 257, 65537))
+def test_random_rounds_of_wide_circuits(q):
+    rng = random.Random(q)
+    skipped = long = 0
+    for _ in range(150):
+        n, gates = wide_rounds(rng)
+        (ends, *_), left_out = check(n, q, gates)
+        skipped += left_out > 0
+        long += len(ends) > 1 and max(np.diff(ends)) > 66
+    assert skipped > 75 and long > 0
+
+
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_limits_end_the_search_at_the_same_place(q):
+    """Also when the limit falls into rounds that would be skipped."""
+    rng = random.Random(q + 1)
+    ended = {"terms": 0, "clearing": 0}
+    for _ in range(25):
+        n, gates, factors = random_rounds(rng, q)
+        (ends, *_), _ = check(n, q, gates, factors)
+        for terms in {0, ends[-1] - 1, ends[-1], *(rng.randint(0, ends[-1] + 1) for _ in range(3))} - {-1}:
+            ended["terms"] += check(n, q, gates, factors, terms=terms)[0] is None
+        for clearing in (0, 10, rng.randint(0, 1000), rng.randint(0, 20_000)):
+            ended["clearing"] += check(n, q, gates, factors, clearing=clearing)[0] == ()
+        for solving in (0, 100, 10_000, rng.randint(0, 1 << 22)):       # then some relations stay longer
+            check(n, q, gates, factors, solving=solving)
+        check(n, q, gates, factors, terms=rng.randint(0, ends[-1] + 1), clearing=rng.randint(0, 20_000), solving=rng.randint(0, 1 << 20))
+        check(n, q, gates, factors, large=0)
+        for terms in (0, rng.randint(0, ends[-1])):         # both limits at once
+            check(n, q, gates, factors, terms=terms, clearing=rng.randint(0, 20_000))
+    assert min(ended.values()) > 20
+
+
+@pytest.mark.parametrize("q", (2, 3, 257))
+@pytest.mark.parametrize("parts", (1, 2, 3))
+def test_a_code_skips_nearly_all_rounds(q, parts):
+    """Also one whose state repeats only after two or three equal rounds, since a SWAP moves its qudits."""
+    one = checks(random.Random(3), 9, parts) + [(SWAP, 0, 2), (SWAP, 2, 4)] * (parts > 1)
+    gates = [(RESET, a, 0) for a in range(9)] + one * 1000 + [(M, a, 0) for a in range(9)]
+    _, skipped = check(9, q, gates)
+    assert skipped > 0.9 * len(gates)
+
+
+def test_rounds_that_differ_in_one_gate():
+    one = checks(random.Random(3), 9, 1)
+    gates = one * 1000
+    for at in (0, 700, 5000, len(gates) - 1):
+        changed = list(gates)
+        changed[at] = (H, 1, 0)
+        _, skipped = check(9, 2, changed)
+        assert 0 < skipped < len(gates)
+
+
+def toric_code(d, rounds, code, before=0):
+    """X checks only, from the first gate on. The first outcomes have product 1, so one sum at the end has d * d terms."""
+    def data(k, i, j):
+        return k * d * d + i % d * d + j % d
+
+    checks = [(2 * d * d + i * d + j, i, j) for i in range(d) for j in range(d)]
+    one = [(H, a, 0) for a, _, _ in checks]
+    for k, down, right in ((0, 0, 0), (0, -1, 0), (1, 0, 0), (1, 0, -1)):
+        one += [(CNOT if k == right == 0 or k and right else CNOT_INV, a, data(k, i + down, j + right)) for a, i, j in checks]
+    one += [(H_INV, a, 0) for a, _, _ in checks] + [(code, a, 0) for a, _, _ in checks]
+    if code != RESET:
+        one += [(RESET, a, 0) for a, _, _ in checks]
+    return 3 * d * d, [(M, 0, 0)] * before + one * rounds
+
+
+@pytest.mark.parametrize("q", (2, 3, 257, 65537))
+@pytest.mark.parametrize("code", (M, M_X, RESET))
+def test_long_sums_that_end_after_a_skip(q, code):
+    """No measurement comes after the skipped rounds, and the last sums are long enough to become rows."""
+    for d in (9, 12):
+        for before in (0, 1):
+            n, gates = toric_code(d, 12, code, before)
+            for options in ({}, {"large": 0}):
+                (_, *_), skipped = check(n, q, gates, **options)
+                assert skipped > 0

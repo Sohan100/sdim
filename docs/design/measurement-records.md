@@ -44,6 +44,12 @@ The forward run that gives the detectors of the relations takes 0 for all its ow
 
 At q > 2 and above 4,096 records the kernel goes through the records in blocks of 1024 bytes a shot, with the detectors before and the output after each block. A record that a later block reads gets a place that is free again after its last reader. Calls of up to 8 shots do without the blocks.
 
+In a circuit of equal rounds, neighbouring records have their terms at the same distances. At q > 2, where each relation fixes its record in full, the kernel can then stay in the row of a shot (`native/src/record_shifts.hpp`). A vector of records is the sum of a few vectors that begin at a distance from it, in the same row, in the row of the detectors and in that of the random values. Each has a mask for the records that take part. Terms inside the vector come after what they read, by their depth, and a term with a factor other than 1 and q - 1 is added alone. So neither the detectors nor the records are turned. Only the random values are, which have their columns in the generator.
+
+At q = 2 the records are summed in columns, 64 shots in a word. From five shots on, the noise goes into columns too (`draw_columns` in `native/src/frame_forward.cpp`), a block of 512 shots at a time or of 1024 if a tile of the noise has so many. An event adds a bit to the column of each detector that it reaches, so only the records are turned into rows, once. The order of the draws is that of the rows, so the bits are the same. A table whose sets are rows of bits also lists their places for this, and if a set has many of them, the noise goes through rows as before.
+
+This needs AVX2 or AVX-512, a column for each record, and at least 64 shots and 512 records. The plan takes it if the steps for each record are below a limit that was measured for each size of a value, 0.1 to 0.5. Short circuits stay above it, because their first and last rounds have few records with the same distances. The rows are the same both ways.
+
 The key is that of the events, made from one 64-bit draw of NumPy's global generator. A row depends on the circuit, q, the seed and the number of the shot, and on nothing else.
 
 ## Two other ways
@@ -68,7 +74,11 @@ The circuits are rotated surface codes with r = d if nothing else is given, and 
 
 The search goes backwards through the gates (`native/src/record_relations.cpp`). It holds sums of records, and for each sum the factors with which the X and Z parts of the frame reach it. Where the frame gets a fill, one of the sums that the fill reaches is used up to clear the others. That is the sum with the earliest last record, so the last records of the sums stay different, and at the end they are the fixed records. Two sums with equal factors differ by a relation, which keeps the relations short in a memory. The rest is elimination at the end.
 
+The rounds of a memory experiment soon leave the search in the state of the round before, with other numbers of records. So from 2,048 gates on it looks for stretches of equal gates (`native/src/gate_rounds.hpp`), from a REPEAT block or written out. Between two rounds it compares its sums, their phases and the parts of the frame that reach them with those of 1, 2, 4 or more rounds before. Each sum has to be the same, or the same with all records moved by those of the rounds in between, and the records that move have to come before those that stay. Then every further period gives the same relations with moved records, and the search writes them without going through the gates (`skip_rounds`). It leaves out only as many periods as fit under the limits, so it stops at the same limits as before. The way through arrays of Python and the numba kernel go through all gates, and the tests compare with them. At d = 21 with 21 rounds only the last three rounds and the first gates are searched. If the state never repeats, as when the sums keep growing, the search looks at most 64 times in a stretch.
+
 The factors of a sum are also a product of Pauli operators. Its phase gives the constant $c_j$, so no shot has to run on the tableau. All sums commute, since each one was cleared at every later measurement.
+
+With the extension a circuit gives its gates to the search from its object, without arrays of Python (`native/src/core_records.cpp`). It is the same search with the same limits, so the rows are the same too.
 
 In a large random circuit a fill reaches about half of the sums, and each of them has many records. So the search in C++ keeps a long sum as a row with an entry for each record, which is one bit at q = 2, two at q = 3, and 8, 16 or 32 at larger q. At odd q the fills of measurements in a row wait for each other if they reach many sums, and up to 32 of them change the table at once. The elimination at the end takes 32 sums at once at every q. Both only save time, and the relations stay the same. The search for sums that more than one other sum clears stops after $2^{28}$ entries at q = 2 and $2^{22}$ at the other q. In the memory circuits above, relations do not get shorter with more.
 
@@ -181,6 +191,31 @@ The limit on the terms is the one of the primes near q. We timed random encoders
 For n qudits and r records there are at most 2en sums at a time, each with at most r terms. A gate costs O(en) at most, and O(1) in a code with checks of bounded weight. A fill costs $O(e^2 n (n + r))$ at most. The dimension comes in through the prime powers only, and all arithmetic is on numbers below $q^2$.
 
 `sdim._streams.COMPOSITE` turns this part off, and then the frame sampler runs these circuits.
+
+## Frames with fills
+
+A circuit whose relations have too many terms keeps the sampler with a reference shot. With the private switch `sdim._streams.FRAMES` its records come from the forward run of [frame-events.md](frame-events.md) instead, at prime $q$. The switch is off by default.
+
+The run carries the fills $u$ in the frame, so a record comes out as $A_j u + N_j e$, and we add the record $m_{0,j}$ of one fixed shot without noise. We take the shot whose random outcomes are all 0. It depends on the circuit and its start alone, so the plan keeps it and a later call runs no tableau.
+
+**Lemma 11.** The rows have the law of the circuit. Proof. By the first section the records of a shot are $m_0 + Au + Ne$ with uniform fills $u$, for any possible shot $m_0$ without noise. The shot with zeros is possible, since a random outcome is uniform given the earlier ones. The fills and the noise come from blocks of the stream that do not overlap, so they are independent. $\square$
+
+The rows for a seed do not depend on the instructions, the number of shots taken together or the chunks of a call. The run takes fewer shots together when the frame would leave the cache, and the generator of a block of fills then waits for the next part of its tile.
+
+The search goes backwards, and the relations of an encoder with one round of measurements are only found in its last step, an elimination over all sums that are still open. For 1,000 qudits it took 115 ms at q = 32771, on one core of a Xeon at 2.1 GHz, and its result was then over the limit. So the search looks at the table of this step first. If the $m$ sums have entries in $R$ rows only, at least $m - R$ of them become relations, and full rows give these about $(m - R) R (1 - \frac{1}{q})$ terms. The search stops there if this is more than one and a half times the limit and the table has more than $16 m$ entries. With fewer entries it stops if the table has more entries than the limit has terms and the estimate is more than 32 times the limit. This is a guess about the result, but it depends on the circuit and q alone. Of 2,682 circuits that we tried, with random circuits, memory experiments, ladders and rings, it refused two whose relations are under the limit. Both are one random circuit over 600 qudits, with H on about nine of ten qudits, ten layers of CNOT gates, H on 75 more qudits after the sixth and a measurement of all, at q = 32771 and q = 2147483629. Its relations have 1,154 terms, and the limit is 1,800. Its records then come from the frames, which also have the right law. A memory experiment has no open sum in the last step.
+
+## The first row
+
+`simulate()` for one shot gives the first row of the sampler, and it draws a fill for each random outcome. So the first row of a call has to be the one that the relations give, also for a dense circuit. The random records of that row are the fills $f_r$ of the relations, and a fixed record follows from the earlier ones and its detector. We make this row from the first row $y$ of the frames, which has the same noise.
+
+**Lemma 12.** Let $\delta_r = f_r - y_r$ for each random record $r$, and $\delta_j = \sum_k b_{jk} \delta_k$ for each fixed record $j$ with the relation $m_j = c_j + \sum_k b_{jk} m_k + d_j$. Then $y + \delta$ is the row of the relations. Proof. The detectors $d_j$ depend on the noise alone, so $y_j = c_j + \sum_k b_{jk} y_k + d_j$. We add the equation for $\delta_j$ and see that $y + \delta$ satisfies the relation with the same detector. Its random records are the fills. The relations give only one such row. $\square$
+
+There are two ways to $\delta$, and they give the same row.
+
+1. **A replay of the phases.** The run that gives the fixed shot has random outcomes of 0. A shot with other outcomes has the same strings in its tableau and the same pivots, and only the phases differ. So at odd q the run leaves a log of what enters the phases, which are the products of strings, the coefficients with which a measured string enters the others, and the measurements. A replay starts with phases of 0 and sets the phase of random record $r$ to $\delta_r$. Then the phase that record $j$ reads is $\delta_j$. For a random encoder with 1,000 qudits and 4,000 records the log takes 4.5 to 7 MB and a replay 3 ms, on one core of a Xeon at 2.1 GHz.
+2. **A shot on the tableau.** Let $z$ be the shot without noise whose random outcomes are $f_r - (y_r - m_{0,r})$, where $m_0$ is the fixed shot. Then $z + y - m_0$ has the noise of $y$ and the random records $f_r$, so it is the same row. We take this way at q = 2, for a log over 64 MB, for a start other than $|0\rangle$, for several circuits, for gates that the run with a log does not have, and without the extension. The shot runs at the call, so a circuit that changes before its rows are read does not change them.
+
+The records and the detectors of a call have the same noise events. So the rows of `sample_detectors(n)` are the detectors of `sample_measurements(n)` for a dense circuit as well, apart from a detector that is random without noise.
 
 ## What it changes
 

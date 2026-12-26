@@ -2,8 +2,8 @@
 What reads the store of a circuit in C++, as the first thing that a process does with the extension.
 
 The extension learns the slots of an _OperationStore at the first use of one of them.  Every native entry and every caller
-in Python has to do the same before the first add_gate as after it.  A child process imports sdim, which does not load
-the extension, and forks once for each case, so each case is the first call.
+in Python has to do the same before the first add_gate as after it.  A child process imports sdim, which may load the
+extension but doesn't tell it the slots, and forks once for each case, so each case is the first call.
 """
 import json
 import os
@@ -82,6 +82,7 @@ names = ("X", "X", "X")
 CALLS = {
     "circuit_again": lambda s, c: (c, c, 1, _OperationStore),
     "flat_ops": lambda s, c: (s, 2, 2, {}),
+    "flat_store_log": lambda s, c: (s, {}, 2, 3, {}, "scalar", 1 << 20),
     "flat_store_shot": lambda s, c: (s, {}, 2, 3, {}, False, (1, 1), "scalar"),
     "loop_reference_prep": lambda s, c: (s, 2, 2, 2, "", flags, table, table, flags, flags, table, table, 0, flags, flags,
                                          None, False, {}),
@@ -248,7 +249,7 @@ for name, call in CALLERS.items():
             elif name in UNITARY and kind == "unpickled":
                 make = (lambda q, made=KINDS[kind]: without_measurements(made(q)))
             cases[key] = lambda call=call, make=make, q=q: call(make(q))
-assert module._NATIVE_STORE[0] is None and "sdim._native" not in sys.modules
+assert module._NATIVE_STORE[0] is None
 if "SDIM_NO_NATIVE" in os.environ:
     import numba        # once, and not in each process
 print(json.dumps([in_forks(cases), after_an_append(cases)]))

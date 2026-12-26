@@ -1,10 +1,12 @@
 """`python -m sdim sample` finds the measurements of a circuit without making its instructions, and writes the same files."""
 import random
 
+import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _cli_shots, write_circuit
+from sdim import Circuit, Program, _backend, _cli_shots, read_circuit, write_circuit
 from sdim.__main__ import main
+from sdim._shots import write_shots
 from sdim.circuit import _OperationStore
 
 TEXTS = {
@@ -56,6 +58,27 @@ def test_files_of_chp(tmp_path, monkeypatch):
             assert got == written(tmp_path, *call) and got[0] == 0
 
 
+@pytest.mark.parametrize("q", [2, 3, 4, 6, 257, 65537])
+def test_files_have_the_measured_columns_of_the_samples(q, tmp_path):
+    rng = random.Random(q)
+    for case in range(6):
+        c = Circuit(4, q)
+        for _ in range(40):
+            gate = rng.choice(["H", "P", "CNOT", "M", "RESET", "M_X", "N1"])
+            qudits = rng.sample(range(4), 2 if gate == "CNOT" else 1)
+            c.add_gate(gate, *qudits, **({"prob": 0.2, "noise_channel": "d"} if gate == "N1" else {}))
+        path = tmp_path / "c.chp"
+        write_circuit(c, str(path))
+        c = read_circuit(str(path))
+        measured = [name != "RESET" for name in (op.name for op in c.operations) if name in ("M", "M_X", "RESET")]
+        with _cli_shots._seeded(case):
+            rows = Program(c).sample_measurements(1088, dtype="auto")[:, np.array(measured, bool)]
+        for fmt in ("01", "b8", "ptb64") if q == 2 else ("dets",):
+            code, data = written(tmp_path, "--in", path, "--shots", 1088, "--seed", case, "--out_format", fmt)
+            write_shots(tmp_path / "own", rows, fmt, num_measurements=rows.shape[1], dimension=q)
+            assert code == 0 and data == (tmp_path / "own").read_bytes(), (case, fmt)
+
+
 def test_refusals_stay(tmp_path, capsys, monkeypatch):
     path = tmp_path / "c.stim"
     path.write_text("H 0\nT 0\nM 0\n")
@@ -73,3 +96,55 @@ def test_no_instruction_is_made(tmp_path, monkeypatch):
     monkeypatch.setattr(_cli_shots, "_gate_ids", lambda circuit: pytest.fail("the instructions are made"))
     monkeypatch.setattr(_OperationStore, "materialize", lambda *args: pytest.fail("the instructions are made"))
     assert written(tmp_path, "--in", path, "--shots", 100)[0] == 0
+
+
+PIECES = ("R 0 1 2\nREPEAT 40 {\nDEPOLARIZE1(0.1) 0 1 2\nCX 0 1 1 2\nMR 1\nDETECTOR rec[-1]\nM 2\n}\nM 0\n"
+          "OBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(1) rec[-2]\n")
+
+
+@pytest.mark.parametrize("q", [2, 3, 4, 6, 257, 65537])
+def test_files_do_not_depend_on_the_pieces(q, tmp_path, monkeypatch):
+    path = tmp_path / ("c.chp" if q in (4, 6) else "c.stim")            # --dimension takes primes only
+    path.write_text(PIECES)
+    if q in (4, 6):
+        c = Circuit(3, q)
+        for _ in range(40):
+            c.add_gate("N1", 0, prob=0.2, noise_channel="d")
+            c.add_gate("CNOT", 0, 1)
+            c.add_gate("M", 1)
+            c.add_gate("RESET", 1)
+        write_circuit(c, str(path))
+    formats = ("01", "b8", "r8", "hits", "dets", "ptb64") if q == 2 else ("01", "dets")
+    calls = [["sample", "--in", path, "--shots", 3200, "--seed", 5, "--out_format", fmt] for fmt in formats]
+    for fmt in ("01", "b8", "r8", "hits", "dets", "ptb64") if q == 2 else () if q in (4, 6) else ("txt", "dets"):   # detect refuses composite q
+        calls.append(["detect", "--in", path, "--shots", 3200, "--seed", 5, "--out_format", fmt, "--obs_out", tmp_path / "obs"])
+
+    def files():
+        found = []
+        for call in calls:
+            (tmp_path / "obs").write_bytes(b"")
+            call = [*call, "--out", tmp_path / "out", *(() if q in (4, 6) else ("--dimension", q))]
+            assert main([*map(str, call)]) == 0
+            found.append(((tmp_path / "out").read_bytes(), (tmp_path / "obs").read_bytes()))
+        return found
+    got = files()
+    monkeypatch.setattr(_cli_shots, "_PIECE_BYTES", 1)
+    asked = []
+    for name in "iter_measurements", "iter_detectors":
+        def counted(self, shots, *, _made=getattr(Program, name), **options):
+            asked.append(options["chunk_size"])
+            return _made(self, shots, **options)
+        monkeypatch.setattr(Program, name, counted)
+    assert files() == got and asked == [1024] * len(calls)
+    with _backend._without_native():
+        assert files() == got
+
+
+def test_lines_of_bits():
+    native = _backend._native()
+    if native is None:
+        pytest.skip("this is a function of the extension")
+    rng = np.random.default_rng(1)
+    for shape in ((0, 3), (3, 0), (1, 1), (5, 31), (7, 64), (9, 1027)):
+        rows = rng.integers(0, 2, shape, np.uint8)
+        assert native.shots_lines(rows) == b"".join(b"%s\n" % "".join(map(str, row)).encode() for row in rows.tolist())

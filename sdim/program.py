@@ -985,6 +985,8 @@ def _chain():
 
 # Calls of at most this many shots have a shorter way to the forward frame sampler (sdim._frame_forward.few_detectors).
 _FEW_SHOTS = 512
+# What answers the later calls for records of a program (sdim._measurement_records.next_calls), once a first one has had a plan.
+_RECORD_CALLS = None
 
 
 def _frame_forward(program):
@@ -4252,8 +4254,8 @@ class _ArraySampler:
         source = self.source
         whole = self.rest is None and 0 < count <= self.piece and count == source.shots - source.position
         if whole and self.warm_output:
-            det, warm = _backend.output_empty_warm((count, self.widths[0]), self.dtype)
-            outs = det, self.alloc((count, self.widths[1]), dtype=self.dtype)
+            first, warm = _backend.output_empty_warm((count, self.widths[0]), self.dtype)
+            outs = first, *(self.alloc((count, width), dtype=self.dtype) for width in self.widths[1:])
             self.compute(source.next(count), outs, warm)
             self.returned += count
             return outs
@@ -6506,11 +6508,12 @@ class Program:
                 if row is not None:
                     return row
             records = None
-            if (type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame"
-                    and reference == "tableau" and (records := _record_fills(self)) is not None):
-                rows = records.same_records(self, shots, dtype, bool(bit_packed), bool(_reset_columns))
-                if rows is not None:
-                    return rows
+            if type(shots) is int and 0 < shots <= _FEW_SHOTS and chunk_size is None and method == "frame" and reference == "tableau":
+                if _RECORD_CALLS is not None and "_record_plan" in self.__dict__:
+                    rows = _RECORD_CALLS.next(self, shots, dtype, bit_packed, _reset_columns)
+                    if rows is not None:
+                        return rows
+                records = _record_fills(self)
             with self._lock, _circuit_locks(self.circuits):
                 if reference != "tableau":
                     _check_reference(reference, method)
@@ -6524,6 +6527,8 @@ class Program:
                 if records is not None:
                     rows = records.few_records(self, shots, dtype, bool(bit_packed), bool(_reset_columns))
                     if rows is not None:
+                        if _RECORD_CALLS is None:
+                            globals()["_RECORD_CALLS"] = records.next_calls()
                         return rows
                 sampler = self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
                                               reference=reference, reset_columns=bool(_reset_columns))
@@ -7207,7 +7212,7 @@ class Program:
             if made is not None:
                 return made
             n, q = self._tableau_size()
-            if isprime(q) and records.is_refused(self, self.circuits, n, q):
+            if not _streams.FRAMES and isprime(q) and records.is_refused(self, self.circuits, n, q):
                 return None     # its relations are long, and the forward run is slower on such a circuit too
         if (forward := _frame_forward(self)) is not None:
             return forward.frame_sampler(self, shots, False, bit_packed, reset_columns)
@@ -7332,7 +7337,7 @@ class Program:
         if bit_packed:
             widths = tuple((width + 7) // 8 for width in widths)
             dtype = np.dtype(np.uint8)
-        sampler = _ArraySampler(source, compute, widths, dtype, source.piece)
+        sampler = _ArraySampler(source, compute, widths, dtype, source.piece, warm_output=getattr(compute, "asks_warm", False))
         sampler.chunk_size = (_default_chunk_size(sum(widths), dtype.itemsize, source.alignment)
                               if chunk_size is None else chunk_size)
         return sampler
@@ -8893,3 +8898,8 @@ from . import _pauli_run as _pauli  # noqa: E402,F401
 from .tableau import tableau_runner as _tableau_runner  # noqa: E402,F401
 from ._signals import raised_by_signal_handler
 from ._arrays import same_array
+from . import _extension
+
+# Who imports this module is about to use the extension. Its load takes about 2 ms here and as long in the first call otherwise.
+# Only the first use decides whether it runs, so an error or SDIM_NO_NATIVE does there what it did without this line.
+_extension.load()

@@ -1,6 +1,7 @@
 """
 Loads the optional C++ extension `sdim._native` for the three places that use it: sdim._backend for the
-kernels, sdim.circuit for its store and sdim.gatedata for the copies of the gate table.
+kernels, sdim.circuit for its store and sdim.gatedata for the copies of the gate table.  sdim.program and sdim.stim_io
+load it when they are imported, so that the first call doesn't have to.
 
 Only two answers are for good: the extension was not built, or SDIM_NO_NATIVE switches it off.  Any other
 error can pass, for example when the process has no file descriptor left at that moment.  The results are the
@@ -57,6 +58,7 @@ def load():
     from importlib import import_module
     try:
         _module = import_module("._native", __package__)
+        error = None
     except (ImportError, OSError, MemoryError) as caught:
         if raised_by_signal_handler(caught):
             raise

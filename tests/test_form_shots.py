@@ -24,6 +24,7 @@ def switch(monkeypatch):
     monkeypatch.setattr(_streams, "EVENTS", True)
     # Forms come first for circuits of any size.
     monkeypatch.setattr(_form_shots, "_SMALL", (0, 0))
+    monkeypatch.setattr(records, "_core_plan", lambda *args: None)
 
 
 def without_switch(program, shots):

@@ -11,6 +11,8 @@
 #include "cpu.hpp"
 #include "frame_counts.hpp"
 #include "core_engines.hpp"
+#include "noise_rates.hpp"
+#include "record_plan.hpp"
 #include "frame_small.hpp"
 #include "long_rows.hpp"
 #include "numpy_out.hpp"
@@ -22,6 +24,7 @@
 #include "u128.hpp"
 
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -34,11 +37,17 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #define SDIM_FF_INLINE inline __attribute__((always_inline))
@@ -76,6 +85,7 @@ enum { kH = 5, kHInv, kP, kPInv, kCnot, kCnotInv, kCz, kCzInv, kSwap, kM, kMX, k
 constexpr int kLanes = 8, kBatches = 4, kGroups = 8, kCoefficientBit = 12;
 constexpr int kEvents = kGroups * kBatches * kLanes;    // of one round
 constexpr int64_t kFillBlock = 1024;
+constexpr int64_t kFillWords = 1024;    // so many words of fills are drawn and used at a time, above q = 2
 constexpr int64_t kFewTiles = 8;    // up to here a call counts the events of a block without tables
 constexpr int64_t kWindow = 4096;       // raw records that are written together, a multiple of 64
 constexpr int64_t kFewShots = 8;     // up to here a fill is drawn for each shot alone
@@ -98,6 +108,39 @@ struct alignas(64) Lanes {
                 s[k][lane] = mix(start + (first + static_cast<uint64_t>(4 * lane + k + 1)) * gamma);
             }
         }
+    }
+
+    // The same steps without their words.
+    SDIM_FF_INLINE void skip(int64_t steps) {
+#if defined(__GNUC__) || defined(__clang__)
+        typedef uint64_t Eight __attribute__((vector_size(64)));
+        Eight v[4];
+        std::memcpy(v, s, sizeof v);
+        Eight s0 = v[0], s1 = v[1], s2 = v[2], s3 = v[3];
+        for (int64_t r = 0; r < steps; ++r) {
+            const Eight t = s1 << 17;
+            s2 ^= s0;
+            s3 ^= s1;
+            s1 ^= s2;
+            s0 ^= s3;
+            s2 ^= t;
+            s3 = (s3 << 45) | (s3 >> 19);
+        }
+        v[0] = s0, v[1] = s1, v[2] = s2, v[3] = s3;
+        std::memcpy(s, v, sizeof v);
+#else
+        for (; steps > 0; --steps) {
+            for (int l = 0; l < kLanes; ++l) {
+                const uint64_t t = s[1][l] << 17;
+                s[2][l] ^= s[0][l];
+                s[3][l] ^= s[1][l];
+                s[1][l] ^= s[2][l];
+                s[0][l] ^= s[3][l];
+                s[2][l] ^= t;
+                s[3][l] = rotl(s[3][l], 45);
+            }
+        }
+#endif
     }
 
     // `steps` steps: word `lane` of step r goes to out[8 r + lane].
@@ -161,6 +204,132 @@ SDIM_FF_INLINE uint32_t wanted(const uint64_t* words, uint64_t mask, uint64_t fr
 #endif
 }
 
+// The digits of whole fills at q > 2, as draw() of the rings below gives them one fill at a time. A fill has `width` words, a multiple
+// of 8, and digit s of a word is for shot width * s + (its place). With x = 2^32 h + l one step needs the products q h and q l
+// alone, which give the digit and q x mod 2^64. `out` has a row of `stride` units for each fill, with a value for each shot, or at
+// Trits two words of bits.
+#ifdef SDIM_FF_X86
+SDIM_FF_TARGET("avx512f,avx512bw,avx512dq,avx512vl,avx2")
+SDIM_FF_INLINE __m512i next_digits(__m512i& x, __m512i q) {
+    const __m512i low = _mm512_mul_epu32(x, q),
+                  top = _mm512_add_epi64(_mm512_mul_epu32(_mm512_srli_epi64(x, 32), q), _mm512_srli_epi64(low, 32));
+    x = _mm512_mask_shuffle_epi32(low, 0xAAAA, top, _MM_PERM_CCAA);
+    return _mm512_srli_epi64(top, 32);
+}
+
+SDIM_FF_TARGET("avx2")
+SDIM_FF_INLINE __m256i next_digits(__m256i& x, __m256i q) {
+    const __m256i low = _mm256_mul_epu32(x, q),
+                  top = _mm256_add_epi64(_mm256_mul_epu32(_mm256_srli_epi64(x, 32), q), _mm256_srli_epi64(low, 32));
+    x = _mm256_blend_epi32(low, _mm256_slli_epi64(top, 32), 0xAA);
+    return _mm256_srli_epi64(top, 32);
+}
+
+// B groups of 8 words at once, so that the products of one don't wait for those of another.
+template <int B, class T>
+SDIM_FF_TARGET("avx512f,avx512bw,avx512dq,avx512vl,avx2")
+SDIM_FF_INLINE void digit_groups(const uint64_t* words, int64_t width, uint64_t q, T* const* out) {
+    const __m512i by = _mm512_set1_epi64(static_cast<int64_t>(q));
+    __m512i x[B];
+    for (int b = 0; b < B; ++b) x[b] = _mm512_loadu_si512(words + 8 * b);
+    for (int64_t s = 0; s < 64; s += width) {
+        for (int b = 0; b < B; ++b) {
+            const __m512i d = next_digits(x[b], by);
+            if constexpr (sizeof(T) == 1) {
+                _mm_storel_epi64(reinterpret_cast<__m128i*>(out[b] + s), _mm512_cvtepi64_epi8(d));
+            } else if constexpr (sizeof(T) == 2) {
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(out[b] + s), _mm512_cvtepi64_epi16(d));
+            } else {
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(out[b] + s), _mm512_cvtepi64_epi32(d));
+            }
+        }
+    }
+}
+
+template <class T>
+SDIM_FF_TARGET("avx512f,avx512bw,avx512dq,avx512vl,avx2")
+void draw_fills_avx512(const uint64_t* words, int64_t fills, int64_t width, uint64_t q, T* out, int64_t stride) {
+    const int64_t each = width / 8, groups = fills * each;
+    T* to[4];
+    int64_t g = 0;
+    for (; g + 4 <= groups; g += 4) {
+        for (int b = 0; b < 4; ++b) to[b] = out + (g + b) / each * stride + (g + b) % each * 8;
+        digit_groups<4>(words + 8 * g, width, q, to);
+    }
+    for (; g < groups; ++g) {
+        to[0] = out + g / each * stride + g % each * 8;
+        digit_groups<1>(words + 8 * g, width, q, to);
+    }
+}
+
+template <class T>
+SDIM_FF_TARGET("avx2")
+void draw_fills_avx2(const uint64_t* words, int64_t fills, int64_t width, uint64_t q, T* out, int64_t stride) {
+    const int64_t each = width / 8, groups = fills * each;
+    const __m256i by = _mm256_set1_epi64x(static_cast<int64_t>(q)), even = _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6);
+    for (int64_t g = 0; g < groups; ++g) {
+        T* const to = out + g / each * stride + g % each * 8;
+        __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(words + 8 * g)),
+                y = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(words + 8 * g + 4));
+        for (int64_t s = 0; s < 64; s += width) {
+            const __m128i a = _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(next_digits(x, by), even)),
+                          b = _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(next_digits(y, by), even));
+            auto* const row = reinterpret_cast<__m128i*>(to + s);
+            if constexpr (sizeof(T) == 1) {
+                const __m128i two = _mm_packus_epi32(a, b);
+                _mm_storel_epi64(row, _mm_packus_epi16(two, two));
+            } else if constexpr (sizeof(T) == 2) {
+                _mm_storeu_si128(row, _mm_packus_epi32(a, b));
+            } else {
+                _mm_storeu_si128(row, a);
+                _mm_storeu_si128(row + 1, b);
+            }
+        }
+    }
+}
+
+// At q = 3 a fill has 8 words. Byte s of `held` in a lane is digit s of its word.
+SDIM_FF_TARGET("avx512f,avx512bw,avx512dq,avx512vl,avx2")
+void draw_trits_avx512(const uint64_t* words, int64_t fills, uint64_t* out, int64_t stride) {
+    const __m512i by = _mm512_set1_epi64(3), ones = _mm512_set1_epi8(1), place = _mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7);
+    for (int64_t k = 0; k < fills; k += 4) {
+        const int now = static_cast<int>(std::min<int64_t>(4, fills - k));
+        __m512i x[4], held[4];
+        for (int b = 0; b < now; ++b) x[b] = _mm512_loadu_si512(words + 8 * (k + b)), held[b] = _mm512_setzero_si512();
+        for (unsigned s = 0; s < 64; s += 8) {
+            for (int b = 0; b < now; ++b) held[b] = _mm512_or_si512(held[b], _mm512_slli_epi64(next_digits(x[b], by), s));
+        }
+        for (int b = 0; b < now; ++b) {
+            const __m512i one = _mm512_and_si512(held[b], ones), two = _mm512_and_si512(_mm512_srli_epi64(held[b], 1), ones);
+            out[(k + b) * stride] = static_cast<uint64_t>(_mm512_reduce_or_epi64(_mm512_sllv_epi64(one, place)));
+            out[(k + b) * stride + 1] = static_cast<uint64_t>(_mm512_reduce_or_epi64(_mm512_sllv_epi64(two, place)));
+        }
+    }
+}
+
+SDIM_FF_TARGET("avx2")
+void draw_trits_avx2(const uint64_t* words, int64_t fills, uint64_t* out, int64_t stride) {
+    const __m256i by = _mm256_set1_epi64x(3), ones = _mm256_set1_epi8(1);
+    const __m256i place[2] = {_mm256_setr_epi64x(0, 1, 2, 3), _mm256_setr_epi64x(4, 5, 6, 7)};
+    for (int64_t k = 0; k < fills; ++k) {
+        __m256i x[2], held[2] = {_mm256_setzero_si256(), _mm256_setzero_si256()}, one = held[0], two = held[0];
+        for (int b = 0; b < 2; ++b) x[b] = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(words + 8 * k + 4 * b));
+        for (int s = 0; s < 64; s += 8) {
+            for (int b = 0; b < 2; ++b) held[b] = _mm256_or_si256(held[b], _mm256_slli_epi64(next_digits(x[b], by), s));
+        }
+        for (int b = 0; b < 2; ++b) {
+            one = _mm256_or_si256(one, _mm256_sllv_epi64(_mm256_and_si256(held[b], ones), place[b]));
+            two = _mm256_or_si256(two, _mm256_sllv_epi64(_mm256_and_si256(_mm256_srli_epi64(held[b], 1), ones), place[b]));
+        }
+        alignas(32) uint64_t a[4], c[4];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(a), one);
+        _mm256_store_si256(reinterpret_cast<__m256i*>(c), two);
+        out[k * stride] = a[0] | a[1] | a[2] | a[3];
+        out[k * stride + 1] = c[0] | c[1] | c[2] | c[3];
+    }
+}
+#endif
+
 // --------------------------------------------------------------------------
 // Rows of W words of 64 shots each. `Unit` is what a row is made of, and kUnits their number for 64 shots.
 
@@ -179,6 +348,10 @@ struct Bits {
     SDIM_FF_INLINE void add_at(Unit* a, int64_t shot, uint64_t v) const { a[shot >> 6] ^= v << (shot & 63); }
     // The units of a fill for 64 shots from its words.
     SDIM_FF_INLINE void draw(const uint64_t* words, int, Unit* out) const { out[0] = words[0]; }
+    static bool draw_all(const uint64_t*, int64_t, int64_t, Unit*, int64_t) { return false; }
+    SDIM_FF_INLINE void add_constant(Unit* a, uint64_t v, int n) const {
+        for (int i = 0; i < n; ++i) a[i] ^= ~(v - 1);
+    }
     // The same with any values for the shots outside from .. to - 1.
     SDIM_FF_INLINE void draw_some(const uint64_t* words, int width, Unit* out, int, int) const { draw(words, width, out); }
     static uint64_t value(const Unit* a, int64_t shot) { return a[shot >> 6] >> (shot & 63) & 1; }
@@ -189,6 +362,17 @@ struct Trits {      // the first word has the shots with 1, the second those wit
     using Value = uint8_t;
     static constexpr int kUnits = 2;
     uint64_t q = 3;
+    Isa isa = Isa::scalar;
+
+    // The draw() of `fills` fills, whose rows are `stride` units apart. False if the instructions of `isa` have nothing better.
+    bool draw_all(const uint64_t* words, int64_t fills, int64_t width, Unit* out, int64_t stride) const {
+#ifdef SDIM_FF_X86
+        if (width == 8 && isa == Isa::avx512) return draw_trits_avx512(words, fills, out, stride), true;
+        if (width == 8 && isa == Isa::avx2) return draw_trits_avx2(words, fills, out, stride), true;
+#endif
+        (void)words, (void)fills, (void)width, (void)out, (void)stride;
+        return false;
+    }
 
     static SDIM_FF_INLINE void sum(uint64_t& a0, uint64_t& a1, uint64_t b0, uint64_t b1) {
         const uint64_t na = ~(a0 | a1), nb_ = ~(b0 | b1);
@@ -201,6 +385,10 @@ struct Trits {      // the first word has the shots with 1, the second those wit
     }
     SDIM_FF_INLINE void subtract(Unit* a, const Unit* b, int n) const {
         for (int i = 0; i < n; i += 2) sum(a[i], a[i + 1], b[i + 1], b[i]);
+    }
+    SDIM_FF_INLINE void add_constant(Unit* a, uint64_t v, int n) const {
+        const uint64_t one = v == 1 ? ~uint64_t{0} : 0, two = v == 2 ? ~uint64_t{0} : 0;
+        for (int i = 0; i < n; i += 2) sum(a[i], a[i + 1], one, two);
     }
     SDIM_FF_INLINE void negate(Unit* a, int n) const {
         for (int i = 0; i < n; i += 2) std::swap(a[i], a[i + 1]);
@@ -265,6 +453,16 @@ struct Residues {
     uint64_t q;
     Isa isa = Isa::scalar;
 
+    // As Trits::draw_all.
+    bool draw_all(const uint64_t* words, int64_t fills, int64_t width, Unit* out, int64_t stride) const {
+#ifdef SDIM_FF_X86
+        if (width % 8 == 0 && isa == Isa::avx512) return draw_fills_avx512(words, fills, width, q, out, stride), true;
+        if (width % 8 == 0 && isa == Isa::avx2) return draw_fills_avx2(words, fills, width, q, out, stride), true;
+#endif
+        (void)words, (void)fills, (void)width, (void)out, (void)stride;
+        return false;
+    }
+
     SDIM_FF_INLINE void add(Unit* a, const Unit* b, int n) const {
         const T m = static_cast<T>(q);
         for (int i = 0; i < n; ++i) {
@@ -277,6 +475,13 @@ struct Residues {
         for (int i = 0; i < n; ++i) {
             const T t = static_cast<T>(a[i] - b[i]);
             a[i] = std::min(t, static_cast<T>(t + m));
+        }
+    }
+    SDIM_FF_INLINE void add_constant(Unit* a, uint64_t v, int n) const {
+        const T m = static_cast<T>(q), b = static_cast<T>(v);
+        for (int i = 0; i < n; ++i) {
+            const T t = static_cast<T>(a[i] + b);
+            a[i] = std::min(t, static_cast<T>(t - m));
         }
     }
     SDIM_FF_INLINE void negate(Unit* a, int n) const {
@@ -324,9 +529,7 @@ struct Group {
         uint32_t at;    // the number of gates before it that are not noise
         uint32_t kind;  // index into the kinds of sdim._frame_forward
     };
-    struct Pair {
-        uint32_t a, b;
-    };
+    using Pair = GatePair;
     static constexpr int kGuide = 8;
     std::vector<Pair> pairs;
     std::vector<Run> runs;
@@ -412,11 +615,6 @@ struct Seen {
         key[slot] = k;
         return true;
     }
-};
-
-struct GateRun {    // consecutive gates of one code
-    uint32_t code;
-    size_t end;
 };
 
 struct Circuit {
@@ -568,14 +766,15 @@ struct Plain {
     int64_t count = 0;          // of the gates
 };
 
-// What rate_of (sdim._frame_forward._plain_rate) says about a channel, a text of one letter or none for two qudits, with the
-// probability of these bits. A thread keeps the last answers, since each circuit asks for a few and most ask for the same.
+// What sdim._frame_forward._plain_rate says about a channel, 2 for two qudits, with the probability of these bits. rate_of is that
+// function, for the few cases that uniform_rate leaves to it, and no other needs the GIL. A thread keeps the last answers, since
+// each circuit asks for a few and most ask for the same.
 struct PlainRate {
     enum Found : int32_t { none, some, other } found = none;
     Plain plain{};
 };
 
-PlainRate plain_rate(nb::handle rate_of, PyObject* text, uint64_t bits, int64_t q) {
+PlainRate plain_rate(nb::handle rate_of, char channel, uint64_t bits, int64_t q) {
     struct Kept {
         uint64_t bits = 0;
         int64_t q = 0;      // 0 for nothing
@@ -583,29 +782,51 @@ PlainRate plain_rate(nb::handle rate_of, PyObject* text, uint64_t bits, int64_t 
         PlainRate rate;
     };
     thread_local std::array<Kept, 64> kept;
-    if (text && (!PyUnicode_IS_ASCII(text) || PyUnicode_GET_LENGTH(text) != 1)) return {PlainRate::other, {}};
-    const char channel = text ? static_cast<char>(*PyUnicode_1BYTE_DATA(text)) : '2';
-    if (text && channel == '2') return {PlainRate::other, {}};
     Kept& own = kept[mix(bits ^ static_cast<uint64_t>(q) << 8 ^ static_cast<uint64_t>(channel)) >> 58];
     if (own.q == q && own.bits == bits && own.channel == channel) return own.rate;
     double p;
     std::memcpy(&p, &bits, 8);
-    const nb::object made = rate_of(nb::str(&channel, 1), p, q);
     PlainRate rate;
-    if (made.is(nb::handle(Py_False))) {
-        rate.found = PlainRate::other;
-    } else if (!made.is_none()) {
-        rate.found = PlainRate::some;
-        Plain& to = rate.plain;
-        to.form = nb::cast<int32_t>(made[0]);
-        to.rate.w[0] = nb::cast<uint64_t>(made[1]);
-        to.rate.w[1] = nb::cast<uint64_t>(made[2]);
-        to.rate_class = nb::cast<int32_t>(made[3]);
-        to.rank = nb::cast<int32_t>(made[4]);
-        to.phase = nb::cast<bool>(made[5]);
+    Plain& to = rate.plain;
+    UniformRate found;
+    switch (uniform_rate(channel, p, q, found)) {
+        case RateFound::none: break;
+        case RateFound::other: rate.found = PlainRate::other; break;
+        case RateFound::some:
+            rate.found = PlainRate::some;
+            to.form = found.form;
+            to.rate.w[0] = found.low;
+            to.rate.w[1] = found.high;
+            to.rate_class = found.rate_class;
+            to.rank = found.rank;
+            to.phase = found.phase;
+            break;
+        case RateFound::ask: {
+            const nb::gil_scoped_acquire held;
+            const nb::object made = rate_of(nb::str(&channel, 1), p, q);
+            if (made.is(nb::handle(Py_False))) {
+                rate.found = PlainRate::other;
+            } else if (!made.is_none()) {
+                rate.found = PlainRate::some;
+                to.form = nb::cast<int32_t>(made[0]);
+                to.rate.w[0] = nb::cast<uint64_t>(made[1]);
+                to.rate.w[1] = nb::cast<uint64_t>(made[2]);
+                to.rate_class = nb::cast<int32_t>(made[3]);
+                to.rank = nb::cast<int32_t>(made[4]);
+                to.phase = nb::cast<bool>(made[5]);
+            }
+        }
     }
-    own = {bits, q, channel, rate};
+    kept[mix(bits ^ static_cast<uint64_t>(q) << 8 ^ static_cast<uint64_t>(channel)) >> 58] = {bits, q, channel, rate};
     return rate;
+}
+
+// The same for a channel from Python, null for two qudits.
+PlainRate plain_rate(nb::handle rate_of, PyObject* text, uint64_t bits, int64_t q) {
+    if (text && (!PyUnicode_IS_ASCII(text) || PyUnicode_GET_LENGTH(text) != 1)) return {PlainRate::other, {}};
+    const char channel = text ? static_cast<char>(*PyUnicode_1BYTE_DATA(text)) : '2';
+    if (text && channel == '2') return {PlainRate::other, {}};
+    return plain_rate(rate_of, channel, bits, q);
 }
 
 // Writes the entries from .. end - 1 of the qudits, with b, and returns whether all qudits are below n. The loops here and in
@@ -926,6 +1147,49 @@ nb::object read_list_sums(nb::list operations, I64 at, I64 seen, I64 measured, i
 // --------------------------------------------------------------------------
 // The run.
 
+// The rest of a block of fills that no fill has, as one linear map of the state of a generator over GF(2). The map is a sum of a
+// row for each group of 4 bits. A plan makes it when a tile first draws a second word of shots.
+class FillJump {
+public:
+    void apply(Lanes& lanes, int64_t steps) {
+        std::call_once(made_, [&] { make(steps); });
+        for (int lane = 0; lane < kLanes; ++lane) {
+            uint64_t to[4] = {};
+            const uint64_t* row = rows_.data();
+            for (int k = 0; k < 4; ++k) {
+                uint64_t word = lanes.s[k][lane];
+                for (int i = 0; i < 16; ++i, row += 64, word >>= 4) {
+                    const uint64_t* from = row + 4 * (word & 15);
+                    for (int j = 0; j < 4; ++j) to[j] ^= from[j];
+                }
+            }
+            for (int k = 0; k < 4; ++k) lanes.s[k][lane] = to[k];
+        }
+    }
+
+private:
+    void make(int64_t steps) {
+        std::vector<uint64_t> rows(size_t{64} * 64);
+        for (int bit = 0; bit < 256; bit += kLanes) {       // the states with one bit
+            Lanes lanes{};
+            for (int lane = 0; lane < kLanes; ++lane) lanes.s[bit / 64][lane] = uint64_t{1} << (bit + lane) % 64;
+            lanes.skip(steps);
+            for (int lane = 0; lane < kLanes; ++lane) {
+                const int at = bit + lane;
+                for (int value = 0; value < 16; ++value) {
+                    if (!(value >> at % 4 & 1)) continue;
+                    for (int k = 0; k < 4; ++k) rows[static_cast<size_t>(at / 4 * 64 + 4 * value + k)] ^= lanes.s[k][lane];
+                }
+            }
+        }
+        rows_ = std::move(rows);
+    }
+
+    std::once_flag made_;
+    std::vector<uint64_t> rows_;
+};
+constexpr int64_t kJump = 512;      // steps from which the map is faster
+
 struct Plan {
     Circuit circuit;
     std::vector<Block> blocks;
@@ -943,7 +1207,32 @@ struct Plan {
     std::vector<int64_t> group_sizes;
     bool by_run = false;                // whether the groups have the kinds of their gates, in runs, which first events need
     std::vector<std::pair<int32_t, uint32_t>> noise;    // by kind of the circuit object: the group, or -1, and the kind here
+    // From run `quiet` on, no gate brings a Z part to an X part and no measurement reads one. Those runs leave the Z parts out, and
+    // the tile only draws the first `live_fills` fills, or all of them below 0. find_quiet sets both.
+    int64_t quiet = std::numeric_limits<int64_t>::max(), live_fills = -1;
+    std::shared_ptr<FillJump> fill_jump = std::make_shared<FillJump>();     // over the end of the last block of fills
 };
+
+// Sets the last two for the runs of a plan. A loop counts as one run here.
+void find_quiet(Plan& p) {
+    const std::vector<CoreRun>& runs = p.runs.runs;
+    size_t quiet = 0;
+    for (size_t i = 0, next; i < runs.size(); i = next) {
+        next = i + 1 + (runs[i].gate == kRunLoop ? static_cast<size_t>(runs[i].row) : 0);
+        for (size_t k = i; k < next; ++k) {
+            const int32_t gate = runs[k].gate;
+            if (gate == kH || gate == kHInv || gate == kMX) quiet = next;
+        }
+    }
+    p.quiet = static_cast<int64_t>(quiet);
+    p.live_fills = quiet ? p.circuit.n : 0;
+    RunWalk walk(p.runs);
+    while (const CoreRun* const run = walk.next()) {
+        if (run - runs.data() >= p.quiet) break;
+        if (run->gate == kM || run->gate == kMX || run->gate == kReset) p.live_fills += run->count;
+        if (run->gate == kMeasureReset) p.live_fills += 2 * run->count;
+    }
+}
 
 // --------------------------------------------------------------------------
 // What every source and fill adds to the columns, from one sweep backwards through the gates.
@@ -1080,7 +1369,7 @@ public:
         for (size_t a = n; a-- > 0;) fill(static_cast<int64_t>(a), f[2 * a + 1]);
         if (too_large()) return false;
         std::reverse(fills.begin(), fills.end());
-        t_.places.resize(t_.places.size() + 4);     // a reader copies four places at once
+        if (!kRows) t_.places.resize(t_.places.size() + 4);     // a reader copies four places at once
         return true;
     }
 
@@ -1283,6 +1572,14 @@ struct Target {
     Write how = Write::all;
     int most_words = 0;     // if not 0, at most this many words of shots together, but whole tiles
     bool raw = false;       // the columns are the M, M_X and RESET outcomes of a circuit object, all in data[0]
+    const int64_t* reference = nullptr;     // with raw, values below q that are added to the columns, or null
+    // At q = 2 without observables: in place of the rows, the columns of a block of 1 << column_shift shots, one after the other. A run
+    // starts at bit 0 of word `word` of each.
+    uint64_t* columns = nullptr;
+    int column_shift = 0;
+    int64_t word = 0;
+
+    uint64_t* column(int64_t c) const { return columns + (c << (column_shift - 6)) + word; }
 };
 
 inline void put(uint8_t* out, int item, int64_t i, uint64_t v) {
@@ -1295,6 +1592,54 @@ inline void put(uint8_t* out, int item, int64_t i, uint64_t v) {
 }
 
 void transpose64(uint64_t* block);
+
+// The values of `width` columns for the shots from .. to - 1 of a run of W words, a row of `stride` values of `item` bytes for each
+// shot. column(c, units) gives a column.
+template <class R, int W, class Column>
+SDIM_FF_INLINE void write_values(const Column& column, int64_t width, int64_t from, int64_t to, uint8_t* data, int item, int64_t stride) {
+    using Unit = typename R::Unit;
+    using Value = typename R::Value;
+    constexpr int64_t kShots = 64 * W, kTogether = 64 / sizeof(Value);
+    const int64_t count = to - from;
+    for (int64_t c0 = 0; c0 < width; c0 += kTogether) {
+        const int64_t now = std::min(width - c0, kTogether);
+        uint8_t* const first = data + c0 * item;
+        if (count < 8) {
+            Unit columns[kTogether][W * R::kUnits];
+            for (int64_t k = 0; k < now; ++k) column(c0 + k, columns[k]);
+            for (int64_t s = 0; s < count; ++s) {
+                for (int64_t k = 0; k < now; ++k) put(first + s * stride * item, item, k, R::value(columns[k], from + s));
+            }
+            continue;
+        }
+        alignas(64) Value columns[kTogether * kShots];
+        for (int64_t k = 0; k < now; ++k) {
+            Unit units[W * R::kUnits];
+            column(c0 + k, units);
+            R::values(units, W, columns + k * kShots);
+        }
+        if (item == static_cast<int>(sizeof(Value))) {
+            turn_rows(columns + from, kShots, now, count, reinterpret_cast<Value*>(first), stride);
+            continue;
+        }
+        alignas(64) Value rows_of[kShots * kTogether];
+        turn_rows(columns + from, kShots, now, count, rows_of, kTogether);
+        const auto wider = [&](auto* to_rows) {
+            for (int64_t s = 0; s < count; ++s) {
+                for (int64_t k = 0; k < now; ++k) {
+                    to_rows[s * stride + k] = static_cast<std::remove_pointer_t<decltype(to_rows)>>(rows_of[s * kTogether + k]);
+                }
+            }
+        };
+        switch (item) {
+            case 1: wider(first); break;
+            case 2: wider(reinterpret_cast<uint16_t*>(first)); break;
+            case 4: wider(reinterpret_cast<uint32_t*>(first)); break;
+            default: wider(reinterpret_cast<uint64_t*>(first)); break;
+        }
+    }
+}
+
 
 // The arrays that a run fills before it reads them. A thread keeps them for its next call, since the pages of new ones cost
 // a small circuit more than its shots do.
@@ -1499,7 +1844,10 @@ public:
         columns_.resize(static_cast<size_t>(window + observables) * U);
         fills_.resize(static_cast<size_t>(kFillBlock) * U);
         Unit* f = frame_.data();
-        for (size_t a = 0; a < n; ++a) std::memcpy(f + (2 * a + 1) * U, fill(static_cast<int64_t>(a), U), U * sizeof(Unit));
+        for (size_t a = 0; a < (p_.quiet ? n : 0); ++a) {
+            std::memcpy(f + (2 * a + 1) * U, fill(static_cast<int64_t>(a), U), U * sizeof(Unit));
+        }
+        const CoreRun* const all_runs = p_.runs.runs.data();
         int64_t record = 0, measured = 0;       // the second counts those in records_
         // Up to kWindow detectors or raw records wait in columns_ for their place in the rows.
         int64_t written = 0, waiting = 0;
@@ -1509,7 +1857,9 @@ public:
             waiting = 0;
         };
         const auto keep = [&](const Unit* row) {
-            std::memcpy(columns_.data() + waiting * U, row, U * sizeof(Unit));
+            Unit* const to = columns_.data() + waiting * U;
+            std::memcpy(to, row, U * sizeof(Unit));
+            if (out.reference) r_.add_constant(to, static_cast<uint64_t>(out.reference[written + waiting]), U);
             if (++waiting == window) write();
         };
         Unit* logical = columns_.data() + window * U;
@@ -1524,6 +1874,7 @@ public:
             const CoreRun& run = *now_run;
             const auto* words = reinterpret_cast<const uint32_t*>(run.at);
             const int32_t code = run.gate;
+            const bool quiet = now_run - all_runs >= p_.quiet;
             if (code == kN1 || code == kN2) {
                 const auto [group, kind] = p_.noise[static_cast<size_t>(run.kind)];
                 if (group < 0) continue;
@@ -1563,6 +1914,10 @@ public:
                 }
             } else if (code >= kCnot && code <= kSwap) {
                 const auto* g = reinterpret_cast<const Group::Pair*>(words);
+                if (quiet) {
+                    x_parts_of<W>(static_cast<uint32_t>(code), g, g + run.count, f);
+                    continue;
+                }
                 gates_of<W>(static_cast<uint32_t>(code), g, g + run.count, f, record, measured);
             } else if (code == kMeasureReset) {
                 if (!out.raw) make_room(run.count);
@@ -1577,7 +1932,7 @@ public:
                         to_record += U;
                     }
                     std::memset(a, 0, U * sizeof(Unit));
-                    std::memcpy(a + U, fill(c.n + record + 1, U), U * sizeof(Unit));
+                    if (!quiet) std::memcpy(a + U, fill(c.n + record + 1, U), U * sizeof(Unit));
                     record += 2;
                 }
                 if (!out.raw) measured += run.count;
@@ -1588,6 +1943,19 @@ public:
                     r_.scale(a, kind.factor, U);
                     r_.scale(a + U, kind.inverse, U);
                 }
+            } else if (quiet) {
+                if (code == kM && !out.raw) make_room(run.count);
+                if (code != kM && code != kReset) continue;
+                for (int64_t k = 0; k < run.count; ++k) {
+                    Unit* const a = f + size_t{2} * words[k] * U;
+                    if (out.raw) {
+                        keep(a);
+                    } else if (code == kM) {
+                        std::memcpy(records_.get() + measured++ * U, a, U * sizeof(Unit));
+                    }
+                    if (code == kReset) std::memset(a, 0, U * sizeof(Unit));
+                }
+                record += run.count;
             } else {
                 const auto* g = reinterpret_cast<const Single*>(words);
                 if (out.raw) {
@@ -1617,6 +1985,10 @@ public:
         constexpr int U = W * R::kUnits;
         const int64_t bytes = out.item ? out.width[part] * out.item : (out.width[part] + 7) / 8;
         if constexpr (R::kUnits == 1) {
+            if (out.columns) {
+                for (int64_t c = 0; c < count; ++c) std::memcpy(out.column(first + c), columns + c * U, U * sizeof(Unit));
+                return;
+            }
             const int64_t stride = (count + 63) / 64;
             std::vector<uint64_t>& rows = work_->rows;
             rows.resize(static_cast<size_t>(stride * 64 * W));
@@ -1642,14 +2014,8 @@ public:
                               out.data[part] + (s - from) * bytes + (out.item ? first * out.item : first / 8), Write::all, isa);
             }
         } else {
-            constexpr int64_t kTogether = 16;
-            for (int64_t c0 = 0; c0 < count; c0 += kTogether) {
-                const int64_t now = std::min(count - c0, kTogether);
-                for (int64_t s = from; s < to; ++s) {
-                    uint8_t* const row = out.data[part] + (s - from) * bytes;
-                    for (int64_t k = 0; k < now; ++k) put(row, out.item, first + c0 + k, R::value(columns + (c0 + k) * U, s));
-                }
-            }
+            write_values<R, W>([&](int64_t c, Unit* column) { std::memcpy(column, columns + c * U, U * sizeof(Unit)); }, count, from, to,
+                               out.data[part] + first * out.item, out.item, out.width[part]);
         }
     }
 
@@ -1703,8 +2069,10 @@ public:
     // The rows of the tiles first .. first + tiles - 1 from a table, `stride` words or values for each shot. rows is the
     // row of shot `from`.
     // With `apart` the rows stay as they are, and the additions wait in later() in any order, with the sets as their rows.
+    // With a `shift`, at q = 2, `rows` is the word of the first tile in the first of the columns that Target describes, of 1 << shift bits.
     SDIM_FF_INLINE void scatter(const Table& table, int64_t first, int64_t tiles, int64_t from, int64_t to,
-                                typename R::Value* rows, int64_t stride, [[maybe_unused]] Isa isa, [[maybe_unused]] bool apart = false) {
+                                typename R::Value* rows, int64_t stride, [[maybe_unused]] Isa isa, [[maybe_unused]] bool apart = false,
+                                [[maybe_unused]] int shift = 0) {
         const uint32_t *ends = table.ends.data(), *places = table.places.data(), *coefs = table.coefs.data();
         const uint64_t q = r_.q, inverse = inverse_64(q);
         [[maybe_unused]] const LongRows* const long_rows = table.long_rows.get();
@@ -1724,6 +2092,12 @@ public:
                 if (long_rows && long_rows->number(set) >= 0) {
                     later.add(static_cast<uint64_t>(shot - from), long_rows->number(set), v);
                     if (later.full()) flush();
+                    return;
+                }
+            }
+            if constexpr (R::kUnits == 1) {
+                if (shift) {
+                    for (uint32_t k = ends[set]; k < ends[set + 1]; ++k) rows[(uint64_t{places[k]} << (shift - 6)) + static_cast<uint64_t>(shot / 64)] ^= uint64_t{1} << (shot & 63);
                     return;
                 }
             }
@@ -1773,13 +2147,14 @@ public:
         }, [&](const Block& block, int64_t base, int64_t events, Lanes& lanes) SDIM_FF_INLINE_LAMBDA {
             if constexpr (R::kUnits == 1) {
                 const Table::Sources& s = table.groups[static_cast<size_t>(block.group)];
-                uint64_t* const to = rows + (base - from) * stride;
+                uint64_t* const to = rows + (shift ? base / 64 : (base - from) * stride);
                 if (block.form >= kFirstEvent) {
                     if (s.kinds.empty()) return false;
-                    scatter_first(table, s, block, events, lanes, to, stride);
+                    scatter_first(table, s, block, events, lanes, to, stride, shift);
                     return true;
                 }
-                scatter_bits(table, s.sets.data() + block.first * s.rank, block.equal ? nullptr : s.bounds.data() + block.first, s.rank, block, events, lanes, to, stride);
+                scatter_bits(table, s.sets.data() + block.first * s.rank, block.equal ? nullptr : s.bounds.data() + block.first, s.rank, block, events, lanes, to, stride,
+                             shift);
                 return true;
             } else {
                 return false;
@@ -2017,6 +2392,19 @@ private:
         }
     }
 
+    // Gates on two qudits where nothing reads a Z part any more
+    template <int W>
+    SDIM_FF_INLINE void x_parts_of(uint32_t code, const Group::Pair* g, const Group::Pair* end, Unit* f) {
+        constexpr int U = W * R::kUnits;
+        const R ring = r_;
+        const auto both = [&](auto&& act) {
+            for (; g != end; ++g) act(f + size_t{2} * g->a * U, f + size_t{2} * g->b * U);
+        };
+        if (code == kCnot) both([&](Unit* a, Unit* b) { ring.add(b, a, U); });
+        if (code == kCnotInv) both([&](Unit* a, Unit* b) { ring.subtract(b, a, U); });
+        if (code == kSwap) both([&](Unit* a, Unit* b) { std::swap_ranges(a, a + U, b); });
+    }
+
     // The values of fill i, U units. The fills are asked for in order, a block of them at a time. They are 0 if no column depends
     // on them. A block of fills has a generator of its own, so the rows are the same.
     SDIM_FF_INLINE const Unit* fill(int64_t i, int U) {
@@ -2029,30 +2417,59 @@ private:
         const int64_t block = i / kFillBlock;
         if (block != filled_) {
             filled_ = block;
-            const int64_t last = std::min(kFillBlock, p_.circuit.n + p_.circuit.records - block * kFillBlock);
+            const int64_t all = p_.live_fills < 0 ? p_.circuit.n + p_.circuit.records : p_.live_fills;
+            const int64_t last = std::min(kFillBlock, all - block * kFillBlock);
             const int64_t width = p_.fill_width;
             // At q = 2 a step has the fills of 8 numbers, otherwise a fill has whole steps.
             const bool bits = width == 1;
             const int64_t steps = bits ? (last + kLanes - 1) / kLanes : last * width / kLanes;
             const int64_t skip = (bits ? kFillBlock / kLanes : kFillBlock * width / kLanes) - steps;
-            words_.resize(static_cast<size_t>(std::max(steps, skip) * kLanes));
+            // The words of a few fills at a time, which stay in the L1 cache.
+            const int64_t some = bits ? kFillBlock : std::max<int64_t>(8, kFillWords / width), pass = std::min(steps, some * width / kLanes);
+            words_.resize(static_cast<size_t>((bits ? steps : pass) * kLanes));
+            const uint64_t* const words = words_.data();
             for (int64_t t = 0; t < tiles_; ++t) {
                 Lanes lanes;
-                lanes.seed(start_, gamma_, static_cast<uint64_t>(first_ + t) * pairs() + p_.blocks.size() +
-                                                   static_cast<uint64_t>(block));
-                for (int64_t g = 0; g < low_ + groups_; ++g) {
-                    if (g) lanes.fill(words_.data(), skip);
-                    lanes.fill(words_.data(), steps);
-                    if (g < low_) continue;
-                    Unit* out = fills_.data() + (t * groups_ + g - low_) * R::kUnits;
-                    if (some_to_) {
-                        for (int64_t k = 0; k < last; ++k) {
-                            r_.draw_some(words_.data() + k * width, static_cast<int>(width), out + k * U, some_from_, some_to_);
-                        }
+                int64_t g = 0;
+                const bool part = low_ + groups_ < p_.shots / 64 || low_;
+                if (part && filling_.size() <= static_cast<size_t>(block)) filling_.resize(static_cast<size_t>(block) + 1);
+                if (Filling* const now = part ? &filling_[static_cast<size_t>(block)] : nullptr;
+                    now && now->tile == first_ && now->group <= low_) {
+                    lanes = now->lanes;
+                    g = now->group;
+                } else {
+                    lanes.seed(start_, gamma_, static_cast<uint64_t>(first_ + t) * pairs() + p_.blocks.size() +
+                                                       static_cast<uint64_t>(block));
+                }
+                for (; g < low_ + groups_; ++g) {
+                    if (g && skip >= kJump) {       // only the last block has a rest
+                        p_.fill_jump->apply(lanes, skip);
+                    } else if (g) {
+                        lanes.skip(skip);
+                    }
+                    if (g < low_) {
+                        lanes.skip(steps);
                         continue;
                     }
-                    for (int64_t k = 0; k < last; ++k) r_.draw(words_.data() + k * width, static_cast<int>(width), out + k * U);
+                    Unit* out = fills_.data() + (t * groups_ + g - low_) * R::kUnits;
+                    if (bits) {
+                        lanes.fill(words_.data(), steps);
+                        for (int64_t k = 0; k < last; ++k) r_.draw(words + k, 1, out + k * U);
+                        continue;
+                    }
+                    for (int64_t k0 = 0; k0 < last; k0 += some, out += some * U) {
+                        const int64_t now = std::min(some, last - k0);
+                        lanes.fill(words_.data(), now * width / kLanes);
+                        if (some_to_) {
+                            for (int64_t k = 0; k < now; ++k) {
+                                r_.draw_some(words + k * width, static_cast<int>(width), out + k * U, some_from_, some_to_);
+                            }
+                        } else if (!r_.draw_all(words, now, width, out, U)) {
+                            for (int64_t k = 0; k < now; ++k) r_.draw(words + k * width, static_cast<int>(width), out + k * U);
+                        }
+                    }
                 }
+                if (part) filling_[static_cast<size_t>(block)] = {first_, g, lanes};
             }
         }
         return fills_.data() + (i % kFillBlock) * U;
@@ -2060,14 +2477,21 @@ private:
 
     uint64_t pairs() const { return plan_pairs(p_); }
 
+    // The generator of a block of fills after the first `group` words of shots of a tile, for the next run on the same tile.
+    struct Filling {
+        int64_t tile = -1, group = 0;
+        Lanes lanes;
+    };
+    std::vector<Filling> filling_;
+
     // The events of a block of uniform sources at q = 2, in steps without branches: the sources and shots, then the sets of the
     // Paulis that are there, then their places, then the bits. bounds is null if the rates are equal. A candidate that is not
     // kept has no Pauli.
     SDIM_FF_INLINE void scatter_bits(const Table& table, const uint32_t* sets, const uint64_t* bounds, int rank, const Block& block, int64_t events,
-                                     Lanes& lanes, uint64_t* rows, int64_t stride) {
+                                     Lanes& lanes, uint64_t* rows, int64_t stride, int shift) {
         constexpr int kBatch = kBatches * kLanes;
         const auto count = static_cast<uint64_t>(block.count), mask = static_cast<uint64_t>(p_.shots - 1);
-        const auto row_bits = static_cast<uint64_t>(stride) * 64;
+        const uint64_t row_bits = shift ? 1 : static_cast<uint64_t>(stride) * 64;
         const bool one = block.form < kOne;
         const uint64_t fixed = one ? uint64_t{1} << (block.form == kPhase) : 0, some = one ? 0 : (uint64_t{1} << rank) - 1;
         alignas(64) uint64_t raw[kGroups * (kLanes + kBatch)], source[kEvents], at[kEvents], bits[kEvents];
@@ -2092,15 +2516,15 @@ private:
                     }
                 }
             }
-            scatter_sets(table, sets, rank, now, source, at, bits, rows, stride);
+            scatter_sets(table, sets, rank, now, source, at, bits, rows, stride, shift);
         }
     }
 
     // The same for a block of first events with choice tables. A second event of a gate in a shot has no Pauli.
     SDIM_FF_INLINE void scatter_first(const Table& table, const Table::Sources& s, const Block& block, int64_t events, Lanes& lanes,
-                                      uint64_t* rows, int64_t stride) {
+                                      uint64_t* rows, int64_t stride, int shift) {
         const auto count = static_cast<uint64_t>(block.count), shots = static_cast<uint64_t>(p_.shots);
-        const auto row_bits = static_cast<uint64_t>(stride) * 64;
+        const uint64_t row_bits = shift ? 1 : static_cast<uint64_t>(stride) * 64;
         const auto rank = static_cast<uint64_t>(s.rank);
         const uint32_t* const kinds = s.kinds.data() + block.first;
         const uint64_t* const bounds = block.equal ? nullptr : s.bounds.data() + block.first;
@@ -2130,15 +2554,16 @@ private:
                 at[i] = shot * row_bits;
                 bits[i] = kept ? table.paulis[static_cast<size_t>(kind.row) + cell] : 0;
             }
-            scatter_sets(table, s.sets.data() + static_cast<uint64_t>(block.first) * rank, s.rank, now, source, at, bits, rows, stride);
+            scatter_sets(table, s.sets.data() + static_cast<uint64_t>(block.first) * rank, s.rank, now, source, at, bits, rows, stride, shift);
         }
     }
 
     // Adds events 0 .. now - 1 to the rows. bits says which of the `rank` sets from sets + source on an event has, and `at` is
     // the first bit of its shot.
     SDIM_FF_INLINE void scatter_sets(const Table& table, const uint32_t* sets, int rank, int now, const uint64_t* source, const uint64_t* at,
-                                     const uint64_t* bits, uint64_t* rows, int64_t stride) {
+                                     const uint64_t* bits, uint64_t* rows, int64_t stride, int shift) {
         constexpr int kNear = 4;        // so many places are copied at once
+        const bool whole = table.words && !shift;
         const uint32_t *ends = table.ends.data(), *places = table.places.data();
         alignas(64) uint64_t set_at[4 * kEvents + 4];
         alignas(64) uint32_t set[4 * kEvents + 4];
@@ -2152,12 +2577,12 @@ private:
             }
         }
         // For rows or tables beyond the caches each step fetches what the next one reads, for all events.
-        const bool ahead = !table.words && p_.shots * stride * 8 > kFarBytes;
+        const bool ahead = !whole && (shift ? int64_t{1} << shift : p_.shots) * stride * 8 > kFarBytes;
         if (ahead) {
             for (size_t i = 0; i < n; ++i) SDIM_FF_FETCH(ends + set[i]);
             for (size_t i = 0; i < n; ++i) SDIM_FF_FETCH(places + ends[set[i]]);
         }
-        if (table.words) {
+        if (whole) {
             for (size_t i = 0; i < n; ++i) {
                 uint64_t* row = rows + (set_at[i] >> 6);
                 const uint64_t* own = table.bits.data() + static_cast<size_t>(set[i]) * static_cast<size_t>(stride);
@@ -2171,9 +2596,9 @@ private:
             const size_t size = ends[set[i] + 1] - ends[set[i]];
             if (targets_.size() < m + size + kNear) targets_.resize(2 * (m + size) + 4096);
             uint64_t* to = targets_.data() + m;
-            for (int k = 0; k < kNear; ++k) to[k] = set_at[i] + from[k];
+            for (int k = 0; k < kNear; ++k) to[k] = set_at[i] + (uint64_t{from[k]} << shift);
             if (size > kNear) {
-                for (size_t k = kNear; k < size; ++k) to[k] = set_at[i] + from[k];
+                for (size_t k = kNear; k < size; ++k) to[k] = set_at[i] + (uint64_t{from[k]} << shift);
             }
             m += size;
         }
@@ -2207,7 +2632,7 @@ private:
                 int64_t n = p_.shots;
                 if (!block.every) {
                     n = kept_counts_ ? p_.counts[block.counts](head[0]) : KeptCounts::count(block.mean, head[0]);
-                    if (n < 0) {
+                    if (n < 0 && (p_.means.empty() || !exact_poisson_count(p_.means[b].data(), head[0], n))) {
                         nb::gil_scoped_acquire gil;
                         if (p_.means.empty()) {
                             n = nb::cast<int64_t>(slow_count_(b, head[0]));
@@ -2430,46 +2855,8 @@ SDIM_FF_INLINE void write_rows(const Run<R>& run, int64_t from, int64_t to, cons
                               out.item, out.data[part], out.how, isa);
             }
         } else {
-            using Value = typename R::Value;
-            constexpr int64_t kShots = 64 * W, kTogether = 64 / sizeof(Value);
-            const int64_t count = to - from, item = out.item;
-            for (int64_t c0 = 0; c0 < width; c0 += kTogether) {
-                const int64_t now = std::min(width - c0, kTogether);
-                uint8_t* const first = out.data[part] + c0 * item;
-                if (count < 8) {
-                    Unit columns[kTogether][W * R::kUnits];
-                    for (int64_t k = 0; k < now; ++k) run.template column<W>(base + c0 + k, columns[k]);
-                    for (int64_t s = 0; s < count; ++s) {
-                        for (int64_t k = 0; k < now; ++k) put(first + s * width * item, out.item, k, R::value(columns[k], from + s));
-                    }
-                    continue;
-                }
-                alignas(64) Value columns[kTogether * kShots];
-                for (int64_t k = 0; k < now; ++k) {
-                    Unit column[W * R::kUnits];
-                    run.template column<W>(base + c0 + k, column);
-                    R::values(column, W, columns + k * kShots);
-                }
-                if (item == static_cast<int64_t>(sizeof(Value))) {
-                    turn_rows(columns + from, kShots, now, count, reinterpret_cast<Value*>(first), width);
-                    continue;
-                }
-                alignas(64) Value rows_of[kShots * kTogether];
-                turn_rows(columns + from, kShots, now, count, rows_of, kTogether);
-                const auto wider = [&](auto* to_rows) {
-                    for (int64_t s = 0; s < count; ++s) {
-                        for (int64_t k = 0; k < now; ++k) {
-                            to_rows[s * width + k] = static_cast<std::remove_pointer_t<decltype(to_rows)>>(rows_of[s * kTogether + k]);
-                        }
-                    }
-                };
-                switch (item) {
-                    case 1: wider(first); break;
-                    case 2: wider(reinterpret_cast<uint16_t*>(first)); break;
-                    case 4: wider(reinterpret_cast<uint32_t*>(first)); break;
-                    default: wider(reinterpret_cast<uint64_t*>(first)); break;
-                }
-            }
+            write_values<R, W>([&](int64_t c, Unit* column) { run.template column<W>(base + c, column); }, width, from, to,
+                               out.data[part], out.item, width);
         }
         base += width;
     }
@@ -2547,6 +2934,12 @@ SDIM_FF_INLINE void run_shots(const Plan& p, Run<R>& run, int64_t first, int64_t
     } else {
         run.template go<W>(tile, tiles, low, from, from + count);
     }
+    if constexpr (R::kUnits == 1) {
+        if (out.columns) {
+            for (int64_t c = 0; c < out.width[0]; ++c) run.template column<W>(c, out.column(c));
+            return;
+        }
+    }
     write_rows<R, W>(run, from - 64 * low, from - 64 * low + count, out, isa, rows);
 }
 
@@ -2557,6 +2950,12 @@ SDIM_FF_INLINE void run_width(const Plan& p, const Table* table, Run<R>& run, in
         const int64_t tile = first / p.shots, from = first - tile * p.shots;
         using Value = typename R::Value;
         const int64_t stride = R::kUnits == 1 ? (out.width[0] + 63) / 64 + (out.width[1] + 63) / 64 : out.width[0] + out.width[1];
+        if constexpr (R::kUnits == 1) {
+            if (out.columns) {
+                run.scatter(*table, tile, words * 64 / p.shots, from, from + count, out.column(0), stride, isa, false, out.column_shift);
+                return;
+            }
+        }
         const bool apart = run.takes_apart(*table, count, stride);
         const int64_t some = apart ? std::max<int64_t>(1, kBlock / (stride * static_cast<int64_t>(sizeof(Value)))) : count;
         rows.assign((static_cast<size_t>(stride * some) * sizeof(Value) + 7) / 8, 0);
@@ -2625,10 +3024,11 @@ Isa kernel_of(Isa isa, const X86Words& words) {
 #endif
 }
 
-constexpr int64_t kTableBytes = 1 << 19;
+constexpr int64_t kTableBytes = 1 << 19, kFrameBytes = 1 << 19;
 
 template <class R>
-void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, int64_t first, int64_t count, Target out, Isa isa) {
+void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, int64_t first, int64_t count, Target out, Isa isa,
+               const SmallFrame::ColumnReader* reader) {
     Run<R> run(p, ring, start, gamma, slow_count, kept_counts);
     std::vector<uint64_t>& rows = run.rows();
     [[maybe_unused]] const Isa kernel = kernel_of(isa, x86_words());
@@ -2637,37 +3037,56 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
     if (table && R::kUnits > 1) {
         usual = std::min(usual, kTableBytes / 64 / static_cast<int64_t>(sizeof(typename R::Value)) / std::max<int64_t>(1, out.width[0] + out.width[1]));
     }
-    const int least = static_cast<int>(p.shots / 64), most = std::max(least, static_cast<int>(usual));
+    const int least = static_cast<int>(p.shots / 64);
+    int most = std::max(least, static_cast<int>(usual));
+    // So should the frame of a run through the gates. Fewer shots together give the same rows.
+    if (!table) {
+        const int64_t bytes = 2 * p.circuit.n * R::kUnits * static_cast<int64_t>(sizeof(typename R::Unit));
+        while (most > 1 && bytes * most > kFrameBytes) most /= 2;
+    }
 #ifdef SDIM_FF_X86
     // Short rows of a table are faster with 256 bits, up to 1.7 times at d = 3. The rows are the same.
     const bool narrow = table && out.width[0] + out.width[1] < 512 && kernel_of(Isa::avx2, x86_words()) == Isa::avx2;
 #endif
-    while (count > 0) {
-        const int64_t skip = first % p.shots;
-        // Fewer words than a tile has are enough for a few shots in the gates.
-        int words = table ? least : 1;
-        const auto reach = [&] { return (skip / 64 / words + 1) * words * 64 - skip; };
-        while (words < most && reach() < count) words *= 2;
-        const int64_t now = std::min(count, reach());
+    const auto draw = [&](int64_t count) {
+        while (count > 0) {
+            const int64_t skip = first % p.shots;
+            // Fewer words than a tile has are enough for a few shots in the gates.
+            int words = table ? least : 1;
+            const auto reach = [&] { return (skip / 64 / words + 1) * words * 64 - skip; };
+            while (words < most && reach() < count) words *= 2;
+            const int64_t now = std::min(count, reach());
 #ifdef SDIM_FF_X86
-        if (kernel == Isa::avx512 && !narrow) {
-            run_avx512(p, table, run, words, first, now, out, isa, rows);
-        } else if (kernel == Isa::avx512 || kernel == Isa::avx2) {
-            run_avx2(p, table, run, words, first, now, out, isa, rows);
-        } else
+            if (kernel == Isa::avx512 && !narrow) {
+                run_avx512(p, table, run, words, first, now, out, isa, rows);
+            } else if (kernel == Isa::avx512 || kernel == Isa::avx2) {
+                run_avx2(p, table, run, words, first, now, out, isa, rows);
+            } else
 #endif
-        {
-            run_plain(p, table, run, words, first, now, out, isa, rows);
+            {
+                run_plain(p, table, run, words, first, now, out, isa, rows);
+            }
+            out.word += now / 64;
+            for (int part = 0; part < 2 && !out.columns; ++part) {
+                out.data[part] += now * (out.item ? out.width[part] * out.item : (out.width[part] + 7) / 8);
+            }
+            first += now;
+            count -= now;
         }
-        for (int part = 0; part < 2; ++part) {
-            out.data[part] += now * (out.item ? out.width[part] * out.item : (out.width[part] + 7) / 8);
-        }
-        first += now;
-        count -= now;
+    };
+    if (!reader) return draw(count);
+    const int64_t block = int64_t{1} << out.column_shift;
+    const auto size = static_cast<size_t>(out.width[0] * (block / 64));
+    for (int64_t done = 0; done < count; done += block) {
+        const int64_t now = std::min(count - done, block);
+        out.word = 0;
+        if (table) std::memset(out.columns, 0, size * sizeof(uint64_t));
+        draw(now);
+        (*reader)(done, now);
     }
 }
 
-class FrameForward final : public SmallFrame {
+class FrameForward final : public SmallFrame, public RecordFrame {
 public:
     FrameForward(int64_t n, int64_t q) {
         if (n < 0 || q < 2 || q >= int64_t{1} << 31) throw nb::value_error("FrameForward: a size is out of range");
@@ -2717,11 +3136,10 @@ public:
                 known[k] = 1;
                 const char channel = kinds[k].channel;
                 if (channel == 't') return false;
-                nb::object text;
-                if (run.gate == kN1) text = nb::steal(PyUnicode_FromStringAndSize(&channel, 1));
+                if (run.gate == kN1 && channel == '2') return false;
                 uint64_t bits;
                 std::memcpy(&bits, &kinds[k].p, 8);
-                const PlainRate rate = plain_rate(rate_of, run.gate == kN1 ? text.ptr() : nullptr, bits, q);
+                const PlainRate rate = plain_rate(rate_of, run.gate == kN1 ? channel : '2', bits, q);
                 if (rate.found == PlainRate::other) return false;
                 if (rate.found == PlainRate::some) {
                     Plain now = rate.plain;
@@ -2742,6 +3160,7 @@ public:
             plain_[own].count += run.count;
             if ((p.group_sizes[static_cast<size_t>(group)] += run.count) >= int64_t{1} << 40) return false;
         }
+        find_quiet(p);
         return true;
     }
 
@@ -2782,6 +3201,7 @@ public:
             if ((size += run.count) >= int64_t{1} << 40) return false;
         }
         p.by_run = true;
+        find_quiet(p);
         held_core_ = std::move(held);
         p.core = held_core_.get();
         return true;
@@ -2805,6 +3225,12 @@ public:
     // mean, word) is the number of candidates that quick_count leaves open. Returns the expected number of events in a shot.
     double prepare(int64_t per_word, int64_t fill_width, int64_t least_events, int64_t most_work, int64_t most_events,
                    nb::object slow_count) override {
+        const double expected = make_ready(per_word, fill_width, least_events, most_work, most_events);
+        slow_count_ = std::move(slow_count);
+        return expected;
+    }
+    // The same without the GIL.
+    double make_ready(int64_t per_word, int64_t fill_width, int64_t least_events, int64_t most_work, int64_t most_events) {
         Plan& p = plan_;
         const int64_t q = p.circuit.q;
         if (per_word < 1 || fill_width < 1 || fill_width > 64 || (fill_width == 1) != (q == 2) || least_events != 256 ||
@@ -2891,7 +3317,6 @@ public:
                 p.means.push_back({mean.w[0], mean.w[1], mean.w[2]});
             }
         }
-        slow_count_ = std::move(slow_count);
         ready_ = true;
         return total.value();
     }
@@ -3009,9 +3434,13 @@ public:
     // rows[ends[i] .. ends[i + 1]) with their factors. constant says that without noise each sum is a constant for a start in |0>,
     // as record_relations finds them. The fills cancel then, and the run leaves them out.
     void take_relations(I64 ends, I64 rows, I64 factors, bool constant) {
+        const auto all = [](const I64& a) { return std::span<const int64_t>(a.data(), a.shape(0)); };
+        take_sums(all(ends), all(rows), all(factors), constant);
+    }
+    void take_sums(std::span<const int64_t> ends, std::span<const int64_t> rows, std::span<const int64_t> factors, bool constant) {
         Circuit& c = plan_.circuit;
-        const size_t n = ends.shape(0), terms = rows.shape(0);
-        bool good = !ready_ && n > 0 && factors.shape(0) == terms && ends.data()[0] == 0 &&
+        const size_t n = ends.size(), terms = rows.size();
+        bool good = !ready_ && n > 0 && factors.size() == terms && ends.data()[0] == 0 &&
                     ends.data()[n - 1] == static_cast<int64_t>(terms) && n <= size_t{1} << 31;
         for (size_t i = 1; good && i < n; ++i) good = ends.data()[i - 1] <= ends.data()[i];
         for (size_t i = 0; good && i < terms; ++i) {
@@ -3027,6 +3456,41 @@ public:
         c.only_relations = constant;
     }
 
+    // The gates and the noise of a circuit object with its loops written out, and no detectors. The object isn't needed after this.
+    // take() and prepare() come next. False as in read_core.
+    bool read_gates(const CircuitCore& core, nb::handle rate_of) override { return read_core(core, CoreList::all, rate_of) && only_gates(); }
+    // For noise of any kind as in read_core_kinds, with take() and finish() to come next.
+    bool read_gates_kinds(std::shared_ptr<const CircuitCore> core, nb::handle kind_of) override {
+        return read_core_kinds(std::move(core), CoreList::all, kind_of) && only_gates();
+    }
+    void take(const Relations& relations) override { take_sums(relations.ends, relations.rows, relations.factors, true); }
+    double get_ready(int64_t per_word, int64_t fill_width, int64_t most_work) override {
+        return make_ready(per_word, fill_width, kEvents, most_work, int64_t{1} << 14);
+    }
+    void ask_for_counts(nb::object slow_count) override { slow_count_ = std::move(slow_count); }
+    std::vector<int64_t> gate_factors() const override { return factors(); }
+    GateList gate_list() const override {
+        const Circuit& c = plan_.circuit;
+        GateList out;
+        out.count = c.gates.size();
+        out.pairs = c.gates.data();
+        out.runs = c.gate_runs.data();
+        out.run_count = c.gate_runs.size();
+        return out;
+    }
+
+private:
+    bool only_gates() {
+        write_out();
+        plan_.core = nullptr;
+        plan_.by_run = false;
+        plan_.runs = CoreRuns{};
+        plan_.circuit.detectors = 0;
+        held_core_.reset();
+        return true;
+    }
+
+public:
     // The number of sites of each kind.
     int64_t group_size(int64_t g) const {
         return plan_.core ? plan_.group_sizes[static_cast<size_t>(g)] : plan_.circuit.groups[static_cast<size_t>(g)].size();
@@ -3126,6 +3590,7 @@ public:
                 if (!made && row_words(plan_.circuit) <= most_words) sweep(std::integral_constant<Sets, Sets::bits>{});
             }
         }
+        if (made && made->words && !has_observables()) list_places(*made);
         if (made && plan_.circuit.q == 2) {
             made->paulis.resize(plan_.choices.size() / 4);
             for (size_t i = 0; i < plan_.choices.size(); ++i) made->paulis[i / 4] |= static_cast<uint8_t>((plan_.choices[i] != 0) << (i % 4));
@@ -3197,10 +3662,7 @@ public:
             (packed && c.q != 2) || (write != static_cast<int>(Write::all) && write != static_cast<int>(Write::stream) && write != static_cast<int>(Write::clear))) {
             throw nb::value_error("FrameForward: the arguments of a draw are not valid");
         }
-        // A stream has 2^56 pair numbers (sdim/_poisson_plan.py), and a shot has a number below 2^63.
-        const uint64_t end = static_cast<uint64_t>(first) + static_cast<uint64_t>(count);
-        if (end >> 63 || end / static_cast<uint64_t>(plan_.shots) + 1 > (uint64_t{1} << 56) / std::max<uint64_t>(1, plan_pairs(plan_)))
-            throw nb::value_error("the stream of this seed has no more shots");
+        check_end(first, count);
         const int64_t columns = static_cast<int64_t>(c.ends.size()) - 1;
         Py_buffer views[2];
         int held = 0;
@@ -3250,6 +3712,24 @@ public:
         return ready_;
     }
 
+    int64_t column_words(bool from_table) const override {
+        if (!ready_ || plan_.circuit.q != 2 || has_observables() || (from_table && (!table_ || table_->places.empty()))) return 0;
+        return std::max<int64_t>(8, plan_.shots / 64);
+    }
+    void draw_columns(uint64_t start, uint64_t gamma, int64_t first, int64_t count, uint64_t* columns, Isa isa, bool from_table,
+                      const ColumnReader& reader) const override {
+        check_end(first, count);
+        const int64_t words = column_words(from_table);
+        if (!words || first % (64 * words)) {
+            throw nb::value_error("FrameForward: the arguments of a draw are not valid");
+        }
+        Target out{};
+        out.width[0] = plan_.circuit.detectors;
+        out.columns = columns;
+        out.column_shift = std::countr_zero(static_cast<uint64_t>(64 * words));
+        run(start, gamma, first, count, out, isa, from_table, &reader);
+    }
+
     void draw(uint64_t start, uint64_t gamma, int64_t count, uint8_t* det, uint8_t* obs, int item, Isa isa,
               bool from_table) const override {
         if (!ready_ || (from_table && !table_) || count < 0 || (!item && plan_.circuit.q != 2)) {
@@ -3285,9 +3765,9 @@ public:
     }
 
     // Shots first .. first + count - 1 of a circuit object. Without `obs` the columns of `det` are the M, M_X and RESET outcomes as
-    // shifts from the reference shot.
+    // shifts from the reference shot, or with `reference` their values.
     void sample_object(uint64_t start, uint64_t gamma, int64_t first, int64_t count, nb::handle det, nb::handle obs, bool packed,
-                       int most_words, const std::string& isa_text) const {
+                       int most_words, const std::string& isa_text, std::optional<I64> reference) const {
         Isa isa;
         if (!ready_ || !plan_.core || !isa_from_name(isa_text, isa) || !isa_supported(isa) || first < 0 || count < 0 || (packed && plan_.circuit.q != 2)) {
             throw nb::value_error("FrameForward: the arguments of a draw are not valid");
@@ -3315,6 +3795,14 @@ public:
             }
             out.item = packed ? 0 : item;
             out.data[part] = static_cast<uint8_t*>(view.buf);
+        }
+        if (reference) {
+            const auto q = static_cast<uint64_t>(plan_.circuit.q);
+            const int64_t *from = reference->data(), *to = from + reference->size();
+            if (!out.raw || to - from != out.width[0] || std::any_of(from, to, [&](int64_t v) { return static_cast<uint64_t>(v) >= q; })) {
+                throw nb::value_error("FrameForward: a reference shot needs a value below q for each record");
+            }
+            out.reference = from;
         }
         run(start, gamma, first, count, out, isa, false);
     }
@@ -3462,13 +3950,40 @@ private:
     }
 
     // The run of sample() and draw(), without the GIL.
-    void run(uint64_t start, uint64_t gamma, int64_t first, int64_t count, const Target& out, Isa isa, bool from_table) const {
+    bool has_observables() const { return static_cast<int64_t>(plan_.circuit.ends.size()) - 1 != plan_.circuit.detectors; }
+
+    // The places of sets that are rows of bits, which draw_columns() needs. None for sets with many places, which are slow one by one.
+    static void list_places(Table& t) {
+        const auto words = static_cast<size_t>(t.words), sets = t.bits.size() / words;
+        size_t all = 0;
+        for (const uint64_t w : t.bits) all += static_cast<size_t>(std::popcount(w));
+        if (all > sets * (8 + 4 * words)) return;
+        t.ends.assign(1, 0);
+        t.ends.reserve(sets + 1);
+        t.places.clear();
+        t.places.reserve(all + 4);
+        for (size_t i = 0; i < t.bits.size(); ++i) {
+            for (uint64_t w = t.bits[i]; w; w &= w - 1) t.places.push_back(static_cast<uint32_t>(i % words * 64) + static_cast<uint32_t>(std::countr_zero(w)));
+            if (i % words == words - 1) t.ends.push_back(static_cast<uint32_t>(t.places.size()));
+        }
+        t.places.resize(all + 4);       // a reader copies four places at once
+    }
+
+    // A stream has 2^56 pair numbers (sdim/_poisson_plan.py), and a shot has a number below 2^63.
+    void check_end(int64_t first, int64_t count) const {
+        const uint64_t end = static_cast<uint64_t>(first) + static_cast<uint64_t>(count);
+        if (end >> 63 || end / static_cast<uint64_t>(plan_.shots) + 1 > (uint64_t{1} << 56) / std::max<uint64_t>(1, plan_pairs(plan_)))
+            throw nb::value_error("the stream of this seed has no more shots");
+    }
+
+    void run(uint64_t start, uint64_t gamma, int64_t first, int64_t count, const Target& out, Isa isa, bool from_table,
+             const ColumnReader* reader = nullptr) const {
         // The sums cost as much as some ten counts without them.
         const bool kept_counts = count > kFewTiles * plan_.shots;
         if (kept_counts) std::call_once(counted_, [&] { set_counts(); });
         const auto as = [&](auto ring) {
             nb::gil_scoped_release unlocked;
-            sample_as(plan_, from_table ? table_.get() : nullptr, ring, start, gamma, slow_count_, kept_counts, first, count, out, isa);
+            sample_as(plan_, from_table ? table_.get() : nullptr, ring, start, gamma, slow_count_, kept_counts, first, count, out, isa, reader);
             if (out.how != Write::all) write_fence();
         };
         const int64_t q = plan_.circuit.q;
@@ -3476,7 +3991,7 @@ private:
         if (q == 2) {
             as(Bits{});
         } else if (q == 3) {
-            as(Trits{});
+            as(Trits{3, isa});
         } else if (q <= 128) {
             as(Residues<uint8_t>{static_cast<uint64_t>(q), isa});
         } else if (q <= 1 << 15) {
@@ -3615,6 +4130,12 @@ nb::object new_small_frame(int64_t n, int64_t q, SmallFrame*& made) {
     return object;
 }
 
+nb::object new_record_frame(int64_t n, int64_t q, RecordFrame*& made) {
+    auto own = std::make_unique<FrameForward>(n, q);
+    made = own.get();
+    return nb::cast(own.release(), nb::rv_policy::take_ownership);
+}
+
 SmallFrame* small_frame_of(nb::handle plan) {
     return nb::isinstance<FrameForward>(plan) ? nb::inst_ptr<FrameForward>(plan) : nullptr;
 }
@@ -3643,7 +4164,7 @@ void bind_frame_forward(nb::module_& m) {
         .def("factors", &FrameForward::factors)
         .def("take_records", &FrameForward::take_records)
         .def("sample_object", &FrameForward::sample_object, "start"_a, "gamma"_a, "first"_a, "count"_a, "det"_a, "obs"_a.none(), "packed"_a,
-             "most_words"_a, "isa"_a)
+             "most_words"_a, "isa"_a, "reference"_a.noconvert().none() = nb::none())
         .def("bytes", &FrameForward::bytes)
         .def("gate_rows", &FrameForward::gate_rows)
         .def("take_relations", &FrameForward::take_relations, "ends"_a, "rows"_a, "factors"_a, "constant"_a = false)

@@ -163,8 +163,8 @@ class Residues {
     using Word = typename F::Word;
 
 public:
-    Residues(I64 n, I64 q)
-        : f_(q), n_(n), q_(static_cast<U64>(q)), half_((static_cast<U64>(q) + 1) / 2), blocks_((n + F::kEntries - 1) / F::kEntries),
+    Residues(I64 n, I64 q, PhaseLog* log)
+        : log_(log), f_(q), n_(n), q_(static_cast<U64>(q)), half_((static_cast<U64>(q) + 1) / 2), blocks_((n + F::kEntries - 1) / F::kEntries),
           tile_((blocks_ + 63) / 64), stride_(blocks_ * F::kWords),
           memory_(static_cast<std::size_t>(2 * n * stride_) * sizeof(Word)),
           pending_(static_cast<std::size_t>(kBatch * stride_) * sizeof(Word)), mask_(2 * n), phase_(2 * n), neg_(2 * n),
@@ -183,6 +183,10 @@ public:
         alive_[xs(a)] = (bits >> 1) & 1;
     }
     void negate(std::int32_t i) { neg_[i] ^= 1; }
+    // After a reset, whose string has no phase whatever the outcome was.
+    void log_reset(std::int32_t i) {
+        if (log_) log_->clear(i);
+    }
     // The phase of the operator that string i stands for, plus v.
     void shift(std::int32_t i, U64 v) { phase_[i] = (phase_[i] + (neg_[i] ? q_ - v : v)) % q_; }
     U64 half() const { return half_; }
@@ -197,6 +201,7 @@ public:
         }
         const U32 c = (inverse != (neg_[i] != neg_[j])) ? static_cast<U32>(q_ - 1) : 1;
         add(i, x(j), mask_[j], c);
+        if (log_) log_->multiply(i, j, c != 1);
         phase_[i] = (phase_[i] + (c == 1 ? phase_[j] : q_ - phase_[j])) % q_;
     }
 
@@ -208,6 +213,7 @@ public:
         if (p < 0) {
             const U64 value = neg_[i] ? (q_ - phase_[i]) % q_ : phase_[i];
             record(static_cast<I64>(value), true);
+            if (log_) log_->read(i, neg_[i]);
             return value;
         }
         const U64 outcome = static_cast<U64>(draw.call(draw.self));
@@ -224,6 +230,7 @@ public:
         pending_phase_[j] = (phase_[i] + q_ - target) % q_ * scale % q_;
         pivot_[j] = p;
         pivot_tiles_ |= tile_of(p);
+        if (log_) log_->draw(i, neg_[i], j, static_cast<std::uint32_t>(scale));
 
         clear(i);
         phase_[i] = target;
@@ -292,12 +299,17 @@ private:
     }
     // Applies the pending collapses [seen_[i], to) to string i.
     void catch_up(std::int32_t i, int to) {
-        if (mask_[i] & pivot_tiles_)
-            for (int j = seen_[i]; j < to; ++j)
-                if (const U32 c = f_.get(x(i), pivot_[j])) {
+        if (mask_[i] & pivot_tiles_) {
+            if (log_ && seen_[i] < to) log_->begin_collapse(i, seen_[i], to);
+            for (int j = seen_[i]; j < to; ++j) {
+                const U32 c = f_.get(x(i), pivot_[j]);
+                if (log_) log_->coefficient(c);
+                if (c) {
                     add(i, pending(j), pending_mask_[j], c);
                     phase_[i] = (phase_[i] + c * pending_phase_[j]) % q_;
                 }
+            }
+        }
         if (seen_[i] < to) seen_[i] = static_cast<std::uint8_t>(to);
     }
     void flush() {
@@ -312,6 +324,7 @@ private:
         pivot_tiles_ = 0;
     }
 
+    PhaseLog* log_;     // or null
     F f_;
     I64 n_;
     U64 q_, half_;
@@ -328,8 +341,8 @@ private:
 
 template <class F>
 I64 run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
-         std::vector<std::uint8_t>& deterministic) {
-    Residues<F> t(ops.n, ops.d);
+         std::vector<std::uint8_t>& deterministic, PhaseLog* log) {
+    Residues<F> t(ops.n, ops.d, log);
     const U64 q = static_cast<U64>(ops.d);
     for (I64 a = 0; a < ops.n; ++a) t.set_alive(a, live[ops.count + a]);
     const auto record = [&](I64 value, bool fixed) {
@@ -381,6 +394,7 @@ I64 run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, st
                 case Op::measure: t.measure(a, after & 2, draw, record); break;
                 case Op::reset:
                     if (const U64 v = t.measure(a, after & 2, draw, record)) t.shift(t.zs(a), q - v);
+                    t.log_reset(t.zs(a));
                     break;
                 case Op::measure_x:
                     h(a, true);
@@ -396,22 +410,22 @@ I64 run(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, st
 
 template <class K>
 I64 run_with(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
-              std::vector<std::uint8_t>& deterministic) {
-    if (ops.d == 3) return run<Trits<K>>(ops, live, draw, values, deterministic);
-    if (ops.d < (1 << 15)) return run<Entries<U16, U32, K>>(ops, live, draw, values, deterministic);
-    return run<Entries<U32, U64, K>>(ops, live, draw, values, deterministic);
+              std::vector<std::uint8_t>& deterministic, PhaseLog* log) {
+    if (ops.d == 3) return run<Trits<K>>(ops, live, draw, values, deterministic, log);
+    if (ops.d < (1 << 15)) return run<Entries<U16, U32, K>>(ops, live, draw, values, deterministic, log);
+    return run<Entries<U32, U64, K>>(ops, live, draw, values, deterministic, log);
 }
 
 }  // namespace
 
 I64 residue_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, ColumnDraw draw, std::vector<I64>& values,
-                 std::vector<std::uint8_t>& deterministic) {
+                 std::vector<std::uint8_t>& deterministic, PhaseLog* log) {
 #ifdef SDIM_RESIDUE_X86
-    if (isa == Isa::avx512) return run_with<Avx512>(ops, live, draw, values, deterministic);
-    if (isa == Isa::avx2) return run_with<Avx2>(ops, live, draw, values, deterministic);
+    if (isa == Isa::avx512) return run_with<Avx512>(ops, live, draw, values, deterministic, log);
+    if (isa == Isa::avx2) return run_with<Avx2>(ops, live, draw, values, deterministic, log);
 #endif
     (void)isa;
-    return run_with<Base>(ops, live, draw, values, deterministic);
+    return run_with<Base>(ops, live, draw, values, deterministic, log);
 }
 
 }  // namespace sdim_native

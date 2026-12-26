@@ -574,6 +574,44 @@ def test_both_searches_leave_out_the_same_circuits(q, monkeypatch):
     assert 10 < sum(left) < len(left) - 10
 
 
+def layered_circuit(q, n, layers, start=2, seed=1):
+    """H on every second qudit, or with start=10 on nine of ten and with 1 on all, layers of CNOT gates on random pairs and a measurement of all."""
+    rng = random.Random(seed)
+    circuit = Circuit(n, q)
+    circuit.add_gates("H", [a for a in range(n) if (a % 10 if start == 10 else a % start == 0)])
+    for _ in range(layers):
+        order = rng.sample(range(n), n)
+        for a, b in zip(order[::2], order[1::2]):
+            circuit.add_gate("CNOT", a, b)
+    circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+@pytest.mark.parametrize("q", (2, 3, 5, 257, 65537))
+def test_a_full_last_step_is_left_out(q):
+    """Only where the relations would be over the limit, and both searches choose the same."""
+    from sdim import _measurement_records_kernel as kernel
+
+    left_out = 0
+    for n in (100, 128, 300):
+        circuits = [layered_circuit(q, n, layers) for layers in (3, 5, 7, 10)]
+        circuits += [layered_circuit(q, n, layers, start) for layers in (6, 10) for start in (10, 1)]
+        for layers, circuit in enumerate(circuits):
+            gates, factors = records._read(None, [circuit], n, q, False, False)[:2]
+            terms = len(kernel.record_relations(n, q, gates, factors, 1 << 40, 1 << 40)[1])
+            usual = records.most_terms(q, len(gates) // 3, n, *records._MOST_TERMS)
+            for most in (usual, 9 * n):
+                search = kernel._Search(n, q, 1 << 40)
+                found = kernel._relations(search, gates, factors, most)
+                left_out += search.full
+                assert (found is None) is (terms > most), (n, layers, most, terms)
+                if NATIVE:
+                    native = _backend._native().record_relations(n, q, gates, factors, most, 1 << 40)
+                    assert (native is None) is (found is None)
+                    assert found is None or all(map(np.array_equal, native[:3], found))
+    assert left_out >= (1 if q == 2 else 2)
+
+
 def ladder_circuit(q, n, rounds, noise=0.01):
     """CNOTs down all qudits and a measurement of each, where a record depends on most of those before it."""
     circuit = Circuit(n, q)
@@ -602,6 +640,18 @@ def test_long_sums_give_the_same_relations_and_the_same_stop(q, monkeypatch):
         assert [found is None for found in searches(circuit, q)] == [most < terms] * 2
 
 
+def count_core_plans(monkeypatch, found: list) -> None:
+    """Appends to `found` for each plan, or search that stops, from the object of a circuit."""
+    plan = records._core_plan
+
+    def counted(*args):
+        made = plan(*args)
+        if made is not None:
+            found.append(1)
+        return made
+    monkeypatch.setattr(records, "_core_plan", counted)
+
+
 @pytest.mark.parametrize("q", (2, 3, 5, LARGE))
 @pytest.mark.parametrize("kind", ("store", "table", "list", "start"))
 def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
@@ -611,6 +661,7 @@ def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
     searched = []
     search = records._relations
     monkeypatch.setattr(records, "_relations", lambda *args: searched.append(1) or search(*args))
+    count_core_plans(monkeypatch, searched)
     monkeypatch.setattr(records, "_MOST_TERMS", (100, 0))
     monkeypatch.setattr(_form_shots, "form_plan", lambda *args, **kwargs: None)
 
@@ -865,13 +916,14 @@ def test_a_call_at_another_dimension_changes_no_rows(q, monkeypatch):
             np.testing.assert_array_equal(one, two)
 
 
-def forms_only(native, n, q, gates, factors, most):
+def forms_only(native, n, q, gates, factors, most, kept=None):
     return _form_shots.relations_of_gates(n, q, gates, factors, most)
 
 
 @pytest.mark.parametrize("q", (2, 3, 5, LARGE))
 def test_forms_give_the_rows_of_the_search(q, monkeypatch):
     """A row depends on the noise and the fills, and not on the relations. So circuits with noise can take the forms."""
+    monkeypatch.setattr(records, "_core_plan", lambda *args: None)      # whose search is in C++
     own = records._relations
     other = 0
     for seed in range(16):
@@ -1344,6 +1396,7 @@ def test_a_noisy_circuit_with_many_gates_has_one_plan(q, monkeypatch):
     made = []
     plan_of = _measurement_records.plan_of
     monkeypatch.setattr(_measurement_records, "plan_of", lambda *args, **options: made.append(1) or plan_of(*args, **options))
+    count_core_plans(monkeypatch, made)
     program = Program(circuit)
     # A list without the extension.
     store = circuit.__dict__["operations"] if _backend._native() is not None else None

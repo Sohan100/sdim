@@ -17,7 +17,7 @@ from functools import partial
 
 import numpy as np
 
-from . import _backend, _composite_records, _streams
+from . import _backend, _composite_records, _sampling, _streams
 from . import _frame_forward as frame
 from ._locks import alone_under_lock
 from ._primes import isprime
@@ -117,16 +117,19 @@ class RecordPlan:
         if noise.native is not None:
             self.rows = _backend._native().RecordRows(q, self.records, noise.fill_width, ends, rows, coefs, constants,
                                                      slots, self.columns)
+        self._make_room(len(constants))
+
+    def _make_room(self, detectors: int) -> None:
+        """What the calls share, once the noise and the relations are there."""
+        q, noise = self.q, self.noise
         # The rows of the detectors: packed at q = 2, else values that have room for a sum of two.
         self.dtype = _DETECTORS[0 if q <= 128 else 1 if q <= 1 << 15 else 2]
-        self.width = (len(constants) + 7) // 8 if q == 2 else len(constants)
+        self.width = (detectors + 7) // 8 if q == 2 else detectors
         self.packed_width = (self.columns + 7) // 8
-        # For `same_records`, which has the lock of the only program with this plan.
-        self.one_row = self.det_rows(1)
         self.from_table = False
         self._calls = 0
         row = max(1, self.width * self.dtype.itemsize)
-        # `same_records` takes calls of up to `few` shots.
+        # The calls of `next_calls` have up to `few` shots.
         self.few = self.piece = _PIECE_SHOTS * max(1, _PIECE_BYTES // row // _PIECE_SHOTS)
         while q > 2 and self.piece * row > _MOST_PIECE_BYTES and self.piece > max(_FEWEST_SHOTS, noise.shots):
             self.piece //= 2
@@ -161,6 +164,9 @@ class RecordPlan:
         """Writes the records of the shots from `first` on, a multiple of 64, to the rows of out."""
         isa = isa or _backend.native_isa()
         count = len(out)
+        if self.noisy and self.rows is not None and self.rows.sample(*key, first, count, None, out, packed, isa, stream,
+                                                                     self.noise.native, self.from_table):
+            return
         room, none = self.det_rows(min(count, self.piece)) if self.noisy else (None, None)
         for lo in range(0, count, self.piece):
             rows = out[lo:lo + self.piece] if count > self.piece else out
@@ -180,6 +186,38 @@ class RecordPlan:
                 from ._measurement_records_kernel import record_rows
 
                 record_rows(self, key, first + lo, det, rows, packed)
+
+
+class CoreRecordPlan(RecordPlan):
+    """
+    The RecordPlan of the _PlannedRecords of a circuit object, which has a column for each record. `kinds` are those of noise that
+    `sdim._frame_forward` makes tables for. The arrays of the relations are made when something asks for them.
+    """
+
+    slots = None
+
+    def __init__(self, n: int, q: int, made, kinds=None, tables=()):
+        self.n, self.q, self.made, self.tables = n, q, made, tables
+        self.records = self.columns = made.records
+        if made.expected is None:
+            self.noise = frame.ForwardPlan(n, q, made.frame, None, kinds, made.frame.counts(len(kinds.kinds)))
+        else:
+            self.noise = frame.ForwardPlan.of_prepared(n, q, made.frame, made.expected)
+        self.noisy = made.detectors > 0 and self.noise.n_blocks > 0
+        self.rows = made.rows
+        self._make_room(made.detectors)
+
+    def __getattr__(self, name: str):
+        # Only for the attributes that __init__ leaves out.
+        if name == "relations":
+            value = self.made.relations()
+        elif name == "radix":
+            ends, rows, _, _ = self.relations
+            value = np.full(self.records, self.q, dtype=np.int64)
+            value[rows[ends[1:] - 1]] = 1
+        else:
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        return self.__dict__.setdefault(name, value)
 
 
 # The slot of a record that is gone with its relation. A random record without a slot has -1, and still has its fill.
@@ -437,16 +475,17 @@ def _point_shots(circuits: list, count: int | None) -> np.ndarray:
     return PointCache(_joined(circuits, None)).point_plan(False).run(0, 2)[0][:, :count]
 
 
-def _shot(circuits: list, initial, count: int | None = None) -> tuple:
+def _shot(circuits: list, initial, count: int | None = None, outcomes=None) -> tuple:
     """
     The outcomes of one shot without noise in the order of the circuits, and whether each was deterministic. With `count`
     those of the first records only, since a signal handler can add gates between the look at the gates and the shot.
+    `outcomes` is what private_draws takes the random outcomes from.
     """
     from .program import SimulationOptions
     from .tableau._draws import with_private_draws
 
     helper = _joined(circuits, initial)
-    records = with_private_draws(random.Random(0), lambda: helper._simulate_tableau(SimulationOptions(shots=1), records=True))
+    records = with_private_draws(outcomes or random.Random(0), lambda: helper._simulate_tableau(SimulationOptions(shots=1), records=True))
     if records is not None:
         return records.values[:count] % helper._tableau_size()[1], records.deterministic[:count]
     rounds = [iter(own) for own in helper._measurement_results]
@@ -476,11 +515,13 @@ class RecordShots:
         self.position = first + count
         return first, count
 
-    def fill(self, records: tuple, out, packed: bool, threads: int | None = None) -> None:
+    def fill(self, records: tuple, out, packed: bool, threads: int | None = None, warm: bool = True) -> None:
         """Writes the rows of the shots (first, count)."""
         first, count = records
         plan = self.plan
         stream = _backend.streams(out.strides[0], out.nbytes)
+        if stream and not warm and plan.rows is not None and plan.rows._shifted(_backend.native_isa()):
+            stream = False      # whole rows go to pages that the system has just cleared, so that they are in the caches
         size = plan.piece
         if count > size:
             from ._lazy_jit import thread_count
@@ -499,12 +540,14 @@ class RecordShots:
 
 
 def _seed_key() -> tuple:
-    from ._tasks import _stream_key
-
     seed = frame._draw_seed()
     native = _backend._native()
     key = native.seed_stream_key(seed) if native is not None else None
-    return tuple(map(int, _stream_key(seed))) if key is None else key
+    if key is None:
+        from ._tasks import _stream_key     # which takes a third of a short first call to import
+
+        key = tuple(map(int, _stream_key(seed)))
+    return key
 
 
 class _Pending(frame.PendingFrame):
@@ -531,43 +574,24 @@ def _leave(program, plan: RecordPlan, initial) -> None:
     state["_stabilizer_tableau"] = None
 
 
-def same_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bool = True):
+_made_calls: tuple = None, None        # the extension and its _RecordCalls
+# A first call for more values than this takes its array from the pool of large ones.
+_SMALL_OUTPUT = 1 << 17
+
+
+def next_calls():
     """
-    What `few_records` gives if the call before was one like it and nothing has changed since, or None. It takes the lock of
-    the program alone. Rows are only added to an open store, so the numbers read here are those of one moment.
+    The _RecordCalls of the extension (native/src/next_records.cpp), or None without it. Its `next` gives what `few_records` gives for
+    a program that keeps its plan, if the call before was one like it and nothing has changed since, or None.
     """
-    state = program.__dict__
-    with program._lock:
-        kept, pending, circuits = state.get("_record_plan"), state.get("_pending_reference"), program.circuits
-        if kept is None or (kept[1].slots is None) is not reset_columns or type(pending) is not _Pending or len(circuits) != 1:
-            return None
-        key, plan, circuit = kept[0], kept[1], circuits[0]
-        store = key[0]
-        if (pending.plan is not plan.noise or pending.initial is not None or not pending.results or not pending.tableau
-                or type(state.get("initial_tableau")) is not PendingIdentity or type(store) is not _OperationStore
-                or circuit.__dict__.get("operations") is not store or store.closed
-                or store.folded or store.nodes and store.exposed()
-                or key[1:] != frame._store_key(store, plan.n, plan.q, None)[1:] or circuit.dimension != plan.q
-                or bit_packed and plan.q != 2 or plan.tables and not plan.same_noise()):
-            return None
-        native = _backend._native()
-        if native is None or plan.rows is None or plan.few < shots:
-            return None
-        dtype = _sample_dtype(dtype, plan.q)
-        if plan._calls < _TABLE_CALLS:
-            plan.expect(shots)
-        start, gamma = native.seed_stream_key(frame._draw_seed())
-        state["_pending_reference"] = _Pending(plan, program._reference_seed(), None)
-        out = np.empty((shots, plan.packed_width), np.uint8) if bit_packed else np.empty((shots, plan.columns), dtype)
-        isa, det = _backend.native_isa(), None
-        if shots > plan.piece:
-            plan.fill((start, gamma), 0, out, bit_packed, isa=isa)
-            return out
-        if plan.noisy:
-            det, rest = plan.one_row if shots == 1 else plan.det_rows(shots)
-            plan.noise.native.sample(start, gamma, 0, shots, det, rest, plan.q == 2, isa, plan.from_table, 0)
-        plan.rows.sample(start, gamma, 0, shots, det, out, bit_packed, isa, False)
-        return out
+    global _made_calls
+    native = _backend._native()
+    if _made_calls[0] is not native:
+        from . import program
+
+        _made_calls = native, native and native._RecordCalls(vars(program), globals(), vars(frame), vars(_sampling),
+                                                            vars(_streams), vars(_backend))
+    return _made_calls[1]
 
 
 def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: bool = True):
@@ -585,13 +609,16 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     circuits = program.circuits
     if len(circuits) != 1 or circuits[0].dimension != q:
         return None
-    dtype = _sample_dtype(dtype, q)
+    given, dtype = dtype, _sample_dtype(dtype, q)
     if bit_packed:
         _check_bit_packed(q)
         dtype = np.dtype(np.uint8)
     plan = _kept_plan(program, circuits, n, q, None, reset_columns)
     if plan is None:
         return None
+    calls = next_calls() if isprime(q) and shots * plan.columns < _SMALL_OUTPUT else None
+    if calls is not None and (rows := calls.next(program, shots, given, bit_packed, reset_columns, True)) is not None:
+        return rows
     key = _seed_key()
     _leave(program, plan, None)
     plan.expect(shots)
@@ -625,8 +652,10 @@ def record_sampler(program, shots: int, bit_packed: bool, reset_columns: bool = 
     _leave(program, plan, initial)
     source.pending = program._pending_reference
 
-    def compute(records, outs):
-        source.fill(records, outs[0], bit_packed)
+    def compute(records, outs, warm=True):
+        source.fill(records, outs[0], bit_packed, warm=warm)
+
+    compute.asks_warm = True        # whether the pages of the output were touched before
     return source, compute, (plan.columns,)
 
 
@@ -722,6 +751,118 @@ def _refuse(program, circuits: list, n: int, q: int, stopped: bool, start: tuple
     program.__dict__["_record_refused"] = None, (n, q), copy_of or frame._snapshot(circuits)
 
 
+# A byte for each gate id, 1 for noise.
+_NOISE_BYTES = bytes(gate in (_N1, _N2) for gate in range(256))
+
+
+def _tables_of(store, objects: list) -> list | None:
+    """The tables in the params of a store's object, each with a copy, or None if anything else in the store could change in place."""
+    tables = []
+    for params in objects:
+        for value in params.values():
+            if type(value) is dict:
+                tables.append((value, dict(value)))
+            elif not isinstance(value, (str, float, int, type(None))):
+                return None
+    known = {id(held) for held, _ in tables}
+    # Params that somebody has asked for are a dict in the store.
+    return tables if all([id(value) in known for value in store.params if type(value) is dict]) else None
+
+
+def _core_plan(circuit, n: int, q: int):
+    """
+    (key, plan) for an open circuit, with the plan of `_first_plan` made from its object (sdim._circuit_core), and the key that
+    `_is_core` takes. A text that nobody has read into arrays stays unread, and loops stay folded in the store. STOPPED in the
+    place of the plan if the relations are over the limit. None for a circuit that the way through the arrays has to take. That is
+    also so for one without noise that forms may serve.
+    """
+    native = _backend._native()
+    store = operations_of(circuit)
+    if native is None or type(store) is not _OperationStore or store.closed or not 2 <= q < 1 << 31 or not isprime(q):
+        return None
+    size = None         # of an unread text
+    unread = store.unread       # which another thread may take away
+    if unread is None:
+        if store.odd or store.exposed():
+            return None
+        size = len(store.params)
+        if q == 2 and not store.pending and _has_forms(native.store_has_gate(store, _NOISE_BYTES), native.store_counts(store), n):
+            return None         # without making an object
+        from ._circuit_object import held_core
+
+        held = held_core(circuit)
+    else:
+        held = unread[1]
+    if held is None or held[0].num_qudits != n or held[0].dimension != q:
+        return None
+    core, objects = held[:2]
+    noisy = core.has_gate(_NOISE_BYTES)
+    if q == 2 and _has_forms(noisy, core.totals(), n):
+        return None
+    tables = [] if size is None else _tables_of(store, objects)
+    if tables is None:
+        return None
+    # The numbers of most_terms().
+    for_gate, for_record = next((terms for last, terms in _MOST_FOR_A_GATE if q <= last), 0), _MOST_FOR_A_RECORD
+    usual = 0
+    if for_gate is None:
+        usual, for_gate, for_record = _MOST_TERMS[0], 0, _MOST_TERMS[1]
+    ways = frame._plain_rate, frame._slow_count, *frame._digits(q), frame.rules.MAX_BLOCK_WORK
+    kinds = frame._Kinds(q)
+
+    def kind_of(gate, channel, p, slot):
+        return kinds.noise(objects[slot] if channel == "t" else {"prob": p, "noise_channel": channel}, gate == _N2)
+
+    try:
+        made = native.planned_records(core, ways, (usual, for_gate, for_record, _MOST_SOLVING[q > 2], *_MOST_CLEARING,
+                                                   _MOST_REACHED, _FEWEST_QUDITS, _PROBED, _PROBED_PER), kind_of)
+    except frame._Unusual:
+        return None
+    if made is None:
+        return None
+    if made.state == "costly":
+        from ._form_shots import relations_of_gates
+
+        gates, factors = made.frame.gate_rows(), np.array(made.frame.factors(), dtype=np.int64)
+        found = relations_of_gates(n, q, gates, factors, made.most_terms)
+        made.go_on(tuple(np.ascontiguousarray(part, dtype=np.int64) for part in found) if found else None)
+    key = "core", core, n, q, size
+    if made.state != "ready":
+        return (key, STOPPED) if noisy or q > 2 else None      # at q = 2 forms may still serve it
+    return key, CoreRecordPlan(n, q, made, kinds, tables)
+
+
+def _has_forms(noisy: bool, counts: tuple | None, n: int) -> bool:
+    """Whether `_form_shots.first_plan` may start with the forms of a circuit at q = 2. `counts` has its number of operations first."""
+    if noisy is not False or counts is None:
+        return False
+    from ._form_shots import _FEW_QUDITS, _SMALL
+
+    return counts[0] >= _SMALL[0] or n > _FEW_QUDITS
+
+
+def _is_core(store, n: int, q: int, key: tuple) -> bool:
+    """Whether an open store still has the operations of the object in a key of `_core_plan`, for n qudits of dimension q."""
+    _, core, width, dimension, params = key
+    if width != n or dimension != q:
+        return False
+    unread = store.unread       # which another thread may take away
+    if unread is not None:
+        return unread[1][0] is core
+    kept = store.kept_core      # that of these rows and this version
+    return (kept is not None and kept[2] is not None and kept[2][0] is core and not store.pending
+            and kept[:2] == (store.version, len(store.rows)) and not store.exposed()
+            # The store adds a dict of params that somebody asks for.
+            and (dict not in map(type, store.params) if params is None else params == len(store.params)))
+
+
+def _is_kept(store, n: int, q: int, kept: tuple | None) -> bool:
+    """Whether `_kept_plan` has kept a plan for an open store as it is now."""
+    # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
+    return (kept is not None and kept[0][0] is store and not store.folded
+            and kept[0][1:] == frame._store_key(store, n, q, None)[1:] and kept[1].same_noise())
+
+
 def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: bool = True) -> RecordPlan | None:
     """`plan_of` for a call, or the plan of the call before it if nothing can have changed since."""
     if is_refused(program, circuits, n, q):
@@ -749,20 +890,29 @@ def _kept_plan(program, circuits: list, n: int, q: int, initial, reset_columns: 
             return None
         return plan
     if type(store) is _OperationStore and not store.closed:
+        if kept is not None and kept[0][0] == "core" and _is_core(store, n, q, kept[0]) and kept[1].same_noise():
+            return kept[1]
         # Rows are only added to an open store. A dict of a noise table can be changed by its owner, so it has a copy.
         # So can that of any dict of params that somebody has asked for. The store adds those to its params.
         # The sizes are read before the plan is made, since making it can ask for params too.
-        if store.unread is not None or store.pending or store.folded:     # the others read a text that is unread
-            if frame.is_long(circuits):
-                return None
-            store._packed()
-        key = frame._store_key(store, n, q, None)
-        # A round more of a loop leaves the number of rows as it was, but then the store is folded again.
-        if (kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == key[1:]
-                and kept[1].same_noise()):
+        if store.unread is None and not store.folded and not store.pending and _is_kept(store, n, q, kept):
             return kept[1]
         if frame.is_long(circuits):
             return None
+        # A circuit that is compared with a copy has something that the object leaves out.
+        found = _core_plan(circuits[0], n, q) if reset_columns and (kept is None or kept[0][0] != "copy") else None
+        if found is not None:
+            key, plan = found
+            if plan is not STOPPED:
+                program.__dict__["_record_plan"] = key, plan
+                return plan
+            if _is_core(store, n, q, key):       # a signal handler can have changed it
+                _refuse(program, circuits, n, q, True, _start(circuits, n, q))
+                return None
+        store._packed()
+        key = frame._store_key(store, n, q, None)
+        if _is_kept(store, n, q, kept):         # before its loops were written out again
+            return kept[1]
         if not store.odd and dict not in map(type, store.params):
             start = store, key[1:], None
             plan = _first_plan(circuits, n, q, reset_columns)

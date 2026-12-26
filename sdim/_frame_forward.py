@@ -35,6 +35,7 @@ from .circuit import _OperationStore, operations_of
 from .gatedata import IDENTITY_ERROR_IDS, SKIPPED_ANNOTATION_IDS, _held_params
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
 from .tableau.tableau_prime import PendingIdentity
+from ._primes import isprime
 from ._observable_sums import refuse
 
 _N2 = 18
@@ -1061,13 +1062,15 @@ class ForwardShots:
 
     def __init__(self, plan: ForwardPlan, seed, shots: int, isa: str | None = None,
                  from_table: bool | None = None):
-        from ._tasks import _stream_key
-
         shots = operator.index(shots)       # a NumPy integer would wrap in the sums below
         self.plan, self.shots, self.dimension = plan, shots, plan.q
         native = _backend._native()
         key = native.seed_stream_key(seed) if native is not None and type(seed) is int else None
-        start, gamma = _stream_key(seed) if key is None else key
+        if key is None:
+            from ._tasks import _stream_key
+
+            key = _stream_key(seed)
+        start, gamma = key
         self.key = int(start), int(gamma)
         self.position = 0
         # Rows do not depend on where a call begins, but whole runs cost less.
@@ -1096,7 +1099,7 @@ class ForwardShots:
     def fill(self, records: tuple, outs, packed: bool, threads: int | None = None, reference=None) -> None:
         """
         Writes the rows of the shots (first, count) to the arrays of the detectors and the observables. With the extension it adds
-        `reference` to each row of the first one.
+        `reference` to each row of the first one, which can be packed only for a plan of the object of a circuit.
         """
         first, count = map(operator.index, records)
         plan = self.plan
@@ -1113,9 +1116,9 @@ class ForwardShots:
             if plan.of_core:
                 words = int(min(_MOST_EVENTS / (64 * plan.expected + 1), 8))
                 plan.native.sample_object(*self.key, first + lo, hi - lo, parts[0], None if plan.of_records else parts[1], packed, words,
-                                          self.isa)
-            else:
-                plan.native.sample(*self.key, first + lo, hi - lo, *parts, packed, self.isa, self.from_table, write)
+                                          self.isa, reference)
+                return
+            plan.native.sample(*self.key, first + lo, hi - lo, *parts, packed, self.isa, self.from_table, write)
             if reference is not None:
                 _backend._native().add_reference(parts[0], reference, plan.q, self.isa)
 
@@ -1369,21 +1372,25 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         def compute(records, outs):
             source.fill(records, outs, bit_packed)
         return source, compute, plan.widths
-    # The records themselves need the reference shot at once.
-    if made is not None:
+    # The records themselves need a reference shot at once.
+    first_row = None
+    if _streams.FRAMES and isprime(q):
+        reference, deterministic = _zero_records(circuits, plan, initial)
+        first_row = _first_row(program, circuits, plan, initial, seed, reference, deterministic)
+    elif made is not None:
         reference = _circuit_core().reference_records(core, pending.seed)
     else:
         reference = _reference_of(circuits, plan, pending)
         if reference is None:
             reference = pending.values(program.measurement_results)
-        if plan.shown is not None:
-            reference = reference[plan.shown]
-    packed = np.packbits(reference.astype(np.uint8), bitorder="little") if bit_packed else None
+    if made is None and plan.shown is not None:
+        reference = reference[plan.shown]
+    in_run = plan.of_core or not bit_packed
+    packed = None if in_run else np.packbits(reference.astype(np.uint8), bitorder="little")
 
-    def compute(records, outs):
-        out, = outs
-        source.fill(records, (out, out[:, :0]), bit_packed, reference=None if bit_packed else reference)
-        if bit_packed:
+    def write(records, out):
+        source.fill(records, (out, out[:, :0]), bit_packed, reference=reference if in_run else None)
+        if not in_run:
             out ^= packed
             return
         if plan.native is not None:
@@ -1391,6 +1398,12 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         for lo in range(0, len(out), 1024):
             part = out[lo:lo + 1024]
             part[...] = (part.astype(np.int64) + reference) % q
+
+    def compute(records, outs):
+        out, = outs
+        write(records, out)
+        if first_row is not None and records[0] == 0 and records[1] > 0:
+            first_row(out[0], bit_packed)
     return source, compute, plan.widths[:1]
 
 
@@ -1425,6 +1438,118 @@ def _runs_objects() -> bool:
     from .tableau import tableau_runner
 
     return bool(tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED)
+
+
+def _zero_records(circuits: list, plan: ForwardPlan, initial) -> tuple:
+    """
+    The records of the shot without noise whose random outcomes are all 0, for a prime q, and whether each is deterministic. They
+    depend on the circuit and its start alone, so the plan keeps them.
+    """
+    from .tableau._draws import zero_outcomes
+
+    default = type(initial) is PendingIdentity
+    if default and (kept := plan.__dict__.get("_zero_records")) is not None:
+        return kept
+    made = _logged_shot(circuits, plan) if default else None
+    if made is None:
+        made = _quiet_shot(circuits, plan, initial, zero_outcomes())
+    if default:
+        plan.__dict__["_zero_records"] = made
+    return made
+
+
+# The most bytes of a log that a plan keeps.
+_MOST_LOG_BYTES = 1 << 26
+
+
+def _logged_shot(circuits: list, plan: ForwardPlan) -> tuple | None:
+    """`_zero_records` from |0> with a log of the phases in `plan._log`, for `_first_row`. None if the extension has no log for it."""
+    from .program import _records_needed_cached
+    from .tableau import tableau_runner
+
+    native = _backend._native()
+    if native is None or plan.q == 2 or len(circuits) != 1 or not tableau_runner.columns_run(plan.n, plan.q):
+        return None
+    store = operations_of(circuits[0])
+    if type(store) is not _OperationStore or store.closed or not tableau_runner.written_out(store):
+        return None
+    made = native.flat_store_log(store, store._derived, plan.n, plan.q, _records_needed_cached, _backend.native_isa(), _MOST_LOG_BYTES)
+    if made is None:
+        return None
+    values, deterministic, log = made
+    if log is not None and log.records == plan.records:
+        plan.__dict__["_log"] = log
+    return values[:plan.records], deterministic[:plan.records]
+
+
+def _quiet_shot(circuits: list, plan: ForwardPlan, initial, outcomes) -> tuple:
+    """The records of the shot without noise whose random outcomes come from `outcomes`, and whether each is deterministic."""
+    from ._measurement_records import _shot
+    from .tableau._draws import with_private_draws
+
+    default = type(initial) is PendingIdentity
+
+    # A signal handler can add gates after the plan was made. Those come last, and so do their records.
+    store = operations_of(circuits[0]) if default and len(circuits) == 1 else None
+    if type(store) is _OperationStore and not store.closed:
+        # The run without a tableau.
+        from .program import _records_needed_cached
+        from .tableau.tableau_runner import flat_shot
+
+        ran = with_private_draws(outcomes, lambda: flat_shot(store, PendingIdentity(plan.n, plan.q), False, _records_needed_cached))
+        if ran is not None:
+            return tuple(part[:plan.records] for part in ran[1].arrays()[1:3])
+    return _shot(circuits, None if default else initial, plan.records, outcomes)
+
+
+def _first_row(program, circuits: list, plan: ForwardPlan, initial, seed: int, reference: np.ndarray, deterministic: np.ndarray):
+    """
+    What turns the first row of a call at a prime q into the one whose random records are the fills of a seed, as in
+    `sdim._measurement_records`, by "The first row" in docs/design/measurement-records.md. A function of the row, in the
+    layout of the output.
+    """
+    q, shown = plan.q, plan.shown
+    log = plan.__dict__.get("_log") if type(initial) is PendingIdentity else None
+    whole = plan
+    if shown is not None:       # the log also has the records of RESET
+        whole = plan.__dict__.get("_whole")
+        if whole is None:
+            whole = plan.__dict__["_whole"] = plan_of(circuits, plan.n, q, records=True)
+
+    def change() -> np.ndarray:
+        """What the frame of the first shot adds to the records of the reference."""
+        row = np.empty((1, whole.widths[0]), dtype=np.int64)
+        ForwardShots(whole, seed, 1).fill((0, 1), (row, row[:, :0]), False)
+        return row[0, :len(reference)]
+
+    made = None
+    if log is None:
+        # At once, since the owner can change the circuit before the first row is written.
+        made = _shot_with(circuits, plan, initial, seed, change(), deterministic)
+
+    def write(out, packed: bool) -> None:
+        if made is not None:
+            row = made
+        else:
+            if shown is not None:
+                row = (change() + reference) % q
+            elif packed:
+                row = np.unpackbits(out, count=len(reference), bitorder="little").astype(np.int64)
+            else:
+                row = out.astype(np.int64)
+            log.fill(seed, row)
+        if shown is not None:
+            row = row[shown]
+        out[...] = np.packbits(row.astype(np.uint8), bitorder="little") if packed else row
+    return write
+
+
+def _shot_with(circuits: list, plan: ForwardPlan, initial, seed: int, change: np.ndarray, deterministic: np.ndarray) -> np.ndarray:
+    """The records of a shot that differs from one without noise by `change`, and whose random records are the fills of the seed."""
+    from .tableau._draws import SymbolOutcomes
+
+    values, _ = _quiet_shot(circuits, plan, initial, SymbolOutcomes(plan.q, seed, change[~deterministic]))
+    return (values + change) % plan.q
 
 
 def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):
