@@ -4272,7 +4272,7 @@ bool walk(nb::handle plan, int64_t c_lo, int64_t c_hi, const Rows& det, const Ro
 
 // Test hook: how often on_team runs each of n tasks when the start of thread `fail_start` (from 1 on, 0 for none) throws
 // std::bad_alloc, and task `fail_task` (from 0 on, -1 for none) throws std::runtime_error. With `interrupted`, every
-// task of another thread than the caller's throws std::runtime_error at once, and the caller's own task throws
+// task of another thread than the caller's throws std::runtime_error once the caller has a task, and that one throws
 // std::invalid_argument after one of them has, as when only the caller runs a signal handler.
 std::vector<int64_t> team_test(int64_t n, int64_t threads, int64_t fail_start, int64_t fail_task, bool interrupted) {
     if (n < 0) throw nb::value_error("team_test: n is negative");
@@ -4281,17 +4281,19 @@ std::vector<int64_t> team_test(int64_t n, int64_t threads, int64_t fail_start, i
         nb::gil_scoped_release release;
         int64_t started = 0;
         const auto caller = std::this_thread::get_id();
-        std::atomic<bool> thrown{false};
+        std::atomic<bool> taken{false}, thrown{false};  // the caller has a task, another thread threw
         sdim_native::on_team(
             n, threads,
             [&](int64_t i) {
                 std::this_thread::sleep_for(std::chrono::microseconds(200));  // so that all threads take tasks
                 if (i == fail_task) throw std::runtime_error("team_test: the task fails");
                 if (interrupted && std::this_thread::get_id() != caller) {
+                    for (int k = 0; !taken && k < 50000; k++) std::this_thread::sleep_for(std::chrono::microseconds(200));
                     thrown = true;
                     throw std::runtime_error("team_test: interrupted");
                 }
                 if (interrupted) {
+                    taken = true;
                     for (int k = 0; !thrown && k < 50000; k++) std::this_thread::sleep_for(std::chrono::microseconds(200));
                     throw std::invalid_argument("team_test: the caller's");
                 }
