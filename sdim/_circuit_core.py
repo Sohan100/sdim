@@ -195,14 +195,18 @@ def composite_records(core, seed: int, objects=()):
     return None if plan is None else core.parted_shot(seed, facts, plan.native, parts, _backend.native_isa())
 
 
-def composite_reference(circuit):
+def composite_reference(circuit, seed: int | None = None):
     """
-    The records of a shot without noise whose random outcomes are those of sdim._prime_powers.least_outcomes, from |0...0>.
-    None if the tableau has to run it.
+    The records of a shot without noise whose random outcomes are those of sdim._prime_powers.least_outcomes, or those of its
+    seeded_outcomes for a seed, from |0...0>. None if the tableau has to run it.
     """
     if _backend._native() is None or (found := any_core(circuit)) is None:
         return None
-    parts = [(p, e, 0, 0) for p, e in prime_powers(circuit.dimension)]
+    q = circuit.dimension
+    if seed is None:
+        parts = [(p, e, 0, 0) for p, e in prime_powers(q)]
+    else:
+        parts = [(p, e, own, _facts(p ** e, "auto")[2][4]) for (p, e), own in zip(prime_powers(q), part_seeds(q, seed))]
     return found[0].parted_reference(parts, _backend.native_isa())
 
 

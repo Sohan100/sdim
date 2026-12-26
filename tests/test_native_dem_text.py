@@ -126,8 +126,9 @@ def _columns(model):
     else:
         entries = [m.generators[0] for m in held]
         assert all(len(m.generators) == 1 and m.source == "" for m in held)
-        arrays = [np.array([m.probability for m in held], dtype=float), np.arange(len(held) + 1),
-                  np.cumsum([0] + [len(g) for g in entries]), np.array([t for g in entries for t in g], dtype=np.int64),
+        arrays = [np.array([m.probability for m in held], dtype=float), np.arange(len(held) + 1, dtype=np.int64),
+                  np.cumsum([0] + [len(g) for g in entries], dtype=np.int64),
+                  np.array([t for g in entries for t in g], dtype=np.int64),
                   np.array([v for g in entries for v in g.values()], dtype=np.int64),
                   np.zeros(len(held) + 1, dtype=np.int64), np.zeros(0, dtype=np.uint8)]
     return [(a.dtype.str, a.shape, a.tobytes()) for a in arrays]

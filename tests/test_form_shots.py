@@ -3,6 +3,7 @@ import copy
 import itertools
 import pickle
 import random
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -388,7 +389,7 @@ def test_forms_without_the_columns_of_resets(q, native, monkeypatch):
     if native and _backend._native() is None:
         pytest.skip("needs the extension")
     if not native:
-        monkeypatch.setenv("SDIM_NO_NATIVE", "1")
+        monkeypatch.setitem(_backend._fallback_threads, threading.get_ident(), 1)       # as _without_native() does
     monkeypatch.setattr(_form_shots, "LONG", 1 << 20)       # forms for every circuit
     rng = np.random.default_rng(q)
     for case in range(6):
@@ -430,8 +431,7 @@ def test_a_first_shot_near_the_limit_does_not_depend_on_the_way_it_is_made(n, q,
             circuit.add_gate("H", a)
         circuit.add_gate("M", list(range(n)))
     first = calls(Program(circuit), (1, 1, 5), 1)
-    with monkeypatch.context() as patch:
-        patch.setenv("SDIM_NO_NATIVE", "1")
+    with _backend._without_native():
         assert calls(Program(circuit), (1, 1, 5), 1) == first
     circuit.operations
     assert calls(Program(circuit), (1, 1, 5), 1) == first

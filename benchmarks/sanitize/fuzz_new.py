@@ -545,7 +545,7 @@ def sparse_case(rng, tag, tmp):
     # Its C++ (decode_match_sparse) takes at most 64 observables.
     certified = []
 
-    def certifies(remaining=0, first=False):
+    def certifies(remaining=0, first=False, few=False):
         if not certified:
             if decoder.fast or not decoder._batch:
                 return False

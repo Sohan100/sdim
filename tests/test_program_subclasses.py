@@ -4,11 +4,13 @@ with feedback draws events from the NumPy seed alone.
 """
 
 import random
+from itertools import chain
 
 import numpy as np
 import pytest
 
 from sdim import Circuit, Program, _streams
+from sdim import _measurement_records as records
 from sdim._feedback_rewrite import FeedbackProgram
 
 from .test_feedback_rewrite import test_no_spare_qudit_shows as _no_spare_qudit_shows
@@ -218,3 +220,34 @@ def test_the_rates_of_a_feedback_circuit(q, monkeypatch):
 @pytest.mark.parametrize("q", (2, 3, 5))
 def test_the_shot_that_a_feedback_circuit_leaves(q):
     _no_spare_qudit_shows(q)        # with the event samplers on
+
+
+@pytest.mark.parametrize("frames", (False, True))
+@pytest.mark.parametrize("q", (2, 3, 65537))
+def test_a_dense_feedback_circuit(q, frames, monkeypatch):
+    """Its rewritten circuit has frames with fills where its relations are too long, and follows the NumPy seed alone."""
+    monkeypatch.setattr(_streams, "FRAMES", frames)
+    monkeypatch.setattr(records, "_MOST_TERMS", (0, 0))
+    monkeypatch.setattr(records, "_MOST_FOR_A_RECORD", 1)
+    monkeypatch.setattr(records, "_MOST_FOR_A_GATE", ((1 << 31, 0),))
+    n, rng, made = 120, random.Random(1), Circuit(120, q)
+    made.add_gates("H", list(range(0, n, 2)))
+    for _ in range(5 * n):
+        made.add_gate("CNOT", *rng.sample(range(n), 2))
+    made.add_gates("N1", list(range(n)), noise_channel="d", prob=0.02)
+    made.add_gates("M", list(range(n)))
+    made.add_gate("FEEDBACK", 1, rec=-1, pauli="X")
+    made.add_gates("M", list(range(n)))
+    found, shots = [], []
+    for others in (1, 2):
+        for program in (FeedbackProgram(made), FeedbackProgram(made)):
+            seeded(9, others)
+            found.append(program.sample_measurements(40).astype(np.int64))
+            shots.append([[one.measurement_value for one in chain(*own)] for own in program.measurement_results])
+        assert program._program.events is frames
+    assert all(np.array_equal(found[0], rows) for rows in found) and all(shot == shots[0] for shot in shots)
+    # The second round has the values of the first, and qudit 1 the last record more.
+    rows = found[0]
+    wanted = rows[:, :n].copy()
+    wanted[:, 1] = (wanted[:, 1] + rows[:, n - 1]) % q
+    assert rows[:, n - 1].any() and np.array_equal(rows[:, n:], wanted)

@@ -424,9 +424,8 @@ class _OneReference(Program):
                 random.setstate(state)
                 np.random.set_state(noise_state)
             cache = self._frame_cache
-            state = self.__dict__
-            self.events = cache is None and (state.get("_record_plan") or state.get("_forward_plan")) is not None
-            self.kept = cache is not None or self.events
+            # Every call without a cache was one of an event sampler. A dense circuit keeps no plan in the program.
+            self.kept, self.events = True, cache is None
             if cache is not None:
                 cache.matches = lambda program: True
         return self.kept

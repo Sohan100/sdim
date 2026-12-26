@@ -8,6 +8,13 @@ thread count. The fired lists of a sparse call are also replayed with `apply_fir
 independent computation of the rows from the lists.
 """
 
+import ctypes
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import numba
 import numpy as np
 import pytest
 
@@ -295,13 +302,79 @@ def test_models_and_calls_with_nothing_to_list():
         sampler.sample_sparse(50)[0].to_dense(1)
 
 
-def test_output_memory_follows_the_nonzero_count():
+def held_bytes(array):
+    """The memory that `array` keeps alive: its own, or the whole buffer of sdim's output pool behind it."""
+    if array.base is None:
+        assert array.flags.owndata
+        return array.nbytes
+    size = ctypes.pythonapi.PyCapsule_GetContext
+    size.restype, size.argtypes = ctypes.c_size_t, [ctypes.py_object]
+    assert "sdim.output_buffer" in repr(array.base)
+    return size(array.base)
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_output_arrays_hold_the_offsets_and_nonzero_entries_only(threads):
+    if threads > numba.config.NUMBA_NUM_THREADS:
+        pytest.skip("numba has one thread")
     dem = model_of(65537, "sub")
-    sparse, obs = dem.compile_sampler(seed=5, dtype="auto").sample_sparse(10_000)
+    before = numba.get_num_threads()
+    numba.set_num_threads(threads)
+    try:
+        sparse, obs = dem.compile_sampler(seed=5, dtype="auto").sample_sparse(10_000)
+    finally:
+        numba.set_num_threads(before)
     nnz = len(sparse.value)
     assert sparse.value.dtype == np.uint32
     assert sparse.offsets.nbytes + sparse.detector_index.nbytes + sparse.value.nbytes == 8 * 10_001 + 12 * nnz
-    assert sparse.value.base is None and sparse.detector_index.base is None
+    for array in (sparse.offsets, sparse.detector_index, sparse.value):
+        # A buffer of the pool is an eighth larger at most, or 128 KiB for a small array.
+        assert array.nbytes <= held_bytes(array) <= array.nbytes + max(array.nbytes // 8, 1 << 17)
+
+
+# Keeps results of fresh samplers and prints, per call size, what the process grew by, the sum of the arrays' nbytes,
+# the results kept and the nbytes of a result of 256 shots, one batch of the rows that a small call draws ahead.
+KEPT_MEMORY = """
+import ctypes, gc, os, sys
+sys.path.append(sys.argv[1])
+from tests.test_dem_sparse import model_of
+
+def resident():
+    gc.collect()
+    trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+    if trim:
+        trim(0)
+    with open("/proc/self/statm") as f:
+        return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+
+def size(result):
+    sparse, obs = result
+    return obs.nbytes + sum(a.nbytes for a in sparse)
+
+dem = model_of(65537, "sub")
+batch = size(dem.compile_sampler(seed=1, dtype="auto").sample_sparse(256))
+for shots, count in ((10_000, 40), (1_100, 200), (100, 200)):
+    dem.compile_sampler(seed=0, dtype="auto").sample_sparse(shots)
+    before = resident()
+    kept = [dem.compile_sampler(seed=i, dtype="auto").sample_sparse(shots) for i in range(count)]
+    print(shots, resident() - before, sum(map(size, kept)), count, batch)
+    del kept
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
+@pytest.mark.parametrize("threads", (1, 4))
+def test_output_memory_follows_the_nonzero_count(threads):
+    """The results a caller keeps hold about as much memory as their arrays, however the rows were drawn."""
+    root = str(Path(__file__).resolve().parents[1])
+    done = subprocess.run([sys.executable, "-P", "-c", KEPT_MEMORY, root], capture_output=True, text=True,
+                          env={**os.environ, "NUMBA_NUM_THREADS": str(threads)})
+    assert done.returncode == 0, done.stderr[-2000:]
+    lines = [list(map(int, line.split())) for line in done.stdout.splitlines()]
+    assert [line[0] for line in lines] == [10_000, 1_100, 100]
+    for shots, grown, total, count, batch in lines:
+        limit = 1.3 * total if shots == 10_000 else total + count * batch
+        assert grown <= limit, (shots, grown, total)
 
 
 def sort_case(nd, n, seed):

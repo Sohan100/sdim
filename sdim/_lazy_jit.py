@@ -83,7 +83,10 @@ def thread_count():
     import numba
     from numba.np.ufunc import parallel
     if getattr(parallel, "_is_initialized", False):
-        return max(1, int(numba.get_num_threads()))
+        # numba.get_num_threads() takes a lock of the process on every call. A signal handler that
+        # raises can leave it held, and then the next call in another thread waits forever.
+        count = getattr(parallel, "_get_num_threads", None) or numba.get_num_threads
+        return max(1, int(count()))
     return max(1, int(numba.config.NUMBA_NUM_THREADS))
 
 

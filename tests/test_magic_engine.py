@@ -321,7 +321,8 @@ def test_without_faults_the_plan_has_the_quiet_form(q):
 # ---------------------------------------------------------------------- numbers and limits
 def test_the_roots_of_unity():
     for n in (3, 5, 7, 9, 16, 11, 65537, 2147483629):
-        a = np.unique(np.concatenate([np.arange(min(n, 4000)), n - 1 - np.arange(min(n, 4000)), np.arange(9) * n // 8 % n]))
+        few = np.arange(min(n, 4000), dtype=np.int64)
+        a = np.unique(np.concatenate([few, n - 1 - few, np.arange(9, dtype=np.int64) * n // 8 % n]))
         re_, im = engine._roots(a, n)
         exact = 2 * np.pi * np.where(2 * a > n, a - n, a) / n
         assert max(np.abs(re_ - np.cos(exact)).max(), np.abs(im - np.sin(exact)).max()) < 5e-16

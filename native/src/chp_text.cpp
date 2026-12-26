@@ -491,8 +491,11 @@ private:
             i += minus;
             const std::size_t first = i;
             std::int64_t value = 0;
-            while (i < text.size() && text[i] >= '0' && text[i] <= '9' && i - first < 19) value = value * 10 + (text[i++] - '0');
-            if (i == first || i - first > 18) return false;
+            while (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+                if (i - first == 18) return false;      // one digit more could overflow, and no index has it
+                value = value * 10 + (text[i++] - '0');
+            }
+            if (i == first) return false;
             index[k] = minus ? -value : value;
         }
         return true;

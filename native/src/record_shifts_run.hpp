@@ -31,7 +31,7 @@ SDIM_SHIFT_TARGET const T* run_shifts(const ShiftStep* step, const uint32_t* end
                     break;
                 case ShiftStep::one: {
                     V::store(to, v);
-                    T& sum = to[std::countr_zero(step->mask)];
+                    T& sum = to[only_lane(step->mask)];
                     sum = static_cast<T>((sum + uint64_t{step->factor} * row[step->at]) % q);
                     v = V::load(to);
                     continue;

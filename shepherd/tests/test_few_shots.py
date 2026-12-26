@@ -219,7 +219,7 @@ def test_an_error_of_the_lift_is_raised_and_the_next_shot_decodes():
         edge_weight=np.array([1.0, 1.0]))
     good, bad = np.array([[0, 3]]), np.array([[2, 3]])
     for _ in range(3):
-        same(decoder.decode_shots(good), np.array([[3]]))
+        same(decoder.decode_shots(good), np.array([[3]], dtype=np.int64))
         with pytest.raises(ValueError, match="edge 0 at detector 0 has no inverse mod 4"):
             decoder.decode_shots(bad)
 

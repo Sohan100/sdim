@@ -244,7 +244,7 @@ def ring_model(passes):
 
 
 INTERRUPTED = """
-import signal, sys, time
+import _thread, signal, sys, threading, time
 import numpy as np
 sys.path.insert(0, sys.argv[1])
 from test_folded_codes import memory
@@ -258,8 +258,11 @@ rng = np.random.default_rng(1)
 det = np.flatnonzero(rng.random(short.num_detectors) < 0.05)
 ptr = np.arange(201) * det.size
 rows = ptr, np.tile(det, 200), np.ones(200 * det.size, dtype=np.int64)
-signal.signal(signal.SIGALRM, signal.default_int_handler)
-signal.setitimer(signal.ITIMER_REAL, 0.5)
+if hasattr(signal, "setitimer"):
+    signal.signal(signal.SIGALRM, signal.default_int_handler)
+    signal.setitimer(signal.ITIMER_REAL, 0.5)
+else:           # Windows
+    threading.Timer(0.5, _thread.interrupt_main).start()
 began = time.perf_counter()
 try:
     short.decode_shots_sparse(*rows)

@@ -205,7 +205,7 @@ def test_equal_records_of_different_old_groups_stay_apart():
 
 def test_arrays_that_do_not_fit_are_refused_mod_q():
     ok = np.eye(3, dtype=np.int64)
-    rows, base = np.arange(3), np.zeros(4, dtype=np.int64)
+    rows, base = np.arange(3, dtype=np.int64), np.zeros(4, dtype=np.int64)
     for shots, at, q in ((ok, rows + 1, 5), (ok, rows - 1, 5), (ok[:2], rows, 5), (ok, rows[:0], 5), (ok + 4, rows, 5), (ok - 1, rows, 5),
                          (ok, rows, 1), (ok, rows, 1 << 31)):
         with pytest.raises(ValueError):
@@ -216,7 +216,7 @@ def test_arrays_that_do_not_fit_are_refused_mod_q():
         with pytest.raises(ValueError):
             native.reference_model_mod(np.full((3, 3), entry, dtype=np.int64), rows, 5)
     assert native.reference_model_mod(ok, np.zeros(3, dtype=np.int64), 5) is None
-    index = np.array([0, 1, 2, 0])
+    index = np.array([0, 1, 2, 0], dtype=np.int64)
     for columns, i, b, draws, q in ((ok, index + 1, base, rows, 5), (ok, index - 1, base, rows, 5), (ok, index, base[1:], rows, 5),
                                     (ok, index, base, rows[1:], 5), (ok, index, base + 5, rows, 5), (ok * 5, index, base, rows, 5),
                                     (ok, index, base, rows, 1 << 31)):

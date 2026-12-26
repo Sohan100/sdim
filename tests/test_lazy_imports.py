@@ -677,7 +677,8 @@ def test_the_import_that_loads_the_extension_decides_nothing(module):
         for order in ((before, at_import, ask), (at_import, before, ask)):
             if order[0] is at_import and "SDIM_NO_NATIVE" not in before:
                 continue        # it is loaded by then
-            out = _run("\n".join(("import sys", *order)))[-1]
+            # This test may itself run with SDIM_NO_NATIVE=1, which the child inherits.
+            out = _run("\n".join(("import os, sys; os.environ.pop('SDIM_NO_NATIVE', None)", *order)))[-1]
             assert out.startswith(message), (before, out)
     if _EXTENSION:      # switched on again before the first use
         assert _run("\n".join(("import os; os.environ['SDIM_NO_NATIVE'] = '1'", at_import, "del os.environ['SDIM_NO_NATIVE']", ask))) == [

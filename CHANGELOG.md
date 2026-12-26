@@ -1113,12 +1113,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
     them afterwards differs too. To reproduce a call, seed `random` and `np.random`, as before.
   - Under the same seeds, `sample_detectors(n)` and `sample_measurements(n)` still give the n shots after the first of
     `simulate(shots=n + 1)`. `sample(n)` still has the rows of `sample(n, return_fired=True)`.
-  - There are two exceptions. If you need records and detectors from the same shots there, use `simulate`.
-    - A detector that is random without noise can have other values in `sample_detectors` than in `simulate`. Its values
-      depend on the seed of `random` too.
-    - In a circuit that mixes very many qudits, such as a random encoder on some hundred qudits, the records keep the
-      sampler of 2.0. `sample_detectors(n)` then gives other shots than `sample_measurements(n)` and `simulate`.
-      `docs/design/measurement-records.md` has the rule.
+  - There is one exception. A detector that is random without noise can have other values in `sample_detectors` than in
+    `simulate`. Its values depend on the seed of `random` too. If you need records and such detectors from the same shots,
+    use `simulate`.
+  - `simulate` is much faster for dense circuits at composite q. At q = 15 and 200 qudits, 21 shots take 0.04 s instead of 17 s.
   - At a prime q without noise, `simulate(shots=1)` now takes its outcomes from one 64-bit seed, drawn from `random`. So it
     gives another shot than 2.0 for the same seed, and it is not shot 0 of `simulate(shots=n + 1)`.
     `simulate(shots=1, force_tableau=True)` still gives the shot of 2.0, and `sample_measurements(1, method="tableau")`
@@ -1440,6 +1438,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - An interrupt that comes out of numba's code as a `SystemError` is raised as itself by the threaded calls and by
   `MagicSampler`.
 - `MagicLoop` of `sdim.magic.compile_loop` gives its lock back also when a signal such as Ctrl+C ends a call at any point. Before, `counters` and the scores could then wait forever
+- Ctrl+C during a call that asked for Numba's thread count could leave a lock of Numba held once its thread pool ran. Every later call in another thread that asked for the count then waited forever, also with the C++ extension and also in 2.0.2.
 - With Python 3.14, a Ctrl+C during `StateSampler.sample` of the state engine could leave its lock held, so that
   the next call waited forever.
 - With Python 3.11, a magic sampler that ran out of memory at the end of a call could keep its lock, so that

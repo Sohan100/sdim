@@ -52,7 +52,7 @@ def test_lines_across_blocks(tmp_path):
     lines = [f"ERROR({p}) D{i % 90000}={1 + i % 2} L0=1" for i, p in enumerate(["0.001", "0.25", "1e-05"] * 30000)]
     text = "DIMENSION 3\nDETECTORS 90000\nOBSERVABLES 1\n" + "\n".join(lines)
     path = tmp_path / "model.qdem"
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
     assert path.stat().st_size > 2 << 20 and _in_blocks(path)
     assert _same(tmp_path, text)[0] == "ok"
     # A line longer than a block, and one that is wrong after it.

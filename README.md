@@ -85,7 +85,7 @@ The dimension has to be prime, every detector and observable must be determinist
 - `return_fired=True`: the mechanisms that fired in each shot.
 - `postselect=`: keep only the shots whose listed detectors are 0.
 - `sample_sparse`: detectors in sparse form, for large circuits.
-- `bit_packed=True` at q = 2, `fast=True`, `dtype='auto'` and `sample_into` for reusable output arrays.
+- `bit_packed=True` at q = 2, `dtype='auto'` and `sample_into` for reusable output arrays.
 - `sdim.fault_count`: sampling by the number of faults, for rare logical errors.
 - Threads, forks, and chunked sampling with `iter_detectors`.
 

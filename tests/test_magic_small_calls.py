@@ -379,13 +379,29 @@ def test_a_call_gives_the_lock_back_after_an_interrupt(name):
 
 
 NO_MEMORY = """
-import faulthandler, gc, os, re, resource, signal, sys, tempfile, threading, types
+import faulthandler, gc, linecache, os, re, resource, signal, sys, tempfile, threading, types
 import _testcapi
 import numpy as np
-from sdim import magic
+from sdim import _backend, magic
 from sdim.stim_io import from_stim
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+# An argument that finds no memory makes nanobind refuse the call. It then names the types of the arguments in its error
+# and does not check that it got the names, so with no memory left at all it reads a null pointer. The same happens to
+# this call with a wrong argument, which runs no code of sdim. Once nanobind checks it, the case below is a failure again.
+refusal_dies = False
+if _backend.native_available():
+    child = os.fork()
+    if child == 0:
+        _testcapi.set_nomemory(0, 0)
+        try:
+            _backend._native().magic_walk(None)
+        except BaseException:
+            pass
+        os._exit(0)
+    status = os.waitpid(child, 0)[1]
+    refusal_dies = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGSEGV
+
 magic._LANE_BUILD = float(sys.argv[1]), 0.0, 0.0
 made = magic.model(from_stim("".join(x for x in sys.stdin.readlines() if not x.startswith("OUTPUT_QUBITS"))))
 raised = 0
@@ -430,14 +446,17 @@ for call in (dict(), dict(threads=1), dict(postselect=mask), dict(bit_packed=Tru
         if os.WIFSIGNALED(status):
             assert os.WTERMSIG(status) != signal.SIGALRM, (call, k, stop)
             # nanobind ends the process, with a message, when it has no memory for the arguments of a call, and NumPy
-            # 1.23 does not check every allocation of its own. Every other signal would be a fault of sdim.
+            # 1.23 does not check every allocation of its own. For `refusal_dies` see above. Every other signal would be a
+            # fault of sdim.
             said.seek(0)
             said = said.read().decode(errors="replace")
-            top = re.search('File "([^"]*)"', said)
+            top = re.search('File "([^"]*)", line ([0-9]+)', said)
             if os.WTERMSIG(status) == signal.SIGABRT:
                 known = "Critical nanobind error" in said or "could not allocate" in said
             else:
                 known = top is not None and "/numpy/" in top[1]
+                if top is not None and stop == 0 and refusal_dies:      # a call of the extension that was refused
+                    known = known or " native." in linecache.getline(top[1], int(top[2]))
             assert known, (call, k, stop, status, said[-1500:])
             continue
         code = os.WEXITSTATUS(status)
@@ -465,6 +484,7 @@ def test_a_call_without_memory_leaves_the_stream(lanes):
 
 
 LITTLE_MEMORY = """
+import ctypes
 import resource
 import numpy as np
 from sdim import magic
@@ -481,7 +501,10 @@ def rows():
 
 want, raised, page = rows(), 0, resource.getpagesize()
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-for spare in range(0, 9 << 20, 9 << 14):
+# Memory that malloc keeps from the call before needs none of the spare. How much it keeps depends on the memory layout.
+give_back = getattr(ctypes.CDLL(None), "malloc_trim", lambda pad: 0)
+for spare in (*range(0, 2 << 20, 1 << 15), *range(0, 9 << 20, 9 << 14)):
+    give_back(0)
     with open("/proc/self/statm") as f:
         size = int(f.read().split()[0]) * page
     resource.setrlimit(resource.RLIMIT_AS, (size + spare, hard))
@@ -501,7 +524,7 @@ print(raised)
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs /proc")
 @pytest.mark.skipif(native is None, reason="needs the C++ extension")
 def test_a_compile_without_memory_raises_and_the_next_one_is_right():
-    """A circuit of 3,000 T gates compiles, or raises MemoryError, with each of 64 amounts of free memory."""
+    """A circuit of 3,000 T gates compiles, or raises MemoryError, with each of 128 amounts of free memory."""
     done = subprocess.run([sys.executable, "-c", LITTLE_MEMORY], capture_output=True, text=True,
                           env={**os.environ, "NUMBA_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"})
     assert done.returncode == 0, done.stderr[-2000:]
