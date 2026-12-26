@@ -361,6 +361,9 @@ def _part_relations(native, n: int, p: int, e: int, gates, factors, most: int) -
     """What `_relations` gives mod the prime power p**e, for sdim._composite_records.relations_of."""
     if e == 1:
         return _relations(native, n, p, gates, factors, most)
+    # The search mod p is many times faster. On all circuits that we tried, the one mod p**e has too many terms where it has.
+    if n >= _FEWEST_QUDITS and _relations(native, n, p, gates, factors % p, most) is None:
+        return None
     if native is not None:
         search = native.power_relations
     else:

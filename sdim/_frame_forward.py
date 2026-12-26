@@ -1318,8 +1318,8 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
     circuits = program.circuits
     if not program._starts_in_basis_state() or any(circuit.dimension != q for circuit in circuits):
         return None
-    if not detectors and program._keeps_fixed_reference():
-        return None         # the other frame sampler makes such records faster, and it has the fixed reference too
+    if not detectors and not _streams.FRAMES and program._keeps_fixed_reference():
+        return None         # the other frame sampler has the fixed reference too
     initial = program.__dict__.get("initial_tableau")
     if type(initial) is not PendingWeyl:
         initial = program._shot_initial()
@@ -1354,6 +1354,8 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         first_row = _first_row(program, circuits, plan, initial, seed, reference, deterministic)
     elif made is not None:
         reference = _circuit_core().reference_records(core, pending.seed)
+    elif type(pending) is FixedFrame:
+        reference = _fixed_values(program, circuits, plan, pending)
     else:
         reference = _reference_of(circuits, plan, pending)
         if reference is None:
@@ -1525,6 +1527,20 @@ def _shot_with(circuits: list, plan: ForwardPlan, initial, seed: int, change: np
 
     values, _ = _quiet_shot(circuits, plan, initial, SymbolOutcomes(plan.q, seed, change[~deterministic]))
     return (values + change) % plan.q
+
+
+def _fixed_values(program, circuits: list, plan: ForwardPlan, pending: FixedFrame) -> np.ndarray:
+    """The records of the fixed shot at composite q. They depend on the circuit and its start alone, so the plan keeps those from |0>."""
+    kept = plan.__dict__
+    if pending.initial is not None:
+        return pending.values(program.measurement_results)
+    if "_fixed_values" not in kept:
+        if "_fixed_records" not in kept and len(circuits) == 1:
+            kept["_fixed_records"] = _circuit_core().composite_reference(circuits[0])
+        records = pending.fixed_records
+        kept["_fixed_values"] = (pending.values(program.measurement_results) if records is None
+                                 else records.arrays()[1][:plan.records])
+    return kept["_fixed_values"]
 
 
 def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):

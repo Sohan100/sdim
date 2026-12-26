@@ -13,7 +13,6 @@ import pytest
 
 from sdim import Circuit, Program, _backend, _form_shots, _frame_forward, _streams
 from sdim import _measurement_records as records
-from sdim._primes import isprime
 from sdim._frame_forward import _NAMES
 from sdim.tableau.tableau_prime import ExtendedTableau
 
@@ -484,7 +483,6 @@ def test_the_way_of_a_circuit_near_the_limit_is_stored(q, frames, monkeypatch):
     monkeypatch.setattr(_streams, "FRAMES", frames)
     taken, made = [], _frame_forward.frame_sampler
     monkeypatch.setattr(_frame_forward, "frame_sampler", lambda *args, **kwargs: taken.append(made(*args, **kwargs)) or taken[-1])
-    in_frames = frames and isprime(q)
     for spare in (BORDERS[q] - 1, BORDERS[q]):
         circuit = spare_circuit(q, spare)
         for use_native in (True, False) if NATIVE else (False,):
@@ -498,10 +496,10 @@ def test_the_way_of_a_circuit_near_the_limit_is_stored(q, frames, monkeypatch):
             random.seed(5)
             np.random.seed(5)
             rows.append(Program(circuit).sample_measurements(40))
-            if events and in_frames:
+            if events and frames:
                 assert len(taken) == (spare < BORDERS[q])
         # The rows are those of the sampler with a reference shot, or of the relations or the frames.
-        assert np.array_equal(*rows) == (spare < BORDERS[q] and not in_frames)
+        assert np.array_equal(*rows) == (spare < BORDERS[q] and not frames)
 
 
 @pytest.mark.parametrize("q", BORDERS)
