@@ -22,8 +22,11 @@
 // rows have a few entries in thousands of columns. So the rows of a large table are lists of entries, and only those that
 // fill up have all columns. An entry takes one bit at q = 2, two at q = 3, and 8, 16 or 32 at larger q, which matters in a
 // random circuit, where the search goes through most of the table at each measurement. This changes no step of the search.
+//
+// The rounds of a memory experiment soon leave the search in a state like that of the round before, see skip_rounds().
 #include "compile.hpp"
 #include "cpu.hpp"
+#include "gate_rounds.hpp"
 #include "long_run.hpp"
 #include "numpy_out.hpp"
 #include "record_plan.hpp"
@@ -45,6 +48,13 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+// For what runs a few times in a search, so that the compiler makes the loops of the search as without it.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define SDIM_SELDOM __declspec(noinline)
+#else
+#define SDIM_SELDOM __attribute__((noinline, cold))
+#endif
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -540,7 +550,12 @@ public:
         done_terms_.reserve(std::min(4 * room, most_terms_));
         bool measuring = false;
         size_t r = gates.run_count;
+        if (most_records_ < 0) start_rounds(gates);
         for (size_t i = gates.count; i-- > 0;) {
+            if (i + 1 == boundary_) {
+                i = skip_rounds(gates, records) - 1;
+                if (i + 1 == 0) break;
+            }
             int64_t code, a, b;
             if (gates.rows) {
                 code = gates.rows[3 * i], a = gates.rows[3 * i + 1], b = gates.rows[3 * i + 2];
@@ -601,9 +616,185 @@ public:
     };
     const std::vector<Relation>& relations() const { return done_; }       // in no order
     const std::vector<Term>& terms() const { return done_terms_; }
+    size_t skipped() const { return skipped_; }     // the gates of the rounds that skip_rounds() wrote
 
 private:
     static constexpr bool kBits = std::is_same_v<Ring, Bits>;
+
+    // The search between two rounds: its sums by their leading records, the last one first, with what later steps depend on. The
+    // number of a sum's slot, and whether rows and sums are lists, change no relation.
+    struct State {
+        size_t run = 0;                                 // the first one that the search has gone through
+        int64_t records = 0;                            // before it
+        size_t relations = 0, terms = 0, clearing = 0, solving = 0, added = 0;
+        std::vector<std::pair<int64_t, int64_t>> sums;  // the leading record, and the phase with whether it is dirty
+        std::vector<size_t> ends;
+        std::vector<Term> listed;                       // of all sums
+        std::vector<size_t> row_ends;
+        std::vector<std::pair<size_t, int64_t>> entries;
+    };
+
+    SDIM_SELDOM void start_rounds(const GateList& gates) {
+        rounds_ = find_rounds(gates);
+        round_ = 0;
+        next_rounds(gates);
+    }
+    // Goes to the next stretch that has a place between two rounds right after a gate, in the order of the search, where no fill
+    // waits and no qudit has a mark in fresh_.
+    void next_rounds(const GateList& gates) {
+        boundary_ = kNone;
+        has_state_ = false;
+        looks_ = 0;
+        for (; round_ < rounds_.size(); ++round_) {
+            const GateRounds& now = rounds_[round_];
+            for (size_t run = now.end; run-- > now.end - now.size;) {
+                if (gates.runs[run].code >= kM && gates.runs[run].code <= kReset) continue;
+                run_ = run - now.size;      // the round before has only begun to fill the state
+                boundary_ = run_start(gates, run_);
+                return;
+            }
+        }
+    }
+
+    // False for sums with rows.
+    SDIM_SELDOM bool read_state(State& to, int64_t records) {
+        to.run = run_;
+        to.records = records;
+        to.relations = done_.size();
+        to.terms = done_terms_.size();
+        to.clearing = clearing_;
+        to.solving = most_solving_;
+        to.added = added_;
+        to.sums.clear();
+        to.ends.clear();
+        to.listed.clear();
+        ranks_.resize(slots());
+        for (const auto& [s, lead] : order_) {
+            Sum& sum = sums_[s];
+            if (sum.dense()) return false;
+            tidy(sum);
+            ranks_[s] = to.sums.size();
+            to.sums.emplace_back(lead, 2 * Ring::get(phase_.data(), s) + sum.dirty);
+            to.listed.insert(to.listed.end(), sum.terms.begin(), sum.terms.end());
+            to.ends.push_back(to.listed.size());
+        }
+        to.entries.clear();
+        to.row_ends.clear();
+        for (size_t r = 0; r < 2 * n_; ++r) {
+            const size_t begin = to.entries.size();
+            each_in(r, [&](size_t s, int64_t v) { to.entries.emplace_back(ranks_[s], v); });
+            std::sort(to.entries.begin() + static_cast<std::ptrdiff_t>(begin), to.entries.end());
+            to.row_ends.push_back(to.entries.size());
+        }
+        signals_.work(to.entries.size() + to.listed.size() + 2 * n_);
+        return true;
+    }
+
+    // Whether `now` is `old` with the records of some sums moved to `shift` earlier and those of the others the same. The records that
+    // move must all be before those that stay, so that no step sees them in another order later. `stay` becomes the first that stays.
+    static bool moved(const State& old, const State& now, int64_t shift, int64_t& stay) {
+        if (old.added != now.added || old.sums.size() != now.sums.size() || old.ends != now.ends || old.row_ends != now.row_ends
+            || old.entries != now.entries) {
+            return false;
+        }
+        stay = std::numeric_limits<int64_t>::max();
+        int64_t last = -1;
+        size_t begin = 0;
+        for (size_t j = 0; j < old.sums.size(); ++j) {
+            if (old.sums[j].second != now.sums[j].second) return false;
+            const int64_t by = old.sums[j].first - now.sums[j].first;
+            if (by != 0 && by != shift) return false;
+            for (size_t t = begin; t < old.ends[j]; ++t) {
+                if (old.listed[t].first - now.listed[t].first != by || old.listed[t].second != now.listed[t].second) return false;
+                if (by) {
+                    last = std::max(last, old.listed[t].first);
+                } else {
+                    stay = std::min(stay, old.listed[t].first);
+                }
+            }
+            begin = old.ends[j];
+        }
+        return last < stay;
+    }
+
+    // Between two rounds, with `records` records left. If the search is in the state that it had some rounds ago, but for the numbers of
+    // records, then each such period gives the same relations with other numbers. It writes them, for as many periods as fit in the
+    // stretch before a limit could end the search, and returns the number of gates that are left.
+    SDIM_SELDOM size_t skip_rounds(const GateList& gates, int64_t& records) {
+        constexpr size_t kMostLooks = 64;
+        const GateRounds now = rounds_[round_];
+        size_t left = boundary_;
+        // Another number of sums is another state. Then it is only read to be kept, after 1, 2, 4 .. rounds, which finds every period.
+        clean();
+        const bool like = has_state_ && old_.sums.size() == order_.size() && old_.added == added_, keep = !has_state_ || ++age_ == wait_;
+        const bool read = (like || keep) && read_state(state_, records);
+        int64_t stay = 0;
+        const int64_t shift = has_state_ ? old_.records - records : 0;
+        if (read && like && moved(old_, state_, shift, stay)) {
+            const size_t size = old_.run - run_;                     // runs of a period
+            size_t times = (run_ - now.first) / size;
+            const auto most = [&](size_t room, size_t used) {
+                if (used) times = std::min(times, room / used);
+            };
+            const size_t terms = state_.terms - old_.terms, clearing = state_.clearing - old_.clearing, solving = old_.solving - state_.solving;
+            most(most_terms_ - state_.terms, terms);
+            most(most_clearing_ - state_.clearing, clearing);
+            most(state_.solving, solving);
+            if (times && same_gates(gates, run_ - times * size, run_, size)) {
+                write_periods(times, shift, stay);
+                clearing_ += times * clearing;
+                most_solving_ -= times * solving;
+                records -= static_cast<int64_t>(times) * shift;
+                run_ -= times * size;
+                left = run_start(gates, run_);
+                skipped_ += boundary_ - left;
+            }
+            has_state_ = false;
+            looks_ = 0;
+            age_ = 0;
+            wait_ = 1;
+        } else if (keep) {
+            std::swap(old_, state_);
+            wait_ = has_state_ ? 2 * wait_ : 1;
+            has_state_ = read;
+            age_ = 0;
+        }
+        if (++looks_ < kMostLooks && run_ >= now.first + now.size) {
+            run_ -= now.size;
+            boundary_ = run_start(gates, run_);
+        } else {
+            ++round_;
+            next_rounds(gates);
+        }
+        return left;
+    }
+
+    // Appends the relations since old_ `times` more, with the records before `stay` moved, and moves those of the sums.
+    SDIM_SELDOM void write_periods(size_t times, int64_t shift, int64_t stay) {
+        const size_t relations = done_.size() - old_.relations, terms = done_terms_.size() - old_.terms;
+        done_.resize(done_.size() + times * relations);
+        done_terms_.resize(done_terms_.size() + times * terms);
+        signals_.work(times * (relations + terms));
+        const auto back = [stay](int64_t record, int64_t by) { return record < stay ? record - by : record; };
+        for (size_t k = 1; k <= times; ++k) {
+            const int64_t by = static_cast<int64_t>(k) * shift;
+            const Relation* const from = done_.data() + old_.relations;
+            Relation* const to = done_.data() + old_.relations + k * relations;
+            for (size_t i = 0; i < relations; ++i) {
+                to[i] = {back(from[i].lead, by), from[i].constant, from[i].begin + k * terms, from[i].size};
+            }
+            const Term* const listed = done_terms_.data() + old_.terms;
+            Term* const written = done_terms_.data() + old_.terms + k * terms;
+            for (size_t i = 0; i < terms; ++i) written[i] = {back(listed[i].first, by), listed[i].second};
+        }
+        const int64_t by = static_cast<int64_t>(times) * shift;
+        for (auto& [s, lead] : order_) {
+            lead = back(lead, by);
+            sums_[s].lead = lead;
+            for (Term& term : sums_[s].terms) term.first = back(term.first, by);
+        }
+    }
+
     // A list of records becomes a row once that takes at most this many units for each record.
     static constexpr size_t kDense = 64;
     struct Sum {
@@ -1921,6 +2112,12 @@ private:
     std::vector<std::pair<size_t, int64_t>> order_;     // the sums by their leading records, the last one first
     std::vector<Hash> keys_, hash_;
     std::vector<size_t> table_, ready_, reached_;
+    // Of skip_rounds(). boundary_ is the number of gates before the next place between two rounds, and run_ that of the runs.
+    std::vector<GateRounds> rounds_;
+    size_t round_ = 0, run_ = 0, boundary_ = kNone, looks_ = 0, age_ = 0, wait_ = 1, skipped_ = 0;
+    bool has_state_ = false;
+    State old_, state_;
+    std::vector<size_t> ranks_;
 };
 
 using I64 = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
@@ -1970,13 +2167,14 @@ void with_ring(int64_t q, F search) {
 
 // Without the GIL. `large` and `isa` are for tests, see Search. Neither changes the relations.
 SearchEnd search_relations(int64_t n, int64_t q, const GateList& gates, const int64_t* factors, int64_t records, const SearchLimits& limits,
-                           size_t large, Isa isa, Relations& out) {
+                           size_t large, Isa isa, Relations& out, size_t* skipped = nullptr) {
     bool found = false, costly = false;
     out = Relations{};
     with_ring(q, [&]<class Ring>(std::type_identity<Ring>) {
         Search<Ring> s(n, q, static_cast<size_t>(limits.terms), static_cast<size_t>(limits.solving), static_cast<size_t>(limits.clearing),
                        large, isa);
         found = s.run(gates, factors, records);
+        if (skipped) *skipped = s.skipped();
         costly = !found && s.costly();
         if (!found) return;
         // The leading records are different, so each has a place.
@@ -2006,8 +2204,9 @@ SearchEnd search_relations(int64_t n, int64_t q, const GateList& gates, const in
 // for qudits that start in |0>. Or None if they have more than `most_terms` terms, and an
 // empty tuple if the fills clear more than `most_clearing` entries, which the numba kernel counts too. `gates` and `factors` are
 // those of FrameForward.load.
+// With `rounds` it looks for rounds that repeat, as find_relations does, and gives the number of gates that it skipped too.
 nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_t most_terms, int64_t most_solving,
-                            int64_t most_clearing, int64_t large, const std::string& isa_text) {
+                            int64_t most_clearing, int64_t large, const std::string& isa_text, bool rounds) {
     const int64_t records = checked_records(
         "record_relations", most_terms >= 0 && most_solving >= 0 && most_clearing >= 0 && large >= 0, n, q, gates, factors);
     Isa isa = best_isa();
@@ -2017,18 +2216,32 @@ nb::object record_relations(int64_t n, int64_t q, I64 gates, I64 factors, int64_
     GateList list;
     list.count = gates.shape(0) / 3;
     list.rows = gates.data();
+    std::vector<GatePair> pairs;
+    std::vector<GateRun> runs;
+    if (rounds) {
+        for (size_t i = 0; i < list.count; ++i) {
+            const int64_t* const gate = list.rows + 3 * i;
+            pairs.push_back({static_cast<uint32_t>(gate[1]), static_cast<uint32_t>(gate[2])});
+            if (runs.empty() || runs.back().code != gate[0]) runs.push_back({static_cast<uint32_t>(gate[0]), 0});
+            runs.back().end = i + 1;
+        }
+        list = {list.count, pairs.data(), runs.data(), runs.size(), nullptr};
+    }
+    size_t skipped = 0;
     Relations found;
     SearchEnd end;
     try {
         nb::gil_scoped_release unlocked;
         end = search_relations(n, q, list, factors.data(), records, {most_terms, most_solving, most_clearing}, static_cast<size_t>(large), isa,
-                               found);
+                               found, &skipped);
     } catch (const Raised&) {
         throw nb::python_error();
     }
     if (end == SearchEnd::costly) return nb::make_tuple();
     if (end == SearchEnd::too_long) return nb::none();
-    return nb::make_tuple(as_array(found.ends), as_array(found.rows), as_array(found.factors), as_array(found.constants));
+    nb::object ends = as_array(found.ends), rows = as_array(found.rows), kept = as_array(found.factors), constants = as_array(found.constants);
+    if (rounds) return nb::make_tuple(ends, rows, kept, constants, skipped);
+    return nb::make_tuple(ends, rows, kept, constants);
 }
 
 bool probe_gates(int64_t n, int64_t q, const GateList& gates, const int64_t* factors, int64_t records, int64_t most, int64_t each,
@@ -2083,7 +2296,8 @@ bool tangled_gates(int64_t n, int64_t q, const GateList& gates, const int64_t* f
 void bind_record_relations(nb::module_& m) {
     m.def("tangled_records", &tangled_records, "n"_a, "q"_a, "gates"_a, "factors"_a, "most"_a, "each"_a, "records"_a);
     m.def("record_relations", &record_relations, "n"_a, "q"_a, "gates"_a, "factors"_a, "most_terms"_a, "most_solving"_a,
-          "most_clearing"_a = std::numeric_limits<int64_t>::max(), "large"_a = static_cast<int64_t>(kLarge), "isa"_a = "");
+          "most_clearing"_a = std::numeric_limits<int64_t>::max(), "large"_a = static_cast<int64_t>(kLarge), "isa"_a = "",
+          "rounds"_a = false);
 }
 
 }  // namespace sdim_native
