@@ -179,7 +179,13 @@ def test_solve_example():
     from sdim.diophantine import solve
     test = doctest.DocTestParser().get_doctest(inspect.cleandoc(solve.__doc__), {}, "solve", None, 0)
     assert test.examples
-    runner = doctest.DocTestRunner(optionflags=doctest.NORMALIZE_WHITESPACE)
+
+    class Checker(doctest.OutputChecker):
+        """NumPy 1 on Windows prints the type of int64 arrays, since its default there is int32."""
+        def check_output(self, want, got, optionflags):
+            return super().check_output(want, got.replace(", dtype=int64", ""), optionflags)
+
+    runner = doctest.DocTestRunner(Checker(), optionflags=doctest.NORMALIZE_WHITESPACE)
     runner.run(test)
     assert runner.failures == 0
 

@@ -151,7 +151,7 @@ def test_tiles_equal_the_older_kernel(q, monkeypatch):
             for isa in _native.supported_isas():
                 monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
                 found = tuple(part.copy() for part in start)
-                letters = np.full(count, -1)
+                letters = np.full(count, -1, dtype=np.int64)
                 assert run_rows(run, *found, inverse=inverse, threads=1 + (isa == "scalar"), letters=letters)
                 assert np.array_equal(letters, weyl_phases(*found, n, q))
                 assert all(np.array_equal(a, b) for a, b in zip(found, expected)), (n, isa, inverse)
@@ -169,7 +169,7 @@ def test_sums_of_the_largest_digits(q, monkeypatch):
     c.add_gates("H", list(range(0, n, 3)))
     run = PauliRun(c)
     x = np.full((3, n), q - 1, dtype=_state_type(q))
-    z, phase = x.copy(), np.full(3, q - 1)
+    z, phase = x.copy(), np.full(3, q - 1, dtype=np.int64)
     expected = x.copy(), z.copy(), phase.copy()
     old_tiles(_native, run, *expected, False)
     for isa in _native.supported_isas():

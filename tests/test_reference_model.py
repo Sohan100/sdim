@@ -173,7 +173,7 @@ def test_the_native_product_mod_q_has_the_bytes_of_the_numba_one(q):
     for k, g, n in ((0, 1, 5), (1, 1, 1), (5, 9, 40), (70, 133, 1000)):
         columns, index = rng.integers(0, q, size=(k, g)), rng.integers(0, g, size=n)
         base = rng.integers(0, q, size=n)
-        for draws in (rng.integers(0, q, size=k), rng.integers(-2 ** 62, 2 ** 62, size=k), np.full(k, q - 1)):
+        for draws in (rng.integers(0, q, size=k), rng.integers(-2 ** 62, 2 ** 62, size=k), np.full(k, q - 1, dtype=np.int64)):
             want = np.empty(n, dtype=np.int64)
             _reference_affine._apply_mod(columns, index, base, draws, np.int64(q), np.zeros(g, dtype=np.int64), want)
             for isa in native.supported_isas():
