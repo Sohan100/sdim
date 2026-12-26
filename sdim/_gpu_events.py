@@ -33,7 +33,8 @@ class EventArgs(ctypes.Structure):
 
     _fields_ = [(name, ctypes.c_uint64) for name in (
         "items first_block blocks cells counts guide entries entry choice choices factors number seen seen_at rows wide "
-        "first_tile tiles all_blocks shots shot_step column_step start gamma stream q nprime per_word value_bytes").split()]
+        "first_tile tiles all_blocks shots shot_step column_step start gamma stream q nprime per_word value_bytes "
+        "parts block_parts").split()]
 
 
 def _steps(plan, first_events: str) -> list:
@@ -119,6 +120,9 @@ class EventTiles:
                 column_step=1 if q == 2 else self._dtype.itemsize, start=int(key[0]), gamma=int(key[1]), stream=stream, q=q,
                 nprime=(-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 else 0, per_word=rules.values_per_word(q),
                 value_bytes=self._dtype.itemsize)
+
+            if getattr(plan, "parts", None) is not None:
+                self._args.parts, self._args.block_parts = copy(plan.parts), copy(plan.block_parts)
 
     def _draws(self) -> bool:
         return len(self.plan.blocks) > 0

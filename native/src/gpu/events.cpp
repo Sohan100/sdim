@@ -21,12 +21,13 @@ SDIM_FN void sdim_event_counts_item(const EventArgs& a, u64 item) {
 
 // q = 2, sources whose entries are masks.
 SDIM_FN void sdim_event_masks_item(const EventArgs& a, u64 item) {
-    each_event(a, item, [&](const Event& e, Lane&, const i64* f, u64, u64 tile) {
+    each_event(a, item, [&](const Event& e, Lane&, const i64* f, u64 block, u64 tile) {
         const u32 pick = f[kKind] == kFixed ? e.pick | 1 : e.pick;
-        const u64 first = static_cast<u64>(f[kEntry]) + e.source * static_cast<u64>(f[kWidth]), row = row_of(a, tile, e.shot);
+        const Place place = place_of(a, block, e.source);
+        const u64 first = static_cast<u64>(f[kEntry]) + place.source * static_cast<u64>(f[kWidth]), row = row_of(a, tile, e.shot);
         for (i64 k = 0; k < f[kWidth]; ++k) {
             const u64 x = entry_at(a, first + static_cast<u64>(k));
-            if (0x6996u >> (static_cast<u32>(x) & pick) & 1) flip_bit(a, row, x >> kMaskBits);
+            if (0x6996u >> (static_cast<u32>(x) & pick) & 1) flip_bit(a, row, column_of(a, x >> kMaskBits, place.moved));
         }
         return i64{0};
     });
@@ -54,11 +55,12 @@ SDIM_FN void sdim_event_firsts_item(const EventArgs& a, u64 item) {
 SDIM_FN void sdim_event_lists_item(const EventArgs& a, u64 item) {
     each_event(a, item, [&](const Event& e, Lane& l, const i64* f, u64 block, u64 tile) {
         const u64 row = row_of(a, tile, e.shot);
+        const Place place = place_of(a, block, e.source);
         const i64 rank = f[kRank];
         const u64* factor = nullptr;
         if (f[kKind] == kOnce) {
             if (!f[kEvery] && !is_first(a, e, block, tile)) return i64{0};
-            const i64* c = a.choices + 4 * a.choice[static_cast<u64>(f[kFirst]) + e.source];
+            const i64* c = a.choices + 4 * choice_of(a, f, place);
             const u64 rest = static_cast<u64>(64 - c[kChoiceBits]), cell = e.value >> rest;
             const u64* t = a.cells + 2 * (static_cast<u64>(c[kChoiceCell]) + cell);
             const u64 pick = (e.value & ((u64{1} << rest) - 1)) < t[0] ? cell : t[1];
@@ -84,19 +86,19 @@ SDIM_FN void sdim_event_lists_item(const EventArgs& a, u64 item) {
             // A line whose sources all have as many entries has no list.
             i64 from, to;
             if (f[kWidth]) {
-                from = f[kEntry] + static_cast<i64>(e.source) * f[kWidth];
+                from = f[kEntry] + static_cast<i64>(place.source) * f[kWidth];
                 to = from + f[kWidth];
             } else {
-                const i64* list = a.entries + f[kRow] + static_cast<i64>(e.source) * rank + r;
+                const i64* list = a.entries + f[kRow] + static_cast<i64>(place.source) * rank + r;
                 from = list[0];
                 to = list[1];
             }
             for (i64 k = from; k < to; ++k) {
                 const u64 v = entry_at(a, static_cast<u64>(k));
                 if (a.q == 2) {
-                    flip_bit(a, row, v >> kMaskBits);
+                    flip_bit(a, row, column_of(a, v >> kMaskBits, place.moved));
                 } else if (const u32 add = times(a, by, v >> 32)) {
-                    add_value(a, row, v & 0xFFFFFFFFu, add);
+                    add_value(a, row, column_of(a, v & 0xFFFFFFFFu, place.moved), add);
                 }
             }
         }

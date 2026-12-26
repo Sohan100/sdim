@@ -39,6 +39,11 @@ struct EventArgs {
     u64 shot_step, column_step;
     u64 start, gamma, stream;
     u64 q, nprime, per_word, value_bytes;
+    // For a circuit with rounds, else null. All sources of the blocks, one after the other, come in parts, of which `entries`,
+    // `entry` and `choice` have only one round. The sources of block b are in parts block_parts[2 b] .. block_parts[2 b + 1] - 1.
+    // An entry then has twice its column, plus 1 if the column moves with the round.
+    const i64* parts;
+    const i64* block_parts;
 };
 
 SDIM_FN u64 rotl(u64 x, int k) { return (x << k) | (x >> (64 - k)); }
@@ -131,6 +136,40 @@ SDIM_FN u64 entry_at(const EventArgs& a, u64 i) {
     return a.wide ? static_cast<const u64*>(a.entry)[i] : static_cast<const u32*>(a.entry)[i];
 }
 
+// A part of the sources: its first one, the number of that one among those that are kept, the sources of a round, and
+// how far the columns move from a round to the next.
+enum { kPartFirst, kPartKept, kPartRound, kPartStep, kSourcePartFields };
+
+// The kept source that a source is a copy of, and how far the columns that move are from those of that one.
+struct Place {
+    u64 source, moved;
+};
+
+// With parts the number is one among all sources, and without them among those of the block.
+SDIM_FN Place place_of(const EventArgs& a, u64 block, u64 source) {
+    if (!a.parts) return {source, 0};
+    source += static_cast<u64>(a.blocks[block * kBlockFields + kFirst]);
+    i64 lo = a.block_parts[2 * block], hi = a.block_parts[2 * block + 1];
+    while (hi - lo > 1) {
+        const i64 mid = lo + (hi - lo) / 2;
+        (static_cast<u64>(a.parts[kSourcePartFields * mid]) <= source ? lo : hi) = mid;
+    }
+    const i64* part = a.parts + kSourcePartFields * lo;
+    const u32 from = static_cast<u32>(source - static_cast<u64>(part[kPartFirst])), size = static_cast<u32>(part[kPartRound]);
+    const u32 round = from / size;
+    return {static_cast<u64>(part[kPartKept]) + (from - round * size), round * static_cast<u64>(part[kPartStep])};
+}
+
+// The kind of a source, for the choices.
+SDIM_FN i64 choice_of(const EventArgs& a, const i64* f, const Place& place) {
+    return a.choice[(a.parts ? 0 : static_cast<u64>(f[kFirst])) + place.source];
+}
+
+// The column of an entry.
+SDIM_FN u64 column_of(const EventArgs& a, u64 column, u64 moved) {
+    return a.parts ? (column >> 1) + (column & 1 ? moved : 0) : column;
+}
+
 // Where the columns of a shot start.
 SDIM_FN u64 row_of(const EventArgs& a, u64 tile, u64 shot) { return (tile * a.shots + shot) * a.shot_step; }
 
@@ -185,14 +224,14 @@ SDIM_FN u32 times(const EventArgs& a, u64 factor, u64 value) {
     return static_cast<u32>(r >= a.q ? r - a.q : r);
 }
 
-// Adds `by` times the entries of row `list` of a.entries to a row.
-SDIM_FN void add_list(const EventArgs& a, u64 row, i64 list, u64 by) {
+// Adds `by` times the entries of row `list` of a.entries to a row, with the columns that move `moved` further.
+SDIM_FN void add_list(const EventArgs& a, u64 row, i64 list, u64 by, u64 moved = 0) {
     for (i64 k = a.entries[list]; k < a.entries[list + 1]; ++k) {
         const u64 v = entry_at(a, static_cast<u64>(k));
         if (a.q == 2) {
-            flip_bit(a, row, v >> kMaskBits);
+            flip_bit(a, row, column_of(a, v >> kMaskBits, moved));
         } else if (const u32 add = times(a, by, v >> 32)) {
-            add_value(a, row, v & 0xFFFFFFFFu, add);
+            add_value(a, row, column_of(a, v & 0xFFFFFFFFu, moved), add);
         }
     }
 }

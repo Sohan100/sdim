@@ -19,11 +19,13 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, _gpu
+from sdim import _measurement_records as measurement_records
 from sdim import _poisson_plan as rules
 from sdim._backend import _without_native
 from sdim._frame_forward import ForwardShots, plan_of
 from sdim._gpu_events import EventArgs, EventTiles, GpuEventStream
 from sdim._gpu_frames import GpuFrameStream, frame_plan
+from sdim._gpu_records import _MOVES, GpuRecordStream, RecordArgs, fold, record_plan
 from sdim._gpu_results import ResultArgs
 from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
@@ -37,7 +39,7 @@ from .test_event_sampler import _random_model
 from .testdata import make_event_vectors as vectors
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("events", "frames", "results")
+MODULES = ("events", "frames", "records", "results")
 CXX = shutil.which("g++") or shutil.which("clang++")
 CASES = json.loads(vectors.PATH.read_text(encoding="utf-8"))
 needs_compiler = pytest.mark.skipif(CXX is None or not sys.platform.startswith("linux"), reason="needs g++ or clang++ on Linux")
@@ -274,6 +276,104 @@ def test_circuits_give_the_rows_of_the_cpu(gpu, q, monkeypatch):
         assert np.array_equal(totals[0], np.count_nonzero(det, axis=0)) and np.array_equal(totals[1], np.count_nonzero(obs, axis=0))
         ours.close()
     assert fills and first_events and unequal and constants == 2
+
+
+def _records(circuit, n, q, seed, shots, packed=False):
+    plan = measurement_records.plan_of([circuit], n, q)
+    plan.expect(shots)
+    out = np.empty((shots, plan.packed_width if packed else plan.columns), np.uint8 if packed else np.int64)
+    plan.fill(tuple(map(int, _stream_key(seed))), 0, out, packed)
+    return out
+
+
+def _coins(q, n, rounds):
+    """Only random records, more of them than a block of fills has."""
+    circuit = Circuit(n, q)
+    for _ in range(rounds):
+        circuit.add_gates("H", list(range(n)))
+        circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (2, 3, 5, 7, 251, 257, 65537, 2147483629))
+def test_records_are_those_of_the_cpu(gpu, q, monkeypatch):
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "7")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    circuits = [(random_circuit(q, seed), 4) for seed in range(8)]
+    circuits += [(surface_like(q, 12, rounds), 24) for rounds in (3, 9)] + [(_with_constants(q, p), 3) for p in (0, 0.01)]
+    circuits += [(_coins(q, 30, 40), 30)]
+    folded = 0
+    for seed, (circuit, n) in enumerate(circuits):
+        made = record_plan([circuit], n, q)
+        folded += made.many_relations > len(made.relations.own)
+        # Few tiles, but parts of them at both ends.
+        few = min(made.noise.shots, 256)
+        shots = 4 * few + 3 * made.noise.shots + 70
+        for dtype, packed in [(np.int64, False), (np.uint32, False)] + [(np.uint8, True)] * (q == 2):
+            ours, wanted = GpuRecordStream([circuit], n, q, seed, gpu, made), _records(circuit, n, q, seed, shots, packed)
+            ours.tiles.piece_tiles = 2
+            at = 0
+            for some in (few - 9, 3 * made.noise.shots, 1, shots - few - 3 * made.noise.shots + 8):
+                a = ours.sample(some, dtype, packed)
+                assert a.dtype == dtype and np.array_equal(a, wanted[at:at + some])
+                at += some
+            ours.close()
+        ours = GpuRecordStream([circuit], n, q, seed, gpu, made)
+        assert np.array_equal(ours.totals(shots)[0], np.count_nonzero(_records(circuit, n, q, seed, shots), axis=0))
+        ours.close()
+    assert folded and len(made.random) == 1200
+
+
+def _written_out(made, q):
+    """The relations as (record, constant, terms, factors) from the parts of `Relations`."""
+    out = []
+    for begin, end, times, step, by, number in made.parts.tolist():
+        for k in range(times):
+            for i in range(begin, end):
+                at = slice(made.ends[i], made.ends[i + 1])
+                terms = made.terms[at].astype(np.int64)
+                terms = (terms & ~_MOVES) + (terms >= _MOVES) * k * step
+                assert len(out) == number + k * by + i - begin
+                out.append((int(made.own[i]) + k * step, int(made.constants[i]), terms.tolist(), made.factors[at].tolist()))
+    return out
+
+
+@pytest.mark.parametrize("q", (2, 7))
+def test_relations_that_come_again_are_kept_once(q):
+    sizes = []
+    for rounds in (40, 400):
+        ends, rows, coefs, constants = measurement_records.plan_of([surface_like(q, 12, rounds)], 24, q).relations
+        made = fold(ends, rows, coefs, constants, q)
+        assert _written_out(made, q) == _written_out(fold_nothing(ends, rows, coefs, constants, q), q)
+        sizes.append(made.nbytes)
+    assert sizes[0] == sizes[1]
+    # Terms that stay, and one that moves only from some place on.
+    for late in (90, 5):
+        rng = np.random.default_rng(late)
+        own = np.arange(10, 210)
+        relations = [[3, o - 7 if k < late else 4, o] for k, o in enumerate(own)]
+        factors = [[q - 1, 1, 1]] * 200
+        constants = rng.integers(0, q, 4)[np.arange(200) % 4]
+        arrays = np.arange(201) * 3, np.concatenate(relations), np.concatenate(factors), constants
+        made = fold(*arrays, q)
+        assert len(made.own) < 60
+        assert _written_out(made, q) == _written_out(fold_nothing(*arrays, q), q)
+
+
+def fold_nothing(*arguments):
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr("sdim._gpu_folds._FEWEST_SAVED", 1 << 60)
+        return fold(*arguments)
+
+
+@needs_compiler
+def test_circuits_without_records_and_those_for_the_cpu(gpu):
+    ours = GpuRecordStream([Circuit(2, 3)], 2, 3, 1, gpu)
+    assert ours.sample(70).shape == (70, 0)
+    ours.close()
+    with pytest.raises(ValueError, match="not a prime"):
+        record_plan([_coins(6, 2, 1)], 2, 6)
 
 
 @needs_compiler
@@ -514,7 +614,8 @@ def test_the_ptx_is_made_from_the_sources():
     assert made.returncode == 0, made.stdout
 
 
-@pytest.mark.parametrize("file, arguments", [("events.hpp", EventArgs), ("results.cpp", ResultArgs)])
+@pytest.mark.parametrize("file, arguments", [("events.hpp", EventArgs), ("records.cpp", RecordArgs),
+                                             ("results.cpp", ResultArgs)])
 def test_the_arguments_have_the_same_fields_on_both_sides(file, arguments):
     text = (ROOT / "native/src/gpu" / file).read_text(encoding="utf-8")
     body = text.split(f"struct {arguments.__name__} {{")[1].split("};")[0]

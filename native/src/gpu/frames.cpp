@@ -12,10 +12,11 @@ enum { kFillBlock = 1024 };
 SDIM_FN void sdim_frame_events_item(const EventArgs& a, u64 item) {
     each_event(a, item, [&](const Event& e, Lane& l, const i64* f, u64 block, u64 tile) {
         if (!f[kEvery] && !is_first(a, e, block, tile)) return i64{0};
-        const i64* kind = a.choices + kKindFields * a.choice[static_cast<u64>(f[kFirst]) + e.source];
+        const Place place = place_of(a, block, e.source);
+        const i64* kind = a.choices + kKindFields * choice_of(a, f, place);
         const u64* cells = a.cells + kind[kFirstCell];
         const u64 row = row_of(a, tile, e.shot);
-        const i64 list = f[kRow] + 4 * static_cast<i64>(e.source);
+        const i64 list = f[kRow] + 4 * static_cast<i64>(place.source);
         i64 steps = 0;
         if (const i64 rank = kind[kUniform]) {
             i64 lead = 0;
@@ -23,7 +24,7 @@ SDIM_FN void sdim_frame_events_item(const EventArgs& a, u64 item) {
             for (; steps < rank; ++steps) {
                 const u64 x = step(l);
                 if (steps < lead) continue;
-                if (const u64 v = steps == lead ? 1 + high(x, a.q - 1) : high(x, a.q)) add_list(a, row, list + kind[kPhase] + steps, v);
+                if (const u64 v = steps == lead ? 1 + high(x, a.q - 1) : high(x, a.q)) add_list(a, row, list + kind[kPhase] + steps, v, place.moved);
             }
             return steps;
         }
@@ -38,7 +39,7 @@ SDIM_FN void sdim_frame_events_item(const EventArgs& a, u64 item) {
                 v = 1 + high(step(l), a.q - 1);
                 ++steps;
             }
-            add_list(a, row, list + k, v);
+            add_list(a, row, list + k, v, place.moved);
         }
         return steps;
     });

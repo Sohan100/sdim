@@ -102,9 +102,11 @@ def _statement(op: str, args: list, parameters: set) -> str:
             return f"{to} = ({kind}){v[0]} {'/' if name == 'div' else '%'} ({kind}){v[1]};"
         if name in ("min", "max"):
             return f"{to} = ({kind}){v[0]} {'<' if name == 'min' else '>'} ({kind}){v[1]} ? ({kind}){v[0]} : ({kind}){v[1]};"
-        if name == "bfe" and kind[0] == "u" and all(re.fullmatch(r"\d+", a.strip()) for a in args[2:]):
-            first, bits = int(args[2]), int(args[3])
-            if 0 < bits < 64 and first + bits <= int(kind[1:]):
+        if name == "bfe" and all(re.fullmatch(r"\d+", a.strip()) for a in args[2:]):
+            first, bits, size = int(args[2]), int(args[3]), int(kind[1:])
+            if 0 < bits < 64 and first + bits <= size:
+                if kind[0] == "s":      # the highest bit of the field is its sign
+                    return f"{to} = ({kind})((u{size}){v[0]} << {size - first - bits}) >> {size - bits};"
                 return f"{to} = ({kind}){v[0]} >> {first} & {(1 << bits) - 1}ull;"
     raise ValueError(f"unknown instruction {op} {args}")
 

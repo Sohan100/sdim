@@ -13,18 +13,17 @@ import numpy as np
 
 from . import _frame_forward as forward
 from . import _gpu
+from . import _gpu_folds as folds
 from . import _measurement_records as records
 from . import _poisson_plan as rules
 from ._gpu_events import EventTiles, GpuStream
-from ._gpu_frames import FramePlan, _ranges, arrays_of
+from ._gpu_frames import FramePlan, arrays_of, with_rounds
 from ._primes import isprime
 from ._tasks import _stream_key
 
 _FILL_BLOCK = 1024
 _ROW_RECORDS = 32
 _MOVES = 1 << 31
-_PERIODS = 8           # the most distances between equal relations that `fold` looks at
-_FEWEST_SAVED = 16     # relations that a part has to leave out
 
 
 class RecordArgs(ctypes.Structure):
@@ -64,98 +63,23 @@ class GpuRecordPlan(NamedTuple):
     random: np.ndarray
 
 
-def _periods(key: np.ndarray) -> list:
-    """The most frequent distances from an entry to the next one that is equal."""
-    order = np.argsort(key, kind="stable")
-    same = key[order[1:]] == key[order[:-1]]
-    gaps, many = np.unique((order[1:] - order[:-1])[same], return_counts=True)
-    return gaps[np.argsort(-many, kind="stable")[:_PERIODS]].tolist()
-
-
-def _all_periods(key: np.ndarray) -> list:
-    """`_periods` of relations, and those of the places where a stretch of equal ones ends, which a round has inside."""
-    ends = np.append(np.flatnonzero(key[1:] != key[:-1]), len(key) - 1)
-    lengths = np.diff(ends, prepend=-1).astype(np.uint64)
-    turns = key.copy()
-    turns[:] = np.arange(len(key), dtype=np.uint64) << np.uint64(32)       # no two are equal
-    turns[ends] = key[ends] * np.uint64(3) + lengths * np.uint64(0x94D049BB133111EB)
-    return sorted({*_periods(key), *_periods(turns)})
-
-
-def _repeats(period: int, first, sizes, own, constants, terms, factors) -> tuple:
-    """
-    For each relation how often it and the next period - 1 come one after the other, each time with records that have moved as far
-    as the time before. Then how far that is, and for each term whether its record moves too.
-    """
-    n = len(own) - period
-    step = own[period:] - own[:n]
-    same = (sizes[period:] == sizes[:n]) & (constants[period:] == constants[:n])
-    # The terms of a relation next to those of the later one.
-    which = np.flatnonzero(same)
-    here, there = _ranges(first[which], sizes[which]), _ranges(first[which + period], sizes[which])
-    owner = np.repeat(which, sizes[which])
-    moved = terms[there] - terms[here]
-    fits = (factors[here] == factors[there]) & ((moved == 0) | (moved == step[owner]))
-    same[owner[~fits]] = False
-    moves = np.zeros(len(terms), bool)
-    moves[here] = moved != 0
-    # A run stops where the step changes, and where another set of terms moves than the time before.
-    stop = ~same
-    stop[1:] |= step[1:] != step[:-1]
-    turned = owner[moves[here] != moves[there]] + period
-    stop[turned[turned < n]] = True
-    stops = np.append(np.flatnonzero(stop), n)
-    end = stops[np.searchsorted(stops, np.arange(n), side="right")]
-    times = np.ones(len(own), np.int64)
-    times[:n] += np.where(same, (end - np.arange(n)) // period, 0)
-    return times, step, moves
-
-
 def fold(ends, rows, coefs, constants, q: int) -> Relations:
     """The relations (ends, records, factors) of a `RecordPlan` with those that come again kept once."""
     ends, rows, coefs, constants = (np.asarray(part, np.int64) for part in (ends, rows, coefs, constants))
-    n = len(constants)
     own = rows[ends[1:] - 1]
     keep = np.ones(len(rows), bool)
     keep[ends[1:] - 1] = False
     terms, factors = rows[keep], (q - coefs[keep]) % q
     sizes = np.diff(ends) - 1
     first = np.cumsum(sizes) - sizes
-    # Relations that come again have equal keys. Others can have them too.
-    key = (constants * 2 ** 20 + sizes).astype(np.uint64)
-    owner = np.repeat(np.arange(n), sizes)
-    np.add.at(key, owner, (factors.astype(np.uint64) + np.uint64(1)) * np.uint64(0x9E3779B97F4A7C15)
-              * (own[owner] - terms).astype(np.uint64))
-    # For each relation the period that leaves out the most of those after it.
-    saved, best, found = np.zeros(n, np.int64), np.zeros(n, np.int64), []
-    for period in _all_periods(key) if n else ():
-        found.append((period, *_repeats(period, first, sizes, own, constants, terms, factors)))
-        times = found[-1][1]
-        saves = np.where(times >= 3, (times - 1) * period, 0)
-        best[saves > saved] = len(found) - 1
-        saved = np.maximum(saved, saves)
-    parts, kept, moves = [], [], np.zeros(len(terms), bool)
-    at = done = 0
-
-    def add(lo, hi, times=1, step=0):
-        if lo < hi:
-            parts.append((at, at + hi - lo, times, step, hi - lo, lo))
-            kept.append(np.arange(lo, hi))
-        return at + hi - lo
-
-    for i in np.flatnonzero(saved >= _FEWEST_SAVED).tolist():
-        if i < done:
-            continue
-        period, times, step, own_moves = found[best[i]]
-        at = add(done, i)
-        at = add(i, i + period, int(times[i]), int(step[i]))
-        here = slice(int(first[i]), int(first[i + period - 1] + sizes[i + period - 1]))
-        moves[here] = own_moves[here]
-        done = i + int(times[i]) * period
-    add(done, n)
-    which = np.concatenate([np.zeros(0, np.int64), *kept])
-    here = _ranges(first[which], sizes[which])
-    return Relations(np.array(parts, np.int64).reshape(-1, 6), np.concatenate([[0], np.cumsum(sizes[which])]).astype(np.int64),
+    parts, moves = folds.fold(sizes, constants, terms, factors, own)
+    table, at = [], 0
+    for p in parts:
+        table.append((at, at + p.last - p.first, p.times, p.step, p.last - p.first, p.first))
+        at += p.last - p.first
+    which = folds.kept(parts)
+    here = folds.ranges(first[which], sizes[which])
+    return Relations(np.array(table, np.int64).reshape(-1, 6), np.concatenate([[0], np.cumsum(sizes[which])]).astype(np.int64),
                      own[which].astype(np.uint32), constants[which].astype(np.uint32),
                      (terms[here] + moves[here] * _MOVES).astype(np.uint32),
                      ((factors[here].astype(np.uint64) << np.uint64(32)) % np.uint64(q)).astype(np.uint32))
@@ -182,7 +106,7 @@ def record_plan(circuits: list, n: int, q: int) -> GpuRecordPlan:
         arrays = forward._read_operations(circuits, n, q, kinds, True, False)
         counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
         noise = forward.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
-    return GpuRecordPlan(q, plan.records, arrays_of(noise), fold(*relations, constants, q), len(constants),
+    return GpuRecordPlan(q, plan.records, with_rounds(arrays_of(noise)), fold(*relations, constants, q), len(constants),
                          plan.random.astype(np.uint32))
 
 
