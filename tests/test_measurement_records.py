@@ -865,7 +865,7 @@ def test_a_call_at_another_dimension_changes_no_rows(q, monkeypatch):
             np.testing.assert_array_equal(one, two)
 
 
-def forms_only(native, n, q, gates, factors, most):
+def forms_only(native, n, q, gates, factors, most, kept=None):
     return _form_shots.relations_of_gates(n, q, gates, factors, most)
 
 
