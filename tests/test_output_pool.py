@@ -789,6 +789,34 @@ def test_the_buffer_above_the_cap_has_at_most_a_quarter_of_the_memory(pool):
     assert 0 < most <= min(2 << 30, physical // 4)
 
 
+def test_only_a_buffer_above_the_cap_reads_the_limits_on_memory():
+    """They come from files, which take longer than a short call. A new process, since the pool keeps them."""
+    if _backend._native() is None or not sys.platform.startswith("linux"):
+        pytest.skip("only the extension on Linux reads them")
+    code = """
+import sys
+import numpy as np
+from sdim import _backend
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+pool = _backend._native()
+model = DetectorErrorModel(2, 200, 0, [ErrorMechanism(0.5, [{k: 1}]) for k in range(200)])
+rows = model.sample(1024, dtype="auto")[0]
+assert rows.nbytes >= 1 << 16
+del rows
+a = pool.output_array((512 << 20,), np.uint8, False)
+del a
+if sys.argv[1] == "above":
+    a = pool.output_array((513 << 20,), np.uint8, False)
+    del a
+print(pool._output_pool_stats()["limits_read"])
+"""
+    env = {k: v for k, v in os.environ.items() if k != "SDIM_OUTPUT_POOL"}
+    for name, read in (("below", "False"), ("above", "True")):
+        found = subprocess.run([sys.executable, "-c", code, name], capture_output=True, text=True, env=env)
+        assert found.returncode == 0, found.stderr
+        assert found.stdout.split() == [read]
+
+
 _FAILED_ALLOCATION = """
 import resource
 import numpy as np
