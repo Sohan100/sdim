@@ -227,3 +227,28 @@ def test_as_whole_where_only_the_flat_graph_rounds(seed):
     assert np.array_equal(short.decode_shots(rows), want)
     # With the full weights one of them has another class, so the test does see the rounding.
     assert not np.array_equal(make(model, passes, short=20, length=20).decode_shots(rows), want)
+
+
+def test_the_look_at_the_boundary_agrees_with_the_guard(monkeypatch):
+    """
+    On a very long model `as_whole` asks whether any shot of the whole graph can be rounded (`_stays_near`). Here it
+    does so on short ones, where a ring has no boundary and a model with one end is too far from it.
+    """
+    monkeypatch.setattr(_folded, "_LEAST_PAST", 2 ** 62)
+    test_as_whole_where_weights_may_be_rounded(1e-6)
+    test_as_whole_where_only_the_flat_graph_rounds(2)
+
+    def strip(k, checks=5):
+        """Both sides of a strip are boundaries."""
+        n, lines = k * checks, []
+        for t in range(k):
+            here = t * checks
+            lines += [{here: 1, n: 1}, {here + checks - 1: 1}]
+            lines += [{here + a: 1, here + a + 1: 1} for a in range(checks - 1)]
+            lines += [{here + a: 1, here + checks + a: 1} for a in range(checks) if t + 1 < k]
+        return DetectorErrorModel(2, n, 1, [ErrorMechanism(0.01, [line]) for line in lines])
+
+    for model, near in ((strip, True), (lambda k: near_ring(k, 6, 1e-6), False)):
+        short = make(model, 300, short=20, length=20, as_whole=True)
+        assert short._stays_near() == near == (short._most_alike() == np.iinfo(np.int64).max)
+        assert not near or not Decoder.create("pymatching").compile_decoder_for_dem(model(300))._guard()

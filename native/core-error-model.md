@@ -145,6 +145,12 @@ Below w the model is still the model of the circuit with K passes (part 3), but 
 behind it can reach the same detectors and share a line, and the law need not hold. A caller that compares the models of K
 and K + 1 and goes on from there has to take K >= max(w, 1).
 
+A decoder needs more passes than that, as it also reads the order of the lines and splits a line on many detectors into
+edges that lie next to it. An edge whose lowest detector is in pass i has its probability from lines of passes i - 2w to
+i + w. These are alike from pass w on, so the edges of passes 3w to K - 1 - w are alike, and two such passes show the period.
+The decoder made from a circuit takes K = max(12, 4w + 4) (`short_passes` in `shepherd/src/shepherd/decoders/_from_circuit.py`).
+It still compares K with K + 1 passes bit for bit, and a difference sends it to the written-out model.
+
 Two kinds of lines don't follow the law at any K:
 
 - A line with only observables takes a gate from every pass, so its probability changes with K. A decoder can't correct such
