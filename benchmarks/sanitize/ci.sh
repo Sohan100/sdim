@@ -65,6 +65,14 @@ left_tests=(
   tests/test_one_pass_edges.py::test_a_decoder_still_works_after_too_little_memory
   # The test sets LD_PRELOAD to its own allocator, which puts ASan's library out of first place.
   tests/test_one_pass_edges.py::test_every_failing_request_of_a_shot_leaves_the_tables_usable
+  # ASan's redzones and quarantine count as resident memory.
+  tests/test_joined_states.py::test_a_state_that_is_too_large_is_refused_before_it_is_made
+  # ASan cannot map memory under the RLIMIT_AS that the test sets.
+  tests/test_magic_small_calls.py::test_a_compile_without_memory_raises_and_the_next_one_is_right
+  # It runs test_dem_sparse.py again in a process of its own, with the resident memory test above.
+  tests/test_chain_streams.py::test_file_passes_on_the_chain_streams[test_dem_sparse.py]
+  # It bounds a wait by 5 s, and under ASan the calls are too slow for that.
+  tests/test_workers.py::test_signals_faster_than_the_clock_do_not_hold_the_last_wait
 )
 deselect=()
 for t in "${left_tests[@]}"; do deselect+=(--deselect "$t"); done
@@ -87,9 +95,12 @@ fi
 # the files that name an instruction set or a backend run a second time at AVX2 with the check on.
 if grep -qw avx512f /proc/cpuinfo 2>/dev/null; then
   echo "== test files at AVX2"
+  # These call the AVX-512 kernel of record_rows.cpp by name, which aborts under the check (see run.sh). They
+  # ran above with the check off.
+  avx512_by_name='tests/test_(form_shots|measurement_records|native_frame_kernel)\.py'
   grep -E 'native_supported_isas|BACKENDS|SDIM_NATIVE_ISA|_supported_isas' tests/test_*.py -l |
-    sed 's/^/sdim /' > "$SAN_DIR/avx2.list"
-  SDIM_NATIVE_ISA=avx2 SAN_HALT=0 LIST=$SAN_DIR/avx2.list LOG_TAG=avx2 "$here/suite.sh" asan "$P"
+    grep -vxE "$avx512_by_name" | sed 's/^/sdim /' > "$SAN_DIR/avx2.list"
+  SDIM_NATIVE_ISA=avx2 SAN_HALT=0 LIST=$SAN_DIR/avx2.list LOG_TAG=avx2 "$here/suite.sh" asan "$P" "${deselect[@]}"
   A=$SAN_DIR/logs/avx2
   [ "$(wc -l < "$A/summary.tsv")" -eq "$(wc -l < "$SAN_DIR/avx2.list")" ] &&
     ! awk -F'\t' '$3 != 0 && $3 != 5' "$A/summary.tsv" | grep -q . || failed+=("test files at AVX2")
