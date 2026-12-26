@@ -461,6 +461,73 @@ def test_a_short_loop_is_written_out():
         assert not isinstance(compare_with_flat(name, random_circuit(3, 2, 100)), _Folded)
 
 
+def ring_circuit(checks: int, passes: int) -> Circuit:
+    """Checks on a ring of data qubits, each between two of them, so that no detector is next to a boundary."""
+    head, body, tail = (Circuit(2 * checks, 2) for _ in range(3))
+    for circuit, noisy in ((head, False), (body, True), (tail, False)):
+        for i in range(checks if noisy else 0):
+            circuit.add_gate("N1", i, prob=0.003, noise_channel="f")
+        for i in range(checks):
+            circuit.add_gate("CNOT", i, checks + i)
+            circuit.add_gate("CNOT", (i + 1) % checks, checks + i)
+        for i in range(checks):
+            if noisy:
+                circuit.add_gate("N1", checks + i, prob=0.003, noise_channel="f")
+            circuit.add_gate("M", checks + i)
+            circuit.add_gate("RESET", checks + i)
+        for i in range(0 if circuit is head else checks):
+            circuit.add_gate("DETECTOR", expr=f"rec[-{checks - i}] + rec[-{2 * checks - i}]")
+    tail.add_gate("M", 0)
+    tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    return head + body * passes + tail
+
+
+@native
+@pytest.mark.parametrize("memory", (True, False))
+def test_dense_shots_without_a_boundary(monkeypatch, memory):
+    """
+    Shots that are one part from end to end, with an even or an odd number of events. They go to the whole graph after one
+    longer graph, and not to one of twice the passes again and again. Without the memory for it they still do.
+    """
+    circuit = ring_circuit(4, 1500)
+    decoder, model = Decoder.create("pymatching"), DetectorErrorModel.from_circuit(circuit)
+    rng = np.random.default_rng(1)
+    rows = (rng.random((6, model.num_detectors)) < np.array([0.02, 0.02, 0.05, 0.05, 0.1, 0.1])[:, None]).astype(np.int64)
+    rows[:, 0] ^= (rows.sum(axis=1) + np.arange(6)) % 2
+    rows = np.concatenate([rows, shots_of(model, 20, 4)[:20]])
+    want = decoder.compile_decoder_for_dem(model).decode_shots(rows)
+    made = decoder_for_circuit(decoder, circuit)
+    assert isinstance(made, _Folded)
+    if not memory:
+        monkeypatch.setattr(made, "_has_whole", lambda: False)
+    for i in range(len(rows)):
+        np.testing.assert_array_equal(made.decode_shots(rows[i:i + 1]), want[i:i + 1])
+    assert (len(made._levels) <= 2) == memory
+
+
+@native
+def test_no_memory_for_the_whole_graph(always, monkeypatch):
+    """The change to the whole graph only saves time, so a decoder without the memory for it goes on, and asks once."""
+    circuit = random_circuit(5, 2, 400)
+    decoder, model = Decoder.create("pymatching"), DetectorErrorModel.from_circuit(circuit)
+    rows = shots_of(model, 100, 2)[:100]
+    want = decoder.compile_decoder_for_dem(model).decode_shots(rows)
+    made, asked = decoder_for_circuit(decoder, circuit), []
+    own = made._compiled
+
+    def compiled(passes):
+        if passes == made.passes:
+            asked.append(passes)
+            raise MemoryError
+        return own(passes)
+
+    monkeypatch.setattr(made, "_compiled", compiled)
+    monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", 0)
+    for _ in range(3):
+        np.testing.assert_array_equal(made.decode_shots(rows), want)
+    assert asked == [made.passes] and made._whole is None
+
+
 MEMORY_CHECK = """
 import sys
 import numpy as np

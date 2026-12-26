@@ -428,6 +428,13 @@ graph. The whole graph with its tables can decode many shots up to 3 times as fa
 15 events for each edge, while that graph takes less than 1 GiB. It also does when more than half of the shots needed the
 whole graph for a tie. From 1 GiB on, which is about 9,900 rounds at d = 5, only ties and rounded shots can still ask for it.
 
+**Dense shots without a boundary.** On a code without a boundary, a shot with many events can be one part from end to end. Each longer graph solved it
+again, up to the whole one. One shot with events on half of the detectors of a ring of 4 checks took 22 s at 4,000 rounds. Now matching goes to the whole graph after one longer
+graph, while the whole one takes less than 1 GiB, and such a shot takes 62 ms with the making of the graph. Above 1 GiB it is as before.
+
+**No memory for the whole graph.** Where the whole graph only saves time and there is no memory for it, the decoder stays on the
+short graph and does not ask again. A tie still needs it, and raises the error for that call.
+
 **Very long models.** The guard of the flat graph got no usable bound from 2^23 detectors on, and every
 shot would have needed the whole graph. Now we look at the short graph once. If each detector has a path to the boundary
 that is shorter than PyMatching's limit, no shot can be rounded, and the whole graph is not needed for that.

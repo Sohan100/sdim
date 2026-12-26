@@ -321,6 +321,8 @@ _BYTES_PER_EDGE = 1000
 # more for each event, and the whole one with its tables takes about 1.5 us for each edge to make. So a decoder
 # changes over after so many events per edge, but only below `_FLAT_MEMORY`.
 _EVENTS_PER_EDGE = 15
+# With `as_whole` at q = 2, a shot that is too long for the graph after so many doublings goes to the whole one.
+_DOUBLINGS = 1
 # An event that lifting leaves over goes to the boundary, or as far to another one. sdim's kernel adds up to
 # 32 edges, so 16 to the boundary leave room for both ends of a path. Beyond them a shot takes a time
 # that grows faster than its rounds.
@@ -429,6 +431,7 @@ class _Folded:
             length = self._fitting()
         length = min(max(short, length or short), passes)
         self._whole = None                      # the decoder of the whole graph, when a shot needs it
+        self._whole_fails = False               # whether there was no memory for it where it only saves time
         self._levels = [self._level(compiled if length == short else self._compiled(length), length)]
         repeated = (self._levels[0].hi - self._levels[0].lo - self._reach) // self.period.detectors
         self.margin = min(max(repeated // 5, 0), 2) if margin is None else margin
@@ -530,6 +533,17 @@ class _Folded:
     def _decode_whole(self, rows, ptr, det, val) -> np.ndarray:
         return self._whole_graph().decode_shots_sparse(*union_find._take_shots(rows, ptr, det, val))
 
+    def _has_whole(self) -> bool:
+        """Makes the whole graph where it only saves time. Without the memory for it the decoder goes on without it."""
+        if self._whole_fails:
+            return False
+        try:
+            self._whole_graph()
+        except MemoryError:
+            self._whole_fails = True
+            return False
+        return True
+
     def _whole_graph(self):
         if self._whole is None:
             last = self._levels[-1]
@@ -567,7 +581,7 @@ class _Folded:
     def _run(self, rows: tuple, threads: int) -> np.ndarray:
         """The predictions of the shots of `rows`, in parts of about as many events on several threads."""
         ptr, det, val = rows
-        if self._whole_pays(int(ptr[-1])):
+        if self._whole_pays(int(ptr[-1])) and self._has_whole():
             return self._whole_graph()._decode_shots_sparse_threads(ptr, det, val, threads)
         shots = ptr.size - 1
         threads = min(threads, shots, 1 + int(ptr[-1]) // _EVENTS_PER_THREAD)
@@ -623,10 +637,14 @@ class _Folded:
             whole = np.concatenate([whole, rows[status > 1]])
             far[rows[status == 3]] = True
             rows = rows[status == 1]
-            if rows.size and not self._longer(levels):
+            if rows.size and (self._leaps(levels) or not self._longer(levels)):
                 whole = np.concatenate([whole, rows])
                 break
         return out, whole, far[whole], parts, counts
+
+    def _leaps(self, levels: list) -> bool:
+        """Whether shots that need a longer graph than `levels` go to the whole one, where that gives the same predictions."""
+        return False
 
     def _layout(self) -> np.ndarray:
         return np.array([self.passes, self.period.detectors, self.num_detectors, self._reach, self.margin, _KEEP],
@@ -843,6 +861,11 @@ class FoldedMatching(_Folded):
         edges = self.passes * self.period.edges
         return (self._seen > _EVENTS_PER_EDGE * edges and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
                 or self._whole is not None and 2 * self._ties > self._shots)
+
+    def _leaps(self, levels: list) -> bool:
+        # Without a boundary a dense shot can be one part from end to end, and every longer graph solves it again.
+        return (self._as_whole and len(levels) > _DOUBLINGS and levels[-1].passes < self.passes
+                and self.passes * self.period.edges * _BYTES_PER_EDGE < _FLAT_MEMORY and self._has_whole())
 
     def _room(self) -> int:
         """Where parts are lifted alone, twelve passes for each edge between a detector and the boundary."""
