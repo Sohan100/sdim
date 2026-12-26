@@ -34,6 +34,6 @@ jobs:
         with:
           python-version: "3.13"
       # build.sh installs these into the instrumented environment and builds the wheel with them.
-      - run: pip install uv==0.11.32 numpy==2.5.5 numba==0.68.1 scipy==1.18.1 sympy==1.14.0 cirq-core==1.8.0 pytest==9.2.0 stim==1.16.0 pymatching==2.4.0 scikit-build-core==1.2.1 nanobind==3.1.0
+      - run: pip install uv==0.13.4 numpy==2.5.5 numba==0.68.1 scipy==1.18.1 sympy==1.14.0 cirq-core==1.8.0 pytest==9.2.0 stim==1.16.0 pymatching==2.4.0 scikit-build-core==1.2.1 nanobind==3.1.0
       - run: pip freeze --exclude uv > "$RUNNER_TEMP/requirements.txt"
       - run: SAN_REQ="$RUNNER_TEMP/requirements.txt" SAN_DIR="$RUNNER_TEMP/san" benchmarks/sanitize/ci.sh
