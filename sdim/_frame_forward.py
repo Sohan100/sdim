@@ -1450,10 +1450,36 @@ def _zero_records(circuits: list, plan: ForwardPlan, initial) -> tuple:
     default = type(initial) is PendingIdentity
     if default and (kept := plan.__dict__.get("_zero_records")) is not None:
         return kept
-    made = _quiet_shot(circuits, plan, initial, zero_outcomes())
+    made = _logged_shot(circuits, plan) if default else None
+    if made is None:
+        made = _quiet_shot(circuits, plan, initial, zero_outcomes())
     if default:
         plan.__dict__["_zero_records"] = made
     return made
+
+
+# The most bytes of a log that a plan keeps.
+_MOST_LOG_BYTES = 1 << 26
+
+
+def _logged_shot(circuits: list, plan: ForwardPlan) -> tuple | None:
+    """`_zero_records` from |0> with a log of the phases in `plan._log`, for `_first_row`. None if the extension has no log for it."""
+    from .program import _records_needed_cached
+    from .tableau import tableau_runner
+
+    native = _backend._native()
+    if native is None or plan.q == 2 or len(circuits) != 1 or not tableau_runner.columns_run(plan.n, plan.q):
+        return None
+    store = operations_of(circuits[0])
+    if type(store) is not _OperationStore or store.closed or not tableau_runner.written_out(store):
+        return None
+    made = native.flat_store_log(store, store._derived, plan.n, plan.q, _records_needed_cached, _backend.native_isa(), _MOST_LOG_BYTES)
+    if made is None:
+        return None
+    values, deterministic, log = made
+    if log is not None and log.records == plan.records:
+        plan.__dict__["_log"] = log
+    return values[:plan.records], deterministic[:plan.records]
 
 
 def _quiet_shot(circuits: list, plan: ForwardPlan, initial, outcomes) -> tuple:
@@ -1482,41 +1508,48 @@ def _first_row(program, circuits: list, plan: ForwardPlan, initial, seed: int, r
     `sdim._measurement_records`, by "The first row" in docs/design/measurement-records.md. A function of the row, in the
     layout of the output.
     """
-    q, state = plan.q, program.__dict__
-    shown, relations = plan.shown, state.get("_first_row")
-    if relations is not None:
-        from ._measurement_records import is_refused
-
-        if relations.records != len(reference) or not is_refused(program, circuits, plan.n, q):
-            relations = None
-    whole = None
-    if shown is not None:       # the relations also read the records of RESET
+    q, shown = plan.q, plan.shown
+    log = plan.__dict__.get("_log") if type(initial) is PendingIdentity else None
+    whole = plan
+    if shown is not None:       # the log also has the records of RESET
         whole = plan.__dict__.get("_whole")
         if whole is None:
             whole = plan.__dict__["_whole"] = plan_of(circuits, plan.n, q, records=True)
 
-    def write(out, packed: bool) -> None:
-        if whole is not None:
-            row = np.empty((1, whole.records), dtype=np.int64)
-            ForwardShots(whole, seed, 1).fill((0, 1), (row, row[:, :0]), False)
-            row = (row[0, :len(reference)] + reference) % q
-        elif packed:
-            row = np.unpackbits(out, count=len(reference), bitorder="little").astype(np.int64)
-        else:
-            row = out.astype(np.int64)
-        if relations is not None:
-            relations.fill(seed, row)
-        else:
-            # A shot without noise. The change of the row is added to it, so its random outcomes are the fills less that.
-            from .tableau._draws import SymbolOutcomes
+    def change() -> np.ndarray:
+        """What the frame of the first shot adds to the records of the reference."""
+        row = np.empty((1, whole.widths[0]), dtype=np.int64)
+        ForwardShots(whole, seed, 1).fill((0, 1), (row, row[:, :0]), False)
+        return row[0, :len(reference)]
 
-            change = (row - reference) % q
-            values, _ = _quiet_shot(circuits, plan, initial, SymbolOutcomes(q, seed, change[~deterministic]))
-            row = (values + change) % q
+    made = None
+    if log is None:
+        # At once, since the owner can change the circuit before the first row is written.
+        made = _shot_with(circuits, plan, initial, seed, change(), deterministic)
+
+    def write(out, packed: bool) -> None:
+        if made is not None:
+            row = made
+        else:
+            if shown is not None:
+                row = (change() + reference) % q
+            elif packed:
+                row = np.unpackbits(out, count=len(reference), bitorder="little").astype(np.int64)
+            else:
+                row = out.astype(np.int64)
+            log.fill(seed, row)
         if shown is not None:
             row = row[shown]
         out[...] = np.packbits(row.astype(np.uint8), bitorder="little") if packed else row
     return write
+
+
+def _shot_with(circuits: list, plan: ForwardPlan, initial, seed: int, change: np.ndarray, deterministic: np.ndarray) -> np.ndarray:
+    """The records of a shot that differs from one without noise by `change`, and whose random records are the fills of the seed."""
+    from .tableau._draws import SymbolOutcomes
+
+    values, _ = _quiet_shot(circuits, plan, initial, SymbolOutcomes(plan.q, seed, change[~deterministic]))
+    return (values + change) % plan.q
 
 
 def _reference_of(circuits: list, plan: ForwardPlan, pending: PendingFrame):

@@ -118,6 +118,7 @@ def _reduce(work, high, q, inverse, solved, pivot, begin, end):
 
 
 _ANY_CLEARING = 2 ** 63 - 1
+_FULL, _SURE = 16, 32       # kFull and kSure of record_relations.cpp
 
 
 class _Search:
@@ -131,6 +132,7 @@ class _Search:
         self.done: list = []
         self.fresh: dict = {}       # the newest sum of a qudit, if it was made since the last gate
         self.most_clearing = most_clearing
+        self.most, self.full = _ANY_CLEARING, False      # the limit for the last step, and whether that was left out
         self.added = self.size = self.clearing = self.reached = 0
 
     def used(self) -> list:
@@ -232,6 +234,16 @@ class _Search:
         self.settle()
         self.solve(self.n)
 
+    def fills_up(self, order: list) -> bool:
+        """Whether the last step would leave more than `most` terms, by the rule of record_relations.cpp."""
+        m, entries = len(order), self.rows[self.n:, order] != 0
+        reached = int(np.count_nonzero(entries.any(axis=1)))
+        whole = max(m - reached, 0) * reached
+        terms, entries = whole - whole // self.q, int(np.count_nonzero(entries))
+        if entries > _FULL * m:
+            return terms > self.most + self.most // 2
+        return entries > self.most and terms // _SURE > self.most
+
     def solve(self, begin: int) -> None:
         """Finishes the sums that are combinations of sums with earlier leading records, by the rows from `begin` on."""
         order = self.used()
@@ -242,6 +254,9 @@ class _Search:
             if work > self.most_solving:
                 return
             self.most_solving -= work
+        if begin and self.fills_up(order):
+            self.full = True
+            return
         work = np.ascontiguousarray(np.concatenate((self.rows[begin:, order].T, np.eye(m, dtype=np.int64)), axis=1))
         solved = np.zeros(m, dtype=np.bool_)
         pivot = np.full(m, -1, dtype=np.int64)
@@ -288,8 +303,9 @@ def _relations(search: _Search, gates: np.ndarray, factors: np.ndarray, most: in
     search.back(gates, 0, end, factors)
     # The X parts start at 0, and the Z parts with fills.
     search.rows[:n] = 0
+    search.most = most
     search.end()
-    if search.size > most:
+    if search.full or search.size > most:
         return None
     done = sorted(search.done, key=lambda relation: relation[-1][0])
     terms = np.array([term for relation in done for term in relation], dtype=np.int64).reshape(-1, 2)

@@ -181,3 +181,64 @@ def test_a_wrong_reference_is_refused():
     for wrong in (np.zeros(width + 1, dtype=np.int64), np.full(width, 5), np.full(width, -1)):
         with pytest.raises(ValueError, match="a value below q"):
             source.plan.native.sample_object(*source.key, 0, 4, out, None, False, 8, source.isa, wrong)
+
+
+def quiet_tail_circuit(q, seed, loops):
+    """Gates of every kind, then a tail in which nothing reads a Z part: no H and no M_X, but gates, noise, resets and loops."""
+    rng = random.Random(seed)
+    n = 6
+    circuit = random_circuit(q, seed, n=n, length=40 if seed % 4 else 0)
+    if seed % 3 == 0:       # the last H is in a loop
+        body = Circuit(n, q)
+        body.add_gate("CNOT", 0, 1)
+        body.add_gate("H", 1)
+        body.add_gate("M", 1)
+        circuit = circuit + body * 3
+    tail = Circuit(n, q)
+    for _ in range(40):
+        name = rng.choice(("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP", "P", "P_INV", "X", "Z", "M", "RESET", "N1", "MR"))
+        a, b = rng.sample(range(n), 2)
+        if name == "MR":
+            tail.add_gate("M", a)
+            tail.add_gate("RESET", a)
+        elif name == "N1":
+            tail.add_gate("N1", a, noise_channel="d", prob=.2)
+        elif name in ("CNOT", "CNOT_INV", "CZ", "CZ_INV", "SWAP"):
+            tail.add_gate(name, a, b)
+        else:
+            tail.add_gate(name, a)
+    tail.add_gates("M", list(range(n)))
+    for a in range(n):
+        tail.add_gate("DETECTOR", expr=f"rec[{a - n}] + rec[{-1 - a}]")
+    return circuit + (tail * 3 if loops else tail)
+
+
+@pytest.mark.skipif(not NATIVE, reason="compares the extension with the numba twin")
+@pytest.mark.parametrize("q", PRIMES)
+def test_gates_after_the_last_read_of_a_z_part(q, monkeypatch):
+    """The extension leaves the Z parts out there, and the numba twin does not."""
+    from sdim import _circuit_core
+
+    monkeypatch.setattr(_frame_forward, "_first_row", lambda *args: None)
+    objects = set()
+    for seed in range(8):
+        for loops in (False, True):
+            circuit, again = (quiet_tail_circuit(q, seed, loops) for _ in range(2))
+            n = circuit.num_qudits
+            for detectors in (False, True):
+                made = _circuit_core.object_plan(circuit, n, detectors, True)
+                twin = _frame_forward.plan_of([again], n, q, records=not detectors, use_native=False)
+                if made is None:
+                    continue
+                objects.add((loops, detectors))
+                plan = made[1]
+                for isa in ISAS:
+                    rows = []
+                    for one in (plan, twin):
+                        source = _frame_forward.ForwardShots(one, 11, 300, isa=isa if one is plan else None)
+                        det, obs = (np.empty((300, width), dtype=np.int64) for width in one.widths)
+                        source.fill((0, 300), (det, obs), False)
+                        rows.append(det)
+                    assert np.array_equal(*rows), (seed, loops, detectors, isa)
+                    assert rows[0].any()
+    assert len(objects) == 4
