@@ -277,8 +277,11 @@ def test_ctrl_c_ends_a_long_run(threads):
         small = layers(3, 450, 4, 1)
         threads({threads})
         expected = one_shot(small, 3)
+        start = time.perf_counter()
+        one_shot(c, 3)
+        whole = time.perf_counter() - start
         signal.signal(signal.SIGALRM, signal.default_int_handler)
-        signal.setitimer(signal.ITIMER_REAL, 0.2)
+        signal.setitimer(signal.ITIMER_REAL, whole / 4)
         try:
             one_shot(c, 3)
             print("finished")

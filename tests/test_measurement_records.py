@@ -6,6 +6,7 @@ import math
 import pickle
 import random
 import signal
+import time
 from itertools import product
 
 import numpy as np
@@ -1042,14 +1043,17 @@ def test_signals_are_handled_during_the_search():
         raise KeyboardInterrupt
 
     program = Program(circuit)
+    start = time.perf_counter()
+    records.plan_of([circuit], n, LARGE)
+    part = (time.perf_counter() - start) / 8
     before = signal.signal(signal.SIGALRM, stop)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.15)
+        signal.setitimer(signal.ITIMER_REAL, part)
         with pytest.raises(KeyboardInterrupt):
             records.plan_of([circuit], n, LARGE)
         # Signals that wait for the end of the search would make one call.
         signal.signal(signal.SIGALRM, count)
-        signal.setitimer(signal.ITIMER_REAL, 0.05, 0.05)
+        signal.setitimer(signal.ITIMER_REAL, part, part)
         plan = records.plan_of([circuit], n, LARGE)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
