@@ -455,8 +455,8 @@ _CHAIN_STREAM = False
 _EVENT_START = None
 
 
-def _sample_threads(blocks: int, shots: int, cost: float) -> int:
-    return _thread_count() if blocks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
+def _sample_threads(blocks: int, shots: int, cost: float, threads: int | None = None) -> int:
+    return threads or _thread_count() if blocks > 1 and shots * cost > _SAMPLE_PARALLEL_WORK else 1
 
 
 def _padded_labels(labels, count) -> list:

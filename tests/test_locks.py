@@ -706,7 +706,7 @@ def _from_inside(monkeypatch, owner, name, sampler, call):
     ids=["dem", "dem few", "dem events", "dem chain", "decisions", "split decisions", "loop", "states", "state blocks"])
 def test_the_outer_call_goes_on_with_its_own_rows(monkeypatch, make, owner, name):
     sampler, twin = make(), make()
-    shots = {"_first_rows_of_core": 5, "_draw_short": 256}.get(name, 700)
+    shots = {"_first_rows_of_core": 5, "_draw_short": 256, "_fill": 64 * 256 + 1}.get(name, 700)
     refused = _from_inside(monkeypatch, owner, name, sampler, lambda s: s.sample(shots))
     for _ in range(2):
         got, want = sampler.sample(shots), twin.sample(shots)

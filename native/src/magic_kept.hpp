@@ -491,6 +491,15 @@ struct OddMap {
     }
 };
 
+// The rows of blocks that a small call has drawn for the next ones. The lanes take eight blocks in about the time of four.
+struct DrawnAhead {
+    static constexpr int64_t kBlocks = 8, kMost = 4;    // that are drawn together, and of the calls that do so
+    std::vector<uint64_t> states;   // of the blocks that are here
+    std::vector<uint8_t> rows;      // of kBlocks blocks, the detectors of all of them first
+    uint64_t next[4] = {};          // the state of the block after the last call
+    int item = 0, nd = 0;           // the layout of the rows
+};
+
 struct KeptPlan {
     template <int Words>
     static constexpr int kStride = 4 * Words;
@@ -524,6 +533,7 @@ struct KeptPlan {
     // The caches that no walk uses now.
     mutable std::mutex lock;
     mutable std::vector<std::unique_ptr<TurnCache>> caches;
+    mutable DrawnAhead ahead;   // a call takes it out while it draws
 };
 
 // Takes a cache of the plan for a walk, and gives it back.
