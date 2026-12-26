@@ -640,8 +640,8 @@ def test_later_calls_around_the_limits_of_the_short_way_give_what_the_long_way_g
 def test_the_short_way_takes_more_shots_only_for_small_outputs(monkeypatch):
     from sdim import _frame_forward, _measurement_records
 
-    if _backend._native() is None:
-        pytest.skip("the short way needs the extension")
+    if _frame_forward._small_calls() is None:
+        pytest.skip("the short way needs the extension and NumPy 1.24")
     program = Program(from_stim("R 0 1\nREPEAT 9 {\nDEPOLARIZE1(0.1) 0 1\nCX 0 1\nMR 1\nDETECTOR rec[-1]\n}\n"))
     program.sample_detectors(3)
     program.sample_measurements(3)
