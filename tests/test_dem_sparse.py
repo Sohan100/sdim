@@ -8,6 +8,9 @@ thread count. The fired lists of a sparse call are also replayed with `apply_fir
 independent computation of the rows from the lists.
 """
 
+import ctypes
+
+import numba
 import numpy as np
 import pytest
 
@@ -295,13 +298,34 @@ def test_models_and_calls_with_nothing_to_list():
         sampler.sample_sparse(50)[0].to_dense(1)
 
 
-def test_output_memory_follows_the_nonzero_count():
+def held_bytes(array):
+    """The memory that `array` keeps alive: its own, or the whole buffer of sdim's output pool behind it."""
+    if array.base is None:
+        assert array.flags.owndata
+        return array.nbytes
+    size = ctypes.pythonapi.PyCapsule_GetContext
+    size.restype, size.argtypes = ctypes.c_size_t, [ctypes.py_object]
+    assert "sdim.output_buffer" in repr(array.base)
+    return size(array.base)
+
+
+@pytest.mark.parametrize("threads", [1, 2])
+def test_output_memory_follows_the_nonzero_count(threads):
+    if threads > numba.config.NUMBA_NUM_THREADS:
+        pytest.skip("numba has one thread")
     dem = model_of(65537, "sub")
-    sparse, obs = dem.compile_sampler(seed=5, dtype="auto").sample_sparse(10_000)
+    before = numba.get_num_threads()
+    numba.set_num_threads(threads)
+    try:
+        sparse, obs = dem.compile_sampler(seed=5, dtype="auto").sample_sparse(10_000)
+    finally:
+        numba.set_num_threads(before)
     nnz = len(sparse.value)
     assert sparse.value.dtype == np.uint32
     assert sparse.offsets.nbytes + sparse.detector_index.nbytes + sparse.value.nbytes == 8 * 10_001 + 12 * nnz
-    assert sparse.value.base is None and sparse.detector_index.base is None
+    for array in (sparse.offsets, sparse.detector_index, sparse.value):
+        # A buffer of the pool is an eighth larger at most, or 128 KiB for a small array.
+        assert array.nbytes <= held_bytes(array) <= array.nbytes + max(array.nbytes // 8, 1 << 17)
 
 
 def sort_case(nd, n, seed):
