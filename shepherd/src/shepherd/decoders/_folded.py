@@ -1,8 +1,8 @@
 """
 _folded.py -- decoding a model with many equal passes on the graph of a few of them.
 
-Internal: nothing in shepherd calls it yet, and its names may change. The design and its
-measurements are in native/folded-decoder-graph.md.
+Internal: `_from_circuit` calls it, and its names may change. The design and its measurements are in
+native/folded-decoder-graph.md.
 
 A long memory experiment repeats one period. We compile the model with a few passes and with one
 more, check that they differ by exactly one period, and find the detectors whose edges are those of
@@ -23,7 +23,7 @@ import numpy as np
 from sdim._arrays import same_array
 from shepherd.decoder import _reduce_uint64, checked_sparse_rows
 from shepherd.decoders import _clock, _threads, union_find
-from shepherd.decoders._certify import _INF
+from shepherd.decoders._certify import _INF, integer_weights
 from shepherd.decoders._jit import sdim_native
 from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
 from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
@@ -109,6 +109,69 @@ def _repeats(edges: Edges, m: int, s: int) -> np.ndarray:
     return _moved(edges, edges, m, s) if m > 0 else np.zeros(len(edges), dtype=bool)
 
 
+def _added(short: Edges, longer: Edges) -> tuple[int, int]:
+    """The edges and the detectors that one more pass adds."""
+    m, s = len(longer) - len(short), longer.num_detectors - short.num_detectors
+    if m < 0 or s <= 0:
+        raise NotFolded("one more pass adds no edges or no detectors")
+    return m, s
+
+
+def _stretches(edges: Edges) -> list[Edges]:
+    """
+    The edges in parts that each go once through the passes.
+
+    A union-find decoder has its edges in the order of the model's lines, and sdim writes the lines of rank 1
+    first and those of higher rank behind them. So the edges of a pass are in two places. Where the lowest
+    detector falls back by more than half of the model, the passes begin again. A wrong cut does no harm, since
+    every part has to pass the checks alone.
+    """
+    if not len(edges) or (np.diff(edges.ptr) == 0).any():
+        return [edges]
+    low = np.minimum.reduceat(edges.det, edges.ptr[:-1])
+    return _cut(edges, np.flatnonzero(2 * (low[:-1] - low[1:]) > edges.num_detectors) + 1)
+
+
+def _cut(edges: Edges, at) -> list[Edges]:
+    ends = [0, *(int(x) for x in at), len(edges)]
+    return [edges] if len(ends) == 2 else [_joined([edges.part(a, b, 0)], edges.num_detectors)
+                                           for a, b in zip(ends[:-1], ends[1:])]
+
+
+def find_periods(short: Edges, longer: Edges) -> list[tuple[Edges, Period]]:
+    """
+    The stretches of `short` with the period of each. A period of 0 edges is that of a stretch with edges before
+    and behind the passes only: `first` is the first edge that one more pass moves.
+
+    Raises:
+        NotFolded: `longer` is not `short` with one period repeated once more in each stretch, bit for bit.
+    """
+    _added(short, longer)
+    parts, more = _stretches(short), _stretches(longer)
+    if len(parts) != len(more):
+        raise NotFolded("one more pass changes the order of the edges")
+    found = []
+    for a, b in zip(parts, more):
+        m, s = _added(a, b)
+        if m:
+            found.append((a, find_period(a, b)))
+            continue
+        still = _moved(a, b, 0, 0)
+        period = Period(len(a) if still.all() else int(np.argmin(still)), 0, s)
+        if not _same(with_more_passes(a, period, 1), b):
+            raise NotFolded("one more pass changes edges and adds none")
+        found.append((a, period))
+    return found
+
+
+def with_more_in_all(parts: list[tuple[Edges, Period]], more: int) -> Edges:
+    """`with_more_passes` of every stretch, one behind the other."""
+    if len(parts) == 1:
+        return with_more_passes(*parts[0], more)
+    longer = [with_more_passes(*part, more) for part in parts]
+    return _joined([edges.part(0, len(edges), 0) for edges in longer], longer[0].num_detectors)
+
+
 def find_period(short: Edges, longer: Edges) -> Period:
     """
     The period that `longer`, the edges with one more pass, has more than `short`.
@@ -116,9 +179,9 @@ def find_period(short: Edges, longer: Edges) -> Period:
     Raises:
         NotFolded: `longer` is not `short` with one period repeated once more, bit for bit.
     """
-    m, s = len(longer) - len(short), longer.num_detectors - short.num_detectors
-    if m <= 0 or s <= 0:
-        raise NotFolded("one more pass adds no edges or no detectors")
+    m, s = _added(short, longer)
+    if m <= 0:
+        raise NotFolded("one more pass adds no edges")
     # A loop with a fixed number of passes may repeat as well, and even for longer.
     periods = [Period(first, m, s) for first, end in _runs(_repeats(short, m, s)) if end - first >= m]
     if not periods:
@@ -138,15 +201,12 @@ def with_more_passes(edges: Edges, period: Period, more: int) -> Edges:
     return _joined(parts, edges.num_detectors + more * s)
 
 
-def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_edge: np.ndarray) -> tuple[int, int]:
-    """
-    The detectors [lo, hi) whose lists of edges are those of the detectors of one pass, moved. In
-    a model with more passes these lists are the same for every pass.
-    """
+def _alike(edges: Edges, period: Period, det_ptr: np.ndarray, det_edge: np.ndarray) -> np.ndarray:
+    """For each detector, whether its list of edges is that of the detector one pass later, moved."""
     begin, m, s = period
     nd = edges.num_detectors
     good_edge = _repeats(edges, m, s)
-    first, end = next(run for run in _runs(good_edge) if run[0] <= begin < run[1])
+    first, end = next((run for run in _runs(good_edge) if run[0] <= begin < run[1]), (0, 0))
     good_edge[:first] = good_edge[end:] = False
     sizes = np.diff(det_ptr)
     good = np.zeros(nd, dtype=bool)
@@ -158,10 +218,33 @@ def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_ed
     there = here - det_ptr[t] + det_ptr[t + s]
     bad = (det_edge[there] != det_edge[here] + m) | ~good_edge[det_edge[here]]
     good[t[bad]] = False
+    return good
+
+
+def repeated_detectors(edges: Edges, period: Period, det_ptr: np.ndarray, det_edge: np.ndarray) -> tuple[int, int]:
+    """
+    The detectors [lo, hi) whose lists of edges are those of the detectors of one pass, moved. In
+    a model with more passes these lists are the same for every pass.
+    """
+    return _longest([(edges, period)], _alike(edges, period, det_ptr, det_edge), np.diff(det_ptr))
+
+
+def repeated_in_all(parts: list[tuple[Edges, Period]]) -> tuple[int, int]:
+    """
+    `repeated_detectors` for edges in several stretches. The list of a detector is its edges of the first
+    stretch, then those of the second and so on, so it repeats where all of them do.
+    """
+    lists = [_lines_by_detector(edges) for edges, _ in parts]
+    good = np.logical_and.reduce([_alike(*part, *pair) for part, pair in zip(parts, lists)])
+    return _longest(parts, good, sum(np.diff(ptr) for ptr, _ in lists))
+
+
+def _longest(parts: list[tuple[Edges, Period]], good: np.ndarray, sizes: np.ndarray) -> tuple[int, int]:
+    s = parts[0][1].detectors
     # Detectors without edges all have the same lists, so the longest stretch may be one of these.
     amount = np.concatenate([[0], np.cumsum(sizes, dtype=np.int64)])
     for lo, end in sorted(_runs(good), key=lambda run: amount[run[0]] - amount[run[1]]):
-        if amount[lo] < amount[end] and certified(edges, period, lo, end + s):
+        if amount[lo] < amount[end] and all(certified(*part, lo, end + s) for part in parts):
             return lo, end + s
     return 0, 0
 
@@ -218,6 +301,9 @@ _LONGEST = 160
 _ROUNDED = 2 ** 18, 2 ** 14, 2 ** 10
 # What PyMatching's clock holds, twice the weights: it does not return beyond that.
 _CLOCK = np.iinfo(np.int32).max
+# The bound of `_clock.least_past` falls with the detectors and is 0 from 2 ** 23 on. Below this value it is worth a
+# look whether any shot of the whole graph can be rounded at all.
+_LEAST_PAST = 2 ** 30
 _FAR = ("a shot has an event without a partner, or one that is too far from the next one for PyMatching's integers. "
         "The union_find decoder has no such limit.")
 # A graph for a single shot does not take more memory than this.
@@ -231,6 +317,10 @@ _DENSE_SHARE = 0.11
 # models that are written out only. PyMatching's graph and the decoder's arrays take about 1,000 bytes per edge.
 _FLAT_MEMORY = 2 ** 30
 _BYTES_PER_EDGE = 1000
+# With `as_whole` at q = 2 both graphs give one prediction. The short one is ready sooner and takes up to 0.1 us
+# more for each event, and the whole one with its tables takes about 1.5 us for each edge to make. So a decoder
+# changes over after so many events per edge, but only below `_FLAT_MEMORY`.
+_EVENTS_PER_EDGE = 15
 # An event that lifting leaves over goes to the boundary, or as far to another one. sdim's kernel adds up to
 # 32 edges, so 16 to the boundary leave room for both ends of a path. Beyond them a shot takes a time
 # that grows faster than its rounds.
@@ -286,7 +376,8 @@ class _Folded:
     _passes_per_share = _PASSES_PER_SHARE
 
     def __init__(self, compile_passes, passes: int, short: int, length: int | None = None,
-                 margin: int | None = None, always: bool = False, as_whole: bool = False):
+                 margin: int | None = None, always: bool = False, as_whole: bool = False,
+                 fewest: tuple | None = None, most_memory: float | None = None, flat=None):
         """
         Args:
             compile_passes: compile_passes(k) gives the compiled decoder of the model with k passes.
@@ -300,6 +391,12 @@ class _Folded:
             as_whole: Give the predictions of the whole graph's decoder bit for bit. Matching then decodes a
                 shot on the whole graph if it has a tie, or events so far apart that weights may be rounded. That
                 graph is built for the first of them, and TooLong says when there is no memory for it.
+            fewest: (edges, lengths): with `length` 0 and without `always`, take the short graph if the whole one has
+                so many edges and so many times its passes. By default the numbers are those for a model that
+                is written out already.
+            most_memory: The most memory of a graph for a single shot, `_GRAPH_MEMORY` by default.
+            flat: flat() compiles the written-out model. `decode_shots_with_lines` then asks that decoder, which
+                names the lines in every case. A pickle does not keep it.
 
         Raises:
             NotFolded: The model does not repeat as it must, or a kernel that this needs is missing.
@@ -311,11 +408,17 @@ class _Folded:
         if not 1 <= short < passes:
             raise NotFolded("the model has too few passes")
         self._pair = compile_passes(short), compile_passes(short + 1)
+        self._flat = flat
         compiled = self._pair[0]
         self._edges = self._edges_of(compiled)
-        self.period = find_period(self._edges, self._edges_of(self._pair[1]))
+        self._stretched = find_periods(self._edges, self._edges_of(self._pair[1]))
+        # Of all stretches together. Only with one of them the edges of a pass lie side by side.
+        self.period = self._stretched[0][1]._replace(edges=sum(period.edges for _, period in self._stretched))
+        if self.period.edges == 0:
+            raise NotFolded("one more pass adds no edges")
         self.passes, self.short = passes, short
         self._always, self._as_whole = always, as_whole
+        self._fewest, self._most_memory = fewest, most_memory
         self.dimension, self.num_observables = compiled.dimension, compiled.num_observables
         self.num_detectors = compiled.num_detectors + (passes - short) * self.period.detectors
         self._settle(compiled)
@@ -336,7 +439,8 @@ class _Folded:
         self.last_counts = (0, 0, 0, 0)
 
     @classmethod
-    def fitted(cls, compile_passes, passes: int, short: int = 12, always: bool = False, as_whole: bool = False):
+    def fitted(cls, compile_passes, passes: int, short: int = 12, always: bool = False, as_whole: bool = False,
+               fewest: tuple | None = None, most_memory: float | None = None, flat=None):
         """
         The decoder with a graph as long as the noise needs. One detector in a hundred that fires asks
         for ten passes, and no graph has fewer than `_shortest` (native/folded-decoder-graph.md has the runs). It
@@ -347,21 +451,22 @@ class _Folded:
                 matching that is while it fits in 1 GiB, at q > 2 with `always` too.
             TooLong: Matching at q > 2 with `always`, when neither graph will do.
         """
-        return cls(compile_passes, passes, short, 0, always=always, as_whole=as_whole)
+        return cls(compile_passes, passes, short, 0, always=always, as_whole=as_whole, fewest=fewest,
+                   most_memory=most_memory, flat=flat)
 
     def _fitting(self) -> int:
         compiled = self._pair[0]
         dem = compiled.__dict__.get("_lines_model")
         if dem is None:
             raise NotFolded("the decoder does not hold its model")
-        first, _ = repeated_detectors(self._edges, self.period, *self._lists(compiled))
+        first, _ = self._repeated(compiled, self.short)
         share = fired_share(dem, first, self.period.detectors)
         # Rounded first, so that the last digits of a platform's logarithm do not choose the length.
         length = int(min(max(self._room(), np.ceil(round(self._passes_per_share * share, 6))), _LONGEST))
         self._check_size()
         dense = share > _DENSE_SHARE
-        few = self._fewest_edges(dense)
-        if not self._always and (3 * length > self.passes or self.passes * self.period.edges < few):
+        few, lengths = (self._fewest_edges(dense), 3) if self._fewest is None else self._fewest
+        if not self._always and (lengths * length > self.passes or self.passes * self.period.edges < few):
             raise NotFolded("the whole graph is small enough to decode as fast")
         return length
 
@@ -375,10 +480,24 @@ class _Folded:
         """The fewest passes, however little noise there is."""
         return max(self._shortest, -(-_SMALLEST_GRAPH // self.period.edges))
 
+    def _repeated(self, compiled, passes: int) -> tuple[int, int]:
+        """The detectors of `compiled`, a model with so many passes, that stand for those of every pass."""
+        edges = self._edges_of(compiled)
+        if len(self._stretched) == 1:
+            return repeated_detectors(edges, self.period, *self._lists(compiled))
+        sizes = [len(part) + (passes - self.short) * period.edges for part, period in self._stretched]
+        return repeated_in_all(list(zip(_cut(edges, np.cumsum(sizes)[:-1]), (period for _, period in self._stretched))))
+
+    def _with(self, passes: int) -> Edges:
+        """The edges of the model with so many passes."""
+        # With one stretch `_edges` counts, whose weights `_round` may have changed.
+        parts = [(self._edges, self.period)] if len(self._stretched) == 1 else self._stretched
+        return with_more_in_all(parts, passes - self.short)
+
     def _level(self, compiled, passes: int) -> _Level:
         lo, hi = 0, compiled.num_detectors
         if passes < self.passes:
-            lo, hi = repeated_detectors(self._edges_of(compiled), self.period, *self._lists(compiled))
+            lo, hi = self._repeated(compiled, passes)
             if hi - lo < 2 * self.period.detectors:
                 raise NotFolded("the detectors of the short model do not repeat")
         return _Level(compiled, passes, lo, hi)
@@ -403,9 +522,10 @@ class _Folded:
     def _afford(self, passes: int) -> None:
         """Raises where a graph with so many passes would take more memory than `_GRAPH_MEMORY`."""
         size = passes * self.period.edges * _BYTES_PER_EDGE
-        if size > _GRAPH_MEMORY:
+        most = _GRAPH_MEMORY if self._most_memory is None else self._most_memory
+        if size > most:
             raise TooLong(f"a shot has a cluster that needs the graph of {passes} rounds, which would take about "
-                          f"{size / 2 ** 30:.1f} GiB. The limit is {_GRAPH_MEMORY / 2 ** 30:.1f} GiB.")
+                          f"{size / 2 ** 30:.1f} GiB. The limit is {most / 2 ** 30:.1f} GiB.")
 
     def _decode_whole(self, rows, ptr, det, val) -> np.ndarray:
         return self._whole_graph().decode_shots_sparse(*union_find._take_shots(rows, ptr, det, val))
@@ -447,6 +567,8 @@ class _Folded:
     def _run(self, rows: tuple, threads: int) -> np.ndarray:
         """The predictions of the shots of `rows`, in parts of about as many events on several threads."""
         ptr, det, val = rows
+        if self._whole_pays(int(ptr[-1])):
+            return self._whole_graph()._decode_shots_sparse_threads(ptr, det, val, threads)
         shots = ptr.size - 1
         threads = min(threads, shots, 1 + int(ptr[-1]) // _EVENTS_PER_THREAD)
         if threads <= 1 or not self._releases:
@@ -464,6 +586,10 @@ class _Folded:
             counts = sum(c for _, c in found)
         self.last_counts = tuple(counts.tolist())
         return out
+
+    def _whole_pays(self, events: int) -> bool:
+        """Whether a call with so many events is for the whole graph, where that gives the same predictions sooner."""
+        return False
 
     def _parts(self, ptr, det, val, every: bool) -> tuple:
         """
@@ -522,6 +648,8 @@ class _Folded:
         (line, scale), (more, more_scale) = ((c.edge_line, c.edge_line_scale) for c in pair)
         if line is None or more is None:
             self._lines = None
+        elif len(self._stretched) > 1:
+            self._lines = False
         else:
             line, more = np.asarray(line, dtype=np.int64), np.asarray(more, dtype=np.int64)
             first, m, _ = self.period
@@ -559,6 +687,8 @@ class _Folded:
         Raises:
             ValueError: The decoder does not know its lines, or those of a pass do not repeat.
         """
+        if self._flat is not None:
+            return self._flat().decode_shots_with_lines(detections)
         self._find_lines()
         if self._lines is None:
             raise ValueError("this decoder does not know the lines behind its edges: compile it with "
@@ -575,6 +705,7 @@ class _Folded:
         state = dict(self.__dict__)
         for name in ("_whole", "_names", "_tables", "_twins"):
             state.pop(name, None)
+        state["_flat"] = None
         state["_levels"] = self._levels[:1]
         return state
 
@@ -610,7 +741,7 @@ class FoldedUnionFind(_Folded):
         self._levels[0].compiled._native_growth()
 
     def _compiled(self, passes: int) -> CompiledUnionFind:
-        edges = with_more_passes(self._edges, self.period, passes - self.short)
+        edges = self._with(passes)
         det_ptr = np.zeros(edges.num_detectors + 1, dtype=np.int64)
         np.cumsum(np.bincount(edges.det, minlength=edges.num_detectors), out=det_ptr[1:])
         owner = np.repeat(np.arange(len(edges), dtype=np.int64), np.diff(edges.ptr))
@@ -688,6 +819,7 @@ class FoldedMatching(_Folded):
 
     def _settle(self, compiled) -> None:
         self._settings = {"matching_passes": compiled.matching_passes, "fast": compiled.fast}
+        self._seen = self._shots = self._ties = 0       # events, shots, and shots that needed the whole graph
         self._rounded = False
         if (self._edges.value <= 0).any():
             compiled._find_edge_lines()
@@ -703,6 +835,14 @@ class FoldedMatching(_Folded):
             if self._as_whole:
                 raise NotFolded("PyMatching's choice in a tie at q > 2 depends on the graph")
             self._passes_per_share = _PASSES_PER_SHARE * 0.4
+
+    def _whole_pays(self, events: int) -> bool:
+        if not self._as_whole:
+            return False
+        self._seen += events
+        edges = self.passes * self.period.edges
+        return (self._seen > _EVENTS_PER_EDGE * edges and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
+                or self._whole is not None and 2 * self._ties > self._shots)
 
     def _room(self) -> int:
         """Where parts are lifted alone, twelve passes for each edge between a detector and the boundary."""
@@ -800,7 +940,7 @@ class FoldedMatching(_Folded):
         return found
 
     def _compiled(self, passes: int) -> CompiledMatchingDecoder:
-        edges = with_more_passes(self._edges, self.period, passes - self.short)
+        edges = self._with(passes)
         first, second = edges.ptr[:-1], edges.ptr[1:] - 1
         inner = second > first
         return CompiledMatchingDecoder(
@@ -811,7 +951,41 @@ class FoldedMatching(_Folded):
 
     def _most_alike(self) -> int:
         """The weight from which on the guard of the whole graph may round, so that `as_whole` needs that graph."""
-        return max(0, _clock.least_past(self.num_detectors))
+        least = max(0, _clock.least_past(self.num_detectors))
+        if least >= _LEAST_PAST:
+            return least
+        near = self.__dict__.get("_near")
+        if near is None:
+            near = self._near = self._stays_near()
+        return np.iinfo(np.int64).max if near else least
+
+    def _stays_near(self) -> bool:
+        """
+        Whether every detector of the whole graph is so near to the boundary that no shot can pass PyMatching's
+        limit there. Then the whole graph has no guard (`_clock.guard`) and never rounds.
+
+        Take a pass in the middle of the short graph. A path to the boundary that stays inside [lo, hi) is there
+        for this pass at every place that the graph is moved to. The detectors before it need a path that stays
+        before `hi`, at the first place, and those behind it one that stays behind `lo`, at the last.
+        """
+        from scipy.sparse import csr_matrix
+        from scipy.sparse.csgraph import dijkstra
+        compiled, passes, lo, hi = self._levels[0]
+        n, s = compiled.num_detectors, self.period.detectors
+        if passes == self.passes:
+            return False                        # its own guard decides
+        u, v = compiled.edge_u, np.where(compiled.edge_v < 0, n, compiled.edge_v)
+        # An explicit zero is no edge for scipy, so every length is one unit longer.
+        size = np.abs(integer_weights(compiled.edge_weight)[0]) + 1.0
+        used = np.zeros(n + 1, dtype=bool)
+        used[u] = used[v] = True
+        middle = lo + (hi - lo) // s // 2 * s
+        for first, end, a, b in ((0, hi, 0, middle), (lo, hi, middle, middle + s), (lo, n, middle, n)):
+            keep = (u >= first) & (u < end) & ((v == n) | (v >= first) & (v < end))
+            graph = csr_matrix((size[keep], (u[keep], v[keep])), shape=(n + 1, n + 1))
+            if not (dijkstra(graph, directed=False, indices=n)[a:b][used[a:b]] <= _clock.LIMIT).all():
+                return False
+        return True
 
     def _call(self, levels, part, every, found, status) -> tuple:
         ptr, det, val = part
@@ -854,6 +1028,8 @@ class FoldedMatching(_Folded):
         for compiled, _, shot, _, *rows in parts:
             np.add.at(out, shot, compiled.decode_shots_sparse(*rows))
         out %= 2
+        self._shots += out.shape[0]
+        self._ties += whole.size
         if whole.size:
             out[whole] = self._decode_refused(whole, far, ptr, det, val, None)
         return out, counts
