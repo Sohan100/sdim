@@ -322,7 +322,7 @@ _STREAM_BYTES = 4 << 20
 _SHARED_ROW, _SHARED_STREAM_BYTES = 4096, 48 << 20
 # Between _STREAM_BYTES and this size, longer rows with few values that are not zero are cleared first (Write::clear in
 # native/src/poisson_rows.hpp). On the same machine they then took less than half the time of rows around the caches, up to
-# 50 MB, and at 100 MB up to 1.6 times as long.
+# 50 MB, and at 100 MB up to 1.6 times as long. At q = 2 that is so for values of 8 bytes. Shorter ones go around the caches there too.
 _SPARSE_STREAM_BYTES = 64 << 20
 # How a kernel writes its rows, the values of Write there
 WRITE_ALL, WRITE_STREAM, WRITE_ONES, WRITE_CLEAR = range(4)

@@ -1335,6 +1335,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   of a small code they take about half the time. The rows and the draws from both generators stay the same.
 - Records at q > 2 of circuits with many equal rounds are summed in the rows of the shots, without turning them into columns and back.
 - The records of noisy circuits at q = 2 take less time for five shots or more, since the noise is drawn into the columns that the records are summed in. The rows are the same.
+- Samples of large error models at q = 2 with values of up to four bytes take less time, about a third for 1,000 shots in `uint8` of a rotated surface code of distance 21. The rows are the same.
 - `python -m sdim sample` samples only the measured columns, and packed ones for `b8`. 10^6 shots of a surface code at d = 5 take 0.15 s in
   place of 0.87.
 - `sdim.program` and `sdim.stim_io` load the C++ extension when they are imported. This moves about 2 ms from the first call to the
