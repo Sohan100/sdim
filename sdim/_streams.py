@@ -21,8 +21,8 @@ COMPOSITE = True
 
 # Whether records of a prime q whose relations are too long come from frames that carry their own fills, on a reference shot whose
 # random outcomes are all 0 (see "Frames with fills" in docs/design/measurement-records.md). The first row of a call is the one
-# that the relations give. Off by default and internal.
-FRAMES = False
+# that the relations give. On by default and internal, as EVENTS is.
+FRAMES = True
 
 
 def events_at(dimension: int) -> bool:

@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
 from sympy import isprime
+
 from ._frame_reference import Frame
 from .test_frame_draws import DIMENSIONS, random_circuit
 from .test_frame_forward import surface_like
@@ -19,6 +20,7 @@ from sdim._frame_forward import ForwardShots, _runs_objects, plan_of
 from sdim.circuit import _GATE_PARAMS, operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.gatedata import GateData
+from sdim.tableau._draws import with_private_draws, zero_outcomes
 from sdim.tableau.tableau_prime import ExtendedTableau
 
 
@@ -63,20 +65,28 @@ def test_detectors_are_those_of_the_reference(q, every_dimension):
         assert np.concatenate((det, obs), axis=1).tolist() == rows
 
 
+@pytest.mark.parametrize("frames", (False, True))
 @pytest.mark.parametrize("q", (2, 3, 5, 6, 2147483629))
-def test_records_are_the_reference_shot_plus_the_frame(q, every_dimension, records_of_frames, monkeypatch):
+def test_records_are_the_reference_shot_plus_the_frame(q, frames, every_dimension, records_of_frames, monkeypatch):
+    """With FRAMES at a prime q it is the shot whose random outcomes are 0, and tests/test_first_row.py has the first row."""
+    monkeypatch.setattr(_streams, "FRAMES", frames)
+    fixed = frames and q != 6
     monkeypatch.setattr(_streams, "COMPOSITE", False)      # else the program keeps a shot of its own at q = 6
     for seed in range(6):
         number, _ = seeded(seed)
         program = Program(random_circuit(q, seed))
         records = program.sample_measurements(70)
         shifts, _ = Frame(random_circuit(q, seed)).forward(number, 0, 70)
+        if fixed:
+            program = Program(random_circuit(q, seed))
+            program._tableau_noise_enabled = False
+            with_private_draws(zero_outcomes(), lambda: program.simulate(force_tableau=True))
         # The records in the order of the circuit, from the results of the program.
         rounds = [iter(own) for own in program.measurement_results]
         circuit = random_circuit(q, seed)
         reference = [next(rounds[op.qudit_index])[0].measurement_value for op in circuit.operations
                      if op.gate_id in (14, 15, 16)]
-        assert ((np.array(shifts, dtype=np.int64) + reference) % q == records).all()
+        assert ((np.array(shifts, dtype=np.int64) + reference) % q == records)[int(fixed):].all()
         if q == 2:
             seeded(seed)
             packed = Program(random_circuit(q, seed)).sample_measurements(70, bit_packed=True)

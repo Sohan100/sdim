@@ -6175,10 +6175,11 @@ class Program:
         Python's `random` module and NumPy's global generator, so seed both with `random.seed`
         and `np.random.seed` to reproduce a call.  sdim 2.0 gives other rows for
         the same seeds, with the same law.  The values do not depend on chunk_size or dtype.  A
-        detector that is random without noise can have other values here than in `simulate`.  In
-        a circuit that mixes very many qudits (docs/design/measurement-records.md) the records keep
-        the sampler of 2.0, and the rows here are those of other shots than in `simulate` and
-        `sample_measurements`.  To have records and detectors from the same shots, use `simulate`.
+        detector that is random without noise can have other values here than in `simulate`.  At
+        composite q the records of a circuit that mixes very many qudits
+        (docs/design/measurement-records.md) keep the sampler of 2.0, and the rows here are those
+        of other shots than in `simulate` and `sample_measurements`.  To have records and
+        detectors from the same shots, use `simulate`.
 
         Detectors and observables that are linear in their records (sums of integer multiples
         of rec[k] and integers, with % only by multiples of q and ** only of constants or by 0
@@ -6186,8 +6187,8 @@ class Program:
         number of terms.  Any other expression is evaluated by its compiled function, as in
         `simulate`.
 
-        Some programs still run gate by gate in the Pauli frame simulator, above all those with
-        very long relations between their records.  This depends on the program only.  At
+        Some programs still run gate by gate in the Pauli frame simulator, such as the records of
+        a circuit at composite q that mixes very many qudits.  This depends on the program only.  At
         dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
         plane at dimension 2, two at dimension 3) and runs each gate on whole words.  It makes the
         same random draws, and so returns the same values, as the kernel of the other dimensions,
@@ -6401,8 +6402,8 @@ class Program:
         and `np.random.seed` to reproduce a call.  sdim 2.0 gives other rows for
         the same seeds, with the same law.  The values do not depend on chunk_size or dtype.
 
-        Some programs still run gate by gate in the Pauli frame simulator, above all those with
-        very long relations between their records.  This depends on the program only.  At
+        Some programs still run gate by gate in the Pauli frame simulator, such as the records of
+        a circuit at composite q that mixes very many qudits.  This depends on the program only.  At
         dimensions 2 and 3 the frame simulator packs 64 shots into each machine word (one bit
         plane at dimension 2, two at dimension 3) and runs each gate on whole words.  It makes the
         same random draws, and so returns the same values, as the kernel of the other dimensions,

@@ -1349,7 +1349,7 @@ def frame_sampler(program, shots: int, detectors: bool, bit_packed: bool, reset_
         return source, compute, plan.widths
     # The records themselves need a reference shot at once.
     first_row = None
-    if _streams.FRAMES and isprime(q):
+    if _streams.FRAMES and isprime(q) and not is_long(circuits):    # the fixed shot would write the loops of a long one out
         reference, deterministic = _zero_records(circuits, plan, initial)
         first_row = _first_row(program, circuits, plan, initial, seed, reference, deterministic)
     elif made is not None:

@@ -13,6 +13,7 @@ import pytest
 
 from sdim import Circuit, Program, _backend, _form_shots, _frame_forward, _streams
 from sdim import _measurement_records as records
+from sdim._primes import isprime
 from sdim._frame_forward import _NAMES
 from sdim.tableau.tableau_prime import ExtendedTableau
 
@@ -477,8 +478,13 @@ BORDERS = {3: 315, 5: 315, 31: 315, 37: 1311, 257: 1311, 263: 1494, 65537: 1494,
            4: 315, 6: 315, 36: 1311, 258: 1494, 32772: 1494, 2147483646: 1494}
 
 
+@pytest.mark.parametrize("frames", (False, True))
 @pytest.mark.parametrize("q", BORDERS)
-def test_the_way_of_a_circuit_near_the_limit_is_stored(q, monkeypatch):
+def test_the_way_of_a_circuit_near_the_limit_is_stored(q, frames, monkeypatch):
+    monkeypatch.setattr(_streams, "FRAMES", frames)
+    taken, made = [], _frame_forward.frame_sampler
+    monkeypatch.setattr(_frame_forward, "frame_sampler", lambda *args, **kwargs: taken.append(made(*args, **kwargs)) or taken[-1])
+    in_frames = frames and isprime(q)
     for spare in (BORDERS[q] - 1, BORDERS[q]):
         circuit = spare_circuit(q, spare)
         for use_native in (True, False) if NATIVE else (False,):
@@ -486,12 +492,16 @@ def test_the_way_of_a_circuit_near_the_limit_is_stored(q, monkeypatch):
             assert (found is records.STOPPED) == (spare < BORDERS[q]), (spare, use_native)
         rows = []
         for events in (True, False):
+            taken.clear()
             monkeypatch.setattr(_streams, "EVENTS", events)
             monkeypatch.setattr(_streams, "COMPOSITE", True)     # one fixed reference shot in both
             random.seed(5)
             np.random.seed(5)
             rows.append(Program(circuit).sample_measurements(40))
-        assert np.array_equal(*rows) == (spare < BORDERS[q])        # or the rows are those of the sampler with a reference shot
+            if events and in_frames:
+                assert len(taken) == (spare < BORDERS[q])
+        # The rows are those of the sampler with a reference shot, or of the relations or the frames.
+        assert np.array_equal(*rows) == (spare < BORDERS[q] and not in_frames)
 
 
 @pytest.mark.parametrize("q", BORDERS)
@@ -690,11 +700,13 @@ def test_a_stopped_search_is_not_repeated(q, kind, monkeypatch):
 
 @pytest.mark.parametrize("q", (2, 3, 5, 257))
 @pytest.mark.parametrize("probe, noise", ((True, True), (True, False), (False, True)))
-def test_a_circuit_with_long_relations_keeps_the_other_sampler(q, probe, noise, tmp_path, monkeypatch):
+@pytest.mark.parametrize("frames", (False, True))
+def test_a_circuit_with_long_relations_keeps_the_other_sampler(q, probe, noise, frames, tmp_path, monkeypatch):
     """
-    Each call gives the rows of the sampler with a reference shot, whatever was called before and wherever the circuit is from.
-    The probe says so from the last records, and without it the search does.
+    Each call gives the rows of the frames, or without FRAMES of the sampler with a reference shot, whatever was called before
+    and wherever the circuit is from. The probe says so from the last records, and without it the search does.
     """
+    monkeypatch.setattr(_streams, "FRAMES", frames)
     from sdim.circuit_io import read_circuit, write_circuit
 
     n, count = 300, 1500
@@ -716,9 +728,15 @@ def test_a_circuit_with_long_relations_keeps_the_other_sampler(q, probe, noise, 
         return calls[name](program)
 
     with monkeypatch.context() as patch:
-        patch.setattr(_streams, "EVENTS", False)
+        if frames:
+            patch.setattr(records, "record_sampler", lambda *args, **kwargs: None)
+        else:
+            patch.setattr(_streams, "EVENTS", False)
         wanted = {name: rows(name, Program(circuit)) for name in calls}
     assert wanted["few"].shape == (9, count)
+    if frames:      # and a longer call starts with the rows of a shorter one
+        assert np.array_equal(wanted["many"][:9], wanted["few"]) and np.array_equal(wanted["few"][:1], wanted["one"])
+        assert np.array_equal(wanted["chunks"], wanted["many"][:200])
     ours, read = Program(circuit), Program(read_circuit(tmp_path / "ladder.chp"))
     for name in ("few", "one", "many", "simulated", "chunks", "one", "many"):
         for program in (Program(circuit), ours, read, copy.deepcopy(ours), pickle.loads(pickle.dumps(ours))):
