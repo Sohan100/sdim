@@ -7,6 +7,7 @@ import pytest
 
 from sdim import Circuit, Program, _backend, _frame_forward, _streams
 from sdim import _measurement_records as records
+from sdim import _measurement_records_kernel as kernel
 from sdim.circuit import operations_of
 from sdim.program import _records_needed_cached
 from sdim.tableau._draws import zero_outcomes
@@ -229,3 +230,50 @@ def test_the_limit_of_a_log_and_wrong_rows():
             log.fill(7, wrong)
     with pytest.raises(ValueError, match="odd"):
         logged(dense_circuit(2, 40, 1), 40, 2, isa)
+
+
+def moved_circuit(q, noise=False):
+    """A circuit whose relations have 1,154 terms under a limit of 1,800, and which the search still refuses."""
+    n, rng, circuit = 600, random.Random(1), Circuit(600, q)
+    circuit.add_gates("H", [a for a in range(n) if rng.random() < 0.9])
+    for layer in range(10):
+        order = rng.sample(range(n), n)
+        for a, b in zip(order[::2], order[1::2]):
+            circuit.add_gate("CNOT", a, b)
+        if layer == 5:
+            circuit.add_gates("H", rng.sample(range(n), n // 8))
+        if noise:
+            circuit.add_gates("N1", order[:50], noise_channel="d", prob=0.05)
+    circuit.add_gates("M", list(range(n)))
+    return circuit
+
+
+@pytest.mark.parametrize("q", (32771, LARGE))
+def test_a_refused_circuit_under_the_limit(q):
+    """The search guesses that its relations are too long. The rows of the frames satisfy them, and all calls have the same shots."""
+    n, circuit = 600, moved_circuit(q)
+    gates, factors = records._read(None, [circuit], n, q, False, False)[:2]
+    limit = records.most_terms(q, len(gates) // 3, n, *records._MOST_TERMS)
+    ends, members, weights = kernel.record_relations(n, q, gates, factors, 1 << 40, records._MOST_SOLVING[1])[:3]
+    assert (len(members), limit, len(ends) - 1) == (1154, 1800, 51)
+    for use_native in (True, False) if _backend._native() is not None else (False,):
+        assert records.plan_of([circuit], n, q, use_native=use_native, tell=True) is records.STOPPED
+    seeded(5)
+    rows = Program(circuit).sample_measurements(100)
+    assert len(np.unique(rows, axis=0)) == 100
+    products = rows[:, members].astype(object) * weights
+    for lo, hi in zip(ends[:-1], ends[1:]):
+        assert not (products[:, lo:hi].sum(axis=1) % q).any()
+
+    noisy = moved_circuit(q, noise=True)
+    for lo, hi in zip(ends[:-1].tolist(), ends[1:].tolist()):
+        noisy.add_gate("DETECTOR", expr=" + ".join(f"{w} * rec[{m - n}]" for m, w in zip(members[lo:hi].tolist(), weights[lo:hi].tolist())))
+    seeded(6)
+    rows = Program(noisy).sample_measurements(20)
+    seeded(6)
+    detectors, _ = Program(noisy).sample_detectors(20)
+    seeded(6)
+    simulated = np.asarray(Program(noisy).simulate(shots=21, raw_detector_output=True)[1][0]).T[-20:]
+    products = rows[:, members].astype(object) * weights
+    wanted = np.array([products[:, lo:hi].sum(axis=1) % q for lo, hi in zip(ends[:-1], ends[1:])]).T.astype(np.int64)
+    assert detectors.any() and np.array_equal(detectors, wanted) and np.array_equal(simulated, wanted)
