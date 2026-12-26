@@ -39,6 +39,7 @@
 
 #include "decode_rows.hpp"
 #include "interrupt.hpp"
+#include "shot_decoder.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -1612,6 +1613,34 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
 }  // namespace
 
 namespace sdim_native {
+namespace {
+
+class GrowthDecoder final : public ShotDecoder {
+public:
+    GrowthDecoder(const GrowthTables& tables, int64_t max_cells, int64_t limit, int64_t cap)
+        : observables_(tables.observables), grower_(tables, max_cells, limit, cap) {}
+    bool decode(const int64_t* detectors, const uint32_t* values, std::size_t n, int64_t* out) override {
+        std::fill_n(out, observables_, int64_t{0});
+        grower_.begin();
+        for (std::size_t k = 0; k < n; ++k) grower_.fire(static_cast<int32_t>(detectors[k]), values ? values[k] : 1);
+        return grower_.decode(out);
+    }
+    bool large() const override { return grower_.large(); }
+
+private:
+    int64_t observables_;
+    Grower grower_;
+};
+
+}  // namespace
+
+bool growth_decoder(nb::handle tables, int64_t max_cells, int64_t limit, int64_t cap, DecoderKind& out) {
+    if (!nb::isinstance<GrowthTables>(tables)) return false;
+    const auto* const t = nb::cast<const GrowthTables*>(tables);
+    out.q = t->q, out.detectors = t->detectors, out.observables = t->observables;
+    out.make = [=] { return std::make_unique<GrowthDecoder>(*t, max_cells, limit, cap); };
+    return true;
+}
 
 void bind_decode_growth(nb::module_& m) {
     nb::class_<GrowthTables>(m, "GrowthTables");

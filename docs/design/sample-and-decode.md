@@ -10,20 +10,62 @@ The input is an error model, a compiled decoder, a seed and a number of shots. T
 
 Today `run_batch` in `shepherd/src/shepherd/worker.py` does this in three steps, `sample_sparse`, `decode_shots_sparse` and `_wrong`, with NumPy arrays of all shots of the batch between them.
 
-### What to expect
+### What it gives
 
-ns for each shot in `run_batch`, union-find at q = 2, surface codes with d rounds and depolarizing noise. Four cores with AVX-512, sampler on up to 4 threads, decoder on one.
+Piece 1 is built. ns for each shot, union-find at q = 2, `surface_code:rotated_memory_z` with d rounds, depolarizing noise after each gate and flips at preparation and measurement, all with p = 0.001. Four cores with AVX-512, medians of five new processes, each the best of three calls.
 
-| d | p | fired detectors in a shot | draw | decode | compare |
-|---|---|---|---|---|---|
-| 5 | 0.001 | 1.5 | 27 | 253 | 6 |
-| 11 | 0.001 | 19.5 | 124 | 2812 | 6 |
-| 21 | 0.001 | 145 | 734 | 25044 | 6 |
-| 11 | 0.005 | 92 | 441 | 33750 | 5 |
+| d | shots | one thread, today | one thread, loop | four processes, today | four threads, today | four threads, loop |
+|---|---|---|---|---|---|---|
+| 5 | 524,288 | 297 | 283 | 77 | 97 | 70 |
+| 11 | 65,536 | 2966 | 2818 | 1112 | 1121 | 754 |
+| 21 | 16,384 | 26170 | 25265 | 9986 | 9381 | 6415 |
 
-Decoding is 90 to 98 % of the time. So on one thread the loop can save at most about 10 %. It is worth building for two other reasons. All of the work runs on every thread without a step in Python between, and the memory stays fixed. A piece that makes one thread much faster has to change the decoder, not the loop.
+The four processes do the steps of `run_batch` with one thread each, as the workers of `collect`, without their start. The memory that a call at d = 5 adds to the process is as follows, in MB.
 
-`collect` already has one process for each core. There the loop saves memory and little time. The gain in time is for calls in one process.
+| shots | one thread, today | four processes, today | four threads, today | loop |
+|---|---|---|---|---|
+| 100,000 | 11 | 11 | 8 | 0 |
+| 10,000,000 | 703 | 778 | 571 | 0 |
+
+On one thread the loop saves about 4 %, because decoding is 90 to 98 % of the time. Faster decoding has to come from the decoder. The next section is about that.
+
+## Where union-find spends its time
+
+ns for each shot on one thread inside `decode_growth`, same circuits, measured with the clock of the processor around each part. "Rest" is reading the rows, starting the shot and writing the result. The clocks themselves add up to 20 % to the totals at d = 5 and p = 0.001, and less elsewhere.
+
+| q | d | p | fired | total | growth, round 1 | growth, later rounds | one edge and sums | peeling | clusters with loops | of these, lighter solutions | rest |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 2 | 5 | 0.001 | 1.5 | 307 | 90 | 77 | 33 | 28 | 51 | 26 | 46 |
+| 2 | 5 | 0.005 | 7.3 | 2708 | 413 | 508 | 193 | 123 | 1422 | 981 | 97 |
+| 2 | 11 | 0.001 | 19.5 | 3033 | 1110 | 647 | 295 | 191 | 668 | 387 | 204 |
+| 2 | 11 | 0.005 | 91.7 | 35295 | 6164 | 6261 | 2376 | 909 | 18581 | 11815 | 1158 |
+| 2 | 21 | 0.001 | 145 | 25743 | 11765 | 4936 | 2195 | 1017 | 4389 | 2482 | 1858 |
+| 2 | 21 | 0.005 | 682 | 299023 | 62253 | 61136 | 21353 | 4987 | 141798 | 87845 | 10426 |
+| 3 | 5 | 0.001 | 1.8 | 445 | 113 | 100 | 47 | 37 | 122 | 63 | 47 |
+| 3 | 5 | 0.005 | 8.5 | 3476 | 546 | 618 | 246 | 151 | 1866 | 1161 | 110 |
+| 3 | 11 | 0.001 | 23.1 | 4388 | 1523 | 811 | 462 | 240 | 1236 | 598 | 246 |
+| 3 | 11 | 0.005 | 110 | 46479 | 8563 | 7069 | 3141 | 1065 | 25528 | 15512 | 1310 |
+| 3 | 21 | 0.001 | 173 | 35934 | 17588 | 6249 | 3711 | 1220 | 8032 | 3720 | 2103 |
+| 3 | 21 | 0.005 | 815 | 382305 | 92692 | 67218 | 25891 | 5468 | 193929 | 115795 | 12824 |
+
+The two columns of growth come from a second run, so a row doesn't add up exactly. A fired detector costs 160 to 250 ns at p = 0.001 and 370 to 470 ns at p = 0.005.
+
+What this rules out:
+
+- Clearing. The kernel already marks what it touched with the number of the shot and clears nothing. "Rest" is 3 to 7 % from d = 11 on.
+- Equal syndromes. At d = 5 and p = 0.001 84 % of the shots repeat an earlier syndrome of 200,000, and 47 % are empty. At d = 11 and 21 none repeats.
+- A table of solved clusters. The share of clusters with loops that came before, with the same edges and values, is 1 to 18 % at d = 11 and 21 for q = 2, and 1 to 37 % for q = 3.
+- Peeling. It is 1 to 9 %.
+
+### What would take the time away
+
+**A. Round 1 by reading only.** In round 1 every fired detector grows all of its edges by a half. That writes a state for each edge and puts it on a list, although nearly all of these edges are never full. After round 1 the growth of an edge is the number of its ends that fired. So the round can look only for edges with two fired ends and join them, in the order of today's list. The state of an edge is made when a later round first touches it, from the marks of its two ends. The clusters, their order and the order of their edges stay the same, so the predictions do too. Estimate: round 1 takes a fifth to a quarter of its time, which is about 35 % of the total at d = 21 and p = 0.001, 28 % at d = 11, 20 % at d = 5, and 12 to 17 % at p = 0.005.
+
+**B. Lighter solutions with bits.** A cluster with loops tries the combinations of its free edges and keeps the first lightest one. Each step walks over a list of columns. 89 to 99 % of these clusters have at most 64 edges at q = 2, so a solution and each free row fit in one word, or two words at q = 3. A step is then an exclusive or and a count of bits. The order of the combinations stays, so the first lightest one is the same. Estimate: the part for up to 64 edges takes a fifth to a third of its time. That is about 25 % of the total at d = 5 and p = 0.005, 15 to 18 % at d = 11, 11 to 13 % at d = 21, and 6 to 9 % at p = 0.001. Larger clusters with a few words more give up to 8 % more at p = 0.005.
+
+**C. Many shots side by side.** For round 1 an edge with two fired ends is the "and" of the rows of its two detectors, for 512 shots at once. This needs the dense rows by detector, so it goes against the sparse rows of the loop, and it can only save what A leaves of round 1, up to about 8 % of the total. Later rounds differ from shot to shot, and there it gives nothing.
+
+A and B together should make union-find 1.3 to 1.7 times as fast, depending on the row of the table. These are estimates from the profile, nothing of it is built. A comes first because it is the larger one at low p.
 
 ## What is there already
 
@@ -49,7 +91,7 @@ A decoder is inside the loop if it can predict one shot in C++ without the GIL.
 | `none` | yes, it predicts 0. It is the only decoder at composite q today | nothing |
 | `pymatching` at q = 2 | the exact matcher in `match_kernel.hpp` | Shots that it leaves, among them all ties, go to PyMatching |
 | `pymatching` at q > 2, `pymatching_keppens` | no | They run as today |
-| Folded decoders | later, piece 5 | |
+| Folded decoders | later, piece 6 | They run as today |
 | Decoders in Python, decoders that read the fired errors, tasks with `correction` | no | They run as today |
 
 ### Shots that are left over
@@ -101,10 +143,11 @@ class TileSource {
 public:
     virtual ~TileSource() = default;
     virtual int64_t tile_shots() const = 0;
-    // With the GIL, before any draw of these tiles. Makes the count tables.
-    virtual void prepare(int64_t first_tile, int64_t tiles) = 0;
+    virtual int64_t dimension() const = 0;
+    // Checks the shots first .. first + n - 1 and the columns, and makes the count tables. With the GIL, before any draw.
+    virtual void prepare(int64_t first, int64_t n, int64_t detectors, int64_t observables) = 0;
     // Appends the rows of one whole tile. From any thread, without the GIL.
-    virtual void draw(int64_t tile, int64_t detectors, int64_t columns, Isa isa, SparseOut& out) = 0;
+    virtual void draw_tile(int64_t tile, int64_t detectors, int64_t columns, Isa isa, SparseOut& out) = 0;
 };
 TileSource* tile_source_of(nanobind::handle rows);      // null for another object
 
@@ -122,29 +165,33 @@ public:
 
 ## Pieces
 
-Each piece can be merged alone. All of it is internal, with names that start with an underscore, and off until piece 4. No default prediction changes in any of them.
+Each piece can be merged alone. The loop is internal, in modules or names that start with an underscore, and off until piece 5. No default prediction changes in any of them.
 
-### 1. The loop for union-find
+### 1. The loop for union-find (built)
 
 Files: `native/src/sample_decode.cpp` and `native/src/shot_decoder.hpp` (new), `TileSource` in `native/src/poisson_sparse.hpp` and `native/src/poisson_rows.cpp`, the adapter of `Grower` in `native/src/decode_growth.cpp`, `native/CMakeLists.txt`, `native/src/module.cpp`, `sdim/_dem_event_sampler.py` (the lock and the place), `shepherd/src/shepherd/decoders/_sample_decode.py` (new, the call, its split and the leftovers).
 
-Done when the test above passes, a run of 1 shot isn't slower than today by more than 5 %, and the memory of a run with 100 times the shots is the same.
+The call is `count_errors(sampler, decoder, shots)`. A run shorter than one tile takes the two ordinary calls, because the loop always draws whole tiles.
 
 Limits: a sampler with the native `EventRows`, no `return_fired`, no `correction`. Everything else returns None before a draw, and the caller goes on as today.
 
-### 2. The worker
+### 2. Faster union-find
+
+A and B of the section above, each as a commit of its own, in `Grower` in `native/src/decode_growth.cpp`. They change the default decoder's speed and none of its predictions. Tests: `test_growth_kernel.py`, `test_union_find.py`, `test_union_find_kernel.py`, `test_folded_graph.py`, and the predictions of the parent commit on random models at q = 2, 3, 5 and 65537. Limits: `Slider` calls the same growth with a cut, and the decoder with weights has a growth of its own, so A has to keep the first and leaves out the second. B is for q = 2 and 3.
+
+### 3. The worker
 
 `run_batch` asks the loop first if a private switch of the worker is on. `AnonTaskStats` has to be the same but for `seconds`. `sparse_path_shots` is the number of shots with a large cluster, those of the leftovers included. Tests: `test_collect.py`, `test_worker_sparse.py`, `test_worker_postselect.py` and `test_worker_dtype.py` with the switch on and off. In a worker process the loop has one thread.
 
-### 3. Matching at q = 2
+### 4. Matching at q = 2
 
 A `ShotDecoder` around `Matcher`. The tables are those of `CompiledMatchingDecoder._near` or `_local`, and the leftovers go through `_predict_packed`. Before the draw, events outside of the graph and detectors that aren't matchable are left out, as in `decode_shots_sparse`. The decoder chooses its tables by the time of earlier blocks, and that choice stays in Python between two calls of the loop. PyMatching has to be installed for its tests. Limit: at most 64 observables, as for `match_tables_local`.
 
-### 4. The way in
+### 5. The way in
 
 One call from a circuit or model with a decoder to the counts, and `collect` with the switch on by default. This has public names, so the owner decides on them first.
 
-### 5. Folded models
+### 6. Folded models
 
 `Slider` and `MatchSlider` decode a shot from sorted events too. They keep a list of open clusters, which has to become a part of the leftovers. The sampler still draws from the whole model, so its plan grows with the number of passes. A sampler that draws from a folded model is a piece of its own.
 

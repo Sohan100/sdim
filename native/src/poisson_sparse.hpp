@@ -42,6 +42,20 @@ template <class Entry>
 bool event_rows(const EventPlan2<Entry>& plan, const SparseTiles& which, SparseOut& out, Isa isa);
 bool event_rows(const EventPlanQ& plan, const SparseTiles& which, SparseOut& out, Isa isa);
 
+// Whole tiles of a stream as sparse rows, for a loop that draws them on its own threads. EventRows is one.
+class TileSource {
+public:
+    virtual ~TileSource() = default;
+    virtual int64_t dimension() const = 0;
+    virtual int64_t tile_shots() const = 0;
+    // Checks the shots first .. first + n - 1 and the columns, and makes what the draws of their tiles read. With the GIL.
+    virtual void prepare(int64_t first, int64_t n, int64_t detectors, int64_t observables) = 0;
+    // Appends all shots of a tile that prepare() was called for. From any thread.
+    virtual void draw_tile(int64_t tile, int64_t detectors, int64_t columns, Isa isa, SparseOut& out) = 0;
+};
+// Null for an object that is no EventRows.
+TileSource* tile_source_of(nanobind::handle rows);
+
 void bind_poisson_sparse(nanobind::module_& m);
 void bind_poisson_marks(nanobind::module_& m);
 
