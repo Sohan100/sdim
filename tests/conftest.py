@@ -32,12 +32,12 @@ def no_lock_left():
 @pytest.fixture
 def streams_of_2_0(monkeypatch):
     """The samplers of sdim 2.0, for tests of their caches, kernels and stored rows. No other test may depend on them."""
-    monkeypatch.setattr(_streams, "EVENTS", False)
-    monkeypatch.setattr(_streams, "COMPOSITE", False)
+    for name in ("EVENTS", "COMPOSITE", "FRAMES"):
+        monkeypatch.setattr(_streams, name, False)
 
 
 @pytest.fixture(params=(True, False), ids=("events", "2.0"))
 def both_streams(request, monkeypatch):
     """The test on the default samplers and on those of sdim 2.0."""
-    monkeypatch.setattr(_streams, "EVENTS", request.param)
-    monkeypatch.setattr(_streams, "COMPOSITE", request.param)
+    for name in ("EVENTS", "COMPOSITE", "FRAMES"):
+        monkeypatch.setattr(_streams, name, request.param)
