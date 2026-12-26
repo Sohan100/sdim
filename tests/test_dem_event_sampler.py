@@ -21,10 +21,11 @@ from sdim import dem as dem_module
 from sdim._backend import _without_native
 from sdim._dem_event_sampler import EventDemSampler
 from sdim._model_store import ModelStore
-from sdim._poisson_build import build_plan, native_rows
+from sdim._poisson_build import build_plan
 from sdim._poisson_kernel import EventStream
 from sdim._poisson_plan import DEM_STREAM, MAX_PAIRS
 from sdim._poisson_plan import value_bytes as plan_value_bytes
+from sdim._poisson_rows import _row_rules, native_rows
 from sdim.circuit import Circuit
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism, PauliTable
 from sdim._poisson_fired import FiredLists
@@ -1023,7 +1024,7 @@ def test_the_native_call_refuses_one_wrong_number(q):
     columns = [np.full(n, 0.01), np.arange(n + 1, dtype=np.int64), offset, np.arange(entries, dtype=np.int64) % 60,
                np.ones(entries, dtype=np.int64)]
     call = _backend._native().event_rows_of_model
-    shots, limits, stride, nprime = build._row_rules(q, 60)
+    shots, limits, stride, nprime = _row_rules(q, 60)
     rest = [shots, *limits, build._rate_words, build._slow_counts, stride, 1, 3, 0, nprime]
     assert call(tuple(columns), q, 60, *rest) is not None
     places = [(0, n - 1, 1.5), (0, n - 1, float("nan"))]
@@ -1231,3 +1232,21 @@ def test_a_dimension_that_is_no_int_has_the_rows_of_the_number(q):
     assert type(samplers[0]) is type(samplers[1]) is EventDemSampler
     _equal(*(s.sample(700) for s in samplers))
     _equal(*(s.sample(70, True) for s in samplers))
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the C++ extension")
+@pytest.mark.parametrize("q", (2, 3))
+def test_the_first_shot_of_a_model_imports_no_kernels(q):
+    """The plan in Python and the numba kernels are only for models that the native builder leaves out."""
+    code = f"""
+import sys
+from sdim import Circuit
+from sdim.dem import DetectorErrorModel
+from sdim.stim_io import from_stim
+c = from_stim("X_ERROR(0.1) 0\\nDEPOLARIZE1(0.01) 0 1\\nM 0 1\\nDETECTOR rec[-1]\\nDETECTOR rec[-2]\\n", {q})
+det, obs = DetectorErrorModel.from_circuit(c).compile_sampler(1).sample(5)
+assert det.shape == (5, 2)
+found = [m for m in ("_poisson_build", "_poisson_draw", "_poisson_tables") if "sdim." + m in sys.modules]
+assert not found, found
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)

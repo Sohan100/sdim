@@ -34,6 +34,18 @@ VALUE_BITS = 32
 # The streams of the seeding sequence: rows from a model, frame rows, T-gate circuits, fired lists.
 DEM_STREAM, FRAME_STREAM, MAGIC_STREAM, FIRED_STREAM = range(4)
 
+# The count of a block is looked up from the top GUIDE_BITS bits of its word, then by stepping. This is
+# a matter of speed only.
+GUIDE_BITS = 10
+# At q = 2 the low bits of an entry are a mask of the rows of its source that have the target.
+MASK_BITS = FIELD_ROWS
+# The columns of EventPlan.blocks in sdim._poisson_build.
+(B_KIND, B_EVERY, B_VALUES, B_FIRST, B_MANY, B_CELL, B_COUNT, B_THRESHOLD, B_ROOM, B_RANK, B_ROW, B_WIDTH,
+ B_ENTRY) = range(13)
+BLOCK_FIELDS = 13
+# The columns of EventPlan.choices.
+(C_BITS, C_CELL, C_FACTOR, C_WIDTH) = range(4)
+
 
 def value_bytes(q: int) -> int:
     """The bytes of one residue in a packed row at q > 2."""

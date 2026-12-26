@@ -22,7 +22,7 @@ from ._poisson_build import (B_CELL, B_COUNT, B_EVERY, B_FIRST, B_KIND, B_MANY, 
                              _limbs, _listed_sources, _plan_rules, _prime_sources, _rate_words, _reduce_mechanisms,
                              _set_counts, _slow_counts, _source_order)
 from ._poisson_kept import KeptLists
-from ._poisson_kernel import _fill_words, _high, _seed_lanes
+from ._poisson_draw import _fill_words, _high, _seed_lanes
 from ._poisson_rates import (FIXED, LINE, ONCE, event_sources, neg_log_ratio, subgroup_rates, table_choices,
                              table_rates)
 from ._poisson_tables import choice_table
