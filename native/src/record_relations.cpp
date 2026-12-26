@@ -571,7 +571,7 @@ public:
     }
 
     // Whether the relations have too many terms. Their number only grows, so the run can stop at any point after that.
-    bool too_long() const { return done_terms_.size() > most_terms_; }
+    bool too_long() const { return full_ || done_terms_.size() > most_terms_; }
 
     // Lets the run stop, with no relations, after `records` records, and with false once the measurements whose fill reaches
     // no sum have together reached more than `most` sums and `each` more for every record so far. In a random circuit the
@@ -597,6 +597,8 @@ private:
     static constexpr bool kBits = std::is_same_v<Ring, Bits>;
     // A list of records becomes a row once that takes at most this many units for each record.
     static constexpr size_t kDense = 64;
+    // Open sums with more entries each than this, on average, become full rows when they clear each other. See fills_up.
+    static constexpr size_t kFull = 16, kSure = 32;
     struct Sum {
         int64_t lead = 0;
         bool used = false, dirty = false;       // dirty: a fill has mixed it with another sum
@@ -1724,6 +1726,28 @@ private:
         }
     }
 
+    // Whether the last step would leave too many terms, for m open sums whose rows are in `work`, `left` units each. If the sums
+    // have entries at `reached` places only, at least m - reached of them are combinations of others, each of about as many
+    // terms as there are places if the rows are full, and 1 - 1/q of these are not 0. Half more than the limit keeps the
+    // circuits near the limit out. Rows with few entries can stay short, so they need kSure times the limit. A memory
+    // experiment has no open sum here.
+    bool fills_up(const std::vector<Unit>& work, size_t m, size_t left) const {
+        if (m * m / 4 <= most_terms_) return false;
+        std::vector<char> seen(left * Ring::kEntries, 0);
+        size_t entries = 0;
+        for (size_t i = 0; i < m; ++i) {
+            Ring::each(work.data() + i * left, left, [&](size_t e, int64_t) {
+                ++entries;
+                seen[e] = 1;
+            });
+        }
+        const auto reached = static_cast<size_t>(std::count(seen.begin(), seen.end(), 1));
+        if (reached >= m) return false;
+        const size_t whole = (m - reached) * reached, terms = whole - whole / static_cast<size_t>(q_);
+        if (entries > kFull * m) return terms > most_terms_ + most_terms_ / 2;
+        return entries > most_terms_ && terms / kSure > most_terms_;
+    }
+
     // Finishes each sum that is a combination of sums with earlier leading records, by the rows begin .. end - 1.
     void solve(size_t begin, size_t end) {
         clean();
@@ -1746,6 +1770,10 @@ private:
         std::vector<Unit> work(m * left);
         for (size_t r = begin; r < end; ++r) {
             each_in(r, [&](size_t s, int64_t v) { Ring::set(work.data() + place[s] * left, r - begin, v); });
+        }
+        if (last && fills_up(work, m, left)) {
+            full_ = true;
+            return;
         }
         // Panels of kPanel rows. The rows of a panel clear each other, and then all of them at once the rows after it. `used`
         // has the factors of the rows of the panels before that a row took, by the number of the pivot. `mixed` has the
@@ -1873,6 +1901,7 @@ private:
     size_t most_terms_, most_solving_, most_clearing_, large_;
     int64_t reached_sums_ = 0;  // by the measurements whose fill reaches none, all together
     int64_t most_reached_ = 0, each_reached_ = 0, most_records_ = -1;
+    bool full_ = false;         // the last step was left out
     size_t clearing_ = 0;       // for each fill, the other sums that it reaches times the rows that reach the sum it uses up
     size_t block_ = 1, units_ = 0, live_ = 0, added_ = 0;
     std::vector<Unit> rows_, mask_;             // the X parts, then the Z parts

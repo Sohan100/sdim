@@ -82,6 +82,7 @@ names = ("X", "X", "X")
 CALLS = {
     "circuit_again": lambda s, c: (c, c, 1, _OperationStore),
     "flat_ops": lambda s, c: (s, 2, 2, {}),
+    "flat_store_log": lambda s, c: (s, {}, 2, 3, {}, "scalar", 1 << 20),
     "flat_store_shot": lambda s, c: (s, {}, 2, 3, {}, False, (1, 1), "scalar"),
     "loop_reference_prep": lambda s, c: (s, 2, 2, 2, "", flags, table, table, flags, flags, table, table, 0, flags, flags,
                                          None, False, {}),
