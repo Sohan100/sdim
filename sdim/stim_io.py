@@ -1249,6 +1249,8 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
                 # The engines run the object. The arrays for all other code are read when it asks for them.
                 circuit.__dict__["operations"] = circuit_module._OperationStore.of_text(
                     partial(_store_of_text, native, core, text, dimension, most, gate_data), (core, [], {}))
+                if core.ancilla_uses:
+                    _ancilla.mark(circuit, core.num_qudits - 1, core.ancilla_uses)
                 return circuit, None
 
     def make(num_qudits):

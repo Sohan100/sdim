@@ -314,6 +314,17 @@ void CircuitCore::join(const CircuitCore& other, I64 first, I64 last, I64 count_
 }
 
 // Adds the rows first .. last - 1 to the totals.
+void CircuitCore::move_last(I32 from, I32 to) {
+    if (I64{from} != n_ - 1 || to < 0 || to > from) throw std::invalid_argument("this isn't the last qudit");
+    for (I64 row = 0; row < rows(); ++row) {
+        const CoreShape shape = kind(row).shape;
+        if (shape == CoreShape::one || shape == CoreShape::two) {
+            std::replace(words_.begin() + start(row), words_.begin() + end(row), from, to);
+        }
+    }
+    n_ = I64{to} + 1;
+}
+
 void CircuitCore::count_rows(I64 first, I64 last) {
     struct Visit {
         CircuitCore& c;
@@ -457,7 +468,7 @@ struct Leave {};        // for the reader of sdim.stim_io
 
 struct Name {
     std::string_view text;
-    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, reset_x, detector, observable, coordinates, shift, repeat, product, feedback, output, decision, nothing } what;
+    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, reset_x, detector, observable, coordinates, shift, repeat, product, feedback, output, decision, measure_product, nothing } what;
     I32 id = 0;
     CoreShape shape = CoreShape::one;
     char channel = 0;
@@ -483,6 +494,7 @@ constexpr Name kNames[] = {
     {"TPP_INV", Name::product, kCoreTPPInv, CoreShape::product, 0, false}, {"SPP", Name::product, kCoreSPP, CoreShape::product, 0, false},
     {"SPP_DAG", Name::product, kCoreSPPInv, CoreShape::product, 0, false}, {"SPP_INV", Name::product, kCoreSPPInv, CoreShape::product, 0, false},
     {"CY", Name::feedback}, {"ZCY", Name::feedback}, {"I", Name::nothing, 0, CoreShape::none, 0, false}, {"OUTPUT_QUBITS", Name::output}, {"DECISION", Name::decision},
+    {"MPP", Name::measure_product},
 };
 
 constexpr std::size_t kSlots = 128;
@@ -529,13 +541,15 @@ public:
                 close();
                 continue;
             }
-            ++lines_.back().second;
+            ++lines_.back().lines;
             instruction();
         }
         if (c_.in_loop()) throw Leave{};
         write_observables();
+        if (ancilla_uses() != 0) c_.move_last(kAncilla, static_cast<I32>(n_));
         c_.widen(1);
     }
+    I64 ancilla_uses() const { return lines_.back().uses; }
 
 private:
     static bool digit(char c) { return c >= '0' && c <= '9'; }
@@ -548,7 +562,15 @@ private:
         if (p_ == end_) return true;
         if (*p_ == '#') {
             for (; p_ != end_ && *p_ != '\n'; ++p_) {
-                if (static_cast<unsigned char>(*p_) >= 0x80 || (static_cast<unsigned char>(*p_) < 0x20 && *p_ != '\t')) throw Leave{};
+                const unsigned char c = static_cast<unsigned char>(*p_);
+                if (c >= 0x20 && c < 0x80) continue;
+                if (c < 0x20 && c != '\t') throw Leave{};
+                // str.splitlines ends a line at U+0085, U+2028 and U+2029.
+                if (c == 0xc2 && end_ - p_ > 1 && static_cast<unsigned char>(p_[1]) == 0x85) throw Leave{};
+                if (c == 0xe2 && end_ - p_ > 2 && static_cast<unsigned char>(p_[1]) == 0x80 &&
+                    (static_cast<unsigned char>(p_[2]) & 0xfe) == 0xa8) {
+                    throw Leave{};
+                }
             }
             if (p_ == end_) return true;
         }
@@ -640,7 +662,12 @@ private:
             most = std::max(most, v);
         }
         if (!line_end()) throw Leave{};     // an inverted target, a record or a product
-        c_.widen(most + 1);
+        see(most);
+    }
+    void see(I64 qudit) {
+        if (qudit < n_) return;
+        n_ = qudit + 1;
+        c_.widen(n_);
     }
 
     // A record rec[-k].
@@ -667,7 +694,7 @@ private:
 
     I32 qudit() {
         const I64 v = whole(16777215);
-        c_.widen(v + 1);
+        see(v);
         return static_cast<I32>(v);
     }
 
@@ -690,11 +717,13 @@ private:
         if (!words_.empty()) c_.append(kind(kCoreFeedback, CoreShape::feedback, tag, pauli), words_.data(), static_cast<I64>(words_.size()));
     }
 
-    // Pauli products such as X0*!Y1, each one gate. For q = 2.
-    void products(I32 gate, I32 tag) {
+    // The Pauli products of the line, such as X0*!Y1, for q = 2. A product has its sign and (qudit, x, z) for each factor, and `ends_`
+    // where it ends in `factors_`.
+    void read_products() {
         if (q_ != 2) throw Leave{};
-        std::vector<I32> all;       // of the whole line, whose qudits are all read before the first gate
-        std::vector<std::size_t> ends;
+        std::vector<I32>& all = factors_;
+        all.clear();
+        ends_.clear();
         while (true) {
             spaces();
             if (line_end()) break;
@@ -719,12 +748,97 @@ private:
                 spaces();
             }
             if (p_ != end_ && *p_ != ' ' && *p_ != '\t' && *p_ != '#' && *p_ != '\r' && *p_ != '\n') throw Leave{};
-            ends.push_back(all.size());
+            ends_.push_back(all.size());
         }
+    }
+
+    // Each product as one gate.
+    void products(I32 gate, I32 tag) {
+        read_products();
         std::size_t from = 0;
-        for (const std::size_t to : ends) {
-            c_.append(kind(gate, CoreShape::product, tag), all.data() + from, static_cast<I64>(to - from));
+        for (const std::size_t to : ends_) {
+            c_.append(kind(gate, CoreShape::product, tag), factors_.data() + from, static_cast<I64>(to - from));
             from = to;
+        }
+    }
+
+    // Measurements through the ancilla, with the same gates as in sdim.stim_io: RESET, the factors, the sign, a flip with probability p, M.
+    // The number of qudits is known at the end of the text. Until then the ancilla is qudit kAncilla, which no text can name.
+    class Through {
+    public:
+        Through(TextReader& reader, I32 tag, double p) : r_(reader), tag_(tag), p_(p) {
+            std::fill(std::begin(kinds_), std::end(kinds_), -1);
+            r_.c_.widen(I64{kAncilla} + 1);
+        }
+        // The Pauli X^x Z^z on qudit a.
+        void factor(I32 a, bool x, bool z) {
+            const bool y = x && z;
+            if (y) gate(kPhaseInv, a);
+            if (x) gate(y || r_.q_ == 2 ? kHadamard : kHadamardInv, a);
+            const I32 pair[2] = {a, kAncilla};
+            r_.c_.append(index(kCoreCnot, CoreShape::two), pair, 2);
+            ++uses_;
+            if (x) gate(kHadamard, a);
+            if (y) gate(kPhase, a);
+        }
+        void start() { own(kCoreReset); }
+        void finish(bool negated) {
+            if (negated) own(kPauliX);
+            if (p_ != 0.0) {
+                if (noise_ < 0) noise_ = r_.kind(kCoreN1, CoreShape::one, tag_, 'f', p_);
+                r_.c_.append(noise_, &kAncilla, 1);
+                ++uses_;
+            }
+            own(kCoreM);
+            r_.lines_.back().uses = plus(r_.lines_.back().uses, uses_);
+            uses_ = 0;
+        }
+
+    private:
+        static constexpr I32 kPauliX = 1, kHadamard = 5, kHadamardInv = 6, kPhase = 7, kPhaseInv = 8;
+        I32 index(I32 id, CoreShape shape) {
+            I32& known = kinds_[id];
+            if (known < 0) known = r_.kind(id, shape, tag_);
+            return known;
+        }
+        void gate(I32 id, I32 a) { r_.c_.append(index(id, CoreShape::one), &a, 1); }
+        void own(I32 id) {
+            gate(id, kAncilla);
+            ++uses_;
+        }
+        TextReader& r_;
+        I32 tag_;
+        double p_;
+        I32 kinds_[kCoreReset + 1];
+        I32 noise_ = -1;
+        I64 uses_ = 0;
+    };
+
+    void measure_products(I32 tag, double p) {
+        read_products();
+        if (ends_.empty()) return;
+        Through ancilla(*this, tag, p);
+        std::size_t from = 0;
+        for (const std::size_t to : ends_) {
+            // Paulis on one qudit multiply, which is left to the other reader.
+            words_.clear();
+            for (std::size_t i = from + 1; i < to; i += 3) words_.push_back(factors_[i]);
+            std::sort(words_.begin(), words_.end());
+            if (std::adjacent_find(words_.begin(), words_.end()) != words_.end()) throw Leave{};
+            ancilla.start();
+            for (std::size_t i = from + 1; i < to; i += 3) ancilla.factor(factors_[i], factors_[i + 1] != 0, factors_[i + 2] != 0);
+            ancilla.finish(factors_[from] != 0);
+            from = to;
+        }
+    }
+
+    // M(p) and MX(p) of the words.
+    void measure_noisily(bool x, I32 tag, double p) {
+        Through ancilla(*this, tag, p);
+        for (const I32 a : words_) {
+            ancilla.start();
+            ancilla.factor(a, x, !x);
+            ancilla.finish(false);
         }
     }
 
@@ -761,12 +875,13 @@ private:
     // A loop with nothing in it counts as one line for each round, as in from_stim, so that no text has an endless walk.
     void close() {
         c_.close_loop();
-        const auto [rounds, inside] = lines_.back();
+        const Level inside = lines_.back();
         lines_.pop_back();
-        const I64 all = std::max<I64>(inside, 1);
-        if (rounds > most_ / all) throw Leave{};
-        lines_.back().second += rounds * all - 1;       // without the line of the REPEAT
-        if (lines_.back().second > most_) throw Leave{};
+        const I64 all = std::max<I64>(inside.lines, 1);
+        if (inside.rounds > most_ / all) throw Leave{};
+        lines_.back().lines += inside.rounds * all - 1;     // without the line of the REPEAT
+        if (lines_.back().lines > most_) throw Leave{};
+        lines_.back().uses = plus(lines_.back().uses, times(inside.uses, inside.rounds));
     }
 
     void instruction() {
@@ -793,13 +908,17 @@ private:
             if (rounds == 0 || p_ == end_ || *p_ != '{') throw Leave{};
             ++p_;
             finish_line();
-            lines_.push_back({rounds, 0});
+            lines_.push_back({rounds});
             return c_.open_loop(rounds, true);
         }
         double value = 0.0;
         const int values = arguments(value);
         const bool noise = name.what == Name::noise1 || name.what == Name::noise2;
-        if (values != (noise || name.what == Name::observable || name.what == Name::decision ? 1 : 0) && name.what != Name::coordinates && name.what != Name::shift && name.what != Name::detector) {
+        const bool measures = name.what == Name::measure_product || (name.what == Name::gate && (name.id == kCoreM || name.id == kCoreMX));
+        if (measures && values == 1) {
+            // A larger p is a table for the other reader, or an error.
+            if (!(value >= 0.0 && value <= 1.0 - 1.0 / static_cast<double>(q_))) throw Leave{};
+        } else if (values != (noise || name.what == Name::observable || name.what == Name::decision ? 1 : 0) && name.what != Name::coordinates && name.what != Name::shift && name.what != Name::detector) {
             throw Leave{};
         }
         switch (name.what) {
@@ -823,6 +942,8 @@ private:
             }
             case Name::product:
                 return products(name.id, tag);
+            case Name::measure_product:
+                return measure_products(tag, value);
             case Name::feedback:
                 return records_and_qudits(tag, 'Y');
             case Name::output: {
@@ -870,6 +991,7 @@ private:
             }
         }
         if (words_.empty()) return;
+        if (measures && value != 0.0) return measure_noisily(name.id == kCoreMX, tag, value);
         if (name.what == Name::reset_x) {       // each RESET with its H, in the order of the other reader
             const I32 reset = kind(kCoreReset, CoreShape::one, tag), h = kind(5, CoreShape::one, tag);
             for (const I32 a : words_) {
@@ -900,16 +1022,25 @@ private:
     CircuitCore& c_;
     I64 q_, most_;
     std::vector<I32> words_;
-    std::vector<std::pair<I64, I64>> lines_{{1, 0}};        // of the circuit and the open loops: rounds, and lines so far
+    static constexpr I32 kAncilla = 1 << 24;        // above every qudit of a text
+    I64 n_ = 0;                                     // the qudits of the text so far
+    std::vector<I32> factors_;                      // of read_products
+    std::vector<std::size_t> ends_;
+    struct Level {
+        I64 rounds, lines = 0, uses = 0;            // lines and operations on the ancilla so far
+    };
+    std::vector<Level> lines_{{1}};                 // of the circuit and the open loops
     std::vector<std::vector<I64>> observables_;     // records from the start
 };
 
 }  // namespace
 
-std::shared_ptr<CircuitCore> read_core(std::string_view text, I64 q, I64 most) {
+std::shared_ptr<CircuitCore> read_core(std::string_view text, I64 q, I64 most, I64& ancilla_uses) {
     auto core = std::make_shared<CircuitCore>(0, q);
     try {
-        TextReader(text, *core, std::clamp<I64>(most, 0, I64{1} << 61)).read();
+        TextReader reader(text, *core, std::clamp<I64>(most, 0, I64{1} << 61));
+        reader.read();
+        ancilla_uses = reader.ancilla_uses();
     } catch (const Leave&) {
         return nullptr;
     } catch (const std::logic_error&) {     // a pair that isn't one, or a qudit twice in it

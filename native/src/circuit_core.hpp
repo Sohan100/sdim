@@ -111,6 +111,9 @@ public:
         if (n > kMostQudits) throw std::invalid_argument("a size is out of range");
         if (n > n_) n_ = n;
     }
+    // Qudit `from`, the last one, becomes qudit `to`, which is then the last one. No row may name a qudit in between, and `from`
+    // may only be in gates on one or two qudits.
+    void move_last(std::int32_t from, std::int32_t to);
     std::size_t bytes() const { return 8 * rows_.capacity() + 4 * words_.capacity() + sizeof(CoreKind) * kinds_.capacity(); }
 
 private:
@@ -134,8 +137,9 @@ private:
 };
 
 // Reads Stim's text for a prime q. Returns null for text that the reader of sdim.stim_io has to look at, which also words the
-// errors.
-std::shared_ptr<CircuitCore> read_core(std::string_view text, std::int64_t q, std::int64_t most);
+// errors. A noisy measurement or an MPP goes through an ancilla, the qudit after the last one of the text. `ancilla_uses` gets the number of
+// operations on it.
+std::shared_ptr<CircuitCore> read_core(std::string_view text, std::int64_t q, std::int64_t most, std::int64_t& ancilla_uses);
 
 // A row as an engine runs it, or several that follow each other with the same kind. A loop gives the rows of its body again for each round, with the same pointers.
 struct CoreRun {

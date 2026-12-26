@@ -187,6 +187,8 @@ def same_text(text, q):
     read = from_stim(text, q)
     assert core.num_qudits == read.num_qudits
     made = circuit_of(HeldCircuit(core))
+    if core.ancilla_uses:       # from_stim marks it
+        made._ancilla, made._ancilla_uses = core.num_qudits - 1, (core.ancilla_uses, None)
     assert fields(made) == fields(read)
     assert pickle.dumps(made) == pickle.dumps(read)
     return True
