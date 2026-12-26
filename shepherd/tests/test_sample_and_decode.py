@@ -3,13 +3,20 @@ The loop that samples and decodes (docs/design/sample-and-decode.md) against two
 place of the sampler, bit for bit.
 """
 
+import multiprocessing
+import os
+import subprocess
+import sys
+import threading
+
 import numpy as np
 import pytest
 from sdim import _backend
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 from shepherd.decoder import Decoder
-from shepherd.decoders import _sample_decode as loop
+from shepherd import worker
+from shepherd.decoders import _sample_decode as loop, union_find
 
 pytestmark = pytest.mark.skipif(not hasattr(_backend._native(), "sample_decode"), reason="needs sdim's C++ extension")
 
@@ -123,7 +130,7 @@ def test_shots_that_the_kernel_leaves(q):
     for limit in (1, 6, 40):
         want = apart(dem, decoder, 3000, 50)
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(loop, "DENSE_FALLBACK_MAX_CELLS", limit)
+            patch.setattr(union_find, "DENSE_FALLBACK_MAX_CELLS", limit)
             patch.setattr(loop, "_decoded", lambda *args: left.append(len(args[1]) - 1) or decoded(*args))
             for threads in (1, 4):
                 sampler = sampler_of(dem, 50)
@@ -193,7 +200,7 @@ def test_a_call_that_raises_leaves_the_place(monkeypatch):
     def broken(*args):
         raise RuntimeError("stop")
 
-    monkeypatch.setattr(loop, "DENSE_FALLBACK_MAX_CELLS", 0)
+    monkeypatch.setattr(union_find, "DENSE_FALLBACK_MAX_CELLS", 0)
     monkeypatch.setattr(loop, "_decoded", broken)
     with pytest.raises(RuntimeError, match="stop"):
         loop.count_errors(sampler, decoder, 5000)
@@ -211,3 +218,114 @@ def test_what_the_loop_refuses():
         loop.count_errors(sampler, compiled("union_find", chain(2, 30)), 5)
     assert loop.count_errors(sampler, object(), 5) is None
     assert loop.count_errors(object(), decoder, 5) is None
+
+
+def batch(dem, name, shots, seed, chosen=()):
+    """`run_batch` of a task with a seeded sampler."""
+    state = worker.WorkerState({"t": worker.WorkerTask("t", dem.dimension, dem, name, tuple(chosen))}, {})
+    compiled_task = worker._get_compiled("t", state)
+    compiled_task.sampler = dem.compile_sampler(seed, dtype=compiled_task.sampler.dtype)
+    stats = [worker.run_batch("t", n, state)[1] for n in shots]
+    return [(s.shots, s.errors, s.discards, s.sparse_path_shots) for s in stats], compiled_task.sampler.sample(4)[0]
+
+
+@pytest.mark.parametrize("name, q", [("union_find", 2), ("union_find", 3), ("union_find", 65537), ("none", 2), ("none", 6)])
+@pytest.mark.parametrize("chosen", ((), (0, 7)))
+def test_run_batch_counts_the_same_through_the_loop(name, q, chosen, monkeypatch):
+    dem, shots = chain(q), (1, 1023, 1024, 5000, 7, 2048)
+    calls = []
+    count = loop.count_errors
+    monkeypatch.setattr(loop, "count_errors", lambda *args, **options: calls.append(args[2]) or count(*args, **options))
+    made = batch(dem, name, shots, 11, chosen)
+    taken = [1024, 5000, 2048] if name == "union_find" else []
+    assert calls == taken
+    monkeypatch.setattr(worker, "_LOOP_SHOTS", 1 << 60)
+    want = batch(dem, name, shots, 11, chosen)
+    assert calls == taken
+    assert made[0] == want[0] and np.array_equal(made[1], want[1])
+
+
+def test_a_subclass_of_a_decoder_is_asked_itself():
+    class Other(union_find.CompiledUnionFind):
+        pass
+
+    dem = chain(2)
+    decoder = compiled("union_find", dem)
+    decoder.__class__ = Other
+    assert loop.count_errors(sampler_of(dem), decoder, 3000) is None
+
+
+def _team_in_child(queue):
+    queue.put(loop._team())
+
+
+def test_a_worker_process_has_one_thread():
+    from sdim._lazy_jit import thread_count
+    assert loop._team() == thread_count()
+    context = multiprocessing.get_context("spawn")
+    queue = context.Queue()
+    child = context.Process(target=_team_in_child, args=(queue,))
+    child.start()
+    assert queue.get(timeout=120) == 1
+    child.join()
+
+
+def test_two_threads_on_one_sampler_draw_different_shots():
+    dem = chain(3)
+    decoder = compiled("union_find", dem)
+    sampler = sampler_of(dem)
+    made = [[], []]
+
+    def draw(which):
+        for _ in range(10):
+            made[which].append(loop.count_errors(sampler, decoder, 1500, predictions=True, threads=2).predictions)
+
+    threads = [threading.Thread(target=draw, args=(i,)) for i in range(2)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    whole = loop.count_errors(sampler_of(dem), decoder, 30000, predictions=True).predictions
+    parts = {whole[at:at + 1500].tobytes() for at in range(0, 30000, 1500)}
+    assert {part.tobytes() for part in made[0] + made[1]} == parts
+    assert np.array_equal(sampler.sample(5)[0], sampler_of(dem, 30000).sample(5)[0])
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.filterwarnings("ignore:.*fork.*:DeprecationWarning")
+def test_a_forked_child_counts_the_same():
+    dem = chain(2)
+    decoder = compiled("union_find", dem)
+    sampler = sampler_of(dem)
+    loop.count_errors(sampler, decoder, 5000, threads=4)
+    child = os.fork()
+    if child == 0:
+        errors = loop.count_errors(sampler, decoder, 50000, threads=4).errors
+        os._exit(errors % 251)
+    status = os.waitpid(child, 0)[1]
+    assert os.waitstatus_to_exitcode(status) == loop.count_errors(sampler, decoder, 50000, threads=4).errors % 251
+
+
+STOPPED = """
+import os, signal, sys, threading, time
+sys.path[:0] = {path!r}
+from test_sample_and_decode import chain, compiled, loop, np, sampler_of
+dem = chain(2, 400, 0.05)
+decoder, sampler = compiled("union_find", dem), sampler_of(dem, 10)
+loop.count_errors(sampler_of(dem), decoder, 2000)
+threading.Timer(0.4, lambda: os.kill(os.getpid(), signal.SIGINT)).start()
+start = time.perf_counter()
+try:
+    loop.count_errors(sampler, decoder, 1 << 40, threads={threads})
+except KeyboardInterrupt:
+    assert time.perf_counter() - start < 20
+    assert np.array_equal(sampler.sample(9)[0], sampler_of(dem, 10).sample(9)[0])
+    assert loop.count_errors(sampler, decoder, 2000).shots == 2000
+    print("stopped")
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sends a signal")
+@pytest.mark.parametrize("threads", (1, 4))
+def test_ctrl_c_leaves_the_sampler_as_it_was(threads):
+    text = STOPPED.format(path=[os.path.dirname(__file__), *sys.path], threads=threads)
+    done = subprocess.run([sys.executable, "-c", text], capture_output=True, text=True, timeout=300)
+    assert done.stdout.strip() == "stopped", done.stderr[-2000:]

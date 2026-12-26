@@ -1,7 +1,7 @@
 """
 Sampling and decoding in one loop of sdim's native module (docs/design/sample-and-decode.md).
 
-Internal, and nothing calls it yet. `count_errors` gives what `sample_sparse` and `decode_shots_sparse` give for the same
+Internal: `shepherd.worker.run_batch` uses it for the decoders with `_loop_tables`. `count_errors` gives what `sample_sparse` and `decode_shots_sparse` give for the same
 sampler and shots, and leaves the sampler at the same place. It draws, decodes and counts one tile of shots at a time on every
 thread, so its memory does not grow with the number of shots.
 """
@@ -15,8 +15,6 @@ import numpy as np
 
 from shepherd.decoders import _threads
 from shepherd.decoders._jit import sdim_native
-from shepherd.decoders.none import CompiledZeroDecoder
-from shepherd.decoders.union_find import DENSE_FALLBACK_MAX_CELLS, ENUM_CAP, CompiledUnionFind
 
 # The shots that a native call leaves come back as arrays. A call has so many tiles that they take about this many bytes if it
 # leaves all of its shots.
@@ -40,18 +38,23 @@ class Counts(NamedTuple):
 
 def _tables(decoder) -> tuple | None:
     """The tables and limits of a decoder for `sample_decode`, or None for one that the loop does not take."""
-    if type(decoder) is CompiledZeroDecoder:
-        return None, 0, 0, 0
-    if type(decoder) is CompiledUnionFind:
-        growth = decoder._native_growth()
-        if growth is not None:
-            return growth, decoder.max_cluster_cells, DENSE_FALLBACK_MAX_CELLS, ENUM_CAP
-    return None
+    # Of the class itself: a subclass can decode in another way.
+    tables = type(decoder).__dict__.get("_loop_tables")
+    return None if tables is None else tables(decoder)
+
+
+def _team() -> int:
+    """The threads of a call that names none: those of sdim, and one in a worker process, which has others beside it."""
+    from multiprocessing import parent_process
+
+    from sdim._lazy_jit import thread_count
+
+    return thread_count() if parent_process() is None else 1
 
 
 def _decoded(decoder, offsets, detectors, values, observables: int) -> tuple:
     """(predictions, whether each shot had a large cluster) of the decoder's own call."""
-    if type(decoder) is CompiledZeroDecoder:
+    if not hasattr(decoder, "decode_shots_sparse"):     # "none"
         shots = len(offsets) - 1
         return np.zeros((shots, observables), dtype=np.int64), np.zeros(shots, dtype=np.bool_)
     found = decoder.decode_shots_sparse(offsets, detectors, values)
@@ -86,14 +89,13 @@ def count_errors(sampler, decoder, shots: int, *, postselect=None, predictions: 
         shots: The number of shots.
         postselect: As for `sample_sparse`. A shot with such a detector fired is a discard, and no error.
         predictions: Whether to return the prediction of each shot. Not with `postselect`.
-        threads: The most threads, by default as many as sdim uses.
+        threads: The most threads, by default as many as sdim uses, and one in a process that `multiprocessing` started.
 
     Raises:
         ValueError: The number of shots is negative, the sampler and the decoder are of different sizes, or `predictions` is
             given with `postselect`. Also what the decoder raises for a shot.
     """
     from sdim._dem_event_sampler import EventDemSampler
-    from sdim._lazy_jit import thread_count
     from sdim.dem import _postselect_indices
 
     shots = operator.index(shots)
@@ -113,7 +115,7 @@ def count_errors(sampler, decoder, shots: int, *, postselect=None, predictions: 
     if postselect is not None:
         mask = np.zeros(detectors, dtype=np.bool_)
         mask[_postselect_indices(postselect, detectors)] = True
-    threads = thread_count() if threads is None else _threads.check_threads(threads)
+    threads = _team() if threads is None else _threads.check_threads(threads)
     out = np.zeros((shots, observables), dtype=np.int64) if predictions else None
 
     def run(events) -> Counts | None:

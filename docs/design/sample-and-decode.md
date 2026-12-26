@@ -88,7 +88,7 @@ A decoder is inside the loop if it can predict one shot in C++ without the GIL.
 | Decoder | Inside | What stays outside |
 |---|---|---|
 | `union_find`, also with weights | yes, for graphs where an edge has at most two detectors (`growth_tables` returns None for the others) | Shots that `Grower::decode` leaves, which are those with a very large cluster |
-| `none` | yes, it predicts 0. It is the only decoder at composite q today | nothing |
+| `none` | yes, it predicts 0. It is the only decoder at composite q today. Only the tests use it, see piece 3 | nothing |
 | `pymatching` at q = 2 | the exact matcher in `match_kernel.hpp` | Shots that it leaves, among them all ties, go to PyMatching |
 | `pymatching` at q > 2, `pymatching_keppens` | no | They run as today |
 | Folded decoders | later, piece 6 | They run as today |
@@ -165,7 +165,7 @@ public:
 
 ## Pieces
 
-Each piece can be merged alone. The loop is internal, in modules or names that start with an underscore, and off until piece 5. No default prediction changes in any of them.
+Each piece can be merged alone. The loop is internal, in modules or names that start with an underscore. No default prediction changes in any of them.
 
 ### 1. The loop for union-find (built)
 
@@ -179,9 +179,11 @@ Limits: a sampler with the native `EventRows`, no `return_fired`, no `correction
 
 A and B of the section above, each as a commit of its own, in `Grower` in `native/src/decode_growth.cpp`. They change the default decoder's speed and none of its predictions. Tests: `test_growth_kernel.py`, `test_union_find.py`, `test_union_find_kernel.py`, `test_folded_graph.py`, and the predictions of the parent commit on random models at q = 2, 3, 5 and 65537. Limits: `Slider` calls the same growth with a cut, and the decoder with weights has a growth of its own, so A has to keep the first and leaves out the second. B is for q = 2 and 3.
 
-### 3. The worker
+### 3. The worker (built)
 
-`run_batch` asks the loop first if a private switch of the worker is on. `AnonTaskStats` has to be the same but for `seconds`. `sparse_path_shots` is the number of shots with a large cluster, those of the leftovers included. Tests: `test_collect.py`, `test_worker_sparse.py`, `test_worker_postselect.py` and `test_worker_dtype.py` with the switch on and off. In a worker process the loop has one thread.
+`run_batch` takes the loop for `union_find` and at least 1,024 shots. `AnonTaskStats` has to be the same but for `seconds`. `sparse_path_shots` is the number of shots with a large cluster, those of the leftovers included. Tests: `test_collect.py`, `test_worker_sparse.py`, `test_worker_postselect.py` and `test_worker_dtype.py` and the last part of `test_sample_and_decode.py`. In a process that `multiprocessing` started the loop has one thread, because others run beside it.
+
+`none` keeps the old way. It reads no syndrome, so sampling dense rows for it is 1.5 to 3.3 times faster than the loop on one thread.
 
 ### 4. Matching at q = 2
 
@@ -189,7 +191,7 @@ A `ShotDecoder` around `Matcher`. The tables are those of `CompiledMatchingDecod
 
 ### 5. The way in
 
-One call from a circuit or model with a decoder to the counts, and `collect` with the switch on by default. This has public names, so the owner decides on them first.
+One call from a circuit or model with a decoder to the counts, for example for a sampler with a seed. This has public names, so the owner decides on them first.
 
 ### 6. Folded models
 
