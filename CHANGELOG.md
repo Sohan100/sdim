@@ -1333,6 +1333,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   modules for threads.
 - Calls of `sample_measurements` for up to 512 shots on a program that keeps its plan are answered in one call into C++. For one shot
   of a small code they take about half the time. The rows and the draws from both generators stay the same.
+- `python -m sdim sample` samples only the measured columns, and packed ones for `b8`. 10^6 shots of a surface code at d = 5 take 0.15 s in
+  place of 0.87.
 - `sdim.program` and `sdim.stim_io` load the C++ extension when they are imported. This moves about 2 ms from the first call to the
   import, and a process as a whole takes as long as before. `import sdim` alone doesn't load it.
 - The first `sample_measurements` of a circuit with many equal rounds finds the relations between its records from a few of them,

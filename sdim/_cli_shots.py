@@ -206,12 +206,13 @@ def _sample(args) -> None:
     try:
         program = made(circuit)
         with _seeded(args.seed):
-            chunks = program.iter_measurements(args.shots, dtype="auto")
+            packed = q == 2 and args.out_format == "b8"
+            chunks = program.iter_measurements(args.shots, dtype="auto", bit_packed=packed, _reset_columns=records is None)
             with _output(_out(args.out)) as target, \
                     ShotWriter(target, args.out_format, num_measurements=columns if records is None else len(records),
                                dimension=q) as writer:
                 for values in chunks:
-                    writer.write(values if records is None else values[:, records])
+                    writer.write(values, bit_packed=packed)
     except ValueError as error:
         _fail(str(error), _REJECT)
 

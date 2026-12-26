@@ -1,10 +1,12 @@
 """`python -m sdim sample` finds the measurements of a circuit without making its instructions, and writes the same files."""
 import random
 
+import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _cli_shots, write_circuit
+from sdim import Circuit, Program, _backend, _cli_shots, read_circuit, write_circuit
 from sdim.__main__ import main
+from sdim._shots import write_shots
 from sdim.circuit import _OperationStore
 
 TEXTS = {
@@ -54,6 +56,27 @@ def test_files_of_chp(tmp_path, monkeypatch):
         with monkeypatch.context() as patch:
             patch.setattr(_cli_shots, "_records_of", lambda circuit: None)
             assert got == written(tmp_path, *call) and got[0] == 0
+
+
+@pytest.mark.parametrize("q", [2, 3, 4, 6, 257, 65537])
+def test_files_have_the_measured_columns_of_the_samples(q, tmp_path):
+    rng = random.Random(q)
+    for case in range(6):
+        c = Circuit(4, q)
+        for _ in range(40):
+            gate = rng.choice(["H", "P", "CNOT", "M", "RESET", "M_X", "N1"])
+            qudits = rng.sample(range(4), 2 if gate == "CNOT" else 1)
+            c.add_gate(gate, *qudits, **({"prob": 0.2, "noise_channel": "d"} if gate == "N1" else {}))
+        path = tmp_path / "c.chp"
+        write_circuit(c, str(path))
+        c = read_circuit(str(path))
+        measured = [name != "RESET" for name in (op.name for op in c.operations) if name in ("M", "M_X", "RESET")]
+        with _cli_shots._seeded(case):
+            rows = Program(c).sample_measurements(1088, dtype="auto")[:, np.array(measured, bool)]
+        for fmt in ("01", "b8", "ptb64") if q == 2 else ("dets",):
+            code, data = written(tmp_path, "--in", path, "--shots", 1088, "--seed", case, "--out_format", fmt)
+            write_shots(tmp_path / "own", rows, fmt, num_measurements=rows.shape[1], dimension=q)
+            assert code == 0 and data == (tmp_path / "own").read_bytes(), (case, fmt)
 
 
 def test_refusals_stay(tmp_path, capsys, monkeypatch):
