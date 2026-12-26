@@ -6176,8 +6176,9 @@ class Program:
         and `np.random.seed` to reproduce a call.  sdim 2.0 gives other rows for
         the same seeds, with the same law.  The values do not depend on chunk_size or dtype.  A
         detector that is random without noise can have other values here than in `simulate`.  In
-        a circuit that mixes very many qudits (docs/design/measurement-records.md) the records keep
-        the sampler of 2.0, and the rows here are those of other shots than in `simulate` and
+        a circuit that mixes very many qudits, or some twenty at a large q
+        (docs/design/measurement-records.md), the records keep the sampler of
+        2.0, and the rows here are those of other shots than in `simulate` and
         `sample_measurements`.  To have records and detectors from the same shots, use `simulate`.
 
         Detectors and observables that are linear in their records (sums of integer multiples

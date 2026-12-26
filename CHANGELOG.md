@@ -1108,8 +1108,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   - There are two exceptions. If you need records and detectors from the same shots there, use `simulate`.
     - A detector that is random without noise can have other values in `sample_detectors` than in `simulate`. Its values
       depend on the seed of `random` too.
-    - In a circuit that mixes very many qudits, such as a random encoder on some hundred qudits, the records keep the
-      sampler of 2.0. `sample_detectors(n)` then gives other shots than `sample_measurements(n)` and `simulate`.
+    - In a circuit that mixes very many qudits, such as a random encoder on some hundred qudits, or on some twenty at a
+      large q, the records keep the sampler of 2.0. `sample_detectors(n)` then gives other shots than
+      `sample_measurements(n)` and `simulate`.
       `docs/design/measurement-records.md` has the rule.
   - At a prime q without noise, `simulate(shots=1)` now takes its outcomes from one 64-bit seed, drawn from `random`. So it
     gives another shot than 2.0 for the same seed, and it is not shot 0 of `simulate(shots=n + 1)`.

@@ -54,7 +54,7 @@ The counter based source changes what a noisy tableau shot takes from NumPy's ge
 We ran 2.0.2 and the new samplers with equal seeds at $q = 2$ and 3. Two promises of the 2.0 documentation broke with the switches.
 
 1. `sample(n, return_fired=True)` has the rows of `sample(n)` in 2.0. With events it has other rows. The second draw repairs this, since it reads the events and never changes a row.
-2. `sample_detectors(n)` has the values of `simulate(shots=n + 1)` in 2.0. `simulate` now takes the records of `sample_measurements` and computes its detectors from them, so this holds again. One case is left. A linear detector that is random without noise has uniform values in both calls, but not the same ones, since the two calls use other fills.
+2. `sample_detectors(n)` has the values of `simulate(shots=n + 1)` in 2.0. `simulate` now takes the records of `sample_measurements` and computes its detectors from them, so this holds again. Two cases are left. A linear detector that is random without noise has uniform values in both calls, but not the same ones, since the two calls use other fills. And in a circuit that mixes very many qudits, or some twenty at a large q, the records keep the sampler of 2.0, so `sample_detectors` gives other shots than `simulate` ([measurement-records.md](../design/measurement-records.md)).
 
 The following promises hold.
 
