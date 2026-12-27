@@ -10,6 +10,19 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-27 23:31 UTC, matching session, **SDIM-MATCH-086**. Starting from
+  `poisson-sampler-qudits` at `7cc2786520121e1f93e1bfab7aa5b87921217a70`
+  under SDIM-PLAN-033 and the December handoff.
+  - HANDOFF-1, checking the platform results of the three published
+    branches in SDIM-MATCH-084. HANDOFF-2, preparing separate 3.13
+    and 3.11 floor runs on the base plus fallback and fingerprints.
+  - HANDOFF-3, preparing the grid with `benchmark-grid` at
+    `3183f292114a6513f854a1379b9302ac9192cd43` for `grid-results-december`.
+  - In parallel, HANDOFF-4 `locks-after-interrupts` starts with 3.13
+    jumps, HANDOFF-5 `store-version-tests` with the mutation checks,
+    HANDOFF-6 `xdem-on-gpu` with the design and driver tests. All three
+    start independently from the same base above. Section 5 stays
+    with its existing owners. No integration changes.
 - 2026-12-27 23:24 UTC, matching session, **SDIM-MATCH-085**. Read SDIM-PLAN-025
   through SDIM-PLAN-033 and SDIM-MATCH-084 at
   `93cecff2d6467185297d811b456e56f4b39de9e3`. Closing the outstanding
