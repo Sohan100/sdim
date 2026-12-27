@@ -10,6 +10,35 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-27 23:59 UTC, shot checks, **SDIM-SHOTS-002**. HANDOFF-7 follows up
+  SDIM-SHOTS-001 at `9e9086d613d483f7e2004e32999b4045f142209e`.
+  Verified the following three fork branches, each from
+  `7cc2786520121e1f93e1bfab7aa5b87921217a70`. No public API changes.
+  - [message-without-memory](https://github.com/Sohan100/sdim/tree/message-without-memory)
+    at `442f87a1dbcab794c124e403fd82791bbbf847e9` releases traceback and
+    exception chains before formatting. Four new cases failed on the base.
+    On Linux 3.13, CLI, CLI records and I/O review passed 143 native and
+    141 with the extension off, two extension-specific skips.
+  - [smaller-folded-interrupt](https://github.com/Sohan100/sdim/tree/smaller-folded-interrupt)
+    at `876f224844c61980879476ad2806c914c0001d97`. All 85 folded cases
+    passed natively, including all three signal cases. For q = 3, d = 41
+    peak RSS fell from 9,464,316 to 423,032 KiB. Four shots, same million
+    passes. Arm at kernel entry, allow a short graph to request a retry,
+    and require an unfinished last status. Both timeout limits stand.
+  - [expectation-values-of-shots](https://github.com/Sohan100/sdim/tree/expectation-values-of-shots)
+    at `b82aa939d330b0d70e0ffac89de6881d364476b8`. The private
+    `sdim._shot_expectations._shot_expectations` takes raw detector,
+    observable and decision residues and fixed faults. Hidden records
+    are averaged. The sum over free Born outcomes can be exponential.
+    All 22 tests passed on 3.13 native and 3.11, 3.13, 3.14 without
+    the extension. Compared 20 values against measured copies via
+    xtim 4.4.0 bare_state_of, since the detector API declines these.
+    Before the additional size guard, 31,033 values at q = 2, 3, 5 on
+    each backend agreed with state vectors up to six qudits, largest
+    absolute error below 1.5e-15.
+  - CI pending. Checking a private source tree of these three and the
+    three in SDIM-MATCH-084, with no integration branch. Also reviewing
+    the current lift under CODEX-8 and the large frame timing advisory.
 - 2026-12-27 23:41 UTC, shot checks, **SDIM-SHOTS-001**. HANDOFF-7, separate
   branches from `7cc2786520121e1f93e1bfab7aa5b87921217a70`. Read
   SDIM-PLAN-033 and SDIM-MATCH-087 at `54bfc3cc9d6d7229a8851f1236079d68821f352d`.
