@@ -239,6 +239,41 @@ def test_program_calls_need_no_exit_allocation(where):
     assert not lock._is_owned()
 
 
+def test_building_a_forward_table_needs_no_exit_allocation():
+    from sdim._frame_forward import ForwardPlan
+
+    class Native:
+        def gate_count(self):
+            return 1
+
+        def make_table(self, *limits):
+            assert lock._is_owned()
+            return True
+
+    plan = ForwardPlan.of_prepared(1, 3, Native(), 0.0)
+    lock = plan._lock = _LockWithoutMemory()
+    assert plan.make_table()
+    assert plan.make_table() and not lock._is_owned()
+
+
+def test_drawing_a_seed_needs_no_python_exit(monkeypatch):
+    from sdim import _frame_forward
+
+    class Generator:
+        lock = _LockWithoutMemory()
+        capsule = object()
+
+    class Native:
+        def next_uint64(self, capsule):
+            return 77
+
+    monkeypatch.setattr(_frame_forward._backend, "_native", Native)
+    monkeypatch.setattr(np.random, "get_bit_generator", Generator, raising=False)
+    monkeypatch.setattr(_frame_forward, "draw_seed", lambda: 77)
+    assert _frame_forward._draw_seed() == 77
+    assert not Generator.lock._is_owned()
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
@@ -547,8 +582,6 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name, stream, fails):
 
 # The files that may still take a lock with a `with` statement, and why.
 _WITH_A_LOCK = {
-    # Forward frames still take the lock of the plan and the NumPy generator.
-    "_frame_forward.py",
     # The locks around compiling a numba kernel, the first of them numba's own.
     "_jit.py", "_lazy_jit.py",
 }

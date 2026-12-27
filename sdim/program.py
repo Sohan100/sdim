@@ -6293,7 +6293,7 @@ class Program:
             if (type(shots) is int and 0 < shots <= _MORE_SHOTS and chunk_size is None and method == "frame"
                     and reference == "tableau" and self.__dict__.get("_event_sums") is None
                     and (forward := _frame_forward(self)) is not None):
-                rows = _under_lock(self._lock, forward.few_detectors, self, shots, dtype, bool(bit_packed), shots > _FEW_SHOTS)
+                rows = _under_lock(self._lock, forward.few_detectors, self, shots, dtype, bit_packed, shots > _FEW_SHOTS)
                 if rows:
                     return rows
             return _under_program(self, self._draw_detectors, shots, chunk_size, dtype, bit_packed, method, reference,
