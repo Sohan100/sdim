@@ -269,17 +269,25 @@ def interrupt(*args):
     global interrupted
     status = args[-1]
     status[-1] = -1
+    timer = None
     if hasattr(signal, "setitimer"):
         signal.signal(signal.SIGALRM, signal.default_int_handler)
         signal.setitimer(signal.ITIMER_REAL, 0.5)
     else:           # Windows
-        threading.Timer(0.5, _thread.interrupt_main).start()
+        timer = threading.Timer(0.5, _thread.interrupt_main)
+        timer.start()
     try:
-        decode(*args)
+        # A short level can return quickly to request a longer graph.
+        # Allow the retry and arm a fresh timer only inside that call.
+        return decode(*args)
     except KeyboardInterrupt:
         interrupted = status[-1] == -1
         raise
-    raise AssertionError("the kernel returned before the interrupt")
+    finally:
+        if timer is None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        else:
+            timer.cancel()
 
 setattr(native, short._kernel, interrupt)
 began = time.perf_counter()
@@ -289,6 +297,8 @@ except KeyboardInterrupt:
     if not interrupted:
         raise
     print("stopped", time.perf_counter() - began)
+else:
+    raise AssertionError("the decoder finished before the interrupt")
 """
 
 
