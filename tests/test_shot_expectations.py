@@ -130,6 +130,19 @@ def test_large_dimension_and_setup_limits():
         _shot_expectations(Circuit(10000, 2), [[0]], ["Z0"])
 
 
+def test_many_outputs_on_one_wire_are_limited_before_planning(monkeypatch):
+    from sdim import _magic_state
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("planning would allocate a 20 GB matrix")
+
+    monkeypatch.setattr(_magic_state, "make_plan", unexpected)
+    c = Circuit(1, 2)
+    c.add_gate("M", 0)
+    with pytest.raises(MagicCircuitError, match="STATE_TOO_LARGE"):
+        _shot_expectations(c, np.zeros((1, 50000), np.uint8), ["Z0"], decisions=[0] * 50000)
+
+
 def test_condition_a_hidden_born_measurement_on_its_parity_with_a_coin():
     from sdim.stim_io import from_stim
 

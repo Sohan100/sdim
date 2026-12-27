@@ -11,6 +11,7 @@ from __future__ import annotations
 import cmath
 import math
 import operator
+from collections import Counter
 
 import numpy as np
 
@@ -182,12 +183,18 @@ def _shot_expectations(circuit, outcomes, expectations=None, *, decisions=None, 
             values = [model.value(i).value for i in range(len(declarations))]
             return np.tile(values, (len(rows), 1))
 
-    # normal_form holds X and Z rows for every wire, with one extra wire
-    # for each record and reset. Refuse oversized setups before allocating.
-    width = circuit.num_qudits + 1
-    fresh = 1 + sum(op.name in ("M", "M_X", "RESET") for op in circuit.operations)
-    if 8 * (2 * width + fresh) * (2 * (width + fresh) + 1) > 1 << 30:
-        raise MagicCircuitError("STATE_TOO_LARGE", "the Pauli rows alone need more than 1 GiB")
+    # normal_form stores a pair of Paulis per wire plus records, axes,
+    # outputs and faults. make_plan also forms a square commutator matrix.
+    # Count the ancilla, its measurement and the target output as well.
+    counts = Counter(op.name for op in circuit.operations)
+    width = int(circuit.num_qudits) + 1
+    fresh = 1 + counts["M"] + counts["M_X"] + counts["RESET"]
+    outputs = 1 + counts["DETECTOR"] + counts["LOGICAL_OBSERVABLE"] + len(expressions)
+    targets = outputs + counts["T"] + counts["T_INV"]
+    pauli_rows = 2 * width + fresh + targets + len(selected)
+    entries = pauli_rows * (2 * (width + fresh) + 1) + targets * len(selected)
+    if 8 * max(entries, targets**2) > 1 << 30:
+        raise MagicCircuitError("STATE_TOO_LARGE", "the conditional Pauli setup exceeds 1 GiB")
     unique, index = np.unique(rows.astype(np.int64, copy=False), axis=0, return_inverse=True)
     result = np.empty((len(unique), len(declarations)), dtype=complex)
     for k, declaration in enumerate(declarations):
