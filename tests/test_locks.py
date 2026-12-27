@@ -57,6 +57,39 @@ class _LockWithoutMemory:
         raise MemoryError
 
 
+def test_circuit_parts_have_no_exit_that_can_fail(monkeypatch):
+    from sdim._circuit_core import _Part, HeldCircuit
+
+    class Core:
+        dimension = 3
+
+        def rows(self):
+            return 0
+
+        def copy(self):
+            return self
+
+        def append_row(self, *args):
+            assert held.lock._is_owned()
+
+        def join_rows(self, *args):
+            assert held.lock._is_owned()
+
+    held = HeldCircuit(Core())
+    held.lock = _LockWithoutMemory()
+    part = _Part()
+    monkeypatch.setattr(_Part, "_lock", _LockWithoutMemory())
+    name = held.gate_data.get_gate_name(5)
+    assert held.append(([0], None, 5, 1, {}, held.gate_data, name, name))
+    held.nodes.append(part)
+    assert held.share() == (part,)
+    assert held.copy().nodes == [part]
+    held.join(held)
+    part.made = []
+    assert held.instructions() == []
+    assert not held.lock._is_owned() and not part._lock._is_owned()
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
@@ -366,7 +399,7 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name, stream, fails):
 # The files that may still take a lock with a `with` statement, and why.
 _WITH_A_LOCK = {
     # Samplers and programs that don't use `under_lock` yet.
-    "_circuit_core.py", "_frame_forward.py", "circuit.py", "program.py",
+    "_frame_forward.py", "circuit.py", "program.py",
     # The same locks of a Circuit, taken while it is read or lowered.
     "_folded_reference.py", "_loop_text.py", "_observable_sums.py", "_repeat.py", "circuit_io.py",
     # The locks around compiling a numba kernel, the first of them numba's own.

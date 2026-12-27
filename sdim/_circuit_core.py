@@ -23,6 +23,7 @@ from . import circuit as _circuit
 from . import gatedata
 from ._circuit_object import _engine_kind, core_of_store, held_core
 from ._lazy_jit import thread_count
+from ._locks import under_lock
 from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
 from ._prime_powers import part_seeds, prime_powers
@@ -538,11 +539,13 @@ class _Part:
         self._rows, self.made = rows, None
 
     def instructions(self) -> list:
-        with _Part._lock:
-            if self.made is None:
-                self.made = _instructions(*self._rows)
-                self._rows = None
-            return self.made
+        return under_lock(_Part._lock, self._instructions)
+
+    def _instructions(self):
+        if self.made is None:
+            self.made = _instructions(*self._rows)
+            self._rows = None
+        return self.made
 
 
 def _node_list(nodes) -> list:
@@ -638,19 +641,21 @@ class HeldCircuit:
             return False
         if number:
             row = *row[:4], number, *row[5:]
-        with self.lock:
-            head = -1
-            if gate_data is not self.gate_data or gate_name != name or gate_data.get_gate_name(gate_id) is not name:
-                key = (id(gate_data), gate_name, id(name))
-                head = self._head_slots.get(key, len(self.heads))
-                if head == len(self.heads):
-                    self.heads.append((gate_data, gate_name, name))
-                    self._head_slots[key] = head
-            own = bool(kind & _circuit._OWN_VALUES)
-            if self._put(gate_id, row, params, head, own):
-                return True
-            # A sum that reaches before the first record. It can still be right in a longer circuit.
-            return gate_id in (19, 20) and self._put(gate_id, (_NONE, [], "", 0.0, number, 0, ""), params, head, own)
+        return under_lock(self.lock, self._append, gate_id, kind, params, gate_data, gate_name, name, row, number)
+
+    def _append(self, gate_id, kind, params, gate_data, gate_name, name, row, number):
+        head = -1
+        if gate_data is not self.gate_data or gate_name != name or gate_data.get_gate_name(gate_id) is not name:
+            key = (id(gate_data), gate_name, id(name))
+            head = self._head_slots.get(key, len(self.heads))
+            if head == len(self.heads):
+                self.heads.append((gate_data, gate_name, name))
+                self._head_slots[key] = head
+        own = bool(kind & _circuit._OWN_VALUES)
+        if self._put(gate_id, row, params, head, own):
+            return True
+        # A sum that reaches before the first record. It can still be right in a longer circuit.
+        return gate_id in (19, 20) and self._put(gate_id, (_NONE, [], "", 0.0, number, 0, ""), params, head, own)
 
     def _put(self, gate_id, row, params, head, own) -> bool:
         shape, words, channel, p, factor, inverse, tag = row
@@ -669,12 +674,14 @@ class HeldCircuit:
 
     def share(self) -> tuple:
         """The nodes of the circuit, with all its rows in them from then on."""
-        with self.lock:
-            rows = self.core.rows()
-            if self.covered < rows:
-                self.nodes.append(_Part(self.core.part(self.covered, rows), self.gate_data, self.heads, self.objects))
-                self.covered = rows
-            return tuple(self.nodes)
+        return under_lock(self.lock, self._share)
+
+    def _share(self):
+        rows = self.core.rows()
+        if self.covered < rows:
+            self.nodes.append(_Part(self.core.part(self.covered, rows), self.gate_data, self.heads, self.objects))
+            self.covered = rows
+        return tuple(self.nodes)
 
     def exposed(self) -> bool:
         """Whether code has been given instructions that this circuit shares. It may have changed them, so the list counts."""
@@ -685,32 +692,38 @@ class HeldCircuit:
         return _node_list(self.share())
 
     def copy(self) -> "HeldCircuit":
-        with self.lock:
-            nodes = self.share()
-            made = HeldCircuit(self.core.copy(), self.gate_data)
-            made.heads, made.objects, made.nodes, made.covered = self.heads[:], self.objects[:], list(nodes), self.covered
-            made._slots, made._copies = self._slots.copy(), self._copies.copy()
-            made._head_slots, made._joined = self._head_slots.copy(), self._joined.copy()
+        return under_lock(self.lock, self._copy)
+
+    def _copy(self):
+        nodes = self._share()
+        made = HeldCircuit(self.core.copy(), self.gate_data)
+        made.heads, made.objects, made.nodes, made.covered = self.heads[:], self.objects[:], list(nodes), self.covered
+        made._slots, made._copies = self._slots.copy(), self._copies.copy()
+        made._head_slots, made._joined = self._head_slots.copy(), self._joined.copy()
         return made
 
     def join(self, other: "HeldCircuit", times: int = 1) -> None:
         """Appends the calls of another circuit, or of this one, `times` in a row. Both share the instructions."""
-        with other.lock:
-            nodes, core, objects, count = other.share(), other.core.copy(), other.objects, len(other.objects)
+        nodes, core, objects, count = under_lock(other.lock, other._snapshot)
         if times < 1 or not nodes:
             return
-        with self.lock:
-            self.share()
-            base = 0
-            if objects is not self.objects:
-                _, base, known = self._joined.get(id(objects), (None, 0, -1))
-                if known != count:
-                    base = len(self.objects)
-                    self.objects += objects[:count]
-                    self._joined[id(objects)] = objects, base, count
-            self.core.join_rows(core, 0, core.rows(), times, base)
-            self.nodes += nodes if times == 1 else [(nodes, times)]
-            self.covered = self.core.rows()
+        under_lock(self.lock, self._join, nodes, core, objects, count, times)
+
+    def _snapshot(self):
+        return self._share(), self.core.copy(), self.objects, len(self.objects)
+
+    def _join(self, nodes, core, objects, count, times):
+        self._share()
+        base = 0
+        if objects is not self.objects:
+            _, base, known = self._joined.get(id(objects), (None, 0, -1))
+            if known != count:
+                base = len(self.objects)
+                self.objects += objects[:count]
+                self._joined[id(objects)] = objects, base, count
+        self.core.join_rows(core, 0, core.rows(), times, base)
+        self.nodes += nodes if times == 1 else [(nodes, times)]
+        self.covered = self.core.rows()
 
 
 def _other_kind(gate: int, params: dict, q: int, objects: list):
