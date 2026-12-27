@@ -849,14 +849,20 @@ def test_an_interrupt_at_a_jump_waits_for_the_gpu(gpu):
                         raise KeyboardInterrupt
             return trace
 
-        before = sys.gettrace()
-        sys.settrace(trace)
+        # CPython 3.12 checks for a frame requesting opcodes when settrace starts.
+        # Waiting for the first call event can leave the entire first run untraced.
+        before, caller = sys.gettrace(), sys._getframe()
+        opcodes = caller.f_trace_opcodes
         try:
+            caller.f_trace_opcodes = True
+            sys.settrace(trace)
             drawn.tiles(0, 5)
         except KeyboardInterrupt:
             return True
         finally:
+            caller.f_trace_opcodes = opcodes
             sys.settrace(before)
+            del caller
         return False
 
     number = 0
