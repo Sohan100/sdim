@@ -153,6 +153,22 @@ def test_a_signal_at_any_line_reaches_the_caller(handler, make, raised):
     assert sys.exception() is None
 
 
+@pytest.mark.parametrize("raised", [Timeout, KeyboardInterrupt])
+def test_a_signal_while_grouping_frames_reaches_the_caller(handler, raised):
+    from sdim._magic_decisions import DecisionSampler
+
+    # Every frame is already known to have no model. Only the grouping of the rows runs.
+    sampler = object.__new__(DecisionSampler)
+    sampler._dimension = 3
+    sampler._axes = (np.array([[1, 1], [1, 0]], dtype=np.int64),)
+    sampler._unserved = {(0,): {(0,), (1,)}}
+    frames = np.array([[1, 2], [1, 0], [2, 2], [1, 2]], dtype=np.int64)
+    lost, found = sampler._look_up(frames)
+    assert lost.tolist() == [True] * len(frames) and found is None
+    handler[0] = raised
+    assert _lost(lambda: lambda: sampler._look_up(frames), raised, points=500) == []
+
+
 def test_raised_by_signal_handler(handler):
     try:
         signal.raise_signal(SIGNAL)

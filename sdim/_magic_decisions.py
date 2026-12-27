@@ -1786,16 +1786,28 @@ class DecisionSampler:
         d = self._dimension
         if self._axes is None:
             self._axes = self._port_axes()
-        rows, first, kind = np.unique(framed_rows(frames, self._axes[0], d), axis=0, return_index=True, return_inverse=True)
-        lost, found = np.zeros(len(rows), dtype=bool), None
+        rows = framed_rows(frames, self._axes[0], d)
+        # Comparing the structured rows of np.unique(axis=0) can turn an interrupt into a TypeError.
+        # Each int64 row has a fixed number of bytes. Only equality matters: we visit them in order of first use.
+        width = rows.shape[1] * rows.itemsize
+        keys = rows.view(f"V{width}").ravel() if width else np.zeros(len(rows), dtype=np.uint8)
+        _, first, kind = np.unique(keys, return_index=True, return_inverse=True)
+        lost, found = np.zeros(len(first), dtype=bool), None
 
         def key(row):
-            scale = pow(next((v for v in row if v), 1), -1, d)
+            scale = 1
+            for value in row:
+                if value:
+                    scale = pow(value, -1, d)
+                    break
             return tuple(v * scale % d for v in row)
 
         for k in np.argsort(first).tolist():
-            row = rows[k].tolist()
-            lost[k] = any(key([row[i] for i in group]) in keys for group, keys in self._unserved.items())
+            row = rows[first[k]].tolist()
+            for group, known in self._unserved.items():
+                if key([row[i] for i in group]) in known:
+                    lost[k] = True
+                    break
             if lost[k]:
                 continue
             try:
