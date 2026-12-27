@@ -207,6 +207,38 @@ def test_reading_a_loop_needs_no_exit_allocation(where, monkeypatch):
     assert not lock._is_owned() and store.readers == 0
 
 
+@pytest.mark.parametrize("where", ["tableau", "results", "initial", "append", "simulate", "detectors", "records",
+                                   "iterate detectors", "iterate records"])
+def test_program_calls_need_no_exit_allocation(where):
+    from sdim import Program
+
+    source = Circuit(1, 3)
+    source.add_gate("M", 0)
+    source.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(source)
+    lock = program._lock = _LockWithoutMemory()
+    if where == "tableau":
+        program.stabilizer_tableau = program.stabilizer_tableau
+    elif where == "results":
+        program.measurement_results = program.measurement_results
+    elif where == "initial":
+        program.initial_tableau = program.initial_tableau
+    elif where == "append":
+        program.append_circuit(circuit=Circuit(1, 3))
+        assert len(program.circuits) == 2
+    elif where == "simulate":
+        assert program.simulate()[0].measurement_value == 0
+    elif where == "detectors":
+        assert program.sample_detectors(1)[0].tolist() == [[0]]
+    elif where == "records":
+        assert program.sample_measurements(1, method="tableau").tolist() == [[0]]
+    elif where == "iterate detectors":
+        assert next(program.iter_detectors(1, chunk_size=1))[0].tolist() == [[0]]
+    elif where == "iterate records":
+        assert next(program.iter_measurements(1, chunk_size=1)).tolist() == [[0]]
+    assert not lock._is_owned()
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
@@ -515,8 +547,8 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name, stream, fails):
 
 # The files that may still take a lock with a `with` statement, and why.
 _WITH_A_LOCK = {
-    # Samplers and programs that don't use `under_lock` yet.
-    "_frame_forward.py", "program.py",
+    # Forward frames still take the lock of the plan and the NumPy generator.
+    "_frame_forward.py",
     # The locks around compiling a numba kernel, the first of them numba's own.
     "_jit.py", "_lazy_jit.py",
 }
@@ -530,6 +562,9 @@ def test_no_other_call_takes_a_lock_with_a_with_statement():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, (ast.With, ast.AsyncWith)):
                 for item in node.items:
+                    # These readers also hold the store lock. Three remain in measurement records.
+                    if ast.unparse(item.context_expr) in ("store", "operations"):
+                        assert path.name == "_measurement_records.py", (path.name, node.lineno)
                     if re.search(r"(?<!b)lock", ast.unparse(item.context_expr), re.IGNORECASE):
                         found.setdefault(path.name, []).append(node.lineno)
     assert set(found) == _WITH_A_LOCK, {name: found.get(name) for name in set(found) ^ _WITH_A_LOCK}
