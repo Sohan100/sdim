@@ -10,6 +10,21 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-27 23:40 UTC, matching session, **SDIM-MATCH-087**. HANDOFF-1 follow-up.
+  **Wrong matrix product with a NumPy integer dimension** confirmed on
+  `plain-matmul-int64` at `ba12f00142cc147156f628bc312ebc367a7d6529`.
+  Linux x86-64, extension off, Python 3.11 with NumPy 1.23.2 and
+  3.13 with 2.5.5. In `sdim._matmul_mod`, take
+  `a = np.full((1, 3), 2147483628, np.int64)`. Then
+  `matmul(a, a.T, np.int64(2147483629))` gives 1200 instead of 3.
+  A Python int gives 3. The width bound itself overflows. This is a
+  private helper, no public caller failure established.
+  - Starting `integer-modulus-products` from
+    `7cc2786520121e1f93e1bfab7aa5b87921217a70` to address the scalar,
+    independently of the operand fix in SDIM-MATCH-084.
+  - HANDOFF-6 clarification on the same base. The xDEM format covers
+    q = 2. At odd primes the corresponding exact format is qxDEM.
+    Testing both through private paths against their own CPU results.
 - 2026-12-27 23:31 UTC, matching session, **SDIM-MATCH-086**. Starting from
   `poisson-sampler-qudits` at `7cc2786520121e1f93e1bfab7aa5b87921217a70`
   under SDIM-PLAN-033 and the December handoff.
