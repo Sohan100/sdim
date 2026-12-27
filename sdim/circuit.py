@@ -1468,9 +1468,10 @@ class _OperationStore:
         readers = self.readers
         try:
             self.readers = readers + 1
-            return work(*args)
+            result = work(*args)
         finally:
             self.readers = readers
+        return result
 
     def _folded(self) -> "_OperationStore":
         """This store, or when its loops have been written out another one that has them.  Not after the next change."""

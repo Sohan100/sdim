@@ -114,6 +114,30 @@ def _free(stores, locks):
     return not any([lock._is_owned() for lock in locks]) and all([store.readers == 0 for store in stores])
 
 
+@pytest.mark.parametrize("kind", ["under", "alone", "reader"])
+def test_returning_from_a_callback_releases_the_lock(kind):
+    from sdim._locks import alone_under_lock, under_lock
+
+    store, stopped, number = _after_store(_circuit()), True, 0
+    lock = store.lock
+
+    def body():
+        assert lock._is_owned()
+        return 1
+
+    def work():
+        if kind == "reader":
+            assert store.held(body) == 1
+        else:
+            call = under_lock if kind == "under" else alone_under_lock
+            assert call(lock, body) == 1
+    while stopped:
+        number += 1
+        stopped, points = _stop_at(number, work)
+        assert _free([store], [lock]) and sys.exception() is None, number
+    assert number > 3 and number == points + 1
+
+
 @pytest.mark.parametrize("kind", ["store", "one circuit", "a list", "two", "three with a list"])
 def test_an_exception_leaves_no_lock_held(mode, kind):
     first, second, listed = _circuit(), _circuit(5), _circuit()
