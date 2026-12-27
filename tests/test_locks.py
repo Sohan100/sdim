@@ -137,6 +137,18 @@ def test_reading_a_snapshot_needs_no_exit_allocation():
     assert snapshot.circuit() is made and not lock._is_owned()
 
 
+def test_combining_observables_needs_no_exit_allocation():
+    from sdim._observable_sums import added_up
+    from sdim.stim_io import from_stim
+
+    circuit = from_stim("M 0\nOBSERVABLE_INCLUDE(0) rec[-1]")
+    store = circuit.__dict__["operations"]
+    lock = store.lock = _LockWithoutMemory()
+    first, last = added_up([circuit, circuit])
+    assert first is not circuit and last is not circuit
+    assert not lock._is_owned()
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
@@ -448,7 +460,7 @@ _WITH_A_LOCK = {
     # Samplers and programs that don't use `under_lock` yet.
     "_frame_forward.py", "program.py",
     # The same locks of a Circuit, taken while it is read or lowered.
-    "_folded_reference.py", "_loop_text.py", "_observable_sums.py", "_repeat.py",
+    "_folded_reference.py", "_loop_text.py", "_repeat.py",
     # The locks around compiling a numba kernel, the first of them numba's own.
     "_jit.py", "_lazy_jit.py",
 }
