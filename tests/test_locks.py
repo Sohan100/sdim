@@ -90,6 +90,40 @@ def test_circuit_parts_have_no_exit_that_can_fail(monkeypatch):
     assert not held.lock._is_owned() and not part._lock._is_owned()
 
 
+@pytest.mark.parametrize("method", ["change", "read", "append", "shared", "list", "open"])
+def test_circuit_updates_need_no_exit_allocation(method, monkeypatch):
+    import sdim.circuit as module
+
+    circuit = Circuit(2, 3)
+    store = circuit.__dict__["operations"]
+    lock = _LockWithoutMemory()
+    store.lock = lock
+
+    def read():
+        assert store.readers == 1 and lock._is_owned()
+        return store.held(lambda: store.readers)
+
+    if method == "change":
+        assert store._change(lambda seen: read()) == 2
+    elif method == "read":
+        assert store.held(read) == 2
+    elif method == "append":
+        store.append(([0], None, 5, 1, {}, circuit.gate_data, "H", "H"))
+        assert store.count() == 1
+    elif method == "shared":
+        monkeypatch.setattr(module, "_SHARED_LOCK", lock)
+        assert module._Shared(store).instructions() == []
+    elif method == "list":
+        circuit.operations = []
+        circuit._run_lock = lock
+        circuit.add_gate("H", 0)
+        circuit.add_gate("M", [0, 1])
+        assert len(circuit.operations) == 3
+    elif method == "open":
+        store._read_in()
+    assert not lock._is_owned() and not store.readers
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
@@ -399,7 +433,7 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name, stream, fails):
 # The files that may still take a lock with a `with` statement, and why.
 _WITH_A_LOCK = {
     # Samplers and programs that don't use `under_lock` yet.
-    "_frame_forward.py", "circuit.py", "program.py",
+    "_frame_forward.py", "program.py",
     # The same locks of a Circuit, taken while it is read or lowered.
     "_folded_reference.py", "_loop_text.py", "_observable_sums.py", "_repeat.py", "circuit_io.py",
     # The locks around compiling a numba kernel, the first of them numba's own.
