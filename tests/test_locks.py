@@ -149,6 +149,37 @@ def test_combining_observables_needs_no_exit_allocation():
     assert not lock._is_owned()
 
 
+@pytest.mark.parametrize("where", ["observables", "forms", "feedback", "copy"])
+def test_reading_stored_rows_needs_no_exit_allocation(where, monkeypatch):
+    from sdim import _feedback_rewrite, _form_shots, _observables, circuit
+
+    source = Circuit(1, 3)
+    source.add_gate("H", 0)
+    store = source.__dict__["operations"]
+    lock = store.lock = _LockWithoutMemory()
+    monkeypatch.setattr(circuit, "_load_store", lambda: False)
+    if where == "observables":
+        assert not _observables.has_parts(source)
+    elif where == "forms":
+        marker = object()
+        monkeypatch.setattr(_form_shots.records, "is_tangled", lambda *args: False)
+        monkeypatch.setattr(_form_shots.records, "plan_of", lambda *args, **kwargs: marker)
+        assert _form_shots.first_plan([source], 1, 3) is marker
+    elif where == "feedback":
+        class Native:
+            def feedback_rewrite(self, *args):
+                assert lock._is_owned()
+                return None
+        monkeypatch.setattr(_feedback_rewrite._backend, "_native", Native)
+        monkeypatch.setattr(circuit._OperationStore, "block_arrays",
+                            lambda self: (None, np.array([5]), None, None, 1, [0], [0], None))
+        assert _feedback_rewrite._rewrite_store(source, store) is None
+    else:
+        store._pack()
+        assert _feedback_rewrite._copy_store(store).rows == store.rows
+    assert not lock._is_owned() and store.readers == 0
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)

@@ -62,13 +62,19 @@ def has_parts(circuit, ids=(OBSERVABLE_PART_ID, SWEEP_ID)) -> bool:
     operations = operations_of(circuit)
     if type(operations) is _OperationStore:
         # The heads of a store say it, so the instructions are not made.
-        with operations:
-            if operations.pending:
-                operations._pack()
-            if not operations.closed and not operations.odd:
-                return any(head[1] in ids for head in operations.heads)
+        found = operations.held(_heads_have_parts, operations, ids)
+        if found is not None:
+            return found
         operations = circuit.operations
     return any(op.gate_id in ids for op in operations)
+
+
+def _heads_have_parts(operations, ids):
+    if operations.pending:
+        operations._pack()
+    if not operations.closed and not operations.odd:
+        return any(head[1] in ids for head in operations.heads)
+    return None
 
 
 def refuse_parts(circuit, where: str) -> None:
