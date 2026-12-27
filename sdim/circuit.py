@@ -1307,8 +1307,9 @@ class _OperationStore:
             if (int(ends[-1]) if len(ends) else 0) != len(records):
                 raise ValueError("the ends and coefficients do not fit the records")
             for record in records.tolist():
-                if record >= 0 or not self.open_loops and before + record < 0:
-                    raise ValueError(f"rec[{record}] is not one of the {before} records before it")
+                if record < 0 and (self.open_loops or before + record >= 0):
+                    continue
+                raise ValueError(f"rec[{record}] is not one of the {before} records before it")
             records, coefs, start = records.tolist(), coefs.tolist(), 0
             for end in ends.tolist():
                 self._append_terms(head, None, records[start:end], coefs[start:end], q, before)
@@ -1354,8 +1355,10 @@ class _OperationStore:
                 if gate_id == _LOOP_GATE:
                     if not times:
                         skip = row + 1 + body
-                elif (odd[row][2] if gate_id == _NO_GATE else gate_id) in gate_ids:
-                    return True
+                    continue
+                if (odd[row][2] if gate_id == _NO_GATE else gate_id) not in gate_ids:
+                    continue
+                return True
             return False
 
     def _written_rows(self) -> int:

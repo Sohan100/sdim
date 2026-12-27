@@ -909,8 +909,11 @@ class Snapshot:
             return {id(value): _own_value(value, made) for value in held}
         with _gc_paused():
             copies = dict(zip(map(id, held), map(dict.copy, held)))
-            inner = [value for value in chain.from_iterable(map(dict.values, copies.values()))
-                     if type(value) not in _PLAIN_TYPES]
+            inner = []
+            for value in chain.from_iterable(map(dict.values, copies.values())):
+                if type(value) in _PLAIN_TYPES:
+                    continue
+                inner.append(value)
             if not inner:
                 return copies
             if (_DICT_TYPE.issuperset(map(type, inner))

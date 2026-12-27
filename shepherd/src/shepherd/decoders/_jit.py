@@ -42,7 +42,9 @@ else:
         from sdim import _jit
         # The lock _lazy_jit makes kernels under (reentrant): a kernel waits for the setups.
         with _lazy_jit._resolution_lock(_jit):
-            while _pending:
+            while True:
+                if not _pending:
+                    break
                 _pending[0]()
                 del _pending[0]
 
