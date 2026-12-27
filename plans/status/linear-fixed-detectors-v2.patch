@@ -1,0 +1,188 @@
+diff --git a/native/src/fixed_detectors.cpp b/native/src/fixed_detectors.cpp
+index 0a612d3a..78e4c1c2 100644
+--- a/native/src/fixed_detectors.cpp
++++ b/native/src/fixed_detectors.cpp
+@@ -30,6 +30,7 @@ class FixedTargets {
+ public:
+     explicit FixedTargets(const CircuitCore& core)
+         : core_(core), q_(static_cast<U64>(core.dimension())), at_(static_cast<std::size_t>(core.qudits())),
++          last_(static_cast<std::size_t>(core.qudits()), 0),
+           first_(static_cast<std::size_t>(core.totals().measured), -1), record_(core.totals().measured),
+           target_(core.totals().detectors + core.totals().observables) {}
+
+@@ -48,7 +49,7 @@ private:
+     struct Entry {
+         U32 target, x, z;
+     };
+-    using Row = std::vector<Entry>;     // by target
++    using Row = std::vector<Entry>;     // from the last target to the first, so the walk back adds at the end
+     struct Term {
+         I64 next;
+         U32 target, factor;
+@@ -70,19 +71,21 @@ private:
+         }
+         merge(to);
+     }
+-    // Adds the entries of added_, which are in order of their targets.
++    // Adds the entries of added_, which are in the order of a row. Entries of `to` before the first of them stay where they are.
+     void merge(Row& to) {
+         if (added_.empty()) return;
+         if (to.empty()) {
+             to = added_;
+             return;
+         }
++        std::size_t kept = to.size();
++        while (kept > 0 && to[kept - 1].target <= added_.front().target) --kept;
+         merged_.clear();
+-        std::size_t i = 0, k = 0;
+-        while (i < to.size() || k < added_.size()) {
+-            if (k == added_.size() || (i < to.size() && to[i].target < added_[k].target)) {
++        std::size_t i = kept, k = 0;
++        while (i < to.size() && k < added_.size()) {
++            if (to[i].target > added_[k].target) {
+                 merged_.push_back(to[i++]);
+-            } else if (i == to.size() || added_[k].target < to[i].target) {
++            } else if (to[i].target < added_[k].target) {
+                 merged_.push_back(added_[k++]);
+             } else {
+                 const Entry sum{to[i].target, static_cast<U32>((U64{to[i].x} + added_[k].x) % q_),
+@@ -92,13 +95,20 @@ private:
+                 ++k;
+             }
+         }
+-        to.assign(merged_.begin(), merged_.end());
++        merged_.insert(merged_.end(), to.begin() + static_cast<std::ptrdiff_t>(i), to.end());
++        merged_.insert(merged_.end(), added_.begin() + static_cast<std::ptrdiff_t>(k), added_.end());
++        to.resize(kept);
++        to.insert(to.end(), merged_.begin(), merged_.end());
+     }
+
+     // A record of Z, or of X, whose outcome is that of the inverse of X.
+     bool measure(I32 qudit, bool of_x) {
+         Row& row = at_[static_cast<std::size_t>(qudit)];
+-        if (!none(row, of_x)) return false;
++        // A measurement adds only terms of its own kind, so the next one of that kind on the qudit needs no look at the row.
++        char& last = last_[static_cast<std::size_t>(qudit)];
++        const char kind = of_x ? 'x' : 'z';
++        if (last != kind && !none(row, of_x)) return false;
++        last = kind;
+         added_.clear();
+         for (I64 t = first_[static_cast<std::size_t>(--record_)]; t >= 0; t = terms_[static_cast<std::size_t>(t)].next) {
+             const Term& term = terms_[static_cast<std::size_t>(t)];     // the last one put in has the lowest target
+@@ -110,6 +120,7 @@ private:
+                 added_.push_back({term.target, of_x ? static_cast<U32>(minus(term.factor)) : 0, of_x ? 0 : term.factor});
+             }
+         }
++        std::reverse(added_.begin(), added_.end());
+         merge(row);
+         return true;
+     }
+@@ -156,6 +167,10 @@ private:
+
+     bool gate(I32 gate, const CoreKind& kind, I32 a, I32 b) {
+         Row& here = at_[static_cast<std::size_t>(a)];
++        if (gate > 4 && gate != kCoreM && gate != kCoreMX) {
++            last_[static_cast<std::size_t>(a)] = 0;
++            if (b >= 0) last_[static_cast<std::size_t>(b)] = 0;
++        }
+         switch (gate) {
+             case 0: case 1: case 2: case 3: case 4: return true;
+             case 5: case 6:
+@@ -197,6 +212,7 @@ private:
+     const CircuitCore& core_;
+     U64 q_;
+     std::vector<Row> at_;       // of each qudit
++    std::vector<char> last_;    // 'z' or 'x' if the gate before in the walk was such a measurement of the qudit, else 0
+     std::vector<I64> first_;    // of the terms of each record
+     std::vector<Term> terms_;
+     Row added_, merged_;
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 0e40d466..765802d9 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -119,6 +119,26 @@ def test_detect_refuses_what_has_no_error_model(q, body, code, tmp_path, capsys)
+             assert main(args) == want and message in capsys.readouterr().err
+
+
++@pytest.mark.parametrize("q", [2, 3, 5])
++@pytest.mark.parametrize("pair", [False, True])
++@pytest.mark.parametrize("random_initial", [False, True])
++def test_detect_repeated_measurements(q, pair, random_initial, tmp_path, capsys):
++    terms = "rec[-1] rec[-2]" if pair else "rec[-1]"
++    body = ("H 0\n" if random_initial else "") + f"M 0\nREPEAT 128 {{\nM 0\nDETECTOR {terms}\n}}\n"
++    path, out = tmp_path / "c.stim", tmp_path / "out"
++    path.write_text(body)
++    try:
++        DetectorErrorModel.from_circuit(from_stim(body, q))
++        want = 0
++    except ValueError:
++        want = 4
++    assert want == (0 if not random_initial or (pair and q == 2) else 4)
++    for shots in (0, 1):
++        assert main(["detect", "--in", str(path), "--dimension", str(q), "--shots", str(shots),
++                     "--out", str(out)]) == want
++        capsys.readouterr()
++
++
+ def test_odd_dimension_text_and_dets(tmp_path):
+     path = tmp_path / "c.stim"
+     path.write_text("R 0 1\nX_ERROR(0.3) 0\nCX 0 1\nM 1\nDETECTOR rec[-1]\nM 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n")
+diff --git a/tests/test_fixed_detectors.py b/tests/test_fixed_detectors.py
+index 310513b9..cf4ab628 100644
+--- a/tests/test_fixed_detectors.py
++++ b/tests/test_fixed_detectors.py
+@@ -1,5 +1,6 @@
+ """`has_fixed_detectors` of the extension says whether a circuit has a detector error model, without making it."""
+ import random
++import time
+
+ import pytest
+
+@@ -67,6 +68,47 @@ def test_loops(q):
+     assert not fixed(from_stim("H 0\n" + rounds[6:].replace("DETECTOR", "OBSERVABLE_INCLUDE(1)"), q))
+
+
++@pytest.mark.parametrize("q", (2, 3, 5, 257, 65537))
++@pytest.mark.parametrize("pair", ("rec[-1]", "rec[-1] rec[-2]"))
++def test_repeated_measurements(q, pair):
++    chain = f"M 0\nREPEAT 128 {{\nM 0\nDETECTOR {pair}\n}}\n"
++    assert fixed(from_stim(chain, q))
++    # A random first outcome cancels from adjacent sums only in characteristic two.
++    assert fixed(from_stim("H 0\n" + chain, q)) == (q == 2 and pair == "rec[-1] rec[-2]")
++
++
++@pytest.mark.parametrize("middle", ("H 0", "MX 0", "H 1\nCX 1 0", "H 1\nSWAP 0 1"))
++def test_repeated_measurements_recheck_after_change(middle):
++    assert not fixed(from_stim(f"M 0\n{middle}\nM 0\nDETECTOR rec[-1]\n"))
++
++
++def test_middle_measurement_breaks_the_two_hadamards():
++    # Without the middle check, both Hadamards cancel during the walk.
++    assert not fixed(from_stim("H 0\nM 0\nH 0\nM 0\nDETECTOR rec[-1]\n"))
++
++
++# Rounds without a reset, so that the detectors of all rounds stay on the measured qudits. At q > 2 their sums don't cancel.
++ROUNDS = ("M 0\nDETECTOR rec[-1] rec[-2]", "M 0 1\nDETECTOR rec[-1] rec[-3]\nDETECTOR rec[-2] rec[-4]", "M 0\nDETECTOR rec[-1] rec[-3]",
++          "M 0\nDETECTOR rec[-1] rec[-2]\nDETECTOR rec[-1] rec[-2]", "M 0\nH 1\nDETECTOR rec[-1] rec[-2]",
++          "M 1\nMX 2\nDETECTOR rec[-1] rec[-3]\nDETECTOR rec[-2] rec[-4]")
++
++
++@pytest.mark.parametrize("q", (2, 3, 5))
++@pytest.mark.parametrize("body", ROUNDS)
++def test_rounds_without_a_reset(q, body):
++    for start in ("", "H 0\n", "H 2\n", "CX 0 1\n", "H 0\nCX 0 1\n"):
++        circuit = from_stim(f"{start}M 0 1 0 1\nREPEAT 9 {{\n{body}\n}}\n", q)
++        assert fixed(circuit) == has_model(circuit), (start, body)
++
++
++@pytest.mark.parametrize("body", ROUNDS[:-1])
++def test_rounds_without_a_reset_take_linear_time(body):
++    circuit = from_stim(f"M 0 1 0 1\nREPEAT 200000 {{\n{body}\n}}\n", 3)
++    start = time.perf_counter()
++    assert fixed(circuit)
++    assert time.perf_counter() - start < 5      # half a minute or more if each round looks at the rounds after it
++
++
+ def test_what_it_leaves_to_the_error_model():
+     for text in ("DEPOLARIZE1(0.75) 0\n", "PAULI_CHANNEL_1(0.1, 0.2, 0.3) 0\n"):
+         assert not fixed(from_stim(text + "M 0\nDETECTOR rec[-1]\n"))
