@@ -842,7 +842,8 @@ def test_an_interrupt_at_a_jump_waits_for_the_gpu(gpu):
             if event == "opcode":
                 if code not in names:
                     names[code] = {i.offset: i.opname for i in dis.get_instructions(code)}
-                if names[code].get(frame.f_lasti, "").startswith(("JUMP_BACKWARD", "RESUME")):
+                # Python 3.11 uses POP_JUMP_BACKWARD_IF_TRUE for the loops in _run_pieces.
+                if names[code].get(frame.f_lasti, "").startswith(("JUMP_BACKWARD", "POP_JUMP_BACKWARD", "RESUME")):
                     left[0] -= 1
                     if left[0] < 0:
                         sys.settrace(None)
