@@ -5,6 +5,7 @@ Each test of rows runs twice, with the kernels compiled as C++ and with the PTX 
 turns into C. What is left for a real GPU is its own compiler and its memory. benchmarks/gpu/perlmutter.sh looks at those.
 """
 
+import ctypes
 import dis
 import gc
 import importlib.util
@@ -18,6 +19,7 @@ import sys
 import threading
 from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -935,12 +937,42 @@ def test_errors_of_the_driver_have_their_name(driver):
     drawn.close()
 
 
-def test_a_refused_module_gives_the_log_of_the_driver(driver):
-    device = _gpu.device()
-    device._modules.clear()
-    driver.setenv("SDIM_TEST_GPU_FAIL", "cuModuleLoadDataEx")
-    with device.current(), pytest.raises(_gpu.GpuError, match=r"for events.ptx. The driver says: line 7: a test error"):
+def _refusing_device(monkeypatch):
+    """Exercise the driver's error log even on hosts without a Linux C++ toolchain."""
+    def count(out):
+        ctypes.cast(out, ctypes.POINTER(ctypes.c_int))[0] = 1
+        return 0
+
+    def refuse(out, text, n, options, values):
+        assert b".version" in text
+        assert n == 2 and tuple(options) == (5, 6)
+        log = b"line 7: a test error\0"
+        assert values[0] and values[1] >= len(log)
+        ctypes.memmove(values[0], log, len(log))
+        return 999
+
+    library = Mock()
+    for name in _gpu._FUNCTIONS:
+        getattr(library, name).return_value = 0
+    library.cuDeviceGetCount.side_effect = count
+    library.cuModuleLoadDataEx.side_effect = refuse
+    use(monkeypatch, "refusing-driver")
+    with patch.object(ctypes, "CDLL", return_value=library):
+        return _gpu.device()
+
+
+@pytest.mark.parametrize("backend", ["portable", "compiled"] if CXX is not None and sys.platform != "win32" else ["portable"])
+def test_a_refused_module_gives_the_log_of_the_driver(backend, request, monkeypatch):
+    if backend == "compiled":
+        driver = request.getfixturevalue("driver")
+        device = _gpu.device()
+        device._modules.clear()
+        driver.setenv("SDIM_TEST_GPU_FAIL", "cuModuleLoadDataEx")
+    else:
+        device = _refusing_device(monkeypatch)
+    with device.current(), pytest.raises(_gpu.GpuError, match=r"for events\.ptx\. The driver says: line 7: a test error"):
         device.kernel("events", "sdim_event_counts")
+    assert "events" not in device._modules
 
 
 def test_the_result_file_has_no_paths_and_no_names():
