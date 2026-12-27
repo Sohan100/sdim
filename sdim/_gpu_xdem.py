@@ -27,8 +27,8 @@ class XdemArgs(ctypes.Structure):
     """XdemArgs of native/src/gpu/xdem.cpp."""
 
     _fields_ = [(k, ctypes.c_uint64) for k in (
-        "items shots words axes gauges stride t_ptr t_idx e_ptr e_axis e_val x_ptr x_axis img gauge sign "
-        "cuts lines states scratch rows").split()]
+        "items shots words axes gauges stride first t_ptr t_idx e_ptr e_axis e_val x_ptr x_axis img gauge sign "
+        "cuts lines states prefix scratch rows").split()]
 
 
 def _upload(table, args, arrays):
@@ -146,6 +146,11 @@ def _file(model, shots, seed, postselect, bit_packed, gpu):
         arrays["gauge"] = arrays["gauge"][:, :-(-gauges // 64)]
     stride = 1 + -(-axes // 8) + gauges * (words + -(-axes // 64) + -(-gauges // 64))
     args = XdemArgs(words=words, axes=axes, gauges=gauges, stride=stride)
+    # For a seed of up to four words the pool after key 1 has a known number of mixing steps.
+    # Other seeds get their NumPy states individually, including arbitrary spawn keys.
+    if (gauges and type(root.entropy) is int and root.entropy.bit_length() <= 128
+            and not root.spawn_key and shots <= _BLOCK << 32):
+        arrays["prefix"] = np.random.SeedSequence(root.entropy, spawn_key=(1,)).pool
     fs, first = _fired(rng, shots, p, ranges=True)
     cuts, lines = _group_lines(fs, first, shots)
     del fs, first
@@ -156,7 +161,9 @@ def _file(model, shots, seed, postselect, bit_packed, gpu):
         args.items = last - first
         _gpu.launch(gpu, gpu.kernel("xdem", "sdim_xdem_file"), args, stream)
         if gauges:
-            args.states = memory.copy_of(_pcg_states(root, first // _BLOCK, blocks))
+            args.first = first // _BLOCK
+            if not args.prefix:
+                args.states = memory.copy_of(_pcg_states(root, args.first, blocks))
             args.items = blocks
             _gpu.launch(gpu, gpu.kernel("xdem", "sdim_xdem_coins"), args, stream)
 
@@ -235,6 +242,11 @@ def _qxdem(model, shots, seed, dtype, postselect, bit_packed, gpu):
     stride = len(pm) + axes + gauges
     if q == 2:
         stride += axes + gauges * (-(-gauges // 64) + -(-axes // 64))
+    else:
+        # Pre-scale the image and gauge values for one Montgomery product, and lam for three.
+        img_val = (img_val.astype(np.uint64) << 32) % np.uint64(q)
+        kap_val = (kap_val.astype(np.uint64) << 32) % np.uint64(q)
+        lam = (int(lam) << 96) % int(q)
     args = QxdemArgs(width=width, axes=axes, gauges=gauges, stride=stride, q=q, nprime=int(nprime),
                      lam=lam, thresh=int(thresh), bins=len(pm), fixed=len(always))
     thin = _thin_cuts(bp, pm, info_p[:, 1])

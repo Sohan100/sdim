@@ -84,9 +84,9 @@ struct Radical {
 
 // The line tables of XdemModel._kernel_tables. The lines of each shot occur in file order.
 struct XdemArgs {
-    u64 items, shots, words, axes, gauges, stride;
+    u64 items, shots, words, axes, gauges, stride, first;
     const u64 *t_ptr, *t_idx, *e_ptr, *e_axis, *e_val, *x_ptr, *x_axis, *img, *gauge, *sign;
-    const u64 *cuts, *lines, *states;
+    const u64 *cuts, *lines, *states, *prefix;
     u64 *scratch, *rows;
 };
 
@@ -149,23 +149,59 @@ SDIM_FN void sdim_xdem_file_item(const XdemArgs& a, u64 shot) {
 SDIM_KERNEL(sdim_xdem_file, XdemArgs)
 
 // PCG64 of one block. NumPy consumes the high bit of each byte, low byte first.
-// Advancing on the device needs just four words from the child seed on the host.
+// Ordinary seeds share one pool across the entire call.
 struct Pcg {
     u64 lo, hi, inc_lo, inc_hi;
 
-    [[gnu::always_inline]] u64 next() {
+    [[gnu::always_inline]] void advance() {
         constexpr u64 a = 0x4385df649fccf645ULL, b = 0x2360ed051fc65da4ULL;
         const u64 t = lo * a + inc_lo;
         hi = hi * a + lo * b + static_cast<u64>((static_cast<unsigned __int128>(lo) * a) >> 64) + inc_hi + (t < inc_lo);
         lo = t;
+    }
+
+    [[gnu::always_inline]] u64 next() {
+        advance();
         const u64 x = hi ^ lo, shift = hi >> 58;
         return (x >> shift) | (x << ((64 - shift) & 63));
     }
 };
 
+SDIM_FN Pcg coin_stream(const XdemArgs& a, u64 block) {
+    if (!a.prefix) {
+        const u64* state = a.states + 4 * block;
+        return {state[0], state[1], state[2], state[3]};
+    }
+    // SeedSequence already mixed four entropy words, twelve cross-mixes and
+    // four mixes of key 1. Complete key (1, block) as in xdem_coins.hpp.
+    u32 h = 0x43b0d7e5u, pool[4];
+    for (u32 i = 0; i < 20; ++i) h *= 0x931e8875u;
+    SDIM_UNROLL
+    for (u32 i = 0; i < 4; ++i) {
+        u32 v = static_cast<u32>(a.first + block) ^ h;
+        h *= 0x931e8875u;
+        v *= h;
+        const u32 r = 0xca01f9ddu * static_cast<u32>(a.prefix[i]) - 0x4973f715u * (v ^ (v >> 16));
+        pool[i] = r ^ (r >> 16);
+    }
+    h = 0x8b51f9ddu;
+    u64 seed[4] = {};
+    SDIM_UNROLL
+    for (u32 i = 0; i < 8; ++i) {
+        u32 v = pool[i % 4] ^ h;
+        h *= 0x58f38dedu;
+        v *= h;
+        seed[i / 2] |= static_cast<u64>(v ^ (v >> 16)) << (32 * (i % 2));
+    }
+    const u64 inc_lo = (seed[3] << 1) | 1, inc_hi = (seed[2] << 1) | (seed[3] >> 63);
+    const u64 lo = seed[1] + inc_lo;
+    Pcg rng{lo, seed[0] + inc_hi + (lo < inc_lo), inc_lo, inc_hi};
+    rng.advance();
+    return rng;
+}
+
 SDIM_FN void sdim_xdem_coins_item(const XdemArgs& a, u64 block) {
-    const u64* state = a.states + 4 * block;
-    Pcg rng{state[0], state[1], state[2], state[3]};
+    Pcg rng = coin_stream(a, block);
     u64 random = 0;
     u32 held = 0;
     const u64 end = (block + 1) * kBlock;
@@ -245,6 +281,16 @@ SDIM_FN u64 plus(u64 x, u64 y, u64 q) {
     return v < q ? v : v - q;
 }
 
+// One Montgomery product for odd q, with R = 2^32. Both factors are below
+// q < 2^31, so product + m*q is below 3*2^62. Qubit factors are bits.
+SDIM_FN u64 multiply(const QxdemArgs& a, u64 x, u64 y) {
+    const u64 product = x * y;
+    if (!a.nprime) return product;
+    const u64 m = static_cast<u32>(product * a.nprime);
+    const u64 v = (product + m * a.q) >> 32;
+    return v < a.q ? v : v - a.q;
+}
+
 // A generator contains target, value pairs. For odd q each value already
 // carries the factor 2^32, as in MagicSampler's packed rows.
 SDIM_FN void fire(const QxdemArgs& a, Xoshiro& rng, u32* row, u64* totals, u64 start, bool binned, u64 rs) {
@@ -292,13 +338,7 @@ SDIM_FN void fire(const QxdemArgs& a, Xoshiro& rng, u32* row, u64* totals, u64 s
         if (c) {
             for (u64 e = 0; e < entries; ++e) {
                 const u64 t = p[2 * e];
-                const u64 product = c * p[2 * e + 1];
-                u64 inc = product;
-                if (a.nprime) {
-                    const u64 m = static_cast<u32>(product * a.nprime);
-                    inc = (product + m * a.q) >> 32;
-                    if (inc >= a.q) inc -= a.q;
-                }
+                const u64 inc = multiply(a, c, p[2 * e + 1]);
                 if (t < a.width) {
                     row[t] = static_cast<u32>(plus(row[t], inc, a.q));
                 } else {
@@ -314,7 +354,7 @@ SDIM_FN void fire(const QxdemArgs& a, Xoshiro& rng, u32* row, u64* totals, u64 s
 SDIM_FN void add_image(const QxdemArgs& a, u32* row, u64 r, u64 coefficient) {
     for (u64 e = a.img_ptr[r]; e < a.img_ptr[r + 1]; ++e) {
         const u64 t = a.img_tgt[e];
-        row[t] = static_cast<u32>(plus(row[t], coefficient * a.img_val[e] % a.q, a.q));
+        row[t] = static_cast<u32>(plus(row[t], multiply(a, coefficient, a.img_val[e]), a.q));
     }
 }
 
@@ -358,7 +398,7 @@ SDIM_FN void rotate(const QxdemArgs& a, Xoshiro& rng, u32* row, u64* totals) {
             const u64 r = a.run_of[i];
             u64 last = i + 1;
             while (last < stop && last < a.run_end[r] && totals[last] == kNone) ++last;
-            const u64 w = (a.prefix[last] + mod - a.prefix[i]) % mod;
+            const u64 w = plus(a.prefix[last], mod - a.prefix[i], mod);
             i = last;
             if (!total || !w || !a.live[r]) continue;
             u64 c = 1;
@@ -367,14 +407,15 @@ SDIM_FN void rotate(const QxdemArgs& a, Xoshiro& rng, u32* row, u64* totals) {
                 for (u64 j = a.kap_ptr[r]; j < a.kap_ptr[r + 1]; ++j) {
                     u64& u = coins[a.kap_col[j]];
                     if (u == kNone) u = rng.bounded(a.q, a.thresh);
-                    v = plus(v, u * a.kap_val[j] % a.q, a.q);
+                    v = plus(v, multiply(a, u, a.kap_val[j]), a.q);
                 }
                 if (a.q == 2) {
                     c = v ^ ((4 - w) >> 1);
                     odd[n++] = r;
                 } else {
-                    v = plus(v, total * ((a.q + 1) >> 1) % a.q, a.q);
-                    c = ((a.lam * w % a.q) * total % a.q) * v % a.q;
+                    v = plus(v, (total + ((total & 1) ? a.q : 0)) >> 1, a.q);
+                    // The host gave lam three factors of R, one per multiplication.
+                    c = multiply(a, multiply(a, multiply(a, a.lam, w), total), v);
                 }
             }
             if (c) add_image(a, row, r, c);

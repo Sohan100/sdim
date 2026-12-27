@@ -54,14 +54,17 @@ $q = 2$. The kernels share a binary elimination over packed words.
 
 | Input | Arrays sent by the host | Work on the device |
 |---|---|---|
-| xDEM | Targets, exponents, X fields, images and gauges, the lines that fired in each shot in file order and one PCG64 state per 256 shots | One item per shot composes the lines, solves for the shift and reduces the coins in pivot order. One item per block reads the high bit of each random byte, low byte first, and sets the pivots. Plain files need only the first launch. |
+| xDEM | Targets, exponents, X fields, images and gauges, the lines that fired in each shot in file order and one shared seed pool for integer seeds up to 128 bits or a PCG64 state per 256 shots | One item per shot composes the lines, solves for the shift and reduces the coins in pivot order. One item per block reads the high bit of each random byte, low byte first, and sets the pivots. Plain files need only the first launch. |
 | qxDEM | Probability bins and integer cutoffs, packed generators and alias tables, chain positions, signs, gauges and images, one xoshiro256** state per 256 shots | One item owns a block. It visits candidates in the CPU order, draws coefficients, adds chain totals, and draws each gauge coin at its first use in the shot. All products of residues fit in 62 bits. |
 
 The host draws xDEM's binomial subsets with NumPy once for the whole
 call. For qxDEM it finds the boundaries between geometric skips with
 the CPU sampler's rounded logarithm. The GPU compares the top 53 bits
 of a draw with those boundaries. No device logarithm or floating point
-product can change which candidate is next.
+product can change which candidate is next. For odd q the host multiplies
+the image and gauge entries by `R = 2^32` and the rotation constant by
+`R^3`, all modulo q. A Montgomery product removes one factor of R. This
+keeps integer division and remainder out of the device code.
 
 For a plain xDEM firing, budget roughly 15 instructions plus 10 per
 target. A qxDEM candidate uses about 15 instructions for a random word

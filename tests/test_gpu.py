@@ -291,6 +291,39 @@ def test_xdem_retry(gpu, monkeypatch):
     assert calls == [259, 2, 256, 1, 3, 1]
 
 
+@needs_compiler
+def test_xdem_large_seeds(gpu, monkeypatch):
+    """One shared pool up to four 32-bit words, then a complete NumPy state per block."""
+    from sdim._magic_xdem import read_xdem
+
+    monkeypatch.setattr(_gpu_xdem, "_PIECE_BYTES", 1)
+    model = read_xdem("xdem 1 detectors 1 observables 1 gauge 1 hidden 0 tc 0\n"
+                      "axis Q0 img L0 gauge g0\nerror(1) D0 rot +Q0")
+    for seed in (0, (1 << 128) - 1, 1 << 128):
+        _same_rows(_gpu_xdem._sample(model, 257, seed=seed, gpu=gpu), model.sample(257, seed=seed))
+
+
+@needs_compiler
+def test_qxdem_large_products(gpu):
+    """Large negative residues throughout the chain and both sides of a table choice."""
+    from sdim.magic import MagicDetectorErrorModel
+
+    model = MagicDetectorErrorModel.from_text("""DIMENSION 2147483647
+DETECTORS 2
+OBSERVABLES 1
+AXES 3
+GAUGE 3
+AXIS A0 T -1 D0=-1 D1=-2 | K0=-2 K1=-1
+AXIS A1 T_INV -1 parent=A0 L0=-1 | K0=-1 K2=-2
+AXIS A2 T_INV -2 parent=A1 D0=-1 | K1=-1
+TABLE T0 2 0.125:0,1 0.25:1,0 0.625:1,1
+ERROR(0.8) D1=-1 A0=-1 | L0=1 A2=-1
+ERROR(0.3) A1=-1
+ERROR[T0] D0=-1 A1=1 | L0=-1 A0=1
+""")
+    _same_rows(_gpu_xdem._sample(model, 73, seed=29, gpu=gpu), model.sample(73, seed=29))
+
+
 def test_qxdem_boundaries():
     """The 53-bit cutoffs must straddle the exact CPU decision even at ties."""
     from sdim._geometric import _skip_unit, log_keep
