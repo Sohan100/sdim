@@ -274,6 +274,53 @@ def test_drawing_a_seed_needs_no_python_exit(monkeypatch):
     assert not Generator.lock._is_owned()
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_resolving_a_kernel_needs_no_exit_allocation(enabled, interrupted, monkeypatch):
+    from sdim import _jit, _lazy_jit
+
+    class Compiler:
+        _lock = threading.RLock()
+
+        def __enter__(self):
+            self._lock.acquire()
+
+        def __exit__(self, *error):
+            raise MemoryError
+
+    compiler, events = Compiler(), []
+    if enabled:
+        from numba.core import event
+        lock = compiler._lock
+        monkeypatch.setattr(event, "start_event", lambda name: events.append((name, "start", lock._is_owned())))
+        monkeypatch.setattr(event, "end_event", lambda name: events.append((name, "end", lock._is_owned())))
+        monkeypatch.setattr(_jit, "global_compiler_lock", compiler)
+        monkeypatch.setattr(_jit, "_TESTED", True)
+        monkeypatch.setattr(_lazy_jit, "_resolution_lock", lambda jit: compiler)
+    else:
+        lock = _LockWithoutMemory()
+        monkeypatch.setattr(_jit.numba.config, "DISABLE_JIT", 1)
+        monkeypatch.setattr(_lazy_jit, "_no_jit_lock", lock)
+
+    def build(func):
+        assert lock._is_owned()
+        if interrupted:
+            raise KeyboardInterrupt
+        return func
+
+    monkeypatch.setattr(_jit, "_kernel", build)
+    kernel = _lazy_jit._Kernel(lambda: 7, {}, True)
+    if interrupted:
+        with pytest.raises(KeyboardInterrupt):
+            kernel.resolve()
+        assert kernel._dispatcher is None
+    else:
+        assert kernel() == 7 and kernel() == 7
+    assert not lock._is_owned()
+    if enabled:
+        assert events == [("numba:compiler_lock", action, False) for action in ("start", "end")]
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
@@ -582,8 +629,8 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name, stream, fails):
 
 # The files that may still take a lock with a `with` statement, and why.
 _WITH_A_LOCK = {
-    # The locks around compiling a numba kernel, the first of them numba's own.
-    "_jit.py", "_lazy_jit.py",
+    # Only compatibility paths: an unknown numba compiler lock, or shepherd with an older sdim.
+    "_jit.py",
 }
 
 
