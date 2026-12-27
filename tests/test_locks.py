@@ -180,6 +180,33 @@ def test_reading_stored_rows_needs_no_exit_allocation(where, monkeypatch):
     assert not lock._is_owned() and store.readers == 0
 
 
+@pytest.mark.parametrize("where", ["copy", "walk", "block", "instruction", "text", "reference"])
+def test_reading_a_loop_needs_no_exit_allocation(where, monkeypatch):
+    from sdim import _folded_reference, _loop_text, _repeat, circuit, stim_io
+
+    source = Circuit(1, 2)
+    source.add_gate("H", 0)
+    store = source.__dict__["operations"]
+    lock = store.lock = _LockWithoutMemory()
+    monkeypatch.setattr(circuit, "_load_store", lambda: False)
+    if where == "copy":
+        assert _repeat._copy_circuit(source).num_qudits == 1
+    elif where == "walk":
+        assert len(list(_repeat.walk(source))) == 1
+    elif where == "block":
+        _repeat.append(source, _repeat.CircuitRepeatBlock(2, Circuit(1, 2)))
+    elif where == "instruction":
+        _repeat.append(source, circuit.CircuitInstruction(source.gate_data, "H", 0))
+        assert store.count() == 2
+    elif where == "text":
+        monkeypatch.setattr(stim_io, "_to_stim_native", lambda *args, **kwargs: None)
+        assert _loop_text.to_stim_loops(source).strip() == "H 0"
+    else:
+        monkeypatch.setattr(_folded_reference, "_parts", lambda *args: None)
+        assert _folded_reference.folded_reference(source) is None
+    assert not lock._is_owned() and store.readers == 0
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
@@ -490,8 +517,6 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name, stream, fails):
 _WITH_A_LOCK = {
     # Samplers and programs that don't use `under_lock` yet.
     "_frame_forward.py", "program.py",
-    # The same locks of a Circuit, taken while it is read or lowered.
-    "_folded_reference.py", "_loop_text.py", "_repeat.py",
     # The locks around compiling a numba kernel, the first of them numba's own.
     "_jit.py", "_lazy_jit.py",
 }

@@ -27,6 +27,7 @@ from . import _ancilla, _backend, _streams
 from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
+from ._locks import under_lock as _under_lock
 from . import _observable_sums
 import numpy as np
 import ast
@@ -5461,6 +5462,16 @@ def _circuit_lock(circuit):
     if type(operations) is _OperationStore:
         return operations
     return _run_lock_of(circuit) if isinstance(circuit, Circuit) else _NO_LOCK
+
+
+def _under_circuit(circuit, work, *args):
+    """Read the store or its list under the same lock, through the end of work(*args)."""
+    lock = _circuit_lock(circuit)
+    if type(lock) is _OperationStore:
+        return lock.held(work, *args)
+    if lock is _NO_LOCK:
+        return work(*args)
+    return _under_lock(lock, work, *args)
 
 
 def _sample_row(circuit, seed=None):
