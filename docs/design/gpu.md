@@ -45,6 +45,33 @@ Three things still grow with the rounds. The count tables have about 100 bytes f
 
 Composite $q$ and records without the columns of RESET stay on the CPU.
 
+## xDEM and qxDEM
+
+The private sampler in `sdim/_gpu_xdem.py` has two input formats. An xDEM
+file (`XdemModel`) describes qubits. A qxDEM (`MagicDetectorErrorModel`)
+can have any prime dimension. They use different random streams even at
+$q = 2$. The kernels share a binary elimination over packed words.
+
+| Input | Arrays sent by the host | Work on the device |
+|---|---|---|
+| xDEM | Targets, exponents, X fields, images and gauges, the lines that fired in each shot in file order and one PCG64 state per 256 shots | One item per shot composes the lines, solves for the shift and reduces the coins in pivot order. One item per block reads the high bit of each random byte, low byte first, and sets the pivots. Plain files need only the first launch. |
+| qxDEM | Probability bins and integer cutoffs, packed generators and alias tables, chain positions, signs, gauges and images, one xoshiro256** state per 256 shots | One item owns a block. It visits candidates in the CPU order, draws coefficients, adds chain totals, and draws each gauge coin at its first use in the shot. All products of residues fit in 62 bits. |
+
+The host draws xDEM's binomial subsets with NumPy once for the whole
+call. For qxDEM it finds the boundaries between geometric skips with
+the CPU sampler's rounded logarithm. The GPU compares the top 53 bits
+of a draw with those boundaries. No device logarithm or floating point
+product can change which candidate is next.
+
+For a plain xDEM firing, budget roughly 15 instructions plus 10 per
+target. A qxDEM candidate uses about 15 instructions for a random word
+and about 10 per comparison in the skip search, plus the coefficient
+draws, row additions and rotations. These are estimates before compiling.
+The number of gauge operations depends on the model and the fired lines.
+Pieces end at block boundaries so changing their size cannot move a
+draw. Only the result rows travel back. The host splits detectors from
+observables, selects shots and writes the requested type or bit order.
+
 ## Calls, memory and errors
 
 - **Pieces.** A call is cut into pieces of whole tiles, at most 256 MiB and an eighth of the free memory. Two pieces are under way at a time. The CPU uses the rows of one while the GPU draws the other.
