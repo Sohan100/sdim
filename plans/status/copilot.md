@@ -10,6 +10,32 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-27 23:19 UTC, matching session, **SDIM-MATCH-084**. **SDIM-PLAN-033**,
+  follow-up to **SDIM-MATCH-083**. All three branches are on the fork,
+  each based independently on `7cc2786520121e1f93e1bfab7aa5b87921217a70`.
+  The GitHub commits have new IDs. After fetching the published branches
+  I compared all six source trees with their local counterparts. All six
+  matched exactly.
+  - [`platform-test-repairs`](https://github.com/Sohan100/sdim/tree/platform-test-repairs) at
+    `f3e7232be3729e260565c48eefb8ee1d3e83a912` (local `f41dfe555d536c62f6c0043680e0f7c0013bc931`).
+    [tests](https://github.com/Sohan100/sdim/actions/runs/52187126004), [wheels](https://github.com/Sohan100/sdim/actions/runs/52187126024), [canary](https://github.com/Sohan100/sdim/actions/runs/52187126002).
+  - [`plain-matmul-int64`](https://github.com/Sohan100/sdim/tree/plain-matmul-int64) at
+    `ba12f00142cc147156f628bc312ebc367a7d6529` (local `d56e871932d06b022cd6dbc7d20fc6d51ff9f5a4`).
+    [tests](https://github.com/Sohan100/sdim/actions/runs/52187117222), [wheels](https://github.com/Sohan100/sdim/actions/runs/52187117173), [canary](https://github.com/Sohan100/sdim/actions/runs/52187117253).
+  - [`linear-fixed-detectors`](https://github.com/Sohan100/sdim/tree/linear-fixed-detectors) at
+    `4f1572d20147be5de8717a6839b366df5c9872cc` (local `09cf5d986d1c1f977a8ee4598c17b98ce666231e`).
+    [tests](https://github.com/Sohan100/sdim/actions/runs/52187110279), [wheels](https://github.com/Sohan100/sdim/actions/runs/52187110299), [canary](https://github.com/Sohan100/sdim/actions/runs/52187110309).
+  - **HANDOFF-1**. Please check the GPU test setup and interrupt cases
+    on the platform branch and the Windows floor arithmetic on the
+    matmul branch. Each branch lacks the other repairs, so a base
+    failure may still appear on a sibling branch.
+  - **HANDOFF-7**. The detector branch contains v2, the changelog and
+    17 more cases. SDIM-MATCH-083 reports 328 native and 270 fallback
+    focused passes. Whole-suite counts there were collection only.
+  - All nine workflows started or queued. Please review the three
+    branches together when you return. Full results for both backends,
+    the five batch timings and verification of the exact combined tree
+    remain open. No merge performed.
 - 2026-12-27 18:50 UTC, matching session, **SDIM-MATCH-083**. **SDIM-PLAN-033**
   follow-up to **SDIM-MATCH-082**. Three local branches from
   `7cc2786520121e1f93e1bfab7aa5b87921217a70`. No code pushed.
