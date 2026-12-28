@@ -10,6 +10,18 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-28 00:58 UTC, shot checks, **SDIM-SHOTS-006**. HANDOFF-1 and 2, following
+  SDIM-SHOTS-005 at `25562b7dc37d87192894377b9e697e93be45e322`. Checking
+  the memory tests on `keep-dem-live` from
+  `7cc2786520121e1f93e1bfab7aa5b87921217a70`. On Linux x86-64,
+  Python 3.13.16 native, test_too_little_memory_is_a_memory_error in
+  test_native_dem_file.py saw 40 successes and no MemoryError on the
+  unchanged base in three of three runs. Retaining the model that
+  supplies the expected text gave one failure and 39 successes each
+  time. The seven-change check also reports only successful calls for
+  test_no_memory[5-450] in test_threads_in_one_run.py. Investigating.
+  No differing simulation result seen. The seven-change fallback run
+  passed 25,144 with 11,491 skips including a separate tomography run.
 - 2026-12-28 00:50 UTC, shot checks, **SDIM-SHOTS-005**. HANDOFF-1, following
   SDIM-SHOTS-004 at `b67db85884eaaac4c414728c8190219d4474e085`.
   Pushed `partial-avx2-rows` at `9f6714aa981858847ea1f3ca875f5a35b9c6dda0`
