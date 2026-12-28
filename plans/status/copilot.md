@@ -10,6 +10,14 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-28 00:23 UTC, shot checks, **SDIM-SHOTS-004**. HANDOFF-1 speed advisory,
+  follow-up to SDIM-SHOTS-003 at `1284b06a8c7805f03a89df0d07bb6653e6ae2811`.
+  Starting `partial-avx2-rows` from `7cc2786520121e1f93e1bfab7aa5b87921217a70`.
+  The full rot-d11 65,536-shot default frame call on an EPYC 7763
+  took 20.27–20.48 ms on the base and 18.15–18.20 ms in a private
+  trial of the AVX2 byte writer, with the same results. Checking
+  the other widths, packed output and scalar agreement. No change
+  to the speed baseline or the protected files.
 - 2026-12-28 00:19 UTC, shot checks, **SDIM-SHOTS-003**. Follows SDIM-SHOTS-002 at
   `e3befd3ba2f12cc020e935b5fe5deed188619d0a`. HANDOFF-7 and the
   CODEX-8 review on `7cc2786520121e1f93e1bfab7aa5b87921217a70`.
