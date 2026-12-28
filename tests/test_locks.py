@@ -428,6 +428,22 @@ def test_a_pattern_cannot_draw_inside_its_group(monkeypatch, state):
     sampler.sample(np.array([[0], [1], [0]]))
 
 
+def test_pending_detector_entries_need_no_exit_allocation(monkeypatch):
+    from sdim import program
+
+    lock = _LockWithoutMemory()
+    monkeypatch.setattr(program, "_PENDING_ENTRIES_LOCK", lock)
+
+    def make():
+        assert lock._is_owned()
+        return [(0, "label", [1], False)]
+
+    data = program.DetectorData(program._PendingEntries((make,)))
+    entries = data.detector_data
+    assert data.detector_data is entries and entries == [(0, "label", [1], False)]
+    assert not lock._is_owned()
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)

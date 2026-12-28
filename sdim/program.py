@@ -139,10 +139,14 @@ class _DetectorEntries:
         state = obj.__dict__
         value = state.get("detector_data")
         if type(value) is _PendingEntries:
-            with _PENDING_ENTRIES_LOCK:
-                value = state["detector_data"]
-                if type(value) is _PendingEntries:
-                    value = state["detector_data"] = value.make()
+            return _under_lock(_PENDING_ENTRIES_LOCK, self._make, state)
+        return value
+
+    @staticmethod
+    def _make(state):
+        value = state["detector_data"]
+        if type(value) is _PendingEntries:
+            value = state["detector_data"] = value.make()
         return value
 
     def __set__(self, obj, value):
