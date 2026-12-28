@@ -43,6 +43,7 @@ Measured qudit (3) as (1) and was deterministic
 - **tableau**: Submodule for working with tableau representations of quantum states.
 - **diophantine**: NumPy-based implementation of the Diophantine solver. The simulators no longer use it.
 - **unitary**: Functions for generating and working with unitary matrices.
+- **shift**: Read and write DEM and xDEM files for qubits and higher-dimensional qudits.
 - **dem**: Compact detector error models (DEMs) for noisy qudit circuits.
 - **magic**: Exact sampling of noisy Clifford+T circuits with the qudit `T` and `T_INV` gates at odd prime q: the analysis (`analyze`), the extended detector error model (`model`, `to_dem`), the sampler (`compile_sampler`), the first-order decoder model (`to_generator_lines`) and exact correction after decoding (`compile_corrector`).
 - **fault_count**: Sampling a DEM by the number of mechanisms that fire, and the stratified logical error rate.
@@ -130,9 +131,9 @@ _LAZY_NAMES = {
     "generate_and_write_random_circuit": "random_circuit",
 }
 _LAZY_SUBMODULES = ("_jit", "_primes", "circuit", "circuit_io", "dem", "gatedata",
-                    "pauli_channel", "program", "random_circuit", "tableau", "unitary")
+                    "pauli_channel", "program", "random_circuit", "shift", "tableau", "unitary")
 # Keep the original star import independent of which submodules have been used.
-_STAR_NAMES = sorted(set(_LAZY_NAMES) | {n for n in _LAZY_SUBMODULES if not n.startswith("_") and n != "dem"})
+_STAR_NAMES = sorted(set(_LAZY_NAMES) | {n for n in _LAZY_SUBMODULES if not n.startswith("_") and n not in ("dem", "shift")})
 
 # For type checkers, which cannot follow __getattr__ and would see every name above as Any. Python never
 # runs this block. The name is deleted again, so that dir(sdim) is as it was.
@@ -140,7 +141,7 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from . import (circuit as circuit, circuit_io as circuit_io, dem as dem, gatedata as gatedata,
                    pauli_channel as pauli_channel, program as program, random_circuit as random_circuit,
-                   tableau as tableau, unitary as unitary)
+                   shift as shift, tableau as tableau, unitary as unitary)
     from .circuit import Circuit as Circuit
     from .circuit_io import (circuit_to_cirq_circuit as circuit_to_cirq_circuit,
                              cirq_statevector_from_circuit as cirq_statevector_from_circuit,

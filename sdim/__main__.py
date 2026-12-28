@@ -4,7 +4,7 @@ python -m sdim: sampling and detector error models from the command line.
     python -m sdim detect         --in C [--dimension Q] --shots N [--seed S]
                                   [--out F] [--out_format 01|b8|dets|r8|txt] [--obs_out F]
     python -m sdim analyze_errors --in C [--dimension Q] [--out F]
-                                  [--clifford-cutoff T|inf] [--erasure] [--format dem|xdem|qxdem]
+                                  [--clifford-cutoff T|inf] [--erasure] [--format dem|xdem]
 
 The verbs are those of xtim's and Stim's command lines. `--in` reads a Stim circuit (a file ending in
 `.stim`, or any file with `--stim`) through `sdim.stim_io.from_stim` at the dimension `--dimension`
@@ -38,10 +38,9 @@ docs/shot-files.md (see sdim._cli_shots).
 syntax, which `sdim.dem.DetectorErrorModel.read_from_file` reads. A fault with a Clifford residue becomes
 pattern lines that flip at most `--clifford-cutoff` detectors (2 by default, `inf` for every pattern),
 and the dropped mass is reported in a comment. `--erasure` writes each such fault as one erasure line
-instead, which no decoder reads. The detector coordinates of a Stim circuit are kept. `--format xdem`
-writes xtim's extended xdem file (q = 2), and `--format qxdem` the exact extended model of
-`sdim.magic.to_dem` (or the `.qdem` text of `sdim.dem` for a circuit without non-Clifford gates), at
-every q.
+instead, which no decoder reads. Standard DEM output at q = 2 keeps Stim detector coordinates.
+`--format xdem` keeps extended faults in xtim's encoding at q = 2 and in the exact residue model of
+`sdim.magic.to_dem` at larger primes. Ordinary Clifford circuits without extensions produce a DEM.
 
 Exit codes, as xtim's: 0 success, 2 a circuit that cannot be read (the message gives the line), 3 a
 circuit outside the class of `sdim.magic` (a `MagicCircuitError` other than
@@ -115,17 +114,6 @@ def _read(path: str, stim_text: bool, dimension):
     return circuit, None
 
 
-def _has_magic(circuit) -> bool:
-    from .circuit import _open_store
-    from .gatedata import _MAGIC_ONLY_GATE_IDS
-
-    # SPP and record-controlled Paulis are Clifford, but only sdim.magic samples them.
-    store = _open_store(circuit)
-    if store is not None:
-        return store.runs_gate(_MAGIC_ONLY_GATE_IDS)
-    return any(instr.gate_id in _MAGIC_ONLY_GATE_IDS for instr in circuit.operations)
-
-
 def _refusal(error: Exception) -> _Exit:
     from .magic import MagicCircuitError
 
@@ -155,6 +143,8 @@ def _batches(circuit, args):
     The detectors and observables of `detect`, as pairs of arrays, at least one. The rows are those of `Program.sample_detectors`
     with both global generators seeded. A circuit that only sdim.magic runs gets the rows of its sampler, in one pair.
     """
+    from .circuit import _has_magic
+
     try:
         if _has_magic(circuit):
             from .magic import compile_sampler
@@ -291,15 +281,12 @@ def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
 
 
 def _analyze(args) -> None:
+    from .circuit import _has_magic
+
     circuit, info = _read(args.in_file, args.stim, args.dimension)
     cutoff = None if args.clifford_cutoff == "inf" else args.clifford_cutoff
     if args.format != "dem" and (args.erasure or args.clifford_cutoff != 2):
-        raise _Exit(_USAGE, f"--clifford-cutoff and --erasure are options of --format dem, not of --format "
-                            f"{args.format}: " + ("the exact model cuts nothing" if args.format == "qxdem" else
-                                                  "an xdem file keeps every Clifford fault as it is"))
-    if args.format == "xdem" and int(circuit.dimension) != 2:
-        raise _Exit(_USAGE, f"--format xdem writes xtim's files, which hold qubit circuits (q = 2); this circuit "
-                            f"has q = {circuit.dimension}. Use --format dem or qxdem")
+        raise _Exit(_USAGE, "--clifford-cutoff and --erasure require --format dem")
     if args.keep_tags and (args.format != "dem" or args.erasure or args.clifford_cutoff != 2 or _has_magic(circuit)):
         raise _Exit(_USAGE, "--keep_tags writes the plain error model of a circuit without T gates, with "
                             "--format dem and neither --erasure nor --clifford-cutoff")
@@ -309,30 +296,25 @@ def _analyze(args) -> None:
 
             if int(circuit.dimension) == 2:
                 coords = info.detector_coords if info is not None and info.detector_coords else None
-                text = stim_error_model_text(circuit, coords)
+                text = stim_error_model_text(circuit, coords, include_expectations=not args.no_expectations)
             else:
+                from .circuit import has_gate
+
+                if not args.no_expectations and has_gate(circuit, ("PAULI_EXPECTATION",)):
+                    raise ValueError("Tagged DEM output at q > 2 cannot store PAULI_EXPECTATION columns. "
+                                     "Omit --keep_tags to keep the columns or pass --no-expectations")
                 text = str(TaggedModel.from_circuit(circuit))
         elif args.format == "qxdem":
-            from .circuit import has_gate
+            # The legacy spelling selected the residue encoding even at q = 2.
+            from ._magic_lines import _residue_xdem_text
 
-            if not args.no_expectations and has_gate(circuit, ("PAULI_EXPECTATION",)):
-                raise ValueError("a qxdem file has no PAULI_EXPECTATION columns, and this circuit declares some. "
-                                 "Pass --no-expectations to write it without them")
-            if _has_magic(circuit):
-                from .magic import to_dem
-
-                text = str(to_dem(circuit))
-            else:
-                from .dem import DetectorErrorModel
-
-                text = str(DetectorErrorModel.from_circuit(circuit))
+            text = _residue_xdem_text(circuit, include_expectations=not args.no_expectations)
         else:
             from .magic import detector_error_model_text
 
             coords = info.detector_coords if info is not None and info.detector_coords else None
             text = detector_error_model_text(circuit, clifford_cutoff=cutoff, erasure=args.erasure,
-                                             detector_coordinates=coords, format="stim" if args.format == "dem"
-                                             else "xdem", stim_info=info,
+                                             detector_coordinates=coords, format=args.format, stim_info=info,
                                              include_expectations=not args.no_expectations)
     except ValueError as error:
         raise _refusal(error) from None
@@ -342,6 +324,13 @@ def _analyze(args) -> None:
     finally:
         if close:
             out.close()
+
+
+def _model_format(text: str) -> str:
+    label = text.casefold()
+    if label not in ("dem", "xdem", "qxdem"):
+        raise argparse.ArgumentTypeError(f"expected dem or xdem, got {text!r}")
+    return label
 
 
 def _seed(text: str) -> int:
@@ -418,9 +407,9 @@ def main(argv=None) -> int:
                     help="write each Clifford fault as one erasure line (read by no decoder)")
     ap.add_argument("--no-expectations", dest="no_expectations", action="store_true",
                     help="leave out the columns of the PAULI_EXPECTATION declarations (detectors and observables only)")
-    ap.add_argument("--format", choices=("dem", "xdem", "qxdem"), default="dem",
-                    help="dem (default): xtim's DEM text; xdem: xtim's extended file (q = 2); "
-                         "qxdem: sdim's exact extended model")
+    ap.add_argument("--format", type=_model_format, metavar="{dem,xdem}", default="dem",
+                    help="write a standard DEM (default) or an extended xDEM at any supported prime dimension, "
+                         "including 2. Names are case-insensitive. Circuits without extensions use a standard DEM")
     ap.add_argument("--keep_tags", action="store_true",
                     help="keep the tags of the circuit, not merging errors of different tags: Stim's DEM text at "
                          "q = 2, sdim's at q > 2")

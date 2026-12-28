@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, fields
 from functools import lru_cache, partial
 from io import BytesIO, StringIO, TextIOWrapper
 from types import MethodType
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import numpy as np
 
@@ -36,6 +36,10 @@ __all__ = ["XdemModel", "XdemLaw", "XdemAxis", "XdemLine", "read_xdem", "read_pr
 
 class XdemError(ValueError):
     """A file that is not an xdem file, with the cause and the line."""
+
+
+class _NoExactSplit(ValueError):
+    """An exact channel table cannot be represented by independent xtim lines."""
 
 
 @dataclass
@@ -327,6 +331,16 @@ class XdemModel:
     extended: bool = False
     absorbed: tuple | None = None
     detector_coords: dict = field(default_factory=dict)
+
+    @property
+    def dimension(self) -> Literal[2]:
+        """The binary encoding uses qubits."""
+        return 2
+
+    @property
+    def format(self) -> Literal["dem", "xdem"]:
+        """A plain Stim DEM and an extended file share the binary sampler."""
+        return "xdem" if self.extended else "dem"
 
     def __getstate__(self):
         self.axes, self.lines   # pickles and copies hold them, in the order of the fields
@@ -2825,8 +2839,8 @@ def read_xdem(text) -> XdemModel:
         # The header is valid. Keep original line numbers without retrying the full batch.
         return reader.read_blocks(items, 1)
     if items and _split(items[0][1])[0] == "DIMENSION":
-        raise XdemError(f"line {items[0][0]}: this is sdim's own model text (qxdem), not an xdem file or a Stim DEM: "
-                        "read it with MagicDetectorErrorModel.from_text or read_from_file")
+        raise XdemError(f"line {items[0][0]}: explicit DIMENSION requires shift.loads, or "
+                        "MagicDetectorErrorModel.from_text for extended faults")
     if not (items and _split(items[0][1])[0] == "xdem"):
         reader.absorbed = None
     return reader.read(items)
@@ -3076,7 +3090,7 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
             `from_stim` writes as an X flip between `P_INV` and `P`, reads `Y` as in xtim.
 
     Raises:
-        ValueError: At q > 2 (the qxdem text of `MagicDetectorErrorModel` is the exact file there), for
+        ValueError: At q > 2 (the xDEM text of `MagicDetectorErrorModel` is the exact file there), for
             a non-canonical circuit with `require_canonical`, and as `operator_model` raises.
     """
     circuit = one_added_up(circuit)
@@ -3086,7 +3100,7 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
 
     if int(circuit.dimension) != 2:
         raise ValueError(f"the xdem format of xtim is a qubit format, and this circuit has q = {circuit.dimension}. "
-                         "At odd q the exact file is the qxdem text of MagicDetectorErrorModel (to_dem(circuit))")
+                         "Use detector_error_model_text(circuit, format='xdem') at other dimensions")
     om = magic.operator_model(circuit, merge=False)
     model = om.model
     an = model.analysis
@@ -3160,8 +3174,8 @@ def xdem_from_circuit(circuit, *, require_canonical: bool = False, provenance: b
             lines = solve_channel(shifts, 2)
             if lines is None:
                 if not approximate_disjoint_errors:
-                    raise ValueError(f"the channel {model.source(m)} has no exact split into independent lines. Pass "
-                                     "approximate_disjoint_errors=True for its first-order lines, as in Stim")
+                    raise _NoExactSplit(f"the channel {model.source(m)} has no exact split into independent lines. Pass "
+                                        "approximate_disjoint_errors=True for its first-order lines, as in Stim")
                 lines = first_order_lines(shifts, 2)
                 approximate = True
         for v, pl in lines:

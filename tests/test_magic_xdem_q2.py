@@ -1600,16 +1600,128 @@ def test_written_file_has_the_law_of_xtims_file(name):
         assert a.get(x, 0.0) == pytest.approx(b.get(x, 0.0), abs=1e-12)
 
 
+@pytest.mark.parametrize("q", [2, 3, 5])
+def test_standard_dem_and_xdem_without_extensions(q):
+    from sdim import magic, shift
+    from sdim.dem import DetectorErrorModel
+    from sdim.stim_io import from_stim
+
+    circuit = from_stim("R 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]\n", dimension=q)
+    plain = magic.detector_error_model_text(circuit, format="dem")
+    assert plain == magic.detector_error_model_text(circuit, format="DEM")
+    assert plain == magic.detector_error_model_text(circuit, format="stim")
+    extended = magic.detector_error_model_text(circuit, format="xdem")
+    assert extended == (plain if q == 2 else str(DetectorErrorModel.from_circuit(circuit)))
+    for text in (plain, extended):
+        model = shift.loads(text)
+        assert model.format == "dem" and model.dimension == q
+
+
+@pytest.mark.parametrize("q", [3, 5, 1000003])
+def test_xdem_keeps_the_exact_qudit_channel_table(q):
+    from sdim import Circuit, magic, shift
+
+    circuit = Circuit(1, q)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("T", 0)
+    circuit.add_gate("N1", 0, pauli_probs={"X": 0.03125, "X2Z": 0.0625})
+    circuit.add_gate("T_INV", 0)
+    circuit.add_gate("M_X", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    # The exact writer has no line expansion, even for a large prime dimension.
+    text = magic.detector_error_model_text(circuit, format="xdem", max_lines=1)
+    assert "TABLE T0" in text and "ERROR[T0]" in text
+    model = shift.loads(text)
+    assert model.format == "xdem" and model.dimension == q
+    assert model == magic.to_dem(circuit)
+
+
+_DISJOINT = "RX 0\nT 0\nPAULI_CHANNEL_1(0.1,0,0.2) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"
+
+
+def test_qubit_xdem_preserves_an_unsplittable_table():
+    from sdim import magic, shift
+    from sdim.stim_io import from_stim
+
+    # X shifts the T axis and Z flips the X readout. The channel never applies them together.
+    circuit = from_stim(_DISJOINT)
+    with pytest.raises(mx._NoExactSplit, match="has no exact split into independent lines"):
+        magic.xdem_from_circuit(circuit)
+    text = magic.detector_error_model_text(circuit, format="xDem")
+    assert "TABLE T0" in text and "ERROR[T0]" in text
+    model = shift.loads(text)
+    assert (model.format, model.dimension) == ("xdem", 2)
+    assert model == magic.to_dem(circuit)
+    assert model == shift.loads(shift.dumps(model))
+    # First-order xtim lines remain available only by explicit request.
+    approximate = magic.detector_error_model_text(circuit, format="xdem", approximate_disjoint_errors=True)
+    assert approximate.startswith("xdem 1 ")
+
+
+def test_qubit_xdem_table_fallback_checks_options():
+    from sdim.magic import detector_error_model_text
+
+    for key, value in [("provenance", True), ("require_canonical", True), ("detector_coordinates", {0: (0,)}),
+                       ("erasure", True), ("clifford_cutoff", None)]:
+        with pytest.raises(ValueError, match=key):
+            detector_error_model_text(_DISJOINT, format="xdem", **{key: value})
+    for coords in (None, [()]):
+        with pytest.raises(ValueError, match="detector_coordinates"):
+            detector_error_model_text(_DISJOINT.replace("DETECTOR ", "DETECTOR(0) "), format="xdem",
+                                      detector_coordinates=coords)
+    with_columns = _DISJOINT + "PAULI_EXPECTATION(0) Z0\n"
+    with pytest.raises(ValueError, match="include_expectations=False"):
+        detector_error_model_text(with_columns, format="xdem")
+    assert "TABLE T0" in detector_error_model_text(with_columns, format="xdem", include_expectations=False)
+
+
+def test_qubit_xdem_keeps_a_standard_table_without_extensions():
+    from sdim import magic, shift
+    from sdim.dem import DetectorErrorModel
+    from sdim.stim_io import from_stim
+
+    circuit = from_stim("R 0 1\nH 1\nCX 1 0\nPAULI_CHANNEL_1(0.1,0,0.2) 0\nCX 1 0\nH 1\nM 0 1\n"
+                        "DETECTOR rec[-2]\nDETECTOR rec[-1]\n")
+    text = magic.detector_error_model_text(circuit, format="xdem")
+    assert text == str(DetectorErrorModel.from_circuit(circuit))
+    model = shift.loads(text)
+    assert (model.format, model.dimension) == ("dem", 2)
+    assert "TABLE T0" in text
+
+
+def test_qubit_xdem_propagates_other_writer_failures(monkeypatch):
+    from sdim import magic
+
+    error = ValueError("has no exact split into independent lines")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(mx, "xdem_from_circuit", fail)
+    with pytest.raises(ValueError) as caught:
+        magic.detector_error_model_text(_DISJOINT, format="xdem")
+    assert caught.value is error
+
+
 def test_writer_options_and_refusals():
-    """format='xdem' is a qubit format, its options are its own, and require_canonical refuses by name."""
+    """The xtim encoder and its provenance and canonical options still require q = 2."""
     from sdim import magic
     from sdim.stim_io import from_stim
 
     odd = from_stim("RX 0\nT 0\nX_ERROR(0.01) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n", dimension=3)
+    expected = str(magic.to_dem(odd))
+    for fmt in ("xdem", "xDem", "xDEM"):
+        assert magic.detector_error_model_text(odd, format=fmt) == expected
     with pytest.raises(ValueError, match="qubit format"):
-        magic.detector_error_model_text(odd, format="xdem")
-    with pytest.raises(ValueError, match="format"):
-        magic.detector_error_model_text(odd, format="qdem")
+        magic.xdem_from_circuit(odd)
+    for key, value in [("provenance", True), ("require_canonical", True), ("erasure", True),
+                       ("clifford_cutoff", None), ("approximate_disjoint_errors", True),
+                       ("detector_coordinates", {0: [1]})]:
+        with pytest.raises(ValueError, match=key):
+            magic.detector_error_model_text(odd, format="xdem", **{key: value})
+    for fmt in ("qdem", None, b"xdem"):
+        with pytest.raises(ValueError, match="format"):
+            magic.detector_error_model_text(odd, format=fmt)
     with pytest.raises(ValueError, match='format="xdem" options'):
         magic.detector_error_model_text(odd, provenance=True)
     # Noise between t_c and the last T gate, which rotates: not canonical, and the file is extended.

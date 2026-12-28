@@ -123,13 +123,18 @@ def _q3_magic_file():
     return example_path("magic_state_verification")
 
 
-@pytest.mark.parametrize("extra", [["--format", "xdem"]])
-def test_xdem_at_odd_q_is_a_usage_error(capsys, extra):
-    # --format xdem on a q = 3 circuit exits 4 ("no detector error model"), while the matching
-    # misuse of --format qxdem (with --erasure) exits 1. Exit 4 is documented for a circuit
-    # without a model, not for an option the format does not take.
-    code, err = _run(capsys, ["analyze_errors", "--in", _q3_magic_file(), *extra])
+def test_xdem_at_odd_q_supports_extended_faults(tmp_path, capsys):
+    from sdim import shift
+
+    out = tmp_path / "magic.xdem"
+    args = ["analyze_errors", "--in", _q3_magic_file(), "--format", "xdem", "--out", str(out)]
+    code, err = _run(capsys, args)
+    assert code == 0, err
+    model = shift.load(out)
+    assert model.format == "xdem" and model.dimension == 3 and model.num_axes > 0
+    code, err = _run(capsys, args + ["--erasure"])
     assert code == 1, err
+    assert "--format dem" in err
 
 
 @pytest.mark.parametrize("extra", [["--erasure"], ["--clifford-cutoff", "3"]])

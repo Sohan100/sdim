@@ -1,7 +1,7 @@
-"""Private xDEM and qxDEM samplers. Only explicit callers load the driver.
+"""Private samplers for both xDEM encodings. Only explicit callers load the driver.
 
 A file uses NumPy's firing subsets for the whole call and independent PCG64 coin streams.
-A qxDEM has the geometric walk of MagicSampler. See docs/design/gpu.md.
+An xDEM with explicit dimension uses the geometric walk of MagicSampler. See docs/design/gpu.md.
 """
 
 from __future__ import annotations
@@ -230,7 +230,7 @@ def _thin_cuts(ptr, pmax, prob):
 
 
 def _qxdem(model, shots, seed, dtype, postselect, bit_packed, gpu):
-    """Sample from a packed qxDEM with the same 256-shot blocks as MagicSampler."""
+    """Sample from a packed residue xDEM with the same 256-shot blocks as MagicSampler."""
     sampler = model.compile_sampler(seed, dtype)
     nd = sampler.num_detectors
     mask = None if postselect is None else _postselect_indices(postselect, nd)

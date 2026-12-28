@@ -44,6 +44,17 @@ result = program.simulate(show_measurement=True) # Runs the program and prints t
 Besides the Clifford gates (`H`, `P`, `CNOT`, `CZ`, `SWAP`, `X`, `Z` and their inverses), `M` measures in the computational basis, `M_X` in the X basis and `RESET` returns a qudit to |0>. `MUL` multiplies a qudit by a scalar `a` coprime to q, for example `circuit.add_gate('MUL', 0, a=2)` at q = 5. Negative qudit indices count from the end, like Python lists.
 
 ## Detector error models
+
+Use **DEM** (`.dem`) for standard errors and **xDEM** (`.xdem`) for extended faults such as rotations. Both support qudits, including qubits at dimension 2. [Shift](https://github.com/events555/sdim/blob/main/docs/dem.md#reading-and-writing-dem-and-xdem) reads either family from the model declarations.
+
+```python
+from sdim import shift
+
+model = shift.loads("error(0.4) D0 D1 L0")
+assert (model.format, model.dimension) == ("dem", 2)
+detectors, observables = model.sample(1000, seed=7)
+```
+
 `sdim.dem` turns a circuit with noise, detectors and logical observables into a detector error model (DEM). Each noise gate becomes one error mechanism, or up to 15 for a gate with class keys (see [Noise gates](https://github.com/events555/sdim/blob/main/docs/noise.md)), so the model does not grow with the qudit dimension. A mechanism adds a random combination of its generators, the changes that the gate's unit X and Z faults make to the detectors and observables. At prime q, mechanisms with a single generator (from N1 `'f'` and `'p'` gates, or from any gate only one of whose unit faults reaches a detector or observable) are merged when their generators are multiples of each other; mechanisms with more generators, such as most N1 `'d'` and N2 gates, are kept as they are. The tests include q = 1000003 and q = 2147483629.
 ```python
 from sdim import Circuit
@@ -62,7 +73,7 @@ circuit.add_gate('LOGICAL_OBSERVABLE', expr='rec[-1]')
 
 dem = DetectorErrorModel.from_circuit(circuit)
 detectors, observables = dem.sample(100_000) # int64 arrays of values mod q, shapes (100_000, 2) and (100_000, 1)
-dem.write_to_file('model.qdem')
+dem.write_to_file('model.dem')
 
 sampler = dem.compile_sampler(seed=7) # Packs the model once, for drawing many small batches
 detectors, observables = sampler.sample(256)

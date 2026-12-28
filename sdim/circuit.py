@@ -2593,6 +2593,15 @@ def _open_store(circuit):
     return None
 
 
+def _has_magic(circuit) -> bool:
+    """Whether the circuit runs a gate that only sdim.magic handles, including SPP and feedback."""
+    gate_ids = gatedata._MAGIC_ONLY_GATE_IDS
+    store = _open_store(circuit)
+    if store is not None:
+        return store.runs_gate(gate_ids)
+    return any(instr.gate_id in gate_ids for instr in circuit.operations)
+
+
 def _is_large(store) -> bool:
     """Whether a store, or None, holds loops or so many operations that its arrays are read faster than a list is made."""
     return store is not None and (store.folded or store.short is not None

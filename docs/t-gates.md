@@ -48,7 +48,7 @@ print(circuit.operations[-1].params)             # {'rec': -1, 'pauli': 'X'}
 
 `sdim.unitary` has their matrices (`generate_cs_matrix`, `generate_ccz_matrix`, `generate_ch_matrix`, `generate_pauli_rotation_matrix`), `circuit_to_cirq_circuit` exports all but the Paulis controlled by records, and `str(Circuit)` writes the qudits of `CCZ`, `TPP` and `SPP` and the record of a Pauli controlled by one. The stabilizer simulators and `sdim.dem` refuse every one of them, `SPP` and the Paulis controlled by records included, and point to `sdim.magic`.
 
-`sdim.magic` runs `CS`, `CS_INV`, `CCZ`, `CH`, `TPP`, `TPP_INV`, `SPP` and `SPP_INV` as products of sdim Clifford gates and weighted T gates on single qudits (`sdim/_magic_gates.py`, section 16.3 of `MAGIC.md`), so a circuit with them is accepted under the same two conditions as a circuit with T gates. A rotation `T^w` of weight w is stored with its axis: `MagicAnalysis.axis_sign` holds w as a signed residue (mod 8 at q = 2, mod 9 at q = 3, mod q otherwise), so `T` and `T_INV` keep +1 and -1, and the text form of `MagicDetectorErrorModel` writes an axis of another weight as `T^<w>` (format qxdem v3). `CCZ` is seven rotations of weight +-1 (+-2 at q = 3) on the sums of its qudits, and `CS` three rotations of weight +-1/2 and -1 (1, 1 and -2 at q = 3):
+`sdim.magic` runs `CS`, `CS_INV`, `CCZ`, `CH`, `TPP`, `TPP_INV`, `SPP` and `SPP_INV` as products of sdim Clifford gates and weighted T gates on single qudits (`sdim/_magic_gates.py`, section 16.3 of `MAGIC.md`), so a circuit with them is accepted under the same two conditions as a circuit with T gates. A rotation `T^w` of weight w is stored with its axis: `MagicAnalysis.axis_sign` holds w as a signed residue (mod 8 at q = 2, mod 9 at q = 3, mod q otherwise), so `T` and `T_INV` keep +1 and -1, and the text form of `MagicDetectorErrorModel` writes an axis of another weight as `T^<w>` (residue encoding v3). `CCZ` is seven rotations of weight +-1 (+-2 at q = 3) on the sums of its qudits, and `CS` three rotations of weight +-1/2 and -1 (1, 1 and -2 at q = 3):
 
 ```python
 from sdim import Circuit
@@ -329,7 +329,7 @@ The faults of a shot come from a walk over the mechanisms, seeded by blocks of 2
 
 ## Export and the first-order decoder model
 
-`sdim.magic.to_dem(noisy)` (or `model.to_dem()`) exports the mechanisms exactly as a `MagicDetectorErrorModel`: the fault table with its rows `f` and `tau`, and the sign, phase, `img`, `kappa` and chain parent of every T gate's axis. It samples and gives laws as the model does, and its text form (`str`, `from_text`, `write_to_file`, `read_from_file`) reads back to an equal object. A model with chain parents writes them as `parent=A<h>` (format qxdem v2), and a model without them writes qxdem v1. Its `to_generator_lines(approximate=True)` is the first-order decoder model, a `GeneratorLineModel` that shepherd's decoders take as they take any detector error model. Each mechanism becomes the lines of a basis of the smallest span of the outcomes of its faults. The lines contain the support of the exact law and do not keep the law, whose offset is quadratic in the fault (section 6.6 of `sdim/tableau/MAGIC.md`). A circuit without T gates gets the lines of `sdim.dem`. Sampling always uses the exact form:
+`sdim.magic.to_dem(noisy)` (or `model.to_dem()`) exports the mechanisms exactly as a `MagicDetectorErrorModel`: the fault table with its rows `f` and `tau`, and the sign, phase, `img`, `kappa` and chain parent of every T gate's axis. It samples and gives laws as the model does, and its text form (`str`, `from_text`, `write_to_file`, `read_from_file`) reads back to an equal object. A model with chain parents writes them as `parent=A<h>` (residue encoding v2), and a model without them uses residue encoding v1. Its `to_generator_lines(approximate=True)` is the first-order decoder model, a `GeneratorLineModel` that shepherd's decoders take as they take any detector error model. Each mechanism becomes the lines of a basis of the smallest span of the outcomes of its faults. The lines contain the support of the exact law and do not keep the law, whose offset is quadratic in the fault (section 6.6 of `sdim/tableau/MAGIC.md`). A circuit without T gates gets the lines of `sdim.dem`. Sampling always uses the exact form:
 
 ```python
 from sdim import Circuit
@@ -403,7 +403,7 @@ The fault X^a randomizes D0 and D1 (v = 2) and shifts D2 by a. The four lines of
 
 ### The pattern form grows with q
 
-The exact pattern form of a record has (q**v - 1) / (q - 1) lines, or q**v with an offset, because each one-dimensional subspace of W is its own independent line: the product of the laws of the lines is the law of the record only when every subspace has its line. A mechanism of rank r has q**r - 1 alternatives, so a depolarizing gate before a T gate has q**2 - 1 laws to split. Both numbers grow with q, and so does the number of lines of a Pauli mechanism, (q**k - 1) / (q - 1) for k generators. So the pattern form and the erasure form (one line per record, but every alternative is read) have one budget, `max_lines` (10**6 by default). They count in closed form first, and above the budget they refuse before enumerating anything, with an error that names the counts. A finite cutoff lowers the count of the pattern form to the lines of weight at most the cutoff, which still grows like q to the power of the cutoff. The forms whose size does not depend on q are the first-order generator lines (`to_generator_lines(approximate=True)`) and the exact model itself (`MagicDetectorErrorModel` and its qxdem text).
+The exact pattern form of a record has (q**v - 1) / (q - 1) lines, or q**v with an offset, because each one-dimensional subspace of W is its own independent line: the product of the laws of the lines is the law of the record only when every subspace has its line. A mechanism of rank r has q**r - 1 alternatives, so a depolarizing gate before a T gate has q**2 - 1 laws to split. Both numbers grow with q, and so does the number of lines of a Pauli mechanism, (q**k - 1) / (q - 1) for k generators. So the pattern form and the erasure form (one line per record, but every alternative is read) have one budget, `max_lines` (10**6 by default). They count in closed form first, and above the budget they refuse before enumerating anything, with an error that names the counts. A finite cutoff lowers the count of the pattern form to the lines of weight at most the cutoff, which still grows like q to the power of the cutoff. The forms whose size does not depend on q are the first-order generator lines (`to_generator_lines(approximate=True)`) and the exact model itself (`MagicDetectorErrorModel` and its xDEM text).
 
 ### Stim DEM text at q = 2
 
@@ -434,9 +434,19 @@ flip above 1/2 as a uniform subgroup line and still refuses it by default.
 - `canonical_report(circuit)` checks xtim's canonical single-stage form: every observable reads a record measured after the last detector record, and no noise acts between that point and the last non-Clifford gate after it. It returns `(True, None)` or `(False, reason)`. It takes an sdim circuit or Stim text, and on Stim text its verdicts and reasons are xtim's.
 - `absorbed_faults(circuit)` returns `(N, mass)`: the channel alternatives that change no law, which the model leaves out (section 5.3 of `MAGIC.md`), and their total probability, xtim's `# xdem absorbed faults=N mass=p`. The count costs one rank per noise gate, whatever q is.
 
-### xtim's xdem files at q = 2
+### Extended detector error models
 
-`read_xdem` reads an xdem file of xtim (`xdem 1`), a plain Stim DEM or a `stim.DetectorErrorModel` into an `XdemModel`, and `XdemModel.from_file(path)` reads one from disk. The reader follows xtim's rules and refuses what xtim refuses, with xtim's message. `law(lines)` gives the law of the detectors and observables when exactly those lines fire, as xtim's `XdemSampler.law` does. It reads the file alone (section 23 of `MAGIC.md`). `sample(shots, seed=..., threads=...)` samples the file exactly, with rows that do not depend on the number of threads, and `to_text()` writes it back byte for byte.
+[Shift](dem.md#reading-and-writing-dem-and-xdem) reads and writes xDEM at any supported
+prime dimension. Use `detector_error_model_text(circuit, format="xdem")` or
+`python -m sdim analyze_errors --format xdem` to keep the extended faults.
+The qubit path uses xtim's binary encoding when applicable. The explicit
+`DIMENSION` encoding can also describe qubits, including their correlated
+channel tables. Write the full table directly with `shift.dump(to_dem(circuit), path)`
+for a circuit with T gates. A standard DEM suffices for ordinary Clifford circuits.
+
+#### xtim compatibility at q = 2
+
+For qubits, `read_xdem` reads an xDEM file of xtim (`xdem 1`), a plain Stim DEM or a `stim.DetectorErrorModel` into an `XdemModel`, and `XdemModel.from_file(path)` reads one from disk. The binary reader follows xtim's rules. For text with a declared dimension, `read_xdem` uses Shift to retain all residues and axes. `law(lines)` gives the law of the detectors and observables when exactly those lines fire, as xtim's `XdemSampler.law` does. It reads the file alone (section 23 of `MAGIC.md`). `sample(shots, seed=..., threads=...)` samples the file exactly, with rows that do not depend on the number of threads, and `to_text()` writes it back byte for byte.
 
 `sample(..., bit_packed=True)` gives the same rows as two `uint8` arrays packed separately,
 least significant bit first. Detector 8 is bit 0 of the second detector byte, and observable 0
@@ -606,7 +616,7 @@ The numbers are sdim's time over xtim's, so below 1 means sdim is faster. The re
 
 ## T gates at q = 2
 
-At q = 2 the T gate is xtim's gate, `diag(1, exp(i pi / 4))`, and all of `sdim.magic` works as at odd q: `analyze`, `model`, `compile_sampler`, `to_dem` and the `.qxdem` text, `to_generator_lines`, `compile_corrector` and `exact_correction`, and shepherd tasks with T gates. A circuit is accepted under the same two conditions. Section 19 of `sdim/tableau/MAGIC.md` gives the qubit theory with its proofs.
+At q = 2 the T gate is xtim's gate, `diag(1, exp(i pi / 4))`, and all of `sdim.magic` works as at odd q: `analyze`, `model`, `compile_sampler`, `to_dem` and the `.xdem` text, `to_generator_lines`, `compile_corrector` and `exact_correction`, and shepherd tasks with T gates. A circuit is accepted under the same two conditions. Section 19 of `sdim/tableau/MAGIC.md` gives the qubit theory with its proofs.
 
 ```python
 from sdim import Circuit

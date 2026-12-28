@@ -125,3 +125,22 @@ def test_a_tagged_model_has_the_law_of_the_plain_one():
     c = _circuit(3)
     np.testing.assert_allclose(dem_law(TaggedModel.from_circuit(c).without_tags()),
                                dem_law(DetectorErrorModel.from_circuit(c)), atol=1e-12)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_tagged_dem_respects_expectation_choice(q, tmp_path, capsys):
+    from sdim import shift
+
+    path, out = tmp_path / "columns.stim", tmp_path / "columns.dem"
+    path.write_text("H 0\nX_ERROR[a](0.1) 0\nM 1\nDETECTOR[d] rec[-1]\nPAULI_EXPECTATION(0) Z0\n")
+    args = ["analyze_errors", "--in", str(path), "--out", str(out), "--keep_tags", "--dimension", str(q)]
+    if q == 2:
+        assert main(args) == 0
+        assert shift.load(out).num_observables == 1
+    else:
+        assert main(args) == 4
+        assert "--no-expectations" in capsys.readouterr().err
+        assert not out.exists()
+    assert main(args + ["--no-expectations"]) == 0
+    model = shift.load(out)
+    assert (model.format, model.dimension, model.num_observables) == ("dem", q, 0)

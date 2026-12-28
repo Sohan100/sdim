@@ -266,7 +266,7 @@ def test_command_line_of_sdim(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "c.chp").write_text("#\nd 3\nM 0\nDETECTOR expr=\"rec[-1]\"\n", encoding="utf-8")
     assert main(["detect", "--in", "c.chp", "--shots", "3", "--seed", "1", "--out", "d.txt"]) in (0, None)
-    assert main(["analyze_errors", "--in", "c.chp", "--out", "model.qdem"]) in (0, None)
+    assert main(["analyze_errors", "--in", "c.chp", "--out", "model.dem"]) in (0, None)
 
 
 def test_noise_model_json_of_the_shepherd_page():

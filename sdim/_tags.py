@@ -81,7 +81,7 @@ def with_tags(lines: list, tags: list) -> str:
                      for line, tag in zip(lines, tags))
 
 
-def stim_error_model_text(circuit, detector_coordinates=None) -> str:
+def stim_error_model_text(circuit, detector_coordinates=None, *, include_expectations=True) -> str:
     """
     The text that `analyze_errors` writes at q = 2 for a circuit without T gates, with its tags. The errors of
     each tag come from the same splitting of its noise into independent errors, so a Pauli channel that splits
@@ -94,7 +94,8 @@ def stim_error_model_text(circuit, detector_coordinates=None) -> str:
     from .magic import detector_error_model_text
 
     def text(c):
-        return detector_error_model_text(c, detector_coordinates=detector_coordinates, format="stim").splitlines()
+        return detector_error_model_text(c, detector_coordinates=detector_coordinates,
+                                         include_expectations=include_expectations).splitlines()
 
     noise = ("N1", "N2")
     operations = circuit.operations
@@ -248,39 +249,39 @@ class TaggedModel(NamedTuple):
     @classmethod
     def read_from_file(cls, path) -> TaggedModel:
         """Reads the text of a tagged model, or of any error model (UTF-8)."""
-        import json
-        import os
-        import tempfile
-
-        from .dem import DetectorErrorModel
-
-        tags, lines, label_tags = [], [], {"DETECTOR": {}, "LOGICAL_OBSERVABLE": {}}
         with open(path, encoding="utf-8") as file:
-            for line in file.read().split("\n"):
-                tag = None
-                if line.startswith("TAG "):
-                    tag, end = json.JSONDecoder().raw_decode(line, 4)
-                    line = line[end:].lstrip()
-                    words = line.split()
-                    if type(tag) is not str or not (line.startswith("ERROR") or words and words[0] in label_tags
-                                                    and len(words) > 1 and words[1][1:].isdigit()):
-                        raise ValueError(f"expected TAG \"...\" and an ERROR, DETECTOR or LOGICAL_OBSERVABLE line, "
-                                         f"got {line!r}")
-                    if words[0] in label_tags:
-                        label_tags[words[0]][int(words[1][1:])] = tag
-                if line.startswith("ERROR"):
-                    tags.append(tag)
-                lines.append(line)
-        with tempfile.TemporaryDirectory() as folder:
-            plain = os.path.join(folder, "model.txt")
-            with open(plain, "w", encoding="utf-8", newline="\n") as file:
-                file.write("\n".join(lines))
-            whole = DetectorErrorModel.read_from_file(plain)
+            whole, tags, label_tags = _read_tagged_text(file.read())
         groups = {}
         for tag, mechanism in zip(tags, whole.mechanisms, strict=True):
             groups.setdefault(tag, []).append(mechanism)
         return cls({tag: _part(whole, mechanisms) for tag, mechanisms in (groups or {None: []}).items()},
                    label_tags["DETECTOR"] or None, label_tags["LOGICAL_OBSERVABLE"] or None)
+
+
+def _read_tagged_text(text):
+    """Read the mechanisms in file order, keeping tag data separate from sampling."""
+    import json
+
+    from .dem import DetectorErrorModel
+
+    tags, lines, label_tags = [], [], {"DETECTOR": {}, "LOGICAL_OBSERVABLE": {}}
+    for line in text.split("\n"):
+        tag = None
+        if line.startswith("TAG "):
+            tag, end = json.JSONDecoder().raw_decode(line, 4)
+            line = line[end:].lstrip()
+            words = line.split()
+            if type(tag) is not str or not (line.startswith("ERROR") or words and words[0] in label_tags
+                                            and len(words) > 1 and words[1][1:].isdigit()):
+                raise ValueError(f"expected TAG \"...\" and an ERROR, DETECTOR or LOGICAL_OBSERVABLE line, "
+                                 f"got {line!r}")
+            if words[0] in label_tags:
+                label_tags[words[0]][int(words[1][1:])] = tag
+        if line.startswith("ERROR"):
+            tags.append(tag)
+        lines.append(line)
+    whole = DetectorErrorModel._read_text("\n".join(lines), True, DetectorErrorModel)
+    return whole, tags, label_tags
 
 
 def _bracket(tag) -> str:

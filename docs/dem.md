@@ -2,6 +2,81 @@
 
 Part of the [sdim documentation](../README.md).
 
+## Reading and writing DEM and xDEM
+
+Choose the model by the faults you need to describe. Dimension is a separate property.
+Both families include qubits at dimension 2 and qudits at larger supported primes.
+
+| Model | Filename | What it represents |
+|---|---|---|
+| DEM | `.dem` | Standard errors, including detector shifts, logical shifts and channel tables |
+| xDEM | `.xdem` | Extended faults, including rotations, axes, gauges and their correlations |
+
+`shift.load(path)` reads a file and `shift.loads(text)` reads a string. Use the same calls
+at any supported dimension. For example, these two files encode a binary flip and a
+three-level rotation.
+
+```python
+from sdim import shift
+
+flip = shift.loads("error(0.4) D0 D1 L0")
+rotation = shift.loads("""DIMENSION 3
+DETECTORS 2
+OBSERVABLES 1
+AXES 1
+GAUGE 1
+AXIS A0 T 0 D0=1 L0=1 | K0=1
+ERROR(0.6) D1=1 A0=1
+""")
+assert (flip.format, flip.dimension) == ("dem", 2)
+assert (rotation.format, rotation.dimension) == ("xdem", 3)
+
+for name, model in [("flip.dem", flip), ("rotation.xdem", rotation)]:
+    shift.dump(model, name)
+    again = shift.load(name)
+    assert shift.dumps(again) == shift.dumps(model)
+    det, obs = again.sample(1000, seed=7)
+    assert det.shape == (1000, 2) and obs.shape == (1000, 1)
+```
+
+`shift.dump(model, path)` and `shift.dumps(model)` serialize the model in its own
+encoding. They use the existing text writers. Tags are ignored for sampling. Comments, whitespace and repeat
+blocks may be normalized. Keep the original input to retain its source spelling.
+Older filenames work unchanged. Changing a suffix never converts the model.
+
+### How the reader chooses a sampler
+
+A plain Stim file describes a DEM at dimension 2. An `xdem 1` header identifies
+an extended binary model. When the text declares `DIMENSION`, the presence of
+`AXES` and `GAUGE` identifies xDEM, even at dimension 2 or when both counts are zero.
+Comments and labels do not select the family. Use `model.format` and `model.dimension`
+to inspect it. The class name alone cannot tell you which family a binary file uses.
+
+Shift leaves the model on its existing sampling path. This preserves the original
+seed stream, hidden records, rotations and channel probabilities. In particular,
+a Stim `error(p)` flips with probability p. A dimension-2 subgroup `ERROR(p)` draws
+a uniformly random multiple of its generator, so a single nonzero generator flips
+with probability p/2. Replacing one spelling with the other would change the law.
+
+Pass `sampler_only=True` to request compact read-only lines when available.
+For dimension 2, `model.sample(1000, seed=7, bit_packed=True)` returns eight
+results per byte, least significant bit first. Larger dimensions use one residue per
+column. The standard binary reader returns `uint8` arrays. Models declaring their
+dimension default to `int64` for unpacked results. A DEM marked `APPROXIMATE` still
+refuses sampling.
+
+### Exporting a circuit
+
+Use `python -m sdim analyze_errors --in circuit.stim --dimension 3 --format xdem --out model.xdem`
+or `sdim.magic.detector_error_model_text(circuit, format="xdem")` for an extended model.
+Use `dem` for the default decoder model. If there are no extended faults, an ordinary
+Clifford circuit can produce a standard DEM even when xDEM was requested.
+When the binary line writer cannot factor a channel exactly, xDEM can retain the
+channel table with an explicit dimension of 2. This encoding cannot preserve
+detector coordinates or xtim provenance. The exporter reports incompatible
+options before opening the output file. See the [T-gate guide](t-gates.md)
+for the exact channel and decoder options.
+
 ## Building and sampling a model
 `sdim.dem` turns a circuit with noise, detectors and logical observables into a detector error model (DEM). Each noise gate becomes one error mechanism, or up to 15 for a gate with class keys (see [Noise gates](noise.md)), so the model does not grow with the qudit dimension. A mechanism adds a random combination of its generators, the changes that the gate's unit X and Z faults make to the detectors and observables. At prime q, mechanisms with a single generator (from N1 `'f'` and `'p'` gates, or from any gate only one of whose unit faults reaches a detector or observable) are merged when their generators are multiples of each other; mechanisms with more generators, such as most N1 `'d'` and N2 gates, are kept as they are. The tests include q = 1000003 and q = 2147483629.
 ```python
@@ -21,7 +96,7 @@ circuit.add_gate('LOGICAL_OBSERVABLE', expr='rec[-1]')
 
 dem = DetectorErrorModel.from_circuit(circuit)
 detectors, observables = dem.sample(100_000) # int64 arrays of values mod q, shapes (100_000, 2) and (100_000, 1)
-dem.write_to_file('model.qdem')
+dem.write_to_file('model.dem')
 
 sampler = dem.compile_sampler(seed=7) # Packs the model once, for drawing many small batches
 detectors, observables = sampler.sample(256)
@@ -29,9 +104,9 @@ detectors, observables = sampler.sample(256)
 detectors, observables = dem.sample(100_000, seed=7, dtype='auto') # Same values as int64 in uint32, half the memory
 ```
 
-Circuit (`.chp`) and detector-model (`.qdem`, `.qxdem`, legacy `.sdem`) files are written in UTF-8
-with LF line separators on every platform. The readers also accept CRLF files. Numeric fields in
-`.qdem` and `.qxdem` use ASCII digits (`0`–`9`); labels and comments can contain Unicode.
+Circuit (`.chp`) and detector-model (`.dem` and `.xdem`) files use UTF-8
+with LF line separators. The readers also accept CRLF. Numeric fields use
+ASCII digits (`0`–`9`). Labels and comments can contain Unicode.
 
 Seeded DEM and `sdim.magic` samples can differ from those of releases before 2.0.0. The distribution is unchanged; see "Seeded outputs change" in the `CHANGELOG.md`.
 

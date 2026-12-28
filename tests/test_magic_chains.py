@@ -415,7 +415,7 @@ def test_shot_law_of_the_sampler_is_the_law(d):
 
 def test_text_form_with_chain_parents():
     """
-    A model with parents writes `parent=A<h>` and reads back equal, and its file says qxdem v2. A
+    A model with parents writes `parent=A<h>` and reads back equal, and its file says xdem v2. A
     model without parents writes the v1 text, and the parents are checked when a model is built.
     """
     for d in (3, 2147483629):
@@ -440,13 +440,13 @@ def test_text_form_with_chain_parents():
 
 
 def test_text_file_header_names_the_version(tmp_path):
-    """write_to_file says qxdem v2 for a model with parents and v1 for one without, and both read back."""
+    """write_to_file says xdem v2 for a model with parents and v1 for one without, and both read back."""
     dem = magic.to_dem(verification(5, 2))
     plain = per_axis_model(verification(5, 2)).to_dem()
     for model, version in ((dem, "v2"), (plain, "v1")):
-        path = tmp_path / f"{version}.qxdem"
+        path = tmp_path / f"{version}.xdem"
         model.write_to_file(path)
-        assert path.read_text().splitlines()[0].endswith(f"(format: qxdem {version})")
+        assert path.read_text().splitlines()[0].endswith(f"(format: xdem {version})")
         assert MagicDetectorErrorModel.read_from_file(path) == model
 
 

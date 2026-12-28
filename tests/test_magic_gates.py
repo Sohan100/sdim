@@ -680,7 +680,7 @@ def test_magic_laws_of_the_new_gates_match_the_statevector(d):
 
 
 # --------------------------------------------------------------------------
-# Weighted rotations (section 16.1 of the note) and the text form qxdem v3
+# Weighted rotations (section 16.1 of the note) and the text form xdem v3
 
 
 @pytest.mark.parametrize("d", (3, 5, 7, 65537, 2147483629))
@@ -712,9 +712,9 @@ def test_weights_of_the_axes_and_the_text_form(d, tmp_path):
         if abs(w) != 1:
             assert f"T^{w % modulus} " in text
     assert MagicDetectorErrorModel.from_text(text) == dem
-    path = tmp_path / "weighted.qxdem"
+    path = tmp_path / "weighted.xdem"
     dem.write_to_file(path)
-    assert path.read_text(encoding="utf-8").startswith("# sdim extended qudit detector error model (format: qxdem v3)")
+    assert path.read_text(encoding="utf-8").startswith("# sdim extended qudit detector error model (format: xdem v3)")
     assert MagicDetectorErrorModel.read_from_file(path) == dem
     # T^w lines read any integer power; T^1 is T.
     assert MagicDetectorErrorModel.from_text(text.replace(" T ", " T^1 ", 1)) == dem
@@ -726,9 +726,9 @@ def test_texts_without_weights_keep_their_version(tmp_path):
     for gate in ("H", "T", "N1", "T_INV", "M_X"):
         c.add_gate(gate, 0)
     c.add_gate("DETECTOR", expr="rec[0]")
-    path = tmp_path / "plain.qxdem"
+    path = tmp_path / "plain.xdem"
     magic.to_dem(c).write_to_file(path)
-    assert "qxdem v2" in path.read_text(encoding="utf-8").splitlines()[0]
+    assert "xdem v2" in path.read_text(encoding="utf-8").splitlines()[0]
     assert "T^" not in str(magic.to_dem(c))
 
 

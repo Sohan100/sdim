@@ -211,7 +211,7 @@ import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import numpy as np
 
@@ -2939,9 +2939,9 @@ class _FaultTable:
         return MagicSampler(self, seed, dtype)
 
     def sample(self, shots: int, seed: int | Sequence[int] | np.random.SeedSequence | None = None, dtype=np.int64,
-               *, postselect=None):
+               *, postselect=None, bit_packed: bool = False):
         """
-        Samples detector and observable values exactly, as `compile_sampler(seed, dtype).sample(shots, postselect=...)`.
+        Samples detector and observable values exactly, using the compiled sampler.
 
         Args:
             shots (int): Number of samples. With `postselect`, the number of attempted shots.
@@ -2950,12 +2950,15 @@ class _FaultTable:
             dtype (optional): Integer dtype of the arrays, or "auto". Defaults to np.int64.
             postselect (optional): The detectors that must be 0 in a kept shot, as for
                 `MagicSampler.sample`. Defaults to None, which keeps every shot.
+            bit_packed (bool): At dimension 2, pack eight results per byte,
+                least significant bit first. Defaults to False.
 
         Returns:
             tuple[np.ndarray, np.ndarray]: Detector values with shape (shots, num_detectors) and
                 observable values with shape (shots, num_observables), as residues mod q, shifts
                 from the noiseless values. With `postselect`, the kept shots only, and a third
-                item: the number of discarded shots, an int.
+                item: the number of discarded shots, an int. With `bit_packed=True`,
+                each result has ceil(columns / 8) bytes per shot.
 
         Raises:
             TypeError: If shots is not an integer.
@@ -2963,7 +2966,7 @@ class _FaultTable:
                 mechanism probability is NaN, or `postselect` is not valid (see
                 `MagicSampler.sample`).
         """
-        return self.compile_sampler(seed, dtype).sample(shots, postselect=postselect)
+        return self.compile_sampler(seed, dtype).sample(shots, postselect=postselect, bit_packed=bit_packed)
 
     def to_generator_lines(self, *, approximate: bool = False) -> GeneratorLineModel:
         """
@@ -3864,12 +3867,12 @@ def _model(circuit: Circuit, merge: bool, compress: bool, drop_gates: bool, comp
 
 # ------------------------------------------------------------------------------ the exported model
 # The first line of a file written by `MagicDetectorErrorModel.write_to_file`.
-_TEXT_HEADER = "# sdim extended qudit detector error model (format: qxdem v1)"
-# A model with chain parents (`parent=A<h>` on an AXIS line) is written as qxdem v2. The body of a
+_TEXT_HEADER = "# sdim extended qudit detector error model (format: xdem v1)"
+# A model with chain parents (`parent=A<h>` on an AXIS line) is written as xdem v2. The body of a
 # model without parents is the same in both versions.
-_TEXT_HEADER_V2 = "# sdim extended qudit detector error model (format: qxdem v2)"
-# A model with an axis of weight other than +1 and -1 (an AXIS line with T^<w>) is written as qxdem v3.
-_TEXT_HEADER_V3 = "# sdim extended qudit detector error model (format: qxdem v3)"
+_TEXT_HEADER_V2 = "# sdim extended qudit detector error model (format: xdem v2)"
+# A model with an axis of weight other than +1 and -1 (an AXIS line with T^<w>) is written as xdem v3.
+_TEXT_HEADER_V3 = "# sdim extended qudit detector error model (format: xdem v3)"
 _HEADER_NAMES = ("DIMENSION", "DETECTORS", "OBSERVABLES", "AXES", "GAUGE")
 _SIGN_NAMES = {1: "T", -1: "T_INV"}
 _SIGN_OF_NAME = {"T": 1, "T_INV": -1}
@@ -3887,7 +3890,7 @@ def _is_rotation_weight(w: int, d: int) -> bool:
 
 
 def _weight_name(w: int, d: int) -> str:
-    """The gate kind of an AXIS line: T, T_INV, or T^<w> with w the residue mod W (qxdem v3)."""
+    """The gate kind of an AXIS line: T, T_INV, or T^<w> with w the residue mod W (xdem v3)."""
     return _SIGN_NAMES.get(w) or f"T^{w % _weight_modulus(d)}"
 
 
@@ -4005,9 +4008,9 @@ class MagicDetectorErrorModel(_FaultTable):
     w, the residue mod 9 at q = 3 and mod q otherwise), b_g, `parent=A<h>` for
     an axis with a parent h < g, the entries of img_g and, after the `|`, the stored row kappa
     over the gauge columns `K<k>` (kappa_g itself for an axis without a parent). A text with a
-    `parent=` is format qxdem v2, and `write_to_file` says so in its header; a model without
-    parents writes the text of qxdem v1 unchanged, and v1 text reads as before. A text with a
-    `T^<w>` is format qxdem v3, and v1 and v2 texts read as before. A `TABLE` line is a
+    `parent=` is format xdem v2, and `write_to_file` says so in its header; a model without
+    parents writes the text of xdem v1 unchanged, and v1 text reads as before. A text with a
+    `T^<w>` is format xdem v3, and v1 and v2 texts read as before. A `TABLE` line is a
     table of `sdim.dem` in the format of `DetectorErrorModel.__str__`, and every `TABLE` line
     comes before the first `ERROR` line. An `ERROR(p)` line is a subgroup mechanism with
     probability p, an `ERROR[T<k>]` line a table mechanism on table k with the table's total as
@@ -4057,6 +4060,11 @@ class MagicDetectorErrorModel(_FaultTable):
             its total, or there are more sources or labels than mechanisms, detectors or
             observables.
     """
+
+    @property
+    def format(self) -> Literal["xdem"]:
+        """Extended detector error model, even with zero axes or dimension 2."""
+        return "xdem"
 
     dimension: int
     num_detectors: int
@@ -4458,7 +4466,7 @@ class MagicDetectorErrorModel(_FaultTable):
         Raises:
             ValueError: With the line number, if a line is not in the format (a label that is
                 not one JSON string literal, an empty row between two `|`, included), a header
-                line is missing, repeated or comes after another kind of line, DIMENSION is not an odd
+                line is missing, repeated or comes after another kind of line, DIMENSION is not a
                 prime below 2**31, an index is out of range, an `AXIS` line is out of order or
                 missing, a label is given twice, a `TABLE` line comes after an `ERROR` line,
                 repeats a name or holds a table that fails `PauliTable.check`, or an `ERROR[Tk]`
@@ -7188,7 +7196,24 @@ from ._magic_lines import (CliffordRecord, LineForm, detector_error_model, detec
 from ._magic_columns import DemWarning  # noqa: E402
 from ._magic_reject import (DemWithReject, PostselectFault, absorbed_faults, canonical_report,  # noqa: E402
                             detector_error_model_with_reject)
-from ._magic_xdem import XdemLaw, XdemModel, read_provenance, read_xdem, xdem_from_circuit  # noqa: E402
+from ._magic_xdem import XdemLaw, XdemModel, read_provenance, read_xdem as _read_binary, xdem_from_circuit  # noqa: E402
+
+
+def read_xdem(text) -> XdemModel | MagicDetectorErrorModel | DetectorErrorModel:
+    """Read xDEM text at any supported dimension. Plain DEM input is also accepted.
+
+    Binary inputs use the xtim-compatible reader, which also accepts
+    stim.DetectorErrorModel. A DIMENSION declaration preserves the native
+    residues, axes, gauges and fault tables. For a file, use shift.load.
+    """
+    # Use the same newline rules with and without a leading comment. A bare
+    # CR must end a comment before the next error instruction.
+    if not isinstance(text, str):
+        return _read_binary(text)
+    from .shift import loads
+
+    return loads(text)
+
 
 __all__ += ["CliffordRecord", "DemWarning", "DemWithReject", "LineForm", "PostselectFault", "absorbed_faults", "canonical_report",
             "detector_error_model", "detector_error_model_text", "detector_error_model_with_reject",

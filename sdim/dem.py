@@ -379,7 +379,7 @@ import threading
 import types
 import warnings
 import weakref
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import numpy as np
 import numpy.random as _numpy_random  # noqa: F401  (loaded here so that a first sample does not pay for it)
@@ -520,10 +520,21 @@ _V1_HEADER_TAG = "(format: qdem v1)"
 
 
 def _read_probability(text: str) -> float:
-    """Read an ASCII probability in qdem or qxdem; float alone also accepts Unicode digits."""
+    """Read an ASCII probability in DEM or xDEM; float alone also accepts Unicode digits."""
     if not text.strip().isascii():
         raise ValueError("a probability must be written with ASCII digits")
     return float(text)
+
+
+def _write_label(label) -> str:
+    """Quote a label only if the JSON reader can recover the same string."""
+    import json
+
+    value = str(label)
+    if _SURROGATE_PAIR.search(value):
+        raise ValueError(f"label {label!r} has a lone surrogate pair, which a JSON string literal reads "
+                         "back as one character. It cannot be written")
+    return json.dumps(value)
 
 
 def _read_label(text: str) -> str:
@@ -1265,6 +1276,11 @@ class DetectorErrorModel:
     detector_labels: list = field(default_factory=list)
     observable_labels: list = field(default_factory=list)
     approximate: bool = False
+
+    @property
+    def format(self) -> Literal["dem"]:
+        """Standard detector error model, including dimension 2."""
+        return "dem"
 
     # The method that makes approximate models of this class, for the message of `_refuse_sampling`.
     _approximated_by = "to_lines or to_generator_lines"
@@ -2344,9 +2360,9 @@ class DetectorErrorModel:
         Raises:
             ValueError: If a table mechanism is not consistent with its
                 table (see `ErrorMechanism`), or a table fails
-                `PauliTable.check`.
+                `PauliTable.check`. A label with a lone surrogate pair
+                is refused because JSON would join it into one character.
         """
-        import json     # here, not at import: labels are written as JSON strings
         lines = [f"DIMENSION {self.dimension}",
                  f"DETECTORS {self.num_detectors}",
                  f"OBSERVABLES {self.num_observables}"]
@@ -2354,10 +2370,10 @@ class DetectorErrorModel:
             lines.append("APPROXIMATE")
         for i, label in enumerate(self.detector_labels):
             if label:
-                lines.append(f"DETECTOR D{i} {json.dumps(str(label))}")
+                lines.append(f"DETECTOR D{i} {_write_label(label)}")
         for i, label in enumerate(self.observable_labels):
             if label:
-                lines.append(f"LOGICAL_OBSERVABLE L{i} {json.dumps(str(label))}")
+                lines.append(f"LOGICAL_OBSERVABLE L{i} {_write_label(label)}")
         written = self._native_mechanism_lines()
         if written is not None:
             tables, names, mechanism_text = written
@@ -2423,12 +2439,8 @@ class DetectorErrorModel:
                 they encode in UTF-16, so the label would not read back.
                 Also as `str(self)`, for a model with table mechanisms.
         """
-        for label in itertools.chain(self.detector_labels, self.observable_labels):
-            if label and _SURROGATE_PAIR.search(str(label)):
-                raise ValueError(f"label {label!r} has a lone surrogate pair, which a JSON string literal reads "
-                                 "back as one character; it cannot be written")
         header = [
-            "# sdim compact qudit detector error model (format: qdem v2)",
+            "# sdim compact qudit detector error model (format: dem v2)",
             "# ERROR(pi) g_1 | g_2 | ... : with probability pi, add sum_j a_j g_j,",
             "#   a_j i.i.d. uniform on Z_d (identity included); mechanisms are independent.",
             "# Coefficients are residues mod DIMENSION.  Targets Dk are detectors, Lk observables.",

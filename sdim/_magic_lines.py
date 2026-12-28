@@ -527,7 +527,7 @@ def split_records(model, *, max_alternatives: int = DEFAULT_MAX_LINES, columns=N
                          f"above the budget {max_alternatives}. A mechanism of rank r has q**r - 1 alternatives "
                          f"(q = {d}), so this count grows with q. The forms whose size does not depend on q are the "
                          "first-order generator lines (to_generator_lines(approximate=True)) and the exact model "
-                         "itself (MagicDetectorErrorModel and its qxdem text). Use one of them, or raise the budget")
+                         "itself (MagicDetectorErrorModel and its xDEM text). Use one of them, or raise the budget")
     pauli, pauli_tables, records, pauli_alone = [], [], [], []
     for m in range(model.num_mechanisms):
         source = model.source(m)
@@ -1154,7 +1154,7 @@ def _refuse_budget(form: str, total: int, max_lines: int, d: int, detail: str):
     raise ValueError(f"the {form} needs {total} lines, above max_lines = {max_lines} (q = {d}). {detail} These "
                      "counts grow with q. The forms whose size does not depend on q are the first-order generator "
                      "lines (to_generator_lines(approximate=True)) and the exact model itself (MagicDetectorErrorModel "
-                     "and its qxdem text). Use one of them, or a larger max_lines")
+                     "and its xDEM text). Use one of them, or a larger max_lines")
 
 
 def _build(split: _Split, *, cutoff, erasure: bool, max_lines: int, approximate: bool, flips=None) -> LineForm:
@@ -1518,12 +1518,50 @@ def _export_lines(source, cutoff, erasure, max_lines, approximate, expectations=
     return form, flips
 
 
+def _residue_xdem_text(circuit, *, include_expectations: bool, erasure: bool = False, clifford_cutoff=2) -> str:
+    """Write exact mechanisms directly, without expanding channels into independent lines."""
+    from .circuit import _has_magic
+
+    _check_extended_options(circuit, include_expectations, erasure, clifford_cutoff)
+    if _has_magic(circuit):
+        from .magic import to_dem
+
+        return str(to_dem(circuit))
+    return str(DetectorErrorModel.from_circuit(circuit))
+
+
+def _check_extended_options(circuit, include_expectations, erasure, clifford_cutoff) -> None:
+    from .circuit import has_gate
+
+    if erasure:
+        raise ValueError('erasure=True is not an option of an extended xdem file (an xdem line is a fault)')
+    if clifford_cutoff != 2:
+        raise ValueError("clifford_cutoff is not an option of an extended xdem file: nothing is cut")
+    if include_expectations and has_gate(circuit, ("PAULI_EXPECTATION",)):
+        raise ValueError("An xDEM has no PAULI_EXPECTATION columns. To omit them, pass "
+                         "include_expectations=False in Python or --no-expectations on the command line")
+
+
+def _has_detector_coordinates(coords, stim_info) -> bool:
+    """An empty tuple per detector is a placeholder, but (0,) is a coordinate."""
+    def supplied(values):
+        if values is None:
+            return False
+        rows = values.values() if isinstance(values, dict) else values
+        return any(row is not None and len(tuple(row)) for row in rows)
+
+    declared = getattr(stim_info, "detector_coords", None)
+    return supplied(coords) or (declared is not coords and supplied(declared))
+
+
 def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = False,
                               approximate_disjoint_errors: bool = False, max_lines: int = DEFAULT_MAX_LINES,
-                              detector_coordinates=None, format: str = "stim", require_canonical: bool = False,
+                              detector_coordinates=None, format: str = "dem", require_canonical: bool = False,
                               provenance: bool = False, stim_info=None, include_expectations: bool = True) -> str:
     """
-    xtim's `detector_error_model_text` at every prime q: Stim's DEM text at q = 2, sdim's at q > 2.
+    Write a standard DEM (`format="dem"`, the default) or an extended xDEM (`format="xdem"`)
+    at any supported prime dimension. Names are case-insensitive. The older spelling
+    `format="stim"` also selects DEM.
 
     At q = 2 the text is the one xtim writes: the summary `# clifford faults=N cutoff=t
     dropped_mass=m` when the model has Clifford records, the Pauli lines as Stim prints them
@@ -1544,17 +1582,27 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
     `ERASURE(p) <offset> | <gen 1> | ...`. Neither `read_from_file` nor any decoder reads them, as
     no tool reads xtim's own erasure lines.
 
-    `format="xdem"` (q = 2 only) writes xtim's xdem file of the circuit (section 23 of `MAGIC.md`,
+    At q > 2, `format="xdem"` writes the exact model of `sdim.magic.to_dem`, including its
+    channel tables, without the line expansion or budget of `pattern_lines`. An ordinary Clifford
+    circuit with no extensions gives the compact DEM of `DetectorErrorModel.from_circuit`.
+    This encoding refuses `approximate_disjoint_errors=True` and `detector_coordinates`.
+
+    At q = 2, `format="xdem"` normally writes xtim's xDEM file of the circuit (section 23 of `MAGIC.md`,
     `sdim._magic_xdem.xdem_from_circuit`): the plain text above when no line of the circuit has an
     `x` field, and otherwise the `xdem 1` header, the `# xdem absorbed` comment, one axis per T gate
     and the lines with their `x`, `rot` and `late` fields. xtim's `XdemSampler` reads it, and every
     set of its lines has sdim's law. With it, `require_canonical=True` refuses a circuit that is not
     in canonical single-stage form, and `provenance=True` appends xtim's `# provenance` comments.
-    Neither option is taken with `format="stim"`, and `erasure` and an explicit cutoff are refused
+    Both options require q = 2 and `format="xdem"`. Erasure and a non-default cutoff are refused
     on an extended file, as in xtim. The source may also be Stim text, read with `from_stim`, as
     xtim's `Circuit(text).detector_error_model_text` reads it. Its `StimInfo`, or `stim_info` for a
     circuit that `from_stim` made, lets the provenance name the flip of a noisy measurement as xtim
     does (`M rec<k> flip`).
+
+    If xtim's line splitter refuses a qubit channel, the writer preserves the exact table
+    in the same residue encoding as at larger primes. Read it with `sdim.shift.loads`.
+    This fallback refuses provenance, a canonical-form requirement and detector coordinates.
+    `approximate_disjoint_errors=True` explicitly requests xtim's first-order lines instead.
 
     See `pattern_lines` and `erasure_lines` for the other arguments. The columns of
     `PAULI_EXPECTATION` declarations have no place in an extended xdem file, which is refused with them
@@ -1568,26 +1616,47 @@ def detector_error_model_text(source, *, clifford_cutoff=2, erasure: bool = Fals
             stim_info = info
     if not isinstance(erasure, bool):
         raise ValueError(f"erasure must be a bool, not {erasure!r}")
-    if format not in ("stim", "xdem"):
-        raise ValueError(f'format must be "stim" or "xdem", not {format!r}')
-    if format == "stim" and (require_canonical or provenance):
+    label = str.casefold(format) if isinstance(format, str) else None
+    if label not in ("dem", "xdem", "stim"):
+        raise ValueError(f'format must be "dem" or "xdem", got {format!r}')
+    if label != "xdem" and (require_canonical or provenance):
         raise ValueError('require_canonical=True and provenance=True are format="xdem" options')
-    if format == "xdem":
-        from .circuit import Circuit, has_gate
-        from ._magic_xdem import provenance_text, xdem_from_circuit
+    if label == "xdem":
+        from .circuit import Circuit
 
         if not isinstance(source, Circuit):
             raise ValueError('format="xdem" writes the file of a circuit: pass the Circuit')
-        xdem, prov = xdem_from_circuit(source, require_canonical=require_canonical, provenance=provenance,
+        if int(source.dimension) != 2:
+            if require_canonical or provenance:
+                raise ValueError('require_canonical and provenance require the xtim encoding of xDEM at q = 2')
+            if approximate_disjoint_errors:
+                raise ValueError("approximate_disjoint_errors does not apply to xDEM at q > 2. "
+                                 "The model keeps the exact channel tables")
+            if _has_detector_coordinates(detector_coordinates, stim_info):
+                raise ValueError("xDEM with explicit dimension cannot store detector_coordinates")
+            return _residue_xdem_text(source, include_expectations=include_expectations,
+                                      erasure=erasure, clifford_cutoff=clifford_cutoff)
+        from ._magic_xdem import _NoExactSplit, provenance_text, xdem_from_circuit
+
+        try:
+            binary = xdem_from_circuit(source, require_canonical=require_canonical, provenance=provenance,
                                        approximate_disjoint_errors=approximate_disjoint_errors, stim_info=stim_info)
+        except _NoExactSplit:
+            if require_canonical or provenance:
+                raise ValueError("This channel has no exact split into independent lines. "
+                                 "require_canonical and provenance need the xtim encoding") from None
+            if _has_detector_coordinates(detector_coordinates, stim_info):
+                raise ValueError("This channel has no exact split into independent lines. "
+                                 "The exact table cannot store detector_coordinates") from None
+            binary = None
+        if binary is None:
+            # Release the failed operator model's traceback before compiling the exact table.
+            # A successful xtim export of a plain DEM returns the pair (None, None).
+            return _residue_xdem_text(source, include_expectations=include_expectations,
+                                      erasure=erasure, clifford_cutoff=clifford_cutoff)
+        xdem, prov = binary
         if xdem is not None:
-            if erasure:
-                raise ValueError('erasure=True is not an option of an extended xdem file (an xdem line is a fault)')
-            if clifford_cutoff != 2:
-                raise ValueError("clifford_cutoff is not an option of an extended xdem file: nothing is cut")
-            if include_expectations and has_gate(source, ("PAULI_EXPECTATION",)):
-                raise ValueError("an extended xdem file has no PAULI_EXPECTATION columns, and this circuit declares some. "
-                                 "Pass include_expectations=False to write it without them")
+            _check_extended_options(source, include_expectations, erasure, clifford_cutoff)
             return xdem.to_text() + (provenance_text(prov) if prov else "")
     form, flips = _export_lines(source, clifford_cutoff, erasure, max_lines, approximate_disjoint_errors,
                                 include_expectations)

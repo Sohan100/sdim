@@ -182,7 +182,22 @@ def test_analyze_errors_writes_xtims_dem_text(circuit_file, tmp_path):
     assert stim.DetectorErrorModel(text).approx_equals(stim.Circuit(_CIRCUIT).detector_error_model(), atol=1e-12)
 
 
+def test_analyze_errors_advertises_two_formats(capsys):
+    with pytest.raises(SystemExit) as help_exit:
+        main(["analyze_errors", "--help"])
+    assert help_exit.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--format {dem,xdem}" in help_text
+    assert "qxdem" not in help_text and "qdem" not in help_text
+    with pytest.raises(SystemExit) as usage:
+        main(["analyze_errors", "--in", "unused", "--format", "other"])
+    assert usage.value.code == 1
+    err = capsys.readouterr().err
+    assert "dem or xdem" in err and "qxdem" not in err
+
+
 def test_analyze_errors_options(tmp_path):
+    from sdim import shift
     from sdim.magic import detector_error_model_text, to_dem
 
     path = tmp_path / "t.stim"
@@ -197,8 +212,10 @@ def test_analyze_errors_options(tmp_path):
     assert "detector(3, 4) D0" in out.read_text()
     assert main(["analyze_errors", "--in", str(path), "--out", str(out), "--format", "qxdem"]) == 0
     assert out.read_text().rstrip("\n") == str(to_dem(circuit)).rstrip("\n")
+    assert shift.load(out).format == "xdem"
     assert main(["analyze_errors", "--in", str(path), "--out", str(out), "--format", "xdem"]) == 0
     assert out.read_text().startswith("xdem 1")
+    assert shift.load(out).format == "xdem"
     assert main(["analyze_errors", "--in", str(path), "--format", "qxdem", "--erasure"]) == 1
     with pytest.raises(SystemExit) as usage:
         main(["analyze_errors", "--in", str(path), "--clifford-cutoff", "x"])
@@ -207,8 +224,42 @@ def test_analyze_errors_options(tmp_path):
     q3 = tmp_path / "q3.stim"
     q3.write_text("R 0 1\nH 0\nT 0\nDEPOLARIZE1(0.01) 0\nT_DAG 0\nH 0\nCX 0 1\nM 0 1\n"
                   "DETECTOR rec[-2]\nDETECTOR rec[-1]\n")
-    assert main(["analyze_errors", "--in", str(q3), "--dimension", "3", "--out", str(out)]) == 0
+    assert main(["analyze_errors", "--in", str(q3), "--dimension", "3", "--out", str(out), "--format", "DEM"]) == 0
     assert DetectorErrorModel.read_from_file(str(out)).num_detectors == 2
+    odd = from_stim(q3.read_text(), dimension=3)
+    expected = detector_error_model_text(odd, format="xdem")
+    assert expected == str(to_dem(odd))
+    for fmt in ("xdem", "xDem", "xDEM", "qxdem"):
+        assert main(["analyze_errors", "--in", str(q3), "--dimension", "3", "--out", str(out),
+                     "--format", fmt]) == 0
+        assert out.read_text() == expected
+        assert shift.load(out).format == "xdem"
+
+
+def test_odd_prime_xdem_refuses_unrepresentable_coordinates(tmp_path, capsys):
+    path = tmp_path / "coords.stim"
+    path.write_text("R 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR(0) rec[-1]\n")
+    out = tmp_path / "out.xdem"
+    args = ["analyze_errors", "--in", str(path), "--out", str(out), "--dimension", "3", "--format", "xdem"]
+    assert main(args) == 4
+    assert "detector_coordinates" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_analyze_errors_preserves_an_exact_qubit_table(tmp_path, capsys):
+    from sdim import magic, shift
+
+    path, out = tmp_path / "channel.stim", tmp_path / "channel.xdem"
+    text = "RX 0\nT 0\nPAULI_CHANNEL_1(0.1,0,0.2) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\n"
+    path.write_text(text)
+    args = ["analyze_errors", "--in", str(path), "--out", str(out), "--format", "xDem"]
+    assert main(args) == 0
+    assert shift.load(out) == magic.to_dem(from_stim(text))
+    previous = out.read_bytes()
+    path.write_text(text.replace("DETECTOR ", "DETECTOR(0) "))
+    assert main(args) == 4
+    assert "detector_coordinates" in capsys.readouterr().err
+    assert out.read_bytes() == previous
 
 
 def test_no_expectations(tmp_path, capsys):
@@ -221,6 +272,12 @@ def test_no_expectations(tmp_path, capsys):
     assert main(["analyze_errors", "--in", str(path), "--format", "qxdem"]) == 4
     assert "--no-expectations" in capsys.readouterr().err
     assert main(["analyze_errors", "--in", str(path), "--format", "qxdem", "--no-expectations"]) == 0
+    path.write_text("RX 0\nT 0\nX_ERROR(0.1) 0\nT_DAG 0\nMX 0\nDETECTOR rec[-1]\nPAULI_EXPECTATION(0) Z0\n")
+    for q in ("2", "3"):
+        args = ["analyze_errors", "--in", str(path), "--dimension", q, "--format", "xDEM"]
+        assert main(args) == 4
+        assert "--no-expectations" in capsys.readouterr().err
+        assert main(args + ["--no-expectations"]) == 0
 
 
 def test_analyze_errors_matches_xtims_command_line(circuit_file, tmp_path):

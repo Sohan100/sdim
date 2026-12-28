@@ -770,7 +770,7 @@ These tests use the reference code `tests/_magic_chains.py`, which builds the ch
 | The stored chain rows add up to the per-axis rows, the phases, noiseless values and gauge columns are equal, and so are the laws and totals of random fault sets | `test_stored_chain_rows_add_up_to_the_per_axis_rows` | 3, 5, 7 and the three large primes |
 | The first-order lines, their reading and the exact corrections are those of the per-axis form | `test_lines_and_corrections_do_not_depend_on_the_form` | 3, 5, 7 and the three large primes |
 | The per-shot code of the sampler is uniform on the law, over every coin value | `test_shot_law_of_the_sampler_is_the_law` | 3, 5, 7 |
-| The text form with `parent=A<h>` (qxdem v2), and v1 for a model without parents | `test_text_form_with_chain_parents`, `test_text_file_header_names_the_version` | 3, 5, 2147483629 |
+| The text form with `parent=A<h>` (xDEM residue encoding v2), and v1 for a model without parents | `test_text_form_with_chain_parents`, `test_text_file_header_names_the_version` | 3, 5, 2147483629 |
 | The stored rows of the verification circuit grow linearly in the rounds | `test_model_and_sampler_are_linear_in_rounds` | 3, 2147483629 |
 | Seeded samples of the chain form | `test_seeded_samples_of_the_chain_form_are_frozen` | 3, 5, 7 and the three large primes |
 
@@ -809,7 +809,7 @@ The theorem of section 8 and the model of section 5 hold with weights by the sam
 
 At $q = 2$ the weight is a residue mod 8 and the rotation is not Clifford for odd $w$. The law of the odd-$q$ sections uses $1/2$ mod $q$ and does not apply at $q = 2$. `sdim.magic` stores the weight at $q = 2$ in the same field, and the qubit law reads it there.
 
-The text form of `MagicDetectorErrorModel` writes an axis of weight $\pm 1$ as `T` or `T_INV`, as before, and an axis of any other weight $w$ as `T^<w>`, with $w$ the residue in $[0, \mu)$. A text with such an axis is format qxdem v3. The texts of qxdem v1 and v2 read as before, and a model with weights $\pm 1$ only writes them unchanged.
+The text form of `MagicDetectorErrorModel` writes an axis of weight $\pm 1$ as `T` or `T_INV`, as before, and an axis of any other weight $w$ as `T^<w>`, with $w$ the residue in $[0, \mu)$. A text with such an axis is format xDEM residue encoding v3. The texts of xDEM residue encoding v1 and v2 read as before, and a model with weights $\pm 1$ only writes them unchanged.
 
 #### 16.2 The gates
 
@@ -1110,7 +1110,7 @@ The xtim data are in `tests/testdata/xtim/ch_tpp.json`, made by `make_ch_tpp.py`
 | The matrices of `sdim.unitary` against the statevector oracle's own | the tests above and `test_cirq_export_matches_the_oracle` | 2, 3, 5, 7 |
 | Propositions 16.3 and 16.4 as unitaries | `test_decompositions_are_the_gates` | 2, 3, 5, 7 |
 | Propositions 16.3 and 16.4 on basis states with exact integer phases | `test_diagonal_decompositions_in_closed_form` | 2, 3, 5, 7 and the three large primes |
-| Proposition 16.1: weights in the analysis, the text form qxdem v3, refused Clifford weights | `test_weights_of_the_axes_and_the_text_form`, `test_texts_without_weights_keep_their_version`, `test_a_clifford_weight_is_not_an_axis` | 3, 5, 7 and the large primes |
+| Proposition 16.1: weights in the analysis, the text form xDEM residue encoding v3, refused Clifford weights | `test_weights_of_the_axes_and_the_text_form`, `test_texts_without_weights_keep_their_version`, `test_a_clifford_weight_is_not_an_axis` | 3, 5, 7 and the large primes |
 | Proposition 16.1 on the decomposed gates: the law of every fault against the statevector | `test_magic_laws_of_the_new_gates_match_the_statevector` | 3, 5, 7 |
 | Proposition 16.1 on the decomposed gates against the sparse reference with weighted rotations: rows, gauge rows, phases, verdicts, noiseless values and laws | `test_diagonal_gates_match_the_sparse_reference` | 3, 5, 7 and the three large primes |
 | The refusals of the stabilizer simulators and `sdim.dem` | `test_stabilizer_simulators_and_dems_refuse_the_new_gates` | 2, 3, 2147483629 |
@@ -1940,7 +1940,7 @@ Section 5.3 leaves out of the model every unit fault whose row is a gauge shift,
 | Pattern lines with a cutoff $t$ | at most $N_t$ | $q^{v-s+\min(t,s)}$ per record |
 | Exact split of a Pauli part (21.6) | the lines of $G$ | $q^k\log q^k$ for a span of dimension $k$ |
 
-The pattern form and the erasure form both read every alternative of a rotating mechanism, $q^r - 1$ of them, and the pattern form enumerates $W$ and the lines of the Pauli mechanisms, $(q^k - 1)/(q - 1)$ for a span of dimension $k$. They cannot be flat in $q$. Both forms count what they would read before they read it, in closed form: the alternatives first, then the Pauli lines (bounded by the number of generators, and by their rank when that bound is over the budget) and the candidate lines of the records. They refuse above one budget for the whole form (`max_lines`, $10^6$ by default), with an error that names the counts and points to the two forms whose size does not depend on $q$: the first-order generator lines of section 6.6 and the exact model itself (`MagicDetectorErrorModel` and its qxdem text). xtim has two caps instead, $v \le 12$ for the full split and $2^{12}$ candidates per fault. The enumerations visit only the candidates they count: the alternatives as the vectors $c \in \mathbb{F}_q^r$, named by the first Pauli of each in closed form, and the candidate lines of a record as the vectors with a leading 1. A record whose offset law mixes fully ($pq/(q-1) \ge 1$) is refused whatever `approximate_disjoint_errors` says, where xtim writes it as its disjoint law. A record costs its own law (section 6.2) and its lines. Every residue is below $q$ and every product is reduced at once, as everywhere in `sdim.magic`.
+The pattern form and the erasure form both read every alternative of a rotating mechanism, $q^r - 1$ of them, and the pattern form enumerates $W$ and the lines of the Pauli mechanisms, $(q^k - 1)/(q - 1)$ for a span of dimension $k$. They cannot be flat in $q$. Both forms count what they would read before they read it, in closed form: the alternatives first, then the Pauli lines (bounded by the number of generators, and by their rank when that bound is over the budget) and the candidate lines of the records. They refuse above one budget for the whole form (`max_lines`, $10^6$ by default), with an error that names the counts and points to the two forms whose size does not depend on $q$: the first-order generator lines of section 6.6 and the exact model itself (`MagicDetectorErrorModel` and its xDEM text). xtim has two caps instead, $v \le 12$ for the full split and $2^{12}$ candidates per fault. The enumerations visit only the candidates they count: the alternatives as the vectors $c \in \mathbb{F}_q^r$, named by the first Pauli of each in closed form, and the candidate lines of a record as the vectors with a leading 1. A record whose offset law mixes fully ($pq/(q-1) \ge 1$) is refused whatever `approximate_disjoint_errors` says, where xtim writes it as its disjoint law. A record costs its own law (section 6.2) and its lines. Every residue is below $q$ and every product is reduced at once, as everywhere in `sdim.magic`.
 
 #### 21.12 Tests
 
@@ -2234,7 +2234,7 @@ The tests are in `tests/test_magic_output.py`. The statevector is `tests/_statev
 
 ### 23. xtim's xdem files at q = 2
 
-xtim writes its extended detector error model as an xdem file (`docs/xdem.md` of [2], sections 1 and 2), and its `XdemSampler` samples, decodes and scores from the file alone. This section maps the file to sdim's model at $q = 2$ (section 19) and its operator form (section 5.4), and back, and proves that the two have the same law. `sdim._magic_xdem` implements it: `read_xdem` and `XdemModel.from_file` read a file, and `detector_error_model_text(circuit, format="xdem")` writes one. At odd $q$ sdim writes its own text (`MagicDetectorErrorModel`, qxdem), which holds the same objects with residues mod $q$.
+xtim writes its extended detector error model as an xdem file (`docs/xdem.md` of [2], sections 1 and 2), and its `XdemSampler` samples, decodes and scores from the file alone. This section maps the file to sdim's model at $q = 2$ (section 19) and its operator form (section 5.4), and back, and proves that the two have the same law. `sdim._magic_xdem` implements it: `read_xdem` and `XdemModel.from_file` read a file, and `detector_error_model_text(circuit, format="xdem")` writes one. At odd $q$, sdim writes xDEM with an explicit dimension (`MagicDetectorErrorModel`). This encoding holds the same objects with residues mod $q$ and also supports $q = 2$.
 
 #### 23.1 The file
 
