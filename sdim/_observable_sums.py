@@ -19,6 +19,7 @@ from bisect import bisect_left
 
 from . import _ancilla
 from . import circuit as _circuit
+from ._locks import under_lock
 from .gatedata import ObservablePartsError
 from .pauli_channel import _LazyPattern
 
@@ -332,6 +333,13 @@ def _sum_of(parts: list, records: int, first: int, q: int):
 
 # The circuits.
 
+def _block_and_copy(operations, circuit, places):
+    if operations.closed:
+        return None, None
+    store = operations.folded_store()
+    return _store_block(store), _without_lines(store, circuit.gate_data, places)
+
+
 def added_up(circuits: list, places: bool = True, dimension: int | None = None) -> list:
     """
     Circuits that run one after another, with one line per observable: `circuits` itself unless an index occurs
@@ -351,11 +359,7 @@ def added_up(circuits: list, places: bool = True, dimension: int | None = None) 
         operations = _circuit.operations_of(circuit) if type(circuit) is _circuit.Circuit else circuit.operations
         block = None
         if type(operations) is _circuit._OperationStore:
-            with operations.lock:
-                if not operations.closed:
-                    store = operations.folded_store()
-                    block = _store_block(store)
-                    new = _without_lines(store, circuit.gate_data, places)
+            block, new = under_lock(operations.lock, _block_and_copy, operations, circuit, places)
             if block is None:
                 operations = circuit.operations
         if block is None:

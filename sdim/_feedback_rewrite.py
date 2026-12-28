@@ -187,15 +187,18 @@ def _copy_store(store: _OperationStore) -> _OperationStore:
     A store with the same calls, which later calls and changes of params do not reach.  For a store
     whose calls are all in its arrays, none of them odd.
     """
-    with store:
-        copied = _OperationStore()
-        copied.rows = store.rows[:]
-        copied.qudits = store.qudits[:]
-        copied.targets = store.targets[:]
-        copied.heads = list(store.heads)
-        copied.params = [dict(value) if type(value) is dict else value for value in store.params]
-        copied.terms = store.terms[:]
-        copied.term_ends = store.term_ends[:]
+    return store.held(_copy_arrays, store)
+
+
+def _copy_arrays(store):
+    copied = _OperationStore()
+    copied.rows = store.rows[:]
+    copied.qudits = store.qudits[:]
+    copied.targets = store.targets[:]
+    copied.heads = list(store.heads)
+    copied.params = [dict(value) if type(value) is dict else value for value in store.params]
+    copied.terms = store.terms[:]
+    copied.term_ends = store.term_ends[:]
     return copied
 
 
@@ -206,28 +209,34 @@ def _circuit_of(num_qudits: int, dimension: int, gate_data, operations) -> Circu
     return circuit
 
 
+def _rewrite_arrays(store, native, n, d):
+    arrays = store.block_arrays()       # packs the calls and writes loops out
+    if arrays is None or store.odd:
+        return None
+    ends, gates, kinds, params, size, qudits, targets, _ = arrays
+    feedback = gates == FEEDBACK_GATE_ID
+    if feedback.any() and not isprime(d):
+        return None
+    made = native.feedback_rewrite(ends, gates, kinds, qudits[:size], targets[:size], params, n, d,
+                                   FEEDBACK_GATE_ID, _REFUSED_BITS, _UNITS)
+    if made is None:
+        return None
+    frozen = _copy_arrays(store)
+    rows = np.frombuffer(bytes(store.rows[:32 * len(ends)]), dtype=_ROW_TYPE)
+    return made, frozen, rows
+
+
 def _rewrite_store(circuit: Circuit, store: _OperationStore):
     """rewrite() by sdim._native over the store's arrays, or None where the Python pass must do it."""
     native = _backend._native()
     n, d = circuit.num_qudits, circuit.dimension
     if native is None or not hasattr(native, "feedback_rewrite"):
         return None
-    with store:
-        arrays = store.block_arrays()       # packs the calls and writes loops out
-        if arrays is None or store.odd:
-            return None
-        ends, gates, kinds, params, size, qudits, targets, _ = arrays
-        feedback = gates == FEEDBACK_GATE_ID
-        if feedback.any() and not isprime(d):
-            return None
-        made = native.feedback_rewrite(ends, gates, kinds, qudits[:size], targets[:size], params, n, d,
-                                       FEEDBACK_GATE_ID, _REFUSED_BITS, _UNITS)
-        if made is None:
-            return None
-        source, new_ends, new_qudits, new_targets, ir_rows, kept, spares = made
-        frozen = _copy_store(store)
-        rows = np.frombuffer(bytes(store.rows[:32 * len(ends)]), dtype=_ROW_TYPE)
-
+    held = store.held(_rewrite_arrays, store, native, n, d)
+    if held is None:
+        return None
+    made, frozen, rows = held
+    source, new_ends, new_qudits, new_targets, ir_rows, kept, spares = made
     gate_data = circuit.gate_data
     out = _OperationStore()
     out.heads = list(frozen.heads)

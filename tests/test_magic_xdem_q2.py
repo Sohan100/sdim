@@ -1224,13 +1224,14 @@ def test_native_plain_ranges_reject_invalid_indices():
     assert not det.any()
 
 
-def test_native_sparse_ranges_keep_singleton_errors_in_line_order():
+@pytest.mark.parametrize("empty", [2, 3, 4, 16])
+def test_native_sparse_ranges_keep_singleton_errors_in_line_order(empty):
     from sdim import _backend
 
     native = _backend._native()
     if native is None:
         pytest.skip("needs sdim._native")
-    ends = np.array([0, 1, 1, 3, 4] + [4] * 16, dtype=np.int64)
+    ends = np.array([0, 1, 1, 3, 4] + [4] * empty, dtype=np.int64)
     hits = np.array([0, 1, 1, 1], dtype=np.int64)
     np.testing.assert_array_equal(native.xdem_repeats(hits, ends, 2), [2])
     hits[0] = 2
@@ -1240,6 +1241,12 @@ def test_native_sparse_ranges_keep_singleton_errors_in_line_order():
     ends[1] = 5
     with pytest.raises(ValueError, match="invalid XDEM range"):
         native.xdem_repeats(hits, ends, 2)
+
+    # A duplicate ends the search in its line, even with an invalid ID after it.
+    ends[:4] = [0, 3, 3, 3]
+    ends[-1] = 4
+    hits[:] = [1, 1, -1, 0]
+    np.testing.assert_array_equal(native.xdem_repeats(hits, ends, 2), [0])
 
 
 def test_plain_byte_ranges_xor_each_hit_across_empty_lines():

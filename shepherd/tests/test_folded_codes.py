@@ -247,7 +247,7 @@ INTERRUPTED = """
 import _thread, signal, sys, threading, time
 import numpy as np
 sys.path.insert(0, sys.argv[1])
-from test_folded_codes import memory
+from test_folded_codes import memory, sdim_native
 from shepherd.decoder import Decoder
 from shepherd.decoders._folded import FoldedMatching, FoldedUnionFind
 name, q, d = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
@@ -256,27 +256,58 @@ decoder = Decoder.create(name)
 short = cls(lambda k: decoder.compile_decoder_for_dem(memory("repetition", d, q, k, 0.02)), 10 ** 6, 8, 80)
 rng = np.random.default_rng(1)
 det = np.flatnonzero(rng.random(short.num_detectors) < 0.05)
-ptr = np.arange(201) * det.size
-rows = ptr, np.tile(det, 200), np.ones(200 * det.size, dtype=np.int64)
-if hasattr(signal, "setitimer"):
-    signal.signal(signal.SIGALRM, signal.default_int_handler)
-    signal.setitimer(signal.ITIMER_REAL, 0.5)
-else:           # Windows
-    threading.Timer(0.5, _thread.interrupt_main).start()
+# At d = 41 each shot has about two million events. Checking 200 copies alone took over 9 GiB.
+shots = 4 if d == 41 else 200
+ptr = np.arange(shots + 1, dtype=np.int64) * det.size
+rows = ptr, np.tile(det, shots), np.ones(shots * det.size, dtype=np.int64)
+native = sdim_native()
+decode = getattr(native, short._kernel)
+interrupted = False
+
+def interrupt(*args):
+    # Arm after checking the input. Both kernels write a nonnegative status after each shot.
+    global interrupted
+    status = args[-1]
+    status[-1] = -1
+    timer = None
+    if hasattr(signal, "setitimer"):
+        signal.signal(signal.SIGALRM, signal.default_int_handler)
+        signal.setitimer(signal.ITIMER_REAL, 0.5)
+    else:           # Windows
+        timer = threading.Timer(0.5, _thread.interrupt_main)
+        timer.start()
+    try:
+        # A short level can return quickly to request a longer graph.
+        # Allow the retry and arm a fresh timer only inside that call.
+        return decode(*args)
+    except KeyboardInterrupt:
+        interrupted = status[-1] == -1
+        raise
+    finally:
+        if timer is None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        else:
+            timer.cancel()
+
+setattr(native, short._kernel, interrupt)
 began = time.perf_counter()
 try:
     short.decode_shots_sparse(*rows)
 except KeyboardInterrupt:
+    if not interrupted:
+        raise
     print("stopped", time.perf_counter() - began)
+else:
+    raise AssertionError("the decoder finished before the interrupt")
 """
 
 
 @pytest.mark.parametrize("name, q, d", (("union_find", 2, 5), ("pymatching", 2, 5), ("pymatching", 3, 41)))
 def test_ctrl_c(name, q, d):
-    """A signal stops a call that would take minutes."""
+    """A signal stops a long sparse decode while the native kernel still has shots to do."""
     out = subprocess.run([sys.executable, "-c", INTERRUPTED, str(pathlib.Path(__file__).parent), name, str(q), str(d)],
                          capture_output=True, text=True, timeout=60)
-    assert out.stdout.startswith("stopped"), out.stderr
+    assert out.returncode == 0 and out.stdout.startswith("stopped"), out.stderr
     assert float(out.stdout.split()[1]) < 10
 
 

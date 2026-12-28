@@ -28,6 +28,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#endif
+
 #include "flip_simulator.hpp"
 #include "axpy_mod.hpp"
 #include "numpy_out.hpp"
@@ -895,15 +899,18 @@ struct XdemRanges {
     ConstInt64Vector hits, offsets;
     size_t shots;
 
-    template <size_t minimum = 1, typename Visit>
+    template <size_t minimum = 1, bool sparse = false, typename Visit>
     void each(Visit visit) const {
         if (reinterpret_cast<uintptr_t>(hits.data()) % alignof(int64_t) ||
             reinterpret_cast<uintptr_t>(offsets.data()) % alignof(int64_t))
             throw nb::value_error("unaligned XDEM ranges");
         if (!offsets.shape(0) || offsets.data()[0] != 0)
             throw nb::value_error("XDEM offsets must start at zero");
-        size_t start = 0;
-        for (size_t i = 0; i + 1 < offsets.shape(0); ++i) {
+        size_t start = 0, i = 0;
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+        if constexpr (sparse) i = sparse_ranges<minimum>(start, visit);
+#endif
+        for (; i + 1 < offsets.shape(0); ++i) {
             const auto end = static_cast<uint64_t>(offsets.data()[i + 1]);
             if (end < start || end > hits.shape(0)) throw nb::value_error("invalid XDEM range");
             if (end - start >= minimum) visit(i, start, end);
@@ -912,6 +919,53 @@ struct XdemRanges {
         if (start != hits.shape(0)) throw nb::value_error("XDEM ranges must cover all firings");
     }
 
+    static bool separate(const PackedRows& rows, const ConstInt64Vector& offsets) {
+        if (!rows.shape(0) || !rows.shape(1)) return true;
+        const auto a = reinterpret_cast<uintptr_t>(rows.data()), b = reinterpret_cast<uintptr_t>(offsets.data());
+        return a <= b ? (b - a) / rows.shape(1) >= rows.shape(0) : (a - b) / sizeof(int64_t) >= offsets.shape(0);
+    }
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    // Select nonempty rows for XOR and rows with at least two hits for collisions.
+    // Unsigned deltas keep decreases in the mask for the ordered bounds checks.
+    template <size_t minimum, typename Visit>
+    __attribute__((target("avx2"))) size_t sparse_ranges(size_t& start, Visit& visit) const {
+        static_assert(minimum == 1 || minimum == 2);
+        const size_t lines = offsets.shape(0) - 1;
+        size_t i = 0;
+        for (; lines - i >= 64; i += 64) {
+            uint64_t empty = 0;
+            for (size_t j = 0; j < 64; j += 4) {
+                const auto* p = offsets.data() + i + j;
+                const auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+                const auto b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + 1));
+                __m256i skip;
+                if constexpr (minimum == 1) {
+                    skip = _mm256_cmpeq_epi64(a, b);
+                } else {
+                    const auto pairs = _mm256_srli_epi64(_mm256_sub_epi64(b, a), 1);
+                    skip = _mm256_cmpeq_epi64(pairs, _mm256_setzero_si256());
+                }
+                empty |= static_cast<uint64_t>(_mm256_movemask_pd(_mm256_castsi256_pd(skip))) << j;
+            }
+            for (uint64_t active = ~empty; active; active &= active - 1) {
+                const size_t line = i + std::countr_zero(active);
+                if constexpr (minimum == 2) start = static_cast<uint64_t>(offsets.data()[line]);
+                const auto end = static_cast<uint64_t>(offsets.data()[line + 1]);
+                if (end < start || end > hits.shape(0)) throw nb::value_error("invalid XDEM range");
+                if (end - start >= minimum) visit(line, start, end);
+                start = end;
+            }
+            if constexpr (minimum == 2) {
+                // A skipped singleton can overrun the hits buffer, including at the block boundary.
+                start = static_cast<uint64_t>(offsets.data()[i + 64]);
+                if (start > hits.shape(0)) throw nb::value_error("invalid XDEM range");
+            }
+        }
+        return i;
+    }
+#endif
+
     size_t shot(size_t j) const {
         const auto s = static_cast<uint64_t>(hits.data()[j]);
         if (s >= shots) throw nb::index_error("XDEM shot out of bounds");
@@ -919,7 +973,7 @@ struct XdemRanges {
     }
 };
 
-template <typename Stamp, bool short_rows = false>
+template <typename Stamp, bool short_rows = false, bool sparse = false>
 std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
     std::vector<Stamp> last(ranges.shots);
     std::vector<int64_t> bad;
@@ -953,12 +1007,12 @@ std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
     // A single hit cannot collide. Check sparse shot IDs consecutively,
     // falling back to the original walk for diagnostic ordering.
     const size_t n = ranges.hits.shape(0);
-    if (n && n <= ranges.offsets.shape(0) / 4 &&
+    if (n && n <= ranges.offsets.shape(0) / (sparse ? 1 : 2) &&
         !(reinterpret_cast<uintptr_t>(ranges.hits.data()) % alignof(int64_t))) {
         size_t i = 0;
         while (i < n && static_cast<uint64_t>(ranges.hits.data()[i]) < ranges.shots) ++i;
         if (i == n) {
-            ranges.each<2>(check);
+            ranges.each<2, sparse>(check);
             return bad;
         }
     }
@@ -966,7 +1020,7 @@ std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
     return bad;
 }
 
-template <bool short_rows>
+template <bool short_rows, bool sparse = false>
 nb::object xdem_repeats(ConstInt64Vector hits, ConstInt64Vector offsets, size_t shots) {
     const XdemRanges ranges{hits, offsets, shots};
     std::vector<int64_t> bad;
@@ -974,9 +1028,12 @@ nb::object xdem_repeats(ConstInt64Vector hits, ConstInt64Vector offsets, size_t 
         nb::gil_scoped_release release;
         if (offsets.shape(0) <= 65536)
             bad = repeated_lines<uint16_t>(ranges);
-        else if (offsets.shape(0) - 1 <= UINT32_MAX)
-            bad = repeated_lines<uint32_t, short_rows>(ranges);
-        else
+        else if (offsets.shape(0) - 1 <= UINT32_MAX) {
+            if (sparse && sdim_native::isa_supported(sdim_native::Isa::avx2))
+                bad = repeated_lines<uint32_t, short_rows, true>(ranges);
+            else
+                bad = repeated_lines<uint32_t, short_rows>(ranges);
+        } else
             bad = repeated_lines<uint64_t>(ranges);
     }
     return sdim_native::numpy_array(std::move(bad));
@@ -1014,6 +1071,7 @@ void xor_xdem_masks(PackedRows det, PackedRows obs, int nd, ConstInt64Vector hit
     });
 }
 
+template <bool sparse>
 void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector hits, ConstInt64Vector offsets,
                      ConstInt64Vector ptr, ConstInt64Vector idx) {
     const size_t d = det.shape(1), o = obs.shape(1);
@@ -1023,8 +1081,16 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
         static_cast<uint64_t>(ptr.data()[ptr.shape(0) - 1]) != idx.shape(0))
         throw nb::value_error("inconsistent XDEM target arrays");
     const XdemRanges ranges{hits, offsets, det.shape(0)};
+    if constexpr (sparse) {
+        // Look ahead only when a store cannot change a later offset.
+        if (!XdemRanges::separate(det, offsets) || !XdemRanges::separate(obs, offsets) ||
+            !XdemRanges::separate(det, hits) || !XdemRanges::separate(obs, hits) ||
+            !sdim_native::isa_supported(sdim_native::Isa::avx2))
+            return xor_xdem_ranges<false>(det, obs, nd, hits, offsets, ptr, idx);
+    }
+    const bool can_preload = sparse && XdemRanges::separate(det, idx) && XdemRanges::separate(obs, idx);
     nb::gil_scoped_release release;
-    ranges.each([&](size_t line, size_t start, size_t end) {
+    ranges.each<1, sparse>([&](size_t line, size_t start, size_t end) {
         const auto lo = static_cast<uint64_t>(ptr.data()[line]);
         const auto hi = static_cast<uint64_t>(ptr.data()[line + 1]);
         if (lo > hi || hi > idx.shape(0)) throw nb::value_error("invalid XDEM target range");
@@ -1037,6 +1103,36 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
                     auto* row = det.data() + d * ranges.shot(j);
                     row[x >> 3] ^= static_cast<uint8_t>(1u << (x & 7));
                     row[y >> 3] ^= static_cast<uint8_t>(1u << (y & 7));
+                }
+                return;
+            }
+        }
+        if constexpr (sparse) {
+            // A row with one firing uses the same detector and observable
+            // pointers for every target. Check the first target before the shot.
+            if (end - start == 1 && lo < hi && static_cast<uint64_t>(idx.data()[lo]) < nd) {
+                const auto shot = ranges.shot(start);
+                auto* row = det.data() + d * shot;
+                if (can_preload && (hi - lo == 3 || hi - lo == 4)) {
+                    const uint64_t a = idx.data()[lo], b = idx.data()[lo + 1], c = idx.data()[lo + 2];
+                    const uint64_t e = idx.data()[hi - 1];
+                    if ((b < nd) & (c < nd) & (e < nd)) {
+                        row[a >> 3] ^= static_cast<uint8_t>(1u << (a & 7));
+                        row[b >> 3] ^= static_cast<uint8_t>(1u << (b & 7));
+                        row[c >> 3] ^= static_cast<uint8_t>(1u << (c & 7));
+                        if (hi - lo == 4) row[e >> 3] ^= static_cast<uint8_t>(1u << (e & 7));
+                        return;
+                    }
+                }
+                for (size_t k = lo; k < hi; ++k) {
+                    const auto t = static_cast<uint64_t>(idx.data()[k]);
+                    if (t < nd) {
+                        row[t >> 3] ^= static_cast<uint8_t>(1u << (t & 7));
+                    } else {
+                        const auto bit = t - nd;
+                        if ((bit >> 3) >= o) throw nb::index_error("XDEM target out of bounds");
+                        obs.data()[shot * o + (bit >> 3)] ^= static_cast<uint8_t>(1u << (bit & 7));
+                    }
                 }
                 return;
             }
@@ -1087,11 +1183,16 @@ NB_MODULE(_native, m) {
     m.def("xdem_pack_counts", &xdem_pack_counts, "counts"_a.noconvert(), "packed"_a.noconvert());
     m.def("xdem_offsets", &xdem_offsets, "packed"_a.noconvert(), "offsets"_a.noconvert());
     m.def("xdem_repeats", &xdem_repeats<false>, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
+    m.def("_xdem_sparse_repeats", &xdem_repeats<true, true>, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
+    m.attr("_stock_xdem_repeats") = m.attr("xdem_repeats");
     m.def("xdem_short_repeats", &xdem_repeats<true>, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
     m.def("xor_xdem_masks", &xor_xdem_masks, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "masks"_a.noconvert());
-    m.def("xor_xdem_ranges", &xor_xdem_ranges, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
+    m.def("xor_xdem_ranges", &xor_xdem_ranges<false>, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert());
+    m.def("_xor_xdem_sparse", &xor_xdem_ranges<true>, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
+          "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert());
+    m.attr("_stock_xor_xdem_ranges") = m.attr("xor_xdem_ranges");
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_reference_model(m);
     sdim_native::bind_compile(m);

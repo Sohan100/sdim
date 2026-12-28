@@ -21,6 +21,7 @@ from array import array
 from dataclasses import dataclass, field, fields
 from functools import lru_cache, partial
 from io import BytesIO, StringIO, TextIOWrapper
+from types import MethodType
 from typing import NamedTuple
 
 import numpy as np
@@ -202,16 +203,18 @@ class _LineTable:
     kinds of line.
     """
 
-    __slots__ = ("_p", "_ptr", "_idx", "_special", "_unmade")
+    __slots__ = ("_p", "_ptr", "_idx", "_special", "_unmade", "_rate_index")
 
     def __init__(self, p: np.ndarray, ptr: np.ndarray, idx: np.ndarray, special: dict):
         self._p, self._ptr, self._idx, self._special, self._unmade = p, ptr, idx, special, None
+        self._rate_index = None   # transient, never part of the pickle
 
     @classmethod
     def _deferred(cls, p, ptr, idx, make) -> "_LineTable":
         """A table whose `_special` is `make()`, called at the first use."""
         table = object.__new__(cls)
         table._p, table._ptr, table._idx, table._unmade = p, ptr, idx, make
+        table._rate_index = None
         return table
 
     def __getattr__(self, name):
@@ -529,7 +532,8 @@ class XdemModel:
                 special[i] = True
         if use_table:
             columns = view._p, special, view._ptr, view._idx
-            if compact and omit_empty_mask and special is not None and 64 < n <= 1023:
+            if (compact and omit_empty_mask and ((special is not None and 64 < n <= 1023)
+                                                or (special is None and n >= 65536))):
                 return _CompactColumns(columns)
             return columns
         p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
@@ -942,10 +946,15 @@ class XdemModel:
         nd, no = self._readout_sizes()
         mask = _mask_of(postselect, nd)
         root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
-        rng = np.random.default_rng(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
+        factory = np.random.default_rng
+        rng = factory(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
         n = nd + no
-        if (drawn := self._native_shots(shots, root, rng, nd, no, threads, bit_packed)) is not None:
+        native_shots = self._native_shots
+        if (drawn := native_shots(shots, root, rng, nd, no, threads, bit_packed)) is not None:
             return self._selected(*drawn, mask, bit_packed)
+        owned = (factory is _DEFAULT_RNG and type(native_shots) is MethodType
+                 and native_shots.__func__ is _NATIVE_SHOTS and native_shots.__self__ is self)
+        del native_shots
         if bit_packed:
             dets = np.zeros((shots, (nd + 7) // 8), dtype=np.uint8)
             obs = np.zeros((shots, (no + 7) // 8), dtype=np.uint8)
@@ -956,10 +965,24 @@ class XdemModel:
         compact = type(columns) is _CompactColumns
         p, extended, ptr, idx = columns
         del columns
+        # Resolve the ISA before drawing so a bad override cannot fail only for certain seeds.
+        sparse_isa = False
+        if (shots > 1 and bit_packed is True and extended is None and ptr is not None
+                and type(p) is np.ndarray
+                and len(p) >= 65536 and type(self) is XdemModel and self.sampler_only):
+            from ._backend import native_isa
+            sparse_isa = native_isa() in ("avx2", "avx512")
         rows = ()
         subsets = None
         if extended is None and len(p) * shots < 2 ** 62:
-            fs, first = _fired(rng, shots, p, ranges=True)
+            # Only the stock sampler owns its generator. A replacement may share it.
+            fire = _fired
+            if (compact and owned and 2 <= shots <= 12000 and type(self) is XdemModel
+                    and fire is _REPEATED[0] and _unhooked() and not _replaced()):
+                fs, first = fire(rng, shots, p, ranges=True, _compact=True,
+                                 _table=self.__dict__.get("lines"), _sparse=sparse_isa)
+            else:
+                fs, first = fire(rng, shots, p, ranges=True)
             if len(fs):
                 if ptr is None:
                     from ._backend import _native
@@ -969,9 +992,13 @@ class XdemModel:
                     apply(dets, obs, nd, fs, first, idx)
                 elif bit_packed:
                     from ._backend import _native
-                    apply = getattr(_native(), "xor_xdem_ranges", None) if self.sampler_only else None
+                    native = _native() if self.sampler_only else None
+                    apply = getattr(native, "xor_xdem_ranges", None)
                     if apply is None:
                         from ._magic_xdem_kernel import xor_plain_ranges as apply
+                    elif (sparse_isa and apply is getattr(native, "_stock_xor_xdem_ranges", None)
+                          and type(fs) is np.ndarray and len(p) // 8 <= len(fs) <= len(p) // 2):
+                        apply = native._xor_xdem_sparse
                     apply(dets, obs, nd, fs, first, ptr, idx)
                 else:
                     from ._magic_xdem_kernel import xor_plain_ranges
@@ -1385,7 +1412,108 @@ def _draws_as_choice(redraw) -> bool:
     return True
 
 
-def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
+def _draws_as_binomial(draw) -> bool:
+    """Check the installed NumPy's inversion, mixed draws and stream position once per native function."""
+    return _binomial_compatible(draw, np.__version__)
+
+
+@lru_cache(maxsize=None)
+def _binomial_compatible(draw, version) -> bool:
+    version = version.split(".")
+    if len(version) != 3 or not all(part.isdecimal() for part in version):
+        return False
+    major, minor, patch = map(int, version)
+    if not ((1, 23, 2) <= (major, minor, patch) < (1, 27, 0) or major == 2 and 0 <= minor <= 5):
+        return False
+    for shots in (2, 60, 1024, 10000, 12000):
+        ours = _GENERATOR(_PCG64(shots))
+        theirs = _GENERATOR(_PCG64(shots))
+        for rng in (ours, theirs):
+            rng.integers(2**32, dtype=np.uint32)
+        p = np.tile(np.minimum(np.array([.01, .3, 2., 7., 18., 29.99]) / shots, .5), 128)
+        if shots >= 60:
+            edge = 30. / shots
+            p[[1, 2, 3, -1]] = np.nextafter(edge, 0.), edge, min(.5, np.nextafter(edge, 1.)), .5
+        out = np.empty(len(p) + 1, dtype=np.int64)
+        if (not draw(ours.bit_generator.capsule, ours.binomial, shots, p, out)
+                or out[0] or not same_array(np.diff(out), theirs.binomial(shots, p))
+                or ours.bit_generator.state != theirs.bit_generator.state):
+            return False
+    return True
+
+
+def _pcg_counts(draw, rng, shots, p, out, index):
+    bitgen = rng.bit_generator
+    saved = bitgen.state
+    # advance() also clears the buffered 32-bit word, even if already consumed.
+    if saved.get("bit_generator") != "PCG64" or saved.get("has_uint32") != 0 or saved.get("uinteger") != 0:
+        return False
+    state, inc = saved["state"]["state"], saved["state"]["inc"]
+    mask = (1 << 64) - 1
+    if not draw(shots, p, out, index, state & mask, state >> 64, inc & mask, inc >> 64):
+        return False
+    bitgen.advance(len(p))
+    return True
+
+
+@lru_cache(maxsize=None)
+def _pcg_compatible(draw, indexed, version):
+    """Check the warmed word path against this NumPy in addition to the general binomial probe."""
+    for shots in (2, 1024, 12000):
+        build, ours, theirs = (_GENERATOR(_PCG64(k)) for k in (73, shots, shots))
+        p = np.tile(np.minimum(np.array([.01, .3, 2., 7., 18., 29.99]) / shots, .5), 128)[:-1]
+        out = np.empty(len(p) + 1, dtype=np.int64)
+        index = indexed(build.bit_generator.capsule, build.binomial, shots, p, out, None)
+        if (index is None or not _pcg_counts(draw, ours, shots, p, out, index) or out[0]
+                or not same_array(np.diff(out), theirs.binomial(shots, p))
+                or ours.bit_generator.state != theirs.bit_generator.state):
+            return False
+    return True
+
+
+def _try_count_offsets(rng, shots, p, table=None):
+    """Try the repeated-rate draw on a copy of a private stream. A refusal consumes no randomness."""
+    if not (np.random.Generator is _GENERATOR and np.random.PCG64 is _PCG64 and type(rng) is _GENERATOR
+            and type(rng.bit_generator) is _PCG64 and type(shots) is int and 2 <= shots <= 12000
+            and type(p) is np.ndarray and p.ndim == 1 and p.size and p.dtype == np.float64
+            and p.flags.c_contiguous and p.flags.aligned):
+        return None
+    native = _native()
+    draw = getattr(native, "xdem_count_offsets", None)
+    if draw is None or not _draws_as_binomial(draw):
+        return None
+    attempt = _GENERATOR(_PCG64(0))
+    attempt.bit_generator.state = rng.bit_generator.state
+    out = np.empty(len(p) + 1, dtype=np.int64)
+    args = attempt.bit_generator.capsule, attempt.binomial, shots, p, out
+    # At most 4 MiB of line IDs per compact table. Replacements still see the
+    # five original arguments, even after an earlier draw built an index.
+    indexed = getattr(native, "xdem_indexed_count_offsets", None)
+    if (type(table) is _LineTable and table._p is p and len(p) <= 1 << 22
+            and draw is getattr(native, "_stock_xdem_count_offsets", None) and indexed is not None):
+        previous = table._rate_index
+        word_draw = getattr(native, "_xdem_pcg_offsets", None)
+        if (len(p) >= 65536 and type(previous) is native._XdemRateIndex and word_draw is not None
+                and indexed is getattr(native, "_stock_xdem_indexed_count_offsets", None)
+                and word_draw is getattr(native, "_stock_xdem_pcg_offsets", None)
+                and _pcg_compatible(word_draw, indexed, np.__version__)
+                and _pcg_counts(word_draw, attempt, shots, p, out, previous)):
+            rng.bit_generator.state = attempt.bit_generator.state
+            return out
+        index = indexed(*args, previous)
+        if type(index) is not native._XdemRateIndex:
+            return None
+        table._rate_index = index
+    elif not draw(*args):
+        return None
+    rng.bit_generator.state = attempt.bit_generator.state
+    return out
+
+
+_TRY_COUNT_OFFSETS = _try_count_offsets
+
+
+def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _table=None, _sparse=False) -> tuple:
     """
     (shots, lines) of every firing, each line firing in each shot independently with its probability.
 
@@ -1397,8 +1525,16 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
     """
     if not len(p) or not shots:
         return np.zeros(0, dtype=np.int64), np.zeros(len(p) + 1 if ranges else 0, dtype=np.int64)
-    counts = rng.binomial(shots, p)
-    if ranges:
+    first = None
+    if ranges and _compact:
+        trial = _try_count_offsets
+        first = trial(rng, shots, p, _table) if trial is _TRY_COUNT_OFFSETS else trial(rng, shots, p)
+    counts = rng.binomial(shots, p) if first is None else None
+    if first is not None:
+        # The trial used a stock generator and at most 12,000 shots, so a
+        # small array indexed by shot suffices even for very few hits.
+        exact, lines, n = True, len(p), int(first[-1])
+    elif ranges:
         # Compress only after the single binomial draw. Custom generators may
         # retain and edit their counts during the subsequent draws.
         lines = len(p)
@@ -1439,11 +1575,15 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False) -> tuple:
         indexed = counts is None or _index_by_shot(shots, n)
         if ranges and indexed:
             from ._backend import _native
-            repeated_ranges = getattr(_native(), "xdem_repeats", None)
-            if (exact and 65536 <= lines <= (1 << 32) - 1 and lines <= n <= 6 * lines
-                    and type(p) is np.ndarray and p.dtype == np.float64
-                    and type(fs) is np.ndarray and fs.dtype == np.int64 and fs.shape == (n,)
-                    and fs.flags.c_contiguous and fs.flags.aligned and not np.may_share_memory(fs, first)):
+            native = _native()
+            repeated_ranges = getattr(native, "xdem_repeats", None)
+            if (_sparse and exact and 65536 <= lines <= (1 << 32) - 1 and n < lines
+                    and repeated_ranges is not None and repeated_ranges is getattr(native, "_stock_xdem_repeats", None)):
+                repeated_ranges = native._xdem_sparse_repeats
+            elif (exact and 65536 <= lines <= (1 << 32) - 1 and lines <= n <= 6 * lines
+                  and type(p) is np.ndarray and p.dtype == np.float64
+                  and type(fs) is np.ndarray and fs.dtype == np.int64 and fs.shape == (n,)
+                  and fs.flags.c_contiguous and fs.flags.aligned and not np.may_share_memory(fs, first)):
                 repeated_ranges = getattr(_native(), "xdem_short_repeats", repeated_ranges)
             if repeated_ranges is None:
                 from ._magic_xdem_kernel import repeated_ranges
@@ -2474,6 +2614,16 @@ def _unhooked() -> bool:
             or XdemAxis.__getattribute__ is not object.__getattribute__
             or XdemModel.__getattribute__ is not object.__getattribute__)
 
+
+# The public names may have been replaced even before the first import of this module.
+# Without the original factory and types we cannot assume a private stream.
+try:
+    from numpy.random._generator import Generator as _GENERATOR, default_rng as _DEFAULT_RNG
+    from numpy.random._pcg64 import PCG64 as _PCG64
+except ImportError:
+    _DEFAULT_RNG = _GENERATOR = _PCG64 = None
+
+_NATIVE_SHOTS = XdemModel._native_shots
 
 # What the native answers to the first questions of a model repeat.
 _REPEATED = (_fired, _half_weight_solution, XdemModel._law_bits, XdemModel._composite, XdemModel._bitsets,

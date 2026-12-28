@@ -59,6 +59,19 @@ def test_long_rows(way, q, m, p):
     assert (matmul(np.full((m, n), q - 1), np.full((n, p), other), q) == -n * other % q).all()
 
 
+@pytest.mark.parametrize("q,n", [(257, 32767), (257, 32768), (257, 40_000), (2147483629, 3)])
+@pytest.mark.parametrize("left,right", [(np.int32, np.int32), (np.int32, np.int64), (np.int64, np.int32)])
+def test_plain_int32_inputs_do_not_overflow(q, n, left, right, monkeypatch):
+    monkeypatch.setattr(_backend, "_native", lambda: None)
+    a = np.full((1, n), q - 1, dtype=left)
+    b = np.full((n, 1), q - 1, dtype=right)
+
+    found = matmul(a, b, q)
+
+    assert found.dtype == np.int64 and found.flags.c_contiguous
+    assert (found == n % q).all()
+
+
 def test_the_ways_agree_on_larger_matrices(monkeypatch):
     # Python's integers would take too long here.  The product with a vector is another check.
     for q in (2, 257, 65537, 2147483629):
@@ -110,3 +123,12 @@ def test_shapes_must_fit():
 def test_a_tableau_times_its_inverse(way, q):
     tableau = CliffordTableau.from_circuit(random_circuit(np.random.default_rng(q), 12, q, 200))
     assert tableau.then(tableau.inverse()) == CliffordTableau.from_circuit(Circuit(12, q))
+
+
+@pytest.mark.parametrize("scalar", [np.int32, np.int64, np.uint32, np.uint64])
+@pytest.mark.parametrize("q,n", [(257, 40_000), (65537, 2), (2147483629, 3)])
+def test_dimension_as_a_numpy_integer(way, scalar, q, n):
+    a = np.full((1, n), q - 1, dtype=np.int64)
+    result = matmul(a, a.T, scalar(q))
+    assert result.dtype == np.int64
+    np.testing.assert_array_equal(result, [[n % q]])

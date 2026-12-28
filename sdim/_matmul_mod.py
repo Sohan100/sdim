@@ -6,6 +6,8 @@ that NumPy was built with, and then the values depend on that library.
 """
 from __future__ import annotations
 
+import operator
+
 import numpy as np
 
 from . import _backend
@@ -33,17 +35,22 @@ def matmul(a, b, q: int) -> np.ndarray:
     a, b = (np.require(m, np.int64, ("C", "A")) for m in (a, b))
     out = np.empty((a.shape[0], b.shape[1]), dtype=np.int64)
     threads = min(1 + a.size * b.shape[1] // _PRODUCTS_PER_THREAD, 1 << 10)
-    native.matmul_mod(a, b, q, out, threads if threads == 1 else min(threads, thread_count()), _backend.native_isa())
+    native.matmul_mod(a, b, operator.index(q), out, threads if threads == 1 else min(threads, thread_count()), _backend.native_isa())
     return out
 
 
 def _matmul_plain(a, b, q: int) -> np.ndarray:
     """The same without the extension."""
+    # A NumPy scalar can wrap the bound itself or promote the remainders to float.
+    q = operator.index(q)
     n = a.shape[1]
-    b = np.ascontiguousarray(b.T)       # einsum adds along rows, which is faster
     largest = n * (q - 1) ** 2
+    # einsum accumulates in the operand type. Choose it from the bound, even for int32 inputs.
+    dtype = np.int32 if largest < 1 << 31 else np.int64
+    a = np.asarray(a, dtype=dtype)
+    b = np.ascontiguousarray(b.T, dtype=dtype)       # einsum adds along rows, which is faster
     if largest < 1 << 31:
-        return np.einsum("ij,kj->ik", a.astype(np.int32), b.astype(np.int32)).astype(np.int64) % q
+        return np.einsum("ij,kj->ik", a, b).astype(np.int64) % q
     if largest < 1 << 63:
         return np.einsum("ij,kj->ik", a, b) % q
     # Each sum has at most 2**15 products of 16 and 31 bits.

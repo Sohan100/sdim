@@ -1570,9 +1570,10 @@ class DetectorErrorModel:
                             continue
                         for t, v in gen.items():
                             combined[t] = (combined.get(t, 0) + coeff * v) % d
-                    combined = {t: v for t, v in combined.items() if v}
-                    if combined:
-                        out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
+                    combined = _nonzero_terms(combined)
+                    if not combined:
+                        continue
+                    out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
             out.merge_lines()
         return out
 
@@ -2487,18 +2488,23 @@ class DetectorErrorModel:
                 or an ERROR[Tk] line names an unknown table or does not have
                 one generator per coordinate.
         """
+        with Path(path).open(encoding="utf-8") as file:
+            read = _read_dem_file(cls, file, check_dimension_prime)
+            if read is not None:
+                return read
+            text = file.read()
+        return DetectorErrorModel._read_text(text, check_dimension_prime, cls)
+
+    @staticmethod
+    def _read_text(text: str, check_dimension_prime: bool, model_type) -> "DetectorErrorModel":
+        """The in-memory part of read_from_file, also used for model text without a path."""
         dem = None
         tables: dict = {}
         det_labels: dict = {}
         obs_labels: dict = {}
         mechanisms = []
         seen = set()
-        with Path(path).open(encoding="utf-8") as file:
-            read = _read_dem_file(cls, file, check_dimension_prime)
-            if read is not None:
-                return read
-            text = file.read()
-        read = _read_dem_native(cls, text, check_dimension_prime)
+        read = _read_dem_native(model_type, text, check_dimension_prime)
         if read is not None:
             return read
         lines = text.splitlines()
@@ -2539,7 +2545,7 @@ class DetectorErrorModel:
                     if check_dimension_prime and not _is_prime(value):
                         raise ValueError(f"line {number}: DIMENSION {value} is not prime; compact qudit DEMs "
                                          "require a prime dimension (Z_d must be a field)")
-                    dem = cls(value)
+                    dem = model_type(value)
                 elif value is None:
                     raise ValueError(f"line {number}: {head} must be a non-negative integer, not "
                                      f"{' '.join(fields[1:])!r}")
@@ -10832,6 +10838,11 @@ def _canonical_line(gen: dict, d: int):
         scaled = {t: (v * inv) % d for t, v in items}
     # scaled is built in sorted order, so its items are already the sorted key.
     return tuple(scaled.items()), scaled
+
+
+def _nonzero_terms(combined):
+    # Keep the comprehension's loop inside a call under _gc_paused, including its jump back on Python 3.13.
+    return {t: v for t, v in combined.items() if v}
 
 
 def _projective_points(d: int, k: int):

@@ -397,20 +397,24 @@ shot[0, [3, 700, 701, 9000]] = 1
 name = sys.argv[1]
 def run():
     return Decoder.create(name).compile_decoder_for_dem(dem).decode_shots(shot)
-want = run()
+# Keep the first decoder alive. If its storage is freed before measuring VmSize,
+# the next decoder can fit in the same arena even with no room to grow.
+reference = Decoder.create(name).compile_decoder_for_dem(dem)
+want = reference.decode_shots(shot)
 hard = resource.getrlimit(resource.RLIMIT_AS)[1]
 failed = 0
 for room in range(0, 24 << 20, 1 << 19):
-    got = None
     resource.setrlimit(resource.RLIMIT_AS, (used() + room, hard))
     try:
         got = run()
     except MemoryError:
         failed += 1
+        continue
     finally:
         resource.setrlimit(resource.RLIMIT_AS, (hard, hard))
-    assert got is None or np.array_equal(got, want)
+    assert np.array_equal(got, want)
 assert np.array_equal(run(), want)
+assert np.array_equal(reference.decode_shots(shot), want)
 print("failed" if failed else "none")
 """
 

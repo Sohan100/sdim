@@ -1039,7 +1039,7 @@ template <int Words, typename Out>
 SDIM_WALK_ALIGN void walk_kept_scalar(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states,
                                       int64_t n_blocks, const Out& out) {
     constexpr int kStride = KeptPlan::kStride<Words>;
-    struct alignas(64) State {
+    struct alignas(sdim_walk::kScalarStackAlignment) State {
         uint64_t acc[kStride];  // the words of the entries of the shot's faults, added and collected
         uint64_t mixed;        // not 0 when two faults of the shot share a chain
         uint64_t key, high;

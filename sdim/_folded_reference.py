@@ -499,20 +499,24 @@ def folded_reference(circuit) -> FoldedReference | None:
     doesn't run without Python, an index out of range, or a dimension that is not prime, and with
     numba's JIT switched off, which the tableau's fast form needs.
     """
-    from .program import _circuit_lock, _open_store
+    from .program import _under_circuit
     from .tableau.tableau_optimized import JIT_ENABLED
-    from .tableau.tableau_runner import isprime
-    with _circuit_lock(circuit):
-        store = _open_store(circuit)
-        n, d = circuit.num_qudits, circuit.dimension
-        if store is None or type(n) is not int or type(d) is not int or not isprime(d):
-            return None
-        parts = _parts(store.folded_store(), n, d)
+    n, d, parts = _under_circuit(circuit, _read_circuit, circuit)
     if parts is None or not JIT_ENABLED:
         return None
     run = _Run(_State(n, d))
     records = run.parts(parts) if parts else _Sequence([])
     return FoldedReference(records, run.rounds)
+
+
+def _read_circuit(circuit):
+    from .program import _open_store
+    from .tableau.tableau_runner import isprime
+    store = _open_store(circuit)
+    n, d = circuit.num_qudits, circuit.dimension
+    if store is None or type(n) is not int or type(d) is not int or not isprime(d):
+        return n, d, None
+    return n, d, _parts(store.folded_store(), n, d)
 
 
 def _run_all(shot, parts, count, draw, getrandbits=None):

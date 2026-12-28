@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -1348,6 +1349,123 @@ struct Table {
     };
     std::vector<Fill> fills;            // those that reach a column
     int64_t fill_places = 0;            // the sum of their sizes
+
+    // For many qubit shots, look up the places of a Pauli in one word. Its five low
+    // 12-bit fields are places in the padded row, the top four bits their count.
+    // A group uses the ordinary sets if any combination is longer.
+    using Combinations = std::unique_ptr<uint64_t[]>;
+    mutable std::atomic<uint64_t> eligible_shots{0};
+    mutable std::once_flag combined;
+    mutable std::unique_ptr<Combinations[]> combinations;
+    mutable std::atomic<size_t> combination_bytes{0};
+
+    bool combine(const Sources& s, uint64_t* out) const {
+        constexpr uint64_t fields = (uint64_t{1} << 60) - 1;
+        // The inputs share no places and their lengths sum to at most five.
+        // The order is immaterial because scatter_short XORs every listed bit into the same shot.
+        const auto join = [](uint64_t a, uint64_t b) {
+            return (a + (b & ~fields)) | ((b & fields) << (12 * (a >> 60)));
+        };
+        // Symmetric difference of two sorted words, keeping the result sorted for the next merge.
+        const auto merge = [](uint64_t a, uint64_t b, uint64_t& result) {
+            unsigned left = static_cast<unsigned>(a >> 60), right = static_cast<unsigned>(b >> 60);
+            a &= fields;
+            b &= fields;
+            uint64_t word = 0;
+            unsigned n = 0;
+            while (left && right) {
+                const uint64_t x = a & 4095, y = b & 4095;
+                if (x != y) {
+                    if (n == 5) return false;
+                    word |= std::min(x, y) << (12 * n++);
+                }
+                if (x <= y) { a >>= 12; --left; }
+                if (y <= x) { b >>= 12; --right; }
+            }
+            if (n + left + right > 5) return false;
+            result = word | ((a | b) << (12 * n)) | (uint64_t{n + left + right} << 60);
+            return true;
+        };
+        const unsigned masks = 1u << s.rank;
+        for (size_t i = 0; i < s.sets.size(); i += s.rank, out += masks) {
+            out[0] = 0;
+            // A shared place sets the same bit in both filters. A collision only costs a merge.
+            uint64_t seen[2] = {};
+            for (int k = 0; k < s.rank; ++k) {
+                const auto set = s.sets[i + k];
+                const auto lo = ends[set], hi = ends[set + 1];
+                if (hi - lo > 5 || (hi != lo && places[hi - 1] >= 4096)) return false;
+                uint64_t word = uint64_t{hi - lo} << 60;
+                for (auto j = lo; j < hi; ++j) {
+                    const uint64_t p = places[j];
+                    word |= p << (12 * (j - lo));
+                    seen[k & 1] |= uint64_t{1} << (p & 63);
+                }
+                out[1u << k] = word;
+            }
+            if (seen[0] & seen[1]) {
+                for (unsigned bit = 2; bit < masks; bit *= 2) {
+                    for (unsigned prev = 1; prev < bit; ++prev) {
+                        if (!merge(out[prev], out[bit], out[bit + prev])) return false;
+                    }
+                }
+            } else if (s.rank == 2) {
+                if ((out[1] >> 60) + (out[2] >> 60) > 5) return false;
+                out[3] = join(out[1], out[2]);
+            } else {
+                // X_a and X_b can cancel, as can Z_a and Z_b. No mixed pair can cancel.
+                if (!merge(out[1], out[4], out[5]) || !merge(out[2], out[8], out[10])) return false;
+                const auto x = std::max({out[1], out[4], out[5]}) >> 60;
+                const auto z = std::max({out[2], out[8], out[10]}) >> 60;
+                if (x + z > 5) return false;
+                for (unsigned a : {1u, 4u, 5u}) {
+                    out[a + 2] = join(out[a], out[2]);
+                    out[a + 8] = join(out[a], out[8]);
+                    out[a + 10] = join(out[a], out[10]);
+                }
+            }
+        }
+        return true;
+    }
+
+    const Combinations* short_paulis(int64_t first, int64_t count, int64_t tile) const {
+        // Many short calls can amortize the same lookup as one long call.
+        // Only complete tiles can use it. Count work independently of the
+        // once flag, which publishes the finished lookup to all threads.
+        constexpr uint64_t minimum = 6144;
+        if (eligible_shots.load(std::memory_order_relaxed) < minimum) {
+            const int64_t prefix = (tile - first % tile) % tile;
+            const auto full = static_cast<uint64_t>((count - prefix) / tile * tile);
+            const auto credit = std::min(full, minimum);
+            if (!credit || eligible_shots.fetch_add(credit, std::memory_order_relaxed) < minimum - credit)
+                return nullptr;
+        }
+        std::call_once(combined, [&] {
+            constexpr size_t limit = 2 << 20;
+            if (groups.empty() || groups.size() > 4096) return;
+            try {
+                auto all = std::make_unique<Combinations[]>(groups.size());
+                size_t used = groups.size() * sizeof(Combinations);
+                for (size_t i = 0; i < groups.size(); ++i) {
+                    const Sources& s = groups[i];
+                    if ((s.rank != 2 && s.rank != 4) || s.sets.empty() || !s.kinds.empty()) continue;
+                    const size_t sources = s.sets.size() / s.rank, masks = size_t{1} << s.rank;
+                    if (sources > (limit - used) / sizeof(uint64_t) / masks) continue;
+                    // combine writes every mask before the group is published.
+                    Combinations entries(new uint64_t[sources * masks]);
+                    if (!combine(s, entries.get())) continue;
+                    used += sources * masks * sizeof(uint64_t);
+                    all[i] = std::move(entries);
+                }
+                if (used == groups.size() * sizeof(Combinations)) return;
+                combinations = std::move(all);
+                combination_bytes.store(used, std::memory_order_relaxed);
+            } catch (const std::bad_alloc&) {
+                // The original table alone suffices.
+            }
+        });
+        return combinations.get();
+    }
 };
 
 // a * b mod q for factors below q < 2^31, with inverse = floor(2^64 / q). It has no branch and no division.
@@ -1767,6 +1885,8 @@ public:
 
     Run(const Plan& plan, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts)
         : p_(plan), r_(ring), start_(start), gamma_(gamma), slow_count_(slow_count), kept_counts_(kept_counts) {}
+
+    const Table::Combinations* combinations = nullptr;
 
     // Takes W words of shots through the gates, whose detectors column() then gives. They are the tiles first .. first +
     // tiles - 1, or with tiles = 0 the words `low` .. low + W - 1 of the tile `first`. Only the events of the shots from ..
@@ -2571,6 +2691,47 @@ private:
     };
     std::vector<Filling> filling_;
 
+    // Collect the places without a branch on the length. Only the first n are read.
+    template <class Index, class Effect>
+    SDIM_FF_INLINE void scatter_short(int now, const Index* at, const Effect& effect, uint64_t* rows) {
+        alignas(64) Index targets[5 * kEvents];
+        size_t n = 0;
+        for (int i = 0; i < now; ++i) {
+            const uint64_t word = effect(i);
+            for (int k = 0; k < 5; ++k) targets[n + k] = at[i] + static_cast<Index>((word >> (12 * k)) & 4095);
+            n += word >> 60;
+        }
+        for (size_t i = 0; i < n; ++i) rows[targets[i] >> 6] ^= uint64_t{1} << (targets[i] & 63);
+    }
+
+    // At equal rates the source and the Pauli give one index directly. Fetch
+    // the responses independently before collecting their variable numbers of places.
+    template <int Rank>
+    SDIM_FF_INLINE void scatter_equal(const uint64_t* effects, int now, Lanes& lanes, uint64_t count,
+                                     uint32_t mask, uint32_t row_bits, uint32_t fixed, uint64_t* rows) {
+        constexpr int kBatch = kBatches * kLanes;
+        const uint32_t some = fixed ? 0 : (1u << Rank) - 1;
+        alignas(64) uint64_t words[kEvents];
+        alignas(64) uint32_t at[kEvents];
+        // Consume one group at a time. The last partial group still draws every lane.
+        alignas(64) uint64_t raw[kLanes + kBatch];
+        for (int start = 0; start < now; start += kBatch) {
+            lanes.fill(raw, 1 + kBatches);
+            for (int b = 0; b < kBatches; ++b) {
+                const uint64_t* own = raw + kLanes + b * kLanes;
+                const int to = start + b * kLanes;
+                for (int k = 0; k < kLanes; ++k) {
+                    const uint32_t field = static_cast<uint32_t>(raw[k] >> (16 * b));
+                    const uint32_t pauli = fixed | (field >> kCoefficientBit & some);
+                    const uint64_t site = static_cast<uint64_t>((U128(own[k]) * U128(count)) >> 64);
+                    words[to + k] = effects[(site << Rank) | pauli];
+                    at[to + k] = (field & mask) * row_bits;
+                }
+            }
+        }
+        scatter_short(now, at, [&](int i) { return words[i]; }, rows);
+    }
+
     // The events of a block of uniform sources at q = 2, in steps without branches: the sources and shots, then the sets of the
     // Paulis that are there, then their places, then the bits. bounds is null if the rates are equal. A candidate that is not
     // kept has no Pauli.
@@ -2581,9 +2742,20 @@ private:
         const uint64_t row_bits = shift ? 1 : static_cast<uint64_t>(stride) * 64;
         const bool one = block.form < kOne;
         const uint64_t fixed = one ? uint64_t{1} << (block.form == kPhase) : 0, some = one ? 0 : (uint64_t{1} << rank) - 1;
+        const uint64_t* effects = combinations && !shift ? combinations[block.group].get() : nullptr;
+        if (effects) effects += static_cast<size_t>(block.first) << rank;
+        // Offsets are bits within one tile, including the padding before observables.
+        const bool narrow = effects && !bounds && (rank == 2 || (rank == 4 && !one)) &&
+                            static_cast<uint64_t>(stride) * p_.shots <= (uint64_t{1} << 26);
         alignas(64) uint64_t raw[kGroups * (kLanes + kBatch)], source[kEvents], at[kEvents], bits[kEvents];
         for (int64_t done = 0; done < events; done += kEvents) {
             const int now = static_cast<int>(std::min<int64_t>(events - done, kEvents));
+            if (narrow) {
+                const auto shots_mask = static_cast<uint32_t>(mask), width = static_cast<uint32_t>(row_bits);
+                if (rank == 4) scatter_equal<4>(effects, now, lanes, count, shots_mask, width, 0, rows);
+                else scatter_equal<2>(effects, now, lanes, count, shots_mask, width, static_cast<uint32_t>(fixed), rows);
+                continue;
+            }
             const int groups = (now + kBatch - 1) / kBatch;
             lanes.fill(raw, groups * (1 + kBatches));
             for (int g = 0; g < groups; ++g) {
@@ -2603,7 +2775,8 @@ private:
                     }
                 }
             }
-            scatter_sets(table, sets, rank, now, source, at, bits, rows, stride, shift);
+            if (effects) scatter_short(now, at, [&](int i) { return effects[source[i] * rank + bits[i]]; }, rows);
+            else scatter_sets(table, sets, rank, now, source, at, bits, rows, stride, shift);
         }
     }
 
@@ -3127,6 +3300,10 @@ template <class R>
 void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, int64_t first, int64_t count, Target out, Isa isa,
                const SmallFrame::ColumnReader* reader) {
     Run<R> run(p, ring, start, gamma, slow_count, kept_counts);
+    if constexpr (R::kUnits == 1) {
+        if (table && !table->words && !out.columns && count >= p.shots && out.width[0] >= 512)
+            run.combinations = table->short_paulis(first, count, p.shots);
+    }
     std::vector<uint64_t>& rows = run.rows();
     [[maybe_unused]] const Isa kernel = kernel_of(isa, x86_words());
     int64_t usual = out.most_words ? std::min(out.most_words, 8) : 8;
@@ -3735,6 +3912,7 @@ public:
         size_t all = plan_.circuit.bytes() + plan_.runs.runs.capacity() * sizeof(CoreRun);
         if (table_) {
             const Table& t = *table_;
+            all += t.combination_bytes.load(std::memory_order_relaxed);
             all += 4 * (t.ends.capacity() + t.places.capacity() + t.coefs.capacity()) + 8 * t.bits.capacity() + (t.long_rows ? t.long_rows->held() : 0) + t.fills.capacity() * sizeof(Table::Fill);
             for (const Table::Sources& g : t.groups) all += 4 * (g.sets.capacity() + g.scales.capacity()) + 8 * g.bounds.capacity();
         }

@@ -57,6 +57,393 @@ class _LockWithoutMemory:
         raise MemoryError
 
 
+def test_circuit_parts_have_no_exit_that_can_fail(monkeypatch):
+    from sdim._circuit_core import _Part, HeldCircuit
+
+    class Core:
+        dimension = 3
+
+        def rows(self):
+            return 0
+
+        def copy(self):
+            return self
+
+        def append_row(self, *args):
+            assert held.lock._is_owned()
+
+        def join_rows(self, *args):
+            assert held.lock._is_owned()
+
+    held = HeldCircuit(Core())
+    held.lock = _LockWithoutMemory()
+    part = _Part()
+    monkeypatch.setattr(_Part, "_lock", _LockWithoutMemory())
+    name = held.gate_data.get_gate_name(5)
+    assert held.append(([0], None, 5, 1, {}, held.gate_data, name, name))
+    held.nodes.append(part)
+    assert held.share() == (part,)
+    assert held.copy().nodes == [part]
+    held.join(held)
+    part.made = []
+    assert held.instructions() == []
+    assert not held.lock._is_owned() and not part._lock._is_owned()
+
+
+@pytest.mark.parametrize("method", ["change", "read", "append", "shared", "list", "open"])
+def test_circuit_updates_need_no_exit_allocation(method, monkeypatch):
+    import sdim.circuit as module
+
+    circuit = Circuit(2, 3)
+    store = circuit.__dict__["operations"]
+    lock = _LockWithoutMemory()
+    store.lock = lock
+
+    def read():
+        assert store.readers == 1 and lock._is_owned()
+        return store.held(lambda: store.readers)
+
+    if method == "change":
+        assert store._change(lambda seen: read()) == 2
+    elif method == "read":
+        assert store.held(read) == 2
+    elif method == "append":
+        store.append(([0], None, 5, 1, {}, circuit.gate_data, "H", "H"))
+        assert store.count() == 1
+    elif method == "shared":
+        monkeypatch.setattr(module, "_SHARED_LOCK", lock)
+        assert module._Shared(store).instructions() == []
+    elif method == "list":
+        circuit.operations = []
+        circuit._run_lock = lock
+        circuit.add_gate("H", 0)
+        circuit.add_gate("M", [0, 1])
+        assert len(circuit.operations) == 3
+    elif method == "open":
+        store._read_in()
+    assert not lock._is_owned() and not store.readers
+
+
+def test_reading_a_snapshot_needs_no_exit_allocation():
+    from sdim.circuit_io import Snapshot
+
+    source = Circuit(1, 3)
+    source.add_gate("H", 0)
+    snapshot = Snapshot(source)
+    parts = snapshot._parts
+    lock = parts.lock = _LockWithoutMemory()
+    made = snapshot.circuit()
+    assert made.__dict__["operations"] is parts
+    assert snapshot.circuit() is made and not lock._is_owned()
+
+
+def test_combining_observables_needs_no_exit_allocation():
+    from sdim._observable_sums import added_up
+    from sdim.stim_io import from_stim
+
+    circuit = from_stim("M 0\nOBSERVABLE_INCLUDE(0) rec[-1]")
+    store = circuit.__dict__["operations"]
+    lock = store.lock = _LockWithoutMemory()
+    first, last = added_up([circuit, circuit])
+    assert first is not circuit and last is not circuit
+    assert not lock._is_owned()
+
+
+@pytest.mark.parametrize("where", ["observables", "forms", "feedback", "copy"])
+def test_reading_stored_rows_needs_no_exit_allocation(where, monkeypatch):
+    from sdim import _feedback_rewrite, _form_shots, _observables, circuit
+
+    source = Circuit(1, 3)
+    source.add_gate("H", 0)
+    store = source.__dict__["operations"]
+    lock = store.lock = _LockWithoutMemory()
+    monkeypatch.setattr(circuit, "_load_store", lambda: False)
+    if where == "observables":
+        assert not _observables.has_parts(source)
+    elif where == "forms":
+        marker = object()
+        monkeypatch.setattr(_form_shots.records, "is_tangled", lambda *args: False)
+        monkeypatch.setattr(_form_shots.records, "plan_of", lambda *args, **kwargs: marker)
+        assert _form_shots.first_plan([source], 1, 3) is marker
+    elif where == "feedback":
+        class Native:
+            def feedback_rewrite(self, *args):
+                assert lock._is_owned()
+                return None
+        monkeypatch.setattr(_feedback_rewrite._backend, "_native", Native)
+        monkeypatch.setattr(circuit._OperationStore, "block_arrays",
+                            lambda self: (None, np.array([5]), None, None, 1, [0], [0], None))
+        assert _feedback_rewrite._rewrite_store(source, store) is None
+    else:
+        store._pack()
+        assert _feedback_rewrite._copy_store(store).rows == store.rows
+    assert not lock._is_owned() and store.readers == 0
+
+
+@pytest.mark.parametrize("where", ["copy", "walk", "block", "instruction", "text", "reference"])
+def test_reading_a_loop_needs_no_exit_allocation(where, monkeypatch):
+    from sdim import _folded_reference, _loop_text, _repeat, circuit, stim_io
+
+    source = Circuit(1, 2)
+    source.add_gate("H", 0)
+    store = source.__dict__["operations"]
+    lock = store.lock = _LockWithoutMemory()
+    monkeypatch.setattr(circuit, "_load_store", lambda: False)
+    if where == "copy":
+        assert _repeat._copy_circuit(source).num_qudits == 1
+    elif where == "walk":
+        assert len(list(_repeat.walk(source))) == 1
+    elif where == "block":
+        _repeat.append(source, _repeat.CircuitRepeatBlock(2, Circuit(1, 2)))
+    elif where == "instruction":
+        _repeat.append(source, circuit.CircuitInstruction(source.gate_data, "H", 0))
+        assert store.count() == 2
+    elif where == "text":
+        monkeypatch.setattr(stim_io, "_to_stim_native", lambda *args, **kwargs: None)
+        assert _loop_text.to_stim_loops(source).strip() == "H 0"
+    else:
+        monkeypatch.setattr(_folded_reference, "_parts", lambda *args: None)
+        assert _folded_reference.folded_reference(source) is None
+    assert not lock._is_owned() and store.readers == 0
+
+
+@pytest.mark.parametrize("where", ["tableau", "results", "initial", "append", "simulate", "detectors", "records",
+                                   "iterate detectors", "iterate records"])
+def test_program_calls_need_no_exit_allocation(where):
+    from sdim import Program
+
+    source = Circuit(1, 3)
+    source.add_gate("M", 0)
+    source.add_gate("DETECTOR", expr="rec[-1]")
+    program = Program(source)
+    lock = program._lock = _LockWithoutMemory()
+    if where == "tableau":
+        program.stabilizer_tableau = program.stabilizer_tableau
+    elif where == "results":
+        program.measurement_results = program.measurement_results
+    elif where == "initial":
+        program.initial_tableau = program.initial_tableau
+    elif where == "append":
+        program.append_circuit(circuit=Circuit(1, 3))
+        assert len(program.circuits) == 2
+    elif where == "simulate":
+        assert program.simulate()[0].measurement_value == 0
+    elif where == "detectors":
+        assert program.sample_detectors(1)[0].tolist() == [[0]]
+    elif where == "records":
+        assert program.sample_measurements(1, method="tableau").tolist() == [[0]]
+    elif where == "iterate detectors":
+        assert next(program.iter_detectors(1, chunk_size=1))[0].tolist() == [[0]]
+    elif where == "iterate records":
+        assert next(program.iter_measurements(1, chunk_size=1)).tolist() == [[0]]
+    assert not lock._is_owned()
+
+
+def test_building_a_forward_table_needs_no_exit_allocation():
+    from sdim._frame_forward import ForwardPlan
+
+    class Native:
+        def gate_count(self):
+            return 1
+
+        def make_table(self, *limits):
+            assert lock._is_owned()
+            return True
+
+    plan = ForwardPlan.of_prepared(1, 3, Native(), 0.0)
+    lock = plan._lock = _LockWithoutMemory()
+    assert plan.make_table()
+    assert plan.make_table() and not lock._is_owned()
+
+
+def test_drawing_a_seed_needs_no_python_exit(monkeypatch):
+    from sdim import _frame_forward
+
+    class Generator:
+        lock = _LockWithoutMemory()
+        capsule = object()
+
+    class Native:
+        def next_uint64(self, capsule):
+            return 77
+
+    monkeypatch.setattr(_frame_forward._backend, "_native", Native)
+    monkeypatch.setattr(np.random, "get_bit_generator", Generator, raising=False)
+    monkeypatch.setattr(_frame_forward, "draw_seed", lambda: 77)
+    assert _frame_forward._draw_seed() == 77
+    assert not Generator.lock._is_owned()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_resolving_a_kernel_needs_no_exit_allocation(enabled, interrupted, monkeypatch):
+    from sdim import _jit, _lazy_jit
+
+    class Compiler:
+        _lock = threading.RLock()
+
+        def __enter__(self):
+            self._lock.acquire()
+
+        def __exit__(self, *error):
+            raise MemoryError
+
+    compiler, events = Compiler(), []
+    if enabled:
+        from numba.core import event
+        lock = compiler._lock
+        monkeypatch.setattr(event, "start_event", lambda name: events.append((name, "start", lock._is_owned())))
+        monkeypatch.setattr(event, "end_event", lambda name: events.append((name, "end", lock._is_owned())))
+        monkeypatch.setattr(_jit, "global_compiler_lock", compiler)
+        monkeypatch.setattr(_jit, "_TESTED", True)
+        monkeypatch.setattr(_lazy_jit, "_resolution_lock", lambda jit: compiler)
+    else:
+        lock = _LockWithoutMemory()
+        monkeypatch.setattr(_jit.numba.config, "DISABLE_JIT", 1)
+        monkeypatch.setattr(_lazy_jit, "_no_jit_lock", lock)
+
+    def build(func):
+        assert lock._is_owned()
+        if interrupted:
+            raise KeyboardInterrupt
+        return func
+
+    monkeypatch.setattr(_jit, "_kernel", build)
+    kernel = _lazy_jit._Kernel(lambda: 7, {}, True)
+    if interrupted:
+        with pytest.raises(KeyboardInterrupt):
+            kernel.resolve()
+        assert kernel._dispatcher is None
+    else:
+        assert kernel() == 7 and kernel() == 7
+    assert not lock._is_owned()
+    if enabled:
+        assert events == [("numba:compiler_lock", action, False) for action in ("start", "end")]
+
+
+@pytest.mark.parametrize("append", [False, True])
+@pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError])
+def test_a_stopped_loop_keeps_its_rows_and_counts(monkeypatch, append, error):
+    circuit = Circuit(1, 3)
+    for gate in ("H", "T", "T_INV"):
+        circuit.add_gate(gate, 0)
+    circuit.add_gate("N1", 0, prob=0.4)
+    circuit.add_gate("M_X", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    loop, twin = [compile_loop(circuit, seed=19) for _ in range(2)]
+    for one in (loop, twin):
+        one.sample(7)
+    before = loop.counters()
+
+    def stop(*args, **kwargs):
+        raise error
+
+    with monkeypatch.context() as patch:
+        status = loop._status
+
+        def stopped(*args):
+            made = status(*args)
+            if not append:
+                raise error
+            patch.setattr(np, "concatenate", stop)
+            return made
+
+        patch.setattr(loop, "_status", stopped)
+        with pytest.raises(error):
+            loop.sample(41, postselect=[0], counts=True, append_observables=append)
+    after = loop.counters()
+    got, want = loop.sample(60), twin.sample(60)
+    for a, b in zip(got[:2], want[:2]):
+        np.testing.assert_array_equal(a, b)
+    assert before == after and loop.counters() == twin.counters()
+
+
+def _partition(state):
+    from sdim.magic import BranchedCircuit, compile_partitioned_sampler
+
+    base, extra = Circuit(1, 3), Circuit(1, 3)
+    base.add_gate("H", 0)
+    if state:
+        base.add_gate("T", 0)
+    base.add_gate("M_X" if state else "M", 0)
+    base.add_gate("DECISION", index=0, rec=-1)
+    extra.add_gate("X", 0)
+    circuit = BranchedCircuit(1, 3, num_inputs=1)
+    circuit.add(base)
+    circuit.add_if(0, extra)
+    return compile_partitioned_sampler(circuit, seed=47)
+
+
+@pytest.mark.parametrize("state", [False, True])
+@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.parametrize("after", [False, True])
+def test_a_stopped_partition_keeps_every_pattern(monkeypatch, state, started, after):
+    sampler, twin = _partition(state), _partition(state)
+    inputs = np.array([[0], [1], [0]] * 19)
+    if started:
+        sampler.sample(inputs)
+        twin.sample(inputs)
+    first = sampler.sampler_for_pattern([0])
+    assert isinstance(first, DrawnSampler) == state
+    before = sampler._shots.copy()
+    original = sampler.sampler_for_pattern
+
+    def no_space(*args):
+        raise MemoryError
+
+    def stop(pattern):
+        if pattern[0] == 1:
+            if not after:
+                raise KeyboardInterrupt
+            # The second group has drawn too by the time its rows are put in place.
+            patch.setattr(np, "ix_", no_space)
+        return original(pattern)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sampler, "sampler_for_pattern", stop)
+        with pytest.raises(MemoryError if after else KeyboardInterrupt):
+            sampler.sample(inputs)
+    after = sampler._shots.copy()
+    assert sampler.sampler_for_pattern([0]) is first
+    for got, want in zip(sampler.sample(inputs), twin.sample(inputs)):
+        np.testing.assert_array_equal(got, want)
+    assert before == after and sampler._shots == twin._shots
+    for got, want in zip(first.sample(5), twin.sampler_for_pattern([0]).sample(5)):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("state", [False, True])
+def test_a_pattern_cannot_draw_inside_its_group(monkeypatch, state):
+    sampler = _partition(state)
+    first = sampler.sampler_for_pattern([0])
+    original = sampler.sampler_for_pattern
+
+    def check(pattern):
+        with pytest.raises(RuntimeError, match="middle of another call"):
+            first.sample(1)
+        return original(pattern)
+
+    monkeypatch.setattr(sampler, "sampler_for_pattern", check)
+    sampler.sample(np.array([[0], [1], [0]]))
+
+
+def test_pending_detector_entries_need_no_exit_allocation(monkeypatch):
+    from sdim import program
+
+    lock = _LockWithoutMemory()
+    monkeypatch.setattr(program, "_PENDING_ENTRIES_LOCK", lock)
+
+    def make():
+        assert lock._is_owned()
+        return [(0, "label", [1], False)]
+
+    data = program.DetectorData(program._PendingEntries((make,)))
+    entries = data.detector_data
+    assert data.detector_data is entries and entries == [(0, "label", [1], False)]
+    assert not lock._is_owned()
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
@@ -365,12 +752,8 @@ def test_a_dem_sampler_gives_its_lock_back_without_memory(name, stream, fails):
 
 # The files that may still take a lock with a `with` statement, and why.
 _WITH_A_LOCK = {
-    # Samplers and programs that don't use `under_lock` yet.
-    "_circuit_core.py", "_frame_forward.py", "circuit.py", "program.py",
-    # The same locks of a Circuit, taken while it is read or lowered.
-    "_folded_reference.py", "_loop_text.py", "_observable_sums.py", "_repeat.py", "circuit_io.py",
-    # The locks around compiling a numba kernel, the first of them numba's own.
-    "_jit.py", "_lazy_jit.py",
+    # Only compatibility paths: an unknown numba compiler lock, or shepherd with an older sdim.
+    "_jit.py",
 }
 
 
@@ -382,6 +765,9 @@ def test_no_other_call_takes_a_lock_with_a_with_statement():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, (ast.With, ast.AsyncWith)):
                 for item in node.items:
+                    # These readers also hold the store lock. Three remain in measurement records.
+                    if ast.unparse(item.context_expr) in ("store", "operations"):
+                        assert path.name == "_measurement_records.py", (path.name, node.lineno)
                     if re.search(r"(?<!b)lock", ast.unparse(item.context_expr), re.IGNORECASE):
                         found.setdefault(path.name, []).append(node.lineno)
     assert set(found) == _WITH_A_LOCK, {name: found.get(name) for name in set(found) ^ _WITH_A_LOCK}
@@ -761,3 +1147,59 @@ sys.exit(code)
 def test_a_forked_child_can_draw_from_a_loop_that_another_thread_was_in():
     here = str(pathlib.Path(__file__).parent)
     subprocess.run([sys.executable, "-c", _FORK_IN_LOOP, here], check=True, timeout=600)
+
+
+_FORK_IN_SAMPLER = r"""
+import os, sys, threading, warnings
+from sdim import _backend
+from sdim._locks import alone_under_lock, under_lock
+from sdim.dem import CompiledDemSampler
+from sdim.magic import MagicSampler
+
+warnings.simplefilter("ignore", DeprecationWarning)
+inside, done = threading.Event(), threading.Event()
+other, mine, made, draw = [threading.RLock() for _ in range(4)]
+
+class Paused(CompiledDemSampler):
+    def _block_rows(self, *args):
+        inside.set()
+        done.wait()
+        raise StopIteration
+
+# Reach each of the four ways a sampler takes its lock, without a compile in either process.
+_backend._native = object
+dem = object.__new__(Paused)
+dem._lock, dem._rest, dem._next_block, dem._spare = threading.RLock(), None, 0, []
+magic = object.__new__(MagicSampler)
+magic._lock, magic._next_block, magic._rest, magic._rest_fired = threading.RLock(), 0, None, None
+
+def hold():
+    with other:
+        try:
+            under_lock(made, alone_under_lock, draw, magic._or_go_back, dem._next_rows, 255, None)
+        except StopIteration:
+            pass
+
+worker = threading.Thread(target=hold)
+worker.start()
+try:
+    assert inside.wait(10)
+    with mine:
+        child = os.fork()
+        if not child:
+            for i, lock in enumerate((made, draw, dem._lock, magic._lock)):
+                if not lock.acquire(False):
+                    os._exit(1 + i)
+                lock.release()
+            os._exit(5 if other.acquire(False) or not mine._is_owned() else 0)
+        code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+finally:
+    done.set()
+    worker.join()
+sys.exit(code)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_fork_resets_only_the_sampler_locks_of_other_threads():
+    subprocess.run([sys.executable, "-c", _FORK_IN_SAMPLER], check=True, timeout=60)
