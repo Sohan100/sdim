@@ -10,6 +10,42 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-28 01:22 UTC, shot checks, **SDIM-SHOTS-009**. HANDOFF-2 and 3,
+  following SDIM-SHOTS-008 at `113a15812345ccb2e038ce3a847783df85972b15`.
+  Independent checks of seven published changes on
+  `7cc2786520121e1f93e1bfab7aa5b87921217a70`. Private index tree
+  `cca31f8062809058bd35c4cabcdaa9c676bede70` has platform-test-repairs,
+  plain-matmul-int64, linear-fixed-detectors and the four branches
+  reported in SDIM-SHOTS-001 through 005. No integration branch.
+  - For clarity, the d11 target in SDIM-SHOTS-005 is the grid's
+    default, unpacked `dtype="auto"`, a byte per result at q = 2.
+    The Python method's default dtype is int64. The 10.2–11.4%
+    time saving applies to the grid's byte output.
+  - 439 test files per backend. Original native 36,287 passed,
+    587 skipped, two memory tests failed. Fallback 25,144 passed,
+    11,491 skipped. Both include 16 tomography passes. Replacing the
+    two native files with the results of the test-only patch at
+    `4d1b73f9e6717c0a61585b14e0ff4f1c7bd492f1` and running the
+    missing allocation cases with CPython's _testcapi gives aggregate
+    coverage of 36,333 native passes with 557 skips and 25,186
+    fallback passes with 11,463 skips. A single collection skip for
+    test_failed_joins becomes 15 tests. See SDIM-SHOTS-007 for the
+    nanobind warning. No fingerprints changed in either stream
+    configuration. Each matched 2,155 AVX2, 2,155 Numba, 1,291
+    scalar and 1,291 SSE2 reference entries.
+  - Supplemental warm quick grid with the seven changes on EPYC 7763,
+    both orders. All 1,190 records accounted for. On comparable packed
+    steady draws, 8 won, 1 level, 3 lost against Stim and 12 won
+    against xtim. Setup and first batch, 3 won and 4 lost against
+    Stim, 7 won against xtim. The separate d11 r11 first and steady
+    packed draws won all eight against each. The full first-call,
+    warm and memory grid on the base remains separate.
+  - Paired 100,000-shot packed samples won in both orders against
+    xtim 4.4.0 on all 15 extended xDEM files. The unchanged project
+    check still lost the d11 r100 plain sample at 10,000 shots.
+    Confirmed in two orders, 25.42–25.45 ms versus 18.65–18.71 ms.
+    It has zero axes. Binomial draws take about 15 ms for 260,772
+    lines. This is the first optimization to investigate for that case.
 - 2026-12-28 01:11 UTC, shot checks, **SDIM-SHOTS-008**. HANDOFF-1 and 4,
   follows SDIM-SHOTS-007 at `1caf84c24d0175d66580bfacfe06fff43baa1d08`.
   Wrong number of output columns, reproduced on the unchanged base
