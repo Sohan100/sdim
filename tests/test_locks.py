@@ -1024,3 +1024,59 @@ sys.exit(code)
 def test_a_forked_child_can_draw_from_a_loop_that_another_thread_was_in():
     here = str(pathlib.Path(__file__).parent)
     subprocess.run([sys.executable, "-c", _FORK_IN_LOOP, here], check=True, timeout=600)
+
+
+_FORK_IN_SAMPLER = r"""
+import os, sys, threading, warnings
+from sdim import _backend
+from sdim._locks import alone_under_lock, under_lock
+from sdim.dem import CompiledDemSampler
+from sdim.magic import MagicSampler
+
+warnings.simplefilter("ignore", DeprecationWarning)
+inside, done = threading.Event(), threading.Event()
+other, mine, made, draw = [threading.RLock() for _ in range(4)]
+
+class Paused(CompiledDemSampler):
+    def _block_rows(self, *args):
+        inside.set()
+        done.wait()
+        raise StopIteration
+
+# Reach each of the four ways a sampler takes its lock, without a compile in either process.
+_backend._native = object
+dem = object.__new__(Paused)
+dem._lock, dem._rest, dem._next_block, dem._spare = threading.RLock(), None, 0, []
+magic = object.__new__(MagicSampler)
+magic._lock, magic._next_block, magic._rest, magic._rest_fired = threading.RLock(), 0, None, None
+
+def hold():
+    with other:
+        try:
+            under_lock(made, alone_under_lock, draw, magic._or_go_back, dem._next_rows, 255, None)
+        except StopIteration:
+            pass
+
+worker = threading.Thread(target=hold)
+worker.start()
+try:
+    assert inside.wait(10)
+    with mine:
+        child = os.fork()
+        if not child:
+            for i, lock in enumerate((made, draw, dem._lock, magic._lock)):
+                if not lock.acquire(False):
+                    os._exit(1 + i)
+                lock.release()
+            os._exit(5 if other.acquire(False) or not mine._is_owned() else 0)
+        code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+finally:
+    done.set()
+    worker.join()
+sys.exit(code)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_fork_resets_only_the_sampler_locks_of_other_threads():
+    subprocess.run([sys.executable, "-c", _FORK_IN_SAMPLER], check=True, timeout=60)

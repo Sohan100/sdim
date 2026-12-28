@@ -4073,6 +4073,11 @@ def _fork_locks_of(value, found: list, nested: bool = False, programs=None) -> N
 _RUN_LOCK_SLOT = Circuit.__dict__["_run_lock"]
 
 
+# Samplers keep `lock` in the frame of either helper, or in one of the two calls that inline
+# acquisition. Finding the active locks here costs nothing when a sampler is made or used.
+_SAMPLER_LOCKS = {"under_lock", "alone_under_lock", "CompiledDemSampler._next_rows", "MagicSampler._or_go_back"}
+
+
 def _before_fork() -> None:
     found, namespaces, me = [], set(), get_ident()
     programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
@@ -4084,7 +4089,12 @@ def _before_fork() -> None:
         while ident != me and frame is not None:
             try:
                 # Only sdim's locals: before Python 3.13, f_locals keeps a copy alive with the frame.
-                values = list(frame.f_locals.values()) if frame.f_code.co_filename.startswith(_SDIM_DIRECTORY) else []
+                values = []
+                if frame.f_code.co_filename.startswith(_SDIM_DIRECTORY):
+                    local = frame.f_locals
+                    if frame.f_code.co_qualname in _SAMPLER_LOCKS and type(lock := local.get("lock")) is RLock:
+                        found.append(lock)
+                    values.extend(local.values())
                 namespace = frame.f_globals
                 if id(namespace) not in namespaces:
                     namespaces.add(id(namespace))
