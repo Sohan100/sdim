@@ -113,35 +113,32 @@ path = sys.argv[1]
 # Keep the reference alive. If the allocator can reuse its buffers, even
 # a zero-growth limit can admit every read and never exercise MemoryError.
 reference = DetectorErrorModel.read_from_file(path)
-want = str(reference)
 limits = resource.getrlimit(resource.RLIMIT_AS)
-
-no_memory = object()
-
-def limited_read(room):
-    resource.setrlimit(resource.RLIMIT_AS, (used() + room, limits[1]))
-    try:
-        return DetectorErrorModel.read_from_file(path)
-    except MemoryError:
-        return no_memory
-    finally:
-        resource.setrlimit(resource.RLIMIT_AS, limits)
-
+want = None
 failed = 0
 for room in range(0, 40 << 20, 1 << 20):
-    # At zero growth the heap may have room for more than one copy.
-    # Keep those copies until a read fails, with a bound on test memory.
-    held = []
-    for _ in range(8 if room == 0 else 1):
-        got = limited_read(room)
-        if got is no_memory:
-            failed += 1
-            assert str(DetectorErrorModel.read_from_file(path)) == want
-            break
-        assert str(got) == want
-        held.append(got)
-        del got
-    held.clear()
+    # The free heap can hold several models. Keep successful copies under
+    # one fixed limit. Formatting them between reads would let the heap grow.
+    held = [None] * (8 if room == 0 else 1)
+    retry = False
+    resource.setrlimit(resource.RLIMIT_AS, (used() + room, limits[1]))
+    try:
+        for index in range(len(held)):
+            try:
+                held[index] = DetectorErrorModel.read_from_file(path)
+            except MemoryError:
+                retry = True
+                break
+    finally:
+        resource.setrlimit(resource.RLIMIT_AS, limits)
+    if retry:
+        failed += 1
+        held[index] = DetectorErrorModel.read_from_file(path)
+    if want is None:
+        want = str(reference)
+    for i in range(index + 1):
+        assert str(held[i]) == want
+    del held
 print("failed" if failed else "none")
 """
 
