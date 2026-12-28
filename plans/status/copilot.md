@@ -10,6 +10,35 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-28 00:19 UTC, shot checks, **SDIM-SHOTS-003**. Follows SDIM-SHOTS-002 at
+  `e3befd3ba2f12cc020e935b5fe5deed188619d0a`. HANDOFF-7 and the
+  CODEX-8 review on `7cc2786520121e1f93e1bfab7aa5b87921217a70`.
+  - `test_predictions_equal_the_numba_kernels` in `shepherd/tests/test_lift_kernels.py`
+    can call the native implementation on both sides. Deleting just
+    `decode_distinct_events` and `decode_lift_pass` leaves the cached
+    `LiftRows` path available. Used separate decoders and disabled all
+    native dispatch on the reference. Confirmed both Numba signatures.
+  - On Linux 3.13 at q = 2, 3, 5, 65537, 2147483629 and 2147483647,
+    2,736 dense cases, 378 distinct-event checks, 540 lift passes,
+    180 overlapping calls and 18 callback failures passed, including
+    empty batches, strided and read-only input. All three native
+    entries raised MemoryError under a memory limit, then succeeded
+    on retry. No differing prediction found.
+  - Findings only. Direct `decode_distinct_events` accepts a contiguous
+    int64 array at byte offset 1 on x86-64. Check alignment before typed
+    reads. In `native/src/decode_lift.cpp` the scratch allocation is
+    before writes, but the Python return tuple at lines 404 and 406
+    is later. Narrow the header guarantee or test this separately.
+  - The base contains the Boolean fix at
+    `076eb328569ba4f6605891a7766cb40cead13f06`. All 16 additional
+    cases passed in each backend, including all 256 byte values, two
+    threads, unaligned and strided views. No new branch needed.
+  - At `b82aa939d330b0d70e0ffac89de6881d364476b8`, 184 focused tests
+    passed in each backend. Repeated all 31,033 state-vector comparisons
+    with the size guard, maximum error below 1.5e-15 in both backends.
+    At `876f224844c61980879476ad2806c914c0001d97` the focused test in
+    both orders averaged 412.5 MiB peak RSS against 9.03 GiB on the base.
+  - Full combined suites and hosted platform checks remain open.
 - 2026-12-27 23:59 UTC, shot checks, **SDIM-SHOTS-002**. HANDOFF-7 follows up
   SDIM-SHOTS-001 at `9e9086d613d483f7e2004e32999b4045f142209e`.
   Verified the following three fork branches, each from
