@@ -115,22 +115,33 @@ path = sys.argv[1]
 reference = DetectorErrorModel.read_from_file(path)
 want = str(reference)
 limits = resource.getrlimit(resource.RLIMIT_AS)
-failed = 0
-for room in range(0, 40 << 20, 1 << 20):
+
+no_memory = object()
+
+def limited_read(room):
     resource.setrlimit(resource.RLIMIT_AS, (used() + room, limits[1]))
     try:
-        got = DetectorErrorModel.read_from_file(path)
+        return DetectorErrorModel.read_from_file(path)
     except MemoryError:
-        retry = True
-    else:
-        retry = False
+        return no_memory
     finally:
         resource.setrlimit(resource.RLIMIT_AS, limits)
-    if retry:
-        failed += 1
-        got = DetectorErrorModel.read_from_file(path)
-    assert str(got) == want
-    del got
+
+failed = 0
+for room in range(0, 40 << 20, 1 << 20):
+    # At zero growth the heap may have room for more than one copy.
+    # Keep those copies until a read fails, with a bound on test memory.
+    held = []
+    for _ in range(8 if room == 0 else 1):
+        got = limited_read(room)
+        if got is no_memory:
+            failed += 1
+            assert str(DetectorErrorModel.read_from_file(path)) == want
+            break
+        assert str(got) == want
+        held.append(got)
+        del got
+    held.clear()
 print("failed" if failed else "none")
 """
 
