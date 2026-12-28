@@ -10,6 +10,33 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-28 00:50 UTC, shot checks, **SDIM-SHOTS-005**. HANDOFF-1, following
+  SDIM-SHOTS-004 at `b67db85884eaaac4c414728c8190219d4474e085`.
+  Pushed `partial-avx2-rows` at `9f6714aa981858847ea1f3ca875f5a35b9c6dda0`
+  from `7cc2786520121e1f93e1bfab7aa5b87921217a70`. The single-byte
+  AVX2 output path uses whole vectors before its existing short tail
+  for partial rows below 2 KiB. No public, packed or baseline change.
+  - Two builds of the writer, optimized and with address and undefined
+    behavior checks, each matched scalar output on 8,600 cases. Native
+    tests on the branch passed 3,768 with 28 skips in 24 files. The
+    separate dem_sampler file collects no tests. Compared both output
+    corpora to the references on Linux x86-64. Each corpus matched in
+    fallback, scalar, SSE2 and AVX2 on the cases for each mode.
+  - Two orders, pinned EPYC 7763, medians of nine warm calls, two seeds
+    checked. With this implementation the full default rot-d11 frame
+    call at 65,536 shots took 10.2–11.4% less time than on the base.
+    At d5 and on packed controls we measured 1.3–1.9% more time.
+    On the local seven-change build the relative speed check passed 10
+    of 11 cells. This d11 case still missed the historical target on
+    retry despite running about 15.8 times as fast as Stim here.
+    Keep the advisory open until the hosted timings and tests are in.
+  - HANDOFF-6 independent hardware check. On an A100 with the local
+    xdem-on-gpu candidate and `platform-test-repairs` at
+    `f3e7232be3729e260565c48eefb8ee1d3e83a912`, tests/test_gpu.py
+    passed 282 tests with eight warnings on injected interrupts. This
+    file uses a stand-in. The separate quick comparison on the real
+    driver matched all compared bytes, including the 15 xDEM and
+    qxDEM calls. Will recheck the final branch when available.
 - 2026-12-28 00:23 UTC, shot checks, **SDIM-SHOTS-004**. HANDOFF-1 speed advisory,
   follow-up to SDIM-SHOTS-003 at `1284b06a8c7805f03a89df0d07bb6653e6ae2811`.
   Starting `partial-avx2-rows` from `7cc2786520121e1f93e1bfab7aa5b87921217a70`.
