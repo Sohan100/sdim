@@ -36,3 +36,23 @@ def test_every_way_to_write(detectors, dense):
                     rows.sample(0, 0, shots, out, np.zeros((shots, 1), dtype), *columns, False, write, isa)
                     np.testing.assert_array_equal(out, wanted)
                     assert room[0] == before[0] and (room[1 + shots * detectors:] == before[1 + shots * detectors:]).all()
+
+
+@pytest.mark.parametrize("detectors, observables", [(513, 1320), (720, 2047), (1320, 513), (2047, 720)])
+@pytest.mark.parametrize("isa", [name for name in _backend.native_supported_isas() if name != "scalar"])
+def test_partial_byte_rows(detectors, observables, isa):
+    """The last vector may overlap the next row, including when the observables start partway through a byte."""
+    write = _backend._native().write_event_rows
+    widths = detectors, observables
+    rng = np.random.default_rng(5)
+    for shots in (1, 2, 37):      # single row, one overlap, then streaming blocks with a short last block
+        bits = rng.integers(256, size=(shots, (sum(widths) + 7) // 8), dtype=np.uint8)
+        expected = tuple(np.empty((shots, w), np.uint8) for w in widths)
+        write(bits, 0, *expected, *widths, False, False, "scalar")
+        for around in (False, True):
+            rooms = tuple(np.full(shots * w + 33, 77, np.uint8) for w in widths)
+            out = tuple(room[1:-32].reshape(shots, w) for room, w in zip(rooms, widths))
+            write(bits, 0, *out, *widths, False, around, isa)
+            for room, got, wanted in zip(rooms, out, expected):
+                np.testing.assert_array_equal(got, wanted)
+                assert room[0] == 77 and (room[-32:] == 77).all()
