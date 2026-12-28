@@ -169,6 +169,36 @@ def test_a_signal_while_grouping_frames_reaches_the_caller(handler, raised):
     assert _lost(lambda: lambda: sampler._look_up(frames), raised, points=500) == []
 
 
+@pytest.mark.parametrize("raised", [Timeout, KeyboardInterrupt])
+def test_a_signal_while_grouping_inputs_reaches_the_caller(handler, raised):
+    from sdim._magic_branches import PartitionedSampler
+    from threading import RLock
+    from types import SimpleNamespace
+
+    class Grouped(Exception):
+        pass
+
+    def grouped(pattern):
+        raise Grouped
+
+    # Stop at the first group, before compiling or drawing any shots.
+    sampler = object.__new__(PartitionedSampler)
+    sampler._lock = RLock()
+    sampler._own = lambda: SimpleNamespace(num_inputs=2, dimension=3, driving_inputs=[0, 1], num_detectors=0,
+                                          num_observables=0)
+    sampler.sampler_for_pattern = grouped
+    inputs = np.array([[1, 2], [1, 0], [2, 2], [1, 2]], dtype=np.int64)
+
+    def run():
+        try:
+            sampler.sample(inputs)
+        except Grouped:
+            pass
+    handler[0] = raised
+    assert _lost(lambda: run, raised, points=500) == []
+    assert not sampler._lock._is_owned()
+
+
 def test_raised_by_signal_handler(handler):
     try:
         signal.raise_signal(SIGNAL)

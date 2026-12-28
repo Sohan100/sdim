@@ -38,7 +38,7 @@ import numpy as np
 from . import _ancilla
 from ._born_decisions import BornDecisions, DrawnSampler, JoinedState, port_decisions
 from ._locks import alone_under_lock, under_lock
-from ._magic_decisions import DecisionModel, _decision_model
+from ._magic_decisions import DecisionModel, _decision_model, _group_rows
 from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
 from ._observables import refuse_parts
@@ -331,14 +331,13 @@ class PartitionedSampler:
         decisions = None
         if shots == 0:
             return det, obs, np.zeros((0, 0), dtype=np.int64), live
-        patterns, first, group = np.unique(drive, axis=0, return_index=True, return_inverse=True)
-        group = group.reshape(-1)
+        first, group = _group_rows(drive)
         places = []
         try:
             for p in np.argsort(first):
                 rows = np.flatnonzero(group == p)
                 sampler = self.sampler_for_pattern(digits[rows[0]])
-                key = tuple(int(v) for v in patterns[p])
+                key = tuple(int(v) for v in drive[first[p]])
                 _, _, (det_pos, obs_pos) = self._cache[key]
                 count = self._shots.get(key)
                 places.append((sampler, sampler._place(), key, count))
