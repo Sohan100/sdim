@@ -359,6 +359,75 @@ def test_a_stopped_loop_keeps_its_rows_and_counts(monkeypatch, append, error):
     assert before == after and loop.counters() == twin.counters()
 
 
+def _partition(state):
+    from sdim.magic import BranchedCircuit, compile_partitioned_sampler
+
+    base, extra = Circuit(1, 3), Circuit(1, 3)
+    base.add_gate("H", 0)
+    if state:
+        base.add_gate("T", 0)
+    base.add_gate("M_X" if state else "M", 0)
+    base.add_gate("DECISION", index=0, rec=-1)
+    extra.add_gate("X", 0)
+    circuit = BranchedCircuit(1, 3, num_inputs=1)
+    circuit.add(base)
+    circuit.add_if(0, extra)
+    return compile_partitioned_sampler(circuit, seed=47)
+
+
+@pytest.mark.parametrize("state", [False, True])
+@pytest.mark.parametrize("started", [False, True])
+@pytest.mark.parametrize("after", [False, True])
+def test_a_stopped_partition_keeps_every_pattern(monkeypatch, state, started, after):
+    sampler, twin = _partition(state), _partition(state)
+    inputs = np.array([[0], [1], [0]] * 19)
+    if started:
+        sampler.sample(inputs)
+        twin.sample(inputs)
+    first = sampler.sampler_for_pattern([0])
+    assert isinstance(first, DrawnSampler) == state
+    before = sampler._shots.copy()
+    original = sampler.sampler_for_pattern
+
+    def no_space(*args):
+        raise MemoryError
+
+    def stop(pattern):
+        if pattern[0] == 1:
+            if not after:
+                raise KeyboardInterrupt
+            # The second group has drawn too by the time its rows are put in place.
+            patch.setattr(np, "ix_", no_space)
+        return original(pattern)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sampler, "sampler_for_pattern", stop)
+        with pytest.raises(MemoryError if after else KeyboardInterrupt):
+            sampler.sample(inputs)
+    after = sampler._shots.copy()
+    assert sampler.sampler_for_pattern([0]) is first
+    for got, want in zip(sampler.sample(inputs), twin.sample(inputs)):
+        np.testing.assert_array_equal(got, want)
+    assert before == after and sampler._shots == twin._shots
+    for got, want in zip(first.sample(5), twin.sampler_for_pattern([0]).sample(5)):
+        np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("state", [False, True])
+def test_a_pattern_cannot_draw_inside_its_group(monkeypatch, state):
+    sampler = _partition(state)
+    first = sampler.sampler_for_pattern([0])
+    original = sampler.sampler_for_pattern
+
+    def check(pattern):
+        with pytest.raises(RuntimeError, match="middle of another call"):
+            first.sample(1)
+        return original(pattern)
+
+    monkeypatch.setattr(sampler, "sampler_for_pattern", check)
+    sampler.sample(np.array([[0], [1], [0]]))
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
