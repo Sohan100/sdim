@@ -110,19 +110,27 @@ def used():
         return next(int(line.split()[1]) for line in status if line.startswith("VmSize:")) * 1024
 
 path = sys.argv[1]
-want = str(DetectorErrorModel.read_from_file(path))
-hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+# Keep the reference alive. If the allocator can reuse its buffers, even
+# a zero-growth limit can admit every read and never exercise MemoryError.
+reference = DetectorErrorModel.read_from_file(path)
+want = str(reference)
+limits = resource.getrlimit(resource.RLIMIT_AS)
 failed = 0
 for room in range(0, 40 << 20, 1 << 20):
-    got = None
-    resource.setrlimit(resource.RLIMIT_AS, (used() + room, hard))
+    resource.setrlimit(resource.RLIMIT_AS, (used() + room, limits[1]))
     try:
         got = DetectorErrorModel.read_from_file(path)
     except MemoryError:
-        failed += 1
+        retry = True
+    else:
+        retry = False
     finally:
-        resource.setrlimit(resource.RLIMIT_AS, (hard, hard))
-    assert got is None or str(got) == want
+        resource.setrlimit(resource.RLIMIT_AS, limits)
+    if retry:
+        failed += 1
+        got = DetectorErrorModel.read_from_file(path)
+    assert str(got) == want
+    del got
 print("failed" if failed else "none")
 """
 
