@@ -10,6 +10,7 @@ import hashlib
 import locale
 import os
 import sys
+import tempfile
 
 import numpy as np
 
@@ -50,10 +51,10 @@ print("sampler.sample", digest(detectors.tobytes()), digest(observables.tobytes(
 detectors, observables = dem.sample(100_000, seed=7, dtype="auto")
 print("dtype=auto", detectors.dtype, digest(detectors.astype(np.int64).tobytes()))
 
-path = os.path.join(sys.argv[1] if len(sys.argv) > 1 else ".", "smoke.qdem")
-dem.write_to_file(path)
-with open(path, "rb") as f:
-    raw = f.read()
-print("qdem file", digest(raw), "CRLF" if b"\r\n" in raw else "LF only")
-print("reread equal", str(DetectorErrorModel.read_from_file(path)) == str(dem))
-os.remove(path)
+with tempfile.TemporaryDirectory(dir=sys.argv[1] if len(sys.argv) > 1 else ".") as scratch:
+    path = os.path.join(scratch, "smoke.dem")
+    dem.write_to_file(path)
+    with open(path, "rb") as f:
+        raw = f.read()
+    print("DEM file", digest(raw), "CRLF" if b"\r\n" in raw else "LF only")
+    print("reread equal", str(DetectorErrorModel.read_from_file(path)) == str(dem))

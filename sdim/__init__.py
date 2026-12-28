@@ -45,9 +45,9 @@ Measured qudit (3) as (1) and was deterministic
 - **unitary**: Functions for generating and working with unitary matrices.
 - **shift**: Read and write DEM and xDEM files for qubits and higher-dimensional qudits.
 - **dem**: Compact detector error models (DEMs) for noisy qudit circuits.
-- **magic**: Exact sampling of noisy Clifford+T circuits with the qudit `T` and `T_INV` gates at odd prime q: the analysis (`analyze`), the extended detector error model (`model`, `to_dem`), the sampler (`compile_sampler`), the first-order decoder model (`to_generator_lines`) and exact correction after decoding (`compile_corrector`).
+- **magic**: Analyze and sample supported noisy Clifford+T circuits at prime dimensions, including qubits. Use `analyze` for the noiseless circuit, `model` or `to_dem` for its xDEM and `compile_sampler` for sampling. See the module for the limits of `to_generator_lines` and `compile_corrector`.
 - **fault_count**: Sampling a DEM by the number of mechanisms that fire, and the stratified logical error rate.
-- **dem_legacy**: The original DEM, which lists every Pauli error explicitly. Small dimensions only.
+- **dem_legacy**: An older representation of a standard DEM that lists each Pauli error explicitly. Small dimensions only.
 - **pauli_channel**: The Pauli keys of the per-Pauli noise channels of N1 and N2 (`pauli_probs`): `parse_pauli_key`, `format_pauli_key` and `canonical_pauli_probs`.
 
 ## Classes

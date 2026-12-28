@@ -258,7 +258,7 @@ def xdem_models():
     from sdim._magic_xdem import read_xdem
     from sdim.magic import MagicDetectorErrorModel
 
-    yield "xDEM", 2, read_xdem("""xdem 1 detectors 3 observables 1 gauge 3 hidden 0 tc 0
+    yield "bits", 2, read_xdem("""xdem 1 detectors 3 observables 1 gauge 3 hidden 0 tc 0
 axis Q0 img D0 L0 gauge g0
 axis Q1 img D1 L0 gauge g1
 axis Q2 img D0 D1 gauge g0 g1
@@ -269,7 +269,7 @@ error(0.5) D2 x Q1 Q2 late -Q0 +Q1
 error(0.15) D0 D1 rot +Q3
 """), {}
     for q in (2, 3, 257, 65537):
-        yield "qxDEM", q, MagicDetectorErrorModel.from_text(f"""DIMENSION {q}
+        yield "residues", q, MagicDetectorErrorModel.from_text(f"""DIMENSION {q}
 DETECTORS 3
 OBSERVABLES 1
 AXES 4
@@ -296,7 +296,7 @@ def compare_xdem(say, quick):
         for seed in ((17,) if quick else (17, 71)):
             sizes = (0, 1, 100000) if quick or seed != 17 else (0, 1, 100000, 1000000)
             for shots in sizes:
-                what = f"{name}, q={q}, seed {seed}, {shots} shots"
+                what = f"xDEM {name}, q={q}, seed {seed}, {shots} shots"
                 watch(what)
                 cpu = model.sample(shots, seed=seed, **options)
                 gpu = _gpu_xdem._sample(model, shots, seed=seed, **options)
@@ -304,18 +304,18 @@ def compare_xdem(say, quick):
                     same(f"{what}, {kind}", 0, a, b, 256)
                     digest.update(b.tobytes())
                 calls += 1
-    say(f"xDEM and qxDEM: {calls} calls, EQUAL, sha256 {digest.hexdigest()[:16]}")
+    say(f"xDEM: {calls} calls, EQUAL, sha256 {digest.hexdigest()[:16]}")
 
 
 def xdem_times(say, quick):
     """Time whole seeded calls. Both results include preparation and return host arrays."""
     from sdim import _gpu_xdem
 
-    say("\nxDEM and qxDEM, seconds including preparation and return of the arrays to the host")
-    say("    type       q     shots         cpu         gpu")
+    say("\nxDEM, seconds including preparation and return of the arrays to the host")
+    say("encoding       q     shots         cpu         gpu")
     for name, q, model, options in xdem_models():
         for shots in ((100000,) if quick else (100000, 1000000)):
-            watch(f"times of {name}, q={q}, {shots} shots")
+            watch(f"times of xDEM {name}, q={q}, {shots} shots")
             cpu = timed(lambda: model.sample(shots, seed=17, **options))
             gpu = timed(lambda: _gpu_xdem._sample(model, shots, seed=17, **options))
             say(f"{name:>8}{q:8}{shots:10}{text(cpu):>12}{text(gpu):>12}")
@@ -749,7 +749,7 @@ def main():
     codes_records = [(record_times, (*case, threads), "records of q={} d={}, {} rounds".format(*case)) for case in RECORD_CASES]
     # The records come after the codes of q = 2 and 3.
     choices = codes[:4] + codes_records[:2] if quick else codes[:10] + codes_records + codes[10:]
-    for run, arguments, name in [(xdem_times, (quick,), "xDEM and qxDEM"), *choices]:
+    for run, arguments, name in [(xdem_times, (quick,), "xDEM"), *choices]:
         if time.monotonic() - start > 60 * options.minutes:
             skipped.append(name)
         else:
