@@ -1,4 +1,4 @@
-"""CPython 3.13 can check for a signal on a jump that lies outside a loop's cleanup."""
+"""CPython can check for a signal on a jump that lies outside a loop's cleanup."""
 
 import ast
 import dis
@@ -55,7 +55,7 @@ def _gaps(path):
 
 def test_backward_jumps_keep_their_exception_handlers():
     """A signal on the jump must still reach finally, __exit__, a bare except or except BaseException."""
-    if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 13):
+    if sys.implementation.name != "cpython" or sys.version_info[:2] not in ((3, 13), (3, 14)):
         return
     root = Path(__file__).resolve().parents[1]
     found = set()
