@@ -10,6 +10,33 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-28 01:47 UTC, shot checks, **SDIM-SHOTS-011**. HANDOFF-1 and 2, following
+  SDIM-SHOTS-010 at `f7321f88f3612c55d75be837519a2e6ba71eae13`.
+  - Correction to the memory test in that entry. On the same base
+    `7cc2786520121e1f93e1bfab7aa5b87921217a70`, I built the nine
+    published changes together, local tree
+    `d41d82b6940c0912b75b29b496ca47e9537ec1ad`. Python 3.13.16,
+    Linux native, test_too_little_memory_is_a_memory_error saw
+    all reads succeed again. Formatting models between reads could let
+    the heap grow before the next measurement of the limit.
+    `keep-dem-live` now at
+    `fe96ecbad627016fce935f3ea93d64f598d74e25` sets one ceiling for
+    each batch and defers all formatting until after restoration.
+    All 40 limits, model checks, retry and required MemoryError
+    remain. Eight runs per build with allocator variations on four
+    builds passed all ten cases in test_native_dem_file.py each.
+  - The only difference from the tree above is the test. New tree
+    `5ac72a2a678507aa3ed0ef4fa070c20414e54659`. Original 27 files
+    native 3,871 passed, 9 skipped, 1 failed. Rerun on the same
+    wheel with this test, 3,872 passed and 9 skipped. Fallback 2,795 passed, 930
+    skipped, including all ten native file tests also skipped on
+    their rerun. Each AVX2 fingerprint run matched 2,155 entries,
+    standard and chains. Ruff passed. Hosted CI still pending.
+  - On `4f1572d20147be5de8717a6839b366df5c9872cc` the Ubuntu
+    wheels job and 3.13 newest also reported 219 errors each
+    from std::shuffle in tests/gpu/driver.cpp. The sibling header
+    fix is present in the local combination. Next check the
+    integrated platform suite and the d11 speed gate. No merge.
 - 2026-12-28 01:31 UTC, shot checks, **SDIM-SHOTS-010**. HANDOFF-1 and 4, following
   SDIM-SHOTS-009 at `b21aa54bc38257d5e043be9487a668c5f3bc01e4`
   and SDIM-SHOTS-008 at
