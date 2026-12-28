@@ -321,6 +321,44 @@ def test_resolving_a_kernel_needs_no_exit_allocation(enabled, interrupted, monke
         assert events == [("numba:compiler_lock", action, False) for action in ("start", "end")]
 
 
+@pytest.mark.parametrize("append", [False, True])
+@pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError])
+def test_a_stopped_loop_keeps_its_rows_and_counts(monkeypatch, append, error):
+    circuit = Circuit(1, 3)
+    for gate in ("H", "T", "T_INV"):
+        circuit.add_gate(gate, 0)
+    circuit.add_gate("N1", 0, prob=0.4)
+    circuit.add_gate("M_X", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    loop, twin = [compile_loop(circuit, seed=19) for _ in range(2)]
+    for one in (loop, twin):
+        one.sample(7)
+    before = loop.counters()
+
+    def stop(*args, **kwargs):
+        raise error
+
+    with monkeypatch.context() as patch:
+        status = loop._status
+
+        def stopped(*args):
+            made = status(*args)
+            if not append:
+                raise error
+            patch.setattr(np, "concatenate", stop)
+            return made
+
+        patch.setattr(loop, "_status", stopped)
+        with pytest.raises(error):
+            loop.sample(41, postselect=[0], counts=True, append_observables=append)
+    after = loop.counters()
+    got, want = loop.sample(60), twin.sample(60)
+    for a, b in zip(got[:2], want[:2]):
+        np.testing.assert_array_equal(a, b)
+    assert before == after and loop.counters() == twin.counters()
+
+
 def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
     lock = _LockWithoutMemory()
     monkeypatch.setattr(sdim._gc, "_lock", lock)
