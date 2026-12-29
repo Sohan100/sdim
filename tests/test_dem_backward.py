@@ -270,6 +270,44 @@ def test_dense_circuit_with_few_noise_gates(d):
     assert len(backward.tgt) > 12 * n / 4
 
 
+@pytest.mark.parametrize("d", [2, 3, 5])
+@pytest.mark.parametrize("empty", [0, 2, 512])
+def test_noise_at_block_boundaries(monkeypatch, d, empty):
+    """A block can hold several noise gates or none. Identity gates count only in the raw positions."""
+    from sdim import _backend
+
+    native = _backend._native()
+    if native is None and empty:
+        pytest.skip("empty blocks are injected into the native store compiler")
+    c = Circuit(3, d)
+    c.add_gate("N1", [0, 1], noise_channel="f", prob=0.01)
+    c.add_gate("I", 2)
+    c.add_gate("N1", [1, 2], noise_channel="d", prob=0.02)
+    c.add_gate("N2", 0, 2, prob=0.03)
+    c.add_gate("M", [0, 1, 2])
+    c.add_gate("DETECTOR", expr="rec[-3]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    c.add_gate("N1", 0, noise_channel="f", prob=0.04)
+    monkeypatch.setattr(dem_module, "_SHARE_COMPILES", False)
+    if native is not None:
+        original = native.dem_compile_store
+
+        def padded(ends, ids, kinds, params, *rest):
+            # Insert valid but unused noise parameters just before the second N1 block.
+            i = int(np.flatnonzero(ids == dem_module._N1)[1])
+            extra = [{"noise_channel": "p", "prob": 0.09}] * empty
+            result = original(np.insert(ends, i, [ends[i - 1]] * empty), np.insert(ids, i, [ids[i]] * empty),
+                              np.insert(kinds, i, [kinds[i]] * empty), params[:i] + extra + params[i:], *rest)
+            assert result is not None
+            return result
+
+        monkeypatch.setattr(native, "dem_compile_store", padded)
+        compiled = dem_module._store_compiled(_backend.compile_operations(c), c, c.num_qudits, d)
+        assert compiled is not None
+        assert compiled.prob == [0.01, 0.01, 0.02, 0.02, 0.03, 0.04]
+    assert all(result[0] == "ok" for result in assert_backward_matches_forward(monkeypatch, c))
+
+
 @pytest.mark.parametrize("d", [2, 3, 5, 7, 1000003])
 @pytest.mark.parametrize("seed", range(8))
 def test_random_circuits(monkeypatch, d, seed):

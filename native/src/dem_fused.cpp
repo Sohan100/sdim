@@ -121,12 +121,24 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
     noise_q.resize(n_noise);
     noise_t.resize(n_noise);
     block_of.resize(n_noise);
+    // split_noise_core lists raw operation positions in increasing order.
+    // Walk the ends once, skipping empty blocks too. For very sparse noise
+    // a binary search (at most 64 comparisons) avoids scanning long gaps.
+    const auto* end = ends.data();
+    size_t block = 0;
+    const bool sparse = n_noise <= blocks / 64;
     for (size_t k = 0; k < n_noise; ++k) {
         const int64_t at = noise_at[k];
         noise_gid[k] = gid[static_cast<size_t>(at)];
         noise_q[k] = qudits.data()[at];
         noise_t[k] = targets.data()[at];
-        block_of[k] = std::upper_bound(ends.data(), ends.data() + blocks, at) - ends.data();
+        if (sparse) {
+            block = static_cast<size_t>(std::upper_bound(end + block, end + blocks, at) - end);
+        } else {
+            while (block < blocks && end[block] <= at) ++block;
+        }
+        if (block == blocks) return nb::none();
+        block_of[k] = static_cast<int64_t>(block);
     }
     NoiseRowInts& row_ints = sc.row_ints;
     row_ints.only = !names.is_none();
