@@ -113,18 +113,21 @@ class EventTiles:
             self._kernels = {name: gpu.kernel(self._MODULE if name == self._FIRST_EVENTS else "events", name)
                              for name in ("sdim_event_counts", *(s[0] for s in self._steps))}
             self._memory = _gpu.Memory(gpu)
-            copy = self._memory.copy_of
+            inputs = dict(blocks=plan.blocks, cells=plan.cells, counts=plan.counts, guide=plan.guide,
+                          entries=plan.entries, entry=plan.entry, choice=plan.choice, choices=plan.choices,
+                          factors=plan.factors)
+            if getattr(plan, "parts", None) is not None:
+                inputs.update(parts=plan.parts, block_parts=plan.block_parts)
             self._args = EventArgs(
-                blocks=copy(plan.blocks), cells=copy(plan.cells), counts=copy(plan.counts), guide=copy(plan.guide),
-                entries=copy(plan.entries), entry=copy(plan.entry), choice=copy(plan.choice), choices=copy(plan.choices),
-                factors=copy(plan.factors), wide=plan.entry.dtype.itemsize == 8, all_blocks=self.pairs,
+                **self._upload(inputs), wide=plan.entry.dtype.itemsize == 8, all_blocks=self.pairs,
                 shots=plan.shots, shot_step=self._stride * (8 if q == 2 else 1),
                 column_step=1 if q == 2 else self._dtype.itemsize, start=int(key[0]), gamma=int(key[1]), stream=stream, q=q,
                 nprime=(-pow(q, -1, 1 << 32)) % (1 << 32) if q % 2 else 0, per_word=rules.values_per_word(q),
                 value_bytes=self._dtype.itemsize)
 
-            if getattr(plan, "parts", None) is not None:
-                self._args.parts, self._args.block_parts = copy(plan.parts), copy(plan.block_parts)
+    def _upload(self, columns: dict) -> dict:
+        copy = self._memory.copy_of
+        return {name: copy(array) for name, array in columns.items()}
 
     def _draws(self) -> bool:
         return len(self.plan.blocks) > 0

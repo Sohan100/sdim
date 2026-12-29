@@ -41,9 +41,37 @@ A surface code has as many levels as rounds. At $d = 21$ there are 19,362 relati
 
 Three things still grow with the rounds. The count tables have about 100 bytes for each round here, since there are more blocks. Each random record has 4 bytes for its place, which matters for circuits with new random outcomes in every round. The columns are as long as the output. The CPU also still makes the whole arrays before it folds them. Noise whose rates differ from round to round is not folded, and neither are the detectors of circuits yet, although `with_rounds` does it for those without fills and constants.
 
+For ordinary record streams the immutable plan inputs travel in two
+groups, one for the events and one for the relations. Each uses one
+device allocation and one synchronous host-to-device transfer. Packing
+8-byte columns first and then 4-byte columns preserves each alignment.
+The byte budget is the sum of the original allocations, with the same
+minimum of eight bytes for each array. A group above 1 MiB, a nonstandard
+array, a replaced copy function or an allocation that cannot fit uses
+the separate copies. Errors from a transfer still propagate. The staging
+buffer is local and the device memory lives only with that stream.
+
 **Dense circuits.** If the relations have too many terms, the CPU draws the records as frames with fills. Record $c$ is then $m_c = r_c + D_c + \sum_f a_{cf} u_f$ with the reference $r_c$, the noise $D_c$ and fills $u_f$. This is a relation of level 0 that reads fills, so the fills get columns of their own and the kernels above do the rest. One more kernel writes these fills in the order in which the frame sampler draws them. The first shot of a seed is another one, as in [measurement-records.md](measurement-records.md). The CPU works out its difference, and the GPU adds it to the row. This needs a version of sdim whose CPU sampler has these fills, and `dense_plan` raises an error in others. It also needs the table of the frame sampler, which has a limit for its size. A circuit with 400 qudits, 40 layers of gates and 4 rounds of measurements is over it.
 
-Composite $q$ and records without the columns of RESET stay on the CPU.
+Composite $q$ stays on the CPU. A private record plan can omit RESET
+columns from its output while retaining any needed internally.
+
+A measured-only qubit plan without random or hidden records can collapse
+short XOR dependencies before upload. The noise blocks, order of the
+sources, shot tiles and seeds are unchanged. Each expression starts with
+its own noise column and constant. XORing in earlier expressions cancels
+duplicate terms. A column read by another expression and written by its
+own uses a separate noise slot. All inputs then remain readable for the
+entire kernel. A row with no net dependency or constant uses its original
+noise directly. This saves a launch per omitted level.
+
+The compiler limits this to 256 output bits, at most eight input terms
+per output on average, and masks of at most 24 bits including the
+constant. Nontrivial expansions need at least four levels and at most
+16 bits per output on average. At most one extra column per output
+is allowed, adding up to 32 KiB per 1024-shot tile to the existing
+piece budget. Wider expressions, random fills, hidden RESETs, qudits
+above dimension two and the default full records retain the level order.
 
 ## xDEM sampling
 

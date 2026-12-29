@@ -1938,6 +1938,73 @@ def _records(circuit, n, q, seed, shots, packed=False):
     return out
 
 
+def test_record_writer_padding_and_fallback(monkeypatch):
+    from types import SimpleNamespace
+
+    stream = object.__new__(GpuRecordStream)
+    stream.tiles = SimpleNamespace(plan=SimpleNamespace(dimension=2))
+    rng = np.random.default_rng(56)
+    for width in (1, 7, 8, 9, 15, 16, 17, 24, 25, 31, 32, 33, 57, 64, 65, 71, 73, 121, 128, 511, 512):
+        stream.columns = width, 0
+        size = (width + 7) // 8
+        src = rng.integers(0, 256, size=1+19*size, dtype=np.uint8)[1:].reshape(19, size)
+        src[0] = 255
+        src.flags.writeable = False
+        out, empty = np.empty_like(src), np.empty((19, 0), np.uint8)
+        stream._write(src, out, empty, True, False)
+        want = np.unpackbits(src, axis=1, count=width, bitorder="little")
+        assert np.array_equal(out, np.packbits(want, axis=1, bitorder="little")), width
+
+    # Delegate unusual buffers before trying to copy or convert them.
+    fallback = Mock()
+    monkeypatch.setattr(_gpu_events.GpuStream, "_write", fallback)
+    data = np.ones((13, 16), np.uint8)
+    ro = data.copy()
+    ro.flags.writeable = False
+    empty = np.empty((13, 0), np.uint8)
+    stream.columns = 121, 0
+
+    class DeviceRows:
+        def __array__(self, *args, **kw):
+            pytest.fail("attempted host conversion")
+
+    cases = [(DeviceRows(), data, empty), (data, DeviceRows(), empty), (data, data, DeviceRows()),
+             (data[:, ::-1], data, empty), (data[:, :15].copy(), data[:, :15].copy(), empty),
+             (data, ro, empty), (data, data, data), (data, data.astype(np.int32), empty)]
+    for src, out, other in cases:
+        stream._write(src, out, other, True, False)
+    stream._write(data, data, empty, True, True)
+    assert fallback.call_count == len(cases) + 1
+
+
+@needs_compiler
+def test_record_writer_invalid_isa_and_retry(gpu, monkeypatch):
+    from sdim import _backend
+
+    if _backend._native() is None:
+        pytest.skip("needs the native extension")
+    c = Circuit(1, 2)
+    for _ in range(121):
+        c.add_gate("H", 0)
+        c.add_gate("M", 0)
+    expected = _records(c, 1, 2, 91, 1057, packed=True)
+    stream = GpuRecordStream([c], 1, 2, 91, gpu)
+    try:
+        with monkeypatch.context() as change:
+            change.setenv("SDIM_NATIVE_ISA", "sse9")
+            change.setattr(_backend, "_default_isa", None)
+            with pytest.raises(ValueError, match="SDIM_NATIVE_ISA='sse9' is not supported"):
+                stream.sample(23, bit_packed=True)
+            assert stream._next == 0
+            with _without_native():
+                first = stream.sample(23, bit_packed=True)
+        dense = stream.sample(17, np.uint8)
+        tail = stream.sample(1017, bit_packed=True)
+    finally:
+        stream.close()
+    assert np.array_equal(np.concatenate([first, np.packbits(dense, axis=1, bitorder="little"), tail]), expected)
+
+
 def _coins(q, n, rounds):
     """Only random records, more of them than a block of fills has."""
     circuit = Circuit(n, q)
@@ -2029,6 +2096,87 @@ def test_record_measurements_only(gpu, q):
 
 
 @needs_compiler
+def test_gpu_record_table_upload(gpu, monkeypatch):
+    from sdim import _gpu_records as records
+
+    fields = dict(a=np.arange(3, dtype=np.uint32), b=np.arange(4, dtype=np.int64).reshape(2, 2),
+                  c=np.empty((0, 4), np.int64), d=np.array([17], np.int32))
+    fields["b"].flags.writeable = False
+    transfers = []
+    original = gpu.driver.cuMemcpyHtoD_v2
+
+    def copied(base, source, size):
+        transfers.append((base, ctypes.string_at(source, size)))
+        original(base, source, size)
+
+    with gpu.current(), monkeypatch.context() as change:
+        change.setattr(gpu.driver, "cuMemcpyHtoD_v2", copied)
+        mem = _gpu.Memory(gpu)
+        try:
+            assert records._upload_table(mem, {"a": fields["a"][::2]}) is None
+            assert records._upload_table(mem, {"a": fields["a"].view(np.uint8)}) is None
+            with monkeypatch.context() as narrow:
+                narrow.setattr(records, "_TABLE_LIMIT", 47)
+                assert records._upload_table(mem, fields) is None
+            assert not transfers
+            table = records._upload_table(mem, fields)
+            (base, packed), = transfers
+            assert len(packed) == sum(max(8, a.nbytes) for a in fields.values())
+            for name, a in fields.items():
+                i = table[name] - base
+                assert table[name] % a.itemsize == 0 and 0 <= i < len(packed)
+                assert packed[i:i + a.nbytes] == a.tobytes()
+            change.setenv("SDIM_TEST_GPU_FAIL", "cuMemcpyHtoD_v2")
+            with pytest.raises(_gpu.GpuError, match="cuMemcpyHtoD_v2 failed"):
+                records._upload_table(mem, fields)
+            assert len(transfers) == 2
+        finally:
+            mem.close()
+
+
+@needs_compiler
+def test_gpu_record_table_admission(gpu, monkeypatch):
+    c = Circuit(2, 2)
+    c.add_gate("N1", 0, noise_channel="f", prob=0.25)
+    c.add_gate("M", 0)
+    c.add_gate("H", 1)
+    c.add_gate("M", 1)
+    plan = record_plan([c], 2, 2)
+    expected = _records(c, 2, 2, 406, 1025, packed=True)
+    allocate = gpu.driver.cuMemAlloc_v2
+    original = _gpu.Memory.copy_of
+    for mode in ("joined", "fragmented", "hook"):
+        calls, copies = [], []
+
+        def limited(dest, size):
+            calls.append(size)
+            if mode == "fragmented" and len(calls) == 1:
+                raise _gpu.GpuMemoryError("no contiguous room")
+            return allocate(dest, size)
+
+        def traced(memory, array):
+            copies.append(array.nbytes)
+            return original(memory, array)
+
+        with monkeypatch.context() as change:
+            change.setattr(gpu.driver, "cuMemAlloc_v2", limited)
+            if mode == "hook":
+                change.setattr(_gpu.Memory, "copy_of", traced)
+            stream = GpuRecordStream([c], 2, 2, 406, gpu, plan)
+            try:
+                groups = 9 + 2 * int(plan.noise.parts is not None)
+                if mode == "hook":
+                    assert len(copies) == len(calls) == groups + 7
+                elif mode == "fragmented":
+                    assert len(calls) == groups + 2 and calls[0] == sum(calls[1:-1])
+                else:
+                    assert len(calls) == 2
+                assert np.array_equal(stream.sample(1025, np.uint8, True), expected)
+            finally:
+                stream.close()
+
+
+@needs_compiler
 @pytest.mark.parametrize("q", (2, 3))
 def test_record_resets_only(gpu, q):
     for coin in (False, True):
@@ -2045,6 +2193,99 @@ def test_record_resets_only(gpu, q):
                 assert sample.sample(13, np.uint8, True).shape == (13, 0)
         finally:
             sample.close()
+
+
+def test_record_one_level_direct_sums():
+    from sdim._gpu_records import _one_level
+
+    # A chain of four has three outputs that need a sum. Read its
+    # original middle columns only through their auxiliary slots.
+    for chains in (1, 9, 64):
+        width = 4 * chains
+        given, want = [], []
+        for i in range(chains):
+            a = 4*i
+            b = width + 2*i
+            given.extend([[a], [a, a+1], [a+1, a+2], [a+2, a+3]])
+            want.extend([[a, b, a+1], [a, b, b+1, a+2], [a, b, b+1, a+3]])
+
+        def csr(eq):
+            rows = np.array([r for row in eq for r in row], dtype=np.int64)
+            return np.cumsum([0, *map(len, eq)]), rows, np.ones_like(rows)
+
+        columns, size, sums = _one_level(*csr(given), np.array([0, 1, 1, 1] * chains), width)
+        assert size == width + 2*chains and len(set(columns)) == width
+        assert sums.parts.tolist() == [[0, 0, 3*chains, 0]]
+        assert sums.levels.tolist() == [0, 3*chains]
+        assert _written_out(sums) == _written_out(fold(*csr(want), np.array([1, 0, 1] * chains), 2))
+
+
+def test_record_one_level():
+    from sdim._gpu_records import _one_level
+
+    # Non-monotone output slots, a shared constant, and duplicate
+    # ancestors which cancel on two paths. Try every independent input.
+    eq = [[2], [2, 0], [0, 3], [3, 2, 1], [1, 3, 4]]
+    bit = [0, 1, 1, 0, 0]
+
+    def build(equations, constants):
+        rows = np.asarray([i for row in equations for i in row], dtype=np.int64)
+        ends = np.cumsum([0, *map(len, equations)])
+        return _one_level(ends, rows, np.ones_like(rows), np.asarray(constants), len(constants))
+
+    columns, width, sums = build(eq, bit)
+    assert width == 8 and sums.levels.tolist() == [0, 4]
+    writes = _written_out(sums)
+    for mask in range(32):
+        want, got = [0] * 5, [0] * width
+        for i, (row, col) in enumerate(zip(eq, columns)):
+            value = (mask >> i) & 1
+            got[col] = value
+            want[row[-1]] = (value + bit[i] + sum(want[t] for t in row[:-1])) % 2
+        # Simultaneous reads must be valid in either execution order.
+        before = got.copy()
+        for own, value, terms, _ in reversed(writes):
+            got[own] = (before[own] + value + sum(before[t] for t in terms)) % 2
+        assert got[:5] == want
+    assert build([[0], [0, 1]], [0, 0]) is None
+    assert build([[1, 0], [1]], [0, 0]) is None
+    assert build([[0], [0]], [0, 0]) is None
+    assert build([[0]] + [[i - 1, i] for i in range(1, 25)], [0] * 25) is None
+    assert build([[i] for i in range(256)], [0] * 256)[2].levels.tolist() == [0]
+    assert build([[i] for i in range(257)], [0] * 257) is None
+
+
+@needs_compiler
+@pytest.mark.parametrize("distance", [3, 11])
+def test_record_parallel_measurements(gpu, distance):
+    from sdim.stim_io import from_stim
+
+    d = distance
+    data = " ".join(str(2*i) for i in range(d))
+    checks = " ".join(str(2*i + 1) for i in range(d - 1))
+    lr = [" ".join(f"{j + step} {j}" for j in range(1, 2*d - 1, 2)) for step in (-1, 1)]
+    cycle = f"X_ERROR(0.01) {data}\nCX {lr[0]}\nCX {lr[1]}\nMR {checks}\n"
+    c = from_stim(f"R {data} {checks}\n" + d*cycle + f"M {data}\n", dimension=2)
+    n = 2*d - 1
+    plan = record_plan([c], n, 2, reset_columns=False)
+    assert plan.records == d*d
+    assert len(plan.relations.levels) == (1 if d == 3 else 2)
+    assert (plan.noise.width > plan.records) == (d == 11)
+    cpu = measurement_records.plan_of([c], n, 2, reset_columns=False)
+    shots = 2 * plan.noise.shots + 3
+    cpu.expect(shots)
+    expected = np.empty((shots, cpu.packed_width), np.uint8)
+    cpu.fill(tuple(map(int, _stream_key(231))), 0, expected, True)
+    stream = GpuRecordStream([c], n, 2, 231, gpu, plan)
+    try:
+        stream.tiles.piece_tiles = 1
+        lo = 0
+        for count in (1, 0, plan.noise.shots, plan.noise.shots + 2):
+            got = stream.sample(count, np.uint8, True)
+            assert np.array_equal(got, expected[lo:lo + count])
+            lo += count
+    finally:
+        stream.close()
 
 
 def _written_out(made):
