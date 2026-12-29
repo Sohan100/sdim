@@ -13,7 +13,9 @@ import numpy as np
 
 from . import _frame_forward as forward
 from . import _backend, _gpu
+from . import _gpu_events as events
 from . import _gpu_folds as folds
+from . import _gpu_frames as frames
 from . import _measurement_records as records
 from . import _poisson_plan as rules
 from ._gpu_events import EventArgs, EventTiles, GpuStream
@@ -21,6 +23,7 @@ from ._gpu_frames import FramePlan, _packed, arrays_of, with_columns, with_round
 from ._poisson_build import MASK_BITS
 from ._primes import isprime
 from ._tasks import _stream_key
+from .circuit import Circuit
 from .tableau.tableau_prime import PendingIdentity
 
 _FILL_BLOCK = 1024
@@ -170,6 +173,94 @@ def _one_level(ends, rows, coefs, constants, width):
     return np.asarray([where[i] for i in owners], dtype=np.int64), size, given
 
 
+_ROUND_BUILDER = with_rounds
+_ROUND_BYTES = 4096
+
+
+def _small_noise(mapped: FramePlan) -> FramePlan:
+    """Leave a short one-level plan in the kernel's original source order."""
+    # Only these three arrays can shrink when looking for repeated rounds.
+    # A reduction of at most one page cannot pay for a full period search
+    # at construction. No count, source order or random index changes.
+    if (with_rounds is _ROUND_BUILDER and type(mapped) is FramePlan and mapped.dimension == 2
+            and mapped.parts is None and mapped.block_parts is None
+            and mapped.constants < 0 and not mapped.fill_rows.size
+            and sum(max(8, a.nbytes) for a in (mapped.entries, mapped.entry, mapped.choice)) <= _ROUND_BYTES):
+        return mapped
+    return with_rounds(mapped)
+
+
+def _record_readers():
+    return (records.plan_of, forward._read_operations, forward._store_fields, forward._Kinds,
+            forward._Kinds.__init__, forward.operations_of, forward._can_change,
+            forward._fields, getattr(forward._OperationStore, "block_arrays", None),
+            forward._Kinds.noise, forward._Kinds.add, forward._Kinds.note, forward._Kinds.factor,
+            forward.kind_of, forward._uniform_kind, forward._plain_rate, forward.refuse,
+            forward._TABLE_SIZE, forward._digits, forward.rules.tile_shots, forward.rules.block_sources,
+            forward.ForwardPlan.__init__, forward.ForwardPlan._make_table,
+            forward.ForwardPlan, forward.ForwardPlan.make_table, forward.ForwardPlan.kernel_arrays,
+            frames._packed, frames._limbs, frames._set_counts, folds.ranges,
+            arrays_of, with_columns, with_rounds)
+
+
+_RECORD_READERS = _record_readers()
+
+
+def _record_masks(plan):
+    """Reuse a prepared plain qubit block instead of reading its gates a second time."""
+    noise = plan.noise
+    if (type(plan) is not records.RecordPlan or type(noise) is not forward.ForwardPlan
+            or type(noise.native) is not forward._native_class() or noise.n_blocks != 1
+            or noise.widths != (plan.columns, 0) or not 0 < plan.columns <= 256 or noise.q != 2
+            or not np.little_endian or MASK_BITS != 4):
+        return None
+    if forward._Kinds is not _RECORD_READERS[3] or any(a is not b for a, b in zip(_record_readers(), _RECORD_READERS)):
+        return None
+    make = getattr(noise.native, "_gpu_record_masks", None)
+    prepared = make() if make is not None else None
+    if prepared is None:
+        return None
+    rank, phase, count, wide, low, middle, high, data = prepared
+    if 24 + 8 * count + len(data) > _ROUND_BYTES or count * wide > frames._MOST_ENTRIES:
+        return None
+    from ._poisson_build import B_CELL, B_KIND, B_MANY, B_RANK, B_WIDTH, BLOCK_FIELDS
+    from ._poisson_rates import FIXED, SPAN
+
+    # Use the original count builder with the exact fixed-point mean.
+    blocks = np.zeros((1, BLOCK_FIELDS), np.int64)
+    blocks[0, B_KIND] = FIXED if rank == 1 else SPAN
+    blocks[0, B_CELL] = -1
+    blocks[0, B_MANY] = count
+    blocks[0, B_RANK] = rank
+    blocks[0, B_WIDTH] = wide
+    rate, rem = divmod(low | middle << 64 | high << 128, noise.shots)
+    if rem or not rate:
+        return None
+    counts, guide = frames._set_counts(blocks, np.array([frames._limbs(rate)], np.uint64), noise.shots)
+    entry = np.frombuffer(data, np.uint32).copy()
+    ends = np.array([0, len(entry), len(entry)], np.int64)
+    kinds = np.array([[0, int(phase), 0, 0, 0, 0]], np.int64)
+    return FramePlan(2, plan.columns, noise.shots, blocks, np.empty(0, np.uint64), counts, guide,
+                     ends, entry, np.zeros(count, np.int64), kinds, np.empty(0, np.uint64), noise.pairs,
+                     np.empty(0, np.int64), np.zeros((0, 1024), np.uint32), -1, noise.fill_width, plan.columns)
+
+
+def _noise_table(plan, circuits, n, q, small=False):
+    noise = plan.noise
+    if noise.native is not None:
+        if small and type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
+            table = _record_masks(plan)
+            if table is not None:
+                forward.refuse(circuits, "The frame event stream")
+                return table
+        *relations, constants = plan.relations
+        kinds = forward._Kinds(q)
+        arrays = forward._read_operations(circuits, n, q, kinds, True, False)
+        counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
+        noise = forward.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
+    return arrays_of(noise)
+
+
 def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -> GpuRecordPlan:
     """
     The arrays for the records of circuits that run one after the other on n qudits, all in the state 0 at the start.
@@ -186,13 +277,6 @@ def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -
     if plan is None:
         raise ValueError("a GPU cannot draw the records of this circuit: it has no relations of a few records")
     *relations, constants = plan.relations
-    noise = plan.noise
-    if noise.native is not None:
-        # The extension finds the relations faster, but only the numba twin has the noise as arrays.
-        kinds = forward._Kinds(q)
-        arrays = forward._read_operations(circuits, n, q, kinds, True, False)
-        counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
-        noise = forward.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
     ends, rows, coefs = relations
     width, random = plan.records, plan.random
     if plan.slots is not None:
@@ -208,9 +292,11 @@ def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -
         single = _one_level(ends, rows, coefs, constants, width)
         if single is not None:
             columns, width, sums = single
-            mapped = with_rounds(with_columns(arrays_of(noise), columns, width))
+            table = _noise_table(plan, circuits, n, q, small=True)
+            mapped = _small_noise(with_columns(table, columns, width))
             return GpuRecordPlan(q, plan.columns, mapped, sums, int(sums.levels[-1]), random.astype(np.uint32))
-    noise = with_rounds(with_columns(arrays_of(noise), np.asarray(rows)[np.asarray(ends)[1:] - 1], width))
+    table = _noise_table(plan, circuits, n, q)
+    noise = with_rounds(with_columns(table, np.asarray(rows)[np.asarray(ends)[1:] - 1], width))
     return GpuRecordPlan(q, plan.columns, noise, fold(ends, rows, coefs, constants, q), len(constants),
                          random.astype(np.uint32))
 
@@ -256,6 +342,26 @@ def _upload_table(memory, columns):
     return {name: base + offset for name, offset in offsets.items()}
 
 
+class _RecordPiece:
+    """One full transfer with a single page-locked host allocation."""
+
+    # Only eligible when no launch uses a first-event table.
+    seen = seen_at = seen_bytes = 0
+
+    def __init__(self, memory, rows: int, columns: int, counts: int):
+        self.stream = memory.stream()
+        self.size = rows
+        # Whole record tiles are multiples of 64 shots. Columns and rows
+        # therefore end on 8-byte boundaries, even with one output bit.
+        self.columns = memory.room(columns + rows + counts)
+        self.rows = self.columns + columns
+        self.number = self.rows + rows
+        self.host = memory.pinned(rows)
+
+
+_PIN_HOST = _gpu.Memory.pinned
+
+
 class RecordTiles(EventTiles):
     """The records of a `GpuRecordPlan` in tiles of its noise."""
 
@@ -296,6 +402,51 @@ class RecordTiles(EventTiles):
             if table is not None:
                 return table
         return super()._upload(columns)
+
+    _SINGLE_COPY_BYTES = 4 << 20
+
+    def _make_pieces(self, tiles: int) -> int:
+        """Use one allocation for a whole request where no transfers can overlap."""
+        self.check()
+        rows = tiles * self.plan.shots * self._stride
+        fits = (type(self) is RecordTiles and not self._slots and 0 < tiles <= self.piece_tiles
+                and 0 < rows <= self._SINGLE_COPY_BYTES and self._column_bytes > 0)
+        if self._pieces is not None:
+            capacity, _, pieces = self._pieces
+            if len(pieces) != 1:
+                return super()._make_pieces(tiles)
+            if fits and capacity >= tiles:
+                return tiles
+            self.drop_pieces()
+        if (fits and _gpu.Memory is _TABLE_INPUTS[0] and _gpu.Memory.room is _TABLE_INPUTS[2]
+                and _gpu.Memory.pinned is _PIN_HOST):
+            columns = tiles * self._column_bytes
+            counts = max(8, 4 * tiles * len(self.plan.blocks))
+            if (not ((columns | rows) & 7) and columns + rows + counts <=
+                    min(events._PIECE_BYTES, self.gpu.free_memory() // events._PIECE_PART)):
+                memory = _gpu.Memory(self.gpu)
+                try:
+                    piece = _RecordPiece(memory, rows, columns, counts)
+                except MemoryError:
+                    # The separate allocations may fit a fragmented device.
+                    memory.close()
+                except BaseException:
+                    memory.close()
+                    raise
+                else:
+                    self._pieces = tiles, memory, [piece]
+                    return tiles
+        return super()._make_pieces(tiles)
+
+    def _run_pieces(self, pieces, tiles: int, n_tiles: int, start, finish) -> None:
+        # EventTiles.run still drains all streams on errors and interrupts.
+        if len(pieces) == 1 and tiles == n_tiles:
+            piece = pieces[0]
+            start(piece, 0, tiles)
+            self.gpu.driver.cuStreamSynchronize(piece.stream)
+            finish(piece, 0, tiles)
+        else:
+            super()._run_pieces(pieces, tiles, n_tiles, start, finish)
 
     def _many_columns(self) -> int:
         return self.records.noise.width

@@ -72,6 +72,29 @@ constant. Nontrivial expansions need at least four levels and at most
 is allowed, adding up to 32 KiB per 1024-shot tile to the existing
 piece budget. Wider expressions, random fills, hidden RESETs, qudits
 above dimension two and the default full records retain the level order.
+For such a one-level binary plan, the noise table stays in its original
+source order if its variable arrays occupy at most 4 KiB in total.
+This bounds the possible extra upload by 4 KiB and avoids searching
+for repeated periods. The same event kernels accept both table layouts.
+Block order, count thresholds, random indices and row bytes are unchanged.
+
+For one plain block of qubit noise, the measured-only planner can
+reuse the native gate and rate information. A local backwards sweep
+finds the columns reached by each X or Z error. The GPU still takes
+the same masks, zero padding, count tables and seed positions. The
+sweep is bounded to 65,536 places and returns at most 4 KiB of
+offsets, choices and mask entries. A first-event table, nonuniform
+sources, a fill, a replaced reader or a larger plan keeps the usual
+array builder. There is no retained native table or shared device state.
+
+For a record request of at most 4 MiB of host rows, one piece can
+hold the complete transfer if it fits the same tile and memory limits
+and needs no table of first events. One aligned device allocation holds
+columns, rows and 32-bit counts in that order. The stream copies the
+rows into a single pinned host buffer. A checked wait precedes
+reading the rows, and the interrupt drain protects their lifetime.
+A larger request, fragmented allocation or first-event table keeps
+the two pinned pieces. No buffers live past their stream.
 
 ## xDEM sampling
 

@@ -25,15 +25,15 @@ nb::object to_numpy(std::vector<int64_t>&& values) {
 // The working vectors of dem_compile_store (see scratch_lease.hpp); the passes' results that hold
 // Python objects stay in the call, and borrow only their vectors from here.
 struct FusedScratch {
-    std::vector<int64_t> ir_index, noise_gid, noise_q, noise_t, block_of, op_gid, op_qa, op_qb, op_scalar, rptr,
-        rtgt, rcoef, gate_op, recs, tgts, coefs;
+    std::vector<int64_t> ir_index, noise_gid, noise_q, noise_t, block_of, rptr, rtgt, rcoef, gate_op, recs, tgts, coefs;
+    FrameOperands operands;
     NoiseRowInts row_ints;
     StoreIr ir;
     DemPrep prep;
 
     void trim() {
-        trim_vectors(kScratchBound, ir_index, noise_gid, noise_q, noise_t, block_of, op_gid, op_qa, op_qb, op_scalar,
-                     rptr, rtgt, rcoef, gate_op, recs, tgts, coefs,
+        trim_vectors(kScratchBound, ir_index, noise_gid, noise_q, noise_t, block_of, operands.qudit, operands.target,
+                     operands.scalar, rptr, rtgt, rcoef, gate_op, recs, tgts, coefs,
                      row_ints.codes, row_ints.q0, row_ints.q1, row_ints.gate, row_ints.prob, row_ints.pi, ir.ir,
                      ir.noise_kind, ir.noise_mode, ir.detector_at, ir.detector_seen, ir.noise_log_q, prep.qb,
                      prep.mul_a, prep.mul_inv, prep.rec_of_op);
@@ -132,7 +132,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
     // noise_rows_core has read every noise gate's params (a table of class keys included), and the noise
     // rows are dropped below.
     if (!store_ir_core(span(ends), span(gate_ids), span(kinds), params.ptr(), span(qudits), span(targets), n_qudits,
-                       dimension, nb::none(), ir, true))
+                       dimension, nb::none(), ir, true, nb::handle(), false, &sc.operands))
         return nb::none();
     StoreTerms terms;
     Borrow borrow_recs(sc.recs, terms.recs), borrow_tgts(sc.tgts, terms.tgts), borrow_coefs(sc.coefs, terms.coefs);
@@ -141,31 +141,34 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
         !terms.error.is_none())
         return nb::none();
 
-    // The IR rows of the gates other than noise gates.
-    const size_t n_rows = ir.ir.size() / 4;
-    // ir_index is strictly increasing, so the intervals between noise rows
-    // are exactly the rows to keep. A callback may have shortened the IR.
+    // Read the same columns as the native frame builder, then close the gaps
+    // left by noise gates in place. Moves go towards the start and in increasing
+    // source order, so overlapping intervals preserve the original rows.
+    auto& op_gid = ir.ir;
+    auto& op_qa = sc.operands.qudit;
+    auto& op_qb = sc.operands.target;
+    auto& op_scalar = sc.operands.scalar;
+    const size_t n_rows = op_gid.size();
+    // The recorded positions are strictly increasing. A callback may have shortened the IR.
     if (n_noise && static_cast<size_t>(ir_index.back()) >= n_rows) return nb::none();
     const size_t n_ops = n_rows - n_noise;
-    std::vector<int64_t>& op_gid = sc.op_gid;
-    std::vector<int64_t>& op_qa = sc.op_qa;
-    std::vector<int64_t>& op_qb = sc.op_qb;
-    std::vector<int64_t>& op_scalar = sc.op_scalar;
+    const bool has_mul = !op_scalar.empty();
+    for (size_t k = 1; k <= n_noise; ++k) {
+        const size_t from = static_cast<size_t>(ir_index[k - 1]) + 1;
+        const size_t to = k == n_noise ? n_rows : static_cast<size_t>(ir_index[k]);
+        for (size_t r = from; r < to; ++r) {
+            op_gid[r - k] = op_gid[r];
+            op_qa[r - k] = op_qa[r];
+            op_qb[r - k] = op_qb[r];
+            if (has_mul) op_scalar[r - k] = op_scalar[r];
+        }
+    }
     op_gid.resize(n_ops);
     op_qa.resize(n_ops);
     op_qb.resize(n_ops);
+    // The reader creates this column only for MUL. dem_prep_core requires
+    // matching lengths and reads a scalar only where the gate is MUL.
     op_scalar.resize(n_ops);
-    for (size_t k = 0, from = 0; k <= n_noise; ++k) {
-        const size_t to = k == n_noise ? n_rows : static_cast<size_t>(ir_index[k]);
-        for (size_t r = from; r < to; ++r) {
-            const int64_t* row = ir.ir.data() + 4 * r;
-            op_gid[r - k] = row[0];
-            op_qa[r - k] = row[1];
-            op_qb[r - k] = row[2];
-            op_scalar[r - k] = row[3];
-        }
-        from = to + 1;
-    }
     DemPrep& prep = sc.prep;
     if (!dem_prep_core(span(op_gid), span(op_qa), span(op_qb), span(op_scalar), n_qudits, d, prep) || prep.error != 0)
         return nb::none();

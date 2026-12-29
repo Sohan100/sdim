@@ -493,31 +493,8 @@ class EventDemSampler(CompiledDemSampler):
         made = self._events.sparse(shots, dtype)
         if made is not None:
             return made
-        obs = np.empty((shots, self._num_observables), dtype=dtype)
-        parts = []
-        bits = self._dimension == 2
-        width = (self._num_detectors + 7) // 8 if bits else self._num_detectors * dtype.itemsize
-        step = max(1, _SPARSE_PIECE_BYTES // max(1, width * self._events.plan.shots)) * self._events.plan.shots
-        # The place in the stream, for a call that raises between two pieces.
-        before = self._events._next
-        try:
-            for lo in range(0, shots, step):
-                part = obs[lo:lo + step]
-                if bits:
-                    packed, ones = self._events.sample(len(part), bit_packed=True)
-                    part[...] = np.unpackbits(ones, axis=1, count=self._num_observables, bitorder="little")
-                    offsets, columns = _packed_nonzeros(packed)
-                    parts.append(_sparse_from_counts(np.diff(offsets), columns, np.ones(len(columns), dtype)))
-                else:
-                    det = np.empty((len(part), self._num_detectors), dtype=dtype)
-                    self._events.fill(det, part, False)
-                    parts.append(_sparsify(det))
-        except BaseException:
-            self._events._next = before
-            raise
-        if not parts:
-            return _no_sparse(shots, dtype), obs
-        return parts[0] if len(parts) == 1 else _join_sparse(parts, dtype), obs
+        from ._poisson_tiles import sparse_from_tiles
+        return sparse_from_tiles(self, shots, dtype)
 
     def fault_count_distribution(self, *window: int, kmin: int | None = None, kmax: int | None = None):
         return self._default().fault_count_distribution(*window, kmin=kmin, kmax=kmax)

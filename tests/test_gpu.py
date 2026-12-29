@@ -2256,6 +2256,283 @@ def test_record_one_level():
 
 
 @needs_compiler
+@pytest.mark.parametrize("gates", (
+    "X_ERROR(0.01) 0 1",
+    "H 0 1\nZ_ERROR(0.01) 0 1\nH 0 1",
+    "DEPOLARIZE1(0.01) 0 1",
+    "DEPOLARIZE2(0.01) 0 1",
+    "CX 0 1\nH 1\nDEPOLARIZE2(0.01) 0 1\nH 1",
+    "X_ERROR(0.01) 0\nCX 0 1\nX_ERROR(0.01) 1",
+))
+def test_record_masks_native_and_fallback(gpu, gates, monkeypatch):
+    from sdim import _gpu_records as records
+    from sdim.stim_io import from_stim
+
+    if forward._native_class() is None:
+        pytest.skip("needs the native reader")
+    c = from_stim("R 0 1\n" + gates + "\nCX 0 1\nM 0 1\n", dimension=2)
+    cpu = measurement_records.plan_of([c], 2, 2, reset_columns=False)
+    direct = records._record_masks(cpu)
+    assert direct is not None and direct.shots == cpu.noise.shots
+    make = records._record_masks
+    activated = []
+
+    def witness(plan):
+        masks = make(plan)
+        activated.append(masks is not None)
+        return masks
+
+    with monkeypatch.context() as m:
+        m.setattr(records, "_record_masks", witness)
+        native = record_plan([c], 2, 2, reset_columns=False)
+    assert activated == [True]
+    for owner, key in ((forward._Kinds, "__init__"), (forward, "operations_of"), (forward, "_can_change"),
+                       (records.frames, "_packed"), (records.frames, "_limbs"), (records.frames, "_set_counts"),
+                       (records.folds, "ranges"), (forward, "_fields"), (forward.ForwardPlan, "_make_table"),
+                       (forward._OperationStore, "block_arrays"), (forward, "_TABLE_SIZE"), (forward, "_digits"),
+                       (forward.rules, "tile_shots"), (forward.rules, "block_sources"),
+                       (forward._Kinds, "add"), (forward._Kinds, "note"), (forward._Kinds, "factor"),
+                       (forward.ForwardPlan, "__init__"), (forward, "refuse")):
+        with monkeypatch.context() as m:
+            m.setattr(owner, key, lambda *args, **kwargs: None)
+            assert make(cpu) is None
+    called = []
+    read = forward._read_operations
+
+    def hooked(*args):
+        called.append(True)
+        return read(*args)
+
+    with monkeypatch.context() as m:
+        m.setattr(forward, "_read_operations", hooked)
+        assert records._record_masks(cpu) is None
+        slow = record_plan([c], 2, 2, reset_columns=False)
+        assert called
+    for name, a, b in zip(native.noise._fields, native.noise, slow.noise):
+        if type(a) is np.ndarray:
+            assert a.dtype == b.dtype and np.array_equal(a, b), name
+        else:
+            assert a == b, name
+    n, seed = native.noise.shots * 2 + 3, 899
+    expected = np.empty((n, cpu.packed_width), np.uint8)
+    cpu.expect(n)
+    cpu.fill(tuple(map(int, _stream_key(seed))), 0, expected, True)
+    stream = GpuRecordStream([c], 2, 2, seed, gpu, native)
+    try:
+        got = np.concatenate([stream.sample(k, bit_packed=True) for k in (1, 0, n-1)])
+        assert np.array_equal(got, expected)
+    finally:
+        stream.close()
+
+
+def test_record_mask_reader_hooks(monkeypatch):
+    from sdim import _gpu_records as records
+    from sdim.stim_io import from_stim
+
+    if forward._native_class() is None:
+        pytest.skip("needs the native reader")
+    c = from_stim("R 0 1\nX_ERROR(0.01) 0 1\nCX 0 1\nM 0 1\n", dimension=2)
+    cpu = measurement_records.plan_of([c], 2, 2, reset_columns=False)
+    assert records._record_masks(cpu) is not None
+    with monkeypatch.context() as m:
+        m.setattr(records.frames, "_MOST_ENTRIES", 0)
+        assert records._record_masks(cpu) is None
+        with pytest.raises(ValueError, match="table is too large"):
+            record_plan([c], 2, 2, reset_columns=False)
+    for owner, key in ((forward._Kinds, "__init__"), (forward, "operations_of"), (forward, "_can_change"),
+                       (forward._OperationStore, "block_arrays"), (forward, "_digits"),
+                       (forward.rules, "tile_shots"), (forward.rules, "block_sources"), (forward.ForwardPlan, "_make_table")):
+        read = getattr(owner, key)
+        calls = []
+
+        def changed(*args, **kwargs):
+            if owner is not forward._Kinds or type(args[0]) is forward._Kinds:
+                calls.append(True)
+            return read(*args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(owner, key, changed)
+            assert records._record_masks(cpu) is None
+            assert record_plan([c], 2, 2, reset_columns=False).records == 2
+            assert calls, key
+
+
+def test_record_mask_declines():
+    from sdim import _gpu_records as records
+    from sdim.stim_io import from_stim
+
+    cls = forward._native_class()
+    if cls is None:
+        pytest.skip("needs the native reader")
+    assert cls(1, 2)._gpu_record_masks() is None
+    for gates in ("X_ERROR(0.01) 0\nX_ERROR(0.02) 1", "X_ERROR(0.8) 1",
+                  "X_ERROR(0.001) " + "0 " * 341):
+        c = from_stim("R 0 1\n" + gates + "\nM 0 1\n", dimension=2)
+        cpu = measurement_records.plan_of([c], 2, 2, reset_columns=False)
+        assert records._record_masks(cpu) is None
+        assert record_plan([c], 2, 2, reset_columns=False).records == 2
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (2, 3, 257, 65537))
+def test_record_single_piece_copy(gpu, q, monkeypatch):
+    c, seed = _coins(q, 3, 3), 274
+    stream = GpuRecordStream([c], 3, q, seed, gpu)
+    tiles = stream.tiles
+    n = tiles.plan.shots
+    size = n * tiles._stride
+    packed = q == 2
+    want = _records(c, 3, q, seed, 5*n, packed)
+    calls = []
+    copy, sync = gpu.driver.cuMemcpyDtoHAsync_v2, gpu.driver.cuStreamSynchronize
+
+    def synchronized(s):
+        sync(s)
+        calls.append(("sync", s))
+
+    def copied(dst, src, length, s):
+        assert length == size
+        calls.append(("copy", s))
+        copy(dst, src, length, s)
+
+    def take(count):
+        return stream.sample(count, np.uint8 if packed else np.int64, packed)
+
+    try:
+        monkeypatch.setattr(tiles, "_SINGLE_COPY_BYTES", size)
+        with monkeypatch.context() as checked:
+            held = Mock(wraps=gpu.driver.cuMemAllocHost_v2)
+            checked.setattr(gpu.driver, "cuMemAllocHost_v2", held)
+            checked.setattr(gpu.driver, "cuMemcpyDtoHAsync_v2", copied)
+            checked.setattr(gpu.driver, "cuStreamSynchronize", synchronized)
+            assert not len(take(0)) and not calls
+            first = take(n)
+            assert np.array_equal(take(n), want[n:2*n])
+        assert held.call_count == 1
+        piece, = tiles._pieces[2]
+        assert calls == [("copy", piece.stream), ("sync", piece.stream)] * 2
+        assert piece.columns % 8 == piece.rows % 8 == piece.number % 8 == 0
+        assert piece.rows == piece.columns + tiles._column_bytes and piece.number == piece.rows + size
+        monkeypatch.setattr(tiles, "_SINGLE_COPY_BYTES", size - 1)
+        assert np.array_equal(take(n), want[2*n:3*n])
+        assert len(tiles._pieces[2]) == 2
+        tiles.drop_pieces()
+        monkeypatch.setattr(tiles, "_SINGLE_COPY_BYTES", 4 * size)
+        tiles.piece_tiles = 1
+        assert np.array_equal(take(2*n), want[3*n:])
+        assert len(tiles._pieces[2]) == 2
+    finally:
+        stream.close()
+    assert np.array_equal(first, want[:n])
+
+
+@needs_compiler
+def test_record_single_piece_interrupt(gpu, monkeypatch):
+    c = _coins(2, 3, 3)
+    stream = GpuRecordStream([c], 3, 2, 78, gpu)
+    want = _records(c, 3, 2, 78, 67, True)
+    copy = gpu.driver.cuMemcpyDtoHAsync_v2
+
+    def interrupted(*args):
+        copy(*args)
+        raise KeyboardInterrupt
+
+    try:
+        with monkeypatch.context() as changed:
+            changed.setattr(gpu.driver, "cuMemcpyDtoHAsync_v2", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                stream.sample(1, bit_packed=True)
+        for fn in ("cuMemcpyDtoHAsync_v2", "cuStreamSynchronize"):
+            with monkeypatch.context() as changed:
+                changed.setenv("SDIM_TEST_GPU_FAIL", fn)
+                with pytest.raises(_gpu.GpuError, match=fn):
+                    stream.sample(1, bit_packed=True)
+        assert stream._next == 0
+        assert np.array_equal(stream.sample(67, bit_packed=True), want)
+    finally:
+        stream.close()
+
+
+@needs_compiler
+def test_record_single_piece_fallback(gpu, monkeypatch):
+    c = _coins(2, 3, 3)
+    stream = GpuRecordStream([c], 3, 2, 78, gpu)
+    want = _records(c, 3, 2, 78, 77, True)
+    reserve = gpu.driver.cuMemAlloc_v2
+    failed = []
+
+    def fragmented(at, size):
+        if not failed:
+            failed.append(size)
+            raise _gpu.GpuMemoryError("fragmented")
+        assert size < failed[0]
+        reserve(at, size)
+
+    try:
+        with monkeypatch.context() as changed:
+            changed.setattr(gpu.driver, "cuMemAlloc_v2", fragmented)
+            assert np.array_equal(stream.sample(66, bit_packed=True), want[:66])
+            assert failed and len(stream.tiles._pieces[2]) == 2
+        stream.tiles.drop_pieces()
+        with monkeypatch.context() as changed:
+            changed.setattr(stream.tiles, "_slots", 1)
+            assert np.array_equal(stream.sample(11, bit_packed=True), want[66:])
+            assert len(stream.tiles._pieces[2]) == 2
+    finally:
+        stream.close()
+
+
+@needs_compiler
+@pytest.mark.parametrize("d", (3, 11))
+def test_record_small_noise_boundary_and_hooks(gpu, monkeypatch, d):
+    from sdim import _gpu_records as records
+    from sdim.stim_io import from_stim
+
+    data = " ".join(str(i) for i in range(0, 2*d-1, 2))
+    check = " ".join(str(i) for i in range(1, 2*d-1, 2))
+    left, right = [" ".join(f"{i+step} {i}" for i in range(1, 2*d-1, 2)) for step in (-1, 1)]
+    cycle = f"X_ERROR(0.01) {data}\nCX {left}\nCX {right}\nMR {check}\n"
+    c = from_stim(f"R {data} {check}\n" + d*cycle + f"M {data}\n", dimension=2)
+    n = 2*d - 1
+    plain = record_plan([c], n, 2, reset_columns=False)
+    table = plain.noise
+    size = sum(max(8, a.nbytes) for a in (table.entries, table.entry, table.choice))
+    assert size <= records._ROUND_BYTES and table.parts is None
+    assert records._small_noise(table) is table
+    with monkeypatch.context() as limits:
+        limits.setattr(records, "_ROUND_BYTES", size)
+        assert records._small_noise(table) is table
+        with pytest.raises(ValueError, match="without fills and constants"):
+            records._small_noise(table._replace(constants=0))
+        limits.setattr(records, "_ROUND_BYTES", size - 1)
+        original = record_plan([c], n, 2, reset_columns=False)
+    called = []
+
+    def hooked(plan):
+        called.append(True)
+        return with_rounds(plan)
+
+    with monkeypatch.context() as hooks:
+        hooks.setattr(records, "with_rounds", hooked)
+        records._small_noise(table)
+        assert called == [True]
+
+    seed = 979
+    counts = [0, 1, table.shots + 11, 2 * table.shots - 5]
+    oracle = measurement_records.plan_of([c], n, 2, reset_columns=False)
+    oracle.expect(sum(counts))
+    expected = np.empty((sum(counts), oracle.packed_width), np.uint8)
+    oracle.fill(tuple(map(int, _stream_key(seed))), 0, expected, True)
+    for plan in (plain, original):
+        stream = GpuRecordStream([c], n, 2, seed, gpu, plan)
+        try:
+            rows = np.concatenate([stream.sample(k, bit_packed=True) for k in counts])
+            assert np.array_equal(rows, expected)
+        finally:
+            stream.close()
+
+
+@needs_compiler
 @pytest.mark.parametrize("distance", [3, 11])
 def test_record_parallel_measurements(gpu, distance):
     from sdim.stim_io import from_stim
@@ -2695,6 +2972,17 @@ def test_an_interrupt_while_memory_is_given_back(gpu):
     def interrupted(call, line):
         """Whether `call` had so many lines."""
         left = [line]
+        injected = KeyboardInterrupt()
+        reported = []
+        previous = sys.unraisablehook
+
+        def unraisable(report):
+            # A weakref finalizer reports a signal instead of propagating it.
+            # A signal there still counts as a visit to this line.
+            if report.exc_value is injected:
+                reported.append(True)
+            else:
+                previous(report)
 
         def trace(frame, event, argument):
             if frame.f_code.co_filename not in code or frame.f_code.co_name == "current":
@@ -2703,18 +2991,24 @@ def test_an_interrupt_while_memory_is_given_back(gpu):
                 left[0] -= 1
                 if left[0] < 0:
                     sys.settrace(None)
-                    raise KeyboardInterrupt
+                    raise injected
             return trace
 
         before = sys.gettrace()
-        sys.settrace(trace)
         try:
+            sys.unraisablehook = unraisable
+            sys.settrace(trace)
             call()
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as exc:
+            if exc is not injected:
+                raise
+            assert not reported
             return True
         finally:
             sys.settrace(before)
-        return False
+            sys.unraisablehook = previous
+        assert len(reported) == int(left[0] < 0)
+        return bool(reported)
 
     wanted = EventStream(dem, 5).sample(size, np.uint32)
     for what in ("pieces", "results", "stream", "rows"):

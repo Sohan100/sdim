@@ -2524,6 +2524,33 @@ public:
         std::memcpy(out, sum, U * sizeof(Unit));
     }
 
+#ifdef SDIM_FF_X86
+    // A request contained in one tile can select fields before decoding
+    // the gates. Keep this separate from the full-tile loops.
+    SDIM_FF_TARGET("avx2,bmi,bmi2")
+    bool short_rows(const Table& table, int64_t first, int64_t count) {
+        for (const Block& b : p_.blocks)
+            if (b.every || b.form >= kFirstEvent || b.words) return false;
+        auto& output = rows();
+        output.assign(static_cast<size_t>(table.words * count), 0);
+        // Ask for one full tile to reuse its count and generator setup.
+        // Each eligible block is consumed here, keeping only the desired shots.
+        draw_events(first / p_.shots, 1, 0, p_.shots, [](auto&&...) {},
+                    [&](const Block& block, int64_t, int64_t n, Lanes& lanes) SDIM_FF_INLINE_LAMBDA {
+            const auto& sources = table.groups[static_cast<size_t>(block.group)];
+            const int64_t offset = first % p_.shots;
+            switch (table.words) {
+                case 1: scatter_partial<1>(table, sources, block, n, lanes, output.data(), offset, count); break;
+                case 2: scatter_partial<2>(table, sources, block, n, lanes, output.data(), offset, count); break;
+                case 3: scatter_partial<3>(table, sources, block, n, lanes, output.data(), offset, count); break;
+                default: scatter_partial<4>(table, sources, block, n, lanes, output.data(), offset, count); break;
+            }
+            return true;
+        });
+        return true;
+    }
+#endif
+
     std::vector<uint64_t>& rows() { return work_->rows; }
 
 private:
@@ -2840,6 +2867,41 @@ private:
             for (int i = 0; i < n; ++i) rows[targets[i] >> 6] ^= uint64_t{1} << (targets[i] & 63);
         }
     }
+
+#ifdef SDIM_FF_X86
+    // Only keep the fields of requested shots. Each noise source already has
+    // its rate bound and generator rows here, even with a folded loop.
+    template <int Width>
+    SDIM_FF_INLINE void scatter_partial(const Table& table, const Table::Sources& s, const Block& block, int64_t events,
+                                        Lanes& lanes, uint64_t* rows, int64_t from, int64_t count) {
+        constexpr int batch = kBatches * kLanes;
+        alignas(64) uint64_t raw[kLanes + batch];
+        const auto mask = static_cast<uint64_t>(p_.shots - 1), sites = static_cast<uint64_t>(block.count);
+        const auto* const sets = s.sets.data() + block.first * s.rank;
+        const auto* const bounds = block.equal ? nullptr : s.bounds.data() + block.first;
+        const unsigned fixed = block.form < kOne ? 1u << (block.form == kPhase) : 0u;
+        const unsigned variable = fixed ? 0u : (block.form == kOne ? 3u : 15u);
+        for (int64_t done = 0; done < events; done += batch) {
+            lanes.fill(raw, 1 + kBatches);
+            uint32_t left = wanted(raw, mask, static_cast<uint64_t>(from), static_cast<uint64_t>(count));
+            if (events - done < batch) left &= (uint32_t{1} << (events - done)) - 1;
+            for (; left; left &= left - 1) {
+                const int i = std::countr_zero(left);
+                const uint64_t source = raw[kLanes + i], site = high(source, sites);
+                if (bounds && source * sites > bounds[site]) continue;
+                const uint64_t field = raw[i & 7] >> (16 * (i >> 3));
+                const unsigned active = fixed | (static_cast<unsigned>(field >> kCoefficientBit) & variable);
+                const auto* axes = sets + site * s.rank;
+                uint64_t* row = rows + Width * (static_cast<int64_t>(field & mask) - from);
+                for (unsigned k = 0; k < static_cast<unsigned>(s.rank); ++k) {
+                    const auto* bits = table.bits.data() + Width * static_cast<size_t>(axes[k]);
+                    const uint64_t live = uint64_t{0} - ((active >> k) & 1u);
+                    for (int w = 0; w < Width; ++w) row[w] ^= bits[w] & live;
+                }
+            }
+        }
+    }
+#endif
 
     // The events of a block of uniform sources at q = 2, in steps without branches: the sources and shots, then the sets of the
     // Paulis that are there, then their places, then the bits. bounds is null if the rates are equal. A candidate that is not
@@ -3626,6 +3688,15 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
 #ifdef SDIM_FF_X86
     // Short rows of a table are faster with 256 bits, up to 1.7 times at d = 3. The rows are the same.
     const bool narrow = table && out.width[0] + out.width[1] < 512 && kernel_of(Isa::avx2, x86_words()) == Isa::avx2;
+    if constexpr (R::kUnits == 1) {
+        if (count < p.shots && narrow && kernel != Isa::scalar && !out.columns && !reader &&
+            table->words >= 1 && table->words <= 4 && table->fills.empty() &&
+            (out.width[0] + 63) / 64 + (out.width[1] + 63) / 64 == table->words &&
+            first % p.shots + count <= p.shots && run.short_rows(*table, first, count)) {
+            write_table_rows<R>(rows.data(), table->words, count, out, isa);
+            return;
+        }
+    }
 #endif
     const auto draw = [&](int64_t count) {
         while (count > 0) {
@@ -3898,6 +3969,59 @@ public:
         }
         ready_ = true;
         return total.value();
+    }
+
+    // A fresh record plan already has the gates and the exact integer mean.
+    // Export one small block of masks in the order of _gpu_frames.arrays_of.
+    // Keep the sweep local. A CPU sampler may be using table_ at the same time.
+    nb::object gpu_record_masks() const {
+        const Plan& p = plan_;
+        const Circuit& c = p.circuit;
+        if (!ready_ || p.core || !c.only_relations || c.q != 2 || c.loops || c.n <= 0 || c.n > 4096 ||
+            c.records <= 0 || c.records > 4096 || c.gates.size() > 16384 || c.terms.size() > 2048 ||
+            c.detectors <= 0 || c.detectors > 256 || has_observables() || c.groups.size() != 1 ||
+            p.blocks.size() != 1 || p.means.size() != 1 || p.kinds.size() != 1 || plain_.size() != 1) return nb::none();
+        const Block& b = p.blocks.front();
+        const Group& g = c.groups.front();
+        if (b.form < kFlip || b.form > kTwo || b.words || !b.equal || b.every || b.group || b.first ||
+            b.count <= 0 || b.count > 340 || !g.folds.empty() || b.count != g.size()) return nb::none();
+        for (const Term& t : c.terms) {
+            if (t.coef != 1 || t.row < 0 || t.row >= c.records) return nb::none();
+        }
+        const size_t count = g.pairs.size();
+        const size_t rank = b.form == kTwo ? 4 : b.form == kOne ? 2 : 1;
+        const bool phase = b.form == kPhase;
+        Table table;
+        if (!Sweep<Sets::places>(p, c.groups, table, Limits{65536, 0, 256}).run() || !table.fills.empty()) return nb::none();
+        const Table::Sources& sources = table.groups.front();
+        const size_t stride = b.form == kTwo ? 4 : 2;
+        if (sources.sets.size() != stride * count) return nb::none();
+        // A phase-only source uses the Z set, encoded with bit 0.
+        const auto which = [&](size_t i, size_t k) { return sources.sets[i * stride + k + phase]; };
+        size_t wide = 1;
+        for (size_t i = 0; i < count; ++i) {
+            size_t n = 0;
+            for (size_t k = 0; k < rank; ++k) {
+                const size_t set = which(i, k);
+                n += table.ends[set + 1] - table.ends[set];
+            }
+            wide = std::max(wide, n);
+        }
+        // Three 64-bit offsets, one kind per source and its 32-bit masks.
+        if (24 + count * (8 + 4 * wide) > 4096) return nb::none();
+        std::vector<uint32_t> entries(count * wide, 0);
+        for (size_t i = 0; i < count; ++i) {
+            size_t at = i * wide;
+            for (size_t k = 0; k < rank; ++k) {
+                const size_t set = which(i, k);
+                for (size_t j = table.ends[set]; j < table.ends[set + 1]; ++j) {
+                    entries[at++] = (table.places[j] << 4) | (uint32_t{1} << k);
+                }
+            }
+        }
+        const auto mean = p.means.front();
+        return nb::make_tuple(rank, phase, count, wide, mean[0], mean[1], mean[2],
+                              nb::bytes(reinterpret_cast<const char*>(entries.data()), entries.size() * sizeof(uint32_t)));
     }
 
     // The blocks and kinds as finish() takes them, for tests.
@@ -4847,6 +4971,7 @@ void bind_frame_forward(nb::module_& m) {
         .def("leave_sums", &FrameForward::leave_sums, "Makes read() and read_plain() leave out the detectors and observables.")
         .def("read_plain", &FrameForward::read_plain)
         .def("prepare", &FrameForward::prepare)
+        .def("_gpu_record_masks", &FrameForward::gpu_record_masks)
         .def("parts", &FrameForward::parts)
         .def("block_count", &FrameForward::block_count)
         .def("load", &FrameForward::load)

@@ -76,3 +76,78 @@ def test_warm_text_consecutive_calls(monkeypatch, q, packed, read):
         b = run()
     assert a == b
     assert any(called)
+
+
+@native_only
+@needs_generator
+def test_replay_respects_live_seed_and_shot_functions(monkeypatch):
+    monkeypatch.setattr(_streams, "EVENTS", True)
+    api = Program(from_stim(TEXT, dimension=2))
+    seeded(2743)
+    api.sample_detectors(64, dtype="auto")
+    source = core.frame_shots
+    seen = []
+
+    def observe(core, n, seed, *args):
+        seen.append((n, seed))
+        return source(core, n, seed, *args)
+
+    monkeypatch.setattr(core, "frame_shots", observe)
+    monkeypatch.setattr(ff, "_draw_seed", lambda: 711)
+    # Include the call that first has enough shots for a table.
+    packed_calls = []
+
+    class Packed:
+        def __bool__(self):
+            packed_calls.append(len(seen))
+            return True
+
+    for n in (64, 129, 3, 512):
+        det, obs = api.sample_detectors(n, dtype="auto", bit_packed=Packed())
+        assert det.shape == obs.shape == (n, 1)
+    assert seen == [(64, 711), (129, 711), (3, 711), (512, 711)]
+    assert packed_calls == [0, 1, 2, 3]
+
+
+@native_only
+@needs_generator
+def test_replay_truthy_edit_and_generator_replacement(monkeypatch):
+    """Validate the live circuit and both random streams after a packed argument edits the program."""
+    import pickle
+
+    monkeypatch.setattr(_streams, "EVENTS", True)
+
+    def run():
+        random.seed(112)
+        generators = [np.random.MT19937(37), np.random.PCG64(46)]
+        np.random.set_bit_generator(generators[0])
+        circuits = [from_stim(TEXT + "DETECTOR rec[-1]\n" * k, dimension=2) for k in (0, 8)]
+        api = Program(circuits[0])
+        calls = []
+        results = []
+
+        class Switch:
+            def __bool__(self):
+                calls.append(i)
+                api.circuits[0] = circuits[i % 2]
+                np.random.set_bit_generator(generators[i % 2])
+                return True
+
+        for i, n in enumerate((64, 1, 65, 64, 128, 191, 3, 64)):
+            det, obs = api.sample_detectors(n, dtype="auto", bit_packed=Switch())
+            assert det.shape == (n, 1 + i % 2)
+            assert obs.shape == (n, 1)
+            states = tuple(pickle.dumps(g.state) for g in generators)
+            results.append((det.tobytes(), obs.tobytes(), states, random.getstate()))
+        assert calls == list(range(8))
+        return results, outcomes(api)
+
+    original = np.random.get_bit_generator()
+    saved = random.getstate()
+    try:
+        actual = run()
+        monkeypatch.setattr(core, "repeat_text", lambda *args: None)
+        assert actual == run()
+    finally:
+        np.random.set_bit_generator(original)
+        random.setstate(saved)

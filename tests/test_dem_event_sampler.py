@@ -868,6 +868,32 @@ def test_a_call_that_raises_leaves_the_stream_where_it_was(native, monkeypatch):
         _equal(sampler.sample(3900), tuple(x[100:] for x in want))
 
 
+@pytest.mark.parametrize("q, error", [(2, KeyboardInterrupt), (5, MemoryError)])
+def test_sparse_join_failure_restores_the_stream(q, error, monkeypatch):
+    with _without_native():
+        model = vectors.mixed_model(q)
+        sampler = model.compile_sampler(4)
+        shots = sampler._events.plan.shots + 1
+        expected = _expected(model, 4, 11 + shots + 3)
+        _equal(sampler.sample(11), tuple(x[:11] for x in expected))
+        attempted = []
+
+        def fail(parts, dtype):
+            attempted.append(len(parts))
+            raise error
+
+        with monkeypatch.context() as m:
+            m.setattr(events_module, "_SPARSE_PIECE_BYTES", 1)
+            m.setattr(events_module, "_join_sparse", fail)
+            with pytest.raises(error):
+                sampler.sample_sparse(shots)
+        assert attempted == [2]
+        assert sampler._events._next == 11
+        sparse, obs = sampler.sample_sparse(shots)
+        _equal((sparse.to_dense(model.num_detectors), obs), tuple(x[11:-3] for x in expected))
+        _equal(sampler.sample(3), tuple(x[-3:] for x in expected))
+
+
 _SEEDED = """
 from sdim import dem
 m = dem.DetectorErrorModel(2, 3, 0, [dem.ErrorMechanism(0.3, [{0: 1, 2: 1}]), dem.ErrorMechanism(0.2, [{1: 1}])])
@@ -1244,9 +1270,54 @@ from sdim import Circuit
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
 c = from_stim("X_ERROR(0.1) 0\\nDEPOLARIZE1(0.01) 0 1\\nM 0 1\\nDETECTOR rec[-1]\\nDETECTOR rec[-2]\\n", {q})
-det, obs = DetectorErrorModel.from_circuit(c).compile_sampler(1).sample(5)
+import numpy as np
+model = DetectorErrorModel.from_circuit(c)
+sampler = model.compile_sampler(1)
+det, obs = sampler.sample(5)
 assert det.shape == (5, 2)
-found = [m for m in ("_poisson_build", "_poisson_draw", "_poisson_tables") if "sdim." + m in sys.modules]
+rest = sampler.sample(2050)
+found = [m for m in ("_poisson_build", "_poisson_draw", "_poisson_tables", "_poisson_tiles") if "sdim." + m in sys.modules]
 assert not found, found
+
+# Native sparse and packed draws can use the same stream without the tile helpers.
+other = model.compile_sampler(2)
+packed = {q} == 2
+head = other.sample(1, bit_packed=packed)
+sparse, obs2 = other.sample_sparse(2050)
+wanted = model.sample(2051, seed=2)
+for a, b in zip(head, wanted, strict=True):
+    row = np.packbits(b[:1], axis=1, bitorder="little") if packed else b[:1]
+    np.testing.assert_array_equal(a, row)
+np.testing.assert_array_equal(sparse.to_dense(2), wanted[0][1:])
+np.testing.assert_array_equal(obs2, wanted[1][1:])
+assert "sdim._poisson_tiles" not in sys.modules
+
+# A failed import of the tile methods must leave the stream ready to retry.
+sys.modules["sdim._poisson_tiles"] = None
+other._events.sparse = lambda *_: None
+try:
+    other.sample_sparse(7)
+except ModuleNotFoundError as error:
+    assert error.name == "sdim._poisson_tiles"
+else:
+    raise AssertionError("the fallback was already loaded")
+try:
+    sampler._events.rows(3)
+except ModuleNotFoundError as error:
+    assert error.name == "sdim._poisson_tiles"
+else:
+    raise AssertionError("the tile methods were already loaded")
+finally:
+    del sys.modules["sdim._poisson_tiles"]
+sparse, obs2 = other.sample_sparse(7)
+wanted = model.sample(2058, seed=2)
+np.testing.assert_array_equal(sparse.to_dense(2), wanted[0][2051:])
+np.testing.assert_array_equal(obs2, wanted[1][2051:])
+tail = sampler._events.rows(3)
+assert "sdim._poisson_tiles" in sys.modules
+expected = model.sample(2058, seed=1)
+for first, more, all_rows in zip((det, obs), rest, expected, strict=True):
+    np.testing.assert_array_equal(np.concatenate((first, more)), all_rows[:2055])
+np.testing.assert_array_equal(tail, np.concatenate(expected, axis=1)[2055:])
 """
     subprocess.run([sys.executable, "-c", code], check=True)

@@ -116,3 +116,25 @@ def test_fused_declines_unrepresentable_record_offsets(needed, record):
         return needed, True, (record,), (1,)
 
     assert _compile(_blocks(), 3, resolve) is None
+
+
+@pytest.mark.parametrize("q", [5, 7])
+def test_fused_multipliers_after_noise_rows(q):
+    # Both multipliers follow a noise block. They have different factors and
+    # positions in the compact columns. A later call uses no scalar column.
+    blocks = _blocks()
+    blocks[1][2] = blocks[1][6] = dem._MUL
+    blocks[3][2], blocks[3][6] = {"a": 2}, {"a": 3}
+    data = _compile(blocks, q)
+    assert data is not None
+    compiled = dem._Compiled(q, *data)
+    assert compiled.ir_index == [0, 3, 4, 5, 15]
+    first = [(0, q - 1), (1, 1), (2, 1)]
+    scaled = [(0, q - 2), (1, 2), (2, 2)]
+    last = [(0, 3), (1, 3), (3, 3)]
+    assert [[list(r.items()) for r in loc.responses] for loc in compiled.locations()] == [
+        [scaled], [[]], [[]], [first, [], last, []], [[]],
+    ]
+    ordinary = dem._Compiled(q, *_compile(_blocks(), q))
+    assert ordinary.ir_index == [0, 1, 2, 3, 12]
+    assert list(next(iter(ordinary.locations())).responses[0].items()) == first

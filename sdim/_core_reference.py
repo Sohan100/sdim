@@ -11,6 +11,9 @@ class PendingShot(PendingFrame):
 
     def __init__(self, core, seed: int):
         self.core, self.seed, self.initial = core, seed, None
+        # Both dispatch and the call under the lock ask for the dimensions.
+        # A native circuit object's dimensions are fixed when it is made.
+        self._size = core.num_qudits, core.dimension
 
     plan = property(lambda self: self)
 
@@ -19,7 +22,7 @@ class PendingShot(PendingFrame):
 
     @property
     def size(self):
-        return self.core.num_qudits, self.core.dimension
+        return self._size
 
     def circuit(self):
         """The circuit without its noise and its detectors."""
