@@ -420,6 +420,7 @@ public:
               nullptr, own_.view().mean.get()},
           n_entries_(static_cast<int64_t>(own_.view().n_entries)), slow_counts_(std::move(slow_counts)), shots_(shots),
           stride_(stride), start_(start), gamma_(gamma), stream_(stream), q_(q), nprime_(nprime), per_word_(per_word) {
+        events_ = sum_events();
         wide_ = q != 2;
         ready_ = !own_.view().guide.empty() || n_blocks_ == 0;
     }
@@ -450,6 +451,8 @@ public:
         if (shots < 1 || shots > 1024 || (shots & (shots - 1)) != 0 || stride < 1 || stride > INT64_MAX / shots) {
             throw std::invalid_argument("shots must be a power of two up to 1024, and stride positive and not too large");
         }
+        // The external mean needs a row for every block before sum_events can read it.
+        events_ = sum_events();
         ready_ = guide.shape(0) != 0 || blocks.shape(0) == 0;
     }
 
@@ -982,7 +985,7 @@ private:
     SparseOut kept_sparse_;
     std::vector<int64_t> kept_offsets_;
     int64_t kept_sparse_tile_ = kNoTile, kept_detectors_ = 0;
-    double events_ = sum_events();
+    double events_ = 0;
     int64_t quick_tiles_ = 0;   // the tiles that calls took without count tables
     int64_t begun_tile_ = -1;   // the last tile of which a few shots were drawn alone
 };
