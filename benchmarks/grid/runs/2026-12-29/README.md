@@ -1,6 +1,6 @@
 # SDIM benchmark grid, 29 December 2026
 
-All timing and peak measurements are complete. The separate memory breakdown is still running. Both tool orders used the same Linux x86-64 node. These numbers apply to this checkout and hardware. Only the full set contributes to the main totals.
+Complete run on the base used for the December changes. Both tool orders used the same Linux x86-64 node. These numbers apply to this checkout and hardware. Only the full set contributes to the main totals.
 
 | Run detail | Value |
 |---|---|
@@ -11,7 +11,7 @@ All timing and peak measurements are complete. The separate memory breakdown is 
 | Instruction sets | SSE2, SSE4.2, AVX, AVX2 and BMI2. SDIM used native AVX2. The Stim wheel reported SSE2. |
 | Packages | Python 3.12.15, NumPy 2.5.5, Stim 1.16.0, PyMatching 2.4.0, xtim 4.4.0 from PyPI, QuickQudits 1.0.1 |
 | Execution | Exclusive node with 16 independent circuit lanes. One physical core per active lane and one lane per last-level cache. One thread per tool. |
-| Controls | Seed 12345, both run orders, five requested repetitions, 2 GB output cap, 60 s limit per repetition, 300 s per cell |
+| Controls | Seed 12345, both run orders, five requested repetitions, 2 GB estimated output threshold, 60 s limit per repetition, 300 s per cell |
 | Cache | System file cache retained. Numba disk caches persisted. |
 
 ## Results
@@ -107,9 +107,10 @@ This second view always pairs default with default and packed with packed. It in
 ## Sampling details
 
 - First calls run in fresh Python workers. Version checks, input construction and runner initialization precede case creation. Lazy imports can happen later. A `script` includes startup. `frame_first` and `dem_first` include setup and the first draw together. Batched sampling and decoding use seconds per shot. Other steps use seconds per call.
+- The size screen estimates one byte per default value. Additional RESET columns, wider element types and packed padding can make actual allocations larger. In each mode nine timing comparisons lack a default SDIM result because of this screen. Packed SDIM output completed for the underlying cases.
 - The QuickQudits adapter checks version metadata first and imports QuickQudits inside the timed first build. Its sampling cases can load the library after the memory reset, before timing. Interpret the first build result as including that startup cost.
 - The standard warm run discards a primer and requests five samples. For individual one-shot calls the harness uses the mean of up to 20,000 calls and also reports the median call. Some long measurements stop early. [Five-value totals](five-values.csv) include only rows with five values for each tool in each order.
-- Peak memory compares the same output formats only, using resident process peaks in MiB from first-mode workers. Scripts have no peak measurement. Memory stages (pending) separate Python and NumPy, package imports, first use and the requested step for the cells selected by the harness. In the loss list [these 588 comparisons](ungrouped.csv) have no named group in the archived classifier. They include 528 memory comparisons and remain in the totals.
+- Peak memory compares the same output formats only, using resident process peaks in MiB from first-mode workers. Scripts have no peak measurement. [Memory stages](stages.jsonl) separate Python and NumPy, package imports, first use and the requested step for the cells selected by the harness. In a separate probe the archived loss classifier labels 498 of the 528 level or lost memory comparisons as W13. In these cases SDIM’s increase after priming was at most the other tool’s increase plus 3% of the other tool’s peak. SDIM’s increase was smaller in 331, equal in 156 and slightly larger in 11. In 30 cases the excess was larger (W12). The classifier uses one new worker per tool and case. These labels help locate costs but cannot prove the cause. The [stage pairs](stage-pairs.csv) include the four signed readings and the post-reset peak in MiB. Each row retains the original five-run verdict. In the loss list [these 60 comparisons](ungrouped.csv) have no named group in the archived classifier. They include 0 memory comparisons and remain in the totals.
 - An SDIM default-output time is compared with the fastest available rival format in each order. Packed-output rows compare packed results. In raw measurement and one-shot work, SDIM can also emit RESET columns. [Measured-only results](wins-sdim_measured.md) address those columns. [Same-layout totals](same-layout.csv) further restrict the five-value set by excluding possible RESET differences and default-to-packed comparisons.
 - xtim consumes text and parses it inside the setup interval for frame and DEM sampling. The `decode` input uses the same shot identifiers for both sides, with bytes for SDIM and packed bits for PyMatching.
 - [Method phase](wins-sdim_method_phase.md) and [reference phase](wins-sdim_reference_phase.md) use the other SDIM options. Their rows stay out of the main score.
@@ -143,7 +144,7 @@ All sizes are in MiB. Each row summarizes 12 fresh Python processes making the n
 
 Added RSS is the median change from the same process before import. RSS uses the Linux process memory map rollup. Peak uses the kernel's high-water counter throughout, so the displayed RSS and peak come from different counters. On this host VmHWM often moves in 2 MiB increments and trailed the map rollup in all 144 observations after import. Direct SDIM imports loaded neither NumPy nor the native extension.
 
-The typical grid peak uses the post-reset VmHWM and takes the median across both order medians of the scored memory comparisons for that tool. The SDIM column pools all comparison partners. The percentage divides two independent medians. It is a scale comparison, and cannot assign that fraction of a workload's memory to a library. Stim plus PyMatching uses PyMatching's grid peak. The stage breakdown will follow the import and timing measurements.
+The typical grid peak uses the post-reset VmHWM and takes the median across both order medians of the scored memory comparisons for that tool. The SDIM column pools all comparison partners. The percentage divides two independent medians. It is a scale comparison, and cannot assign that fraction of a workload's memory to a library. Stim plus PyMatching uses PyMatching's grid peak. The [stage medians](stage-medians.csv) summarize only the first-mode cases picked by the archived stage worker. It records resident memory after NumPy and after package import. For PyMatching it imports Stim too. It then primes a small workload, resets the high-water counter and measures the requested call. The later peak can differ from the lifetime peak. The separate 144 import workers cover all five packages, including QuickQudits, which has no selected stage cells.
 
 Run the [import probe](import-peak.py) in an isolated Linux session with the same SDIM checkout, wheels and interpreters. Set `GRID_PYTHON_SDIM`, `GRID_PYTHON_STIM`, `GRID_PYTHON_XTIM`, `GRID_PYTHON_PYMATCHING` and `GRID_PYTHON_QUICKQUDITS` to the corresponding Python executables. Use one CPU and one thread per library. Pass the absolute SDIM checkout path and a new JSON Lines filename as arguments. The import experiment used the same CPU model and binaries as the grid, on a separate allocation. Each tool occupied each of the six positions twice. The six sequences and their reversals run in 12 rounds.
 
@@ -168,6 +169,7 @@ The comparison commands below assume `G` points to the archived `benchmarks/grid
 
 ```sh
 python "$G/wins.py" warm.jsonl first.jsonl --every-row
+python "$G/stages.py" --table stages.jsonl
 PYTHONPATH="$G" python - <<'PY'
 import lost, results, wins
 rows = {}
@@ -179,6 +181,6 @@ for filename in ("warm.jsonl", "first.jsonl"):
         if row["tool"] in lost.RIVALS:
             key = tuple(row[k] for k in ("circuit","step","batch","output","mode","threads","tool"))
             rows[key] = (row, when, revision, filename)
-print(lost.report(rows, {})[0], end="")
+print(lost.report(rows, lost.read_stages(["stages.jsonl"]))[0], end="")
 PY
 ```
