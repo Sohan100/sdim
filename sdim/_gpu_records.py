@@ -15,6 +15,7 @@ from . import _frame_forward as forward
 from . import _backend, _gpu
 from . import _gpu_events as events
 from . import _gpu_folds as folds
+from . import _gpu_frames as frames
 from . import _measurement_records as records
 from . import _poisson_plan as rules
 from ._gpu_events import EventArgs, EventTiles, GpuStream
@@ -191,10 +192,14 @@ def _small_noise(mapped: FramePlan) -> FramePlan:
 
 def _record_readers():
     return (records.plan_of, forward._read_operations, forward._store_fields, forward._Kinds,
+            forward._Kinds.__init__, forward.operations_of, forward._can_change,
+            forward._fields, getattr(forward._OperationStore, "block_arrays", None),
             forward._Kinds.noise, forward._Kinds.add, forward._Kinds.note, forward._Kinds.factor,
             forward.kind_of, forward._uniform_kind, forward._plain_rate, forward.refuse,
-            forward.ForwardPlan.__init__,
+            forward._TABLE_SIZE, forward._digits, forward.rules.tile_shots, forward.rules.block_sources,
+            forward.ForwardPlan.__init__, forward.ForwardPlan._make_table,
             forward.ForwardPlan, forward.ForwardPlan.make_table, forward.ForwardPlan.kernel_arrays,
+            frames._packed, frames._limbs, frames._set_counts, folds.ranges,
             arrays_of, with_columns, with_rounds)
 
 
@@ -216,9 +221,9 @@ def _record_masks(plan):
     if prepared is None:
         return None
     rank, phase, count, wide, low, middle, high, data = prepared
-    if 24 + 8 * count + len(data) > _ROUND_BYTES:
+    if 24 + 8 * count + len(data) > _ROUND_BYTES or count * wide > frames._MOST_ENTRIES:
         return None
-    from ._poisson_build import B_CELL, B_KIND, B_MANY, B_RANK, B_WIDTH, BLOCK_FIELDS, _limbs, _set_counts
+    from ._poisson_build import B_CELL, B_KIND, B_MANY, B_RANK, B_WIDTH, BLOCK_FIELDS
     from ._poisson_rates import FIXED, SPAN
 
     # Use the original count builder with the exact fixed-point mean.
@@ -231,7 +236,7 @@ def _record_masks(plan):
     rate, rem = divmod(low | middle << 64 | high << 128, noise.shots)
     if rem or not rate:
         return None
-    counts, guide = _set_counts(blocks, np.array([_limbs(rate)], np.uint64), noise.shots)
+    counts, guide = frames._set_counts(blocks, np.array([frames._limbs(rate)], np.uint64), noise.shots)
     entry = np.frombuffer(data, np.uint32).copy()
     ends = np.array([0, len(entry), len(entry)], np.int64)
     kinds = np.array([[0, int(phase), 0, 0, 0, 0]], np.int64)

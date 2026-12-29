@@ -2286,7 +2286,12 @@ def test_record_masks_native_and_fallback(gpu, gates, monkeypatch):
         m.setattr(records, "_record_masks", witness)
         native = record_plan([c], 2, 2, reset_columns=False)
     assert activated == [True]
-    for owner, key in ((forward._Kinds, "add"), (forward._Kinds, "note"), (forward._Kinds, "factor"),
+    for owner, key in ((forward._Kinds, "__init__"), (forward, "operations_of"), (forward, "_can_change"),
+                       (records.frames, "_packed"), (records.frames, "_limbs"), (records.frames, "_set_counts"),
+                       (records.folds, "ranges"), (forward, "_fields"), (forward.ForwardPlan, "_make_table"),
+                       (forward._OperationStore, "block_arrays"), (forward, "_TABLE_SIZE"), (forward, "_digits"),
+                       (forward.rules, "tile_shots"), (forward.rules, "block_sources"),
+                       (forward._Kinds, "add"), (forward._Kinds, "note"), (forward._Kinds, "factor"),
                        (forward.ForwardPlan, "__init__"), (forward, "refuse")):
         with monkeypatch.context() as m:
             m.setattr(owner, key, lambda *args, **kwargs: None)
@@ -2318,6 +2323,38 @@ def test_record_masks_native_and_fallback(gpu, gates, monkeypatch):
         assert np.array_equal(got, expected)
     finally:
         stream.close()
+
+
+def test_record_mask_reader_hooks(monkeypatch):
+    from sdim import _gpu_records as records
+    from sdim.stim_io import from_stim
+
+    if forward._native_class() is None:
+        pytest.skip("needs the native reader")
+    c = from_stim("R 0 1\nX_ERROR(0.01) 0 1\nCX 0 1\nM 0 1\n", dimension=2)
+    cpu = measurement_records.plan_of([c], 2, 2, reset_columns=False)
+    assert records._record_masks(cpu) is not None
+    with monkeypatch.context() as m:
+        m.setattr(records.frames, "_MOST_ENTRIES", 0)
+        assert records._record_masks(cpu) is None
+        with pytest.raises(ValueError, match="table is too large"):
+            record_plan([c], 2, 2, reset_columns=False)
+    for owner, key in ((forward._Kinds, "__init__"), (forward, "operations_of"), (forward, "_can_change"),
+                       (forward._OperationStore, "block_arrays"), (forward, "_digits"),
+                       (forward.rules, "tile_shots"), (forward.rules, "block_sources"), (forward.ForwardPlan, "_make_table")):
+        read = getattr(owner, key)
+        calls = []
+
+        def changed(*args, **kwargs):
+            if owner is not forward._Kinds or type(args[0]) is forward._Kinds:
+                calls.append(True)
+            return read(*args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(owner, key, changed)
+            assert records._record_masks(cpu) is None
+            assert record_plan([c], 2, 2, reset_columns=False).records == 2
+            assert calls, key
 
 
 def test_record_mask_declines():
