@@ -1279,3 +1279,21 @@ def test_importing_sdim_does_not_load_the_gpu():
             "'sdim._gpu_events' in sys.modules, 'sdim._gpu_xdem' in sys.modules)")
     made = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT, check=True)
     assert made.stdout.split() == ["False", "False", "False"]
+
+
+@needs_compiler
+@pytest.mark.parametrize("packed", (False, True))
+def test_compact_xdem_counts_match_the_gpu(gpu, packed, tmp_path):
+    """Shift takes the compact repeated-rate path on the CPU. The GPU host uses the direct count draw."""
+    from sdim import _shift
+
+    path = tmp_path / "alternating.dat"
+    path.write_text("xdem 1 detectors 73 observables 9 gauge 0 hidden 0 tc 65536\n"
+                    + "error(0.0001) D0 D72 L0\nerror(0.0003) D7 L8\n" * 32768, encoding="ascii")
+    model = _shift.load(path, sampler_only=True)
+    for shots, seed in ((1024, 7), (1025, 7), (1025, 23)):
+        options = dict(seed=seed, bit_packed=packed)
+        cpu = model.sample(shots, **options)
+        trial = _gpu_xdem._sample(model, shots, gpu=gpu, **options)
+        _same_rows(trial, cpu)
+        assert model.sampler_only
