@@ -2487,18 +2487,23 @@ class DetectorErrorModel:
                 or an ERROR[Tk] line names an unknown table or does not have
                 one generator per coordinate.
         """
+        with Path(path).open(encoding="utf-8") as file:
+            read = _read_dem_file(cls, file, check_dimension_prime)
+            if read is not None:
+                return read
+            text = file.read()
+        return DetectorErrorModel._read_text(text, check_dimension_prime, cls)
+
+    @staticmethod
+    def _read_text(text: str, check_dimension_prime: bool, model_type) -> "DetectorErrorModel":
+        """The in-memory part of read_from_file, also used for model text without a path."""
         dem = None
         tables: dict = {}
         det_labels: dict = {}
         obs_labels: dict = {}
         mechanisms = []
         seen = set()
-        with Path(path).open(encoding="utf-8") as file:
-            read = _read_dem_file(cls, file, check_dimension_prime)
-            if read is not None:
-                return read
-            text = file.read()
-        read = _read_dem_native(cls, text, check_dimension_prime)
+        read = _read_dem_native(model_type, text, check_dimension_prime)
         if read is not None:
             return read
         lines = text.splitlines()
@@ -2539,7 +2544,7 @@ class DetectorErrorModel:
                     if check_dimension_prime and not _is_prime(value):
                         raise ValueError(f"line {number}: DIMENSION {value} is not prime; compact qudit DEMs "
                                          "require a prime dimension (Z_d must be a field)")
-                    dem = cls(value)
+                    dem = model_type(value)
                 elif value is None:
                     raise ValueError(f"line {number}: {head} must be a non-negative integer, not "
                                      f"{' '.join(fields[1:])!r}")
