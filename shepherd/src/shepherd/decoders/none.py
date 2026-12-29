@@ -28,6 +28,10 @@ class CompiledZeroDecoder(CompiledDecoder):
     def __init__(self, num_observables: int):
         self.num_observables = num_observables
 
+    def _loop_tables(self, shots: int) -> tuple:
+        """For the loop that samples and decodes (_sample_decode.py): no tables, which stands for predictions of 0."""
+        return None, 0, 0, 0
+
     def decode_shots(self, detections: np.ndarray) -> np.ndarray:
         """Zeros of shape (shots, num_observables)."""
         return np.zeros((detections.shape[0], self.num_observables), dtype=np.int64)
