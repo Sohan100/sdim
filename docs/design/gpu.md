@@ -78,6 +78,15 @@ This bounds the possible extra upload by 4 KiB and avoids searching
 for repeated periods. The same event kernels accept both table layouts.
 Block order, count thresholds, random indices and row bytes are unchanged.
 
+For a record request of at most 4 MiB of host rows, one piece can
+hold the complete transfer if it fits the same tile and memory limits
+and needs no table of first events. One aligned device allocation holds
+columns, rows and 32-bit counts in that order. The stream copies the
+rows into a single pinned host buffer. A checked wait precedes
+reading the rows, and the interrupt drain protects their lifetime.
+A larger request, fragmented allocation or first-event table keeps
+the two pinned pieces. No buffers live past their stream.
+
 ## xDEM sampling
 
 The private sampler in `sdim/_gpu_xdem.py` preserves the encoding of the

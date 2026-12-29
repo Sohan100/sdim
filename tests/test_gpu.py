@@ -2256,6 +2256,115 @@ def test_record_one_level():
 
 
 @needs_compiler
+@pytest.mark.parametrize("q", (2, 3, 257, 65537))
+def test_record_single_piece_copy(gpu, q, monkeypatch):
+    c, seed = _coins(q, 3, 3), 274
+    stream = GpuRecordStream([c], 3, q, seed, gpu)
+    tiles = stream.tiles
+    n = tiles.plan.shots
+    size = n * tiles._stride
+    packed = q == 2
+    want = _records(c, 3, q, seed, 5*n, packed)
+    calls = []
+    copy, sync = gpu.driver.cuMemcpyDtoHAsync_v2, gpu.driver.cuStreamSynchronize
+
+    def synchronized(s):
+        sync(s)
+        calls.append(("sync", s))
+
+    def copied(dst, src, length, s):
+        assert length == size
+        calls.append(("copy", s))
+        copy(dst, src, length, s)
+
+    def take(count):
+        return stream.sample(count, np.uint8 if packed else np.int64, packed)
+
+    try:
+        monkeypatch.setattr(tiles, "_SINGLE_COPY_BYTES", size)
+        with monkeypatch.context() as checked:
+            held = Mock(wraps=gpu.driver.cuMemAllocHost_v2)
+            checked.setattr(gpu.driver, "cuMemAllocHost_v2", held)
+            checked.setattr(gpu.driver, "cuMemcpyDtoHAsync_v2", copied)
+            checked.setattr(gpu.driver, "cuStreamSynchronize", synchronized)
+            assert not len(take(0)) and not calls
+            first = take(n)
+            assert np.array_equal(take(n), want[n:2*n])
+        assert held.call_count == 1
+        piece, = tiles._pieces[2]
+        assert calls == [("copy", piece.stream), ("sync", piece.stream)] * 2
+        assert piece.columns % 8 == piece.rows % 8 == piece.number % 8 == 0
+        assert piece.rows == piece.columns + tiles._column_bytes and piece.number == piece.rows + size
+        monkeypatch.setattr(tiles, "_SINGLE_COPY_BYTES", size - 1)
+        assert np.array_equal(take(n), want[2*n:3*n])
+        assert len(tiles._pieces[2]) == 2
+        tiles.drop_pieces()
+        monkeypatch.setattr(tiles, "_SINGLE_COPY_BYTES", 4 * size)
+        tiles.piece_tiles = 1
+        assert np.array_equal(take(2*n), want[3*n:])
+        assert len(tiles._pieces[2]) == 2
+    finally:
+        stream.close()
+    assert np.array_equal(first, want[:n])
+
+
+@needs_compiler
+def test_record_single_piece_interrupt(gpu, monkeypatch):
+    c = _coins(2, 3, 3)
+    stream = GpuRecordStream([c], 3, 2, 78, gpu)
+    want = _records(c, 3, 2, 78, 67, True)
+    copy = gpu.driver.cuMemcpyDtoHAsync_v2
+
+    def interrupted(*args):
+        copy(*args)
+        raise KeyboardInterrupt
+
+    try:
+        with monkeypatch.context() as changed:
+            changed.setattr(gpu.driver, "cuMemcpyDtoHAsync_v2", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                stream.sample(1, bit_packed=True)
+        for fn in ("cuMemcpyDtoHAsync_v2", "cuStreamSynchronize"):
+            with monkeypatch.context() as changed:
+                changed.setenv("SDIM_TEST_GPU_FAIL", fn)
+                with pytest.raises(_gpu.GpuError, match=fn):
+                    stream.sample(1, bit_packed=True)
+        assert stream._next == 0
+        assert np.array_equal(stream.sample(67, bit_packed=True), want)
+    finally:
+        stream.close()
+
+
+@needs_compiler
+def test_record_single_piece_fallback(gpu, monkeypatch):
+    c = _coins(2, 3, 3)
+    stream = GpuRecordStream([c], 3, 2, 78, gpu)
+    want = _records(c, 3, 2, 78, 77, True)
+    reserve = gpu.driver.cuMemAlloc_v2
+    failed = []
+
+    def fragmented(at, size):
+        if not failed:
+            failed.append(size)
+            raise _gpu.GpuMemoryError("fragmented")
+        assert size < failed[0]
+        reserve(at, size)
+
+    try:
+        with monkeypatch.context() as changed:
+            changed.setattr(gpu.driver, "cuMemAlloc_v2", fragmented)
+            assert np.array_equal(stream.sample(66, bit_packed=True), want[:66])
+            assert failed and len(stream.tiles._pieces[2]) == 2
+        stream.tiles.drop_pieces()
+        with monkeypatch.context() as changed:
+            changed.setattr(stream.tiles, "_slots", 1)
+            assert np.array_equal(stream.sample(11, bit_packed=True), want[66:])
+            assert len(stream.tiles._pieces[2]) == 2
+    finally:
+        stream.close()
+
+
+@needs_compiler
 @pytest.mark.parametrize("d", (3, 11))
 def test_record_small_noise_boundary_and_hooks(gpu, monkeypatch, d):
     from sdim import _gpu_records as records

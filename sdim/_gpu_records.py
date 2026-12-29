@@ -13,6 +13,7 @@ import numpy as np
 
 from . import _frame_forward as forward
 from . import _backend, _gpu
+from . import _gpu_events as events
 from . import _gpu_folds as folds
 from . import _measurement_records as records
 from . import _poisson_plan as rules
@@ -273,6 +274,26 @@ def _upload_table(memory, columns):
     return {name: base + offset for name, offset in offsets.items()}
 
 
+class _RecordPiece:
+    """One full transfer with a single page-locked host allocation."""
+
+    # Only eligible when no launch uses a first-event table.
+    seen = seen_at = seen_bytes = 0
+
+    def __init__(self, memory, rows: int, columns: int, counts: int):
+        self.stream = memory.stream()
+        self.size = rows
+        # Whole record tiles are multiples of 64 shots. Columns and rows
+        # therefore end on 8-byte boundaries, even with one output bit.
+        self.columns = memory.room(columns + rows + counts)
+        self.rows = self.columns + columns
+        self.number = self.rows + rows
+        self.host = memory.pinned(rows)
+
+
+_PIN_HOST = _gpu.Memory.pinned
+
+
 class RecordTiles(EventTiles):
     """The records of a `GpuRecordPlan` in tiles of its noise."""
 
@@ -313,6 +334,51 @@ class RecordTiles(EventTiles):
             if table is not None:
                 return table
         return super()._upload(columns)
+
+    _SINGLE_COPY_BYTES = 4 << 20
+
+    def _make_pieces(self, tiles: int) -> int:
+        """Use one allocation for a whole request where no transfers can overlap."""
+        self.check()
+        rows = tiles * self.plan.shots * self._stride
+        fits = (type(self) is RecordTiles and not self._slots and 0 < tiles <= self.piece_tiles
+                and 0 < rows <= self._SINGLE_COPY_BYTES and self._column_bytes > 0)
+        if self._pieces is not None:
+            capacity, _, pieces = self._pieces
+            if len(pieces) != 1:
+                return super()._make_pieces(tiles)
+            if fits and capacity >= tiles:
+                return tiles
+            self.drop_pieces()
+        if (fits and _gpu.Memory is _TABLE_INPUTS[0] and _gpu.Memory.room is _TABLE_INPUTS[2]
+                and _gpu.Memory.pinned is _PIN_HOST):
+            columns = tiles * self._column_bytes
+            counts = max(8, 4 * tiles * len(self.plan.blocks))
+            if (not ((columns | rows) & 7) and columns + rows + counts <=
+                    min(events._PIECE_BYTES, self.gpu.free_memory() // events._PIECE_PART)):
+                memory = _gpu.Memory(self.gpu)
+                try:
+                    piece = _RecordPiece(memory, rows, columns, counts)
+                except MemoryError:
+                    # The separate allocations may fit a fragmented device.
+                    memory.close()
+                except BaseException:
+                    memory.close()
+                    raise
+                else:
+                    self._pieces = tiles, memory, [piece]
+                    return tiles
+        return super()._make_pieces(tiles)
+
+    def _run_pieces(self, pieces, tiles: int, n_tiles: int, start, finish) -> None:
+        # EventTiles.run still drains all streams on errors and interrupts.
+        if len(pieces) == 1 and tiles == n_tiles:
+            piece = pieces[0]
+            start(piece, 0, tiles)
+            self.gpu.driver.cuStreamSynchronize(piece.stream)
+            finish(piece, 0, tiles)
+        else:
+            super()._run_pieces(pieces, tiles, n_tiles, start, finish)
 
     def _many_columns(self) -> int:
         return self.records.noise.width
