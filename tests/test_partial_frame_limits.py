@@ -50,6 +50,9 @@ def _draw(plan, seed, first, n, table, packed, isa):
 
 @pytest.mark.parametrize("q,width,obs", [
     (2, 5, 1), (2, 24, 1), (2, 64, 64), (2, 65, 0), (2, 128, 0), (2, 0, 96), (2, 64, 0),
+    # Ordinary blocks for 3 and 4 words, including observable-only,
+    # completely full and uneven rows. Five words takes the general path.
+    (2, 120, 1), (2, 128, 128), (2, 192, 1), (2, 256, 0), (2, 0, 255), (2, 258, 0),
     (2, 65, 1), (2, 1, 65), (2, 513, 1), (3, 5, 1), (5, 5, 1), (257, 5, 1),
     (65537, 5, 1), (2147483629, 5, 1),
 ])
@@ -61,6 +64,8 @@ def test_partial_ring_paths(q, width, obs, rate):
         (0, 0, 1), (1, 0, 64), ((1 << 32) - 1, 1, t - 2),
         (1 << 32, t - 1, 2), ((1 << 63) - 1, t - 3, t + 8),
         (1 << 63, t + 1, 2 * t + 13), ((1 << 64) - 1, (1 << 40) + 17, 63),
+        (0x5555555555555555, (1 << 40) + t - 63, 63),
+        (0xAAAAAAAAAAAAAAAA, 2 * t - 1, 1),
     ):
         # Draw the entire enclosing interval through the gates and slice it, so
         # the reference never relies on a partial table's selection or offset.

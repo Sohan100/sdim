@@ -339,9 +339,9 @@ def test_short_pauli_lookup_rate_and_tile_controls(width, sites, p, tile, active
         assert held == before
 
 
-@pytest.mark.parametrize("width,runs", [(7, 1), (64, 40)])
+@pytest.mark.parametrize("width,runs", [(7, 1), (64, 40), (120, 1), (129, 40)])
 @pytest.mark.parametrize("packed", [False, True])
-def test_pauli_two_word_partial_tiles(width, runs, packed):
+def test_pauli_short_partial_tiles(width, runs, packed):
     plan = _pauli_plan(width, runs=runs)
     assert plan.make_table("bits")
     tile = plan.shots

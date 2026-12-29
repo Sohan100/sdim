@@ -2532,13 +2532,19 @@ public:
         for (const Block& b : p_.blocks)
             if (b.every || b.form >= kFirstEvent || b.words) return false;
         auto& output = rows();
-        output.assign(static_cast<size_t>(2 * count), 0);
+        output.assign(static_cast<size_t>(table.words * count), 0);
         // Ask for one full tile to reuse its count and generator setup.
         // Each eligible block is consumed here, keeping only the desired shots.
         draw_events(first / p_.shots, 1, 0, p_.shots, [](auto&&...) {},
                     [&](const Block& block, int64_t, int64_t n, Lanes& lanes) SDIM_FF_INLINE_LAMBDA {
             const auto& sources = table.groups[static_cast<size_t>(block.group)];
-            scatter_partial(table, sources, block, n, lanes, output.data(), first % p_.shots, count);
+            const int64_t offset = first % p_.shots;
+            switch (table.words) {
+                case 1: scatter_partial<1>(table, sources, block, n, lanes, output.data(), offset, count); break;
+                case 2: scatter_partial<2>(table, sources, block, n, lanes, output.data(), offset, count); break;
+                case 3: scatter_partial<3>(table, sources, block, n, lanes, output.data(), offset, count); break;
+                default: scatter_partial<4>(table, sources, block, n, lanes, output.data(), offset, count); break;
+            }
             return true;
         });
         return true;
@@ -2863,9 +2869,9 @@ private:
     }
 
 #ifdef SDIM_FF_X86
-    // Two short outputs, e.g. one word each for detectors and observables. A short
-    // draw keeps only the fields of requested shots. Each noise source already
-    // has its rate bound and its generator rows here, even with a folded loop.
+    // Only keep the fields of requested shots. Each noise source already has
+    // its rate bound and generator rows here, even with a folded loop.
+    template <int Width>
     SDIM_FF_INLINE void scatter_partial(const Table& table, const Table::Sources& s, const Block& block, int64_t events,
                                         Lanes& lanes, uint64_t* rows, int64_t from, int64_t count) {
         constexpr int batch = kBatches * kLanes;
@@ -2886,12 +2892,11 @@ private:
                 const uint64_t field = raw[i & 7] >> (16 * (i >> 3));
                 const unsigned active = fixed | (static_cast<unsigned>(field >> kCoefficientBit) & variable);
                 const auto* axes = sets + site * s.rank;
-                uint64_t* row = rows + 2 * (static_cast<int64_t>(field & mask) - from);
+                uint64_t* row = rows + Width * (static_cast<int64_t>(field & mask) - from);
                 for (unsigned k = 0; k < static_cast<unsigned>(s.rank); ++k) {
-                    const auto* bits = table.bits.data() + 2 * static_cast<size_t>(axes[k]);
+                    const auto* bits = table.bits.data() + Width * static_cast<size_t>(axes[k]);
                     const uint64_t live = uint64_t{0} - ((active >> k) & 1u);
-                    row[0] ^= bits[0] & live;
-                    row[1] ^= bits[1] & live;
+                    for (int w = 0; w < Width; ++w) row[w] ^= bits[w] & live;
                 }
             }
         }
@@ -3684,10 +3689,11 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
     // Short rows of a table are faster with 256 bits, up to 1.7 times at d = 3. The rows are the same.
     const bool narrow = table && out.width[0] + out.width[1] < 512 && kernel_of(Isa::avx2, x86_words()) == Isa::avx2;
     if constexpr (R::kUnits == 1) {
-        if (count < p.shots && narrow && kernel != Isa::scalar && table->words == 2 && !out.columns && !reader &&
-            (out.width[0] + 63) / 64 + (out.width[1] + 63) / 64 == 2 && table->fills.empty() &&
+        if (count < p.shots && narrow && kernel != Isa::scalar && !out.columns && !reader &&
+            table->words >= 1 && table->words <= 4 && table->fills.empty() &&
+            (out.width[0] + 63) / 64 + (out.width[1] + 63) / 64 == table->words &&
             first % p.shots + count <= p.shots && run.short_rows(*table, first, count)) {
-            write_table_rows<R>(rows.data(), 2, count, out, isa);
+            write_table_rows<R>(rows.data(), table->words, count, out, isa);
             return;
         }
     }
