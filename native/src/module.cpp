@@ -953,7 +953,7 @@ std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
     // A single hit cannot collide. Check sparse shot IDs consecutively,
     // falling back to the original walk for diagnostic ordering.
     const size_t n = ranges.hits.shape(0);
-    if (n && n <= ranges.offsets.shape(0) / 4 &&
+    if (n && n <= ranges.offsets.shape(0) / 2 &&
         !(reinterpret_cast<uintptr_t>(ranges.hits.data()) % alignof(int64_t))) {
         size_t i = 0;
         while (i < n && static_cast<uint64_t>(ranges.hits.data()[i]) < ranges.shots) ++i;
