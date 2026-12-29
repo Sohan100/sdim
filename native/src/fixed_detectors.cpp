@@ -30,6 +30,7 @@ class FixedTargets {
 public:
     explicit FixedTargets(const CircuitCore& core)
         : core_(core), q_(static_cast<U64>(core.dimension())), at_(static_cast<std::size_t>(core.qudits())),
+          last_(static_cast<std::size_t>(core.qudits()), 0),
           first_(static_cast<std::size_t>(core.totals().measured), -1), record_(core.totals().measured),
           target_(core.totals().detectors + core.totals().observables) {}
 
@@ -48,7 +49,7 @@ private:
     struct Entry {
         U32 target, x, z;
     };
-    using Row = std::vector<Entry>;     // by target
+    using Row = std::vector<Entry>;     // from the last target to the first, so the walk back adds at the end
     struct Term {
         I64 next;
         U32 target, factor;
@@ -70,19 +71,21 @@ private:
         }
         merge(to);
     }
-    // Adds the entries of added_, which are in order of their targets.
+    // Adds the entries of added_, which are in the order of a row. Entries of `to` before the first of them stay where they are.
     void merge(Row& to) {
         if (added_.empty()) return;
         if (to.empty()) {
             to = added_;
             return;
         }
+        std::size_t kept = to.size();
+        while (kept > 0 && to[kept - 1].target <= added_.front().target) --kept;
         merged_.clear();
-        std::size_t i = 0, k = 0;
-        while (i < to.size() || k < added_.size()) {
-            if (k == added_.size() || (i < to.size() && to[i].target < added_[k].target)) {
+        std::size_t i = kept, k = 0;
+        while (i < to.size() && k < added_.size()) {
+            if (to[i].target > added_[k].target) {
                 merged_.push_back(to[i++]);
-            } else if (i == to.size() || added_[k].target < to[i].target) {
+            } else if (to[i].target < added_[k].target) {
                 merged_.push_back(added_[k++]);
             } else {
                 const Entry sum{to[i].target, static_cast<U32>((U64{to[i].x} + added_[k].x) % q_),
@@ -92,13 +95,20 @@ private:
                 ++k;
             }
         }
-        to.assign(merged_.begin(), merged_.end());
+        merged_.insert(merged_.end(), to.begin() + static_cast<std::ptrdiff_t>(i), to.end());
+        merged_.insert(merged_.end(), added_.begin() + static_cast<std::ptrdiff_t>(k), added_.end());
+        to.resize(kept);
+        to.insert(to.end(), merged_.begin(), merged_.end());
     }
 
     // A record of Z, or of X, whose outcome is that of the inverse of X.
     bool measure(I32 qudit, bool of_x) {
         Row& row = at_[static_cast<std::size_t>(qudit)];
-        if (!none(row, of_x)) return false;
+        // A measurement adds only terms of its own kind, so the next one of that kind on the qudit needs no look at the row.
+        char& last = last_[static_cast<std::size_t>(qudit)];
+        const char kind = of_x ? 'x' : 'z';
+        if (last != kind && !none(row, of_x)) return false;
+        last = kind;
         added_.clear();
         for (I64 t = first_[static_cast<std::size_t>(--record_)]; t >= 0; t = terms_[static_cast<std::size_t>(t)].next) {
             const Term& term = terms_[static_cast<std::size_t>(t)];     // the last one put in has the lowest target
@@ -110,6 +120,7 @@ private:
                 added_.push_back({term.target, of_x ? static_cast<U32>(minus(term.factor)) : 0, of_x ? 0 : term.factor});
             }
         }
+        std::reverse(added_.begin(), added_.end());
         merge(row);
         return true;
     }
@@ -156,6 +167,10 @@ private:
 
     bool gate(I32 gate, const CoreKind& kind, I32 a, I32 b) {
         Row& here = at_[static_cast<std::size_t>(a)];
+        if (gate > 4 && gate != kCoreM && gate != kCoreMX) {
+            last_[static_cast<std::size_t>(a)] = 0;
+            if (b >= 0) last_[static_cast<std::size_t>(b)] = 0;
+        }
         switch (gate) {
             case 0: case 1: case 2: case 3: case 4: return true;
             case 5: case 6:
@@ -197,6 +212,7 @@ private:
     const CircuitCore& core_;
     U64 q_;
     std::vector<Row> at_;       // of each qudit
+    std::vector<char> last_;    // 'z' or 'x' if the gate before in the walk was such a measurement of the qudit, else 0
     std::vector<I64> first_;    // of the terms of each record
     std::vector<Term> terms_;
     Row added_, merged_;
