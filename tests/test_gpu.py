@@ -2256,6 +2256,56 @@ def test_record_one_level():
 
 
 @needs_compiler
+@pytest.mark.parametrize("d", (3, 11))
+def test_record_small_noise_boundary_and_hooks(gpu, monkeypatch, d):
+    from sdim import _gpu_records as records
+    from sdim.stim_io import from_stim
+
+    data = " ".join(str(i) for i in range(0, 2*d-1, 2))
+    check = " ".join(str(i) for i in range(1, 2*d-1, 2))
+    left, right = [" ".join(f"{i+step} {i}" for i in range(1, 2*d-1, 2)) for step in (-1, 1)]
+    cycle = f"X_ERROR(0.01) {data}\nCX {left}\nCX {right}\nMR {check}\n"
+    c = from_stim(f"R {data} {check}\n" + d*cycle + f"M {data}\n", dimension=2)
+    n = 2*d - 1
+    plain = record_plan([c], n, 2, reset_columns=False)
+    table = plain.noise
+    size = sum(max(8, a.nbytes) for a in (table.entries, table.entry, table.choice))
+    assert size <= records._ROUND_BYTES and table.parts is None
+    assert records._small_noise(table) is table
+    with monkeypatch.context() as limits:
+        limits.setattr(records, "_ROUND_BYTES", size)
+        assert records._small_noise(table) is table
+        with pytest.raises(ValueError, match="without fills and constants"):
+            records._small_noise(table._replace(constants=0))
+        limits.setattr(records, "_ROUND_BYTES", size - 1)
+        original = record_plan([c], n, 2, reset_columns=False)
+    called = []
+
+    def hooked(plan):
+        called.append(True)
+        return with_rounds(plan)
+
+    with monkeypatch.context() as hooks:
+        hooks.setattr(records, "with_rounds", hooked)
+        records._small_noise(table)
+        assert called == [True]
+
+    seed = 979
+    counts = [0, 1, table.shots + 11, 2 * table.shots - 5]
+    oracle = measurement_records.plan_of([c], n, 2, reset_columns=False)
+    oracle.expect(sum(counts))
+    expected = np.empty((sum(counts), oracle.packed_width), np.uint8)
+    oracle.fill(tuple(map(int, _stream_key(seed))), 0, expected, True)
+    for plan in (plain, original):
+        stream = GpuRecordStream([c], n, 2, seed, gpu, plan)
+        try:
+            rows = np.concatenate([stream.sample(k, bit_packed=True) for k in counts])
+            assert np.array_equal(rows, expected)
+        finally:
+            stream.close()
+
+
+@needs_compiler
 @pytest.mark.parametrize("distance", [3, 11])
 def test_record_parallel_measurements(gpu, distance):
     from sdim.stim_io import from_stim

@@ -72,6 +72,11 @@ constant. Nontrivial expansions need at least four levels and at most
 is allowed, adding up to 32 KiB per 1024-shot tile to the existing
 piece budget. Wider expressions, random fills, hidden RESETs, qudits
 above dimension two and the default full records retain the level order.
+For such a one-level binary plan, the noise table stays in its original
+source order if its variable arrays occupy at most 4 KiB in total.
+This bounds the possible extra upload by 4 KiB and avoids searching
+for repeated periods. The same event kernels accept both table layouts.
+Block order, count thresholds, random indices and row bytes are unchanged.
 
 ## xDEM sampling
 

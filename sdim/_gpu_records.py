@@ -170,6 +170,23 @@ def _one_level(ends, rows, coefs, constants, width):
     return np.asarray([where[i] for i in owners], dtype=np.int64), size, given
 
 
+_ROUND_BUILDER = with_rounds
+_ROUND_BYTES = 4096
+
+
+def _small_noise(mapped: FramePlan) -> FramePlan:
+    """Leave a short one-level plan in the kernel's original source order."""
+    # Only these three arrays can shrink when looking for repeated rounds.
+    # A reduction of at most one page cannot pay for a full period search
+    # at construction. No count, source order or random index changes.
+    if (with_rounds is _ROUND_BUILDER and type(mapped) is FramePlan and mapped.dimension == 2
+            and mapped.parts is None and mapped.block_parts is None
+            and mapped.constants < 0 and not mapped.fill_rows.size
+            and sum(max(8, a.nbytes) for a in (mapped.entries, mapped.entry, mapped.choice)) <= _ROUND_BYTES):
+        return mapped
+    return with_rounds(mapped)
+
+
 def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -> GpuRecordPlan:
     """
     The arrays for the records of circuits that run one after the other on n qudits, all in the state 0 at the start.
@@ -208,7 +225,7 @@ def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -
         single = _one_level(ends, rows, coefs, constants, width)
         if single is not None:
             columns, width, sums = single
-            mapped = with_rounds(with_columns(arrays_of(noise), columns, width))
+            mapped = _small_noise(with_columns(arrays_of(noise), columns, width))
             return GpuRecordPlan(q, plan.columns, mapped, sums, int(sums.levels[-1]), random.astype(np.uint32))
     noise = with_rounds(with_columns(arrays_of(noise), np.asarray(rows)[np.asarray(ends)[1:] - 1], width))
     return GpuRecordPlan(q, plan.columns, noise, fold(ends, rows, coefs, constants, q), len(constants),
