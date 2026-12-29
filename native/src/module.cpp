@@ -28,6 +28,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#endif
+
 #include "flip_simulator.hpp"
 #include "axpy_mod.hpp"
 #include "numpy_out.hpp"
@@ -895,15 +899,18 @@ struct XdemRanges {
     ConstInt64Vector hits, offsets;
     size_t shots;
 
-    template <size_t minimum = 1, typename Visit>
+    template <size_t minimum = 1, bool sparse = false, typename Visit>
     void each(Visit visit) const {
         if (reinterpret_cast<uintptr_t>(hits.data()) % alignof(int64_t) ||
             reinterpret_cast<uintptr_t>(offsets.data()) % alignof(int64_t))
             throw nb::value_error("unaligned XDEM ranges");
         if (!offsets.shape(0) || offsets.data()[0] != 0)
             throw nb::value_error("XDEM offsets must start at zero");
-        size_t start = 0;
-        for (size_t i = 0; i + 1 < offsets.shape(0); ++i) {
+        size_t start = 0, i = 0;
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+        if constexpr (sparse && minimum == 1) i = sparse_xor(start, visit);
+#endif
+        for (; i + 1 < offsets.shape(0); ++i) {
             const auto end = static_cast<uint64_t>(offsets.data()[i + 1]);
             if (end < start || end > hits.shape(0)) throw nb::value_error("invalid XDEM range");
             if (end - start >= minimum) visit(i, start, end);
@@ -911,6 +918,40 @@ struct XdemRanges {
         }
         if (start != hits.shape(0)) throw nb::value_error("XDEM ranges must cover all firings");
     }
+
+    static bool separate(const PackedRows& rows, const ConstInt64Vector& offsets) {
+        if (!rows.shape(0) || !rows.shape(1)) return true;
+        const auto a = reinterpret_cast<uintptr_t>(rows.data()), b = reinterpret_cast<uintptr_t>(offsets.data());
+        return a <= b ? (b - a) / rows.shape(1) >= rows.shape(0) : (a - b) / sizeof(int64_t) >= offsets.shape(0);
+    }
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+    // Select lines in increasing order by changes of their end offsets. A decrease
+    // is also a change, so an invalid range still fails after all earlier visits.
+    template <typename Visit>
+    __attribute__((target("avx2"))) size_t sparse_xor(size_t& start, Visit& visit) const {
+        const size_t lines = offsets.shape(0) - 1;
+        size_t i = 0;
+        for (; lines - i >= 64; i += 64) {
+            uint64_t empty = 0;
+            for (size_t j = 0; j < 64; j += 4) {
+                const auto* p = offsets.data() + i + j;
+                const auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p));
+                const auto b = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(p + 1));
+                const auto same = _mm256_castsi256_pd(_mm256_cmpeq_epi64(a, b));
+                empty |= static_cast<uint64_t>(_mm256_movemask_pd(same)) << j;
+            }
+            for (uint64_t active = ~empty; active; active &= active - 1) {
+                const size_t line = i + std::countr_zero(active);
+                const auto end = static_cast<uint64_t>(offsets.data()[line + 1]);
+                if (end < start || end > hits.shape(0)) throw nb::value_error("invalid XDEM range");
+                if (end != start) visit(line, start, end);
+                start = end;
+            }
+        }
+        return i;
+    }
+#endif
 
     size_t shot(size_t j) const {
         const auto s = static_cast<uint64_t>(hits.data()[j]);
@@ -1014,6 +1055,7 @@ void xor_xdem_masks(PackedRows det, PackedRows obs, int nd, ConstInt64Vector hit
     });
 }
 
+template <bool sparse>
 void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector hits, ConstInt64Vector offsets,
                      ConstInt64Vector ptr, ConstInt64Vector idx) {
     const size_t d = det.shape(1), o = obs.shape(1);
@@ -1023,8 +1065,15 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
         static_cast<uint64_t>(ptr.data()[ptr.shape(0) - 1]) != idx.shape(0))
         throw nb::value_error("inconsistent XDEM target arrays");
     const XdemRanges ranges{hits, offsets, det.shape(0)};
+    if constexpr (sparse) {
+        // Look ahead only when a store cannot change a later offset.
+        if (!XdemRanges::separate(det, offsets) || !XdemRanges::separate(obs, offsets) ||
+            !XdemRanges::separate(det, hits) || !XdemRanges::separate(obs, hits) ||
+            !sdim_native::isa_supported(sdim_native::Isa::avx2))
+            return xor_xdem_ranges<false>(det, obs, nd, hits, offsets, ptr, idx);
+    }
     nb::gil_scoped_release release;
-    ranges.each([&](size_t line, size_t start, size_t end) {
+    ranges.each<1, sparse>([&](size_t line, size_t start, size_t end) {
         const auto lo = static_cast<uint64_t>(ptr.data()[line]);
         const auto hi = static_cast<uint64_t>(ptr.data()[line + 1]);
         if (lo > hi || hi > idx.shape(0)) throw nb::value_error("invalid XDEM target range");
@@ -1037,6 +1086,25 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
                     auto* row = det.data() + d * ranges.shot(j);
                     row[x >> 3] ^= static_cast<uint8_t>(1u << (x & 7));
                     row[y >> 3] ^= static_cast<uint8_t>(1u << (y & 7));
+                }
+                return;
+            }
+        }
+        if constexpr (sparse) {
+            // A row with one firing uses the same detector and observable
+            // pointers for every target. Check the first target before the shot.
+            if (end - start == 1 && lo < hi && static_cast<uint64_t>(idx.data()[lo]) < nd) {
+                const auto shot = ranges.shot(start);
+                auto* row = det.data() + d * shot;
+                for (size_t k = lo; k < hi; ++k) {
+                    const auto t = static_cast<uint64_t>(idx.data()[k]);
+                    if (t < nd) {
+                        row[t >> 3] ^= static_cast<uint8_t>(1u << (t & 7));
+                    } else {
+                        const auto bit = t - nd;
+                        if ((bit >> 3) >= o) throw nb::index_error("XDEM target out of bounds");
+                        obs.data()[shot * o + (bit >> 3)] ^= static_cast<uint8_t>(1u << (bit & 7));
+                    }
                 }
                 return;
             }
@@ -1090,8 +1158,11 @@ NB_MODULE(_native, m) {
     m.def("xdem_short_repeats", &xdem_repeats<true>, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
     m.def("xor_xdem_masks", &xor_xdem_masks, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "masks"_a.noconvert());
-    m.def("xor_xdem_ranges", &xor_xdem_ranges, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
+    m.def("xor_xdem_ranges", &xor_xdem_ranges<false>, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert());
+    m.def("_xor_xdem_sparse", &xor_xdem_ranges<true>, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
+          "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert());
+    m.attr("_stock_xor_xdem_ranges") = m.attr("xor_xdem_ranges");
     sdim_native::bind_tableau_run(m);
     sdim_native::bind_reference_model(m);
     sdim_native::bind_compile(m);

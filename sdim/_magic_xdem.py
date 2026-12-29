@@ -965,6 +965,13 @@ class XdemModel:
         compact = type(columns) is _CompactColumns
         p, extended, ptr, idx = columns
         del columns
+        # Resolve the ISA before drawing so a bad override cannot fail only for certain seeds.
+        sparse_isa = False
+        if (shots > 1 and bit_packed is True and extended is None and ptr is not None
+                and type(p) is np.ndarray
+                and len(p) >= 65536 and type(self) is XdemModel and self.sampler_only):
+            from ._backend import native_isa
+            sparse_isa = native_isa() in ("avx2", "avx512")
         rows = ()
         subsets = None
         if extended is None and len(p) * shots < 2 ** 62:
@@ -984,9 +991,13 @@ class XdemModel:
                     apply(dets, obs, nd, fs, first, idx)
                 elif bit_packed:
                     from ._backend import _native
-                    apply = getattr(_native(), "xor_xdem_ranges", None) if self.sampler_only else None
+                    native = _native() if self.sampler_only else None
+                    apply = getattr(native, "xor_xdem_ranges", None)
                     if apply is None:
                         from ._magic_xdem_kernel import xor_plain_ranges as apply
+                    elif (sparse_isa and apply is getattr(native, "_stock_xor_xdem_ranges", None)
+                          and type(fs) is np.ndarray and len(p) // 8 <= len(fs) <= len(p) // 2):
+                        apply = native._xor_xdem_sparse
                     apply(dets, obs, nd, fs, first, ptr, idx)
                 else:
                     from ._magic_xdem_kernel import xor_plain_ranges
