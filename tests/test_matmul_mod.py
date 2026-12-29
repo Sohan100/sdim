@@ -59,6 +59,19 @@ def test_long_rows(way, q, m, p):
     assert (matmul(np.full((m, n), q - 1), np.full((n, p), other), q) == -n * other % q).all()
 
 
+@pytest.mark.parametrize("q,n", [(257, 32767), (257, 32768), (257, 40_000), (2147483629, 3)])
+@pytest.mark.parametrize("left,right", [(np.int32, np.int32), (np.int32, np.int64), (np.int64, np.int32)])
+def test_plain_int32_inputs_do_not_overflow(q, n, left, right, monkeypatch):
+    monkeypatch.setattr(_backend, "_native", lambda: None)
+    a = np.full((1, n), q - 1, dtype=left)
+    b = np.full((n, 1), q - 1, dtype=right)
+
+    found = matmul(a, b, q)
+
+    assert found.dtype == np.int64 and found.flags.c_contiguous
+    assert (found == n % q).all()
+
+
 def test_the_ways_agree_on_larger_matrices(monkeypatch):
     # Python's integers would take too long here.  The product with a vector is another check.
     for q in (2, 257, 65537, 2147483629):
