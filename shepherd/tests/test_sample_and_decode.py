@@ -255,6 +255,37 @@ def test_a_subclass_of_a_decoder_is_asked_itself():
     assert loop.count_errors(sampler_of(dem), decoder, 3000) is None
 
 
+def test_decoder_subclass_receives_the_whole_batch(monkeypatch):
+    """A decoder subclass has its own calls even if its parent can join sampling and decoding."""
+    calls = []
+
+    class Other(union_find.CompiledUnionFind):
+        deduplicate_syndromes = False
+        prefers_dense_samples = False
+
+        def decode_shots_sparse(self, shot_ptr, detectors, values):
+            calls.append(len(shot_ptr) - 1)
+            return super().decode_shots_sparse(shot_ptr, detectors, values)
+
+    # At 2,048 detectors the normal batch limit is 4,096 shots.
+    dem = chain(2, detectors=2048, p=0.0001)
+    state = worker.WorkerState({"t": worker.WorkerTask("t", 2, dem, "union_find", ())}, {})
+    task = worker._get_compiled("t", state)
+    task.sampler = dem.compile_sampler(31415, dtype=task.sampler.dtype)
+    task.decoder.__class__ = Other
+    attempted = []
+    count = loop.count_errors
+    with monkeypatch.context() as m:
+        m.setattr(loop, "count_errors", lambda *a, **kw: attempted.append(a[2]) or count(*a, **kw))
+        stats = worker.run_batch("t", 9001, state)[1]
+    assert calls == [9001]
+    assert attempted == []
+    continuation = task.sampler.sample(4)[0]
+    expected, remaining = batch(dem, "union_find", (9001,), 31415)
+    assert [(stats.shots, stats.errors, stats.discards, stats.sparse_path_shots)] == expected
+    np.testing.assert_array_equal(continuation, remaining)
+
+
 def _team_in_child(queue):
     queue.put(loop._team())
 
