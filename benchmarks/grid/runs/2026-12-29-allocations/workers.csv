@@ -1,0 +1,17 @@
+worker,mode,name,step,stage,events,over_64_kib,outstanding_bytes
+0,system,rot-d3,frame_sample,native,28423,128,5154785
+1,Python,rot-d3,frame_sample,native,577631,124,1837912
+2,system,rot-d3,frame_sample,setup,70194,279,4078000
+3,Python,rot-d3,frame_sample,setup,1585346,275,2477635
+4,system,rot-d3,measure_sample,native,28423,128,5154785
+5,Python,rot-d3,measure_sample,native,577612,124,1838161
+6,system,rot-d3,measure_sample,setup,70193,279,5126576
+7,Python,rot-d3,measure_sample,setup,1585322,275,2477950
+8,system,rot-d11,frame_sample,native,28423,128,5154785
+9,Python,rot-d11,frame_sample,native,577609,124,1838217
+10,system,rot-d11,frame_sample,setup,71002,295,5533980
+11,Python,rot-d11,frame_sample,setup,1655182,291,2965520
+12,system,rot-d11,measure_sample,native,28423,128,5154785
+13,Python,rot-d11,measure_sample,native,577588,124,1837992
+14,system,rot-d11,measure_sample,setup,71002,295,5533980
+15,Python,rot-d11,measure_sample,setup,1655138,291,2965520

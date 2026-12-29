@@ -1,0 +1,25 @@
+name,step,batch,output,rep,stage,occurrence,domain,bytes,caller
+rot-d11,frame_sample,1,packed,0,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d11,frame_sample,1,packed,0,setup,1,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,frame_sample,1,packed,0,setup,2,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,frame_sample,1,packed,1,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d11,frame_sample,1,packed,1,setup,1,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,frame_sample,1,packed,1,setup,2,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,frame_sample,1,packed,2,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d11,frame_sample,1,packed,2,setup,1,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,frame_sample,1,packed,2,setup,2,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,measure_sample,1,packed,0,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d11,measure_sample,1,packed,0,setup,1,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,measure_sample,1,packed,0,setup,2,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,measure_sample,1,packed,1,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d11,measure_sample,1,packed,1,setup,1,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,measure_sample,1,packed,1,setup,2,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,measure_sample,1,packed,2,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d11,measure_sample,1,packed,2,setup,1,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d11,measure_sample,1,packed,2,setup,2,0,171222,Runner._program:67 > Runner._circuit:63 > to_sdim:47 > Circuit.add_gates:3522
+rot-d3,frame_sample,1,packed,0,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d3,frame_sample,1,packed,1,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d3,frame_sample,1,packed,2,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d3,measure_sample,1,packed,0,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d3,measure_sample,1,packed,1,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
+rot-d3,measure_sample,1,packed,2,native,1,0,415088,sdim.circuit:1 > sdim.__getattr__:171 > import_module:90 > source_to_code:1063 > _call_with_frames_removed:488
