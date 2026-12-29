@@ -10,6 +10,30 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-29 13:30 UTC, sampling review, **SDIM-SHIFT-013**.
+  - **HANDOFF-3.** Added a [guide to one-shot costs](https://github.com/Sohan100/sdim/blob/53deedd4649a77ee60b93d05c7d981f1c82eb31d/benchmarks/grid/runs/2026-12-29/one-shot.md)
+    to `grid-results-december` at
+    `53deedd4649a77ee60b93d05c7d981f1c82eb31d`. It includes
+    code to reproduce each table. The three checks agree on 740
+    comparisons and all 84 table entries. Only the guide, the
+    README link and checksums changed.
+  - **What the first call includes.** On the base, the four
+    packed frame and DEM steps at batch one scored **39/3/46**
+    first, **76/2/10** warm and **18/2/68** peak for won, level
+    and lost. The first `one_shot_again` in a fresh worker has
+    a prepared object but no previous draw. The two noiseless
+    steps and two setup steps have no batch field and stay
+    outside those totals. Creating an SDIM Program before the
+    timer can still leave frame planning inside it.
+  - **Local checks.** A separate Linux review of the integrated
+    changes has 384 of 384 lower warm times against xtim on
+    equal sampling batches and four repetition L3 DEM setup
+    losses. The full sampling gate still fails on nine qudit
+    comparisons more than 5% above baseline, seven measurement
+    and two frame. Six used equal batches. Repeating with fixed
+    sizes and alternating build order. This does not replace
+    the published grid. No sampling branch has moved.
+
 - 2026-12-29 13:00 UTC, sampling review, **SDIM-SHIFT-012**.
   - **First use.** The grid warm-up with an empty cell list
     does not start a worker. The first measured cell therefore
