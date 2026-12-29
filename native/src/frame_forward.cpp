@@ -3971,6 +3971,59 @@ public:
         return total.value();
     }
 
+    // A fresh record plan already has the gates and the exact integer mean.
+    // Export one small block of masks in the order of _gpu_frames.arrays_of.
+    // Keep the sweep local. A CPU sampler may be using table_ at the same time.
+    nb::object gpu_record_masks() const {
+        const Plan& p = plan_;
+        const Circuit& c = p.circuit;
+        if (!ready_ || p.core || !c.only_relations || c.q != 2 || c.loops || c.n <= 0 || c.n > 4096 ||
+            c.records <= 0 || c.records > 4096 || c.gates.size() > 16384 || c.terms.size() > 2048 ||
+            c.detectors <= 0 || c.detectors > 256 || has_observables() || c.groups.size() != 1 ||
+            p.blocks.size() != 1 || p.means.size() != 1 || p.kinds.size() != 1 || plain_.size() != 1) return nb::none();
+        const Block& b = p.blocks.front();
+        const Group& g = c.groups.front();
+        if (b.form < kFlip || b.form > kTwo || b.words || !b.equal || b.every || b.group || b.first ||
+            b.count <= 0 || b.count > 340 || !g.folds.empty() || b.count != g.size()) return nb::none();
+        for (const Term& t : c.terms) {
+            if (t.coef != 1 || t.row < 0 || t.row >= c.records) return nb::none();
+        }
+        const size_t count = g.pairs.size();
+        const size_t rank = b.form == kTwo ? 4 : b.form == kOne ? 2 : 1;
+        const bool phase = b.form == kPhase;
+        Table table;
+        if (!Sweep<Sets::places>(p, c.groups, table, Limits{65536, 0, 256}).run() || !table.fills.empty()) return nb::none();
+        const Table::Sources& sources = table.groups.front();
+        const size_t stride = b.form == kTwo ? 4 : 2;
+        if (sources.sets.size() != stride * count) return nb::none();
+        // A phase-only source uses the Z set, encoded with bit 0.
+        const auto which = [&](size_t i, size_t k) { return sources.sets[i * stride + k + phase]; };
+        size_t wide = 1;
+        for (size_t i = 0; i < count; ++i) {
+            size_t n = 0;
+            for (size_t k = 0; k < rank; ++k) {
+                const size_t set = which(i, k);
+                n += table.ends[set + 1] - table.ends[set];
+            }
+            wide = std::max(wide, n);
+        }
+        // Three 64-bit offsets, one kind per source and its 32-bit masks.
+        if (24 + count * (8 + 4 * wide) > 4096) return nb::none();
+        std::vector<uint32_t> entries(count * wide, 0);
+        for (size_t i = 0; i < count; ++i) {
+            size_t at = i * wide;
+            for (size_t k = 0; k < rank; ++k) {
+                const size_t set = which(i, k);
+                for (size_t j = table.ends[set]; j < table.ends[set + 1]; ++j) {
+                    entries[at++] = (table.places[j] << 4) | (uint32_t{1} << k);
+                }
+            }
+        }
+        const auto mean = p.means.front();
+        return nb::make_tuple(rank, phase, count, wide, mean[0], mean[1], mean[2],
+                              nb::bytes(reinterpret_cast<const char*>(entries.data()), entries.size() * sizeof(uint32_t)));
+    }
+
     // The blocks and kinds as finish() takes them, for tests.
     nb::tuple parts() const {
         nb::list blocks, kinds;
@@ -4918,6 +4971,7 @@ void bind_frame_forward(nb::module_& m) {
         .def("leave_sums", &FrameForward::leave_sums, "Makes read() and read_plain() leave out the detectors and observables.")
         .def("read_plain", &FrameForward::read_plain)
         .def("prepare", &FrameForward::prepare)
+        .def("_gpu_record_masks", &FrameForward::gpu_record_masks)
         .def("parts", &FrameForward::parts)
         .def("block_count", &FrameForward::block_count)
         .def("load", &FrameForward::load)

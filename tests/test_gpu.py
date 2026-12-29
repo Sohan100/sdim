@@ -2256,6 +2256,87 @@ def test_record_one_level():
 
 
 @needs_compiler
+@pytest.mark.parametrize("gates", (
+    "X_ERROR(0.01) 0 1",
+    "H 0 1\nZ_ERROR(0.01) 0 1\nH 0 1",
+    "DEPOLARIZE1(0.01) 0 1",
+    "DEPOLARIZE2(0.01) 0 1",
+    "CX 0 1\nH 1\nDEPOLARIZE2(0.01) 0 1\nH 1",
+    "X_ERROR(0.01) 0\nCX 0 1\nX_ERROR(0.01) 1",
+))
+def test_record_masks_native_and_fallback(gpu, gates, monkeypatch):
+    from sdim import _gpu_records as records
+    from sdim.stim_io import from_stim
+
+    if forward._native_class() is None:
+        pytest.skip("needs the native reader")
+    c = from_stim("R 0 1\n" + gates + "\nCX 0 1\nM 0 1\n", dimension=2)
+    cpu = measurement_records.plan_of([c], 2, 2, reset_columns=False)
+    direct = records._record_masks(cpu)
+    assert direct is not None and direct.shots == cpu.noise.shots
+    make = records._record_masks
+    activated = []
+
+    def witness(plan):
+        masks = make(plan)
+        activated.append(masks is not None)
+        return masks
+
+    with monkeypatch.context() as m:
+        m.setattr(records, "_record_masks", witness)
+        native = record_plan([c], 2, 2, reset_columns=False)
+    assert activated == [True]
+    for owner, key in ((forward._Kinds, "add"), (forward._Kinds, "note"), (forward._Kinds, "factor"),
+                       (forward.ForwardPlan, "__init__"), (forward, "refuse")):
+        with monkeypatch.context() as m:
+            m.setattr(owner, key, lambda *args, **kwargs: None)
+            assert make(cpu) is None
+    called = []
+    read = forward._read_operations
+
+    def hooked(*args):
+        called.append(True)
+        return read(*args)
+
+    with monkeypatch.context() as m:
+        m.setattr(forward, "_read_operations", hooked)
+        assert records._record_masks(cpu) is None
+        slow = record_plan([c], 2, 2, reset_columns=False)
+        assert called
+    for name, a, b in zip(native.noise._fields, native.noise, slow.noise):
+        if type(a) is np.ndarray:
+            assert a.dtype == b.dtype and np.array_equal(a, b), name
+        else:
+            assert a == b, name
+    n, seed = native.noise.shots * 2 + 3, 899
+    expected = np.empty((n, cpu.packed_width), np.uint8)
+    cpu.expect(n)
+    cpu.fill(tuple(map(int, _stream_key(seed))), 0, expected, True)
+    stream = GpuRecordStream([c], 2, 2, seed, gpu, native)
+    try:
+        got = np.concatenate([stream.sample(k, bit_packed=True) for k in (1, 0, n-1)])
+        assert np.array_equal(got, expected)
+    finally:
+        stream.close()
+
+
+def test_record_mask_declines():
+    from sdim import _gpu_records as records
+    from sdim.stim_io import from_stim
+
+    cls = forward._native_class()
+    if cls is None:
+        pytest.skip("needs the native reader")
+    assert cls(1, 2)._gpu_record_masks() is None
+    for gates in ("X_ERROR(0.01) 0\nX_ERROR(0.02) 1", "X_ERROR(0.8) 1",
+                  "X_ERROR(0.001) " + "0 " * 341):
+        c = from_stim("R 0 1\n" + gates + "\nM 0 1\n", dimension=2)
+        cpu = measurement_records.plan_of([c], 2, 2, reset_columns=False)
+        assert records._record_masks(cpu) is None
+        assert record_plan([c], 2, 2, reset_columns=False).records == 2
+
+
+@needs_compiler
 @pytest.mark.parametrize("q", (2, 3, 257, 65537))
 def test_record_single_piece_copy(gpu, q, monkeypatch):
     c, seed = _coins(q, 3, 3), 274

@@ -22,6 +22,7 @@ from ._gpu_frames import FramePlan, _packed, arrays_of, with_columns, with_round
 from ._poisson_build import MASK_BITS
 from ._primes import isprime
 from ._tasks import _stream_key
+from .circuit import Circuit
 from .tableau.tableau_prime import PendingIdentity
 
 _FILL_BLOCK = 1024
@@ -188,6 +189,73 @@ def _small_noise(mapped: FramePlan) -> FramePlan:
     return with_rounds(mapped)
 
 
+def _record_readers():
+    return (records.plan_of, forward._read_operations, forward._store_fields, forward._Kinds,
+            forward._Kinds.noise, forward._Kinds.add, forward._Kinds.note, forward._Kinds.factor,
+            forward.kind_of, forward._uniform_kind, forward._plain_rate, forward.refuse,
+            forward.ForwardPlan.__init__,
+            forward.ForwardPlan, forward.ForwardPlan.make_table, forward.ForwardPlan.kernel_arrays,
+            arrays_of, with_columns, with_rounds)
+
+
+_RECORD_READERS = _record_readers()
+
+
+def _record_masks(plan):
+    """Reuse a prepared plain qubit block instead of reading its gates a second time."""
+    noise = plan.noise
+    if (type(plan) is not records.RecordPlan or type(noise) is not forward.ForwardPlan
+            or type(noise.native) is not forward._native_class() or noise.n_blocks != 1
+            or noise.widths != (plan.columns, 0) or not 0 < plan.columns <= 256 or noise.q != 2
+            or not np.little_endian or MASK_BITS != 4):
+        return None
+    if forward._Kinds is not _RECORD_READERS[3] or any(a is not b for a, b in zip(_record_readers(), _RECORD_READERS)):
+        return None
+    make = getattr(noise.native, "_gpu_record_masks", None)
+    prepared = make() if make is not None else None
+    if prepared is None:
+        return None
+    rank, phase, count, wide, low, middle, high, data = prepared
+    if 24 + 8 * count + len(data) > _ROUND_BYTES:
+        return None
+    from ._poisson_build import B_CELL, B_KIND, B_MANY, B_RANK, B_WIDTH, BLOCK_FIELDS, _limbs, _set_counts
+    from ._poisson_rates import FIXED, SPAN
+
+    # Use the original count builder with the exact fixed-point mean.
+    blocks = np.zeros((1, BLOCK_FIELDS), np.int64)
+    blocks[0, B_KIND] = FIXED if rank == 1 else SPAN
+    blocks[0, B_CELL] = -1
+    blocks[0, B_MANY] = count
+    blocks[0, B_RANK] = rank
+    blocks[0, B_WIDTH] = wide
+    rate, rem = divmod(low | middle << 64 | high << 128, noise.shots)
+    if rem or not rate:
+        return None
+    counts, guide = _set_counts(blocks, np.array([_limbs(rate)], np.uint64), noise.shots)
+    entry = np.frombuffer(data, np.uint32).copy()
+    ends = np.array([0, len(entry), len(entry)], np.int64)
+    kinds = np.array([[0, int(phase), 0, 0, 0, 0]], np.int64)
+    return FramePlan(2, plan.columns, noise.shots, blocks, np.empty(0, np.uint64), counts, guide,
+                     ends, entry, np.zeros(count, np.int64), kinds, np.empty(0, np.uint64), noise.pairs,
+                     np.empty(0, np.int64), np.zeros((0, 1024), np.uint32), -1, noise.fill_width, plan.columns)
+
+
+def _noise_table(plan, circuits, n, q, small=False):
+    noise = plan.noise
+    if noise.native is not None:
+        if small and type(circuits) is list and len(circuits) == 1 and type(circuits[0]) is Circuit:
+            table = _record_masks(plan)
+            if table is not None:
+                forward.refuse(circuits, "The frame event stream")
+                return table
+        *relations, constants = plan.relations
+        kinds = forward._Kinds(q)
+        arrays = forward._read_operations(circuits, n, q, kinds, True, False)
+        counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
+        noise = forward.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
+    return arrays_of(noise)
+
+
 def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -> GpuRecordPlan:
     """
     The arrays for the records of circuits that run one after the other on n qudits, all in the state 0 at the start.
@@ -204,13 +272,6 @@ def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -
     if plan is None:
         raise ValueError("a GPU cannot draw the records of this circuit: it has no relations of a few records")
     *relations, constants = plan.relations
-    noise = plan.noise
-    if noise.native is not None:
-        # The extension finds the relations faster, but only the numba twin has the noise as arrays.
-        kinds = forward._Kinds(q)
-        arrays = forward._read_operations(circuits, n, q, kinds, True, False)
-        counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
-        noise = forward.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
     ends, rows, coefs = relations
     width, random = plan.records, plan.random
     if plan.slots is not None:
@@ -226,9 +287,11 @@ def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -
         single = _one_level(ends, rows, coefs, constants, width)
         if single is not None:
             columns, width, sums = single
-            mapped = _small_noise(with_columns(arrays_of(noise), columns, width))
+            table = _noise_table(plan, circuits, n, q, small=True)
+            mapped = _small_noise(with_columns(table, columns, width))
             return GpuRecordPlan(q, plan.columns, mapped, sums, int(sums.levels[-1]), random.astype(np.uint32))
-    noise = with_rounds(with_columns(arrays_of(noise), np.asarray(rows)[np.asarray(ends)[1:] - 1], width))
+    table = _noise_table(plan, circuits, n, q)
+    noise = with_rounds(with_columns(table, np.asarray(rows)[np.asarray(ends)[1:] - 1], width))
     return GpuRecordPlan(q, plan.columns, noise, fold(ends, rows, coefs, constants, q), len(constants),
                          random.astype(np.uint32))
 
