@@ -48,7 +48,8 @@ def _upload(table, args, arrays):
 
 def _pieces(gpu, args, arrays, shots, out, launch):
     """Keep static columns across pieces. Each attempt owns its stream, including on an interrupt."""
-    with gpu.current(), closing(_gpu.Memory(gpu)) as table:
+    # On Python 3.13 a signal at a loop's backward jump can miss the enclosing with.
+    def draw(table):
         _upload(table, args, arrays)
         budget = min(_PIECE_BYTES, gpu.free_memory() // 8)
         file = isinstance(args, XdemArgs)
@@ -82,6 +83,9 @@ def _pieces(gpu, args, arrays, shots, out, launch):
                 step = blocks // 2
             else:
                 first = last
+
+    with gpu.current(), closing(_gpu.Memory(gpu)) as table:
+        draw(table)
 
 
 def _pcg_states(root, first, blocks):
