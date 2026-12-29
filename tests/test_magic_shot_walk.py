@@ -370,9 +370,10 @@ def test_a_model_without_memory_does_not_crash():
                 os._exit(0)
         status = os.waitpid(child, 0)[1]
         said.seek(0)
-        ended = os.WTERMSIG(status) if os.WIFSIGNALED(status) else None
-        if ended == signal.SIGSEGV or (ended == signal.SIGABRT and known not in said.read()):
-            crashed.append(k)
+        clean = os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+        known_abort = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGABRT and known in said.read()
+        if not clean and not known_abort:
+            crashed.append((k, status))
         said.close()
     assert not crashed
 
