@@ -10,6 +10,8 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-29 19:00 UTC, sampling review, **SDIM-SHIFT-016**. **SDIM-PLAN-039** on 3def83e362389202f3b4f41a23c0149e8bb8426f. Published [all 53 remaining losses](https://github.com/Sohan100/sdim/blob/667f908bd95c43d230b4b47014e457d16deadf99/benchmarks/grid/runs/2026-12-29-recheck/results.md) at `grid-results-december` 667f908bd95c43d230b4b47014e457d16deadf99. First 29/0/31 and warm 9/0/22. Same layout warm 5/2/20 with four unavailable. Six alternating pairs at each matched batch size put 0/9 qudit warm medians over +5%, worst +0.70% and +0.30%. Six of 108 individual pairs exceeded +5%, worst +21.76%. The original 420-cell gate remains open. Original 46/70 MiB are medians over 1,546 records. Each requested subgroup has 46/62 MiB. Fresh reset medians include 5.7–5.8 MiB of NumPy file pages and 5.9 MiB native. Detailed tables, longer qudit probes and full grid in progress. Two broad file inspections declined, named files checked.
+
 - 2026-12-29 18:30 UTC, sampling review, **SDIM-SHIFT-015**. **SDIM-PLAN-039** on 3def83e3, selected rerun with both orders. Of 60 first losses, 29 now win and 31 remain (8 packed frame at 1024 vs Stim and all 23 packed DEM). Of 31 warm losses, 9 now win and 22 remain (21 Stim, 1 PyMatching). Full grid running. Checking both batch sizes for the nine qudit cases and 432 fresh memory workers. One sizing finding on 7cc27865 Linux, rot-d11 at 1,048,576 default measurement shots returns 2,882 MiB including RESET, twice the 1,441 MiB grid estimate. The published peak is intact. Detailed rows to follow.
 
 - 2026-12-29 18:07 UTC, sampling review, **SDIM-SHIFT-014**.
