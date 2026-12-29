@@ -1789,11 +1789,13 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _tab
         elif indexed:
             from ._magic_xdem_kernel import repeated_lines
             bad = repeated_lines(fs, fl, shots, len(p))
-        elif (ranges and exact and shots <= 16384 and lines <= 4096 and type(rng) is _GENERATOR
+        elif (ranges and exact and lines <= 4096 and (shots <= 16384 or (shots <= 131072 and shots <= 128 * n))
+              and type(rng) is _GENERATOR
               and type(rng.bit_generator) is _PCG64 and type(p) is np.ndarray
               and (check := _small_repeats(fs, first)) is not None):
             # The native checker uses one uint16 stamp per shot here,
-            # at most 32 KiB. It returns each duplicate line once in file
+            # at most 256 KiB. Above 16,384 shots, require enough hits to
+            # pay for clearing that memory. Return each repeated line once in file
             # order, so the draws and all redraws below remain unchanged.
             bad = check(fs, first, shots)
         else:
