@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "cpu.hpp"
+#include "u128.hpp"
 #include "xdem_coins.hpp"
 #include "xdem_shots.hpp"
 
@@ -227,16 +228,78 @@ bool RateIndex::build(const Probabilities& p, int shots, Binomial* laws) {
     return true;
 }
 
+bool valid_count_buffers(int shots, Probabilities p, Offsets out) {
+    const size_t n = p.shape(0);
+    const auto a = reinterpret_cast<uintptr_t>(p.data()), b = reinterpret_cast<uintptr_t>(out.data());
+    if (shots < 2 || shots > 12000 || !n || n >= SIZE_MAX / sizeof(int64_t) || n + 1 != out.shape(0) ||
+        n > static_cast<uint64_t>(INT64_MAX) / shots || a % alignof(double) || b % alignof(int64_t) ||
+        (a <= b ? b - a < n * sizeof(double) : a - b < (n + 1) * sizeof(int64_t))) return false;
+    return true;
+}
+
+// On a warm, all-inversion table an accepted draw consumes exactly one
+// PCG64 word per line. Only boundary buckets need the floating-point uniform.
+// Work on a copy of the public state, leaving NumPy to advance on success.
+bool pcg_offsets(int shots, Probabilities p, Offsets out, const RateIndex& index,
+                 uint64_t lo, uint64_t hi, uint64_t inc_lo, uint64_t inc_hi) {
+    if (!valid_count_buffers(shots, p, out)) return false;
+    for (size_t i = 0; i < index.used; ++i)
+        if (shots * std::bit_cast<double>(index.bits[i]) >= 30) return false;
+    size_t delegated = 0;
+    if (!index.matches(p, shots, delegated) || delegated) return false;
+    std::unique_ptr<Binomial[]> laws(new Binomial[RateIndex::limit]);
+    for (size_t i = 0; i < index.used; ++i) {
+        laws[i].prepare(shots, std::bit_cast<double>(index.bits[i]));
+        if (laws[i].last < 0) return false;
+    }
+    using U128 = sdim_native::U128;
+    constexpr U128 multiplier = (U128{0x2360ed051fc65da4ULL} << 64) | 0x4385df649fccf645ULL;
+    U128 state = (U128{hi} << 64) | lo;
+    const U128 inc = (U128{inc_hi} << 64) | inc_lo;
+    const auto next = [&]() {
+        state = state * multiplier + inc;
+        return std::rotr(static_cast<uint64_t>(state ^ (state >> 64)), static_cast<int>(static_cast<uint64_t>(state >> 122)));
+    };
+    const auto unit = [](uint64_t word) { return static_cast<double>(word >> 11) * 0x1p-53; };
+    // floor(unit(word) * 512) is exactly the high nine bits.
+    static_assert(Binomial::bins == 512);
+    const size_t n = p.shape(0);
+    const auto& which = index.which;
+    int64_t total = 0;
+    out.data()[0] = 0;
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const uint64_t words[4] = {next(), next(), next(), next()};
+        int k[4];
+        for (size_t j = 0; j < 4; ++j) k[j] = laws[which[i + j]].start[words[j] >> 55];
+        if (!(k[0] & k[1] & k[2] & k[3] & Binomial::interior)) {
+            for (size_t j = 0; j < 4; ++j) {
+                if (k[j] & Binomial::interior) continue;
+                k[j] = laws[which[i + j]].invert(unit(words[j]));
+                if (k[j] < 0) return false;
+            }
+        }
+        for (size_t j = 0; j < 4; ++j) {
+            total += k[j] & (Binomial::interior - 1);
+            out.data()[i + j + 1] = total;
+        }
+    }
+    for (; i < n; ++i) {
+        const int k = laws[which[i]].invert(unit(next()));
+        if (k < 0) return false;
+        total += k;
+        out.data()[i + 1] = total;
+    }
+    return true;
+}
+
 // Both the bit generator and the output are private to this attempt. On
 // refusal the caller discards them and uses the untouched original stream.
 bool count_offsets(nb::capsule generator, nb::callable binomial, int shots, Probabilities p, Offsets out,
                    RateIndex& fresh, const RateIndex* cached = nullptr) {
     const size_t n = p.shape(0);
-    const auto a = reinterpret_cast<uintptr_t>(p.data()), b = reinterpret_cast<uintptr_t>(out.data());
-    if (shots < 2 || shots > 12000 || !n || n >= SIZE_MAX / sizeof(int64_t) || n + 1 != out.shape(0) ||
-        n > static_cast<uint64_t>(INT64_MAX) / shots || a % alignof(double) || b % alignof(int64_t) ||
-        (a <= b ? b - a < n * sizeof(double) : a - b < (n + 1) * sizeof(int64_t)) ||
-        !generator.name() || std::strcmp(generator.name(), "BitGenerator")) return false;
+    if (!valid_count_buffers(shots, p, out) || !generator.name() ||
+        std::strcmp(generator.name(), "BitGenerator")) return false;
     const auto& gen = *static_cast<const BitGen*>(generator.data());
     std::unique_ptr<Binomial[]> laws(new Binomial[RateIndex::limit]);
     size_t delegated = 0;
@@ -320,6 +383,11 @@ void register_redraw(nb::module_& m) {
     nb::class_<RateIndex>(m, "_XdemRateIndex");
     m.def("xdem_indexed_count_offsets", &indexed_count_offsets, nb::arg("generator"), nb::arg("binomial"),
           nb::arg("shots"), nb::arg("p").noconvert(), nb::arg("out").noconvert(), nb::arg("previous").none());
+    m.attr("_stock_xdem_indexed_count_offsets") = m.attr("xdem_indexed_count_offsets");
+    m.def("_xdem_pcg_offsets", &pcg_offsets, nb::arg("shots"), nb::arg("p").noconvert(),
+          nb::arg("out").noconvert(), nb::arg("index"), nb::arg("lo"), nb::arg("hi"),
+          nb::arg("inc_lo"), nb::arg("inc_hi"));
+    m.attr("_stock_xdem_pcg_offsets") = m.attr("_xdem_pcg_offsets");
     m.def("xdem_redraw", &xdem_redraw, nb::arg("generator"), nb::arg("hits").noconvert(), nb::arg("first").noconvert(),
           nb::arg("bad").noconvert(), nb::arg("shots"));
 }

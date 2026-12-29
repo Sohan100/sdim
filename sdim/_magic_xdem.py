@@ -979,7 +979,8 @@ class XdemModel:
             fire = _fired
             if (compact and owned and 2 <= shots <= 12000 and type(self) is XdemModel
                     and fire is _REPEATED[0] and _unhooked() and not _replaced()):
-                fs, first = fire(rng, shots, p, ranges=True, _compact=True, _table=self.__dict__.get("lines"))
+                fs, first = fire(rng, shots, p, ranges=True, _compact=True,
+                                 _table=self.__dict__.get("lines"), _sparse=sparse_isa)
             else:
                 fs, first = fire(rng, shots, p, ranges=True)
             if len(fs):
@@ -1441,6 +1442,35 @@ def _binomial_compatible(draw, version) -> bool:
     return True
 
 
+def _pcg_counts(draw, rng, shots, p, out, index):
+    bitgen = rng.bit_generator
+    saved = bitgen.state
+    # advance() also clears the buffered 32-bit word, even if already consumed.
+    if saved.get("bit_generator") != "PCG64" or saved.get("has_uint32") != 0 or saved.get("uinteger") != 0:
+        return False
+    state, inc = saved["state"]["state"], saved["state"]["inc"]
+    mask = (1 << 64) - 1
+    if not draw(shots, p, out, index, state & mask, state >> 64, inc & mask, inc >> 64):
+        return False
+    bitgen.advance(len(p))
+    return True
+
+
+@lru_cache(maxsize=None)
+def _pcg_compatible(draw, indexed, version):
+    """Check the warmed word path against this NumPy in addition to the general binomial probe."""
+    for shots in (2, 1024, 12000):
+        build, ours, theirs = (_GENERATOR(_PCG64(k)) for k in (73, shots, shots))
+        p = np.tile(np.minimum(np.array([.01, .3, 2., 7., 18., 29.99]) / shots, .5), 128)[:-1]
+        out = np.empty(len(p) + 1, dtype=np.int64)
+        index = indexed(build.bit_generator.capsule, build.binomial, shots, p, out, None)
+        if (index is None or not _pcg_counts(draw, ours, shots, p, out, index) or out[0]
+                or not same_array(np.diff(out), theirs.binomial(shots, p))
+                or ours.bit_generator.state != theirs.bit_generator.state):
+            return False
+    return True
+
+
 def _try_count_offsets(rng, shots, p, table=None):
     """Try the repeated-rate draw on a copy of a private stream. A refusal consumes no randomness."""
     if not (np.random.Generator is _GENERATOR and np.random.PCG64 is _PCG64 and type(rng) is _GENERATOR
@@ -1461,7 +1491,16 @@ def _try_count_offsets(rng, shots, p, table=None):
     indexed = getattr(native, "xdem_indexed_count_offsets", None)
     if (type(table) is _LineTable and table._p is p and len(p) <= 1 << 22
             and draw is getattr(native, "_stock_xdem_count_offsets", None) and indexed is not None):
-        index = indexed(*args, table._rate_index)
+        previous = table._rate_index
+        word_draw = getattr(native, "_xdem_pcg_offsets", None)
+        if (len(p) >= 65536 and type(previous) is native._XdemRateIndex and word_draw is not None
+                and indexed is getattr(native, "_stock_xdem_indexed_count_offsets", None)
+                and word_draw is getattr(native, "_stock_xdem_pcg_offsets", None)
+                and _pcg_compatible(word_draw, indexed, np.__version__)
+                and _pcg_counts(word_draw, attempt, shots, p, out, previous)):
+            rng.bit_generator.state = attempt.bit_generator.state
+            return out
+        index = indexed(*args, previous)
         if type(index) is not native._XdemRateIndex:
             return None
         table._rate_index = index
@@ -1474,7 +1513,7 @@ def _try_count_offsets(rng, shots, p, table=None):
 _TRY_COUNT_OFFSETS = _try_count_offsets
 
 
-def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _table=None) -> tuple:
+def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _table=None, _sparse=False) -> tuple:
     """
     (shots, lines) of every firing, each line firing in each shot independently with its probability.
 
@@ -1536,11 +1575,15 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _tab
         indexed = counts is None or _index_by_shot(shots, n)
         if ranges and indexed:
             from ._backend import _native
-            repeated_ranges = getattr(_native(), "xdem_repeats", None)
-            if (exact and 65536 <= lines <= (1 << 32) - 1 and lines <= n <= 6 * lines
-                    and type(p) is np.ndarray and p.dtype == np.float64
-                    and type(fs) is np.ndarray and fs.dtype == np.int64 and fs.shape == (n,)
-                    and fs.flags.c_contiguous and fs.flags.aligned and not np.may_share_memory(fs, first)):
+            native = _native()
+            repeated_ranges = getattr(native, "xdem_repeats", None)
+            if (_sparse and exact and 65536 <= lines <= (1 << 32) - 1 and n < lines
+                    and repeated_ranges is not None and repeated_ranges is getattr(native, "_stock_xdem_repeats", None)):
+                repeated_ranges = native._xdem_sparse_repeats
+            elif (exact and 65536 <= lines <= (1 << 32) - 1 and lines <= n <= 6 * lines
+                  and type(p) is np.ndarray and p.dtype == np.float64
+                  and type(fs) is np.ndarray and fs.dtype == np.int64 and fs.shape == (n,)
+                  and fs.flags.c_contiguous and fs.flags.aligned and not np.may_share_memory(fs, first)):
                 repeated_ranges = getattr(_native(), "xdem_short_repeats", repeated_ranges)
             if repeated_ranges is None:
                 from ._magic_xdem_kernel import repeated_ranges
