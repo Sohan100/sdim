@@ -835,8 +835,13 @@ def repeat_text(circuit, store, shots, n, q, dtype, packed, more, reference_seed
     if (not known.get("frames") or core.num_qudits != n or core.dimension != q or circuit.num_qudits != n
             or circuit.dimension != q or store.closed or circuit.__dict__.get("operations") is not store):
         return None
-    operations, _, _, detectors, observables = core.totals()
-    columns = detectors + observables
+    # The matching unread text owns this core. Exposing or editing the
+    # operations drops that text before the circuit can use new widths.
+    limits = known.get("frame_limits")
+    if limits is None:
+        operations, _, _, detectors, observables = core.totals()
+        limits = known["frame_limits"] = operations, detectors + observables
+    operations, columns = limits
     reference, forward = _shot_modules()
     if (operations > _MOST_WRITTEN_FOR_FEW or operations > _MOST_WRITTEN
             or (packed and shots < forward._TABLE_SHOTS[q > 2] and shots * columns > _MOST_UNPACKED)

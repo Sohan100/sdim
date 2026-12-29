@@ -337,3 +337,21 @@ def test_short_pauli_lookup_rate_and_tile_controls(width, sites, p, tile, active
         assert sites * 4 * 8 <= held - before <= 2 << 20
     else:
         assert held == before
+
+
+@pytest.mark.parametrize("width,runs", [(7, 1), (64, 40)])
+@pytest.mark.parametrize("packed", [False, True])
+def test_pauli_two_word_partial_tiles(width, runs, packed):
+    plan = _pauli_plan(width, runs=runs)
+    assert plan.make_table("bits")
+    tile = plan.shots
+    assert tile > 64
+    # First/last shots and a call that intersects both sides of a complete
+    # tile. The two-qubit rates differ in the larger circuit.
+    for seed, (first, length) in enumerate(((0, 1), (0, 64), (tile - 3, 13),
+                                             (tile - 1, tile + 2), (17, 2 * tile - 18))):
+        args = plan, seed, first, length, packed
+        before = _pauli_rows(*args, table=False)
+        after = _pauli_rows(*args, table=True)
+        for a, b in zip(before, after, strict=True):
+            np.testing.assert_array_equal(a, b)

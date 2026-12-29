@@ -2524,6 +2524,27 @@ public:
         std::memcpy(out, sum, U * sizeof(Unit));
     }
 
+#ifdef SDIM_FF_X86
+    // A request contained in one tile can select fields before decoding
+    // the gates. Keep this separate from the full-tile loops.
+    SDIM_FF_TARGET("avx2,bmi,bmi2")
+    bool short_rows(const Table& table, int64_t first, int64_t count) {
+        for (const Block& b : p_.blocks)
+            if (b.every || b.form >= kFirstEvent || b.words) return false;
+        auto& output = rows();
+        output.assign(static_cast<size_t>(2 * count), 0);
+        // Ask for one full tile to reuse its count and generator setup.
+        // Each eligible block is consumed here, keeping only the desired shots.
+        draw_events(first / p_.shots, 1, 0, p_.shots, [](auto&&...) {},
+                    [&](const Block& block, int64_t, int64_t n, Lanes& lanes) SDIM_FF_INLINE_LAMBDA {
+            const auto& sources = table.groups[static_cast<size_t>(block.group)];
+            scatter_partial(table, sources, block, n, lanes, output.data(), first % p_.shots, count);
+            return true;
+        });
+        return true;
+    }
+#endif
+
     std::vector<uint64_t>& rows() { return work_->rows; }
 
 private:
@@ -2840,6 +2861,42 @@ private:
             for (int i = 0; i < n; ++i) rows[targets[i] >> 6] ^= uint64_t{1} << (targets[i] & 63);
         }
     }
+
+#ifdef SDIM_FF_X86
+    // Two short outputs, e.g. one word each for detectors and observables. A short
+    // draw keeps only the fields of requested shots. Each noise source already
+    // has its rate bound and its generator rows here, even with a folded loop.
+    SDIM_FF_INLINE void scatter_partial(const Table& table, const Table::Sources& s, const Block& block, int64_t events,
+                                        Lanes& lanes, uint64_t* rows, int64_t from, int64_t count) {
+        constexpr int batch = kBatches * kLanes;
+        alignas(64) uint64_t raw[kLanes + batch];
+        const auto mask = static_cast<uint64_t>(p_.shots - 1), sites = static_cast<uint64_t>(block.count);
+        const auto* const sets = s.sets.data() + block.first * s.rank;
+        const auto* const bounds = block.equal ? nullptr : s.bounds.data() + block.first;
+        const unsigned fixed = block.form < kOne ? 1u << (block.form == kPhase) : 0u;
+        const unsigned variable = fixed ? 0u : (block.form == kOne ? 3u : 15u);
+        for (int64_t done = 0; done < events; done += batch) {
+            lanes.fill(raw, 1 + kBatches);
+            uint32_t left = wanted(raw, mask, static_cast<uint64_t>(from), static_cast<uint64_t>(count));
+            if (events - done < batch) left &= (uint32_t{1} << (events - done)) - 1;
+            for (; left; left &= left - 1) {
+                const int i = std::countr_zero(left);
+                const uint64_t source = raw[kLanes + i], site = high(source, sites);
+                if (bounds && source * sites > bounds[site]) continue;
+                const uint64_t field = raw[i & 7] >> (16 * (i >> 3));
+                const unsigned active = fixed | (static_cast<unsigned>(field >> kCoefficientBit) & variable);
+                const auto* axes = sets + site * s.rank;
+                uint64_t* row = rows + 2 * (static_cast<int64_t>(field & mask) - from);
+                for (unsigned k = 0; k < static_cast<unsigned>(s.rank); ++k) {
+                    const auto* bits = table.bits.data() + 2 * static_cast<size_t>(axes[k]);
+                    const uint64_t live = uint64_t{0} - ((active >> k) & 1u);
+                    row[0] ^= bits[0] & live;
+                    row[1] ^= bits[1] & live;
+                }
+            }
+        }
+    }
+#endif
 
     // The events of a block of uniform sources at q = 2, in steps without branches: the sources and shots, then the sets of the
     // Paulis that are there, then their places, then the bits. bounds is null if the rates are equal. A candidate that is not
@@ -3626,6 +3683,14 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
 #ifdef SDIM_FF_X86
     // Short rows of a table are faster with 256 bits, up to 1.7 times at d = 3. The rows are the same.
     const bool narrow = table && out.width[0] + out.width[1] < 512 && kernel_of(Isa::avx2, x86_words()) == Isa::avx2;
+    if constexpr (R::kUnits == 1) {
+        if (count < p.shots && narrow && kernel != Isa::scalar && table->words == 2 && !out.columns && !reader &&
+            (out.width[0] + 63) / 64 + (out.width[1] + 63) / 64 == 2 && table->fills.empty() &&
+            first % p.shots + count <= p.shots && run.short_rows(*table, first, count)) {
+            write_table_rows<R>(rows.data(), 2, count, out, isa);
+            return;
+        }
+    }
 #endif
     const auto draw = [&](int64_t count) {
         while (count > 0) {
