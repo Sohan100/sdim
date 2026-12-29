@@ -1,0 +1,3 @@
+circuit,core_rows,expanded_rows,walked,walk_bytes,interior_repeats,mechanisms,column_bytes
+rot-d3-r5000,101,160004,246,29612,4997,205005,33959192
+rot-d5-r1000,149,48004,758,85548,997,129017,22500696
