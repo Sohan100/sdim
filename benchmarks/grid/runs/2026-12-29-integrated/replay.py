@@ -1,0 +1,373 @@
+"""Replay measured comparisons and changes from the JSON lines, with the standard library."""
+import argparse
+from collections import Counter
+import csv
+from io import StringIO
+import json
+from math import isclose, isfinite, sqrt
+from pathlib import Path
+from statistics import median
+
+HERE = Path(__file__).resolve().parent
+PREVIOUS = HERE.parent / "2026-12-29"
+MODES = ("first", "warm", "memory")
+INPUTS = ("first", "warm")
+PREVIOUS_REV = "7cc278652012"
+CURRENT_REV = "3def83e36238"
+TOOLS = ("stim", "xtim", "pymatching", "quickqudits")
+REFERENCE = ("sdim", "sdim_measured", "sdim_method_phase", "sdim_reference_phase")
+KEY = ("circuit", "step", "batch", "output", "mode", "threads", "tool")
+COLUMNS = ("measure_sample", "one_shot", "one_shot_again")
+DISPLAY = {"stim": "Stim", "xtim": "xtim", "pymatching": "PyMatching", "quickqudits": "QuickQudits"}
+MODENAME = {"first": "First call", "warm": "Warm", "memory": "Peak memory"}
+
+
+def require(ok, detail):
+    if not ok:
+        raise ValueError(detail)
+
+
+def csv_rows(folder, name):
+    with (folder / name).open(newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
+
+
+def read(folder, rev):
+    values = {}
+    sizes = Counter()
+    for mode in INPUTS:
+        cases = set()
+        versions = set()
+        seen = set()
+        with (folder / (mode + ".jsonl")).open(encoding="utf-8") as f:
+            for line in f:
+                r = json.loads(line)
+                if r["event"] == "header":
+                    args = r["argv"]
+                    for name, expected in (("--orders", "2"), ("--threads", "1"), ("--repeats", "5"), ("--mode", mode)):
+                        require(args[args.index(name) + 1] == expected, (mode, name))
+                    cases.add(args[args.index("--circuits") + 1])
+                    continue
+                if r["event"] == "versions":
+                    versions.add(r["tool"])
+                    if r["tool"] == "sdim":
+                        require(r["versions"]["commit"] == rev and r["versions"]["dirty"] is False, rev)
+                    continue
+                if r["event"] != "cell":
+                    continue
+                key = (r["tool"], r["circuit"], r["step"], r["batch"], r["output"], mode, r["order"])
+                require(key not in seen and r["mode"] == mode and r["order"] in (0, 1) and r["threads"] == 1, key)
+                seen.add(key)
+                sizes[mode] += 1
+                if r["status"] != "ok":
+                    require(not r.get("values"), key)
+                    values[key] = None
+                    continue
+                raw = r["values"]
+                require(raw and all(x > 0 and isfinite(x) for x in raw), key)
+                if mode == "first":
+                    require(len(raw) == 5, key)
+                    if r["step"] != "script":
+                        require(len(r["peaks"]) == len(r["added"]) == 5, key)
+                        require(all(isfinite(p) and p > 0 for p in r["peaks"]), key)
+                values[key] = r
+        require(len(cases) == 18 and versions == set(TOOLS + REFERENCE), (cases, versions))
+    return values, sizes
+
+
+def rating(a, b):
+    if any(x is None and y is not None for x, y in zip(a, b)):
+        return "failed"
+    if None in b:
+        return "one order"
+    if all(x <= y * 0.97 for x, y in zip(a, b)):
+        return "win"
+    if all(x >= y * 1.03 for x, y in zip(a, b)):
+        return "loss"
+    return "tie"
+
+
+def pairs(records, view):
+    reference = "sdim_measured" if view == "measurements" else "sdim"
+    table = {}
+    for t, case, step, batch, form, timing, order in records:
+        if t != reference or order != 0:
+            continue
+        if view == "measurements" and step not in COLUMNS:
+            continue
+        for mode in ((timing, "memory") if timing == "first" else (timing,)):
+            field = "peaks" if mode == "memory" else "values"
+
+            def pick(name, layouts, pos):
+                candidates = []
+                for layout in layouts:
+                    result = records.get((name, case, step, batch, layout, timing, pos))
+                    if result and result.get(field):
+                        candidates.append((median(result[field]), layout, result))
+                return min(candidates, key=lambda item: item[0], default=(None, None, None))
+
+            our = [pick(t, [form], i) for i in range(2)]
+            if mode == "memory" and not all(x[0] for x in our):
+                continue
+            layouts = [form]
+            if view == "grid" and form == "default" and mode != "memory":
+                layouts.append("packed")
+            for other in TOOLS:
+                right = [pick(other, layouts, i) for i in range(2)]
+                if not any(x[0] for x in right):
+                    continue
+                if view != "grid":
+                    if not all(x[2] and len(x[2][field]) == 5 for x in our + right):
+                        continue
+                    differing = step in COLUMNS and other in ("stim", "quickqudits")
+                    if (view == "fixed" and differing) or (view == "measurements" and not differing):
+                        continue
+                key = tuple("" if x is None else str(x) for x in (case, step, batch, form, mode, 1, other))
+                require(key not in table, key)
+                a, b = [x[0] for x in our], [x[0] for x in right]
+                data = dict(zip(KEY, key))
+                data["verdict"] = rating(a, b)
+                for i in (0, 1):
+                    l, r = our[i][2], right[i][2]
+                    if l and r:
+                        require(l["unit"] == r["unit"], key)
+                        if l.get("shots_sha") and r.get("shots_sha"):
+                            require(l["shots_sha"] == r["shots_sha"], key)
+                    data["sdim_" + str(i)] = a[i]
+                    data["other_" + str(i)] = b[i]
+                    data["other_output_" + str(i)] = right[i][1] or ""
+                    data["ratio_" + str(i)] = a[i] / b[i] if a[i] and b[i] else None
+                data["unit"] = "MiB" if mode == "memory" else next(x[2]["unit"] for x in right if x[2])
+                data["ratio"] = sqrt(data["ratio_0"] * data["ratio_1"]) if all(a + b) else None
+                table[key] = data
+    return table
+
+
+def check_csv(folder, table, cells_file, totals_file):
+    seen = set()
+    for row in csv_rows(folder, cells_file):
+        key = tuple(row[k] for k in KEY)
+        require(key in table and key not in seen, key)
+        seen.add(key)
+        for label, expect in table[key].items():
+            if isinstance(expect, (float, int)):
+                require(isclose(float(row[label]), expect, rel_tol=1e-12), (key, label, expect))
+            else:
+                require(row[label] == (expect or ""), (key, label, expect, row[label]))
+    require(seen == set(table), (cells_file, len(table), len(seen)))
+    seen = set()
+    for row in csv_rows(folder, totals_file):
+        mode, against = row["mode"], row["against"]
+        if mode not in MODES:
+            continue
+        require((mode, against) not in seen, (mode, against))
+        seen.add((mode, against))
+        group = [r for r in table.values() if r["mode"] == mode and against in ("all", r["tool"])]
+        counts = Counter(r["verdict"] for r in group)
+        require(len(group) == int(row["pairs"]), row)
+        for name, result in zip(("won", "level", "lost", "no_time", "one_order"), ("win", "tie", "loss", "failed", "one order")):
+            require(int(row[name]) == counts[result], (row, name))
+        for name in ("win", "loss"):
+            ratios = [r["ratio"] for r in group if r["verdict"] == name]
+            observed = row[name + "_ratio"]
+            require(isclose(float(observed), median(ratios), rel_tol=1e-12) if ratios else not observed, row)
+    require(seen == {(m, t) for m in MODES for t in ("all",) + TOOLS}, totals_file)
+
+def summarize(table, mode, other=None):
+    return Counter(r["verdict"] for r in table.values() if r["mode"] == mode and (other is None or r["tool"] == other))
+
+
+def counts(group):
+    return "/".join(str(group[r]) for r in ("win", "tie", "loss", "failed", "one order"))
+
+
+def fastest(table):
+    """Choose the lowest available rival median in each order, including a change of tool."""
+    groups = {}
+    for key, data in table.items():
+        groups.setdefault(key[:-1], []).append(data)
+    result = {}
+    for k, options in groups.items():
+        a, b = [], []
+        row = dict(zip(KEY[:-1], k))
+        for i in ("0", "1"):
+            fastest_row = min((r for r in options if r["other_" + i]), key=lambda r: r["other_" + i], default=None)
+            row["tool_" + i] = fastest_row["tool"] if fastest_row else ""
+            row["other_output_" + i] = fastest_row["other_output_" + i] if fastest_row else ""
+            row["sdim_" + i] = options[0]["sdim_" + i]
+            row["other_" + i] = fastest_row["other_" + i] if fastest_row else None
+            a.append(row["sdim_" + i])
+            b.append(row["other_" + i])
+        row["verdict"] = rating(a, b)
+        row["unit"] = options[0]["unit"]
+        row["ratio"] = sqrt((a[0] / b[0]) * (a[1] / b[1])) if all(a + b) else None
+        result[k] = row
+    return result
+
+
+def as_csv(items):
+    output = StringIO()
+    writer = csv.DictWriter(output, fieldnames=tuple(items[0]), lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(items)
+    return output.getvalue()
+
+
+def describe(old, new, previous_name, current_name):
+    lines = [
+        "# Where the results changed", "",
+        f"The same archived grid ran on {previous_name} and {current_name}. Each run has its own rival timings.",
+        "A changed result can reflect a change on either side. Times and peak memory are separate.",
+        "Each group lists wins / level / losses / missing SDIM results / one-order results.",
+        "A win requires at least 3% less time or memory in both orders. A loss requires at least 3% more in both orders.",
+        "Level covers smaller gaps and differences that change direction. The two incomplete categories are unscored.", "",
+        "## Against each tool", "",
+        "| Measurement | Opponent | Earlier | New | Loss to win | Win to loss |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    changes, reverse, strongest = [], [], []
+    for view, earlier, current in (("grid", old["grid"], new["grid"]), ("fixed", old["fixed"], new["fixed"]),
+                                   ("measurements", old["measurements"], new["measurements"])):
+        if view == "fixed":
+            lines.extend([
+                "", "## Same layout with five measurements in both orders", "",
+                "This view fixes the format on both sides. It drops the measurement and one-shot comparisons with",
+                "Stim and QuickQudits where SDIM can include extra RESET columns. The number of complete pairs can change.", "",
+                "| Measurement | Opponent | Earlier | New | Loss to win | Win to loss |",
+                "|---|---|---:|---:|---:|---:|",
+            ])
+        if view == "measurements":
+            lines.extend([
+                "", "## Measurement columns only", "",
+                "Here the separate SDIM option omits RESET columns. Its measurement and one-shot rows use the same",
+                "layout and five measurements per order against Stim and QuickQudits. They stay outside the main counts.", "",
+                "| Measurement | Opponent | Earlier | New | Loss to win | Win to loss |",
+                "|---|---|---:|---:|---:|---:|",
+            ])
+        for mode in MODES:
+            for tool in (None,) + TOOLS:
+                first, last = summarize(earlier, mode, tool), summarize(current, mode, tool)
+                if not first and not last:
+                    continue
+                switch = Counter((earlier[k]["verdict"], current[k]["verdict"]) for k in earlier.keys() & current.keys()
+                                 if earlier[k]["mode"] == mode and tool in (None, earlier[k]["tool"]))
+                lines.append(f"| {MODENAME[mode]} | {DISPLAY.get(tool, 'All')} | {counts(first)} | {counts(last)} | "
+                             f"{switch['loss', 'win']} | {switch['win', 'loss']} |")
+        for key in sorted(earlier.keys() | current.keys()):
+            left = earlier.get(key, {})
+            right = current.get(key, {})
+            result = {"view": view, **dict(zip(KEY, key))}
+            for prefix, row in (("earlier_", left), ("new_", right)):
+                for label in ("verdict", "unit", "sdim_0", "sdim_1", "other_0", "other_1", "ratio",
+                              "other_output_0", "other_output_1"):
+                    result[prefix + label] = row.get(label, "absent" if label == "verdict" else "")
+            if (result["earlier_verdict"], result["new_verdict"]) == ("win", "loss"):
+                reverse.append(result)
+            changes.append(result)
+    lines.extend([
+        "", "## Against the fastest available rival", "",
+        "Each circuit, step, batch size and layout counts once. The fastest rival can differ between orders.",
+        "Only the available tools in this grid compete. A single ratio is the geometric mean of the two order ratios.", "",
+        "| Measurement | View | Earlier | New | Median ratio in wins | Median ratio in losses |",
+        "|---|---|---:|---:|---:|---:|",
+    ])
+    for view in ("grid", "fixed", "measurements"):
+        previous, current = fastest(old[view]), fastest(new[view])
+        for mode in MODES:
+            group = [r for r in current.values() if r["mode"] == mode]
+            if not group:
+                continue
+            values = []
+            for verdict in ("win", "loss"):
+                ratios = [r["ratio"] for r in group if r["verdict"] == verdict]
+                values.append(f"{median(ratios):.3f}" if ratios else "—")
+            lines.append(f"| {MODENAME[mode]} | {view} | {counts(summarize(previous, mode))} | "
+                         f"{counts(summarize(current, mode))} | {values[0]} | {values[1]} |")
+        strongest.extend(dict(view=view, **current[k]) for k in sorted(current))
+    lines.extend([
+        "", "## Wins that became losses", "",
+        "The ratios divide SDIM time or peak memory by the other tool's value. The table shows each comparison once",
+        "when the grid and fixed views agree. All other changes, including missing cases, remain in the CSV.", "",
+        "| View | Measurement | Circuit | Step | Batch | Output | Rival | Earlier | New |",
+        "|---|---|---|---|---:|---|---|---:|---:|",
+    ])
+    shown = set()
+    for r in reverse:
+        key = tuple(r[k] for k in KEY) + (r["earlier_ratio"], r["new_ratio"])
+        if key in shown:
+            continue
+        shown.add(key)
+        lines.append(f"| {r['view']} | {MODENAME[r['mode']]} | {r['circuit']} | {r['step']} | {r['batch'] or '—'} | "
+                     f"{r['output'] or '—'} | {DISPLAY[r['tool']]} | {r['earlier_ratio']:.3f} | {r['new_ratio']:.3f} |")
+    if not reverse:
+        lines.append("| — | — | — | — | — | — | — | — | — |")
+    lines.extend([
+        "", "[All changes](changes.csv) · [Fastest rivals by input](fastest.csv) · [Run details](README.md)", "",
+        "Use Python 3.11 or later to run ~python -IB replay.py~ from this directory with the neighboring earlier",
+        "results present. The replay checks both sets of original measurements, reconstructs both comparison tables,",
+        "checks their totals and verifies these three files. It checks memory stage decisions separately. It does not execute the simulators or verify output equality.", "",
+    ])
+    return {"changes.csv": as_csv(changes), "fastest.csv": as_csv(strongest),
+            "changes.md": "\n".join(lines).replace("~", chr(96))}
+
+
+def check_stages(folder, pairs):
+    """Verify coverage and signed memory differences in the separate primed case study."""
+    selection = {}
+    for r in pairs.values():
+        if r["mode"] == "memory" and r["verdict"] in ("tie", "loss"):
+            key = tuple(r[k] for k in KEY[:4])
+            selection.setdefault(key, {})[r["tool"]] = r["verdict"]
+    workers = {}
+    with (folder / "stages.jsonl").open(encoding="utf-8") as f:
+        for line in f:
+            x = json.loads(line)
+            key = tuple("" if v is None else str(v) for v in x["key"])
+            tag = (key, x["tool"])
+            require(tag not in workers and key in selection, tag)
+            require(sorted(x["lost_to"]) == sorted(selection[key]), tag)
+            require(sum(x[k] for k in "abcd") == x["total"] > 0, tag)
+            workers[tag] = x
+    want = {(key, t) for key, tools in selection.items() for t in tools}
+    seen = set()
+    groups = Counter()
+    for r in csv_rows(folder, "stage-pairs.csv"):
+        key = tuple(r[k] for k in KEY[:4])
+        tag = (key, r["tool"])
+        require(tag in want and tag not in seen, tag)
+        seen.add(tag)
+        require(selection[key][r["tool"]] == r["verdict"], tag)
+        left, right = workers[key, "sdim"], workers[tag]
+        for label, x in (("sdim", left), ("other", right)):
+            for short, long in zip(("a", "b", "c", "d", "total"), ("numpy", "imports", "prime", "work", "peak")):
+                require(float(r[f"{label}_{long}_mib"]) == x[short], (tag, label, long))
+        group = "W13" if left["d"] - right["d"] <= 0.03 * right["total"] else "W12"
+        require(r["group"] == group, tag)
+        groups[group] += 1
+    require(seen == want, "missing memory decisions")
+    print(folder.name, "memory diagnostics", len(workers), "workers", len(selection), "cases", dict(groups))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write", action="store_true", help="write derived files after checking the underlying results")
+    args = parser.parse_args()
+    sets = []
+    for folder, commit in ((PREVIOUS, PREVIOUS_REV), (HERE, CURRENT_REV)):
+        records, sizes = read(folder, commit)
+        require(all(sizes[m] == 13000 for m in INPUTS), sizes)
+        tables = {name: pairs(records, name) for name in ("grid", "fixed", "measurements")}
+        check_csv(folder, tables["grid"], "comparisons.csv", "totals.csv")
+        check_csv(folder, tables["fixed"], "fixed-comparisons.csv", "fixed-layout.csv")
+        print(folder.name, dict(sizes), {view: len(rows) for view, rows in tables.items()})
+        check_stages(folder, tables["grid"])
+        sets.append(tables)
+    for name, data in describe(*sets, "the December baseline", "the integrated tree").items():
+        path = HERE / name
+        if args.write:
+            path.write_bytes(data.encode())
+        require(path.read_bytes() == data.encode(), name)
+    print("Comparison medians, ratios, outcomes, changes and fastest rivals verified.")
+
+
+if __name__ == "__main__":
+    main()
