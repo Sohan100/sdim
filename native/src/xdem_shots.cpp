@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -112,7 +113,213 @@ void xdem_redraw(nb::capsule generator, nb::ndarray<int64_t, nb::ndim<1>, nb::c_
     }
 }
 
+// A plain compact model often repeats the same small error rates across many lines.
+// Keep the line order of Generator.binomial(shots, p), including its calls to the
+// generator. A separate CDF per rate lets many draws reuse the same recurrence.
+struct Binomial {
+    static constexpr unsigned bins = 512;
+    static constexpr int interior = 128;  // The low seven bits hold a count below 86.
+    static constexpr double margin = 1e-10;
+    double p;
+    // With mean < 30 the last inversion step is below 30 + 10 * sqrt(31).
+    double cdf[88];
+    uint8_t start[bins];
+    int last;
+
+    void prepare(int n, double rate) {
+        p = rate;
+        const double mean = n * p;
+        if (mean >= 30) {
+            last = -1;  // ask the same generator for the whole draw
+            return;
+        }
+        const double q = 1 - p;
+        last = std::min(n, static_cast<int>(mean + 10 * std::sqrt(mean * q + 1)));
+        cdf[0] = -1;
+        double term = cdf[1] = std::exp(n * std::log(q));
+        for (int k = 1; k <= last; ++k) {
+            term = ((n - k + 1) * p * term) / (k * q);
+            cdf[k + 1] = cdf[k] + term;
+        }
+        int k = 0;
+        for (unsigned b = 0; b < bins; ++b) {
+            while (k < last && b * (1. / bins) > cdf[k + 1]) ++k;
+            // A bucket wholly inside the safe interval needs no further boundary checks.
+            const bool safe = b * (1. / bins) - cdf[k] > margin && cdf[k + 1] - (b + 1) * (1. / bins) > margin;
+            start[b] = static_cast<uint8_t>(k | (safe ? interior : 0));
+        }
+    }
+
+    int bucket(double u) const { return start[static_cast<unsigned>(u * bins)]; }
+
+    int invert(double u) const {
+        int k = bucket(u);
+        if (k & interior) return k - interior;
+        while (k < last && u > cdf[k + 1]) ++k;
+        // NumPy subtracts terms from u. Replay in NumPy for a draw close
+        // to either rounding boundary, or past its inversion cut-off.
+        if ((cdf[k + 1] - u <= margin) | (u - cdf[k] <= margin)) return -1;
+        return k;
+    }
+};
+
+using Probabilities = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Offsets = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+
+// Immutable once published. A retained alias can still edit the probability array,
+// so compare all its bits before reusing the line IDs. Laws depend on the shot count.
+struct RateIndex {
+    static constexpr size_t limit = 64;
+    uint64_t bits[limit]{};
+    size_t used = 0;
+    std::vector<uint8_t> which;
+
+    // Count large means during validation. Keeping a histogram on the first
+    // draw adds a store per line even for a model sampled only once.
+    bool matches(const Probabilities& p, int shots, size_t& delegated) const {
+        if (which.size() != p.shape(0)) return false;
+        uint8_t large[limit];
+        for (size_t i = 0; i < used; ++i)
+            large[i] = shots * std::bit_cast<double>(bits[i]) >= 30.;
+        uint64_t changed = 0;
+        if (std::none_of(large, large + used, [](uint8_t flag) { return flag != 0; })) {
+            // No frequency limit to check, but an alias can still have changed any rate.
+            for (size_t i = 0; i < which.size(); ++i)
+                changed |= std::bit_cast<uint64_t>(p.data()[i]) ^ bits[which[i]];
+            return !changed;
+        }
+        for (size_t i = 0; i < which.size(); ++i) {
+            changed |= std::bit_cast<uint64_t>(p.data()[i]) ^ bits[which[i]];
+            delegated += large[which[i]];
+        }
+        return !changed;
+    }
+
+    bool build(const Probabilities& p, int shots, Binomial* laws);
+};
+
+bool RateIndex::build(const Probabilities& p, int shots, Binomial* laws) {
+    // Most visits find a known positive rate. Keep this search independent
+    // of the larger inversion tables. The high bit marks a delegated draw.
+    double rates[256]{};
+    uint8_t indices[256];
+    const size_t n = p.shape(0);
+    size_t delegated = 0;
+    which.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        const double v = p.data()[i];
+        if (!(v > 0 && v <= .5)) return false;
+        const uint64_t key = std::bit_cast<uint64_t>(v);
+        unsigned slot = static_cast<unsigned>(((key ^ (key >> 31)) * UINT64_C(11400714819323198485)) >> 56);
+        while (rates[slot] && rates[slot] != v) slot = (slot + 1) & 255;
+        if (!rates[slot]) {
+            if (used == limit) return false;
+            bits[used] = key;
+            laws[used].prepare(shots, v);
+            rates[slot] = v;
+            indices[slot] = static_cast<uint8_t>(used | (laws[used].last < 0 ? 128 : 0));
+            ++used;
+        }
+        const uint8_t index = indices[slot];
+        if ((index & 128) && ++delegated > n / 32) return false;
+        which[i] = index & 127;
+    }
+    return true;
+}
+
+// Both the bit generator and the output are private to this attempt. On
+// refusal the caller discards them and uses the untouched original stream.
+bool count_offsets(nb::capsule generator, nb::callable binomial, int shots, Probabilities p, Offsets out,
+                   RateIndex& fresh, const RateIndex* cached = nullptr) {
+    const size_t n = p.shape(0);
+    const auto a = reinterpret_cast<uintptr_t>(p.data()), b = reinterpret_cast<uintptr_t>(out.data());
+    if (shots < 2 || shots > 12000 || !n || n >= SIZE_MAX / sizeof(int64_t) || n + 1 != out.shape(0) ||
+        n > static_cast<uint64_t>(INT64_MAX) / shots || a % alignof(double) || b % alignof(int64_t) ||
+        (a <= b ? b - a < n * sizeof(double) : a - b < (n + 1) * sizeof(int64_t)) ||
+        !generator.name() || std::strcmp(generator.name(), "BitGenerator")) return false;
+    const auto& gen = *static_cast<const BitGen*>(generator.data());
+    std::unique_ptr<Binomial[]> laws(new Binomial[RateIndex::limit]);
+    size_t delegated = 0;
+    if (cached && cached->matches(p, shots, delegated)) {
+        if (delegated > n / 32) return false;
+        for (size_t i = 0; i < cached->used; ++i)
+            laws[i].prepare(shots, std::bit_cast<double>(cached->bits[i]));
+    } else {
+        if (!fresh.build(p, shots, laws.get())) return false;
+        cached = &fresh;
+    }
+    const auto& which = cached->which;
+    // The caller needs line starts only. No temporary array of wide counts.
+    int64_t total = 0;
+    out.data()[0] = 0;
+    size_t i = 0;
+    // With no delegated draws every accepted line consumes exactly one uniform.
+    // Check the newly prepared laws, since a stale index may have been replaced.
+    if (std::all_of(laws.get(), laws.get() + cached->used, [](const Binomial& law) { return law.last >= 0; })) {
+        for (; i + 4 <= n; i += 4) {
+            const double u[4] = {gen.next_double(gen.state), gen.next_double(gen.state),
+                                 gen.next_double(gen.state), gen.next_double(gen.state)};
+            bool valid = true;
+            for (double r : u) valid &= (r >= 0) & (r < 1);
+            if (!valid) return false;
+            int k[4];
+            for (size_t j = 0; j < 4; ++j) k[j] = laws[which[i + j]].bucket(u[j]);
+            // Most buckets are interior. In a boundary group, resolve the same four
+            // uniforms individually. A refusal discards this entire private stream.
+            if (!(k[0] & k[1] & k[2] & k[3] & Binomial::interior)) {
+                for (size_t j = 0; j < 4; ++j) {
+                    k[j] = laws[which[i + j]].invert(u[j]);
+                    if (k[j] < 0) return false;
+                }
+            }
+            for (size_t j = 0; j < 4; ++j) {
+                total += k[j] & (Binomial::interior - 1);
+                out.data()[i + j + 1] = total;
+            }
+        }
+    }
+    // Mixed laws and the final one to three lines keep the scalar draw order.
+    for (; i < n; ++i) {
+        const auto& law = laws[which[i]];
+        if (law.last < 0) {
+            const auto k = nb::cast<int64_t>(binomial(shots, law.p));
+            if (k < 0 || k > shots) return false;
+            total += k;
+        } else {
+            const double u = gen.next_double(gen.state);
+            if (!((u >= 0) & (u < 1))) return false;
+            const int k = law.invert(u);
+            if (k < 0) return false;
+            total += k;
+        }
+        out.data()[i + 1] = total;
+    }
+    return true;
+}
+
+bool xdem_count_offsets(nb::capsule generator, nb::callable binomial, int shots, Probabilities p, Offsets out) {
+    RateIndex fresh;
+    return count_offsets(generator, binomial, shots, p, out, fresh);
+}
+
+// Keep the index that the first successful draw already built. The caller holds
+// a strong reference to the previous one even across calls into Python.
+nb::object indexed_count_offsets(nb::capsule generator, nb::callable binomial, int shots, Probabilities p, Offsets out,
+                                 nb::object previous) {
+    RateIndex fresh;
+    const auto* cached = previous.is_none() ? nullptr : nb::cast<const RateIndex*>(previous);
+    if (!count_offsets(generator, binomial, shots, p, out, fresh, cached)) return nb::none();
+    return fresh.which.empty() ? previous : nb::cast(std::move(fresh));
+}
+
 void register_redraw(nb::module_& m) {
+    m.def("xdem_count_offsets", &xdem_count_offsets, nb::arg("generator"), nb::arg("binomial"), nb::arg("shots"),
+          nb::arg("p").noconvert(), nb::arg("out").noconvert());
+    const nb::object stock = m.attr("xdem_count_offsets");
+    m.attr("_stock_xdem_count_offsets") = stock;
+    nb::class_<RateIndex>(m, "_XdemRateIndex");
+    m.def("xdem_indexed_count_offsets", &indexed_count_offsets, nb::arg("generator"), nb::arg("binomial"),
+          nb::arg("shots"), nb::arg("p").noconvert(), nb::arg("out").noconvert(), nb::arg("previous").none());
     m.def("xdem_redraw", &xdem_redraw, nb::arg("generator"), nb::arg("hits").noconvert(), nb::arg("first").noconvert(),
           nb::arg("bad").noconvert(), nb::arg("shots"));
 }
