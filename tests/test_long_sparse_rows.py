@@ -12,6 +12,37 @@ from sdim.dem import DetectorErrorModel, ErrorMechanism
 pytestmark = pytest.mark.skipif(_backend._native() is None, reason="these are the writers of the extension")
 
 
+@pytest.mark.parametrize("isa", _backend.native_supported_isas())
+def test_stream_byte_rows_across_cache_lines(isa):
+    """Five rows starting 8 bytes into a line give partial ends and all three AVX2 splits between rows."""
+    shots, widths = 5, (1320, 2056)
+    bits = np.random.default_rng(5).integers(256, size=(shots, sum(widths) // 8), dtype=np.uint8)
+    wanted = np.unpackbits(bits, axis=1, bitorder="little")
+    rooms = [np.full(shots * w + 192, 77, np.uint8) for w in widths]
+    starts = [64 + (8 - room.ctypes.data) % 64 for room in rooms]
+    out = [room[i:i + shots * w].reshape(shots, w) for room, i, w in zip(rooms, starts, widths)]
+    _backend._native().write_event_rows(bits, 0, *out, *widths, False, True, isa)
+    np.testing.assert_array_equal(np.concatenate(out, axis=1), wanted)
+    for room, i, rows in zip(rooms, starts, out):
+        assert (room[:i] == 77).all() and (room[i + rows.size:] == 77).all()
+
+
+@pytest.mark.parametrize("isa", _backend.native_supported_isas())
+def test_short_byte_rows_keep_the_last_store_inside_the_array(isa):
+    rng = np.random.default_rng(1039)
+    for widths in ((2, 1), (8, 2), (24, 1), (24, 31), (31, 32), (32, 32), (33, 3)):
+        for shots in (1, 2, 15, 16, 17, 65, 1024):
+            bits = rng.integers(256, size=(shots, (sum(widths) + 7) // 8), dtype=np.uint8)
+            wanted = np.unpackbits(bits, axis=1, count=sum(widths), bitorder="little")
+            for stream in (False, True):
+                rooms = [np.full(shots * w + 35, 77, np.uint8) for w in widths]
+                out = [room[3:-32].reshape(shots, w) for room, w in zip(rooms, widths)]
+                _backend._native().write_event_rows(bits, 0, *out, *widths, False, stream, isa)
+                np.testing.assert_array_equal(np.concatenate(out, axis=1), wanted)
+                for room in rooms:
+                    assert (room[:3] == 77).all() and (room[-32:] == 77).all()
+
+
 # Around the 4,096 bytes from which on a row can be cleared first, for values of 1, 2, 4 and 8 bytes.
 @pytest.mark.parametrize("detectors", (511, 512, 513, 1024, 1027, 2050, 4095, 4096, 4097, 6560))
 @pytest.mark.parametrize("dense", (False, True))
