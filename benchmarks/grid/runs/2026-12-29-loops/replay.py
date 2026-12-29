@@ -84,6 +84,22 @@ def table(dims, clocks, pairs):
     for (rev, case), (a, b, ratio) in sorted(pairs.items(), key=lambda v: (v[0][0] != BASE, v[0][1])):
         lines.append(f"| {rev[:8]} | {case} | {a:.5f} | {b:.5f} | {ratio:.2f} |")
     lines.extend([
+        "", "## Folded and expanded models beside the archived Stim results", "",
+        "Each row uses one repeated circuit. The SDIM diagnostic reverses method order.",
+        "Stim comes from the corresponding archived grid, which reverses tool order.",
+        "Each value is the geometric mean of the two order medians in milliseconds per warm call.",
+        "These separate experiments do not give a paired speedup.", "",
+        "| Revision | Circuit | Shepherd folded | Shepherd then expand | Stim in the grid |",
+        "|---|---|---:|---:|---:|",
+    ])
+    for rev, case in product(GRID, CASES):
+        folded, expanded = (
+            sqrt(clocks[rev, case, key, 0] * clocks[rev, case, key, 1])
+            for key in ("private", "private_flat")
+        )
+        stim = pairs[rev, case][1]
+        lines.append(f"| {rev[:8]} | {case} | {folded:.5f} | {expanded:.5f} | {stim:.5f} |")
+    lines.extend([
         "", "## Separate SDIM measurements", "",
         "The second worker reverses the method order. Each column gives a median of five repeats.",
         "The combined column takes the geometric mean of the two medians. Each method is a full timed call.", "",

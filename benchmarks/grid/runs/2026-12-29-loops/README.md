@@ -8,7 +8,14 @@ The original grid recorded losses of 170.23× and 24.40× on these two cases. In
 
 ## What remains folded
 
-The baseline `7cc27865` private Shepherd call, including parsing, took 0.060 ms for distance 3 and 0.109 ms for distance 5. It can leave 4,997 or 997 identical interior rounds as one repeated block. Returning the expanded model from that path took 47.65 and 29.96 ms respectively. The private model represents the same errors compactly. The flat model contains 205,005 or 129,017 mechanisms. The combined timings measure each path end to end.
+The baseline `7cc27865` private Shepherd call can leave 4,997 or 997 identical interior rounds as one repeated block. The table puts the archived Stim time for each circuit beside the two separate SDIM measurements. All times include parsing and are in milliseconds per warm call.
+
+| Circuit | Shepherd folded | Shepherd then expand | Stim in the original grid |
+|---|---:|---:|---:|
+| rot-d3-r5000 | 0.060 | 47.65 | 0.814 |
+| rot-d5-r1000 | 0.109 | 29.96 | 3.044 |
+
+The [replay table](tables.md) gives both revisions with more precision. The grid reverses the tool order. The SDIM diagnostic reverses its own method order. The columns give context for the same inputs and do not establish a paired speedup. The private model represents the same errors compactly. The flat model contains 205,005 or 129,017 mechanisms. The combined timings measure each path end to end.
 
 The private representation is an implementation of a standard DEM. It adds no public model family. The [Shepherd reader](https://github.com/Sohan100/sdim/blob/7cc2786520121e1f93e1bfab7aa5b87921217a70/shepherd/src/shepherd/decoders/_from_circuit.py) uses a held circuit core when eligible. Its `decoder_for_folded` can use a short graph or expand the model for a decoder that requires it. No decoder construction or decoding is timed here.
 

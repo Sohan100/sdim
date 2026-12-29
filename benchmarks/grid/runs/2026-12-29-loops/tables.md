@@ -13,6 +13,20 @@ Both times are geometric means of the two tool-order medians. The ratio is SDIM 
 | 3def83e3 | rot-d3-r5000 | 149.86168 | 0.83568 | 179.33 |
 | 3def83e3 | rot-d5-r1000 | 77.51880 | 3.29455 | 23.53 |
 
+## Folded and expanded models beside the archived Stim results
+
+Each row uses one repeated circuit. The SDIM diagnostic reverses method order.
+Stim comes from the corresponding archived grid, which reverses tool order.
+Each value is the geometric mean of the two order medians in milliseconds per warm call.
+These separate experiments do not give a paired speedup.
+
+| Revision | Circuit | Shepherd folded | Shepherd then expand | Stim in the grid |
+|---|---|---:|---:|---:|
+| 7cc27865 | rot-d3-r5000 | 0.05987 | 47.65034 | 0.81396 |
+| 7cc27865 | rot-d5-r1000 | 0.10940 | 29.95648 | 3.04368 |
+| 3def83e3 | rot-d3-r5000 | 0.05734 | 49.04927 | 0.83568 |
+| 3def83e3 | rot-d5-r1000 | 0.10672 | 30.71173 | 3.29455 |
+
 ## Separate SDIM measurements
 
 The second worker reverses the method order. Each column gives a median of five repeats.
