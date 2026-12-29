@@ -392,18 +392,19 @@ def frame_shots(core, shots: int, seed: int, dtype="auto", objects=(), fixed: bo
     (detectors, observables) of shots 0 .. shots - 1, the rows of FrameForward for this seed. `objects` are those of the
     HeldCircuit, for noise with a table, and `fixed` says that nobody can change them. None where FrameForward gives up too, or for a detector that isn't a sum of records.
     """
-    if not _is_prime_dimension(core.dimension):
+    q = core.dimension
+    if not _is_prime_dimension(q):
         return None
-    facts = _facts(core.dimension, dtype)
+    kind, item, params = _facts(q, dtype)
     if bit_packed:
-        facts = facts[0], 0, facts[2]
+        item = 0
     if objects and not fixed:
         core = core.copy()      # which keeps the plan of this call, as the tables can be others at the next one
-    out = core.frame_shots(shots, seed, *facts, _backend.native_isa(), None, 0.0)
+    out = core.frame_shots(shots, seed, kind, item, params, _backend.native_isa(), None, 0.0)
     if out is not False:
         return out
     plan = _plan_of(core, objects, True)
-    out = plan and core.frame_shots(shots, seed, *facts, _backend.native_isa(), plan.native, plan.expected)
+    out = plan and core.frame_shots(shots, seed, kind, item, params, _backend.native_isa(), plan.native, plan.expected)
     return out or None
 
 
@@ -825,7 +826,7 @@ def _shot_modules():
     return _core_reference, _frame_forward
 
 
-def repeat_text(circuit, store, shots, n, q, dtype, packed, more, reference_seed):
+def repeat_text(circuit, store, shots, n, q, dtype, packed, more, reference_seed, calls):
     """Recheck a compiled text once for the width, block and shot decisions."""
     if (few_detectors is not _FEW_FROM_OBJECT or in_blocks is not _IN_BLOCKS
             or type(circuit) is not _circuit.Circuit or not (unread := store.unread)):
@@ -841,7 +842,9 @@ def repeat_text(circuit, store, shots, n, q, dtype, packed, more, reference_seed
             or (packed and shots < forward._TABLE_SHOTS[q > 2] and shots * columns > _MOST_UNPACKED)
             or (more and not forward.is_small(shots, columns, dtype, packed, 0))):
         return None
-    rows = frame_shots(core, shots, forward._draw_seed(), dtype, objects, True, packed)
+    draw = forward._draw_seed
+    seed = draw(calls) if draw is forward._DEFAULT_DRAW_SEED else draw()
+    rows = frame_shots(core, shots, seed, dtype, objects, True, packed)
     return *rows, reference.PendingShot(core, reference_seed())
 
 

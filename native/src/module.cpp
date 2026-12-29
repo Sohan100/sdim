@@ -1057,12 +1057,11 @@ std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
         }
         const auto stamp = static_cast<Stamp>(line + 1);
         for (size_t j = start; j < end; ++j) {
-            auto& seen = last[ranges.shot(j)];
-            if (seen == stamp) {
+            // The duplicate case writes back exactly the stamp already there.
+            if (std::exchange(last[ranges.shot(j)], stamp) == stamp) {
                 bad.push_back(static_cast<int64_t>(line));
                 break;
             }
-            seen = stamp;
         }
     };
     // A single hit cannot collide. Check sparse shot IDs consecutively,
@@ -1436,6 +1435,13 @@ NB_MODULE(_native, m) {
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert(),
           "sparse"_a = false);
     m.attr("_stock_xor_xdem_full") = m.attr("_xor_xdem_full");
+    // Preserve the strict writer above. Only the guarded reader asks
+    // whether the binding accepts these exact arrays, before any writes.
+    m.def("_try_xor_xdem_full", &xor_xdem_full, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a, "no"_a,
+          "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert(), "sparse"_a);
+    m.def("_try_xor_xdem_full", [](nb::handle, nb::handle, nb::handle, nb::handle, nb::handle,
+                                   nb::handle, nb::handle, nb::handle, nb::handle) { return false; });
+    m.attr("_stock_try_xor_xdem_full") = m.attr("_try_xor_xdem_full");
     m.def("xor_xdem_ranges", &xor_xdem_ranges<false>, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert());
     m.def("_xor_xdem_sparse", &xor_xdem_ranges<true>, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,

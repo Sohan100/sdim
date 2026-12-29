@@ -3569,7 +3569,7 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
             // Only the compiler supplies private full blocks, with no shared
             // states or output buffers. All pack, table and bin checks above
             // also apply to the first calls made before building a kept plan.
-            if (magic->compiled && level != kLevelScalar && threads == 1 && !c_lo && c_hi > 0 && c_hi <= 4 &&
+            if (magic->compiled && level != kLevelScalar && threads == 1 && !c_lo && c_hi > 0 && c_hi <= 8 &&
                 chunk == kKeptChunk && c_hi * kKeptChunk == shots && n_bins >= 1 && n_bins <= 2 &&
                 !n_always && plan.n_mech == n_bins && magic->width <= 64 &&
                 first_small_magic(plan, m, st, c_hi, *magic)) return true;
@@ -3755,8 +3755,9 @@ int walk_level(const std::string& isa) {
 // For at most two single-mechanism bins there is at most one candidate
 // of each bin in a shot. Tabulate the joint response, including cancelled
 // chain positions, using the same rotation as the general walk.
+template <int Coins>
 bool small_magic_effects(const Plan& plan, const sdim_magic::Axes& axes, int width, const LaneBin* bins, int count,
-                         SmallMagicRows& rows) {
+                         MagicResponses<Coins>& rows) {
     int bits = 0;
     for (int b = 0; b < count; ++b) {
         const LaneBin& B = bins[b];
@@ -3776,9 +3777,12 @@ bool small_magic_effects(const Plan& plan, const sdim_magic::Axes& axes, int wid
             const int mask = (value >> rows.shift[b]) & rows.mask[b];
             shot.fire(plan.flip.data() + plan.foff[b], static_cast<uint32_t>(mask), width);
         }
-        sdim_magic::Affine<1> response;
+        sdim_magic::Affine<Coins> response;
         if (!response.prepare(axes, shot)) return false;
-        rows.effect[value] = {response.base, response.flip[0], response.draws != 0};
+        auto& effect = rows.effect[value];
+        effect.base = response.base;
+        effect.draws = response.draws;
+        std::copy_n(response.flip, Coins, effect.flip);
     }
     return true;
 }
@@ -4006,9 +4010,10 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
 // every bin before any coefficients, then resolve ties in bin order.
 // A candidate's coefficient and following skip share a random word.
 // A shot's gauge coin follows all its candidates, even if its image is zero.
-template <int Bins, typename Out>
-SDIM_WALK_ALIGN void draw_small_magic(const SmallMagicRows& rows, const LaneBin* bins, const uint64_t* states,
+template <int Bins, int Coins, typename Out>
+SDIM_WALK_ALIGN void draw_small_magic(const MagicResponses<Coins>& rows, const LaneBin* bins, const uint64_t* states,
                                       int64_t n, const Out& out) {
+    static_assert(Coins == 1 || Coins == 2);
     const auto skip = [&](uint64_t r, int b) {
         // The compiler's temporary plan does not build a skip table.
         if constexpr (std::is_same_v<Out, RowsOut>) {
@@ -4042,7 +4047,10 @@ SDIM_WALK_ALIGN void draw_small_magic(const SmallMagicRows& rows, const LaneBin*
             }
             const auto& effect = rows.effect[value];
             uint64_t image = effect.base;
-            if (effect.coin) image ^= effect.flip & (uint64_t{0} - (rng.next() >> 63));
+            if (effect.draws) image ^= effect.flip[0] & (uint64_t{0} - (rng.next() >> 63));
+            if constexpr (Coins == 2) {
+                if (effect.draws == 2) image ^= effect.flip[1] & (uint64_t{0} - (rng.next() >> 63));
+            }
             if (image) out.put(c * kKeptChunk + shot, sdim_magic::Image{{image, 0}});
         }
     }
@@ -4051,9 +4059,14 @@ SDIM_WALK_ALIGN void draw_small_magic(const SmallMagicRows& rows, const LaneBin*
 // A few freshly cleared blocks of a compiled sampler. Use the same
 // coefficient and coin responses, but no retained skip table or cache.
 bool first_small_magic(const Plan& plan, const Model<int32_t>& m, const uint64_t* states, int64_t n, const MagicOut& out) {
+    // More than two distinct gauge columns can require another draw.
+    // Leave them to the general walk without expanding their responses.
+    uint64_t gauge = 0;
+    for (int i = 0; i < out.axes.size; ++i) gauge |= out.axes.at[i].gauge;
+    if (std::popcount(gauge) > 2) return false;
     LaneBin bins[2];
     if (!lane_bins(plan, m.bin_ptr, m.bin_pmax, m.bin_log_keep, m.n_bins, m.n_always, kKeptChunk, bins)) return false;
-    SmallMagicRows rows;
+    MagicResponses<2> rows;
     if (!small_magic_effects(plan, out.axes, out.width, bins, static_cast<int>(m.n_bins), rows)) return false;
     nb::gil_scoped_release release;
     if (m.n_bins == 1) draw_small_magic<1>(rows, bins, states, n, out);
@@ -4134,11 +4147,32 @@ nb::object whole_call(int64_t width, const sdim_walk::U64_2& states, int64_t sho
     const size_t drawn = static_cast<size_t>(done + n * kKeptChunk);
     const bool buffered = left && drawn * (ds + os) <= size_t{1} << 16;
     const size_t rows = left && !buffered ? drawn : static_cast<size_t>(shots);
-    nb::object det = sdim_native::numpy_output<T>(rows, static_cast<size_t>(nd), false);
-    nb::object obs = no ? sdim_native::numpy_output<T>(rows, static_cast<size_t>(no), false) : nb::none();
-    const auto bytes = [](nb::handle a) { return reinterpret_cast<uint8_t*>(nb::cast<Rows2>(a).data()); };
     uint8_t none = 0;  // where the rows of no observables are
-    uint8_t *const d = bytes(det), *const o = no ? bytes(obs) : &none;
+    uint8_t *d, *o = &none;
+    nb::object det, obs;
+    // Small private outputs come from NumPy anyway. Take the pointers
+    // from the checked allocator, avoiding two round trips through the
+    // array protocol. Inputs including retained rows keep all their checks.
+    auto& np = sdim_native::numpy_out_detail::numpy();
+    if (width > 0 && width <= 128 && rows <= kKeptChunk &&
+        rows * std::max(ds, os) < sdim_native::output_pool::kMinBytes && np.ok() && np.new_from_descr) {
+        const auto make = [&](size_t cols, uint8_t*& data) {
+            void* buf = nullptr;
+            auto* raw = np.empty(np.dtype<T>(), 2, rows, cols, buf);
+            if (!raw) throw nb::python_error();
+            nb::object array = nb::steal(raw);
+            if (!buf) throw std::bad_alloc();
+            data = static_cast<uint8_t*>(buf);
+            return array;
+        };
+        det = make(static_cast<size_t>(nd), d);
+        obs = no ? make(static_cast<size_t>(no), o) : nb::none();
+    } else {
+        det = sdim_native::numpy_output<T>(rows, static_cast<size_t>(nd), false);
+        obs = no ? sdim_native::numpy_output<T>(rows, static_cast<size_t>(no), false) : nb::none();
+        d = reinterpret_cast<uint8_t*>(nb::cast<Rows2>(det).data());
+        if (no) o = reinterpret_cast<uint8_t*>(nb::cast<Rows2>(obs).data());
+    }
     if (done) {
         const auto give = [&](nb::handle from, int64_t width, uint8_t* to) {
             const Rows2 part = nb::cast<Rows2>(from);

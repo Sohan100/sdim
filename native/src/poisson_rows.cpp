@@ -523,7 +523,7 @@ public:
             Py_TYPE(Py_TYPE(dtype.ptr())) != Py_TYPE(Py_TYPE(np.i64))) {
             return nb::none();
         }
-        const auto item = nb::cast<int64_t>(dtype.attr("itemsize"));
+        const int64_t item = dtype.ptr() == np.u8 ? 1 : dtype.ptr() == np.i64 ? 8 : nb::cast<int64_t>(dtype.attr("itemsize"));
         if ((item != 1 && item != 2 && item != 4 && item != 8) || item < from_item || (packed && item != 1)) {
             return nb::none();
         }

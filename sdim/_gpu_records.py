@@ -60,7 +60,7 @@ class Relations(NamedTuple):
 
 
 class GpuRecordPlan(NamedTuple):
-    """The noise with a column for each record, the relations, and the records that have a fill."""
+    """The returned record count, noise on working columns, relations and fill destinations."""
 
     dimension: int
     records: int
@@ -108,9 +108,11 @@ def fold(ends, rows, coefs, constants, q: int) -> Relations:
                      np.concatenate([[0], np.cumsum(np.bincount(level))]).astype(np.int64))
 
 
-def record_plan(circuits: list, n: int, q: int) -> GpuRecordPlan:
+def record_plan(circuits: list, n: int, q: int, *, reset_columns: bool = True) -> GpuRecordPlan:
     """
     The arrays for the records of circuits that run one after the other on n qudits, all in the state 0 at the start.
+    With reset_columns=False only the M and M_X outcomes go to the rows. A hidden RESET can still supply a random
+    outcome or enter the relation of a later measurement.
 
     Raises:
         ValueError: For circuits that only the CPU can run: at composite q, with relations that are too long, with a gate that the
@@ -118,7 +120,7 @@ def record_plan(circuits: list, n: int, q: int) -> GpuRecordPlan:
     """
     if not isprime(q):
         raise ValueError("a GPU cannot draw the records of this circuit: its dimension is not a prime")
-    plan = records.plan_of(circuits, n, q)
+    plan = records.plan_of(circuits, n, q, reset_columns=reset_columns)
     if plan is None:
         raise ValueError("a GPU cannot draw the records of this circuit: it has no relations of a few records")
     *relations, constants = plan.relations
@@ -129,10 +131,20 @@ def record_plan(circuits: list, n: int, q: int) -> GpuRecordPlan:
         arrays = forward._read_operations(circuits, n, q, kinds, True, False)
         counts = np.bincount(arrays[2][4::5], minlength=len(kinds.kinds)).tolist()
         noise = forward.ForwardPlan(n, q, None, (*arrays[:3], *relations, len(constants)), kinds, counts)
-    ends, rows, _ = relations
-    noise = with_rounds(with_columns(arrays_of(noise), np.asarray(rows)[np.asarray(ends)[1:] - 1], plan.records))
-    return GpuRecordPlan(q, plan.records, noise, fold(*relations, constants, q), len(constants),
-                         plan.random.astype(np.uint32))
+    ends, rows, coefs = relations
+    width, random = plan.records, plan.random
+    if plan.slots is not None:
+        # First come the measured columns, then RESETs needed by a later record. Give the
+        # remaining random outcomes their own columns too, in the original fill order.
+        # A discarded fixed RESET has neither a relation nor a fill.
+        slots = plan.slots.copy()
+        width = int(np.count_nonzero(slots != records._LEFT_OUT))
+        hidden = slots == -1
+        slots[hidden] = np.arange(width - np.count_nonzero(hidden), width)
+        rows, random = slots[rows], slots[random]
+    noise = with_rounds(with_columns(arrays_of(noise), np.asarray(rows)[np.asarray(ends)[1:] - 1], width))
+    return GpuRecordPlan(q, plan.columns, noise, fold(ends, rows, coefs, constants, q), len(constants),
+                         random.astype(np.uint32))
 
 
 class RecordTiles(EventTiles):
@@ -145,6 +157,9 @@ class RecordTiles(EventTiles):
     def __init__(self, plan: GpuRecordPlan, key: tuple, gpu: _gpu.Device | None = None):
         self.records = plan
         super().__init__(plan.noise, key, rules.FRAME_STREAM, gpu)
+        # Draw the full columns on device. Only the leading measured columns have output rows.
+        if plan.records != plan.noise.width:
+            self._stride = rules.row_bytes(plan.records, plan.dimension)
         if self.empty:
             return
         q, shots, value = plan.dimension, self.plan.shots, self._dtype.itemsize
@@ -167,7 +182,7 @@ class RecordTiles(EventTiles):
         self._fill_items = rules.LANES * blocks
 
     def _many_columns(self) -> int:
-        return self.records.records
+        return self.records.noise.width
 
     def _draws(self) -> bool:
         return self.records.records > 0

@@ -21,7 +21,7 @@ from array import array
 from dataclasses import dataclass, field, fields
 from functools import lru_cache, partial
 from io import BytesIO, StringIO, TextIOWrapper
-from sys import intern, modules
+from sys import intern, maxsize, modules
 from types import MethodType
 from typing import Literal, NamedTuple
 
@@ -3329,9 +3329,12 @@ def _live_packed_xor(model, det, obs, nd, no, fs, first, ptr, idx):
     if type(native) is not type(np):
         return False
     ext = vars(native)
-    apply = ext.get("_stock_xor_xdem_full")
-    if (apply is None or ext.get("_xor_xdem_full") is not apply or ext.get("xor_xdem_ranges") is None
-            or ext.get("xor_xdem_ranges") is not ext.get("_stock_xor_xdem_ranges")):
+    full = ext.get("_stock_xor_xdem_full")
+    apply = ext.get("_stock_try_xor_xdem_full")
+    if (apply is None or ext.get("_try_xor_xdem_full") is not apply or full is None
+            or ext.get("_xor_xdem_full") is not full or ext.get("xor_xdem_ranges") is None
+            or ext.get("xor_xdem_ranges") is not ext.get("_stock_xor_xdem_ranges")
+            or nd > maxsize or no > maxsize):
         return False
     # The typed noconvert binding checks rank, contiguous storage and
     # writable output. Keep explicit dtype checks so that non-native byte
@@ -3346,13 +3349,9 @@ def _live_packed_xor(model, det, obs, nd, no, fs, first, ptr, idx):
             # Do not fix the process default or raise for a dormant override.
             isa = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower()
         sparse = type(isa) is str and isa in ("", "avx2", "avx512")
-    try:
-        if sparse:
-            return apply(det, obs, nd, no, fs, first, ptr, idx, True)
-        return apply(det, obs, nd, no, fs, first, ptr, idx)
-    except TypeError:
-        # A binding mismatch on an exact array must decline before writes.
-        return False
+    # The binding declines shape and access mismatches before dispatch.
+    # A real writer exception may follow writes, so must never be retried.
+    return apply(det, obs, nd, no, fs, first, ptr, idx, sparse)
 
 
 def _live_dense_xor(out, fs, first, ptr, idx):

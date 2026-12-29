@@ -71,9 +71,13 @@ def native_rows(dem, start: int, gamma: int, stream: int):
     if made is None:
         return None
     shots, limits, stride, nprime = made
-    rest = q, width, shots, *limits, _rate_words, _slow_counts, stride, start, gamma, stream, nprime
+    sources, limit, span, cells, values = limits
     if type(held) is ModelStore:
-        rows, copy = native.event_rows_of_model(held.columns(), *rest), None
+        rows = native.event_rows_of_model(held.columns(), q, width, shots, sources, limit, span, cells, values,
+                                          _rate_words, _slow_counts, stride, start, gamma, stream, nprime)
+        copy = None
     else:
-        rows, copy = native.event_rows_of_list(held, _error_mechanism(), *rest) or (None, None)
+        rows, copy = native.event_rows_of_list(held, _error_mechanism(), q, width, shots, sources, limit, span,
+                                              cells, values, _rate_words, _slow_counts, stride, start, gamma,
+                                              stream, nprime) or (None, None)
     return None if rows is None else (q, width, shots, rows, copy)

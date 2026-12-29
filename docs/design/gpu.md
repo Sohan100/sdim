@@ -147,11 +147,15 @@ device can retain a larger block. Its limit is the smallest of 16 MiB,
 1/64 of total device memory and 1/32 of free memory at admission.
 The device holds only a weak reference. Other models never borrow the
 pointer. A first draw retains no allocation.
-Each later call checks the device, context and budget,
-refreshes its inputs, zeros its output and uses a new stream. Concurrent
-calls never share a live buffer. A draw returns its buffer to the model
-only after the copies and stream
-cleanup succeed. An error discards that draw's buffer. The model releases
+Each later call checks the device, context and size limits, refreshes
+its inputs, zeros its output and uses a new stream. The free-memory
+budget applies **before allocation**, including growth and concurrent
+draws that need another block. A complete draw fitting a block already
+reserved by this model can reuse it without querying free memory. That
+block already counts as used. Its size cannot grow on this path. The
+device lock gives one draw exclusive use, even when another thread or a
+signal handler calls the sampler. A draw returns its buffer to the model
+only after the copies and stream cleanup succeed. An error discards that draw's buffer. The model releases
 idle memory on serialization or destruction. Copies have no GPU state.
 No registry keeps a model alive. All other formats retain their original
 memory policy.

@@ -1462,6 +1462,123 @@ def test_short_gpu_startup_rejects_every_changed_result():
 
 
 @needs_compiler
+@pytest.mark.parametrize("large", [False, True])
+def test_gpu_existing_reservation_budget(gpu, monkeypatch, large):
+    from sdim._magic_xdem import XdemModel, _LineTable
+
+    if not np.little_endian:
+        pytest.skip("direct packed kernels require little endian")
+    shots = 16384 if large else 1024
+    model = _workspace_file()
+    if large:
+        m = 4097
+        p = np.zeros(m)
+        p[0] = 1
+        ptr = np.arange(0, 2*m+1, 2, dtype=np.int64)
+        idx = np.tile(np.array([2, 1025], np.int64), m)
+        model = XdemModel(1025, 1, tc=m, lines=_LineTable(p, ptr, idx, {}))
+    kw = dict(bit_packed=True, seed=81)
+    held = gpu.driver.library.sdim_test_held
+    before = held()
+
+    def sample(n=shots):
+        return _gpu_xdem._sample(model, n, gpu=gpu, **kw)
+
+    # All fresh allocations need a successful free-space query.
+    with monkeypatch.context() as change:
+        change.setenv("SDIM_TEST_GPU_FAIL", "cuMemGetInfo_v2")
+        with pytest.raises(_gpu.GpuError, match="cuMemGetInfo_v2 failed"):
+            sample()
+    expected = model.sample(shots, **kw)
+    _same_rows(sample(), expected)
+    _same_rows(sample(), expected)
+    slot = model._gpu_workspace
+    address = slot.idle[0].base
+    size = slot.idle[0].capacity
+    assert (size > 2 << 20) == large and held() == before + 1
+    with monkeypatch.context() as change:
+        # Other customers now hold all remaining space. Existing draws
+        # need no new device bytes, but an expansion still checks admission.
+        change.setenv("SDIM_TEST_GPU_MEMORY", str(size))
+        with gpu.current():
+            assert gpu.free_memory() == 0
+        change.setenv("SDIM_TEST_GPU_FAIL", "cuMemAlloc_v2")
+        _same_rows(sample(), expected)
+        change.setenv("SDIM_TEST_GPU_FAIL", "cuMemGetInfo_v2")
+        _same_rows(sample(), expected)
+        with pytest.raises(_gpu.GpuError, match="cuMemGetInfo_v2 failed"):
+            sample(4*shots)
+    assert slot.idle[0].base == address and held() == before + 1
+
+    def blocked(*args):
+        raise _gpu.GpuError("replaced memory query")
+
+    for owner, name in ((gpu, "free_memory"), (_gpu.Device, "free_memory"), (gpu.driver, "cuMemGetInfo_v2")):
+        with monkeypatch.context() as change:
+            if owner is gpu:
+                change.setitem(vars(gpu), name, blocked)
+            else:
+                change.setattr(owner, name, blocked)
+            with pytest.raises(_gpu.GpuError, match="replaced memory query"):
+                sample()
+    for owner, name in ((_gpu_xdem, "_workspace"), (_gpu_xdem._Slot, "take"), (_gpu_xdem._Scratch, "room")):
+        with monkeypatch.context() as change:
+            change.setattr(owner, name, lambda *a, **kw: pytest.fail("budget check bypassed"))
+            change.setenv("SDIM_TEST_GPU_FAIL", "cuMemGetInfo_v2")
+            with pytest.raises(_gpu.GpuError, match="cuMemGetInfo_v2 failed"):
+                sample()
+    with monkeypatch.context() as change:
+        change.setenv("SDIM_TEST_GPU_FAIL", "cuMemcpyDtoH_v2")
+        with pytest.raises(_gpu.GpuError, match="cuMemcpyDtoH_v2 failed"):
+            sample()
+    assert not gpu.driver.library.sdim_test_queued() and not slot.idle and held() == before
+    _same_rows(sample(), expected)
+    assert held() == before + 1 and slot.idle[0].base
+    del slot
+    model.__getstate__()
+    assert held() == before
+
+
+@needs_compiler
+def test_gpu_occupied_reservation_needs_new_admission(gpu, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    held = gpu.driver.library.sdim_test_held
+    before = held()
+    model = _workspace_file()
+    active, resume = threading.Event(), threading.Event()
+    submit = _gpu.launch
+
+    def sample():
+        return _gpu_xdem._sample(model, 1024, gpu=gpu, seed=41, bit_packed=True)
+
+    def wait(*args):
+        active.set()
+        assert resume.wait(20)
+        submit(*args)
+
+    first = sample()
+    _same_rows(sample(), first)
+    address = model._gpu_workspace.idle[0].base
+    with monkeypatch.context() as change, ThreadPoolExecutor(max_workers=1) as pool:
+        change.setattr(_gpu, "launch", wait)
+        future = pool.submit(sample)
+        try:
+            assert active.wait(20) and not model._gpu_workspace.idle
+            with monkeypatch.context() as busy:
+                busy.setenv("SDIM_TEST_GPU_FAIL", "cuMemGetInfo_v2")
+                with pytest.raises(_gpu.GpuError, match="cuMemGetInfo_v2 failed"):
+                    sample()
+        finally:
+            resume.set()
+        _same_rows(future.result(), first)
+    assert model._gpu_workspace.idle[0].base == address
+    _same_rows(sample(), first)
+    model.__getstate__()
+    assert held() == before
+
+
+@needs_compiler
 def test_plain_gpu_one_allocation(gpu, monkeypatch):
     """Keep exact packed rows, postselection and the firing stream, including byte and word boundaries."""
     from sdim import shift
@@ -1858,6 +1975,76 @@ def test_records_are_those_of_the_cpu(gpu, q, monkeypatch):
         assert np.array_equal(ours.totals(shots)[0], np.count_nonzero(_records(circuit, n, q, seed, shots), axis=0))
         ours.close()
     assert folded and len(made.random) == 1200
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (2, 3, 257, 65537, 2147483629))
+def test_record_measurements_only(gpu, q):
+    """A discarded fixed RESET, an unseen random fill and a RESET that determines M on a second qudit."""
+    c = Circuit(3, q)
+    for _ in range(13):
+        c.add_gate("RESET", 0)
+        c.add_gate("H", 2)
+        c.add_gate("RESET", 2)
+        c.add_gate("H", 0)
+        c.add_gate("CNOT", 0, 1)
+        c.add_gate("RESET", 0)
+        c.add_gate("N1", 1, noise_channel="f", prob=0.25)
+        c.add_gate("M", 1)
+        c.add_gate("M_X", 2)
+        c.add_gate("RESET", 2)
+        c.add_gate("RESET", 1)
+        c.add_gate("N1", 0, noise_channel="f", prob=0.125)
+        c.add_gate("M", 0)
+    cpu = measurement_records.plan_of([c], 3, q, reset_columns=False)
+    assert {-1, -2} <= set(cpu.slots.tolist()) and max(cpu.slots) >= cpu.columns
+    normal = record_plan([c], 3, q)
+    plan = record_plan([c], 3, q, reset_columns=False)
+    assert normal.records == normal.noise.width == cpu.records
+    assert plan.records == cpu.columns == 39
+    assert plan.records < plan.noise.width < normal.records
+    assert len(plan.random) == len(normal.random)
+    seed = 987
+    shots = 2 * plan.noise.shots + 19
+    keep = np.flatnonzero((cpu.slots >= 0) & (cpu.slots < cpu.columns))
+    dense = _records(c, 3, q, seed, shots)[:, keep]
+    for packed in (False, True) if q == 2 else (False,):
+        want = np.packbits(dense, axis=1, bitorder="little") if packed else dense
+        dtype = np.uint8 if packed else np.int64
+        stream = GpuRecordStream([c], 3, q, seed, gpu, plan)
+        try:
+            stream.tiles.piece_tiles = 1
+            at = 0
+            for some in (0, 7, plan.noise.shots, 1, shots - plan.noise.shots - 8):
+                rows = stream.sample(some, dtype, packed)
+                assert rows.dtype == dtype and rows.flags.c_contiguous and np.array_equal(rows, want[at:at + some])
+                at += some
+        finally:
+            stream.close()
+    stream = GpuRecordStream([c], 3, q, seed, gpu, plan)
+    try:
+        assert np.array_equal(stream.totals(shots)[0], np.count_nonzero(dense, axis=0))
+    finally:
+        stream.close()
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (2, 3))
+def test_record_resets_only(gpu, q):
+    for coin in (False, True):
+        c = Circuit(1, q)
+        if coin:
+            c.add_gate("H", 0)
+        c.add_gate("RESET", 0)
+        plan = record_plan([c], 1, q, reset_columns=False)
+        assert plan.records == 0
+        sample = GpuRecordStream([c], 1, q, 134, gpu, plan)
+        try:
+            assert sample.sample(67).shape == (67, 0)
+            if q == 2:
+                assert sample.sample(13, np.uint8, True).shape == (13, 0)
+        finally:
+            sample.close()
 
 
 def _written_out(made):

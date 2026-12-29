@@ -104,6 +104,7 @@ class _Driver:
         except AttributeError as error:
             raise GpuError(f"the CUDA driver is too old for sdim ({error})") from None
         self.library = library
+        self._memory_info = self.cuMemGetInfo_v2
         self.cuInit(0)
 
     def _checked(self, name: str, function):

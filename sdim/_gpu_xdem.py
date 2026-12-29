@@ -568,6 +568,7 @@ def _plain_fired(model, factory, rng, shots, p):
 # Never retain a stream, mutable input, random state or result.
 _SCRATCH_LIMIT = 2 << 20
 _GPU_MEMORY = _gpu.Memory
+_FREE_MEMORY = _gpu.Device.free_memory
 
 
 class _Scratch:
@@ -608,6 +609,22 @@ class _Slot:
         self.idle = {}
         self.rates = None
 
+    def resident(self, gpu, size, cap):
+        """Take an existing reservation only. Never grow it on this route."""
+        candidate = self.idle.get(0)
+        if (type(candidate) is not _Scratch or candidate.gpu is not gpu or not candidate.base
+                or not size <= candidate.capacity <= cap
+                or (candidate.capacity > _SCRATCH_LIMIT and _large_owner(gpu) is not candidate)):
+            return None
+        # A competing draw may have taken the block or replaced it since
+        # the size check. Only the identical, fully allocated block qualifies.
+        block = under_lock(gpu._lock, self.idle.pop, 0, None)
+        if block is candidate:
+            return block
+        if block is not None:
+            block.memory.close()
+        return None
+
     def take(self, gpu, size, limit):
         # A busy or competing model keeps its ordinary per-call policy.
         # This is only a hint. Publication rechecks the owner under lock.
@@ -645,7 +662,7 @@ class _Slot:
             block.memory.close()
 
 
-def _workspace(model, gpu, size, cap=None):
+def _workspace(model, gpu, size, cap=None, *, create=True):
     if (size > (_SCRATCH_LIMIT if cap is None else cap) or type(model) is not XdemModel or type(gpu) is not _gpu.Device
             or _gpu.Memory is not _GPU_MEMORY or _upload is not _LINE_INPUTS[3]
             or _plain_fired is not _LINE_INPUTS[0] or _plain_groups is not _LINE_INPUTS[1]
@@ -667,6 +684,8 @@ def _workspace(model, gpu, size, cap=None):
         return None
     slot = state.get("_gpu_workspace")
     if slot is None:
+        if not create:
+            return None
         # One-shot calls never retain an allocation. Do not store a
         # pointer on the device, in the module or in a global model map.
         state.setdefault("_gpu_workspace", _Slot(model, gpu))
@@ -675,6 +694,9 @@ def _workspace(model, gpu, size, cap=None):
             and slot.context == gpu._context):
         return slot
     return None
+
+
+_RESIDENT_INPUTS = _workspace, _Slot.take, _Scratch.room
 
 
 def _source_grid(shots, sources):
@@ -716,15 +738,32 @@ def _plain_piece(gpu, args, arrays, cuts, lines, out, obs=None, *, model=None):
     if total > _PIECE_BYTES:
         return False
     with gpu.current():
-        limit = min(_PIECE_BYTES, gpu.free_memory() // 8)
-        if total > limit:
-            return False
         cap = _SCRATCH_LIMIT
-        if (total > cap and cap == 2 << 20 and direct and args.sources >= 4096
-                and type(gpu) is _gpu.Device):
-            cap = min(16 << 20, gpu.memory // 64, limit // 4)
-        slot = _workspace(model, gpu, total, cap)
-        scratch = slot.take(gpu, total, min(limit, cap)) if slot is not None else None
+        large = (total > cap and cap == 2 << 20 and direct and args.sources >= 4096
+                 and type(gpu) is _gpu.Device)
+        if large:
+            cap = min(16 << 20, gpu.memory // 64)
+        # Free memory limits new reservations. An existing reservation
+        # already counts against it, and can serve the whole request even
+        # if some other user of the device has consumed the remaining space.
+        scratch = None
+        if (type(model) is XdemModel and "_gpu_workspace" in vars(model)
+                and type(gpu) is _gpu.Device and type(driver) is _gpu._Driver
+                and "free_memory" not in vars(gpu) and _gpu.Device.free_memory is _FREE_MEMORY
+                and driver.cuMemGetInfo_v2 is driver._memory_info
+                and _workspace is _RESIDENT_INPUTS[0] and _Slot.take is _RESIDENT_INPUTS[1]
+                and _Scratch.room is _RESIDENT_INPUTS[2]):
+            slot = _workspace(model, gpu, total, cap, create=False)
+            if slot is not None:
+                scratch = slot.resident(gpu, total, min(cap, _PIECE_BYTES))
+        if scratch is None:
+            limit = min(_PIECE_BYTES, gpu.free_memory() // 8)
+            if total > limit:
+                return False
+            if large:
+                cap = min(cap, limit // 4)
+            slot = _workspace(model, gpu, total, cap)
+            scratch = slot.take(gpu, total, min(limit, cap)) if slot is not None else None
         success = False
         try:
             with closing(_gpu.Memory(gpu)) as memory:

@@ -93,6 +93,50 @@ def test_first_collision_stops_that_row_only(native, invalid):
     _error(native, hits, offsets, ValueError, "invalid XDEM range")
 
 
+@pytest.mark.parametrize("shots, lines, n", [
+    (32768, 4096, 65536), (32769, 4096, 65536),
+    (65535, 4096, 65535), (65536, 4096, 65535), (65536, 4096, 65536),
+    (65537, 4096, 65537), (131071, 4096, 131071),
+    (131072, 4096, 131072), (131073, 4096, 131073),
+    (65536, 65535, 4 * 65535), (16384, 65536, 4 * 65536),
+    (16385, 65536, 4 * 65536), (16385, 65536, 4 * 65536 - 1),
+])
+def test_large_stamp_boundaries(native, shots, lines, n):
+    rng = np.random.default_rng(shots + lines + n)
+    first = np.arange(lines + 1, dtype=np.int64) * (n - 128) // lines
+    first[1:] += 64
+    first[-1] = n
+    hits = rng.integers(shots, size=n, dtype=np.int64)
+    # Fill entire groups, revisit them from later lines, and discover
+    # a collision in the very last group (which may contain one bit).
+    hits[:64] = np.arange(64)
+    hits[first[1]] = 31
+    hits[-3:] = shots - 1
+    keys = np.repeat(np.arange(lines, dtype=np.int64) * shots, np.diff(first)) + hits
+    keys.sort()
+    expected = np.unique(keys[1:][keys[1:] == keys[:-1]] // shots)
+    first.flags.writeable = hits.flags.writeable = False
+    _both(native, hits, first, shots, expected)
+
+
+@pytest.mark.parametrize("invalid", [-1, 65535])
+def test_large_stamp_error_order(native, invalid):
+    shots = 65535
+    hits = np.zeros(shots, np.int64)
+    first = np.array([0, 4, 5, shots], np.int64)
+    hits[:5] = 31, 32, 31, invalid, 31
+    _both(native, hits, first, shots, [0, 2])
+    # Stop at the first duplicate. Preserve the error of a later
+    # singleton before inspecting any subsequent malformed offset.
+    hits[4] = invalid
+    first[-1] = -1
+    with pytest.raises(IndexError, match="XDEM shot out of bounds"):
+        native.xdem_repeats(hits, first, shots)
+    first[2] = 3
+    with pytest.raises(ValueError, match="invalid XDEM range"):
+        native.xdem_repeats(hits, first, shots)
+
+
 def test_sparse_repeats_dispatch_respects_replacement_and_isa(native, tmp_path, monkeypatch):
     from sdim._magic_xdem import XdemModel
 

@@ -502,15 +502,17 @@ struct DrawnAhead {
 
 // Single-mechanism bins can index all effects of a shot by its coefficients.
 // Keep these response tables separate from the general plan and its caches.
-struct SmallMagicRows {
+template <int Coins>
+struct MagicResponses {
     struct Effect {
-        uint64_t base, flip;
-        bool coin;
+        uint64_t base, flip[Coins];
+        int draws;
     };
     Effect effect[64];
     int mask[2], shift[2];
     uint8_t skip[2][256];
 };
+using SmallMagicRows = MagicResponses<1>;
 
 struct KeptPlan {
     template <int Words>

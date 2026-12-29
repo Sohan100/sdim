@@ -1204,15 +1204,18 @@ class CoreShots(ForwardShots):
         self.plan.fill(*self.key, first, count, *outs, packed, _circuit_core()._share_shots, self.isa)
 
 
-def _draw_seed() -> int:
+def _draw_seed(calls=None) -> int:
     """_random.draw_seed, without the arrays that randint makes."""
     # NumPy's lock is not reentrant. SmallCalls takes it, draws and releases it in one native call.
     # Don't ask NumPy for its generator while numpy.random itself is loading (see _small_generator).
     if "random" in vars(np):
-        seed = getattr(_small_calls(), "_seed", None)
+        seed = getattr(_small_calls() if calls is None else calls, "_seed", None)
         if seed is not None:
             return seed()
     return draw_seed()
+
+
+_DEFAULT_DRAW_SEED = _draw_seed
 
 
 @lru_cache(maxsize=64)
@@ -1321,7 +1324,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
         # object. Declining leaves both seeds untouched for the usual path.
         if (kept is None and (text := store.unread) is not None and text[1][2].get("frames") and _runs_objects()
                 and (made := _circuit_core().repeat_text(circuit, store, shots, n, q, dtype, bit_packed,
-                                                         more, program._reference_seed))):
+                                                         more, program._reference_seed, calls))):
             return _finish_object(state, made)
         # Calls go from the pending ones to the rows, so in this order none is missed.
         pending = 0 if store.unread is not None else len(store.pending)
