@@ -507,7 +507,13 @@ class ForwardPlan:
             sets (str | None): "places" or "bits" makes the table again with that kind of sets even if it is slower, for
                 tests. No other thread may use the plan then. The numba twin has no "bits".
         """
-        return under_lock(self._lock, self._make_table, sets)
+        # A signal handler can ask for the same table during its first build.
+        # Walk the gates then. Publishing a second table could replace one
+        # already in use by the shots of the nested call.
+        lock = self._lock
+        if lock._is_owned():
+            return False
+        return under_lock(lock, self._make_table, sets)
 
     def _make_table(self, sets):
         if self._table is None or sets:
