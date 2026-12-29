@@ -234,8 +234,9 @@ def _detect(args) -> None:
             write(np.asarray(det))
             for det, obs in batches:
                 write(np.asarray(det))
-                if kept is not None:
-                    kept.append(obs)
+                if kept is None:
+                    continue
+                kept.append(obs)
     finally:
         if close:
             out.close()
@@ -272,7 +273,9 @@ def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
             writer = ShotWriter(target, fmt, num_detectors=nd, num_observables=no if args.append_observables else 0, dimension=q)
             if obs_target is not None:
                 observables = ShotWriter(obs_target, obs_fmt, num_observables=no, dimension=q)
-            while det is not None:
+            while True:
+                if det is None:
+                    break
                 writer.write(np.concatenate((det, obs), axis=1) if args.append_observables else det)
                 if observables is not None:
                     observables.write(obs)
@@ -281,9 +284,10 @@ def _detect_files(args, circuit, fmt: str, obs_fmt: str, q: int) -> None:
             if observables is not None:
                 observables.close()
         finally:
-            for each in (writer, observables):
-                if each is not None:
-                    each._release()
+            if writer is not None:
+                writer._release()
+            if observables is not None:
+                observables._release()
 
 
 def _analyze(args) -> None:

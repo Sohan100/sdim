@@ -24,7 +24,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _gpu, _gpu_events, _gpu_results
+from sdim import Circuit, Program, _gpu, _gpu_events, _gpu_results, _gpu_xdem
 from sdim import _frame_forward as forward
 from sdim import _measurement_records as measurement_records
 from sdim import _poisson_plan as rules
@@ -47,7 +47,7 @@ from .test_signals import SIGNAL, _at_line
 from .testdata import make_event_vectors as vectors
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("events", "frames", "records", "results")
+MODULES = ("events", "frames", "records", "results", "xdem")
 CXX = shutil.which("g++") or shutil.which("clang++")
 CASES = json.loads(vectors.PATH.read_text(encoding="utf-8"))
 needs_compiler = pytest.mark.skipif(CXX is None or not sys.platform.startswith("linux"), reason="needs g++ or clang++ on Linux")
@@ -166,6 +166,215 @@ def test_calls_of_any_size_go_on_in_one_stream(gpu, q, native):
                 for a, b in zip(ours.sample(shots, dtype, packed), expected.sample(shots, dtype, packed), strict=True):
                     assert a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a, b)
             ours.close()
+
+
+def _qxdem(q):
+    """A chain, repeated axes, shared gauges and up to three alternative faults in a table."""
+    from sdim.magic import MagicDetectorErrorModel
+
+    return MagicDetectorErrorModel.from_text(f"""DIMENSION {q}
+DETECTORS 3
+OBSERVABLES 1
+AXES 4
+GAUGE 2
+AXIS A0 T 1 D0=1 D2=-1 | K0=1 K1=1
+AXIS A1 T_INV 0 parent=A0 L0=1 | K0=1
+AXIS A2 T 0 D1=1 L0=1 | K1=1
+AXIS A3 T 0 parent=A2 D1=1 L0=1 |
+TABLE T0 2 0.0625:0,1 0.2:1,0 0.05:1,1
+ERROR(0.25) D1=-1 A0=1 | L0=1 A2=1
+ERROR(0.251) A1=1
+ERROR(1.0) A2=1 D0=-1
+ERROR(0.15) A3=-1
+ERROR[T0] D1=-1 A1=1 | D0=1 A0=-1
+""")
+
+
+def _same_rows(ours, cpu):
+    for a, b in zip(ours[:2], cpu[:2], strict=True):
+        assert a.shape == b.shape and a.dtype == b.dtype and np.array_equal(a, b)
+    assert ours[2:] == cpu[2:]
+
+
+@needs_compiler
+@pytest.mark.parametrize("shots", (0, 1, 100000))
+def test_xdem_rows(gpu, shots, monkeypatch):
+    """File order, rotations, X frames, late exponents and pivot bits in two logical observables."""
+    from sdim._magic_xdem import read_xdem
+
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "27")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    model = read_xdem((ROOT / "tests/testdata/xtim/xdem/toy2obs.xdem").read_text(encoding="ascii"))
+    _same_rows(_gpu_xdem._sample(model, shots, seed=44, gpu=gpu), model.sample(shots, seed=44))
+
+
+@needs_compiler
+@pytest.mark.parametrize("shots", (0, 1, 100000))
+@pytest.mark.parametrize("q", (2, 3, 257, 65537))
+def test_qxdem_rows(gpu, q, shots, monkeypatch):
+    """Same shot order for all residue sizes, including the last partial block."""
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "41")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    model = _qxdem(q)
+    options = dict(seed=91, dtype="auto")
+    _same_rows(_gpu_xdem._sample(model, shots, gpu=gpu, **options), model.sample(shots, **options))
+
+
+@needs_compiler
+def test_qxdem_scratch_layout(gpu):
+    """A host with the old, shorter scratch layout must fail at lookup."""
+    with gpu.current():
+        assert gpu.kernel("xdem", "sdim_qxdem_sparse")
+        with pytest.raises(_gpu.GpuError, match=r"cuModuleGetFunction failed: .*\(CUDA error 500\)"):
+            gpu.kernel("xdem", "sdim_qxdem")
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (2, 3))
+def test_qxdem_cancelled_position(gpu, q):
+    """The two hits on A1 cancel but still split the run, so K0 is drawn before K1."""
+    from sdim.magic import MagicDetectorErrorModel
+
+    model = MagicDetectorErrorModel.from_text(f"""DIMENSION {q}
+DETECTORS 2
+OBSERVABLES 0
+AXES 3
+GAUGE 2
+AXIS A0 T 0 D0=1 | K0=1
+AXIS A1 T_INV 0 parent=A0 D0=1 |
+AXIS A2 T 0 parent=A1 D1=1 | K1=1
+TABLE T0 2 1:1,1
+ERROR[T0] A0=1 A1=1 | A1=-1
+""")
+    _same_rows(_gpu_xdem._sample(model, 9, seed=29, gpu=gpu), model.sample(9, seed=29))
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (2, 1073741827, 2147483629))
+def test_qxdem_pieces(gpu, q, monkeypatch):
+    """Rejections from the 32-bit draws, large products, selection and packed bits across pieces."""
+    model = _qxdem(q)
+    monkeypatch.setattr(_gpu_xdem, "_PIECE_BYTES", 1)
+    options = dict(bit_packed=q == 2, postselect=[1])
+    seed = np.random.SeedSequence([17, 23], spawn_key=(7,))
+    _same_rows(_gpu_xdem._sample(model, 513, seed=seed, gpu=gpu, **options),
+               model.compile_sampler(seed).sample(513, **options))
+
+
+@needs_compiler
+def test_xdem_many_words(gpu):
+    """The last gauge and image occur in the second word. Two odd terms share the first gauge."""
+    from sdim._magic_xdem import read_xdem
+
+    n = 68
+    text = f"xdem 1 detectors {n} observables 1 gauge {n - 1} hidden 0 tc 0\n"
+    text += "".join(f"axis Q{i} img D{i % (n - 1)} L0 gauge g{i % (n - 1)}\n" for i in range(n))
+    text += "error(1) D0 rot " + " ".join(f"+Q{i}" for i in range(n))
+    model = read_xdem(text)
+    options = dict(seed=91, bit_packed=True, postselect=[0])
+    _same_rows(_gpu_xdem._sample(model, 9, gpu=gpu, **options), model.sample(9, **options))
+
+
+@needs_compiler
+def test_qxdem_many_words(gpu):
+    """A deterministic fault activates all odd terms, including a dependent pair across words."""
+    from sdim.magic import MagicDetectorErrorModel
+
+    n = 68
+    text = f"DIMENSION 2\nDETECTORS {n}\nOBSERVABLES 1\nAXES {n}\nGAUGE {n - 1}\n"
+    text += "".join(f"AXIS A{i} T 1 D{i}=1 L0=1 | K{i % (n - 1)}=1\n" for i in range(n))
+    text += "TABLE T0 2 1:1,0\nERROR[T0] " + " ".join(f"A{i}=1" for i in range(n)) + " | D0=1"
+    model = MagicDetectorErrorModel.from_text(text)
+    _same_rows(_gpu_xdem._sample(model, 3, seed=7, gpu=gpu), model.sample(3, seed=7))
+
+
+@needs_compiler
+def test_xdem_plain_and_empty(gpu):
+    from sdim._magic_xdem import read_xdem
+    from sdim.magic import MagicDetectorErrorModel
+
+    models = [read_xdem("error(0.3) D0 D8 L0\nerror(0.1) D1 L2"),
+              read_xdem("xdem 1 detectors 0 observables 0 gauge 0 hidden 0 tc 0"),
+              MagicDetectorErrorModel.from_text("DIMENSION 3\nDETECTORS 0\nOBSERVABLES 0\nAXES 0\nGAUGE 0")]
+    for model in models:
+        _same_rows(_gpu_xdem._sample(model, 7, seed=26, gpu=gpu), model.sample(7, seed=26))
+
+
+@needs_compiler
+def test_xdem_retry(gpu, monkeypatch):
+    """A failed second launch after the first was queued must give back all memory."""
+    from sdim._magic_xdem import read_xdem
+
+    model = read_xdem("xdem 1 detectors 1 observables 1 gauge 1 hidden 0 tc 0\n"
+                      "axis Q0 img L0 gauge g0\nerror(0.5) D0 rot +Q0")
+    calls = []
+    launch = _gpu.launch
+
+    def limited(device, kernel, arguments, stream):
+        calls.append(arguments.items)
+        if len(calls) == 2:
+            raise _gpu.GpuMemoryError("allocation failed")
+        launch(device, kernel, arguments, stream)
+
+    monkeypatch.setattr(_gpu, "launch", limited)
+    options = dict(seed=np.random.SeedSequence([19], spawn_key=(5, 3)), bit_packed=True, postselect=[0])
+    _same_rows(_gpu_xdem._sample(model, 259, gpu=gpu, **options), model.sample(259, **options))
+    assert calls == [259, 2, 256, 1, 3, 1]
+
+
+@needs_compiler
+def test_xdem_large_seeds(gpu, monkeypatch):
+    """One shared pool up to four 32-bit words, then a complete NumPy state per block."""
+    from sdim._magic_xdem import read_xdem
+
+    monkeypatch.setattr(_gpu_xdem, "_PIECE_BYTES", 1)
+    model = read_xdem("xdem 1 detectors 1 observables 1 gauge 1 hidden 0 tc 0\n"
+                      "axis Q0 img L0 gauge g0\nerror(1) D0 rot +Q0")
+    for seed in (0, (1 << 128) - 1, 1 << 128):
+        _same_rows(_gpu_xdem._sample(model, 257, seed=seed, gpu=gpu), model.sample(257, seed=seed))
+
+
+@needs_compiler
+def test_qxdem_large_products(gpu):
+    """Large negative residues throughout the chain and both sides of a table choice."""
+    from sdim.magic import MagicDetectorErrorModel
+
+    model = MagicDetectorErrorModel.from_text("""DIMENSION 2147483647
+DETECTORS 2
+OBSERVABLES 1
+AXES 3
+GAUGE 3
+AXIS A0 T -1 D0=-1 D1=-2 | K0=-2 K1=-1
+AXIS A1 T_INV -1 parent=A0 L0=-1 | K0=-1 K2=-2
+AXIS A2 T_INV -2 parent=A1 D0=-1 | K1=-1
+TABLE T0 2 0.125:0,1 0.25:1,0 0.625:1,1
+ERROR(0.8) D1=-1 A0=-1 | L0=1 A2=-1
+ERROR(0.3) A1=-1
+ERROR[T0] D0=-1 A1=1 | L0=-1 A0=1
+""")
+    _same_rows(_gpu_xdem._sample(model, 73, seed=29, gpu=gpu), model.sample(73, seed=29))
+
+
+def test_qxdem_boundaries():
+    """The 53-bit cutoffs must straddle the exact CPU decision even at ties."""
+    from sdim._geometric import _skip_unit, log_keep
+    from sdim.dem import _open_unit
+
+    def unit(x):
+        return _open_unit(np.uint64(x) << np.uint64(11))
+
+    for p in (1e-20, 1e-4, 0.25, 0.5, 0.999):
+        lk = log_keep(p)
+        for k, cut in enumerate(_gpu_xdem._skip_cuts(lk, 17)):
+            x = int(cut)
+            assert 0 < x < 1 << 53
+            assert _skip_unit(unit(x - 1), lk, k + 1) >= k + 1
+            assert _skip_unit(unit(x), lk, k + 1) < k + 1
+    prob = np.array([0.17, 0.25, 0.49999999999999994, 0.5])
+    thin = _gpu_xdem._thin_cuts(np.array([0, len(prob)]), np.array([0.5]), prob)
+    assert thin[-1] == (1 << 64) - 1
+    for p, cut in zip(prob[:-1], thin[:-1], strict=True):
+        assert unit(int(cut) - 1) * 0.5 < p <= unit(int(cut)) * 0.5
 
 
 def _fired(rows):
@@ -1052,7 +1261,8 @@ def test_the_ptx_is_made_from_the_sources():
 
 
 @pytest.mark.parametrize("file, arguments", [("events.hpp", EventArgs), ("records.cpp", RecordArgs),
-                                             ("results.cpp", ResultArgs)])
+                                             ("results.cpp", ResultArgs), ("xdem.cpp", _gpu_xdem.XdemArgs),
+                                             ("xdem.cpp", _gpu_xdem.QxdemArgs)])
 def test_the_arguments_have_the_same_fields_on_both_sides(file, arguments):
     text = (ROOT / "native/src/gpu" / file).read_text(encoding="utf-8")
     body = text.split(f"struct {arguments.__name__} {{")[1].split("};")[0]
@@ -1065,6 +1275,7 @@ def test_the_arguments_have_the_same_fields_on_both_sides(file, arguments):
 
 
 def test_importing_sdim_does_not_load_the_gpu():
-    code = "import sys, sdim, sdim.dem; print('sdim._gpu' in sys.modules, 'sdim._gpu_events' in sys.modules)"
+    code = ("import sys, sdim, sdim.dem, sdim.magic; print('sdim._gpu' in sys.modules, "
+            "'sdim._gpu_events' in sys.modules, 'sdim._gpu_xdem' in sys.modules)")
     made = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT, check=True)
-    assert made.stdout.split() == ["False", "False"]
+    assert made.stdout.split() == ["False", "False", "False"]

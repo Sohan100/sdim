@@ -797,13 +797,19 @@ def read_shots(path, format: str, *, num_measurements: int = 0, num_detectors: i
                 convert = lambda values: values            # noqa: E731
         else:
             read, size = reader.read, _default_chunk(reader._layout)
-        parts = [read(size)]
-        while parts[-1].shape[0]:
-            parts.append(read(size))
+        parts = _read_parts(read, size)
     values = np.concatenate(parts[:-1]) if len(parts) > 2 else parts[0]
     if separate_observables:
         return convert(values[:, :split]), convert(values[:, split:])
     return convert(values)
+
+
+def _read_parts(read, size):
+    # A loop ending the with block can jump outside the cleanup on Python 3.13 and 3.14.
+    parts = [read(size)]
+    while parts[-1].shape[0]:
+        parts.append(read(size))
+    return parts
 
 
 class ShotWriter:

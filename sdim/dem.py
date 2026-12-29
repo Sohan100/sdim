@@ -1570,9 +1570,10 @@ class DetectorErrorModel:
                             continue
                         for t, v in gen.items():
                             combined[t] = (combined.get(t, 0) + coeff * v) % d
-                    combined = {t: v for t, v in combined.items() if v}
-                    if combined:
-                        out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
+                    combined = _nonzero_terms(combined)
+                    if not combined:
+                        continue
+                    out.mechanisms.append(ErrorMechanism(pl, [combined], mech.source))
             out.merge_lines()
         return out
 
@@ -10837,6 +10838,11 @@ def _canonical_line(gen: dict, d: int):
         scaled = {t: (v * inv) % d for t, v in items}
     # scaled is built in sorted order, so its items are already the sorted key.
     return tuple(scaled.items()), scaled
+
+
+def _nonzero_terms(combined):
+    # Keep the comprehension's loop inside a call under _gc_paused, including its jump back on Python 3.13.
+    return {t: v for t, v in combined.items() if v}
 
 
 def _projective_points(d: int, k: int):

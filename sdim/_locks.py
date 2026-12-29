@@ -21,13 +21,14 @@ def under_lock(lock, call, *args):
     try:
         if not outer:
             lock.acquire()          # in the `try`, for a signal handler that raises right after it
-        return call(*args)
+        result = call(*args)        # keep the instruction after the call inside the try too
     finally:
         if not outer:
             try:
                 lock.release()      # needs no memory
             except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
                 pass
+    return result
 
 
 def alone_under_lock(lock, call, *args):
@@ -36,9 +37,10 @@ def alone_under_lock(lock, call, *args):
         raise RuntimeError(IN_A_CALL)
     try:
         lock.acquire()
-        return call(*args)
+        result = call(*args)
     finally:
         try:
             lock.release()
         except RuntimeError:
             pass
+    return result

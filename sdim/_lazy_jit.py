@@ -5,6 +5,7 @@ import os
 import sys
 from _thread import RLock
 
+from ._locks import under_lock
 from ._signals import raised_by_signal_handler
 
 
@@ -47,6 +48,13 @@ def _resolution_lock(jit):
     cpu_target.typing_context
     cpu_target.target_context
     return jit.global_compiler_lock
+
+
+def _under_resolution(jit, work, *args):
+    lock = _resolution_lock(jit)
+    if lock is _no_jit_lock:
+        return under_lock(lock, work, *args)
+    return jit._under_compiler_lock(work, *args)
 
 
 def jit_enabled():
@@ -134,19 +142,21 @@ class _Kernel:
             from . import _jit
             # Numba can also reach us under this reentrant lock while typing a
             # caller. Take no separate lock that could invert that order.
-            with _resolution_lock(_jit):
-                if self._dispatcher is None:
-                    func = self.__wrapped__
-                    if self._cached:
-                        dispatcher = _jit._kernel(func, **self._options)
-                    else:
-                        dispatcher = _jit.njit(**self._options)(func)
-                    self._dispatcher = dispatcher
-                    # Keep existing imports callable; subsequent module lookups
-                    # go straight to the dispatcher, including in hot loops.
-                    if func.__globals__.get(func.__name__) is self:
-                        func.__globals__[func.__name__] = dispatcher
+            _under_resolution(_jit, self._make, _jit)
         return self._dispatcher
+
+    def _make(self, _jit):
+        if self._dispatcher is None:
+            func = self.__wrapped__
+            if self._cached:
+                dispatcher = _jit._kernel(func, **self._options)
+            else:
+                dispatcher = _jit.njit(**self._options)(func)
+            self._dispatcher = dispatcher
+            # Keep existing imports callable; subsequent module lookups
+            # go straight to the dispatcher, including in hot loops.
+            if func.__globals__.get(func.__name__) is self:
+                func.__globals__[func.__name__] = dispatcher
 
     def __call__(self, *args, **kwargs):
         return self.resolve()(*args, **kwargs)
