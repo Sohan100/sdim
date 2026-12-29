@@ -509,3 +509,142 @@ def test_the_readers_and_the_writer_refuse_special_arrays_of_another_count(lengt
         native.xdem_exponents(0, special)
     with pytest.raises(ValueError, match="seven arrays"):
         native.xdem_write(0, [], (np.zeros(0), ptr, none, special), mx.XdemLine, None)
+
+
+@pytest.mark.parametrize("lean", [False, True])
+@pytest.mark.parametrize("text", [CANONICAL[1], "error(0.5) D10 L8\n"])
+def test_one_explicit_thread_draws_the_same_first_shot(tmp_path, monkeypatch, lean, text):
+    path = tmp_path / "first.xdem"
+    path.write_text(text)
+    fast = mx.XdemModel.from_file(path, sampler_only=lean)
+    found = fast._as_read("xdem_one")
+    if found is None or (found[1][3] is not None and not hasattr(_backend._native(), "XdemShots")):
+        pytest.skip("no native one-thread route here")
+    slow = mx.XdemModel.from_file(path, sampler_only=lean)
+    calls = []
+
+    def draw(seed, *args):
+        calls.append(seed)
+        return found[0](seed, *args)
+
+    monkeypatch.setattr(_backend._native(), "xdem_one", draw)
+    monkeypatch.setattr(slow, "_as_read", lambda name: None)
+    for seed in (0, 1, 2 ** 32, 2 ** 64 - 1):
+        for packed in (False, True):
+            got = fast.sample(1, seed=seed, bit_packed=packed, threads=1)
+            want = slow.sample(1, seed=seed, bit_packed=packed, threads=1)
+            assert len(got) == 2 and all(_same(a, b) for a, b in zip(want, got))
+            assert calls == [seed]
+            calls.clear()
+
+
+def test_one_explicit_thread_preserves_validation_and_hooks(tmp_path, monkeypatch):
+    path = tmp_path / "first.xdem"
+    path.write_text("error(1) D0 L0\n")
+    model = mx.XdemModel.from_file(path)
+    if model._as_read("xdem_one") is None:
+        pytest.skip("no native first shot here")
+    monkeypatch.setattr(_backend._native(), "xdem_one", lambda *args: pytest.fail("unexpected first shot"))
+
+    class One(int):
+        def __eq__(self, other):
+            raise AssertionError("use operator.index")
+
+    class Subclass(mx.XdemModel):
+        pass
+
+    child = object.__new__(Subclass)
+    child.__dict__.update(model.__dict__)
+    assert child.sample(1, seed=0, threads=1)[0].tolist() == [[1]]
+    for threads in (True, One(1), np.int64(1), 2):
+        assert model.sample(1, seed=0, threads=threads)[0].tolist() == [[1]]
+    for threads, error in [(False, ValueError), (0, ValueError), (1.0, TypeError)]:
+        with pytest.raises(error, match="threads"):
+            model.sample(1, seed=0, threads=threads)
+    assert model.sample(1, seed=0, threads=1, postselect=[0])[2]["discarded"] == 1
+    assert model.sample(1, seed=2 ** 64, threads=1)[0].tolist() == [[1]]
+
+    def hook(*args):
+        raise RuntimeError("reached hook")
+
+    for owner, name in ((mx, "_check_threads"), (mx.XdemModel, "_native_shots"), (model, "_native_shots")):
+        with monkeypatch.context() as patch, pytest.raises(RuntimeError, match="reached hook"):
+            patch.setattr(owner, name, hook)
+            model.sample(1, seed=0, threads=1)
+
+
+def test_one_explicit_thread_checks_isa_only_for_native_special_shots(tmp_path, monkeypatch):
+    if not hasattr(_backend._native(), "XdemShots"):
+        pytest.skip("no native special shots")
+    path = tmp_path / "first.xdem"
+    path.write_text(CANONICAL[1])
+    special = mx.XdemModel.from_file(path)
+    path.write_text("error(1) D0\n")
+    plain = mx.XdemModel.from_file(path)
+    monkeypatch.setattr(_backend, "_default_isa", None)
+    monkeypatch.setenv("SDIM_NATIVE_ISA", "invalid-instruction-set")
+    assert plain.sample(1, seed=0, threads=1)[0].tolist() == [[1]]
+    with pytest.raises(ValueError, match="SDIM_NATIVE_ISA"):
+        special.sample(1, seed=0, threads=1)
+
+
+def test_first_draw_stock_pair_and_replaced_bindings(monkeypatch):
+    native = _backend._native()
+    quick = getattr(native, "_xdem_one_as_read", None)
+    if quick is None:
+        pytest.skip("no deferred native shot")
+    eager = native.xdem_one
+    model = mx.read_xdem(CANONICAL[1])
+    assert mx._first_draw(eager) is quick
+    calls = []
+
+    def intercepted(*args):
+        calls.append(args[0])
+        return eager(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(native, "xdem_one", intercepted)
+        model.sample(1, seed=17, threads=1)
+        assert calls == [17]
+    with monkeypatch.context() as patch:
+        patch.setattr(native, "_xdem_one_as_read", lambda *args: pytest.fail("used replaced private draw"))
+        assert mx._first_draw(eager) is eager
+        model.sample(1, seed=18, threads=1)
+        patch.delattr(native, "_xdem_one_as_read")
+        assert mx._first_draw(eager) is eager
+
+
+def test_first_draw_eager_input_checks_and_deferred_output_checks():
+    native = _backend._native()
+    p = np.zeros(1)
+    ptr = np.zeros(2, np.int64)
+    idx = np.empty(0, np.int64)
+    row = np.zeros((1, 1), np.uint8)
+    with pytest.raises(ValueError, match="inconsistent buffer sizes"):
+        native.xdem_one(0, p, ptr[:1], idx, None, b"", 1, 0, row, None)
+    with pytest.raises(ValueError, match="seven arrays"):
+        native.xdem_one(0, p, ptr, idx, (), b"", 1, 0, row, None)
+    for draw in (native.xdem_one, getattr(native, "_xdem_one_as_read", native.xdem_one)):
+        with pytest.raises(ValueError, match="inconsistent output sizes"):
+            draw(0, p, ptr, idx, None, b"", 1, 0, np.zeros((2, 1), np.uint8), None)
+        with pytest.raises(ValueError, match="inconsistent buffer sizes"):
+            draw(0, np.ones(1), ptr[:1], idx, None, b"", 1, 0, row, None)
+    assert not row.any()
+
+
+@pytest.mark.parametrize("rate", [0, .25, 1])
+def test_first_draw_empty_partial_and_all_firing_rows(rate):
+    native = _backend._native()
+    if not hasattr(native, "_xdem_one_as_read"):
+        pytest.skip("no deferred native shot")
+    text = CANONICAL[1].replace("error(0.25)", f"error({rate})").replace("error(0.5)", f"error({rate})")
+    model = mx.read_xdem(text)
+    eager, flat = model._as_read("xdem_one")
+    for seed in (0, 1, 9, 1 << 32, (1 << 64) - 1):
+        for packed in (False, True):
+            want = np.zeros((1, 1 if packed else 5), np.uint8)
+            obs = np.zeros((1, 1), np.uint8) if packed else None
+            eager(seed, *flat, want, obs)
+            expected = (want, obs) if packed else (want[:, :3], want[:, 3:])
+            got = model.sample(1, seed=seed, bit_packed=packed, threads=1)
+            assert len(got) == 2 and all(_same(a, b) for a, b in zip(got, expected))

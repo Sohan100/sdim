@@ -192,6 +192,28 @@ int64_t narrow_rows_avx2(const uint8_t* rows, int64_t stride, int64_t n, int64_t
     return most;
 }
 
+// Expand four bytes of input at a time. For byte-aligned ranges the
+// broadcast can read directly from memory, with no cross-word shift.
+// As in short_rows_avx2, the next row overwrites the excess output.
+// The final partial row always stays on the bounded writer below.
+template <int Vectors>
+SDIM_PO_TARGET("avx2")
+int64_t aligned_rows_avx2(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, uint8_t* out) {
+    const auto vectors = Vectors ? Vectors : (width + 31) / 32;
+    const int64_t end = (begin >> 3) + vectors * 4;
+    const int64_t most = n - (width != vectors * 32 || end > stride);
+    const uint8_t* row = rows + (begin >> 3);
+    for (int64_t i = 0; i < most; ++i, out += width) {
+        for (int64_t k = 0; k < vectors; ++k) {
+            uint32_t part;
+            std::memcpy(&part, row + i * stride + k * 4, 4);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + k * 32), values_avx2<uint8_t>(part));
+        }
+    }
+    return most;
+}
+
+
 // Vectors of 32 bytes. With `stream` the whole vectors go around the caches.
 template <class T>
 SDIM_PO_TARGET("avx2")
@@ -227,7 +249,7 @@ void spread_avx2(const uint8_t* row, int64_t size, int64_t begin, int64_t n, T* 
 SDIM_PO_TARGET("avx2")
 void stream_bits_avx2(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, int64_t width, uint8_t* out) {
     const auto past = static_cast<int64_t>(reinterpret_cast<uintptr_t>(out) & 63);
-    const int64_t head = (64 - past) & 63, tail = (past + (n & 63) * width) & 63;
+    const int64_t head = (64 - past) & 63, tail = (past + (n & 63) * (width & 63)) & 63;
     spread_plain(rows, stride, begin, head, out, false);
     int64_t c = head;
     for (int64_t i = 0; i < n; ++i, out += width) {
@@ -352,18 +374,23 @@ void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, 
     }
     stream = stream && (isa == Isa::avx512 || isa == Isa::avx2);
     const int64_t row_bytes = width * static_cast<int64_t>(sizeof(T));
-    if (stream && width > 1 && shares_lines(row_bytes, out)) {
+    if (stream && width > 1) {
+        const bool shared = shares_lines(row_bytes, out);
         if constexpr (sizeof(T) == 1) {
-            if (isa == Isa::avx2 && how == Write::stream && n >= 2 && width >= kOverRow &&
+            // Each row must hold a whole cache line. Then the partial head and
+            // tail fit their own rows, even when only two rows are written.
+            if (isa == Isa::avx2 && how == Write::stream && n >= 2 && width >= 64 && (shared || width > kSharedRow) &&
                 (begin & 7) == 0 && (width & 7) == 0 && (reinterpret_cast<uintptr_t>(out) & 7) == 0) {
                 const auto src = reinterpret_cast<uintptr_t>(rows), dst = reinterpret_cast<uintptr_t>(out);
                 if (dst < src ? src - dst >= static_cast<size_t>(n) * width : dst - src >= static_cast<size_t>(n) * stride)
                     return stream_bits_avx2(rows, stride, n, begin, width, out);
             }
         }
-        return stream_rows(n, row_bytes, out, isa, [&](int64_t i, int64_t count, uint8_t* to) {
-            spread_rows<T>(rows + i * stride, stride, count, begin, width, to, Write::all, isa);
-        });
+        if (shared) {
+            return stream_rows(n, row_bytes, out, isa, [&](int64_t i, int64_t count, uint8_t* to) {
+                spread_rows<T>(rows + i * stride, stride, count, begin, width, to, Write::all, isa);
+            });
+        }
     }
 #else
     (void)isa;
@@ -389,6 +416,16 @@ void spread_rows(const uint8_t* rows, int64_t stride, int64_t n, int64_t begin, 
     } else if (how != Write::ones && isa == Isa::avx2) {
         if (sizeof(T) == 1 && 2 <= width && width <= 32 && (begin & 7) == 0) {
             i = narrow_rows_avx2(rows, stride, n, begin, width, out);
+        } else if (sizeof(T) == 1 && n >= 2 && width >= 33 && width <= kOverRow && (begin & 7) == 0) {
+            const auto src = reinterpret_cast<uintptr_t>(rows), dst = reinterpret_cast<uintptr_t>(out);
+            if (dst < src ? src - dst >= static_cast<size_t>(n) * width : dst - src >= static_cast<size_t>(n) * stride) {
+                if (width <= 64) i = aligned_rows_avx2<2>(rows, stride, n, begin, width, out);
+                else if (width <= 96) i = aligned_rows_avx2<3>(rows, stride, n, begin, width, out);
+                else if (width <= 128) i = aligned_rows_avx2<4>(rows, stride, n, begin, width, out);
+                else i = aligned_rows_avx2<0>(rows, stride, n, begin, width, out);
+            } else {
+                i = short_rows_avx2(rows, stride, n, begin, width, to);
+            }
         } else {
             i = short_rows_avx2(rows, stride, n, begin, width, to);
         }

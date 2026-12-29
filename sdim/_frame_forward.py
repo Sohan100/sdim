@@ -17,7 +17,7 @@ import re
 import threading
 from functools import lru_cache, partial
 from itertools import groupby
-from math import lcm
+from math import gcd
 from typing import NamedTuple
 
 import numpy as np
@@ -27,7 +27,7 @@ from ._arrays import same_array
 from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._locks import alone_under_lock, under_lock
-from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
+from ._poisson_rates import RATE_BITS, _choice_lists, neg_log_ratio, subgroup_rate
 from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
 from ._signals import raised_by_signal_handler
@@ -100,9 +100,12 @@ class Kind(NamedTuple):
     weights: tuple = ()
 
 
-def _first_rate(s) -> int | None:
-    """The rate of first events of total probability s, None for s of 1 or more."""
-    return neg_log_ratio(s.denominator - s.numerator, s.denominator) if s < 1 else None
+def _first_rate(n: int, d: int) -> int | None:
+    """The rate of first events of probability n / d, None for a probability of 1 or more."""
+    if n >= d:
+        return None
+    common = gcd(n, d)
+    return neg_log_ratio((d - n) // common, d // common)
 
 
 @lru_cache(maxsize=4096)
@@ -164,7 +167,7 @@ def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
         # Many gates have equal tables. The contents are the key, so a table changed in place is another one.
         items = tuple(table.items())
         try:
-            return _known_table(items, tuple(map(_types, items)), two, q)
+            return _known_table(items, _table_types(items), two, q)
         except TypeError:       # an entry without a hash
             pass
     return _new_table(params, two, q)
@@ -173,44 +176,68 @@ def _table_kind(params: dict, two: bool, q: int) -> Kind | None:
 def _types(item: tuple) -> tuple:
     """The types in an entry of a table. 1, 1.0 and True are equal, but a table may hold only some of them."""
     key, value = item
+    if type(key) is not tuple and issubclass(type(key), tuple):
+        # A subclass can even change how its coordinates are read. Never reuse such a table.
+        raise TypeError("uncached tuple subclass")
     return type(key), tuple(map(type, key)) if type(key) is tuple else None, type(value)
 
 
+def _table_types(items: tuple) -> tuple | None:
+    """None when an entry equal to another such entry must have the same types throughout."""
+    # A stored table has tuple keys of plain ints or strings and plain float values. Ints and
+    # strings never compare equal, so its contents already distinguish every coordinate type.
+    for key, value in items:
+        if type(value) is not float or type(key) is not tuple:
+            return tuple(map(_types, items))
+        for entry in key:
+            if type(entry) is not int and type(entry) is not str:
+                return tuple(map(_types, items))
+    return None
+
+
 @lru_cache(maxsize=1024)
-def _known_table(items: tuple, types: tuple, two: bool, q: int) -> Kind | None:
+def _known_table(items: tuple, types: tuple | None, two: bool, q: int) -> Kind | None:
     return _new_table({"pauli_probs": dict(items)}, two, q)
 
 
 def _new_table(params: dict, two: bool, q: int) -> Kind | None:
-    from fractions import Fraction
     from .pauli_channel import MixedTableError, pauli_table_sampler
 
     stars = False
-    total = Fraction(1)
+    identity = None
     if params.get("pauli_probs") is not None:
         table = pauli_table_sampler(params["pauli_probs"], q, 1 + two)
         if table.mixed:
             raise MixedTableError("The forward frame sampler")      # left to the other sampler, which takes it
         stars = bool(table.uniform)
         rows = [tuple(row) + (0,) * (0 if two else 2) for row in table.exponents.tolist()]
-        weights = [Fraction(float(p)) for p in table.probabilities]
+        ratios = [float(p).as_integer_ratio() for p in table.probabilities]
     else:
         from .program import _prob_dist_cdf
         _prob_dist_cdf(params["prob_dist"], q)      # checks the distribution
         rows = [(i // q ** 3, i // q ** 2 % q, i // q % q, i % q) for i in range(1, q ** 4)]
-        weights = [Fraction(float(p)) for p in params["prob_dist"]]
-        total = sum(weights)
-        weights = weights[1:]
-    kept = [(row, w) for row, w in zip(rows, weights, strict=True) if w]
+        ratios = [float(p).as_integer_ratio() for p in params["prob_dist"]]
+        if ratios:
+            identity, ratios = ratios[0], ratios[1:]
+    kept = [(row, n, d) for row, (n, d) in zip(rows, ratios, strict=True) if n]
     if not kept:
         return None
-    rate = _first_rate(sum(w for _, w in kept) / total)
+    # Each reduced binary64 denominator is a power of two. The largest is their LCM, so these are
+    # exactly the same integer choice weights as for fractions, including for subnormals.
+    scale = max(d for _, _, d in kept)
+    weights = tuple(n * (scale // d) for _, n, d in kept)
+    fired, total = sum(weights), scale
+    if identity is not None:
+        # prob_dist is normalized by the total of all entries. The discarded identity contributes
+        # to that total only, never to the scale of the retained weights.
+        n, d = identity
+        fired *= d
+        total = fired + n * scale
+    rate = _first_rate(fired, total)
     if rate == 0:
         return None
-    scale = lcm(*(w.denominator for _, w in kept))
-    words = 1 + (max(sum(map(bool, row)) for row, _ in kept) if stars and q > 2 else 0)
-    return Kind(rules.FIRST + words, rate, 0, False, stars and q > 2, tuple(row for row, _ in kept),
-                tuple(int(w * scale) for _, w in kept))
+    words = 1 + (max(sum(map(bool, row)) for row, _, _ in kept) if stars and q > 2 else 0)
+    return Kind(rules.FIRST + words, rate, 0, False, stars and q > 2, tuple(row for row, _, _ in kept), weights)
 
 
 def kind_of(params: dict, two: bool, q: int) -> Kind | None:
@@ -230,10 +257,12 @@ def kind_of(params: dict, two: bool, q: int) -> Kind | None:
 
 @lru_cache(maxsize=256)
 def _choice_cells(weights: tuple) -> tuple:
-    from ._poisson_tables import choice_table
-
-    table = choice_table(list(weights))
-    return table.bits, np.stack((table.threshold, table.alias.astype(np.uint64)), axis=1).reshape(-1)
+    bits, threshold, alias = _choice_lists(weights)
+    # The frame reader takes pairs of uint64s. Fill a single array in its final layout.
+    cells = np.empty(2 * len(threshold), dtype=np.uint64)
+    cells[::2] = threshold
+    cells[1::2] = alias
+    return bits, cells
 
 
 @lru_cache(maxsize=1024)
@@ -1294,7 +1323,9 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
             return None
         if plan is None and store.unread is None:       # a .chp file has no observable of several lines
             refuse(circuits, "The frame event stream")
-        if (plan is None and not again and _runs_objects()
+        # A store written out in full has no loop or unread text for
+        # in_blocks. Avoid loading the object engine on that first draw.
+        if (plan is None and not again and (store.unread is not None or store.folded) and _runs_objects()
                 and _circuit_core().in_blocks(circuit, shots, bit_packed, shots >= _TABLE_SHOTS[q > 2])):
             return None             # frame_sampler asks the same
         if (plan is None and not again and (shots < _TABLE_SHOTS[q > 2] or store.unread is not None) and takes_few(store)

@@ -113,9 +113,9 @@ def test_choose_sparse_walk_only_for_stock_avx2(apply, tmp_path, monkeypatch):
         for x, y in zip(got, want, strict=True):
             np.testing.assert_array_equal(x, y)
     monkeypatch.setattr(_backend, "native_isa", lambda: "avx2")
-    for shots in (32, 4096):
+    for shots, expected in ((32, (True,)), (4096, ())):
         model.sample(shots, bit_packed=True, seed=173)
-        assert seen[-1] == ()
+        assert seen[-1] == expected
 
     def invalid_isa():
         raise ValueError("unsupported ISA")

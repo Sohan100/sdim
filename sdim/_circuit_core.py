@@ -14,6 +14,7 @@ import sys
 from array import array
 from functools import lru_cache
 from threading import RLock
+from types import BuiltinMethodType, MethodType
 
 import numpy as np
 
@@ -70,20 +71,33 @@ def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
 
 
 _PYTHON_BYTES = random._inst.randbytes
-_PYTHON_DRAWS = tuple((name, getattr(random, name)) for name in ("random", "uniform", "randint", "getrandbits"))
+_PYTHON_DRAWS = random._inst.random, random._inst.uniform, random._inst.randint, random._inst.getrandbits
+
+
+def _same_draw(draw, stock) -> bool:
+    """A fresh binding of a stock method is fine. Never ask a replacement how it compares."""
+    kind = type(draw)
+    if kind is not type(stock):
+        return False
+    if kind is MethodType:
+        # Method equality can call __eq__ on a user-provided callable bound to the generator.
+        return draw.__self__ is stock.__self__ and draw.__func__ is stock.__func__
+    # A built-in wrapper compares the function and bound receiver in C.
+    return kind is BuiltinMethodType and draw == stock
 
 
 def _own_generators() -> bool:
     """Whether the noise of a tableau shot comes from Python's and NumPy's own global generators, and nobody replaced them."""
-    # NumPy's own functions are those of its global RandomState. (They are compared here and not kept at
-    # import, which would load numpy.random for every process that builds a circuit.)
-    own = np.random.mtrand._rand
+    # Keep NumPy's random module lazy even if the object engine is imported to read a circuit.
+    draws = np.random
+    own = draws.mtrand._rand
     # Before get_bit_generator there was no way to set another one.
-    kind = getattr(np.random, "get_bit_generator", None)
+    kind = getattr(draws, "get_bit_generator", None)
     return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
-            and all(getattr(random, name) == call for name, call in _PYTHON_DRAWS)
-            and all(getattr(np.random, name) == getattr(own, name) for name in ("uniform", "randint"))
-            and (kind is None or type(kind()) is np.random.MT19937))
+            and _same_draw(random.random, _PYTHON_DRAWS[0]) and _same_draw(random.uniform, _PYTHON_DRAWS[1])
+            and _same_draw(random.randint, _PYTHON_DRAWS[2]) and _same_draw(random.getrandbits, _PYTHON_DRAWS[3])
+            and _same_draw(draws.uniform, own.uniform) and _same_draw(draws.randint, own.randint)
+            and (kind is None or type(kind()) is draws.MT19937))
 
 
 def _table_of(params, qudits: int, q: int):

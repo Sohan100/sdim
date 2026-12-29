@@ -13,6 +13,7 @@
 
 #include "dem_parts.hpp"
 #include "numpy_out.hpp"
+#include "signals.hpp"
 
 // The arrays of a sdim._model_store.ModelStore, as the native code that makes its list or its text
 // reads them.
@@ -56,37 +57,47 @@ inline bool splits(I64Span first, std::size_t n, std::size_t size) {
 }
 
 // The mechanisms of a sdim._model_store.ModelStore: its columns (probability, first, offset, target,
-// coefficient), which are read-only and which the caller keeps alive.
+// coefficient). Keep each export until the last read. Releasing a custom buffer can
+// run Python, invalidate its data, or start a nested build on this thread.
 struct ModelColumnsView {
+    ModelColumnsView() = default;
+    ModelColumnsView(const ModelColumnsView&) = delete;
+    ModelColumnsView& operator=(const ModelColumnsView&) = delete;
+    ~ModelColumnsView() {
+        while (held_) PyBuffer_Release(&views_[--held_]);
+    }
+
     const double* probability = nullptr;
     const int64_t *first = nullptr, *offset = nullptr, *target = nullptr, *coefficient = nullptr;
-    std::size_t n_mech = 0;
+    std::size_t n_mech = 0, n_offsets = 0, n_targets = 0;
 
     // False for anything but five arrays that fit together.
     bool read(PyObject* columns) {
-        if (!PyTuple_CheckExact(columns) || PyTuple_GET_SIZE(columns) != 5) return false;
+        if (held_ || !PyTuple_CheckExact(columns) || PyTuple_GET_SIZE(columns) != 5) return false;
         const void* data[5];
         std::size_t n[5];
         for (Py_ssize_t k = 0; k < 5; ++k) {
             // The buffer protocol, which costs a fraction of a cast to nb::ndarray.
-            Py_buffer view;
+            Py_buffer& view = views_[k];
             PyObject* array = PyTuple_GET_ITEM(columns, k);
             // NumPy writes a new format string for each array, so the usual types are told by their dtype object.
             const bool known = numpy_out_detail::numpy().has_dtype(array, k == 0);
             if (PyObject_GetBuffer(array, &view, PyBUF_C_CONTIGUOUS | (known ? 0 : PyBUF_FORMAT)) != 0) {
-                PyErr_Clear();
+                if (!drop_expected_error()) throw nanobind::python_error();
                 return false;
             }
+            ++held_;
             const char kind = known ? 0 : view.format != nullptr && view.format[0] != 0 && view.format[1] == 0 ? view.format[0] : 0;
             const bool good = view.ndim == 1 && view.itemsize == 8 &&
                               (known || (k == 0 ? kind == 'd' : kind == 'l' || kind == 'q')) &&
                               reinterpret_cast<uintptr_t>(view.buf) % alignof(int64_t) == 0;
             data[k] = view.buf;
             n[k] = static_cast<std::size_t>(view.len) / 8;
-            PyBuffer_Release(&view);
             if (!good) return false;
         }
         n_mech = n[0];
+        n_offsets = n[2];
+        n_targets = n[3];
         probability = static_cast<const double*>(data[0]);
         first = static_cast<const int64_t*>(data[1]);
         offset = static_cast<const int64_t*>(data[2]);
@@ -100,6 +111,10 @@ struct ModelColumnsView {
     static bool splits(const int64_t* ptr, std::size_t count, std::size_t n, std::size_t size) {
         return sdim_native::splits(I64Span{ptr, count}, n, size);
     }
+
+private:
+    Py_buffer views_[5];
+    std::size_t held_ = 0;
 };
 
 // The sources of a ModelStore (see sdim._model_store.ModelSources): text k is the gates first[k] ..

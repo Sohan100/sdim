@@ -83,6 +83,50 @@ Pieces end at block boundaries so changing their size cannot move a
 draw. Only the result rows travel back. The host splits detectors from
 observables, selects shots and writes the requested type or bit order.
 
+### Direct packed output for plain binary lines
+
+A large packed detector-only draw can use `sdim_xdem_packed_lines`. The CPU
+draws the very same firing subsets once. It sends four arrays of 64-bit
+integers. Line `i` flips the targets `t_idx[t_ptr[i]:t_ptr[i+1]]` in each
+shot of `hits[first[i]:first[i+1]]`. No sorting or transpose is needed.
+Rotations, gauges, observables and residue tables keep the other kernels.
+
+The launch has as many workers as shots. Each line has the smallest power
+of two lanes that gives at least that many line and lane pairs in total.
+Worker `w` takes pair `w`, then `w + shots` if it exists. Lane `k` visits
+firings `k`, `k + lanes` and so on within its line. This visits each firing
+once even for an odd number of shots. Budget about 15 integer or
+load instructions per pair, 10 per firing and 10 plus a 32-bit atomic XOR
+per target, before compiling. Empty lanes still cost the pair setup.
+
+Rows have exactly `ceil(detectors / 8)` bytes, low bit first. A target in
+shot `s` toggles the bit at `8 * s * row_bytes + target`. The zeroed device
+buffer ends on a whole 32-bit word. Atomic XOR preserves all bits of other
+shots sharing that word, and duplicate flips cancel in any order. Only
+the requested bytes come back. Padding bits stay zero. Selection follows
+the transfer, on the CPU.
+
+The host checks ordinary arrays, ranges, sparse sizes and available memory
+before the launch. Small draws, replaced grouping functions and unsupported
+layouts keep the grouped path. Both paths use the same stream ownership,
+memory limit and final wait. A failed allocation or device memory retry
+can reuse the original firing arrays without drawing another random number.
+
+For packed binary files with detectors and observables, the companion
+`sdim_xdem_packed_readout` kernel also takes the number of observables.
+The four uploaded arrays and the division of work are the same. Detector
+rows fill the first `shots * ceil(detectors / 8)` bytes. Observable rows
+start at the next byte, with `ceil(observables / 8)` bytes per shot.
+A target at or above the detector count selects the second region and
+subtracts that count. Allow roughly five extra integer instructions per
+target for the comparison and address selection. The two regions may
+share an atomic word at their boundary. A single wait precedes two
+synchronous downloads into independently owned arrays, detectors first.
+A memory retry discards both outputs and reuses the same firings. The
+host applies detector postselection to both arrays only after both copies
+have succeeded. The separate kernel name keeps older PTX from accepting
+the longer argument list.
+
 ## Calls, memory and errors
 
 - **Pieces.** A call is cut into pieces of whole tiles, at most 256 MiB and an eighth of the free memory. Two pieces are under way at a time. The CPU uses the rows of one while the GPU draws the other.

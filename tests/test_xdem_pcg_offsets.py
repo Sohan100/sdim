@@ -153,3 +153,24 @@ def test_no_pcg_trial_without_native_or_supported_numpy(monkeypatch):
     monkeypatch.setattr(np, "__version__", "2.6.0rc1")
     assert mx._try_count_offsets(rng, 1024, p) is None
     assert rng.bit_generator.state == _rng().bit_generator.state
+
+
+@needs_words
+def test_replaced_count_probe_cannot_mutate_a_rejected_draw(monkeypatch):
+    p = np.full(65536, .0003)
+    table = _warm(p)
+    _compare(table)  # The stock word probe is cached.
+    p[-1] = 0.0  # A retained alias invalidates the index and prevents a rebuild.
+    generator = _rng()
+    saved = generator.bit_generator.state
+    seen = []
+
+    def replaced(draw, rng, *args):
+        seen.append(rng is generator)
+        rng.random()
+        return False
+
+    monkeypatch.setattr(mx, "_pcg_counts", replaced)
+    assert mx._try_count_offsets(generator, 1024, table._p, table) is None
+    assert generator.bit_generator.state == saved
+    assert not seen

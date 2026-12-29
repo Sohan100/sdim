@@ -148,6 +148,52 @@ SDIM_FN void sdim_xdem_file_item(const XdemArgs& a, u64 shot) {
 }
 SDIM_KERNEL(sdim_xdem_file, XdemArgs)
 
+// Packed detector-only lines. Each firing belongs to one lane of its
+// source. The device allocation ends on a whole u32, but the row need not.
+// Even adjacent shots can share a word, so all updates use atomic XOR.
+struct PackedLineArgs {
+    u64 items, sources, lane_bits, detectors;
+    const u64 *t_ptr, *t_idx, *first, *hits;
+    u32* rows;
+};
+
+struct PackedReadoutArgs {
+    u64 items, sources, lane_bits, detectors, observables;
+    const u64 *t_ptr, *t_idx, *first, *hits;
+    u32* rows;
+};
+
+// Observable rows begin right after the final detector byte. The two
+// regions can share one word, so even their boundary uses atomic XOR.
+template <class Args>
+SDIM_FN void packed_lines(const Args& a, u64 item, u64 obs_bits) {
+    const u64 lanes = u64{1} << a.lane_bits;
+    const u64 row_bits = (a.detectors + 7) & ~u64{7};
+    for (u64 pair = item; pair < a.sources * lanes; pair += a.items) {
+        const u64 line = pair >> a.lane_bits;
+        const u64 lane = pair & (lanes - 1);
+        for (u64 j = a.first[line] + lane; j < a.first[line + 1]; j += lanes) {
+            const u64 shot = a.hits[j];
+            const u64 start = shot * row_bits;
+            for (u64 i = a.t_ptr[line]; i < a.t_ptr[line + 1]; ++i) {
+                const u64 t = a.t_idx[i];
+                const u64 offset = obs_bits && t >= a.detectors
+                    ? a.items * row_bits + shot * obs_bits + (t - a.detectors) : start + t;
+                flip(a.rows + (offset >> 5), u32{1} << (offset & 31));
+            }
+        }
+    }
+}
+SDIM_FN void sdim_xdem_packed_lines_item(const PackedLineArgs& a, u64 item) {
+    packed_lines(a, item, 0);
+}
+SDIM_KERNEL(sdim_xdem_packed_lines, PackedLineArgs)
+
+SDIM_FN void sdim_xdem_packed_readout_item(const PackedReadoutArgs& a, u64 item) {
+    packed_lines(a, item, (a.observables + 7) & ~u64{7});
+}
+SDIM_KERNEL(sdim_xdem_packed_readout, PackedReadoutArgs)
+
 // PCG64 of one block. NumPy consumes the high bit of each byte, low byte first.
 // Ordinary seeds share one pool across the entire call.
 struct Pcg {

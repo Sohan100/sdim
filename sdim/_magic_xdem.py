@@ -21,11 +21,13 @@ from array import array
 from dataclasses import dataclass, field, fields
 from functools import lru_cache, partial
 from io import BytesIO, StringIO, TextIOWrapper
+from sys import intern, modules
 from types import MethodType
 from typing import Literal, NamedTuple
 
 import numpy as np
 
+from . import _backend
 from ._arrays import same_array
 from ._backend import _native, native_isa, output_empty
 from ._observable_sums import one_added_up
@@ -300,7 +302,8 @@ class _FullView(_LineTable):
     """
     The reader's arrays as the lines of a full model whose list is not made yet.
 
-    Read it as a `_LineTable`. The model stays a full one, so it takes the full kernels.
+    An untouched binary DEM can draw directly from this view. Looking up the
+    editable list ends reuse, even if the caller later restores the original values.
     """
 
     __slots__ = ()
@@ -348,6 +351,8 @@ class XdemModel:
         state.pop("_unmade_axes", None)
         state.pop("_unmade_lines", None)
         state.pop("_flat", None)
+        state.pop("_short_plan", None)
+        state.pop("_medium_plan", None)
         state.get("_memo", {}).pop("shots", None)   # a native object, made again when it is needed
         if (view := state.pop("_view", None)) is not None:
             kernel = state.get("_memo", {}).get("kernel")
@@ -416,8 +421,11 @@ class XdemModel:
         The arrays are (p, ptr, idx, special, axes, detectors, observables).
         """
         state = self.__dict__
-        flat = state.get("_flat")
-        if flat is None:
+        record = state.get("_flat")
+        if record is None:
+            return None
+        flat, gauge = record
+        if type(self.num_gauge) is not int or self.num_gauge != gauge:
             return None
         p, _, _, _, packed, nd, no = flat
         if ("axes" in state and (packed or state["axes"])
@@ -546,9 +554,14 @@ class XdemModel:
                 special[i] = True
         if use_table:
             columns = view._p, special, view._ptr, view._idx
-            if (compact and omit_empty_mask and ((special is not None and 64 < n <= 1023)
-                                                or (special is None and n >= 65536))):
-                return _CompactColumns(columns)
+            if omit_empty_mask:
+                # A native plain DEM retains editable line semantics. Until the first
+                # access to the list the array view owns the same immutable columns
+                # as a compact xDEM. Never upgrade an eager list or a subclass.
+                lazy_dem = type(view) is _FullView and type(self) is XdemModel and self.extended is False
+                if ((special is None and n >= 65536 and (compact or lazy_dem))
+                        or (special is not None and 64 < n <= 1023 and compact)):
+                    return _CompactColumns(columns)
             return columns
         p = np.fromiter((line.p for line in self.lines), dtype=np.float64, count=n)
         if (special is None and packed_shots is not None and n * packed_shots < 2 ** 62
@@ -942,23 +955,72 @@ class XdemModel:
                 and a third item, a dict with `attempts`, `passed` and `discarded`.
         """
         if (type(shots) is int and shots == 1 and type(seed) is int and 0 <= seed < 2 ** 64 and postselect is None
-                and threads is None and "_flat" in self.__dict__ and (found := self._as_read("xdem_one")) is not None):
-            draw, flat = found
+                and (threads is None or type(threads) is int and threads == 1
+                     and type(self) is XdemModel and type(bit_packed) is bool)
+                and "_flat" in self.__dict__):
+            if bit_packed is True and type(self) is XdemModel:
+                rows = _one_rows(self, seed, threads is not None)
+                if rows is not None:
+                    return rows
+            found = self._as_read("xdem_one") if threads is None else _explicit_one(self)
+            if found is not None:
+                draw, flat = found
+                if flat[3] is not None:
+                    draw = _first_draw(draw)
+                    if (bit_packed is True and type(self) is XdemModel and type(flat) is tuple
+                            and _ONE_ZEROS is not None and np.zeros is _ONE_ZEROS and np.uint8 is _ONE_U8
+                            and draw is getattr(native := _native(), "_stock_xdem_one_as_read", None)
+                            and (fresh := getattr(native, "_xdem_one_packed", None)) is not None
+                            and fresh is getattr(native, "_stock_xdem_one_packed", None)
+                            and (empty := getattr(np, "empty", None)) is not None):
+                        rows = fresh(seed, flat, empty)
+                        if rows is not None:
+                            return rows
+                nd, no = flat[5], flat[6]
+                if bit_packed:
+                    dets = np.zeros((1, (nd + 7) // 8), dtype=np.uint8)
+                    obs = np.zeros((1, (no + 7) // 8), dtype=np.uint8)
+                    draw(seed, *flat, dets, obs)
+                    return dets, obs
+                out = np.zeros((1, nd + no), dtype=np.uint8)
+                draw(seed, *flat, out, None)
+                return out[:, :nd], out[:, nd:]
+        if (type(shots) is int and 2 <= shots <= 1024 and bit_packed is True and postselect is None
+                and (threads is None or type(threads) is int and threads == 1)
+                and type(seed) is int and 0 <= seed < 2 ** 64 and "_flat" in self.__dict__
+                and (short := _packed_plan(self)) is not None):
+            draw, flat = short
             nd, no = flat[5], flat[6]
-            if bit_packed:
-                dets = np.zeros((1, (nd + 7) // 8), dtype=np.uint8)
-                obs = np.zeros((1, (no + 7) // 8), dtype=np.uint8)
-                draw(seed, *flat, dets, obs)
-                return dets, obs
-            out = np.zeros((1, nd + no), dtype=np.uint8)
-            draw(seed, *flat, out, None)
-            return out[:, :nd], out[:, nd:]
+            # A stock allocator can fill two fresh arrays in the same call.
+            # Keep the caller-allocated route for replacements and older builds.
+            result = False
+            if type(short) is _FreshPair and _packed_plan is _STOCK_PLAN:
+                result = draw._fresh_packed(seed, flat[0], nd, shots,
+                                            native_isa() if flat[3] is not None else "scalar", np.empty)
+            if result is False:
+                dets = np.empty((shots, (nd + 7) // 8), dtype=np.uint8)
+                obs = np.empty((shots, (no + 7) // 8), dtype=np.uint8)
+                if draw._draw_packed(seed, flat[0], nd, dets, obs, native_isa() if flat[3] is not None else "scalar"):
+                    return dets, obs
+            elif result is not None:
+                return result
+        # Create the closures of the general sampler only on its path.
+        # A lexical call keeps the same fallback for subclasses as before.
+        return __class__._sample_general(self, shots, seed, postselect, threads, bit_packed)
+
+    def _sample_general(self, shots, seed, postselect, threads, bit_packed):
         shots = operator.index(shots)
         if shots < 0:
             raise ValueError(f"shots must be non-negative, not {shots}")
         threads = _check_threads(threads)
         nd, no = self._readout_sizes()
         mask = _mask_of(postselect, nd)
+        if (bit_packed is False and 2 <= shots <= 4096 and (threads is None or type(threads) is int and threads == 1)
+                and postselect is None and type(seed) is int and 0 <= seed < 2 ** 64
+                and type(self) is XdemModel and "_flat" in self.__dict__):
+            matrix = _dense_rows(self, shots, seed, nd, no)
+            if matrix is not None:
+                return self._selected(matrix[:, :nd], matrix[:, nd:], mask, bit_packed)
         root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         factory = np.random.default_rng
         rng = factory(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
@@ -983,35 +1045,37 @@ class XdemModel:
         sparse_isa = False
         if (shots > 1 and bit_packed is True and extended is None and ptr is not None
                 and type(p) is np.ndarray
-                and len(p) >= 65536 and type(self) is XdemModel and self.sampler_only):
-            from ._backend import native_isa
-            sparse_isa = native_isa() in ("avx2", "avx512")
+                and len(p) >= 65536 and type(self) is XdemModel and (compact or self.sampler_only)):
+            from ._backend import native_isa as sparse_native_isa
+            sparse_isa = sparse_native_isa() in ("avx2", "avx512")
         rows = ()
         subsets = None
         if extended is None and len(p) * shots < 2 ** 62:
             # Only the stock sampler owns its generator. A replacement may share it.
             fire = _fired
-            if (compact and owned and 2 <= shots <= 12000 and type(self) is XdemModel
+            if (compact and owned and 2 <= shots <= _count_limit(len(p)) and type(self) is XdemModel
                     and fire is _REPEATED[0] and _unhooked() and not _replaced()):
-                fs, first = fire(rng, shots, p, ranges=True, _compact=True,
-                                 _table=self.__dict__.get("lines"), _sparse=sparse_isa)
+                table = self.__dict__.get("lines", self.__dict__.get("_view"))
+                if sparse_isa and shots <= 1024 and _sample_byte_counts(rng, shots, p, table, dets, obs, nd, ptr, idx):
+                    return self._selected(dets, obs, mask, bit_packed)
+                fs, first = fire(rng, shots, p, ranges=True, _compact=True, _table=table, _sparse=sparse_isa)
             else:
                 fs, first = fire(rng, shots, p, ranges=True)
             if len(fs):
                 if ptr is None:
-                    from ._backend import _native
-                    apply = getattr(_native(), "xor_xdem_masks", None)
+                    from ._backend import _native as _fallback_native
+                    apply = getattr(_fallback_native(), "xor_xdem_masks", None)
                     if apply is None:
                         from ._magic_xdem_kernel import xor_plain_masks as apply
                     apply(dets, obs, nd, fs, first, idx)
                 elif bit_packed:
-                    from ._backend import _native
-                    native = _native() if self.sampler_only else None
+                    from ._backend import _native as _fallback_native
+                    native = _fallback_native() if compact or self.sampler_only else None
                     apply = getattr(native, "xor_xdem_ranges", None)
                     if apply is None:
                         from ._magic_xdem_kernel import xor_plain_ranges as apply
                     elif (sparse_isa and apply is getattr(native, "_stock_xor_xdem_ranges", None)
-                          and type(fs) is np.ndarray and len(p) // 8 <= len(fs) <= len(p) // 2):
+                          and type(fs) is np.ndarray and len(fs) <= len(p) // 2):
                         apply = native._xor_xdem_sparse
                     apply(dets, obs, nd, fs, first, ptr, idx)
                 else:
@@ -1085,10 +1149,10 @@ class XdemModel:
             # A single worker can handle more one-word rows together. At
             # most 16 coins per row keeps the coin array within 256 KiB.
             limit = 2048 if n <= 64 and self.num_gauge <= 16 and (threads or 1) == 1 else 256
-            from ._backend import _native
+            from ._backend import _native as _fallback_native
 
             # The native mixer extends the four-word pool of (1,) by one 32-bit block ID.
-            coin_bits = getattr(_native(), "xdem_coin_bits", None)
+            coin_bits = getattr(_fallback_native(), "xdem_coin_bits", None)
             if (coin_bits is not None and type(rng.bit_generator) is np.random.PCG64
                     and type(root.entropy) is int and root.entropy.bit_length() <= 128 and not root.spawn_key
                     and blocks.dtype == np.int64 and blocks[-1] < 2 ** 32):
@@ -1176,16 +1240,21 @@ class XdemModel:
         p, special, ptr, idx = self._arrays()
         if not special.any() or not p.sum() * shots < 2 ** 31:
             return None
-        tables = self._kernel_tables((ptr, idx))
-        memo = self.__dict__["_memo"]   # `_kernel_tables` has just compared it with the axes
-        kept = memo.get("shots")
-        # The lines of an eager list can change their targets, which `_kernel_tables` reads anew each time.
-        if (kept is None or any(a is not b for a, b in zip(kept[0][2:], tables[2:]))
-                or not all(a is b or same_array(a, b) for a, b in zip(kept[0][:2], tables))):
-            try:
-                kept = memo["shots"] = tables, make(*tables, nd + no)
-            except ValueError:   # an edited model with indices outside its sizes
-                return None
+        ready = _packed_plan(self) if "_flat" in self.__dict__ else None
+        if ready is not None:
+            sampler = ready[0]
+        else:
+            tables = self._kernel_tables((ptr, idx))
+            memo = self.__dict__["_memo"]   # `_kernel_tables` has just compared it with the axes
+            kept = memo.get("shots")
+            # The lines of an eager list can change their targets, which `_kernel_tables` reads anew each time.
+            if (kept is None or any(a is not b for a, b in zip(kept[0][2:], tables[2:]))
+                    or not all(a is b or same_array(a, b) for a, b in zip(kept[0][:2], tables))):
+                try:
+                    kept = memo["shots"] = tables, make(*tables, nd + no)
+                except ValueError:   # an edited model with indices outside its sizes
+                    return None
+            sampler = kept[1]
         fs, first = _fired(rng, shots, p, ranges=True)
         if bit_packed:
             dets = output_empty((shots, (nd + 7) // 8), np.uint8)
@@ -1202,7 +1271,7 @@ class XdemModel:
         edges = [min(blocks * k // workers * 256, shots) for k in range(workers + 1)]
 
         def draw(k: int) -> None:
-            kept[1].draw(fs, first, edges[k], edges[k + 1], prefix, nd, *rows, isa)
+            sampler.draw(fs, first, edges[k], edges[k + 1], prefix, nd, *rows, isa)
 
         if workers == 1:
             draw(0)
@@ -1352,6 +1421,8 @@ class _Unmade:
             if unmade is not None:
                 # Threads that race here all get the list that was stored first.
                 made = state.setdefault(self.name, unmade[0]())
+                state.pop("_short_plan", None)
+                state.pop("_medium_plan", None)
                 state.pop(self.key, None)
                 return made
             if self.name in state:
@@ -1470,6 +1541,9 @@ def _pcg_counts(draw, rng, shots, p, out, index):
     return True
 
 
+_PCG_COUNTS = _pcg_counts
+
+
 @lru_cache(maxsize=None)
 def _pcg_compatible(draw, indexed, version):
     """Check the warmed word path against this NumPy in addition to the general binomial probe."""
@@ -1485,35 +1559,44 @@ def _pcg_compatible(draw, indexed, version):
     return True
 
 
+def _count_limit(lines):
+    # Small files cannot amortize large-mean draws delegated to NumPy.
+    return 32768 if lines >= 65536 else 12000
+
+
 def _try_count_offsets(rng, shots, p, table=None):
     """Try the repeated-rate draw on a copy of a private stream. A refusal consumes no randomness."""
     if not (np.random.Generator is _GENERATOR and np.random.PCG64 is _PCG64 and type(rng) is _GENERATOR
-            and type(rng.bit_generator) is _PCG64 and type(shots) is int and 2 <= shots <= 12000
-            and type(p) is np.ndarray and p.ndim == 1 and p.size and p.dtype == np.float64
+            and type(rng.bit_generator) is _PCG64 and type(shots) is int and type(p) is np.ndarray and p.ndim == 1 and p.size
+            and 2 <= shots <= _count_limit(len(p)) and p.dtype == np.float64
             and p.flags.c_contiguous and p.flags.aligned):
         return None
     native = _native()
     draw = getattr(native, "xdem_count_offsets", None)
     if draw is None or not _draws_as_binomial(draw):
         return None
-    attempt = _GENERATOR(_PCG64(0))
-    attempt.bit_generator.state = rng.bit_generator.state
     out = np.empty(len(p) + 1, dtype=np.int64)
-    args = attempt.bit_generator.capsule, attempt.binomial, shots, p, out
     # At most 4 MiB of line IDs per compact table. Replacements still see the
     # five original arguments, even after an earlier draw built an index.
     indexed = getattr(native, "xdem_indexed_count_offsets", None)
-    if (type(table) is _LineTable and table._p is p and len(p) <= 1 << 22
-            and draw is getattr(native, "_stock_xdem_count_offsets", None) and indexed is not None):
+    use_index = ((type(table) is _LineTable or type(table) is _FullView) and table._p is p
+                 and len(p) <= 1 << 22 and draw is getattr(native, "_stock_xdem_count_offsets", None)
+                 and indexed is not None)
+    if use_index:
+        # This path draws from four copied state words. Only a successful
+        # draw advances the generator, so it needs no temporary Generator.
         previous = table._rate_index
         word_draw = getattr(native, "_xdem_pcg_offsets", None)
         if (len(p) >= 65536 and type(previous) is native._XdemRateIndex and word_draw is not None
                 and indexed is getattr(native, "_stock_xdem_indexed_count_offsets", None)
                 and word_draw is getattr(native, "_stock_xdem_pcg_offsets", None)
-                and _pcg_compatible(word_draw, indexed, np.__version__)
-                and _pcg_counts(word_draw, attempt, shots, p, out, previous)):
-            rng.bit_generator.state = attempt.bit_generator.state
+                and _pcg_counts is _PCG_COUNTS and _pcg_compatible(word_draw, indexed, np.__version__)
+                and _PCG_COUNTS(word_draw, rng, shots, p, out, previous)):
             return out
+    attempt = _GENERATOR(_PCG64(0))
+    attempt.bit_generator.state = rng.bit_generator.state
+    args = attempt.bit_generator.capsule, attempt.binomial, shots, p, out
+    if use_index:
         index = indexed(*args, previous)
         if type(index) is not native._XdemRateIndex:
             return None
@@ -1527,7 +1610,39 @@ def _try_count_offsets(rng, shots, p, table=None):
 _TRY_COUNT_OFFSETS = _try_count_offsets
 
 
-def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _table=None, _sparse=False) -> tuple:
+def _pcg_hits(draw, rng, shots, n):
+    bitgen = rng.bit_generator
+    saved = bitgen.state
+    if saved.get("bit_generator") != "PCG64" or saved.get("has_uint32") != 0:
+        return None
+    # Leave one to four draws to NumPy. This restores the full buffered
+    # word state, including uinteger after the last half has been used.
+    prefix = (n - 1) & ~3
+    if prefix < 4:
+        return None
+    hits = np.empty(n, dtype=np.int64)
+    state, inc = saved["state"]["state"], saved["state"]["inc"]
+    mask = (1 << 64) - 1
+    if not draw(shots, hits[:prefix], state & mask, state >> 64, inc & mask, inc >> 64):
+        return None
+    bitgen.advance(prefix // 2)
+    hits[prefix:] = rng.integers(0, shots, size=n - prefix, dtype=np.int64)
+    return hits
+
+
+@lru_cache(maxsize=None)
+def _hits_compatible(draw, version):
+    for shots, n in ((2, 63), (32, 64), (1024, 69), (32768, 66)):
+        ours, theirs = (_GENERATOR(_PCG64(shots)) for _ in range(2))
+        hits = _pcg_hits(draw, ours, shots, n)
+        if (hits is None or not same_array(hits, theirs.integers(0, shots, size=n, dtype=np.int64))
+                or ours.bit_generator.state != theirs.bit_generator.state):
+            return False
+    return True
+
+
+def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _table=None, _sparse=False,
+           _gpu_offsets=None) -> tuple:
     """
     (shots, lines) of every firing, each line firing in each shot independently with its probability.
 
@@ -1543,10 +1658,13 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _tab
     if ranges and _compact:
         trial = _try_count_offsets
         first = trial(rng, shots, p, _table) if trial is _TRY_COUNT_OFFSETS else trial(rng, shots, p)
+    elif ranges and _gpu_offsets is not None:
+        first = _gpu_offsets(rng, shots, p)
+    private_counts = first is not None
     counts = rng.binomial(shots, p) if first is None else None
     if first is not None:
-        # The trial used a stock generator and at most 12,000 shots, so a
-        # small array indexed by shot suffices even for very few hits.
+        # The ordinary trial uses at most 32,768 shots and the GPU host
+        # trial at most 65,536. Both can afford an array indexed by shot.
         exact, lines, n = True, len(p), int(first[-1])
     elif ranges:
         # Compress only after the single binomial draw. Custom generators may
@@ -1584,7 +1702,18 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _tab
     else:
         fl = np.repeat(np.arange(len(p), dtype=np.int64), counts)
         n = len(fl)
-    fs = rng.integers(0, shots, size=n, dtype=np.int64)
+    fs = None
+    if (private_counts and _try_count_offsets is _TRY_COUNT_OFFSETS
+            and n >= 16384 and 2 <= shots <= (65536 if _gpu_offsets is not None else 32768)
+            and not shots & (shots - 1)):
+        from ._backend import _native
+        native = _native()
+        draw = getattr(native, "_xdem_pcg_shot_prefix", None)
+        if (draw is not None and draw is getattr(native, "_stock_xdem_pcg_shot_prefix", None)
+                and _hits_compatible(draw, np.__version__)):
+            fs = _pcg_hits(draw, rng, shots, n)
+    if fs is None:
+        fs = rng.integers(0, shots, size=n, dtype=np.int64)
     if n > 1:
         indexed = counts is None or _index_by_shot(shots, n)
         if ranges and indexed:
@@ -1647,6 +1776,67 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _tab
                 for i in bad.tolist():
                     fs[first[i]:first[i + 1]] = rng.choice(shots, size=int(counts[i]), replace=False)
     return fs, first if ranges else fl
+
+
+# A replacement of any draw, collision or output hook must see the original
+# arrays. Keep the byte representation entirely behind the stock sampler.
+_BYTE_HOOKS = (_native, _try_count_offsets, _pcg_counts, _pcg_hits, _native_redraw, _draws_as_choice,
+               _draws_as_binomial, _pcg_compatible, _hits_compatible)
+
+
+def _sample_byte_counts(rng, shots, p, table, det, obs, nd, ptr, idx):
+    from . import _backend
+    if (not (type(table) is _LineTable or type(table) is _FullView) or table._rate_index is None
+            or table._p is not p or table._ptr is not ptr or table._idx is not idx
+            or type(shots) is not int or not 2 <= shots <= 1024 or nd < 0
+            or type(p) is not np.ndarray or p.ndim != 1 or not 65536 <= len(p) <= 1 << 22
+            or p.dtype != np.float64 or not p.flags.c_contiguous or not p.flags.aligned
+            or np.random.Generator is not _GENERATOR or np.random.PCG64 is not _PCG64
+            or type(rng) is not _GENERATOR or type(rng.bit_generator) is not _PCG64):
+        return False
+    for column in (ptr, idx):
+        if (type(column) is not np.ndarray or column.ndim != 1 or column.dtype != np.int64
+                or not column.flags.c_contiguous or not column.flags.aligned):
+            return False
+    hooks = (_native, _try_count_offsets, _pcg_counts, _pcg_hits, _native_redraw, _draws_as_choice,
+             _draws_as_binomial, _pcg_compatible, _hits_compatible)
+    if _backend._native is not _native or any(f is not g for f, g in zip(hooks, _BYTE_HOOKS)):
+        return False
+    native = _native()
+    draw = getattr(native, "_xdem_pcg_bytes", None)
+    if draw is None or type(table._rate_index) is not native._XdemRateIndex:
+        return False
+    for name in ("xdem_count_offsets", "xdem_indexed_count_offsets", "_xdem_pcg_offsets",
+                 "_xdem_pcg_shot_prefix", "xdem_repeats", "_xdem_sparse_repeats",
+                 "xdem_redraw", "xor_xdem_ranges", "_xor_xdem_sparse", "_xdem_pcg_bytes", "_xdem_apply_bytes"):
+        fn = getattr(native, name, None)
+        if fn is None or fn is not getattr(native, "_stock_" + name.lstrip("_"), None):
+            return False
+    if (not _draws_as_binomial(native.xdem_count_offsets)
+            or not _pcg_compatible(native._xdem_pcg_offsets, native.xdem_indexed_count_offsets, np.__version__)
+            or _native_redraw() is None):
+        return False
+    # Copy only state words until every rate, inversion and density check succeeds.
+    bitgen = rng.bit_generator
+    saved = bitgen.state
+    if saved.get("bit_generator") != "PCG64" or saved.get("has_uint32") != 0 or saved.get("uinteger") != 0:
+        return False
+    state, inc = saved["state"]["state"], saved["state"]["inc"]
+    mask = (1 << 64) - 1
+    counts = draw(shots, p, table._rate_index, state & mask, state >> 64, inc & mask, inc >> 64)
+    if counts is None:
+        return False
+    bitgen.advance(len(p))
+    n = counts.hits
+    if n:
+        prefix = native._xdem_pcg_shot_prefix
+        hits = None
+        if n >= 16384 and not shots & (shots - 1) and _hits_compatible(prefix, np.__version__):
+            hits = _pcg_hits(prefix, rng, shots, n)
+        if hits is None:
+            hits = rng.integers(0, shots, size=n, dtype=np.int64)
+        native._xdem_apply_bytes(bitgen.capsule, counts, hits, det, obs, nd, ptr, idx)
+    return True
 
 
 def _g17(x: float) -> str:
@@ -2618,15 +2808,26 @@ def _absorbed_comment(raw: str):
 # and, for reading a file, `open`.
 _PLAIN = (XdemLine, XdemLine.__init__, XdemAxis, XdemAxis.__init__, XdemModel, XdemModel.__init__,
           _LineTable, _Reader, _Reader.handle)
+# A descriptor may return the original function on class access while
+# changing instance calls. These read-only mappings follow replacements
+# without invoking descriptors, like the native positive check.
+_LINE_METHODS, _AXIS_METHODS = vars(XdemLine), vars(XdemAxis)
+_MODEL_METHODS, _READER_METHODS = vars(XdemModel), vars(_Reader)
 
 
 def _unhooked() -> bool:
     """Whether the classes, their hooks and the reader are as this module defines them."""
-    return not ((XdemLine, XdemLine.__init__, XdemAxis, XdemAxis.__init__, XdemModel, XdemModel.__init__,
-                _LineTable, _Reader, _Reader.handle) != _PLAIN
-            or XdemLine.__setattr__ is not object.__setattr__ or XdemLine.__new__ is not object.__new__
-            or XdemAxis.__getattribute__ is not object.__getattribute__
-            or XdemModel.__getattribute__ is not object.__getattribute__)
+    # A replacement may implement arbitrary equality, including one that
+    # always reports a match. Check the class before reading its attributes.
+    return (XdemLine is _PLAIN[0] and _LINE_METHODS.get("__init__") is _PLAIN[1]
+            and XdemAxis is _PLAIN[2] and _AXIS_METHODS.get("__init__") is _PLAIN[3]
+            and XdemModel is _PLAIN[4] and _MODEL_METHODS.get("__init__") is _PLAIN[5]
+            and _LineTable is _PLAIN[6] and _Reader is _PLAIN[7] and _READER_METHODS.get("handle") is _PLAIN[8]
+            and "__setattr__" not in _LINE_METHODS and "__new__" not in _LINE_METHODS
+            and "__getattribute__" not in _AXIS_METHODS and "__getattribute__" not in _MODEL_METHODS
+            and XdemLine.__setattr__ is object.__setattr__ and XdemLine.__new__ is object.__new__
+            and XdemAxis.__getattribute__ is object.__getattribute__
+            and XdemModel.__getattribute__ is object.__getattribute__)
 
 
 # The public names may have been replaced even before the first import of this module.
@@ -2637,16 +2838,467 @@ try:
 except ImportError:
     _DEFAULT_RNG = _GENERATOR = _PCG64 = None
 
+try:
+    from numpy.random.bit_generator import SeedSequence as _SEED_SEQUENCE
+except ImportError:
+    # In the raw binding check None describes an absent key. Require an
+    # identity that no public constructor can have if this import fails.
+    _SEED_SEQUENCE = object()
+
 _NATIVE_SHOTS = XdemModel._native_shots
+_SHORT_EMPTY = (np.empty if type(np.empty) is type(len) and np.empty.__name__ == "empty"
+                and np.empty.__module__ == "numpy" else None)
+_SHORT_U8 = np.dtype("uint8").type
+_SHORT_ISA = native_isa
 
 # What the native answers to the first questions of a model repeat.
 _REPEATED = (_fired, _half_weight_solution, XdemModel._law_bits, XdemModel._composite, XdemModel._bitsets,
-             XdemModel._arrays, np.random.default_rng, np.random.SeedSequence)
+             XdemModel._arrays, _DEFAULT_RNG, _SEED_SEQUENCE)
 
 
 def _replaced() -> bool:
-    return (_fired, _half_weight_solution, XdemModel._law_bits, XdemModel._composite, XdemModel._bitsets,
-            XdemModel._arrays, np.random.default_rng, np.random.SeedSequence) != _REPEATED
+    return (XdemModel is not _PLAIN[4] or _fired is not _REPEATED[0] or _half_weight_solution is not _REPEATED[1]
+            or _MODEL_METHODS.get("_law_bits") is not _REPEATED[2] or _MODEL_METHODS.get("_composite") is not _REPEATED[3]
+            or _MODEL_METHODS.get("_bitsets") is not _REPEATED[4] or _MODEL_METHODS.get("_arrays") is not _REPEATED[5]
+            or np.random.default_rng is not _REPEATED[6] or np.random.SeedSequence is not _REPEATED[7])
+
+
+_ONE_HOOKS = (_check_threads, _mask_of, XdemModel._readout_sizes, XdemModel._kernel_tables, _MODEL_METHODS["_selected"])
+
+
+_ONE_ZEROS = (np.zeros if type(np.zeros) is type(len) and np.zeros.__name__ == "zeros"
+              and np.zeros.__module__ == "numpy" else None)
+_ONE_U8 = np.dtype("uint8").type
+
+
+def _first_draw(draw):
+    """Defer special column conversion only for the original pair of reader kernels."""
+    native = _native()
+    if draw is getattr(native, "_stock_xdem_one", None):
+        quick = getattr(native, "_xdem_one_as_read", None)
+        if quick is not None and quick is getattr(native, "_stock_xdem_one_as_read", None):
+            return quick
+    return draw
+
+
+def _stock_sample(model):
+    state = model.__dict__
+    return (XdemModel is _PLAIN[4] and _MODEL_METHODS.get("_native_shots") is _NATIVE_SHOTS
+            and np.random.default_rng is _DEFAULT_RNG
+            and np.random.Generator is _GENERATOR and np.random.PCG64 is _PCG64
+            and "_native_shots" not in state and "_readout_sizes" not in state and "_arrays" not in state
+            and "_kernel_tables" not in state and "_bitsets" not in state and "_selected" not in state
+            and _check_threads is _ONE_HOOKS[0] and _mask_of is _ONE_HOOKS[1]
+            and _MODEL_METHODS.get("_readout_sizes") is _ONE_HOOKS[2] and _MODEL_METHODS.get("_kernel_tables") is _ONE_HOOKS[3]
+            and _MODEL_METHODS.get("_selected") is _ONE_HOOKS[4])
+
+
+def _one_caller(model, flat) -> bool:
+    """An explicit threads=1 can use the first-shot draw without bypassing validation or hooks."""
+    return _stock_sample(model) and _one_layout(model, flat)
+
+
+def _one_layout(model, flat) -> bool:
+    if flat[3] is not None:
+        # Preserve the ISA check of _native_shots. Leave special files outside its bounds there.
+        if (type(model.num_gauge) is not int or not 0 <= model.num_gauge <= 64 or flat[5] + flat[6] > 256
+                or not 0 < model.num_axes <= 256 or len(flat[0]) > 65536 or getattr(_native(), "XdemShots", None) is None):
+            return False
+        native_isa()
+    return True
+
+
+@lru_cache(maxsize=None)
+def _short_compatible(make, version, medium=False):
+    """Verify NumPy's binomial, hit and collision draws before fast seeded batches."""
+    # Each target below identifies exactly one source. A disagreement
+    # anywhere in the initial draws or collision redraws changes its column.
+    ptr, ix = np.arange(9, dtype=np.int64), np.arange(8, dtype=np.int64)
+    empty = np.empty(0, dtype=np.int64)
+    zeros = np.zeros(9, dtype=np.int64)
+    words = np.empty((0, 1), dtype=np.uint64)
+    draw = make(ptr, ix, zeros, empty, empty, zeros, empty, words, words, empty, 8)
+    # Wider dense requests probe the live Generator separately. Compare
+    # public NumPy operations only, including on older NumPy ABIs.
+    cases = ((3, 0), (31, 734), (32, 2 ** 32), (256, 1), (1024, 2 ** 64 - 1))
+    if medium:
+        cases = ((1025, 2 ** 32), (4096, 1))
+    for n, seed in cases:
+        p = np.array([0., 1., .75 / n, .125 / n, 1. - .5 / n, 2. / n, min(8. / n, .5), 1. / n])
+        # Include a mixed BTPE, inversion and complement probe. Any
+        # incompatible NumPy stream keeps the original sampler for this build.
+        if n in (256, 4096):
+            p = np.array([.125, .25, .5, .75, .875, .01, 0., 1.])
+        got = np.empty((n, 8 if medium else 1), dtype=np.uint8)
+        if medium:
+            if not draw._draw_dense(seed, p, got, "scalar"):
+                return False
+        elif not draw._draw_packed(seed, p, 8, got, np.empty((n, 0), dtype=np.uint8), "scalar"):
+            return False
+        rng = _GENERATOR(_PCG64(np.random.SeedSequence(seed, spawn_key=(0,))))
+        counts = rng.binomial(n, p)
+        shots = rng.integers(0, n, size=int(counts.sum()), dtype=np.int64)
+        wanted = np.zeros((n, 8) if medium else n, dtype=np.uint8)
+        start = 0
+        for i, count in enumerate(counts):
+            found = shots[start:start+count]
+            if medium:
+                # The distinct initial shots are exactly the ones in this
+                # column. Count them directly without boxing each ID.
+                column = wanted[:, i]
+                column[found] = 1
+                if column.sum() != count:
+                    column.fill(0)
+                    column[rng.choice(n, size=count, replace=False)] = 1
+            else:
+                if len(set(found)) < count:
+                    found = rng.choice(n, size=count, replace=False)
+                wanted[found] |= 1 << i
+            start += count
+        if not np.array_equal(wanted, got if medium else got[:, 0]):
+            return False
+    return True
+
+
+class _FreshPair(tuple):
+    """A (draw, flat) pair whose stock output and sampling hooks were just checked."""
+
+    __slots__ = ()
+
+
+_ROW_BINDINGS = ((np, "empty", _SHORT_EMPTY, "uint8", _SHORT_U8), (globals(), "native_isa", _SHORT_ISA))
+
+
+def _short_bindings(owner, names):
+    """Required raw bindings for a fast positive check. None requires an absent key."""
+    namespace = owner if type(owner) is dict else vars(owner)
+    entries = [owner]
+    for name in names.split():
+        entries.extend((intern(name), namespace.get(name)))
+    return tuple(entries)
+
+
+# A second read can check all these identities without constructing new
+# bound methods. No dictionary watchers, object addresses or version tags.
+_SHORT_BINDINGS = (
+    _short_bindings(globals(), "XdemLine XdemAxis XdemModel _LineTable _Reader np _native _unhooked _replaced "
+                    "_stock_sample _check_threads _mask_of _fired _half_weight_solution _PLAIN _REPEATED "
+                    "_ONE_HOOKS _NATIVE_SHOTS _DEFAULT_RNG _GENERATOR _PCG64"),
+    _short_bindings(XdemLine, "__init__ __setattr__ __new__"),
+    _short_bindings(XdemAxis, "__init__ __getattribute__"),
+    _short_bindings(_Reader, "handle"),
+    _short_bindings(XdemModel, "__init__ __getattribute__ _as_read _native_shots _readout_sizes _arrays "
+                    "_kernel_tables _bitsets _selected _composite _law_bits num_gauge"),
+    (np, "random", np.random),
+    (np.random, "Generator", _GENERATOR, "PCG64", _PCG64, "default_rng", _DEFAULT_RNG,
+     "SeedSequence", _REPEATED[7]),
+)
+
+
+# The explicit one-shot path checks the same hooks as _packed_plan.
+# Keep native availability, the readout sizes and the actual line table
+# live on every call. No per-model cache, allocation of a batch plan or
+# mutation of the ordinary threads=None path is needed.
+_ONE_BINDINGS = _SHORT_BINDINGS + (
+    _short_bindings(globals(), "_one_caller"),
+    (None, "_as_read", None, "_native_shots", None, "_readout_sizes", None, "_arrays", None,
+     "_kernel_tables", None, "_bitsets", None, "_selected", None),
+)
+
+
+def _explicit_one(model):
+    state = model.__dict__
+    if type(state) is dict and "axes" not in state and (record := state.get("_flat")) is not None:
+        native = _native()
+        matches = getattr(native, "_xdem_same_bindings", None)
+        if (matches is not None and matches is getattr(native, "_stock_xdem_same_bindings", None)
+                and matches(_ONE_BINDINGS, state)):
+            flat, gauge = record
+            # Only a positive identity check shortcuts _as_read. In
+            # particular, an equal NumPy integer is not an original size.
+            if (state.get("num_gauge") is gauge and state.get("num_detectors") is flat[5]
+                    and state.get("num_observables") is flat[6]
+                    and ("lines" not in state or type(state["lines"]) is _LineTable and state["lines"]._p is flat[0])):
+                draw = getattr(native, "xdem_one", None)
+                return (draw, flat) if draw is not None and _one_layout(model, flat) else None
+    found = model._as_read("xdem_one")
+    return found if found is not None and _one_caller(model, found[1]) else None
+
+
+# A positive binding check can use the existing native row allocator
+# without repeated extension lookups. Keep only the extension and its
+# original functions here. Models, inputs and outputs remain unretained.
+# Keep in the order used by checked_one in xdem_one.cpp. The tuple
+# contains only interned field names, stock types and stock functions.
+_ONE_FIELDS = (*map(intern, ("_flat num_gauge num_detectors num_observables "
+                             "axes lines _p _unmade_axes").split()),
+               _LineTable, np.ndarray, _SHORT_ISA, _SHORT_EMPTY)
+_ONE_ROWS = _ONE_BINDINGS + _ROW_BINDINGS + (
+    _short_bindings(globals(), "_explicit_one _first_draw _one_layout _ONE_ZEROS _ONE_U8 _SHORT_EMPTY _ONE_FIELDS"),
+    _short_bindings(XdemModel, "num_detectors num_observables num_axes _length"),
+    (None, "_length", None),
+    _short_bindings(_LineTable, "__getattribute__ _p"),
+    (np, "zeros", _ONE_ZEROS, "ndarray", np.ndarray),
+)
+_ONE_EXTENSION = None
+_ONE_NATIVE = _native
+_ONE_I64 = np.dtype("int64")
+
+
+def _one_extension(native):
+    global _ONE_EXTENSION
+    # Older and free-threaded builds lack the binding matcher. Decline
+    # before constructing transient alias pairs on every one-shot draw.
+    if (_ONE_ZEROS is None or _SHORT_EMPTY is None or type(native) is not type(np)
+            or getattr(native, "_stock_xdem_same_bindings", None) is None
+            or (read := getattr(native, "xdem_read", None)) is None):
+        return None
+    bindings = [native]
+    for name in ("xdem_one", "_xdem_one_as_read", "_xdem_one_packed", "_xdem_same_bindings"):
+        stock = "_stock_" + name.lstrip("_")
+        function = getattr(native, stock, None)
+        if type(function) is not type(read) or getattr(native, name, None) is not function:
+            return None
+        bindings.extend((intern(name), function, intern(stock), function))
+    make = getattr(native, "_stock_xdem_shots", None)
+    if make is None or getattr(native, "XdemShots", None) is not make:
+        return None
+    bindings.extend(("XdemShots", make, "_stock_xdem_shots", make))
+    checked = getattr(native, "_stock_xdem_checked_one", None)
+    if checked is not None and type(checked) is not type(read):
+        return None
+    bindings.extend(("_xdem_checked_one", checked, "_stock_xdem_checked_one", checked))
+    route = native, native._xdem_same_bindings, _ONE_ROWS + (tuple(bindings),), native._xdem_one_packed
+    _ONE_EXTENSION = route
+    return route
+
+
+def _one_rows(model, seed, explicit):
+    state = model.__dict__
+    if type(state) is not dict or _native is not _ONE_NATIVE:
+        return None
+    native = _native()
+    route = _ONE_EXTENSION
+    if route is None:
+        route = _one_extension(native)
+    if route is None or route[0] is not native or not route[1](route[2], state):
+        return None
+    if (checked := getattr(native, "_xdem_checked_one", None)) is not None:
+        return checked(seed, state, explicit, _ONE_FIELDS)
+    # Older native extensions still use the complete Python checks.
+    record = state["_flat"]
+    if type(record) is not tuple or len(record) != 2:
+        return None
+    flat, gauge = record
+    if (type(flat) is not tuple or len(flat) != 7 or type(gauge) is not int
+            or state.get("num_gauge") is not gauge or state.get("num_detectors") is not flat[5]
+            or state.get("num_observables") is not flat[6]
+            or "axes" in state and (flat[4] or type(state["axes"]) is not list or state["axes"])
+            or "lines" in state and (type(state["lines"]) is not _LineTable or state["lines"]._p is not flat[0])):
+        return None
+    if flat[3] is None:
+        # The ordinary plain path checks both index columns even for a
+        # silent shot. Never skip that validation on a modified layout.
+        p, ptr, idx = flat[:3]
+        if (type(p) is not np.ndarray or type(ptr) is not np.ndarray or type(idx) is not np.ndarray
+                or ptr.ndim != 1 or idx.ndim != 1 or ptr.dtype != _ONE_I64 or idx.dtype != _ONE_I64
+                or not ptr.flags.c_contiguous or not idx.flags.c_contiguous or len(ptr) != len(p)+1):
+            return None
+    elif explicit and not _one_layout(model, flat):
+        return None
+    return route[3](seed, flat, _SHORT_EMPTY)
+
+
+def _packed_plan(model):
+    """Cache only a private plan for an unchanged, natively read binary model."""
+    state = model.__dict__
+    if type(model) is XdemModel and type(state) is dict:
+        saved = state.get("_short_plan")
+        if (type(saved) is tuple and len(saved) == 7 and _native() is saved[5][-1][0]
+                and saved[4](saved[5], state)
+                and ("axes" not in state or not saved[0][4] and type(state["axes"]) is list and not state["axes"])
+                and ("lines" not in state or type(state["lines"]) is _LineTable and state["lines"]._p is saved[0][0])):
+            # The extension's method descriptors remain live. A replacement
+            # takes the caller-allocated route even after a successful draw.
+            rows = saved[6]
+            if (rows is not None and saved[1]._draw_packed is rows[1]
+                    and getattr(saved[1], "_fresh_packed", None) is rows[2]):
+                return rows[0]
+            return saved[3], saved[0]
+    if (type(model) is not XdemModel or type(model.num_gauge) is not int or not 0 <= model.num_gauge <= 64
+            or not _stock_sample(model) or (as_read := model._as_read("XdemShots")) is None):
+        return None
+    make, flat = as_read
+    if make is not getattr(_native(), "_stock_xdem_shots", None):
+        return None
+    kept = state.get("_short_plan")
+    if kept is not None and kept[0] is flat and kept[1] is make and kept[2] == model.num_gauge:
+        return kept[3], flat
+    p, ptr, idx, _, _, nd, no = flat
+    if (not 0 < nd + no <= 256 or not 0 < len(p) <= 4096 or model.num_axes > 256
+            or not hasattr(make, "_draw_packed") or not _short_compatible(make, np.__version__)):
+        return None
+    direct = getattr(_native(), "_xdem_short_plan", None)
+    try:
+        if direct is not None:
+            draw = direct(*flat, model.num_gauge)
+        else:
+            # Keep the general constructor for older extensions. A detached
+            # view avoids materializing the original model's editable axes.
+            view = object.__new__(XdemModel)
+            view.__dict__.update(state)
+            view.__dict__.pop("_memo", None)
+            draw = make(*view._kernel_tables((ptr, idx)), nd + no)
+    except ValueError:
+        return None
+    kept = flat, make, model.num_gauge, draw
+    # Use a positive shortcut only on unchanged files. No reference
+    # to the caller, its dictionary, editable lists or outputs is retained.
+    native = _native()
+    matches = getattr(native, "_xdem_same_bindings", None)
+    record = state.get("_flat")
+    if (record is not None and record[0] is flat and matches is not None
+            and matches is getattr(native, "_stock_xdem_same_bindings", None)):
+        instance = (None, "_flat", record, "num_detectors", nd, "num_observables", no,
+                    "num_gauge", record[1], "_as_read", None, "_native_shots", None,
+                    "_readout_sizes", None, "_arrays", None, "_kernel_tables", None, "_bitsets", None,
+                    "_selected", None)
+        extension = (native, "XdemShots", make, "_stock_xdem_shots", make,
+                     "_xdem_same_bindings", matches, "_stock_xdem_same_bindings", matches)
+        direct = getattr(native, "_stock_xdem_draw_packed", None)
+        fresh = getattr(native, "_stock_xdem_fresh_packed", None)
+        checks, rows = _SHORT_BINDINGS, None
+        if type(draw) is make and direct is not None and fresh is not None and _SHORT_EMPTY is not None:
+            checks += _ROW_BINDINGS
+            extension += "_stock_xdem_draw_packed", direct, "_stock_xdem_fresh_packed", fresh
+            rows = _FreshPair((draw, flat)), direct, fresh
+        kept += matches, checks + (instance, extension), rows
+    state["_short_plan"] = kept
+    state.pop("_medium_plan", None)
+    return draw, flat
+
+
+_STOCK_PLAN = _packed_plan
+
+# The dense path also replaces the plain XOR kernel and the collision
+# redraw. Decline before calling any replacement, including descriptors.
+_FULL_VIEW_FIELDS = frozenset(vars(_FullView))
+_DENSE_BINDINGS = _ONE_BINDINGS + _ROW_BINDINGS + (
+    _short_bindings(globals(), "_packed_plan _FullView _short_compatible _native_redraw _index_by_shot "
+                    "_draws_as_choice output_empty same_array"),
+    _short_bindings(_backend, "_pool_module _native"),
+    _short_bindings(XdemModel, "_length _line_view _special_lines num_axes num_lines num_detectors "
+                    "num_observables axes lines"),
+    _short_bindings(_LineTable, "__getattribute__ __getattr__ __len__ _fields _special _unmade _p _ptr _idx "
+                    "__init__ __new__ _deferred"),
+    (None, "_length", None, "_line_view", None, "_special_lines", None),
+    _short_bindings(np, "arange multiply asarray r_ array array_equal uint64"),
+    (np, "zeros", _ONE_ZEROS, "ndarray", np.ndarray, "cumsum", np.cumsum, "repeat", np.repeat,
+     "float64", np.float64, "int64", np.int64, "__version__", np.__version__),
+)
+
+
+def _dense_rows(model, shots, seed, nd, no):
+    """Replay a private reader draw into the ordinary shared dense output matrix."""
+    if (_native is not _ONE_NATIVE or type(nd) is not int or type(no) is not int
+            or min(nd, no) < 0 or not 0 < nd + no <= 256):
+        return None
+    native = _native()
+    if type(native) is not type(np):
+        return None
+    ext = vars(native)
+    matches = ext.get("_stock_xdem_same_bindings")
+    state = model.__dict__
+    if (matches is None or ext.get("_xdem_same_bindings") is not matches or type(state) is not dict
+            or not matches(_DENSE_BINDINGS, state)):
+        return None
+    make = ext.get("_stock_xdem_shots")
+    build = ext.get("_stock_xdem_short_plan")
+    method = ext.get("_stock_xdem_draw_dense")
+    if (make is None or build is None or method is None or ext.get("XdemShots") is not make
+            or ext.get("_xdem_short_plan") is not build or vars(make).get("_draw_dense") is not method
+            or vars(make).get("draw") is not ext.get("_stock_xdem_draw")
+            or vars(make).get("_draw_packed") is not ext.get("_stock_xdem_draw_packed")
+            or ext.get("output_array") is not ext.get("_stock_xdem_output_array")
+            or ext.get("xdem_redraw") is not ext.get("_stock_xdem_redraw")
+            or ext.get("xdem_repeats") is not ext.get("_stock_xdem_repeats")):
+        return None
+    record = state.get("_flat")
+    if type(record) is not tuple or len(record) != 2:
+        return None
+    flat, gauge = record
+    if (type(flat) is not tuple or len(flat) != 7 or type(gauge) is not int or not 0 <= gauge <= 64
+            or type(flat[5]) is not int or type(flat[6]) is not int or type(flat[4]) is not bytes
+            or state.get("num_gauge") is not gauge or state.get("num_detectors") is not flat[5]
+            or state.get("num_observables") is not flat[6] or nd != flat[5] or no != flat[6]
+            or "axes" in state and (flat[4] or type(state["axes"]) is not list or state["axes"])
+            or "lines" in state and type(state["lines"]) is not _LineTable):
+        return None
+    p, ptr, idx, special = flat[:4]
+    if (type(p) is not np.ndarray or p.ndim != 1 or p.dtype != np.float64 or not p.flags.c_contiguous
+            or not 0 < len(p) <= 4096 or model.num_axes > 256):
+        return None
+    if "lines" not in state and (_FullView.__base__ is not _LineTable or vars(_FullView).keys() != _FULL_VIEW_FIELDS):
+        return None
+    table = model._line_view()
+    if ((type(table) is not _LineTable and type(table) is not _FullView) or table._p is not p
+            or table._ptr is not ptr or table._idx is not idx or table._fields() is not special):
+        return None
+    if shots > 1024 and (shots > 4096 or not _short_compatible(make, np.__version__, True)):
+        return None
+    if special is None:
+        # Dense plain draws previously read the live target columns on
+        # every call. Do not reuse a packed snapshot of those columns.
+        if type(table._special) is not dict or table._special:
+            return None
+        name = __package__ + "._magic_xdem_kernel"
+        if name in modules:
+            # _Kernel replaces itself in its module on first resolution.
+            # Compare only the wrapper and the dispatcher it actually made.
+            from ._lazy_jit import _Kernel
+
+            kernel = modules.get(name)
+            if type(kernel) is not type(np):
+                return None
+            original = vars(kernel).get("_ORIGINAL_XOR")
+            writer = vars(kernel).get("xor_plain_ranges")
+            if (type(original) is not _Kernel or writer is None
+                    or (writer is not original and writer is not vars(original).get("_dispatcher"))):
+                return None
+        if shots <= 1024 and not _short_compatible(make, np.__version__):
+            return None
+        try:
+            draw = build(*flat, gauge)
+        except (ValueError, TypeError):
+            return None
+        out, isa = np.zeros((shots, nd + no), dtype=np.uint8), "scalar"
+    else:
+        if shots > 1024 and "_short_plan" not in state:
+            # The live medium probe above covers both bounded draws,
+            # inversion, BTPE and redraws in this range. Never authorize
+            # a packed or smaller draw with this proof. Its own first
+            # use still requires the short probe and retires this plan.
+            saved = state.get("_medium_plan")
+            if (type(saved) is tuple and len(saved) == 3 and saved[0] is flat
+                    and saved[1] is gauge and type(saved[2]) is make):
+                draw = saved[2]
+            else:
+                if (not _stock_sample(model) or (read := model._as_read("XdemShots")) is None
+                        or read[0] is not make or read[1] is not flat):
+                    return None
+                try:
+                    draw = build(*flat, gauge)
+                except (ValueError, TypeError):
+                    return None
+                state["_medium_plan"] = flat, gauge, draw
+        else:
+            ready = _packed_plan(model)
+            if ready is None or type(ready[0]) is not make or ready[1] is not flat:
+                return None
+            draw = ready[0]
+        out, isa = output_empty((shots, nd + no), np.uint8), native_isa()
+    return out if draw._draw_dense(seed, p, out, isa) else None
+
 
 
 def _native_read():
@@ -2674,7 +3326,7 @@ def _from_bytes(read, data: bytes, sampler_only: bool):
     model = object.__new__(XdemModel)
     state = model.__dict__
     # What the first shot, law and count are answered from while the model is as read.
-    state["_flat"] = p, ptr, idx, special, axes[1], nd, no
+    state["_flat"] = (p, ptr, idx, special, axes[1], nd, no), gauge
     state["num_detectors"], state["num_observables"] = nd, no
     state["num_gauge"], state["num_hidden"] = gauge, hidden
     state["tc"] = tc if extended else len(p)

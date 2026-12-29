@@ -227,3 +227,113 @@ def test_large_pauli_group_stays_within_the_lookup_budget():
     for a, b in zip(_pauli_rows(*args, table=False), _pauli_rows(*args, table=True), strict=True):
         np.testing.assert_array_equal(a, b)
     assert plan.native.bytes() - before <= 2 << 20
+
+
+def _guarded_plan(width, sites=2048, probability=0.002):
+    c = Circuit(2, 2)
+    c.add_gates("N1", [0] * sites, noise_channel="f", prob=probability)
+    c.add_gates("M", [0, 1])
+    # Only the first and last detectors see the noisy qubit. Even at width
+    # 4096 every reached place fits in 12 bits, including the last (4095).
+    for i in range(width):
+        c.add_gate("DETECTOR", expr="rec[-2]" if i in (0, width - 1) else "rec[-1]")
+    c.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    plan = plan_of([c], 2, 2)
+    assert plan.native is not None and plan.make_table("places")
+    return plan
+
+
+def _check_guarded_draw(plan, first, count, packed):
+    args = plan, 71 + first + count, first, count, packed
+    expected = _pauli_rows(*args, table=False)
+    assert expected[0].any()
+    for a, b in zip(expected, _pauli_rows(*args, table=True), strict=True):
+        np.testing.assert_array_equal(a, b)
+    return plan.native.bytes()
+
+
+@pytest.mark.parametrize("width,sites,probability,tile,early", [
+    (1023, 2048, 0.002, 64, False),
+    (1024, 2048, 0.002, 64, True),
+    (4095, 2048, 0.002, 64, True),
+    (4096, 2048, 0.002, 64, False),
+    # Flip proposals use -log(1 - 2p) / 2. The first rate is just below
+    # 0.002 with 64-shot tiles. The second exceeds it but needs larger tiles.
+    (1024, 2048, 0.00199, 64, False),
+    (1024, 1024, 0.003, 128, False),
+])
+def test_early_pauli_lookup_requires_width_rate_and_tile(width, sites, probability, tile, early):
+    plan = _guarded_plan(width, sites, probability)
+    assert plan.shots == tile
+    before = plan.native.bytes()
+    held = _check_guarded_draw(plan, 0, 1024, False)
+    if not early:
+        assert held == before
+        held = _check_guarded_draw(plan, 0, 5120, True)
+    assert sites * 4 * 8 <= held - before <= 2 << 20
+    assert _check_guarded_draw(plan, 0, tile, True) == held
+
+
+@pytest.mark.parametrize("calls", [
+    # 575 shots starting at one include exactly 512 complete shots.
+    [(1, 575), (0, 512)],
+    # Removing one shot leaves 448 eligible shots, with no multiplier.
+    # 448 + 448 + 6*512 + 4*448 + 320 = 6080. One last tile crosses 6144.
+    [(1, 574), (0, 511), (0, 512)] + [(0, 448)] * 4 + [(0, 320), (0, 64)],
+])
+def test_early_pauli_lookup_counts_only_whole_tiles(calls):
+    plan = _guarded_plan(1024)
+    assert plan.shots == 64
+    before = plan.native.bytes()
+    for j, (first, count) in enumerate(calls):
+        held = _check_guarded_draw(plan, first, count, j % 2 == 0)
+        if j + 1 < len(calls):
+            assert held == before
+    assert 2048 * 4 * 8 <= held - before <= 2 << 20
+
+
+@pytest.mark.parametrize("width,observable,active", [
+    (192, True, False), (193, True, True), (200, True, True),
+    (256, False, False), (257, False, True), (511, True, True),
+])
+def test_frequent_pauli_lookup_at_five_words(width, observable, active):
+    sites = 512
+    circuit = Circuit(3, 2)
+    circuit.add_gates("N2", [0] * sites, [1] * sites, prob=0.01)
+    circuit.add_gates("M", [0, 1, 2])
+    for i in range(width):
+        expr = "rec[-3]" if i == 0 else "rec[-2]" if i == width - 1 else "rec[-1]"
+        circuit.add_gate("DETECTOR", expr=expr)
+    if observable:
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-3] + rec[-2]")
+    plan = plan_of([circuit], 3, 2)
+    assert plan.native is not None and plan.make_table() and plan.shots == 64
+    before = plan.native.bytes()
+    # A partial prefix leaves 6080 complete shots. A call containing only
+    # partial tiles cannot activate the table. One whole tile then suffices.
+    assert _check_guarded_draw(plan, 1, 6143, True) == before
+    assert _check_guarded_draw(plan, 1, 64, False) == before
+    held = _check_guarded_draw(plan, 0, 64, False)
+    if active:
+        assert sites * 16 * 8 <= held - before <= 2 << 20
+    else:
+        assert held == before
+    assert _check_guarded_draw(plan, 17, 1027, True) == held
+
+
+@pytest.mark.parametrize("width,sites,p,tile,active", [
+    (192, 2048, 0.002, 64, False),   # forced places with only four words
+    (200, 2048, 0.00199, 64, False), # rate below the frequent threshold
+    (200, 1024, 0.003, 128, False),   # longer tiles
+    (511, 2048, 0.00199, 64, False),
+    (512, 2048, 0.00199, 64, True),  # earlier wide eligibility is unchanged
+])
+def test_short_pauli_lookup_rate_and_tile_controls(width, sites, p, tile, active):
+    plan = _guarded_plan(width, sites, p)
+    assert plan.shots == tile
+    before = plan.native.bytes()
+    held = _check_guarded_draw(plan, 0, 6144, False)
+    if active:
+        assert sites * 4 * 8 <= held - before <= 2 << 20
+    else:
+        assert held == before

@@ -167,6 +167,7 @@ struct Span {
 
 // The mechanisms as flat arrays, read with the GIL held.
 struct Mechanisms {
+    sdim_native::ModelColumnsView store;   // keeps exported columns alive for the spans below
     Span<int64_t> gen_ptr;             // generators of mechanism i: gen_ptr[i] .. gen_ptr[i + 1]
     Span<int64_t> ent_ptr;             // entries of generator g: ent_ptr[g] .. ent_ptr[g + 1]
     Span<int64_t> tgt, val;            // val reduced mod q into [0, q)
@@ -200,11 +201,10 @@ bool above_max_lines(int64_t k, int64_t d, int64_t max_lines) {
 
 bool find_line_probabilities(int64_t d, PyObject* line_probability, Mechanisms& out);
 
-// `read_mechanisms` of a ModelStore's columns, which are read-only and which the caller's tuple keeps
-// alive: `out` points into them.
+// `read_mechanisms` of a ModelStore's read-only columns. The spans in `out` point into them.
 bool read_columns(PyObject* columns, int64_t d, int64_t max_lines, PyObject* line_probability, Mechanisms& out,
                   int form, bool* generators) {
-    sdim_native::ModelColumnsView c;
+    auto& c = out.store;
     if (!c.read(columns)) return false;
     bool over = form == kGeneratorsForm;
     int64_t checked = 0;   // the largest number of generators found to be within max_lines

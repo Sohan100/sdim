@@ -223,7 +223,7 @@ nb::object fired_plan_of(PlanParts& parts, const EventRules& rules, size_t n, co
     Model& model = parts.model;
     const auto q = static_cast<uint64_t>(rules.q);
     const auto values_steps = [&](size_t free) {
-        return static_cast<int32_t>((static_cast<int64_t>(free) + rules.per_word - 1) / rules.per_word);
+        return static_cast<int32_t>(value_words(static_cast<int64_t>(free), rules.per_word));
     };
     FormsOf forms(q);
     RawArray<int32_t> form(n);
@@ -283,7 +283,7 @@ nb::object fired_plan_of(PlanParts& parts, const EventRules& rules, size_t n, co
         if (rank > 1 || row[r] == row[0] || !(p > 0.0) || (p == 1.0 && rank == 1)) {
             continue;
         }
-        Source made{0, 1, 0, 0, 0, steps[i]};
+        Source made{0, 1, 0, 0, steps[i]};
         made.listed = made.tabled = true;
         made.kind = kFixed;
         made.every = p == 1.0;
@@ -363,7 +363,7 @@ nb::object fired_plan(nb::handle model, nb::handle mechanism_type, int64_t q, in
                       int64_t block_sources, uint64_t limit, int rate_span, int64_t class_cells, int64_t per_word,
                       nb::handle rates, nb::handle slow_counts) {
     if (!PyType_Check(mechanism_type.ptr()) || !can_plan(q, width) || q >= int64_t{1} << 31 || !names.ok() || shots < 1 ||
-        block_sources < 1 || per_word < 1 || class_cells < 1) {
+        block_sources < 1 || per_word < 1 || class_cells < 1 || rate_span < 0 || rate_span > 128) {
         return nb::none();
     }
     const EventRules rules{q, width, shots, block_sources, limit, rate_span, class_cells, per_word, rates, slow_counts};

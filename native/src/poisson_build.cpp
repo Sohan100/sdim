@@ -215,13 +215,15 @@ Wide quotient(const Wide& n, const Wide& d) {
 // The distinct probabilities of a model, in the order of their first mechanism.
 struct Probabilities {
     std::vector<double> value;
-    std::vector<int32_t> slot = std::vector<int32_t>(64, -1);
+    // Buffers{} is also the empty replacement during a nested read.
+    std::vector<int32_t> slot;
 
     int32_t index(double p) {
         const uint64_t bits = std::bit_cast<uint64_t>(p);
         if (!value.empty() && std::bit_cast<uint64_t>(value[last_]) == bits) {
             return last_;
         }
+        if (slot.empty()) slot.assign(64, -1);
         size_t at = hash(bits);
         while (slot[at] >= 0 && std::bit_cast<uint64_t>(value[static_cast<size_t>(slot[at])]) != bits) {
             at = (at + 1) & (slot.size() - 1);
@@ -247,7 +249,7 @@ struct Probabilities {
 
     void clear() {
         value.clear();
-        slot.assign(64, -1);
+        if (!slot.empty()) slot.assign(64, -1);
         last_ = 0;
     }
     size_t bytes() const { return value.capacity() * sizeof(double) + slot.capacity() * sizeof(int32_t); }
@@ -261,7 +263,6 @@ struct Source {
     int64_t entry;      // its first entry, and its number of them
     int32_t entries;
     int32_t rate;       // of its probability until every source is read, then in the list of all rates. -1 for none
-    int32_t target;     // the smallest
     int32_t row;        // its first row, if it is listed
     int32_t rank;
     int32_t set = -1;   // of choices
@@ -340,7 +341,7 @@ struct Residues {
     };
 
     uint64_t q = 0;
-    bool prime = false;
+    bool prime = false, busy = false;
     std::vector<uint64_t> scaled;           // of scale() for each residue, or empty
     uint64_t computed = 0;                  // entries of the model made without `scaled`
     std::vector<Shape> shapes;
@@ -548,6 +549,34 @@ struct Buffers {
     }
 };
 
+// A Python field or table callback can build another model during read(). Keep
+// its shapes and scaled coefficients separate, even on the same thread.
+// Deferred plans own their entries and no longer need the cache after read().
+class ReadingResidues {
+    Residues*& active_;
+    std::unique_ptr<Residues> nested_;
+
+public:
+    ReadingResidues(Residues*& active, uint64_t q, bool& prime) : active_(active) {
+        if (q == 2) return;
+        thread_local Residues kept;
+        if (kept.busy) nested_ = std::make_unique<Residues>();
+        Residues& cache = nested_ ? *nested_ : kept;
+        cache.start(q);
+        prime = cache.prime;
+        cache.busy = true;
+        active_ = &cache;
+    }
+    ReadingResidues(const ReadingResidues&) = delete;
+    ReadingResidues& operator=(const ReadingResidues&) = delete;
+    ~ReadingResidues() {
+        if (active_) {
+            active_->busy = false;
+            active_ = nullptr;
+        }
+    }
+};
+
 // The sources of a model. read() is false for a model that the Python builder takes.
 class Model {
     // Taken from the thread, not shared: a call of Python in the middle can make another plan.
@@ -575,14 +604,7 @@ public:
     // mechanism, as tuples of a kind, whether every shot has an event, an element, three limbs of a rate and a set.
     // `responses` has a tuple for each generator, in terms of the rows.
     Model(uint64_t q, int64_t width, nb::handle table_index, nb::handle table_parts)
-        : q_(q), width_(width), table_index_(table_index), table_parts_(table_parts) {
-        if (q > 2) {
-            thread_local Residues kept;
-            kept.start(q);
-            residues_ = &kept;
-            prime_ = kept.prime;
-        }
-    }
+        : q_(q), width_(width), table_index_(table_index), table_parts_(table_parts) {}
 
     // Mechanism i has the generators first[i] .. first[i + 1] - 1, and generator g the entries
     // offset[g] .. offset[g + 1] - 1.
@@ -595,6 +617,7 @@ public:
         if (q_ == 2 && table == nullptr) {
             return read_bits(n, probability, first, offset, target, value);
         }
+        ReadingResidues reading(residues_, q_, prime_);
         const auto last = static_cast<int64_t>(q_ - 1);
         [[maybe_unused]] const T end = offset[first[n]];
         for (size_t i = 0; i < n; ++i) {
@@ -636,6 +659,7 @@ public:
         if (get == nullptr || !start(n)) {
             return false;
         }
+        ReadingResidues reading(residues_, q_, prime_);
         const auto last = static_cast<int64_t>(q_ - 1);
         std::vector<int64_t> offset(8), target(32), value(32);      // of one mechanism
         for (size_t i = 0; i < n; ++i) {
@@ -709,10 +733,6 @@ private:
             return false;
         }
         sources.reserve(n);
-        if (q_ == 2) {
-            seen_.assign(static_cast<size_t>(width_), -1);
-            place_.resize(static_cast<size_t>(width_));
-        }
         return true;
     }
 
@@ -736,8 +756,12 @@ private:
         return add_shape(which, r, offset, target, value, small);
     }
 
-    // `read` at q = 2 for a model without tables.
+    // Keep this binary loop separate from the table and qudit reader.
+    // Inlining them together makes GCC spill targets and masks inside the loop.
     template <class T>
+#if defined(__GNUC__) || defined(__clang__)
+    [[gnu::noinline]]
+#endif
     bool read_bits(size_t n, const double* probability, const T* first, const T* offset, const T* target, const T* value) {
         // One more than the entries, since the short way below writes a place that it may not keep.
         masks.need(static_cast<size_t>(offset[first[n]]) + 1);
@@ -763,7 +787,6 @@ private:
                     uint32_t* out = masks.p.get() + masks.n;
                     const auto a = static_cast<uint64_t>(t1[0]), b = static_cast<uint64_t>(t1[n1 - 1]);
                     bool good = a < width && b < width && (v1[0] & v1[n1 - 1] & 1) != 0 && (n1 == 1) == (a == b);
-                    uint64_t least = std::min(a, b);
                     out[0] = static_cast<uint32_t>(a) << kMaskBits | 1u;
                     uint32_t second = static_cast<uint32_t>(b) << kMaskBits | 1u;
                     int32_t found = static_cast<int32_t>(n1), rank = 1;
@@ -773,7 +796,6 @@ private:
                         const T *t2 = target + row[1], *v2 = value + row[1];
                         const auto c = static_cast<uint64_t>(t2[0]), d = static_cast<uint64_t>(t2[n2 - 1]);
                         good = c < width && d < width && (v2[0] & v2[n2 - 1] & 1) != 0 && (n2 == 1) == (c == d);
-                        least = std::min(least, std::min(c, d));
                         // The entries of the first generator with 3 for a target of both, then the other targets with 2.
                         const bool two = n2 == 2, in_a = a == c || a == d, in_b = b == c || b == d;
                         out[0] |= static_cast<uint32_t>(in_a) << 1;
@@ -791,7 +813,7 @@ private:
                         }
                     }
                     if (good) {
-                        sources.push_back({static_cast<int64_t>(masks.n), found, which, static_cast<int32_t>(least), 0, rank});
+                        sources.push_back({static_cast<int64_t>(masks.n), found, which, 0, rank});
                         masks.n += static_cast<size_t>(found);
                         continue;
                     }
@@ -811,8 +833,12 @@ private:
     template <class T>
     bool add_qubit(int32_t which, size_t r, const T* offset, const T* target, const T* value) {
         const size_t begin = masks.n;
+        // The common binary path in read_bits needs no workspace indexed by target.
+        if (seen_.empty()) {
+            seen_.assign(static_cast<size_t>(width_), -1);
+            place_.resize(static_cast<size_t>(width_));
+        }
         const int32_t stamp = ++stamp_;
-        int32_t least = INT32_MAX;
         uint32_t* out = masks.need(static_cast<size_t>(offset[r] - offset[0])) - masks.n;
         for (size_t g = 0; g < r; ++g) {
             for (T e = offset[g]; e < offset[g + 1]; ++e) {
@@ -827,7 +853,6 @@ private:
                     seen_[to] = stamp;
                     place_[to] = masks.n;
                     out[masks.n++] = static_cast<uint32_t>(to) << kMaskBits;
-                    least = std::min(least, static_cast<int32_t>(to));
                 }
                 out[place_[to]] ^= 1u << g;
             }
@@ -863,7 +888,7 @@ private:
                 out[i] = (out[i] & ~15u) | y;
             }
         }
-        sources.push_back({static_cast<int64_t>(begin), static_cast<int32_t>(masks.n - begin), which, least, 0,
+        sources.push_back({static_cast<int64_t>(begin), static_cast<int32_t>(masks.n - begin), which, 0,
                            static_cast<int32_t>(rank)});
         return true;
     }
@@ -905,8 +930,7 @@ private:
             return done;
         }
         const Residues::Shape& s = shapes[static_cast<size_t>(which_shape)];
-        sources.push_back({static_cast<int64_t>(terms.n), s.entries, which, t[s.from[0]],
-                           static_cast<int32_t>(row_end.n), s.rank});
+        sources.push_back({static_cast<int64_t>(terms.n), s.entries, which, static_cast<int32_t>(row_end.n), s.rank});
         sources.back().listed = true;
         // Whole arrays, whose length the processor can predict.
         uint64_t* out = terms.need(2 * kEntries);
@@ -1001,11 +1025,8 @@ private:
         if (rows == 0) {
             return true;
         }
-        Source made{static_cast<int64_t>(terms.n), static_cast<int32_t>(n), which, read[end[order[0]]].target,
+        Source made{static_cast<int64_t>(terms.n), static_cast<int32_t>(n), which,
                     static_cast<int32_t>(row_end.n), static_cast<int32_t>(rows)};
-        for (size_t p = 1; p < rows; ++p) {
-            made.target = std::min(made.target, read[end[order[p]]].target);
-        }
         uint64_t* out = terms.need(n);
         for (size_t p = 0; p < rows; ++p) {
             const Term* from = read + end[order[p]];
@@ -1096,8 +1117,7 @@ private:
 
     // Appends the first rank rows of the matrix as a listed source.
     Source& add_rows(size_t rank, size_t w, int32_t rate) {
-        Source made{static_cast<int64_t>(terms.n), 0, rate, INT32_MAX, static_cast<int32_t>(row_end.n),
-                    static_cast<int32_t>(rank)};
+        Source made{static_cast<int64_t>(terms.n), 0, rate, static_cast<int32_t>(row_end.n), static_cast<int32_t>(rank)};
         for (size_t p = 0; p < rank; ++p) {
             uint64_t* out = terms.need(w);
             for (size_t i = 0; i < w; ++i) {
@@ -1105,7 +1125,6 @@ private:
                 if (v) {
                     *out++ = q_ == 2 ? static_cast<uint32_t>(columns_[i]) : residues_->entry(columns_[i], v);
                     ++terms.n;
-                    made.target = std::min(made.target, columns_[i]);
                 }
             }
             add_end();
@@ -1118,7 +1137,7 @@ private:
 
     // Appends the first rank rows as a source with masks, or with `sum` the sum of the rows in the bits of `element`.
     Source& add_masks(size_t rank, size_t w, int32_t rate, bool sum, uint64_t element = 0) {
-        Source made{static_cast<int64_t>(masks.n), 0, rate, INT32_MAX, 0, sum ? 1 : static_cast<int32_t>(rank)};
+        Source made{static_cast<int64_t>(masks.n), 0, rate, 0, sum ? 1 : static_cast<int32_t>(rank)};
         uint32_t* out = masks.need(w);
         for (size_t i = 0; i < w; ++i) {
             uint32_t mask = 0;
@@ -1129,7 +1148,6 @@ private:
             if (mask) {
                 *out++ = static_cast<uint32_t>(columns_[i]) << kMaskBits | mask;
                 ++masks.n;
-                made.target = std::min(made.target, columns_[i]);
             }
         }
         made.entries = static_cast<int32_t>(static_cast<int64_t>(masks.n) - made.entry);
@@ -1354,6 +1372,12 @@ void cut_group(const std::vector<RateClass>& classes, std::vector<size_t>& order
         const RateClass& k = classes[c];
         const Wide load = times(widened(k.largest), static_cast<uint64_t>(k.many));
         if (k.many <= rules.block_sources && !events.less(load)) {
+            if (to == from + 1) {
+                blocks.push_back({parts.size(), narrowed(load), {}});
+                parts.push_back({c, k.many, 0});
+                return;
+            }
+            if (shared.empty()) shared.reserve(to - from);
             shared.push_back(c);
             continue;
         }
@@ -1389,7 +1413,10 @@ void cut_group(const std::vector<RateClass>& classes, std::vector<size_t>& order
             blocks.push_back({first, narrowed(load), {}});
             continue;
         }
-        Wide cell = quotient(load, Wide(static_cast<uint64_t>(rules.class_cells) * n));
+        // The requested budget can exceed one limb even when the actual table is small.
+        Wide budget;
+        mul_wide(static_cast<uint64_t>(rules.class_cells), n, budget.w[0], budget.w[1]);
+        Wide cell = quotient(load, budget);
         if (cell.length() == 0) {
             cell = Wide(1);
         }
@@ -1398,7 +1425,13 @@ void cut_group(const std::vector<RateClass>& classes, std::vector<size_t>& order
             Wide up = cell;
             up.subtract(Wide(1));
             up.add(times(widened(classes[parts[p].of].largest), static_cast<uint64_t>(parts[p].many)));
-            all += parts[p].cells = quotient(up, cell).w[0];
+            // The total number of cells occupies the high 32 bits of kMany.
+            const Wide share = quotient(up, cell);
+            if (share.length() > 32 || all + share.w[0] > UINT32_MAX) {
+                throw std::invalid_argument("too many class cells in a block");
+            }
+            parts[p].cells = share.w[0];
+            all += share.w[0];
         }
         blocks.push_back({first, narrowed(times(cell, all)), cell});
     }
@@ -1674,6 +1707,7 @@ bool can_plan(int64_t q, int64_t width) {
 class PlanParts : public LaterParts {
 public:
     Model model;
+    bool called_rates = false;
     std::vector<int32_t> order;         // the sources in the order of the plan
     std::vector<int64_t> first;         // of each block in `order`, then the number of sources
     std::vector<RateClass> classes;
@@ -1847,6 +1881,31 @@ private:
     int64_t* rows_ = nullptr;
 };
 
+// Only successful, native exact rates depend on the probability alone.
+// Tests that widen the uncertainty and rates decided in Python bypass this table.
+bool settled_rate(double p, Three& out, uint64_t doubt) {
+    if (doubt || p == 0.0) return exact_rate(p, out, doubt);
+    struct Entry {
+        uint64_t bits;
+        Three rate;
+    };
+    thread_local std::array<Entry, 64> kept{};
+    const uint64_t bits = std::bit_cast<uint64_t>(p);
+    Entry& slot = kept[(bits * 0x9E3779B97F4A7C15ull) >> 58];
+    if (slot.bits == bits) {
+        out = slot.rate;
+        return true;
+    }
+    if (!exact_rate(p, out)) return false;
+    slot = {bits, out};
+    return true;
+}
+
+// Ceil(n / per_word) without adding per_word to a positive count.
+int64_t value_words(int64_t n, int64_t per_word) {
+    return n == 0 ? 0 : 1 + (n - 1) / per_word;
+}
+
 // The plan of the model in `parts`, which was read, without the contents of its cells, entry and entries, which
 // parts.write_cells(b) and parts.write_entries(b) set for block b. False for a model that the Python builder takes.
 bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, EventArrays& out) {
@@ -1856,8 +1915,8 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
     // The rates of the tables, then two for each probability.
     std::vector<Three>& weights = model.table_rates;
     const size_t tabled = weights.size();
-    std::vector<uint8_t> always;
     const std::vector<double>& probabilities = model.probabilities.value;
+    std::vector<uint8_t> always(probabilities.size());
     weights.resize(tabled + 2 * probabilities.size());
     // Most weights come from close_rate first and can be up to `margin` - 1 too small. The largest rate of a class and any
     // weight for which the difference matters become exact below. No order depends on it, since the rates of two
@@ -1868,10 +1927,11 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
         const double p = probabilities[i];
         Three* to = weights.data() + tabled + 2 * i;
         close[i] = 0;
-        if (exact_rate(p, to[0], rules.doubt)) {
+        if (settled_rate(p, to[0], rules.doubt)) {
             to[1] = without_zero(to[0], static_cast<uint64_t>(q));
             return false;
         }
+        parts.called_rates = true;
         const nb::object made = rates(p, q);
         for (int j = 0; j < 6; ++j) {
             to[j / 3].w[j % 3] = nb::cast<uint64_t>(made[j + 1]);
@@ -1887,7 +1947,7 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
             // Their classes have to be sure, so rate - 1 and rate + margin - 2 need as many bits.
             close[i] = same_length(to[0], margin) && same_length(to[1], margin);
         }
-        always.push_back(!close[i] && settle(i));
+        always[i] = !close[i] && settle(i);
     }
     // The exact weight r, for one that can be close.
     const auto exact = [&](size_t r) -> const Three& {
@@ -2056,7 +2116,7 @@ bool plan_arrays(PlanParts& parts, const EventRules& rules, bool with_counts, Ev
         int64_t* f = blocks.data() + b * kBlockFields;
         f[kKind] = s.kind;
         f[kEvery] = s.every;
-        f[kValues] = !s.listed ? 0 : s.kind == kSpan ? (s.rank + per_word - 1) / per_word : 1;
+        f[kValues] = !s.listed ? 0 : s.kind == kSpan ? value_words(s.rank, per_word) : 1;
         f[kFirst] = first[b];
         f[kCell] = -1;
         if (!s.every) {
@@ -2181,6 +2241,9 @@ nb::object poisson_plan(nb::handle mechanisms, nb::handle mechanism_type, int64_
                         bool with_counts, uint64_t doubt) {
     if (!PyType_Check(mechanism_type.ptr()) || !can_plan(q, width) || !names.ok()) {
         return nb::none();
+    }
+    if (block_sources < 1 || per_word < 1 || class_cells < 1 || rate_span < 0 || rate_span > 128) {
+        throw std::invalid_argument("these are not the rules of a plan");
     }
     PlanParts parts(q, width, table_index, table_parts);
     Model& model = parts.model;
@@ -2340,14 +2403,102 @@ bool plan_of_list(nb::handle mechanisms, nb::handle type, const EventRules& rule
     return true;
 }
 
+namespace {
+
+// Repeated short simulations can construct a new sampler for every seed.
+// Remember one small binary plan by contents. Keep no Python object, borrowed
+// pointer, stream, random draw, or mutable sampler state. The first encounter
+// records only the key. A second matching call can justify expanding the plan.
+class PreviousPlan {
+    using Shape = std::array<uint64_t, 10>;
+    Shape shape_{};
+    std::vector<uint64_t> data_;
+    std::shared_ptr<const EventArrays> ready_;
+
+    static Shape shape(const ModelColumnsView& m, const EventRules& r) {
+        return {m.n_mech, m.n_offsets, m.n_targets, static_cast<uint64_t>(r.width), static_cast<uint64_t>(r.shots),
+                static_cast<uint64_t>(r.block_sources), r.limit, static_cast<uint64_t>(r.rate_span),
+                static_cast<uint64_t>(r.class_cells), static_cast<uint64_t>(r.per_word)};
+    }
+
+public:
+    static PreviousPlan* for_model(const ModelColumnsView& m, const EventRules& r) {
+        if (r.q != 2 || r.doubt || r.width > 256 || !m.n_mech || m.n_mech > 512 ||
+            m.n_offsets > 1025 || m.n_targets > 2048) return nullptr;
+        thread_local PreviousPlan previous;
+        return &previous;
+    }
+
+    // Matching both boundaries and values matters even if the shapes and
+    // Python identities have not changed. Use the checked buffer lengths.
+    bool matches(const ModelColumnsView& m, const EventRules& r) const {
+        if (shape_ != shape(m, r)) return false;
+        const uint64_t* at = data_.data();
+        const auto same = [&](const void* p, size_t n) {
+            const bool equal = !n || std::memcmp(at, p, 8 * n) == 0;
+            at += n;
+            return equal;
+        };
+        return same(m.probability, m.n_mech) && same(m.first, m.n_mech + 1) && same(m.offset, m.n_offsets) &&
+               same(m.target, m.n_targets) && same(m.coefficient, m.n_targets);
+    }
+
+    bool use(EventArrays& out) const {
+        if (!ready_) return false;
+        out.shared = ready_;
+        return true;
+    }
+
+    void note(const ModelColumnsView& m, const EventRules& r) {
+        data_.resize(2 * m.n_mech + 1 + m.n_offsets + 2 * m.n_targets);
+        uint64_t* at = data_.data();
+        const auto take = [&](const void* p, size_t n) {
+            if (n) std::memcpy(at, p, 8 * n);
+            at += n;
+        };
+        take(m.probability, m.n_mech);
+        take(m.first, m.n_mech + 1);
+        take(m.offset, m.n_offsets);
+        take(m.target, m.n_targets);
+        take(m.coefficient, m.n_targets);
+        shape_ = shape(m, r);
+        ready_.reset();
+    }
+
+    bool save(PlanParts& parts, EventArrays& out) {
+        if (out.blocks.capacity() > 2048 || out.n_cells > 4096 || out.n_entry > 4096 ||
+            out.short_entries.capacity() > 4096 || !out.choice.empty()) return false;
+        for (size_t b = 0; b < out.n_blocks(); ++b) {
+            parts.write_cells(b);
+            parts.write_entries(b, -1, nullptr);
+        }
+        ready_ = std::make_shared<const EventArrays>(std::move(out));
+        out = EventArrays{};
+        out.shared = ready_;
+        return true;
+    }
+};
+
+}  // namespace
+
 bool plan_of_columns(const ModelColumnsView& m, const EventRules& rules, EventArrays& out) {
     if (!can_plan(rules.q, rules.width)) {
         return false;
     }
+    PreviousPlan* previous = PreviousPlan::for_model(m, rules);
+    const bool repeated = previous && previous->matches(m, rules);
+    if (repeated && previous->use(out)) return true;
     auto parts = std::make_unique<PlanParts>(rules.q, rules.width, nb::handle(), nb::handle());
     if (!parts->model.read(m.n_mech, m.probability, m.first, m.offset, m.target, m.coefficient, nullptr, {}) ||
         !plan_arrays(*parts, rules, false, out)) {
         return false;
+    }
+    // A callback can re-enter this function, change the input or return a
+    // new value. Never reuse a plan which needed one. Counts are still made
+    // on demand by each sampler, with that sampler's own callback.
+    if (previous && !parts->called_rates) {
+        if (!repeated) previous->note(m, rules);
+        else if (previous->save(*parts, out)) return true;
     }
     out.later = std::move(parts);
     return true;

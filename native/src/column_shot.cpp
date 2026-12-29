@@ -25,6 +25,7 @@
 #include <bit>
 #include <cstring>
 #include <cstdlib>
+#include <memory>
 #include <new>
 
 #if defined(__linux__)
@@ -862,8 +863,16 @@ private:
 };
 
 template <class State>
-SDIM_INLINE void run_on(State& t, const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
+SDIM_INLINE void run_on(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
                      std::vector<std::uint8_t>& deterministic) {
+    // GCC's ASan fake stack can put a 64-byte-aligned SmallColumns at
+    // offset 32. Use aligned allocation there, keeping the stack checks on.
+#if defined(__SANITIZE_ADDRESS__)
+    const auto state = std::make_unique<State>(ops.n);
+    State& t = *state;
+#else
+    State t(ops.n);
+#endif
     if constexpr (State::kLive)
         for (I64 q = 0; q < ops.n; ++q) t.set_alive(q, live[ops.count + q]);
     const auto record = [&](int value, bool fixed) {
@@ -932,30 +941,26 @@ using Run = void (*)(const FlatOps&, const std::uint8_t*, const ColumnDraw&, std
 template <class State>
 void run_base(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
-    State t(ops.n);
-    run_on(t, ops, live, draw, values, deterministic);
+    run_on<State>(ops, live, draw, values, deterministic);
 }
 #if defined(SDIM_COLUMN_X86) && (defined(__GNUC__) || defined(__clang__))
 template <class State>
 __attribute__((target("avx2,popcnt")))
 void run_avx2(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
-    State t(ops.n);
-    run_on(t, ops, live, draw, values, deterministic);
+    run_on<State>(ops, live, draw, values, deterministic);
 }
 template <class State>
 __attribute__((target("avx2,bmi,bmi2,popcnt,lzcnt")))
 void run_avx2_pext(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
               std::vector<std::uint8_t>& deterministic) {
-    State t(ops.n);
-    run_on(t, ops, live, draw, values, deterministic);
+    run_on<State>(ops, live, draw, values, deterministic);
 }
 template <class State>
 __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi,bmi2,popcnt,lzcnt,prefer-vector-width=512")))
 void run_avx512(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
                 std::vector<std::uint8_t>& deterministic) {
-    State t(ops.n);
-    run_on(t, ops, live, draw, values, deterministic);
+    run_on<State>(ops, live, draw, values, deterministic);
 }
 #endif
 

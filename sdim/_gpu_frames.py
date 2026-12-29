@@ -13,7 +13,7 @@ import numpy as np
 
 from . import _gpu_folds as folds
 from . import _frame_forward as forward
-from . import _gpu
+from . import _backend, _gpu
 from . import _poisson_plan as rules
 from ._gpu_events import EventTiles, GpuStream
 from ._poisson_build import (B_CELL, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_MANY, B_RANK, B_ROW, B_VALUES, B_WIDTH, BLOCK_FIELDS,
@@ -304,3 +304,20 @@ class GpuFrameStream(GpuStream):
     def __init__(self, circuits: list, n: int, q: int, seed, gpu: _gpu.Device | None = None, plan: FramePlan | None = None):
         plan = frame_plan(circuits, n, q) if plan is None else plan
         super().__init__(FrameTiles(plan, _stream_key(seed), gpu), (plan.detectors, plan.width - plan.detectors))
+
+    def _write(self, rows, det, obs, bit_packed: bool, around: bool) -> None:
+        # Detector-only packed frames need no split. Copy out of the reusable
+        # pinned buffer, masking padding in one vectorized pass for short rows.
+        if bit_packed and not around and self.tiles.plan.dimension == 2 and not self.columns[1]:
+            width, stride = int(self.columns[0]), rows.shape[1]
+            if stride == (width + 7) // 8 and (width % 8 == 0 or stride in (1, 2, 4, 8)):
+                # Keep the original writer's first-use check of SDIM_NATIVE_ISA.
+                if _backend._native() is not None:
+                    _backend.native_isa()
+                if width % 8:
+                    word = np.dtype(f"<u{stride}")
+                    np.bitwise_and(rows.view(word), word.type((1 << width) - 1), out=det.view(word))
+                else:
+                    det[...] = rows
+                return
+        super()._write(rows, det, obs, bit_packed, around)

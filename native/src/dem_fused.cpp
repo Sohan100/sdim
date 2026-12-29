@@ -245,12 +245,80 @@ bool plain_items(PyObject* value) {
     return true;
 }
 
-// Whether the keys of a dict are strings and its values plain.  Another object is not looked into.
-bool plain_params(PyObject* params, bool indices) {
+#ifndef Py_GIL_DISABLED
+// The key of sdim.dem._class_cache_key. The table can be a live dict, so collect
+// strong references before allocating any tuples, even if an allocation runs GC.
+// Any non-built-in entry stays with the ordinary validator and cannot hit the cache.
+nb::object dem_class_cache_key(nb::handle table, nb::handle dimension, nb::handle sites) {
+    constexpr Py_ssize_t max_entries = 15;
+    int64_t arity;
+    if (!PyDict_CheckExact(table.ptr()) || !PyLong_CheckExact(dimension.ptr()) ||
+        !instruction_int64(sites.ptr(), arity) || (arity != 1 && arity != 2)) return nb::none();
+    const Py_ssize_t count = PyDict_GET_SIZE(table.ptr());
+    if (count > max_entries) return nb::none();
+    nb::object saved[2 * max_entries];
+    Py_ssize_t pos = 0, used = 0;
+    PyObject *key, *value;
+    while (PyDict_Next(table.ptr(), &pos, &key, &value)) {
+        if (used >= count || (!PyFloat_CheckExact(value) && !PyLong_CheckExact(value))) return nb::none();
+        if (PyTuple_CheckExact(key)) {
+            if (PyTuple_GET_SIZE(key) != 2 * arity) return nb::none();
+            for (Py_ssize_t k = 0; k < 2 * arity; ++k) {
+                PyObject* digit = PyTuple_GET_ITEM(key, k);
+                if (!PyLong_CheckExact(digit) && !PyUnicode_CheckExact(digit)) return nb::none();
+            }
+        } else if (!PyUnicode_CheckExact(key)) {
+            return nb::none();
+        }
+        saved[2 * used] = nb::borrow(key);
+        saved[2 * used + 1] = nb::borrow(value);
+        ++used;
+    }
+    if (used != count) return nb::none();
+    nb::object entries = nb::steal(PyTuple_New(count));
+    if (!entries.is_valid()) throw nb::python_error();
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        value = saved[2 * i + 1].ptr();
+        PyObject* item = PyTuple_Pack(3, saved[2 * i].ptr(), reinterpret_cast<PyObject*>(Py_TYPE(value)), value);
+        if (item == nullptr) throw nb::python_error();
+        PyTuple_SET_ITEM(entries.ptr(), i, item);
+    }
+    return nb::make_tuple(dimension, sites, entries);
+}
+#endif
+
+// For a fresh DEM only. A class table can expand a noise gate into several
+// independent rows. The existing split still performs all validation and the
+// expansion. Restrict the probe to bounded dictionaries that cannot run user
+// callbacks during hashing, equality checks or probability conversion.
+bool plain_class_table(PyObject* params, PyObject* key, PyObject* value, int width) {
+    if (!PyDict_CheckExact(value) || PyDict_GET_SIZE(params) != 1 || !PyDict_GET_SIZE(value) ||
+        PyDict_GET_SIZE(value) >= (1 << width) ||
+        PyUnicode_CompareWithASCIIString(key, "pauli_probs") != 0) return false;
+    Py_ssize_t pos = 0;
+    PyObject *name, *prob;
+    while (PyDict_Next(value, &pos, &name, &prob)) {
+        if (!PyTuple_CheckExact(name) || PyTuple_GET_SIZE(name) != width || !PyFloat_CheckExact(prob)) return false;
+        bool starred = false;
+        for (int i = 0; i < width; ++i) {
+            PyObject* digit = PyTuple_GET_ITEM(name, i);
+            if (PyLong_CheckExact(digit) && !PyObject_IsTrue(digit)) continue;
+            if (!PyUnicode_CheckExact(digit) || PyUnicode_GET_LENGTH(digit) != 1 ||
+                PyUnicode_CompareWithASCIIString(digit, "*") != 0) return false;
+            starred = true;
+        }
+        if (!starred) return false;
+    }
+    return true;
+}
+
+// Whether the keys of a dict are strings and its values plain. Another object is not looked into.
+bool plain_params(PyObject* params, bool indices, int width = 0) {
     Py_ssize_t pos = 0;
     PyObject *key, *value;
     while (PyDict_CheckExact(params) && PyDict_Next(params, &pos, &key, &value))
-        if (!PyUnicode_CheckExact(key) || !(plain_value(value) || (indices && plain_items(value)))) return false;
+        if (!PyUnicode_CheckExact(key) || !(plain_value(value) || (indices && plain_items(value)) ||
+                                           (width && plain_class_table(params, key, value, width)))) return false;
     return true;
 }
 
@@ -258,10 +326,12 @@ bool plain_params(PyObject* params, bool indices) {
 // plain_only: params lookup and table conversion can run user code, which a try must not. Else None.
 nb::object plain_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& ids,
                          std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
-                         bool indices) {
+                         bool indices, bool classes = false) {
     nb::object params = flat_columns(store, ends, ids, kinds, qudits, targets, true);
-    for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b)
-        if (!plain_params(PyList_GET_ITEM(params.ptr(), b), indices)) return nb::none();
+    for (Py_ssize_t b = 0; b < PyList_GET_SIZE(params.ptr()); ++b) {
+        const int width = !classes ? 0 : ids[b] == 17 ? 2 : ids[b] == 18 ? 4 : 0;
+        if (!plain_params(PyList_GET_ITEM(params.ptr(), b), indices, width)) return nb::none();
+    }
     return params;
 }
 
@@ -349,7 +419,9 @@ nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimen
                            DemInt64 probe_qudit, DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
                            nb::handle names, bool merge, DemBool forbidden) {
     std::vector<int64_t> ends, ids, kinds, qudits, targets;
-    nb::object params = block_columns(blocks, ends, ids, kinds, qudits, targets);
+    nb::object params = PyList_CheckExact(blocks.ptr())
+        ? block_columns(blocks, ends, ids, kinds, qudits, targets)
+        : plain_columns(blocks, ends, ids, kinds, qudits, targets, false, true);
     if (params.is_none()) return params;
     for (int64_t id : ids)
         if (static_cast<size_t>(id) >= forbidden.shape(0) || forbidden.data()[id]) return nb::none();
@@ -361,6 +433,10 @@ nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimen
 }  // namespace
 
 void bind_dem_fused(nb::module_& m) {
+#ifndef Py_GIL_DISABLED
+    m.def("dem_class_cache_key", &dem_class_cache_key, "table"_a.none(), "dimension"_a.none(), "sites"_a.none(),
+          "Return the typed class cache key, or None if the split needs an uncached read.");
+#endif
     m.def("dem_from_blocks", &dem_from_blocks,
           "Fresh extraction from store blocks; defer forbidden gates to the usual Python error path.");
     m.def("dem_compile_store", &dem_compile_store<DemInt64>, "ends"_a.noconvert(), "gate_ids"_a.noconvert(),

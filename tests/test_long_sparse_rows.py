@@ -87,3 +87,75 @@ def test_partial_byte_rows(detectors, observables, isa):
             for room, got, wanted in zip(rooms, out, expected):
                 np.testing.assert_array_equal(got, wanted)
                 assert room[0] == 77 and (room[-32:] == 77).all()
+
+
+@pytest.mark.skipif("avx2" not in _backend.native_supported_isas(), reason="AVX2 byte writer")
+@pytest.mark.parametrize("detectors, observables", [
+    (56, 64), (63, 72), (64, 64), (65, 80), (72, 120), (80, 1), (120, 200), (200, 8),
+    (504, 512), (511, 520), (512, 0),
+    (4096, 4104), (4104, 4096), (6560, 1), (6568, 6552), (12000, 0), (8, 6560), (9, 6560), (4097, 7),
+])
+def test_long_byte_rows_with_padding_and_partial_lines(detectors, observables):
+    """Cached and streaming writes, aligned and off by one, with padding between source rows."""
+    write = _backend._native().write_event_rows
+    widths = detectors, observables
+    rng = np.random.default_rng(215)
+    # At the minimum of two rows, try every byte-aligned AVX2 split and cache-line prefix.
+    for shots, offset in ((1, 0), *((2, i) for i in range(0, 64, 8)), (3, 1), (5, 8), (7, 56), (65, 32)):
+        stride = (sum(widths) + 7) // 8 + (3 if shots % 2 else 0)
+        bits = rng.integers(256, size=(shots, stride), dtype=np.uint8)
+        expected = np.unpackbits(bits, axis=1, count=sum(widths), bitorder="little")
+        rooms = [np.empty(shots * w + 192, np.uint8) for w in widths]
+        starts = [64 + (offset - room.ctypes.data) % 64 for room in rooms]
+        out = [room[i:i + shots * w].reshape(shots, w) for room, i, w in zip(rooms, starts, widths)]
+        for stream in (False, True):
+            for room in rooms:
+                room.fill(77)
+            write(bits, 0, *out, *widths, False, stream, "avx2")
+            np.testing.assert_array_equal(np.concatenate(out, axis=1), expected)
+            for room, i, rows in zip(rooms, starts, out):
+                assert (room[:i] == 77).all() and (room[i + rows.size:] == 77).all()
+
+
+@pytest.mark.skipif("avx2" not in _backend.native_supported_isas(), reason="AVX2 byte writer")
+@pytest.mark.parametrize("width", [64, 80, 120, 200, 504, 512, 6560])
+def test_long_byte_rows_across_event_tiles(width):
+    """A partial first tile, a whole tile and a partial final tile, reusing the same dirty buffer."""
+    model = DetectorErrorModel(2, width, 1, [ErrorMechanism(0.4, [{0: 1, width - 1: 1, width: 1}])])
+    stream = _EventRows(model, 713)
+    first, shots = stream.plan.shots - 2, stream.plan.shots + 7
+    bits = np.empty((shots, width // 8), np.uint8), np.empty((shots, 1), np.uint8)
+    stream._rows.sample(first, 0, shots, *bits, width, 1, True, _backend.WRITE_ALL, "scalar")
+    expected = np.unpackbits(bits[0], axis=1, bitorder="little")
+    assert expected.any()
+    room = np.empty(shots * width + 192, np.uint8)
+    start = 64 + (8 - room.ctypes.data) % 64
+    det = room[start:start + shots * width].reshape(shots, width)
+    obs = np.empty_like(bits[1])
+    for write in (_backend.WRITE_ALL, _backend.WRITE_CLEAR, _backend.WRITE_STREAM):
+        room.fill(77)
+        obs.fill(77)
+        stream._rows.sample(first, 0, shots, det, obs, width, 1, False, write, "avx2")
+        np.testing.assert_array_equal(det, expected)
+        np.testing.assert_array_equal(obs, bits[1])
+        assert (room[:start] == 77).all() and (room[start + det.size:] == 77).all()
+
+
+@pytest.mark.skipif("avx2" not in _backend.native_supported_isas(), reason="AVX2 byte writer")
+@pytest.mark.parametrize("delta", [-8, 0, 8])
+def test_stream_byte_rows_overlapping_a_single_scratch_block(delta):
+    """The direct writer must leave an overlapping input to the existing block copy."""
+    shots, width = 5, 80
+    room = np.full(shots * width + 192, 77, np.uint8)
+    start = 64 + (8 - room.ctypes.data) % 64
+    src = start + delta
+    rows = room[src:src + shots * (width // 8)].reshape(shots, width // 8)
+    rows[:] = np.random.default_rng(9).integers(256, size=rows.shape, dtype=np.uint8)
+    expected = np.unpackbits(rows, axis=1, bitorder="little")
+    before = room.copy()
+    det = room[start:start + shots * width].reshape(shots, width)
+    obs = np.empty((shots, 0), np.uint8)
+    _backend._native().write_event_rows(rows, 0, det, obs, width, 0, False, True, "avx2")
+    np.testing.assert_array_equal(det, expected)
+    np.testing.assert_array_equal(room[:start], before[:start])
+    np.testing.assert_array_equal(room[start + det.size:], before[start + det.size:])

@@ -10,6 +10,7 @@
 #include "numpy_out.hpp"
 #include "poisson_lanes.hpp"
 #include "poisson_sparse.hpp"
+#include "scratch_lease.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
@@ -412,15 +413,15 @@ public:
     // With arrays of its own.
     EventRows(EventArrays&& own, nb::object slow_counts, int64_t shots, int64_t stride, uint64_t start, uint64_t gamma,
               uint64_t stream, uint64_t q, uint64_t nprime, int64_t per_word)
-        : own_(std::move(own)), parts_(std::move(own_.later)), n_blocks_(static_cast<int64_t>(own_.n_blocks())),
-          at_{own_.blocks.data(), own_.cells.get(), own_.counts.data(), own_.guide.data(),
-              q == 2 ? own_.short_entries.data() : own_.entries.get(),
-              q == 2 ? static_cast<const void*>(own_.entry.get()) : own_.wide_entry.get(), own_.choice.data(), nullptr,
-              nullptr, own_.mean.get()},
-          n_entries_(static_cast<int64_t>(own_.n_entries)), slow_counts_(std::move(slow_counts)), shots_(shots),
+        : own_(std::move(own)), parts_(std::move(own_.later)), n_blocks_(static_cast<int64_t>(own_.view().n_blocks())),
+          at_{own_.view().blocks.data(), own_.view().cells.get(), own_.view().counts.data(), own_.view().guide.data(),
+              q == 2 ? own_.view().short_entries.data() : own_.view().entries.get(),
+              q == 2 ? static_cast<const void*>(own_.view().entry.get()) : own_.view().wide_entry.get(), own_.view().choice.data(), nullptr,
+              nullptr, own_.view().mean.get()},
+          n_entries_(static_cast<int64_t>(own_.view().n_entries)), slow_counts_(std::move(slow_counts)), shots_(shots),
           stride_(stride), start_(start), gamma_(gamma), stream_(stream), q_(q), nprime_(nprime), per_word_(per_word) {
         wide_ = q != 2;
-        ready_ = !own_.guide.empty() || n_blocks_ == 0;
+        ready_ = !own_.view().guide.empty() || n_blocks_ == 0;
     }
 
     EventRows(Table blocks, Cells cells, Array<uint64_t> counts, Array<int32_t> guide, Array<int64_t> entries,
@@ -569,16 +570,20 @@ public:
         // on surface and repetition codes and on random models of 30 to 30,000 detectors.
         const double cost = q_ == 2 ? 30 : from_item == 1 ? 120 : from_item == 2 ? 35 : 80;
         const bool marks = way ? way == 1 : static_cast<double>(stride_) + 20 >= cost * events_;
-        // The buffers of a thread stay from call to call, since new pages for them cost more than a small call.
-        static thread_local SparseOut out;
+        // A count callback or a NumPy allocation can re-enter sparse on this thread.
+        struct Scratch : SparseOut {
+            void trim() {
+                if (bytes() > kSparseBytes) *this = Scratch{};
+            }
+        };
+        ScratchLease<Scratch> held;
+        SparseOut& out = *held;
         out.clear();
         out.counts.reserve(static_cast<size_t>(n));
         if (n > 0) {
             sparse_shots(first, n, detectors, detectors + observables, marks, isa, out);
         }
-        nb::object made = sparse_arrays(out, n, dtype, item, observables);
-        if (out.bytes() > kSparseBytes) out = SparseOut();
-        return made;
+        return sparse_arrays(out, n, dtype, item, observables);
     }
 
     int64_t blocks() const { return n_blocks_; }

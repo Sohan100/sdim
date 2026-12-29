@@ -168,6 +168,47 @@ def test_calls_of_any_size_go_on_in_one_stream(gpu, q, native):
             ours.close()
 
 
+@needs_compiler
+@pytest.mark.parametrize("q", [3, 257, 65537])
+def test_private_qudit_stream_conversions(gpu, q):
+    """Nonzero bits, narrow casts and packed residues have different meanings."""
+    from sdim.dem import PauliTable
+
+    # D0 is always 2. D8 and L0 are always q-1, including 256 and 65536.
+    table = PauliTable(2, [(1, 0), (0, 1)], [0.5, 0.5])
+    columns = [{0: 2, j: 1, 8: q - 1, 9: q - 1} for j in (1, 2)]
+    model = DetectorErrorModel(q, 9, 1, [ErrorMechanism(1.0, columns, table=table)])
+    with pytest.raises(ValueError, match="bit_packed"):
+        model.sample(1, seed=6, bit_packed=True)
+    if q > 256:
+        with pytest.raises(ValueError, match="cannot hold"):
+            model.sample(1, seed=6, dtype=np.uint8)
+
+    stream = GpuEventStream(model, 6, gpu)
+    size = stream.tiles.plan.shots
+    stream.tiles.piece_tiles = 1
+    # Every call spans both CPU and GPU rows. Keep every result through close.
+    n = 2 * size + 3
+    formats = [(np.uint8, True), (np.uint8, False), (bool, False), (np.float32, False), (">i4", False)]
+    try:
+        cpu = EventStream(model, 6)
+        saved = [(cpu.sample(n, dtype, bits), stream.sample(n, dtype, bits)) for dtype, bits in formats]
+        whole = stream.packed(n)
+        assert stream._next == (len(formats) + 1) * n
+    finally:
+        stream.close()
+    rows = EventStream(model, 6).packed((len(formats) + 1) * n)
+    assert np.all(rows[:, 0] == 2) and np.all(rows[:, 8:] == q - 1)
+    assert np.all(rows[:, 1] + rows[:, 2] == 1)
+    assert whole.dtype == rows.dtype and np.array_equal(whole, rows[-n:])
+    for i, ((dtype, bits), outputs) in enumerate(zip(formats, saved, strict=True)):
+        raw = rows[i * n:(i + 1) * n]
+        for output in outputs:
+            for actual, part in zip(output, (raw[:, :9], raw[:, 9:]), strict=True):
+                want = np.packbits(part != 0, axis=1, bitorder="little") if bits else part.astype(dtype)
+                assert actual.dtype == want.dtype and np.array_equal(actual, want)
+
+
 def _qxdem(q):
     """A chain, repeated axes, shared gauges and up to three alternative faults in a table."""
     from sdim.magic import MagicDetectorErrorModel
@@ -218,6 +259,110 @@ def test_qxdem_rows(gpu, q, shots, monkeypatch):
     model = _qxdem(q)
     options = dict(seed=91, dtype="auto")
     _same_rows(_gpu_xdem._sample(model, shots, gpu=gpu, **options), model.sample(shots, **options))
+
+
+def test_gpu_xdem_pack_qubit_rows():
+    """Strided slices include partial bytes, the short-row cutoff and a partial packing tile."""
+    table = np.random.default_rng(209).integers(0, 2, (16385, 67), dtype=np.uint8)
+    table.flags.writeable = False
+    for shots in (0, 1, 1023, 1024, 1025, 16385):
+        for width in (0, 1, 2, 3, 4, 5, 7, 8, 9, 24, 28, 64, 65):
+            rows = table[:shots, 1:width + 1]
+            expected = np.packbits(rows, axis=1, bitorder="little")
+            got = _gpu_xdem._pack_qubit_rows(rows)
+            assert got.dtype == np.uint8 and got.shape == expected.shape
+            assert np.array_equal(got, expected) and not np.shares_memory(got, table)
+
+
+@needs_compiler
+@pytest.mark.parametrize("shots", (0, 1023, 1024, 4097))
+def test_gpu_xdem_packed_postselection(gpu, shots):
+    """Packing follows filtering, preserves discard counts and starts each output at bit zero."""
+    model = _qxdem(2)
+    for dtype, post in ((np.int64, None), ("auto", []), (np.uint32, [0])):
+        options = dict(seed=91, dtype=dtype, postselect=post)
+        dense = model.sample(shots, **options)
+        expected = tuple(np.packbits(a, axis=1, bitorder="little") for a in dense[:2]) + dense[2:]
+        _same_rows(_gpu_xdem._sample(model, shots, gpu=gpu, bit_packed=True, **options), expected)
+
+
+@needs_compiler
+def test_gpu_xdem_packed_validation(gpu):
+    """The packed output dtype must not bypass the caller's dtype or mask validation."""
+    model = _qxdem(2)
+    for dtype in (bool, np.float64, np.dtype("u4").newbyteorder("S")):
+        with pytest.raises(ValueError, match="dtype"):
+            _gpu_xdem._sample(model, 1024, gpu=gpu, dtype=dtype, bit_packed=True)
+    with pytest.raises(ValueError, match="postselect"):
+        _gpu_xdem._sample(model, 1024, gpu=gpu, bit_packed=True, postselect=[0, 0])
+    with pytest.raises(ValueError, match="bit_packed"):
+        _gpu_xdem._sample(_qxdem(3), 1024, gpu=gpu, bit_packed=True)
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", (None, 2, 3, 257, 2147483629))
+def test_xdem_direct_pieces(gpu, q, monkeypatch):
+    """One host download per piece, after all launches, even with nontrivial coins and a one-shot tail."""
+    from sdim._magic_xdem import read_xdem
+
+    model = (_qxdem(q) if q else read_xdem(
+        "xdem 1 detectors 1 observables 1 gauge 1 hidden 0 tc 0\n"
+        "axis Q0 img L0 gauge g0\nerror(0.5) D0 rot +Q0"))
+    options = dict(seed=np.random.SeedSequence([17, 23], spawn_key=(7,)), bit_packed=q in (None, 2), postselect=[0])
+    cpu = model.sample(513, **options)
+    direct, launch = gpu.driver.cuMemcpyDtoH_v2, _gpu.launch
+    transfers, work = [], []
+    lib = gpu.driver.library
+
+    def copied(to, at, size):
+        assert not lib.sdim_test_queued()
+        transfers.append(size)
+        direct(to, at, size)
+
+    def launched(device, fn, args, stream):
+        work.append(args.items)
+        launch(device, fn, args, stream)
+
+    monkeypatch.setattr(_gpu_xdem, "_PIECE_BYTES", 1)
+    monkeypatch.setattr(_gpu, "launch", launched)
+    monkeypatch.setattr(gpu.driver, "cuMemcpyDtoH_v2", copied)
+    with monkeypatch.context() as checked:
+        checked.setenv("SDIM_TEST_GPU_FAIL", "cuMemAllocHost_v2")
+        _same_rows(_gpu_xdem._sample(model, 513, gpu=gpu, **options), cpu)
+    expected = [1, 1, 1] if q else [256, 1, 256, 1, 1, 1]
+    assert work == expected and transfers == [n * (16 if q else 8) for n in (256, 256, 1)]
+    work.clear()
+    monkeypatch.setattr(gpu.driver, "cuMemcpyDtoH_v2", None)
+    _same_rows(_gpu_xdem._sample(model, 513, gpu=gpu, **options), cpu)
+    assert work == expected and not lib.sdim_test_queued()
+
+
+@needs_compiler
+def test_xdem_direct_download_retry(gpu, monkeypatch):
+    model = _qxdem(3)
+    cpu = model.sample(513, seed=37)
+    direct = gpu.driver.cuMemcpyDtoH_v2
+    for failure in (_gpu.GpuMemoryError, KeyboardInterrupt):
+        attempts = []
+
+        def copied(to, at, size):
+            assert not gpu.driver.library.sdim_test_queued()
+            attempts.append(size)
+            direct(to, at, size)
+            if len(attempts) == 1:
+                raise failure()
+
+        with monkeypatch.context() as changed:
+            changed.setattr(gpu.driver, "cuMemcpyDtoH_v2", copied)
+            if failure is KeyboardInterrupt:
+                with pytest.raises(KeyboardInterrupt):
+                    _gpu_xdem._sample(model, 513, gpu=gpu, seed=37)
+                assert len(attempts) == 1
+            else:
+                _same_rows(_gpu_xdem._sample(model, 513, gpu=gpu, seed=37), cpu)
+                assert attempts == [n * 16 for n in (513, 256, 256, 1)]
+        assert not gpu.driver.library.sdim_test_queued()
+        _same_rows(_gpu_xdem._sample(model, 513, gpu=gpu, seed=37), cpu)
 
 
 @needs_compiler
@@ -298,6 +443,467 @@ def test_xdem_plain_and_empty(gpu):
               MagicDetectorErrorModel.from_text("DIMENSION 3\nDETECTORS 0\nOBSERVABLES 0\nAXES 0\nGAUGE 0")]
     for model in models:
         _same_rows(_gpu_xdem._sample(model, 7, seed=26, gpu=gpu), model.sample(7, seed=26))
+
+
+def test_gpu_compact_file_firings(monkeypatch):
+    """Compare the complete line ranges, shots, PCG64 state and hook behavior."""
+    from sdim import _backend, _magic_xdem as core, shift
+
+    factory = np.random.default_rng
+    model = shift.loads("error(0.0007) D0 D24\n" * 4201, sampler_only=True)
+    p = model._arrays()[0]
+    assert len(p) == 4201
+    for shots in (1, 2, 31, 1024, 12000, 12001):
+        seed = np.random.SeedSequence([9, 4], spawn_key=(shots, 0))
+        ours, reference = factory(seed), factory(seed)
+        got = _gpu_xdem._plain_fired(model, factory, ours, shots, p)
+        expected = core._fired(reference, shots, p, ranges=True)
+        for left, right in zip(got, expected, strict=True):
+            np.testing.assert_array_equal(left, right)
+        assert ours.bit_generator.state == reference.bit_generator.state
+    view = model._line_view()
+    assert getattr(view, "_rate_index", None) is None
+    calls = []
+
+    def original_only(rng, n, rates, *, ranges):
+        calls.append(ranges)
+        return core._fired(rng, n, rates, ranges=ranges)
+
+    with monkeypatch.context() as changed:
+        changed.setattr(_gpu_xdem, "_fired", original_only)
+        _gpu_xdem._plain_fired(model, factory, factory(5), 1024, p)
+    assert calls == [True]
+
+    def refuse(*args):
+        raise AssertionError("replacement count helper was called")
+
+    with monkeypatch.context() as changed:
+        changed.setattr(core, "_try_count_offsets", refuse)
+        _gpu_xdem._plain_fired(model, factory, factory(5), 1024, p)
+    native = _backend._native()
+    if hasattr(native, "xdem_count_offsets"):
+        if type(view) in (core._FullView, core._LineTable):
+            used = []
+            trial = core._try_count_offsets
+
+            def count(*args):
+                used.append(True)
+                return trial(*args)
+
+            with monkeypatch.context() as checked:
+                checked.setattr(core, "_try_count_offsets", count)
+                checked.setattr(core, "_TRY_COUNT_OFFSETS", count)
+                _gpu_xdem._plain_fired(model, factory, factory(5), 1024, p)
+            assert used == [True] and view._rate_index is None
+        monkeypatch.setattr(native, "xdem_count_offsets", refuse)
+        _gpu_xdem._plain_fired(model, factory, factory(5), 1024, p)
+
+
+@needs_compiler
+def test_gpu_short_word_trimming(gpu, monkeypatch):
+    from sdim import shift
+
+    for width in (9, 16, 17, 24, 25, 31, 32, 33):
+        model = shift.loads(f"error(0.3) D0 D{width-1}\nerror(0.4) D1\n", sampler_only=True)
+        for n in (1023, 1024, 1025):
+            options = dict(seed=width, bit_packed=True, postselect=[1] if n == 1025 else None)
+            got = _gpu_xdem._sample(model, n, gpu=gpu, **options)
+            assert got[0].flags.c_contiguous
+            _same_rows(got, model.sample(n, **options))
+            with monkeypatch.context() as old:
+                old.setattr(gpu.driver, "cuMemcpyDtoH_v2", None)
+                _same_rows(got, _gpu_xdem._sample(model, n, gpu=gpu, **options))
+
+
+@pytest.mark.parametrize("shots,n", [(65535, 65535), (65536, 65536), (65536, 65537), (65537, 65536), (1024, 26203)])
+def test_gpu_short_group_indices(shots, n):
+    """Include all-ones labels, repeated shots, long empty ranges and both bounds."""
+    from sdim import _backend
+
+    group = getattr(_backend._native(), "_xdem_group_lines", None)
+    if group is None:
+        pytest.skip("needs native firing groups")
+    rng = np.random.default_rng(813)
+    count = 131071 if n == shots == 65536 else 8192
+    ids = np.sort(np.r_[rng.integers(0, n, count, dtype=np.int64), n - 1, n - 1])
+    # The last two labels are identical. One entry from line zero
+    # checks the first slot of the same shot's bucket.
+    ids[0] = 0
+    hits = rng.integers(0, shots, len(ids), dtype=np.int64)
+    hits[[0, -2, -1]] = shots - 1
+    first = np.r_[0, np.bincount(ids, minlength=n).cumsum(dtype=np.int64)]
+    cuts, lines = group(hits, first, shots)
+    np.testing.assert_array_equal(cuts, np.r_[0, np.bincount(hits, minlength=shots).cumsum()])
+    np.testing.assert_array_equal(lines, ids[np.argsort(hits, kind="stable")])
+    # Check the vector block boundary and the last offset.
+    for pos in (63, 64, 65, n):
+        bad = first.copy()
+        bad[pos] = len(hits) + 1
+        with pytest.raises(ValueError):
+            group(hits, bad, shots)
+    for value in (shots, -1):
+        bad = hits.copy()
+        bad[-1] = value
+        with pytest.raises(IndexError):
+            group(bad, first, shots)
+
+
+@pytest.mark.parametrize("count", [1 << 20, (1 << 20) + 1])
+def test_gpu_group_storage_limit(count):
+    from sdim import _backend
+
+    group = getattr(_backend._native(), "_xdem_group_lines", None)
+    if group is None:
+        pytest.skip("needs native firing groups")
+    hits = np.zeros(count, np.int64)
+    middle = count // 2
+    first = np.array([0, middle, middle, count], np.int64)
+    cuts, lines = group(hits, first, 1)
+    assert cuts.tolist() == [0, count] and len(lines) == count
+    assert np.all(lines[:middle] == 0) and np.all(lines[middle:] == 2)
+
+
+def test_plain_gpu_ranges_preserve_file_order():
+    """Cross-check empty runs, repetitions, label sizes and independently owned outputs."""
+    from sdim import _backend
+
+    group = getattr(_backend._native(), "_xdem_group_lines", None)
+    if group is None:
+        pytest.skip("needs native firing groups")
+    rng = np.random.default_rng(759)
+    for n, shots in ((0, 0), (0, 1), (1, 17), (257, 63), (8191, 8193), (65537, 1024)):
+        counts = rng.integers(0, 5, size=n, dtype=np.int64)
+        if n:
+            counts[-1] = 3
+        first = np.concatenate((np.zeros(1, np.int64), counts.cumsum()))
+        hits = rng.integers(0, max(1, shots), size=int(first[-1]), dtype=np.int64)
+        hits[-3:] = 0
+        first.flags.writeable = hits.flags.writeable = False
+        cuts, lines = group(hits, first, shots)
+        assert cuts.dtype == lines.dtype == np.int64
+        assert cuts.flags.c_contiguous and lines.flags.c_contiguous
+        order = np.argsort(hits, kind="stable")
+        assert cuts.tolist() == [0, *np.bincount(hits, minlength=shots).cumsum().tolist()]
+        assert np.array_equal(lines, np.repeat(np.arange(n), counts)[order])
+        assert all(not np.shares_memory(part, source) for part in (cuts, lines) for source in (first, hits))
+        assert not np.shares_memory(cuts, lines)
+
+
+def test_plain_gpu_ranges_validate_and_decline(monkeypatch):
+    from sdim import _backend
+
+    native = _backend._native()
+    group = getattr(native, "_xdem_group_lines", None)
+    if group is None:
+        pytest.skip("needs native firing groups")
+    hits = np.array([1, 0], np.int64)
+    first = np.array([0, 0, 2], np.int64)
+    for wrong in ([], [1, 2], [0, 1], [0, -1, 2], [0, 2, 1, 2], [0, 3]):
+        with pytest.raises(ValueError):
+            group(hits, np.array(wrong, np.int64), 2)
+    for bad in (-1, 2, 2**62):
+        with pytest.raises(IndexError):
+            group(np.array([0, bad], np.int64), first, 2)
+    with pytest.raises(ValueError):
+        group(hits, first, -1)
+    assert group(hits, first, 1 << 40) is None
+    unaligned = np.ndarray((2,), np.int64, buffer=bytearray(17), offset=1)
+    unaligned[:] = hits
+    with pytest.raises((TypeError, ValueError)):
+        group(unaligned, first, 2)
+    calls = []
+
+    def counting(*args):
+        calls.append(True)
+        return group(*args)
+
+    monkeypatch.setattr(native, "_xdem_group_lines", counting)
+    expected = ([0, 1, 2], [1, 1])
+    assert tuple(x.tolist() for x in _gpu_xdem._plain_groups(hits, first, 2)) == expected
+    assert not calls
+    monkeypatch.setattr(native, "_stock_xdem_group_lines", counting)
+    assert tuple(x.tolist() for x in _gpu_xdem._plain_groups(hits, first, 2)) == expected
+    assert calls == [True]
+    with _without_native():
+        assert tuple(x.tolist() for x in _gpu_xdem._plain_groups(hits, first, 2)) == expected
+    assert calls == [True]
+    monkeypatch.setattr(_gpu_xdem, "_group_lines", lambda *args: "replaced")
+    assert _gpu_xdem._plain_groups(hits, first, 2) == "replaced"
+
+
+def _packed_readout_model(nd, no):
+    from sdim import shift
+
+    # Two certain joint flips cancel. A final certain flip touches only
+    # observables. Keep independent detector-only and observable-only noise.
+    text = ("error(1) D0 L0\n" * 2 + "error(0.003) D0\n" * 14 + "error(0.002) L0\n" * 15
+            + f"error(0.005) D{nd - 1} L{no - 1}\n" * 5 + f"error(1) L{no - 1}\n")
+    return shift.loads(text, sampler_only=True)
+
+
+@needs_compiler
+def test_gpu_packed_detector_and_observable_rows(gpu, monkeypatch):
+    """Independently packed rows, including a word straddling the two arrays."""
+    if not np.little_endian:
+        pytest.skip("little-endian packed output")
+    events = []
+    launch, sync, transfer = _gpu.launch, gpu.driver.cuStreamSynchronize, gpu.driver.cuMemcpyDtoH_v2
+
+    def submit(device, kernel, args, stream):
+        assert type(args) is _gpu_xdem.PackedReadoutArgs
+        events.append(("launch", args.items, args.rows))
+        launch(device, kernel, args, stream)
+
+    def wait(stream):
+        sync(stream)
+        events.append(("sync",))
+
+    def copy(to, at, size):
+        assert not gpu.driver.library.sdim_test_queued()
+        events.append(("copy", size, at))
+        transfer(to, at, size)
+
+    monkeypatch.setattr(_gpu, "launch", submit)
+    monkeypatch.setattr(gpu.driver, "cuStreamSynchronize", wait)
+    monkeypatch.setattr(gpu.driver, "cuMemcpyDtoH_v2", copy)
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "4")
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "79")
+    for nd, no, n in ((1, 1, 1025), (7, 8, 1027), (8, 7, 1024), (9, 9, 1025), (17, 1, 1027),
+                      (24, 1, 100000), (33, 17, 1025), (65, 65, 1025), (1320, 1, 1025), (1321, 33, 1027)):
+        model = _packed_readout_model(nd, no)
+        options = dict(seed=np.random.SeedSequence([nd, no], spawn_key=(n,)), bit_packed=True,
+                       postselect=[0, nd-1] if nd == 33 else None)
+        events.clear()
+        got = _gpu_xdem._sample(model, n, gpu=gpu, **options)
+        base = events[0][2]
+        d, o = n * ((nd + 7) // 8), n * ((no + 7) // 8)
+        assert events == [("launch", n, base), ("sync",), ("copy", d, base), ("copy", o, base + d)]
+        _same_rows(got, model.sample(n, **options))
+        assert not np.shares_memory(got[0], got[1])
+        for row, size in zip(got[:2], (nd, no), strict=True):
+            assert row.flags.c_contiguous and row.flags.owndata
+            if size % 8:
+                assert not (row[:, -1] >> (size % 8)).any()
+
+
+@needs_compiler
+def test_gpu_readout_retry_and_decline(gpu, monkeypatch):
+    if not np.little_endian:
+        pytest.skip("little-endian packed output")
+    n, model = 1025, _packed_readout_model(17, 1)
+    options = dict(seed=747, bit_packed=True, postselect=[0])
+    expected = model.sample(n, **options)
+    transfer = gpu.driver.cuMemcpyDtoH_v2
+    for failure in (KeyboardInterrupt, _gpu.GpuMemoryError):
+        for when in (1, 2):
+            attempts = []
+
+            def copy(to, at, size):
+                transfer(to, at, size)
+                attempts.append(size)
+                if len(attempts) == when:
+                    raise failure()
+
+            with monkeypatch.context() as changed:
+                changed.setattr(gpu.driver, "cuMemcpyDtoH_v2", copy)
+                if failure is KeyboardInterrupt:
+                    with pytest.raises(KeyboardInterrupt):
+                        _gpu_xdem._sample(model, n, gpu=gpu, **options)
+                    assert attempts == [3*n, n][:when]
+                else:
+                    _same_rows(_gpu_xdem._sample(model, n, gpu=gpu, **options), expected)
+                    assert attempts == [3*n, n][:when] + [8*n]
+            assert not gpu.driver.library.sdim_test_queued()
+            _same_rows(_gpu_xdem._sample(model, n, gpu=gpu, **options), expected)
+    with monkeypatch.context() as changed:
+        changed.setattr(_gpu_xdem, "_PIECE_BYTES", 1)
+        _same_rows(_gpu_xdem._sample(model, n, gpu=gpu, **options), expected)
+    with monkeypatch.context() as changed:
+        group = _gpu_xdem._group_lines
+        seen = []
+
+        def grouped(*args):
+            seen.append(args[2])
+            return group(*args)
+
+        changed.setattr(_gpu_xdem, "_group_lines", grouped)
+        _same_rows(_gpu_xdem._sample(model, n, gpu=gpu, **options), expected)
+        assert seen == [n]
+
+
+def test_invalid_packed_readout_upload():
+    args = _gpu_xdem.PackedReadoutArgs(items=3, sources=1, lane_bits=2, detectors=7, observables=2)
+    columns = dict(t_ptr=np.array([0, 1]), t_idx=np.array([9]), first=np.array([0, 1]), hits=np.array([0]))
+    with pytest.raises(IndexError):
+        _gpu_xdem._upload(None, args, columns, 8)
+
+
+def _packed_line_model(width, lines=35):
+    from sdim import shift
+
+    # The first two lines always cancel. The rest visit opposite ends
+    # of the row. Several adjacent shots can touch the same 32-bit word.
+    edges = "D0" if width == 1 else f"D0 D{width-1}"
+    return shift.loads("error(1) D0\n" * 2 + f"error(0.003) {edges}\n" * (lines - 2), sampler_only=True)
+
+
+@needs_compiler
+def test_gpu_packed_line_rows(gpu, monkeypatch):
+    """Check the true byte stride and the final partial atomic word in both kernel builds."""
+    launched, copied = [], []
+    original, transfer = _gpu.launch, gpu.driver.cuMemcpyDtoH_v2
+
+    def launch(device, kernel, args, stream):
+        launched.append((type(args), args.items))
+        original(device, kernel, args, stream)
+
+    def copy(to, at, size):
+        assert not gpu.driver.library.sdim_test_queued()
+        copied.append(size)
+        transfer(to, at, size)
+
+    monkeypatch.setattr(_gpu, "launch", launch)
+    monkeypatch.setattr(gpu.driver, "cuMemcpyDtoH_v2", copy)
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "17")
+    for width, n in ((25, 0), (25, 1), (25, 16383), (1, 16384), (7, 16385), (17, 16385),
+                     (25, 100000), (33, 16387), (65, 16385), (1321, 16385)):
+        model = _packed_line_model(width)
+        options = dict(seed=np.random.SeedSequence([7, 3], spawn_key=(n,)), bit_packed=True,
+                       postselect=[0] if width == 33 else None)
+        launched.clear()
+        copied.clear()
+        got = _gpu_xdem._sample(model, n, gpu=gpu, **options)
+        _same_rows(got, model.sample(n, **options))
+        assert got[0].flags.c_contiguous
+        if width % 8:
+            assert not (got[0][:, -1] >> (width % 8)).any()
+        if n >= 16384 and np.little_endian:
+            assert launched == [(_gpu_xdem.PackedLineArgs, n)]
+            assert copied == [n * ((width + 7) // 8)]
+        else:
+            assert all(kind is not _gpu_xdem.PackedLineArgs for kind, _ in launched)
+
+
+@needs_compiler
+def test_gpu_packed_line_hooks_and_retry(gpu, monkeypatch):
+    if not np.little_endian:
+        pytest.skip("little-endian packed output")
+    model, n = _packed_line_model(17), 16385
+    kw = dict(seed=17, bit_packed=True)
+    expected = model.sample(n, **kw)
+    groups, launch = _gpu_xdem._plain_groups, _gpu.launch
+    visits = []
+
+    def group(*args):
+        visits.append(args[2])
+        return groups(*args)
+
+    with monkeypatch.context() as changed:
+        changed.setattr(_gpu_xdem, "_plain_groups", group)
+        _same_rows(_gpu_xdem._sample(model, n, gpu=gpu, **kw), expected)
+        assert visits == [n]
+    for failure in (KeyboardInterrupt, _gpu.GpuMemoryError):
+        attempts = []
+
+        def fail(device, kernel, args, stream):
+            launch(device, kernel, args, stream)
+            attempts.append(type(args))
+            if len(attempts) == 1:
+                raise failure()
+
+        with monkeypatch.context() as changed:
+            changed.setattr(_gpu, "launch", fail)
+            if failure is KeyboardInterrupt:
+                with pytest.raises(KeyboardInterrupt):
+                    _gpu_xdem._sample(model, n, gpu=gpu, **kw)
+                assert attempts == [_gpu_xdem.PackedLineArgs]
+            else:
+                _same_rows(_gpu_xdem._sample(model, n, gpu=gpu, **kw), expected)
+                assert attempts == [_gpu_xdem.PackedLineArgs, _gpu_xdem.XdemArgs]
+        assert not gpu.driver.library.sdim_test_queued()
+        _same_rows(_gpu_xdem._sample(model, n, gpu=gpu, **kw), expected)
+
+
+def test_gpu_packed_line_invalid_upload():
+    args = _gpu_xdem.PackedLineArgs(items=3, sources=2, lane_bits=1, detectors=7)
+    valid = dict(first=[0, 1, 2], hits=[0, 2], t_ptr=[0, 0, 1], t_idx=[6])
+    for field, bad, error in (("first", [1, 1, 2], ValueError), ("first", [0, 2], ValueError),
+                              ("first", [0, -1, 2], ValueError), ("t_ptr", [0, 2, 1], ValueError),
+                              ("t_ptr", [0, 0, 2], ValueError), ("hits", [-1, 0], IndexError),
+                              ("hits", [0, 3], IndexError), ("t_idx", [7], IndexError)):
+        arrays = {k: np.asarray(bad if k == field else v, np.int64) for k, v in valid.items()}
+        with pytest.raises(error):
+            _gpu_xdem._upload(None, args, arrays, 4)
+
+
+@needs_compiler
+def test_plain_gpu_one_allocation(gpu, monkeypatch):
+    """Keep exact packed rows, postselection and the firing stream, including byte and word boundaries."""
+    from sdim import shift
+
+    calls = []
+    allocate = gpu.driver.cuMemAlloc_v2
+    copy = gpu.driver.cuMemcpyDtoH_v2
+
+    def allocated(at, size):
+        calls.append(("allocate", size))
+        allocate(at, size)
+
+    def copied(to, at, size):
+        assert not gpu.driver.library.sdim_test_queued()
+        calls.append(("copy", size))
+        copy(to, at, size)
+
+    monkeypatch.setattr(gpu.driver, "cuMemAlloc_v2", allocated)
+    monkeypatch.setattr(gpu.driver, "cuMemcpyDtoH_v2", copied)
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "3")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "2")
+    for width, shots in ((1, 1), (7, 255), (8, 256), (9, 257), (25, 513), (64, 512), (65, 511), (1321, 1024)):
+        model = shift.loads(f"error(0.25) D{width - 1}\nerror(0.5) D0\n", sampler_only=True)
+        options = dict(seed=17, bit_packed=True, postselect=[0] if shots == 257 else None)
+        calls.clear()
+        got = _gpu_xdem._sample(model, shots, gpu=gpu, **options)
+        assert [name for name, _ in calls] == ["allocate", "copy"]
+        assert calls[-1][1] == shots * ((width + 63) // 64) * 8
+        assert all(row.flags.c_contiguous for row in got[:2])
+        _same_rows(got, model.sample(shots, **options))
+        with monkeypatch.context() as old:
+            old.setattr(gpu.driver, "cuMemcpyDtoH_v2", None)
+            old.setattr(_gpu_xdem, "_PIECE_BYTES", 1)
+            _same_rows(got, _gpu_xdem._sample(model, shots, gpu=gpu, **options))
+
+
+@needs_compiler
+def test_plain_gpu_drains_after_error(gpu, monkeypatch):
+    from sdim import shift
+
+    model = shift.loads("error(0.25) D0 D63 D64\n", sampler_only=True)
+    options = dict(seed=np.random.SeedSequence([7, 11], spawn_key=(3,)), bit_packed=True)
+    launch, lib = _gpu.launch, gpu.driver.library
+    expected = model.sample(513, **options)
+    for failure in (KeyboardInterrupt, _gpu.GpuMemoryError):
+        attempts = []
+
+        def stopped(*args):
+            launch(*args)
+            attempts.append(args[2].items)
+            if len(attempts) == 1:
+                raise failure()
+
+        with monkeypatch.context() as changed:
+            changed.setattr(_gpu, "launch", stopped)
+            if failure is KeyboardInterrupt:
+                with pytest.raises(KeyboardInterrupt):
+                    _gpu_xdem._sample(model, 513, gpu=gpu, **options)
+            else:
+                _same_rows(_gpu_xdem._sample(model, 513, gpu=gpu, **options), expected)
+        assert not lib.sdim_test_queued()
+    with monkeypatch.context() as changed:
+        changed.setenv("SDIM_TEST_GPU_FAIL", "cuMemcpyDtoH_v2")
+        with pytest.raises(_gpu.GpuError, match="cuMemcpyDtoH_v2 failed"):
+            _gpu_xdem._sample(model, 513, gpu=gpu, **options)
+    _same_rows(_gpu_xdem._sample(model, 513, gpu=gpu, **options), expected)
 
 
 @needs_compiler
@@ -493,6 +1099,94 @@ def test_circuits_give_the_rows_of_the_cpu(gpu, q, monkeypatch):
         assert np.array_equal(totals[0], np.count_nonzero(det, axis=0)) and np.array_equal(totals[1], np.count_nonzero(obs, axis=0))
         ours.close()
     assert fills and first_events and unequal and constants == 2
+
+
+def test_packed_frame_writer_masks_the_last_byte():
+    """Include deliberately dirty padding even though the kernels zero it."""
+    from types import SimpleNamespace
+
+    stream = object.__new__(GpuFrameStream)
+    stream.tiles = SimpleNamespace(plan=SimpleNamespace(dimension=2))
+    rng = np.random.default_rng(12)
+    for width in (0, 1, 7, 8, 9, 15, 16, 17, 24, 25, 31, 32, 33, 57, 63, 64, 65, 71, 72, 129, 1321):
+        stream.columns = width, 0
+        rows = rng.integers(0, 256, size=(19, (width + 7) // 8), dtype=np.uint8)
+        rows[0] = 255
+        want = rows.copy()
+        if width % 8:
+            want[:, -1] &= (1 << (width % 8)) - 1
+        rows.flags.writeable = False
+        det = np.empty_like(rows)
+        stream._write(rows, det, np.empty((len(rows), 0), np.uint8), True, False)
+        assert np.array_equal(det, want), width
+
+
+def _packed_frame_circuit(separate):
+    circuit = Circuit(1, 2)
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.25)
+    circuit.add_gate("M", 0)
+    for i in range(25):
+        circuit.add_gate("DETECTOR", expr="rec[-1]" if i % 2 == 0 else "rec[-1] + 1")
+    if separate:
+        circuit.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1] + 1")
+    return circuit
+
+
+@needs_compiler
+def test_packed_frame_invalid_isa_keeps_the_first_draw(gpu, monkeypatch):
+    from sdim import _backend
+
+    if _backend._native() is None:
+        pytest.skip("needs the native extension")
+    circuit = _packed_frame_circuit(False)
+    want = _frames(circuit, 1, 2, 17, 12, np.uint8, True)
+    stream = GpuFrameStream([circuit], 1, 2, 17, gpu)
+    try:
+        with monkeypatch.context() as change:
+            change.setenv("SDIM_NATIVE_ISA", "sse9")
+            change.setattr(_backend, "_default_isa", None)
+            with pytest.raises(ValueError, match="SDIM_NATIVE_ISA='sse9' is not supported"):
+                stream.sample(5, bit_packed=True)
+            assert stream._next == 0
+            with _without_native():
+                first = stream.sample(5, bit_packed=True)
+        second = stream.sample(7, bit_packed=True)
+    finally:
+        stream.close()
+    for a, b, expected in zip(first, second, want, strict=True):
+        assert np.array_equal(np.concatenate([a, b]), expected)
+
+
+@needs_compiler
+@pytest.mark.parametrize("separate", [False, True])
+def test_packed_frame_calls_across_partial_tiles(gpu, separate):
+    """A retained result must survive reuse of the pinned rows, then close."""
+    circuit = _packed_frame_circuit(separate)
+    stream = GpuFrameStream([circuit], 1, 2, 17, gpu)
+    stream.tiles.piece_tiles = 1
+    size = stream.tiles.plan.shots
+    cells = ((3, False), (size - 1, True), (0, True), (11, None),
+             (2 * size + 9, True), (7, False), (size + 1, True))
+    saved = []
+    try:
+        for n, packed in cells:
+            if packed is None:
+                saved.append((stream.packed(n),))
+            else:
+                with _without_native() if n == size + 1 else nullcontext():
+                    saved.append(stream.sample(n, np.uint8, packed))
+    finally:
+        stream.close()
+    wanted = _frames(circuit, 1, 2, 17, sum(n for n, _ in cells), np.uint8)
+    at = 0
+    for (n, packed), actual in zip(cells, saved, strict=True):
+        parts = [a[at:at+n] for a in wanted]
+        if packed is None:
+            parts = [np.concatenate(parts, axis=1)]
+        for a, part in zip(actual, parts, strict=True):
+            expect = np.packbits(part, axis=1, bitorder="little") if packed is not False else part
+            assert a.flags.c_contiguous and a.dtype == np.uint8 and np.array_equal(a, expect)
+        at += n
 
 
 def _records(circuit, n, q, seed, shots, packed=False):
@@ -1262,6 +1956,8 @@ def test_the_ptx_is_made_from_the_sources():
 
 @pytest.mark.parametrize("file, arguments", [("events.hpp", EventArgs), ("records.cpp", RecordArgs),
                                              ("results.cpp", ResultArgs), ("xdem.cpp", _gpu_xdem.XdemArgs),
+                                             ("xdem.cpp", _gpu_xdem.PackedLineArgs),
+                                             ("xdem.cpp", _gpu_xdem.PackedReadoutArgs),
                                              ("xdem.cpp", _gpu_xdem.QxdemArgs)])
 def test_the_arguments_have_the_same_fields_on_both_sides(file, arguments):
     text = (ROOT / "native/src/gpu" / file).read_text(encoding="utf-8")

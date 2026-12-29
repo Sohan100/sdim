@@ -175,7 +175,7 @@ def test_exact_repeat_and_xor_thresholds(native, tmp_path, monkeypatch):
         elif n > 6 * lines:
             expected.append("xdem_repeats")
         if n:
-            expected.append("_xor_xdem_sparse" if lines // 8 <= n <= lines // 2 else "xor_xdem_ranges")
+            expected.append("_xor_xdem_sparse" if n <= lines // 2 else "xor_xdem_ranges")
         assert seen == expected, n
         monkeypatch.setattr(_backend, "native_isa", lambda: "sse2")
         reference = model.sample(1024, seed=71, bit_packed=True)
