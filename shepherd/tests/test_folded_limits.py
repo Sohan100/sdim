@@ -516,8 +516,12 @@ model = lambda k: DetectorErrorModel(q, 4 * k, 1, [ErrorMechanism(m.probability,
 det = model(60).compile_sampler(1).sample(30)[0]
 if kind == "pymatching":
     # PyMatching gets every shot of the small calls too.
-    from shepherd.decoders.pymatching_binarized_qudit_syndromes import CompiledMatchingDecoder
-    CompiledMatchingDecoder._few_local = lambda self: None
+    from shepherd.decoders import pymatching_binarized_qudit_syndromes as matching
+    matching.CompiledMatchingDecoder._few_local = lambda self: None
+    if q == 2:
+        # A slow sweep can pay for the other tables even without the local ones.
+        # Test PyMatching on every call, including the calls that rebuild its graph.
+        matching._BUILD_SCALE = float("inf")
 make_one = lambda: (make(model, 60, length=30) if kind == "folded" else
                     Decoder.create(kind).compile_decoder_for_dem(model(60)))
 want = make_one().decode_shots(det)
@@ -534,7 +538,11 @@ while at < 4000:
         done = False
     finally:
         seen = new.disarm()
+    if kind == "pymatching" and q == 2 and not done:
+        assert "_matching" not in decoder.__dict__, at
     assert np.array_equal(decoder.decode_shots(det), want), at
+    if kind == "pymatching" and q == 2:
+        assert "_matching" in decoder.__dict__ and not decoder._certified, at
     if done and seen <= at:
         break
     at += 1 if at < 100 else 13
