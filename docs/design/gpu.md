@@ -85,19 +85,32 @@ observables, selects shots and writes the requested type or bit order.
 
 ### Direct packed output for plain binary lines
 
-A large packed detector-only draw can use `sdim_xdem_packed_lines`. The CPU
+A packed detector-only draw can use `sdim_xdem_packed_lines`. The CPU
 draws the very same firing subsets once. It sends four arrays of 64-bit
 integers. Line `i` flips the targets `t_idx[t_ptr[i]:t_ptr[i+1]]` in each
 shot of `hits[first[i]:first[i+1]]`. No sorting or transpose is needed.
 Rotations, gauges, observables and residue tables keep the other kernels.
 
-The launch has as many workers as shots. Each line has the smallest power
+Normally the launch has as many workers as shots. Each line has the smallest power
 of two lanes that gives at least that many line and lane pairs in total.
 Worker `w` takes pair `w`, then `w + shots` if it exists. Lane `k` visits
 firings `k`, `k + lanes` and so on within its line. This visits each firing
 once even for an odd number of shots. Budget about 15 integer or
 load instructions per pair, 10 per firing and 10 plus a 32-bit atomic XOR
 per target, before compiling. Empty lanes still cost the pair setup.
+
+For 1,024 to 16,383 shots with 8,192 to 65,536 lines and at least
+four lines per shot, the detector-only kernel gives each line one
+worker. The host validates firing IDs against the actual shot count
+before setting the launch size. The detector-only kernel uses that size
+as a work stride. The two-plane kernel also uses it to address the
+observables, so that kernel always retains the true shot count.
+
+If the detector count is divisible by eight and the joined output fits
+in 1 MiB, the same short draw can append packed observable bytes to
+each detector row. One download then supplies two independently owned
+contiguous arrays. Detector padding would shift the observable bits,
+so all other readouts keep their previous layouts.
 
 Rows have exactly `ceil(detectors / 8)` bytes, low bit first. A target in
 shot `s` toggles the bit at `8 * s * row_bytes + target`. The zeroed device
@@ -126,6 +139,46 @@ A memory retry discards both outputs and reuses the same firings. The
 host applies detector postselection to both arrays only after both copies
 have succeeded. The separate kernel name keeps older PTX from accepting
 the longer argument list.
+
+For repeated packed draws of a compact ordinary binary file, the model
+can normally keep one idle device allocation of at most 2 MiB. For the
+direct kernels on files with at least 4,096 lines, **one** model per
+device can retain a larger block. Its limit is the smallest of 16 MiB,
+1/64 of total device memory and 1/32 of free memory at admission.
+The device holds only a weak reference. Other models never borrow the
+pointer. A first draw retains no allocation.
+Each later call checks the device, context and budget,
+refreshes its inputs, zeros its output and uses a new stream. Concurrent
+calls never share a live buffer. A draw returns its buffer to the model
+only after the copies and stream
+cleanup succeed. An error discards that draw's buffer. The model releases
+idle memory on serialization or destruction. Copies have no GPU state.
+No registry keeps a model alive. All other formats retain their original
+memory policy.
+
+For 4,096 or more lines, a buffer may keep a validated 256 KiB to 1 MiB
+prefix containing the target offsets and target IDs. An immutable host
+copy records the exact bytes sent. A matching layout and a byte comparison
+of **both** current arrays are required before skipping that part of the
+transfer. Comparing the full contiguous buffers in place avoids a second
+temporary copy. Every overwrite invalidates the snapshot first. The firing
+ranges and IDs are always checked and uploaded again.
+
+For an ordinary packed file of 128 to 4,095 lines, repeated draws of
+2 to 1,024 shots can prepare the hit IDs and line offsets in one native
+host call. The call starts from the private child generator's PCG64
+state, performs the same short-batch count, hit and collision draws,
+and returns both arrays and the full next state. The model retains no
+part of that state. A buffered word at entry, an uncertain count,
+a replacement hook or a failed check against the installed NumPy keeps
+the ordinary path. Device kernels and their memory policy are unchanged.
+
+For 2 to 12,000 shots and 4,096 to 131,072 lines, the model's GPU slot
+can also hold one immutable host index of repeated probabilities, one
+byte per line plus at most 64 rates. The CPU sampler's own index stays
+separate. The native count draw checks the current rates on every use.
+A declined draw consumes no random numbers. Neither cached object
+contains generator state, a result or an alias of the input.
 
 ## Calls, memory and errors
 

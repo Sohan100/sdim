@@ -1252,6 +1252,7 @@ def _small_calls():
     return calls
 
 
+@lru_cache(maxsize=1)
 def _circuit_core():
     from . import _circuit_core as module
     return module
@@ -1276,6 +1277,14 @@ def is_small(shots: int, values: int, dtype, bit_packed: bool, work: float) -> b
     caches, so it is for little `work` in ns and few bytes. It saves about 0.02 ms.
     """
     return shots * ((values + 7) // 8 if bit_packed else values * dtype.itemsize) <= _SMALL_BYTES and work < 2 * _THREAD_NS
+
+
+def _finish_object(state, made):
+    det, obs, state["_pending_reference"] = made
+    state["_reference_records"] = state["_measurement_results"] = None
+    state.pop("_lazy_tableau", None)
+    state["_stabilizer_tableau"] = None
+    return det, obs
 
 
 def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = False):
@@ -1308,6 +1317,12 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     kept = kept_by(program, "_forward_plan")
     plan = found = None
     if type(store) is _OperationStore and not store.closed:
+        # An unchanged, previously compiled text needs only one view of the
+        # object. Declining leaves both seeds untouched for the usual path.
+        if (kept is None and (text := store.unread) is not None and text[1][2].get("frames") and _runs_objects()
+                and (made := _circuit_core().repeat_text(circuit, store, shots, n, q, dtype, bit_packed,
+                                                         more, program._reference_seed))):
+            return _finish_object(state, made)
         # Calls go from the pending ones to the rows, so in this order none is missed.
         pending = 0 if store.unread is not None else len(store.pending)
         again = kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == _store_key(store, n, q, False)[1:]
@@ -1330,11 +1345,7 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
             return None             # frame_sampler asks the same
         if (plan is None and not again and (shots < _TABLE_SHOTS[q > 2] or store.unread is not None) and takes_few(store)
                 and (made := _circuit_core().few_detectors(circuit, shots, n, dtype, bit_packed, program._reference_seed))):
-            det, obs, state["_pending_reference"] = made
-            state["_reference_records"] = state["_measurement_results"] = None
-            state.pop("_lazy_tableau", None)
-            state["_stabilizer_tableau"] = None
-            return det, obs
+            return _finish_object(state, made)
         if plan is None and not again and not more and shots < _TABLE_SHOTS[q > 2] and q < 1 << 31 and (kept is None or kept[0][0] != "copy"):
             if pending or store.folded:
                 store._packed()
@@ -1488,13 +1499,19 @@ def is_long(circuits: list) -> bool:
     return total > _LONG
 
 
+@lru_cache(maxsize=1)
+def _object_runner():
+    from .tableau import tableau_runner
+    return tableau_runner
+
+
 def _runs_objects() -> bool:
     """Whether the reference shot may run on the object of a circuit."""
     if _backend._native() is None:
         return False
-    from .tableau import tableau_runner
-
-    return bool(tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED)
+    # Resolve the module once. Its native and JIT flags are live settings.
+    runner = _object_runner()
+    return bool(runner._NATIVE_RUN and runner.JIT_ENABLED)
 
 
 def _zero_records(circuits: list, plan: ForwardPlan, initial) -> tuple:

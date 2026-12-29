@@ -11,12 +11,14 @@ import math
 import operator
 from contextlib import closing
 from functools import lru_cache
+from weakref import ref
 
 import numpy as np
 
 from . import _gpu
 from ._geometric import _skip_unit
 from ._lazy_jit import _kernel
+from ._locks import under_lock
 from ._magic_xdem import XdemModel, _check_threads, _fired, _mask_of
 from .dem import _open_unit, _postselect_indices, _postselected
 
@@ -46,20 +48,90 @@ class PackedReadoutArgs(ctypes.Structure):
         "items sources lane_bits detectors observables t_ptr t_idx first hits rows").split()]
 
 
+def _check_columns(key, column, offsets, values, count, limit):
+    if (len(offsets) != count + 1 or offsets[0] or int(offsets[-1]) != len(values)
+            or (offsets[1:] < offsets[:-1]).any()):
+        raise ValueError(f"invalid {key} firing ranges")
+    if len(values) and int(values.max()) >= limit:
+        raise IndexError(f"{column} outside its range of {limit} entries")
+
+
+def _same_target_bytes(column, saved):
+    # Exact contiguous int64 arrays export all their bytes as a simple
+    # buffer. Equal lengths turn the prefix test into a full comparison.
+    return type(saved) is bytes and len(saved) == column.nbytes and saved.startswith(column)
+
+
+def _upload_columns(table, args, arrays, extra, previous):
+    """Reuse an exact validated prefix of this allocation. Always refresh the firing columns."""
+    from . import _magic_xdem as core
+
+    direct = type(args) is PackedLineArgs or type(args) is PackedReadoutArgs
+    keys = ("first", "hits") if direct else ("cuts", "lines")
+    if (not np.little_endian or np.empty is not core._SHORT_EMPTY
+            or (not direct and type(args) is not XdemArgs) or tuple(arrays) != ("t_ptr", "t_idx", *keys)
+            or any(type(a) is not np.ndarray or a.ndim != 1 or a.dtype != "int64"
+                   or not a.flags.c_contiguous for a in arrays.values())):
+        return None
+    ptr, idx, cuts, hits = arrays.values()
+    n_ptr, n_idx = len(ptr), len(idx)
+    fixed = 8 * (n_ptr + n_idx)
+    if not (1 << 18) <= fixed <= (1 << 20):
+        return None
+    if direct:
+        count, limit = args.sources, args.detectors + getattr(args, "observables", 0)
+        rows, bound = count, args.items
+    else:
+        count, limit = n_ptr - 1, 64 * args.words
+        rows, bound = extra // (8 * (args.words + 1)), count
+    # Equality of bytes is required even for read-only views. An alias
+    # may edit the underlying storage, including an interior CSR offset.
+    layout = (type(args), count, limit, n_ptr, n_idx)
+    reuse = (previous is not None and layout == previous[0] and table.base is not None
+             and _same_target_bytes(ptr, previous[1]) and _same_target_bytes(idx, previous[2]))
+    start = 0 if reuse else n_ptr + n_idx
+    words = np.empty(start + len(cuts) + len(hits), dtype="uint64")
+    if (words.shape != (start + len(cuts) + len(hits),) or words.dtype != "uint64"
+            or not words.flags.c_contiguous or not words.flags.owndata):
+        raise ValueError("invalid packed transfer buffer")
+    if not reuse:
+        a, b = words[:n_ptr], words[n_ptr:start]
+        a[:] = ptr
+        b[:] = idx
+        _check_columns("t_ptr", "t_idx", a, b, count, limit)
+        # Snapshot the actual transfer, never the mutable source arrays.
+        previous = layout, a.tobytes(), b.tobytes()
+    a, b = words[start:start + len(cuts)], words[start + len(cuts):]
+    a[:] = cuts
+    b[:] = hits
+    _check_columns(*keys, a, b, rows, bound)
+    base = table.room(fixed + a.nbytes + b.nbytes + extra)
+    sent = base + fixed if reuse else base
+    table.gpu.driver.cuMemcpyHtoD_v2(sent, words.ctypes.data, words.nbytes)
+    args.t_ptr, args.t_idx = base, base + 8 * n_ptr
+    setattr(args, keys[0], base + fixed)
+    setattr(args, keys[1], base + fixed + a.nbytes)
+    table.targets = previous
+    return sent + words.nbytes
+
+
 def _check_packed(args, arrays):
     """Check the actual unsigned upload, including any negative index that wrapped."""
     targets = args.detectors + (args.observables if type(args) is PackedReadoutArgs else 0)
     for key, column, limit in (("t_ptr", "t_idx", targets), ("first", "hits", args.items)):
-        offsets, values = arrays[key], arrays[column]
-        if (len(offsets) != args.sources + 1 or offsets[0] or int(offsets[-1]) != len(values)
-                or (offsets[1:] < offsets[:-1]).any()):
-            raise ValueError(f"invalid {key} firing ranges")
-        if len(values) and int(values.max()) >= limit:
-            raise IndexError(f"{column} outside its range of {limit} entries")
+        _check_columns(key, column, arrays[key], arrays[column], args.sources, limit)
 
 
 def _upload(table, args, arrays, extra=0):
     """Copy the read-only columns with one allocation and one transfer."""
+    if type(table) is _Scratch:
+        # Every full upload can replace the prefix, even on a different
+        # layout or an ineligible draw. Invalidate before touching the block.
+        previous, table.targets = table.targets, None
+        if extra and len(arrays["t_ptr"]) > 4096:
+            end = _upload_columns(table, args, arrays, extra, previous)
+            if end is not None:
+                return end
     words = np.empty(sum(np.size(a) for a in arrays.values()), dtype=np.uint64)
     offsets = {}
     checked = {} if type(args) in (PackedLineArgs, PackedReadoutArgs) else None
@@ -289,13 +361,182 @@ def _large_offsets(rng, shots, p):
 _LARGE_OFFSETS = _large_offsets
 
 
+def _indexed_draw(slot, native, rng, p):
+    """Use only the existing checked NumPy law and an immutable GPU-local line index."""
+    from . import _backend, _magic_xdem as core
+
+    if (type(p) is not np.ndarray or not 4096 <= len(p) <= 131072 or p.dtype != np.float64
+            or not p.flags.c_contiguous or not p.flags.aligned or np.empty is not core._SHORT_EMPTY
+            or np.random.Generator is not core._GENERATOR or np.random.PCG64 is not core._PCG64
+            or type(rng.bit_generator) is not core._PCG64 or _backend._native is not core._native
+            or core._pcg_counts is not core._PCG_COUNTS):
+        return None
+    hooks = (core._native, core._try_count_offsets, core._pcg_counts, core._pcg_hits, core._native_redraw,
+             core._draws_as_choice, core._draws_as_binomial, core._pcg_compatible, core._hits_compatible)
+    if any(f is not g for f, g in zip(hooks, core._BYTE_HOOKS, strict=True)):
+        return None
+    indexed = getattr(native, "xdem_indexed_count_offsets", None)
+    words = getattr(native, "_xdem_pcg_offsets", None)
+    if (indexed is None or indexed is not getattr(native, "_stock_xdem_indexed_count_offsets", None)
+            or words is None or words is not getattr(native, "_stock_xdem_pcg_offsets", None)
+            or not core._draws_as_binomial(native.xdem_count_offsets)):
+        return None
+
+    def offsets(source, shots, rates):
+        # No pointer to an editable array is retained. Both native calls
+        # compare every current rate bit with the index before accepting it.
+        out = np.empty(len(rates) + 1, dtype=np.int64)
+        previous = slot.rates
+        if type(previous) is native._XdemRateIndex:
+            if (core._pcg_compatible(words, indexed, np.__version__)
+                    and core._pcg_counts(words, source, shots, rates, out, previous)):
+                return out
+        else:
+            previous = None
+        # A changed rate, a buffered word or a delicate inversion boundary
+        # uses a disposable stream. Refusal leaves the original untouched.
+        trial = core._GENERATOR(core._PCG64(0))
+        trial.bit_generator.state = source.bit_generator.state
+        index = indexed(trial.bit_generator.capsule, trial.binomial, shots, rates, out, previous)
+        if type(index) is not native._XdemRateIndex:
+            return None
+        slot.rates = index
+        source.bit_generator.state = trial.bit_generator.state
+        return out
+
+    return offsets
+
+
+def _short_from_state(draw, rng, shots, p):
+    """Commit one complete ordinary GPU firing draw, including any saved upper word."""
+    bitgen = rng.bit_generator
+    saved = bitgen.state
+    if saved.get("bit_generator") != "PCG64" or saved.get("has_uint32") != 0:
+        return None
+    state, inc = saved["state"]["state"], saved["state"]["inc"]
+    mask = (1 << 64) - 1
+    result = draw(shots, p, state & mask, state >> 64, inc & mask, inc >> 64, np.empty)
+    if result is None:
+        return None
+    hits, first, lo, hi, held, word = result
+    saved["state"]["state"] = lo | (hi << 64)
+    # A zero-hit draw consumes no bounded integers. Its unused word
+    # must survive too, even when has_uint32 is clear.
+    if len(hits):
+        saved["has_uint32"], saved["uinteger"] = held, word
+    bitgen.state = saved
+    return hits, first
+
+
+@lru_cache(maxsize=None)
+def _short_draw_agrees(draw, version):
+    """Check the installed NumPy's counts, hit order, redraws and full final state."""
+    from . import _magic_xdem as core
+
+    from sys import modules
+
+    # A hook installed before either SDIM import can already be in the
+    # stock binding tuple. Check the original NumPy exports as well.
+    base = modules.get("numpy._core" if version.startswith("2.") else "numpy.core")
+    index = modules.get("numpy.lib._index_tricks_impl" if version.startswith("2.") else "numpy.lib.index_tricks")
+    if type(base) is not type(np) or type(index) is not type(np):
+        return False
+    aliases = "ndarray float64 int64 uint8 empty zeros array array_equal asarray arange cumsum repeat multiply"
+    if (any(name not in vars(base) or vars(base)[name] is not vars(np).get(name) for name in aliases.split())
+            or vars(index).get("r_") is not vars(np).get("r_")):
+        return False
+    pieces = version.split(".")
+    if len(pieces) != 3 or not all(p.isdecimal() for p in pieces):
+        return False
+    major, minor, patch = map(int, pieces)
+    if not ((1, 23, 2) <= (major, minor, patch) < (1, 27, 0) or major == 2 and minor <= 5):
+        return False
+    for n, seed in ((3, 0), (31, 734), (256, 1), (1024, 2**64 - 1)):
+        p = np.zeros(128)
+        p[:8] = ([.125, .25, .5, .75, .875, .01, 0., 1.] if n == 256 else
+                 [0., 1., .75/n, .125/n, 1. - .5/n, 2./n, min(8./n, .5), 1./n])
+        child = np.random.SeedSequence(seed, spawn_key=(0,))
+        a, b = core._GENERATOR(core._PCG64(child)), core._GENERATOR(core._PCG64(child))
+        got = _short_from_state(draw, a, n, p)
+        if got is None:
+            return False
+        counts = b.binomial(n, p)
+        hits = b.integers(0, n, size=int(counts.sum()), dtype=np.int64)
+        if not np.array_equal(got[1][1:], np.cumsum(counts)) or got[1][0]:
+            return False
+        # The cumulative check above covers every offset. Only the
+        # first eight rates can fire. Avoid boxing long rows of shot IDs.
+        starts = got[1][:9].tolist()
+        for start, end in zip(starts[:-1], starts[1:], strict=True):
+            count = end - start
+            if count <= 1:
+                continue
+            row = hits[start:end]
+            if count < 24:
+                repeated = len(set(row)) < count
+            else:
+                seen = np.zeros(n, np.uint8)
+                seen[row] = 1
+                repeated = int(seen.sum()) < count
+            if repeated:
+                row[:] = b.choice(n, size=count, replace=False)
+        if not np.array_equal(got[0], hits) or a.bit_generator.state != b.bit_generator.state:
+            return False
+    return True
+
+
+def _short_gpu_draw(model, factory, rng, shots, p):
+    """Small ordinary files with the exact stock draw and output hooks."""
+    from . import _magic_xdem as core
+
+    if (factory is not core._DEFAULT_RNG or type(rng) is not core._GENERATOR
+            or type(rng.bit_generator) is not core._PCG64 or _fired is not core._REPEATED[0]
+            or _plain_fired is not _LINE_INPUTS[0] or core._native is not core._ONE_NATIVE
+            or p.dtype != np.float64 or not p.flags.c_contiguous or not p.flags.aligned):
+        return None
+    # Only a repeated file with its original workspace can use this.
+    state = object.__getattribute__(model, "__dict__")
+    if type(state) is not dict or any(type(k) is not str for k in state):
+        return None
+    slot = state.get("_gpu_workspace")
+    if type(slot) is not _Slot or slot.model() is not model:
+        return None
+    native = core._native()
+    if type(native) is not type(np):
+        return None
+    ext = vars(native)
+    matches = ext.get("_stock_xdem_same_bindings")
+    draw = ext.get("_stock_xdem_gpu_short_firings")
+    if (matches is None or ext.get("_xdem_same_bindings") is not matches
+            or draw is None or ext.get("_xdem_gpu_short_firings") is not draw
+            or ext.get("xdem_redraw") is None or ext.get("xdem_repeats") is None
+            or ext.get("xdem_redraw") is not ext.get("_stock_xdem_redraw")
+            or ext.get("xdem_repeats") is not ext.get("_stock_xdem_repeats")):
+        return None
+    if not matches(core._DENSE_BINDINGS, state) or not core._unhooked() or core._replaced():
+        return None
+    table = state.get("lines", state.get("_view"))
+    if type(table) is not core._LineTable:
+        if (type(table) is not core._FullView or core._FullView.__base__ is not core._LineTable
+                or vars(core._FullView).keys() != core._FULL_VIEW_FIELDS):
+            return None
+    if table._p is not p or not _short_draw_agrees(draw, np.__version__):
+        return None
+    return _short_from_state(draw, rng, shots, p)
+
+
 def _plain_fired(model, factory, rng, shots, p):
     """Use the CPU's private repeated-rate draw only for an ordinary, unhooked table.
 
-    No cached index is needed. A native refusal leaves the stream untouched for
+    A refused draw leaves the stream untouched for
     the usual NumPy draws, collision test and repeat draws in _fired.
     """
     fire = _fired
+    if (type(shots) is int and 2 <= shots <= 1024 and type(p) is np.ndarray
+            and p.ndim == 1 and 128 <= p.size < 4096 and fire is _FIRED and type(model) is XdemModel):
+        small = _short_gpu_draw(model, factory, rng, shots, p)
+        if small is not None:
+            return small
     if ((2 <= shots <= 12000 or shots in (16384, 32768, 65536))
             and type(p) is np.ndarray and p.ndim == 1 and p.size >= 4096
             and fire is _FIRED and type(model) is XdemModel):
@@ -312,13 +553,136 @@ def _plain_fired(model, factory, rng, shots, p):
                 counts = getattr(native, "xdem_count_offsets", None)
                 if counts is not None and counts is getattr(native, "_stock_xdem_count_offsets", None):
                     if shots <= 12000:
+                        slot = state.get("_gpu_workspace")
+                        if type(slot) is _Slot and slot.model() is model:
+                            draw = _indexed_draw(slot, native, rng, p)
+                            if draw is not None:
+                                return fire(rng, shots, p, ranges=True, _gpu_offsets=draw)
                         return fire(rng, shots, p, ranges=True, _compact=True)
                     if _large_offsets is _LARGE_OFFSETS:
                         return fire(rng, shots, p, ranges=True, _gpu_offsets=_large_offsets)
     return fire(rng, shots, p, ranges=True)
 
 
-def _plain_piece(gpu, args, arrays, cuts, lines, out, obs=None):
+# At most one idle allocation per repeatedly sampled compact model.
+# Never retain a stream, mutable input, random state or result.
+_SCRATCH_LIMIT = 2 << 20
+_GPU_MEMORY = _gpu.Memory
+
+
+class _Scratch:
+    def __init__(self, gpu, capacity):
+        self.gpu = gpu
+        self.memory = _gpu.Memory(gpu)
+        self.capacity = capacity
+        self.base = None
+        self.targets = None
+
+    def room(self, size):
+        if size > self.capacity:
+            raise _gpu.GpuMemoryError("the packed GPU table grew during upload")
+        if self.base is None:
+            try:
+                self.base = self.memory.room(self.capacity)
+            except _gpu.GpuMemoryError:
+                if self.capacity == size:
+                    raise
+                # Allow the exact request even when rounding up cost too much.
+                self.memory.close()
+                self.memory = _gpu.Memory(self.gpu)
+                self.capacity = size
+                self.base = self.memory.room(size)
+        return self.base
+
+
+def _large_owner(gpu):
+    owner = vars(gpu).get("_xdem_large")
+    return owner() if type(owner) is ref else owner
+
+
+class _Slot:
+    """Transfer ownership under the device lock. No lock across a draw."""
+    def __init__(self, model, gpu):
+        self.model, self.device = ref(model), ref(gpu)
+        self.context = gpu._context
+        self.idle = {}
+        self.rates = None
+
+    def take(self, gpu, size, limit):
+        # A busy or competing model keeps its ordinary per-call policy.
+        # This is only a hint. Publication rechecks the owner under lock.
+        if size > _SCRATCH_LIMIT:
+            owner = _large_owner(gpu)
+            if owner is not None and owner is not self.idle.get(0):
+                return None
+        # Nothing reachable through the model while the block is in use.
+        # A concurrent or reentrant draw gets its own allocation.
+        block = under_lock(gpu._lock, self.idle.pop, 0, None)
+        if block is not None:
+            if size <= block.capacity <= limit:
+                return block
+            block.memory.close()
+        return _Scratch(gpu, min(limit, (size + 65535) & ~65535))
+
+    def _offer_large(self, block):
+        owner = _large_owner(block.gpu)
+        if owner is not None and owner is not block:
+            return False
+        # Only the model owns the block. Publish the weak reservation
+        # before placing it there, so an interrupt cannot leave two owners.
+        block.gpu._xdem_large = ref(block)
+        return self.idle.setdefault(0, block) is block
+
+    def give_back(self, block):
+        # Publish only completed work. Once published, this thread must
+        # never free the buffer, even when interrupted on return.
+        if block.capacity > _SCRATCH_LIMIT:
+            lock = block.gpu._lock
+            # A callback inside another publication must not overtake it.
+            if lock._is_owned() or not under_lock(lock, self._offer_large, block):
+                block.memory.close()
+        elif under_lock(block.gpu._lock, self.idle.setdefault, 0, block) is not block:
+            block.memory.close()
+
+
+def _workspace(model, gpu, size, cap=None):
+    if (size > (_SCRATCH_LIMIT if cap is None else cap) or type(model) is not XdemModel or type(gpu) is not _gpu.Device
+            or _gpu.Memory is not _GPU_MEMORY or _upload is not _LINE_INPUTS[3]
+            or _plain_fired is not _LINE_INPUTS[0] or _plain_groups is not _LINE_INPUTS[1]
+            or _fired is not _FIRED):
+        return None
+    from . import _magic_xdem as core
+
+    if size > _SCRATCH_LIMIT:
+        # Only the process's primary Device for this context may claim a
+        # large reservation. Never initialize or rediscover a driver here.
+        known = _gpu._found
+        if known is None or not any(gpu is device for device in known[0]):
+            return None
+    if not core._unhooked() or core._replaced():
+        return None
+    state = model.__dict__
+    table = state.get("lines", state.get("_view"))
+    if (type(table) is not core._LineTable and type(table) is not core._FullView) or "_arrays" in state:
+        return None
+    slot = state.get("_gpu_workspace")
+    if slot is None:
+        # One-shot calls never retain an allocation. Do not store a
+        # pointer on the device, in the module or in a global model map.
+        state.setdefault("_gpu_workspace", _Slot(model, gpu))
+        return None
+    if (type(slot) is _Slot and slot.model() is model and slot.device() is gpu
+            and slot.context == gpu._context):
+        return slot
+    return None
+
+
+def _source_grid(shots, sources):
+    """Enough lines to spread a short packed draw across more blocks."""
+    return 1024 <= shots < 16384 and max(8192, 4 * shots) <= sources <= 65536
+
+
+def _plain_piece(gpu, args, arrays, cuts, lines, out, obs=None, *, model=None):
     """Draw a whole ordinary file with one allocation. Return False to use the piecewise path."""
     driver = gpu.driver
     copy = getattr(driver, "cuMemcpyDtoH_v2", None)
@@ -352,18 +716,32 @@ def _plain_piece(gpu, args, arrays, cuts, lines, out, obs=None):
     if total > _PIECE_BYTES:
         return False
     with gpu.current():
-        if total > gpu.free_memory() // 8:
+        limit = min(_PIECE_BYTES, gpu.free_memory() // 8)
+        if total > limit:
             return False
+        cap = _SCRATCH_LIMIT
+        if (total > cap and cap == 2 << 20 and direct and args.sources >= 4096
+                and type(gpu) is _gpu.Device):
+            cap = min(16 << 20, gpu.memory // 64, limit // 4)
+        slot = _workspace(model, gpu, total, cap)
+        scratch = slot.take(gpu, total, min(limit, cap)) if slot is not None else None
+        success = False
         try:
             with closing(_gpu.Memory(gpu)) as memory:
                 stream = memory.stream()
                 try:
-                    args.rows = _upload(memory, args, columns, storage)
+                    table = memory if scratch is None else scratch
+                    args.rows = _upload(table, args, columns, storage)
                 except _gpu.GpuMemoryError:
                     return False       # several small allocations may still fit
                 if not direct:
                     args.scratch = args.rows + out.nbytes
                     args.items = args.shots = len(out)
+                elif type(args) is PackedLineArgs and not args.lane_bits and _source_grid(args.items, args.sources):
+                    # Only this kernel uses items solely as a work stride.
+                    # All bounds, transfers and row addresses above used the
+                    # true shot count. Never widen the two-plane stride.
+                    args.items = args.sources
                 driver.cuMemsetD8Async(args.rows, 0, storage, stream)
                 _gpu.launch(gpu, gpu.kernel("xdem", kernel), args, stream)
                 # Wait for this stream before a synchronous copy into ordinary NumPy memory.
@@ -372,10 +750,19 @@ def _plain_piece(gpu, args, arrays, cuts, lines, out, obs=None):
                 copy(out.ctypes.data, args.rows, out.nbytes)
                 if split:
                     copy(obs.ctypes.data, args.rows + out.nbytes, obs.nbytes)
+            success = True
         except _gpu.GpuMemoryError:
             if len(out) <= _BLOCK:
                 raise
             return False
+        finally:
+            # Stream ownership is local to this call. It has been drained
+            # and destroyed before the allocation can be published again.
+            if scratch is not None:
+                if success:
+                    slot.give_back(scratch)
+                else:
+                    scratch.memory.close()
     return True
 
 
@@ -405,12 +792,20 @@ def _packed_lines(gpu, model, factory, nd, shots, arrays, fs, first, no=0):
     if (sources < 32 or len(fs) > 8 * shots or len(arrays["t_idx"]) > 8 * sources
             or shots * (width + obs_width) > _PIECE_BYTES):
         return None
+    split_at = 0
+    if (no and not nd % 8 and shots * (width + obs_width) <= 1 << 20 and _source_grid(shots, sources)):
+        # An integral detector byte count preserves every observable bit
+        # in the joined row. Bound the extra host allocation for splitting.
+        split_at = width
+        nd, width, no = nd + no, width + obs_width, 0
     bits = ((shots - 1) // sources).bit_length()
     args = (PackedReadoutArgs(items=shots, sources=sources, lane_bits=bits, detectors=nd, observables=no)
             if no else PackedLineArgs(items=shots, sources=sources, lane_bits=bits, detectors=nd))
     out = np.empty((shots, width), dtype=np.uint8)
     obs = np.empty((shots, obs_width), dtype=np.uint8) if no else None
-    if _plain_piece(gpu, args, arrays, first, fs, out, obs):
+    if _plain_piece(gpu, args, arrays, first, fs, out, obs, model=model):
+        if split_at:
+            return out[:, :split_at].copy(), out[:, split_at:].copy()
         return out, obs if no else np.empty((shots, 0), np.uint8)
     return None
 
@@ -454,7 +849,7 @@ def _file(model, shots, seed, postselect, bit_packed, gpu):
     split = packed and no and 1024 <= shots <= 1 << 24 and len(p) >= 32 and _plain_fired is _LINE_INPUTS[0]
     if plain or split:
         fs, first = _plain_fired(model, factory, rng, shots, p)
-        if split or 16384 <= shots <= 1 << 24:
+        if split or 16384 <= shots <= 1 << 24 or _source_grid(shots, len(p)):
             rows = _packed_lines(gpu, model, factory, nd, shots, arrays, fs, first, no)
             if rows is not None:
                 return model._selected(*rows, mask, bit_packed)
@@ -476,7 +871,9 @@ def _file(model, shots, seed, postselect, bit_packed, gpu):
             _gpu.launch(gpu, gpu.kernel("xdem", "sdim_xdem_coins"), args, stream)
 
     out = np.empty((shots, words * 8), dtype=np.uint8)
-    if plain and out.shape == (shots, words * 8) and _plain_piece(gpu, args, arrays, cuts, lines, out):
+    if plain and out.shape == (shots, words * 8) and (
+            _plain_piece(gpu, args, arrays, cuts, lines, out, model=model)
+            if _plain_piece is _LINE_INPUTS[2] else _plain_piece(gpu, args, arrays, cuts, lines, out)):
         # No shared byte with observables. Drop the kernel's whole-word padding.
         width = -(-nd // 8)
         if width in (2, 4) and shots >= 1024:

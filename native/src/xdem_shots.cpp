@@ -1715,11 +1715,10 @@ bool short_counts(int shots, const double* rates, size_t lines, ShortPcg& pcg,
 // Reproduce _fired(..., ranges=True) for small batches, independently of
 // whether a line has special targets. False leaves the caller free to replay
 // the entire draw in NumPy. No live generator or output is touched on refusal.
-bool short_fired(int shots, const double* rates, size_t lines, const uint32_t* pool,
+bool short_fired(int shots, const double* rates, size_t lines, ShortPcg& pcg,
                  std::vector<int64_t>& fs, std::vector<int64_t>& first, ShortInversions& saved) {
-    if (shots < 2 || shots > kDenseShots || lines > kMostLines || (!rates && lines) || !pool || &fs == &first ||
+    if (shots < 2 || shots > kDenseShots || lines > kMostLines || (!rates && lines) || &fs == &first ||
         (shots > 1024 && lines > 4096)) return false;
-    ShortPcg pcg(pool);
     std::vector<int64_t> starts(lines + 1);
     if (!short_counts(shots, rates, lines, pcg, starts, saved)) return false;
 
@@ -1764,6 +1763,36 @@ bool short_fired(int shots, const double* rates, size_t lines, const uint32_t* p
     first.swap(starts);
     return true;
 }
+
+bool short_fired(int shots, const double* rates, size_t lines, const uint32_t* pool,
+                 std::vector<int64_t>& fs, std::vector<int64_t>& first, ShortInversions& saved) {
+    if (!pool) return false;
+    ShortPcg pcg(pool);
+    return short_fired(shots, rates, lines, pcg, fs, first, saved);
+}
+
+// A private GPU host transaction. There is no caller-owned output,
+// mutable generator or retained rate index. The existing short sampler
+// declines ambiguous probabilities before the caller commits either word.
+#if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_GIL_DISABLED) && !defined(Py_LIMITED_API) && !defined(PYPY_VERSION)
+nb::object gpu_short_firings(int shots, const Probabilities& p, uint64_t lo, uint64_t hi,
+                             uint64_t inc_lo, uint64_t inc_hi, nb::handle empty) {
+    const size_t n = p.shape(0);
+    if (shots < 2 || shots > 1024 || n < 128 || n >= 4096 || !(inc_lo & 1) ||
+        !p.data() || reinterpret_cast<uintptr_t>(p.data()) % alignof(double))
+        return nb::none();
+    using U128 = ShortPcg::U128;
+    ShortPcg pcg((U128{hi} << 64) | lo, (U128{inc_hi} << 64) | inc_lo);
+    ShortInversions scratch;
+    std::vector<int64_t> hits, first;
+    if (!short_fired(shots, p.data(), n, pcg, hits, first, scratch)) return nb::none();
+    auto& np = sdim_native::numpy_out_detail::numpy();
+    if (!np.ok() || !np.new_from_descr || np.empty_fn != empty.ptr()) return nb::none();
+    return nb::make_tuple(sdim_native::numpy_array(std::move(hits)), sdim_native::numpy_array(std::move(first)),
+                          static_cast<uint64_t>(pcg.state), static_cast<uint64_t>(pcg.state >> 64),
+                          static_cast<int>(pcg.held), pcg.high);
+}
+#endif
 
 // Read the native loader's one-dimensional columns without coercions. A
 // contiguous view can still be unaligned. Its owner stays pinned until the
@@ -1810,7 +1839,14 @@ struct ReaderColumn {
 // takes the normal Python checks, including inherited or replaced hooks.
 #if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_GIL_DISABLED) && !defined(Py_LIMITED_API) && !defined(PYPY_VERSION)
 bool same_short_bindings(nb::tuple groups, nb::dict state) {
-    if (!PyDict_CheckExact(state.ptr())) return false;
+    if (!PyTuple_CheckExact(groups.ptr()) || !PyDict_CheckExact(state.ptr())) return false;
+    // A key can compare equal to e.g. "lines" while raising on a later
+    // lookup. Decline before probing any hook, including absent keys the
+    // normal Python path may never read. PyDict_Next runs no comparison.
+    Py_ssize_t cursor = 0;
+    PyObject* entry;
+    while (PyDict_Next(state.ptr(), &cursor, &entry, nullptr))
+        if (!PyUnicode_CheckExact(entry)) return false;
     for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(groups.ptr()); ++i) {
         PyObject* group = PyTuple_GET_ITEM(groups.ptr(), i);
         if (!PyTuple_CheckExact(group)) return false;
@@ -2161,6 +2197,9 @@ void register_xdem_shots(nb::module_& m) {
              nb::arg("hi"), nb::arg("prefix").noconvert(), nb::arg("nd"), nb::arg("dets").noconvert(),
              nb::arg("obs").noconvert().none(), nb::arg("isa"));
 #if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_GIL_DISABLED) && !defined(Py_LIMITED_API) && !defined(PYPY_VERSION)
+    m.def("_xdem_gpu_short_firings", &gpu_short_firings, nb::arg("shots").noconvert(), nb::arg("p").noconvert(),
+          nb::arg("lo"), nb::arg("hi"), nb::arg("inc_lo"), nb::arg("inc_hi"), nb::arg("empty"));
+    m.attr("_stock_xdem_gpu_short_firings") = m.attr("_xdem_gpu_short_firings");
     m.def("_xdem_same_bindings", &same_short_bindings, nb::arg("groups").noconvert(), nb::arg("state").noconvert());
     m.attr("_stock_xdem_same_bindings") = m.attr("_xdem_same_bindings");
 #endif

@@ -17,6 +17,10 @@ class PendingShot(PendingFrame):
     n = property(lambda self: self.core.num_qudits)
     q = property(lambda self: self.core.dimension)
 
+    @property
+    def size(self):
+        return self.core.num_qudits, self.core.dimension
+
     def circuit(self):
         """The circuit without its noise and its detectors."""
         core = self.core

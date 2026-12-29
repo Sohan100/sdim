@@ -353,12 +353,16 @@ class XdemModel:
         state.pop("_flat", None)
         state.pop("_short_plan", None)
         state.pop("_medium_plan", None)
+        state.pop("_gpu_workspace", None)   # release idle device storage
         state.get("_memo", {}).pop("shots", None)   # a native object, made again when it is needed
         if (view := state.pop("_view", None)) is not None:
             kernel = state.get("_memo", {}).get("kernel")
             if kernel is not None and kernel[0] is view:
                 del state["_memo"]["kernel"]
-        return {**{f.name: state[f.name] for f in fields(self) if f.name in state}, **state}
+        result = {**{f.name: state[f.name] for f in fields(self) if f.name in state}, **state}
+        # Releasing device storage can run a finalizer that samples this model again.
+        result.pop("_gpu_workspace", None)
+        return result
 
     @classmethod
     def from_file(cls, path, *, sampler_only: bool = False, threads=None) -> "XdemModel":
@@ -962,6 +966,11 @@ class XdemModel:
                 rows = _one_rows(self, seed, threads is not None)
                 if rows is not None:
                     return rows
+            elif bit_packed is False and type(self) is XdemModel:
+                dense = _one_rows(self, seed, threads is not None, packed=False)
+                if dense is not None:
+                    out, nd = dense
+                    return out[:, :nd], out[:, nd:]
             found = self._as_read("xdem_one") if threads is None else _explicit_one(self)
             if found is not None:
                 draw, flat = found
@@ -1073,12 +1082,16 @@ class XdemModel:
                     native = _fallback_native() if compact or self.sampler_only else None
                     apply = getattr(native, "xor_xdem_ranges", None)
                     if apply is None:
+                        if (owned and bit_packed is True and type(self) is XdemModel and fire is _REPEATED[0]
+                                and _live_packed_xor(self, dets, obs, nd, no, fs, first, ptr, idx)):
+                            return self._selected(dets, obs, mask, bit_packed)
                         from ._magic_xdem_kernel import xor_plain_ranges as apply
                     elif (sparse_isa and apply is getattr(native, "_stock_xor_xdem_ranges", None)
                           and type(fs) is np.ndarray and len(fs) <= len(p) // 2):
                         apply = native._xor_xdem_sparse
                     apply(dets, obs, nd, fs, first, ptr, idx)
-                else:
+                elif not (owned and bit_packed is False and type(self) is XdemModel and fire is _REPEATED[0]
+                          and _live_dense_xor(out, fs, first, ptr, idx)):
                     from ._magic_xdem_kernel import xor_plain_ranges
                     xor_plain_ranges(out, None, nd, fs, first, ptr, idx)
         else:
@@ -1478,6 +1491,48 @@ def _index_by_shot(shots: int, hits: int) -> bool:
     return shots <= 4 * hits or (shots <= 1 << 17 and shots <= 32 * hits)
 
 
+def _sort_hooks():
+    # Resolve the original functions even when a public alias was replaced
+    # before importing this reader. Keep the sort on unknown NumPy layouts.
+    core = "numpy._core." if "numpy._core.fromnumeric" in modules else "numpy.core."
+    funcs = modules.get(core + "fromnumeric")
+    ops = modules.get(core + "_multiarray_umath")
+    tricks = modules.get("numpy.lib._index_tricks_impl") or modules.get("numpy.lib.index_tricks")
+    if any(type(m) is not type(np) for m in (funcs, ops, tricks)):
+        return None
+    try:
+        return (_index_by_shot, vars(ops)["arange"], vars(funcs)["repeat"], vars(ops)["multiply"],
+                vars(tricks)["r_"], np.dtype("int64").type, vars(funcs)["cumsum"])
+    except KeyError:
+        return None
+
+
+_SORT_HOOKS = _sort_hooks()
+
+
+def _small_repeats(hits, offsets):
+    """Use the same collision check when short ranges would otherwise sort a few keys."""
+    h = _SORT_HOOKS
+    if (h is None or _index_by_shot is not h[0] or np.arange is not h[1] or np.repeat is not h[2]
+            or np.multiply is not h[3] or np.r_ is not h[4] or np.int64 is not h[5] or np.cumsum is not h[6]
+            or _native is not _ONE_NATIVE or _backend._native is not _ONE_NATIVE or np.empty is not _SHORT_EMPTY
+            or _native_redraw is not _BYTE_HOOKS[4] or _draws_as_choice is not _BYTE_HOOKS[5]):
+        return None
+    native = _backend._native_module
+    if type(native) is not type(np) or _native() is not native:
+        return None
+    ext = vars(native)
+    check = ext.get("_stock_xdem_repeats")
+    if (check is None or ext.get("xdem_repeats") is not check
+            or ext.get("xdem_redraw") is not ext.get("_stock_xdem_redraw")):
+        return None
+    for a in (hits, offsets):
+        if (type(a) is not np.ndarray or a.ndim != 1 or a.dtype != _ONE_I64
+                or not a.flags.aligned or not a.flags.c_contiguous):
+            return None
+    return check
+
+
 def _native_redraw():
     """`xdem_redraw` of sdim._native, or None without it or if NumPy's `Generator.choice` draws otherwise."""
     redraw = getattr(_native(), "xdem_redraw", None)
@@ -1734,6 +1789,13 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _tab
         elif indexed:
             from ._magic_xdem_kernel import repeated_lines
             bad = repeated_lines(fs, fl, shots, len(p))
+        elif (ranges and exact and shots <= 16384 and lines <= 4096 and type(rng) is _GENERATOR
+              and type(rng.bit_generator) is _PCG64 and type(p) is np.ndarray
+              and (check := _small_repeats(fs, first)) is not None):
+            # The native checker uses one uint16 stamp per shot here,
+            # at most 32 KiB. It returns each duplicate line once in file
+            # order, so the draws and all redraws below remain unchanged.
+            bad = check(fs, first, shots)
         else:
             if ranges:
                 if lines >= 4096 and exact and lines * shots < 2 ** 62 and n * lines.bit_length() <= lines:
@@ -2840,6 +2902,12 @@ except ImportError:
 
 try:
     from numpy.random.bit_generator import SeedSequence as _SEED_SEQUENCE
+    # Both the public name and its source module can point at the same
+    # replacement. Require NumPy's compiled type, not a Python wrapper.
+    if (type(_SEED_SEQUENCE) is not type or type(vars(_SEED_SEQUENCE).get("__new__")) is not type(len)
+            or _SEED_SEQUENCE.__new__.__self__ is not _SEED_SEQUENCE
+            or _SEED_SEQUENCE.__module__ != "numpy.random.bit_generator" or _SEED_SEQUENCE.__name__ != "SeedSequence"):
+        _SEED_SEQUENCE = object()
 except ImportError:
     # In the raw binding check None describes an absent key. Require an
     # identity that no public constructor can have if this import fails.
@@ -3068,12 +3136,16 @@ def _one_extension(native):
     if checked is not None and type(checked) is not type(read):
         return None
     bindings.extend(("_xdem_checked_one", checked, "_stock_xdem_checked_one", checked))
+    dense = getattr(native, "_stock_xdem_checked_dense_one", None)
+    if dense is not None and type(dense) is not type(read):
+        return None
+    bindings.extend(("_xdem_checked_dense_one", dense, "_stock_xdem_checked_dense_one", dense))
     route = native, native._xdem_same_bindings, _ONE_ROWS + (tuple(bindings),), native._xdem_one_packed
     _ONE_EXTENSION = route
     return route
 
 
-def _one_rows(model, seed, explicit):
+def _one_rows(model, seed, explicit, packed=True):
     state = model.__dict__
     if type(state) is not dict or _native is not _ONE_NATIVE:
         return None
@@ -3083,6 +3155,9 @@ def _one_rows(model, seed, explicit):
         route = _one_extension(native)
     if route is None or route[0] is not native or not route[1](route[2], state):
         return None
+    if not packed:
+        dense = getattr(native, "_xdem_checked_dense_one", None)
+        return None if dense is None else dense(seed, state, explicit, _ONE_FIELDS)
     if (checked := getattr(native, "_xdem_checked_one", None)) is not None:
         return checked(seed, state, explicit, _ONE_FIELDS)
     # Older native extensions still use the complete Python checks.
@@ -3198,6 +3273,97 @@ _DENSE_BINDINGS = _ONE_BINDINGS + _ROW_BINDINGS + (
 )
 
 
+def _stock_plain_xor():
+    name = __package__ + "._magic_xdem_kernel"
+    kernel = modules.get(name)
+    if kernel is None:
+        return name not in modules
+    # The lazy module is already loaded by _backend. Read the live class
+    # without a per-draw import or triggering a replacement __getattr__.
+    lazy = modules.get(__package__ + "._lazy_jit")
+    if type(kernel) is not type(np) or type(lazy) is not type(np):
+        return False
+    namespace = vars(kernel)
+    original = namespace.get("_ORIGINAL_XOR")
+    writer = namespace.get("xor_plain_ranges")
+    return (original is not None and type(original) is vars(lazy).get("_Kernel") and writer is not None
+            and (writer is original or writer is vars(original).get("_dispatcher")))
+
+
+def _live_xor_extension(out, fs, first, ptr, idx):
+    if (_native is not _ONE_NATIVE or _backend._native is not _ONE_NATIVE or not _stock_plain_xor()
+            or _ONE_ZEROS is None or np.zeros is not _ONE_ZEROS or np.uint8 is not _ONE_U8
+            or type(out) is not np.ndarray or out.ndim != 2 or out.dtype != _ONE_U8):
+        return None
+    flags = out.flags
+    if not flags.c_contiguous or not flags.writeable:
+        return None
+    # The native writer checks alignment for every input before its
+    # first dereference, including misaligned zero-length vectors.
+    for a in (fs, first, ptr, idx):
+        if type(a) is not np.ndarray or a.ndim != 1 or a.dtype != _ONE_I64 or not a.flags.c_contiguous:
+            return None
+    native = _native()
+    if type(native) is not type(np):
+        return None
+    return vars(native)
+
+
+def _live_packed_xor(model, det, obs, nd, no, fs, first, ptr, idx):
+    """Use the original split writer only on an unmaterialized full reader."""
+    state = model.__dict__
+    if (type(state) is not dict or "lines" in state or type(state.get("_view")) is not _FullView
+            or "_arrays" in state or type(nd) is not int or type(no) is not int or nd < 0 or no < 0):
+        return False
+    record = state.get("_flat")
+    if (type(record) is not tuple or len(record) != 2 or type(record[0]) is not tuple or len(record[0]) != 7
+            or record[0][1] is not ptr or record[0][2] is not idx):
+        return False
+    array = np.ndarray
+    if (type(det) is not array or type(obs) is not array or type(fs) is not array or type(first) is not array
+            or type(ptr) is not array or type(idx) is not array or _native is not _ONE_NATIVE
+            or _backend._native is not _ONE_NATIVE or _ONE_ZEROS is None or np.zeros is not _ONE_ZEROS
+            or np.uint8 is not _ONE_U8 or not _stock_plain_xor()):
+        return False
+    native = _native()
+    if type(native) is not type(np):
+        return False
+    ext = vars(native)
+    apply = ext.get("_stock_xor_xdem_full")
+    if (apply is None or ext.get("_xor_xdem_full") is not apply or ext.get("xor_xdem_ranges") is None
+            or ext.get("xor_xdem_ranges") is not ext.get("_stock_xor_xdem_ranges")):
+        return False
+    # The typed noconvert binding checks rank, contiguous storage and
+    # writable output. Keep explicit dtype checks so that non-native byte
+    # order never depends on a buffer or DLPack implementation.
+    if (det.dtype != _ONE_U8 or obs.dtype != _ONE_U8 or fs.dtype != _ONE_I64
+            or first.dtype != _ONE_I64 or ptr.dtype != _ONE_I64 or idx.dtype != _ONE_I64):
+        return False
+    sparse = False
+    if first.size >= 513 and fs.size <= (first.size - 1) // 8:
+        isa = _backend._default_isa
+        if isa is None:
+            # Do not fix the process default or raise for a dormant override.
+            isa = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower()
+        sparse = type(isa) is str and isa in ("", "avx2", "avx512")
+    try:
+        if sparse:
+            return apply(det, obs, nd, no, fs, first, ptr, idx, True)
+        return apply(det, obs, nd, no, fs, first, ptr, idx)
+    except TypeError:
+        # A binding mismatch on an exact array must decline before writes.
+        return False
+
+
+def _live_dense_xor(out, fs, first, ptr, idx):
+    """Try the stock writer on the actual fired rows, independent of the replay limits."""
+    ext = _live_xor_extension(out, fs, first, ptr, idx)
+    if ext is None:
+        return False
+    apply = ext.get("_stock_xor_xdem_dense")
+    return apply is not None and ext.get("_xor_xdem_dense") is apply and apply(out, fs, first, ptr, idx)
+
+
 def _dense_rows(model, shots, seed, nd, no):
     """Replay a private reader draw into the ordinary shared dense output matrix."""
     if (_native is not _ONE_NATIVE or type(nd) is not int or type(no) is not int
@@ -3251,20 +3417,8 @@ def _dense_rows(model, shots, seed, nd, no):
         # every call. Do not reuse a packed snapshot of those columns.
         if type(table._special) is not dict or table._special:
             return None
-        name = __package__ + "._magic_xdem_kernel"
-        if name in modules:
-            # _Kernel replaces itself in its module on first resolution.
-            # Compare only the wrapper and the dispatcher it actually made.
-            from ._lazy_jit import _Kernel
-
-            kernel = modules.get(name)
-            if type(kernel) is not type(np):
-                return None
-            original = vars(kernel).get("_ORIGINAL_XOR")
-            writer = vars(kernel).get("xor_plain_ranges")
-            if (type(original) is not _Kernel or writer is None
-                    or (writer is not original and writer is not vars(original).get("_dispatcher"))):
-                return None
+        if not _stock_plain_xor():
+            return None
         if shots <= 1024 and not _short_compatible(make, np.__version__):
             return None
         try:

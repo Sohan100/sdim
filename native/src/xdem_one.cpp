@@ -472,6 +472,7 @@ nb::object one_packed(uint64_t seed, nb::tuple flat, nb::handle empty) {
 #if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API) && !defined(PYPY_VERSION)
 // Called under the GIL after the same live binding check as the Python
 // path. Borrow no pointers across calls and retain no model or array.
+template <bool dense>
 nb::object checked_one(uint64_t seed, nb::dict state, bool explicit_thread, nb::tuple fields) {
     // _ONE_FIELDS carries interned dictionary keys and stock callables.
     enum { Record, Gauge, Detectors, Observables, Axes, Lines, Rates, Deferred,
@@ -550,7 +551,33 @@ nb::object checked_one(uint64_t seed, nb::dict state, bool explicit_thread, nb::
         nb::object isa = nb::steal(PyObject_CallNoArgs(field(Isa)));
         if (!isa.ptr()) throw nb::python_error();
     }
-    return one_packed(seed, nb::borrow<nb::tuple>(raw), nb::handle(field(Empty)));
+    if constexpr (!dense) return one_packed(seed, nb::borrow<nb::tuple>(raw), nb::handle(field(Empty)));
+
+    // Ordinary dense draws expose two views of a single zeroed output.
+    const long nd = size(col(5)), no = size(col(6));
+    if (nd < 0 || nd > 256 || no < 0 || no > 256 - nd) return nb::none();
+    auto& np = sdim_native::numpy_out_detail::numpy();
+    if (!np.ok() || !np.new_from_descr || np.empty_fn != field(Empty)) return nb::none();
+    void* data = nullptr;
+    const size_t width = static_cast<size_t>(nd + no);
+    auto* array = np.empty(np.u8, 2, 1, width, data);
+    if (!array) throw nb::python_error();
+    nb::object out = nb::steal(array);
+    if (width && !data) return nb::none();
+    if (width) std::memset(data, 0, width);
+    const auto flat = nb::borrow<nb::tuple>(raw);
+    File file(flat[0], static_cast<size_t>(nd), static_cast<size_t>(no));
+    // Preserve the original eager checks for a plain read and lazy checks
+    // for an extended read, including silent shots.
+    if (col(3) == Py_None) {
+        file.columns(flat[1], flat[2], flat[3]);
+        fill_one<false>(seed, file, flat[1], flat[2], flat[3], nb::cast<nb::bytes>(flat[4]),
+                        static_cast<uint8_t*>(data), nullptr, false);
+    } else {
+        fill_one<true>(seed, file, flat[1], flat[2], flat[3], nb::cast<nb::bytes>(flat[4]),
+                       static_cast<uint8_t*>(data), nullptr, false);
+    }
+    return nb::make_tuple(out, nd);
 }
 #endif
 #endif
@@ -656,9 +683,12 @@ void register_xdem_one(nb::module_& m) {
     m.def("_xdem_one_packed", &one_packed, nb::arg("seed"), nb::arg("flat").noconvert(), nb::arg("empty"));
     m.attr("_stock_xdem_one_packed") = m.attr("_xdem_one_packed");
 #if PY_VERSION_HEX >= 0x030C0000 && !defined(Py_LIMITED_API) && !defined(PYPY_VERSION)
-    m.def("_xdem_checked_one", &checked_one, nb::arg("seed"), nb::arg("state").noconvert(),
+    m.def("_xdem_checked_one", &checked_one<false>, nb::arg("seed"), nb::arg("state").noconvert(),
           nb::arg("explicit_thread").noconvert(), nb::arg("fields").noconvert());
     m.attr("_stock_xdem_checked_one") = m.attr("_xdem_checked_one");
+    m.def("_xdem_checked_dense_one", &checked_one<true>, nb::arg("seed"), nb::arg("state").noconvert(),
+          nb::arg("explicit_thread").noconvert(), nb::arg("fields").noconvert());
+    m.attr("_stock_xdem_checked_dense_one") = m.attr("_xdem_checked_dense_one");
 #endif
 #endif
     m.def("xdem_law", &xdem_law, nb::arg("lines"), nb::arg("p"), nb::arg("ptr"), nb::arg("idx"),

@@ -837,6 +837,630 @@ def test_gpu_packed_line_invalid_upload():
             _gpu_xdem._upload(None, args, arrays, 4)
 
 
+def _workspace_file(obs=False):
+    from sdim._magic_xdem import XdemModel, _LineTable
+
+    n = 145
+    p = np.full(n, 0.0005)
+    p[0] = 1
+    ptr = np.arange(0, 2*n+1, 2, dtype=np.int64)
+    ids = np.tile(np.array([0, 25 if obs else 24], dtype=np.int64), n)
+    return XdemModel(25, int(obs), tc=n, lines=_LineTable(p, ptr, ids, {}))
+
+
+@needs_compiler
+@pytest.mark.parametrize("shots,obs", [(1024, False), (16384, False), (1025, True)])
+def test_gpu_workspace_owned_bytes_and_lifetime(gpu, shots, obs, monkeypatch):
+    import copy
+    import pickle
+    import weakref
+
+    held = gpu.driver.library.sdim_test_held
+    before = held()
+    model = _workspace_file(obs)
+    kw = dict(bit_packed=True, seed=37)
+    first = _gpu_xdem._sample(model, shots, gpu=gpu, **kw)
+    _same_rows(first, model.sample(shots, **kw))
+    assert held() == before
+    second = _gpu_xdem._sample(model, shots, gpu=gpu, **kw)
+    _same_rows(second, first)
+    assert held() == before + 1
+    addr = model._gpu_workspace.idle[0].base
+    assert addr and model._gpu_workspace.idle[0].capacity <= 2 << 20
+    # A retained alias can edit values in place. Reupload all inputs and
+    # reset output bytes, including unaligned observable rows.
+    model.lines._idx[0] = 1
+    model.lines._p[3] = 0
+    reference = _workspace_file(obs)
+    reference.lines._idx[0] = 1
+    reference.lines._p[3] = 0
+    with monkeypatch.context() as changed:
+        changed.setenv("SDIM_TEST_GPU_FAIL", "cuMemAlloc_v2")
+        fresh = _gpu_xdem._sample(model, shots, gpu=gpu, **kw)
+    assert model._gpu_workspace.idle[0].base == addr
+    _same_rows(fresh, reference.sample(shots, **kw))
+    _same_rows(first, _workspace_file(obs).sample(shots, **kw))
+    assert not np.shares_memory(fresh[0], first[0])
+    for duplicate in (copy.copy, copy.deepcopy, lambda m: pickle.loads(pickle.dumps(m))):
+        other = duplicate(model)
+        assert "_gpu_workspace" not in vars(other) and held() == before
+        for _ in range(2):
+            _same_rows(_gpu_xdem._sample(model, shots, gpu=gpu, **kw), fresh)
+        assert held() == before + 1
+    weak = weakref.ref(model)
+    del model
+    gc.collect()
+    assert weak() is None and held() == before
+
+
+@needs_compiler
+def test_gpu_workspace_concurrent_and_nested(gpu, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    model = _workspace_file()
+    launch = _gpu.launch
+    held = gpu.driver.library.sdim_test_held
+    before = held()
+
+    def sample(seed):
+        return _gpu_xdem._sample(model, 1024, gpu=gpu, bit_packed=True, seed=seed)
+
+    def verify(pair, seed):
+        _same_rows(pair, model.sample(1024, bit_packed=True, seed=seed))
+
+    for i in range(2):
+        verify(sample(i), i)
+    barrier = threading.Barrier(2, timeout=20)
+    pointers = []
+
+    def overlap(device, fn, args, stream):
+        pointers.append(args.t_ptr)
+        barrier.wait()
+        launch(device, fn, args, stream)
+
+    with monkeypatch.context() as changed, ThreadPoolExecutor(max_workers=2) as workers:
+        changed.setattr(_gpu, "launch", overlap)
+        for result, seed in zip(workers.map(sample, (17, 19)), (17, 19)):
+            verify(result, seed)
+    assert len(set(pointers)) == 2 and held() == before + 1
+    pointers.clear()
+
+    def recurse(device, fn, args, stream):
+        pointers.append(args.t_ptr)
+        if len(pointers) == 1:
+            verify(sample(23), 23)
+        launch(device, fn, args, stream)
+
+    with monkeypatch.context() as changed:
+        changed.setattr(_gpu, "launch", recurse)
+        verify(sample(29), 29)
+    assert len(set(pointers)) == 2 and held() == before + 1
+    del model
+    gc.collect()
+    assert held() == before
+
+
+@needs_compiler
+def test_gpu_workspace_error_fork_and_budget(gpu, monkeypatch):
+    model = _workspace_file()
+    kw = dict(bit_packed=True, seed=17)
+    expected = model.sample(1024, **kw)
+    held = gpu.driver.library.sdim_test_held
+    before = held()
+    for _ in range(2):
+        _same_rows(_gpu_xdem._sample(model, 1024, gpu=gpu, **kw), expected)
+    assert held() == before + 1
+    with monkeypatch.context() as changed:
+        changed.setattr(_gpu, "_process", os.getpid()+1)
+        with pytest.raises(_gpu.GpuError, match="forked"):
+            _gpu_xdem._sample(model, 1024, gpu=gpu, **kw)
+    assert held() == before + 1
+    launch = _gpu.launch
+
+    def fail(*args):
+        launch(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as changed:
+        changed.setattr(_gpu, "launch", fail)
+        with pytest.raises(KeyboardInterrupt):
+            _gpu_xdem._sample(model, 1024, gpu=gpu, **kw)
+    assert not gpu.driver.library.sdim_test_queued() and not model._gpu_workspace.idle
+    assert held() == before
+    with monkeypatch.context() as changed:
+        changed.setattr(_gpu_xdem, "_SCRATCH_LIMIT", 1)
+        _same_rows(_gpu_xdem._sample(model, 1024, gpu=gpu, **kw), expected)
+        assert held() == before
+    _same_rows(_gpu_xdem._sample(model, 1024, gpu=gpu, **kw), expected)
+    assert held() == before + 1
+    model.__getstate__()
+    assert held() == before
+
+
+def test_gpu_workspace_index_matches_numpy_and_respects_hooks(monkeypatch):
+    from sdim import _backend, _magic_xdem as core
+
+    native = _backend._native()
+    if not hasattr(native, "_stock_xdem_pcg_offsets") or not core._draws_as_binomial(native.xdem_count_offsets):
+        pytest.skip("requires a compatible native NumPy count draw")
+
+    class Device:
+        _context = 1
+
+    device = Device()
+    p = np.resize(np.array([0.00015, 0.00082, 0.00028, 0.00031]), 4097)
+    view = core._LineTable(p, np.arange(4098), np.zeros(4097, np.int64), {})
+    model = core.XdemModel(1, 0, tc=len(p), lines=view)
+    slot = model._gpu_workspace = _gpu_xdem._Slot(model, device)
+    factory = np.random.default_rng
+
+    def compare(n=1024, buffered=False):
+        rng, control = factory(23), factory(23)
+        if buffered:
+            for g in (rng, control):
+                g.integers(2**32, dtype=np.uint32)
+        actual = _gpu_xdem._plain_fired(model, factory, rng, n, p)
+        reference = core._fired(control, n, p, ranges=True)
+        for a, b in zip(actual, reference, strict=True):
+            np.testing.assert_array_equal(a, b)
+        assert rng.bit_generator.state == control.bit_generator.state
+        assert view._rate_index is None
+
+    compare()
+    assert type(slot.rates) is native._XdemRateIndex
+    original = slot.rates
+    compare()
+    compare(buffered=True)
+    for i in (0, 213, -1):
+        p[i] = 0.00198
+        compare()
+    assert slot.rates is not original
+    for n in (1, 2, 1023, 1025, 12000, 12001):
+        compare(n)
+    for rate in (0., 1., 0.45, 0.0001):
+        p[-1] = rate
+        compare()
+    for obj, name in ((core, "_pcg_counts"), (core, "_pcg_compatible"), (core, "_try_count_offsets"),
+                      (native, "_xdem_pcg_offsets"), (native, "xdem_indexed_count_offsets")):
+        with monkeypatch.context() as change:
+            change.setattr(obj, name, lambda *a: pytest.fail("called a replaced count helper"))
+            compare()
+    with _without_native():
+        compare()
+
+
+@needs_compiler
+@pytest.mark.parametrize("obs", [False, True])
+def test_gpu_workspace_refreshes_changed_targets(gpu, obs, monkeypatch):
+    from sdim._magic_xdem import XdemModel, _LineTable
+
+    n = 11001
+    p = np.full(n, 0.0002)
+    p[0] = 0.015
+    ptr = np.arange(0, 2*n+1, 2, dtype=np.int64)
+    idx = np.tile(np.array([0, 25 if obs else 24], dtype=np.int64), n)
+    fixed = ptr.nbytes + idx.nbytes
+    table = _LineTable(p.view(), ptr.view(), idx.view(), {})
+    for a in (table._p, table._ptr, table._idx):
+        a.flags.writeable = False
+    model = XdemModel(25, int(obs), tc=n, lines=table)
+    send = gpu.driver.cuMemcpyHtoD_v2
+    options = dict(bit_packed=True, seed=51)
+
+    def compare(full):
+        sizes = []
+
+        def copy(dst, src, size):
+            sizes.append(size)
+            send(dst, src, size)
+
+        with monkeypatch.context() as watch:
+            watch.setattr(gpu.driver, "cuMemcpyHtoD_v2", copy)
+            got = _gpu_xdem._sample(model, 1024, gpu=gpu, **options)
+        other = XdemModel(25, int(obs), tc=n, lines=_LineTable(p.copy(), ptr.copy(), idx.copy(), {}))
+        _same_rows(got, other.sample(1024, **options))
+        assert len(sizes) == 1 and (sizes[0] >= fixed) == full
+        return got
+
+    compare(True)  # first call retains no allocation
+    compare(True)
+    original = compare(False)
+    idx[0] = 1
+    changed = compare(True)
+    assert not np.array_equal(original[0], changed[0])
+    compare(False)
+    ptr[1] = 1
+    compare(True)
+    p[0] = 0.007
+    compare(False)
+    # A full upload outside the shortcut overwrites the same block. Even
+    # restoring the old arrays must not allow a stale prefix on the next draw.
+    idx[0] = 2
+    with monkeypatch.context() as change:
+        change.setattr(_gpu_xdem, "_upload_columns", lambda *a: None)
+        compare(True)
+    idx[0] = 1
+    compare(True)
+    compare(False)
+    ptr[1] = -1
+    with pytest.raises(ValueError, match="invalid t_ptr"):
+        _gpu_xdem._sample(model, 1024, gpu=gpu, **options)
+    assert not model._gpu_workspace.idle
+    ptr[1] = 2
+    compare(True)
+
+    def interrupted(dst, src, size):
+        assert size < fixed
+        send(dst, src, size)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as change:
+        change.setattr(gpu.driver, "cuMemcpyHtoD_v2", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            _gpu_xdem._sample(model, 1024, gpu=gpu, **options)
+    assert not model._gpu_workspace.idle and not gpu.driver.library.sdim_test_queued()
+    compare(True)
+    model.__getstate__()
+
+
+@needs_compiler
+def test_gpu_packed_source_grid(gpu, monkeypatch):
+    """An odd number of lines can cover many blocks even on a short draw."""
+    from sdim._magic_xdem import XdemModel, _LineTable
+
+    if not np.little_endian:
+        pytest.skip("little-endian packed output")
+    seen = []
+    submit = _gpu.launch
+
+    def capture(device, kernel, args, stream):
+        seen.append((type(args), args.items))
+        submit(device, kernel, args, stream)
+
+    monkeypatch.setattr(_gpu, "launch", capture)
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "89")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    m = 8193
+    p = np.full(m, .0001)
+    p[:3] = 1
+    ptr = np.arange(m+1, dtype=np.int64)
+    one = _gpu_xdem.PackedLineArgs
+    two = _gpu_xdem.PackedReadoutArgs
+    old = _gpu_xdem.XdemArgs
+    for nd, no, shots, kind, count in ((1, 0, 1024, one, m), (9, 0, 1025, one, m),
+            (8, 1, 1024, one, m), (16, 7, 1025, one, m), (64, 8, 1027, one, m),
+            (1320, 9, 1025, one, m), (1321, 1, 1024, two, 1024), (7, 9, 1027, two, 1027),
+            (24, 0, 1023, old, 1023), (65, 0, 2048, one, m), (65, 0, 2049, old, 2049),
+            (8192, 1, 1024, two, 1024)):
+        idx = np.arange(m, dtype=np.int64) % (nd + no)
+        idx[:3] = 0, 0, nd + no - 1
+        model = XdemModel(nd, no, tc=m, lines=_LineTable(p, ptr, idx, {}))
+        for i in range(3):
+            if i == 2:
+                idx[1] = (nd + no) // 2
+            options = dict(seed=75+i, bit_packed=True, postselect=[0] if i == 1 else None)
+            seen.clear()
+            got = _gpu_xdem._sample(model, shots, gpu=gpu, **options)
+            assert seen == [(kind, count)]
+            other = XdemModel(nd, no, tc=m, lines=_LineTable(p, ptr, idx.copy(), {}))
+            _same_rows(got, other.sample(shots, **options))
+            assert not np.shares_memory(*got[:2])
+            for row, width in zip(got[:2], (nd, no), strict=True):
+                assert row.flags.c_contiguous and row.flags.owndata
+                if width % 8:
+                    assert not (row[:, -1] >> (width % 8)).any()
+        model.__getstate__()
+
+
+@needs_compiler
+def test_gpu_source_grid_validates_real_shot_count_first(gpu):
+    n, m = 1025, 8193
+    args = _gpu_xdem.PackedLineArgs(items=n, sources=m, lane_bits=0, detectors=9)
+    arrays = dict(t_ptr=np.arange(m+1, dtype=np.int64), t_idx=np.zeros(m, dtype=np.int64))
+    first = np.ones(m+1, dtype=np.int64)
+    first[0] = 0
+    hits = np.array([n], dtype=np.int64)
+    with pytest.raises(IndexError, match=f"hits outside its range of {n}"):
+        _gpu_xdem._plain_piece(gpu, args, arrays, first, hits, np.empty((n, 2), np.uint8))
+    assert not gpu.driver.library.sdim_test_queued()
+
+
+@pytest.mark.parametrize("count", [0, 1, 32769])
+def test_gpu_target_bytes_compare_entire_readonly_buffer(count):
+    raw = np.zeros(8 * count + 1, np.uint8)
+    column = raw[1:].view(np.int64)
+    column.flags.writeable = False
+    saved = column.tobytes()
+    same = _gpu_xdem._same_target_bytes
+    assert same(column, saved)
+    assert not same(column, saved + b"\0")
+    if count:
+        assert not same(column, saved[:-8])
+        for i in (1, 4 * count, 8 * count):
+            raw[i] = 1
+            assert not same(column, saved)
+            raw[i] = 0
+            assert same(column, saved)
+
+
+def test_gpu_short_firing_stream_and_refusals(monkeypatch):
+    from sdim import _backend, _magic_xdem as core
+
+    native = _backend._native()
+    draw = getattr(native, "_xdem_gpu_short_firings", None)
+    if draw is None or not core._draws_as_binomial(native.xdem_count_offsets):
+        pytest.skip("requires the native CPython short firing helper")
+
+    def child(seed):
+        return np.random.Generator(np.random.PCG64(np.random.SeedSequence(seed, spawn_key=(0,))))
+
+    def compare(n, p, seed):
+        a, b = child(seed), child(seed)
+        # Preserve the stale upper word of an earlier draw even when
+        # binomial produces zero hits on this draw.
+        for rng in (a, b):
+            rng.integers(2**32, dtype=np.uint32, size=2)
+        got = _gpu_xdem._short_from_state(draw, a, n, p)
+        assert got is not None
+        hits, first = got
+        counts = b.binomial(n, p)
+        reference = b.integers(n, size=int(counts.sum()), dtype=np.int64)
+        start = 0
+        for count in counts.tolist():
+            end = start + count
+            if len(set(reference[start:end])) < count:
+                reference[start:end] = b.choice(n, size=count, replace=False)
+            start = end
+        np.testing.assert_array_equal(first, np.r_[0, counts.cumsum()])
+        np.testing.assert_array_equal(hits, reference)
+        assert a.bit_generator.state == b.bit_generator.state
+        assert hits.dtype == first.dtype == np.int64 and not np.shares_memory(hits, first)
+
+    compare(1024, np.zeros(128), 0)
+    for n, size in ((2, 128), (31, 219), (1023, 4095), (1024, 219)):
+        p = np.full(size, .25 / n)
+        p[:5] = [0., 1., 1., 1. - .7 / n, 3. / (n + 3)]
+        p.flags.writeable = False
+        compare(n, p, 2**64 - 1)
+    p = np.zeros(128)
+    p[:8] = [.125, .25, .5, .75, .875, .01, 0., 1.]
+    # The startup probe compares a mixed inversion and BTPE draw.
+    assert _gpu_xdem._short_draw_agrees(draw, np.__version__)
+    for name in ("repeat", "cumsum", "multiply", "array_equal", "arange", "asarray", "r_"):
+        with monkeypatch.context() as changed:
+            changed.setattr(np, name, lambda *a, **kw: pytest.fail("private compatibility draw called a hook"))
+            # Run the startup check directly, as though the binding
+            # snapshot already contained this replacement at import.
+            assert not _gpu_xdem._short_draw_agrees.__wrapped__(draw, np.__version__)
+
+    rng = child(127)
+    for n, a in ((1, p), (1025, p), (1024, p[:-1]), (31, np.zeros(4096)),
+                 (512, np.zeros(1025, np.uint8)[1:].view(np.float64))):
+        before = rng.bit_generator.state
+        assert _gpu_xdem._short_from_state(draw, rng, n, a) is None
+        assert rng.bit_generator.state == before
+    for invalid in (30/1024, -0.1, 1.1, np.nan):
+        p[-1] = invalid
+        before = rng.bit_generator.state
+        assert _gpu_xdem._short_from_state(draw, rng, 1024, p) is None
+        assert rng.bit_generator.state == before
+    p[-1] = .0004
+    rng.integers(2**32, dtype=np.uint32)
+    before = rng.bit_generator.state
+    assert _gpu_xdem._short_from_state(draw, rng, 31, p) is None
+    assert before == rng.bit_generator.state
+
+    class Device:
+        _context = 1
+
+    model = _workspace_file()
+    rates = model._line_view()._p
+    device = Device()
+    factory = np.random.default_rng
+
+    def attempt():
+        return _gpu_xdem._short_gpu_draw(model, factory, child(3), 1024, rates)
+
+    assert attempt() is None
+    model._gpu_workspace = _gpu_xdem._Slot(model, device)
+    original = attempt()
+    assert original is not None
+    rates[-1] = 1
+    assert attempt()[1][-1] != original[1][-1]
+    for owner, name in ((native, "_xdem_gpu_short_firings"), (native, "xdem_redraw"),
+                        (native, "xdem_repeats"), (core, "_index_by_shot"),
+                        (core, "_native_redraw"), (np, "repeat"), (np, "cumsum"),
+                        (_gpu_xdem, "_plain_fired"), (np.random, "default_rng")):
+        with monkeypatch.context() as replace:
+            replace.setattr(owner, name, lambda *a: pytest.fail("replacement called by private draw"))
+            assert attempt() is None
+    with _without_native():
+        assert attempt() is None
+
+
+@needs_compiler
+def test_gpu_grid_different_lengths_and_cached_hit_limit(gpu, monkeypatch):
+    """Warm a target prefix, then shorten the next draw by one shot."""
+    from sdim._magic_xdem import XdemModel, _LineTable
+
+    if not np.little_endian:
+        pytest.skip("little-endian packed output")
+    m = 11001
+    ptr = np.arange(0, 2*m+1, 2, dtype=np.int64)
+    idx = np.tile(np.array([0, 1], dtype=np.int64), m)
+    p = np.full(m, 0.0002)
+    model = XdemModel(9, 0, tc=m, lines=_LineTable(p, ptr, idx, {}))
+    columns = dict(t_ptr=ptr, t_idx=idx)
+    first = np.ones(m+1, dtype=np.int64)
+    first[0] = 0
+    hits = np.array([1024], dtype=np.int64)
+    calls = []
+    submit = _gpu.launch
+
+    def capture(device, kernel, args, stream):
+        calls.append((type(args), args.items))
+        submit(device, kernel, args, stream)
+
+    monkeypatch.setattr(_gpu, "launch", capture)
+
+    def piece(n):
+        args = _gpu_xdem.PackedLineArgs(items=n, sources=m, detectors=9)
+        out = np.empty((n, 2), dtype=np.uint8)
+        assert _gpu_xdem._plain_piece(gpu, args, columns, first, hits, out, model=model)
+        expected = np.zeros_like(out)
+        expected[hits[0], 0] = 3
+        np.testing.assert_array_equal(out, expected)
+
+    for _ in range(3):
+        piece(1025)
+    assert model._gpu_workspace.idle[0].targets is not None
+    assert calls == [(_gpu_xdem.PackedLineArgs, m)] * 3
+    with monkeypatch.context() as guard:
+        guard.setattr(_gpu, "launch", lambda *a: pytest.fail("launched with out-of-range hit"))
+        with pytest.raises(IndexError, match="hits outside its range of 1024"):
+            piece(1024)
+    assert not model._gpu_workspace.idle and not gpu.driver.library.sdim_test_queued()
+    hits[0] = 1023
+    piece(1024)
+
+    class Count:
+        def __init__(self, n):
+            self.n = n
+
+        def __index__(self):
+            value, self.n = self.n, None
+            return value
+
+    for n in (1024, 1025, 2750, 2751, 1023, 1024):
+        shots = Count(n)
+        calls.clear()
+        kw = dict(bit_packed=True, seed=81+n)
+        got = _gpu_xdem._sample(model, shots, gpu=gpu, **kw)
+        assert shots.n is None
+        assert calls == ([(_gpu_xdem.PackedLineArgs, m)] if 1024 <= n <= 2750 else [(_gpu_xdem.XdemArgs, n)])
+        _same_rows(got, model.sample(n, **kw))
+    model.__getstate__()
+
+
+@needs_compiler
+def test_one_large_workspace_per_device(gpu, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from sdim._magic_xdem import XdemModel, _LineTable
+
+    if not np.little_endian:
+        pytest.skip("direct packed kernels require little endian")
+    held = gpu.driver.library.sdim_test_held
+    before = held()
+    m = 11001
+
+    def make(bit):
+        p = np.zeros(m)
+        p[0] = 1
+        ptr = np.arange(0, 2*m + 1, 2, dtype=np.int64)
+        idx = np.tile(np.array([bit, 1024], np.int64), m)
+        return XdemModel(1025, 0, tc=m, lines=_LineTable(p, ptr, idx, {}))
+
+    def sample(model, shots=16384):
+        d, o = _gpu_xdem._sample(model, shots, gpu=gpu, bit_packed=True, seed=17)
+        assert d.shape == (shots, 129) and o.shape == (shots, 0)
+        assert (d[:, 0] == 1 << int(model.lines._idx[0])).all()
+        assert not d[:, 1:-1].any() and (d[:, -1] == 1).all()
+
+    a, b = make(1), make(2)
+    for model in (a, b):
+        sample(model)
+        assert not model._gpu_workspace.idle
+    assert held() == before
+    submit = _gpu.launch
+    fence = threading.Barrier(2, timeout=20)
+
+    def overlap(*args):
+        fence.wait()
+        submit(*args)
+
+    with monkeypatch.context() as change, ThreadPoolExecutor(max_workers=2) as workers:
+        change.setattr(_gpu, "launch", overlap)
+        list(workers.map(sample, (a, b)))
+    owner, other = (a, b) if a._gpu_workspace.idle else (b, a)
+    assert not other._gpu_workspace.idle and held() == before + 1
+    assert _gpu_xdem._large_owner(gpu) is owner._gpu_workspace.idle[0]
+    assert 2 << 20 < owner._gpu_workspace.idle[0].capacity <= 16 << 20
+    owner.lines._idx[0] = 4
+    sample(owner)
+    sample(other)
+    assert not other._gpu_workspace.idle and held() == before + 1
+
+    # Shrinking the model's next draw must release its large reservation.
+    sample(owner, 1024)
+    assert owner._gpu_workspace.idle[0].capacity <= 2 << 20
+    assert _gpu_xdem._large_owner(gpu) is None
+    sample(other)
+    assert _gpu_xdem._large_owner(gpu) is other._gpu_workspace.idle[0]
+    assert held() == before + 2
+    other.__getstate__()
+    owner.__getstate__()
+    assert held() == before and _gpu_xdem._large_owner(gpu) is None
+
+    # Refuse a large reservation when total device memory is too low.
+    with monkeypatch.context() as change:
+        change.setattr(gpu, "memory", 128 << 20)
+        sample(a)
+        sample(a)
+        assert held() == before
+    sample(a)
+    sample(b)
+    offer = _gpu_xdem._Slot._offer_large
+
+    def recurse(slot, block):
+        sample(b)
+        assert not b._gpu_workspace.idle
+        return offer(slot, block)
+
+    with monkeypatch.context() as change:
+        change.setattr(_gpu_xdem._Slot, "_offer_large", recurse)
+        sample(a)
+    assert held() == before + 1
+
+    def fail(*args):
+        submit(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as change:
+        change.setattr(_gpu, "launch", fail)
+        with pytest.raises(KeyboardInterrupt):
+            sample(a)
+    assert not a._gpu_workspace.idle and held() == before
+    assert not gpu.driver.library.sdim_test_queued()
+
+
+def test_short_gpu_startup_rejects_every_changed_result():
+    from sdim import _backend, _magic_xdem as core
+
+    native = _backend._native()
+    draw = getattr(native, "_xdem_gpu_short_firings", None)
+    if draw is None or not core._draws_as_binomial(native.xdem_count_offsets):
+        pytest.skip("requires compatible native GPU hit preparation")
+    check = _gpu_xdem._short_draw_agrees.__wrapped__
+    assert check(draw, np.__version__)
+    for n in (3, 31, 256, 1024):
+        for field in range(6):
+            calls = []
+
+            def changed(shots, *args):
+                result = list(draw(shots, *args))
+                if shots == n:
+                    calls.append(shots)
+                    if field == 0:
+                        result[0][0] ^= 1
+                    elif field == 1:
+                        result[1][-1] -= 1
+                    else:
+                        result[field] ^= 1
+                return tuple(result)
+
+            assert not check(changed, np.__version__) and calls == [n]
+
+
 @needs_compiler
 def test_plain_gpu_one_allocation(gpu, monkeypatch):
     """Keep exact packed rows, postselection and the firing stream, including byte and word boundaries."""
@@ -1993,3 +2617,32 @@ def test_compact_xdem_counts_match_the_gpu(gpu, packed, tmp_path):
         trial = _gpu_xdem._sample(model, shots, gpu=gpu, **options)
         _same_rows(trial, cpu)
         assert model.sampler_only
+
+
+@needs_compiler
+def test_workspace_serialization_during_reentrant_draw(gpu):
+    """Releasing idle GPU memory can run a finalizer before the state is copied."""
+    import pickle
+    import weakref
+
+    model = _workspace_file()
+    expected = model.sample(1024, seed=91, bit_packed=True)
+
+    def sample():
+        return _gpu_xdem._sample(model, 1024, gpu=gpu, seed=91, bit_packed=True)
+
+    for _ in range(2):
+        _same_rows(sample(), expected)
+    replay = []
+    # Dropping the original slot triggers this draw exactly in the gap
+    # between its removal from the model and constructing the state copy.
+    cleanup = weakref.finalize(model._gpu_workspace, lambda: replay.append(sample()))
+    cleanup.atexit = False
+    try:
+        other = pickle.loads(pickle.dumps(model))
+        assert not cleanup.alive and len(replay) == 1
+        _same_rows(replay[0], expected)
+        assert "_gpu_workspace" not in vars(other)
+        _same_rows(other.sample(1024, seed=91, bit_packed=True), expected)
+    finally:
+        cleanup.detach()

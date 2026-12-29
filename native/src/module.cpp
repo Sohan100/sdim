@@ -1132,9 +1132,77 @@ void xor_xdem_masks(PackedRows det, PackedRows obs, int nd, ConstInt64Vector hit
     });
 }
 
+// Validate the live hit and target columns before writing, so malformed
+// or aliased inputs remain available to the original bounds-checked writer.
+bool live_xdem_output(const PackedRows& out, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
+                      const ConstInt64Vector& ptr, const ConstInt64Vector& idx) {
+    if (out.shape(1) && out.shape(0) > SIZE_MAX / out.shape(1)) return false;
+    const auto safe = [&](const ConstInt64Vector& a) {
+        // XdemRanges checks alignment even for a zero-length hit array.
+        return reinterpret_cast<uintptr_t>(a.data()) % alignof(int64_t) == 0 &&
+               a.shape(0) <= SIZE_MAX / sizeof(int64_t) && (!a.shape(0) || XdemRanges::separate(out, a));
+    };
+    return safe(hits) && safe(offsets) && safe(ptr) && safe(idx);
+}
+
+bool live_xdem_columns(size_t shots, size_t width, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
+                       const ConstInt64Vector& ptr, const ConstInt64Vector& idx) {
+    const size_t count = offsets.shape(0);
+    if (!count || count != ptr.shape(0)) return false;
+    // Validate both offset columns, but like the fallback only touch
+    // target IDs of lines that fired. Wide inactive lines can dominate
+    // the file while contributing nothing to the draw.
+    const auto* first = offsets.data();
+    const auto* targets = ptr.data();
+    if (first[0] || targets[0]) return false;
+    size_t prev = 0, low = 0;
+    for (size_t i = 1; i < count; ++i) {
+        const auto end = static_cast<uint64_t>(first[i]);
+        const auto high = static_cast<uint64_t>(targets[i]);
+        if (end < prev || end > hits.shape(0) || high < low || high > idx.shape(0)) return false;
+        if (end != prev)
+            for (size_t k = low; k < high; ++k)
+                if (static_cast<uint64_t>(idx.data()[k]) >= width) return false;
+        prev = end;
+        low = high;
+    }
+    if (prev != hits.shape(0) || low != idx.shape(0)) return false;
+    for (size_t i = 0; i < prev; ++i)
+        if (static_cast<uint64_t>(hits.data()[i]) >= shots) return false;
+    return true;
+}
+
+// Dense rows combine detector and observable columns. Consume the live
+// hits, including redraws, without building a plan or touching the RNG.
+bool xor_xdem_dense(PackedRows out, ConstInt64Vector hits, ConstInt64Vector offsets,
+                    ConstInt64Vector ptr, ConstInt64Vector idx) {
+    const size_t shots = out.shape(0), width = out.shape(1);
+    if (!live_xdem_output(out, hits, offsets, ptr, idx)) return false;
+    const XdemRanges ranges{hits, offsets, shots};
+    nb::gil_scoped_release release;
+    if (!live_xdem_columns(shots, width, hits, offsets, ptr, idx)) return false;
+    // As in the packed kernel, check each live address even with the GIL
+    // released. A concurrent edit must never become an unchecked access.
+    ranges.each([&](size_t line, size_t start, size_t end) {
+        const auto lo = static_cast<uint64_t>(ptr.data()[line]);
+        const auto hi = static_cast<uint64_t>(ptr.data()[line + 1]);
+        if (lo > hi || hi > idx.shape(0)) throw nb::value_error("invalid XDEM target range");
+        if (lo == hi) return;
+        for (size_t j = start; j < end; ++j) {
+            auto* row = out.data() + width * ranges.shot(j);
+            for (size_t k = lo; k < hi; ++k) {
+                const auto t = static_cast<uint64_t>(idx.data()[k]);
+                if (t >= width) throw nb::index_error("XDEM target out of bounds");
+                row[t] ^= 1;
+            }
+        }
+    });
+    return true;
+}
+
 template <bool sparse>
-void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector hits, ConstInt64Vector offsets,
-                     ConstInt64Vector ptr, ConstInt64Vector idx) {
+void write_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector hits, ConstInt64Vector offsets,
+                     ConstInt64Vector ptr, ConstInt64Vector idx, uint64_t width) {
     const size_t d = det.shape(1), o = obs.shape(1);
     if (d != nd / 8 + (nd % 8 != 0) || det.shape(0) != obs.shape(0) || ptr.shape(0) != offsets.shape(0) ||
         !ptr.shape(0) || reinterpret_cast<uintptr_t>(ptr.data()) % alignof(int64_t) ||
@@ -1147,7 +1215,7 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
         if (!XdemRanges::separate(det, offsets) || !XdemRanges::separate(obs, offsets) ||
             !XdemRanges::separate(det, hits) || !XdemRanges::separate(obs, hits) ||
             !sdim_native::isa_supported(sdim_native::Isa::avx2))
-            return xor_xdem_ranges<false>(det, obs, nd, hits, offsets, ptr, idx);
+            return write_xdem_ranges<false>(det, obs, nd, hits, offsets, ptr, idx, width);
     }
     const bool can_preload = sparse && XdemRanges::separate(det, idx) && XdemRanges::separate(obs, idx);
     // Group only dense, multi-shot rows with disjoint inputs. A caller may
@@ -1233,7 +1301,7 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
                         row[t >> 3] ^= static_cast<uint8_t>(1u << (t & 7));
                     } else {
                         const auto bit = t - nd;
-                        if ((bit >> 3) >= o) throw nb::index_error("XDEM target out of bounds");
+                        if (t >= width || (bit >> 3) >= o) throw nb::index_error("XDEM target out of bounds");
                         obs.data()[shot * o + (bit >> 3)] ^= static_cast<uint8_t>(1u << (bit & 7));
                     }
                 }
@@ -1244,12 +1312,79 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
             const auto t = static_cast<uint64_t>(idx.data()[k]);
             const auto bit = t < nd ? t : t - nd;
             const size_t stride = t < nd ? d : o;
-            if ((bit >> 3) >= stride) throw nb::index_error("XDEM target out of bounds");
+            // An edit after preflight must not turn an unused padding bit on.
+            if (t >= width || (bit >> 3) >= stride) throw nb::index_error("XDEM target out of bounds");
             auto* rows = t < nd ? det.data() : obs.data();
             const auto mask = static_cast<uint8_t>(1u << (bit & 7));
             for (size_t j = start; j < end; ++j) rows[stride * ranges.shot(j) + (bit >> 3)] ^= mask;
         }
     });
+}
+
+template <bool sparse>
+void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector hits, ConstInt64Vector offsets,
+                     ConstInt64Vector ptr, ConstInt64Vector idx) {
+    // The original entry point only knows the physical observable width.
+    write_xdem_ranges<sparse>(det, obs, nd, hits, offsets, ptr, idx, UINT64_MAX);
+}
+
+// Sparse files need the same all-or-nothing validation, including
+// pointers of inactive lines. Check both monotone sequences in a single
+// reduction, then visit only lines that fired, just as the writer does.
+bool live_sparse_columns(size_t shots, size_t width, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
+                         const ConstInt64Vector& ptr, const ConstInt64Vector& idx) {
+    const size_t count = offsets.shape(0);
+    if (!count || count != ptr.shape(0)) return false;
+    const int64_t* f = offsets.data();
+    const int64_t* t = ptr.data();
+    if (f[0] || t[0] || static_cast<uint64_t>(f[count - 1]) != hits.shape(0) ||
+        static_cast<uint64_t>(t[count - 1]) != idx.shape(0)) return false;
+    // For two nonnegative int64 values, the high bit of their unsigned
+    // difference is set exactly for a decrease. Also reject negatives.
+    uint64_t bad = 0;
+    for (size_t i = 1; i < count; ++i) {
+        const auto a = static_cast<uint64_t>(f[i]), b = static_cast<uint64_t>(t[i]);
+        bad |= a | b | (a - static_cast<uint64_t>(f[i-1])) | (b - static_cast<uint64_t>(t[i-1]));
+    }
+    if (bad >> 63) return false;
+    for (size_t i = 0; i < hits.shape(0); ++i)
+        if (static_cast<uint64_t>(hits.data()[i]) >= shots) return false;
+    bool valid = true;
+    const XdemRanges ranges{hits, offsets, shots};
+    ranges.each<1, true>([&](size_t line, size_t, size_t) {
+        const auto lo = static_cast<uint64_t>(t[line]), hi = static_cast<uint64_t>(t[line + 1]);
+        if (lo > hi || hi > idx.shape(0)) {
+            valid = false;
+            return;
+        }
+        for (size_t k = lo; k < hi; ++k)
+            if (static_cast<uint64_t>(idx.data()[k]) >= width) valid = false;
+    });
+    return valid;
+}
+
+// An editable reader can still hold the original flat columns. Use the
+// established split writer only after checking the logical widths, including
+// padding in the last byte of each output, and all active target IDs.
+bool xor_xdem_full(PackedRows det, PackedRows obs, size_t nd, size_t no, ConstInt64Vector hits,
+                   ConstInt64Vector offsets, ConstInt64Vector ptr, ConstInt64Vector idx, bool sparse) {
+    const size_t shots = det.shape(0);
+    if (no > SIZE_MAX - nd || obs.shape(0) != shots ||
+        det.shape(1) != nd / 8 + (nd % 8 != 0) || obs.shape(1) != no / 8 + (no % 8 != 0) ||
+        !live_xdem_output(det, hits, offsets, ptr, idx) || !live_xdem_output(obs, hits, offsets, ptr, idx))
+        return false;
+    if (shots && det.shape(1) && obs.shape(1)) {
+        const auto d = reinterpret_cast<uintptr_t>(det.data()), o = reinterpret_cast<uintptr_t>(obs.data());
+        if (d <= o ? o - d < shots * det.shape(1) : d - o < shots * obs.shape(1)) return false;
+    }
+    sparse = sparse && sdim_native::isa_supported(sdim_native::Isa::avx2);
+    {
+        nb::gil_scoped_release release;
+        if (!(sparse ? live_sparse_columns : live_xdem_columns)(shots, nd + no, hits, offsets, ptr, idx)) return false;
+    }
+    if (sparse) write_xdem_ranges<true>(det, obs, nd, hits, offsets, ptr, idx, nd + no);
+    else write_xdem_ranges<false>(det, obs, nd, hits, offsets, ptr, idx, nd + no);
+    return true;
 }
 
 }  // namespace
@@ -1294,6 +1429,13 @@ NB_MODULE(_native, m) {
     m.def("xdem_short_repeats", &xdem_repeats<true>, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
     m.def("xor_xdem_masks", &xor_xdem_masks, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "masks"_a.noconvert());
+    m.def("_xor_xdem_dense", &xor_xdem_dense, "out"_a.noconvert(), "hits"_a.noconvert(),
+          "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert());
+    m.attr("_stock_xor_xdem_dense") = m.attr("_xor_xdem_dense");
+    m.def("_xor_xdem_full", &xor_xdem_full, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a, "no"_a,
+          "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert(),
+          "sparse"_a = false);
+    m.attr("_stock_xor_xdem_full") = m.attr("_xor_xdem_full");
     m.def("xor_xdem_ranges", &xor_xdem_ranges<false>, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert());
     m.def("_xor_xdem_sparse", &xor_xdem_ranges<true>, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,

@@ -500,6 +500,18 @@ struct DrawnAhead {
     int item = 0, nd = 0;           // the layout of the rows
 };
 
+// Single-mechanism bins can index all effects of a shot by its coefficients.
+// Keep these response tables separate from the general plan and its caches.
+struct SmallMagicRows {
+    struct Effect {
+        uint64_t base, flip;
+        bool coin;
+    };
+    Effect effect[64];
+    int mask[2], shift[2];
+    uint8_t skip[2][256];
+};
+
 struct KeptPlan {
     template <int Words>
     static constexpr int kStride = 4 * Words;
@@ -509,6 +521,7 @@ struct KeptPlan {
     double candidates = 0;  // of a block, on average
     sdim_native::Pace pace;  // of a block
     LaneBin bins[kKeptBins];
+    std::unique_ptr<const SmallMagicRows> small;
     std::vector<uint8_t> meta8;
     std::vector<uint32_t> offsets;
     std::vector<uint64_t> info;  // the same of a mechanism in one word: offset << 32 | coin << 16 | class << 8 | mask

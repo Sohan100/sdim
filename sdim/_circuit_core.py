@@ -365,10 +365,11 @@ _MOST_UNPACKED = 1 << 20
 
 def _share_shots(draw, count: int, size: int, *facts) -> None:
     """Calls draw(first, end) for `count` shots on some threads, by the rule of ForwardShots.fill. `facts` go to _work_ns."""
-    from ._frame_forward import _THREAD_NS, _work_ns
-
-    threads = min(thread_count(), max(1, int(_work_ns(count, *facts) / _THREAD_NS)))
-    if threads <= 1:
+    # Thread capacity matters only when the cost model can use a second
+    # worker. Querying it can involve a filesystem lookup on every draw.
+    _, forward = _shot_modules()
+    capacity = int(forward._work_ns(count, *facts) / forward._THREAD_NS)
+    if capacity <= 1 or (threads := min(thread_count(), capacity)) <= 1:
         draw(0, count)
         return
     from .dem import _run_tasks     # which takes long to import
@@ -816,6 +817,34 @@ def framed_columns(circuit) -> int | None:
     return sum(held[0].totals()[3:]) if held is not None and held[2].get("frames") else None
 
 
+@lru_cache(maxsize=1)
+def _shot_modules():
+    # Both modules import the forward sampler. Keep the imports lazy and
+    # resolve the seed function and the reference class anew on each call.
+    from . import _core_reference, _frame_forward
+    return _core_reference, _frame_forward
+
+
+def repeat_text(circuit, store, shots, n, q, dtype, packed, more, reference_seed):
+    """Recheck a compiled text once for the width, block and shot decisions."""
+    if (few_detectors is not _FEW_FROM_OBJECT or in_blocks is not _IN_BLOCKS
+            or type(circuit) is not _circuit.Circuit or not (unread := store.unread)):
+        return None
+    core, objects, known = unread[1]
+    if (not known.get("frames") or core.num_qudits != n or core.dimension != q or circuit.num_qudits != n
+            or circuit.dimension != q or store.closed or circuit.__dict__.get("operations") is not store):
+        return None
+    operations, _, _, detectors, observables = core.totals()
+    columns = detectors + observables
+    reference, forward = _shot_modules()
+    if (operations > _MOST_WRITTEN_FOR_FEW or operations > _MOST_WRITTEN
+            or (packed and shots < forward._TABLE_SHOTS[q > 2] and shots * columns > _MOST_UNPACKED)
+            or (more and not forward.is_small(shots, columns, dtype, packed, 0))):
+        return None
+    rows = frame_shots(core, shots, forward._draw_seed(), dtype, objects, True, packed)
+    return *rows, reference.PendingShot(core, reference_seed())
+
+
 def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, reference_seed):
     """
     (detectors, observables, pending reference) of sdim._frame_forward.few_detectors from the object of the circuit, after a draw
@@ -835,11 +864,12 @@ def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, referenc
         ready = known["frames"] = core_frame(core, shots, objects, False) is not None
     if not ready:
         return None
-    from ._core_reference import PendingShot
-    from ._frame_forward import _draw_seed
+    reference, forward = _shot_modules()
+    rows = frame_shots(core, shots, forward._draw_seed(), dtype, objects, True, bit_packed)
+    return *rows, reference.PendingShot(core, reference_seed())
 
-    rows = frame_shots(core, shots, _draw_seed(), dtype, objects, True, bit_packed)
-    return *rows, PendingShot(core, reference_seed())
+
+_FEW_FROM_OBJECT, _IN_BLOCKS = few_detectors, in_blocks
 
 
 def held_of(circuit):
