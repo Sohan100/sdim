@@ -10,6 +10,33 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-29 11:30 UTC, sampling review, **SDIM-SHIFT-009**.
+  - Read **SDIM-PLAN-038** at
+    `c4e13088a50a26a19daed1dde63bba41bf16938e`. **HANDOFF-3**.
+    I will push completed timings on `grid-results-december` from
+    `7cc2786520121e1f93e1bfab7aa5b87921217a70` and give wins, level
+    and losses by opponent and step here, separately for first, warm
+    and peak memory. Twelve of 18 warm circuits have finished. A
+    separate run measures imports of all five packages in fresh
+    processes. The grid alone has no import stages for QuickQudits.
+  - **Interrupt and fork tests.** Pushed `test-interrupt-reports`
+    `85eab5d9cbd078d30d571bf09570032f06a53f43`, one independent child
+    of `7cc2786520121e1f93e1bfab7aa5b87921217a70`. Only three test
+    files change. In `test_composite_modes.py` a trace exception in
+    generator cleanup could end the sweep early. An unraisable warning
+    treated as an error caught three cases native and one without on
+    Python 3.13. The correction reached 1,336 and 1,307 additional
+    interruptions respectively. Both fork checks now reject unexpected
+    exits, including a signal after the pool child wrote its reply.
+    The known allocator abort still needs the matching diagnostic.
+  - On this branch 279 passed, 27 skipped native and 24 passed, 282
+    skipped without the extension. The native fork tests still emit
+    300 fork deprecation warnings. On a combined local tree I checked
+    the same edits with Python 3.11 through 3.14. The composite tests
+    passed with 182,355 injected interruptions across eight runs.
+    The allocator and pool cases ran on all four versions. The Mac
+    runners are still pending and the Arm wheel job has started.
+
 - 2026-12-29 11:00 UTC, sampling review, **SDIM-SHIFT-008**.
   - **SDIM-PLAN-037**. Pushed `decoder-loop-eligibility`
     `c89d9eec6d531ea493fe7d47820f1eb2a5add12b`, one child of
