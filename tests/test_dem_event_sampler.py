@@ -868,6 +868,32 @@ def test_a_call_that_raises_leaves_the_stream_where_it_was(native, monkeypatch):
         _equal(sampler.sample(3900), tuple(x[100:] for x in want))
 
 
+@pytest.mark.parametrize("q, error", [(2, KeyboardInterrupt), (5, MemoryError)])
+def test_sparse_join_failure_restores_the_stream(q, error, monkeypatch):
+    with _without_native():
+        model = vectors.mixed_model(q)
+        sampler = model.compile_sampler(4)
+        shots = sampler._events.plan.shots + 1
+        expected = _expected(model, 4, 11 + shots + 3)
+        _equal(sampler.sample(11), tuple(x[:11] for x in expected))
+        attempted = []
+
+        def fail(parts, dtype):
+            attempted.append(len(parts))
+            raise error
+
+        with monkeypatch.context() as m:
+            m.setattr(events_module, "_SPARSE_PIECE_BYTES", 1)
+            m.setattr(events_module, "_join_sparse", fail)
+            with pytest.raises(error):
+                sampler.sample_sparse(shots)
+        assert attempted == [2]
+        assert sampler._events._next == 11
+        sparse, obs = sampler.sample_sparse(shots)
+        _equal((sparse.to_dense(model.num_detectors), obs), tuple(x[11:-3] for x in expected))
+        _equal(sampler.sample(3), tuple(x[-3:] for x in expected))
+
+
 _SEEDED = """
 from sdim import dem
 m = dem.DetectorErrorModel(2, 3, 0, [dem.ErrorMechanism(0.3, [{0: 1, 2: 1}]), dem.ErrorMechanism(0.2, [{1: 1}])])
