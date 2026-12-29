@@ -20,6 +20,14 @@ void register_dem_walk(nanobind::module_& m);
 namespace sdim_walk {
 namespace nb = nanobind;
 
+// GCC's address sanitizer can place a 64-byte-aligned local 32 bytes off on its fake stack.
+// Only for scalar scratch and kernels that accept unaligned arrays.
+#if defined(__SANITIZE_ADDRESS__)
+constexpr size_t kScalarStackAlignment = 16;
+#else
+constexpr size_t kScalarStackAlignment = 64;
+#endif
+
 // What the walk reads of an array: its data, shape and dtype (and, for rows, strides in items), as
 // a nanobind view of the array gives them. It holds no reference: the caller keeps the data alive.
 template <typename T, size_t N>
