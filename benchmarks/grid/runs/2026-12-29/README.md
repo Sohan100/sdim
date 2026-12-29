@@ -16,6 +16,8 @@ Complete run on the base used for the December changes. Both tool orders used th
 
 ## Results
 
+The [one-shot guide](one-shot.md) separates sampler setup, a draw from an existing sampler and peak memory. It includes the code to reproduce the breakdown.
+
 The [step tables](by-step.md) show each opponent separately, both for the full grid and the comparisons with five values on each side in both orders. The same counts are available [as CSV](by-step.csv).
 
 Each comparison pairs SDIM with one tool on one circuit, step, batch and output. The win margin is 3% in both run orders. A loss requires SDIM to be at least 3% slower or larger in both orders. Smaller or inconsistent differences count as level. Missing and one-order results are separate. A tool without a time cannot be beaten by default.
