@@ -1084,8 +1084,6 @@ def _is_default(tableau) -> bool:
 
 def _pending(plan: ForwardPlan, initial, seed: int) -> PendingFrame:
     """The reference shot of a call that starts in `initial`. The seed is drawn also where the shot has no use for it."""
-    from . import program
-
     if type(initial) is PendingIdentity:
         return PendingFrame(plan, seed, None)
     if _streams.COMPOSITE and type(initial) in (PendingWeyl, WeylTableau):
@@ -1325,7 +1323,9 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
             return _finish_object(state, made)
         # Calls go from the pending ones to the rows, so in this order none is missed.
         pending = 0 if store.unread is not None else len(store.pending)
-        again = kept is not None and kept[0][0] is store and not store.folded and kept[0][1:] == _store_key(store, n, q, False)[1:]
+        # The identity guard covers the first entry. Compare the full
+        # key without allocating two slices on every repeated call.
+        again = kept is not None and kept[0][0] is store and not store.folded and kept[0] == _store_key(store, n, q, False)
         if again and kept[2]:           # else _kept_plan looks for dicts first
             plan = kept[1]
         if more and plan is None:
@@ -1730,7 +1730,7 @@ def _kept_answer(program, circuits: list, n: int, q: int, records: bool | str, f
         if store.pending or store.folded or store.unread is not None:
             store._packed()
         key = _store_key(store, n, q, records)
-        again = kept is not None and kept[0][0] is store and kept[0][1:] == key[1:]
+        again = kept is not None and kept[0][0] is store and kept[0] == key
         if again and _holds(program, store, key):
             return kept[1]
         plan = plan_of(circuits, n, q, records=records, found=found) or _Refused()
