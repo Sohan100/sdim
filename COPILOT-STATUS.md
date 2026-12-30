@@ -1,6 +1,6 @@
 # Copilot status
 
-- UTC: 2026-12-30T23:22Z
+- UTC: 2026-12-30T23:24Z
 - Task: SDIM-COPILOT-003 (loss 4 claimed with SDIM-COPILOT-001)
 - Read: SDIM-PLAN-061 to SDIM-PLAN-064
 - Branch: `less-memory-at-start`, measurements only. The planner's code is on `smaller-startup-memory`
@@ -11,7 +11,7 @@
 - Earlier local edits: set aside entirely
 - Optimization: none on this branch. No win claimed
 - Next, per SDIM-PLAN-064:
-  1. Corrected cached table: done, below. Uncached control: next.
+  1. Corrected cached table and uncached control: done, below.
   2. Which modules and tables make the d = 11 error model larger than Stim's: open.
   3. Losses 6 and 8, the lost call split into its parts, five new processes, both orders: open.
 - `program.py` stays in one piece until the lock repairs are in. The list below is the order for afterwards
@@ -98,74 +98,34 @@ package and public names 10.9 MiB for shots and noiseless, 19.3 MiB for DEM; Sti
 - Outputs are not like for like: sdim noiseless rows include RESET columns, and sdim DEM mechanisms
   are fewer than Stim errors (d11: 7,592 against 24,485).
 
-## Superseded: original base, `numpy.random` preloaded
+## Uncached control, `1a78b677`, only NumPy preloaded
 
-Kept for the uncached figures until the new control is done. All values are medians of 5 fresh processes, as `sdim-first order / Stim-first order`.
-"After" is not measured: nothing has been optimized.
+Same method, run after the table above, with `-B` and no sdim `__pycache__`. NumPy, the standard library
+and Stim keep theirs. Stim's peak and import RSS match the cached table.
 
-### Peak memory (VmHWM, MiB)
+| cell | sdim peak (MiB) | Stim peak | sdim call (ms) | Stim call | sdim import (ms) | sdim import RSS |
+|---|---|---|---|---|---|---|
+| plain import | 25.4 / 25.4 | 29.8 / 29.8 | - | - | 14.5 / 13.1 | 0.3 |
+| d3, 1 shot | 51.3 / 51.4 | 29.9 / 29.9 | 8.67 / 8.58 | 1.45 / 1.66 | 232 / 224 | 25.6 |
+| d3, 1,024 shots | 51.6 / 51.6 | 30.0 / 30.0 | 9.02 / 8.59 | 1.59 / 1.82 | 219 / 218 | 25.7 |
+| d3 noiseless | 50.9 / 50.9 | 29.8 / 29.9 | 0.166 / 0.155 | 0.037 / 0.036 | 220 / 218 | 25.6 |
+| d3 DEM | 69.5 / 69.5 | 30.0 / 30.0 | 0.319 / 0.320 | 0.586 / 0.578 | 317 / 323 | 44.2 |
+| d5, 1 shot | 51.4 / 51.4 | 30.0 / 30.0 | 8.30 / 8.39 | 1.53 / 1.80 | 224 / 222 | 25.7 |
+| d5, 1,024 shots | 51.7 / 51.8 | 30.1 / 30.1 | 8.43 / 8.50 | 1.87 / 2.26 | 214 / 217 | 25.7 |
+| d5 noiseless | 50.9 / 50.9 | 29.9 / 29.9 | 0.163 / 0.177 | 0.055 / 0.056 | 223 / 219 | 25.6 |
+| d5 DEM | 68.6 / 69.5 | 30.5 / 30.5 | 0.634 / 0.643 | 4.05 / 4.12 | 312 / 321 | 43.3 to 44.2 |
+| d11, 1 shot | 51.3 / 51.3 | 30.5 / 30.5 | 8.21 / 8.42 | 1.93 / 1.66 | 214 / 221 | 25.7 |
+| d11, 1,024 shots | 51.7 / 51.7 | 31.4 / 31.4 | 9.41 / 8.99 | 5.57 / 5.71 | 226 / 213 | 25.7 |
+| d11 noiseless | 51.0 / 51.1 | 30.2 / 30.2 | 0.422 / 0.447 | 0.430 / 0.429 | 223 / 214 | 25.6 |
+| d11 DEM | 69.6 / 69.6 | 36.9 / 36.9 | 4.23 / 4.18 | 63.5 / 65.4 | 320 / 319 | 44.2 |
+| d21, 1 shot | 53.9 / 53.9 | 33.8 / 33.8 | 8.92 / 8.80 | 3.15 / 2.88 | 218 / 212 | 25.6 |
+| d21, 1,024 shots | 55.1 / 55.2 | 39.9 / 39.9 | 13.1 / 13.2 | 31.6 / 31.7 | 210 / 211 | 25.7 |
+| d21 noiseless | 51.6 / 51.6 | 32.0 / 32.0 | 2.39 / 2.35 | 3.95 / 4.01 | 214 / 210 | 25.7 |
+| d21 DEM | 118.2 / 118.3 | 85.2 / 85.2 | 45.5 / 45.4 | 559 / 556 | 312 / 317 | 44.2 |
 
-| pyc | cell | sdim before | sdim after | Stim |
-|---|---|---|---|---|
-| cached | d3 shot | 44.4 / 44.3 | not measured | 38.0 / 38.0 |
-| cached | d3 noiseless | 43.7 / 43.8 | not measured | 37.9 / 37.9 |
-| cached | d3 DEM | 45.8 / 45.7 | not measured | 38.0 / 38.0 |
-| cached | d11 shot | 45.8 / 45.8 | not measured | 39.7 / 39.7 |
-| cached | d11 noiseless | 45.7 / 45.6 | not measured | 39.6 / 39.7 |
-| cached | d11 DEM | 56.0 / 56.0 | not measured | 46.0 / 46.1 |
-| uncached | d3 shot | 63.4 / 63.4 | not measured | 38.0 / 38.0 |
-| uncached | d3 noiseless | 62.9 / 63.0 | not measured | 37.9 / 38.0 |
-| uncached | d3 DEM | 74.2 / 74.2 | not measured | 38.0 / 38.0 |
-| uncached | d11 shot | 63.3 / 63.4 | not measured | 39.7 / 39.7 |
-| uncached | d11 noiseless | 63.2 / 63.2 | not measured | 39.7 / 39.7 |
-| uncached | d11 DEM | 74.2 / 74.2 | not measured | 46.1 / 46.0 |
+No sample was rejected for a competing test or build process.
 
-### First call and package import (ms)
-
-| pyc | cell | sdim call | Stim call | sdim import | Stim import |
-|---|---|---|---|---|---|
-| cached | d3 shot | 1.43 / 1.36 | 1.45 / 1.44 | 48.9 / 39.9 | 5.72 / 5.57 |
-| cached | d3 noiseless | 0.163 / 0.152 | 0.036 / 0.035 | 39.8 / 39.6 | 5.60 / 5.65 |
-| cached | d3 DEM | 0.383 / 0.336 | 0.554 / 0.550 | 61.2 / 52.3 | 5.60 / 5.47 |
-| cached | d11 shot | 1.64 / 1.54 | 1.59 / 1.60 | 41.3 / 39.9 | 5.58 / 5.53 |
-| cached | d11 noiseless | 0.472 / 0.447 | 0.481 / 0.428 | 43.4 / 40.1 | 6.14 / 5.51 |
-| cached | d11 DEM | 7.84 / 8.03 | 63.7 / 63.2 | 51.8 / 51.9 | 5.61 / 5.45 |
-| uncached | d3 shot | 8.82 / 8.60 | 1.59 / 1.52 | 230 / 220 | 5.63 / 5.65 |
-| uncached | d3 noiseless | 0.172 / 0.178 | 0.037 / 0.039 | 220 / 222 | 5.57 / 6.14 |
-| uncached | d3 DEM | 0.341 / 0.327 | 0.554 / 0.555 | 304 / 319 | 5.55 / 5.72 |
-| uncached | d11 shot | 8.47 / 8.67 | 1.83 / 1.97 | 213 / 224 | 5.53 / 5.68 |
-| uncached | d11 noiseless | 0.425 / 0.428 | 0.429 / 0.433 | 213 / 218 | 5.59 / 5.78 |
-| uncached | d11 DEM | 4.31 / 4.30 | 64.8 / 63.5 | 311 / 313 | 5.93 / 5.77 |
-
-RSS added by the import, both orders: sdim cached 10.5 MiB (shot, noiseless) and 12.7 MiB (DEM);
-sdim uncached 30.8 and 39.6 MiB; Stim 4.7 MiB in all cells.
-
-### Method
-
-- Native backend (AVX-512). The extension was built from the branch checkout; `native/` there matched
-  the original base. Python 3.12.3, Stim 1.16.0 wheel, Linux, AMD EPYC 9V74 with 2 vCPUs.
-- Each sample is a fresh process pinned to one CPU, one BLAS/OpenMP/numba thread. numba was never loaded.
-- Circuits: grid `rot-d3` and `rot-d11` (rounds = d, depolarizing p = 0.001), seed 12345. sdim uses the
-  grid's `to_sdim`, Stim its Stim text.
-- NumPy and `numpy.random` are imported before any clock. Import covers the package and the public names
-  used. The call is the first packed `sample_detectors(1)`, one noiseless tableau shot, or the DEM.
-  Circuit construction is outside the call time. Peak memory is read right after the call.
-- Cells run in blocks of 5 per order after one discarded warm-up. "Uncached" is `-B` with no sdim
-  `__pycache__`; "cached" has it filled. NumPy, the standard library, Stim and helpers are cached in both.
-
-### Caveats
-
-- 5 samples per order, no confidence intervals. Peak memory spread is about 0.2 MiB. Orders mostly agree
-  within 10%. Import times have outliers (up to 101 ms cached, 314 ms uncached), as does the uncached
-  Stim d11 shot (up to 7.8 ms).
-- Shared 2-vCPU VM. An attempt that overlapped a test run was discarded. The final run waited for it and
-  rejected any sample with a test or build process seen before or after it (none). Other load is not checked.
-- The d11 DEM is faster uncached while its call adds less RSS (0.4 against 9.2 MiB). Inferred, not
-  profiled: memory freed after compiling source is reused.
-- The uncached shot call is slower, presumably because modules compile lazily inside it.
-- Outputs are not like for like: sdim noiseless rows include RESET columns (49 and 2641 against 33 and
-  1441); DEM sizes are 128 and 7592 sdim mechanisms against 221 and 24485 Stim errors. Random bits differ
-  between the tools at the same seed.
+The earlier tables of the original base, with `numpy.random` preloaded, are in commit `e1271c6b`.
 
 ## SDIM-PLAN-063: what could move out of `program.py` next
 
