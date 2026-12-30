@@ -781,12 +781,17 @@ public:
         U64 *px = x_[word], *pz = z_[word];
         int hits = 0;
         // The last collapse says whether to expect few strings to multiply. Both ways give the same strings.
+        // With three words or more it passes over eights without any, and most have none. With fewer that gains little, and
+        // compilers then make slower code of the gates.
+        const int step = W < 3 ? count_ : 8;
         if (sparse_)
-            for (int e = 0; e < count_; e += 8) {       // most eights have none
-                U64 any = 0;
-                for (int s = e; s < e + 8; ++s) any |= px[s];
-                if (!((any >> p) & 1)) continue;
-                for (int s = e; s < e + 8; ++s) {
+            for (int e = 0; e < count_; e += step) {
+                if constexpr (W >= 3) {
+                    U64 any = 0;
+                    for (int s = e; s < e + step; ++s) any |= px[s];
+                    if (!((any >> p) & 1)) continue;
+                }
+                for (int s = e; s < e + step; ++s) {
                     hit_[hits] = s;
                     hits += static_cast<int>((px[s] >> p) & 1);
                 }
