@@ -500,6 +500,20 @@ struct DrawnAhead {
     int item = 0, nd = 0;           // the layout of the rows
 };
 
+// Single-mechanism bins can index all effects of a shot by its coefficients.
+// Keep these response tables separate from the general plan and its caches.
+template <int Coins>
+struct MagicResponses {
+    struct Effect {
+        uint64_t base, flip[Coins];
+        int draws;
+    };
+    Effect effect[64];
+    int mask[2], shift[2];
+    uint8_t skip[2][256];
+};
+using SmallMagicRows = MagicResponses<1>;
+
 struct KeptPlan {
     template <int Words>
     static constexpr int kStride = 4 * Words;
@@ -509,6 +523,7 @@ struct KeptPlan {
     double candidates = 0;  // of a block, on average
     sdim_native::Pace pace;  // of a block
     LaneBin bins[kKeptBins];
+    std::unique_ptr<const SmallMagicRows> small;
     std::vector<uint8_t> meta8;
     std::vector<uint32_t> offsets;
     std::vector<uint64_t> info;  // the same of a mechanism in one word: offset << 32 | coin << 16 | class << 8 | mask
@@ -1039,7 +1054,7 @@ template <int Words, typename Out>
 SDIM_WALK_ALIGN void walk_kept_scalar(const GeoTables& g, const KeptPlan& p, int64_t chunk, const uint64_t* states,
                                       int64_t n_blocks, const Out& out) {
     constexpr int kStride = KeptPlan::kStride<Words>;
-    struct alignas(64) State {
+    struct alignas(sdim_walk::kScalarStackAlignment) State {
         uint64_t acc[kStride];  // the words of the entries of the shot's faults, added and collected
         uint64_t mixed;        // not 0 when two faults of the shot share a chain
         uint64_t key, high;

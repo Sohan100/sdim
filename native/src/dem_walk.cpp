@@ -2470,6 +2470,7 @@ struct MagicOut {
     uint8_t masks[64]{};
     bool uniform = false;
     bool sparse = false;
+    bool compiled = false;
     LaneBin bins[16];
 
     struct Effect {
@@ -2784,6 +2785,8 @@ struct MagicOut {
 
 #include "magic_kept.hpp"
 #include "magic_wide.hpp"
+
+bool first_small_magic(const Plan& plan, const Model<int32_t>& m, const uint64_t* states, int64_t n, const MagicOut& out);
 
 template <typename P, bool Masked, typename Out>
 void walk(const GeoTables& g, const Model<P>& m, Out& out, int64_t shots, int64_t chunk, const uint64_t* states,
@@ -3563,6 +3566,13 @@ bool run(const Plan& plan, const Pack& pack_any, int64_t c_lo, int64_t c_hi, con
     const uint64_t* st = states.data();
     if constexpr (std::is_same_v<P, int32_t>) {
         if (magic) {
+            // Only the compiler supplies private full blocks, with no shared
+            // states or output buffers. All pack, table and bin checks above
+            // also apply to the first calls made before building a kept plan.
+            if (magic->compiled && level != kLevelScalar && threads == 1 && !c_lo && c_hi > 0 && c_hi <= 8 &&
+                chunk == kKeptChunk && c_hi * kKeptChunk == shots && n_bins >= 1 && n_bins <= 2 &&
+                !n_always && plan.n_mech == n_bins && magic->width <= 64 &&
+                first_small_magic(plan, m, st, c_hi, *magic)) return true;
             if (n_bins > 2 && c_hi - c_lo >= (4096 + chunk - 1) / chunk)
                 magic->sparse = lane_bins(plan, m.bin_ptr, m.bin_pmax, m.bin_log_keep, n_bins, n_always, chunk,
                                           magic->bins);
@@ -3742,6 +3752,61 @@ int walk_level(const std::string& isa) {
     return kLevelScalar;
 }
 
+// For at most two single-mechanism bins there is at most one candidate
+// of each bin in a shot. Tabulate the joint response, including cancelled
+// chain positions, using the same rotation as the general walk.
+template <int Coins>
+bool small_magic_effects(const Plan& plan, const sdim_magic::Axes& axes, int width, const LaneBin* bins, int count,
+                         MagicResponses<Coins>& rows) {
+    int bits = 0;
+    for (int b = 0; b < count; ++b) {
+        const LaneBin& B = bins[b];
+        const uint32_t meta = plan.meta8[b];
+        // A thinning coin precedes the coefficient draw. Keep that case
+        // and low candidate rates on the ordinary lane walk.
+        if (B.n_b != 1 || B.first != b || B.coin[meta >> kMetaShift] || !(B.abs_inv <= 16)) return false;
+        const int n = static_cast<int>(meta & kMetaSlow);
+        if (bits + n > 6) return false;
+        rows.mask[b] = (1 << n) - 1;
+        rows.shift[b] = bits;
+        bits += n;
+    }
+    for (int value = 0; value < (1 << bits); ++value) {
+        sdim_magic::Shot shot;
+        for (int b = 0; b < count; ++b) {
+            const int mask = (value >> rows.shift[b]) & rows.mask[b];
+            shot.fire(plan.flip.data() + plan.foff[b], static_cast<uint32_t>(mask), width);
+        }
+        sdim_magic::Affine<Coins> response;
+        if (!response.prepare(axes, shot)) return false;
+        auto& effect = rows.effect[value];
+        effect.base = response.base;
+        effect.draws = response.draws;
+        std::copy_n(response.flip, Coins, effect.flip);
+    }
+    return true;
+}
+
+std::unique_ptr<const SmallMagicRows> small_magic_rows(const Plan& plan, const KeptPlan& p) {
+    if (p.n_bins < 1 || p.n_bins > 2 || plan.n_mech != p.n_bins || !p.axes.size || p.width > 64 ||
+        !g_tables_set.load()) return nullptr;
+    auto rows = std::make_unique<SmallMagicRows>();
+    if (!small_magic_effects(plan, p.axes, p.width, p.bins, p.n_bins, *rows)) return nullptr;
+    for (int b = 0; b < p.n_bins; ++b) {
+        const auto known = [&](uint64_t r) {
+            return skip_pre(ln_fast(g_tables, unit_n(r)), p.bins[b].inv);
+        };
+        // unit_n is monotone and the geometric skip is nonincreasing.
+        // Both endpoints must pass the same all-limits proof as skip_pre.
+        for (int k = 0; k < 256; ++k) {
+            const uint64_t lo = static_cast<uint64_t>(k) << 56;
+            const int64_t low = known(lo), high = known(lo | (UINT64_MAX >> 8));
+            rows->skip[b][k] = static_cast<uint8_t>(low >= 0 && low < 255 && low == high ? low : 255);
+        }
+    }
+    return rows;
+}
+
 // The KeptPlan of a magic sampler's arrays and the masked detectors, or None when the walk does not
 // take them: a table, an always-on mechanism, more than kKeptBins bins, more than 6 generators in a
 // mechanism, more than 2**16 faults, or a model outside the bounds of magic_walk.
@@ -3852,6 +3917,7 @@ nb::object magic_kept_plan(const Plan& plan, ConstI64_1 bin_ptr, ConstF64_1 bin_
         // One with too many coins leaves its place free again.
         if (t.free() && !t.make(kept->axes, v)) t = Turn{};
     }
+    if (!mask.shape(0)) kept->small = small_magic_rows(plan, *kept);
     return nb::cast(kept.release(), nb::rv_policy::take_ownership);
 }
 
@@ -3940,6 +4006,74 @@ nb::object magic_kept_draw(const KeptPlan& plan, ConstU64_2 states, int64_t c_lo
     return nb::make_tuple(kept, places, rows, tail ? nb::cast(std::move(*tail)) : nb::none());
 }
 
+// As in first_kept and walk_kept_scalar, draw the first position of
+// every bin before any coefficients, then resolve ties in bin order.
+// A candidate's coefficient and following skip share a random word.
+// A shot's gauge coin follows all its candidates, even if its image is zero.
+template <int Bins, int Coins, typename Out>
+SDIM_WALK_ALIGN void draw_small_magic(const MagicResponses<Coins>& rows, const LaneBin* bins, const uint64_t* states,
+                                      int64_t n, const Out& out) {
+    static_assert(Coins == 1 || Coins == 2);
+    const auto skip = [&](uint64_t r, int b) {
+        // The compiler's temporary plan does not build a skip table.
+        if constexpr (std::is_same_v<Out, RowsOut>) {
+            const int fast = rows.skip[b][r >> 56];
+            if (fast != 255) [[likely]] return fast;
+        }
+        const LaneBin& B = bins[b];
+        const double x = skip_from_ln(g_tables, ln_fast(g_tables, unit_n(r)), r, B.lk, B.inv, kKeptChunk);
+        return static_cast<int>(std::min(x, static_cast<double>(kKeptChunk)));
+    };
+    for (int64_t c = 0; c < n; ++c) {
+        if constexpr (std::is_same_v<Out, RowsOut>) out.start(c, 0);
+        const uint64_t* st = states + 4 * c;
+        Rng rng{st[0], st[1], st[2], st[3]};
+        int a = skip(rng.next(), 0), b = static_cast<int>(kKeptChunk);
+        if constexpr (Bins == 2) b = skip(rng.next(), 1);
+        while (std::min(a, b) < kKeptChunk) {
+            const int shot = std::min(a, b);
+            int value = 0;
+            if (a == shot) {
+                const auto r = rng.next();
+                value = static_cast<int>(r & rows.mask[0]);
+                a += 1 + skip(r, 0);
+            }
+            if constexpr (Bins == 2) {
+                if (b == shot) {
+                    const auto r = rng.next();
+                    value |= static_cast<int>(r & rows.mask[1]) << rows.shift[1];
+                    b += 1 + skip(r, 1);
+                }
+            }
+            const auto& effect = rows.effect[value];
+            uint64_t image = effect.base;
+            if (effect.draws) image ^= effect.flip[0] & (uint64_t{0} - (rng.next() >> 63));
+            if constexpr (Coins == 2) {
+                if (effect.draws == 2) image ^= effect.flip[1] & (uint64_t{0} - (rng.next() >> 63));
+            }
+            if (image) out.put(c * kKeptChunk + shot, sdim_magic::Image{{image, 0}});
+        }
+    }
+}
+
+// A few freshly cleared blocks of a compiled sampler. Use the same
+// coefficient and coin responses, but no retained skip table or cache.
+bool first_small_magic(const Plan& plan, const Model<int32_t>& m, const uint64_t* states, int64_t n, const MagicOut& out) {
+    // More than two distinct gauge columns can require another draw.
+    // Leave them to the general walk without expanding their responses.
+    uint64_t gauge = 0;
+    for (int i = 0; i < out.axes.size; ++i) gauge |= out.axes.at[i].gauge;
+    if (std::popcount(gauge) > 2) return false;
+    LaneBin bins[2];
+    if (!lane_bins(plan, m.bin_ptr, m.bin_pmax, m.bin_log_keep, m.n_bins, m.n_always, kKeptChunk, bins)) return false;
+    MagicResponses<2> rows;
+    if (!small_magic_effects(plan, out.axes, out.width, bins, static_cast<int>(m.n_bins), rows)) return false;
+    nb::gil_scoped_release release;
+    if (m.n_bins == 1) draw_small_magic<1>(rows, bins, states, n, out);
+    else draw_small_magic<2>(rows, bins, states, n, out);
+    return true;
+}
+
 constexpr int64_t kLaneTask = 4;
 
 // Draws n blocks into the rows of `out`, which starts at the first of them. The lanes take blocks side by side, so a
@@ -3949,10 +4083,14 @@ void lane_blocks(const KeptPlan& plan, const uint64_t* st, int64_t n, const Rows
     const int64_t tasks = threads > 1 ? std::max<int64_t>({1, std::min(n / kLaneTask, threads), std::min(n / (4 * kLaneTask), 4 * threads)}) : 1;
     sdim_native::on_team_if_paid(tasks, threads, static_cast<double>(n), plan.pace, [&](int64_t i) {
         const int64_t lo = n * i / tasks, hi = n * (i + 1) / tasks;
-        const TurnLease lease(plan);
         RowsOut own = out;
         own.det += lo * kKeptChunk * own.ds;
         own.obs += lo * kKeptChunk * own.os;
+        if (plan.small && level != kLevelScalar) {
+            if (plan.n_bins == 1) return draw_small_magic<1>(*plan.small, plan.bins, st + 4 * lo, hi - lo, own);
+            return draw_small_magic<2>(*plan.small, plan.bins, st + 4 * lo, hi - lo, own);
+        }
+        const TurnLease lease(plan);
         own.cache = lease.cache.get();
         walk_kept(plan, st + 4 * lo, hi - lo, own, level);
     });
@@ -4009,11 +4147,32 @@ nb::object whole_call(int64_t width, const sdim_walk::U64_2& states, int64_t sho
     const size_t drawn = static_cast<size_t>(done + n * kKeptChunk);
     const bool buffered = left && drawn * (ds + os) <= size_t{1} << 16;
     const size_t rows = left && !buffered ? drawn : static_cast<size_t>(shots);
-    nb::object det = sdim_native::numpy_output<T>(rows, static_cast<size_t>(nd), false);
-    nb::object obs = no ? sdim_native::numpy_output<T>(rows, static_cast<size_t>(no), false) : nb::none();
-    const auto bytes = [](nb::handle a) { return reinterpret_cast<uint8_t*>(nb::cast<Rows2>(a).data()); };
     uint8_t none = 0;  // where the rows of no observables are
-    uint8_t *const d = bytes(det), *const o = no ? bytes(obs) : &none;
+    uint8_t *d, *o = &none;
+    nb::object det, obs;
+    // Small private outputs come from NumPy anyway. Take the pointers
+    // from the checked allocator, avoiding two round trips through the
+    // array protocol. Inputs including retained rows keep all their checks.
+    auto& np = sdim_native::numpy_out_detail::numpy();
+    if (width > 0 && width <= 128 && rows <= kKeptChunk &&
+        rows * std::max(ds, os) < sdim_native::output_pool::kMinBytes && np.ok() && np.new_from_descr) {
+        const auto make = [&](size_t cols, uint8_t*& data) {
+            void* buf = nullptr;
+            auto* raw = np.empty(np.dtype<T>(), 2, rows, cols, buf);
+            if (!raw) throw nb::python_error();
+            nb::object array = nb::steal(raw);
+            if (!buf) throw std::bad_alloc();
+            data = static_cast<uint8_t*>(buf);
+            return array;
+        };
+        det = make(static_cast<size_t>(nd), d);
+        obs = no ? make(static_cast<size_t>(no), o) : nb::none();
+    } else {
+        det = sdim_native::numpy_output<T>(rows, static_cast<size_t>(nd), false);
+        obs = no ? sdim_native::numpy_output<T>(rows, static_cast<size_t>(no), false) : nb::none();
+        d = reinterpret_cast<uint8_t*>(nb::cast<Rows2>(det).data());
+        if (no) o = reinterpret_cast<uint8_t*>(nb::cast<Rows2>(obs).data());
+    }
     if (done) {
         const auto give = [&](nb::handle from, int64_t width, uint8_t* to) {
             const Rows2 part = nb::cast<Rows2>(from);
@@ -4206,6 +4365,7 @@ nb::object magic_call(nb::handle dem, const sdim_magic::Axes* axes, int64_t dim,
             return walk_of(plan, 0, n, d, o, kKeptChunk, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack, dim, thresh, nprime,
                            I64_2{nullptr, {0, 5}}, {}, {}, {}, -1, isa);
         MagicOut out{*axes, det, obs, static_cast<int>(nd), static_cast<int>(width), item, static_cast<int64_t>(ds), static_cast<int64_t>(os), {}};
+        out.compiled = true;
         return walk_of(plan, 0, n, d, o, kKeptChunk, states, bin_ptr, bin_pmax, bin_log_keep, always_off, pack, 2, 0, 0, {}, {}, {},
                        {}, -1, isa, &out, false, 1);
     };
@@ -4428,7 +4588,8 @@ void register_dem_walk(nb::module_& m) {
           "bin_log_keep"_a.noconvert(), "always_off"_a.noconvert(), "pack"_a.noconvert(), "axes"_a, "isa"_a,
           "bits_nd"_a = -1, "threads"_a = 1,
           "Draw bounded qubit rotations in shot order, or return False without touching either output.");
-    nb::class_<KeptPlan>(m, "MagicKeptPlan", "What magic_kept_draw reads of a sampler's arrays and one mask.");
+    nb::class_<KeptPlan>(m, "MagicKeptPlan", "What magic_kept_draw reads of a sampler's arrays and one mask.")
+        .def_prop_ro("_small_rows", [](const KeptPlan& p) { return p.small != nullptr; });
     nb::class_<KeptTail>(m, "MagicKeptTail", "The kept shots of the last block of a magic_kept_draw, for the next one.");
     m.def("magic_table_hashes", [](uint64_t low, uint64_t high) {
         const uint64_t odd[2]{low, high};
