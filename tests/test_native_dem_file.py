@@ -110,19 +110,35 @@ def used():
         return next(int(line.split()[1]) for line in status if line.startswith("VmSize:")) * 1024
 
 path = sys.argv[1]
-want = str(DetectorErrorModel.read_from_file(path))
-hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+# Keep the reference alive. If the allocator can reuse its buffers, even
+# a zero-growth limit can admit every read and never exercise MemoryError.
+reference = DetectorErrorModel.read_from_file(path)
+limits = resource.getrlimit(resource.RLIMIT_AS)
+want = None
 failed = 0
 for room in range(0, 40 << 20, 1 << 20):
-    got = None
-    resource.setrlimit(resource.RLIMIT_AS, (used() + room, hard))
+    # The free heap can hold several models. Keep successful copies under
+    # one fixed limit. Formatting them between reads would let the heap grow.
+    held = [None] * (8 if room == 0 else 1)
+    retry = False
+    resource.setrlimit(resource.RLIMIT_AS, (used() + room, limits[1]))
     try:
-        got = DetectorErrorModel.read_from_file(path)
-    except MemoryError:
-        failed += 1
+        for index in range(len(held)):
+            try:
+                held[index] = DetectorErrorModel.read_from_file(path)
+            except MemoryError:
+                retry = True
+                break
     finally:
-        resource.setrlimit(resource.RLIMIT_AS, (hard, hard))
-    assert got is None or str(got) == want
+        resource.setrlimit(resource.RLIMIT_AS, limits)
+    if retry:
+        failed += 1
+        held[index] = DetectorErrorModel.read_from_file(path)
+    if want is None:
+        want = str(reference)
+    for i in range(index + 1):
+        assert str(held[i]) == want
+    del held
 print("failed" if failed else "none")
 """
 
