@@ -1,0 +1,14 @@
+index,module,method,parent,begin_anon_kib,end_anon_kib,traced_change_bytes
+0,sdim._backend,exec_module,-1,15096,16732,1426281
+1,sdim._tls,exec_module,0,15340,15376,1291
+2,sdim._extension,exec_module,0,15376,15396,13682
+3,sdim._signals,exec_module,2,15384,15388,6390
+4,sdim._lazy_jit,exec_module,0,15396,15416,23653
+5,sdim._locks,exec_module,4,15412,15416,3516
+6,sdim.circuit,exec_module,0,15416,16728,1177887
+7,sdim.gatedata,exec_module,6,16088,16632,631516
+8,sdim.pauli_channel,exec_module,7,16120,16584,92390
+9,sdim._records,exec_module,7,16588,16600,21218
+10,sdim._ancilla,exec_module,6,16632,16652,37439
+11,sdim._native,create_module,-1,16732,16764,317
+12,sdim._native,exec_module,-1,16764,17176,383330
