@@ -156,6 +156,25 @@ comparison we also supplied the lists of fired detectors in advance. The predict
 | 11 | 49.82 | 111.95 | 2.25× | 0 |
 | 21 | 640.78 | 879.33 | 1.37× | 0 |
 
+A second trial indexes the initially fired detectors by their order in the packed row. A hash table holds only
+vertices added during growth. We collected flagged rows across pieces and retried them in one batch on up to
+16 physical CPU cores, one compiled decoder per worker. The table also gives the same GPU with serial retries.
+All times are median ns per shot for nine interleaved calls after warm-up, on the 40 GB A100. The piece budget
+was 256 MiB at noise 0.001 and 1 GiB at 0.005. Both paths include output copies and every retry. All predictions
+agreed with the CPU. The reference has the lists of fired detectors ready.
+
+| Noise | Distance | CPU, 64 cores | A100, serial retries | A100, parallel retries | Speedup with parallel retries |
+|---:|---:|---:|---:|---:|---:|
+| 0.001 | 5 | 11.89 | 8.55 | 4.23 | 2.81× |
+| 0.001 | 11 | 111.95 | 27.38 | 27.26 | 4.11× |
+| 0.001 | 21 | 879.33 | 282.06 | 282.29 | 3.11× |
+| 0.005 | 11 | 1,024.42 | 2,337.57 | 396.25 | 2.59× |
+| 0.005 | 21 | 9,122.42 | 8,546.26 | 4,659.66 | 1.96× |
+
+At distance 21 and noise 0.001 there were no retries. Creating the workers' decoders anyway raised a single
+batch from 18 to 106 ms with construction and cleanup included. Those timings start after driver initialization
+and input upload. A caller with only one batch has little reason to prepare a pool in advance.
+
 ## Proposal for the public interface
 
 The samplers get `device="cpu"` or `device="gpu"`, with `"cpu"` as the default. sdim never chooses by the size of a call. `"gpu:1"` is the second GPU. The rows, seeds and errors for wrong arguments are those of the CPU. `sdim.gpu_available()` says whether there is one. With `device="gpu"` and without a GPU the call raises an error. It needs the event streams, so it can only become public together with `sdim._streams.EVENTS`.
