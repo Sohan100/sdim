@@ -7544,7 +7544,14 @@ def _split_build(circuit: Circuit, operations, n_qudits: int, d: int) -> tuple:
     split = _split_noise(operations, n_qudits, d)
     kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)
 
-    built = _copy_with_operations(circuit, kept) if plain else circuit
+    built = circuit
+    if plain and is_store(kept):
+        # copy.copy, which a subclass or a circuit with an ancilla gets, would make the circuit's instructions and lose its loops.
+        built = object.__new__(type(circuit))
+        built.__dict__.update(circuit.__dict__)
+        built.operations = kept
+    elif plain:
+        built = _copy_with_operations(circuit, kept)
     # _build_ir also samples one shot of noise, which is not used.
     ir_array, _, detector_info = Program._build_ir([built], 1, rng=unread_draws())
     return ir_array, detector_info, noise, plain

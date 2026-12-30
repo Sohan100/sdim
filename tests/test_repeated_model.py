@@ -561,3 +561,33 @@ def test_short_circuits_with_odd_params_go_the_way_without_folding(part):
     assert not _keeps_loops(DetectorErrorModel.from_circuit(looped(short)))
     assert _keeps_loops(DetectorErrorModel.from_circuit(looped(long)))
     assert DetectorErrorModel.from_circuit(looped(long)) == _flat(looped(long))
+
+
+class _Own(Circuit):
+    pass
+
+
+@pytest.mark.parametrize("noise", [{"prob": 0.1}, {"pauli_probs": {"X": 0.1, "Z": 0.02}}])
+@pytest.mark.parametrize("own", [False, True])
+def test_a_call_makes_no_instructions(own, noise):
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    body = Circuit(1, 2)
+    body.add_gate("RESET", 0)
+    body.add_gate("N1", 0, **noise)
+    body.add_gate("M", 0)
+    body.add_gate("DETECTOR", expr="rec[-1]")
+    circuit = _Own(1, 2) if own else Circuit(1, 2)
+    circuit += body * 300
+    assert type(circuit) is (_Own if own else Circuit)
+    assert DetectorErrorModel.from_circuit(circuit) == _flat(body * 300)
+    store = circuit.__dict__["operations"]
+    assert type(store) is not list and not store.closed and (store.folded or store.short is not None)
+
+
+def test_a_call_makes_no_instructions_of_a_text_with_an_ancilla():
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    circuit = from_stim("REPEAT 300 {\nR 0\nPAULI_CHANNEL_1(0.1,0.05,0.02) 0\nMPP X0*X0\nM 0\nDETECTOR rec[-1]\n}\n")
+    assert DetectorErrorModel.from_circuit(circuit).num_detectors == 300
+    assert type(circuit.__dict__["operations"]) is not list
