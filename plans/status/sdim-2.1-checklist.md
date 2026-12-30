@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2026-12-30, 22:31 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2026-12-30, 22:35 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -28,7 +28,8 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Planner | Packed sampling cut out of the large branch, about half the time at d = 11 | `packed-sampling-upgrades` |
 | Planner | Eight small waiting branches as one reviewed merge | `reviewed-small-upgrades` |
 | Planner | `locks-after-interrupts` reviewed, gaps closed | `reviewed-lock-repairs` |
-| Free, Copilot first | Losses 4, 6, 8 and 7, in this order | cards in "Free to take" |
+| Copilot | Loss 4, peak memory, claimed with SDIM-COPILOT-001 | `less-memory-at-start` |
+| Free, Copilot first | Losses 6, 8 and 7, in this order | cards in "Free to take" |
 | Codex | Push the six branches of part 0 as they are, then `skip-unread-parts` until it is ready to merge | part 0 |
 | Codex | Extended error models on the CPU, then the GPU files, cut out of the large branch as pieces two and three | `extended-model-upgrades`, `gpu-sampling-upgrades` |
 
@@ -56,7 +57,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [~] In the same merge, `freeze-compiled-dem` 0964d7a9 and `read-shared-instructions` 6d291dba, two repairs
 - [ ] `samples-in-one-call` f445e13e, then `decoder-loop-eligibility` c89d9eec
 - [ ] Whole suite, `collect` with several workers, thread checks, speed table
-- [~] Trial merge of the first two lines with the three built branches of part 2, on the planner's machine only. Two small conflicts. Whole suite with the extension 33,955 passed and 18 failed, all with a known cause, 13 of them tests that watch steps the new first call skips. Shepherd tests all passed with and without the extension. Whole suite without the extension running
+- [~] Trial merge of the first two lines with the three built branches of part 2, on the planner's machine only. Two small conflicts. Whole suite with the extension 33,955 passed and 18 failed, all with a known cause, 13 of them tests that watch steps the new first call skips. Shepherd tests all passed with and without the extension. Whole suite without the extension 23,460 passed and 1 failed, an import name that is being changed on `error-models-keep-loops`
 
 ## 2. Biggest losses
 
@@ -65,7 +66,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 | 1 | Error models of long looped circuits, Stim | 20 to 167 times | `error-models-keep-loops` c7b31a39, holds `expand-repeated-errors` | built, ahead of Stim on all three circuits timed. First call .27 to .40 ms against 1.7 to 3.4 at d = 3 with 5,000 rounds. Last cases, whole suite and review in work | Dec 31 to Jan 2 |
 | 2 | First decode, PyMatching | up to 3.9 times, 5 of 44 | `faster-first-matching` 4f85682b | built, ahead in all five lost cells, 72 ms against 115 at d = 11, p = .01, 1,024 shots. The next few calls at d = 11 got slower, being repaired, then review | Dec 31 to Jan 2 |
 | 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` f8009ef0 | time about halved, small circuits still 1.4 to 2.4 times behind, in work | Jan 2 to 4 |
-| 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `less-memory-at-start` | not started | Jan 4 to 12 |
+| 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `less-memory-at-start` | in work, Copilot | Jan 4 to 12 |
 | 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` c36a7430 | built, 7 of 7 cells timed so far ahead. One gap when the model is edited in another thread during the call, being repaired. Import time, the grid's circuits and review open | Jan 2 to 5 |
 | 6 | Reading and building small circuits in a new process, Stim | up to 2.3 times, 6 cells | `faster-small-circuit-build`, on top of `quicker-circuit-read` | not started | Jan 3 to 5 |
 | 7 | Strings and single gates, ultsim | up to 4 times, 7 of 13, older timing | `faster-small-strings` | not started | Jan 5 to 8 |
@@ -75,7 +76,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [ ] Set-up of small circuits, up to 2 times Stim
 - [ ] Small T gate circuits, 10 of 220 cells behind Clifft
 
-Losses 1, 2, 3 and 5 are with the planner's sessions, please don't start those branches. Losses 4, 6, 7 and 8 are free, see "Free to take". Time moved from a call into an import doesn't count as a win.
+Losses 1, 2, 3 and 5 are with the planner's sessions, please don't start those branches. Loss 4 is with Copilot. Losses 6, 7 and 8 are free, see "Free to take". Time moved from a call into an import doesn't count as a win.
 
 ## 3. Ctrl+C, threads and Macs (Dec 31 to Jan 3)
 
@@ -112,7 +113,7 @@ The large branch goes in as three pieces, so that the five branches on top of it
 
 In this order, the first two bring the most. One line for each session, several sessions at once are fine. All start from `poisson-sampler-qudits`.
 
-- [ ] **Loss 4, peak memory against Stim**, branch `less-memory-at-start`. The most lost cells of all, about 345, usually 1.4 times. One packed detector shot takes 42.0 MiB, Stim 31.5, NumPy is 11.8 in both. Beyond Stim's we have 1.8 for the package, 1.8 for loading the extension, about 3.5 for modules loaded on the first call, 2.4 for set-up tables, .9 for the call. One noiseless shot 38 MiB against 16, error models of small circuits 54 against 22, 65,536 shots of raw records of a repetition code with d = 81 870 against 505. First what every call pays, modules a call imports and doesn't need, size and relocations of the extension, tables made too early. Then the buffers of large record outputs. Error models with loops are with loss 1. Done when the usual gap is halved, what is left is listed with a reason for each part, and no time cell is more than 5 % slower
+- [~] Taken by Copilot. **Loss 4, peak memory against Stim**, branch `less-memory-at-start`. The most lost cells of all, about 345, usually 1.4 times. One packed detector shot takes 42.0 MiB, Stim 31.5, NumPy is 11.8 in both. Beyond Stim's we have 1.8 for the package, 1.8 for loading the extension, about 3.5 for modules loaded on the first call, 2.4 for set-up tables, .9 for the call. One noiseless shot 38 MiB against 16, error models of small circuits 54 against 22, 65,536 shots of raw records of a repetition code with d = 81 870 against 505. First what every call pays, modules a call imports and doesn't need, size and relocations of the extension, tables made too early. Then the buffers of large record outputs. Error models with loops are with loss 1. Without cached bytecode most of the growth is Python compiling our source, `program.py` (469 KB) alone about 13 MiB, see `benchmarks/grid/runs/2026-12-29-allocations` on `grid-results-december`. Measure with and without cached bytecode, an ordinary installation has it. Done when the usual gap is halved, what is left is listed with a reason for each part, and no time cell is more than 5 % slower
 - [ ] **Loss 6, reading and building small circuits in a new process against Stim**, branch `faster-small-circuit-build`, on top of `quicker-circuit-read` 6d9bea72. Reading loop text up to 2.3 times (168 against 72 microseconds for d = 3 with 5,000 rounds in a REPEAT block), building a small surface code up to 2 times (467 against 236 microseconds at d = 3). Split the first `from_stim` call and the first append loop into import, tables, parsing and object. Done when all six cells are won or level and large files aren't slower
 - [ ] **Loss 8, one shot at composite q against QuickQudits**, branch `faster-composite-shots`. 6 cells, 5.2 to 5.9 against 3.0 ms with 10 qudits, timed before the C++ engine for composite q came in. Time the six cells again first, with QuickQudits from its wheel as on `quickqudits-comparison`. If they still lose, split the call and give a single shot a short way. Exact probabilities stay exact. Done when each cell is won or explained with its number
 - [ ] **Loss 7, Pauli strings, generators and single gates against ultsim**, branch `faster-small-strings`. 7 of 13 cells, up to 4 times at 100 qubits, timed before `string-kernel-on-circuit-core` 42ebb011. Time the 13 cells again on the base and on that branch. Take ultsim's numbers from `ultsim-comparison`, don't install ultsim or open its source. Then cut the start cost of a small call, argument checks, conversions, result objects. Done when each cell is won or explained with its number
