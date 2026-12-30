@@ -31,6 +31,7 @@ import numpy as np
 from ._magic_correct import Composite, _add, _Data, composite, given, law, optimal, passes, r2b
 from ._magic_operator import MagicOperatorModel, operator_model
 from ._locks import alone_under_lock, under_lock
+from ._signals import interrupt_behind
 from .dem import _pairwise_sum
 
 __all__ = ["CliffordCorrection", "CliffordCorrector", "InfidelityResult", "MagicLoop", "MagicStatus", "compile_loop",
@@ -606,9 +607,12 @@ class MagicLoop:
             result = self._sample_from(sampler, shots, postselect, counts, threads)
             if append_observables:
                 result = (np.concatenate((result[0], result[1]), axis=1),) + result[2:]
-        except BaseException:
+        except BaseException as caught:
             sampler._go_to(place)
             sampler._counters = before
+            interrupt = interrupt_behind(caught)        # numba can wrap it in a SystemError
+            if interrupt is not None:
+                raise interrupt from None
             raise
         return result
 

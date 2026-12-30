@@ -1246,6 +1246,18 @@ for turn in range(60):
 """
 
 
+def test_an_interrupt_that_numba_wraps_leaves_a_loop_call_as_itself(monkeypatch):
+    loop, twin = [compile_loop(_t_gate_circuit(), seed=5) for _ in range(2)]
+
+    def wrapped(*_):
+        raise SystemError("a result with an exception set") from KeyboardInterrupt()
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "_status", wrapped)
+        with pytest.raises(KeyboardInterrupt):
+            loop.sample(9)
+    assert np.array_equal(loop.sample(9)[0], twin.sample(9)[0]) and loop.counters() == twin.counters()
+
+
 @pytest.mark.skipif(not hasattr(os, "fork") or sdim._backend._native() is None, reason="needs os.fork and sdim._native")
 def test_a_fork_leaves_no_lock_of_the_extension_held():
     subprocess.run([sys.executable, "-c", _FORK_IN_NATIVE_LOCK], check=True, timeout=300)
