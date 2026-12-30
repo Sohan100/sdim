@@ -1,0 +1,14 @@
+{
+  "tool": "stim",
+  "version": "3.12.15",
+  "magic": "cb0d0d0a",
+  "entries": 2832,
+  "directories": [
+    "stim/lib/python3.12/site-packages"
+  ],
+  "before": 0,
+  "after": 2832,
+  "failed": [],
+  "exit": 0,
+  "manifest": "ec1d9df5dc76333f30cf3e96d6afc4e25e8d7c8e18b9499da3361cc7b1cd1da4"
+}

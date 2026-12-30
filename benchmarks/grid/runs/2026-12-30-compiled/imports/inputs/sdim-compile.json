@@ -1,0 +1,18 @@
+{
+  "tool": "sdim",
+  "version": "3.12.15",
+  "magic": "cb0d0d0a",
+  "entries": 8875,
+  "directories": [
+    "py312/lib/python3.12/site-packages",
+    "input/sdim",
+    "input/shepherd/src",
+    "harness/benchmarks/grid",
+    "harness/benchmarks/compare"
+  ],
+  "before": 0,
+  "after": 8875,
+  "failed": [],
+  "exit": 0,
+  "manifest": "10829dde627ce5b1906c04a7334d834d11738f62fc7dc4e8185d13de53ca5f24"
+}

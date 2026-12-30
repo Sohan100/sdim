@@ -1,0 +1,14 @@
+{
+  "tool": "xtim",
+  "version": "3.12.15",
+  "magic": "cb0d0d0a",
+  "entries": 432,
+  "directories": [
+    "xtim/lib/python3.12/site-packages"
+  ],
+  "before": 0,
+  "after": 432,
+  "failed": [],
+  "exit": 0,
+  "manifest": "3bd4787a2a49bfec126c47c928d6716eedc0a6f4a2c786e8cbdd48103d090533"
+}

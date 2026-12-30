@@ -1,0 +1,14 @@
+{
+  "tool": "quickqudits",
+  "version": "3.12.15",
+  "magic": "cb0d0d0a",
+  "entries": 3672,
+  "directories": [
+    "quickqudits/lib/python3.12/site-packages"
+  ],
+  "before": 0,
+  "after": 3672,
+  "failed": [],
+  "exit": 0,
+  "manifest": "e3a535f7422d841d2638b023f5d7c8ba5d066dba7ffe7b3928001149dfef0db9"
+}
