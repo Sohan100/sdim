@@ -429,11 +429,17 @@ public:
         out.table_of.push_back(table_of[g]);
     }
 
-    Written write(const std::vector<Block>& list) const {
+    // Only the slots of the labels of what `write` gives.
+    Written label_slots(const std::vector<Block>& list) const {
         Written out;
         expand_labels(list, 0, det_slots.size(), out.det_slots);
         std::reverse(out.det_slots.begin(), out.det_slots.end());
         out.obs_slots.assign(obs_slots.rbegin(), obs_slots.rend());
+        return out;
+    }
+
+    Written write(const std::vector<Block>& list) const {
+        Written out = label_slots(list);
         const std::vector<Copy> copies = order(list);
         const std::vector<size_t> first_probe = first_probes();
         const int64_t detectors = totals_with(list).first;

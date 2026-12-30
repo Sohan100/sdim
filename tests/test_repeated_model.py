@@ -52,7 +52,7 @@ def test_repeated_model_matches_flat(q, seed, merge):
             assert not actual.approximate
             _same_mechanisms(actual, flat)
             _assert_same_model(actual, flat)
-        if _backend.native_available() and q != 4 and not seed & 1:
+        if _backend.native_available() and q != 4:
             assert walk.call_count == 2
     if q == 4:
         with pytest.raises(ValueError, match="prime dimension"):
@@ -433,3 +433,110 @@ def test_codes_give_the_same_lines(q, merge, task):
         assert _keeps_loops(model) or rounds < 40
         _same_mechanisms(model, flat)
         _assert_same_model(model, flat)
+
+
+def _with_extras(q, rounds=30):
+    """A memory with labels, a detector text that is no plain sum, params without spaces and noise of class keys."""
+    head, body, tail = (Circuit(2, q) for _ in range(3))
+    head.add_gate("M", [0, 1])
+    body.add_gate("N1", 0, pauli_probs={"X*": 0.03})
+    body.add_gate("N2", 0, 1, prob=0.01)
+    body.add_gate("CNOT", 0, 1)
+    body.add_gate("M", [0, 1])
+    body.add_gate("DETECTOR", expr="rec[-1]-rec[-3]-rec[-2]", label="first \u00e9\n")
+    body.add_gate("DETECTOR", expr="rec[-2] - rec[-4]")
+    tail.add_gate("DETECTOR", expr=f"rec[-2] - rec[-4] + {q}*rec[-1]", label=None)
+    tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]", label="end")
+    return head + body * rounds + tail
+
+
+def _flat(circuit, **options):
+    with patch.object(dem, "_repeated_model", return_value=None):
+        model = DetectorErrorModel.from_circuit(circuit, **options)
+    model.mechanisms
+    return model
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 7])
+@pytest.mark.parametrize("merge", [False, True])
+def test_labels_texts_and_class_keys_keep_their_loops(q, merge):
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    flat = _flat(_with_extras(q), merge=merge)
+    assert flat.detector_labels[:3] == ["first \u00e9\n", "", "first \u00e9\n"] and flat.observable_labels == ["end"]
+    circuit = _with_extras(q)
+    models = [DetectorErrorModel.from_circuit(circuit, merge=merge) for _ in range(4)]
+    for model in models:
+        assert _keeps_loops(model)
+        assert model.detector_labels == flat.detector_labels and model.observable_labels == flat.observable_labels
+    models[2].detector_labels[0] = models[2].observable_labels[0] = "changed"
+    models[1].observable_labels.clear()
+    assert models[3] == flat == models[0]
+    _same_mechanisms(models[3], flat)
+    _assert_same_model(DetectorErrorModel.from_circuit(circuit, merge=merge), flat)
+    assert pickle.loads(pickle.dumps(models[0])) == copy.deepcopy(models[3]) == flat
+
+
+def test_a_table_edited_in_place_is_read_again():
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    probs = {"X*": 0.03}
+
+    def looped():
+        body = Circuit(1, 3)
+        body.add_gate("RESET", 0)
+        body.add_gate("N1", 0, pauli_probs=probs)
+        body.add_gate("M", 0)
+        body.add_gate("DETECTOR", expr="rec[-1]", label="a")
+        return body * 30
+
+    circuit = looped()
+    before = _flat(looped())
+    models = [DetectorErrorModel.from_circuit(circuit) for _ in range(3)]
+    probs["X*"] = 0.05
+    after = _flat(looped())
+    assert before != after
+    assert all(_keeps_loops(model) and model == before for model in models)
+    assert DetectorErrorModel.from_circuit(circuit) == after
+    probs["X*"] = 5.0
+    with pytest.raises(ValueError) as expected:
+        _flat(looped())
+    with pytest.raises(ValueError) as raised:
+        DetectorErrorModel.from_circuit(circuit)
+    assert str(raised.value) == str(expected.value)
+
+
+@pytest.mark.parametrize("change", [
+    {"label": 5}, {"label": ["a"]}, {"expr": "rec[-1] + 1"}, {"expr": "rec[-1]*rec[-1]"}, {"expr": "rec[-9]*2"},
+    {"expr": "2*rec[-1]", "label": ""}, {"expr": "0*rec[-1]"}])
+@pytest.mark.parametrize("q", [2, 3])
+def test_odd_params_give_what_they_gave(q, change):
+    def looped():
+        body = Circuit(1, q)
+        body.add_gate("RESET", 0)
+        body.add_gate("N1", 0, noise_channel="f", prob=0.1)
+        body.add_gate("M", 0)
+        body.add_gate("DETECTOR", **{"expr": "rec[-1]", **change})
+        return body * 20
+
+    def result(build):
+        try:
+            model = build(looped())
+            return model.mechanisms, model.detector_labels
+        except Exception as error:
+            return type(error), str(error)
+
+    assert result(DetectorErrorModel.from_circuit) == result(_flat)
+
+
+@pytest.mark.parametrize("probs", [{"X": 0.02, "XZ": 0.01, "Z": 0.03}, {"X": 0.02}])
+def test_tables_of_pauli_keys_give_the_same_model(probs):
+    def looped():
+        body = Circuit(1, 2)
+        body.add_gate("RESET", 0)
+        body.add_gate("N1", 0, pauli_probs=probs)
+        body.add_gate("M", 0)
+        body.add_gate("DETECTOR", expr="rec[-1]", label="a")
+        return body * 20
+
+    assert DetectorErrorModel.from_circuit(looped()) == _flat(looped())

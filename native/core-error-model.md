@@ -45,6 +45,29 @@ ask, and a signal that comes then is heard when the model is made.
 not lines: a line can merge gates of different rounds, and one that names only observables merges all of them. `unroll()` raises a
 ValueError for more than 2^25 detectors and observables or 2^27 operations.
 
+## Lines written out when they are read
+
+`DetectorErrorModel.from_circuit` runs this walk itself (`_repeated_model` in `sdim/dem.py`) for a circuit that still has its
+loops, and for a text that nobody has read into instructions. The dimension has to be prime. If the walk found a block, the
+model holds the walk instead of its lines. `FoldedLines` in `sdim/_model_store.py` has the walk, and a `ModelStore` made by
+`ModelStore.folded` has no arrays until one of them is read. The first read calls `columns`, which gives the lines in the order
+of the circuit. Without a block the lines are written out in the call.
+
+- The walk makes all checks, so an error comes in the call. The call also refuses what `columns` would refuse later, more than
+  2^27 operations or 2^25 detectors and observables, and leaves such a circuit to the way without folding.
+- The walk holds its own circuit object, and a change of the circuit makes a new object. Later edits of the circuit or its
+  params therefore don't reach the model. Labels are copied in the call.
+- The arrays go into the store only when all of them are there. A read that Ctrl+C or missing memory stops leaves the walk in
+  place for the next read. Threads that read at the same time get the same arrays.
+- A second call on the same circuit keeps the walk for the calls after it. The first call keeps nothing.
+
+Detector texts, labels and noise tables with class keys take this way too. These go the way without folding:
+
+- a table of Pauli keys or a `prob_dist`, as a `ModelStore` can't hold its mechanism
+- a label that is not a `str`
+- a circuit whose instructions somebody has read, since the caller can change their params in place
+- everything under "Left to `from_circuit`" below
+
 ## Lines of a folded model
 
 `native/src/error_lines.hpp` makes `line_sections()`: lines before, a block of lines with a count and a shift, lines between,

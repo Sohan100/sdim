@@ -62,14 +62,15 @@ class ModelSources:
 
 class FoldedLines:
     """
-    The arrays of a ModelStore that are not written out yet. `walk` is the walk of sdim._native over a circuit
-    without params of its own, which never changes. Several stores can share one, and the arrays with it.
+    The arrays of a ModelStore that are not written out yet. `walk` is the walk of sdim._native over a circuit,
+    which never changes, and `objects` the labels of its params. Several stores can share one, and the arrays with it.
     """
 
-    __slots__ = ("walk", "names", "merge", "made")
+    __slots__ = ("walk", "objects", "names", "merge", "made")
 
-    def __init__(self, walk, names: list, merge: bool):
+    def __init__(self, walk, objects: list, names: list, merge: bool):
         self.walk = walk
+        self.objects = objects
         self.names = names
         self.merge = merge
         self.made = {}
@@ -82,7 +83,7 @@ class FoldedLines:
         walk = self.walk        # read first: it is dropped only once the arrays are kept
         made = self.made.get("columns")
         if made is None:
-            out = walk.columns([], self.names, self.merge, -1, 0)
+            out = walk.columns(self.objects, self.names, self.merge, -1, 0)
             if out is None:
                 raise RuntimeError("the lines of this model could not be written out")
             *arrays, source_first, source_rows, names = out[4]

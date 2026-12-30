@@ -141,6 +141,14 @@ struct CoreErrorWalk {
         return nb::make_tuple(detectors, core->totals().observables, det, obs, columns, walk.any_table);
     }
 
+    // The two lists of labels of `columns`, or None where it gives None for them.
+    nb::object label_lists(nb::list objects) const {
+        const Walk::Written out = walk.label_slots(walk.blocks);
+        nb::object det = labels(out.det_slots, objects), obs = labels(out.obs_slots, objects);
+        if (det.is_none() || obs.is_none()) return nb::none();
+        return nb::make_tuple(det, obs);
+    }
+
     // (detectors, observables, detectors written out, blocks, sections, any_table), or None. A block is (count, shift of
     // the detectors in a pass), a section (shift of its detectors, columns).
     nb::object sections(nb::handle class_names) const {
@@ -202,6 +210,7 @@ nb::object core_error_walk(std::shared_ptr<const CircuitCore> core, nb::list obj
 void bind_core_errors(nb::module_& m) {
     nb::class_<CoreErrorWalk>(m, "_CoreErrorWalk")
         .def("columns", &CoreErrorWalk::columns)
+        .def("labels", &CoreErrorWalk::label_lists)
         .def("error_index", [](const CoreErrorWalk& self, nb::list tables) { return error_index(self.core, self.walk, tables); })
         .def("sections", &CoreErrorWalk::sections)
         .def("walked", [](const CoreErrorWalk& self) { return self.walk.gates.codes.size(); })

@@ -393,7 +393,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._gc import _gc_paused
-from ._circuit_object import held_core
+from ._circuit_object import held_core as _held_core
 from ._model_store import FoldedLines as _FoldedLines, ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
@@ -7904,19 +7904,44 @@ def _forget_repeated(ref):
         _REPEATED_LINES[0] = None
 
 
-def _walked_lines(core, merge):
+def _has_other_tables(core, objects: list) -> bool:
+    """Whether a noise gate has a table without class keys, whose mechanism no ModelStore holds."""
+    for slot, _ in core.tables():
+        probs = objects[slot].get("pauli_probs")
+        key = next(iter(probs), None) if type(probs) is dict else None
+        if type(key) is not str or STAR not in key:
+            return True
+    return False
+
+
+def _walked_lines(core, objects: list, merge: bool) -> tuple | None:
     """
-    The lines of the same folded walk as in _core_errors, for a core with no Python objects or tables, or None. Where the
-    walk kept a loop they are not written out yet.
+    (lines, detector labels, observable labels) of the folded walk of _core_errors, the labels None where no line has one. None
+    for a circuit that the walk doesn't take. Where the walk kept a loop the lines are not written out yet.
     """
-    # All lookbacks are numeric. There is no text to resolve or label to copy.
-    walk = core.error_walk([], lambda _: None, [], _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, True, 0)
+    resolve, table_rows, labels = (lambda _: None), [], []
+    if objects:
+        from ._core_errors import _table_rows, _text_terms
+        if _has_other_tables(core, objects):
+            return None
+        read = _table_rows(core, objects, core.dimension)
+        if read is None or read[1]:
+            return None
+        resolve, table_rows = functools.partial(_text_terms, core.dimension), read[0]
+        # A copy, since the lines can be written out after an edit of the params.
+        labels = [{"label": params.get("label")} for params in objects]
+    walk = core.error_walk(objects, resolve, table_rows, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, True, 0)
     if walk is None:
         return None
-    lines = _FoldedLines(walk, _CLASS_NAME_LIST, merge)
+    named = None, None
+    if any(each["label"] is not None for each in labels):
+        named = walk.labels(labels)
+        if named is None:
+            return None
+    lines = _FoldedLines(walk, labels, _CLASS_NAME_LIST, merge)
     if not walk.blocks():
         lines.columns()
-    return lines
+    return lines, *named
 
 
 def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel | None:
@@ -7931,29 +7956,31 @@ def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel
         if core.num_qudits != n or core.dimension != d:
             return None
     else:
-        held = held_core(circuit)
+        held = _held_core(circuit)
         if held is None:
             return None
         core, objects, known = held
-    if objects:
-        return None
     # The store replaces known with the core on any change of its packed rows.
     # A weak reference lets both the circuit and the core's other plans go away.
     seen = known.get("flat_dem")
     again = seen is not None and seen[0] is merge and seen[1]() is circuit
     entry = _REPEATED_LINES[0]
     if again and entry is not None and entry[0] is seen:
-        _, nd, no, lines = entry
+        _, nd, no, lines, det, obs = entry
     else:
         rows, _, _, nd, no = core.totals()
         # The largest model that the walk writes out. It is asked here, since no reader of the lines can go another way.
-        if rows > 2 ** 27 or nd + no > 2 ** 25 or core.tables():
+        if rows > 2 ** 27 or nd + no > 2 ** 25:
             return None
-        lines = _walked_lines(core, merge)
-        if lines is None:
+        made = _walked_lines(core, objects, merge)
+        if made is None:
             return None
-        if again:
-            _REPEATED_LINES[0] = seen, nd, no, lines
+        lines, det, obs = made
+        # The object stays the same when the user edits a table in place, so the lines of one are not kept.
+        if core.tables():
+            pass
+        elif again:
+            _REPEATED_LINES[0] = seen, nd, no, lines, det, obs
         else:
             known["flat_dem"] = merge, weakref.ref(circuit, _forget_repeated)
     # Only the read-only lines are shared. Each store and each pair of labels can
@@ -7961,7 +7988,8 @@ def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel
     model = object.__new__(DetectorErrorModel)
     model.dimension, model.num_detectors, model.num_observables = d, nd, no
     model.mechanisms = _ModelStore.folded(lines)
-    model.detector_labels, model.observable_labels = _Unlabelled(nd), _Unlabelled(no)
+    model.detector_labels = _Unlabelled(nd) if det is None else det[:]
+    model.observable_labels = _Unlabelled(no) if obs is None else obs[:]
     model.approximate = False
     return model
 
