@@ -283,6 +283,7 @@ def test_drawing_a_seed_needs_no_python_exit(monkeypatch):
 
     monkeypatch.setattr(_frame_forward._backend, "_native", Native)
     monkeypatch.setattr(np.random, "get_bit_generator", Generator, raising=False)
+    monkeypatch.setattr(_frame_forward, "_next_seed", None)
     monkeypatch.setattr(_frame_forward, "draw_seed", lambda: 77)
     assert _frame_forward._draw_seed() == 77
     assert not Generator.lock._is_owned()
