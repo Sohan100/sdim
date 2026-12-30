@@ -124,6 +124,9 @@ struct Blocks {
 // than `longest` from the last one taken.
 class Frontier {
   public:
+    Frontier() {
+        for (auto& list : lists_) list.reserve(16);
+    }
     void start(uint32_t longest) {
         shift_ = std::max(0, static_cast<int>(std::bit_width(longest)) - 5) + kNodeBits;
         for (uint64_t left = filled_; left != 0; left &= left - 1) lists_[std::countr_zero(left)].clear();
@@ -181,9 +184,9 @@ struct Longer {
     std::vector<Entry> near;           // the list that is being made
     std::vector<uint64_t> labels;
     struct Found {
-        int64_t dist = -1;
+        int64_t dist : 63 = -1;
+        uint64_t tied : 1 = 0;
         uint64_t label = 0;
-        bool tied = false;
     };
     std::vector<Found> found;          // by node, of the search for that list
     std::vector<int32_t> touched;
@@ -201,9 +204,9 @@ struct MatchTables {
     bool usable = false;
     // The most nodes of a longer list of level 1, 2 .. levels. The lists of `make_local_tables` are all made
     // while shots wait for them, and most of the time goes into the few long ones, so they grow in small steps.
-    // The first one has a few nodes more than a node has neighbours, which often settles a shot.
+    // The first one has 4 nodes more than a node has neighbours on average, up to 24, which often settles a shot.
     int64_t list_size(int32_t level) const {
-        if (local && level == 1) return std::min<int64_t>(24, 7 + static_cast<int64_t>(arcs.size()) / std::max<int64_t>(n, 1));
+        if (local && level == 1) return std::min<int64_t>(24, 4 + static_cast<int64_t>(arcs.size()) / std::max<int64_t>(n, 1));
         if (local) return int64_t(24) << (level - 1);
         return size << (2 * level);
     }
@@ -228,14 +231,14 @@ struct MatchTables {
     static constexpr std::size_t kSpare = 4;
     mutable std::vector<std::unique_ptr<Longer>> spare;    // has room for kSpare from the start
 
-    // Whether `find_potentials` found them.
-    mutable std::atomic<bool> potentials{false};
+    // What `find_potentials` found: 0 before it has looked, 1 potentials, -1 none.
+    mutable std::atomic<int32_t> potentials{0};
     mutable std::once_flag looked;
 
     MatchTables() { spare.reserve(kSpare); }
 
     // Gives the nodes of `make_local_tables` their p, if every edge has a coboundary. This takes one pass over
-    // the arcs, and then saves a part of each shot. Threads may decode meanwhile, and read p only once `potentials` is true.
+    // the arcs, and then saves a part of each shot. Threads may decode meanwhile, and read p only once `potentials` is 1.
     void find_potentials() const {
         std::call_once(looked, [&] {
             std::vector<uint8_t> seen(static_cast<std::size_t>(n), 0);
@@ -256,12 +259,13 @@ struct MatchTables {
                             nodes[arc.node].p = p ^ arc.mask;
                             next.push_back(arc.node);
                         } else if (nodes[arc.node].p != (p ^ arc.mask)) {
+                            potentials.store(-1, std::memory_order_release);
                             return;
                         }
                     }
                 }
             }
-            potentials.store(true, std::memory_order_release);
+            potentials.store(1, std::memory_order_release);
         });
     }
 
@@ -322,14 +326,6 @@ class Matcher {
     Matcher(const Matcher&) = delete;
     Matcher& operator=(const Matcher&) = delete;
 
-    // Tells how many shots the tables have had, with those that come now.
-    void expect(int64_t shots) {
-        if (!T.local) return;
-        // From so many shots on, `find_potentials` takes less time than it saves.
-        if (shots >= std::max<int64_t>(32, T.n / 32)) T.find_potentials();
-        potentials_ = T.potentials.load(std::memory_order_acquire);
-    }
-
     void allow(int64_t nodes, int64_t links) {
         more_nodes_ = nodes;
         more_links_ = links;
@@ -367,6 +363,7 @@ class Matcher {
             weight = 0;
             return true;
         }
+        if (looks_) look(k);
         if (k <= 4) {
             if (!T.small.empty()) {
                 const Correction result = small(k, ev);
@@ -526,8 +523,24 @@ class Matcher {
     const int64_t clock_ = T.guarded ? clock_bound(T.n) : kUnbounded;
     bool bounded_ = false;
     bool potentials_ = T.coboundary;
+    bool looks_ = T.local;       // whether `look` is still to decide about them
+    int64_t events_ = 0;         // of the shots until then
     std::vector<uint64_t> part_mask_;
     std::vector<uint8_t> part_sure_;
+
+    // Uses the potentials of `make_local_tables`' nodes once they are there. After two events for each node
+    // it finds them itself, which takes about a quarter of the time that they have then saved or soon save.
+    void look(int32_t k) {
+        events_ += k;
+        int32_t found = T.potentials.load(std::memory_order_acquire);
+        if (found == 0 && events_ >= 2 * T.n) {
+            T.find_potentials();
+            found = T.potentials.load(std::memory_order_acquire);
+        }
+        if (found == 0) return;
+        potentials_ = found > 0;
+        looks_ = false;
+    }
 
     void grow_to(int32_t k) {
         const std::size_t size = static_cast<std::size_t>(k) + 64;
@@ -678,7 +691,7 @@ class Matcher {
         L.touched.clear();
         L.frontier.start(T.longest);
         L.frontier.add(0, x);
-        L.found[x] = {0, 0, false};
+        L.found[x] = {0, 0, 0};
         L.touched.push_back(x);
         int64_t taken = 0;
         int64_t d;
@@ -691,8 +704,8 @@ class Matcher {
                 break;
             }
             ++taken;
-            if (y != x) {
-                L.near.push_back({static_cast<uint32_t>(y), from.tied, static_cast<uint32_t>(d)});
+            if (y != x && d <= T.nodes[x].m1 + T.nodes[y].m1) {
+                L.near.push_back({static_cast<uint32_t>(y), static_cast<uint32_t>(from.tied), static_cast<uint32_t>(d)});
                 if (!T.coboundary) L.labels.push_back(from.label);
             }
             for (int64_t a = T.arc_start[y]; a < T.arc_start[y + 1]; ++a) {
@@ -703,14 +716,12 @@ class Matcher {
                 const uint64_t label = from.label ^ arc.mask;
                 // Equal-distance alternatives arrive before their target is taken.
                 if (next.dist == to) {
-                    if (from.tied || label != next.label) next.tied = true;
+                    if (from.tied || label != next.label) next.tied = 1;
                     continue;
                 }
-                // The list needs no node further away than the two paths to the boundary. The nodes
-                // behind such a node are too far as well, so the search does not go through it.
-                if (to > std::min(limit, T.nodes[x].m1 + T.nodes[arc.node].m1)) continue;
+                if (to > limit) continue;
                 if (next.dist < 0) L.touched.push_back(arc.node);
-                next = {to, label, from.tied};
+                next = {to, from.tied, label};
                 L.frontier.add(to, arc.node);
             }
         }

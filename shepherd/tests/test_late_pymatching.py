@@ -163,6 +163,29 @@ assert solved > 30
 
 
 @native
+@pytest.mark.parametrize("share, leaves", ((0.001, False), (0.02, True)))
+def test_a_long_call_with_many_ties_goes_on_by_blocks(share, leaves):
+    """Where many shots are left to PyMatching, the call times it and goes on the way that weighs the two."""
+    _run(f"share, leaves = {share}, {leaves}" + """
+n = 1500
+chance = lambda i: {0: 0.05, 1: 0.02}.get(i % 100, 0.1)     # three weights, but most are equal
+rng = np.random.default_rng(4)
+# Three neighbours that fired can be matched in two ways, which differ in the observable.
+dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chance(i), [{i: 1, i + 1: 1}]) for i in range(n - 1)]
+                         + [ErrorMechanism(chance(i), [{i: 1, **({n: 1} if i % 4 < 2 else {})}]) for i in range(n)])
+shots = (rng.random((2000, n)) < share).astype(np.uint8)
+decoder = compiled(dem)
+found = [decoder.decode_shots(shots) for _ in range(3)]
+packed = decoder._packed[0]
+assert decoder._local.weights == 3 and (packed.share > 0.02) == leaves
+assert (decoder._costs[1] is not None) == leaves and bool(decoder._certified) == leaves
+import pymatching
+want = compiled(dem)._matching.decode_batch(shots)[:, :1]
+assert all(np.array_equal(f, want) for f in found)
+""")
+
+
+@native
 def test_threads_that_come_together_find_the_same():
     _run("""
 import threading
