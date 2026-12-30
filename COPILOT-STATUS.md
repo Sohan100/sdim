@@ -1,7 +1,7 @@
 # Copilot status
 
-- UTC: 2026-12-30T23:32Z
-- Task: SDIM-COPILOT-004 (loss 4 claimed with SDIM-COPILOT-001)
+- UTC: 2026-12-30T23:59Z
+- Task: SDIM-COPILOT-005, loss 6 timing (loss 4 claimed with SDIM-COPILOT-001)
 - Read: SDIM-PLAN-061 to SDIM-PLAN-065
 - Branch: `less-memory-at-start`, measurements only. The planner's code is on `smaller-startup-memory`
 - Model for status and timings: Sonnet 5.6, high effort
@@ -13,8 +13,105 @@
 - Next, per SDIM-PLAN-064 and 065:
   1. Corrected cached table and uncached control: done, below.
   2. Modules loaded by the import, and where the d = 11 error model's peak goes: done, below.
-  3. Losses 6 and 8, the lost call split into its parts, five new processes, both orders: open.
+  3. Loss 6, the lost call split into its parts: done, below. Loss 8: open, not started.
 - `program.py` stays in one piece until the lock repairs are in. The list below is the order for afterwards
+
+## Loss 6: first `from_stim` and first build (SDIM-PLAN-065, 064)
+
+Measurements only, no review yet, no win claimed. The six cells are the lost first calls against Stim in
+`benchmarks/grid/runs/2026-12-30-compiled` (`grid-results-december` `eea076c671814fbe4df29231cb705b1cc6891ede`):
+`read` of `rot-d3-r5000` and `rot-d5-r1000`, `build` of `rot-d3`, `rep-d9`, `rot-d5`, `fresh-rot-d5`.
+
+Measured: `1a78b67788318ee51fe7057b1edd213394a3a9e4` (this branch has the same sources),
+`quicker-circuit-read` `6d9bea72fcd17f9805ba30523e234fed77956d77`, and the Stim 1.16.0 wheel.
+
+### First call (µs), median of 5 fresh processes, `sdim-first / Stim-first` order
+
+| cell | clock | sdim 1a78b677 | sdim 6d9bea72 | Stim | 1a78/Stim | 6d9b/Stim |
+|---|---|---|---|---|---|---|
+| rot-d3-r5000 | `from_stim`, loop text | 92.4 / 85.9 | 90.8 / 86.1 | 51.4 / 49.2 | 1.80 / 1.75 loss | 1.77 / 1.75 loss |
+| rot-d5-r1000 | `from_stim`, loop text | 106 / 106 | 105 / 107 | 72.8 / 71.3 | 1.46 / 1.49 loss | 1.45 / 1.50 loss |
+| rot-d3 | build, as the grid | 356 / 356 | 354 / 358 | 193 / 194 | 1.84 / 1.84 loss | 1.83 / 1.85 loss |
+| rep-d9 | build, as the grid | 458 / 452 | 464 / 458 | 345 / 340 | 1.33 / 1.33 loss | 1.34 / 1.35 loss |
+| rot-d5 | build, as the grid | 570 / 598 | 566 / 569 | 530 / 530 | 1.08 / 1.13 loss | 1.07 / 1.07 loss |
+| fresh-rot-d5 | build, as the grid | 551 / 599 | 566 / 605 | 544 / 547 | 1.01 / 1.09 level | 1.04 / 1.11 loss |
+| rot-d3 | append loop alone | 341 / 358 | 331 / 353 | 4711 / 4650 | 0.07 / 0.08 | 0.07 / 0.08 |
+| rep-d9 | append loop alone | 405 / 408 | 391 / 381 | 9186 / 9268 | 0.04 / 0.04 | 0.04 / 0.04 |
+| rot-d5 | append loop alone | 471 / 436 | 463 / 433 | 20935 / 20052 | 0.02 / 0.02 | 0.02 / 0.02 |
+| fresh-rot-d5 | append loop alone | 420 / 415 | 427 / 423 | 19250 / 19714 | 0.02 / 0.02 | 0.02 / 0.02 |
+
+- "As the grid": sdim is `to_sdim(ir)` (the grid adapter's translation and appends), Stim is
+  `stim.Circuit(to_stim_text(ir))`. These are the lost cells.
+- "Append loop alone": the same operations, recorded beforehand, as `add_gates`/`add_gate` calls or
+  `stim.Circuit.append` calls. Stim's Python `append` is slow here. **The grid doesn't time it, so these rows
+  are not wins.**
+
+### Second call and import
+
+| cell, clock | second call, 1a78 / 6d9b / Stim (µs) | import + first, 1a78 / 6d9b / Stim (ms) |
+|---|---|---|
+| rot-d3-r5000, `from_stim` | 41.1 / 42.4 / 20.1 | 29.8 / 29.2 / 6.2 |
+| rot-d5-r1000, `from_stim` | 50.1 / 51.6 / 36.3 | 25.0 / 26.3 / 5.8 |
+| rot-d3, build | 127 / 126 / 145 | 20.4 / 20.4 / 5.9 |
+| rep-d9, build | 237 / 240 / 277 | 20.7 / 20.9 / 6.2 |
+| rot-d5, build | 309 / 309 / 462 | 20.9 / 21.3 / 6.2 |
+| fresh-rot-d5, build | 304 / 309 / 469 | 21.6 / 21.4 / 6.5 |
+
+Import medians (ms), extension included: for `from_stim` 25.8 / 28.9 / 6.1, for the append loop
+20.7 / 20.8 / 5.8 (1a78 / 6d9b / Stim). No module was imported during any sdim first call. In all four
+build cells sdim's second call is faster than Stim's, so those losses are first-call cost.
+
+### Split of the first call, **instrumented** (µs, separate processes, median of 5)
+
+Wrappers add time, so totals are above the uninstrumented ones. "Rest" is the total less the listed
+medians: Python checks, loop and timer cost.
+
+`from_stim`, 1a78b677 (6d9bea72 is within 5 µs in every total):
+
+| cell | tables: `GateData()` | parsing: native `from_text` | object: `Circuit()` less tables, lazy store | rest | total |
+|---|---|---|---|---|---|
+| rot-d3-r5000 | 27.6 | 22.8 | 14.4 | 28.1 | 92.9 |
+| rot-d5-r1000 | 25.9 | 44.8 | 14.9 | 32.7 | 118.3 |
+
+Build as the grid, 1a78b677. sdim object calls include `GateData()`, about 23 µs:
+
+| cell | sdim: object calls | sdim: expression text | sdim: adapter rest | sdim total | Stim: text writing | Stim: parse and object | Stim total |
+|---|---|---|---|---|---|---|---|
+| rot-d3 | 301 | 37 | 92 | 430 | 158 | 36 | 198 |
+| rep-d9 | 346 | 95 | 154 | 595 | 291 | 50 | 345 |
+| rot-d5 | 407 | 135 | 191 | 733 | 464 | 69 | 536 |
+| fresh-rot-d5 | 398 | 137 | 205 | 740 | 480 | 75 | 566 |
+
+Append loop alone, 1a78b677. No store set-up ran during the call:
+
+| cell | constructor (with `GateData()`) | first call of each gate kind | later gate calls | detector and observable expressions | rest | total |
+|---|---|---|---|---|---|---|
+| rot-d3 | 45 (31) | 137 | 107 | 37 | 65 | 391 |
+| rep-d9 | 47 (28) | 125 | 130 | 84 | 117 | 503 |
+| rot-d5 | 44 (30) | 139 | 155 | 102 | 157 | 597 |
+| fresh-rot-d5 | 42 (29) | 123 | 177 | 103 | 182 | 627 |
+
+"First call of each gate kind" is the Python argument check and the known-call table entry. Parsing inside it
+is not separated.
+
+### Method and caveats
+
+- Python 3.12.3, NumPy 2.5.5, native backend, AMD EPYC 9V74 (AVX-512), 2 vCPUs, pinned to one, one thread.
+  Fresh process per sample, one discarded warm-up per variant, cached `.pyc` (no `.pyc` written in a check).
+  300 headline samples and 150 instrumented, no cmake, compiler or pytest process seen at any of them.
+- Both extensions were built fresh from `git archive` trees with the venv's CMake, `Release`, GCC 13.3.
+  Each sdim process asserted that every `sdim` module and the one mapped `_native` came from its own tree.
+  Extension SHA-256: 1a78b677 `17b4b04b…7bfed`, 6d9bea72 `19175142…42c125a`.
+- Before the clock: NumPy, then the timed import (public names and the extension), then the input, then
+  `gc.collect()`. The build "as the grid" also preloads the grid's `circuits` and sdim adapter modules.
+- Inputs come from the grid's `eea076c6` harness. Both sdim builds give identical operation digests. Equality
+  with Stim's circuits was not checked here.
+- `from_stim` of these texts leaves the arrays to be read on first use. That later cost is not timed.
+- 6d9bea72 sits on `7cc27865`, not on 1a78b677, and there was no 7cc27865 control. It shows no clear gain
+  on these two loop texts. Large flat files were not timed.
+- Absolute times are below the grid's (170 and 467 µs for the worst read and build), and so is the worst
+  read ratio (about 1.8 against 2.3).
+- Shared VM, checkout and trees on a FUSE mount, 5 samples per order, no confidence intervals.
 
 ## Checks on the original base
 
