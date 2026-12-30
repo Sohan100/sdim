@@ -894,6 +894,42 @@ def test_sparse_join_failure_restores_the_stream(q, error, monkeypatch):
         _equal(sampler.sample(3), tuple(x[-3:] for x in expected))
 
 
+@pytest.mark.parametrize("stream", ["events", "default", "chain"])
+@pytest.mark.parametrize("q", [2, 5, 6])
+def test_no_stream_moves_for_a_refused_mask_or_a_failed_join(stream, q, monkeypatch):
+    from sdim import _dem_chain_sampler
+    model = vectors.mixed_model(q)
+    if stream == "chain":
+        monkeypatch.setattr(dem_module, "_CHAIN_STREAM", True)
+
+    def started():
+        sampler = _default(model, 4) if stream == "default" else model.compile_sampler(4)
+        sampler.sample(11)
+        return sampler
+
+    want, sampler = started().sample(3000), started()
+    with pytest.raises(ValueError):
+        sampler.sample_sparse(700, postselect=[model.num_detectors])
+    _equal(sampler.sample(3000), want)
+    if stream == "events":
+        return      # its joins have tests above
+
+    def fail(*args):
+        raise MemoryError
+
+    calls = {"_join_sparse": [lambda s: s.sample_sparse(700)],
+             "_join_fired": [lambda s: s.sample(700, True), lambda s: s.sample_sparse(700, True)]}
+    for name, draws in calls.items():
+        for draw in draws:
+            sampler = started()
+            with monkeypatch.context() as patch:
+                for module in (dem_module, _dem_chain_sampler):
+                    patch.setattr(module, name, fail)
+                with pytest.raises(MemoryError):
+                    draw(sampler)
+            _equal(sampler.sample(3000), want)
+
+
 _SEEDED = """
 from sdim import dem
 m = dem.DetectorErrorModel(2, 3, 0, [dem.ErrorMechanism(0.3, [{0: 1, 2: 1}]), dem.ErrorMechanism(0.2, [{1: 1}])])
