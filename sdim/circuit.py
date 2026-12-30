@@ -2106,7 +2106,7 @@ class _OperationStore:
         return self._made_for(fields)
 
     def _made_for(self, fields) -> list:
-        """The list that has been made, which goes to a second circuit with this store too (see Circuit.__copy__)."""
+        """Install the list made by the first reader, provided the circuit still has this store."""
         with self.lock:
             if fields.get("operations") is self: fields["operations"] = self.made      # noqa: E701
             return fields.get("operations")
@@ -2874,21 +2874,8 @@ class Circuit:
         return super().__reduce_ex__(protocol)
 
     def __copy__(self):
-        """
-        For copy.copy: a circuit with the same attributes, so both have one list of instructions, and what is appended
-        to one is in the other.  While the list has not been made both have the store, and its loops stay.  With an
-        ancilla of from_stim the list is made, since both marks have to know what the caller changes in it.
-        """
-        if "_ancilla" in self.__dict__:
-            self.operations
-        cls, fields = type(self), {**self.__dict__}
-        store = fields.get("operations")
-        if (type(store) is _OperationStore and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
-                and cls.__reduce_ex__ is Circuit.__reduce_ex__ and cls.__reduce__ is object.__reduce__):
-            made = cls.__new__(cls)
-            made.__dict__.update(fields)
-            made._run_lock = store.lock
-            return made
+        """Share the actual instruction list so both circuits see edits through either one."""
+        self.operations
         return copy._reconstruct(self, None, *self.__reduce_ex__(4))
 
     def __setstate__(self, state):
@@ -3915,6 +3902,24 @@ class Circuit:
 
 
 _OWN_STATE = (Circuit.__getstate__, Circuit.__setstate__)
+
+
+def _copy_with_operations(circuit, operations):
+    """A temporary circuit with replacement instructions. Keep the original's loops when possible."""
+    cls = type(circuit)
+    fields = circuit.__dict__ if cls is Circuit else None
+    if (fields is not None and "_ancilla" not in fields and "_ancilla_uses" not in fields
+            and type(fields.get("operations")) is _OperationStore
+            and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
+            and cls.__reduce__ is object.__reduce__):
+        made = cls.__new__(cls)
+        made.__dict__.update(fields)
+    else:
+        made = copy.copy(circuit)
+    made.operations = operations
+    if type(made) is Circuit and type(operations) is _OperationStore:
+        made._run_lock = operations.lock
+    return made
 
 
 # In place of the operations of a circuit that a pickle has started to load, until __setstate__ gets its arrays.
