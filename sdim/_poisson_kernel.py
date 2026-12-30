@@ -20,12 +20,10 @@ from ._lazy_jit import thread_count
 from ._locks import alone_under_lock
 from ._poisson_rows import _slow_counts
 
-# A call with less than _SERIAL_NS ns of work runs on the calling thread: starting threads and handing them the ranges
-# costs more than they save up to about 1 ms. Above that it uses one thread for each _THREAD_NS ns at most.
-_SERIAL_NS = 1_000_000
+# A call with less than _SERIAL_NS ns of work runs on the calling thread. Above that it uses one thread for each _THREAD_NS
+# ns at most.
+_SERIAL_NS, _BYTE_NS = rules.SERIAL_NS, rules.BYTE_NS
 _THREAD_NS = 300_000
-# The time to write a byte of a dense sample.
-_BYTE_NS = 0.05
 # The rows of the numba kernel are written to the arrays of a call in pieces of about so many bytes.
 _PIECE_BYTES = 4 << 20
 # From this size on, the first array of a size has the ones of wide types written to its new pages, which are zero.
@@ -129,11 +127,11 @@ class EventStream:
             raise ValueError("the stream of this seed has no more shots")
 
     def _tile_cost(self) -> float:
-        """About the time to draw a tile, in ns: 0.05 for each byte, 20 for each block and 6 for each event."""
+        """About the time to draw a tile, in ns."""
         if self._tile_ns is None:
             p = self.plan
-            events = p.shots * (float(p.mean[:, 2].sum()) + float(p.mean[:, 1].sum(dtype=float)) / 2 ** 64)
-            self._tile_ns = 0.05 * p.shots * self._stride * self._dtype.itemsize + 20 * len(p.blocks) + 6 * events
+            events = float(p.mean[:, 2].sum()) + float(p.mean[:, 1].sum(dtype=float)) / 2 ** 64
+            self._tile_ns = rules.tile_ns(p.shots, self._stride * self._dtype.itemsize, len(p.blocks), events)
         return self._tile_ns
 
     def _share(self, task, n_tiles: int, work: float, threads: int | None) -> None:

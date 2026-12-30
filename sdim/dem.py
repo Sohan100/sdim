@@ -451,8 +451,6 @@ _BACKWARD = True
 # Whether the samplers draw with the chain walk of `sdim.dem_chain`: another random stream of the
 # same law, which only tests turn on. It goes before the noise events of `sdim._streams.EVENTS`.
 _CHAIN_STREAM = False
-# `sdim._dem_event_first.start`, set on the first use, since that module imports this one.
-_EVENT_START = None
 
 
 def _sample_threads(blocks: int, shots: int, cost: float, threads: int | None = None) -> int:
@@ -3339,10 +3337,7 @@ class CompiledDemSampler:
             self.__init__(dem, seed, dtype, fast=fast)
             return
         if _streams.EVENTS and not _CHAIN_STREAM and type(self) is CompiledDemSampler and _streams.events_at(dem.dimension):
-            global _EVENT_START
-            if _EVENT_START is None:
-                from ._dem_event_first import start as _EVENT_START
-            if _EVENT_START(self, dem, seed, dtype, fast):
+            if _dem_event_first.start(self, dem, seed, dtype, fast):
                 self._model_ref = weakref.ref(dem)
                 return
         self._dtype = _sample_dtype(dtype, dem.dimension)
@@ -11561,3 +11556,8 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
     n_lines, n_entries, approximate = whole_tuple(_generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd,
                                                                          line_mech, lptr, ltgt, lval))
     return (line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries], bool(approximate))
+
+
+# The first sampler would spend most of its time on this import. It is the last line because that module imports this one, and
+# it imports the module and not a name of it, for a program that imports that module first.
+from . import _dem_event_first  # noqa: E402

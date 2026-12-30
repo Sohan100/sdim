@@ -1,8 +1,8 @@
 """
 The part of the DEM sampler on noise events that a sampler with the C++ extension needs up to its first rows.
 
-`sdim.dem` imports it with the first sampler, so the module is small and imports only what it uses there. The rest is in
-`sdim._dem_event_sampler`, which the first call that needs it imports.
+`sdim.dem` imports it at the end of its own import, so the module is small. The rest is in `sdim._dem_event_sampler`,
+which the first call that needs it imports.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import numpy as np
 from . import _backend
 from ._locks import alone_under_lock
 from ._model_store import ModelStore
-from ._poisson_plan import DEM_STREAM
+from . import _poisson_plan as rules
 from ._poisson_rows import native_rows
 from .dem import CompiledDemSampler, _check_bit_packed, _sample_dtype, _stream_key
 
@@ -63,7 +63,34 @@ class SmallCalls:
 
 
 class FirstRows(SmallCalls):
-    """The stream of a new sampler. It becomes an `_EventRows` when something asks for more than its small calls."""
+    """The stream of a new sampler. It becomes an `_EventRows` when something asks for more than calls on one thread."""
+
+    def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
+        """`EventStream.sample`. A call that is not worth a second thread needs no other module."""
+        made = alone_under_lock(self._lock, self._sample_alone, shots, _BYTES if bit_packed else np.dtype(dtype), bit_packed)
+        return self.__getattr__("sample")(shots, dtype, bit_packed, threads) if made is None else made
+
+    def _sample_alone(self, shots: int, dtype, bit_packed: bool) -> tuple | None:
+        """`sample` on this thread with the lock held, or None with nothing changed for a call that `_EventRows` should take."""
+        q, width, size, rows = self._made[:4]
+        least = 1 if q == 2 else rules.value_bytes(q)
+        if type(shots) is not int or shots < 1 or dtype.kind not in "iu" or dtype.itemsize < least or q > 2 and bit_packed:
+            return None
+        nd, no = columns = self._columns
+        if bit_packed:
+            nd, no = (nd + 7) // 8, (no + 7) // 8
+        first, stop, bytes_ = self._next, self._next + shots, nd * dtype.itemsize
+        end = -(-stop // size)
+        work = ((end - first // size) * rules.tile_ns(size, rules.row_bytes(width, q), rows.blocks, rows.events)
+                + rules.BYTE_NS * shots * bytes_)
+        if work >= rules.SERIAL_NS or end * max(1, rows.blocks) > rules.MAX_PAIRS:
+            return None
+        det, warm = _backend.output_empty_warm((shots, nd), dtype)
+        obs = _backend.output_empty((shots, no), dtype)
+        write = _backend.write_of(bytes_, shots * bytes_) if warm else _backend.WRITE_ALL
+        rows.sample(first, 0, shots, det, obs, *columns, bit_packed, write, self._isa)
+        self._next = stop
+        return det, obs
 
     def __getattr__(self, name):
         from ._dem_event_sampler import _EventRows
@@ -96,7 +123,7 @@ def native_stream(dem, seed) -> FirstRows | None:
     if type(sizes[0]) is not int or type(sizes[1]) is not int or min(sizes) < 0:
         return None
     key = _native_key(seed)
-    made = None if key is None else native_rows(dem, *key, DEM_STREAM)
+    made = None if key is None else native_rows(dem, *key, rules.DEM_STREAM)
     if made is None:
         return None
     rows = FirstRows()
