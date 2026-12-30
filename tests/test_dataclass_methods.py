@@ -1,17 +1,23 @@
 """
-Gate, GateData, CircuitInstruction, Circuit and sdim.program's DetectorResults, NoiseModel,
-_FrameRun, _FramePlan and SimulationOptions write out the methods that @dataclass made for them
+Gate, GateData, CircuitInstruction, Circuit, sdim.program's DetectorResults, NoiseModel, _FrameRun,
+_FramePlan and SimulationOptions and the classes of sdim.dem write out the methods that @dataclass made for them
 (see sdim.gatedata._dataclass_repr): the same fields, signatures, reprs, comparisons and hash as a
 class that @dataclass makes them for, on this Python.
 """
 
+import copy
 import dataclasses
 import inspect
+import pickle
+import pprint
 from typing import Optional
 
+import numpy as np
 import pytest
 
 from sdim.circuit import Circuit, CircuitInstruction
+from sdim.dem import (CompiledResponses, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, NoiseLocation, PauliTable,
+                      _MixedPauliTable)
 from sdim.gatedata import Gate, GateData
 from sdim.program import DetectorResults, NoiseModel, SimulationOptions, _FramePlan, _FrameRun
 
@@ -118,3 +124,89 @@ def test_program_classes_repr_and_compare_as_made_dataclasses(cls):
         assert a.__eq__(object()) is NotImplemented
     if cls is SimulationOptions:
         assert repr(SimulationOptions()) == repr(reference())
+
+
+MODEL_CLASSES = [PauliTable, ErrorMechanism, DetectorErrorModel, NoiseLocation, CompiledResponses, GeneratorLineModel]
+
+
+def _made(cls):
+    """What @dataclass makes of the fields of a class of sdim.dem, which can have a default_factory and be frozen."""
+    fields = [(f.name, f.type, dataclasses.field(default=f.default, default_factory=f.default_factory))
+              for f in dataclasses.fields(cls)]
+    frozen = cls is PauliTable
+    made = dataclasses.make_dataclass(cls.__name__, fields, frozen=frozen, eq=not frozen)
+    made.__qualname__ = cls.__qualname__
+    return made
+
+
+@pytest.mark.parametrize("cls", MODEL_CLASSES)
+def test_the_classes_of_error_models_are_dataclasses(cls):
+    made, params = _made(cls), cls.__dataclass_params__
+    assert [str(p) for p in inspect.signature(cls.__init__).parameters.values()] == \
+        [str(p) for p in inspect.signature(made.__init__).parameters.values()]
+    assert cls.__match_args__ == made.__match_args__
+    assert repr(params) == repr(made.__dataclass_params__)
+    assert (cls.__hash__ is None) == (cls is not PauliTable)
+    # A default stays an attribute of the class, and a field with a factory has none.
+    for f in dataclasses.fields(made):
+        if f.default is not dataclasses.MISSING:
+            assert getattr(cls, f.name) == f.default, f.name
+    if hasattr(cls, "__replace__"):
+        assert cls.__replace__ is not None
+
+
+def test_mechanisms_repr_and_compare_as_made_dataclasses():
+    made, nan = _made(ErrorMechanism), float("nan")
+    table = PauliTable(2, [[1, 0]], [0.25])
+    values = [(0.5, [{0: 1}]), (0.5, [{0: 1}], "N1"), (0.25, [{0: 1}, {}], "a", table), (nan, []), (nan, [], "x"),
+              (0.25, [{0: 1}, {}], "a", PauliTable(2, [[1, 0]], [0.25])), (0.5, [np.arange(1)])]
+    ours, theirs = [ErrorMechanism(*v) for v in values], [made(*v) for v in values]
+    for a, ra in zip(ours, theirs):
+        assert repr(a) == repr(ra) and a.__eq__(object()) is NotImplemented
+        for b, rb in zip(ours, theirs):
+            assert (a == b) == (ra == rb) and (a != b) == (ra != rb)
+    wide = ErrorMechanism(0.5, [{k: 1 for k in range(9)}] * 3, "N1[d]@7:q3" * 9)
+    text = pprint.pformat(wide, width=60)
+    assert text == pprint.pformat(made(wide.probability, wide.generators, wide.source), width=60) and "\n" in text
+    match ours[2]:
+        case ErrorMechanism(p, generators, source, found):
+            assert (p, generators, source) == (0.25, [{0: 1}, {}], "a") and found is table
+
+
+def test_models_have_lists_of_their_own_and_copy_and_pickle():
+    a, b = DetectorErrorModel(3, 1), DetectorErrorModel(3, 1)
+    a.mechanisms.append(ErrorMechanism(0.5, [{0: 1}]))
+    assert b.mechanisms == [] and a != b and a.detector_labels == [""]
+    lines = GeneratorLineModel(3, 1, mechanisms=[ErrorMechanism(0.5, [{0: 1}])], line_mechanism=[0])
+    assert GeneratorLineModel(3).line_mechanism == [] and lines != a
+    for model in (a, lines):
+        for twin in (copy.copy(model), copy.deepcopy(model), pickle.loads(pickle.dumps(model)), dataclasses.replace(model)):
+            assert type(twin) is type(model) and twin == model and repr(twin) == repr(model)
+        assert dataclasses.asdict(model)["mechanisms"][0]["generators"] == [{0: 1}]
+
+    @dataclasses.dataclass
+    class Named(DetectorErrorModel):
+        name: str = "n"
+
+    assert Named(3, name="m").name == "m" and Named(3).mechanisms == []
+
+
+@pytest.mark.parametrize("cls", [PauliTable, _MixedPauliTable])
+def test_a_table_is_frozen(cls):
+    table, made = cls(2, [[1, 0]], [0.25]), _made(PauliTable)(2, [[1, 0]], [0.25])
+    for change in (lambda t: setattr(t, "num_coords", 4), lambda t: delattr(t, "num_coords")):
+        with pytest.raises(dataclasses.FrozenInstanceError) as ours:
+            change(table)
+        with pytest.raises(dataclasses.FrozenInstanceError) as theirs:
+            change(made)
+        assert str(ours.value) == str(theirs.value)
+    if cls is PauliTable:
+        with pytest.raises(dataclasses.FrozenInstanceError, match="cannot assign to field 'other'"):
+            table.other = 1
+    else:       # as a class below a frozen one that is no dataclass itself
+        table.other = 1
+        del table.other
+    twins = [copy.copy(table), copy.deepcopy(table), pickle.loads(pickle.dumps(table))]
+    if cls is PauliTable:
+        twins.append(dataclasses.replace(table))
+    assert all(twin == table and hash(twin) == hash(table) for twin in twins)

@@ -8906,11 +8906,15 @@ _PROGRAM_TABLEAU = Program.stabilizer_tableau
 from . import _program_ir as _program_ir
 
 
-# Modules that a first simulation needs.  They take about 2.5 ms here and as long in the first call otherwise.
-from . import _form_shots as _forms  # noqa: E402,F401
-from . import _composite_records as _composites  # noqa: E402,F401
-from . import _pauli_run as _pauli  # noqa: E402,F401
-from .tableau import tableau_runner as _tableau_runner  # noqa: E402,F401
+def _load_shot_modules() -> None:
+    """Imports the modules that a first simulation needs. They take about 3 ms here and as long in the first call otherwise."""
+    from . import _composite_records, _form_shots, _pauli_run  # noqa: F401
+    from .tableau import tableau_runner  # noqa: F401
+
+
+# `sdim.dem` imports this module for its functions and simulates nothing. After it, `sdim.Program` loads them.
+if f"{__package__}.dem" not in _sys.modules:
+    _load_shot_modules()
 from ._signals import raised_by_signal_handler
 from ._arrays import same_array
 from . import _extension

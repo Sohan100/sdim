@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import numpy.random as _numpy_random  # noqa: F401  (loaded here so that the first job does not pay for it)
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
 
 from shepherd import decoder_cache

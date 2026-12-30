@@ -995,11 +995,11 @@ def test_both_streams_come_from_the_seed_and_the_callers_seed_sequence_is_not_ch
     assert child.pool_size == seq.pool_size
     # With seed=None both streams hang off one fresh entropy value.
     fresh = dem.compile_sampler()
-    entropy = fresh._fault_count._seed.entropy
+    entropy = fresh._fault_count._seed
     replay = dem.compile_sampler(seed=np.random.SeedSequence(entropy))
     assert np.array_equal(fresh.sample(300)[0], replay.sample(300)[0])
     assert np.array_equal(fresh.sample_with_fault_count(3, 300)[0], replay.sample_with_fault_count(3, 300)[0])
-    assert dem.compile_sampler()._fault_count._seed.entropy != entropy
+    assert dem.compile_sampler()._fault_count._seed != entropy
 
 
 def test_fixed_seed_values_of_sample_with_fault_count():

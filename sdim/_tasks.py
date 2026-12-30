@@ -7,6 +7,8 @@ milliseconds to import.
 
 from __future__ import annotations
 
+import os
+import sys
 from collections import deque
 
 import numpy as np
@@ -15,7 +17,47 @@ from ._signals import interrupt_behind
 from ._workers import run_on_threads
 
 
-def _stream_key(seed) -> tuple:
+def _fresh_seed() -> int:
+    """An int that stands for seed=None: the 128 bits that a SeedSequence without entropy asks the system for."""
+    return int.from_bytes(os.urandom(16), "little")
+
+
+def _is_sequence(seed) -> bool:
+    """Whether `seed` is a SeedSequence. There is none while `numpy.random` isn't loaded, and asking doesn't load it."""
+    kind = getattr(sys.modules.get("numpy.random"), "SeedSequence", None)
+    return kind is not None and isinstance(seed, kind)
+
+
+def _pool_of(seed: int, *spawn_key: int) -> list:
+    """
+    The pool of SeedSequence(seed, spawn_key=spawn_key) as four Python ints, without `numpy.random`, which takes
+    milliseconds to load. `seed` is an int >= 0 of any size and the words of `spawn_key` are below 2**32.
+    """
+    const = 0x43B0D7E5
+
+    def hashed(word):
+        nonlocal const
+        word ^= const
+        const = const * 0x931E8875 & 0xFFFFFFFF
+        word = word * const & 0xFFFFFFFF
+        return word ^ word >> 16
+
+    def mixed(word, other):
+        word = 0xCA01F9DD * word - 0x4973F715 * hashed(other) & 0xFFFFFFFF
+        return word ^ word >> 16
+
+    words = [seed >> k & 0xFFFFFFFF for k in range(0, max(128, seed.bit_length()), 32)] + list(spawn_key)
+    pool = [hashed(word) for word in words[:4]]
+    for source in range(4):
+        for i in range(4):
+            if i != source:
+                pool[i] = mixed(pool[i], pool[source])
+    for word in words[4:]:
+        pool = [mixed(old, word) for old in pool]
+    return pool
+
+
+def _stream_key(seed, *spawn_key: int) -> tuple:
     """
     The SplitMix64 seed and gamma of a sampler stream, as Python ints below 2**64.
 
@@ -25,10 +67,17 @@ def _stream_key(seed) -> tuple:
     the gamma, made odd. As in Java's SplittableRandom, a gamma with fewer
     than 24 changes between neighbouring bits, which mixes poorly, gets
     every other bit flipped.
+
+    `spawn_key` is that of the SeedSequence, for a `seed` that is an int >= 0.
     """
-    seq = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
-    # A SeedSequence with a larger pool_size mixes all its entropy into every pool word.
-    p0, p1, p2, p3 = seq.pool.tolist()[:4]
+    if seed is None:
+        seed = _fresh_seed()
+    if type(seed) is int and seed >= 0:
+        p0, p1, p2, p3 = _pool_of(seed, *spawn_key)
+    else:
+        seq = seed if _is_sequence(seed) else np.random.SeedSequence(seed)
+        # A SeedSequence with a larger pool_size mixes all its entropy into every pool word.
+        p0, p1, p2, p3 = seq.pool.tolist()[:4]
     start, gamma = p0 | p1 << 32, p2 | p3 << 32 | 1
     if (gamma ^ (gamma >> 1)).bit_count() < 24:
         gamma ^= 0xAAAAAAAAAAAAAAAA

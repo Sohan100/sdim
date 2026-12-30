@@ -46,11 +46,12 @@ class _Factory:
 _FACTORY = _Factory()
 
 
-def _as_dataclass_at_run_time(*, init: bool = True, repr: bool = True, eq: bool = True, factories: dict = None):
+def _as_dataclass_at_run_time(*, init: bool = True, repr: bool = True, eq: bool = True, frozen: bool = False,
+                              factories: dict = None):
     """
-    What `@dataclass(init=init, repr=repr, eq=eq)` leaves on a class that writes its methods
-    itself. The first three are only what `__dataclass_params__` then holds, and `factories` maps each
-    field with a default_factory to it.
+    What `@dataclass(init=init, repr=repr, eq=eq, frozen=frozen)` leaves on a class that writes its
+    methods itself. The first four are only what `__dataclass_params__` then holds, apart from the methods
+    of `_frozen`, and `factories` maps each field with a default_factory to it.
     """
     def decorate(cls):
         annotations = dict(cls.__annotations__)
@@ -64,7 +65,7 @@ def _as_dataclass_at_run_time(*, init: bool = True, repr: bool = True, eq: bool 
             namespace = dict(defaults, __module__=cls.__module__, __doc__=".", __annotations__=annotations)
             for name, factory in (factories or {}).items():
                 namespace[name] = dataclasses.field(default_factory=factory)
-            template = dataclasses.dataclass(init=False, repr=False, eq=False)(type(cls.__name__, (), namespace))
+            template = dataclasses.dataclass(init=False, repr=False, eq=False, frozen=frozen)(type(cls.__name__, (), namespace))
             fields = {} if base is None else dict(base.__dataclass_fields__)
             fields.update(template.__dataclass_fields__)
             return fields
@@ -72,7 +73,7 @@ def _as_dataclass_at_run_time(*, init: bool = True, repr: bool = True, eq: bool 
         def make_params(cls):
             import dataclasses
             empty = type(cls.__name__, (), {"__module__": cls.__module__, "__doc__": "."})
-            return dataclasses.dataclass(init=init, repr=repr, eq=eq)(empty).__dataclass_params__
+            return dataclasses.dataclass(init=init, repr=repr, eq=eq, frozen=frozen)(empty).__dataclass_params__
 
         cls.__dataclass_fields__ = _FromDataclasses(cls, "__dataclass_fields__", make_fields)
         cls.__dataclass_params__ = _FromDataclasses(cls, "__dataclass_params__", make_params)
@@ -83,8 +84,29 @@ def _as_dataclass_at_run_time(*, init: bool = True, repr: bool = True, eq: bool 
 
             cls.__replace__ = _FromDataclasses(cls, "__replace__", make_replace)
         cls.__match_args__ = inherited + tuple(name for name in annotations if name not in inherited)
+        if frozen:
+            _frozen(cls, tuple(annotations))
         return cls
     return decorate
+
+
+def _frozen(cls: type, names: tuple) -> None:
+    """The __setattr__ and __delattr__ of @dataclass(frozen=True), for a class without a dataclass above it."""
+    def __setattr__(self, name, value):
+        if type(self) is cls or name in names:
+            from dataclasses import FrozenInstanceError
+            raise FrozenInstanceError(f"cannot assign to field {name!r}")
+        super(cls, self).__setattr__(name, value)
+
+    def __delattr__(self, name):
+        if type(self) is cls or name in names:
+            from dataclasses import FrozenInstanceError
+            raise FrozenInstanceError(f"cannot delete field {name!r}")
+        super(cls, self).__delattr__(name)
+
+    for method in (__setattr__, __delattr__):
+        method.__qualname__ = f"{cls.__qualname__}.{method.__name__}"
+        setattr(cls, method.__name__, method)
 
 
 # Type checkers have to see dataclasses: the package ships py.typed.

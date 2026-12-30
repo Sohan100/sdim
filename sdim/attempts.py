@@ -482,6 +482,7 @@ def _log10(x: Fraction) -> float:
 # ------------------------------------------------------------------------------------------------ compile
 def _model_of(source, merge: bool, names=None):
     """The exact model of `source` and its backend. `names` is the set of its gate names, where it is known."""
+    import numpy.random  # noqa: F401  (loaded here so that a first sample does not pay for it)
     from .dem import DetectorErrorModel
     from .magic import MagicDetectorErrorModel, MagicModel, model
     if isinstance(source, (MagicModel, MagicDetectorErrorModel)):

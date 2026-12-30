@@ -35,6 +35,8 @@ from .dem import (
     SparseDetectors,
     _bit_packed_rows,
     _check_bit_packed,
+    _fresh_seed,
+    _is_sequence,
     _join_sparse,
     _no_sparse,
     _packed_nonzeros,
@@ -88,8 +90,9 @@ def _native_key(seed) -> tuple | None:
     if native is None:
         return None
     if type(seed) is int:
-        return native.seed_stream_key(seed)
-    return tuple(map(int, _stream_key(seed))) if type(seed) is np.random.SeedSequence else None
+        # The native one takes 64 bits. A seed that this module drew for None has up to 128.
+        return native.seed_stream_key(seed) or (_stream_key(seed) if seed > 0 else None)
+    return tuple(map(int, _stream_key(seed))) if _is_sequence(seed) else None
 
 
 class _EventRows(kernel.EventStream):
@@ -292,6 +295,8 @@ def _copied_rows(dem, seed) -> _EventRows | None:
 def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> tuple | None:
     """`DetectorErrorModel.sample` for its checked `shots`, `dtype` and `bit_packed`, or None for the default walk."""
     dem = _with_number(dem)
+    if seed is None:
+        seed = _fresh_seed()
     rows = _copied_rows(dem, seed)
     if rows is None:
         if type(dem.__dict__.get("mechanisms")) is not ModelStore:
@@ -311,10 +316,12 @@ def _own_seed(seed):
 
     A SeedSequence keeps the list or the array it is made from, so it is copied as a whole, with the state it has now.
     """
+    if seed is None:
+        return _fresh_seed()
     if type(seed) is int:
         return seed
     try:
-        return copy.deepcopy(seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed))
+        return copy.deepcopy(seed if _is_sequence(seed) else np.random.SeedSequence(seed))
     except (TypeError, ValueError):
         return seed     # not a seed: the default walk says so, after its checks of the model
 
