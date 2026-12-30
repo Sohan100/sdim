@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2026-12-30, 22:55 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2026-12-30, 23:15 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -28,7 +28,8 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 | Planner | Packed sampling cut out of the large branch, about half the time at d = 11 | `packed-sampling-upgrades` |
 | Planner | Eight small waiting branches as one reviewed merge | `reviewed-small-upgrades` |
 | Planner | `locks-after-interrupts` reviewed, gaps closed | `reviewed-lock-repairs` |
-| Copilot | Loss 4, peak memory, claimed with SDIM-COPILOT-001 | `less-memory-at-start` |
+| Planner | Loss 4, peak memory, the code | `smaller-startup-memory` |
+| Copilot | Measurements for loss 4 on the new base, then where the time goes in losses 6 and 8 | `less-memory-at-start` |
 | Free, Copilot first | Losses 6, 8 and 7, in this order | cards in "Free to take" |
 | Codex | Push the six branches of part 0 as they are, then `skip-unread-parts` until it is ready to merge | part 0 |
 | Codex | Extended error models on the CPU, then the GPU files, cut out of the large branch as pieces two and three | `extended-model-upgrades`, `gpu-sampling-upgrades` |
@@ -65,8 +66,8 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 |---|---|---|---|---|---|
 | 1 | Error models of long looped circuits, Stim | 20 to 167 times | `error-models-keep-loops` 849b1615, holds `expand-repeated-errors` | built, ahead of Stim on all three circuits timed. First call .27 to .40 ms against 1.7 to 3.4 at d = 3 with 5,000 rounds. The new base is merged, whole suite running, then review | Dec 31 to Jan 1 |
 | 2 | First decode, PyMatching | up to 3.9 times, 5 of 44 | `faster-first-matching` 39add1a9 | built, ahead in all five lost cells, 72 ms against 115 at d = 11, p = .01, 1,024 shots. The slower next calls at d = 11 are repaired, in review | Dec 31 to Jan 1 |
-| 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` f8009ef0 | time about halved, small circuits still 1.4 to 2.4 times behind, in work | Jan 2 to 4 |
-| 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `less-memory-at-start` | in work, Copilot, baseline first, new base merged at e3bf08ef | Jan 4 to 12 |
+| 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` 223a7128 | time about halved, small circuits still 1.4 to 2.4 times behind, in work | Jan 2 to 4 |
+| 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `smaller-startup-memory` for the code, `less-memory-at-start` for the measurements | in work. An installed package has its bytecode on disk, and then one shot at d = 3 needs 38.2 MiB against 32.4 | Jan 4 to 12 |
 | 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` 19ce4480 | built, 7 of 7 cells timed so far ahead. One gap when the model is edited in another thread during the call, being repaired. Import time, the grid's circuits and review open | Jan 1 to 3 |
 | 6 | Reading and building small circuits in a new process, Stim | up to 2.3 times, 6 cells | `faster-small-circuit-build`, on top of `quicker-circuit-read` | not started | Jan 3 to 5 |
 | 7 | Strings and single gates, ultsim | up to 4 times, 7 of 13, older timing | `faster-small-strings` | not started | Jan 5 to 8 |
@@ -89,12 +90,12 @@ Losses 1, 2, 3 and 5 are with the planner's sessions, please don't start those b
 
 The large branch goes in as three pieces, so that the five branches on top of it don't have to wait for all of it.
 
-- [~] Piece one of `frame-sampling-upgrades` 307773fc, frame and error model sampling on the CPU, on `packed-sampling-upgrades` a071c399, tests and speed table next, Jan 1 to 3
+- [~] Piece one of `frame-sampling-upgrades` 307773fc, frame and error model sampling on the CPU, on `packed-sampling-upgrades` 62ffe04f, no timing more than 5 % slower, both whole suites running, then review, Jan 1 to 3
 - [ ] Piece two, extended error models on the CPU
 - [ ] Piece three, the GPU files
 - [ ] Its conflicts with sampling and decoding in one loop, compared with `one-loop-rehearsal` 3eb11399
 - [ ] The names `sdim.shift`, `.dem` and `.xdem` stay out of the public interface until the owner decides
-- [~] Reviewed as one merge on `reviewed-small-upgrades` 48ef54a1, Dec 31 to Jan 1, `quicker-circuit-read`, `integer-modulus-products`, `retry-sparse-draws`, `refresh-record-arguments`, `store-version-tests`, `mac-signal-tests`, `test-interrupt-reports`, `test-gpu-finalizer-lines`
+- [~] Reviewed as one merge on `reviewed-small-upgrades` 989b3d1c, Dec 31 to Jan 1, `quicker-circuit-read`, `integer-modulus-products`, `retry-sparse-draws`, `refresh-record-arguments`, `store-version-tests`, `mac-signal-tests`, `test-interrupt-reports`, `test-gpu-finalizer-lines`
 - [ ] On top of the large branch, after its pieces, `first-shot-long-circuits`, `first-dem-tiles`, `frame-repeat-keys`, `xdem-bounded-collisions`, `packed-record-planning`, `xdem-device-interrupt`
 
 ## 5. Structural work (early to mid January)
