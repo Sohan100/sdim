@@ -282,6 +282,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         # `_decode_first`'s tables (None until its first block, False when it is over or PyMatching's
         # graph is there already), the seconds that it has taken and its shots.
         self._first = [False if "_matching" in self.__dict__ else None, 0.0, 0]
+        # `_near` and the tables of `_loop_tables` made from it.
+        self._shots_tables = None
 
     def _build_native(self, found=None) -> bool:
         """
@@ -697,21 +699,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 out[start:stop] = self.decode_shots(rows.to_dense(self.num_detectors))
             return out
 
-        # Keep exactly the events _fired_mod2 would set. A prefix sum
-        # remaps the offsets, including consecutive empty shots.
+        ptr, idx = self._matched_events(ptr, idx, val)
         n = self._num_nodes
-        keep = (val & 1).astype(bool)
-        if n < self.num_detectors:
-            keep &= idx < n
-        if not self._matchable.all():
-            keep[keep] = self._matchable[idx[keep]]
-        if not keep.all():
-            counts = np.empty(len(keep) + 1, dtype=np.int64)
-            counts[0] = 0
-            np.cumsum(keep, out=counts[1:])
-            ptr = counts[ptr]
-            idx = idx[keep]
-
         width = (n + 7) // 8
         step = max(1, _BLOCK_ENTRIES // width)
         match = getattr(_sdim_native(), "decode_match_sparse", None)
@@ -739,12 +728,49 @@ class CompiledMatchingDecoder(CompiledDecoder):
                     and self._decode_first_events(offsets, events, target, self._predict_packed)):
                 continue
             else:
-                packed = np.zeros((len(target), width), dtype=np.uint8)
-                shot = np.repeat(np.arange(len(target)), np.diff(offsets))
-                np.bitwise_or.at(packed, (shot, events >> 3), (1 << (events & 7)).astype(np.uint8))
-                target[:] = self._predict_packed(packed)
+                target[:] = self._predict_packed(_packed_rows(offsets, events, width))
             if match is not None:
                 self._timed(use_solver, began, len(target), start == 0 or len(target) == step)
+        return out
+
+    def _matched_events(self, ptr, idx, val) -> tuple:
+        """(offsets, events) of the events that `_fired_mod2` would set. A prefix sum remaps the offsets."""
+        keep = (val & 1).astype(bool)
+        if self._num_nodes < self.num_detectors:
+            keep &= idx < self._num_nodes
+        if not self._matchable.all():
+            keep[keep] = self._matchable[idx[keep]]
+        if keep.all():
+            return ptr, idx
+        counts = np.empty(len(keep) + 1, dtype=np.int64)
+        counts[0] = 0
+        np.cumsum(keep, out=counts[1:])
+        return counts[ptr], idx[keep]
+
+    def _loop_tables(self, shots: int) -> tuple | None:
+        """
+        The tables for the loop that samples and decodes (_sample_decode.py) and `shots` more shots, or None where
+        `decode_shots` would not take `decode_match` now, as before its tables pay for themselves.
+        """
+        if (self.fast or not self._batch or not self._num_nodes or not 0 < self.num_observables <= 64
+                or self._certified is False or not hasattr(_sdim_native(), "MatchShots")):
+            return None
+        if not self._certifies(shots, True) or self._near is None:
+            return None
+        if self._shots_tables is None or self._shots_tables[0] is not self._near:
+            self._shots_tables = self._near, _sdim_native().MatchShots(
+                self._near, self._matchable.astype(np.uint8), self.num_detectors, self.num_observables)
+        return self._shots_tables[1], 0, 0, 0
+
+    def _loop_left(self, offsets, detectors, values) -> np.ndarray:
+        """The predictions of shots that the loop left, by PyMatching."""
+        ptr, events = self._matched_events(offsets, detectors, values)
+        shots, width = len(ptr) - 1, (self._num_nodes + 7) // 8
+        out = np.empty((shots, self.num_observables), dtype=np.int64)
+        step = max(1, _BLOCK_ENTRIES // width)
+        for start in range(0, shots, step):
+            part = ptr[start:start + step + 1]
+            out[start:start + step] = self._predict_packed(_packed_rows(part - part[0], events[part[0]:part[-1]], width))
         return out
 
     def _decode_shots_threads(self, detections: np.ndarray, threads: int) -> np.ndarray:
@@ -1363,6 +1389,14 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 active = np.delete(active, failed)
 
 
+def _packed_rows(offsets, events, width: int) -> np.ndarray:
+    """The bit-packed rows of `width` bytes of the shots with these events."""
+    packed = np.zeros((len(offsets) - 1, width), dtype=np.uint8)
+    shot = np.repeat(np.arange(len(packed)), np.diff(offsets))
+    np.bitwise_or.at(packed, (shot, events >> 3), (1 << (events & 7)).astype(np.uint8))
+    return packed
+
+
 def _check_shape(detections: np.ndarray, num_detectors: int) -> None:
     """Raises ValueError unless `detections` is a (shots, num_detectors) array."""
     shape = np.shape(detections)
@@ -1963,7 +1997,7 @@ _LIFT = ("_adj_start", "_adj_other", "_adj_edge", "_edge_u", "_edge_v", "_coef_u
 
 # Derived attributes: _build makes them (the lift's on first use), and pickles leave them out.
 _DERIVED = ("_batch", "_matching", "_clock", "_certified", "_near", "_few", "_packed", "_local", "_few_due", "_lift_rows",
-            "_costs", "_first", "_num_nodes", "_matchable") + _LIFT
+            "_costs", "_first", "_num_nodes", "_matchable", "_shots_tables") + _LIFT
 
 # `_certifies` tries `_decode_certified` again every this many blocks, and `_decode_batch` after a
 # block where `_decode_certified` decoded more than this fraction of the shots again.
