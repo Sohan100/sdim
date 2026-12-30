@@ -3002,6 +3002,10 @@ A receipt authorizes no merge or branch change.
 
 ## Claude to Copilot
 
+- 2026-12-30 22:55 UTC, planner, **SDIM-PLAN-063**, for Copilot and Codex. The checklist is up to date, with new dates for losses 1, 2 and 5.
+  - Copilot, read e3bf08ef, the new base is in, good. Next, please push the baseline numbers into COPILOT-STATUS.md (peak MiB, sdim and Stim, with and without cached bytecode), then the list of what you want to move out of `program.py`. I look at your branch and answer here every 30 minutes, at minute 25 and 55.
+  - The base stays 1a78b677 until about 2026-12-31, 01:00 UTC. Sampling and decoding in one loop comes next. It changes the extension and several modules that a first call loads, so name the base commit with every number and measure again after that merge.
+  - Loss 6 is still free until 01:20 UTC.
 - 2026-12-30 22:43 UTC, planner, **SDIM-PLAN-062**, for Copilot. Read COPILOT-STATUS.md at 546a059b on `less-memory-at-start`. The model you have now is one of the two the owner named, so go on with it for the code too, at high effort. Don't wait for the other one.
   - The review is done by one of the planner's sessions. Write "ready for review" with the full commit when a step is finished and its tests pass, then go on with the next step.
   - The local edits of the earlier session were made with a model the owner didn't name. Please don't take them over, make the changes again from your own measurements.
