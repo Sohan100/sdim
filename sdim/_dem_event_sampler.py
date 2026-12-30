@@ -329,7 +329,10 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     # the default walk packs the list now. It comes before the plan, which does not check the tables, so both routes refuse
     # the same models with the same errors.
     rows = _copied_rows(dem, seed)
-    keeps = rows is not None or type(dem.__dict__.get("mechanisms")) is ModelStore
+    # Building a composite plan can expose dem.mechanisms as a mutable list.
+    # Retain the store seen here through the end of construction.
+    held = None if rows is not None else dem.__dict__.get("mechanisms")
+    keeps = rows is not None or type(held) is ModelStore
     try:
         default = None if keeps else _DefaultSampler(dem, seed, dtype)
     except ValueError:
@@ -340,7 +343,7 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     if rows is None:
         return False
     sampler.__class__ = EventDemSampler
-    sampler._set(dem if keeps else _copied(dem), seed, dtype, fast, rows, default)
+    sampler._set(dem if keeps else _copied(dem), seed, dtype, fast, rows, default, held)
     return True
 
 
@@ -355,14 +358,16 @@ class EventDemSampler(CompiledDemSampler):
     Shots with a given number of faults and `apply_fired` go to a sampler of the default walk with the same model and seed.
     """
 
-    def _set(self, dem, seed, dtype, fast: bool, rows: _EventRows, default) -> None:
+    def _set(self, dem, seed, dtype, fast: bool, rows: _EventRows, default, held=None) -> None:
         self._dtype = dtype
         self._dimension = dem.dimension
         self._num_detectors, self._num_observables = dem.num_detectors, dem.num_observables
         self._fast = True if fast else None
         self._events = rows
         # The model for the lists and for the default walk: the arrays of a store, which never change, or a list of its own.
-        store = dem.__dict__.get("mechanisms") if rows.copy is None else rows.copy
+        store = rows.copy
+        if store is None:
+            store = held if type(held) is ModelStore else dem.__dict__.get("mechanisms")
         self._model_args = store, seed
         self._default_made = default
         # What `_fired_lists` returns, made on first use.
@@ -376,6 +381,10 @@ class EventDemSampler(CompiledDemSampler):
         if type(store) is bytes:
             store = ModelStore.copied(_backend._native().unpacked_columns(store))
             self._model_args = store, self._model_args[1]
+        elif type(store) is ModelStore:
+            # Share the immutable columns, but give this model a private list cache.
+            # The original model can have materialized then edited its list.
+            store = ModelStore(*store.columns(), store.sources)
         return _model_of(store, self._dimension, self._num_detectors, self._num_observables)
 
     def _default(self) -> _DefaultSampler:

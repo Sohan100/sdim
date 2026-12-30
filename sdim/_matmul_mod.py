@@ -43,10 +43,13 @@ def matmul(a, b, q: int) -> np.ndarray:
 def _matmul_plain(a, b, q: int) -> np.ndarray:
     """The same without the extension."""
     n = a.shape[1]
-    b = np.ascontiguousarray(b.T)       # einsum adds along rows, which is faster
     largest = n * (q - 1) ** 2
+    # einsum accumulates in the operand type. Choose it from the bound, even for int32 inputs.
+    dtype = np.int32 if largest < 1 << 31 else np.int64
+    a = np.asarray(a, dtype=dtype)
+    b = np.ascontiguousarray(b.T, dtype=dtype)       # einsum adds along rows, which is faster
     if largest < 1 << 31:
-        return np.einsum("ij,kj->ik", a.astype(np.int32), b.astype(np.int32)).astype(np.int64) % q
+        return np.einsum("ij,kj->ik", a, b).astype(np.int64) % q
     if largest < 1 << 63:
         return np.einsum("ij,kj->ik", a, b) % q
     # Each sum has at most 2**15 products of 16 and 31 bits.
