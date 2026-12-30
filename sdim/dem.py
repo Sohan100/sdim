@@ -5494,7 +5494,7 @@ def _opcodes(names) -> bytes:
 # `_is_straight_line_arithmetic` reads co_code itself: an opcode byte and an argument byte per
 # instruction, with the inline caches after some instructions as zero bytes (CACHE). Opcodes
 # differ between Python versions, so they are looked up by name, and the BINARY_OP arguments of
-# the operators above are read off this Python's own bytecode for them.
+# the operators above are read off the table that dis takes their symbols from.
 _ARITHMETIC_OPCODES = _opcodes(_ARITHMETIC_OPNAMES)
 _CALL_OR_ARITHMETIC_OPCODES = _opcodes(_ARITHMETIC_OPNAMES | _CALL_OPNAMES)
 _BINARY_OP = dis.opmap.get("BINARY_OP")
@@ -5508,8 +5508,7 @@ _INT_COMMON_CONSTANTS = frozenset(
     i for i, value in enumerate(getattr(opcode, "_common_constants", ())) if type(value) is int)
 _ARGUMENT_OPCODES = frozenset({_BINARY_OP, _LOAD_CONST, _EXTENDED_ARG, _LOAD_COMMON_CONSTANT})
 _ARITHMETIC_BINARY_OP_ARGS = frozenset(
-    ins.arg for ins in dis.get_instructions(compile("a + a, a - a, a * a, a ** a, a % a, a[a]", "<ops>", "eval"))
-    if ins.opname == "BINARY_OP" and ins.argrepr in _ARITHMETIC_BINARY_OPS)
+    arg for arg, (_, symbol) in enumerate(getattr(opcode, "_nb_ops", ())) if symbol in _ARITHMETIC_BINARY_OPS)
 
 
 def _is_straight_line_arithmetic(fn) -> bool:
