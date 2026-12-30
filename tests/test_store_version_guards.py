@@ -288,10 +288,13 @@ def test_rows_for_a_join_do_not_go_over_the_operands_of_a_newer_call():
     assert run(True) == run(False) == (("H", 0), ("Z", 1), ("X", 0))
 
 
-def test_a_search_for_a_gate_sees_calls_that_move_to_the_arrays():
+def test_a_search_for_a_gate_sees_calls_that_move_to_the_arrays(monkeypatch):
     circuit = _circuit()
-    circuit.add_gate("X", 0)
     store = _store(circuit)
+    with monkeypatch.context() as patch:        # a call waits when it comes before the extension is loaded
+        patch.setattr(module, "_append_known", module._no_append_known)
+        patch.setattr(module, "_NATIVE_STORE", [None])
+        circuit.add_gate("X", 0)
     assert store.pending
     lines, first = inspect.getsourcelines(module.has_gate)
     line, = (first + i for i, text in enumerate(lines) if "for block in (" in text)
