@@ -70,6 +70,19 @@ def check(model, dtype="auto", sizes=SIZES):
     return new
 
 
+@pytest.mark.parametrize("q", [2, 3])
+def test_draws_at_a_block_boundary(q):
+    model = magic.MagicDetectorErrorModel.from_text(
+        f"DIMENSION {q}\nDETECTORS 2\nOBSERVABLES 1\nAXES 1\nGAUGE 1\n"
+        "AXIS A0 T 0 D0=1 L0=1 | K0=1\nERROR(0.6) D1=1 A0=1\n")
+    for shots in (1, 257, 769):
+        got = model.sample(shots, seed=7)
+        with _backend._without_native():
+            assert_same(got, model.sample(shots, seed=7))
+    if q == 3:
+        check(model, dtype=np.int64, sizes=(1, 257))
+
+
 @pytest.mark.parametrize("dtype", ["auto", np.int64])
 @pytest.mark.parametrize("d", ODD)
 def test_the_rows_are_those_of_the_python_walk(d, dtype):

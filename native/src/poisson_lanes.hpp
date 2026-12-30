@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <type_traits>
 #include <vector>
 
@@ -277,8 +278,17 @@ SDIM_PR_INLINE bool draw_tiles(const Plan& p, int64_t first_tile, int64_t n_tile
     if (most) {
         seen.reserve(most);
     }
+    // The vector kernels need 64-byte alignment. GCC's ASan fake stack can leave
+    // these locals 32 bytes off even when a scalar call checks the same types.
+#if defined(__SANITIZE_ADDRESS__)
+    const auto state = std::make_unique<State>();
+    const std::unique_ptr<Round> group(new Round);
+    State& st = *state;
+    Round& at = *group;
+#else
     State st{};     // V::fill reads all lanes, also those that a block with few events does not seed
     Round at;
+#endif
     int stayed[kEvents];
     const size_t tile_bytes = static_cast<size_t>(few ? few->n : p.shots) * static_cast<size_t>(p.stride);
     for (int64_t j = 0; j < n_tiles; ++j) {

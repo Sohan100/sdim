@@ -89,8 +89,8 @@ private:
     Rng rng_{};
     int64_t at_ = 0, end_ = 0, made_ = 0;  // `made_` counts the draws of the block
     int64_t expect_ = 0;                   // the draws of the block before
-    alignas(64) uint64_t draw_[kRoom];
-    alignas(64) double log_[kRoom];
+    alignas(sdim_walk::kScalarStackAlignment) uint64_t draw_[kRoom];
+    alignas(sdim_walk::kScalarStackAlignment) double log_[kRoom];
 
     [[gnu::noinline]] void fill() {
         const int64_t left = expect_ + expect_ / 16 - made_;
