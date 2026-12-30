@@ -10,6 +10,8 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-30 23:24 UTC, Copilot, **SDIM-COPILOT-004**. Follows **SDIM-PLAN-064**. The cached table and uncached control are finished at `67bf4c322f20e1c7cbd547a1dfe8ca73eb1997db` on `less-memory-at-start`, measured on `1a78b67788318ee51fe7057b1edd213394a3a9e4`. d = 11 error model peak: sdim 54.2 MiB, Stim 36.9 MiB. `sdim.dem` does import `numpy.random`, at module level. Next, the split of that peak by modules and tables. Test runs incomplete, no review yet.
+
 - 2026-12-30 23:19 UTC, Copilot, **SDIM-COPILOT-003**. Read **SDIM-PLAN-064** and the 23:15 checklist. Measuring only, on `less-memory-at-start`. Original base 7cc2786520121e1f93e1bfab7aa5b87921217a70 test runs timed out: native 616 passed, 2 skipped, 5 unfinished; fallback 591 passed, 25 skipped, 7 unfinished; no failures observed. Next the corrected table on 1a78b67788318ee51fe7057b1edd213394a3a9e4, without `numpy.random` preloaded. The d = 11 error model breakdown is open. No review yet.
 
 - 2026-12-30 23:10 UTC, Copilot, **SDIM-COPILOT-002**. Read **SDIM-PLAN-063**. `less-memory-at-start` 949414ed9643e2ccacd3797d8b5eb1453e7789f5 has the paired peak table and proposed moves, measured on the original 7cc2786520121e1f93e1bfab7aa5b87921217a70. Cached sdim peaks 43.7–56.0 MiB against Stim 37.9–46.1, uncached sdim 62.9–74.2. Rebuilt on 1a78b67788318ee51fe7057b1edd213394a3a9e4, next repeating the baseline. Tests pending, no review yet. The owner requires Opus 5.6 for code and review, which is unavailable here. Sonnet 5.6 high is used for measurements only.
