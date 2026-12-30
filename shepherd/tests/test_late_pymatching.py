@@ -146,16 +146,44 @@ for trial in range(60):
     n = int(rng.integers(8, 60))
     chance = lambda: float(1 / (1 + np.exp(10 ** rng.uniform(-3, 1.4))))     # weights a factor 25,000 apart
     pairs = {tuple(sorted(rng.choice(n, 2, replace=False).tolist())) for _ in range(4 * n)}
-    dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chance(), [{a: 1, b: 1, **({n: 1} if rng.random() < 0.3 else {})}])
+    pairs |= {(a, a + 1) for a in range(n - 1)}
+    sides = rng.random(n) < 0.5     # the observable of an edge is a difference of its ends in every other graph
+    flips = lambda a, b: sides[a] != sides[b] if trial % 2 else rng.random() < 0.3
+    dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chance(), [{a: 1, b: 1, **({n: 1} if flips(a, b) else {})}])
                                        for a, b in sorted(pairs)]
                              + [ErrorMechanism(chance(), [{a: 1}]) for a in range(0, n, 5)])
     shots = (rng.random((200, n)) < rng.choice([0.05, 0.3])).astype(np.uint8)
     decoder = compiled(dem)
-    found = decoder.decode_shots(shots)
+    found = np.concatenate([decoder.decode_shots(part) for part in np.split(shots, (1, 40, 90))])
     solved += decoder._local is not None and decoder._local is not False
     want = compiled(dem)._matching.decode_batch(shots)[:, :1]
     assert np.array_equal(found, want), trial
 assert solved > 30
+""")
+
+
+@native
+def test_threads_that_come_together_find_the_same():
+    _run("""
+import threading
+n = 900
+rng = np.random.default_rng(8)
+chances, sides = rng.uniform(0.001, 0.2, (3, n)), rng.random(n) < 0.5
+edge = lambda a, b: {a: 1, b: 1, **({n: 1} if sides[a] != sides[b] else {})}
+dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chances[0, i], [edge(i, i + 1)]) for i in range(n - 1)]
+                         + [ErrorMechanism(chances[1, i], [edge(i, i + 30)]) for i in range(n - 30)]
+                         + [ErrorMechanism(chances[2, i], [{i: 1}]) for i in range(0, n, 30)])
+shots = (rng.random((8, 1300, n)) < 0.08).astype(np.uint8)
+want = [compiled(dem)._matching.decode_batch(s)[:, :1] for s in shots]
+for trial in range(4):
+    decoder = pickle.loads(pickle.dumps(compiled(dem)))
+    found, start = [None] * 8, threading.Barrier(8)
+    def decode(i):
+        start.wait()
+        found[i] = np.concatenate([decoder.decode_shots(shots[i, :5]), decoder.decode_shots(shots[i, 5:])])
+    threads = [threading.Thread(target=decode, args=(i,)) for i in range(8)]
+    [t.start() for t in threads], [t.join() for t in threads]
+    assert all(np.array_equal(f, w) for f, w in zip(found, want))
 """)
 
 

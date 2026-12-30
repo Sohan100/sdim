@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -79,7 +80,7 @@ struct Node {
     int64_t m1;        // twice the distance to the boundary
     int64_t reach;     // twice the search radius, prior to filtering by boundary distances
     uint64_t label;    // the observables of a shortest path to the boundary
-    uint64_t p;        // with a coboundary: a path from x to y moves p(x) ^ p(y)
+    mutable uint64_t p;    // with a coboundary: a path from x to y moves p(x) ^ p(y)
     int64_t begin;     // the node's part of `near`
     int32_t size;
     bool tie;          // paths of length m1 may differ in their observables
@@ -227,7 +228,42 @@ struct MatchTables {
     static constexpr std::size_t kSpare = 4;
     mutable std::vector<std::unique_ptr<Longer>> spare;    // has room for kSpare from the start
 
+    // Whether `find_potentials` found them.
+    mutable std::atomic<bool> potentials{false};
+    mutable std::once_flag looked;
+
     MatchTables() { spare.reserve(kSpare); }
+
+    // Gives the nodes of `make_local_tables` their p, if every edge has a coboundary. This takes one pass over
+    // the arcs, and then saves a part of each shot. Threads may decode meanwhile, and read p only once `potentials` is true.
+    void find_potentials() const {
+        std::call_once(looked, [&] {
+            std::vector<uint8_t> seen(static_cast<std::size_t>(n), 0);
+            std::vector<int32_t> next;
+            for (int64_t root = 0; root < n; ++root) {
+                if (seen[root]) continue;
+                seen[root] = 1;
+                nodes[root].p = 0;
+                next.push_back(static_cast<int32_t>(root));
+                while (!next.empty()) {
+                    const int32_t x = next.back();
+                    next.pop_back();
+                    const uint64_t p = nodes[x].p;
+                    for (int64_t a = arc_start[x]; a < arc_start[x + 1]; ++a) {
+                        const Arc& arc = arcs[a];
+                        if (!seen[arc.node]) {
+                            seen[arc.node] = 1;
+                            nodes[arc.node].p = p ^ arc.mask;
+                            next.push_back(arc.node);
+                        } else if (nodes[arc.node].p != (p ^ arc.mask)) {
+                            return;
+                        }
+                    }
+                }
+            }
+            potentials.store(true, std::memory_order_release);
+        });
+    }
 
     // On small graphs an entire row of pair responses fits in a few
     // cache lines. A missing or ambiguous response keeps the general solver.
@@ -285,6 +321,14 @@ class Matcher {
     ~Matcher() { T.give_back(std::move(longer_)); }
     Matcher(const Matcher&) = delete;
     Matcher& operator=(const Matcher&) = delete;
+
+    // Tells how many shots the tables have had, with those that come now.
+    void expect(int64_t shots) {
+        if (!T.local) return;
+        // From so many shots on, `find_potentials` takes less time than it saves.
+        if (shots >= std::max<int64_t>(32, T.n / 32)) T.find_potentials();
+        potentials_ = T.potentials.load(std::memory_order_acquire);
+    }
 
     void allow(int64_t nodes, int64_t links) {
         more_nodes_ = nodes;
@@ -481,6 +525,7 @@ class Matcher {
     int64_t links_per_event_ = 0, more_nodes_ = 0, more_links_ = 0;
     const int64_t clock_ = T.guarded ? clock_bound(T.n) : kUnbounded;
     bool bounded_ = false;
+    bool potentials_ = T.coboundary;
     std::vector<uint64_t> part_mask_;
     std::vector<uint8_t> part_sure_;
 
@@ -562,7 +607,7 @@ class Matcher {
         if (total_ >= clock_)
             for (int32_t i = 0; i < k_; ++i)
                 if (vertices_[i].y >= clock_) return kPastClock;
-        if (T.coboundary) return boundary_prediction(mask);
+        if (potentials_) return boundary_prediction(mask);
         // A pair at the distance 2 * y may be tight as well.
         for (int32_t i = 0; i < k_; ++i)
             while (2 * vertices_[i].y >= vertices_[i].reach)
@@ -584,7 +629,7 @@ class Matcher {
                 Vertex& w = vertices_[j];
                 // An event that has read past this distance has made the link.
                 if (w.reach <= dist) {
-                    const uint64_t label = T.coboundary ? 0 : *v.label;
+                    const uint64_t label = potentials_ ? 0 : *v.label;
                     links_.push_back({dist, label, j, v.at->tied, v.links});
                     v.links = static_cast<int32_t>(links_.size()) - 1;
                     links_.push_back({dist, label, i, v.at->tied, w.links});
@@ -592,7 +637,7 @@ class Matcher {
                 }
             }
             ++v.at;
-            if (!T.coboundary) ++v.label;
+            if (!potentials_) ++v.label;
         } while (v.at != v.end && v.at->dist == dist);
         v.reach = v.at != v.end ? v.at->dist : last_reach(i);
         return true;
@@ -727,7 +772,18 @@ class Matcher {
             v.links = kNone;
             v.top = i;
             v.level = 0;
-            if (x.reach == 0) lengthen(i);    // tables without lists
+            if (x.reach != 0) continue;
+            // Tables without lists.
+            const Longer::List* list = longer_->lists.empty() ? nullptr : &longer_->lists[ev_[i]];
+            if (list == nullptr || list->level == 0) {
+                lengthen(i);
+                continue;
+            }
+            v.level = list->level;
+            v.at = list->near;
+            v.end = v.at + list->size;
+            if (!T.coboundary) v.label = list->labels;
+            v.reach = list->size ? v.at->dist : list->reach;
         }
         for (int32_t i = 0; i < k_; ++i) {
             Vertex& v = vertices_[i];

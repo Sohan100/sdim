@@ -374,6 +374,7 @@ int64_t decode_match_sparse(const MatchTables& tables, I64In1 offsets, I64In1 ev
         // takes about twice as long as with PyMatching alone, on a graph of any size and shape.
         const auto edges = static_cast<int64_t>(tables.arcs.size() / 2);
         matcher.bound(kNodesPerEdge * edges, kLinksPerEdge * edges);
+        matcher.expect(static_cast<int64_t>(shots));
     }
     std::vector<int32_t> ev(static_cast<std::size_t>(std::min(count, kMaxEvents)));
     int64_t left = 0;
@@ -472,6 +473,7 @@ class MatchRows {
     static constexpr uint32_t kEvery = 32;
     mutable std::atomic<int32_t> in_a_row_{0};
     mutable std::atomic<uint32_t> passed_{0};
+    mutable std::atomic<int64_t> shots_{0};
     // What is left of the work that PyMatching's graph is worth, for the shots that pass their own bounds.
     mutable std::atomic<int64_t> more_nodes_{0}, more_links_{0};
 
@@ -494,6 +496,7 @@ class MatchRows {
     void solve(const sdim_native::DetectorRows& rows, Work& work, int64_t* predicted) const {
         work.left.clear();
         work.packed.clear();
+        if (T != nullptr) work.matcher->expect(shots_.fetch_add(rows.shots, std::memory_order_relaxed) + rows.shots);
         for (int64_t s = 0; s < rows.shots; ++s, predicted += observables_) {
             work.events.clear();
             rows.read(s, [&](const auto* row, bool boolean) {
