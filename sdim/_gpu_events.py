@@ -8,6 +8,7 @@ that fix every bit.
 from __future__ import annotations
 
 import ctypes
+import functools
 import operator
 import threading
 
@@ -76,12 +77,29 @@ class _Piece:
         self.columns = memory.room(columns) if columns else 0
 
 
+def _close_failed_upload(init):
+    """Do not let a retained constructor traceback hold an incomplete upload."""
+    @functools.wraps(init)
+    def call(self, *args, **kwargs):
+        try:
+            return init(self, *args, **kwargs)
+        except BaseException:
+            # The base and derived constructors upload into the same owner.
+            memory = getattr(self, "_memory", None)
+            if memory is not None:
+                self._memory = None
+                memory.close()
+            raise
+    return call
+
+
 class EventTiles:
     """The tiles of a plan with count tables and a key, on one GPU. One thread at a time."""
 
     _FIRST_EVENTS = "sdim_event_lists"      # the kernel that adds what first events reach
     _MODULE = "events"                      # that has it
 
+    @_close_failed_upload
     def __init__(self, plan, key: tuple, stream: int = rules.DEM_STREAM, gpu: _gpu.Device | None = None):
         gpu = _gpu.device() if gpu is None else gpu
         q = plan.dimension
@@ -174,14 +192,18 @@ class EventTiles:
                         piece.host = memory.pinned(piece.size)
                     first = (np.cumsum(self._slot_sizes, dtype=np.uint64) - self._slot_sizes) * np.uint64(tiles)
                     piece.seen_at = memory.copy_of(np.stack([first, self._slot_sizes], axis=1))
-                break
-            except _gpu.GpuMemoryError as error:
+                self._pieces = tiles, memory, pieces
+                return tiles
+            except BaseException as error:
+                # An exception can keep this frame alive. Free only unpublished pieces.
+                if self._pieces is not None:
+                    raise
                 memory.close()
+                if not isinstance(error, _gpu.GpuMemoryError):
+                    raise
                 if tiles == 1:
                     raise _gpu.GpuMemoryError(f"room for {_PIECES} tiles of {each} bytes does not fit in the memory of {self.gpu!r}: {error}") from None
                 tiles //= 2
-        self._pieces = tiles, memory, pieces
-        return tiles
 
     def _start(self, piece: _Piece, first: int, tiles: int) -> None:
         """Puts the draw of some tiles and the copy of their rows on the stream of a piece."""

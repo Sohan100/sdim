@@ -482,9 +482,9 @@ class _PrimeUnionFind(_UnionFind):
             raise ValueError("expected unweighted odd-prime union-find with one observable")
         capacity = _capacity(n, capacity)
         ptr, ends = decoder._edge_ptr, decoder._edge_det
-        y, z, bad, walls = _prime_labels(q, n, ptr, ends, decoder._edge_coef, decoder._edge_obs)
-        if capacity * len(ptr) > 1 << 28:
+        if isinstance(ptr, np.ndarray) and ptr.ndim == 1 and capacity * ptr.size > 1 << 28:
             raise ValueError("a cluster could exceed the CPU's dense fallback limit")
+        y, z, bad, walls = _prime_labels(q, n, ptr, ends, decoder._edge_coef, decoder._edge_obs)
 
         # The top bit marks an inconsistent interior edge. On a compact graph
         # the same bit on a terminal holds its normalized label.

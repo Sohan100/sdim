@@ -15,7 +15,7 @@ from . import _gpu_folds as folds
 from . import _frame_forward as forward
 from . import _gpu
 from . import _poisson_plan as rules
-from ._gpu_events import EventTiles, GpuStream
+from ._gpu_events import EventTiles, GpuStream, _close_failed_upload
 from ._poisson_build import (B_CELL, B_ENTRY, B_EVERY, B_FIRST, B_KIND, B_MANY, B_RANK, B_ROW, B_VALUES, B_WIDTH, BLOCK_FIELDS,
                              MASK_BITS, _limbs, _set_counts)
 from ._poisson_rates import FIXED, LINE, ONCE, SPAN
@@ -273,6 +273,7 @@ class FrameTiles(EventTiles):
     _FIRST_EVENTS = "sdim_frame_events"
     _MODULE = "frames"
 
+    @_close_failed_upload
     def __init__(self, plan: FramePlan, key: tuple, gpu: _gpu.Device | None = None):
         super().__init__(plan, key, rules.FRAME_STREAM, gpu)
         if self.empty:

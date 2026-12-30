@@ -368,6 +368,19 @@ def test_prime_union_find_checks_before_upload():
             _PrimeUnionFind(_PrimeDecoder(3, 1, [edge]))
 
 
+def test_prime_union_find_rejects_excess_capacity_before_normalization(monkeypatch):
+    # 4096 * (65536 + 1) exceeds the dense fallback bound.
+    cpu = _PrimeDecoder(3, 1, [])
+    edges = 1 << 16
+    cpu._edge_ptr = np.arange(edges + 1, dtype=np.int64)
+    cpu._edge_det = np.zeros(edges, np.int64)
+    cpu._edge_coef = np.ones(edges, np.int64)
+    cpu._edge_obs = np.zeros((edges, 1), np.int64)
+    monkeypatch.setattr("sdim._gpu_prime._prime_labels", lambda *args: pytest.fail("normalized a refused graph"))
+    with pytest.raises(ValueError, match="dense fallback"):
+        _PrimeUnionFind(cpu, capacity=4096)
+
+
 class _CountDecoder(_PrimeDecoder):
     """Only the two outer detectors contribute. Detector 2 is unobserved."""
 
@@ -1039,6 +1052,49 @@ def test_an_empty_model_and_no_tiles(gpu):
         with pytest.raises(ValueError, match="Cannot draw"):
             drawn.tiles(*bad)
     drawn.close()
+
+
+@needs_compiler
+@pytest.mark.parametrize("kind", ["event", "frame", "record", "dense"])
+def test_interrupted_uploads_release_memory_with_a_live_traceback(gpu, monkeypatch, kind):
+    if kind == "dense" and not hasattr(forward, "_zero_records"):
+        pytest.skip("the frames of the CPU have no fills of records")
+    if kind == "event":
+        model = DetectorErrorModel(3, 9, 1, [ErrorMechanism(0.28, [{0: 1, 9: 2}])])
+        factory, args, plan, field = GpuEventStream, (model, 17, gpu), build_plan(model), "guide"
+    else:
+        # Stop in each derived constructor after the common tables have been uploaded.
+        factory, build, field = {
+            "frame": (GpuFrameStream, frame_plan, "fill_rows"),
+            "record": (GpuRecordStream, record_plan, "random"),
+            "dense": (GpuDenseStream, dense_plan, "fill_blocks"),
+        }[kind]
+        circuits = [_with_constants(3, 0.01) if kind == "frame" else _coins(3, 3, 3)]
+        args, plan = (circuits, 3, 3, 17, gpu), build(circuits, 3, 3)
+    held = gpu.driver.library.sdim_test_held
+    original = _gpu.Memory.copy_of
+
+    def interrupted(call, target=None):
+        before = held()
+
+        def stop(memory, array):
+            address = original(memory, array)
+            if target is None or array is target:
+                raise KeyboardInterrupt("after upload")
+            return address
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_gpu.Memory, "copy_of", stop)
+            with pytest.raises(KeyboardInterrupt, match="after upload") as caught:
+                call()
+        assert caught.value.__traceback__ is not None and held() == before
+
+    interrupted(lambda: factory(*args, plan=plan), getattr(plan, field))
+    with closing(factory(*args, plan=plan)) as stream:
+        # A failure preparing the first piece must release its buffers but keep the plan.
+        interrupted(lambda: stream.packed(13))
+        assert stream._next == 0 and stream.tiles._pieces is None
+        assert stream.packed(13).shape[0] == 13 and stream._next == 13
 
 
 @needs_compiler

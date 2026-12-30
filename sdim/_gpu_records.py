@@ -16,7 +16,7 @@ from . import _gpu
 from . import _gpu_folds as folds
 from . import _measurement_records as records
 from . import _poisson_plan as rules
-from ._gpu_events import EventArgs, EventTiles, GpuStream
+from ._gpu_events import EventArgs, EventTiles, GpuStream, _close_failed_upload
 from ._gpu_frames import FramePlan, _packed, arrays_of, with_columns, with_rounds
 from ._poisson_build import MASK_BITS
 from ._primes import isprime
@@ -142,6 +142,7 @@ class RecordTiles(EventTiles):
     _MODULE = "frames"
     _FILLS = "sdim_record_fills"
 
+    @_close_failed_upload
     def __init__(self, plan: GpuRecordPlan, key: tuple, gpu: _gpu.Device | None = None):
         self.records = plan
         super().__init__(plan.noise, key, rules.FRAME_STREAM, gpu)
@@ -265,6 +266,7 @@ class DenseTiles(RecordTiles):
 
     _FILLS = "sdim_record_frame_fills"
 
+    @_close_failed_upload
     def __init__(self, plan: DensePlan, seed, gpu: _gpu.Device | None = None):
         self.dense, self._first = plan, None
         super().__init__(plan.records, _stream_key(seed), gpu)
