@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2026-12-30, 22:35 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2026-12-30, 22:42 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -15,7 +15,7 @@ Effort, model and review. The owner's rules of Dec 30, the same for the planner,
 - Your entry at the end names the effort, the findings of the review and its last verdict. A branch without a READY isn't merged.
 - Archive sessions that are done or out of date, after their work is on a branch.
 
-146 planned tasks, 77 finished, 34 built with a check, review or merge open, 18 in work, 14 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` 7cc27865. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
+146 planned tasks, 77 finished, 34 built with a check, review or merge open, 18 in work, 14 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` 1a78b677. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
 
 ## Who does what now
 
@@ -53,9 +53,9 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 
 ## 1. First merges (Dec 30 to 31)
 
-- [~] In work since 22:05 UTC, merge made, tests running. The nine small branches, reviewed. `platform-test-repairs`, `plain-matmul-int64`, `linear-fixed-detectors`, `unread-observable-indices`, `partial-avx2-rows`, `message-without-memory`, `expectation-values-of-shots`, `smaller-folded-interrupt`, `keep-dem-live`
-- [~] In the same merge, `freeze-compiled-dem` 0964d7a9 and `read-shared-instructions` 6d291dba, two repairs
-- [ ] `samples-in-one-call` f445e13e, then `decoder-loop-eligibility` c89d9eec
+- [x] Merged as 1a78b677 on Dec 30. The nine small branches. `platform-test-repairs`, `plain-matmul-int64`, `linear-fixed-detectors`, `unread-observable-indices`, `partial-avx2-rows`, `message-without-memory`, `expectation-values-of-shots`, `smaller-folded-interrupt`, `keep-dem-live`
+- [x] In the same merge, `freeze-compiled-dem` 0964d7a9 and `read-shared-instructions` 6d291dba, two repairs
+- [~] Merged locally, being tested, push Dec 31. `samples-in-one-call` f445e13e, then `decoder-loop-eligibility` c89d9eec
 - [ ] Whole suite, `collect` with several workers, thread checks, speed table
 - [~] Trial merge of the first two lines with the three built branches of part 2, on the planner's machine only. Two small conflicts. Whole suite with the extension 33,955 passed and 18 failed, all with a known cause, 13 of them tests that watch steps the new first call skips. Shepherd tests all passed with and without the extension. Whole suite without the extension 23,460 passed and 1 failed, an import name that is being changed on `error-models-keep-loops`
 
