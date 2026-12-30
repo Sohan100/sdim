@@ -68,7 +68,10 @@ class FirstRows(SmallCalls):
     def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
         """`EventStream.sample`. A call that is not worth a second thread needs no other module."""
         made = alone_under_lock(self._lock, self._sample_alone, shots, _BYTES if bit_packed else np.dtype(dtype), bit_packed)
-        return self.__getattr__("sample")(shots, dtype, bit_packed, threads) if made is None else made
+        if made is None:
+            # By the class: another thread can have changed that of this stream since then.
+            return FirstRows.__getattr__(self, "sample")(shots, dtype, bit_packed, threads)
+        return made
 
     def _sample_alone(self, shots: int, dtype, bit_packed: bool) -> tuple | None:
         """`sample` on this thread with the lock held, or None with nothing changed for a call that `_EventRows` should take."""
@@ -112,12 +115,12 @@ class _Later:
         return vars(self.owner)[self.name].__get__(obj, owner)
 
 
-def native_stream(dem, seed) -> FirstRows | None:
+def native_stream(dem, held, seed) -> FirstRows | None:
     """
-    The stream of a model from one native call, with a copy of a plain list of mechanisms. None without sdim._native and for
-    a model or a seed that this call does not take.
+    The stream of a model that holds `held`, from one native call, with a copy of a plain list of mechanisms. None without
+    sdim._native and for a model or a seed that this call does not take.
     """
-    held, q, sizes = dem.__dict__.get("mechanisms"), dem.dimension, (dem.num_detectors, dem.num_observables)
+    q, sizes = dem.dimension, (dem.num_detectors, dem.num_observables)
     if type(held) is not ModelStore and type(held) is not list or type(q) is not int or not 2 <= q < 1 << 31:
         return None
     if type(sizes[0]) is not int or type(sizes[1]) is not int or min(sizes) < 0:
@@ -150,10 +153,13 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     dtype = _sample_dtype(dtype, dem.dimension)
     # The default walk behind the sampler is made later, from the same seed. None becomes one fresh entropy for both.
     seed = _own_seed(seed)
+    # A signal handler or another thread can read `dem.mechanisms` at any step below. The model then holds a list, which can
+    # be edited, in place of this store.
+    held = dem.__dict__.get("mechanisms")
     try:
-        rows = native_stream(dem, seed)
+        rows = native_stream(dem, held, seed)
     except (TypeError, ValueError):
-        if type(dem.__dict__.get("mechanisms")) is not ModelStore:
+        if type(held) is not ModelStore:
             raise
         rows = None         # the default walk samples the model or says what is wrong with it
     if rows is None:
@@ -161,7 +167,7 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
 
         return start_without_native(sampler, dem, seed, dtype, fast)
     sampler.__class__ = EventDemSampler
-    sampler._set(dem, seed, dtype, fast, rows, None)
+    sampler._set(dem, seed, dtype, fast, rows, None, held)
     return True
 
 
@@ -176,14 +182,16 @@ class EventDemSampler(CompiledDemSampler):
     Shots with a given number of faults and `apply_fired` go to a sampler of the default walk with the same model and seed.
     """
 
-    def _set(self, dem, seed, dtype, fast: bool, rows, default) -> None:
+    def _set(self, dem, seed, dtype, fast: bool, rows, default, held=None) -> None:
         self._dtype = dtype
         self._dimension = dem.dimension
         self._num_detectors, self._num_observables = dem.num_detectors, dem.num_observables
         self._fast = True if fast else None
         self._events = rows
         # The model for the lists and for the default walk: the arrays of a store, which never change, or a list of its own.
-        store = dem.__dict__.get("mechanisms") if rows.copy is None else rows.copy
+        store = rows.copy
+        if store is None:
+            store = held if type(held) is ModelStore else dem.__dict__.get("mechanisms")
         self._model_args = store, seed
         self._default_made = default
         # What `_fired_lists` returns, made on first use.

@@ -9,6 +9,7 @@ import pytest
 
 from sdim import _backend, _dem_event_first
 from sdim._dem_event_sampler import EventDemSampler, _EventRows, _Rest
+from sdim._model_store import ModelStore
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 
 native_only = pytest.mark.skipif(_backend._native() is None, reason="the small module is for the extension")
@@ -109,3 +110,72 @@ def test_threads_share_a_new_sampler():
             t.join()
         blocks = {want[i:i + 300].tobytes() for i in range(0, 2400, 300)}
         assert {r.tobytes() for r in rows} == blocks and len(rows) == 8
+
+
+EDITS = {
+    "clear": lambda mechanisms: mechanisms.clear(),
+    "reverse": lambda mechanisms: mechanisms.reverse(),
+    "replace": lambda mechanisms: mechanisms.__setitem__(0, ErrorMechanism(0.7, [{3: 1}])),
+    "inside": lambda mechanisms: mechanisms[0].generators[0].update({5: 1}),
+}
+
+
+@native_only
+@pytest.mark.parametrize("edit", EDITS)
+@pytest.mark.parametrize("q", [2, 3, 4, 6, 9, 257])
+def test_a_list_read_and_edited_during_the_call(tmp_path, monkeypatch, q, edit):
+    # A signal handler or another thread can read `mechanisms` at any step, which puts a list in place of the store.
+    _model(q, 9).write_to_file(tmp_path / "model.dem")
+
+    def load():
+        return DetectorErrorModel.read_from_file(tmp_path / "model.dem", check_dimension_prime=False)
+
+    def drawn(sampler):
+        det, obs, fired = sampler.sample(700, return_fired=True)
+        _equal(sampler.apply_fired(fired), (det, obs))
+        return [a.tobytes() for a in (det, obs, *fired)]
+
+    edited = load()
+    EDITS[edit](edited.mechanisms)
+    old, new = drawn(load().compile_sampler(5)), drawn(edited.compile_sampler(5))
+    assert old != new
+    steps = [(_dem_event_first, name) for name in ("_native_key", "native_rows", "native_stream")] + [(EventDemSampler, "_set")]
+    for owner, name in steps:
+        for before in (True, False):
+            for at_once in (True, False):
+                dem, original, seen = load(), getattr(owner, name), []
+
+                def step(*args, dem=dem, original=original, seen=seen, before=before, at_once=at_once):
+                    made = None if before else original(*args)
+                    seen.append(dem.mechanisms)
+                    if at_once:
+                        EDITS[edit](seen[0])
+                    return original(*args) if before else made
+
+                assert type(vars(dem)["mechanisms"]) is ModelStore
+                with monkeypatch.context() as patch:
+                    patch.setattr(owner, name, step)
+                    sampler = dem.compile_sampler(5)
+                if not at_once:
+                    EDITS[edit](seen[0])
+                assert len(seen) == 1 and dem.mechanisms is seen[0]
+                # The native call reads the model once, so an edit before it counts and a later one does not.
+                early = at_once and (name == "_native_key" or before and name in ("native_rows", "native_stream"))
+                assert drawn(sampler) == (new if early else old), (name, before, at_once)
+
+
+@native_only
+def test_a_stream_that_gets_its_other_class_during_a_call(monkeypatch):
+    # Another thread can ask the stream for a later method while this one is in a call that needs the other module.
+    dem = _model(2)
+    want = dem.compile_sampler(5).sample(5000)
+    sampler = dem.compile_sampler(5)
+    original = _dem_event_first.FirstRows._sample_alone
+
+    def alone(stream, *args):
+        assert original(stream, *args) is None
+        assert callable(stream.fill) and type(stream) is _EventRows
+
+    monkeypatch.setattr("sdim._poisson_plan.SERIAL_NS", 0)
+    monkeypatch.setattr(_dem_event_first.FirstRows, "_sample_alone", alone)
+    _equal(sampler.sample(5000), want)
