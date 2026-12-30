@@ -943,7 +943,7 @@ using Run = void (*)(const FlatOps&, const std::uint8_t*, const ColumnDraw&, std
     }
 SDIM_RUN(run_base, )
 SDIM_RUN(small_base, SDIM_HOT)
-#if defined(SDIM_COLUMN_X86)
+#if defined(SDIM_COLUMN_X86) && (defined(__GNUC__) || defined(__clang__))
 #define SDIM_AVX2 __attribute__((target("avx2,popcnt")))
 #define SDIM_AVX2_PEXT __attribute__((target("avx2,bmi,bmi2,popcnt,lzcnt")))
 #define SDIM_AVX512 \
