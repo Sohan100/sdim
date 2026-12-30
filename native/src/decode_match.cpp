@@ -94,6 +94,7 @@ MatchTables* make_tables(int64_t n, I64In2 wide, I64In1 ball_ptr, I64In1 ball_no
                                      masks.data()[ae[a]]});
     }
     out->arc_start[n] = static_cast<int64_t>(out->arcs.size());
+    for (const Arc& arc : out->arcs) out->longest = std::max(out->longest, arc.dist);
 
     std::vector<uint64_t> label(static_cast<std::size_t>(n), 0);
     std::vector<int64_t> dist(static_cast<std::size_t>(n), -1);
@@ -165,9 +166,8 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
     auto out = std::make_unique<MatchTables>();
     out->n = n;
     out->coboundary = false;
-    out->size = 3;
     out->local = true;
-    out->levels = 5;
+    out->levels = 8;
     if (n >= (int64_t(1) << 31)) return out.release();
     // PyMatching's integers, as `_certify.integer_weights` has them.
     double top = 0.0;
@@ -194,6 +194,7 @@ MatchTables* make_local_tables(int64_t n, I64In1 edge_u, I64In1 edge_v, F64In1 w
             seen[out->weights++] = w[e];
     }
     if (most / least > (int64_t(1) << 16)) return out.release();       // too many buckets
+    out->longest = static_cast<uint32_t>(2 * most);
 
     // The edges of each node in edge order.
     auto& start = out->arc_start;

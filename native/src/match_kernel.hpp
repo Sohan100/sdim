@@ -29,6 +29,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -116,6 +118,50 @@ struct Blocks {
     void clear() { block = used = 0; }
 };
 
+// The nodes of a search in order of distance, then of number, as one heap would give them. The entries lie
+// in kBuckets lists by distance, and only the list that is being read is a heap. No entry may be further
+// than `longest` from the last one taken.
+class Frontier {
+  public:
+    void start(uint32_t longest) {
+        shift_ = std::max(0, static_cast<int>(std::bit_width(longest)) - 5) + kNodeBits;
+        for (uint64_t left = filled_; left != 0; left &= left - 1) lists_[std::countr_zero(left)].clear();
+        filled_ = 0;
+        at_ = 0;
+    }
+    void add(int64_t dist, int32_t node) {
+        const uint64_t key = static_cast<uint64_t>(dist) << kNodeBits | static_cast<uint64_t>(node);
+        const auto to = static_cast<int>((key >> shift_) % kBuckets);
+        auto& list = lists_[to];
+        list.push_back(key);
+        filled_ |= uint64_t(1) << to;
+        if (to == at_) std::push_heap(list.begin(), list.end(), std::greater<uint64_t>());
+    }
+    // Takes the nearest entry, or returns false when none is left.
+    bool take(int64_t& dist, int32_t& node) {
+        if (filled_ == 0) return false;
+        if ((filled_ >> at_ & 1U) == 0) {
+            at_ = (at_ + std::countr_zero(std::rotr(filled_, at_))) % kBuckets;
+            std::make_heap(lists_[at_].begin(), lists_[at_].end(), std::greater<uint64_t>());
+        }
+        auto& list = lists_[at_];
+        std::pop_heap(list.begin(), list.end(), std::greater<uint64_t>());
+        const uint64_t key = list.back();
+        list.pop_back();
+        if (list.empty()) filled_ &= ~(uint64_t(1) << at_);
+        dist = static_cast<int64_t>(key >> kNodeBits);
+        node = static_cast<int32_t>(key & ((uint64_t(1) << kNodeBits) - 1));
+        return true;
+    }
+
+  private:
+    static constexpr int kBuckets = 64, kNodeBits = 31;
+    std::array<std::vector<uint64_t>, kBuckets> lists_;
+    uint64_t filled_ = 0;    // the lists with entries
+    int shift_ = kNodeBits;
+    int at_ = 0;             // the list that is a heap
+};
+
 // Longer lists for the nodes that needed them. A call borrows one and gives it back.
 struct Longer {
     struct List {
@@ -133,11 +179,14 @@ struct Longer {
     Blocks<uint64_t> kept_labels;
     std::vector<Entry> near;           // the list that is being made
     std::vector<uint64_t> labels;
-    std::vector<int64_t> dist;
-    std::vector<uint64_t> label;
-    std::vector<uint8_t> tied;
+    struct Found {
+        int64_t dist = -1;
+        uint64_t label = 0;
+        bool tied = false;
+    };
+    std::vector<Found> found;          // by node, of the search for that list
     std::vector<int32_t> touched;
-    std::vector<std::pair<int64_t, int32_t>> heap;
+    Frontier frontier;
 };
 
 struct Correction {
@@ -149,9 +198,17 @@ struct MatchTables {
     int64_t n = 0;
     bool coboundary = true;
     bool usable = false;
-    // A longer list of level 1, 2 .. levels has up to size * 4^level nodes.
+    // The most nodes of a longer list of level 1, 2 .. levels. The lists of `make_local_tables` are all made
+    // while shots wait for them, and most of the time goes into the few long ones, so they grow in small steps.
+    // The first one has a few nodes more than a node has neighbours, which often settles a shot.
+    int64_t list_size(int32_t level) const {
+        if (local && level == 1) return std::min<int64_t>(24, 7 + static_cast<int64_t>(arcs.size()) / std::max<int64_t>(n, 1));
+        if (local) return int64_t(24) << (level - 1);
+        return size << (2 * level);
+    }
     int32_t levels = 3;
     int64_t size = 48;
+    uint32_t longest = 0;  // the largest `dist` of an arc
     bool local = false;    // from `make_local_tables`
     bool guarded = true;   // whether to leave shots for `clock_bound`, false when the graph needs no guard
     // Of `make_local_tables` only: the longest distance of a node from the boundary, in edges of mean
@@ -255,7 +312,7 @@ class Matcher {
     // grow until they have every node, of which a short graph has few, and a search may take longer.
     void try_harder() {
         work_ = 1 << 14;
-        while ((T.size << (2 * levels_)) < T.n) ++levels_;
+        while (T.list_size(levels_) < T.n) ++levels_;
     }
 
     // The prediction of the events ev[0 .. k), or false when it is left to PyMatching. `weight`
@@ -565,60 +622,54 @@ class Matcher {
     void make_longer(int32_t x, int32_t level) {
         Longer& L = *longer_;
         L.whole = false;
-        if (L.dist.empty()) {
-            L.dist.assign(static_cast<std::size_t>(T.n), -1);
-            L.label.assign(static_cast<std::size_t>(T.n), 0);
-            L.tied.assign(static_cast<std::size_t>(T.n), 0);
-        }
-        const int64_t size = T.size << (2 * level);
+        if (L.found.empty()) L.found.resize(static_cast<std::size_t>(T.n));
+        const int64_t size = T.list_size(level);
         const int64_t limit = std::min(2 * T.nodes[x].m1, 2 * kFarthest);
         Longer::List list;
         L.near.clear();
         L.labels.clear();
         list.level = level;
         list.reach = limit + 1;
-        L.heap.clear();
         L.touched.clear();
-        L.heap.push_back({0, x});
-        L.dist[x] = 0;
-        L.label[x] = 0;
-        L.tied[x] = 0;
+        L.frontier.start(T.longest);
+        L.frontier.add(0, x);
+        L.found[x] = {0, 0, false};
         L.touched.push_back(x);
-        const auto later = std::greater<std::pair<int64_t, int32_t>>();
         int64_t taken = 0;
-        while (!L.heap.empty()) {
-            std::pop_heap(L.heap.begin(), L.heap.end(), later);
-            const auto [d, y] = L.heap.back();
-            L.heap.pop_back();
-            if (d != L.dist[y]) continue;
-            if (d > limit) break;
+        int64_t d;
+        int32_t y;
+        while (L.frontier.take(d, y)) {
+            const Longer::Found from = L.found[y];
+            if (d != from.dist) continue;
             if (taken >= size && d > 0) {
                 list.reach = d;
                 break;
             }
             ++taken;
-            if (y != x && d <= T.nodes[x].m1 + T.nodes[y].m1) {
-                L.near.push_back({static_cast<uint32_t>(y), L.tied[y], static_cast<uint32_t>(d)});
-                if (!T.coboundary) L.labels.push_back(L.label[y]);
+            if (y != x) {
+                L.near.push_back({static_cast<uint32_t>(y), from.tied, static_cast<uint32_t>(d)});
+                if (!T.coboundary) L.labels.push_back(from.label);
             }
             for (int64_t a = T.arc_start[y]; a < T.arc_start[y + 1]; ++a) {
                 const Arc& arc = T.arcs[a];
                 const int64_t to = d + arc.dist;
-                // Equal-distance alternatives arrive before their target leaves the heap.
-                if (L.dist[arc.node] == to) {
-                    if (L.tied[y] || (L.label[y] ^ arc.mask) != L.label[arc.node]) L.tied[arc.node] = 1;
+                Longer::Found& next = L.found[arc.node];
+                if (next.dist >= 0 && next.dist < to) continue;
+                const uint64_t label = from.label ^ arc.mask;
+                // Equal-distance alternatives arrive before their target is taken.
+                if (next.dist == to) {
+                    if (from.tied || label != next.label) next.tied = true;
                     continue;
                 }
-                if (L.dist[arc.node] >= 0 && L.dist[arc.node] < to) continue;
-                if (L.dist[arc.node] < 0) L.touched.push_back(arc.node);
-                L.dist[arc.node] = to;
-                L.label[arc.node] = L.label[y] ^ arc.mask;
-                L.tied[arc.node] = L.tied[y];
-                L.heap.push_back({to, arc.node});
-                std::push_heap(L.heap.begin(), L.heap.end(), later);
+                // The list needs no node further away than the two paths to the boundary. The nodes
+                // behind such a node are too far as well, so the search does not go through it.
+                if (to > std::min(limit, T.nodes[x].m1 + T.nodes[arc.node].m1)) continue;
+                if (next.dist < 0) L.touched.push_back(arc.node);
+                next = {to, label, from.tied};
+                L.frontier.add(to, arc.node);
             }
         }
-        for (int32_t y : L.touched) L.dist[y] = -1;
+        for (int32_t z : L.touched) L.found[z].dist = -1;
         // The nodes at the distance of the first one left out are not all there.
         while (!L.near.empty() && L.near.back().dist >= list.reach) {
             L.near.pop_back();

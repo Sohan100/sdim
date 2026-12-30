@@ -532,7 +532,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 no inverse mod q (q is not prime).
         """
         if type(detections) is np.ndarray and detections.ndim == 2 and (
-                len(detections) <= _FEW_SHOTS or (len(detections) <= _MORE_SHOTS and detections.size <= _BLOCK_ENTRIES)):
+                len(detections) <= _FEW_SHOTS or (len(detections) <= _MORE_SHOTS and detections.size
+                                                  <= (_BLOCK_ENTRIES if self._certified else _FIRST_ENTRIES))):
             try:
                 predictions = self._decode_few(detections) if self._batch else self._lift_few(detections)
             except MemoryError:
@@ -605,7 +606,9 @@ class CompiledMatchingDecoder(CompiledDecoder):
         that way must decode them (see `DetectorRows` in native/src/decode_rows.hpp). The shots
         go to `decode_match`, with `_certifies`' tables once the decoder has them, else with those
         of `_local_tables`, which cost less than a call of `_decode_batch` on a small graph.
-        PyMatching gets the first shots of the graphs that `_few_local` leaves to it.
+        PyMatching gets the first shots of the graphs that `_few_local` leaves to it. More than
+        `_BLOCK_ENTRIES` entries are decoded here only with `_local_tables` and without a limit on the
+        events of a shot, so that no dense shot makes the first call load PyMatching.
         """
         if self._few is not None and not self.fast:
             return self._few(detections, self)
@@ -618,7 +621,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 most = (int(_DENSEST_TIED * self._num_nodes),)
             self._packed = _few_rows(self, tables, *most), tables is not None
         packed, local = self._packed
-        if packed is None:
+        if packed is None or (detections.size > _BLOCK_ENTRIES and not (local and self._local.weights > 2)):
             return None
         shots = len(detections)
         costs = self._costs
@@ -1999,7 +2002,8 @@ _SHORT_RUN_SECONDS = 0.05
 # `_block_shots`' probes are blocks this many times smaller than a whole one.
 _PROBE_SHIFT = 4
 # `_decode_few` takes calls of at most `_FEW_SHOTS` shots, and of at most `_MORE_SHOTS`, the most that its
-# native call takes, when they are one block. `_lift_few` takes those of at most `_LIFT_SHOTS`, above which
+# native call takes, when they are one block, or have at most `_FIRST_ENTRIES` entries before the decoder has
+# `_certifies`' tables. Those take longer to make than such a first call takes without them. `_lift_few` takes those of at most `_LIFT_SHOTS`, above which
 # it saves nothing at high noise.
 _FEW_SHOTS = 256
 _MORE_SHOTS = 4096
@@ -2010,6 +2014,7 @@ _LOADED = False
 
 # decode_shots works on blocks of about this many (shot, detector) entries.
 _BLOCK_ENTRIES = 1 << 20
+_FIRST_ENTRIES = 1 << 23
 
 _NO_PAIRS = np.zeros((0, 2), dtype=np.int64)
 _NO_WEIGHTS = np.zeros(0, dtype=np.int64)

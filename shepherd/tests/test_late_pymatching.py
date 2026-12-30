@@ -118,6 +118,47 @@ assert decoder._certified and not loaded() and not {"scipy", "networkx", "numba"
 """)
 
 
+@native
+def test_a_dense_first_call_does_not_load_it():
+    _run("""
+n = 1500
+rng = np.random.default_rng(3)
+shots = (rng.random((1024, n)) < 0.2).astype(np.uint8)      # more entries than a block, most shots dense
+chances = rng.uniform(0.001, 0.2, (2, n))
+dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chances[0, i], [{i: 1, i + 1: 1}]) for i in range(n - 1)]
+                         + [ErrorMechanism(chances[1, i], [{i: 1, **({n: 1} if i % 3 else {})}]) for i in range(0, n, 4)])
+decoder = compiled(dem)
+found = decoder.decode_shots(shots)
+assert not loaded() and found.any() and not found.all()
+import pymatching
+want = compiled(dem)
+assert np.array_equal(found, want._matching.decode_batch(shots)[:, :1])
+assert np.array_equal(found, decoder.decode_shots(shots.astype(np.int64)))
+""")
+
+
+@native
+def test_weights_of_every_size_give_the_predictions_of_pymatching():
+    _run("""
+rng = np.random.default_rng(5)
+solved = 0
+for trial in range(60):
+    n = int(rng.integers(8, 60))
+    chance = lambda: float(1 / (1 + np.exp(10 ** rng.uniform(-3, 1.4))))     # weights a factor 25,000 apart
+    pairs = {tuple(sorted(rng.choice(n, 2, replace=False).tolist())) for _ in range(4 * n)}
+    dem = DetectorErrorModel(2, n, 1, [ErrorMechanism(chance(), [{a: 1, b: 1, **({n: 1} if rng.random() < 0.3 else {})}])
+                                       for a, b in sorted(pairs)]
+                             + [ErrorMechanism(chance(), [{a: 1}]) for a in range(0, n, 5)])
+    shots = (rng.random((200, n)) < rng.choice([0.05, 0.3])).astype(np.uint8)
+    decoder = compiled(dem)
+    found = decoder.decode_shots(shots)
+    solved += decoder._local is not None and decoder._local is not False
+    want = compiled(dem)._matching.decode_batch(shots)[:, :1]
+    assert np.array_equal(found, want), trial
+assert solved > 30
+""")
+
+
 def test_without_the_package_the_decoder_is_refused():
     _run("""
 sys.modules["pymatching"] = None
