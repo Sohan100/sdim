@@ -42,6 +42,7 @@ and O(G) for the compiled operations.
 """
 
 import bisect
+import copyreg
 import itertools
 import math
 import operator
@@ -50,6 +51,7 @@ import random
 import numpy as np
 from .._primes import isprime
 
+from . import _draws, tableau_prime
 from ._draws import measurement_outcome, stock_getrandbits
 from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau, PendingIdentity, plain_copies
@@ -869,10 +871,24 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
             or (d == 2 and not _BIT_ROWS)):
         return None
     native = _backend._native()
+    columns = columns_run(n, d)
+    if columns and native is not None and measurement_outcome is _draws.measurement_outcome:
+        # The steps below in one call of sdim._native.
+        if not written_out(store):
+            return None
+        records = native.checked_store_shot(store, store._derived, n, d, records_needed, noise_on, _PLAIN_COPIES,
+                                            _STOCK_DRAWS, _backend.native_isa())
+        if records is None:
+            return None
+        if records is not False:
+            lazy = object.__new__(LazyTableau)
+            lazy.num_qudits, lazy.dimension, lazy.records = n, d, records
+            lazy.items = lazy.shot = None
+            return lazy, records
     bits = None if native is None else stock_getrandbits(measurement_outcome)
     if bits is None:
         return None
-    if columns_run(n, d):
+    if columns:
         lazy = LazyTableau.identity(initial, None)
         if lazy is None:
             return None
@@ -972,8 +988,6 @@ class LazyTableau:
         """
         if not plain_copies():
             return None
-        if _fresh_keys() is None:
-            return None
         lazy = object.__new__(cls)
         n = lazy.num_qudits = initial.num_qudits
         lazy.dimension = initial.dimension
@@ -985,7 +999,7 @@ class LazyTableau:
     @classmethod
     def after(cls, initial):
         """A LazyTableau for the default tableau after a shot that the caller puts in `shot`, or None."""
-        if not plain_copies() or _fresh_keys() is None:
+        if not plain_copies():
             return None
         lazy = object.__new__(cls)
         lazy.num_qudits, lazy.dimension = initial.num_qudits, initial.dimension
@@ -1007,7 +1021,7 @@ class LazyTableau:
         tableau = object.__new__(ExtendedTableau)
         if self.items is None:
             arrays.update(num_qudits=n, dimension=self.dimension)
-            tableau.__dict__.update({key: arrays[key] for key in _fresh_keys()})
+            tableau.__dict__.update({key: arrays[key] for key in _FRESH_KEYS})
         else:
             tableau.__dict__.update({key: arrays[key] if key in arrays else value for key, value in self.items})
         # The shot's run and its reduction checked these arrays (see TableauRunner.accepts).
@@ -1015,20 +1029,12 @@ class LazyTableau:
         return tableau
 
 
-_FRESH_KEYS = None
-
-
-def _fresh_keys():
-    """The keys of a default ExtendedTableau in insertion order, if sizes and arrays suffice."""
-    global _FRESH_KEYS
-    kept = _FRESH_KEYS
-    if kept is None:
-        keys = tuple(ExtendedTableau(0, 2).__getstate__())
-        # The keys, and whether each one other than the two sizes is an array; published whole.
-        kept = _FRESH_KEYS = (keys, all(key in ("num_qudits", "dimension") or key in _TABLEAU_ARRAYS
-                                        for key in keys))
-    keys, fits = kept
-    return keys if fits else None
+# The keys of a default ExtendedTableau in the order it makes them (tests/test_tableau_shot.py holds them against one).
+_FRESH_KEYS = ("num_qudits", "dimension", "phase_vector", "z_block", "x_block", "destab_phase_vector", "destab_z_block",
+               "destab_x_block")
+# The arguments of plain_copies and of _draws.stock_getrandbits for sdim._native.checked_store_shot.
+_PLAIN_COPIES = (ExtendedTableau, copyreg.dispatch_table, tableau_prime._PLAIN_ATTRIBUTES)
+_STOCK_DRAWS = (random, _draws._local, _draws._STOCK)
 
 
 def _construct(cls, instructions, codes, qs, ts, args_a, args_b, measured, d, n, program, has_noise=None):

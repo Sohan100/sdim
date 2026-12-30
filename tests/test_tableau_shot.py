@@ -208,6 +208,31 @@ def test_copy_hooks_are_seen_with_and_without_the_extension(name, monkeypatch):
     assert (p._flat_shot() is not None) is (name is None and JIT)
 
 
+def test_the_listed_keys_are_those_of_a_default_tableau():
+    from sdim.tableau.tableau_prime import ExtendedTableau
+    for q in (2, 3):
+        assert tuple(ExtendedTableau(2, q).__getstate__()) == tableau_runner._FRESH_KEYS
+        p = Program(random_circuit(q, 3))
+        p.sample_measurements(1, method="tableau")
+        assert tuple(p.stabilizer_tableau.__getstate__()) == tableau_runner._FRESH_KEYS
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="the call is in sdim._native")
+def test_a_generator_of_ones_own_does_not_take_the_single_call(monkeypatch):
+    """One call checks the copies and the generator and makes the shot. Where a check says no, nothing was drawn."""
+    c = random_circuit(2, 4, 6, 60)
+    random.seed(5)
+    row = Program(c).sample_measurements(1, method="tableau")
+
+    class Own(random.Random):
+        def choice(self, seq):
+            return super().choice(seq)
+
+    own = Own(5)
+    monkeypatch.setattr(random, "choice", own.choice)
+    assert np.array_equal(Program(c).sample_measurements(1, method="tableau"), row)
+
+
 def test_the_generator_is_found_with_and_without_the_extension(monkeypatch):
     from sdim.tableau import _draws
 
@@ -823,6 +848,10 @@ def test_the_shot_runs_on_the_instruction_set_that_is_set(q, monkeypatch):
         def flat_store_shot(self, *args):
             asked.append(args[-1])
             return native.flat_store_shot(*args)
+
+        def checked_store_shot(self, *args):
+            asked.append(args[-1])
+            return native.checked_store_shot(*args)
 
     monkeypatch.setattr(_backend, "native_isa", lambda: "scalar")
     monkeypatch.setattr(tableau_runner, "columns_run", lambda n, d: True)

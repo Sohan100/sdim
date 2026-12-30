@@ -8912,6 +8912,7 @@ from . import _form_shots as _forms  # noqa: E402,F401
 from . import _composite_records as _composites  # noqa: E402,F401
 from . import _pauli_run as _pauli  # noqa: E402,F401
 from .tableau import tableau_runner as _tableau_runner  # noqa: E402,F401
+_SDIM_MODULES["tableau.tableau_runner"] = _tableau_runner       # what _sdim_module finds at its first call
 from ._signals import raised_by_signal_handler
 from ._arrays import same_array
 from . import _extension

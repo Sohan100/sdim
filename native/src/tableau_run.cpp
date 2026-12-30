@@ -1906,6 +1906,41 @@ nb::object stock_getrandbits(nb::handle module, nb::handle local, nb::tuple rand
     return attribute(rng.ptr(), names[2]);
 }
 
+// Whether getattr(object, name) is value for each (object, name, value) of a tuple.
+bool attributes_are(nb::handle expected) {
+    if (!PyTuple_CheckExact(expected.ptr())) throw nb::type_error("attributes_are takes a tuple");
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(expected.ptr()); ++i) {
+        PyObject* entry = PyTuple_GET_ITEM(expected.ptr(), i);
+        if (!PyTuple_CheckExact(entry) || PyTuple_GET_SIZE(entry) != 3)
+            throw nb::type_error("attributes_are takes tuples (object, name, value)");
+        PyObject* found = PyObject_GetAttr(PyTuple_GET_ITEM(entry, 0), PyTuple_GET_ITEM(entry, 1));
+        if (!found) throw nb::python_error();
+        const bool same = found == PyTuple_GET_ITEM(entry, 2);
+        Py_DECREF(found);
+        if (!same) return false;
+    }
+    return true;
+}
+
+// attributes_are(expected), for a class that `registry`, copyreg.dispatch_table, does not hold and that has no __setstate__.
+bool plain_copies(nb::handle cls, nb::dict registry, nb::handle expected) {
+    static PyObject* const setstate = PyUnicode_InternFromString("__setstate__");
+    const int found = PyDict_Contains(registry.ptr(), cls.ptr());
+    if (!setstate || found < 0) throw nb::python_error();
+    return !found && attributes_are(expected) && !PyObject_HasAttr(cls.ptr(), setstate);
+}
+
+// plain_copies(*copies), stock_getrandbits(*draws) and then flat_store_shot, in one call from Python. False, with nothing
+// read of the store, where one of the first two says no.
+nb::object checked_store_shot(nb::handle store, nb::dict derived, I64 n, I64 d, nb::handle needed, bool noise_on,
+                              nb::tuple copies, nb::tuple draws, const std::string& isa) {
+    if (nb::len(copies) != 3 || nb::len(draws) != 3) throw nb::value_error("the arguments of the two checks are needed");
+    if (!plain_copies(copies[0], nb::cast<nb::dict>(copies[1]), copies[2])) return nb::bool_(false);
+    const nb::object bits = stock_getrandbits(draws[0], draws[1], nb::cast<nb::tuple>(draws[2]));
+    if (bits.is_none()) return nb::bool_(false);
+    return flat_store_shot(store, derived, n, d, needed, noise_on, bits, isa);
+}
+
 // _reduce_vector of tableau_optimized on `size` entries: each one outside [0, m) becomes a % m as
 // Python computes it.
 void reduce_entries(I64* a, size_t size, I64 m) {
@@ -2066,29 +2101,10 @@ void bind_tableau_run(nb::module_& m) {
             return fill_impl(cls, fast, nb::handle(), nb::handle(), qudits.data(), r.values.data(), r.deterministic.data(),
                              static_cast<I64>(r.values.size()), groups, defer);
         }, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
-    static const auto attributes_are = [](nb::handle expected) {
-        if (!PyTuple_CheckExact(expected.ptr())) throw nb::type_error("attributes_are takes a tuple");
-        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(expected.ptr()); ++i) {
-            PyObject* entry = PyTuple_GET_ITEM(expected.ptr(), i);
-            if (!PyTuple_CheckExact(entry) || PyTuple_GET_SIZE(entry) != 3)
-                throw nb::type_error("attributes_are takes tuples (object, name, value)");
-            PyObject* found = PyObject_GetAttr(PyTuple_GET_ITEM(entry, 0), PyTuple_GET_ITEM(entry, 1));
-            if (!found) throw nb::python_error();
-            const bool same = found == PyTuple_GET_ITEM(entry, 2);
-            Py_DECREF(found);
-            if (!same) return false;
-        }
-        return true;
-    };
-    m.def("plain_copies", [](nb::handle cls, nb::dict registry, nb::handle expected) {
-        static PyObject* const setstate = PyUnicode_InternFromString("__setstate__");
-        const int found = PyDict_Contains(registry.ptr(), cls.ptr());
-        if (!setstate || found < 0) throw nb::python_error();
-        return !found && attributes_are(expected) && !PyObject_HasAttr(cls.ptr(), setstate);
-    }, "cls"_a, "registry"_a, "expected"_a,
+    m.def("plain_copies", &plain_copies, "cls"_a, "registry"_a, "expected"_a,
           "attributes_are(expected), for a class that `registry`, copyreg.dispatch_table, does not hold and that has no "
           "__setstate__.");
-    m.def("attributes_are", attributes_are, "expected"_a, "Whether getattr(object, name) is value for each (object, name, value) of a tuple.");
+    m.def("attributes_are", &attributes_are, "expected"_a, "Whether getattr(object, name) is value for each (object, name, value) of a tuple.");
     m.def("store_has_gate", [](nb::handle store, nb::bytes gates) -> nb::object {
         check_store(store);
         const int found = store_has_gate(store.ptr(), static_cast<const bool*>(gates.data()), static_cast<I64>(gates.size()));
@@ -2101,6 +2117,8 @@ void bind_tableau_run(nb::module_& m) {
     m.def("flat_symbol_shot", &flat_symbol_shot, "ops"_a, "store"_a, "seed"_a, "isa"_a, "threads"_a, "kept"_a.none());
     m.def("flat_store_shot", &flat_store_shot, "store"_a, "derived"_a, "n"_a, "d"_a, "needed"_a, "noise_on"_a,
           "getrandbits"_a, "isa"_a);
+    m.def("checked_store_shot", &checked_store_shot, "store"_a, "derived"_a, "n"_a, "d"_a, "needed"_a, "noise_on"_a,
+          "copies"_a, "draws"_a, "isa"_a);
     nb::class_<PhaseLog>(m, "_PhaseLog", "What the phases of a noiseless shot went through, for shots with other random outcomes.")
         .def_prop_ro("bytes", &PhaseLog::bytes)
         .def_prop_ro("records", &PhaseLog::records)
