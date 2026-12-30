@@ -175,6 +175,26 @@ At distance 21 and noise 0.001 there were no retries. Creating the workers' deco
 batch from 18 to 106 ms with construction and cleanup included. Those timings start after driver initialization
 and input upload. A caller with only one batch has little reason to prepare a pool in advance.
 
+A third trial drops disconnected components with no edge carrying the observable. A boundary ends growth and
+does not join two components. A mask keeps 72 of 120 detectors at distance 5, 720 of 1,320 at 11 and 4,840 of
+9,240 at 21. Only the GPU input to growth changes. A CPU retry still gets the original row, including every
+omitted detector. The workers share read-only growth tables and start only on the first retry.
+
+| Noise | Distance | $M$ | A100 ns/shot with CPU retries | Speedup over 64 cores with lists ready | Rows retried |
+|---:|---:|---:|---:|---:|---:|
+| 0.001 | 5 | 64 | 3.82 | 3.11× | 435 |
+| 0.001 | 11 | 256 | 17.76 | 6.30× | 0 |
+| 0.001 | 21 | 512 | 136.49 | 6.44× | 0 |
+| 0.005 | 11 | 512 | 264.51 | 3.87× | 4,668 |
+| 0.005 | 11 | 1,024 | 287.21 | 3.57× | 4,668 |
+| 0.005 | 21 | 2,048 | 2,442.53 | 3.73× | 181 |
+| 0.005 | 21 | 4,096 | 2,336.30 | 3.90× | 180 |
+
+The same nine-call protocol includes masking and a single batch of retries on up to 16 cores. All predictions
+agreed. At distance 21 and noise 0.001 a single batch including construction and cleanup took 18.6 ms. We also
+tried computing exact corrections on the GPU for the 180 conflicts at distance 21 and noise 0.005. That kernel
+and the result copy alone took 214 ms, compared with about 15 ms for the CPU retry step.
+
 ## Proposal for the public interface
 
 The samplers get `device="cpu"` or `device="gpu"`, with `"cpu"` as the default. sdim never chooses by the size of a call. `"gpu:1"` is the second GPU. The rows, seeds and errors for wrong arguments are those of the CPU. `sdim.gpu_available()` says whether there is one. With `device="gpu"` and without a GPU the call raises an error. It needs the event streams, so it can only become public together with `sdim._streams.EVENTS`.
