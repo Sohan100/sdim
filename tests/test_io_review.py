@@ -203,6 +203,38 @@ def test_cli_refuses_a_bad_seed_as_a_usage_error(tmp_path, capsys, seed):
     assert info.value.code == 1 and "--seed" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("detail", ["shot rows", "chained", "", None])
+def test_cli_releases_the_rows_before_reporting_a_memory_error(monkeypatch, capsys, detail):
+    import weakref
+    from sdim import __main__ as cli
+
+    class Rows:
+        pass
+
+    class OutOfMemory(MemoryError):
+        def __str__(self):
+            # The detail fits only after the failed call releases its rows, or never for None.
+            if self.rows() is not None or detail is None:
+                raise MemoryError
+            return detail
+
+    def detect(args):
+        rows = Rows()
+        error = OutOfMemory()
+        error.rows = weakref.ref(rows)
+        if detail == "chained":
+            try:
+                raise MemoryError
+            except MemoryError as cause:
+                raise error from cause
+        raise error
+
+    monkeypatch.setattr(cli, "_detect", detect)
+    code, err = _run(capsys, ["detect", "--in", "unused", "--shots", "1"])
+    assert code == 1
+    assert err == "not enough memory for this circuit and these options" + (f": {detail}" if detail else "") + "\n"
+
+
 # Runs the command after argv[1] with room for that many more bytes than the process has once it has sampled a small circuit.
 _LIMITED = """
 import resource, sys
