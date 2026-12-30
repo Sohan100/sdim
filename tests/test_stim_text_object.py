@@ -181,6 +181,15 @@ OBSERVABLE_INCLUDE(2) rec[-1] rec[-2]
     assert got.operations == want.operations
 
 
+@pytest.mark.parametrize("q", [2, 3])
+def test_detectors_with_many_tags(q, monkeypatch):
+    rows = [f"DETECTOR{f'[t{k * 7 % 40}]' if k % 3 else ''}({k}) rec[-{1 + k % 2}]" + " rec[-3]" * (k % 5 > 2) for k in range(150)]
+    text = "\n".join(["M[t3] 0 1 2", *rows, "H[last] 0", "DETECTOR[last] rec[-1]"])
+    got = from_stim(text, q)
+    assert operations_of(got).unread is not None
+    assert got.operations == without_object(text, q, monkeypatch).operations
+
+
 def test_whole_numbers_keep_their_limits():
     parse = _backend._native()._CircuitCore.from_text
     assert parse("REPEAT 0003 {\nM 0\n}\nDETECTOR rec[-0003]", 2, 100) is not None

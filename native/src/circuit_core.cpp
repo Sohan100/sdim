@@ -867,6 +867,15 @@ private:
         return c_.kind_index(k);
     }
 
+    // The kind of a detector that is a list of records, kept for each tag.
+    I32 detector_kind(I32 tag) {
+        const auto at = static_cast<std::size_t>(tag + 1);
+        if (at >= detector_kinds_.size()) detector_kinds_.resize(at + 1, -1);
+        I32& known = detector_kinds_[at];
+        if (known < 0) known = kind(kCoreDetector, CoreShape::records, tag);
+        return known;
+    }
+
     // The sum of the words, which are lookbacks in any order with repeats, as a row. `number` is the one of an observable + 1.
     void sum(I32 gate, I32 tag, std::uint32_t number = 0) {
         const std::size_t n = words_.size();
@@ -879,10 +888,7 @@ private:
             for (std::size_t i = 1; i < n; ++i) twice |= words_[i] == words_[i - 1];
         }
         if (!twice) {
-            if (gate == kCoreDetector && tag == -1) {
-                if (detector_kind_ < 0) detector_kind_ = kind(kCoreDetector, CoreShape::records, -1);
-                return c_.append(detector_kind_, words_.data(), static_cast<I64>(n));
-            }
+            if (gate == kCoreDetector) return c_.append(detector_kind(tag), words_.data(), static_cast<I64>(n));
             return c_.append(kind(gate, CoreShape::records, tag, 0, 0.0, number), words_.data(), static_cast<I64>(n));
         }
         std::vector<I32> pairs;
@@ -1053,7 +1059,7 @@ private:
     const char *p_, *end_;
     CircuitCore& c_;
     I64 q_, most_;
-    I32 detector_kind_ = -1;  // plain untagged record lists in this circuit
+    std::vector<I32> detector_kinds_;               // by the number of the tag + 1, -1 for one without a kind yet
     std::vector<I32> words_;
     static constexpr I32 kAncilla = 1 << 24;        // above every qudit of a text
     I64 n_ = 0;                                     // the qudits of the text so far
