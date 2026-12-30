@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2026-12-30, 23:26 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2026-12-30, 23:55 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -65,10 +65,10 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 | # | Loss | Before | Branch | State | ETA |
 |---|---|---|---|---|---|
 | 1 | Error models of long looped circuits, Stim | 20 to 167 times | `error-models-keep-loops` 849b1615, holds `expand-repeated-errors` | built, ahead of Stim on all three circuits timed. First call .27 to .40 ms against 1.7 to 3.4 at d = 3 with 5,000 rounds. The new base is merged, whole suite running, then review | Dec 31 to Jan 1 |
-| 2 | First decode, PyMatching | up to 3.9 times, 5 of 44 | `faster-first-matching` 39add1a9 | built, ahead in all five lost cells, 72 ms against 115 at d = 11, p = .01, 1,024 shots. The slower next calls at d = 11 are repaired, in review | Dec 31 to Jan 1 |
-| 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` 223a7128 | time about halved, small circuits still 1.4 to 2.4 times behind, in work | Jan 2 to 4 |
-| 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `smaller-startup-memory` for the code, `less-memory-at-start` for the measurements | in work. With bytecode on disk, as in an installed package, one shot takes 1.2 to 1.4 times as much, error models 1.3 to 1.5 times. Importing sdim takes 42 to 69 ms against 6, which the grid leaves off the clock and which now counts too | Jan 4 to 12 |
-| 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` 19ce4480 | built, 7 of 7 cells timed so far ahead. One gap when the model is edited in another thread during the call, being repaired. Import time, the grid's circuits and review open | Jan 1 to 3 |
+| 2 | First decode, PyMatching | up to 3.9 times, 5 of 44 | `faster-first-matching` 2ce83c89 | built, ahead in all five lost cells, 72 ms against 115 at d = 11, p = .01, 1,024 shots. The slower next calls at d = 11 are repaired, in review | Dec 31 to Jan 1 |
+| 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` 63d661f1 | time about halved, small circuits still 1.4 to 2.4 times behind, in work | Jan 2 to 4 |
+| 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `smaller-startup-memory` for the code, `less-memory-at-start` for the measurements | in work. With bytecode on disk, as in an installed package, one shot takes 1.2 to 1.4 times as much, error models 1.3 to 1.5 times. Importing sdim takes 42 to 69 ms against 6 on a slow disk, 31 on a faster one, which the grid leaves off the clock and which now counts too. A first version is at 17.5, not pushed yet | Jan 4 to 12 |
+| 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` 19ce4480 | built, 7 of 7 cells timed so far ahead. The gap when the model is edited in another thread during the call is repaired. Whole suite with the extension 33,867 of 33,868 passed, the last one ran out of memory and passes alone. Suite without it running, then review | Jan 1 to 3 |
 | 6 | Reading and building small circuits in a new process, Stim | up to 2.3 times, 6 cells | `faster-small-circuit-build`, on top of `quicker-circuit-read` | not started | Jan 3 to 5 |
 | 7 | Strings and single gates, ultsim | up to 4 times, 7 of 13, older timing | `faster-small-strings` | not started | Jan 5 to 8 |
 | 8 | One shot at composite q, QuickQudits | up to 2 times, 6 cells, older timing | `faster-composite-shots` | not started | Jan 5 to 8 |
