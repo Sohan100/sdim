@@ -5,6 +5,7 @@ Each test of rows runs twice, with the kernels compiled as C++ and with the PTX 
 turns into C. What is left for a real GPU is its own compiler and its memory. benchmarks/gpu/perlmutter.sh looks at those.
 """
 
+import copy
 import dis
 import gc
 import importlib.util
@@ -16,7 +17,7 @@ import signal
 import subprocess
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -28,6 +29,7 @@ from sdim import _measurement_records as measurement_records
 from sdim import _poisson_plan as rules
 from sdim._backend import _without_native
 from sdim._frame_forward import ForwardShots, plan_of
+from sdim._gpu_decode import DecodeArgs, GatherArgs, SelectArgs, _observable_detectors, _UnionFind
 from sdim._gpu_events import EventArgs, EventTiles, GpuEventStream
 from sdim._gpu_frames import GpuFrameStream, frame_plan, with_rounds
 from sdim._gpu_records import _MOVES, GpuDenseStream, GpuRecordStream, RecordArgs, dense_plan, fold, record_plan
@@ -45,7 +47,7 @@ from .test_signals import SIGNAL, _at_line
 from .testdata import make_event_vectors as vectors
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("events", "frames", "records", "results")
+MODULES = ("events", "frames", "records", "results", "decode")
 CXX = shutil.which("g++") or shutil.which("clang++")
 CASES = json.loads(vectors.PATH.read_text(encoding="utf-8"))
 needs_compiler = pytest.mark.skipif(CXX is None or not sys.platform.startswith("linux"), reason="needs g++ or clang++ on Linux")
@@ -98,6 +100,175 @@ def use(monkeypatch, library):
 
 def on_gpu(dem, seed, device, stream=rules.DEM_STREAM):
     return EventTiles(build_plan(dem), _stream_key(seed), stream, device)
+
+
+class _BoundaryDecoder:
+    """Two marked boundary edges. Either endpoint alone changes the prediction."""
+
+    dimension = 2
+    num_detectors = 9
+    num_observables = 1
+    _weighting = None
+    _edge_ptr = np.array([0, 1, 2], np.int64)
+    _edge_det = np.array([0, 8], np.int64)
+    _edge_coef = np.ones(2, np.int64)
+    _edge_obs = np.ones((2, 1), np.int64)
+
+    def __init__(self):
+        self.retried = []
+
+    def decode_shots(self, detectors):
+        assert detectors.dtype == np.uint8 and detectors.shape[1] == 9
+        self.retried.append(detectors.copy())
+        return (detectors[:, :1] ^ detectors[:, 8:]).astype(np.int64)
+
+
+@needs_compiler
+@pytest.mark.parametrize("prune", [False, True])
+def test_union_find_retries_the_original_rows(gpu, monkeypatch, prune):
+    """Start within a tile, close the producer and decode over several pieces with a short last piece."""
+    model = DetectorErrorModel(2, 9, 1, [ErrorMechanism(0.42, [{i: 1}]) for i in (0, 2, 5, 8, 9)])
+    cpu = _BoundaryDecoder()
+    tile = rules.tile_shots(10, 2)
+    monkeypatch.setattr("sdim._gpu_decode._PIECE_BYTES", tile * (17 if prune else 15))
+    with closing(GpuEventStream(model, 734, gpu)) as stream:
+        stream.on_gpu(3).close()
+        rows = stream.on_gpu(2 * tile + 13)
+    with closing(rows), closing(_UnionFind(cpu, gpu, capacity=1, prune=prune)) as decoder:
+        packed = rows.to_host()
+        bits = np.unpackbits(packed, axis=1, count=9, bitorder="little")
+        expected = (bits[:, :1] ^ bits[:, 8:]).astype(np.int64)
+        overflow = (bits[:, [0, 8]] if prune else bits).sum(axis=1) > 1
+        assert overflow.any() and not overflow.all()
+        # Omitted detectors must still reach the CPU on a retry.
+        assert bits[overflow, 2].any() and bits[overflow, 5].any()
+        for _ in range(2):
+            cpu.retried.clear()
+            result = decoder.decode(rows)
+            assert result.dtype == np.int64 and result.shape == expected.shape
+            np.testing.assert_array_equal(result, expected)
+            assert decoder.last_retries == np.count_nonzero(overflow)
+            np.testing.assert_array_equal(np.concatenate(cpu.retried), bits[overflow])
+            np.testing.assert_array_equal(rows.to_host(), packed)
+            result.fill(-1)
+        assert decoder._work.count == tile
+        decoder.close()
+        with pytest.raises(ValueError, match="closed"):
+            decoder.decode(rows)
+
+
+@needs_compiler
+def test_union_find_owns_a_call_until_its_stream_is_idle(gpu, monkeypatch):
+    model = DetectorErrorModel(2, 9, 1, [])
+    with (closing(GpuEventStream(model, 17, gpu)) as stream, closing(_UnionFind(_BoundaryDecoder(), gpu)) as decoder,
+          closing(stream.on_gpu(0)) as empty, closing(stream.on_gpu(5)) as rows):
+        assert decoder.decode(empty).shape == (0, 1)
+        launch = _gpu.launch
+
+        def stop(*args):
+            launch(*args)
+            for call in (rows.close, decoder.close, lambda: decoder.decode(rows), rows.to_host):
+                with pytest.raises(RuntimeError, match="in the middle of another call"):
+                    call()
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as context:
+            context.setattr(_gpu, "launch", stop)
+            with pytest.raises(KeyboardInterrupt):
+                decoder.decode(rows)
+        assert not gpu.driver.library.sdim_test_queued()
+        np.testing.assert_array_equal(decoder.decode(rows), np.zeros((5, 1), np.int64))
+        for obj in (decoder, rows):
+            with pytest.raises(TypeError):
+                copy.copy(obj)
+        rows.close()
+        with pytest.raises(ValueError, match="given back"):
+            decoder.decode(rows)
+
+
+@needs_compiler
+def test_union_find_checks_layout_before_use(gpu, monkeypatch):
+    # Both shapes occupy two packed bytes, but the ninth detector is an observable in the other model.
+    with (closing(GpuEventStream(DetectorErrorModel(2, 8, 2, []), 7, gpu)) as stream,
+          closing(_UnionFind(_BoundaryDecoder(), gpu)) as decoder, closing(stream.on_gpu(2)) as rows):
+        with pytest.raises(ValueError, match="layout"):
+            decoder.decode(rows)
+        with pytest.raises(AttributeError):
+            rows.shape = (2, 2)
+        with monkeypatch.context() as context:
+            context.setattr(_gpu, "_process", -1)
+            context.setattr(decoder, "_lock", object())
+            context.setattr(rows, "_lock", object())
+            for call in (decoder.close, lambda: decoder.decode(rows), rows.close, rows.to_host,
+                         lambda: rows.__cuda_array_interface__):
+                with pytest.raises(_gpu.GpuError, match="forked"):
+                    call()
+
+
+def test_union_find_components_with_an_observable():
+    # Two branches meet at detector 6. The boundary at 5 does not connect 5 to boundary 2.
+    ptr = np.array([0, 2, 4, 6, 7, 9, 10, 12])
+    ends = np.array([0, 6, 6, 3, 7, 3, 2, 2, 1, 5, 5, 4])
+    obs = np.array([[0], [0], [1], [1], [0], [0], [0]])
+    marked = _observable_detectors(9, ptr, ends, obs)
+    np.testing.assert_array_equal(np.flatnonzero(marked), [0, 1, 2, 3, 6, 7])
+    assert not _observable_detectors(9, ptr, ends, np.zeros_like(obs)).any()
+
+
+def test_union_find_validates_graph_and_capacity_without_a_device():
+    for capacity in (0, 3, 4097, 8192):
+        with pytest.raises(ValueError, match="capacity"):
+            _UnionFind(_BoundaryDecoder(), capacity=capacity)
+    for field, value in (("dimension", 3), ("num_observables", 2), ("num_detectors", 16385),
+                         ("_weighting", ()), ("_edge_coef", np.array([1, 2], np.int64)),
+                         ("_edge_det", np.array([0, 9], np.int64)), ("_edge_ptr", np.array([0, 2, 1], np.int64))):
+        cpu = _BoundaryDecoder()
+        setattr(cpu, field, value)
+        with pytest.raises(ValueError):
+            _UnionFind(cpu)
+
+
+@needs_compiler
+@pytest.mark.parametrize("capacity", [4, 16])
+def test_union_find_packed_predictions_and_gather(gpu, monkeypatch, capacity):
+    """The binary prediction certificate and CPU handoff, including arbitrary item order and partial bytes."""
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "134")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    # The chain 0–1–2–3 has one marked edge, 0–1. Fired 0,1 alone predict 1. Adding 3 eventually
+    # reopens that pair into an unsolved odd component, which contributes 0. Parallel edges at 4,5
+    # disagree. Detector 6 has one boundary, 7 has conflicting boundaries and 8 has two agreeing ones.
+    marked = 1 << 15
+    begin = np.array([0, 1, 3, 5, 6, 8, 10, 11, 13, 15], np.uint32)
+    adjacent = np.array([marked + 2, marked + 1, 3, 2, 4, 3, marked + 6, 6, marked + 5, 5,
+                         marked, 0, marked, marked, marked], np.uint16)
+    fired = np.array([0, 3, 11, 15, 48, 64, 128, 256, 257, 259, 271], np.uint16)
+    expected = np.array([0, 1, 0, 1, 2, 1, 2, 1, 1, 0, 0], np.uint8)
+    if capacity == 4:
+        # Overflow from growth at fired 0,8 and from five initial defects at fired 0,1,2,3,8.
+        expected[[8, 10]] = 3
+    # Start a byte off alignment and set the observable and every padding bit.
+    rows = np.tile(np.column_stack([fired & 255, (fired >> 8) | 254]).astype(np.uint8), (25, 1))
+    shots = len(rows)
+    pick = np.array([shots - 1, 4, 6, 4, 8], np.uint32)
+    with gpu.current():
+        memory = _gpu.Memory(gpu)
+        try:
+            stream = memory.stream()
+            at = memory.copy_of(np.concatenate(([np.uint8(0)], rows.ravel()))) + 1
+            decode = DecodeArgs(shots, at, 2, 9, memory.copy_of(begin), memory.copy_of(adjacent), capacity,
+                                memory.room(4 * shots * (capacity + 1)), memory.room(4 * shots * capacity), memory.room(shots))
+            gather = GatherArgs(2 * len(pick), at, 2, memory.copy_of(pick), memory.room(2 * len(pick)))
+            answer = memory.pinned(shots)
+            packed = memory.pinned(gather.items)
+            _gpu.launch(gpu, gpu.kernel("decode", "sdim_union_find"), decode, stream)
+            _gpu.launch(gpu, gpu.kernel("decode", "sdim_gather_rows"), gather, stream)
+            gpu.driver.cuMemcpyDtoHAsync_v2(answer.ctypes.data, decode.answer, shots, stream)
+            gpu.driver.cuMemcpyDtoHAsync_v2(packed.ctypes.data, gather.packed, gather.items, stream)
+            gpu.driver.cuStreamSynchronize(stream)
+            np.testing.assert_array_equal(answer, np.tile(expected, 25))
+            np.testing.assert_array_equal(packed.reshape(-1, 2), rows[pick])
+        finally:
+            memory.close()
 
 
 @needs_compiler
@@ -1013,7 +1184,8 @@ def test_the_ptx_is_made_from_the_sources():
 
 
 @pytest.mark.parametrize("file, arguments", [("events.hpp", EventArgs), ("records.cpp", RecordArgs),
-                                             ("results.cpp", ResultArgs)])
+                                             ("results.cpp", ResultArgs), ("decode.cpp", DecodeArgs),
+                                             ("decode.cpp", GatherArgs), ("decode.cpp", SelectArgs)])
 def test_the_arguments_have_the_same_fields_on_both_sides(file, arguments):
     text = (ROOT / "native/src/gpu" / file).read_text(encoding="utf-8")
     body = text.split(f"struct {arguments.__name__} {{")[1].split("};")[0]

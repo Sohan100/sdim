@@ -6,10 +6,12 @@ The numbers are those that the rows of the CPU give. The kernels are in native/s
 
 import ctypes
 import functools
+import threading
 
 import numpy as np
 
 from . import _gpu
+from ._locks import alone_under_lock
 
 _GROUP = 1023       # kGroup of results.cpp
 
@@ -28,17 +30,46 @@ class GpuRows:
     sees the rows without a copy and must keep this object. The rows are ready when the object is.
     """
 
-    def __init__(self, gpu, memory, at: int, shape: tuple, dtype: np.dtype):
-        self.gpu, self._memory, self._at, self.shape, self.dtype = gpu, memory, at, shape, dtype
+    def __init__(self, gpu, memory, at: int, shape: tuple, dtype: np.dtype, layout: tuple):
+        self._gpu, self._memory, self._at, self._shape, self._dtype = gpu, memory, at, shape, dtype
+        self._layout = layout
+        self._lock = threading.RLock()
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("resident GPU rows cannot be copied")
+
+    @property
+    def gpu(self):
+        return self._gpu
+
+    @property
+    def shape(self):
+        return self._shape
+
+    @property
+    def dtype(self):
+        return self._dtype
+
+    def _read(self, call, *args):
+        """Retain the rows through the last stream synchronization, even if another thread closes them."""
+        _gpu._check_process()
+        return alone_under_lock(self._lock, self._use, call, *args)
+
+    def _use(self, call, *args):
+        self._check()
+        return call(*args)
 
     @property
     def __cuda_array_interface__(self) -> dict:
+        _gpu._check_process()
         self._check()
         return {"shape": self.shape, "typestr": self.dtype.str, "data": (self._at if self.shape[0] and self.shape[1] else 0, False),
                 "strides": None, "version": 3}
 
     def to_host(self) -> np.ndarray:
-        self._check()
+        return self._read(self._to_host)
+
+    def _to_host(self) -> np.ndarray:
         out = np.empty(self.shape, self.dtype)
         if out.size:
             with self.gpu.current():
@@ -56,6 +87,10 @@ class GpuRows:
             raise ValueError("the memory of these rows was given back")
 
     def close(self) -> None:
+        _gpu._check_process()
+        alone_under_lock(self._lock, self._close)
+
+    def _close(self) -> None:
         memory, self._memory = self._memory, None
         if memory is not None:
             memory.close()
@@ -178,7 +213,8 @@ class Results:
             except BaseException:
                 memory.close()
                 raise
-        return GpuRows(tiles.gpu, memory, at + (first - begin * size) * stride, shape, tiles._dtype)
+        layout = tiles.plan.dimension, self.detectors, self.n_observables
+        return GpuRows(tiles.gpu, memory, at + (first - begin * size) * stride, shape, tiles._dtype, layout)
 
     def _fill(self, begin: int, n: int, at: int) -> None:
         tiles, each = self.tiles, self.tiles.plan.shots * self.tiles._stride

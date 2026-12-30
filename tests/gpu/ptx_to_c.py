@@ -14,6 +14,7 @@ import sys
 _HEAD = """#include <stdint.h>
 #include <string.h>
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef uint8_t b8; typedef uint16_t b16;
 typedef int32_t s32; typedef int64_t s64; typedef uint32_t b32; typedef uint64_t b64;
 enum { NTID = 256 };
 #define SHL(T, x, n) ((n) >= 8 * sizeof(T) ? (T)0 : (T)((x) << (n)))
@@ -64,7 +65,7 @@ def _statement(op: str, args: list, parameters: set) -> str:
     to, *v = map(value, args)
     if name == "mov" and kind == "pred":
         return f"{to} = !!{v[0]};"
-    if name == "mov" and kind in ("b32", "u32", "b64", "u64") or name == "cvta" and "global" in kinds:
+    if name == "mov" and kind in ("b16", "b32", "u32", "b64", "u64") or name == "cvta" and "global" in kinds:
         return f"{to} = {v[0]};"
     if name == "cvt" and len(kinds) == 2:
         return f"{to} = ({kinds[0]})({kinds[1]}){v[0]};"
@@ -76,7 +77,7 @@ def _statement(op: str, args: list, parameters: set) -> str:
         if name == "not":
             return f"{to} = !{v[0]};"
         return f"{to} = !!{v[0]} {dict(zip(('and', 'or', 'xor'), '&|^'))[name]} !!{v[1]};"
-    if len(kinds) == 2 and name == "mul" and kinds[0] == "wide" and kind in ("s32", "u32"):
+    if len(kinds) == 2 and name == "mul" and kinds[0] == "wide" and kind in ("u16", "s32", "u32"):
         wide = kind[0] + "64"
         return f"{to} = (u64)(({wide})({kind}){v[0]} * ({wide})({kind}){v[1]});"
     if len(kinds) == 2 and kinds[0] == "hi" and name == "mul" and kind == "u64":

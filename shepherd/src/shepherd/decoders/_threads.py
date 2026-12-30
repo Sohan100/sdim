@@ -340,7 +340,7 @@ def decode_union_find_sparse(decoder, shot_ptr, detectors, values, threads: int)
     return _union_find(decoder, growth, shots, max(1, int(ptr[-1]) // shots), part, threads)
 
 
-def _union_find(decoder, growth, shots: int, width: int, part, threads: int) -> np.ndarray:
+def _union_find(decoder, growth, shots: int, width: int, part, threads: int, *, retries=False) -> np.ndarray:
     """
     Union find of `shots` shots. `part(first, past)` gives the CSR form of those shots. What the
     native kernel leaves goes to the numba kernel afterwards, on the calling thread, and the
@@ -362,12 +362,16 @@ def _union_find(decoder, growth, shots: int, width: int, part, threads: int) -> 
         return (rows + first, union_find._take_shots(rows, *batch) if left else None,
                 union_find._take_shots(big, *batch) if big.size else None)
 
-    found, done, seconds = _probe(chunk, shots)
-    threads = _usable(threads, seconds)
-    if threads == 1:
-        found.append(chunk(done, shots))
+    if retries:
+        cuts = [i * shots // threads for i in range(threads + 1)]
+        found = _run(chunk, list(zip(cuts, cuts[1:])), threads)
     else:
-        found += _run(chunk, _bounds(done, shots, threads, width), threads)
+        found, done, seconds = _probe(chunk, shots)
+        threads = _usable(threads, seconds)
+        if threads == 1:
+            found.append(chunk(done, shots))
+        else:
+            found += _run(chunk, _bounds(done, shots, threads, width), threads)
 
     settings = (union_find.ENUM_CAP, decoder.max_cluster_cells, union_find.DENSE_FALLBACK_MAX_CELLS,
                 union_find.MAX_SPARSE_NODES)
