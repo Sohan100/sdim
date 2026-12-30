@@ -61,3 +61,7 @@ def _check_sample_dtype(dtype, d) -> np.dtype:
         raise ValueError(f"dtype {dt} cannot hold the residues mod {d}: its largest value is "
                          f"{np.iinfo(dt).max}, below {d - 1}")
     return dt
+
+
+# Native record reuse must leave argument conversion to Python if a hook can change the circuit.
+_RECORD_DTYPES = _sample_dtype, _check_sample_dtype, _SAMPLE_DTYPES, np, np.dtype, np.iinfo, _AUTO_DTYPES
