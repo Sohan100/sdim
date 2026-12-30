@@ -2296,6 +2296,7 @@ void bind_tableau_run(nb::module_& m) {
         return found < 0 ? nb::none() : nb::object(nb::bool_(found == 1));
     }, "store"_a, "gates"_a.noconvert(), "Whether a store has a call of one of the gates, or None where its arrays do not hold every call.");
     m.def("flat_ops", [](nb::handle store, I64 n, I64 d, nb::handle needed, bool noiseless) {
+        check_store(store);
         return flat_ops(store, n, d, needed, noiseless);
     }, "store"_a, "n"_a, "d"_a, "needed"_a, "noiseless"_a = false);
     m.def("flat_shot", &flat_shot<BitsShot>, "ops"_a, "shot"_a, "getrandbits"_a);
