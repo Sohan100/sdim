@@ -13,7 +13,9 @@ namespace sdim_native {
 // the child does not have that thread, so its next call would wait forever. The fork therefore takes all of these locks
 // first and gives them back on both sides. The child then also finds nothing half written under them.
 //
-// While a thread holds one it must not wait for the GIL, and must not take, make or free another one.
+// Every lock that a thread can hold without the GIL and that is not of one call alone has to be one of these, except the
+// one of output_pool.cpp, which a child makes anew. While a thread holds one it must not wait for the GIL, which the
+// thread that forks has, and must not make or free another one. It can take another one.
 class ForkLock {
 public:
 #ifdef _WIN32
@@ -57,7 +59,15 @@ private:
     static void take_all() {
         List& all = list();
         all.lock.lock();
-        for (ForkLock* one = all.first; one != nullptr; one = one->after_) one->at_.lock();
+        // Not one after the other, since a thread that holds one can wait for another one.
+        for (;;) {
+            ForkLock* busy = all.first;
+            while (busy != nullptr && busy->at_.try_lock()) busy = busy->after_;
+            if (busy == nullptr) return;
+            for (ForkLock* one = all.first; one != busy; one = one->after_) one->at_.unlock();
+            busy->at_.lock();       // waits without holding any
+            busy->at_.unlock();
+        }
     }
     static void give_all() {
         List& all = list();

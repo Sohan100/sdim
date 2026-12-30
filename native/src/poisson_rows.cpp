@@ -631,7 +631,7 @@ private:
                     if (!draw_tiles(tile, 1, rows.get(), isa, counted)) return false;
                     scan_rows(rows.get(), stride_, now, detectors, columns, item, out);
                 } else {
-                    const std::lock_guard<std::mutex> hold(kept_lock_);
+                    const std::lock_guard<sdim_native::ForkLock> hold(kept_lock_);
                     if (marks && kept_tile_ != tile) {
                         if (kept_sparse_tile_ != tile || kept_detectors_ != detectors) {
                             kept_sparse_tile_ = kNoTile;
@@ -725,7 +725,7 @@ private:
     // call read yet. If more of the tile is wanted later, it is drawn whole.
     bool draws_alone(int64_t tile, int64_t begin, int64_t n) {
         if (n <= 0 || n > std::min(kFewShots, shots_ / 2) || begin + n > shots_) return false;
-        const std::lock_guard<std::mutex> hold(kept_lock_);
+        const std::lock_guard<sdim_native::ForkLock> hold(kept_lock_);
         // After a kept tile the calls go on through this one.
         const int64_t kept = std::max(kept_tile_, kept_sparse_tile_);
         const bool alone = tile != kept_tile_ && tile != kept_sparse_tile_ && tile != begun_tile_ && tile != kept + 1;
@@ -805,7 +805,7 @@ private:
                     }
                     put(rows.get(), at, n);
                 } else {
-                    const std::lock_guard<std::mutex> hold(kept_lock_);
+                    const std::lock_guard<sdim_native::ForkLock> hold(kept_lock_);
                     if (!keep_tile(tile, isa, counted)) {
                         return false;
                     }
@@ -970,7 +970,7 @@ private:
     std::atomic<const LongRows*> long_{nullptr};
     std::atomic<const BitRows*> bits_{nullptr};
     // The rows of the tile that the last sample ended in.
-    std::mutex kept_lock_;
+    sdim_native::ForkLock kept_lock_;
     std::unique_ptr<uint8_t[]> kept_;
     int64_t kept_tile_ = kNoTile;
     // The same as sparse rows, for `sparse`.
