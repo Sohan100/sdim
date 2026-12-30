@@ -188,6 +188,14 @@ class Device:
         return free.value
 
 
+def _allocation_size(size: int) -> int:
+    """Check bytes before ctypes converts them to the driver's unsigned size."""
+    size = operator.index(size)
+    if not 0 <= size <= sys.maxsize:
+        raise GpuMemoryError("the allocation size does not fit in the host address space")
+    return size
+
+
 class Memory:
     """
     Memory of a GPU, pinned host memory and streams that are given back together, by `close` or with the object.
@@ -215,6 +223,7 @@ class Memory:
 
     def room(self, size: int) -> int:
         """The address of `size` bytes on the GPU, with any content."""
+        size = _allocation_size(size)
         return self._new("cuMemFree_v2", c_uint64, self.gpu.driver.cuMemAlloc_v2, max(8, size))
 
     def copy_of(self, array: np.ndarray) -> int:
@@ -227,6 +236,7 @@ class Memory:
 
     def pinned(self, size: int) -> np.ndarray:
         """Bytes of the host that the GPU copies to at full speed. They live as long as this object."""
+        size = _allocation_size(size)
         at = self._new("cuMemFreeHost", c_void_p, self.gpu.driver.cuMemAllocHost_v2, max(1, size))
         return np.ctypeslib.as_array(ctypes.cast(at, ctypes.POINTER(ctypes.c_ubyte)), (size,))
 

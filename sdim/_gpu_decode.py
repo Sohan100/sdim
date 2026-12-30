@@ -20,6 +20,11 @@ class DecodeArgs(ctypes.Structure):
         "items", "rows", "stride", "detectors", "begin", "adjacent", "capacity", "members", "lookup", "answer")]
 
 
+class CountArgs(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "items", "rows", "stride", "detectors", "q", "answer", "counts")]
+
+
 class GatherArgs(ctypes.Structure):
     _fields_ = [(name, ctypes.c_uint64) for name in ("items", "rows", "stride", "index", "packed")]
 
@@ -165,24 +170,32 @@ def _check_answer(answer, shots, q):
 class _RetryBatch:
     """Copy the exceptional rows before their staging area is reused, then decode them in order."""
 
-    def __init__(self, decode, detectors, out, q=2):
+    def __init__(self, decode, detectors, out, q=2, *, parallel=False):
         self.q = q
         self.decode, self.detectors, self.out = decode, detectors, out
-        # Keep at most 8192 packed rows and 8 MiB of unpacked detectors per call.
-        self.limit = min(8192, (8 << 20) // max(1, detectors * rules.value_bytes(q)))
+        self._parallel = parallel
+        self._max_rows = (8 << 20) // max(1, detectors * rules.value_bytes(q))
+        self.limit = min(8192, self._max_rows)
         self.used = 0
         self.rows = None
+        self.errors = 0
 
     def add(self, first, indices, packed):
         if self.rows is None:
+            # Amortize thread startup when the first gather alone fills several batches.
+            # Keep the small allocation for rare retries and cap unpacked detectors at 8 MiB.
+            if self._parallel and len(indices) > 8192:
+                self.limit = min(32768 if self.q == 2 else 65536, self._max_rows)
             self.rows = np.empty((self.limit, packed.shape[1]), dtype=np.uint8)
-            self.ids = np.empty(self.limit, dtype=np.intp)
+            if self.out is not None:
+                self.ids = np.empty(self.limit, dtype=np.intp)
         lo = 0
         while lo < len(indices):
             count = min(len(indices) - lo, self.limit - self.used)
             at = slice(self.used, self.used + count)
             self.rows[at] = packed[lo:lo + count]
-            np.add(indices[lo:lo + count], first, dtype=np.intp, out=self.ids[at])
+            if self.out is not None:
+                np.add(indices[lo:lo + count], first, dtype=np.intp, out=self.ids[at])
             self.used += count
             lo += count
             if self.used == self.limit:
@@ -190,8 +203,17 @@ class _RetryBatch:
 
     def flush(self):
         if self.used:
-            values = _unpack(self.rows[:self.used], self.detectors, self.q)
-            self.out[self.ids[:self.used]] = _check_answer(self.decode(values), self.used, self.q)
+            rows = self.rows[:self.used]
+            values = _unpack(rows, self.detectors, self.q)
+            answers = _check_answer(self.decode(values), self.used, self.q)
+            if self.out is not None:
+                self.out[self.ids[:self.used]] = answers
+            else:
+                if self.q == 2:
+                    actual = (rows[:, self.detectors >> 3] >> (self.detectors & 7)) & 1
+                else:
+                    actual = rows.view(f"<u{rules.value_bytes(self.q)}")[:, self.detectors]
+                self.errors += int(np.count_nonzero(answers[:, 0] != actual))
             self.used = 0
 
 
@@ -290,6 +312,72 @@ class _UnionFind:
             raise RuntimeError(IN_A_CALL)
         return alone_under_lock(self._lock, rows._read, self._decode, rows)
 
+    def _count_errors(self, stream, shots):
+        """Sample the next shots and return (wrong predictions, shots), retaining only exceptional rows."""
+        from ._gpu_events import GpuEventStream
+
+        _gpu._check_process()
+        if type(stream) is not GpuEventStream:
+            raise TypeError("expected a GPU event stream")
+        if stream._lock._is_owned():
+            raise RuntimeError(IN_A_CALL)
+        return alone_under_lock(self._lock, stream._taken, shots, partial(self._draw, stream))
+
+    def _draw(self, stream, first, shots):
+        tiles = stream.tiles
+        if self._memory is None:
+            raise ValueError("the decoder was closed")
+        if (tiles.gpu is not self._gpu or stream.columns != (self._n, 1) or tiles.plan.dimension != self._q
+                or tiles._stride != self._stride or tiles._dtype != self._dtype):
+            raise ValueError("the GPU or packed detector layout does not match")
+        if not shots or tiles.empty:
+            self.last_retries = 0
+            return 0, shots
+        pending = _RetryBatch(self._retry_decode or self._cpu.decode_shots, self._n, None, self._q,
+                              parallel=self._retry_decode is not None)
+        errors, retries = 0, 0
+
+        def finish(args, piece, rooms, at):
+            nonlocal errors, retries
+            # The producer stream has finished this piece. The decoder must
+            # return it before the next draw, including on an interruption.
+            waits = _gpu.waits(self._gpu, [self._stream])
+            try:
+                bad, left = self._count_piece(piece.rows + args.first * args.stride, args.shots, pending)
+            finally:
+                _gpu.drain(waits)
+            errors += bad
+            retries += left
+
+        stream.results._run(first, shots, lambda *args: None, finish)
+        pending.flush()
+        self.last_retries = retries
+        return errors + pending.errors, shots
+
+    def _count_piece(self, start, shots, pending):
+        work = self._reserve(shots)
+        if len(work.host) < 8:
+            work.host = work.memory.pinned(8)
+        kernel = self._gpu.kernel("decode", "sdim_count_predictions")
+        errors, retries = 0, 0
+        for first in range(0, shots, work.count):
+            n = min(shots - first, work.count)
+            at = start + first * self._stride
+            self._predict(at, n, work)
+            # Group j owns a word for 32 shots, reusing the released forest.
+            size = 8 * ((n + 31) // 32)
+            self._gpu.driver.cuMemsetD8Async(work.members, 0, size, self._stream)
+            args = CountArgs(n, at, self._stride, self._n, self._q, work.answer, work.members)
+            _gpu.launch(self._gpu, kernel, args, self._stream)
+            words = self._copy(work, work.members, size).view(np.uint32).reshape(-1, 2)
+            errors += int(words[:, 0].sum(dtype=np.uint64))
+            if words[:, 1].any():
+                mask = words[:, 1].copy().view(np.uint8)
+                flagged = np.flatnonzero(np.unpackbits(mask, bitorder="little")).astype(np.uint32)
+                retries += len(flagged)
+                self._retry(at, None, work, flagged, pending, first)
+        return errors, retries
+
     def _decode(self, rows):
         if self._memory is None:
             raise ValueError("the decoder was closed")
@@ -313,7 +401,8 @@ class _UnionFind:
 
     def _pieces(self, at, out, work):
         retries = 0
-        pending = None if self._retry_decode is None else _RetryBatch(self._retry_decode, self._n, out, self._q)
+        pending = None if self._retry_decode is None else _RetryBatch(self._retry_decode, self._n, out, self._q,
+                                                                       parallel=True)
         for first in range(0, len(out), work.count):
             part = out[first:first + work.count]
             retries += self._piece(at + first * self._stride, part, work, pending, first)
@@ -327,8 +416,7 @@ class _UnionFind:
         driver.cuStreamSynchronize(self._stream)
         return work.host[:size]
 
-    def _piece(self, at, out, work, pending, first):
-        n = len(out)
+    def _predict(self, at, n, work):
         inputs = at
         if self._mask is not None:
             inputs = work.selected
@@ -337,9 +425,15 @@ class _UnionFind:
         args = DecodeArgs(n, inputs, self._stride, self._n, self._begin, self._adjacent, self._capacity,
                           work.members, work.lookup, work.answer)
         _gpu.launch(self._gpu, self._kernel, args, self._stream)
-        values = self._copy(work, work.answer, n)
+
+    def _piece(self, at, out, work, pending, first):
+        n = len(out)
+        self._predict(at, n, work)
+        values = self._copy(work, work.answer, n if self._q == 2 else 4 * n)
+        if self._q != 2:
+            values = values.view(np.uint32)
         out[:, 0] = values
-        flagged = np.flatnonzero(values >= 2).astype(np.uint32)
+        flagged = np.flatnonzero(values >= self._q).astype(np.uint32)
         if len(flagged):
             self._retry(at, out, work, flagged, pending, first)
         return len(flagged)
@@ -423,17 +517,10 @@ class _PrimeUnionFind(_UnionFind):
         self._events = gpu.kernel("decode", "sdim_prime_events")
         self._kernel = gpu.kernel("decode", "sdim_prime_growth")
 
-    def _piece(self, at, out, work, pending, first):
-        n = len(out)
+    def _predict(self, at, n, work):
         pack = PrimeEventsArgs(n * self._bits, at, self._stride, self._n, self._q, self._mask or 0, work.selected)
         _gpu.launch(self._gpu, self._events, pack, self._stream)
         args = PrimeDecodeArgs(n, at, self._stride, self._n, self._begin, self._adjacent, self._capacity,
                                work.members, work.lookup, work.answer, self._q, work.selected,
                                self._y, self._z or 0, self._wall or 0, work.extra or 0)
         _gpu.launch(self._gpu, self._kernel, args, self._stream)
-        values = self._copy(work, work.answer, 4 * n).view(np.uint32)
-        out[:, 0] = values
-        flagged = np.flatnonzero(values >= self._q).astype(np.uint32)
-        if len(flagged):
-            self._retry(at, out, work, flagged, pending, first)
-        return len(flagged)

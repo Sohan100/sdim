@@ -244,6 +244,27 @@ shot with $q$. The same flag covers an unreduced fired value. Exceeding $M$ give
 flag discard the partial result and decode the original detector row on the CPU, including any
 detectors omitted by the mask. Put the prediction back at the shot's original position.
 
+### Counting wrong predictions while sampling
+
+The private call `_count_errors(stream, shots)` takes the next shots of a GPU event stream for the
+same model. It returns a pair of integers, the number of wrong predictions and the number of shots.
+It requires the same device, detector layout and dimension, and exactly one observable. Use the
+same model when constructing both objects. Two different graphs can have the same layout.
+
+The sampler keeps each tile on the GPU until the decoder has finished reading it. For an ordinary
+row the last kernel compares the prediction with the observable in the original row. The kernel
+reuses the space for the finished forest to hold one zeroed 64-bit word per group of 32 rows.
+A wrong prediction adds one to the low half. A row to be retried adds only its own bit in the
+high half. Each bit has a single writer and the count is at most 32, so the two halves cannot
+carry into each other. Unused bits in a final short group stay zero.
+
+Copy these words to the host, then gather only the rows named by their high halves. The host
+decodes each such row in full and compares the result with its saved observable exactly once.
+A retry batch holds at most 8 MiB of unpacked detector values. A call that needs no retries
+transfers eight result bytes per 32 shots, rounded up separately for each decoder batch.
+The producer allocates pinned space for copying its rows only when a caller requests that copy.
+If the decoder fails, the stream keeps its previous shot position.
+
 ## Proposal for the public interface
 
 The samplers get `device="cpu"` or `device="gpu"`, with `"cpu"` as the default. sdim never chooses by the size of a call. `"gpu:1"` is the second GPU. The rows, seeds and errors for wrong arguments are those of the CPU. `sdim.gpu_available()` says whether there is one. With `device="gpu"` and without a GPU the call raises an error. It needs the event streams, so it can only become public together with `sdim._streams.EVENTS`.

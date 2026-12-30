@@ -21,7 +21,7 @@ from ._lazy_jit import thread_count
 from ._locks import alone_under_lock
 from ._poisson_build import B_EVERY, B_KIND, B_ROOM, B_WIDTH, EventPlan, build_plan
 from ._poisson_rates import ONCE
-from ._tasks import _run_tasks, _stream_key
+from ._tasks import _run_tasks
 
 # A piece has at most this many bytes of rows and of its other arrays, and at most this part of the free memory.
 _PIECE_BYTES, _PIECE_PART = 1 << 28, 8
@@ -72,7 +72,7 @@ class _Piece:
         self.number = memory.room(4 * tiles * blocks)
         self.seen_bytes = 8 * tiles * slots
         self.seen = memory.room(self.seen_bytes)
-        self.host = memory.pinned(self.size)
+        self.host = None
         self.columns = memory.room(columns) if columns else 0
 
 
@@ -148,12 +148,16 @@ class EventTiles:
         if held is not None:
             held[1].close()
 
-    def _make_pieces(self, tiles: int) -> int:
+    def _make_pieces(self, tiles: int, *, copy_rows: bool = False) -> int:
         """The arrays for pieces of up to `tiles` tiles, or fewer if the memory is short. Returns the tiles of a piece."""
         self.check()
         tile_bytes, blocks = self.plan.shots * self._stride, len(self.plan.blocks)
         each = tile_bytes + 4 * blocks + 8 * self._slots + self._column_bytes
         tiles = min(tiles, self.piece_tiles)
+        # Only each() copies whole rows to the host. On the first such call,
+        # size the pinned arrays for this request and keep the usual fallback.
+        if copy_rows and self._pieces is not None and self._pieces[2][0].host is None:
+            self.drop_pieces()
         if self._pieces is not None and self._pieces[0] >= tiles:
             return min(tiles, self._pieces[0])
         if self._pieces is not None:
@@ -166,6 +170,8 @@ class EventTiles:
             try:
                 pieces = [_Piece(memory, tiles, tile_bytes, blocks, self._slots, tiles * self._column_bytes) for _ in range(_PIECES)]
                 for piece in pieces:
+                    if copy_rows:
+                        piece.host = memory.pinned(piece.size)
                     first = (np.cumsum(self._slot_sizes, dtype=np.uint64) - self._slot_sizes) * np.uint64(tiles)
                     piece.seen_at = memory.copy_of(np.stack([first, self._slot_sizes], axis=1))
                 break
@@ -217,15 +223,15 @@ class EventTiles:
         def finish(piece, at, now):
             use(at * shots, piece.host[:now * shots * self._stride].view(self._dtype).reshape(now * shots, -1))
 
-        self.run(first, n_tiles, lambda piece, at, now: self._start(piece, first + at, now), finish)
+        self.run(first, n_tiles, lambda piece, at, now: self._start(piece, first + at, now), finish, copy_rows=True)
 
-    def run(self, first: int, n_tiles: int, start, finish) -> None:
+    def run(self, first: int, n_tiles: int, start, finish, *, copy_rows: bool = False) -> None:
         """
         Cuts tiles into pieces. start(piece, at, now) puts the work for the tiles first + at .. first + at + now - 1 on the
         stream of a piece, and finish(piece, at, now) runs in order when that work is done.
         """
         with self.gpu.current():
-            tiles = self._make_pieces(n_tiles)
+            tiles = self._make_pieces(n_tiles, copy_rows=True) if copy_rows else self._make_pieces(n_tiles)
             pieces = self._pieces[2]
             waits = _gpu.waits(self.gpu, [piece.stream for piece in pieces])
             try:
@@ -379,11 +385,19 @@ class GpuEventStream(GpuStream):
     """
 
     def __init__(self, dem, seed, gpu: _gpu.Device | None = None, stream: int = rules.DEM_STREAM, plan: EventPlan | None = None):
+        if plan is not None:
+            width = int(dem.num_detectors) + int(dem.num_observables)
+            if plan.dimension != dem.dimension or plan.width != width:
+                raise ValueError("the event plan dimension or width does not match the model")
+            if (not 1 <= plan.dimension < 1 << 31 or (plan.dimension == 1 and len(plan.blocks))
+                    or plan.shots != rules.tile_shots(width, plan.dimension)):
+                raise ValueError("invalid event plan dimension or tile size")
         gpu = _gpu.device() if gpu is None else gpu
         # The numba kernel of the CPU reads count tables too, so both take one plan.
         plan = build_plan(dem) if plan is None else plan
         self._cpu = kernel.EventStream(dem, seed, stream, plan)
-        super().__init__(EventTiles(plan, _stream_key(seed), stream, gpu), (dem.num_detectors, dem.num_observables))
+        key = self._cpu._start, self._cpu._gamma
+        super().__init__(EventTiles(plan, key, stream, gpu), (dem.num_detectors, dem.num_observables))
 
     def _arrays(self, first: int, shots: int, dtype, bit_packed: bool) -> tuple:
         size, stop = self.tiles.plan.shots, first + shots

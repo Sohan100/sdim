@@ -29,7 +29,7 @@ from sdim import _measurement_records as measurement_records
 from sdim import _poisson_plan as rules
 from sdim._backend import _without_native
 from sdim._frame_forward import ForwardShots, plan_of
-from sdim._gpu_decode import DecodeArgs, GatherArgs, PrimeDecodeArgs, PrimeEventsArgs, SelectArgs
+from sdim._gpu_decode import CountArgs, DecodeArgs, GatherArgs, PrimeDecodeArgs, PrimeEventsArgs, SelectArgs
 from sdim._gpu_decode import _observable_detectors, _PrimeUnionFind, _UnionFind
 from sdim._gpu_events import EventArgs, EventTiles, GpuEventStream
 from sdim._gpu_frames import GpuFrameStream, frame_plan, with_rounds
@@ -368,6 +368,130 @@ def test_prime_union_find_checks_before_upload():
             _PrimeUnionFind(_PrimeDecoder(3, 1, [edge]))
 
 
+class _CountDecoder(_PrimeDecoder):
+    """Only the two outer detectors contribute. Detector 2 is unobserved."""
+
+    def __init__(self, q, n):
+        super().__init__(q, n, [((0,), (1,), 1), ((2,), (1,), 0), ((n - 1,), (1,), 1)])
+
+    def decode_shots(self, detectors):
+        self.retried.append(detectors)
+        return detectors[:, [0, -1]].sum(axis=1, dtype=np.int64)[:, None] % self.dimension
+
+    def _decode_gpu_retries(self, detectors, *, threads):
+        assert threads == 3
+        return self.decode_shots(detectors)
+
+
+@needs_compiler
+@pytest.mark.parametrize("q,n,prune,threads", [(2, 7, False, 1), (2, 8, True, 3), (2, 9, True, 1),
+                                               (3, 9, False, 3), (3, 9, True, 1),
+                                               (257, 8, True, 3), (65537, 9, True, 3)])
+def test_union_find_counts_direct_and_retried_errors(gpu, monkeypatch, q, n, prune, threads):
+    # The first two sources shift both the prediction and the observable. The last changes only the observable.
+    model = DetectorErrorModel(q, n, 1, [
+        ErrorMechanism(0.41, [{0: q - 1, n: q - 1}]), ErrorMechanism(0.38, [{n - 1: 1, n: 1}]),
+        ErrorMechanism(0.43, [{2: q - 1}]), ErrorMechanism(0.16, [{n: q - 1}])])
+    cpu = _CountDecoder(q, n)
+    cls = _UnionFind if q == 2 else _PrimeUnionFind
+    with (closing(GpuEventStream(model, 334, gpu)) as stream, closing(GpuEventStream(model, 334, gpu)) as twin,
+          closing(cls(cpu, gpu, capacity=1, prune=prune, retry_threads=threads)) as decoder):
+        stream.tiles.piece_tiles = 1
+        tile = stream.tiles.plan.shots
+        for shots in (0, 31, 1, 32, 33, 2 * tile + 13, 0, 7):
+            det, obs = twin.sample(shots)
+            wrong = (det[:, 0] + det[:, -1]) % q != obs[:, 0]
+            retry = np.count_nonzero(det[:, [0, -1]] if prune else det, axis=1) > 1
+            cpu.retried.clear()
+            if shots > tile:
+                assert wrong[retry].any() and wrong[~retry].any() and det[retry, 2].any()
+                # A stopped retry must leave the stream on the same row, even across pieces.
+                def stop(rows):
+                    with pytest.raises(RuntimeError):
+                        decoder._count_errors(stream, 0)
+                    raise KeyboardInterrupt
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(cpu, "decode_shots", stop)
+                    with pytest.raises(KeyboardInterrupt):
+                        decoder._count_errors(stream, shots)
+                assert stream._next == twin._next - shots and not gpu.driver.library.sdim_test_queued()
+            assert decoder._count_errors(stream, np.int64(shots)) == (int(wrong.sum()), shots)
+            assert decoder.last_retries == int(retry.sum()) and stream._next == twin._next
+            if retry.any():
+                np.testing.assert_array_equal(np.concatenate(cpu.retried), det[retry])
+            else:
+                assert not cpu.retried
+        np.testing.assert_array_equal(stream.packed(37), twin.packed(37))
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", [2, 65537])
+def test_union_find_counts_without_detectors(gpu, q):
+    cls = _UnionFind if q == 2 else _PrimeUnionFind
+    cpu = _PrimeDecoder(q, 0, [])
+    with closing(cls(cpu, gpu, capacity=1)) as decoder:
+        for noise in ([], [ErrorMechanism(0.43, [{0: q - 1}])]):
+            model = DetectorErrorModel(q, 0, 1, noise)
+            with (closing(GpuEventStream(model, 7, gpu)) as stream, closing(GpuEventStream(model, 7, gpu)) as twin):
+                for shots in (0, 1, 97):
+                    decoder.last_retries = 17
+                    expected = np.count_nonzero(twin.sample(shots)[1])
+                    assert decoder._count_errors(stream, shots) == (expected, shots)
+                    assert stream._next == twin._next and decoder.last_retries == 0 and not cpu.retried
+
+
+def test_event_stream_rejects_a_mismatched_plan_before_upload(monkeypatch):
+    monkeypatch.setattr(_gpu, "device", lambda: pytest.fail("looked for a device"))
+    # Equal row byte counts do not imply equal detector layouts or dimensions.
+    for q, other, n in ((2, 2, 9), (3, 5, 8)):
+        model = DetectorErrorModel(q, 8, 1, [])
+        wrong = build_plan(DetectorErrorModel(other, n, 1, []))
+        with pytest.raises(ValueError, match="plan"):
+            GpuEventStream(model, 7, plan=wrong)
+    model = DetectorErrorModel(2, 8, 1, [ErrorMechanism(0.4, [{0: 1}])])
+    plan = build_plan(model)
+    for shots in (0, plan.shots + 1):
+        with pytest.raises(ValueError, match="plan"):
+            GpuEventStream(model, 7, plan=plan._replace(shots=shots))
+    with pytest.raises(ValueError, match="plan"):
+        GpuEventStream(DetectorErrorModel(1, 8, 1, []), 7, plan=plan._replace(dimension=1))
+
+
+@needs_compiler
+def test_union_find_count_then_copy_after_a_failed_allocation(gpu, monkeypatch):
+    model = DetectorErrorModel(2, 9, 1, [ErrorMechanism(0.4, [{0: 1, 9: 1}])])
+    plan = build_plan(model)
+    shots = 3 * plan.shots
+    expected = EventStream(model, 71).tiles(3, 1)
+
+    def fail(memory, size):
+        raise _gpu.GpuMemoryError("no pinned space")
+
+    with (closing(GpuEventStream(model, 71, gpu, plan=plan)) as stream,
+          closing(_UnionFind(_BoundaryDecoder(), gpu, capacity=1)) as decoder):
+        # Even the smallest decoder workspace needs a place for the counts.
+        with monkeypatch.context() as patch:
+            patch.setattr(_gpu.Memory, "pinned", fail)
+            with pytest.raises(_gpu.GpuMemoryError, match="no pinned space"):
+                decoder._count_errors(stream, 1)
+        assert stream._next == 0 and not gpu.driver.library.sdim_test_queued()
+        assert decoder._count_errors(stream, shots) == (0, shots)
+        assert all(piece.host is None for piece in stream.tiles._pieces[2])
+        # Copying a few rows now needs space for one tile, regardless of the earlier draw.
+        with monkeypatch.context() as patch:
+            patch.setattr(_gpu.Memory, "pinned", fail)
+            with pytest.raises(_gpu.GpuMemoryError, match="no pinned space"):
+                stream.packed(13)
+        assert stream._next == shots and stream.tiles._pieces is None
+        np.testing.assert_array_equal(stream.packed(13), expected[:13])
+        held = stream.tiles._pieces
+        assert held[0] == 1 and all(piece.host is not None for piece in held[2])
+        with closing(stream.on_gpu(17)) as rows:
+            np.testing.assert_array_equal(rows.to_host(), expected[13:30])
+        assert stream.tiles._pieces is held and stream._next == shots + 30
+
+
 @needs_compiler
 @pytest.mark.parametrize("case", CASES, ids=lambda case: f"{case['model']}-{case['q']}")
 @pytest.mark.parametrize("order", ["0", "5"])
@@ -415,6 +539,17 @@ def test_the_pieces_of_a_call_do_not_show(gpu, monkeypatch):
         drawn.piece_tiles = tiles
         assert np.array_equal(drawn.tiles(2, 11), expected)
         drawn.close()
+
+
+@needs_compiler
+def test_an_unseeded_event_stream_has_one_key_for_cpu_and_gpu_tiles(gpu):
+    model = DetectorErrorModel(5, 1, 1, [ErrorMechanism(0.4, [{0: 1, 1: 2}])])
+    with closing(GpuEventStream(model, None, gpu)) as stream:
+        args = stream.tiles._args
+        assert (args.start, args.gamma) == (stream._cpu._start, stream._cpu._gamma)
+        expected = stream._cpu.tiles(0, 1)
+        np.testing.assert_array_equal(np.hstack(stream.sample(3)), expected[:3])
+        np.testing.assert_array_equal(stream.packed(len(expected) - 3), expected[3:])
 
 
 @needs_compiler
@@ -907,6 +1042,27 @@ def test_an_empty_model_and_no_tiles(gpu):
 
 
 @needs_compiler
+def test_resident_row_allocation_checks_the_padded_size(gpu, monkeypatch):
+    model = DetectorErrorModel(2, 7, 1, [])
+    with closing(GpuEventStream(model, 1, gpu)) as stream:
+        # One byte per row. Rounding the final partial tile would exceed sys.maxsize.
+        def refuse(*args):
+            pytest.fail("invalid allocation reached the driver")
+
+        with monkeypatch.context() as patch, closing(_gpu.Memory(gpu)) as memory:
+            patch.setattr(_gpu.Memory, "_new", refuse)
+            for allocate in (memory.room, memory.pinned):
+                for size in (-1, sys.maxsize + 1):
+                    with pytest.raises(_gpu.GpuMemoryError):
+                        allocate(size)
+            with pytest.raises(_gpu.GpuMemoryError):
+                stream.on_gpu(sys.maxsize)
+        assert stream._next == 0
+        with closing(stream.on_gpu(1)) as rows:
+            assert not rows.to_host().any()
+
+
+@needs_compiler
 def test_a_short_memory_takes_smaller_pieces(gpu, monkeypatch):
     dem = vectors.mixed_model(5)
     drawn = on_gpu(dem, 2, gpu)
@@ -1283,7 +1439,8 @@ def test_the_ptx_is_made_from_the_sources():
 @pytest.mark.parametrize("file, arguments", [("events.hpp", EventArgs), ("records.cpp", RecordArgs),
                                              ("results.cpp", ResultArgs), ("decode.cpp", DecodeArgs),
                                              ("decode.cpp", GatherArgs), ("decode.cpp", SelectArgs),
-                                             ("decode.cpp", PrimeEventsArgs), ("decode.cpp", PrimeDecodeArgs)])
+                                             ("decode.cpp", PrimeEventsArgs), ("decode.cpp", PrimeDecodeArgs),
+                                             ("decode.cpp", CountArgs)])
 def test_the_arguments_have_the_same_fields_on_both_sides(file, arguments):
     text = (ROOT / "native/src/gpu" / file).read_text(encoding="utf-8")
     body = text.split(f"struct {arguments.__name__} {{")[1].split("};")[0]

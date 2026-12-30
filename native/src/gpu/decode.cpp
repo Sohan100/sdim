@@ -439,6 +439,28 @@ SDIM_FN void sdim_select_rows_item(const SelectArgs& a, u64 item) {
 }
 SDIM_KERNEL(sdim_select_rows, SelectArgs)
 
+// One 64-bit word per 32 rows. The low half counts wrong predictions.
+// A retry sets one distinct bit in the high half and contributes no error.
+// Neither half can carry into the other. The CPU counts retries separately.
+struct CountArgs {
+    u64 items;
+    const u8* rows;
+    u64 stride, detectors, q;
+    const u8* answer;
+    u64* counts;
+};
+
+SDIM_FN void sdim_count_predictions_item(const CountArgs& a, u64 item) {
+    const u32 q = static_cast<u32>(a.q);
+    const u32 t = static_cast<u32>(a.detectors);
+    const u8* row = a.rows + item * a.stride;
+    const u32 prediction = q == 2 ? a.answer[item] : reinterpret_cast<const u32*>(a.answer)[item];
+    const u32 actual = q == 2 ? (row[t >> 3] >> (t & 7)) & 1u : prime_value(row, t, q);
+    if (prediction >= q || prediction != actual)
+        add(&a.counts[item >> 5], prediction >= q ? static_cast<u64>(1) << (32 + (item & 31)) : 1);
+}
+SDIM_KERNEL(sdim_count_predictions, CountArgs)
+
 // Copy just the flagged rows for the exact CPU decoder.
 struct GatherArgs {
     u64 items;
