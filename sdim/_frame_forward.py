@@ -1174,7 +1174,7 @@ def _draw_seed() -> int:
     # NumPy's lock is not reentrant. SmallCalls takes it, draws and releases it in one native call.
     # Don't ask NumPy for its generator while numpy.random itself is loading (see _small_generator).
     if "random" in vars(np):
-        seed = getattr(_small_calls(), "_seed", None)
+        seed = _next_seed or getattr(_small_calls(), "_seed", None)
         if seed is not None:
             return seed()
     return draw_seed()
@@ -1187,6 +1187,7 @@ def _small_facts(q: int) -> tuple:
 
 
 _made_calls: tuple = (None, None)      # the extension and its SmallCalls
+_next_seed = None                      # their `_seed`, kept since finding it costs a third of the draw
 
 
 def _small_generator():
@@ -1204,7 +1205,7 @@ _bit_generator = (None if "random" in vars(np) and not hasattr(np.random, "get_b
 
 def _small_calls():
     """The SmallCalls of the extension (native/src/frame_small.cpp), or None without it."""
-    global _made_calls
+    global _made_calls, _next_seed
     native = _backend._native()
     known, calls = _made_calls
     if known is not native:
@@ -1213,7 +1214,7 @@ def _small_calls():
         else:
             calls = native.SmallCalls(_backend.native_isa(), _plain_rate, _slow_count, rules.MIN_EVENTS, rules.MAX_BLOCK_WORK,
                                       rules.MAX_BLOCK_EVENTS, _bit_generator, _backend.output_empty)
-        _made_calls = native, calls
+        _made_calls, _next_seed = (native, calls), getattr(calls, "_seed", None)
     return calls
 
 

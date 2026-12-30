@@ -6633,18 +6633,29 @@ class Program:
             out = np.empty((0, count if shown is None else shown.shape[0]), dtype=dtype)
         return _bit_packed_rows(out.astype(np.uint8)) if bit_packed else out
 
-    @_serialized
     def _one_shot_row(self):
         """
         _tableau_measurements(1, None, np.int64, False) under the locks of _under_program,
         with fewer steps before the shot.  For a program of one circuit in
         an open store that starts from the default tableau.  None for any other, with nothing done.
         """
-        circuits = self.circuits
-        store = _open_store(circuits[0]) if type(circuits) is list and len(circuits) == 1 else None
-        if store is None or type(self.__dict__.get("initial_tableau")) is not PendingIdentity:
-            return None
-        return store.held(self._one_shot_row_now)
+        # `_serialized` written out, which saves a short shot one more Python call.
+        lock = self._lock
+        outer = lock._is_owned()
+        try:
+            if not outer:
+                lock.acquire()
+            circuits, row = self.circuits, None
+            store = _open_store(circuits[0]) if type(circuits) is list and len(circuits) == 1 else None
+            if store is not None and type(self.__dict__.get("initial_tableau")) is PendingIdentity:
+                row = store.held(self._one_shot_row_now)
+        finally:
+            if not outer:
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+        return row
 
     def _one_shot_row_now(self):
         row = self._lazy_array_shot()
