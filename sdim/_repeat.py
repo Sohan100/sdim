@@ -436,8 +436,9 @@ def walk(circuit: Circuit):
 
     Reading `circuit.operations` ends the loops of the circuit: it is that list from then on. It also ends
     them for a circuit that shares the instructions (`copy()`, `+`), except the loops of `c * n` and
-    `c += b`, so `copy()` does not keep the loops of Stim text or of appended blocks. `repr`, `==`, `copy()`,
-    `copy.copy`, `+`, `*`, `without_noise`, `to_stim` and `write_circuit` leave them. Sampling, error models,
+    `c += b`, so `copy()` does not keep the loops of Stim text or of appended blocks. `copy.copy` reads
+    the list immediately so both circuits can edit it. `repr`, `==`, `copy()`, `+`, `*`, `without_noise`,
+    `to_stim` and `write_circuit` leave the loops intact. Sampling, error models,
     `pickle` and `copy.deepcopy` leave them for a circuit of many operations and read the list of a small one;
     without the extension sampling and error models read the list of every circuit. To keep the loops, take
     `CircuitRepeatBlock(1, circuit)` first: the block holds a copy that shares nothing, and `body_copy()`
