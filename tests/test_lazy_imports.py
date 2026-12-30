@@ -809,7 +809,8 @@ def test_the_start_leaves_numpy_random_unloaded():
 
 # Patterns that a short script needs for nothing, compiled at their first use.
 _PATTERNS_NOT_COMPILED = {
-    "circuit": ("_RECORD",), "circuit_io": ("_PROBABILITY", "_RECORD_WORD"), "gatedata": ("_FACTOR",),
+    "circuit": ("_RECORD",), "circuit_io": ("_PROBABILITY", "_RECORD_WORD"), "dem": ("_SURROGATE_PAIR",),
+    "gatedata": ("_FACTOR",),
     "program": ("_RECORD_REFERENCE", "_REC_INDEXING", "_PLAIN_SUM", "_PLAIN_SUM_TERM"), "_tags": ("_TAGGED",),
     "stim_io": ("_OBSERVABLE_PAULI", "_BAD_ESCAPE", "_QUBITS_IN_TARGETS"),
 }

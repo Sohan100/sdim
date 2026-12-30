@@ -512,7 +512,7 @@ def _lazy_labels(name: str) -> property:
 
 
 # A high surrogate followed by a low one: JSON decodes their two escapes as one character.
-_SURROGATE_PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
+_SURROGATE_PAIR = _pauli_channel._LazyPattern(globals(), "_SURROGATE_PAIR", "[\ud800-\udbff][\udc00-\udfff]")
 # The first line of a file written by format v1, which wrote labels verbatim, contains this.
 _V1_HEADER_TAG = "(format: qdem v1)"
 
