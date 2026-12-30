@@ -63,9 +63,6 @@ def test_backward_jumps_keep_their_exception_handlers():
         assert package.is_dir()
         for path in package.rglob("*.py"):
             for name, line in _gaps(path):
-                # collect.py:486 is being changed with the work distribution in _run_tasks.
-                if path == root / "shepherd/src/shepherd/collect.py" and name == "_run_tasks" and line == 486:
-                    continue
                 found.add((str(path.relative_to(root)), name, line))
     assert not found, sorted(found)
 
