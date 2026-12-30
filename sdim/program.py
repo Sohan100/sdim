@@ -5473,9 +5473,7 @@ def _under_circuit(circuit, work, *args):
     lock = _circuit_lock(circuit)
     if type(lock) is _OperationStore:
         return lock.held(work, *args)
-    if lock is _NO_LOCK:
-        return work(*args)
-    return _under_lock(lock, work, *args)
+    return work(*args) if lock is _NO_LOCK else _under_lock(lock, work, *args)
 
 
 def _sample_row(circuit, seed=None):
@@ -5544,7 +5542,10 @@ def _under_program(program, work, *args):
 
 def _with_circuits(program, work, args):
     # Read the list only after taking the Program lock. append_circuit can still be changing it until then.
-    return _under_circuits(program.circuits, work, *args)
+    circuits = program.circuits
+    if len(circuits) == 1 and type(lock := _circuit_lock(circuits[0])) is _OperationStore:
+        return lock.held(work, *args)
+    return _under_circuits(circuits, work, *args)
 
 
 def _fork_program_locks(value, found: list) -> None:
@@ -5579,13 +5580,42 @@ def _after_fork_settle(program) -> None:
 
 
 
+# The two below are `under_lock` written out, since many short calls come through them.
 def _serialized(method):
     @functools.wraps(method)
     def call(self, *args, **kwargs):
-        if kwargs:
-            return _under_lock(self._lock, functools.partial(method, self, *args, **kwargs))
-        return _under_lock(self._lock, method, self, *args)
+        lock = self._lock
+        if lock._is_owned():
+            return method(self, *args, **kwargs)
+        try:
+            lock.acquire()
+            result = method(self, *args, **kwargs)
+        finally:
+            try:
+                lock.release()
+            except RuntimeError:
+                pass
+        return result
     return call
+
+
+def _serialized_read(method):
+    """`_serialized` for the getter of a property."""
+    @functools.wraps(method)
+    def read(self):
+        lock = self._lock
+        if lock._is_owned():
+            return method(self)
+        try:
+            lock.acquire()
+            result = method(self)
+        finally:
+            try:
+                lock.release()
+            except RuntimeError:
+                pass
+        return result
+    return read
 
 
 class Program:
@@ -5696,7 +5726,7 @@ class Program:
     # The tableau and the measurement results are properties so that a reference shot that a cached
     # frame sampler call left out (see _FrameCache) runs when one of them is read.
     @property
-    @_serialized
+    @_serialized_read
     def stabilizer_tableau(self):
         """
         The tableau as the last simulation left it. Reading it may first run a reference shot that a
@@ -5724,7 +5754,7 @@ class Program:
                 self._pending_reference = None
 
     @property
-    @_serialized
+    @_serialized_read
     def measurement_results(self):
         """
         The measurement results of the last simulation, or of a sampler's reference shot. Reading them
@@ -5819,7 +5849,7 @@ class Program:
     # The initial tableau.  The default one, and the tableau that starts as its copy, are made when
     # one of them is first read (a PendingIdentity under both names until then; see _make_identity).
     @property
-    @_serialized
+    @_serialized_read
     def initial_tableau(self):
         """
         The tableau that each shot starts from.

@@ -17,17 +17,16 @@ IN_A_CALL = ("the sampler is in the middle of another call of this thread, so a 
 
 def under_lock(lock, call, *args):
     """`call(*args)` while this thread holds `lock`, which must be an RLock."""
-    outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
+    if lock._is_owned():
+        return call(*args)      # a call inside a call: the outer one gives the lock back
     try:
-        if not outer:
-            lock.acquire()          # in the `try`, for a signal handler that raises right after it
-        result = call(*args)        # keep the instruction after the call inside the try too
+        lock.acquire()          # in the `try`, for a signal handler that raises right after it
+        result = call(*args)    # keep the instruction after the call inside the try too
     finally:
-        if not outer:
-            try:
-                lock.release()      # needs no memory
-            except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
-                pass
+        try:
+            lock.release()      # needs no memory
+        except RuntimeError:    # the lock was not taken, since `acquire` was interrupted
+            pass
     return result
 
 

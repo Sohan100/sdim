@@ -968,14 +968,30 @@ class _OperationStore:
         What work(version, *args) returns, a method that follows the rule above: it takes its result only if `version`
         has not changed, and returns _AGAIN if it has.  An exception goes out as it is.
         """
-        return self.held(self._retry, work, args)
-
-    def _retry(self, work, args):
-        while True:
-            seen = self.version
-            made = work(seen, *args)
-            if made is not _AGAIN:
-                return made
+        # `held` written out around the loop, since each step of a short call on a circuit comes here.
+        lock, readers = self.lock, None
+        outer = lock._is_owned()
+        try:
+            if not outer:
+                lock.acquire()
+            readers = self.readers
+            self.readers = readers + 1
+            while True:
+                seen = self.version
+                made = work(seen, *args)
+                if made is _AGAIN:
+                    continue
+                break
+            result = made       # so that no jump of the loop leaves the `try` on Python 3.13
+        finally:
+            if readers is not None:
+                self.readers = readers
+            if not outer:
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
+        return result
 
     def _tail(self) -> "_OperationStore":
         """
@@ -1445,16 +1461,23 @@ class _OperationStore:
         """
         work(*args) while the lock is held. A racing append in C++ then goes through Python, which waits for it (see `readers`).
         """
-        return under_lock(self.lock, self._held, work, args)
-
-    def _held(self, work, args):
-        # A native append comes through Python while a reader holds the lock.
-        readers = self.readers
+        # `under_lock` written out, since many short calls come here.
+        lock, readers = self.lock, None
+        outer = lock._is_owned()
         try:
+            if not outer:
+                lock.acquire()
+            readers = self.readers
             self.readers = readers + 1
             result = work(*args)
         finally:
-            self.readers = readers
+            if readers is not None:
+                self.readers = readers
+            if not outer:
+                try:
+                    lock.release()
+                except RuntimeError:
+                    pass
         return result
 
     def _folded(self) -> "_OperationStore":
