@@ -61,6 +61,11 @@ def checked_sparse_rows(shot_ptr, detectors, values, num_detectors, dimension):
     return ptr, idx, val
 
 
+def _loop_table_builder(decoder):
+    """A subclass can decode differently. Only its own class can opt it into the sampling loop."""
+    return type(decoder).__dict__.get("_loop_tables")
+
+
 class CompiledDecoder(ABC):
     """
     A decoder prepared for one detector error model, made by `Decoder.compile_decoder_for_dem`.
