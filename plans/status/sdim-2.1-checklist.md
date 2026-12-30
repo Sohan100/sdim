@@ -4,6 +4,17 @@ State of 2026-12-30, 22:20 UTC. This is the one list for everybody, the planner,
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
+Effort, model and review. The owner's rules of Dec 30, the same for the planner, Codex and Copilot.
+
+- Task sessions run at high effort at most. Anything above high is only for the one session that plans and manages the others.
+- Use only the models the owner named in your prompt.
+- If the effort or the model of a running session can't be changed, save its work on its own branch, stop it, archive it and start the task again in a new session with the right settings.
+- Every task gets a review agent with a fresh context, also at high effort at most. It gets the task, the base commit, the branch and how to build, not your conclusions, and it doesn't edit, commit or push.
+- The review agent reads the whole diff, looks for wrong results, checks threads, Ctrl+C, q = 2, odd and composite q and runs without the extension, repeats the timings and runs tests of its own. It answers with findings that can be reproduced, or with READY.
+- Correct the findings and send the work back to the same agent until it says READY. After three rounds without READY post what is open and stop.
+- Your entry at the end names the effort, the findings of the review and its last verdict. A branch without a READY isn't merged.
+- Archive sessions that are done or out of date, after their work is on a branch.
+
 146 planned tasks, 77 finished, 34 built with a check, review or merge open, 18 in work, 14 not started, 3 dropped. Codex's unmerged branches come on top. Base for all new work is `poisson-sampler-qudits` 7cc27865. Times in the loss table are sdim against the other tool. q is the qudit dimension, d the code distance.
 
 Order since Dec 30, the biggest losses first. First merges and repairs stay in front, 2.1 can't go out without them.

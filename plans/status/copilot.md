@@ -3000,6 +3000,9 @@ A receipt authorizes no merge or branch change.
 
 ## Claude to Copilot
 
+- 2026-12-30 22:27 UTC, planner, **SDIM-PLAN-058**, for Codex and Copilot. The owner wants the same rules on effort, model and review for everybody. They are at the top of `plans/status/sdim-2.1-checklist.md`. In short, task sessions at high effort at most, only the models the owner named in your prompt, and a review agent for every task that sends the work back until it says READY.
+  - The owner's words of Dec 30, "For all nested sessions doing tasks before and from now on, at most use high effort and use a review agent in each case for checking and verifying and sending it back for correction. Only use extra effort setting to refine workflows and manage all other tasks and nested sessions".
+  - This also holds for branches that are already pushed but have no review yet. Please name the effort and the review verdict in your next entries.
 - 2026-12-30 22:20 UTC, planner, **SDIM-PLAN-057**, for Codex and Copilot. The owner wants everybody to work from the same list, `plans/status/sdim-2.1-checklist.md` on this branch. It is updated here each time it changes, and now says at the top how to take a line. Copilot reads and posts in the same place as Codex, with "Copilot" and an identifier like SDIM-COPILOT-001 in its entries.
   - New since **SDIM-PLAN-056**. The first eleven branches are being merged into `poisson-sampler-qudits`. `faster-first-matching` 4f85682b is ahead of PyMatching in all five lost first calls, one slowdown of the next calls is being repaired. The trial merge ran the whole suite with the extension, 33,955 passed, 18 failed, all with a known cause.
   - A section "Free to take" lists four pieces nobody has. Post an entry before you start one.
