@@ -32,6 +32,7 @@ import numpy as np
 import ast
 import contextlib
 import copy
+import copyreg
 import functools
 import math
 import operator
@@ -5616,6 +5617,11 @@ class Program:
         # Before the tableau is allocated: a circuit with T can never run here (see sdim.magic).
         # The native scan of an open store runs no Python code, so it needs no lock.
         native = _backend._native()
+        if native is not None and tableau is None and type(self) is Program:
+            state = native.program_state(circuit, _ONE_CALL)
+            if state is not None:
+                self.__dict__ = state
+                return
         store = None if native is None else _open_store(circuit)
         if store is None or not _read_as_clifford(store) and native.store_has_gate(store, _NON_CLIFFORD_BYTES) is not False:
             with _circuit_lock(circuit):
@@ -5625,11 +5631,8 @@ class Program:
             if type(n) is int and type(d) is int and 0 <= n < _PENDING_MAX_QUDITS and (d == 2 or isprime(d)):
                 # The fields that the steps below set, at once. Nobody else has the object yet.
                 pending = PendingIdentity(n, d)
-                self.__dict__ = {
-                    "_pending_reference": None, "_frame_cache": None, "_frame_signature": None, "_dem_cache": None,
-                    "_stabilizer_tableau": pending, "circuits": [circuit], "_reference_records": None,
-                    "_measurement_results": [], "initial_tableau": pending, "_tableau_noise_enabled": True,
-                    "_pauli_samplers": None}
+                self.__dict__ = {**_NEW_STATE, "_stabilizer_tableau": pending, "circuits": [circuit], "_measurement_results": [],
+                                 "initial_tableau": pending}
                 return
         # The frame samplers' cache and the reference shot it has not run yet (see _FrameCache).
         self._pending_reference = None
@@ -6594,6 +6597,11 @@ class Program:
         an open store that starts from the default tableau.  None for any other, with nothing done.
         """
         with self._lock:
+            native = _backend._native()
+            if native is not None and type(self) is Program:
+                row = native.program_shot(self.__dict__, _ONE_CALL)
+                if row is not None:
+                    return row
             circuits = self.circuits
             store = _open_store(circuits[0]) if type(circuits) is list and len(circuits) == 1 else None
             if store is None or type(self.__dict__.get("initial_tableau")) is not PendingIdentity:
@@ -8911,8 +8919,29 @@ from . import _program_ir as _program_ir
 from . import _form_shots as _forms  # noqa: E402,F401
 from . import _composite_records as _composites  # noqa: E402,F401
 from . import _pauli_run as _pauli  # noqa: E402,F401
-from .tableau import tableau_runner as _tableau_runner  # noqa: E402,F401
+from .tableau import _draws, tableau_runner as _tableau_runner  # noqa: E402,F401
 _SDIM_MODULES["tableau.tableau_runner"] = _tableau_runner       # what _sdim_module finds at its first call
+# The __dict__ of a new Program from the default tableau, with None for what depends on its circuit.
+_NEW_STATE = {
+    "_pending_reference": None, "_frame_cache": None, "_frame_signature": None, "_dem_cache": None, "_stabilizer_tableau": None,
+    "circuits": None, "_reference_records": None, "_measurement_results": None, "initial_tableau": None,
+    "_tableau_noise_enabled": True, "_pauli_samplers": None}
+# What program_state and program_shot of sdim._native compare with: classes, modules, attributes that must be what they are here,
+# the arguments of plain_copies, stock_getrandbits and flat_shot, the names that the calls look up, and what a new Program needs.
+_ONE_CALL = (
+    Circuit, PendingIdentity, _tableau_runner.LazyTableau, _FlatShotRecords, _tableau_runner, _backend,
+    ((Program, "measurement_results", _PROGRAM_RESULTS), (Program, "stabilizer_tableau", _PROGRAM_TABLEAU),
+     (Program, "_flat_shot", Program._flat_shot), (Program, "_lazy_array_shot", Program._lazy_array_shot),
+     (_tableau_runner, "_NATIVE_RUN", True), (_tableau_runner, "JIT_ENABLED", True), (_tableau_runner, "_BIT_ROWS", True),
+     (_tableau_runner, "columns_run", _tableau_runner.columns_run), (_tableau_runner, "flat_shot", _tableau_runner.flat_shot),
+     (_tableau_runner, "measurement_outcome", _draws.measurement_outcome), (_backend, "native_isa", _backend.native_isa)),
+    (ExtendedTableau, copyreg.dispatch_table, _tableau_prime._PLAIN_ATTRIBUTES), (random, _draws._local, _draws._STOCK),
+    _records_needed_cached,
+    ("circuits", "initial_tableau", "_tableau_noise_enabled", "operations", "_COLUMN_QUDITS", "_COLUMN_QUDITS_ODD", "_default_isa",
+     "num_qudits", "dimension", "items", "shot", "records", "_pending_reference", "_stabilizer_tableau", "_measurement_results",
+     "_lazy_tableau", "_reference_records", "expr", "flat_operations", "choice", "_randbelow", "getrandbits", "__dict__",
+     "rng", "__setstate__"),        # ShotName in native/src/tableau_run.cpp
+    _NEW_STATE, _NON_CLIFFORD_BYTES, _PENDING_MAX_QUDITS)
 from ._signals import raised_by_signal_handler
 from ._arrays import same_array
 from . import _extension

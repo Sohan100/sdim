@@ -26,7 +26,8 @@ public:
     // whose text is not a plain sum of records or reads a record that does not exist yet.
     // needed(text) gives the records that a detector's text needs, or None.
     // `noiseless` gives false for a store with a noise gate, before anything else is read.
-    bool read(PyObject* store, std::int64_t n, std::int64_t d, PyObject* needed, bool noiseless = false);
+    // `key` is the interned string "expr", which is looked up where it is null.
+    bool read(PyObject* store, std::int64_t n, std::int64_t d, PyObject* needed, bool noiseless = false, PyObject* key = nullptr);
     // Whether the store still holds exactly what read saw.
     bool current(PyObject* store) const;
 

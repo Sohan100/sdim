@@ -1505,21 +1505,6 @@ PyObject* gate_table_copy(PyObject*, PyObject* const* args, Py_ssize_t nargs) {
     Py_RETURN_NONE;
 }
 
-// f as a plain C function, which no C++ exception may leave.
-template <PyObject* (*f)(PyObject*, PyObject* const*, Py_ssize_t)>
-PyObject* guarded(PyObject* self, PyObject* const* args, Py_ssize_t nargs) noexcept {
-    try {
-        return f(self, args, nargs);
-    } catch (nb::python_error& e) {
-        e.restore();
-    } catch (const std::bad_alloc&) {
-        PyErr_NoMemory();
-    } catch (const std::exception& e) {
-        PyErr_SetString(PyExc_RuntimeError, e.what());
-    }
-    return nullptr;
-}
-
 PyMethodDef methods[] = {
     {"append_known", (PyCFunction)(void (*)(void))guarded<append_known>, METH_FASTCALL,
      "append_known(circuit, gate_name, control, target, kwargs): the block of a known add_gate or "

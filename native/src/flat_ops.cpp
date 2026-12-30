@@ -28,7 +28,7 @@ bool in_range(const std::int64_t* v, std::int64_t start, std::int64_t end, std::
 
 // The records that a text such as "rec[-1] - 2*rec[-5]" or "rec[3] + rec[7]" needs before it, as sdim.program's
 // _records_needed counts them, or -1 for any other spelling.
-std::int64_t plain_records_needed(const char* s, Py_ssize_t size) {
+SDIM_HOT std::int64_t plain_records_needed(const char* s, Py_ssize_t size) {
     const char* end = s + size;
     std::int64_t needed = 0;
     while (s != end) {
@@ -70,7 +70,7 @@ void FlatOps::release() {
     dict_texts_.clear();
 }
 
-int store_has_gate(PyObject* store, const bool* gates, std::int64_t size) {
+SDIM_HOT int store_has_gate(PyObject* store, const bool* gates, std::int64_t size) {
     PyObject* pending = store_slot(store, store_slots.pending);
     PyObject* odd = store_slot(store, store_slots.odd);
     if (pending == nullptr || !PyList_CheckExact(pending) || PyList_GET_SIZE(pending) || odd == nullptr
@@ -94,7 +94,7 @@ static PyObject* expr_key() {
     return key;
 }
 
-bool FlatOps::current(PyObject* store) const {
+SDIM_HOT bool FlatOps::current(PyObject* store) const {
     PyObject* rows = store_slot(store, store_slots.rows);
     PyObject* params = store_slot(store, store_slots.params);
     PyObject* pending = store_slot(store, store_slots.pending);
@@ -117,8 +117,8 @@ bool FlatOps::current(PyObject* store) const {
     return true;
 }
 
-bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* needed, bool noiseless) {
-    PyObject* const key = expr_key();
+SDIM_HOT bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* needed, bool noiseless, PyObject* key) {
+    if (!key) key = expr_key();
     n = n_;
     d = d_;
     PyObject* pending = store_slot(store, store_slots.pending);
@@ -129,11 +129,13 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
     StoreView view;
     if (!view.read(store)) throw nb::python_error();
     if (view.count == 0) return false;
-    if (noiseless) {        // about 1 ns a row, where the loop below takes 100
-        bool noise = false;
-        for (std::int64_t r = 0; r < view.count; ++r) noise |= view.rows[r].gate == kN1 || view.rows[r].gate == kN2;
-        if (noise) return false;
+    std::int64_t gates = 0, noises = 0;
+    for (std::int64_t r = 0; r < view.count; ++r) {     // about 1 ns a row, where the loop below takes 100
+        const std::int32_t gate = view.rows[r].gate;
+        gates += gate < kDetector;
+        noises += gate == kN1 || gate == kN2;
     }
+    if (noiseless && noises) return false;
     // The operands and the rows are held from here on, so that Python code below (a detector's text of an
     // unusual kind) and later appends leave them as they are.
     rows_ = Py_NewRef(store_slot(store, store_slots.rows));
@@ -146,10 +148,76 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
     qudits = views_[0].len ? static_cast<const std::int64_t*>(views_[0].buf) : &none;
     targets = views_[1].len ? static_cast<const std::int64_t*>(views_[1].buf) : &none;
 
-    struct Text { std::int64_t row, seen; };
-    std::vector<Text> texts;
+    // Whether the records that a detector reads are there, `seen` of them. `later` where the answer may run
+    // Python code, which is only allowed after the gates.
+    enum class Text { good, bad, later };
+    std::int64_t last_slot = -1, last_need = 0;
+    bool ran_python = false;
+    const auto check_text = [&](const StoreRow& row, std::int64_t seen, bool python) SDIM_HOT {
+        if (row.param <= -2) {
+            const std::int64_t t = -2 - row.param;
+            if (t >= view.term_blocks) return Text::bad;
+            for (std::int64_t i = t ? view.term_ends[t - 1] : 0; i < view.term_ends[t]; ++i) {
+                const std::int64_t record = view.terms[2 * i];
+                if (record >= seen || record < -seen) return Text::bad;
+            }
+            return Text::good;
+        }
+        if (row.param < 0 || row.param >= PyList_GET_SIZE(view.params) || row.head < 0
+            || row.head >= PyList_GET_SIZE(view.heads))
+            return Text::bad;
+        if (row.param == last_slot) {
+            if (last_need > seen) return Text::bad;
+            return Text::good;
+        }
+        PyObject* value = PyList_GET_ITEM(view.params, row.param);
+        if (PyDict_CheckExact(value)) {
+            if (!python) return Text::later;
+            value = PyDict_GetItemWithError(value, key);
+            if (value == nullptr) {
+                if (PyErr_Occurred()) throw nb::python_error();
+                return Text::bad;
+            }
+            if (!PyUnicode_CheckExact(value)) return Text::bad;
+            dict_texts_.push_back({row.param, nullptr});
+            dict_texts_.back().text = Py_NewRef(value);
+        } else {
+            PyObject* head = PyList_GET_ITEM(view.heads, row.head);
+            PyObject* keys = PyTuple_CheckExact(head) && PyTuple_GET_SIZE(head) == 6 ? PyTuple_GET_ITEM(head, 4) : nullptr;
+            if (keys == nullptr || !PyTuple_CheckExact(keys)) return Text::bad;
+            const Py_ssize_t size = PyTuple_GET_SIZE(keys);
+            Py_ssize_t k = 0;
+            while (k < size && PyTuple_GET_ITEM(keys, k) != key) ++k;
+            if (k == size) return Text::bad;
+            if (PyTuple_CheckExact(value)) {
+                if (PyTuple_GET_SIZE(value) != size) return Text::bad;
+                value = PyTuple_GET_ITEM(value, k);
+            } else if (size != 1) {
+                return Text::bad;
+            }
+        }
+        if (!PyUnicode_CheckExact(value)) return Text::bad;
+        std::int64_t need = -1;
+        if (PyUnicode_IS_COMPACT_ASCII(value))
+            need = plain_records_needed(reinterpret_cast<const char*>(PyUnicode_1BYTE_DATA(value)),
+                                        PyUnicode_GET_LENGTH(value));
+        if (need < 0) {
+            if (!python) return Text::later;
+            nb::object held = nb::borrow(value);
+            ran_python = true;
+            nb::object asked = nb::steal(PyObject_CallOneArg(needed, held.ptr()));
+            if (!asked.is_valid()) throw nb::python_error();
+            if (!instruction_int64(asked.ptr(), need) || need < 0) return Text::bad;
+        }
+        if (need > seen) return Text::bad;
+        last_slot = dict_texts_.empty() ? row.param : -1;
+        last_need = need;
+        return Text::good;
+    };
+    struct Waiting { std::int64_t row, seen; };
+    std::vector<Waiting> texts;
     std::int64_t records = 0, start = 0;
-    blocks.reserve(static_cast<std::size_t>(std::min<std::int64_t>(view.count, 4096)));
+    blocks.reserve(static_cast<std::size_t>(std::min<std::int64_t>(gates, 4096)));
     for (std::int64_t r = 0; r < view.count; ++r) {
         const StoreRow& row = view.rows[r];
         const std::int64_t end = row.end, at = start;
@@ -183,7 +251,11 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
             case kObservable:
             case kTick:
                 if (on_qudits || on_targets) return false;
-                if (row.gate != kTick && end > at) texts.push_back({r, records});
+                if (row.gate == kTick || end == at) continue;
+                if (const Text text = texts.empty() ? check_text(row, records, false) : Text::later; text != Text::good) {
+                    if (text == Text::bad) return false;
+                    texts.push_back({r, records});
+                }
                 continue;
             default: return false;
         }
@@ -211,10 +283,7 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
     }
     count = start;
 
-    // The records that the detectors read, after the gates, since only their check can run Python code.
-    std::int64_t last_slot = -1, last_need = 0;
-    bool ran_python = false;
-    for (const Text& text : texts) {
+    for (const Waiting& text : texts) {
         if (ran_python) {
             // It may have appended to the store, which moves what the view points to.
             if (!view.read(store) || view.count * static_cast<std::int64_t>(sizeof(StoreRow)) != row_bytes_) {
@@ -223,63 +292,7 @@ bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, PyObject* 
             }
             ran_python = false;
         }
-        const StoreRow& row = view.rows[text.row];
-        if (row.param <= -2) {
-            const std::int64_t t = -2 - row.param;
-            if (t >= view.term_blocks) return false;
-            for (std::int64_t i = t ? view.term_ends[t - 1] : 0; i < view.term_ends[t]; ++i) {
-                const std::int64_t record = view.terms[2 * i];
-                if (record >= text.seen || record < -text.seen) return false;
-            }
-            continue;
-        }
-        if (row.param < 0 || row.param >= PyList_GET_SIZE(view.params) || row.head < 0
-            || row.head >= PyList_GET_SIZE(view.heads))
-            return false;
-        if (row.param == last_slot) {
-            if (last_need > text.seen) return false;
-            continue;
-        }
-        PyObject* value = PyList_GET_ITEM(view.params, row.param);
-        if (PyDict_CheckExact(value)) {
-            value = PyDict_GetItemWithError(value, key);
-            if (value == nullptr) {
-                if (PyErr_Occurred()) throw nb::python_error();
-                return false;
-            }
-            if (!PyUnicode_CheckExact(value)) return false;
-            dict_texts_.push_back({row.param, nullptr});
-            dict_texts_.back().text = Py_NewRef(value);
-        } else {
-            PyObject* head = PyList_GET_ITEM(view.heads, row.head);
-            PyObject* keys = PyTuple_CheckExact(head) && PyTuple_GET_SIZE(head) == 6 ? PyTuple_GET_ITEM(head, 4) : nullptr;
-            if (keys == nullptr || !PyTuple_CheckExact(keys)) return false;
-            const Py_ssize_t size = PyTuple_GET_SIZE(keys);
-            Py_ssize_t k = 0;
-            while (k < size && PyTuple_GET_ITEM(keys, k) != key) ++k;
-            if (k == size) return false;
-            if (PyTuple_CheckExact(value)) {
-                if (PyTuple_GET_SIZE(value) != size) return false;
-                value = PyTuple_GET_ITEM(value, k);
-            } else if (size != 1) {
-                return false;
-            }
-        }
-        if (!PyUnicode_CheckExact(value)) return false;
-        std::int64_t need = -1;
-        if (PyUnicode_IS_COMPACT_ASCII(value))
-            need = plain_records_needed(reinterpret_cast<const char*>(PyUnicode_1BYTE_DATA(value)),
-                                        PyUnicode_GET_LENGTH(value));
-        if (need < 0) {
-            nb::object held = nb::borrow(value);
-            ran_python = true;
-            nb::object asked = nb::steal(PyObject_CallOneArg(needed, held.ptr()));
-            if (!asked.is_valid()) throw nb::python_error();
-            if (!instruction_int64(asked.ptr(), need) || need < 0) return false;
-        }
-        if (need > text.seen) return false;
-        last_slot = dict_texts_.empty() ? row.param : -1;
-        last_need = need;
+        if (check_text(view.rows[text.row], text.seen, true) != Text::good) return false;
     }
     return true;
 }

@@ -8,9 +8,12 @@ the same errors, and the same behaviour when the circuit changes between shots.
 import copy
 import importlib
 import itertools
+import os
+import pickle
 import random
 import subprocess
 import sys
+import threading
 
 import numpy as np
 import pytest
@@ -849,10 +852,6 @@ def test_the_shot_runs_on_the_instruction_set_that_is_set(q, monkeypatch):
             asked.append(args[-1])
             return native.flat_store_shot(*args)
 
-        def checked_store_shot(self, *args):
-            asked.append(args[-1])
-            return native.checked_store_shot(*args)
-
     monkeypatch.setattr(_backend, "native_isa", lambda: "scalar")
     monkeypatch.setattr(tableau_runner, "columns_run", lambda n, d: True)
     monkeypatch.setattr(tableau_runner._backend, "_native", lambda spy=Spy(): spy)
@@ -956,3 +955,197 @@ def test_a_loop_that_cannot_be_written_out_raises_as_before():
             messages.append(str(error.value))
     assert messages[0] == messages[1]
     assert program._sample_row(circuit) is None
+
+
+class OneCall:
+    """sdim._native, which writes down whether program_state and program_shot did the work. With `off` they never do."""
+    def __init__(self, off=False):
+        self.off, self.did, self.native = off, [], _backend._native()
+
+    def __getattr__(self, name):
+        return getattr(self.native, name)
+
+    def _ask(self, name, *args):
+        out = None if self.off else getattr(self.native, name)(*args)
+        self.did.append(out is not None)
+        return out
+
+    def program_state(self, *args):
+        return self._ask("program_state", *args)
+
+    def program_shot(self, *args):
+        return self._ask("program_shot", *args)
+
+
+def one_call(monkeypatch, off=False):
+    spy = OneCall(off)
+    monkeypatch.setattr(_backend, "_native", lambda: spy)
+    return spy
+
+
+def what_is_left(p):
+    kept = {k: v if v is None or type(v) in (bool, int) else type(v) for k, v in p.__dict__.items()}
+    return kept, str(p.measurement_results), {k: np.asarray(v).tolist() for k, v in p.stabilizer_tableau.__getstate__().items()}
+
+
+@pytest.mark.parametrize("q, n, noise", [(2, 1, False), (2, 5, False), (2, 64, False), (2, 65, False), (2, 130, False), (2, 192, False),
+                                         (2, 193, False), (3, 5, False), (3, 60, False), (6, 4, False), (2, 5, True), (3, 5, True)])
+@pytest.mark.parametrize("simulate", [False, True])
+@_with_flat_shot
+def test_the_one_call_leaves_what_the_steps_leave(q, n, noise, simulate, monkeypatch):
+    for seed in range(4):
+        c = random_circuit(q, seed, n, 60, noise=noise)
+        seen = []
+        for off in (False, True):
+            with monkeypatch.context() as m:
+                spy = one_call(m, off)
+                random.seed(seed), np.random.seed(seed)
+                p = Program(c)
+                new = {k: type(v) for k, v in p.__dict__.items()}
+                rows = [str(p.simulate(1)) if simulate else p.sample_measurements(1, method="tableau").tolist() for _ in range(3)]
+                if q == 2 and not off and not simulate:
+                    assert spy.did == ([True] * 4 if not noise else [True] + [False] * 3)
+                seen.append((new, rows, what_is_left(p), random.getstate()))
+        assert seen[0] == seen[1]
+
+
+@_with_flat_shot
+def test_the_one_call_stops_where_something_was_replaced(monkeypatch):
+    c = random_circuit(2, 3, 6, 50)
+    random.seed(9)
+    row = Program(c).sample_measurements(1, method="tableau")
+
+    class Draws(random.Random):
+        def getrandbits(self, k):
+            return super().getrandbits(k)
+
+    known = program._ONE_CALL[6]
+    changed = [(owner, name) for owner, name, _ in known]
+    for owner, name in changed:
+        with monkeypatch.context() as m:
+            now = owner.__dict__[name]
+            if now is True:
+                m.setattr(owner, name, 1)
+            elif isinstance(now, property):
+                m.setattr(owner, name, property(now.fget, now.fset, now.fdel))
+            else:
+                m.setattr(owner, name, lambda *args, _now=now, **more: _now(*args, **more))
+            spy = one_call(m)
+            random.seed(9)
+            assert np.array_equal(Program(c).sample_measurements(1, method="tableau"), row), name
+            assert spy.did == [True, False], name
+    with monkeypatch.context() as m:
+        m.setattr(random, "choice", Draws(9).choice)
+        spy = one_call(m)
+        assert np.array_equal(Program(c).sample_measurements(1, method="tableau"), row)
+        assert spy.did == [True, False]
+    from sdim.tableau.tableau_prime import ExtendedTableau
+    with monkeypatch.context() as m:
+        m.setattr(ExtendedTableau, "__setstate__", lambda self, state: self.__dict__.update(state), raising=False)
+        spy = one_call(m)
+        random.seed(9)
+        assert np.array_equal(Program(c).sample_measurements(1, method="tableau"), row)
+        assert spy.did == [True, False]
+
+
+@_with_flat_shot
+def test_other_circuits_and_programs_do_not_take_the_one_call(monkeypatch):
+    class Own(Program):
+        pass
+
+    looped = from_stim("H 0\nREPEAT 5 {\nM 0 1\nH 0\n}\nM 0")
+    listed = random_circuit(2, 5, 4, 30)
+    listed.operations.append(listed.operations[0])
+    two = Program(random_circuit(2, 5, 4, 30))
+    two.append_circuit(random_circuit(2, 6, 4, 30))
+    for make in (lambda: Program(looped), lambda: Program(listed), lambda: copy.copy(two), lambda: Own(listed),
+                 lambda: Own(random_circuit(2, 5, 4, 30))):
+        rows = []
+        for off in (False, True):
+            with monkeypatch.context() as m:
+                spy = one_call(m, off)
+                random.seed(3)
+                p = make()
+                rows.append([p.sample_measurements(1, method="tableau").tolist(), str(p.simulate(1))])
+                assert not any(spy.did)
+        assert rows[0] == rows[1]
+    magic = Circuit(2, 2)
+    magic.add_gate("T", 0)
+    with pytest.raises(ValueError, match="T"):
+        Program(magic)
+    empty = Circuit(3, 2)
+    assert Program(empty).sample_measurements(1, method="tableau").shape == (1, 0)
+
+
+@_with_flat_shot
+def test_edits_copies_and_pickles_around_the_one_call(monkeypatch):
+    spy = one_call(monkeypatch)
+    c = Circuit(3, 2)
+    c.add_gate("X", 0)
+    c.add_gate("M", [0, 1])
+    p = Program(c)
+    others = [copy.copy(p), copy.deepcopy(p), pickle.loads(pickle.dumps(p))]
+    assert p.sample_measurements(1, method="tableau").tolist() == [[1, 0]]
+    first, tableau = p.measurement_results, p.stabilizer_tableau
+    c.add_gate("X", 2)
+    c.add_gate("M", 2)
+    assert p.sample_measurements(1, method="tableau").tolist() == [[1, 0, 1]]
+    assert Program(c).sample_measurements(1, method="tableau").tolist() == [[1, 0, 1]]
+    assert str(first) != str(p.measurement_results) and tableau is not p.stabilizer_tableau
+    assert [other.sample_measurements(1, method="tableau").tolist() for other in others] == [[[1, 0, 1]], [[1, 0]], [[1, 0]]]
+    for other in (copy.copy(p), copy.deepcopy(p), pickle.loads(pickle.dumps(p))):
+        assert str(other.measurement_results) == str(p.measurement_results)
+        assert other.sample_measurements(1, method="tableau").tolist() == [[1, 0, 1]]
+    a, b = Program(c), Program(c)
+    assert a.circuits is not b.circuits and a.measurement_results is not b.measurement_results
+    # Without copies, which share the arrays of the circuit, each of them is one call.
+    c, spy.did[:] = Circuit(2, 2), []
+    c.add_gate("M", 0)
+    p = Program(c)
+    assert p.sample_measurements(1, method="tableau").tolist() == [[0]]
+    c.add_gate("X", 0)
+    c.add_gate("M", [0, 1])
+    assert p.sample_measurements(1, method="tableau").tolist() == [[0, 1, 0]]
+    assert spy.did == [True] * 3
+
+
+@_with_flat_shot
+def test_a_shot_waits_for_who_holds_the_store():
+    """An edit of several steps holds the lock of the store, and a shot of another thread comes before or after all of them."""
+    c = Circuit(1, 2)
+    c.add_gate("X", 0)
+    c.add_gate("M", 0)
+    p, store, rows = Program(c), _open_store(c), []
+    other = threading.Thread(target=lambda: rows.append(p.sample_measurements(1, method="tableau").tolist()))
+    with store:
+        other.start()
+        other.join(0.2)
+        assert not rows
+        c.add_gate("M", 0)
+    other.join()
+    assert rows == [[[1, 1]]]
+
+
+@pytest.mark.parametrize("name, value, result", [("SDIM_NATIVE_ISA", "nothing", "ValueError"), ("SDIM_NATIVE_ISA", " Scalar ", "scalar"),
+                                                 ("SDIM_NATIVE_ISA", "", "best"), ("SDIM_NO_NATIVE", "1", "off"),
+                                                 ("SDIM_NO_NATIVE", "0", "best")])
+def test_the_variables_are_read_when_the_one_call_is_first(name, value, result):
+    """Also when they are set after the import and before the first shot."""
+    code = f"""
+import os, random
+from sdim import Circuit, Program, _backend
+c = Circuit(2, 2)
+c.add_gate("H", 0)
+c.add_gate("M", [0, 1])
+os.environ[{name!r}] = {value!r}
+random.seed(1)
+try:
+    Program(c).sample_measurements(1, method="tableau")
+    native = _backend._native()
+    print("off" if native is None else "best" if _backend.native_isa() == native.best_isa() else _backend.native_isa())
+except ValueError as error:
+    print("ValueError")
+"""
+    env = {k: v for k, v in os.environ.items() if k not in ("SDIM_NATIVE_ISA", "SDIM_NO_NATIVE")}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
+    assert done.stdout.split() == [result], done.stderr

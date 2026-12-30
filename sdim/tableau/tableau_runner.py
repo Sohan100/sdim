@@ -42,7 +42,6 @@ and O(G) for the compiled operations.
 """
 
 import bisect
-import copyreg
 import itertools
 import math
 import operator
@@ -51,7 +50,6 @@ import random
 import numpy as np
 from .._primes import isprime
 
-from . import _draws, tableau_prime
 from ._draws import measurement_outcome, stock_getrandbits
 from .dataclasses import MeasurementResult
 from .tableau_prime import ExtendedTableau, PendingIdentity, plain_copies
@@ -871,24 +869,10 @@ def flat_shot(store, initial, noise_on: bool, records_needed):
             or (d == 2 and not _BIT_ROWS)):
         return None
     native = _backend._native()
-    columns = columns_run(n, d)
-    if columns and native is not None and measurement_outcome is _draws.measurement_outcome:
-        # The steps below in one call of sdim._native.
-        if not written_out(store):
-            return None
-        records = native.checked_store_shot(store, store._derived, n, d, records_needed, noise_on, _PLAIN_COPIES,
-                                            _STOCK_DRAWS, _backend.native_isa())
-        if records is None:
-            return None
-        if records is not False:
-            lazy = object.__new__(LazyTableau)
-            lazy.num_qudits, lazy.dimension, lazy.records = n, d, records
-            lazy.items = lazy.shot = None
-            return lazy, records
     bits = None if native is None else stock_getrandbits(measurement_outcome)
     if bits is None:
         return None
-    if columns:
+    if columns_run(n, d):
         lazy = LazyTableau.identity(initial, None)
         if lazy is None:
             return None
@@ -1032,9 +1016,6 @@ class LazyTableau:
 # The keys of a default ExtendedTableau in the order it makes them (tests/test_tableau_shot.py holds them against one).
 _FRESH_KEYS = ("num_qudits", "dimension", "phase_vector", "z_block", "x_block", "destab_phase_vector", "destab_z_block",
                "destab_x_block")
-# The arguments of plain_copies and of _draws.stock_getrandbits for sdim._native.checked_store_shot.
-_PLAIN_COPIES = (ExtendedTableau, copyreg.dispatch_table, tableau_prime._PLAIN_ATTRIBUTES)
-_STOCK_DRAWS = (random, _draws._local, _draws._STOCK)
 
 
 def _construct(cls, instructions, codes, qs, ts, args_a, args_b, measured, d, n, program, has_noise=None):
