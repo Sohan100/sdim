@@ -446,8 +446,15 @@ def main(argv=None) -> int:
     except BrokenPipeError:
         return 0
     except MemoryError as error:
-        print(f"not enough memory for this circuit and these options{f': {error}' if str(error) else ''}",
-              file=sys.stderr)
+        # The traceback and any chained error can keep the circuit and shot buffers alive.
+        # Release them before formatting the detail, which can itself run out of memory.
+        error.__traceback__ = error.__cause__ = error.__context__ = None
+        message = "not enough memory for this circuit and these options"
+        try:
+            detail = str(error)
+            print(f"{message}: {detail}" if detail else message, file=sys.stderr)
+        except MemoryError:
+            print(message, file=sys.stderr)
         return _USAGE
     return 0
 
