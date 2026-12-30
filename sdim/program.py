@@ -4456,6 +4456,15 @@ def _listed_params(listed: list) -> list:
     return dicts
 
 
+def _same_parameter_key(a, b) -> bool:
+    """Tuple coordinates must keep their scalar types. A custom tuple may also change its iteration."""
+    if type(a) is not type(b):
+        return False
+    if type(a) is tuple:
+        return a is b or _same_value(a, b)
+    return not issubclass(type(a), tuple) and a == b
+
+
 def _same_value(a, b) -> bool:
     """Whether two parameter values are equal: dicts, lists and tuples item by item, arrays by dtype, shape and entries."""
     if type(a) is not type(b):
@@ -4463,7 +4472,10 @@ def _same_value(a, b) -> bool:
     if isinstance(a, np.ndarray):
         return a.dtype == b.dtype and a.shape == b.shape and bool(same_array(a, b))
     if isinstance(a, dict):
-        return (len(a) == len(b) and all(type(k) is type(j) and k == j for k, j in zip(a, b))
+        # Tuple keys in a Pauli table can compare equal after replacing an integer coordinate
+        # with a bool or float. The table reader distinguishes these, so the snapshot must too.
+        return (len(a) == len(b)
+                and all(_same_parameter_key(k, j) for k, j in zip(a, b))
                 and all(_same_value(x, y) for x, y in zip(a.values(), b.values())))
     if isinstance(a, (list, tuple)):
         return len(a) == len(b) and all(_same_value(x, y) for x, y in zip(a, b))

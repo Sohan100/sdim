@@ -12,7 +12,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ._poisson_rates import RATE_BITS
+from ._poisson_rates import RATE_BITS, _choice_lists, choice_weights as choice_weights
 
 _WORD = 1 << 64
 # The largest mean of a count table, in events. A tile has at most 1024 shots. A mechanism without a table has a rate
@@ -140,21 +140,6 @@ def _count_table(mean: int, bits: int) -> CountTable | None:
     return CountTable(start, np.array(thresholds, dtype=np.uint64))
 
 
-def choice_weights(weights: list) -> list:
-    """Integers that sum to 2**64, each within 1 of 2**64 * weight / sum(weights): differences of floors."""
-    total = sum(weights)
-    if total <= 0 or min(weights) < 0:
-        raise ValueError("a choice needs weights of at least 0 with a positive sum")
-    out = []
-    partial = last = 0
-    for w in weights:
-        partial += w
-        reached = (partial << 64) // total
-        out.append(reached - last)
-        last = reached
-    return out
-
-
 def choice_table(weights: list) -> ChoiceTable:
     """
     The alias table that picks i with probability choice_weights(weights)[i] / 2**64, exactly.
@@ -165,25 +150,5 @@ def choice_table(weights: list) -> ChoiceTable:
     Returns:
         ChoiceTable: 2**bits cells, at least 2 and the smallest power of two that holds all weights.
     """
-    left = choice_weights(weights)
-    # One cell would need a shift by 64 bits and room for 2**64. With two or more, only a weight on its
-    # way through `left` can be 2**64, when it is the only one above 0.
-    bits = max(1, (len(left) - 1).bit_length())
-    if bits > 32:
-        raise ValueError("a choice table holds at most 2**32 weights")
-    cells = 1 << bits
-    room = 1 << 64 - bits
-    left += [0] * (cells - len(left))
-    threshold = [0] * cells
-    alias = list(range(cells))
-    small = [i for i, w in enumerate(left) if w < room]
-    large = [i for i, w in enumerate(left) if w >= room]
-    while small:
-        s = small.pop()
-        g = large[-1]
-        threshold[s] = left[s]
-        alias[s] = g
-        left[g] -= room - left[s]
-        if left[g] < room:
-            small.append(large.pop())
+    bits, threshold, alias = _choice_lists(weights)
     return ChoiceTable(bits, np.array(threshold, dtype=np.uint64), np.array(alias, dtype=np.uint32))

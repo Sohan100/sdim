@@ -241,6 +241,51 @@ def _frozen(row: dict) -> tuple:
     return tuple(sorted(row.items()))
 
 
+def choice_weights(weights: list | tuple) -> list:
+    """Integers that sum to 2**64, each within 1 of 2**64 * weight / sum(weights): differences of floors."""
+    total = sum(weights)
+    if total <= 0 or min(weights) < 0:
+        raise ValueError("a choice needs weights of at least 0 with a positive sum")
+    out = []
+    partial = last = 0
+    for w in weights:
+        partial += w
+        reached = (partial << 64) // total
+        out.append(reached - last)
+        last = reached
+    return out
+
+
+def _choice_lists(weights: list | tuple) -> tuple[int, list, list]:
+    """
+    The integer alias table, before storing thresholds and aliases in separate arrays for the
+    event sampler or interleaving them for forward frames. The order of equal weights matters
+    for a seeded draw. Keep both samplers on the same construction.
+    """
+    left = choice_weights(weights)
+    # One cell would need a shift by 64 bits and room for 2**64. With two or more, only a weight on its
+    # way through `left` can be 2**64, when it is the only one above 0.
+    bits = max(1, (len(left) - 1).bit_length())
+    if bits > 32:
+        raise ValueError("a choice table holds at most 2**32 weights")
+    cells = 1 << bits
+    room = 1 << 64 - bits
+    left += [0] * (cells - len(left))
+    threshold = [0] * cells
+    alias = list(range(cells))
+    small = [i for i, w in enumerate(left) if w < room]
+    large = [i for i, w in enumerate(left) if w >= room]
+    while small:
+        s = small.pop()
+        g = large[-1]
+        threshold[s] = left[s]
+        alias[s] = g
+        left[g] -= room - left[s]
+        if left[g] < room:
+            small.append(large.pop())
+    return bits, threshold, alias
+
+
 def table_choices(table, coordinates: list, q: int) -> dict:
     """
     What the rows of a table do to the visible rows of a mechanism.
