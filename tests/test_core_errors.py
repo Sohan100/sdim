@@ -19,6 +19,12 @@ from sdim.stim_io import from_stim
 PRIMES = (2, 3, 5, 7, 65537, 2147483629)
 
 
+@pytest.fixture(autouse=True)
+def _independent_reference(monkeypatch):
+    # Keep the comparison against the flat walk even on circuits eligible for folding.
+    monkeypatch.setattr("sdim.dem._repeated_model", lambda circuit, merge, unread: None)
+
+
 def _held(circuit):
     held = held_of(circuit)
     if held is None:

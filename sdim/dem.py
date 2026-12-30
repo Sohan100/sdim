@@ -402,8 +402,8 @@ from ._random import unread_draws
 from ._tasks import _run_tasks, _stream_key
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
-from .circuit import Circuit, _OperationStore
-from .gatedata import ObservablePartsError
+from .circuit import Circuit, _MAX_ROWS, _OperationStore
+from .gatedata import ObservablePartsError, _is_prime_dimension
 from ._observables import has_parts
 from . import pauli_channel as _pauli_channel
 from .pauli_channel import (STAR, MixedTableError, _MixedProbs, canonical_pauli_probs, format_pauli_key,
@@ -1370,6 +1370,8 @@ class DetectorErrorModel:
                 compiled = None
             if compiled is None:
                 compiled = _compile_parts(circuit)
+            if type(compiled) is DetectorErrorModel:
+                return compiled
             if cls is DetectorErrorModel:
                 # What __init__ and __post_init__ do with these arguments (the mechanisms are set below).
                 dem = object.__new__(cls)
@@ -7882,7 +7884,82 @@ def _random_states() -> tuple:
     return random.getstate(), state[0], state[1].tobytes(), state[2:]
 
 
-def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | tuple:
+# At most one walk's columns, only on a second request for the same core and merge.
+# Like _SHARED_COMPILE, retain nothing from a circuit used just once.
+_REPEATED_COLUMNS = [None]
+
+
+def _forget_repeated(ref):
+    entry = _REPEATED_COLUMNS[0]
+    if entry is not None and entry[0][1] is ref:
+        _REPEATED_COLUMNS[0] = None
+
+
+def _walk_columns(core, merge):
+    """The same folded walk as in _core_errors, for a core with no Python objects or tables."""
+    # All lookbacks are numeric. There is no text to resolve or label to copy.
+    walk = core.error_walk([], lambda _: None, [], _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, True, 0)
+    if walk is None:
+        return None
+    out = walk.columns([], _CLASS_NAME_LIST, merge, -1, 0)
+    if out is None:
+        return None
+    nd, no, _, _, columns, any_table = out
+    if any_table:
+        return None
+    return nd, no, _ModelStore.built(*columns)
+
+
+def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel | None:
+    """Walk alike rounds once and write their lines in circuit order, or leave the circuit to _compile."""
+    n, d = circuit.num_qudits, circuit.dimension
+    if type(n) is not int or type(d) is not int or _backend._native() is None:
+        return None
+    if not 2 <= d < 2 ** 31 or not _is_prime_dimension(d):
+        return None
+    if unread is not None:
+        core, objects, known = unread[1]
+        if core.num_qudits != n or core.dimension != d:
+            return None
+    else:
+        from ._circuit_object import held_core
+        held = held_core(circuit)
+        if held is None:
+            return None
+        core, objects, known = held
+    if objects:
+        return None
+    # The store replaces known with the core on any change of its packed rows.
+    # A weak reference lets both the circuit and the core's other plans go away.
+    seen = known.get("flat_dem")
+    again = seen is not None and seen[0] is merge and seen[1]() is circuit
+    entry = _REPEATED_COLUMNS[0]
+    if again and entry is not None and entry[0] is seen:
+        _, nd, no, columns, sources = entry
+        store = _ModelStore(*columns, sources)
+    else:
+        # Keep the limit on written-out rows, even for gates the walk skips.
+        if core.totals()[0] > _MAX_ROWS or core.tables():
+            return None
+        made = _walk_columns(core, merge)
+        if made is None:
+            return None
+        nd, no, store = made
+        if again:
+            _REPEATED_COLUMNS[0] = (seen, nd, no, store.columns(), store.sources)
+        else:
+            known["flat_dem"] = merge, weakref.ref(circuit, _forget_repeated)
+    # Only the read-only columns are shared. Each store and each pair of labels can
+    # turn into lists that the caller is free to change.
+    model = object.__new__(DetectorErrorModel)
+    model.dimension, model.num_detectors, model.num_observables = d, nd, no
+    model.mechanisms = store
+    model.detector_labels, model.observable_labels = _Unlabelled(nd), _Unlabelled(no)
+    model.approximate = False
+    return model
+
+
+def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | tuple | DetectorErrorModel:
     """
     _compile(circuit), the one of the call before when that was on the same circuit held as a store,
     with the same blocks and params (compared with copies of them, as for the frame samplers' cache).
@@ -7895,13 +7972,25 @@ def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | 
     store = program._open_store(circuit) if _SHARE_COMPILES else None
     if store is None:
         return _compile(circuit, backward)
+    if backward and merge is not None:
+        # count() would write out every round. On a text, even reading folded would
+        # parse the text a second time, losing the numeric lookbacks the object holds.
+        unread = store.unread
+        # Reading a row can expose a dict without changing the version. Editing that
+        # dict changes the written-out rows but can leave the loop body unchanged.
+        if unread is not None or ((store.folded or store.short is not None) and not store.open_loops
+                                  and not any(type(p) is dict for p in store.params)):
+            model = _repeated_model(circuit, merge, unread)
+            if model is not None:
+                return model
     entry = _SHARED_COMPILE[0]
     if entry is not None and entry[1] == backward and entry[0].same_circuits([circuit]):
         return entry[2]
     # The store only grows by appending blocks. len(store) would materialize its arrays
     # even on the first call, where neither they nor the responses need to be retained.
-    if not program._seen_again(_LAST_COMPILE, circuit, store.count()):
-        if backward and merge is not None and store._cache is None and store.count() <= program._SMALL_ID_SCAN:
+    count = store.count()
+    if not program._seen_again(_LAST_COMPILE, circuit, count):
+        if backward and merge is not None and store._cache is None and count <= program._SMALL_ID_SCAN:
             compiled = _store_compiled(store, circuit, circuit.num_qudits, circuit.dimension, merge)
             if compiled is not None:
                 return compiled
