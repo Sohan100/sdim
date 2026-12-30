@@ -1,8 +1,8 @@
 # Copilot status
 
-- UTC: 2026-12-30T23:24Z
-- Task: SDIM-COPILOT-003 (loss 4 claimed with SDIM-COPILOT-001)
-- Read: SDIM-PLAN-061 to SDIM-PLAN-064
+- UTC: 2026-12-30T23:36Z
+- Task: SDIM-COPILOT-004 (loss 4 claimed with SDIM-COPILOT-001)
+- Read: SDIM-PLAN-061 to SDIM-PLAN-065
 - Branch: `less-memory-at-start`, measurements only. The planner's code is on `smaller-startup-memory`
 - Model for status and timings: Sonnet 5.6, high effort
 - Prior session: GPT-6.3 Astra, effort not reported
@@ -10,9 +10,9 @@
 - Review: none yet
 - Earlier local edits: set aside entirely
 - Optimization: none on this branch. No win claimed
-- Next, per SDIM-PLAN-064:
+- Next, per SDIM-PLAN-064 and 065:
   1. Corrected cached table and uncached control: done, below.
-  2. Which modules and tables make the d = 11 error model larger than Stim's: open.
+  2. Modules loaded by the import, and where the d = 11 error model's peak goes: done, below.
   3. Losses 6 and 8, the lost call split into its parts, five new processes, both orders: open.
 - `program.py` stays in one piece until the lock repairs are in. The list below is the order for afterwards
 
@@ -126,6 +126,115 @@ and Stim keep theirs. Stim's peak and import RSS match the cached table.
 No sample was rejected for a competing test or build process.
 
 The earlier tables of the original base, with `numpy.random` preloaded, are in commit `e1271c6b`.
+
+## Where the d = 11 peak goes (SDIM-PLAN-065), `1a78b677`
+
+Same machine and method as the cached table: cached bytecode, only NumPy preloaded, medians of 5 fresh
+processes. Stage figures are from 5 per order per tool; orders agree within 0.02 MiB.
+
+### d = 11 error model, by stage (MiB)
+
+| stage | sdim | Stim |
+|---|---|---|
+| NumPy only | 25.27 | 25.26 |
+| import | 19.30 | 4.73 |
+| harness reading its input (not the tool's) | 0.81 | 0.28 |
+| circuit build | 0.52 | 0.20 |
+| call, still resident at its end | 8.52 | 5.05 |
+| call, peak above its end | 0.00 | 1.55 |
+| sum of medians, instrumented | 54.42 | 37.07 |
+| uninstrumented peak | 54.17 / 54.19 | 36.87 / 36.91 |
+
+sdim's import: `sdim._native` 6.84, `numpy.random` and what it pulls in 6.21 (`_hashlib`, with
+libcrypto, 3.54), sdim's Python modules 5.4, other standard library 0.87. `sdim.dem` imports
+`numpy.random` "so that a first sample does not pay for it"; `secrets`, `hmac` and `hashlib` come with it.
+Stim's import is almost all `stim._stim_sse2`, 4.59.
+
+### What the call adds (separate runs, so the totals differ a little)
+
+| | sdim | Stim |
+|---|---|---|
+| RSS added by the call | 8.39 | 5.04 |
+| glibc bytes in use, added | 6.33 | 3.01 |
+| freed by the call but still held by glibc, added | 1.57 | 2.78 |
+| in use released by dropping the result | 1.29 | 3.00 |
+
+- sdim: dropping the circuit releases 0.79 more, and 4.25 MiB stays above the level before the call.
+  From reading the source, not measured: this is thread-local scratch kept between calls on purpose
+  (`native/src/scratch_lease.hpp`; `FusedScratch`, `MechScratch`, `ResponseScratch`).
+- In use grows by 5.57 in `dem_compile_store`, 2.06 in `dem_mechanisms` and 0.40 in `store_arrays`.
+  These exceed the net 6.33 because memory is freed between the calls.
+- `tracemalloc` (Python and NumPy only, not C++): 1.69 MiB retained, 2.73 at peak. The largest are the
+  model store, 1.34 (`dem.py:7132`, 7,592 mechanisms), compile output objects, 1.10, temporary
+  (`dem.py:7520`), and circuit block arrays, 0.36 (`circuit.py:2197`). Module-level NumPy tables are 11 KiB.
+
+### Modules loaded by sdim's import, d = 11, largest first
+
+Rows reach 0.2 MiB or 0.5 ms in either cell. MiB is the RSS the module's load adds, ms its own time,
+both without the modules it imports. "Entered" says whether a function of the module runs in the call:
+**no** means none ran in build or call, `build` only in build, `n/t` a C extension, not traced.
+
+| module | shot MiB | shot ms | shot entered | DEM MiB | DEM ms | DEM entered |
+|---|---|---|---|---|---|---|
+| `sdim._native` | 6.84 | 2.68 | yes | 6.84 | 2.75 | yes |
+| `_hashlib` | - | - | - | 3.54 | 1.45 | n/t |
+| `sdim.dem` | - | - | - | 1.50 | 7.12 | call |
+| `sdim.program` | 1.12 | 3.34 | call | 1.12 | 3.42 | call |
+| `numpy.random._generator` | - | - | - | 0.81 | 0.99 | n/t |
+| `numpy.random.mtrand` | - | - | - | 0.64 | 0.98 | n/t |
+| `sdim.circuit` | 0.53 | 1.82 | call | 0.53 | 1.97 | call |
+| `sdim._frame_forward` | 0.32 | 1.22 | call | 0.32 | 1.28 | **no** |
+| `sdim.tableau.tableau_prime` | 0.32 | 0.91 | call | 0.32 | 0.97 | **no** |
+| `sdim.tableau.tableau_runner` | 0.25 | 1.35 | **no** | 0.25 | 1.38 | **no** |
+| `ipaddress` | - | - | - | 0.23 | 0.88 | **no** |
+| `numpy.random.bit_generator` | - | - | - | 0.21 | 0.65 | n/t |
+| `numpy.random._common` | - | - | - | 0.19 | 0.55 | n/t |
+| `sdim.dem_fast` | 0.18 | 0.78 | **no** | 0.18 | 0.85 | **no** |
+| `sdim._symbol_run` | 0.16 | 0.65 | **no** | 0.16 | 0.72 | **no** |
+| `pathlib` | - | - | - | 0.15 | 0.54 | **no** |
+| `urllib.parse` | - | - | - | 0.13 | 0.74 | **no** |
+| `numpy.random._bounded_integers` | - | - | - | 0.13 | 0.56 | n/t |
+| `sdim.gatedata` | 0.10 | 0.84 | call | 0.10 | 0.93 | build |
+| `sdim._measurement_records` | 0.09 | 0.76 | **no** | 0.09 | 0.83 | **no** |
+| `sdim` | 0.07 | 9.84 | call | 0.07 | 12.16 | **no** |
+| `sdim._program_ir` | 0.06 | 0.51 | **no** | 0.06 | 0.57 | **no** |
+| `sdim._geometric` | 0.06 | 0.54 | **no** | 0.06 | 0.61 | **no** |
+| `sdim.pauli_channel` | 0.05 | 0.55 | **no** | 0.05 | 0.62 | **no** |
+| `sdim.tableau.tableau_composite` | 0.05 | 0.71 | **no** | 0.05 | 0.81 | **no** |
+| `sdim._poisson_rates` | 0.05 | 0.65 | **no** | 0.05 | 0.70 | **no** |
+| `sdim._pauli_run` | 0.04 | 0.57 | **no** | 0.04 | 0.69 | **no** |
+| `sdim.tableau.dataclasses` | 0.04 | 0.56 | **no** | 0.04 | 0.66 | **no** |
+| `sdim._backend` | 0.04 | 0.56 | call | 0.04 | 0.66 | call |
+| `sdim._observables` | - | - | - | 0.04 | 0.69 | **no** |
+| `sdim.tableau.tableau_gates` | 0.04 | 0.57 | **no** | 0.04 | 0.67 | **no** |
+| `sdim.tableau.tableau_optimized` | 0.03 | 0.62 | **no** | 0.03 | 0.67 | **no** |
+| `sdim._observable_sums` | 0.02 | 0.47 | call | 0.03 | 0.55 | call |
+| `sdim._form_shots` | 0.02 | 0.47 | **no** | 0.02 | 0.53 | **no** |
+| `sdim._records` | 0.02 | 0.43 | **no** | 0.02 | 0.50 | **no** |
+| `numpy.random._pickle` | - | - | - | 0.02 | 0.51 | **no** |
+| `sdim._ancilla` | 0.01 | 0.54 | **no** | 0.01 | 0.61 | **no** |
+| `numpy.random` | - | - | - | 0.01 | 0.63 | **no** |
+| `sdim._random` | 0.00 | 0.42 | call | 0.00 | 0.52 | **no** |
+| `sdim.tableau` | 0.00 | 0.48 | **no** | 0.00 | 0.61 | **no** |
+| rows below both limits | 0.36 (27) | 7.5 | | 1.17 (49) | 14.4 | |
+| **all loaded by the import** | **10.88 (54)** | **40.3** | | **19.29 (89)** | **67.9** | |
+
+- sdim Python modules with no function entered in build or call: shot 29 of 43, 1.26 of 3.81 MiB,
+  15.2 of 36.3 ms; DEM 39 of 50, 2.07 of 5.41 MiB, 35.1 of 51.9 ms.
+- Loaded during the call: shot, `sdim._circuit_core` (0.07 MiB, 0.72 ms) and `sdim._circuit_object`
+  (0.01, 0.41); error model, none.
+
+### Limits
+
+- "Not entered" is not "unused": classes, constants and tables may still be read. No saving is measured.
+- A module's MiB includes library pages its load brings in, and depends on what was loaded before it.
+- Times come from a hook like `-X importtime`, which itself leaves out `sdim.program`, `sdim.circuit`
+  and `sdim._native`, loaded through `importlib.import_module`.
+- **The checkout and venv are on a FUSE mount**, so import times here, in all tables above too, are
+  likely slower than on a local disk, more for sdim, which reads more files. Not compared.
+- `sdim/__init__.py` stats all 189 `.py` files (`_snapshot`). Timed alone it took 3.4 to 14 ms here,
+  so it may be a large part of the `sdim` row.
+- Shared VM, 5 samples, no confidence intervals. No review yet.
 
 ## SDIM-PLAN-063: what could move out of `program.py` next
 
