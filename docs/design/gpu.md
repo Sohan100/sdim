@@ -2,7 +2,7 @@
 
 Part of the [sdim documentation](../../README.md).
 
-This page plans the GPU code of the event samplers. The draws are those of [noise-events.md](noise-events.md), [frame-events.md](frame-events.md) and [measurement-records.md](measurement-records.md), so a seed gives the same bytes on a GPU and on the CPU. The code is private and nothing in sdim calls it yet. It has only run on a stand-in for a GPU so far, and every GPU time on this page is an estimate.
+This page plans the GPU code of the event samplers. The draws are those of [noise-events.md](noise-events.md), [frame-events.md](frame-events.md) and [measurement-records.md](measurement-records.md), so a seed gives the same bytes on a GPU and on the CPU. The code is private and nothing in sdim calls it yet. The GPU times for sampling are estimates. The section on decoding also gives measurements on an A100.
 
 ## What runs where
 
@@ -61,7 +61,7 @@ Composite $q$ and records without the columns of RESET stay on the CPU.
 
 clang writes PTX 7.0, which drivers from r445 on accept. `nvcc` 13.5 writes PTX 9.5, which needs r620. The target is sm_75, and `ptxas` 13.5 accepts the files for sm_75, sm_80, sm_90 and sm_120.
 
-The tests need no GPU. A test without clang compares the hash of the C++ sources with the one in the first line of each PTX file. `tests/gpu/driver.cpp` is a stand-in for the driver that runs the kernels in loops, in order or shuffled, on one or several threads. The kernels come from two places: the C++ source, and the PTX file itself, which `tests/gpu/ptx_to_c.py` turns into C. Both give the stored rows of `event_vectors.json` and those of the CPU on random models at 13 values of $q$ from 2 to 2147483629. A real GPU still has to show that its driver takes the PTX, that the bytes are equal there, and how fast it is.
+The tests need no GPU. A test without clang compares the hash of the C++ sources with the one in the first line of each PTX file. `tests/gpu/driver.cpp` is a stand-in for the driver that runs the kernels in loops, in order or shuffled, on one or several threads. The kernels come from two places: the C++ source, and the PTX file itself, which `tests/gpu/ptx_to_c.py` turns into C. Both give the stored rows of `event_vectors.json` and those of the CPU on random models at 13 values of $q$ from 2 to 2147483629. For the sampling estimates below, the same checks and timings on real hardware are still needed.
 
 ## What it can gain
 
@@ -124,21 +124,37 @@ potential at the boundary. Then every solution predicts the XOR of the fired pot
 odd cluster contributes zero. A redundant check inside a cluster can flag a conflict early. On conflict or overflow,
 copy that shot to the unchanged CPU decoder. Never guess a prediction.
 
-| Distance | Graph bytes | Row bytes | Vertex limit $M$ | Work bytes/shot | Shots in 256 MiB | CPU ns/shot, 64 cores | Find fired / grow / correct, one core, ns |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 5 | 2,284 | 16 | 64 | 517 | 502,784 | 13.1 | 84 / 214 / 168 |
-| 11 | 31,036 | 166 | 256 | 2,053 | 120,832 | 138.9 | 989 / 2,765 / 1,549 |
-| 21 | 236,076 | 1,156 | 512 | 4,101 | 50,944 | 1,040.8 | 6,929 / 24,576 / 10,386 |
+| Noise | Distance | Graph bytes | Row bytes | Vertex limit $M$ | Work bytes/shot | Shots in 256 MiB | CPU ns/shot, 64 cores | Find fired / grow / correct, one core, ns | Rows to retry |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0.001 | 5 | 2,284 | 16 | 64 | 517 | 502,784 | 13.1 | 84 / 214 / 168 | 441 |
+| 0.001 | 11 | 31,036 | 166 | 256 | 2,053 | 120,832 | 138.9 | 989 / 2,765 / 1,549 | 0 |
+| 0.001 | 21 | 236,076 | 1,156 | 512 | 4,101 | 50,944 | 1,040.8 | 6,929 / 24,576 / 10,386 | 0 |
+| 0.005 | 11 | 31,036 | 166 | 1,024 | 8,197 | 31,744 | 1,090.5 | 2,321 / 19,908 / 31,784 | 4,668 |
+| 0.005 | 21 | 236,076 | 1,156 | 4,096 | 32,773 | 7,680 | 9,586.1 | 15,922 / 186,966 / 253,516 | 180 |
 
 Work space is $M+1$ four-byte entries, $2M$ two-byte lookup slots and one byte for the prediction or flag. Capacity
 counts input and work space for one piece of whole sampler tiles, excluding the graph and retry buffers. The CPU times
-use the rotated surface codes of the grid at 7cc27865 with as many rounds as the distance, noise 0.001 and sampler
-seed 12346. We ran 1,048,576, 203,360 and 29,051 shots. The 64-core column is the median for pinned workers on one
-EPYC 7763 socket with dense byte rows. On one core we timed the scan for fired detectors separately from the mean
-growth and correction times. Those two probes each include about 29 ns of clock overhead and omit insertion of fired
-vertices. Growth took the longest at all three distances. The CPU traces flagged 441 shots at distance 5 and none at
-11 or 21 under these limits. An A100 trial must count launches, prediction copies and CPU retries and compare every
-bit with the CPU.
+use the rotated surface codes of the grid at 7cc27865 with as many rounds as the distance and sampler seed 12346.
+We ran 1,048,576, 203,360 and 29,051 shots at distances 5, 11 and 21 respectively. The 64-core column is the median
+for pinned workers on one EPYC 7763 socket with dense byte rows. On one core we timed the scan for fired detectors
+separately from the mean growth and correction times. Those two probes each include about 29 ns of clock overhead
+and omit insertion of fired vertices.
+
+The last column counts shots with a conflict or more than $M$ vertices in CPU traces. At noise 0.005 and distance 11,
+limits of 256 and 512 would send back 83,297 and 4,990 shots. At distance 21 the smallest shot needed 1,044 vertices,
+the largest 3,695. Even a limit of 2,048 would send back 3,820 shots. A limit of 4,096 needs 13 bits for a parent
+including the boundary. The root's answer and a child's potential can share one bit because only a child has a link.
+
+In a first trial at noise 0.001 the packed input was already on an A100 with 40 GB. We timed nine calls after a
+warm-up. The median includes launches, copies of predictions, copies of flagged rows and their CPU decoding.
+Sampling, input upload, decoder construction and workspace allocation were outside the timer. For a second CPU
+comparison we also supplied the lists of fired detectors in advance. The predictions agreed on all 1,280,987 shots.
+
+| Distance | A100 ns/shot | CPU ns/shot, 64 cores, lists ready | Speedup over lists | Rows retried |
+|---:|---:|---:|---:|---:|
+| 5 | 9.02 | 11.89 | 1.32× | 441 |
+| 11 | 49.82 | 111.95 | 2.25× | 0 |
+| 21 | 640.78 | 879.33 | 1.37× | 0 |
 
 ## Proposal for the public interface
 
