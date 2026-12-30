@@ -1214,3 +1214,38 @@ sys.exit(code)
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_fork_resets_only_the_sampler_locks_of_other_threads():
     subprocess.run([sys.executable, "-c", _FORK_IN_SAMPLER], check=True, timeout=60)
+
+
+_FORK_IN_NATIVE_LOCK = r"""
+import os, signal, threading, time, warnings
+from sdim._poisson_kernel import EventStream
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+
+# The first draw of a plan writes parts of it under a lock of the extension, on several threads and without the GIL.
+warnings.simplefilter("ignore", DeprecationWarning)
+model = DetectorErrorModel(3, 1000, 0, [ErrorMechanism(.001 * (1 + k % 7), [{k: 1, (k * 7 + 1) % 1000: 2}])
+                                        for k in range(1000)])
+for turn in range(60):
+    stream, started = EventStream(model, turn), threading.Event()
+
+    def draw():
+        started.set()
+        stream.sample(5000, threads=4)
+    other = threading.Thread(target=draw)
+    other.start()
+    started.wait()
+    time.sleep(5e-5 * (turn % 10))
+    child = os.fork()
+    if not child:
+        signal.alarm(20)
+        stream.sample(5000, threads=4)
+        os._exit(0)
+    code = os.waitpid(child, 0)[1]
+    other.join()
+    assert code == 0, (turn, code)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork") or sdim._backend._native() is None, reason="needs os.fork and sdim._native")
+def test_a_fork_leaves_no_lock_of_the_extension_held():
+    subprocess.run([sys.executable, "-c", _FORK_IN_NATIVE_LOCK], check=True, timeout=300)
