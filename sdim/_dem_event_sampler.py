@@ -15,15 +15,13 @@ reads as never and always, and one that it refuses with its own error. So do the
 
 from __future__ import annotations
 
-import copy
 import functools
-import operator
-import threading
 
 import numpy as np
 
 from . import _backend
 from . import _poisson_kernel as kernel
+from ._dem_event_first import EventDemSampler, SmallCalls, _native_key
 from ._locks import alone_under_lock, under_lock
 from ._model_store import ModelStore
 from ._poisson_plan import DEM_STREAM, value_bytes
@@ -34,18 +32,15 @@ from .dem import (
     ErrorMechanism,
     SparseDetectors,
     _bit_packed_rows,
-    _check_bit_packed,
     _join_sparse,
     _no_sparse,
     _packed_nonzeros,
     _postselect_indices,
     _postselected,
     _run_tasks,
-    _sample_dtype,
     _sparse_from_counts,
     _sparse_rows,
     _sparsify,
-    _stream_key,
 )
 
 # About the time that a shot and an event of sparse rows take, and the work that is worth a thread.
@@ -54,9 +49,6 @@ _SPARSE_SHOT_NS, _SPARSE_EVENT_NS, _SPARSE_THREAD_NS = 20, 20, 500_000
 _SPARSE_PIECE_BYTES = 1 << 22
 # The types of the rows of a tile by the bytes of a value.
 _ROW_TYPES = {n: np.dtype(f"u{n}") for n in (1, 2, 4)}
-# Calls of at most this many shots, those of a tile, try `_EventRows.sample_small`.
-_SMALL_SHOTS = 1024
-_BYTES = np.dtype(np.uint8)
 
 
 class _DefaultSampler(CompiledDemSampler):
@@ -82,17 +74,7 @@ class _NativePlan:
         return np.array([[0, int(events % 1 * 2 ** 64), int(events)]], dtype=np.uint64)
 
 
-def _native_key(seed) -> tuple | None:
-    """The key of the stream of an int or a SeedSequence, or None without sdim._native and for any other seed."""
-    native = _backend._native()
-    if native is None:
-        return None
-    if type(seed) is int:
-        return native.seed_stream_key(seed)
-    return tuple(map(int, _stream_key(seed))) if type(seed) is np.random.SeedSequence else None
-
-
-class _EventRows(kernel.EventStream):
+class _EventRows(SmallCalls, kernel.EventStream):
     """An `EventStream` that writes to arrays of the caller."""
 
     # What `EventStream.__init__` sets, for the streams of `native_rows`. The cached properties are for later calls.
@@ -117,31 +99,14 @@ class _EventRows(kernel.EventStream):
         return _ROW_TYPES[1 if q == 2 else value_bytes(q)]
 
     def __init__(self, dem, seed, plan=None, made: tuple | None = None):
+        # `made` is (key, rows) of `native_rows`, or (None, None) to build the plan without trying that call.
         key, made = made or (None if plan is not None else _native_key(seed), None)
         if made is None and key is not None and type(dem.__dict__.get("mechanisms")) is ModelStore:
             made = native_rows(dem, *key, DEM_STREAM)
         if made is None:
             super().__init__(dem, seed, plan=plan)
             return
-        self._made, self._rows, self.copy = made, made[3], made[4]
-        self._start, self._gamma = key
-        self._columns = (dem.num_detectors, dem.num_observables)
-        self._lock = threading.RLock()
-        self._isa = _backend.native_isa()
-
-    def sample_small(self, shots: int, dtype, bit_packed: bool) -> tuple | None:
-        """
-        `sample` for a small call, by one native call that makes the arrays. None if it does not take them. The caller holds
-        the lock of its sampler, so that no other call uses this stream.
-        """
-        rows = self._rows
-        if rows is None:
-            return None
-        first = self._next
-        made = rows.sample_new(first, shots, _BYTES if bit_packed else dtype, *self._columns, bit_packed, self._isa)
-        if made is not None:
-            self._next = first + shots
-        return made
+        self._hold(dem, key, made)
 
     def fill(self, det, obs, bit_packed: bool, write: int = kernel._WRITE_ALL) -> None:
         """Writes the next len(det) shots to every row of two C-contiguous arrays of one type."""
@@ -238,13 +203,13 @@ def _copied(dem) -> DetectorErrorModel:
     return _model_of(mechanisms, dem.dimension, dem.num_detectors, dem.num_observables)
 
 
-def _rows_of(dem, seed) -> _EventRows | None:
-    """The stream of a model, or None for one that keeps the default walk."""
+def _rows_of(dem, seed, made: tuple | None = None) -> _EventRows | None:
+    """The stream of a model, or None for one that keeps the default walk. `made` is for `_EventRows`."""
     q = dem.dimension
     if type(q) is not int or not 2 <= q < 1 << 31:
         return None
     try:
-        return _EventRows(dem, seed)
+        return _EventRows(dem, seed, made=made)
     except (TypeError, ValueError):
         # The default walk samples the model or says what is wrong with it. A TypeError comes from a probability that is
         # no number.
@@ -305,30 +270,15 @@ def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> 
     return sampler.sample(shots, postselect=postselect, bit_packed=bit_packed)
 
 
-def _own_seed(seed):
-    """
-    The seed for a sampler that reads it again later: an int, or a SeedSequence that shares nothing with the caller's seed.
-
-    A SeedSequence keeps the list or the array it is made from, so it is copied as a whole, with the state it has now.
-    """
-    if type(seed) is int:
-        return seed
-    try:
-        return copy.deepcopy(seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed))
-    except (TypeError, ValueError):
-        return seed     # not a seed: the default walk says so, after its checks of the model
-
-
-def start(sampler, dem, seed, dtype, fast: bool) -> bool:
-    """Makes a new `CompiledDemSampler` an `EventDemSampler`. False, with nothing changed, for the default walk."""
-    dtype = _sample_dtype(dtype, dem.dimension)
-    dem = _with_number(dem)
-    # The default walk behind the sampler is made later, from the same seed. None becomes one fresh entropy for both.
-    seed = _own_seed(seed)
+def start_without_native(sampler, dem, seed, dtype, fast: bool) -> bool:
+    """`start` of `sdim._dem_event_first` for a model that its native call does not take, with its dtype and seed."""
+    given, dem = dem, _with_number(dem)
+    # The native call has refused the model as it was given, so only one with another dimension tries it here.
+    tried = (None, None) if dem is given else None
     # The arrays of a store never change. A list can change later, so the stream comes with a copy of it. Where it does not,
     # the default walk packs the list now. It comes before the plan, which does not check the tables, so both routes refuse
     # the same models with the same errors.
-    rows = _copied_rows(dem, seed)
+    rows = None if tried else _copied_rows(dem, seed)
     keeps = rows is not None or type(dem.__dict__.get("mechanisms")) is ModelStore
     try:
         default = None if keeps else _DefaultSampler(dem, seed, dtype)
@@ -336,7 +286,7 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
         if not fast:
             raise
         return False        # the fast walk reports the error in its own order
-    rows = rows or _rows_of(dem, seed)
+    rows = rows or _rows_of(dem, seed, tried)
     if rows is None:
         return False
     sampler.__class__ = EventDemSampler
@@ -344,31 +294,8 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
     return True
 
 
-class EventDemSampler(CompiledDemSampler):
-    """
-    A `CompiledDemSampler` that draws its rows from noise events.
-
-    Consecutive calls continue one stream, however the shots are split over them. `fast` is accepted: fast=True and
-    fast=False draw the same rows and offer every call.
-
-    The lists of a call with `return_fired` are read off the same events, so its rows are those of the call without it.
-    Shots with a given number of faults and `apply_fired` go to a sampler of the default walk with the same model and seed.
-    """
-
-    def _set(self, dem, seed, dtype, fast: bool, rows: _EventRows, default) -> None:
-        self._dtype = dtype
-        self._dimension = dem.dimension
-        self._num_detectors, self._num_observables = dem.num_detectors, dem.num_observables
-        self._fast = True if fast else None
-        self._events = rows
-        # The model for the lists and for the default walk: the arrays of a store, which never change, or a list of its own.
-        store = dem.__dict__.get("mechanisms") if rows.copy is None else rows.copy
-        self._model_args = store, seed
-        self._default_made = default
-        # What `_fired_lists` returns, made on first use.
-        self._lists_made = None
-        self._lock = threading.RLock()
-        self._made_lock = threading.RLock()
+class _Rest:
+    """The methods of `EventDemSampler` that its first rows do not need. The loop below puts them in that class."""
 
     def _model(self) -> DetectorErrorModel:
         """A model of the sampler's own. The caller's can have made its list since then and changed it."""
@@ -415,44 +342,18 @@ class EventDemSampler(CompiledDemSampler):
     _fired_arrays = property(lambda self: self._default()._fired_arrays)
     _loose = property(lambda self: self._default()._loose)
 
-    def _place(self) -> int:
-        """Where the stream is, for `_go_to`. The caller holds the lock of what draws from this sampler."""
-        return self._events._next
-
-    def _go_to(self, place: int | None) -> None:
-        """Back to a `_place`, or to the start of the stream for None."""
-        self._events._next = place or 0
-
-    def _given_seed(self):
-        """The seed of the sampler."""
-        return self._model_args[1]
-
-    def _refuse_fast(self, what: str) -> None:
-        """The events offer every call with fast=True."""
-
-    def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
-        shots = operator.index(shots)
-        if shots < 0:
-            raise ValueError(f"cannot draw {shots} shots")
+    def _sample_more(self, shots: int, return_fired: bool, postselect, bit_packed: bool) -> tuple:
+        """`sample` with `return_fired` or `postselect`, for arguments that it has checked."""
         if bit_packed:
-            _check_bit_packed(self._dimension)
-            if postselect is not None or return_fired:
-                result = self.sample(shots, return_fired, postselect=postselect)
-                return (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
+            result = self.sample(shots, return_fired, postselect=postselect)
+            return (_bit_packed_rows(result[0]), _bit_packed_rows(result[1])) + tuple(result[2:])
         if postselect is not None:
             mask = _postselect_indices(postselect, self._num_detectors)
             # Arrays that own their data, so that the kept rows shrink them in place.
             with _backend._without_pool():
                 result = self.sample(shots, return_fired)
             return _postselected(result, mask)
-        if return_fired:
-            return self._with_lists(shots, lambda: self._events.sample(shots, self._dtype))
-        if 0 < shots <= _SMALL_SHOTS and shots * (self._num_detectors >> 3 if bit_packed else self._num_detectors
-                                                  * self._dtype.itemsize) < kernel._SMALL_BYTES:
-            result = alone_under_lock(self._lock, self._events.sample_small, shots, self._dtype, bool(bit_packed))
-            if result is not None:
-                return result
-        return alone_under_lock(self._lock, self._events.sample, shots, self._dtype, bool(bit_packed))
+        return self._with_lists(shots, lambda: self._events.sample(shots, self._dtype))
 
     def _sample_rows(self, det, obs, packed) -> None:
         alone_under_lock(self._lock, self._events.fill, det, obs, packed is not None)
@@ -518,3 +419,8 @@ class EventDemSampler(CompiledDemSampler):
 
     def apply_fired(self, fired, dtype=None):
         return self._default().apply_fired(fired, dtype)
+
+
+for _name, _value in vars(_Rest).items():
+    if not _name.startswith("__"):
+        setattr(EventDemSampler, _name, _value)

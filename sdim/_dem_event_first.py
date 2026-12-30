@@ -1,0 +1,212 @@
+"""
+The part of the DEM sampler on noise events that a sampler with the C++ extension needs up to its first rows.
+
+`sdim.dem` imports it with the first sampler, so the module is small and imports only what it uses there. The rest is in
+`sdim._dem_event_sampler`, which the first call that needs it imports.
+"""
+
+from __future__ import annotations
+
+import copy
+import operator
+import threading
+
+import numpy as np
+
+from . import _backend
+from ._locks import alone_under_lock
+from ._model_store import ModelStore
+from ._poisson_plan import DEM_STREAM
+from ._poisson_rows import native_rows
+from .dem import CompiledDemSampler, _check_bit_packed, _sample_dtype, _stream_key
+
+# A call for so few shots, those of a tile, and bytes of detectors tries `FirstRows.sample_small`.
+_SMALL_SHOTS, _SMALL_BYTES = 1024, 1 << 16
+_BYTES = np.dtype(np.uint8)
+
+
+def _native_key(seed) -> tuple | None:
+    """The key of the stream of an int or a SeedSequence, or None without sdim._native and for any other seed."""
+    native = _backend._native()
+    if native is None:
+        return None
+    if type(seed) is int:
+        return native.seed_stream_key(seed)
+    return tuple(map(int, _stream_key(seed))) if type(seed) is np.random.SeedSequence else None
+
+
+class SmallCalls:
+    """What a stream of `native_rows` holds, and its small calls."""
+
+    _next = 0
+
+    def _hold(self, dem, key: tuple, made: tuple) -> None:
+        self._made, self._rows, self.copy = made, made[3], made[4]
+        self._start, self._gamma = key
+        self._columns = (dem.num_detectors, dem.num_observables)
+        self._lock = threading.RLock()
+        self._isa = _backend.native_isa()
+
+    def sample_small(self, shots: int, dtype, bit_packed: bool) -> tuple | None:
+        """
+        `sample` for a small call, by one native call that makes the arrays. None if it does not take them. The caller holds
+        the lock of its sampler, so that no other call uses this stream.
+        """
+        rows = self._rows
+        if rows is None:
+            return None
+        first = self._next
+        made = rows.sample_new(first, shots, _BYTES if bit_packed else dtype, *self._columns, bit_packed, self._isa)
+        if made is not None:
+            self._next = first + shots
+        return made
+
+
+class FirstRows(SmallCalls):
+    """The stream of a new sampler. It becomes an `_EventRows` when something asks for more than its small calls."""
+
+    def __getattr__(self, name):
+        from ._dem_event_sampler import _EventRows
+
+        # Both classes keep the same attributes, so another thread can be in a small call or do the same here.
+        self.__class__ = _EventRows
+        return getattr(self, name)
+
+
+class _Later:
+    """An attribute of `EventDemSampler` that `sdim._dem_event_sampler` puts in this place when it is imported."""
+
+    def __set_name__(self, owner, name):
+        self.owner, self.name = owner, name
+
+    def __get__(self, obj, owner=None):
+        from . import _dem_event_sampler  # noqa: F401
+
+        return vars(self.owner)[self.name].__get__(obj, owner)
+
+
+def native_stream(dem, seed) -> FirstRows | None:
+    """
+    The stream of a model from one native call, with a copy of a plain list of mechanisms. None without sdim._native and for
+    a model or a seed that this call does not take.
+    """
+    held, q, sizes = dem.__dict__.get("mechanisms"), dem.dimension, (dem.num_detectors, dem.num_observables)
+    if type(held) is not ModelStore and type(held) is not list or type(q) is not int or not 2 <= q < 1 << 31:
+        return None
+    if type(sizes[0]) is not int or type(sizes[1]) is not int or min(sizes) < 0:
+        return None
+    key = _native_key(seed)
+    made = None if key is None else native_rows(dem, *key, DEM_STREAM)
+    if made is None:
+        return None
+    rows = FirstRows()
+    rows._hold(dem, key, made)
+    return rows
+
+
+def _own_seed(seed):
+    """
+    The seed for a sampler that reads it again later: an int, or a SeedSequence that shares nothing with the caller's seed.
+
+    A SeedSequence keeps the list or the array it is made from, so it is copied as a whole, with the state it has now.
+    """
+    if type(seed) is int:
+        return seed
+    try:
+        return copy.deepcopy(seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed))
+    except (TypeError, ValueError):
+        return seed     # not a seed: the default walk says so, after its checks of the model
+
+
+def start(sampler, dem, seed, dtype, fast: bool) -> bool:
+    """Makes a new `CompiledDemSampler` an `EventDemSampler`. False, with nothing changed, for the default walk."""
+    dtype = _sample_dtype(dtype, dem.dimension)
+    # The default walk behind the sampler is made later, from the same seed. None becomes one fresh entropy for both.
+    seed = _own_seed(seed)
+    try:
+        rows = native_stream(dem, seed)
+    except (TypeError, ValueError):
+        if type(dem.__dict__.get("mechanisms")) is not ModelStore:
+            raise
+        rows = None         # the default walk samples the model or says what is wrong with it
+    if rows is None:
+        from ._dem_event_sampler import start_without_native
+
+        return start_without_native(sampler, dem, seed, dtype, fast)
+    sampler.__class__ = EventDemSampler
+    sampler._set(dem, seed, dtype, fast, rows, None)
+    return True
+
+
+class EventDemSampler(CompiledDemSampler):
+    """
+    A `CompiledDemSampler` that draws its rows from noise events.
+
+    Consecutive calls continue one stream, however the shots are split over them. `fast` is accepted: fast=True and
+    fast=False draw the same rows and offer every call.
+
+    The lists of a call with `return_fired` are read off the same events, so its rows are those of the call without it.
+    Shots with a given number of faults and `apply_fired` go to a sampler of the default walk with the same model and seed.
+    """
+
+    def _set(self, dem, seed, dtype, fast: bool, rows, default) -> None:
+        self._dtype = dtype
+        self._dimension = dem.dimension
+        self._num_detectors, self._num_observables = dem.num_detectors, dem.num_observables
+        self._fast = True if fast else None
+        self._events = rows
+        # The model for the lists and for the default walk: the arrays of a store, which never change, or a list of its own.
+        store = dem.__dict__.get("mechanisms") if rows.copy is None else rows.copy
+        self._model_args = store, seed
+        self._default_made = default
+        # What `_fired_lists` returns, made on first use.
+        self._lists_made = None
+        self._lock = threading.RLock()
+        self._made_lock = threading.RLock()
+
+    def sample(self, shots: int, return_fired: bool = False, *, postselect=None, bit_packed: bool = False):
+        shots = operator.index(shots)
+        if shots < 0:
+            raise ValueError(f"cannot draw {shots} shots")
+        if bit_packed:
+            _check_bit_packed(self._dimension)
+        if postselect is not None or return_fired:
+            return self._sample_more(shots, return_fired, postselect, bit_packed)
+        if 0 < shots <= _SMALL_SHOTS and shots * (self._num_detectors >> 3 if bit_packed else self._num_detectors
+                                                  * self._dtype.itemsize) < _SMALL_BYTES:
+            result = alone_under_lock(self._lock, self._events.sample_small, shots, self._dtype, bool(bit_packed))
+            if result is not None:
+                return result
+        return alone_under_lock(self._lock, self._events.sample, shots, self._dtype, bool(bit_packed))
+
+    def _place(self) -> int:
+        """Where the stream is, for `_go_to`. The caller holds the lock of what draws from this sampler."""
+        return self._events._next
+
+    def _go_to(self, place: int | None) -> None:
+        """Back to a `_place`, or to the start of the stream for None."""
+        self._events._next = place or 0
+
+    def _given_seed(self):
+        """The seed of the sampler."""
+        return self._model_args[1]
+
+    def _refuse_fast(self, what: str) -> None:
+        """The events offer every call with fast=True."""
+
+    # The names of `_Rest` in sdim._dem_event_sampler.
+    _sample_more = _Later()
+    _model = _Later()
+    _default = _Later()
+    _fired_lists = _Later()
+    _fault_count = _Later()
+    _arrays = _Later()
+    _fired_arrays = _Later()
+    _loose = _Later()
+    _sample_rows = _Later()
+    _with_lists = _Later()
+    _sample_sparse = _Later()
+    _sparse = _Later()
+    fault_count_distribution = _Later()
+    sample_with_fault_count = _Later()
+    apply_fired = _Later()

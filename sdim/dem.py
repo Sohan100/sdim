@@ -451,7 +451,7 @@ _BACKWARD = True
 # Whether the samplers draw with the chain walk of `sdim.dem_chain`: another random stream of the
 # same law, which only tests turn on. It goes before the noise events of `sdim._streams.EVENTS`.
 _CHAIN_STREAM = False
-# `sdim._dem_event_sampler.start`, set on the first use, since that module imports this one.
+# `sdim._dem_event_first.start`, set on the first use, since that module imports this one.
 _EVENT_START = None
 
 
@@ -3341,7 +3341,7 @@ class CompiledDemSampler:
         if _streams.EVENTS and not _CHAIN_STREAM and type(self) is CompiledDemSampler and _streams.events_at(dem.dimension):
             global _EVENT_START
             if _EVENT_START is None:
-                from ._dem_event_sampler import start as _EVENT_START
+                from ._dem_event_first import start as _EVENT_START
             if _EVENT_START(self, dem, seed, dtype, fast):
                 self._model_ref = weakref.ref(dem)
                 return
