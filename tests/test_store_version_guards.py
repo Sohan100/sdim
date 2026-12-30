@@ -15,8 +15,8 @@ def _store(circuit):
     return circuit.__dict__["operations"]
 
 
-def _append(circuit, gate="Z"):
-    circuit.add_gate(gate, 0)
+def _append(circuit, gate="Z", qudit=0):
+    circuit.add_gate(gate, qudit)
     # Even on the Python path the handler leaves no pending calls for the
     # caller to notice instead of checking the version.
     _store(circuit)._pack()
@@ -35,8 +35,8 @@ def _calls(store):
     return tuple((op.gate_name, op.qudit_index) for op in store._clone().instructions())
 
 
-def _race(store, method, statement, change, work, interrupt, *, rollback=False, previous=False):
-    """Run the change just before the write, or just after a failed operation."""
+def _race(store, method, statement, change, work, interrupt, *, rollback=False, previous=False, tail=False):
+    """Run the change just before the write, or just after a failed operation. With `tail` the method runs on a tail of the store."""
     if not interrupt:
         if rollback:
             work()
@@ -55,7 +55,8 @@ def _race(store, method, statement, change, work, interrupt, *, rollback=False, 
         nonlocal hit
         if frame.f_code is not method.__code__:
             return None
-        if not hit and event == "line" and frame.f_lineno == line and frame.f_locals["self"] is store:
+        if not hit and event == "line" and frame.f_lineno == line and (
+                frame.f_locals["self"].behind[0] if tail else frame.f_locals["self"]) is store:
             hit = True
             before = store.version
             change()
@@ -272,3 +273,43 @@ def test_an_interrupted_unfold_does_not_send_changed_rows_to_native(monkeypatch)
         return _calls(store)
 
     assert run(True) == run(False)
+
+
+def test_rows_for_a_join_do_not_go_over_the_operands_of_a_newer_call():
+    def run(interrupt):
+        circuit = _circuit()
+        store = _store(circuit)
+        nodes = _store(_circuit("X")).share()
+        # The tail of the store shares its operands, so the qudit of the new call is where that of X would go.
+        change = partial(_append, circuit, "Z", 1)
+        assert _race(store, _OperationStore._put, "known = put(self, store, known)", change, partial(store.join, nodes), interrupt, tail=True)
+        return _calls(store)
+
+    assert run(True) == run(False) == (("H", 0), ("Z", 1), ("X", 0))
+
+
+def test_a_search_for_a_gate_sees_calls_that_move_to_the_arrays():
+    circuit = _circuit()
+    circuit.add_gate("X", 0)
+    store = _store(circuit)
+    assert store.pending
+    lines, first = inspect.getsourcelines(module.has_gate)
+    line, = (first + i for i, text in enumerate(lines) if "for block in (" in text)
+    packed = []
+
+    def trace(frame, event, arg):
+        if frame.f_code is not module.has_gate.__code__:
+            return None
+        if not packed and event == "line" and frame.f_lineno == line:
+            packed.append(store.version)
+            store._pack()       # the heads have been read, and X is not a waiting call any more
+            assert not store.pending and store.version != packed[0]
+        return trace
+
+    saved = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        found = module.has_gate(circuit, {"X"})
+    finally:
+        sys.settrace(saved)
+    assert packed and found
