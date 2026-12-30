@@ -125,25 +125,54 @@ def stopped(work, number: int):
     left, seen = left | taken_away(Program._simulate) | taken_away(_backend.with_shared_fields), 0
     places = str(pathlib.Path(sdim.__file__).parent), contextlib.__file__
 
+    injected = KeyboardInterrupt()
+    in_generator = False
+    reported = []
+    previous = sys.unraisablehook
+
+    def unraisable(report):
+        # Closing a generator reports an exception from the trace function instead of raising it to work().
+        # Python 3.14 supplies a message and no object when a generator closes.
+        if report.exc_value is injected and (inspect.isgenerator(report.object) or (
+                in_generator and report.object is None and (report.err_msg or "").startswith("Exception ignored while closing generator "))):
+            reported.append(report.exc_traceback)
+        else:
+            previous(report)
+
     def trace(frame, event, _):
-        nonlocal seen
+        nonlocal seen, in_generator
         if not frame.f_code.co_filename.startswith(places):
             return None
         if event in ("line", "return") and not keeps_a_lock(frame) and (frame.f_code.co_filename, frame.f_lineno) not in left:
             seen += 1
             if seen == number:
                 sys.settrace(None)
-                raise KeyboardInterrupt
+                in_generator = bool(frame.f_code.co_flags & inspect.CO_GENERATOR)
+                raise injected
         return trace
+
     old = sys.gettrace()
-    sys.settrace(trace)
     try:
+        sys.unraisablehook = unraisable
+        sys.settrace(trace)
         work()
     except KeyboardInterrupt as error:
+        if error is not injected:
+            raise
+        assert not reported
         return error
+    else:
+        assert len(reported) == int(seen == number), (number, seen)
+        if reported:
+            assert reported[0] is not None
+            return injected.with_traceback(reported.pop())
+        return None
     finally:
-        sys.settrace(old)
-    return None
+        try:
+            sys.settrace(old)
+        finally:
+            sys.unraisablehook = previous
+            del injected
 
 
 @pytest.mark.parametrize("call", ["shot", "fixed reference"])
