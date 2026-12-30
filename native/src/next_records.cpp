@@ -326,10 +326,9 @@ private:
                 return nb::none();
             }
         } else {
-            auto& np = numpy_out_detail::numpy();
-            if (!np.ok()) throw nb::python_error();
-            const auto t = dtype.ptr();
-            if (t != np.u8 && t != np.i64 && t != np.i32 && t != np.u32 && t != np.u16 && t != np.u64) return nb::none();
+            // A dtype object runs no code of the user, since NumPy lets no Python class derive from np.dtype.
+            PyObject* const kind = PyTuple_GET_ITEM(usual.ptr(), 4);
+            if (!PyType_Check(kind) || !PyObject_TypeCheck(dtype.ptr(), reinterpret_cast<PyTypeObject*>(kind))) return nb::none();
         }
         // Only a cache miss reads NumPy and the fallback checker. Defer it if any lookup can run a hook.
         PyObject* const check = PyTuple_GET_ITEM(usual.ptr(), 1);
