@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from sdim import Circuit, _backend, dem
+from sdim._codes import generated
 from sdim.circuit import operations_of
 from sdim.dem import DetectorErrorModel
 from sdim.stim_io import from_stim
@@ -237,17 +238,22 @@ def test_repeated_model_reads_edited_parameters(q, merge, before_repeat):
     assert probabilities() == old
 
 
+def _code(q, rounds=25):
+    return generated("repetition_code:memory", distance=3, rounds=rounds, dimension=q, after_clifford_depolarization=0.01,
+                     before_measure_flip_probability=0.02)
+
+
 def _keeps_loops(model):
     held = model.__dict__["mechanisms"]
     return getattr(held, "lines", None) is not None and held.lines.walk is not None
 
 
 def _looped(q=3, seed=0):
-    circuit = _memory(q, seed)
+    circuit = _code(q)
     if not _backend.native_available():
         pytest.skip("needs the native loop store")
     with patch.object(dem, "_repeated_model", return_value=None):
-        flat = DetectorErrorModel.from_circuit(_memory(q, seed))
+        flat = DetectorErrorModel.from_circuit(_code(q))
     flat.mechanisms
     return circuit, flat
 
@@ -255,9 +261,9 @@ def _looped(q=3, seed=0):
 @pytest.mark.parametrize("q", [2, 3, 5])
 @pytest.mark.parametrize("merge", [False, True])
 def test_lines_are_written_out_when_read(q, merge, tmp_path):
-    circuit, _ = _looped(q)
+    _looped(q)      # skips without the extension
     with patch.object(dem, "_repeated_model", return_value=None):
-        flat = DetectorErrorModel.from_circuit(_memory(q, 0), merge=merge)
+        flat = DetectorErrorModel.from_circuit(_code(q), merge=merge)
 
     def saved(model):
         model.write_to_file(tmp_path / "model.dem")
@@ -275,14 +281,14 @@ def test_lines_are_written_out_when_read(q, merge, tmp_path):
 
     for read in (str, repr, saved, merged, rows, one_call, copy.copy, copy.deepcopy, lambda m: pickle.loads(pickle.dumps(m)),
                  lambda m: m.to_lines(), lambda m: m.to_generator_lines(), lambda m: len(m.mechanisms)):
-        model = DetectorErrorModel.from_circuit(circuit, merge=merge)
+        model = DetectorErrorModel.from_circuit(_code(q), merge=merge)
         assert model.num_detectors == flat.num_detectors and model.num_observables == flat.num_observables
         assert model.detector_labels == flat.detector_labels and model.observable_labels == flat.observable_labels
         assert _keeps_loops(model)
         assert read(model) == read(copy.deepcopy(flat))
         assert not _keeps_loops(model)
         assert model.mechanisms is model.mechanisms
-    assert DetectorErrorModel.from_circuit(circuit, merge=merge) == flat
+    assert DetectorErrorModel.from_circuit(_code(q), merge=merge) == flat
 
 
 def test_flat_text_is_written_out_at_once():
@@ -308,7 +314,7 @@ def test_an_edit_after_the_call_does_not_change_the_lines():
 
 
 def test_threads_read_the_same_lines():
-    circuit, flat = _looped(seed=2)
+    circuit, flat = _looped()
     interval = sys.getswitchinterval()
     sys.setswitchinterval(1e-6)
     try:
@@ -403,3 +409,27 @@ def test_models_too_large_to_write_out_go_the_old_way():
     lines.add_gate("I", 0)
     assert dem._repeated_model(lines * 2 ** 27, True, None).mechanisms == []
     assert dem._repeated_model(lines * (2 ** 27 + 1), True, None) is None
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+@pytest.mark.parametrize("merge", [False, True])
+@pytest.mark.parametrize("task", ["repetition_code:memory", "surface_code:rotated_memory_x",
+                                  "surface_code:unrotated_memory_z", "color_code:memory_xyz"])
+def test_codes_give_the_same_lines(q, merge, task):
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    if task.startswith("color") and q > 2:
+        q = 2
+    rng = random.Random(f"{q} {merge} {task}")
+    for rounds in (2, 3, 7, 40, 41):
+        noise = {name: rng.choice([0.0, 0.01, 0.3]) / 4 for name in (
+            "after_clifford_depolarization", "before_round_data_depolarization", "before_measure_flip_probability",
+            "after_reset_flip_probability")}
+        circuit = generated(task, distance=3, rounds=rounds, dimension=q, **noise)
+        circuit = circuit * rng.choice([1, 1, 2])
+        model = DetectorErrorModel.from_circuit(circuit, merge=merge)
+        with patch.object(dem, "_repeated_model", return_value=None):
+            flat = DetectorErrorModel.from_circuit(circuit, merge=merge)
+        assert _keeps_loops(model) or rounds < 40
+        _same_mechanisms(model, flat)
+        _assert_same_model(model, flat)

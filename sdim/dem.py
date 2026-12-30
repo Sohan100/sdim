@@ -393,6 +393,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._gc import _gc_paused
+from ._circuit_object import held_core
 from ._model_store import FoldedLines as _FoldedLines, ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
@@ -7930,7 +7931,6 @@ def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel
         if core.num_qudits != n or core.dimension != d:
             return None
     else:
-        from ._circuit_object import held_core
         held = held_core(circuit)
         if held is None:
             return None
