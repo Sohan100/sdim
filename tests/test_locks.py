@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -149,9 +150,9 @@ def test_combining_observables_needs_no_exit_allocation():
     assert not lock._is_owned()
 
 
-@pytest.mark.parametrize("where", ["observables", "forms", "feedback", "copy"])
+@pytest.mark.parametrize("where", ["observables", "forms", "feedback", "copy", "noise", "no MUL", "records"])
 def test_reading_stored_rows_needs_no_exit_allocation(where, monkeypatch):
-    from sdim import _feedback_rewrite, _form_shots, _observables, circuit
+    from sdim import _feedback_rewrite, _form_shots, _measurement_records, _observables, circuit
 
     source = Circuit(1, 3)
     source.add_gate("H", 0)
@@ -174,6 +175,19 @@ def test_reading_stored_rows_needs_no_exit_allocation(where, monkeypatch):
         monkeypatch.setattr(circuit._OperationStore, "block_arrays",
                             lambda self: (None, np.array([5]), None, None, 1, [0], [0], None))
         assert _feedback_rewrite._rewrite_store(source, store) is None
+    elif where == "noise":
+        assert not _measurement_records.has_noise(source)
+    elif where == "no MUL":
+        assert _measurement_records._has_no_mul(store)
+    elif where == "records":
+        class Reader:
+            def __init__(self, *_):
+                assert lock._is_owned() and store.readers == 1
+
+            def read_plain(self, *_):
+                return 1
+        native = SimpleNamespace(FrameForward=Reader)
+        assert type(_measurement_records._read_store(native, source, 1, 3)[0]) is Reader
     else:
         store._pack()
         assert _feedback_rewrite._copy_store(store).rows == store.rows
@@ -765,9 +779,6 @@ def test_no_other_call_takes_a_lock_with_a_with_statement():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, (ast.With, ast.AsyncWith)):
                 for item in node.items:
-                    # These readers also hold the store lock. Three remain in measurement records.
-                    if ast.unparse(item.context_expr) in ("store", "operations"):
-                        assert path.name == "_measurement_records.py", (path.name, node.lineno)
                     if re.search(r"(?<!b)lock", ast.unparse(item.context_expr), re.IGNORECASE):
                         found.setdefault(path.name, []).append(node.lineno)
     assert set(found) == _WITH_A_LOCK, {name: found.get(name) for name in set(found) ^ _WITH_A_LOCK}

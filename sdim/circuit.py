@@ -8,7 +8,7 @@ from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .pauli_channel import _LazyPattern, _is_bool, _numpy_type, _reuse_or_canonical
 from typing import Union, Optional, List
 from contextlib import contextmanager
-from functools import partial, wraps
+from functools import wraps
 from itertools import compress, repeat
 from array import array
 from bisect import bisect_right
@@ -1040,22 +1040,6 @@ class _OperationStore:
             raise
         return False
 
-    # `with store:` holds the lock, and a racing native append comes back through Python for it (see `readers`).
-    # `with` calls what the two properties return, which is C and does all of it in one call.  In a Python function a
-    # signal handler could raise after the lock is taken, or before it is given back, and it would stay held.
-    # Without the extension there is no native append, so the lock is enough.
-    @property
-    def __enter__(self):
-        if _load_store():
-            return partial(_NATIVE_STORE[0].take_locks, (self,), (self.lock,))
-        return self.lock.__enter__
-
-    @property
-    def __exit__(self):
-        if _load_store():
-            return partial(_NATIVE_STORE[0].release_locks, (self,), (self.lock,))
-        return self.lock.__exit__
-
     def append(self, block) -> None:
         # A Program holds the same lock from its first read through cache publication.
         under_lock(self.lock, self._append, block)
@@ -1459,7 +1443,7 @@ class _OperationStore:
 
     def held(self, work, *args):
         """
-        work(*args) while the lock is held and appends in C++ go through Python, as in `with store:`.
+        work(*args) while the lock is held. A racing append in C++ then goes through Python, which waits for it (see `readers`).
         """
         return under_lock(self.lock, self._held, work, args)
 

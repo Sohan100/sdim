@@ -964,7 +964,7 @@ void take_locks(const nb::tuple& stores, const nb::tuple& locks) {
     for (const nb::handle store : stores) count_reader(store.ptr(), 1);
 }
 
-void release_locks(const nb::tuple& stores, const nb::tuple& locks, nb::handle = {}, nb::handle = {}, nb::handle = {}) {
+void release_locks(const nb::tuple& stores, const nb::tuple& locks) {
     for (const nb::handle store : stores) count_reader(store.ptr(), -1);
     bool failed = false;
     for (std::size_t i = nb::len(locks); i-- > 0;) {
@@ -1094,8 +1094,6 @@ void bind_circuit_loops(nb::module_& m) {
     m.def("store_heads_compared", [] { return heads_compared; }, "How many pairs of heads the joins have compared, for the tests.");
     names_of_locks = {interned("acquire"), interned("release")};
     m.def("_under_locks", &under_locks);
-    m.def("take_locks", &take_locks);
-    m.def("release_locks", &release_locks, nb::arg(), nb::arg(), nb::arg().none(), nb::arg().none(), nb::arg().none());
     m.def("store_cut", [](nb::handle store, std::int64_t nodes, std::int64_t rows) {
         check_store(store);
         if (nodes < 0 || rows < 0) throw nb::value_error("a negative number of nodes or rows");
