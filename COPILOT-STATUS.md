@@ -90,3 +90,67 @@ sdim uncached 30.8 and 39.6 MiB; Stim 4.7 MiB in all cells.
 - Outputs are not like for like: sdim noiseless rows include RESET columns (49 and 2641 against 33 and
   1441); DEM sizes are 128 and 7592 sdim mechanisms against 221 and 24485 Stim errors. Random bits differ
   between the tools at the same seed.
+
+## SDIM-PLAN-063: what could move out of `program.py` next
+
+Acknowledged SDIM-PLAN-063 (22:55), 2026-12-30T22:59Z. This is a measured inventory. The moves are
+**proposed, not implemented**, and have **no review yet**.
+
+Method: record which definitions of `program.py` are entered (`sys.monitoring`, Sonnet 5.6, high effort;
+no timing) during import, circuit construction and first call of the 6 baseline cases, on the original
+base `7cc2786520121e1f93e1bfab7aa5b87921217a70`, native backend. "Unused" means no body in the group was
+entered in any of the 6 cases. It does not mean unreferenced.
+
+Of 469,110 source bytes, 398,871 are in 59 contiguous groups of unused definitions. The 8 largest hold
+242,487. Priority is by bytes alone. Line numbers are those of the original base.
+
+1. **94,620 B, lines 7204-8874, `Program` methods:** `_event_records`, `_event_detectors`, `_sums_key`,
+   `_keep_sums`, `_kept_sums`, `_event_shots`, `_drawn_reference`, `_drawn_frame`, `_forward_sampler`,
+   `_keep_packed_setup`, `_packed_frame`, `_native_fills`, `_packed_compute`, `_frame_shots`,
+   `_keeps_fixed_reference`, `_composite_frame_shots`, `_fixed_outcomes`, `_run_fixed_reference`,
+   `_fused_reference`, `_looped_reference`, `_fused_plan`, `_cache_start`, `_new_frame_cache`,
+   `_cached_frame_shots`, `_cached_stream`, `_replayed_reference`, `_tableau_shots`, `_simulate_tableau`,
+   `_run_tableau`, `_run_lazy_shot`, `_print_shot`, `_starts_in_basis_state`, `_sample_with_tableau`,
+   `_shot_gate`, `apply_gate`, `_apply_pauli_table`, `_pauli_sampler`, `_native_noise`, `_noise_draws`,
+   `_qudit_positions`, `_results_to_array`, `_combine_results`, `_combine_frame_run`,
+   `_combine_detector_results`, `_build_ir`, `append_circuit`, `_with_zero_qudits`, `print_measurements`,
+   `__str__`.
+   Public: `apply_gate`, `append_circuit`, `print_measurements`, `__str__`. Tests patch `apply_gate`,
+   `_build_ir`, `_composite_frame_shots`, `_drawn_frame`, `_fused_reference`, `_looped_reference`,
+   `_new_frame_cache`, `_simulate_tableau`.
+2. **34,200 B, lines 4647-5240:** `_seen_last`, `_frame_plan_bound`, `_shared_frame_cache`,
+   `_frame_cache_bytes`, `_frame_plan_bytes`, `_frame_cache_items`, `_FrameCache`, `_stream_noise`,
+   `_model_is_due`, `_odd_model_is_due`, `_affine_reference`, `_slow_choice_draws`, `_fast_choice_draws`.
+   No public names. `_feedback_rewrite` and `_phase_shots` import `_FrameCache` at top level. Tests patch
+   `_frame_cache_bytes`, `_model_is_due`, `_affine_reference`.
+3. **28,206 B, lines 1006-1500:** `_record_fills`, `_frame_block_size`, `_table_arrays`, `_FrameRun`,
+   `_FramePlan`, `_prepare_frame`, `_FrameStream`, `_run_frame`.
+   No public names. `_feedback_rewrite` and `_phase_shots` import some at top level. Tests patch
+   `_record_fills`, `_run_frame`.
+4. **22,785 B, lines 1813-2229:** `_can_reuse_table_rows`, `_store_ir`, `_add_detector_entry`,
+   `_fill_detector_caches`, `_sum_rows`, `_sum_of`, `_linear_sums`, `_store_detectors`, `_store_build_ir`,
+   `_bulk_ir_fields`.
+   No public names. `dem.py`, `_m2d.py` and `_program_ir.py` import some at top level. Tests patch
+   `_store_ir`, `_sum_rows`, `_bulk_ir_fields`.
+5. **22,205 B, lines 6816-7197, `Program` methods:** `_keep_records`, `_record_chunks`,
+   `iter_measurements`, `_detector_sampler`, `_dem_array_sampler`, `_new_dem_cache`, `_array_sampler`,
+   `_frame_array_sampler`. Public: `iter_measurements`. A benchmark patches `_keep_records`.
+6. **17,067 B, lines 5911-6162, `Program` methods:** `_settle_reference`, `_take_reference`,
+   `_run_added_up`, `_run_with_parts`, `simulate`, `_simulate`. Public: `simulate`.
+7. **11,844 B, lines 2660-2879:** `_refuse_unknown_gates`, `_Operations`, `_references_in_range`,
+   `_check_simulation`, `_sums_in_range`, `_params_need`, `_check_record_references`.
+   No public names. `_phase_shots` imports `_check_simulation` at top level. Tests patch `_sums_in_range`;
+   a benchmark patches `_check_simulation`.
+8. **11,560 B, lines 2344-2567:** `_noise_columns`, `_noise_gate_count`, `_params_ids`,
+   `_detector_expressions`, `_detector_batch`. No public names. `_program_ir.py` and `_m2d.py` import some
+   at top level. No patches found.
+
+Risks and limits:
+
+- A moved function needs `sdim.program.<name>` kept. A patch of that name would not reach callers inside
+  the new module. Moved methods must stay patchable on `Program`. Moved classes change `__module__`.
+- Top-level imports of a moved name must become lazy, or the new module still loads. All DEM cases load
+  `program.py`, even when the caller does not import `Program`.
+- Other inputs, and the numba fallback, may use these paths. The patch search was textual and may miss some.
+- Source bytes are not memory. No saving has been measured.
+- Current base differs in this file only around lines 7 and 5082-5084, one line shorter after 5083.
