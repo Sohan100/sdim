@@ -393,7 +393,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._gc import _gc_paused
-from ._circuit_object import held_core as _held_core
+from ._circuit_object import core_of_store as _core_of_store, held_core as _held_core
 from ._model_store import FoldedLines as _FoldedLines, ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
@@ -403,7 +403,7 @@ from ._random import unread_draws
 from ._tasks import _run_tasks, _stream_key
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
-from .circuit import Circuit, _OperationStore
+from .circuit import Circuit, _OperationStore, operations_of as _operations_of
 from .gatedata import ObservablePartsError, _is_prime_dimension
 from ._observables import has_parts
 from . import pauli_channel as _pauli_channel
@@ -1309,8 +1309,8 @@ class DetectorErrorModel:
         exact split (see "Channels of class keys" in the module docstring),
         at a cost that does not depend on q.
 
-        The model of a circuit with loops can keep their alike rounds once
-        and write all lines out when they are first read: by `mechanisms`,
+        The model of a circuit with loops can keep equal rounds once and
+        write all lines out when they are first read: by `mechanisms`,
         `str`, `write_to_file`, a sampler, a decoder, a copy or a pickle, for
         example. That first read then takes most of the time and memory, and
         the lines are the same. All checks are made in this call, and later
@@ -7904,14 +7904,32 @@ def _forget_repeated(ref):
         _REPEATED_LINES[0] = None
 
 
-def _has_other_tables(core, objects: list) -> bool:
-    """Whether a noise gate has a table without class keys, whose mechanism no ModelStore holds."""
-    for slot, _ in core.tables():
-        probs = objects[slot].get("pauli_probs")
-        key = next(iter(probs), None) if type(probs) is dict else None
-        if type(key) is not str or STAR not in key:
-            return True
-    return False
+# From so many calls on, loops written out, the folded walk takes circuits with labels or class keys. For shorter ones the
+# modules that read these params take longer to load than the walk saves.
+_LONG_ODD = 4096
+
+
+def _is_class_table(table) -> bool:
+    """Whether a stored table has class keys, which are tuples of powers with "*". A ModelStore holds the mechanisms of no other."""
+    key = next(iter(table), None) if type(table) is dict else None
+    return type(key) in (str, tuple) and STAR in key
+
+
+def _folds(store) -> bool:
+    """Whether the folded walk is the faster way for a store with loops, going by its params alone."""
+    # Reading a row can expose a dict without changing the version. Editing that
+    # dict changes the written-out rows but can leave the loop body unchanged.
+    if any(type(p) is dict for p in store.params):
+        return False
+    keys = {key for head in store.heads for key in head[4]}
+    if "prob_dist" in keys or "pauli_probs" in keys and not all(
+            _is_class_table(value) for p in store.params if type(p) is tuple for value in p if type(value) is dict):
+        return False
+    # The walk goes through every round of a loop with a text that is no plain sum.
+    if any(type(v) is str and ("]*" in v or "] *" in v or "(rec" in v)
+           for p in store.params for v in (p if type(p) is tuple else (p,))):
+        return False
+    return keys.isdisjoint(("label", "pauli_probs")) or store._written_rows() >= _LONG_ODD
 
 
 def _walked_lines(core, objects: list, merge: bool) -> tuple | None:
@@ -7919,18 +7937,19 @@ def _walked_lines(core, objects: list, merge: bool) -> tuple | None:
     (lines, detector labels, observable labels) of the folded walk of _core_errors, the labels None where no line has one. None
     for a circuit that the walk doesn't take. Where the walk kept a loop the lines are not written out yet.
     """
-    resolve, table_rows, labels = (lambda _: None), [], []
+    table_rows, labels = [], []
     if objects:
-        from ._core_errors import _table_rows, _text_terms
-        if _has_other_tables(core, objects):
+        if not all(_is_class_table(objects[slot].get("pauli_probs")) for slot, _ in core.tables()):
             return None
+        from ._core_errors import _table_rows
         read = _table_rows(core, objects, core.dimension)
         if read is None or read[1]:
             return None
-        resolve, table_rows = functools.partial(_text_terms, core.dimension), read[0]
+        table_rows = read[0]
         # A copy, since the lines can be written out after an edit of the params.
         labels = [{"label": params.get("label")} for params in objects]
-    walk = core.error_walk(objects, resolve, table_rows, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, True, 0)
+    # No text is read here, so the walk gives up where a detector is no plain sum of records.
+    walk = core.error_walk(objects, lambda _: None, table_rows, _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, True, 0)
     if walk is None:
         return None
     named = None, None
@@ -7958,7 +7977,14 @@ def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel
     else:
         held = _held_core(circuit)
         if held is None:
-            return None
+            # The object that the circuit keeps for its samplers has no labels, so this call makes one of its own.
+            store = _operations_of(circuit)
+            if type(store) is not _OperationStore or not any("label" in head[4] for head in store.heads):
+                return None
+            held = _core_of_store(store, n, d, True)
+            if held is None:
+                return None
+            held = *held, {}
         core, objects, known = held
     # The store replaces known with the core on any change of its packed rows.
     # A weak reference lets both the circuit and the core's other plans go away.
@@ -7970,7 +7996,7 @@ def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel
     else:
         rows, _, _, nd, no = core.totals()
         # The largest model that the walk writes out. It is asked here, since no reader of the lines can go another way.
-        if rows > 2 ** 27 or nd + no > 2 ** 25:
+        if rows > 2 ** 27 or nd + no > 2 ** 25 or objects and unread is not None and rows < _LONG_ODD:
             return None
         made = _walked_lines(core, objects, merge)
         if made is None:
@@ -8011,10 +8037,7 @@ def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | 
         # count() would write out every round. On a text, even reading folded would
         # parse the text a second time, losing the numeric lookbacks the object holds.
         unread = store.unread
-        # Reading a row can expose a dict without changing the version. Editing that
-        # dict changes the written-out rows but can leave the loop body unchanged.
-        if unread is not None or ((store.folded or store.short is not None) and not store.open_loops
-                                  and not any(type(p) is dict for p in store.params)):
+        if unread is not None or (store.folded or store.short is not None) and not store.open_loops and _folds(store):
             model = _repeated_model(circuit, merge, unread)
             if model is not None:
                 return model

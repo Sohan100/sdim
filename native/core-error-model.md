@@ -61,10 +61,13 @@ of the circuit. Without a block the lines are written out in the call.
   place for the next read. Threads that read at the same time get the same arrays.
 - A second call on the same circuit keeps the walk for the calls after it. The first call keeps nothing.
 
-Detector texts, labels and noise tables with class keys take this way too. These go the way without folding:
+Circuits with labels or with noise tables of class keys take this way too from 4,096 calls on, loops written out. Below that
+the modules that read these params take longer to load than the walk saves. The object that a circuit keeps for its samplers
+has no labels, so a call for a circuit with labels makes one of its own. These go the way without folding:
 
 - a table of Pauli keys or a `prob_dist`, as a `ModelStore` can't hold its mechanism
 - a label that is not a `str`
+- a detector text that is no plain sum of records, such as `rec[-1]*2`, since its loops are walked round by round
 - a circuit whose instructions somebody has read, since the caller can change their params in place
 - everything under "Left to `from_circuit`" below
 
