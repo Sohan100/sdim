@@ -6,13 +6,14 @@ counterpart takes, and a new process must not load numba for them.
 """
 from __future__ import annotations
 
+import _thread
 import collections
 import dataclasses
 import itertools
 import signal
 import subprocess
 import sys
-import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -921,7 +922,6 @@ def test_a_model_with_too_few_table_indices_raises(native):
         magic.compile_sampler(model)
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
 def test_a_signal_ends_the_compile(native, monkeypatch):
     """Ctrl+C has to end a long compile between two stages or inside the sweep, and the next one is whole."""
     circuit = noisy_memory(2, 15, 200)
@@ -929,7 +929,8 @@ def test_a_signal_ends_the_compile(native, monkeypatch):
     class Stop(Exception):
         pass
 
-    def stop(*_):
+    def stop(_, frame):
+        assert frame.f_code is test_a_signal_ends_the_compile.__code__
         raise Stop
 
     calls = []
@@ -938,20 +939,29 @@ def test_a_signal_ends_the_compile(native, monkeypatch):
     magic._native_compile(circuit, True, True)
     name, *args = calls[0]
     assert name == "magic_compile"
-    begin = time.perf_counter()
-    native.magic_compile(*args)
-    took = time.perf_counter() - begin
-    # No Python code runs between the end of the compile and `append`, so only the extension can stop it before.
+    # Record the detector resolutions in a full compile, then replay them in the same order.
+    resolve = args[4]  # resolve(expr) in magic._store_arguments
+    answers = []
+
+    def record(expr):
+        answers.append(resolve(expr))
+        return answers[-1]
+
+    args[4] = record
+    assert native.magic_compile(*args).complete
+    assert answers
+    # Queue Ctrl+C on the first call from inside the reader. Use only C iterators from there
+    # through append, so a return to Python cannot run the handler in place of the native poll.
+    pending = map(_thread.interrupt_main, [signal.SIGINT])
+    replies = itertools.islice(itertools.chain(pending, answers), 1, None)
+    args[4] = partial(next, replies)
     done = []
-    old = signal.signal(signal.SIGALRM, stop)
+    old = signal.signal(signal.SIGINT, stop)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 0.4 * took)
         with pytest.raises(Stop):
             collections.deque(map(done.append, itertools.starmap(native.magic_compile, [args])), maxlen=0)
-            time.sleep(1)
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old)
+        signal.signal(signal.SIGINT, old)
     assert not done
     got = magic.compile_sampler(circuit, seed=1).sample(500)
     monkeypatch.setattr(magic, "_native_stage", lambda *args: None)
