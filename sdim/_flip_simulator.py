@@ -23,7 +23,7 @@ from ._pauli import Pauli
 from ._primes import isprime
 from ._program_arrays import program_arrays
 from ._regions import _record_terms
-from .circuit import Circuit
+from .circuit import Circuit, _copy_with_operations
 from .gatedata import _MAGIC_ONLY_GATE_IDS
 from .pauli_channel import parse_pauli_key
 
@@ -832,12 +832,12 @@ class FlipSimulator:
     def _general_sums(self, obj: Circuit, gate: np.ndarray, earlier: int) -> tuple:
         """(rows, detectors, observables) for expressions that need evaluating."""
         # The circuit's records follow the earlier ones: put that many measurements in front.
-        bare = copy.copy(obj)
         probe = Circuit(1, self.dimension)
         probe.add_gate("M", 0)
         positions = np.flatnonzero((gate == 14) | (gate == 15) | (gate == 19) | (gate == 20))
         operations = obj.operations
-        bare.operations = [probe.operations[0]] * earlier + [operations[i] for i in positions.tolist()]
+        kept = [probe.operations[0]] * earlier + [operations[i] for i in positions.tolist()]
+        bare = _copy_with_operations(obj, kept)
         terms, num_detectors, num_observables = _record_terms(bare)
         rows = [(target, record, value) for record, entries in terms.items() for target, value in entries]
         return np.array(rows, np.int64).reshape(-1, 3), num_detectors, num_observables

@@ -221,8 +221,10 @@ each has its own copy in the list of operations. A circuit with loops and fewer 
 gets each of these gates by `add_gate`, once for all rounds, which is faster there. This border and the one for pickles
 are `_FEW_CALLS` and `_FEW_PICKLED` in `sdim/circuit.py`.
 
-`copy.copy` gives a circuit with the same store, since both have one list. The circuit that is read first
-makes the list, and the other takes it from `made`. Appends to either go to the same store.
+`copy.copy` makes the list before copying the circuit. Both circuits then read and edit the same list,
+including when one of them replaces or deletes an instruction. This writes out any remaining loops.
+Internal readers that replace the instructions use `_copy_with_operations`, so a temporary circuit can
+have its own instructions while the original keeps its loops.
 
 ## Times
 

@@ -133,14 +133,17 @@ inline __m512i values_avx512(uint64_t w) {
     }
 }
 
-// Rows of up to this many bytes are written in whole vectors, past their end. The next row overwrites that part.
+// Usual limit for writing whole vectors past the end of a row. The next row overwrites that part.
 constexpr int64_t kOverRow = 512;
 
 // The number of rows, from the first on, whose bits can be read 9 bytes at a time and whose values can be written in
 // whole vectors of `values`, all inside the arrays.
 template <class T>
 int64_t rows_with_room(int64_t stride, int64_t n, int64_t begin, int64_t width, int64_t values) {
-    if (width * static_cast<int64_t>(sizeof(T)) > kOverRow) {
+    // A byte row ending in a partial AVX2 vector needs scalar ends on most rows. For up to 2 KiB
+    // such rows use cached stores, either here directly or inside a block of stream_rows.
+    const bool partial = sizeof(T) == 1 && values == 32 && width < 2048 && width % 32 != 0;
+    if (width * static_cast<int64_t>(sizeof(T)) > kOverRow && !partial) {
         return 0;
     }
     const int64_t read = ((begin + (width - 1) / 64 * 64) >> 3) + 9, write = (width + values - 1) / values * values;
