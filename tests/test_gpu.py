@@ -738,6 +738,17 @@ def test_an_interrupt_while_memory_is_given_back(gpu):
     def interrupted(call, line):
         """Whether `call` had so many lines."""
         left = [line]
+        injected = KeyboardInterrupt()
+        reported = []
+        previous = sys.unraisablehook
+
+        def unraisable(report):
+            # A weakref finalizer reports a signal instead of propagating it.
+            # A signal there still counts as a visit to this line.
+            if report.exc_value is injected:
+                reported.append(True)
+            else:
+                previous(report)
 
         def trace(frame, event, argument):
             if frame.f_code.co_filename not in code or frame.f_code.co_name == "current":
@@ -746,18 +757,24 @@ def test_an_interrupt_while_memory_is_given_back(gpu):
                 left[0] -= 1
                 if left[0] < 0:
                     sys.settrace(None)
-                    raise KeyboardInterrupt
+                    raise injected
             return trace
 
         before = sys.gettrace()
-        sys.settrace(trace)
         try:
+            sys.unraisablehook = unraisable
+            sys.settrace(trace)
             call()
-        except KeyboardInterrupt:
+        except KeyboardInterrupt as exc:
+            if exc is not injected:
+                raise
+            assert not reported
             return True
         finally:
             sys.settrace(before)
-        return False
+            sys.unraisablehook = previous
+        assert len(reported) == int(left[0] < 0)
+        return bool(reported)
 
     wanted = EventStream(dem, 5).sample(size, np.uint32)
     for what in ("pieces", "results", "stream", "rows"):
