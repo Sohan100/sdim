@@ -1,4 +1,4 @@
-"""Private binary union-find trial for packed rows that are already on the GPU."""
+"""Private union-find trials for sampler rows that are already on the GPU."""
 
 import ctypes
 from functools import partial
@@ -28,11 +28,24 @@ class SelectArgs(ctypes.Structure):
     _fields_ = [(name, ctypes.c_uint64) for name in ("items", "rows", "stride", "mask", "packed")]
 
 
-def _observable_detectors(n, ptr, ends, obs):
-    """Keep exactly the components that touch an observable-labelled edge."""
+class PrimeEventsArgs(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "items", "rows", "stride", "detectors", "q", "mask", "fired")]
+
+
+class PrimeDecodeArgs(ctypes.Structure):
+    _fields_ = DecodeArgs._fields_ + [(name, ctypes.c_uint64) for name in (
+        "q", "fired", "y", "z", "wall", "extra")]
+
+
+def _observable_detectors(n, ptr, ends, obs, *, keep_closed=False, bad=None):
+    """Keep parts with a label, and optionally those without a wall or with a conflicting edge."""
     marked = np.zeros(n, dtype=np.bool_)
-    seeds = ends[ptr[:-1][obs[:, 0] != 0]]
-    if not len(seeds):
+    important = obs[:, 0] != 0
+    if bad is not None:
+        important |= bad
+    seeds = ends[ptr[:-1][important]]
+    if not keep_closed and not len(seeds):
         return marked
     # Each boundary ends at its own detector, so only two-ended edges connect
     # components. Hook larger roots to smaller ones, then flatten their trees.
@@ -46,14 +59,19 @@ def _observable_detectors(n, ptr, ends, obs):
         left, right = root[left], root[right]
         separate = left != right
         left, right = left[separate], right[separate]
+    if keep_closed:
+        # A detector without any edge can never enter a correction.
+        marked[root[ends]] = True
+        boundary = ptr[:-1][np.diff(ptr) == 1]
+        marked[root[ends[boundary]]] = False
     marked[root[seeds]] = True
     return marked[root]
 
 
-def _detector_mask(decoder, n, stride):
+def _detector_mask(decoder, n, stride, bad=None):
     """Project only when omitted clusters cannot exceed the CPU's matrix limit."""
     ptr, ends, obs = decoder._edge_ptr, decoder._edge_det, decoder._edge_obs
-    keep = _observable_detectors(n, ptr, ends, obs)
+    keep = _observable_detectors(n, ptr, ends, obs, keep_closed=True, bad=bad)
     omitted = n - int(np.count_nonzero(keep))
     if not omitted:
         return None
@@ -65,6 +83,15 @@ def _detector_mask(decoder, n, stride):
     return packed
 
 
+def _capacity(n, capacity):
+    if capacity is None:
+        capacity = 64 if n <= 128 else 256 if n <= 2048 else 512
+    capacity = operator.index(capacity)
+    if not 1 <= capacity <= 4096 or capacity & (capacity - 1):
+        raise ValueError("capacity must be a power of two from 1 to 4096")
+    return capacity
+
+
 def _graph(decoder, capacity):
     """Compact the unweighted CPU edges, preserving their observable labels and incidence order."""
     n = operator.index(decoder.num_detectors)
@@ -72,11 +99,7 @@ def _graph(decoder, capacity):
         raise ValueError("the trial needs unweighted binary union-find with one observable")
     if not 0 <= n <= 16384:
         raise ValueError("the trial takes up to 16384 detectors")
-    if capacity is None:
-        capacity = 64 if n <= 128 else 256 if n <= 2048 else 512
-    capacity = operator.index(capacity)
-    if not 1 <= capacity <= 4096 or capacity & (capacity - 1):
-        raise ValueError("capacity must be a power of two from 1 to 4096")
+    capacity = _capacity(n, capacity)
 
     ptr, ends, coef, obs = decoder._edge_ptr, decoder._edge_det, decoder._edge_coef, decoder._edge_obs
     if any(a.dtype != np.int64 for a in (ptr, ends, coef, obs)) or ptr.ndim != 1 or not len(ptr):
@@ -108,28 +131,45 @@ def _graph(decoder, capacity):
 class _Workspace:
     """One column per shot. After a launch the retry pass reuses both scratch arrays."""
 
-    def __init__(self, gpu, count, capacity, stride, select=False):
+    def __init__(self, gpu, count, capacity, stride, select=False, bits=0, wide=False):
         memory = self.memory = _gpu.Memory(gpu)
         try:
             self.count = count
             self.members = memory.room(4 * (capacity + 1) * count)
             self.lookup = memory.room(4 * capacity * count)
-            self.answer = memory.room(count)
-            self.selected = memory.room(count * stride) if select else None
-            self.host = memory.pinned(max(count, stride))
+            answer_size = 4 * count if bits else count
+            self.answer = memory.room(answer_size)
+            self.selected = memory.room(count * (bits or stride)) if bits or select else None
+            self.extra = memory.room(12 * (capacity + 1) * count) if wide else None
+            self.host = memory.pinned(max(answer_size, stride))
             self.tried_larger_copy = False
         except BaseException:
             memory.close()
             raise
 
 
+def _unpack(packed, detectors, q):
+    if q == 2:
+        return np.unpackbits(packed, axis=1, count=detectors, bitorder="little")
+    # Even a single retry must not retain a view of reusable pinned storage.
+    return packed.view(f"<u{rules.value_bytes(q)}")[:, :detectors].copy(order="C")
+
+
+def _check_answer(answer, shots, q):
+    if (type(answer) is not np.ndarray or answer.dtype != np.int64 or answer.shape != (shots, 1)
+            or (answer < 0).any() or (answer >= q).any()):
+        raise ValueError("the retry decoder must return one reduced int64 prediction per row")
+    return answer
+
+
 class _RetryBatch:
     """Copy the exceptional rows before their staging area is reused, then decode them in order."""
 
-    def __init__(self, decode, detectors, out):
+    def __init__(self, decode, detectors, out, q=2):
+        self.q = q
         self.decode, self.detectors, self.out = decode, detectors, out
         # Keep at most 8192 packed rows and 8 MiB of unpacked detectors per call.
-        self.limit = min(8192, (8 << 20) // max(1, detectors))
+        self.limit = min(8192, (8 << 20) // max(1, detectors * rules.value_bytes(q)))
         self.used = 0
         self.rows = None
 
@@ -150,12 +190,8 @@ class _RetryBatch:
 
     def flush(self):
         if self.used:
-            values = np.unpackbits(self.rows[:self.used], axis=1, count=self.detectors, bitorder="little")
-            answer = self.decode(values)
-            if (type(answer) is not np.ndarray or answer.dtype != np.int64 or answer.shape != (self.used, 1)
-                    or (answer < 0).any() or (answer > 1).any()):
-                raise ValueError("the retry decoder must return one binary int64 prediction per row")
-            self.out[self.ids[:self.used]] = answer
+            values = _unpack(self.rows[:self.used], self.detectors, self.q)
+            self.out[self.ids[:self.used]] = _check_answer(self.decode(values), self.used, self.q)
             self.used = 0
 
 
@@ -171,9 +207,8 @@ class _UnionFind:
             raise ValueError("retry_threads must be positive")
         recover = getattr(decoder, "_decode_gpu_retries", None) if retry_threads > 1 else None
         self._retry_decode = None if recover is None else partial(recover, threads=retry_threads)
-        self._n, self._capacity, begin, adjacent = _graph(decoder, capacity)
-        self._stride = rules.row_bytes(self._n + 1, 2)
-        mask = _detector_mask(decoder, self._n, self._stride) if prune else None
+        begin, adjacent, mask, aux = self._prepare(decoder, capacity, prune)
+        self._dtype = np.dtype(f"u{rules.value_bytes(self._q)}")
         self._cpu = decoder
         self._gpu = gpu = _gpu.device() if gpu is None else gpu
         self._lock = threading.RLock()
@@ -183,16 +218,26 @@ class _UnionFind:
             memory = self._memory = _gpu.Memory(gpu)
             try:
                 self._mask = None if mask is None else memory.copy_of(mask)
-                if mask is not None:
-                    self._select = gpu.kernel("decode", "sdim_select_rows")
                 self._begin = memory.copy_of(begin)
                 self._adjacent = memory.copy_of(adjacent)
-                self._kernel = gpu.kernel("decode", "sdim_union_find")
+                self._upload(memory, gpu, aux)
                 self._gather = gpu.kernel("decode", "sdim_gather_rows")
                 self._stream = memory.stream()
             except BaseException:
                 memory.close()
                 raise
+
+    def _prepare(self, decoder, capacity, prune):
+        self._n, self._capacity, begin, adjacent = _graph(decoder, capacity)
+        self._q, self._bits, self._wide = 2, 0, False
+        self._stride = rules.row_bytes(self._n + 1, 2)
+        mask = _detector_mask(decoder, self._n, self._stride) if prune else None
+        return begin, adjacent, mask, ()
+
+    def _upload(self, memory, gpu, aux):
+        if self._mask is not None:
+            self._select = gpu.kernel("decode", "sdim_select_rows")
+        self._kernel = gpu.kernel("decode", "sdim_union_find")
 
     def __reduce_ex__(self, protocol):
         raise TypeError("GPU decoders cannot be copied")
@@ -214,7 +259,9 @@ class _UnionFind:
     def _reserve(self, shots):
         select = self._mask is not None
         unit = 8 * self._capacity + 5 + self._stride * (2 if select else 1)
-        tile = rules.tile_shots(self._n + 1, 2)
+        if self._bits:
+            unit = 8 * self._capacity + 8 + self._bits + (12 * (self._capacity + 1) if self._wide else 0)
+        tile = rules.tile_shots(self._n + 1, self._q)
         limit = _PIECE_BYTES // unit
         count = min(shots, max(1, limit // tile * tile))
         if self._work is not None:
@@ -226,7 +273,7 @@ class _UnionFind:
         count = min(count, max(1, self._gpu.free_memory() // 8 // unit))
         while True:
             try:
-                self._work = _Workspace(self._gpu, count, self._capacity, self._stride, select)
+                self._work = _Workspace(self._gpu, count, self._capacity, self._stride, select, self._bits, self._wide)
                 return self._work
             except _gpu.GpuMemoryError:
                 if count == 1:
@@ -246,8 +293,9 @@ class _UnionFind:
     def _decode(self, rows):
         if self._memory is None:
             raise ValueError("the decoder was closed")
-        if (rows.gpu is not self._gpu or rows._layout != (2, self._n, 1)
-                or rows.dtype != np.uint8 or rows.shape[1] != self._stride):
+        if (rows.gpu is not self._gpu or rows._layout != (self._q, self._n, 1)
+                or rows.dtype != self._dtype or len(rows.shape) != 2 or rows.shape[0] < 0
+                or rows.shape[1] * self._dtype.itemsize != self._stride):
             raise ValueError("the GPU or packed detector layout does not match")
         shots = rows.shape[0]
         out = np.empty((shots, 1), np.int64)
@@ -265,7 +313,7 @@ class _UnionFind:
 
     def _pieces(self, at, out, work):
         retries = 0
-        pending = None if self._retry_decode is None else _RetryBatch(self._retry_decode, self._n, out)
+        pending = None if self._retry_decode is None else _RetryBatch(self._retry_decode, self._n, out, self._q)
         for first in range(0, len(out), work.count):
             part = out[first:first + work.count]
             retries += self._piece(at + first * self._stride, part, work, pending, first)
@@ -310,7 +358,7 @@ class _UnionFind:
                     work.host = work.memory.pinned(size)
                 except _gpu.GpuMemoryError:
                     pass
-        batch = max(1, len(work.host) // stride)
+        batch = max(1, min(len(work.host), 4 * self._capacity * work.count) // stride)
         for lo in range(0, len(flagged), batch):
             ids = flagged[lo:lo + batch]
             size = len(ids) * stride
@@ -323,7 +371,69 @@ class _UnionFind:
                 packed = work.lookup
             data = self._copy(work, packed, size).reshape(-1, stride)
             if pending is None:
-                detectors = np.unpackbits(data, axis=1, count=self._n, bitorder="little")
-                out[ids] = self._cpu.decode_shots(detectors)
+                detectors = _unpack(data, self._n, self._q)
+                out[ids] = _check_answer(self._cpu.decode_shots(detectors), len(ids), self._q)
             else:
                 pending.add(first, ids, data)
+
+
+class _PrimeUnionFind(_UnionFind):
+    """Unweighted odd-prime growth on one observable with exact whole-row retries."""
+
+    def _prepare(self, decoder, capacity, prune):
+        from ._gpu_prime import _prime_labels
+
+        q, n = operator.index(decoder.dimension), operator.index(decoder.num_detectors)
+        if q <= 2 or decoder.num_observables != 1 or decoder._weighting is not None:
+            raise ValueError("expected unweighted odd-prime union-find with one observable")
+        capacity = _capacity(n, capacity)
+        ptr, ends = decoder._edge_ptr, decoder._edge_det
+        y, z, bad, walls = _prime_labels(q, n, ptr, ends, decoder._edge_coef, decoder._edge_obs)
+        if capacity * len(ptr) > 1 << 28:
+            raise ValueError("a cluster could exceed the CPU's dense fallback limit")
+
+        # The top bit marks an inconsistent interior edge. On a compact graph
+        # the same bit on a terminal holds its normalized label.
+        sizes = np.diff(ptr)
+        pairs = ptr[:-1][sizes == 2]
+        boundary = ptr[:-1][sizes == 1]
+        adjacent = np.repeat(bad.astype(np.uint16) << 15, sizes)
+        adjacent[pairs] |= (ends[pairs + 1] + 1).astype(np.uint16)
+        adjacent[pairs + 1] |= (ends[pairs] + 1).astype(np.uint16)
+        order = np.argsort(ends, kind="stable")
+        self._wide = q > 4095 or bool(z.any()) or bool((walls > 1).any())
+        if self._wide:
+            wall = np.zeros(len(ends), np.uint32)
+            wall[boundary] = walls
+            aux = y, z, wall[order]
+        else:
+            adjacent[boundary] |= walls.astype(np.uint16) << 15
+            aux = y, None, None
+        begin = np.empty(n + 1, dtype=np.uint32)
+        begin[0] = 0
+        np.cumsum(np.bincount(ends, minlength=n), out=begin[1:])
+        self._q, self._n, self._capacity = q, n, capacity
+        self._stride = rules.row_bytes(n + 1, q)
+        self._bits = rules.row_bytes(n + 1, 2)
+        mask = _detector_mask(decoder, n, self._bits, bad) if prune else None
+        return begin, adjacent[order], mask, aux
+
+    def _upload(self, memory, gpu, aux):
+        self._y, self._z, self._wall = (None if a is None else memory.copy_of(a) for a in aux)
+        self._events = gpu.kernel("decode", "sdim_prime_events")
+        self._kernel = gpu.kernel("decode", "sdim_prime_growth")
+
+    def _piece(self, at, out, work, pending, first):
+        n = len(out)
+        pack = PrimeEventsArgs(n * self._bits, at, self._stride, self._n, self._q, self._mask or 0, work.selected)
+        _gpu.launch(self._gpu, self._events, pack, self._stream)
+        args = PrimeDecodeArgs(n, at, self._stride, self._n, self._begin, self._adjacent, self._capacity,
+                               work.members, work.lookup, work.answer, self._q, work.selected,
+                               self._y, self._z or 0, self._wall or 0, work.extra or 0)
+        _gpu.launch(self._gpu, self._kernel, args, self._stream)
+        values = self._copy(work, work.answer, 4 * n).view(np.uint32)
+        out[:, 0] = values
+        flagged = np.flatnonzero(values >= self._q).astype(np.uint32)
+        if len(flagged):
+            self._retry(at, out, work, flagged, pending, first)
+        return len(flagged)

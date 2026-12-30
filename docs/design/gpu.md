@@ -111,6 +111,10 @@ So a GPU pays on a machine with few cores, or when the next step runs on the GPU
 
 ## Decoding resident rows
 
+The binary trials below compare union-find with the same decoder on the CPU. For qubits the default CPU
+decoder is matching. Its running time can be shorter, and its prediction can differ. These measurements
+do not include sampling or the initial upload.
+
 The first trial uses unweighted union-find at $q = 2$ with one observable, at most 16,384 detectors and at most two
 per edge. Upload the CPU decoder's graph once, after it has chosen its generators. For $D$ detectors keep $D+1$
 offsets of 4 bytes each. Each incidence takes 2 bytes for the neighbor plus one (zero at a boundary) and the
@@ -194,6 +198,51 @@ The same nine-call protocol includes masking and a single batch of retries on up
 agreed. At distance 21 and noise 0.001 a single batch including construction and cleanup took 18.6 ms. We also
 tried computing exact corrections on the GPU for the 180 conflicts at distance 21 and noise 0.005. That kernel
 and the result copy alone took 214 ms, compared with about 15 ms for the CPU retry step.
+
+### Odd prime dimensions
+
+The private trial in `sdim/_gpu_decode.py` also takes odd primes $q < 2^{31}$. It predicts one observable
+for unweighted union-find. Each edge touches one or two distinct detectors, with a nonzero coefficient
+at each. Read the residues of the detectors as little-endian values of one, two or four bytes. Pack
+one bit per detector for finding the fired ones. Keep the original values for growth and retries.
+
+Work modulo $q$. Give detector $u$ a potential $p_u = y_u(X+z_u)$. Start with $y=1$ and $z=0$ at one
+detector per component. Follow a spanning tree. For an edge with coefficients $a,b$ at $u,v$ and
+observable label $\ell$, choose $y_v,z_v$ to satisfy
+
+$$
+a y_u = -b y_v, \qquad z_u-z_v = \ell/(a y_u).
+$$
+
+Check both equations on all internal edges and mark those that fail. A boundary edge at $u$ fixes
+$X=\ell/(a y_u)-z_u$. Two boundaries must agree once growth brings them into the same cluster.
+
+For a syndrome $s$ keep the charge $C=\sum_u y_u s_u$ and the sum $P=\sum_u y_u z_u s_u$ of each cluster.
+Add both on a merge. Grow a cluster while it has no boundary and $C\ne 0$. On $m$ vertices a
+spanning tree gives $m-1$ independent columns by leaf elimination. Each unmarked internal column
+has zero dot product with $y$, so $C=0$ is necessary and sufficient for a solution. A boundary adds
+a column with nonzero dot product and makes every syndrome solvable.
+
+Let $H$ contain the detector columns of the grown edges and $L$ their observable labels. Use the
+boundary value of $X$, or zero without a boundary. The equations give $H^T p=L$. Even if several corrections
+tie for least weight, every $x$ with $Hx=s$ gives the same prediction
+
+$$
+L^T x = p^T Hx = p^T s = P + XC.
+$$
+
+Sum over the final solved clusters. An unsolved cluster contributes zero, as on the CPU.
+
+The limit $M$ counts fired and newly reached vertices per shot. It is a power of two from 1 to 4,096.
+If $q\le 4{,}095$, every $z_u$ is zero and each boundary fixes $X$ to zero or one, store $8{,}191-C$
+in the parent field of a root. This exceeds every vertex index. Otherwise keep the charge, $P$ and
+the boundary value in three separate 32-bit words per vertex.
+
+The graph takes up to 16,384 detectors. For $E$ edges require $M(E+1)\le 2^{28}$ to respect the CPU
+matrix limit. On reaching a marked edge or conflicting boundaries, even at zero charge, flag the
+shot with $q$. The same flag covers an unreduced fired value. Exceeding $M$ gives $q+1$. For either
+flag discard the partial result and decode the original detector row on the CPU, including any
+detectors omitted by the mask. Put the prediction back at the shot's original position.
 
 ## Proposal for the public interface
 

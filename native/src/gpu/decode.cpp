@@ -1,4 +1,4 @@
-// Binary union-find with one observable, for packed detector rows. See docs/design/gpu.md.
+// Union-find with one observable for resident rows. See docs/design/gpu.md.
 #include "device.hpp"
 
 namespace sdim_gpu {
@@ -121,10 +121,185 @@ SDIM_FN bool join_edge(const Forest& f, u32 i, u32 j, u32 parity) {
     return true;
 }
 
+// Odd prime fields use the same frontier and packed event index as binary
+// growth. Only the charge, boundary condition and prediction differ.
+struct PrimeEventsArgs {
+    u64 items;
+    const u8* rows;
+    u64 stride, detectors, q;
+    const u8* mask;
+    u8* fired;
+};
+
+// The sampler stores unsigned little-endian values, including one last observable.
+SDIM_FN u32 prime_value(const u8* row, u32 t, u32 q) {
+    if (q <= 256) return row[t];
+    if (q <= 65536) return static_cast<u32>(row[2 * t]) | (static_cast<u32>(row[2 * t + 1]) << 8);
+    return static_cast<u32>(row[4 * t]) | (static_cast<u32>(row[4 * t + 1]) << 8) |
+           (static_cast<u32>(row[4 * t + 2]) << 16) | (static_cast<u32>(row[4 * t + 3]) << 24);
+}
+
+SDIM_FN void sdim_prime_events_item(const PrimeEventsArgs& a, u64 item) {
+    const u32 width = (static_cast<u32>(a.detectors) + 8) >> 3;
+    const u32 shot = static_cast<u32>(item) / width;
+    const u32 k = static_cast<u32>(item) - shot * width;
+    const u32 keep = a.mask ? a.mask[k] : 255;
+    u32 bits = 0;
+    if (keep) {
+        const u8* row = a.rows + shot * a.stride;
+        SDIM_UNROLL
+        for (u32 j = 0; j < 8; ++j) {
+            const u32 t = 8 * k + j;
+            if (t < a.detectors && prime_value(row, t, static_cast<u32>(a.q))) bits |= 1u << j;
+        }
+    }
+    a.fired[item] = static_cast<u8>(bits & keep);
+}
+SDIM_KERNEL(sdim_prime_events, PrimeEventsArgs)
+
+struct PrimeDecodeArgs {
+    u64 items;
+    const u8* rows;
+    u64 stride, detectors;
+    const u32* begin;
+    const u16* adjacent;
+    u64 capacity;
+    u32* members;
+    u16* lookup;
+    u32* answer;
+    u64 q;
+    const u8* fired;
+    const u32 *y, *z, *wall;
+    u32* extra;
+};
+
+SDIM_FN u32 plus_mod(u32 x, u32 y, u32 q) {
+    const u32 sum = x + y;
+    return sum < q ? sum : sum - q;
+}
+
+SDIM_FN u32 times_mod(u32 x, u32 y, u32 q) {
+    if (x == 0 || y == 0) return 0;
+    if (y == 1) return x;
+    if (y == q - 1) return q - x;
+    return static_cast<u32>(static_cast<u64>(x) * y % q);
+}
+
+// For a detector t the potential is y[t] * (X + z[t]). Its value times
+// the syndrome contributes to the observable. Each grown wall fixes X.
+// Without a wall we can use the sum only when the coefficient of X is zero.
+template <bool compact>
+struct Prime {
+    const PrimeDecodeArgs& a;
+    u64 shot;
+    u32 q;
+};
+
+// At most 4096 vertices. On small fields without offsets, encode a root's
+// charge c as 8191-c in place of a parent. An unfired new root points to
+// itself and has charge zero. Two bits suffice for an unset, zero or unit wall.
+constexpr u32 kRootCode = 8191, kWall = kOdd, kOne = kAnswer;
+
+template <bool compact>
+SDIM_FN u32& field(const Prime<compact>& p, const Forest& f, u32 i, u32 j) {
+    return p.a.extra[((f.capacity + 1) * j + i) * f.pitch + p.shot];
+}
+
+template <bool compact>
+SDIM_FN bool prime_seed(const Prime<compact>& p, const Forest& f, u32 i, u32 t) {
+    const u32 b = prime_value(p.a.rows + p.shot * p.a.stride, t, p.q);
+    if (b >= p.q) return false;
+    const u32 c = times_mod(b, p.a.y[t], p.q);
+    f.member[i * f.pitch] = t | ((compact ? kRootCode - c : i) << 14) | kHalf;
+    if constexpr (!compact) {
+        field(p, f, i, 0) = c;
+        field(p, f, i, 1) = times_mod(c, p.a.z[t], p.q);
+    }
+    return true;
+}
+
+template <bool compact>
+SDIM_FN u32 prime_root(const Forest& f, u32 i) {
+    for (;;) {
+        const u32 next = parent(f.member[i * f.pitch]);
+        if (next == i || (compact && next > 4096)) return i;
+        i = next;
+    }
+}
+
+template <bool compact>
+SDIM_FN u32 charge(const Prime<compact>& p, const Forest& f, u32 i) {
+    if constexpr (!compact) return field(p, f, i, 0);
+    const u32 code = parent(f.member[i * f.pitch]);
+    return code == i ? 0 : kRootCode - code;
+}
+
+template <bool compact>
+SDIM_FN u32 wall_at(const Prime<compact>& p, const Forest& f, u32 i) {
+    if constexpr (!compact) return field(p, f, i, 2);
+    return f.member[i * f.pitch] >> 31;
+}
+
+template <bool compact>
+SDIM_FN bool pin(const Prime<compact>& p, const Forest& f, u32 i, u32 x) {
+    u32& root = f.member[i * f.pitch];
+    if (root & kWall) return wall_at(p, f, i) == x;
+    root |= kWall;
+    if constexpr (compact) {
+        if (x) root |= kOne;
+    } else {
+        field(p, f, i, 2) = x;
+    }
+    return true;
+}
+
+template <bool compact>
+SDIM_FN bool prime_join(const Prime<compact>& p, const Forest& f, u32 i, u32 j, u32 k, u32 tag) {
+    if (j && tag) return false;  // This internal edge violates the precomputed potentials.
+    const u32 x = prime_root<compact>(f, i);
+    if (!j) return pin(p, f, x, compact ? tag : p.a.wall[k]);
+    const u32 y = prime_root<compact>(f, j);
+    if (x == y) return true;
+    const u32 a = x < y ? x : y;
+    const u32 b = x < y ? y : x;
+    u32& child = f.member[b * f.pitch];
+    if ((child & kWall) && !pin(p, f, a, wall_at(p, f, b))) return false;
+    const u32 c = plus_mod(charge(p, f, a), charge(p, f, b), p.q);
+    if constexpr (compact) {
+        u32& root = f.member[a * f.pitch];
+        root = (root & ~kParent) | ((kRootCode - c) << 14);
+    } else {
+        field(p, f, a, 0) = c;
+        field(p, f, a, 1) = plus_mod(field(p, f, a, 1), field(p, f, b, 1), p.q);
+    }
+    child = (child & ~(kParent | kOne | kWall)) | (a << 14);
+    return true;
+}
+
+template <bool compact>
+SDIM_FN u32 prime_answer(const Prime<compact>& p, const Forest& f) {
+    u32 total = 0;
+    for (u32 i = 1; i <= f.used; ++i) {
+        const u32 word = f.member[i * f.pitch];
+        if (parent(word) != i && !(compact && parent(word) > 4096)) continue;
+        if constexpr (compact) {
+            if (word & kOne) total = plus_mod(total, charge(p, f, i), p.q);
+        } else {
+            const u32 c = charge(p, f, i);
+            if (!(word & kWall) && c) continue;  // CPU omits an unsolved cluster.
+            total = plus_mod(total, field(p, f, i, 1), p.q);
+            if (word & kWall) total = plus_mod(total, times_mod(c, wall_at(p, f, i), p.q), p.q);
+        }
+    }
+    return total;
+}
+
 // Freeze all advances before joining any edge. At the first half step each
 // fired vertex is its own odd root, so exactly the edges between two fired
 // vertices grow fully. Visit each such edge only at its lower numbered end.
-SDIM_FN u8 predict(const DecodeArgs& a, u64 item, Forest& f) {
+template <bool binary, bool compact = false>
+SDIM_FN u32 predict(const DecodeArgs& a, u64 item, Forest& f, const Prime<compact>* p) {
+    const u32 conflict = binary ? 2 : p->q;
     const u8* row = a.rows + item * a.stride;
     const u32 detectors = static_cast<u32>(a.detectors);
     const bool indexed = group_begin(f) + ((detectors + 31) >> 5) <= 2 * f.capacity;
@@ -132,10 +307,13 @@ SDIM_FN u8 predict(const DecodeArgs& a, u64 item, Forest& f) {
         u32 bits = detector_word(row + (start >> 3), detectors - start);
         if (bits && indexed) f.lookup[(group_begin(f) + (start >> 5)) * f.pitch] = static_cast<u16>(f.used + 1);
         while (bits) {
-            if (f.used == f.capacity) return 3;
+            if (f.used == f.capacity) return conflict + 1;
             const u32 t = start + trailing_zeros(bits);
             const u32 i = ++f.used;
-            f.member[i * f.pitch] = t | (i << 14) | kOdd | kHalf;
+            if constexpr (binary)
+                f.member[i * f.pitch] = t | (i << 14) | kOdd | kHalf;
+            else if (!prime_seed(*p, f, i, t))
+                return conflict;
             bits &= bits - 1;
         }
     }
@@ -166,9 +344,16 @@ SDIM_FN u8 predict(const DecodeArgs& a, u64 item, Forest& f) {
                         j = fired_slot(f, fired, row, v, byte, indexed);
                     } else {
                         if (first) continue;
+                        const u32 before = f.used;
                         j = discover(f, v, (word & kFull) != 0);
                         if (!j) continue;
-                        if (j > f.capacity) return 3;
+                        if (j > f.capacity) return conflict + 1;
+                        if constexpr (!binary && !compact) {
+                            if (j > before) {
+                                field(*p, f, j, 0) = 0;
+                                field(*p, f, j, 1) = 0;
+                            }
+                        }
                         const u32 other = f.member[j * f.pitch];
                         if (!(word & kFull) && !(other & kRadius)) continue;
                     }
@@ -177,7 +362,11 @@ SDIM_FN u8 predict(const DecodeArgs& a, u64 item, Forest& f) {
                 } else if (!(word & kFull)) {
                     continue;
                 }
-                if (!join_edge(f, i, j, edge >> 15)) return 2;
+                if constexpr (binary) {
+                    if (!join_edge(f, i, j, edge >> 15)) return conflict;
+                } else {
+                    if (!prime_join(*p, f, i, j, k, edge >> 15)) return conflict;
+                }
             }
         }
 
@@ -185,16 +374,28 @@ SDIM_FN u8 predict(const DecodeArgs& a, u64 item, Forest& f) {
         u32 total = f.member[0];
         for (u32 i = 1; i <= f.used; ++i) {
             const u32 word = f.member[i * f.pitch];
-            if (parent(word) == i && !(word & kOdd)) total ^= word;
+            if constexpr (binary) {
+                if (parent(word) == i && !(word & kOdd)) total ^= word;
+            }
             if (word & kFull) continue;
-            u32 parity = 0;
-            const u32 r = root_of(f, i, parity);
-            if (r && (f.member[r * f.pitch] & kOdd)) {
+            bool active;
+            if constexpr (binary) {
+                u32 parity = 0;
+                const u32 r = root_of(f, i, parity);
+                active = r && (f.member[r * f.pitch] & kOdd);
+            } else {
+                const u32 r = prime_root<compact>(f, i);
+                active = !(f.member[r * f.pitch] & kWall) && charge(*p, f, r) != 0;
+            }
+            if (active) {
                 f.member[i * f.pitch] = (word + kHalf) | kChanged;
                 advanced = true;
             }
         }
-        if (!advanced) return static_cast<u8>((total & kAnswer) != 0);
+        if (!advanced) {
+            if constexpr (binary) return (total & kAnswer) != 0;
+            return prime_answer(*p, f);
+        }
         if (first) {
             for (u32 k = f.capacity; k < group_begin(f); ++k) f.lookup[k * f.pitch] = 0;
             first = false;
@@ -204,9 +405,23 @@ SDIM_FN u8 predict(const DecodeArgs& a, u64 item, Forest& f) {
 
 SDIM_FN void sdim_union_find_item(const DecodeArgs& a, u64 item) {
     Forest f{a.members + item, a.lookup + item, a.items, static_cast<u32>(a.capacity), 0};
-    a.answer[item] = predict(a, item, f);
+    a.answer[item] = static_cast<u8>(predict<true, false>(a, item, f, nullptr));
 }
 SDIM_KERNEL(sdim_union_find, DecodeArgs)
+
+SDIM_FN void sdim_prime_growth_item(const PrimeDecodeArgs& a, u64 item) {
+    Forest f{a.members + item, a.lookup + item, a.items, static_cast<u32>(a.capacity), 0};
+    const DecodeArgs bits{a.items, a.fired, (a.detectors + 8) >> 3, a.detectors, a.begin, a.adjacent,
+                          a.capacity, a.members, a.lookup, nullptr};
+    if (a.extra) {
+        const Prime<false> p{a, item, static_cast<u32>(a.q)};
+        a.answer[item] = predict<false>(bits, item, f, &p);
+    } else {
+        const Prime<true> p{a, item, static_cast<u32>(a.q)};
+        a.answer[item] = predict<false>(bits, item, f, &p);
+    }
+}
+SDIM_KERNEL(sdim_prime_growth, PrimeDecodeArgs)
 
 // Growth never crosses components other than through a boundary, where it stops.
 // Ignore components without an observable edge. Keep the original rows for host retries.

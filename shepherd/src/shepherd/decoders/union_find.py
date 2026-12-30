@@ -1534,17 +1534,29 @@ class CompiledUnionFind(CompiledDecoder):
     def _decode_gpu_retries(self, detections: np.ndarray, threads: int) -> np.ndarray:
         """Decode the rows left by a GPU call without spending 64 of them on a serial probe."""
         threads = _threads.check_threads(threads)
-        if (type(self) is not CompiledUnionFind or self.dimension != 2 or self.num_observables != 1
+        if (type(self) is not CompiledUnionFind or type(self.dimension) is not int
+                or type(self.num_observables) is not int or self.num_observables != 1
+                or type(self.num_detectors) is not int or not 0 < self.num_detectors <= 16384
                 or self._weighting is not None or type(detections) is not np.ndarray or detections.ndim != 2
-                or detections.shape[1] != self.num_detectors or detections.dtype != np.uint8
-                or not detections.flags.c_contiguous):
+                or detections.shape[1] != self.num_detectors or not detections.flags.c_contiguous
+                or not detections.flags.aligned or not detections.dtype.isnative):
             return self.decode_shots(detections)
-        width = max(1, self.num_detectors)
+        width = self.num_detectors
         # These rows were chosen for ambiguous growth. Even a small batch may be expensive.
         minimum = max(8, min(48, (6144 + width - 1) // width), 4096 // width + 1)
         threads = min(threads, len(detections) // minimum)
         if threads < 2:
             return self.decode_shots(detections)
+        q = self.dimension
+        if q == 2:
+            if detections.dtype != np.uint8:
+                return self.decode_shots(detections)
+        else:
+            from sdim._poisson_plan import value_bytes
+            from sdim._primes import isprime
+
+            if not (2 < q < 1 << 31 and isprime(q) and detections.dtype == np.dtype(f"<u{value_bytes(q)}")):
+                return self.decode_shots(detections)
         growth = self._native_growth()
         if growth is None:
             return self.decode_shots(detections)

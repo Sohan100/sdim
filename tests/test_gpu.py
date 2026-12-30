@@ -29,7 +29,8 @@ from sdim import _measurement_records as measurement_records
 from sdim import _poisson_plan as rules
 from sdim._backend import _without_native
 from sdim._frame_forward import ForwardShots, plan_of
-from sdim._gpu_decode import DecodeArgs, GatherArgs, SelectArgs, _observable_detectors, _UnionFind
+from sdim._gpu_decode import DecodeArgs, GatherArgs, PrimeDecodeArgs, PrimeEventsArgs, SelectArgs
+from sdim._gpu_decode import _observable_detectors, _PrimeUnionFind, _UnionFind
 from sdim._gpu_events import EventArgs, EventTiles, GpuEventStream
 from sdim._gpu_frames import GpuFrameStream, frame_plan, with_rounds
 from sdim._gpu_records import _MOVES, GpuDenseStream, GpuRecordStream, RecordArgs, dense_plan, fold, record_plan
@@ -269,6 +270,102 @@ def test_union_find_packed_predictions_and_gather(gpu, monkeypatch, capacity):
             np.testing.assert_array_equal(packed.reshape(-1, 2), rows[pick])
         finally:
             memory.close()
+
+
+class _PrimeDecoder:
+    """Return the last detector on a retry so losing a pruned column is observable."""
+
+    num_observables = 1
+    _weighting = None
+
+    def __init__(self, q, n, edges):
+        self.dimension, self.num_detectors = q, n
+        self._edge_ptr = np.cumsum([0] + [len(ends) for ends, _, _ in edges], dtype=np.int64)
+        self._edge_det = np.array([t for ends, _, _ in edges for t in ends], np.int64)
+        self._edge_coef = np.array([c for _, coefs, _ in edges for c in coefs], np.int64)
+        self._edge_obs = np.array([label for _, _, label in edges], np.int64).reshape(-1, 1)
+        self.retried = []
+
+    def decode_shots(self, detectors):
+        assert detectors.flags.owndata and detectors.flags.aligned
+        self.retried.append(detectors)
+        return detectors[:, -1:].astype(np.int64)
+
+
+def _check_prime_rows(gpu, cpu, values, expected, *, capacity=8, retries=()):
+    q, n = cpu.dimension, cpu.num_detectors
+    packed = np.full((len(values), n + 1), q - 1, dtype=f"<u{rules.value_bytes(q)}")
+    packed[:, :n] = np.asarray(values).reshape(len(values), n)
+    # Start one byte off alignment. The final column is always a nonzero observable.
+    with gpu.current():
+        memory = _gpu.Memory(gpu)
+        at = memory.copy_of(np.concatenate(([np.uint8(0)], packed.view(np.uint8).ravel()))) + 1
+        rows = _gpu_results.GpuRows(gpu, memory, at, packed.shape, packed.dtype, (q, n, 1))
+    with closing(rows), closing(_PrimeUnionFind(cpu, gpu, capacity=capacity, prune=True)) as decoder:
+        for _ in range(2):
+            cpu.retried.clear()
+            result = decoder.decode(rows)
+            assert result.dtype == np.int64 and result.shape == (len(values), 1)
+            np.testing.assert_array_equal(result[:, 0], expected)
+            assert decoder.last_retries == len(retries)
+            if retries:
+                np.testing.assert_array_equal(np.concatenate(cpu.retried), packed[list(retries), :n])
+            else:
+                assert not cpu.retried
+            np.testing.assert_array_equal(rows.to_host(), packed)
+            result.fill(-1)
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", [3, 5, 257, 4093, 4099, 65537, 2147483647])
+def test_prime_union_find_signs_and_products(gpu, monkeypatch, q):
+    monkeypatch.setenv("SDIM_TEST_GPU_ORDER", "134")
+    monkeypatch.setenv("SDIM_TEST_GPU_THREADS", "3")
+    # The charges alternate in sign. Both end boundaries have the same normalized label.
+    cpu = _PrimeDecoder(q, 3, [((0, 1), (1, 1), 0), ((1, 2), (1, 1), 0),
+                               ((0,), (1,), 1), ((2,), (1,), 1)])
+    rows = [(q - 1, 0, 0), (0, 1, 0), (1, 1, 0), (q - 1, 2, q - 1), (0, 0, 0)]
+    _check_prime_rows(gpu, cpu, rows, [(a - b + c) % q for a, b, c in rows])
+    # The closed pair admits just (2t,t), contributing 4t. The largest prime
+    # overflows even 64 bits if the three factors are multiplied before reduction.
+    cpu = _PrimeDecoder(q, 3, [((0, 1), (2, 1), 4 % q), ((2,), (q - 1,), 1)])
+    rows = [(2 * (q - 2) % q, q - 2, 0), (1, 0, 1), (0, 0, q - 1)]
+    _check_prime_rows(gpu, cpu, rows, [(-8) % q, q - 1, 1])
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", [3, 5, 257, 65537])
+@pytest.mark.parametrize("reason", ["gain", "label", "walls", "capacity", "unreduced"])
+def test_prime_union_find_retries_only_the_affected_row(gpu, q, reason):
+    # The neutral pairs stop before either wall. Firing all three gives
+    # nonzero charge 4, so every wall and all three links eventually grow.
+    cpu = _PrimeDecoder(q, 4, [
+        ((0, 1), (1, q - 1), 1), ((1, 2), (1, q - 1), 0),
+        ((0, 2), (1, 1 if reason == "gain" else q - 1), 2 if reason == "label" else 1),
+        ((0,), (1,), 1), ((2,), (1,), int(reason == "walls")), ((3,), (1,), 0)])
+    bad = (q, 0, 0, q - 1) if reason == "unreduced" else (1, 1, 2, q - 1)
+    rows, expected = [(0, 0, 0, 1), bad], [0, q - 1]
+    if reason not in ("gain", "label"):
+        # With a consistent cycle both neutral pairs are independent of the spanning tree.
+        rows.extend([(1, q - 1, 0, 1), (0, 1, q - 1, 1)])
+        expected.extend([1, 0])
+    _check_prime_rows(gpu, cpu, rows, expected, capacity=2 if reason == "capacity" else 8, retries=(1,))
+
+
+@needs_compiler
+@pytest.mark.parametrize("q", [3, 65537])
+def test_prime_union_find_empty_rows_and_graph(gpu, q):
+    _check_prime_rows(gpu, _PrimeDecoder(q, 0, []), [(), ()], [0, 0])
+    _check_prime_rows(gpu, _PrimeDecoder(q, 1, [((0,), (1,), 1)]), [], [])
+
+
+def test_prime_union_find_checks_before_upload():
+    for q in (2, 4, 1 << 31):
+        with pytest.raises(ValueError):
+            _PrimeUnionFind(_PrimeDecoder(q, 1, [((0,), (1,), 1)]))
+    for edge in (((0,), (0,), 0), ((0,), (3,), 1), ((0,), (1,), 3), ((0, 0), (1, 2), 1)):
+        with pytest.raises(ValueError):
+            _PrimeUnionFind(_PrimeDecoder(3, 1, [edge]))
 
 
 @needs_compiler
@@ -1185,7 +1282,8 @@ def test_the_ptx_is_made_from_the_sources():
 
 @pytest.mark.parametrize("file, arguments", [("events.hpp", EventArgs), ("records.cpp", RecordArgs),
                                              ("results.cpp", ResultArgs), ("decode.cpp", DecodeArgs),
-                                             ("decode.cpp", GatherArgs), ("decode.cpp", SelectArgs)])
+                                             ("decode.cpp", GatherArgs), ("decode.cpp", SelectArgs),
+                                             ("decode.cpp", PrimeEventsArgs), ("decode.cpp", PrimeDecodeArgs)])
 def test_the_arguments_have_the_same_fields_on_both_sides(file, arguments):
     text = (ROOT / "native/src/gpu" / file).read_text(encoding="utf-8")
     body = text.split(f"struct {arguments.__name__} {{")[1].split("};")[0]

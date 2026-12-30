@@ -363,8 +363,20 @@ def _union_find(decoder, growth, shots: int, width: int, part, threads: int, *, 
                 union_find._take_shots(big, *batch) if big.size else None)
 
     if retries:
-        cuts = [i * shots // threads for i in range(threads + 1)]
-        found = _run(chunk, list(zip(cuts, cuts[1:])), threads)
+        done, found = 0, []
+        if decoder.dimension != 2:
+            # A full probe could consume most of a batch of GPU retries. Time a
+            # short prefix, keeping its predictions and sparse accounting.
+            done = min(4, max(1, shots // 16))
+            began = time.perf_counter()
+            found.append(chunk(0, done))
+            seconds = (time.perf_counter() - began) * (shots - done) / done
+            threads = _usable(threads, seconds)
+        if threads == 1:
+            found.append(chunk(done, shots))
+        else:
+            cuts = [done + i * (shots - done) // threads for i in range(threads + 1)]
+            found += _run(chunk, list(zip(cuts, cuts[1:])), threads)
     else:
         found, done, seconds = _probe(chunk, shots)
         threads = _usable(threads, seconds)
