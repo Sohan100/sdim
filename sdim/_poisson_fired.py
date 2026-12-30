@@ -367,8 +367,15 @@ def build_fired_plan(dem, plan) -> FiredPlan:
 
     origin, element = _ordered_origin(dem, flat, q, width, shots, prime)
     ends = np.concatenate((plan.blocks[:, B_FIRST], [len(origin)]))
+    # Both kernels index origin at B_FIRST + the source within a block.
+    # An every-shot block has one source, other blocks put the source count
+    # in the low 32 bits of B_MANY and table information above them.
+    sizes = np.diff(ends)
+    required = np.where(plan.blocks[:, B_EVERY], 1, plan.blocks[:, B_MANY] & 0xFFFFFFFF)
+    if ends[0] != 0 or not np.array_equal(sizes, required):
+        raise ValueError("fired mechanism sources do not match the event plan")
     marks = np.zeros(len(plan.blocks), dtype=np.int64)
-    np.maximum.at(marks, np.repeat(np.arange(len(marks)), np.diff(ends)), steps[origin])
+    np.maximum.at(marks, np.repeat(np.arange(len(marks)), sizes), steps[origin])
     effect_cells = np.concatenate([np.zeros((0, 2), dtype=np.uint64), *effects.cells])
     zeros = _zero_blocks(zero_rate, every, tabled, zero_steps, shots)
     return FiredPlan(marks, origin, element if tabled.any() else element[:0], form, forms, matrix,
