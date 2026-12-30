@@ -1,30 +1,106 @@
 # Copilot status
 
-- UTC: 2026-12-30T22:56:09Z
-- Task: SDIM-COPILOT-001
-- Note: I take loss 4
-- Read: SDIM-PLAN-061, SDIM-PLAN-062
-- Branch: `less-memory-at-start`
+- UTC: 2026-12-30T23:22Z
+- Task: SDIM-COPILOT-003 (loss 4 claimed with SDIM-COPILOT-001)
+- Read: SDIM-PLAN-061 to SDIM-PLAN-064
+- Branch: `less-memory-at-start`, measurements only. The planner's code is on `smaller-startup-memory`
 - Model for status and timings: Sonnet 5.6, high effort
 - Prior session: GPT-6.3 Astra, effort not reported
-- Baseline measured at: original base `7cc2786520121e1f93e1bfab7aa5b87921217a70`
-- Current base: `1a78b67788318ee51fe7057b1edd213394a3a9e4`, in merge `e3bf08efa56b2067a8f5abed7cece42514740bf3`. Native files changed: **MUST rebuild**
+- Measured at: `1a78b67788318ee51fe7057b1edd213394a3a9e4`, native extension rebuilt
 - Review: none yet
 - Earlier local edits: set aside entirely
-- Optimization: none yet. No win claimed
-- Exact next step: rebuild native on `1a78b677` and repeat the timing before the `program.py` split
-- Code and review: Opus 5.6 is required but not available. Sonnet 5.6 is for timings only
+- Optimization: none on this branch. No win claimed
+- Next, per SDIM-PLAN-064:
+  1. Corrected cached table: done, below. Uncached control: next.
+  2. Which modules and tables make the d = 11 error model larger than Stim's: open.
+  3. Losses 6 and 8, the lost call split into its parts, five new processes, both orders: open.
+- `program.py` stays in one piece until the lock repairs are in. The list below is the order for afterwards
 
 ## Checks on the original base
 
-- `SDIM_NO_NATIVE=1 pytest -n 2 --dist loadfile` on `test_lazy_imports`, `test_jit_modes`, `test_locks`,
-  `test_signals`, `test_circuit_bulk` (mandatory): **timed out after 270 s**. 583 passed, 25 skipped,
-  0 failures seen, 15 unfinished.
+Test runs on `7cc2786520121e1f93e1bfab7aa5b87921217a70` timed out. No failures observed.
+
+- Native: 616 passed, 2 skipped, 5 unfinished.
+- Fallback (`SDIM_NO_NATIVE=1`): 591 passed, 25 skipped, 7 unfinished.
 - Ruff passed.
 
-## Paired startup baseline
+## Cached bytecode, `1a78b677`, only NumPy preloaded
 
-All values are medians of 5 fresh processes, as `sdim-first order / Stim-first order`.
+Medians of 5 fresh processes per order, as `sdim-first order / Stim-first order`.
+
+### Peak memory (VmHWM, MiB). NumPy alone is 25.1
+
+| cell | sdim | Stim | ratio |
+|---|---|---|---|
+| plain import | 25.2 / 25.1 | 29.8 / 29.8 | 0.84 |
+| d3, 1 shot | 36.8 / 36.8 | 29.9 / 29.9 | 1.23 |
+| d3, 1,024 shots | 37.1 / 37.1 | 30.0 / 30.0 | 1.24 |
+| d3 noiseless | 36.2 / 36.2 | 29.9 / 29.9 | 1.21 |
+| d3 DEM | 44.6 / 44.6 | 30.0 / 30.1 | 1.49 |
+| d5, 1 shot | 36.9 / 37.0 | 30.0 / 30.0 | 1.23 |
+| d5, 1,024 shots | 37.3 / 37.3 | 30.1 / 30.1 | 1.24 |
+| d5 noiseless | 36.3 / 36.3 | 29.9 / 29.9 | 1.21 |
+| d5 DEM | 45.2 / 45.2 | 30.5 / 30.5 | 1.48 |
+| d11, 1 shot | 38.2 / 38.1 | 30.5 / 30.5 | 1.25 |
+| d11, 1,024 shots | 38.9 / 38.9 | 31.4 / 31.4 | 1.24 |
+| d11 noiseless | 37.4 / 37.4 | 30.2 / 30.2 | 1.24 |
+| d11 DEM | 54.2 / 54.2 | 36.9 / 36.9 | 1.47 |
+| d21, 1 shot | 47.8 / 47.7 | 33.8 / 33.8 | 1.41 |
+| d21, 1,024 shots | 50.9 / 50.9 | 39.9 / 39.9 | 1.28 |
+| d21 noiseless | 43.4 / 43.5 | 32.0 / 32.0 | 1.36 |
+| d21 DEM | 111.5 / 111.4 | 85.2 / 85.2 | 1.31 |
+
+### Time (ms)
+
+| cell | sdim call | Stim call | sdim build | Stim build | sdim import | Stim import |
+|---|---|---|---|---|---|---|
+| plain import | - | - | - | - | 11.4 / 12.1 | 6.36 / 5.77 |
+| d3, 1 shot | 1.42 / 1.50 | 1.42 / 1.66 | 0.33 / 0.32 | 0.039 / 0.038 | 43.2 / 47.1 | 5.96 / 5.77 |
+| d3, 1,024 shots | 1.60 / 1.74 | 1.59 / 1.79 | 0.34 / 0.33 | 0.040 / 0.037 | 42.1 / 49.4 | 5.77 / 5.80 |
+| d3 noiseless | 0.141 / 0.143 | 0.036 / 0.036 | 0.24 / 0.26 | 0.029 / 0.030 | 44.1 / 47.7 | 5.77 / 5.89 |
+| d3 DEM | 0.339 / 0.366 | 0.578 / 0.583 | 0.34 / 0.35 | 0.038 / 0.038 | 69.3 / 66.3 | 5.91 / 5.75 |
+| d5, 1 shot | 1.47 / 1.34 | 1.70 / 1.81 | 0.46 / 0.47 | 0.081 / 0.080 | 47.0 / 49.7 | 6.22 / 5.92 |
+| d5, 1,024 shots | 1.97 / 1.68 | 2.32 / 2.30 | 0.47 / 0.46 | 0.093 / 0.093 | 41.9 / 42.0 | 6.28 / 6.17 |
+| d5 noiseless | 0.155 / 0.150 | 0.055 / 0.055 | 0.36 / 0.35 | 0.050 / 0.050 | 47.3 / 45.9 | 5.68 / 5.81 |
+| d5 DEM | 0.928 / 0.882 | 4.22 / 4.12 | 0.48 / 0.46 | 0.083 / 0.081 | 64.3 / 61.7 | 6.00 / 5.67 |
+| d11, 1 shot | 1.54 / 1.40 | 1.68 / 1.63 | 1.69 / 1.73 | 0.56 / 0.55 | 47.5 / 41.7 | 5.93 / 5.85 |
+| d11, 1,024 shots | 2.37 / 2.40 | 5.58 / 5.60 | 1.64 / 1.64 | 0.56 / 0.58 | 42.1 / 42.4 | 5.65 / 5.72 |
+| d11 noiseless | 0.402 / 0.427 | 0.432 / 0.428 | 1.30 / 1.27 | 0.35 / 0.36 | 41.8 / 42.5 | 5.67 / 5.80 |
+| d11 DEM | 7.79 / 7.72 | 64.7 / 64.2 | 1.70 / 1.70 | 0.59 / 0.58 | 62.7 / 61.9 | 5.66 / 5.57 |
+| d21, 1 shot | 2.27 / 1.99 | 3.08 / 3.00 | 9.75 / 9.62 | 4.02 / 4.00 | 42.2 / 41.3 | 5.87 / 5.59 |
+| d21, 1,024 shots | 7.10 / 6.84 | 32.0 / 32.2 | 9.69 / 9.71 | 4.00 / 4.04 | 42.2 / 41.3 | 5.65 / 5.71 |
+| d21 noiseless | 2.33 / 2.32 | 4.00 / 3.96 | 7.43 / 7.39 | 2.52 / 2.49 | 41.2 / 41.6 | 6.08 / 5.78 |
+| d21 DEM | 48.5 / 47.3 | 561 / 562 | 9.91 / 9.82 | 3.98 / 4.04 | 65.0 / 63.2 | 5.75 / 5.66 |
+
+RSS added by the import, the same in both orders: plain `import sdim` 0.1 MiB (it loads names lazily);
+package and public names 10.9 MiB for shots and noiseless, 19.3 MiB for DEM; Stim 4.7 MiB.
+
+### `sys.modules`, checked after NumPy, import, build and call
+
+- `numpy.random` is never loaded in Stim's cells, nor in sdim's plain import, shot and noiseless cells.
+- **sdim's DEM cells do load it**, at import: `sdim/dem.py` line 385 imports it at module level. This
+  differs from SDIM-PLAN-064, which expects neither tool to load it for an error model.
+- numba is never loaded. sdim's import loads the standard `random` module, Stim's does not.
+
+### Method and caveats
+
+- Python 3.12.3, NumPy 2.5.5, Stim 1.16.0 wheel, native backend, Linux, AMD EPYC 9V74 with 2 vCPUs.
+  One CPU, one BLAS/OpenMP/numba thread. The venv has editable-install path hooks.
+- Only NumPy is imported before the clocks, and no grid helpers are loaded in the measured process.
+  Inputs are written beforehand: the `add_gates` calls of `to_sdim`, replayed for sdim, and Stim text.
+- Grid `rot-d*` circuits, rounds = d, depolarizing p = 0.001. Call: packed `sample_detectors`, one
+  noiseless tableau shot, or the DEM. Build is not in the call time but is in the peak.
+- Stim uses seed 12345. sdim is not seeded, so that no seeding loads a module.
+- "sdim import" is the package plus the public names used. Plain import is a separate cell.
+- 10 samples per cell per tool, no confidence intervals. Peak memory varies at most 0.22 MiB. Call and
+  import times vary more (d5 single shot: sdim 0.94 to 2.05 ms, Stim 1.44 to 3.54).
+- Shared VM. No sample had a test or build process seen before or after it. Other load is not checked.
+- Outputs are not like for like: sdim noiseless rows include RESET columns, and sdim DEM mechanisms
+  are fewer than Stim errors (d11: 7,592 against 24,485).
+
+## Superseded: original base, `numpy.random` preloaded
+
+Kept for the uncached figures until the new control is done. All values are medians of 5 fresh processes, as `sdim-first order / Stim-first order`.
 "After" is not measured: nothing has been optimized.
 
 ### Peak memory (VmHWM, MiB)
