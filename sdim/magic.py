@@ -201,7 +201,6 @@ dicts.
 
 from __future__ import annotations
 
-import copy
 import functools
 import itertools
 import json
@@ -223,7 +222,7 @@ from ._random import unread_draws
 from . import _backend, _magic_qubit
 from ._magic_gates import DECOMPOSITIONS, decompose
 from .gatedata import OBSERVABLE_PART, SWEEP, ObservablePartsError, SweepError, _non_clifford_gate_error, signed_t_weight, t_phase_order
-from .circuit import Circuit, CircuitInstruction, operations_of
+from .circuit import Circuit, CircuitInstruction, _copy_with_operations, operations_of
 from .dem import (_CODE_TABLE, _LINE_BATCH, _M, _M_X, _MUL, _N1, _N2, _NO_TABLES, _PROBE_COUNT, _PROBE_KIND_FLAT,
                   _PROBE_QUDIT_FLAT, _RESET, _SAMPLE_CHUNK,
                   _SURROGATE_PAIR, _TWO_QUDIT_FRAME_GATES, DetectorErrorModel, ErrorMechanism, GeneratorLineModel, PauliTable,
@@ -904,8 +903,7 @@ class _Sweep:
                 kept.append(instr)
                 kept_instr.append(index)
 
-        stripped = copy.copy(circuit)
-        stripped.operations = kept
+        stripped = _copy_with_operations(circuit, kept)
         # _build_ir also draws one noise sample, which is not used.
         try:
             ir_array, _, detector_info = Program._build_ir([stripped], 1, rng=unread_draws())
@@ -2614,8 +2612,7 @@ def _read_noise_rows(circuit: Circuit, sweep: _Sweep) -> tuple:
     for instr, _ in gates:
         if instr.params is not checked or instr.gate_id != checked_gate:
             if not _plain_noise_gate(instr):
-                only = copy.copy(circuit)
-                only.operations = [gate for gate, _ in gates]
+                only = _copy_with_operations(circuit, [gate for gate, _ in gates])
                 Program._build_ir([only], 1, rng=unread_draws())
                 break
             checked, checked_gate = instr.params, instr.gate_id

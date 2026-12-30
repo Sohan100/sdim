@@ -1742,13 +1742,11 @@ def _with_heralds(text: str, ancilla: int, tags: list | None = None) -> str:
 def _without_magic(circuit: Circuit) -> Circuit:
     """The circuit without its non-Clifford gates, for reading the detector expressions."""
     from . import gatedata
-    import copy
 
     # Gates that only sdim.magic runs add no records, so leaving them out keeps every record index.
     magic_only = getattr(gatedata, "_MAGIC_ONLY_GATE_IDS", gatedata.NON_CLIFFORD_GATE_IDS)
-    out = copy.copy(circuit)
-    out.operations = [op for op in _instructions_of(circuit) if op.gate_id not in magic_only]
-    return out
+    kept = [op for op in _instructions_of(circuit) if op.gate_id not in magic_only]
+    return circuit_module._copy_with_operations(circuit, kept)
 
 
 def _noise1(params: dict, q: int) -> str:
