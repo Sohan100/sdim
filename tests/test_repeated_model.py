@@ -1,6 +1,10 @@
 """The public flat DEM of a repeated circuit, compared with the walk through all its rows."""
+import copy
 import gc
+import pickle
 import random
+import sys
+import threading
 import weakref
 from unittest.mock import patch
 
@@ -41,7 +45,7 @@ def test_repeated_model_matches_flat(q, seed, merge):
     build = DetectorErrorModel.from_circuit
     with patch.object(dem, "_SHARE_COMPILES", False):
         flat = build(_memory(q, seed), merge=merge, check_dimension_prime=q != 4)
-    with patch.object(dem, "_walk_columns", wraps=dem._walk_columns) as walk:
+    with patch.object(dem, "_walked_lines", wraps=dem._walked_lines) as walk:
         for _ in range(3):
             actual = build(circuit, merge=merge, check_dimension_prime=q != 4)
             assert not actual.approximate
@@ -65,7 +69,7 @@ def test_repeated_model_fresh_results():
     build = DetectorErrorModel.from_circuit
     with patch.object(dem, "_SHARE_COMPILES", False):
         flat = build(_text())
-    with patch.object(dem, "_walk_columns", wraps=dem._walk_columns) as walk:
+    with patch.object(dem, "_walked_lines", wraps=dem._walked_lines) as walk:
         build(c)
         a, b = build(c), build(c)
         assert walk.call_count == 2
@@ -87,11 +91,11 @@ def test_repeated_model_fallback():
     with patch.object(dem, "_SHARE_COMPILES", False):
         flat = build(_text())
     c = _text()
-    with patch.object(dem, "_walk_columns", return_value=None):
+    with patch.object(dem, "_walked_lines", return_value=None):
         _assert_same_model(build(c), flat)
     build(c)
     build(c)
-    with _backend._without_native(), patch.object(dem, "_walk_columns", side_effect=AssertionError):
+    with _backend._without_native(), patch.object(dem, "_walked_lines", side_effect=AssertionError):
         _assert_same_model(build(c), flat)
 
 
@@ -231,3 +235,171 @@ def test_repeated_model_reads_edited_parameters(q, merge, before_repeat):
         probabilities()
     params["prob"] = 0.012
     assert probabilities() == old
+
+
+def _keeps_loops(model):
+    held = model.__dict__["mechanisms"]
+    return getattr(held, "lines", None) is not None and held.lines.walk is not None
+
+
+def _looped(q=3, seed=0):
+    circuit = _memory(q, seed)
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    with patch.object(dem, "_repeated_model", return_value=None):
+        flat = DetectorErrorModel.from_circuit(_memory(q, seed))
+    flat.mechanisms
+    return circuit, flat
+
+
+@pytest.mark.parametrize("q", [2, 3, 5])
+@pytest.mark.parametrize("merge", [False, True])
+def test_lines_are_written_out_when_read(q, merge, tmp_path):
+    circuit, _ = _looped(q)
+    with patch.object(dem, "_repeated_model", return_value=None):
+        flat = DetectorErrorModel.from_circuit(_memory(q, 0), merge=merge)
+
+    def saved(model):
+        model.write_to_file(tmp_path / "model.dem")
+        return (tmp_path / "model.dem").read_bytes()
+
+    def merged(model):
+        model.merge_lines()
+        return str(model)
+
+    def rows(model):
+        return [part.tolist() for part in model.compile_sampler(seed=4).sample(50)]
+
+    def one_call(model):
+        return [part.tolist() for part in model.sample(50, seed=4)]
+
+    for read in (str, repr, saved, merged, rows, one_call, copy.copy, copy.deepcopy, lambda m: pickle.loads(pickle.dumps(m)),
+                 lambda m: m.to_lines(), lambda m: m.to_generator_lines(), lambda m: len(m.mechanisms)):
+        model = DetectorErrorModel.from_circuit(circuit, merge=merge)
+        assert model.num_detectors == flat.num_detectors and model.num_observables == flat.num_observables
+        assert model.detector_labels == flat.detector_labels and model.observable_labels == flat.observable_labels
+        assert _keeps_loops(model)
+        assert read(model) == read(copy.deepcopy(flat))
+        assert not _keeps_loops(model)
+        assert model.mechanisms is model.mechanisms
+    assert DetectorErrorModel.from_circuit(circuit, merge=merge) == flat
+
+
+def test_flat_text_is_written_out_at_once():
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    model = DetectorErrorModel.from_circuit(from_stim("R 0\nX_ERROR(0.125) 0\nM 0\nDETECTOR rec[-1]\n"))
+    assert not _keeps_loops(model)
+    assert len(model.mechanisms) == 1
+
+
+def test_an_edit_after_the_call_does_not_change_the_lines():
+    circuit, flat = _looped()
+    model = DetectorErrorModel.from_circuit(circuit)
+    for op in operations_of(circuit):
+        if op.gate_name == "N1":
+            op.params["prob"] = 0.5
+    circuit.add_gate("N1", 0, noise_channel="f", prob=0.25)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1]")
+    assert _keeps_loops(model)
+    assert model == flat
+    assert DetectorErrorModel.from_circuit(circuit) != flat
+
+
+def test_threads_read_the_same_lines():
+    circuit, flat = _looped(seed=2)
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        for i in range(30):
+            models = [DetectorErrorModel.from_circuit(circuit) for _ in range(1 + i % 3)]
+            start, seen = threading.Barrier(8), [None] * 8
+
+            def read(k):
+                start.wait()
+                model = models[k % len(models)]
+                held = model.__dict__["mechanisms"]
+                seen[k] = held.target if k % 2 and type(held) is not list else model.mechanisms
+
+            threads = [threading.Thread(target=read, args=(k,)) for k in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            assert all(found is not None for found in seen)
+            assert all(model == flat for model in models)
+            lists = [found for k, found in enumerate(seen) if type(found) is list and k % len(models) == 0]
+            assert all(found is lists[0] for found in lists)
+    finally:
+        sys.setswitchinterval(interval)
+
+
+class _StoppedWalk:
+    """A walk whose writing out raises `error` once."""
+
+    def __init__(self, walk, error):
+        self.walk, self.error = walk, error
+
+    def columns(self, *args):
+        error, self.error = self.error, None
+        if error is not None:
+            raise error
+        return self.walk.columns(*args)
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, MemoryError])
+def test_a_stopped_read_leaves_the_model_whole(error):
+    circuit, flat = _looped()
+    model = DetectorErrorModel.from_circuit(circuit)
+    lines = model.__dict__["mechanisms"].lines
+    lines.walk = _StoppedWalk(lines.walk, error())
+    with pytest.raises(error):
+        model.mechanisms
+    assert _keeps_loops(model)
+    assert model == flat
+
+
+def test_a_read_stopped_at_any_line_leaves_the_model_whole():
+    circuit, flat = _looped()
+    from sdim import _model_store
+    stops, at = 0, 0
+    while True:
+        model, count = DetectorErrorModel.from_circuit(circuit), 0
+
+        def trace(frame, event, arg):
+            nonlocal count
+            if frame.f_code.co_filename != _model_store.__file__:
+                return None
+            if event == "line":
+                count += 1
+                if count == at + 1:
+                    raise KeyboardInterrupt
+            return trace
+
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            model.mechanisms
+            done = True
+        except KeyboardInterrupt:
+            done = False
+        finally:
+            sys.settrace(before)
+        assert model == flat
+        if done:
+            break
+        stops, at = stops + 1, at + 1
+    assert stops > 15
+
+
+def test_models_too_large_to_write_out_go_the_old_way():
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    with patch.object(dem, "_walked_lines", side_effect=AssertionError):
+        assert dem._repeated_model(_unit() * (2 ** 25 + 1), True, None) is None
+    # The last size that fits is one that the walk writes out, by its own count.
+    lines = Circuit(1, 2)
+    lines.add_gate("I", 0)
+    assert dem._repeated_model(lines * 2 ** 27, True, None).mechanisms == []
+    assert dem._repeated_model(lines * (2 ** 27 + 1), True, None) is None

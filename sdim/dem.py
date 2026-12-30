@@ -393,7 +393,7 @@ from ._dem_primality import (
     _MILLER_RABIN_EXACT,
 )
 from ._gc import _gc_paused
-from ._model_store import ModelStore as _ModelStore
+from ._model_store import FoldedLines as _FoldedLines, ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
 from .dem_fast import _table_row
 from . import _backend, _streams
@@ -402,7 +402,7 @@ from ._random import unread_draws
 from ._tasks import _run_tasks, _stream_key
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
-from .circuit import Circuit, _MAX_ROWS, _OperationStore
+from .circuit import Circuit, _OperationStore
 from .gatedata import ObservablePartsError, _is_prime_dimension
 from ._observables import has_parts
 from . import pauli_channel as _pauli_channel
@@ -1307,6 +1307,14 @@ class DetectorErrorModel:
         becomes up to 3 (N1) or 15 (N2) ordinary subgroup mechanisms, its
         exact split (see "Channels of class keys" in the module docstring),
         at a cost that does not depend on q.
+
+        The model of a circuit with loops can keep their alike rounds once
+        and write all lines out when they are first read: by `mechanisms`,
+        `str`, `write_to_file`, a sampler, a decoder, a copy or a pickle, for
+        example. That first read then takes most of the time and memory, and
+        the lines are the same. All checks are made in this call, and later
+        changes of the circuit don't change the model.
+
         Negative qudit indices count back from the end of the circuit's
         qudits, as in `Program`.
 
@@ -7884,34 +7892,34 @@ def _random_states() -> tuple:
     return random.getstate(), state[0], state[1].tobytes(), state[2:]
 
 
-# At most one walk's columns, only on a second request for the same core and merge.
+# At most one walk's lines, only on a second request for the same core and merge.
 # Like _SHARED_COMPILE, retain nothing from a circuit used just once.
-_REPEATED_COLUMNS = [None]
+_REPEATED_LINES = [None]
 
 
 def _forget_repeated(ref):
-    entry = _REPEATED_COLUMNS[0]
+    entry = _REPEATED_LINES[0]
     if entry is not None and entry[0][1] is ref:
-        _REPEATED_COLUMNS[0] = None
+        _REPEATED_LINES[0] = None
 
 
-def _walk_columns(core, merge):
-    """The same folded walk as in _core_errors, for a core with no Python objects or tables."""
+def _walked_lines(core, merge):
+    """
+    The lines of the same folded walk as in _core_errors, for a core with no Python objects or tables, or None. Where the
+    walk kept a loop they are not written out yet.
+    """
     # All lookbacks are numeric. There is no text to resolve or label to copy.
     walk = core.error_walk([], lambda _: None, [], _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, True, 0)
     if walk is None:
         return None
-    out = walk.columns([], _CLASS_NAME_LIST, merge, -1, 0)
-    if out is None:
-        return None
-    nd, no, _, _, columns, any_table = out
-    if any_table:
-        return None
-    return nd, no, _ModelStore.built(*columns)
+    lines = _FoldedLines(walk, _CLASS_NAME_LIST, merge)
+    if not walk.blocks():
+        lines.columns()
+    return lines
 
 
 def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel | None:
-    """Walk alike rounds once and write their lines in circuit order, or leave the circuit to _compile."""
+    """Walk alike rounds once and keep them for the first reader of the lines, or leave the circuit to _compile."""
     n, d = circuit.num_qudits, circuit.dimension
     if type(n) is not int or type(d) is not int or _backend._native() is None:
         return None
@@ -7933,27 +7941,26 @@ def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel
     # A weak reference lets both the circuit and the core's other plans go away.
     seen = known.get("flat_dem")
     again = seen is not None and seen[0] is merge and seen[1]() is circuit
-    entry = _REPEATED_COLUMNS[0]
+    entry = _REPEATED_LINES[0]
     if again and entry is not None and entry[0] is seen:
-        _, nd, no, columns, sources = entry
-        store = _ModelStore(*columns, sources)
+        _, nd, no, lines = entry
     else:
-        # Keep the limit on written-out rows, even for gates the walk skips.
-        if core.totals()[0] > _MAX_ROWS or core.tables():
+        rows, _, _, nd, no = core.totals()
+        # The largest model that the walk writes out. It is asked here, since no reader of the lines can go another way.
+        if rows > 2 ** 27 or nd + no > 2 ** 25 or core.tables():
             return None
-        made = _walk_columns(core, merge)
-        if made is None:
+        lines = _walked_lines(core, merge)
+        if lines is None:
             return None
-        nd, no, store = made
         if again:
-            _REPEATED_COLUMNS[0] = (seen, nd, no, store.columns(), store.sources)
+            _REPEATED_LINES[0] = seen, nd, no, lines
         else:
             known["flat_dem"] = merge, weakref.ref(circuit, _forget_repeated)
-    # Only the read-only columns are shared. Each store and each pair of labels can
+    # Only the read-only lines are shared. Each store and each pair of labels can
     # turn into lists that the caller is free to change.
     model = object.__new__(DetectorErrorModel)
     model.dimension, model.num_detectors, model.num_observables = d, nd, no
-    model.mechanisms = store
+    model.mechanisms = _ModelStore.folded(lines)
     model.detector_labels, model.observable_labels = _Unlabelled(nd), _Unlabelled(no)
     model.approximate = False
     return model
