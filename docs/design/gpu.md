@@ -109,6 +109,37 @@ There are three ways to have less of that traffic. We build none of them before 
 
 So a GPU pays on a machine with few cores, or when the next step runs on the GPU as well, such as decoding, counting or post-selection. The CPU stays faster for single shots and for calls below some number of tiles, since a launch and a copy have a fixed cost. `benchmarks/gpu/perlmutter.sh` measures that number, and all kinds of results, on one node of Perlmutter.
 
+## Decoding resident rows
+
+The first trial uses unweighted union-find at $q = 2$ with one observable, at most 16,384 detectors and at most two
+per edge. Upload the CPU decoder's graph once, after it has chosen its generators. For $D$ detectors keep $D+1$
+offsets of 4 bytes each. Each incidence takes 2 bytes for the neighbor plus one (zero at a boundary) and the
+observable bit. Read little-endian detector bits directly from the packed rows. Ignore observables and padding.
+
+One work item owns a shot. A vertex keeps how many half steps its odd, unanchored cluster has grown, capped at two.
+Advance all such vertices before joining edges. Two half steps between the endpoints suffice to join two clusters,
+since their endpoints were in separate clusters at each step. A boundary needs two steps at its one endpoint. Keep a
+binary potential at each vertex whose difference across every joined edge equals the observable bit, with zero
+potential at the boundary. Then every solution predicts the XOR of the fired potentials, including ties. An unsolved
+odd cluster contributes zero. A redundant check inside a cluster can flag a conflict early. On conflict or overflow,
+copy that shot to the unchanged CPU decoder. Never guess a prediction.
+
+| Distance | Graph bytes | Row bytes | Vertex limit $M$ | Work bytes/shot | Shots in 256 MiB | CPU ns/shot, 64 cores | Find fired / grow / correct, one core, ns |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5 | 2,284 | 16 | 64 | 517 | 502,784 | 13.1 | 84 / 214 / 168 |
+| 11 | 31,036 | 166 | 256 | 2,053 | 120,832 | 138.9 | 989 / 2,765 / 1,549 |
+| 21 | 236,076 | 1,156 | 512 | 4,101 | 50,944 | 1,040.8 | 6,929 / 24,576 / 10,386 |
+
+Work space is $M+1$ four-byte entries, $2M$ two-byte lookup slots and one byte for the prediction or flag. Capacity
+counts input and work space for one piece of whole sampler tiles, excluding the graph and retry buffers. The CPU times
+use the rotated surface codes of the grid at 7cc27865 with as many rounds as the distance, noise 0.001 and sampler
+seed 12346. We ran 1,048,576, 203,360 and 29,051 shots. The 64-core column is the median for pinned workers on one
+EPYC 7763 socket with dense byte rows. On one core we timed the scan for fired detectors separately from the mean
+growth and correction times. Those two probes each include about 29 ns of clock overhead and omit insertion of fired
+vertices. Growth took the longest at all three distances. The CPU traces flagged 441 shots at distance 5 and none at
+11 or 21 under these limits. An A100 trial must count launches, prediction copies and CPU retries and compare every
+bit with the CPU.
+
 ## Proposal for the public interface
 
 The samplers get `device="cpu"` or `device="gpu"`, with `"cpu"` as the default. sdim never chooses by the size of a call. `"gpu:1"` is the second GPU. The rows, seeds and errors for wrong arguments are those of the CPU. `sdim.gpu_available()` says whether there is one. With `device="gpu"` and without a GPU the call raises an error. It needs the event streams, so it can only become public together with `sdim._streams.EVENTS`.
