@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -567,13 +568,10 @@ nb::tuple totals(const Handle& self) {
 }
 
 // core_string on a NumPy array. With letters the phase is that in front of the letters I, X, Y and Z, where Y = i X Z.
-I64 pauli_string(const Handle& self, HeldArray<std::uint8_t> state, bool inverse,
-                 bool letters, const char* isa) {
+I64 pauli_string(const Handle& self, const HeldArray<std::uint8_t>& state, bool inverse, bool letters, Isa isa) {
     const std::shared_ptr<const CircuitCore> core = self.core;
     std::uint8_t* const s = state.data();
     const std::size_t n = state.shape(0);
-    Isa chosen;
-    if (!isa_from_name(isa, chosen) || !isa_supported(chosen)) throw nb::value_error("no such instruction set");
     if (core->dimension() != 2 || core->in_loop()) return -1;
     if (static_cast<I64>(n) != core->qudits()) throw nb::value_error("the string has another number of qubits");
     std::uint8_t all = 0;
@@ -585,12 +583,12 @@ I64 pauli_string(const Handle& self, HeldArray<std::uint8_t> state, bool inverse
         for (std::size_t a = 0; letters && a < n; ++a) found += s[a] == 3;
         return static_cast<I64>(found);
     };
-    const I64 before = count_y(), phase = core_string(*core, s, inverse, chosen);
+    const I64 before = count_y(), phase = core_string(*core, s, inverse, isa);
     return phase < 0 ? phase : (phase + before - count_y()) & 3;
 }
 
 // core_string_qudits on a NumPy array.
-I64 pauli_string_qudits(const Handle& self, HeldArray<std::uint32_t, 2, 2> state, bool inverse) {
+I64 pauli_string_qudits(const Handle& self, const HeldArray<std::uint32_t, 2, 2>& state, bool inverse) {
     const std::shared_ptr<const CircuitCore> core = self.core;
     std::uint32_t* const s = state.data();
     const std::size_t n = state.shape(0);
@@ -600,6 +598,68 @@ I64 pauli_string_qudits(const Handle& self, HeldArray<std::uint32_t, 2, 2> state
         if (s[a] >= core->dimension()) throw nb::value_error("the state must be reduced mod q");
     nb::gil_scoped_release release;
     return core_string_qudits(*core, s, inverse);
+}
+
+PyObject* ready_names[10];
+
+// The object that the store of a circuit has already for the circuit as it is now, or None. It makes none and reads no text. Python
+// code for this would take a sixth of the first call that sends a string through 100 qubits. With `only_unread` None too for a circuit
+// whose text has been read further.
+nb::object ready_core(nb::handle circuit, bool only_unread = false) {
+    enum { dict, operations, closed, unread, pending, kept_core, version, rows, num_qudits, dimension };
+    const auto get = [](nb::handle from, int name) {
+        PyObject* const value = PyObject_GetAttr(from.ptr(), ready_names[name]);
+        if (value == nullptr) throw nb::python_error();
+        return nb::steal(value);
+    };
+    const auto equal = [](nb::handle value, I64 number) {
+        const int same = PyObject_RichCompareBool(value.ptr(), nb::int_(number).ptr(), Py_EQ);
+        if (same < 0) throw nb::python_error();
+        return same == 1;
+    };
+    const nb::object holds = get(circuit, dict);
+    const nb::object store = nb::borrow(PyDict_GetItemWithError(holds.ptr(), ready_names[operations]));
+    if (!store.is_valid() || reinterpret_cast<PyObject*>(Py_TYPE(store.ptr())) != store_class || nb::cast<bool>(get(store, closed)))
+        return nb::none();
+    nb::object found = get(store, unread);
+    if (!found.is_none()) {
+        found = found[1];
+    } else if (only_unread) {
+        return nb::none();
+    } else {
+        if (PyObject_IsTrue(get(store, pending).ptr()) != 0) return nb::none();
+        const nb::object kept = get(store, kept_core);
+        if (kept.is_none() || !get(store, version).equal(kept[0]) || !equal(kept[1], static_cast<I64>(nb::len(get(store, rows)))))
+            return nb::none();
+        found = kept[2];
+    }
+    if (found.is_none()) return nb::none();
+    const nb::object core = found[0];
+    const CircuitCore& held = *nb::cast<const Handle&>(core).core;
+    return equal(get(circuit, num_qudits), held.qudits()) && equal(get(circuit, dimension), held.dimension()) ? core : nb::none();
+}
+
+// The phase of a string that goes through the object which a circuit has already, or None without one that fits. -1 is that of
+// core_string. `isa` is None before the first call of native_isa.
+nb::object ready_string(nb::handle circuit, bool qubits, nb::handle state, bool inverse, bool letters, nb::handle isa) {
+    // At q > 2 the arrays, once they are there, are as fast, and they need no memory for words.
+    const nb::object core = ready_core(circuit, !qubits);
+    if (core.is_none()) return core;
+    const Handle& self = nb::cast<const Handle&>(core);
+    const auto fits = [&](const auto& array) { return static_cast<I64>(array.shape(0)) == self.core->qudits(); };
+    if (qubits) {
+        HeldArray<std::uint8_t> bytes;
+        if (!bytes.read(state.ptr()) || !fits(bytes)) return nb::none();
+        Isa chosen = best_isa();
+        if (!isa.is_none() || std::getenv("SDIM_NATIVE_ISA") != nullptr) {
+            const nb::object name = isa.is_none() ? nb::module_::import_("sdim._backend").attr("native_isa")() : nb::borrow(isa);
+            if (!isa_from_name(nb::cast<std::string_view>(name), chosen)) throw nb::value_error("no such instruction set");
+        }
+        return nb::int_(pauli_string(self, bytes, inverse, letters, chosen));
+    }
+    HeldArray<std::uint32_t, 2, 2> digits;
+    if (!digits.read(state.ptr()) || !fits(digits)) return nb::none();
+    return nb::int_(pauli_string_qudits(self, digits, inverse));
 }
 
 }  // namespace
@@ -618,6 +678,12 @@ HeldCore held_core(nb::handle circuit) {
 }
 
 void bind_circuit_core(nb::module_& m) {
+    const char* const names[] = {"__dict__", "operations", "closed", "unread", "pending", "kept_core", "version", "rows",
+                                 "num_qudits", "dimension"};
+    for (std::size_t k = 0; k < std::size(names); ++k) ready_names[k] = PyUnicode_InternFromString(names[k]);
+    m.def("ready_core", [](nb::handle circuit) { return ready_core(circuit); });
+    m.def("ready_string", &ready_string, nb::arg("circuit"), nb::arg("qubits"), nb::arg("state"), nb::arg("inverse"), nb::arg("letters"),
+          nb::arg("isa").none());
     nb::class_<HeldFrame>(m, "_CoreFrame")
         .def_prop_ro("shots", [](const HeldFrame& f) { return core_frame_tile(*f.frame); })
         .def_prop_ro("pairs", [](const HeldFrame& f) { return core_frame_pairs(*f.frame); })
@@ -678,8 +744,11 @@ void bind_circuit_core(nb::module_& m) {
         .def("noiseless_shot", &noiseless_shot)
         .def("has_noise", [](const Handle& self) { return has_noise(*self.core); })
         .def("noiseless_records", &noiseless_records)
-        .def("pauli_string", &pauli_string, nb::arg("state").noconvert(), nb::arg("inverse"), nb::arg("letters"), nb::arg("isa"))
-        .def("pauli_string_qudits", &pauli_string_qudits, nb::arg("state").noconvert(), nb::arg("inverse"))
+        .def("pauli_string", [](const Handle& self, HeldArray<std::uint8_t> state, bool inverse, bool letters, const char* isa) {
+            Isa chosen;
+            if (!isa_from_name(isa, chosen) || !isa_supported(chosen)) throw nb::value_error("no such instruction set");
+            return pauli_string(self, state, inverse, letters, chosen);
+        }, nb::arg("state").noconvert(), nb::arg("inverse"), nb::arg("letters"), nb::arg("isa"))
         .def("pauli_words", [](const Handle& self) {
             const std::shared_ptr<const CircuitCore> core = self.core;
             return core_words(*core);

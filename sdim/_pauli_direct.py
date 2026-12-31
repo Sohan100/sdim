@@ -15,7 +15,6 @@ from __future__ import annotations
 import numpy as np
 
 from . import _backend
-from ._circuit_object import ready_core
 from .circuit import operations_of
 
 # Fewer strings than this go through the older kernel at q = 3, where joining the words has to pay first.
@@ -40,9 +39,10 @@ def _array(words):
 
 def store_words(circuit, n: int, q: int, backend: str = "auto"):
     """(words, count, last, scalars) of a PauliRun, or None."""
-    if _backend._choose(backend) is not None:
+    module = _backend._choose(backend)
+    if module is not None:
         # An object that is there already has the gates in one piece, and a circuit from a text then needs no arrays.
-        core = ready_core(circuit)
+        core = module.ready_core(circuit)
         made = None if core is None else core.pauli_words()
         if made is not None:
             words, count, last, scalars = made
@@ -74,12 +74,11 @@ def string_through(circuit, state: np.ndarray, *, inverse: bool = False, letters
         int or None: None if a PauliRun has to do it.  The state is then not to be used.
     """
     q = circuit.dimension
-    core = ready_core(circuit) if _backend._choose(backend) is not None else None
-    # At q > 2 the arrays, once they are there, are as fast, and they need no memory for words.
-    if core is not None and len(state) == core.num_qudits and (q == 2 or circuit.__dict__["operations"].unread is not None):
-        phase = (core.pauli_string(state, inverse, letters, _backend.native_isa()) if q == 2
-                 else core.pauli_string_qudits(state, inverse))
-        return None if phase < 0 else phase
+    module = _backend._choose(backend)
+    if module is not None:
+        phase = module.ready_string(circuit, q == 2, state, inverse, letters, _backend._default_isa)
+        if phase is not None:
+            return None if phase < 0 else phase
     module, store = _store(circuit, backend)
     if module is None:
         return None

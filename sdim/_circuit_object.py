@@ -84,16 +84,5 @@ def held_core(circuit):
 
 def ready_core(circuit):
     """The object that the store of a circuit has already for the circuit as it is now, or None. It makes none and reads no text."""
-    store = circuit.__dict__.get("operations")
-    if type(store) is not _circuit._OperationStore or store.closed:
-        return None
-    unread, found = store.unread, None
-    if unread is not None:
-        found = unread[1]
-    elif not store.pending:
-        kept = store.kept_core
-        if kept is not None and kept[:2] == (store.version, len(store.rows)):
-            found = kept[2]
-    if found is None or (found[0].num_qudits, found[0].dimension) != (circuit.num_qudits, circuit.dimension):
-        return None
-    return found[0]
+    native = _backend._native()
+    return None if native is None else native.ready_core(circuit)
