@@ -61,6 +61,7 @@ def settings(request, monkeypatch):
         monkeypatch.setattr(_frame_forward, "_THREAD_NS", 1)
         monkeypatch.setattr(_poisson_kernel, "_THREAD_NS", 1)
         monkeypatch.setattr(_poisson_kernel, "_SERIAL_NS", 0)
+        monkeypatch.setattr("sdim._poisson_plan.SERIAL_NS", 0)
     # Arrays from the pool of buffers, whose pages were written before.
     usual = _backend.output_empty
 

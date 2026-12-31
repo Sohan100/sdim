@@ -1078,6 +1078,13 @@ def test_an_interrupt_while_a_few_rows_are_drawn_keeps_the_rest_of_their_block(m
         np.testing.assert_array_equal(got, want)
 
 
+def _whole_stream():
+    """A sampler whose stream has all its methods, as after a large call."""
+    sampler = _dem_sampler("events")
+    assert sampler._events.plan is not None
+    return sampler
+
+
 def _from_inside(monkeypatch, owner, name, sampler, call):
     """Makes `owner.name` call `call(sampler)` first, as a signal handler or finalizer there would, and notes the error."""
     original, refused = getattr(owner, name), []
@@ -1096,14 +1103,15 @@ def _from_inside(monkeypatch, owner, name, sampler, call):
 @pytest.mark.parametrize("make, owner, name", [
     (lambda: _dem_sampler("walk"), sdim.dem.CompiledDemSampler, "_fill_rows"),
     (lambda: _dem_sampler("walk"), sdim.dem.CompiledDemSampler, "_first_rows_of_core"),
-    (lambda: _dem_sampler("events"), EventStream, "_check"),
+    (lambda: _whole_stream(), EventStream, "_check"),
+    (lambda: _dem_sampler("events"), sdim._poisson_plan, "tile_ns"),
     (lambda: _dem_sampler("chain"), sdim._dem_chain_sampler.ChainDemSampler, "_kept"),
     (lambda: _decisions(3), sdim._magic_decisions, "_add_rotations"),
     (lambda: _decisions(5), sdim._magic_decisions, "_add_rotations"),
     (lambda: compile_loop(_t_gate_circuit(), seed=1), sdim._magic_loop.MagicLoop, "_status"),
     (lambda: _state_decisions(), sdim._magic_engine.StateSampler, "_fill"),
     (lambda: _state_decisions(), sdim._magic_engine.StateSampler, "_draw_short")],
-    ids=["dem", "dem few", "dem events", "dem chain", "decisions", "split decisions", "loop", "states", "state blocks"])
+    ids=["dem", "dem few", "dem events", "dem first events", "dem chain", "decisions", "split decisions", "loop", "states", "state blocks"])
 def test_the_outer_call_goes_on_with_its_own_rows(monkeypatch, make, owner, name):
     sampler, twin = make(), make()
     shots = {"_first_rows_of_core": 5, "_draw_short": 256, "_fill": 64 * 256 + 1}.get(name, 700)

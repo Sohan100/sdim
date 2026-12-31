@@ -451,8 +451,6 @@ _BACKWARD = True
 # Whether the samplers draw with the chain walk of `sdim.dem_chain`: another random stream of the
 # same law, which only tests turn on. It goes before the noise events of `sdim._streams.EVENTS`.
 _CHAIN_STREAM = False
-# `sdim._dem_event_sampler.start`, set on the first use, since that module imports this one.
-_EVENT_START = None
 
 
 def _sample_threads(blocks: int, shots: int, cost: float, threads: int | None = None) -> int:
@@ -514,7 +512,7 @@ def _lazy_labels(name: str) -> property:
 
 
 # A high surrogate followed by a low one: JSON decodes their two escapes as one character.
-_SURROGATE_PAIR = re.compile("[\ud800-\udbff][\udc00-\udfff]")
+_SURROGATE_PAIR = _pauli_channel._LazyPattern(globals(), "_SURROGATE_PAIR", "[\ud800-\udbff][\udc00-\udfff]")
 # The first line of a file written by format v1, which wrote labels verbatim, contains this.
 _V1_HEADER_TAG = "(format: qdem v1)"
 
@@ -2114,8 +2112,7 @@ class DetectorErrorModel:
         if _streams.EVENTS and _streams.events_at(self.dimension):
             if bit_packed:
                 _check_bit_packed(self.dimension)
-            from ._dem_event_sampler import sample_model
-            result = sample_model(self, shots, seed, dtype, postselect, bit_packed)
+            result = _dem_event_sampler.sample_model(self, shots, seed, dtype, postselect, bit_packed)
             if result is not None:
                 return result
         if bit_packed:
@@ -3340,10 +3337,7 @@ class CompiledDemSampler:
             self.__init__(dem, seed, dtype, fast=fast)
             return
         if _streams.EVENTS and not _CHAIN_STREAM and type(self) is CompiledDemSampler and _streams.events_at(dem.dimension):
-            global _EVENT_START
-            if _EVENT_START is None:
-                from ._dem_event_sampler import start as _EVENT_START
-            if _EVENT_START(self, dem, seed, dtype, fast):
+            if _dem_event_sampler.start(self, dem, seed, dtype, fast):
                 self._model_ref = weakref.ref(dem)
                 return
         self._dtype = _sample_dtype(dtype, dem.dimension)
@@ -5501,7 +5495,7 @@ def _opcodes(names) -> bytes:
 # `_is_straight_line_arithmetic` reads co_code itself: an opcode byte and an argument byte per
 # instruction, with the inline caches after some instructions as zero bytes (CACHE). Opcodes
 # differ between Python versions, so they are looked up by name, and the BINARY_OP arguments of
-# the operators above are read off this Python's own bytecode for them.
+# the operators above are read off the table that dis takes their symbols from.
 _ARITHMETIC_OPCODES = _opcodes(_ARITHMETIC_OPNAMES)
 _CALL_OR_ARITHMETIC_OPCODES = _opcodes(_ARITHMETIC_OPNAMES | _CALL_OPNAMES)
 _BINARY_OP = dis.opmap.get("BINARY_OP")
@@ -5515,8 +5509,7 @@ _INT_COMMON_CONSTANTS = frozenset(
     i for i, value in enumerate(getattr(opcode, "_common_constants", ())) if type(value) is int)
 _ARGUMENT_OPCODES = frozenset({_BINARY_OP, _LOAD_CONST, _EXTENDED_ARG, _LOAD_COMMON_CONSTANT})
 _ARITHMETIC_BINARY_OP_ARGS = frozenset(
-    ins.arg for ins in dis.get_instructions(compile("a + a, a - a, a * a, a ** a, a % a, a[a]", "<ops>", "eval"))
-    if ins.opname == "BINARY_OP" and ins.argrepr in _ARITHMETIC_BINARY_OPS)
+    arg for arg, (_, symbol) in enumerate(getattr(opcode, "_nb_ops", ())) if symbol in _ARITHMETIC_BINARY_OPS)
 
 
 def _is_straight_line_arithmetic(fn) -> bool:
@@ -11560,3 +11553,8 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
     n_lines, n_entries, approximate = whole_tuple(_generator_line_kernel(gen_ptr, ent_ptr, ent_tgt, ent_val, d, nd,
                                                                          line_mech, lptr, ltgt, lval))
     return (line_mech[:n_lines], lptr[:n_lines + 1], ltgt[:n_entries], lval[:n_entries], bool(approximate))
+
+
+# The first sampler would spend most of its time on this import. It is the last line because that module imports this one, and
+# it imports the module and not a name of it, for a program that imports that module first.
+from . import _dem_event_sampler  # noqa: E402
