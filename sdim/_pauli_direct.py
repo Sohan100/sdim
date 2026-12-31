@@ -181,8 +181,7 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1,
     shape, dtype = (n, (n + 63) // 64 if q == 2 else n), _state_type(q)
     module = _backend._choose(run._backend)
     if module is not None:
-        # In one piece. glibc gives two free pieces of the same size back to the system, and the next call then waits for its pages.
-        x, z = np.empty((2, *shape), dtype=dtype)
+        x, z = np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)
         phase = np.empty(n, dtype=np.uint8 if q == 2 else np.int64)
         _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2,
                             letters), n, _TILE if q <= 3 else 128, threads)
