@@ -48,12 +48,6 @@ HeldCore held_core(nanobind::handle circuit);
 // not to be used. Runs without the GIL, and takes it from time to time to see whether Ctrl-C was pressed.
 std::int64_t core_string(const CircuitCore& core, std::uint8_t* state, bool inverse, Isa isa);
 
-// pauli_store.cpp: (words, count, last, scalars) of a sdim._pauli_run.PauliRun of the circuit, words and last as buffers. None for one that the other ways have to
-// take, such as one with a gate that isn't Clifford. The caller holds the GIL.
-nanobind::object core_words(const CircuitCore& core);
-// pauli_store.cpp: core_string at q > 2 for the pairs (x, z) in [0, q) of each qudit, with the phase as a power of exp(2 pi i / q).
-std::int64_t core_string_qudits(const CircuitCore& core, std::uint32_t* state, bool inverse);
-
 // Where the random outcomes of a noiseless run come from, in the order of the circuit.
 class OutcomeSource {
 public:

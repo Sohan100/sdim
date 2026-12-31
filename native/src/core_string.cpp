@@ -1,11 +1,10 @@
 // One Pauli string through the gates of a circuit object (circuit_core.hpp) at q = 2, for a circuit that is used once.
 //
-// The rows go in groups of 64, in three loops. The first writes the gate of each operation, the second its qubits, and the third
-// takes the string through the operations. No loop branches on the gate or on the size of a row with at most four operations. A
-// group with a longer row goes row by row. The object has checked its qubits, so nothing here does.
+// The rows go in the groups of core_groups.hpp, and a loop over the operations of a group takes the string through them. It doesn't
+// branch on the gate. A group with a long row goes row by row. The object has checked its qubits, so nothing here does.
 #include "circuit_core.hpp"
 #include "core_engines.hpp"
-#include "frame_events_shared.hpp"
+#include "core_groups.hpp"
 #include "pauli_steps.hpp"
 
 #include <nanobind/nanobind.h>
@@ -14,28 +13,19 @@
 #include <cstdint>
 #include <vector>
 
-#if defined(__x86_64__) || defined(_M_X64)
-#include <immintrin.h>
-#endif
-
 namespace nb = nanobind;
 
 namespace sdim_native {
 namespace {
 
-using I32 = std::int32_t;
+using namespace core_groups;
+
 using I64 = std::int64_t;
 using U64 = std::uint64_t;
 using U32 = std::uint32_t;
-using U16 = std::uint16_t;
 using U8 = std::uint8_t;
 
-constexpr I64 kGroup = 64, kWide = 4;       // rows, and operations of a row
-constexpr I64 kAheadRows = 512, kAheadWords = 768;
 constexpr I64 kTurn = I64{1} << 21;         // operations between two looks at the signals
-
-// What the kind of a row means here. 0 to 13 are the gates. A row that does nothing can have words, such as those of a detector.
-enum : U32 { kNothing = 14, kLeft = 15 };
 
 // of[inverse][16 gate + s_a + 4 s_b] = new s_a + 2^8 s_b + 2^24 phase. The sum of a group's entries has the phases above bit 24,
 // as the states below it are too small to reach that.
@@ -52,128 +42,10 @@ struct Table {
 };
 constexpr Table kTable;
 
-// The operations of a group. `gate` has 16 times the gate, and `pair` qubit a in the low half and qubit b in the high one. b = a for
-// a gate on one qubit. There is room behind the last one, as the loops write several at a time.
-struct Group {
-    alignas(64) U32 gate[(kGroup + 8) * kWide];
-    alignas(64) U64 pair[(kGroup + 8) * kWide];
-    I64 count;
-};
-
-struct Rows {
-    const CircuitCore& core;
-    const U64* rows;
-    const I32* words;
-    static constexpr std::size_t kFew = 64;
-    std::vector<U16> gate;          // 16 times that of each kind, and at least kFew
-    bool few = false;               // no more than kFew kinds
-    U32 of(I64 row) const { return gate[static_cast<std::size_t>(core.kind_of(row))] >> 4; }
-
-    explicit Rows(const CircuitCore& c) : core(c), rows(c.row_data()), words(c.words()) {
-        for (const CoreKind& kind : c.kinds()) {
-            const I32 g = kind.gate;
-            const bool one = g >= 0 && g <= 8 && kind.shape == CoreShape::one, two = g >= 9 && g <= 13 && kind.shape == CoreShape::two;
-            const bool nothing = g == kCoreDetector || g == kCoreObservable || g == kCoreTick || g == kCoreOutput ||
-                                 g == kCoreDecision;
-            gate.push_back(one || two ? static_cast<U16>(16 * g) : nothing ? 16 * kNothing : 16 * kLeft);
-        }
-        few = gate.size() <= kFew;
-        if (few) gate.resize(kFew, 16 * kLeft);
-    }
-};
-
-// The operations of the kGroup rows from `first` on, in their order. False if a row has more than kWide or a gate for the other code.
-bool read_plain(const Rows& r, I64 first, Group& to) {
-    constexpr U64 kKind = (U64{1} << CircuitCore::kKindBits) - 1;
-    const U64* const rows = r.rows + first;
-    const U16* const gates = r.gate.data();
-    U64 at = static_cast<U64>(r.core.start(first));
-    const I32* w = r.words + at;
-    I64 count = 0;
-    for (I64 i = 0; i < kGroup; ++i) {
-        const U32 gate = gates[rows[i] & kKind];
-        const U64 end = rows[i] >> CircuitCore::kKindBits, has = (end - at) >> (gate - 16 * 9 < 16 * 5);
-        if (SDIM_FE_UNLIKELY(has > (gate < 16 * kNothing ? U64{kWide} : 0))) return false;
-        for (I64 k = 0; k < kWide; ++k) to.gate[count + k] = gate;
-        count += static_cast<I64>(has);
-        at = end;
-    }
-    for (I64 i = 0; i < count; ++i) {
-        const U64 two = to.gate[i] >= 16 * 9;
-        to.pair[i] = static_cast<U32>(w[0]) | static_cast<U64>(static_cast<U32>(w[two])) << 32;
-        w += 1 + two;
-    }
-    to.count = count;
-    return true;
-}
-
-#if defined(SDIM_FE_X86)
-#define SDIM_STRING_AVX512 SDIM_FE_TARGET("avx512f,avx512bw,avx512dq,avx512vl,bmi2,popcnt")
-
-// The gates of the same rows.
-SDIM_STRING_AVX512
-bool gates_avx512(const Rows& r, I64 first, Group& to) {
-    const U64* const rows = r.rows + first;
-    const I64 start = r.core.start(first);
-    if (r.core.end(first + kGroup - 1) - start > 2 * kWide * kGroup) return false;      // so 32 bits are enough for the ends
-    const __m512i low_gates = _mm512_loadu_si512(r.gate.data()), high_gates = _mm512_loadu_si512(r.gate.data() + 32);
-    const __m512i even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
-    const __m512i one = _mm512_set1_epi32(1), nine = _mm512_set1_epi32(16 * 9), nothing = _mm512_set1_epi32(16 * kNothing);
-    alignas(64) U32 gates[kGroup], sizes[kGroup];
-    __m512i before = _mm512_set1_epi32(static_cast<int>(start));
-    U32 bad = 0, more = 0;
-    for (I64 i = 0; i < kGroup; i += 16) {
-        const __m512i a = _mm512_loadu_si512(rows + i), b = _mm512_loadu_si512(rows + i + 8);
-        const __m512i kind = _mm512_permutex2var_epi32(a, even, b);
-        const __m512i end = _mm512_permutex2var_epi32(_mm512_srli_epi64(a, CircuitCore::kKindBits), even, _mm512_srli_epi64(b, CircuitCore::kKindBits));
-        // Of the kind only 6 bits count, as there are at most 64.
-        const __m512i gate = _mm512_and_si512(_mm512_permutex2var_epi16(low_gates, kind, high_gates), _mm512_set1_epi32(0xF0));
-        const __m512i words = _mm512_sub_epi32(end, _mm512_alignr_epi32(end, before, 15));
-        before = end;
-        const __mmask16 two = _mm512_cmpge_epu32_mask(gate, nine), idle = _mm512_cmpge_epu32_mask(gate, nothing);
-        const __m512i halved = _mm512_mask_srli_epi32(words, two, words, 1);
-        const __m512i size = _mm512_mask_slli_epi32(halved, idle, words, 3);        // more than kWide if an idle row has words
-        bad |= _mm512_cmpgt_epu32_mask(size, _mm512_set1_epi32(kWide));
-        more |= _mm512_cmpneq_epi32_mask(size, one);
-        _mm512_store_si512(gates + i, gate);
-        _mm512_store_si512(to.gate + i, gate);
-        _mm512_store_si512(sizes + i, size);
-    }
-    if (SDIM_FE_UNLIKELY(bad)) return false;
-    to.count = kGroup;
-    if (more == 0) return true;      // each row has one operation
-    I64 count = 0;
-    for (I64 i = 0; i < kGroup; ++i) {
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(to.gate + count), _mm_set1_epi32(static_cast<int>(gates[i])));
-        count += sizes[i];
-    }
-    to.count = count;
-    return true;
-}
-
-// The qubits of the operations, which are at w.
-SDIM_STRING_AVX512
-void qubits_avx512(const I32* w, Group& to) {
-    const __m512i nine = _mm512_set1_epi32(16 * 9);
-    for (I64 i = 0; i < to.count; i += 16) {
-        // The low half of a lane gets a word, and the high half one where the gate has two qubits.
-        const U32 two = _mm512_cmpge_epu32_mask(_mm512_load_si512(to.gate + i), nine);
-        U32 places = 0x55555555 | _pdep_u32(two, 0xAAAAAAAA);
-        if (to.count - i < 16) places &= (U32{1} << 2 * (to.count - i)) - 1;
-        for (int half = 0; half < 2; ++half) {
-            const auto here = static_cast<__mmask16>(places >> 16 * half);
-            const __m512i pair = _mm512_maskz_expandloadu_epi32(here, w);
-            w += _mm_popcnt_u32(here);
-            _mm512_store_si512(to.pair + i + 8 * half, _mm512_mask_shuffle_epi32(pair, static_cast<__mmask16>(~here), pair, _MM_PERM_CCAA));
-        }
-    }
-}
-#endif
-
 template <bool Inverse>
 class StringRun {
 public:
-    StringRun(const Rows& rows, U8* state, bool avx512) : r_(rows), state_(state), avx512_(avx512 && rows.few) {}
+    StringRun(const Rows& rows, U8* state, bool avx512) : r_(rows), reader_(rows, avx512), state_(state) {}
 
     // The rows first .. end - 1, none of them a loop. False for a gate that the other code has to take.
     bool rows(I64 first, I64 end) {
@@ -181,8 +53,8 @@ public:
         for (I64 left = end - first; left > 0;) {
             const I64 size = std::min(left, kGroup), low = Inverse ? first + left - size : end - left;
             left -= size;
-            ahead(low);
-            if (size == kGroup && read(low, group)) {
+            reader_.template ahead<Inverse>(low);
+            if (size == kGroup && reader_.read(low, group)) {
                 run_group(group);
                 look(size);
                 continue;
@@ -196,31 +68,6 @@ public:
     I64 phase() const { return static_cast<I64>(phase_ & 3); }
 
 private:
-    bool read(I64 low, Group& group) const {
-#if defined(SDIM_FE_X86)
-        if (avx512_) {
-            if (!gates_avx512(r_, low, group)) return false;
-            qubits_avx512(r_.words + r_.core.start(low), group);
-            return true;
-        }
-#endif
-        return read_plain(r_, low, group);
-    }
-
-    // Fetches what comes kAheadRows later. A prefetch of any address is allowed.
-    void ahead(I64 low) const {
-        const auto rows = reinterpret_cast<std::uintptr_t>(r_.rows + low);
-        const auto words = reinterpret_cast<std::uintptr_t>(r_.words + r_.core.start(low));
-        for (I64 k = 0; k < kGroup / 8; ++k) {
-            const auto by = static_cast<std::uintptr_t>((Inverse ? -kAheadRows : kAheadRows) * 8 + 64 * k);
-            SDIM_FE_PREFETCH(reinterpret_cast<const char*>(rows + by));
-        }
-        for (I64 k = 0; k < 6; ++k) {
-            const auto by = static_cast<std::uintptr_t>((Inverse ? -kAheadWords : kAheadWords) * 4 + 64 * k);
-            SDIM_FE_PREFETCH(reinterpret_cast<const char*>(words + by));
-        }
-    }
-
     // One operation. The entry of the table has the phase. The writes of bytes could change any member, so the loops keep copies.
     static U32 step(U8* state, U64 a, U64 b, const U32* table) {
         const U32 t = table[state[a] + 4 * U64{state[b]}];
@@ -282,8 +129,8 @@ private:
     }
 
     const Rows& r_;
+    const GroupReader reader_;
     U8* const state_;
-    const bool avx512_;
     U64 phase_ = 0;
     I64 since_ = 0;
 };

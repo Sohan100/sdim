@@ -40,13 +40,10 @@ def _array(words):
 def store_words(circuit, n: int, q: int, backend: str = "auto"):
     """(words, count, last, scalars) of a PauliRun, or None."""
     module = _backend._choose(backend)
-    if module is not None:
-        # An object that is there already has the gates in one piece, and a circuit from a text then needs no arrays.
-        core = module.ready_core(circuit)
-        made = None if core is None else core.pauli_words()
-        if made is not None:
-            words, count, last, scalars = made
-            return _array(words), count, None if last is None else np.frombuffer(last, np.uint8), scalars
+    made = None if module is None else module.circuit_words(circuit, n, q, _backend.native_isa())
+    if made is not None:
+        words, count, last, scalars = made
+        return _array(words), count, None if last is None else np.frombuffer(last, np.uint8), scalars
     module, store = _store(circuit, backend)
     if module is None:
         return None
@@ -76,7 +73,7 @@ def string_through(circuit, state: np.ndarray, *, inverse: bool = False, letters
     q = circuit.dimension
     module = _backend._choose(backend)
     if module is not None:
-        phase = module.ready_string(circuit, q == 2, state, inverse, letters, _backend._default_isa)
+        phase = module.circuit_string(circuit, q, state, inverse, letters, _backend._default_isa)
         if phase is not None:
             return None if phase < 0 else phase
     module, store = _store(circuit, backend)
@@ -184,7 +181,8 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1,
     shape, dtype = (n, (n + 63) // 64 if q == 2 else n), _state_type(q)
     module = _backend._choose(run._backend)
     if module is not None:
-        x, z = np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)
+        # In one piece. glibc gives two free pieces of the same size back to the system, and the next call then waits for its pages.
+        x, z = np.empty((2, *shape), dtype=dtype)
         phase = np.empty(n, dtype=np.uint8 if q == 2 else np.int64)
         _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2,
                             letters), n, _TILE if q <= 3 else 128, threads)

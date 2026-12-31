@@ -6,12 +6,12 @@ import threading
 import numpy as np
 import pytest
 
-from sdim import Circuit, _backend, _pauli_run
+from sdim import Circuit, _backend, _pauli_direct, _pauli_run
 from sdim._circuit_core import new_core
 from sdim._circuit_object import held_core, ready_core
 from sdim._pauli_direct import generators, string_through
 from sdim._pauli_run import PADDING, PauliRun
-from sdim.stim_io import _from_stim_python, from_stim
+from sdim.stim_io import from_stim
 from tests.test_pauli_direct import draw_state, layered_circuit
 
 pytestmark = pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
@@ -52,7 +52,7 @@ def test_words_of_an_object(q, monkeypatch):
         n = int(rng.choice([1, 2, 5, 70]))
         c = with_loops(rng, n, q) if trial % 2 else layered_circuit(rng, n, q, int(rng.integers(0, 30)))
         old = by_arrays(c, monkeypatch)
-        assert held_core(c) is not None and ready_core(c).pauli_words() is not None
+        assert held_core(c) is not None and ready_core(c).pauli_words("scalar") is not None
         same(PauliRun(c), old)
 
 
@@ -63,7 +63,7 @@ def test_a_circuit_from_a_text_is_not_read_again(q, monkeypatch):
     for _ in range(400):
         a = int(rng.integers(n))
         b = (a + int(rng.integers(1, n))) % n
-        lines.append(str(rng.choice([f"H {a}", f"S {a}", f"S_DAG {a}", f"X {a}", f"Z {b}", *[f"Y {a} {b}"] * (q == 2), f"CX {a} {b}", f"CZ {a} {b}", f"SWAP {a} {b}",
+        lines.append(str(rng.choice([f"H {a}", f"S {a}", f"S_DAG {a}", f"X {a}", f"Z {b}", f"CX {a} {b}", f"CZ {a} {b}", f"SWAP {a} {b}",
                                      "TICK"])))
     text = "\n".join(lines[:200] + ["REPEAT 3 {"] + lines[200:300] + ["}"] + lines[300:])
     text += f"\nH {n - 1}"
@@ -138,7 +138,7 @@ def test_a_long_loop_around_nothing():
     core.open_loop(2 ** 40)
     core.append(21)
     core.close_loop()
-    assert core.pauli_words() is None       # left to the code that writes loops out
+    assert core.pauli_words("scalar") is None       # left to the code that writes loops out
 
 
 def test_threads_that_ask_at_once(monkeypatch):
@@ -164,19 +164,37 @@ def test_threads_that_ask_at_once(monkeypatch):
         same(run, old)
 
 
-@pytest.mark.parametrize("text", ("Y 0", "Y 2 0 2 1", "Y", "H 0\nREPEAT 3 {\nY 1 0\nCX 0 1\n}\nY 3", "Y[a tag] 0 1\nY 1", "Y 0 # and more\nM 0",
-                                  "R 0\nY 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]"))
-def test_y_is_an_x_and_a_z_for_each_qubit(text):
-    c, other = from_stim(text), _from_stim_python(text, 2)
-    assert c.__dict__["operations"].unread is not None and c.num_qudits == other.num_qudits
-    ours, theirs = ([(op.gate_id, op.qudit_index, op.target_index, op.params) for op in x.operations] for x in (c, other))
-    assert ours == theirs
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_arrays_are_read_in_one_call(q, monkeypatch):
+    rng = np.random.default_rng(q + 1)
+    c = layered_circuit(rng, 70, q, 40)
+    old = by_arrays(c, monkeypatch)         # every call is in the arrays after it
+    assert ready_core(c) is None
+    monkeypatch.setattr(_pauli_direct, "_store", None)
+    same(PauliRun(c), old)
+    for inverse in (False, True):
+        state = draw_state(rng, 70, q)
+        expected = state.copy()
+        phase = old.run(expected, inverse=inverse)
+        assert string_through(c, state, inverse=inverse) == phase and np.array_equal(state, expected)
+    assert ready_core(c) is None
 
 
-@pytest.mark.parametrize("text, q", (("Y 0", 3), ("Y(0.1) 0", 2), ("Y rec[-1]", 2), ("Y !0", 2), ("Y X0", 2), ("Y -1", 2)))
-def test_a_wrong_y_has_the_message_of_the_other_reader(text, q):
-    with pytest.raises(ValueError) as expected:
-        _from_stim_python(text, q)
-    with pytest.raises(ValueError) as found:
-        from_stim(text, q)
-    assert str(found.value) == str(expected.value)
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_arrays_that_other_code_can_change(q, monkeypatch):
+    """Instructions that a circuit has given away can be changed by whoever holds them, and the next call sees it."""
+    rng = np.random.default_rng(q + 2)
+    c = layered_circuit(rng, 9, q, 6)
+    c.add_gate("H", 3)
+    d = Circuit(9, q)
+    d += c
+    start = draw_state(rng, 9, q)
+    for circuit in (c, d):
+        for change in (lambda: None, lambda: setattr(circuit.operations[-1], "gate_id", 1), lambda: circuit.add_gate("P", 2),
+                       lambda: circuit.operations.pop(0)):
+            change()
+            run = PauliRun(circuit)
+            same(run, by_arrays(circuit, monkeypatch))
+            state, expected = start.copy(), start.copy()
+            phase = string_through(circuit, state)
+            assert phase is None or phase == run.run(expected) and np.array_equal(state, expected)

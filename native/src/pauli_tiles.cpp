@@ -87,11 +87,7 @@ SDIM_FE_INLINE void clear(Bits& v) { fill(v, 0); }
 struct BitRows {
     U64* rows;
     I64 stride, n;
-
-    // Rows of up to this many words go word by word, each with 64 lines, as most of a square would be empty.
-    static constexpr I64 kNarrow = 6;
-    bool narrow() const { return stride <= kNarrow; }
-    I64 square_lines() const { return narrow() ? 64 : 512; }
+    static constexpr I64 kLines = 512;      // of `square`
 
     SDIM_FE_INLINE void line(I64 s, I64 from, Bits& v) const {
         const U64* at = rows + s * stride + from / 64;
@@ -121,20 +117,6 @@ struct BitRows {
 
     template <class At>
     SDIM_FE_INLINE void move_in(I64 first, I64 count, Bits* state, const At& at, Bits* square) const {
-        if (narrow()) {
-            Bits low[6];
-            for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
-            for (I64 c = 0; c < stride; ++c) {
-                for (I64 i = 0; i < 64; ++i) {
-                    U64 words[8] = {};
-                    for (I64 s = i; s < count; s += 64) words[s >> 6] = rows[(first + s) * stride + c];
-                    std::memcpy(square + i, words, 64);
-                }
-                turn_lines(square, low);
-                for (I64 k = 0; k < std::min<I64>(64, n - 64 * c); ++k) state[at(64 * c + k)] = square[k];
-            }
-            return;
-        }
         Bits none;
         clear(none);
         for (I64 from = 0; from < n; from += 512)
@@ -151,26 +133,50 @@ struct BitRows {
     SDIM_FE_INLINE void move_out(I64 first, I64 count, const Bits* state, const At& at, Bits* square) const {
         Bits none;
         clear(none);
-        if (narrow()) {
-            Bits low[6];
-            for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
-            for (I64 c = 0; c < stride; ++c) {
-                for (I64 k = 0; k < 64; ++k) square[k] = 64 * c + k < n ? state[at(64 * c + k)] : none;
-                turn_lines(square, low);
-                for (I64 i = 0; i < 64; ++i) {
-                    U64 words[8];
-                    std::memcpy(words, square + i, 64);
-                    for (I64 s = i; s < count; s += 64) rows[(first + s) * stride + c] = words[s >> 6];
-                }
-            }
-            return;
-        }
         for (I64 from = 0; from < n; from += 512)
             turn_square([&](I64 k, Bits& v) SDIM_TILES_LAMBDA { v = from + k < n ? state[at(from + k)] : none; },
                         [&](I64 s, const Bits& v) SDIM_TILES_LAMBDA {
                             if (s < count) put(first + s, from, v);
                         },
                         square);
+    }
+};
+
+// Rows of up to kWords words go word by word, each with 64 lines, as most of a square would be empty.
+struct NarrowRows {
+    U64* rows;
+    I64 stride, n;
+    static constexpr I64 kLines = 64, kWords = 6;
+
+    template <class At>
+    SDIM_FE_INLINE void move_in(I64 first, I64 count, Bits* state, const At& at, Bits* square) const {
+        Bits low[6];
+        for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
+        for (I64 c = 0; c < stride; ++c) {
+            for (I64 i = 0; i < 64; ++i) {
+                U64 words[8] = {};
+                for (I64 s = i; s < count; s += 64) words[s >> 6] = rows[(first + s) * stride + c];
+                std::memcpy(square + i, words, 64);
+            }
+            turn_lines(square, low);
+            for (I64 k = 0; k < std::min<I64>(64, n - 64 * c); ++k) state[at(64 * c + k)] = square[k];
+        }
+    }
+    template <class At>
+    SDIM_FE_INLINE void move_out(I64 first, I64 count, const Bits* state, const At& at, Bits* square) const {
+        Bits none;
+        clear(none);
+        Bits low[6];
+        for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
+        for (I64 c = 0; c < stride; ++c) {
+            for (I64 k = 0; k < 64; ++k) square[k] = 64 * c + k < n ? state[at(64 * c + k)] : none;
+            turn_lines(square, low);
+            for (I64 i = 0; i < 64; ++i) {
+                U64 words[8];
+                std::memcpy(words, square + i, 64);
+                for (I64 s = i; s < count; s += 64) rows[(first + s) * stride + c] = words[s >> 6];
+            }
+        }
     }
 };
 
@@ -303,7 +309,8 @@ SDIM_FE_INLINE void count_both(const Bits* state, I64 n, Bits& low, Bits& high) 
     high = h;
 }
 
-SDIM_FE_INLINE void run_tiles(const Job<BitRows>& J) {
+template <class Rows>
+SDIM_FE_INLINE void run_tiles(const Job<Rows>& J) {
     constexpr U64 kClass = 31, kQubit = (U64{1} << 27) - 1;
     const Lines mask_lines(32 * 8);
     ClassMasks* const masks = reinterpret_cast<ClassMasks*>(mask_lines.data());
@@ -311,7 +318,7 @@ SDIM_FE_INLINE void run_tiles(const Job<BitRows>& J) {
         const std::array<U64, 7> words = class_masks(J.table + 4 * c);
         for (int k = 0; k < 7; ++k) fill(mask_lines.data()[8 * c + k], words[static_cast<std::size_t>(k)]);
     }
-    const Lines store(2 * J.n), squares(J.x.square_lines());
+    const Lines store(2 * J.n), squares(Rows::kLines);
     Bits *const state = store.data(), *const square = squares.data();
     const bool far = 128 * J.n >= kLarge;
     for (I64 tile = J.first; tile < J.end; tile += kStrings) {
@@ -601,12 +608,15 @@ void pauli_tiles_qubits(In<U64> words, I64 count, In<U8> last, InOut<U64, 2> x, 
     if (count < 0 || count + kPadding > static_cast<I64>(words.shape(0)) ||
         !fits(x, z, phase, stride, n, first, end, start) || !fits_letters(letters, phase))
         throw std::invalid_argument("the arrays do not belong together");
-    Job<BitRows> job{};
-    job.words = words.data(), job.count = count, job.n = n, job.last = last.data(), job.table = inverse ? qubit_classes().last_inv : qubit_classes().last;
-    job.x = {x.data(), stride, n}, job.z = {z.data(), stride, n}, job.phase_bits = phase.data();
-    job.first = first, job.end = end, job.inverse = inverse, job.start = start;
-    job.letters = letters.shape(0) ? letters.data() : nullptr;
-    run_job(job, isa);
+    const auto run = [&]<class Rows>(Job<Rows> job) {
+        job.words = words.data(), job.count = count, job.n = n, job.last = last.data(), job.table = inverse ? qubit_classes().last_inv : qubit_classes().last;
+        job.x = {x.data(), stride, n}, job.z = {z.data(), stride, n}, job.phase_bits = phase.data();
+        job.first = first, job.end = end, job.inverse = inverse, job.start = start;
+        job.letters = letters.shape(0) ? letters.data() : nullptr;
+        run_job(job, isa);
+    };
+    if (stride <= NarrowRows::kWords) run(Job<NarrowRows>{});
+    else run(Job<BitRows>{});
 }
 
 // Joins the words of pauli_run.cpp at q = 3.  Fills joined (as many words and 16 zeros), last and where (n each),
