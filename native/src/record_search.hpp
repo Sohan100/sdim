@@ -55,7 +55,7 @@ namespace {
 
 enum { kX = 1, kXInv, kZ, kZInv, kH, kHInv, kP, kPInv, kCnot, kCnotInv, kCz, kCzInv, kSwap, kM, kMX, kReset, kMul = 22 };
 
-using Term = std::pair<int64_t, int64_t>;       // a record and its factor
+using Term = std::pair<int32_t, uint32_t>;      // a record and its factor
 
 inline uint64_t mix(uint64_t z) {
     z += 0x9E3779B97F4A7C15ull;
@@ -769,13 +769,8 @@ private:
           most_clearing_(kNone), large_(from.large_), reached_sums_(from.reached_sums_), most_reached_(from.most_reached_),
           each_reached_(from.each_reached_), most_records_(from.most_records_), counts_only_(true), block_(from.block_), units_(from.units_),
           live_(from.live_), added_(from.added_), rows_(from.rows_), wide_(from.wide_), most_items_(from.most_items_), phase_(from.units_),
-          blocks_(from.blocks_), sums_(from.sums_.size()), free_(from.free_), fresh_(from.fresh_), order_(from.order_), keys_(from.keys_),
+          blocks_(from.blocks_), heads_(from.heads_), free_(from.free_), fresh_(from.fresh_), order_(from.order_), keys_(from.keys_),
           near_rows_(from.near_rows_), place_(from.place_) {
-        for (size_t s = 0; s < sums_.size(); ++s) {
-            sums_[s].lead = from.sums_[s].lead;
-            sums_[s].used = from.sums_[s].used;
-            sums_[s].dirty = from.sums_[s].dirty;
-        }
         lists_.resize(from.lists_.size());
         for (size_t r = 0; r < lists_.size(); ++r) {
             lists_[r].copy(from.lists_[r], units_);
@@ -811,9 +806,11 @@ public:
     bool costly() const { return clearing_ > most_clearing_; }
 
     struct Relation {
-        int64_t lead, constant;
-        size_t begin, size;         // of its terms in terms()
-        int64_t stay = 0;           // of the Period that repeats it
+        int32_t lead;
+        uint32_t constant;
+        size_t begin;               // of its terms in terms()
+        uint32_t size;
+        int32_t stay = 0;           // of the Period that repeats it
     };
     // All of them by their leading records, which are different.
     void write(Relations& out) const {
@@ -872,7 +869,7 @@ private:
         std::vector<size_t> ends;
         std::vector<Term> listed;                       // of all sums
         std::vector<size_t> row_ends;
-        std::vector<std::pair<size_t, int64_t>> entries;
+        std::vector<std::pair<uint32_t, uint32_t>> entries;
     };
 
     SDIM_SELDOM void start_rounds(const GateList& gates) {
@@ -919,7 +916,7 @@ private:
             if (sum.dense()) return false;
             tidy(sum);
             ranks_[s] = to.sums.size();
-            to.sums.emplace_back(lead, 2 * Ring::get(phase_.data(), s) + sum.dirty);
+            to.sums.emplace_back(lead, 2 * Ring::get(phase_.data(), s) + heads_[s].dirty);
             to.listed.insert(to.listed.end(), sum.terms.begin(), sum.terms.end());
             to.ends.push_back(to.listed.size());
         }
@@ -954,9 +951,9 @@ private:
             for (size_t t = begin; t < old.ends[j]; ++t) {
                 if (old.listed[t].first - now.listed[t].first != by || old.listed[t].second != now.listed[t].second) return false;
                 if (by) {
-                    last = std::max(last, old.listed[t].first);
+                    last = std::max<int64_t>(last, old.listed[t].first);
                 } else {
-                    stay = std::min(stay, old.listed[t].first);
+                    stay = std::min<int64_t>(stay, old.listed[t].first);
                 }
             }
             begin = old.ends[j];
@@ -1026,14 +1023,15 @@ private:
     SDIM_SELDOM void write_periods(size_t times, int64_t shift, int64_t stay) {
         const size_t relations = done_.size() - old_.relations, terms = done_terms_.size() - old_.terms;
         periods_.push_back({old_.relations, done_.size(), times, shift, stay});
-        for (size_t i = old_.relations; i < done_.size(); ++i) done_[i].stay = stay;
+        for (size_t i = old_.relations; i < done_.size(); ++i) done_[i].stay = static_cast<int32_t>(std::min<int64_t>(stay, std::numeric_limits<int32_t>::max()));
         repeated_ += times * relations;
         repeated_terms_ += times * terms;
         const auto back = [stay](int64_t record, int64_t by) { return record < stay ? record - by : record; };
         const int64_t by = static_cast<int64_t>(times) * shift;
         for (auto& [s, lead] : order_) {
             lead = back(lead, by);
-            sums_[s].lead = lead;
+            heads_[s].lead = lead;
+            sums_[s].first = first_unit(lead);
             for (Term& term : sums_[s].terms) term.first = back(term.first, by);
         }
     }
@@ -1042,19 +1040,25 @@ private:
     static constexpr size_t kDense = 64;
     // Open sums with more entries each than this, on average, become full rows when they clear each other. See fills_up.
     static constexpr size_t kFull = 16, kSure = 32;
-    struct Sum {
+    // What the probe needs of a sum.
+    struct Head {
         int64_t lead = 0;
         bool used = false, dirty = false;       // dirty: a fill has mixed it with another sum
-        size_t tidy = 0;                        // the number of terms when equal records were last put together
+    };
+    struct Sum {
         std::vector<Term> terms;
         // A long sum has a row of factors instead. It begins with unit `first` of a row with an entry for every record, the
-        // last one of the circuit first.
+        // last one of the circuit first, which is that of its leading record.
         std::vector<Unit> row;
         size_t first = 0;
+        size_t tidy = 0;                        // the number of terms when equal records were last put together
         bool dense() const { return !row.empty(); }
     };
+    // An empty one in a probe, which keeps only the heads.
+    Sum& sum_of(size_t s) { return counts_only_ ? none_ : sums_[s]; }
+    size_t first_unit(int64_t lead) const { return static_cast<size_t>(records_ - 1 - lead) / Ring::kEntries; }
 
-    size_t slots() const { return sums_.size(); }
+    size_t slots() const { return heads_.size(); }
     // The units of a row, which has all of them.
     Unit* row(size_t r) { return wide_ ? lists_[r].units() : rows_.data() + r * units_; }
     const Unit* row(size_t r) const { return wide_ ? lists_[r].units() : rows_.data() + r * units_; }
@@ -1205,7 +1209,7 @@ private:
     void grow(size_t slots) {
         slots = (slots + 63) / 64 * 64;
         const size_t units = slots / Ring::kEntries;
-        const size_t old = sums_.size();
+        const size_t old = heads_.size();
         if (wide_ || 2 * n_ * units * sizeof(Unit) > large_) {
             if (!wide_) {
                 std::vector<WideRow<Ring>> lists(2 * n_);
@@ -1240,7 +1244,8 @@ private:
                 Ring::each(row(r), units_, note);
             }
         }
-        sums_.resize(slots);
+        heads_.resize(slots);
+        if (!counts_only_) sums_.resize(slots);
         for (size_t s = slots; s-- > old;) free_.push_back(s);
     }
 
@@ -1251,7 +1256,6 @@ private:
         Ring::set(sum.row.data(), entry, plus(Ring::get(sum.row.data(), entry), c));
     }
     void make_dense(Sum& sum) {
-        sum.first = static_cast<size_t>(records_ - 1 - sum.lead) / Ring::kEntries;
         sum.row.reserve(static_cast<size_t>(seen_ - 1) / Ring::kEntries + 1 - sum.first);
         sum.row.assign(1, Unit{});
         for (const auto& [record, factor] : sum.terms) add_record(sum, record, factor);
@@ -1302,12 +1306,12 @@ private:
 
     // The sum is a relation. Its column must be 0 already.
     void finish(size_t s) {
-        Sum& sum = sums_[s];
         if (counts_only_) {
             Ring::set(phase_.data(), s, 0);
             release(s);
             return;
         }
+        Sum& sum = sums_[s];
         if (sum.dense()) {
             Ring::each(sum.row.data(), sum.row.size(), [&](size_t e, int64_t v) {
                 sum.terms.emplace_back(records_ - 1 - static_cast<int64_t>(sum.first * Ring::kEntries + e), v);
@@ -1324,18 +1328,20 @@ private:
             for (Term& t : sum.terms) t.second = times(t.second, back);
             constant = times(constant, back);
         }
-        done_.push_back({sum.lead, constant, done_terms_.size(), sum.terms.size()});
+        done_.push_back({static_cast<int32_t>(heads_[s].lead), static_cast<uint32_t>(constant), done_terms_.size(), static_cast<uint32_t>(sum.terms.size())});
         done_terms_.insert(done_terms_.end(), sum.terms.begin(), sum.terms.end());
         release(s);
     }
 
     void release(size_t s) {
-        Sum& sum = sums_[s];
-        sum.terms.clear();          // the next sum of the slot takes its room
-        sum.row.clear();
-        if (sum.terms.capacity() > 256) sum.terms = {};
-        if (sum.row.capacity() * sizeof(Unit) > 4096) sum.row = {};
-        sum.used = false;
+        heads_[s].used = false;
+        if (!counts_only_) {
+            Sum& sum = sums_[s];
+            sum.terms.clear();      // the next sum of the slot takes its room
+            sum.row.clear();
+            if (sum.terms.capacity() > 256) sum.terms = {};
+            if (sum.row.capacity() * sizeof(Unit) > 4096) sum.row = {};
+        }
         free_.push_back(s);
         --live_;
     }
@@ -1385,10 +1391,10 @@ private:
         if (hit_.empty()) return;
         size_t at = 0;
         for (size_t i = 1; i < hit_.size(); ++i) {
-            if (sums_[hit_[i].first].lead < sums_[hit_[at].first].lead) at = i;
+            if (heads_[hit_[i].first].lead < heads_[hit_[at].first].lead) at = i;
         }
         const auto [p, v] = hit_[at];
-        signals_.work(hit_.size() * std::max(sums_[p].row.size(), sums_[p].terms.size()));
+        signals_.work(hit_.size() * std::max(sum_of(p).row.size(), sum_of(p).terms.size()));
         const int64_t back = q_ == 2 ? 1 : inverse(v, q_);
         if (!kBits && (waiting_ || (live_ >= kFewSums && 4 * hit_.size() > live_))) {
             clear_later(r, p, back);
@@ -1400,7 +1406,7 @@ private:
         }
         mask_.assign(units_, Unit{});
         uint64_t others = 0;
-        const Sum& used = sums_[p];
+        const Sum& used = sum_of(p);
         multiples_.start(used.row.data(), used.row.size(), used.dense() ? hit_.size() : 0, q_);
         for (const auto& [s, c] : hit_) {
             if (s == p) continue;
@@ -1410,9 +1416,9 @@ private:
             if (used.dense()) {
                 add_long(sums_[s], used, [&](Unit* to) { multiples_.add(ring_, to, 0, used.row.size(), f); });
             } else {
-                add_terms(sums_[s], used, f);
+                add_terms(sum_of(s), used, f);
             }
-            sums_[s].dirty = true;
+            heads_[s].dirty = true;
         }
         [[maybe_unused]] const Unit* mask = mask_.data();
         // The rows with an entry of p, in order.
@@ -1478,7 +1484,7 @@ private:
     void sync_sum(size_t s) {
         for (size_t j = 0; j < waiting_; ++j) {
             const int64_t c = Ring::get(late_mask(j), s);
-            if (c && late_[j].dense()) add_terms(sums_[s], late_[j], c);
+            if (c && late_[j].dense()) add_terms(sum_of(s), late_[j], c);
         }
     }
     // The rest of clear_fill for row r, which is up to date, with sum p used up.
@@ -1522,10 +1528,10 @@ private:
         if (back != q_ - 1) ring_.scale(mask, units_, minus(back));
         spans_[j] = blocks_[r];
         clear_row(r);
-        const Sum& used = sums_[p];
+        const Sum& used = sum_of(p);
         for (const auto& [s, c] : hit_) {
-            if (!used.dense() && s != p) add_terms(sums_[s], used, Ring::get(mask, s));
-            sums_[s].dirty = true;
+            if (!used.dense() && s != p) add_terms(sum_of(s), used, Ring::get(mask, s));
+            heads_[s].dirty = true;
         }
         if (const int64_t own = Ring::get(phase_.data(), p)) ring_.add(phase_.data(), mask, units_, own);
         Ring::set(phase_.data(), p, 0);
@@ -1630,8 +1636,8 @@ private:
             const int64_t f = times(minus(c), back);
             others_.push_back(Ring::item(s, f));
             blocks |= block_of(s);
-            add_terms(sums_[s], sums_[p], f);
-            sums_[s].dirty = true;
+            add_terms(sum_of(s), sum_of(p), f);
+            heads_[s].dirty = true;
         }
         const int64_t own = Ring::get(phase_.data(), p);
         for (const Item one : others_) {
@@ -1804,9 +1810,8 @@ private:
             if (!used_up) reached_sums_ += static_cast<int64_t>(hit_.size());
             clear_row(read);
             for (const auto& [s, v] : hit_) {
-                Sum& sum = sums_[s];
                 if (counts_only_) {
-                } else if (sum.dense()) {
+                } else if (Sum& sum = sums_[s]; sum.dense()) {
                     add_record(sum, record, minus(v));
                 } else {
                     sum.terms.emplace_back(record, minus(v));
@@ -1822,14 +1827,13 @@ private:
         }
         const size_t s = free_.back();
         free_.pop_back();
-        Sum& sum = sums_[s];
-        sum.lead = record;
-        sum.used = true;
-        sum.dirty = false;
-        sum.tidy = 1;
+        heads_[s] = {record, true, false};
         if (!counts_only_) {
+            Sum& sum = sums_[s];
+            sum.first = first_unit(record);
+            sum.tidy = 1;
             if (sum.terms.capacity() == 0) sum.terms.reserve(4);        // most get a few
-            sum.terms.assign(1, Term{record, 1});
+            sum.terms.assign(1, Term(record, 1));
         }
         order_.emplace_back(s, record);
         ++live_;
@@ -1969,7 +1973,7 @@ private:
 
     // Takes the sums that are gone out of order_, which has the last leading record first.
     void clean() {
-        std::erase_if(order_, [&](const auto& one) { return !sums_[one.first].used || sums_[one.first].lead != one.second; });
+        std::erase_if(order_, [&](const auto& one) { return !heads_[one.first].used || heads_[one.first].lead != one.second; });
     }
 
     // Finishes the sums that nothing reaches, and those that the same parts reach as an earlier sum.
@@ -2003,7 +2007,7 @@ private:
             while (table_[at] != kNone && !(hash_[table_[at]] == hash_[s])) at = (at + 1) & (room - 1);
             const size_t t = std::exchange(table_[at], s);
             if (t == kNone) continue;
-            add_terms(sums_[t], sums_[s], q_ - 1);
+            add_terms(sum_of(t), sum_of(s), q_ - 1);
             if (final_ || !kBits) {
                 add_phases(t, {{s, q_ - 1}});
             } else {        // equal products have no more factors
@@ -2014,7 +2018,7 @@ private:
             ready_.push_back(t);
         }
         // Of the sums that stay.
-        for (const auto& [s, lead] : order_) dirty = dirty || (sums_[s].dirty && !Ring::get(mask_.data(), s) && !hash_[s].zero());
+        for (const auto& [s, lead] : order_) dirty = dirty || (heads_[s].dirty && !Ring::get(mask_.data(), s) && !hash_[s].zero());
         if (any) drop_columns();
         for (const size_t s : ready_) {
             if (too_long()) return;
@@ -2207,7 +2211,7 @@ private:
         bool lists = false;
         if (!last) {
             const size_t work = m * m / 2 * (high + m);
-            for (const size_t s : order) sums_[s].dirty = false;
+            for (const size_t s : order) heads_[s].dirty = false;
             if (work > most_solving_) return;
             most_solving_ -= work;
             counted = work > 0;
@@ -2350,7 +2354,7 @@ private:
             std::reverse(others.begin(), others.end());
             std::erase_if(others, [&](const auto& one) { return one.first == i; });
             for (auto& [k, v] : others) {
-                add_terms(sums_[order[i]], sums_[order[k]], v);
+                add_terms(sum_of(order[i]), sum_of(order[k]), v);
                 k = order[k];
             }
             add_phases(order[i], others);
@@ -2403,7 +2407,9 @@ private:
     size_t span_ = 0;
     bool listed_ = false;
     bool final_ = false;
-    std::vector<Sum> sums_;
+    std::vector<Head> heads_;
+    std::vector<Sum> sums_;                     // of the same slots, none for a probe
+    Sum none_;
     std::vector<size_t> free_;
     std::vector<std::pair<size_t, int64_t>> hit_;
     static constexpr size_t kNone = ~size_t{0};

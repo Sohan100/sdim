@@ -1783,6 +1783,14 @@ public:
         }
         events_.clear();
         order_.clear();
+        // Lists that grow as they are filled would touch twice as many new pages. A few more events than expected still fit.
+        double expected = 0.0;
+        for (const Block& block : p_.blocks) expected += block.every ? static_cast<double>(p_.shots) : block.mean;
+        expected *= static_cast<double>(to - from) / static_cast<double>(p_.shots);
+        if (const auto room = static_cast<size_t>(std::min(expected + 4.0 * std::sqrt(expected) + 16.0, 1e6)); room > events_.capacity()) {
+            events_.reserve(room);
+            order_.reserve(room);
+        }
         draw_events(first, tiles_, from, to, [this, low](const Block&, const Group::Site& run, const Group::Pair& pair, uint64_t,
                                                    int64_t shot, const uint32_t* v) {
             order_.push_back(static_cast<uint64_t>(run.at) << 32 | events_.size());
@@ -1795,9 +1803,9 @@ public:
             records_.reset(new Unit[need]);     // not set, since every record is written
             room_ = need;
         }
-        fills_.resize(static_cast<size_t>(kFillBlock) * U);
+        if (!c.only_relations) fills_.resize(static_cast<size_t>(kFillBlock) * U);
         Unit* f = frame_.data();        // X and Z of qudit a are rows 2 a and 2 a + 1
-        for (size_t a = 0; a < n; ++a) std::memcpy(f + (2 * a + 1) * U, fill(static_cast<int64_t>(a), U), U * sizeof(Unit));
+        for (size_t a = 0; a < (c.only_relations ? 0 : n); ++a) std::memcpy(f + (2 * a + 1) * U, fill(static_cast<int64_t>(a), U), U * sizeof(Unit));
         int64_t record = 0;
         size_t at = 0, r = 0;
         const size_t end = c.gates.size();
@@ -2508,7 +2516,7 @@ private:
     SDIM_FF_INLINE const Unit* fill(int64_t i, int U) {
         if (p_.circuit.only_relations) {
             // The whole block, since callers step from one fill to the next.
-            if (filled_ < 0) std::memset(fills_.data(), 0, static_cast<size_t>(kFillBlock * U) * sizeof(Unit));
+            if (filled_ < 0) fills_.assign(static_cast<size_t>(kFillBlock) * static_cast<size_t>(U), Unit{0});
             filled_ = 0;
             return fills_.data();
         }
@@ -4020,8 +4028,14 @@ private:
 
     // The gates of the runs of a circuit object with its loops written out, and at least as many as they have runs. An array that
     // grows as it is written touches new pages for each of its sizes, which takes longer than to write it.
-    static std::pair<size_t, size_t> written_sizes(const std::vector<CoreRun>& all) {
+    struct WrittenSizes {
         size_t gates = 0, runs = 0;
+        std::vector<std::pair<size_t, size_t>> noise;       // the gates and runs of each group
+    };
+    static WrittenSizes written_sizes(const Plan& p) {
+        const std::vector<CoreRun>& all = p.runs.runs;
+        WrittenSizes out;
+        out.noise.resize(p.circuit.groups.size());
         std::vector<std::pair<const CoreRun*, int64_t>> open;       // the end of each loop, and the rounds of those around it
         int64_t times = 1;
         for (const CoreRun *at = all.data(), *const stop = at + all.size(); at != stop; ++at) {
@@ -4032,13 +4046,19 @@ private:
             if (at->gate == kRunLoop) {
                 open.emplace_back(at + 1 + at->row, times);
                 times *= at->count;
-            } else if (at->gate != kN1 && at->gate != kN2 && at->gate != kDetector && at->gate != kObservable) {
+            } else if (at->gate == kN1 || at->gate == kN2) {
+                const auto group = p.noise[static_cast<size_t>(at->kind)].first;
+                if (group < 0) continue;
+                auto& [gates, runs] = out.noise[static_cast<size_t>(group)];
+                gates += static_cast<size_t>(times * at->count);
+                runs += static_cast<size_t>(times);
+            } else if (at->gate != kDetector && at->gate != kObservable) {
                 const size_t each = at->gate == kMeasureReset ? 2 : 1;
-                gates += static_cast<size_t>(times * at->count) * each;
-                runs += static_cast<size_t>(times) * (each == 2 ? 2 * static_cast<size_t>(at->count) : 1);
+                out.gates += static_cast<size_t>(times * at->count) * each;
+                out.runs += static_cast<size_t>(times) * (each == 2 ? 2 * static_cast<size_t>(at->count) : 1);
             }
         }
-        return {gates, runs};
+        return out;
     }
 
     // The gates, noise and sums of the circuit object, as read_store() leaves them. Without `sums` it has none.
@@ -4054,9 +4074,14 @@ private:
         int64_t record = 0;
         for (Group& g : c.groups) g = Group{};
         c.ends.assign(1, 0);
-        const auto [all_gates, all_runs] = written_sizes(p.runs.runs);
-        c.gates.reserve(all_gates);
-        c.gate_runs.reserve(all_runs);
+        const WrittenSizes sizes = written_sizes(p);
+        c.gates.reserve(sizes.gates);
+        c.gate_runs.reserve(sizes.runs);
+        for (size_t g = 0; !fold && g < c.groups.size(); ++g) {
+            c.groups[g].pairs.reserve(sizes.noise[g].first);
+            c.groups[g].runs.reserve(sizes.noise[g].second);
+            c.groups[g].guide.reserve((sizes.noise[g].first >> Group::kGuide) + 1);
+        }
         const auto take = [](Group::Pair* to, const uint32_t* w, int64_t count, bool two, uint32_t second) {
             if (two) {
                 std::memcpy(to, w, static_cast<size_t>(count) * sizeof(Group::Pair));

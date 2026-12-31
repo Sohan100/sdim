@@ -6,6 +6,7 @@
 // the byte and the bit of each flip are also computed for 8 entries at once. The flips themselves hit random
 // bytes, so they are one at a time everywhere.
 #include "poisson_rows.hpp"
+#include "first_call_place.hpp"
 
 #include "numpy_out.hpp"
 #include "poisson_lanes.hpp"
@@ -265,7 +266,7 @@ bool draw_few_rows(const EventPlan2<Entry>& plan, int64_t tile, int64_t first, i
     return draw_with(plan, tile, 1, out, &few, isa);
 }
 
-int64_t quick_count(double mean, uint64_t u) {
+SDIM_FIRST_CALL int64_t quick_count(double mean, uint64_t u) {
     // The terms P(N = n) / P(N = m) for m = floor(mean), up to the first below 2**-60 on each side, at most kMost of them.
     // docs/design/noise-events.md proves that every sum below, over the sum of all terms, is within 2e-11 of the exact
     // probability, for any rounding of the single operations and with or without fused multiply-add.
