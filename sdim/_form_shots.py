@@ -238,8 +238,7 @@ def first_plan(circuits: list, n: int, q: int, reset_columns: bool = True,
     for circuit in circuits:
         operations = operations_of(circuit)
         if _backend.is_store(operations):
-            with operations:
-                size += operations.count()
+            size += operations.held(operations.count)
         else:
             size += len(circuit.operations)
     small = size < _SMALL[q > 2] and (q > 2 or n <= _FEW_QUDITS)

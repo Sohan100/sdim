@@ -533,12 +533,11 @@ def test_the_screen_never_hides_a_loop(seed):
         pytest.skip("needs sdim._native")
     for calls, n, q in screened_cases(seed):
         store = operations_of(circuit_of(calls, n, q))
+        if store.pending:
+            store._pack()
         for min_saved in (1, 8, 40):
-            with store:
-                if store.pending:
-                    store._pack()
-                if not native.periods_maybe(store, min_saved, _periods._OBSERVABLE, _periods._RECORD_GATES):
-                    assert _periods._search(_periods._from_arrays(store), min_saved) == ()
+            if not native.periods_maybe(store, min_saved, _periods._OBSERVABLE, _periods._RECORD_GATES):
+                assert _periods._search(_periods._from_arrays(store), min_saved) == ()
 
 
 @pytest.mark.parametrize("tail", range(0, 40, 3))
@@ -671,10 +670,9 @@ def test_both_row_readers_find_the_same_loops(seed):
         store = operations_of(circuit_of(calls, n, q))
         if store.pending and _NATIVE_STORE[0] is None:
             pytest.skip("needs sdim._native")
+        if store.pending:
+            store._pack()
         for min_saved in (1, 8, 40):
-            with store:
-                if store.pending:
-                    store._pack()
-                arrays = _periods._search(_periods._from_arrays(store), min_saved)
-                tuples = _periods._search(_periods._from_tuples(store._tuples()), min_saved)
+            arrays = _periods._search(_periods._from_arrays(store), min_saved)
+            tuples = _periods._search(_periods._from_tuples(store._tuples()), min_saved)
             assert repr(arrays) == repr(tuples)

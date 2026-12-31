@@ -1,5 +1,5 @@
 """
-`with store:` and the locks of several circuits, with an exception at every point where a signal handler of Python
+`store.held` and the locks of several circuits, with an exception at every point where a signal handler of Python
 can raise one: after a call, at the start of a function and at a jump back.
 """
 import signal
@@ -114,6 +114,30 @@ def _free(stores, locks):
     return not any([lock._is_owned() for lock in locks]) and all([store.readers == 0 for store in stores])
 
 
+@pytest.mark.parametrize("kind", ["under", "alone", "reader"])
+def test_returning_from_a_callback_releases_the_lock(kind):
+    from sdim._locks import alone_under_lock, under_lock
+
+    store, stopped, number = _after_store(_circuit()), True, 0
+    lock = store.lock
+
+    def body():
+        assert lock._is_owned()
+        return 1
+
+    def work():
+        if kind == "reader":
+            assert store.held(body) == 1
+        else:
+            call = under_lock if kind == "under" else alone_under_lock
+            assert call(lock, body) == 1
+    while stopped:
+        number += 1
+        stopped, points = _stop_at(number, work)
+        assert _free([store], [lock]) and sys.exception() is None, number
+    assert number > 3 and number == points + 1
+
+
 @pytest.mark.parametrize("kind", ["store", "one circuit", "a list", "two", "three with a list"])
 def test_an_exception_leaves_no_lock_held(mode, kind):
     first, second, listed = _circuit(), _circuit(5), _circuit()
@@ -130,13 +154,15 @@ def test_an_exception_leaves_no_lock_held(mode, kind):
         inside.append(all([lock._is_owned() for lock in locks]))
 
     def work():
-        _with(stores[0] if kind == "store" else program._circuit_locks(circuits), body)
+        if kind == "store":
+            stores[0].held(body)
+        else:
+            program._under_circuits(circuits, body)
     while stopped:
         number += 1
         stopped, points = _stop_at(number, work)
-        # Without the extension the locks of several circuits can wait for the end of the traceback.
         assert _free(stores, locks) and sys.exception() is None, number
-    # The start of _with, and after the call of body and the one of __exit__, at least.
+    # The start of the call, and after the calls that take the lock and run the body, at least.
     assert number > 3 and number == points + 1 and inside and all(inside)
 
 
@@ -162,11 +188,16 @@ def test_the_points_are_those_of_signals(mode):
 
 def test_an_exception_of_the_body_goes_out(mode):
     first, second = _circuit(), _circuit()
-    for lock in (_after_store(first), program._circuit_locks([first, second])):
+    def stop():
+        raise _Stop
+
+    store = _after_store(first)
+    for grouped in (False, True):
         with pytest.raises(_Stop):
-            with lock:
-                with lock if type(lock) is _OperationStore else program._circuit_locks([second, first]):
-                    raise _Stop
+            if grouped:
+                program._under_circuits([first, second], program._under_circuits, [second, first], stop)
+            else:
+                store.held(store.held, stop)
         assert _free([_after_store(first), _after_store(second)], [_after_store(first).lock, _after_store(second).lock])
 
 
@@ -176,11 +207,12 @@ def test_an_append_of_another_thread_waits(mode):
     # A gate that the circuit has already: C++ appends it, unless it sees that something reads the store.
     thread = threading.Thread(target=lambda: (circuit.add_gate("H", 0), done.set()))
     if mode == "python":        # its append takes the lock itself
-        with store:
-            store._pack()
-    with store:
+        store.held(store._pack)
+
+    def start():
         thread.start()
         assert not done.wait(0.1) and store.count() == 3
+    store.held(start)
     assert done.wait(20)
     thread.join()
     assert store.count() == 4
@@ -192,10 +224,15 @@ def test_a_signal_while_it_waits(mode):
     first, second = sorted([_circuit(), _circuit()], key=id)
     held, go = threading.Event(), threading.Event()
 
+    def wait():
+        held.set()
+        go.wait(20)
+
     def hold():
-        with _after_store(second):
-            held.set()
-            go.wait(20)
+        _after_store(second).held(wait)
+
+    def unexpected():
+        raise AssertionError
 
     def handler(*_):
         raise _Stop
@@ -205,8 +242,7 @@ def test_a_signal_while_it_waits(mode):
         assert held.wait(20)
         with pytest.raises(_Stop):
             signal.setitimer(signal.ITIMER_REAL, 0.1)
-            with program._circuit_locks([first, second]):
-                raise AssertionError
+            program._under_circuits([first, second], unexpected)
         assert not _after_store(first).lock._is_owned() and _after_store(first).readers == 0
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
@@ -258,15 +294,9 @@ def test_signals_at_random_times(mode):
     stores = [_after_store(circuit) for circuit in circuits]
 
     def work():
-        _with(stores[0], int)
-        if mode == "native":
-            _with(program._circuit_locks(circuits), int)
+        stores[0].held(int)
+        program._under_circuits(circuits, int)
     stopped, free = _stop_at_random_times(work, lambda: _free(stores, [store.lock for store in stores]))
-    if not free:
-        plain = threading.RLock()
-        if not _stop_at_random_times(lambda: _with(plain, int), lambda: not plain._is_owned())[1]:
-            pytest.xfail("Python 3.14 can run a signal handler between __enter__ and the block, which leaves a plain RLock held "
-                         "too, and the store of a circuit still takes its lock with `with` (see sdim/_locks.py)")
     assert free
     assert stopped > 10
 

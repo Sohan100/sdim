@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "cpu.hpp"
+#include "fork_lock.hpp"
 #include "xdem_coins.hpp"
 #include "xdem_shots.hpp"
 
@@ -337,18 +338,18 @@ struct File {
     std::vector<std::vector<std::pair<int, Column<W>>>> shares;  // of the distinct sets of odd axes of the lines
     std::vector<Law<W>> laws;                                    // of each share alone
     int64_t n = 0;
-    std::mutex lock;
+    sdim_native::ForkLock lock;
     std::vector<std::unique_ptr<Kept<W>>> idle;  // one for each thread that draws at the same time
 
     std::unique_ptr<Kept<W>> take() {
-        const std::lock_guard<std::mutex> hold(lock);
+        const std::lock_guard<sdim_native::ForkLock> hold(lock);
         if (idle.empty()) return std::make_unique<Kept<W>>();
         auto out = std::move(idle.back());
         idle.pop_back();
         return out;
     }
     void give(std::unique_ptr<Kept<W>> kept) {
-        const std::lock_guard<std::mutex> hold(lock);
+        const std::lock_guard<sdim_native::ForkLock> hold(lock);
         idle.push_back(std::move(kept));
     }
 

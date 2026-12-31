@@ -296,12 +296,12 @@ def test_a_search_for_a_gate_sees_calls_that_move_to_the_arrays(monkeypatch):
         patch.setattr(module, "_NATIVE_STORE", [None])
         circuit.add_gate("X", 0)
     assert store.pending
-    lines, first = inspect.getsourcelines(module.has_gate)
+    lines, first = inspect.getsourcelines(module._absent)
     line, = (first + i for i, text in enumerate(lines) if "for block in (" in text)
     packed = []
 
     def trace(frame, event, arg):
-        if frame.f_code is not module.has_gate.__code__:
+        if frame.f_code is not module._absent.__code__:
             return None
         if not packed and event == "line" and frame.f_lineno == line:
             packed.append(store.version)
