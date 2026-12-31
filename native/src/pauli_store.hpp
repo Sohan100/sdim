@@ -3,6 +3,7 @@
 #pragma once
 
 #include "circuit_core.hpp"
+#include "core_parts.hpp"
 #include "cpu.hpp"
 #include "held_array.hpp"
 
@@ -13,11 +14,11 @@
 namespace sdim_native {
 
 // (words, count, last, scalars) of the circuit of an object, or of a store that is all in its arrays. words and last are buffers.
-// None for one that the other ways have to take, such as one with a gate that isn't Clifford.
-nanobind::object core_words(const CircuitCore& core, Isa isa);
+// None for one that the other ways have to take, such as one with a gate that isn't Clifford. `parts` is that of read_loops at q = 2.
+nanobind::object core_words(const CircuitCore& core, const core_parts::Parts* parts, Isa isa);
 nanobind::object store_words(nanobind::handle store, std::int64_t n, std::int64_t q);
 
-// core_string (core_engines.hpp) at q > 2 for the pairs (x, z) in [0, q) of each qudit, with the phase as a power of
+// core_string (core_parts.hpp) at q > 2 for the pairs (x, z) in [0, q) of each qudit, with the phase as a power of
 // exp(2 pi i / q). Runs without the GIL.
 std::int64_t core_string_qudits(const CircuitCore& core, std::uint32_t* state, bool inverse);
 

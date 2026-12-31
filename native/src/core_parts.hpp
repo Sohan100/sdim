@@ -1,11 +1,13 @@
-// A circuit object with loops at q = 2 or above as a list of parts, which can be read from both sides, and the operations of its loops
-// at q = 2, read once for all rounds.
+// A circuit object at q = 2 as a list of parts, which can be read from both sides, with the operations of its loops, read once for all
+// rounds and calls.
 #pragma once
 
 #include "core_groups.hpp"
+#include "cpu.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace sdim_native::core_parts {
@@ -27,6 +29,7 @@ struct Parts {
     std::vector<Part> list;
     std::vector<U32> gate;      // of the kept operations, as in core_groups::Group
     std::vector<U64> pair;
+    bool refused = false;       // a gate in a loop is for the other code
 };
 
 // Loops without rounds or without a gate are left out, so that a long loop around nothing takes no time.
@@ -101,56 +104,86 @@ inline bool keep_rows(const Rows& r, I64 first, I64 end, Parts& to) {
     return true;
 }
 
-// The parts with the rows in loops as kept operations. A short loop without another one inside is written out several times, so that a
-// round of the loop that is left has more operations. False if a loop has a gate for the other code.
-inline bool keep_loops(const Rows& r, Parts& out) {
-    constexpr I64 kShort = 256, kLong = 512, kMostKept = 1 << 16;     // operations
+// What core_string and the words of a PauliRun need to know about the loops of a circuit. Rows in loops, and a few rows between
+// loops, become kept operations. A short loop without another one inside is written out, whole or in part, so that there are fewer
+// rounds with more operations, and kept operations that follow each other are one part.
+inline Parts read_loops(const CircuitCore& core) {
+    constexpr I64 kShort = 256, kLong = 512;        // operations
+    const I64 most = (I64{1} << 18) + 2 * core.word_count();
+    const Rows r(core);
+    Parts out;
     const std::vector<Part> parts = parts_of(r);
     std::vector<Part>& list = out.list;
+    if (parts.size() == 1) {
+        list = parts;
+        return out;
+    }
+    const auto follows = [&](std::size_t k) {
+        return list[k - 1].type == Part::kept && list[k].type == Part::kept && list[k - 1].end == list[k].first;
+    };
     std::vector<std::size_t> opened;
     for (const Part& part : parts) {
         if (part.type == Part::open) {
             opened.push_back(list.size());
             list.push_back(part);
         } else if (part.type == Part::rows) {
-            if (opened.empty()) {
+            if (opened.empty() && part.end - part.first >= core_groups::kGroup) {
                 list.push_back(part);
                 continue;
             }
             const I64 first = static_cast<I64>(out.gate.size());
-            if (!keep_rows(r, part.first, part.end, out)) return false;
+            if (!keep_rows(r, part.first, part.end, out)) {
+                out.refused = true;
+                return out;
+            }
             list.push_back({Part::kept, first, static_cast<I64>(out.gate.size())});
+            if (list.size() > 1 && follows(list.size() - 1)) {
+                list.pop_back();
+                list.back().end = static_cast<I64>(out.gate.size());
+            }
         } else {
             const std::size_t at = opened.back();
             opened.pop_back();
+            Part& body = list.back();
             I64 rounds = list[at].first, rest = 0;
-            const Part body = list.back();
-            const I64 size = body.end - body.first, have = static_cast<I64>(out.gate.size());
-            if (list.size() == at + 2 && body.type == Part::kept && size > 0 && size <= kShort && rounds > 1 && have < kMostKept) {
-                const I64 times = std::min(rounds, kLong / size);
-                out.gate.resize(static_cast<std::size_t>(have + times * size));
-                out.pair.resize(static_cast<std::size_t>(have + times * size));
-                for (I64 k = 0; k < times; ++k) {
-                    std::copy_n(out.gate.begin() + body.first, size, out.gate.begin() + have + k * size);
-                    std::copy_n(out.pair.begin() + body.first, size, out.pair.begin() + have + k * size);
+            const I64 first = body.first, size = body.end - first, have = static_cast<I64>(out.gate.size());
+            const bool simple = list.size() == at + 2 && body.type == Part::kept;
+            if (simple && size == 0) rounds = 1;
+            if (simple && body.end == have && size <= kShort && rounds > 1 && have < most) {
+                const I64 times = rounds < 2 * kLong / size ? rounds : kLong / size;
+                out.gate.resize(static_cast<std::size_t>(first + times * size));
+                out.pair.resize(static_cast<std::size_t>(first + times * size));
+                for (I64 k = 1; k < times; ++k) {
+                    std::copy_n(out.gate.begin() + first, size, out.gate.begin() + first + k * size);
+                    std::copy_n(out.pair.begin() + first, size, out.pair.begin() + first + k * size);
                 }
-                list.back() = {Part::kept, have, have + times * size};
+                body.end = first + times * size;
                 rest = rounds % times * size;
                 rounds /= times;
             }
-            if (rounds == 1) {
-                list.erase(list.begin() + static_cast<std::ptrdiff_t>(at));
-                // What was inside moves by one place.
-                for (std::size_t k = at; k < list.size(); ++k)
-                    if (list[k].type == Part::open || list[k].type == Part::close) --list[k].end;
-            } else {
+            if (rounds > 1) {
                 list[at] = {Part::open, rounds, static_cast<I64>(list.size())};
                 list.push_back({Part::close, rounds, static_cast<I64>(at)});
+                if (rest > 0) list.push_back({Part::kept, first, first + rest});
+                continue;
             }
-            if (rest > 0) list.push_back({Part::kept, have, have + rest});
+            // Without the start of the loop, what was inside can follow what came before.
+            std::size_t gone = 1;
+            if (at > 0 && at + 1 < list.size()) {
+                std::swap(list[at], list[at + 1]);
+                if (follows(at)) {
+                    list[at - 1].end = list[at].end;
+                    gone = 2;
+                } else {
+                    std::swap(list[at], list[at + 1]);
+                }
+            }
+            list.erase(list.begin() + static_cast<std::ptrdiff_t>(at), list.begin() + static_cast<std::ptrdiff_t>(at + gone));
+            for (std::size_t k = at; k < list.size(); ++k)
+                if (list[k].type == Part::open || list[k].type == Part::close) list[k].end -= static_cast<I64>(gone);
         }
     }
-    return true;
+    return out;
 }
 
 // part(p) for each part that isn't the end of a loop, in the order in which the circuit runs, or back. False once part(p) is false.
@@ -174,3 +207,12 @@ bool run_parts(const std::vector<Part>& parts, Run&& run) {
 }
 
 }  // namespace sdim_native::core_parts
+
+namespace sdim_native {
+
+// core_string.cpp: one Pauli string, x + 2 z in [0, 3] of each qubit, through the circuit in place at q = 2, or back through it. The
+// phase in front of X^x Z^z that it gains, as a power of i. -1 for a circuit with a gate that isn't Clifford, and then the state is
+// not to be used. Runs without the GIL, and takes it from time to time to see whether Ctrl-C was pressed.
+std::int64_t core_string(const CircuitCore& core, const core_parts::Parts& parts, std::uint8_t* state, bool inverse, Isa isa);
+
+}  // namespace sdim_native

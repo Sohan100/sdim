@@ -53,7 +53,7 @@ using U8 = std::uint8_t;
 constexpr I64 kPadding = 16;            // sdim._pauli_run.PADDING
 constexpr I64 kFarQubits = I64{1} << 18, kAheadOps = 24;
 constexpr int kIds = 36;                // gate ids, and kMul is MUL's
-constexpr int kMul = core_groups::kCoreMul;
+constexpr int kMul = kCoreMul;
 
 enum Kind : U8 { kSkip, kOne, kTwo, kOther };
 
@@ -346,9 +346,9 @@ public:
     Words words;
     std::vector<I64> pairs;             // q > 2, as in Scalars
 
-    // False for a circuit that the other code has to read, which also has the messages. Called without the GIL. At q = 2 `last` is
-    // zero for each qubit and gets the classes after the words.
-    bool make(const CircuitCore& core, U8* last, Isa isa) {
+    // False for a circuit that the other code has to read, which also has the messages. Called without the GIL. `parts` is that
+    // of read_loops at q = 2. There `last` is zero for each qubit and gets the classes after the words.
+    bool make(const CircuitCore& core, const core_parts::Parts* parts, U8* last, Isa isa) {
         const U64 q = static_cast<U64>(core.dimension());
         if (core.in_loop() || core.totals().operations > kMost) return false;
         bool loops = false;
@@ -365,6 +365,8 @@ public:
         // At q = 2 a gate on two qubits has a word, or three for a SWAP. Each has two words of the object for one operation. This is
         // only an estimate, and the loops ask for more where they need it.
         const I64 pairs_of_words = std::max<I64>(0, core.word_count() - core.totals().operations);
+        const I64 written = core.totals().operations;
+        if (loops && q == 2 && written <= I64{1} << 22) words.grow(most_ * written + 1);      // memory that isn't used costs nothing
         if (!loops) words.grow(q > 2 ? core.word_count() : most_ * (pairs_of_words + core_groups::kGroup * core_groups::kWide) + 1);
         if (q == 2) {
             last_ = last;
@@ -383,12 +385,11 @@ public:
             if (!loops) {
                 in_parts(0, core.rows(), run_rows);
             } else {
-                core_parts::Parts parts;
-                if (!core_parts::keep_loops(rows, parts)) return false;
-                core_parts::run_parts<false>(parts.list, [&](const core_parts::Part& part) {
+                if (parts->refused) return false;
+                core_parts::run_parts<false>(parts->list, [&](const core_parts::Part& part) {
                     if (part.type == core_parts::Part::rows) in_parts(part.first, part.end, run_rows);
                     else in_parts(part.first, part.end, [&](I64 first, I64 end) {
-                        qubit_group(parts.gate.data() + first, parts.pair.data() + first, end - first, steps);
+                        qubit_group(parts->gate.data() + first, parts->pair.data() + first, end - first, steps);
                     });
                     return true;
                 });
@@ -823,7 +824,7 @@ nb::object store_words(nb::handle store, I64 n, I64 q) {
     return made.is_none() ? made : nb::object(nb::make_tuple(made[0], made[1], last, nb::none()));
 }
 
-nb::object core_words(const CircuitCore& core, Isa isa) {
+nb::object core_words(const CircuitCore& core, const core_parts::Parts* parts, Isa isa) {
     const bool qubits = core.dimension() == 2;
     const nb::object last = qubits ? byte_array(nullptr, core.qudits()) : nb::none();
     U8* const classes = qubits ? reinterpret_cast<U8*>(PyByteArray_AS_STRING(last.ptr())) : nullptr;
@@ -832,7 +833,7 @@ nb::object core_words(const CircuitCore& core, Isa isa) {
     {
         nb::gil_scoped_release release;     // nobody else has `last` yet
         if (qubits) std::fill_n(classes, core.qudits(), U8{0});
-        good = made.make(core, classes, isa);
+        good = made.make(core, parts, classes, isa);
     }
     if (!good) return nb::none();
     const I64 count = made.words.count;
@@ -841,7 +842,7 @@ nb::object core_words(const CircuitCore& core, Isa isa) {
 
 I64 core_string_qudits(const CircuitCore& core, U32* state, bool inverse) {
     CoreWords made;
-    if (!made.make(core, nullptr, Isa::scalar)) return -1;
+    if (!made.make(core, nullptr, nullptr, Isa::scalar)) return -1;
     const U64* const words = made.words.data.get();
     std::memset(made.words.data.get() + made.words.count, 0, kPadding * 8);
     const I64 count = made.words.count;

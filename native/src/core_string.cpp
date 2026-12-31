@@ -147,10 +147,8 @@ private:
 };
 
 template <bool Inverse>
-I64 run_string(const Rows& r, U8* state, bool avx512) {
+I64 run_string(const Rows& r, const core_parts::Parts& parts, U8* state, bool avx512) {
     StringRun<Inverse> run(r, state, avx512);
-    core_parts::Parts parts;
-    if (!core_parts::keep_loops(r, parts)) return -1;
     const bool good = core_parts::run_parts<Inverse>(parts.list, [&](const core_parts::Part& part) {
         if (part.type == core_parts::Part::rows) return run.rows(part.first, part.end);
         run.kept(parts, part.first, part.end);
@@ -161,10 +159,11 @@ I64 run_string(const Rows& r, U8* state, bool avx512) {
 
 }  // namespace
 
-I64 core_string(const CircuitCore& core, U8* state, bool inverse, Isa isa) {
+I64 core_string(const CircuitCore& core, const core_parts::Parts& parts, U8* state, bool inverse, Isa isa) {
+    if (parts.refused) return -1;
     const Rows rows(core);
     const bool avx512 = isa == Isa::avx512;
-    return inverse ? run_string<true>(rows, state, avx512) : run_string<false>(rows, state, avx512);
+    return inverse ? run_string<true>(rows, parts, state, avx512) : run_string<false>(rows, parts, state, avx512);
 }
 
 }  // namespace sdim_native

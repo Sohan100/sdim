@@ -305,3 +305,51 @@ def test_a_multiplication_at_q_2_goes_straight_through():
     old = bits.copy()
     phase = PauliRun(c).run(old)
     assert held_core(c) is not None and string_through(c, bits) == phase and np.array_equal(bits, old)
+
+
+def test_many_short_loops_and_loops_of_one_round(monkeypatch):
+    rng = np.random.default_rng(8)
+    pick = ["H 0", "S 1", "CX 0 1", "CZ 2 0", "SWAP 1 2", "S_DAG 2"]
+    for outer in (1, 2, 300):
+        short, long = [], []
+        for k in range(400):
+            lines = [str(line) for line in rng.choice(pick, size=int(rng.integers(1, 5)))]
+            rounds = int(rng.choice([1, 1, 2, 9, 600] if outer < 300 else [1, 2]))
+            short += [f"REPEAT {rounds} {{", *lines, "}", *lines[:k % 3]]
+            long += lines * rounds + lines[:k % 3]
+        loops = from_stim("\n".join([f"REPEAT {outer} {{", *short, "}", "H 2"]))
+        plain = from_stim("\n".join([*long * outer, "H 2"]))
+        same(PauliRun(loops), by_arrays(plain, monkeypatch))
+        for inverse in (False, True):
+            state = draw_state(rng, 3, 2)
+            other = state.copy()
+            assert string_through(loops, state, inverse=inverse) == string_through(plain, other, inverse=inverse)
+            assert np.array_equal(state, other)
+
+
+def test_kept_loops_go_when_the_circuit_changes(monkeypatch):
+    text = "H 0\nREPEAT 3 {\nS 0\nCX 0 1\n}"
+    c = from_stim(text)
+    first = PauliRun(c)
+    core = ready_core(c)
+    copied, pickled = copy.deepcopy(c), pickle.loads(pickle.dumps(c))
+    core.open_loop(5)
+    core.append_row(7, 1, [1])
+    assert core.pauli_words("scalar") is None and core.pauli_string(np.zeros(2, np.uint8), False, False, "scalar") == -1
+    core.close_loop()
+    words, count, last, _ = core.pauli_words("scalar")
+    other = by_arrays(from_stim(text + "\nREPEAT 5 {\nS 1\n}"), monkeypatch)
+    assert count == other.count and bytes(last) == other.last.tobytes()
+    for old in (copied, pickled):
+        same(PauliRun(old), first)
+    c = from_stim(text)
+    PauliRun(c)
+    c.add_gate("H", 1)
+    same(PauliRun(c), by_arrays(from_stim(text + "\nH 1"), monkeypatch))
+
+
+def test_a_huge_dimension_is_the_same_error():
+    c = from_stim("H 0")
+    c.dimension = 2 ** 70
+    with pytest.raises(TypeError):
+        string_through(c, np.zeros((1, 2), np.uint32))

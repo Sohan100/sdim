@@ -49,9 +49,12 @@ struct Handle {
     I64 shots = 0;
     bool full = false;
     I64 ancilla_uses = 0;       // from_text: the operations on the last qudit, if that is an ancilla
+    // The loops of `core`, made by the first Pauli string or PauliRun at q = 2.
+    mutable std::shared_ptr<const core_parts::Parts> parts = nullptr;
 
     CircuitCore& own() {
         frame.reset();      // it holds the circuit too
+        parts.reset();
         shots = 0;
         full = false;
         if (core.use_count() > 1) core = std::make_shared<CircuitCore>(*core);
@@ -574,6 +577,25 @@ Isa named_isa(std::string_view name) {
     return isa;
 }
 
+// read_loops of the circuit that `self` has, which is `core`, kept until it changes.
+std::shared_ptr<const core_parts::Parts> loops_of(const Handle& self, const std::shared_ptr<const CircuitCore>& core) {
+    if (self.parts) return self.parts;
+    std::shared_ptr<const core_parts::Parts> made;
+    {
+        nb::gil_scoped_release release;
+        made = std::make_shared<const core_parts::Parts>(core_parts::read_loops(*core));
+    }
+    if (self.core == core) self.parts = made;       // else another thread has changed the circuit
+    return made;
+}
+
+// core_words of the circuit that `self` has.
+nb::object pauli_words(const Handle& self, Isa isa) {
+    const std::shared_ptr<const CircuitCore> core = self.core;
+    if (core->in_loop()) return nb::none();
+    return core_words(*core, core->dimension() == 2 ? loops_of(self, core).get() : nullptr, isa);
+}
+
 // core_string on a NumPy array. With letters the phase is that in front of the letters I, X, Y and Z, where Y = i X Z.
 I64 pauli_string(const Handle& self, const HeldArray<std::uint8_t>& state, bool inverse, bool letters, Isa isa) {
     const std::shared_ptr<const CircuitCore> core = self.core;
@@ -584,13 +606,14 @@ I64 pauli_string(const Handle& self, const HeldArray<std::uint8_t>& state, bool 
     std::uint8_t all = 0;
     for (std::size_t a = 0; a < n; ++a) all |= s[a];
     if (all > 3) throw nb::value_error("the state of a qubit is 0, 1, 2 or 3");
+    const std::shared_ptr<const core_parts::Parts> parts = loops_of(self, core);
     nb::gil_scoped_release release;
     const auto count_y = [&] {
         std::size_t found = 0;
         for (std::size_t a = 0; letters && a < n; ++a) found += s[a] == 3;
         return static_cast<I64>(found);
     };
-    const I64 before = count_y(), phase = core_string(*core, s, inverse, isa);
+    const I64 before = count_y(), phase = core_string(*core, *parts, s, inverse, isa);
     return phase < 0 ? phase : (phase + before - count_y()) & 3;
 }
 
@@ -663,8 +686,6 @@ Ready ready_circuit(nb::handle circuit, bool only_unread = false) {
     return {};
 }
 
-// The phase of a string that goes through a circuit that is ready. None for another circuit or array, and -1 as from core_string.
-// `isa` is None before the first call of native_isa.
 // The instruction set for a call, from the one that sdim._backend has chosen or None. A wrong name in SDIM_NATIVE_ISA is no error here,
 // as not every kind of circuit needs the name.
 Isa chosen_isa(nb::handle isa) {
@@ -677,9 +698,13 @@ Isa chosen_isa(nb::handle isa) {
     }
 }
 
+// The phase of a string that goes through a circuit that is ready. None for another circuit or array, and -1 as from core_string.
+// `isa` is None before the first call of native_isa.
 nb::object circuit_string(nb::handle circuit, nb::handle dimension, nb::handle state, bool inverse, bool letters, nb::handle isa) {
     if (!PyLong_CheckExact(dimension.ptr())) return nb::none();
-    const I64 q = nb::cast<I64>(dimension);
+    int over = 0;
+    const I64 q = PyLong_AsLongLongAndOverflow(dimension.ptr(), &over);
+    if (over != 0) return nb::none();
     // At q > 2 the arrays, once they are there, are as fast as an object, and they need no memory for words.
     const Ready ready = ready_circuit(circuit, q > 2);
     if (!ready.core.is_valid() && !ready.store.is_valid()) return nb::none();
@@ -699,10 +724,7 @@ nb::object circuit_string(nb::handle circuit, nb::handle dimension, nb::handle s
 // (words, count, last, scalars) as in pauli_store.hpp for a circuit that is ready, else None.
 nb::object circuit_words(nb::handle circuit, I64 n, I64 q, nb::handle isa) {
     const Ready ready = ready_circuit(circuit);
-    if (ready.core.is_valid()) {
-        const std::shared_ptr<const CircuitCore> core = nb::cast<const Handle&>(ready.core).core;
-        return core_words(*core, chosen_isa(isa));
-    }
+    if (ready.core.is_valid()) return pauli_words(nb::cast<const Handle&>(ready.core), chosen_isa(isa));
     return ready.store.is_valid() ? store_words(ready.store, n, q) : nb::none();
 }
 
@@ -795,8 +817,7 @@ void bind_circuit_core(nb::module_& m) {
             return pauli_string(self, state, inverse, letters, named_isa(isa));
         }, nb::arg("state").noconvert(), nb::arg("inverse"), nb::arg("letters"), nb::arg("isa"))
         .def("pauli_words", [](const Handle& self, const char* isa) {
-            const std::shared_ptr<const CircuitCore> core = self.core;
-            return core_words(*core, named_isa(isa));
+            return pauli_words(self, named_isa(isa));
         }, nb::arg("isa"))
         .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
              nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))

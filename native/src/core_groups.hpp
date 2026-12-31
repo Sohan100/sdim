@@ -24,7 +24,6 @@ using U16 = std::uint16_t;
 
 constexpr I64 kGroup = 64, kWide = 4;       // rows, and operations of a row
 constexpr I64 kAheadRows = 512, kAheadWords = 768;
-constexpr I32 kCoreMul = 22;               // the gate id of MUL
 
 // What the kind of a row means here. 0 to 13 are the gates. A row that does nothing can have words, such as those of a detector or of
 // a MUL, whose factor is 1 at q = 2.
