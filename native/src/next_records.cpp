@@ -27,7 +27,7 @@ namespace sdim_native {
 namespace {
 
 // The first array of a process comes from numpy.empty up to this size. To ask NumPy for what the pool needs takes longer.
-constexpr uint64_t kFirstBytes = uint64_t{1} << 20;
+constexpr uint64_t kFirstBytes = uint64_t{1} << 18;
 
 #define SDIM_NEXT_NAMES(X) \
     X(COMPOSITE) X(EVENTS) X(PendingIdentity) X(Program) X(_OperationStore) X(_PROGRAM_APPLY_GATE) X(_Pending) X(_SAMPLE_DTYPES) \

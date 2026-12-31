@@ -2302,6 +2302,18 @@ private:
             if (to == m || count == 0) continue;
             factors_.resize((m - to) * count);
             for (size_t i = to; i < m; ++i) {
+                if constexpr (kBits) {      // no branch on an entry, since about half of them are 1
+                    uint64_t entries = 0;
+                    const Unit* const row = part(i);
+                    for (size_t t = 0; t < count; ++t) entries |= static_cast<uint64_t>(Ring::get(row, pivots[old + t].column)) << t;
+                    uint32_t* const own = factors_.data() + (i - to) * count;
+                    for (size_t t = 0; t < count; ++t) own[t] = static_cast<uint32_t>(entries >> t & 1);
+                    Unit* const kept = used.data() + i * wide + old / Ring::kEntries;
+                    const size_t at = old % Ring::kEntries;
+                    kept[0] |= entries << at;
+                    if (at + count > Ring::kEntries) kept[1] |= entries >> (Ring::kEntries - at);
+                    continue;
+                }
                 for (size_t t = 0; t < count; ++t) {
                     const int64_t c = minus(Ring::get(part(i), pivots[old + t].column));
                     factors_[(i - to) * count + t] = static_cast<uint32_t>(c);

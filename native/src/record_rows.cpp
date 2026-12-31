@@ -212,7 +212,7 @@ struct Job {
     Isa isa;
     const Blocks* blocks = nullptr;
     const ShiftRows* shifts = nullptr;      // sums the records in rows, for more than 8 shots at q > 2
-    const uint64_t* columns = nullptr;      // in place of `det` for up to 512 shots at q = 2: their 8 words, column_words from detector to detector
+    const uint64_t* columns = nullptr;      // in place of `det` for up to 512 shots at q = 2: a word for up to 64 shots, else 8, column_words from detector to detector
     int64_t column_words = 0;
 };
 
