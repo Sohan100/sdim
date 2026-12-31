@@ -1093,6 +1093,14 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Changed
 
+- shepherd: `collect` samples, decodes and counts in one C++ loop with `union_find`, and with `pymatching` at q = 2 once its
+  tables are made, for batches of at least 1,024 shots. The counts are the same for the same shots, and the memory of a batch
+  doesn't grow with its shots. With `num_workers=0` the loop uses all threads of sdim, in a worker process one. At d = 5 and
+  p = 0.001 a shot takes 27 ns instead of 380 with `pymatching` and four threads. The decoder `none` keeps its way through
+  dense rows, which is faster for it.
+- shepherd: Ctrl+C during such a batch leaves the sampler where it was before the batch. Before, the sampler had moved on if
+  the shots were already drawn.
+- shepherd: `union_find` takes 19 to 38 % less time with sdim's native module, with the same predictions.
 - **Samples for the same seed differ from 2.0.** The samplers of `Program` and of detector error models now draw the noise
   events of a shot directly. They no longer go through every noise gate or mechanism. The shots follow the same law as
   before. For the old samples, use sdim 2.0.2.
@@ -1392,6 +1400,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 
 ### Fixed
 
+- `CompiledDemSampler.sample_sparse` with the C++ extension could give wrong rows when a signal handler or finalizer drew sparse rows from another sampler in the middle of the call. Each of the two calls has buffers of its own now.
 - A signal handler or finalizer that draws detector samples of a circuit while the same thread makes the tables of that circuit no longer waits forever. Its call goes through the gates.
 - `DetectorErrorModel.from_circuit` checks a `pauli_probs` table with `"*"` again when an exponent in a key was replaced by an equal value of another type, such as 0 by `False`. Before, it could take the changed table where a new circuit with the same table raises a `ValueError`.
 - A signal handler or finalizer that draws from a sampler while a call of the same thread is drawing from it gets a
