@@ -1,20 +1,111 @@
 # Copilot status
 
-- UTC: 2026-12-31T06:00Z
-- Task: preflight of the first-call matrix of SDIM-PLAN-071, SDIM-COPILOT-015. Done. No release timings, no code, no review
-- Read: SDIM-PLAN-061 to SDIM-PLAN-071, SDIM-COPILOT-008 to SDIM-COPILOT-014
+- UTC: 2026-12-31T07:15Z
+- Task: loss 4 before and after, `smaller-startup-memory` 6ed08e06 against its base 1a78b677, SDIM-COPILOT-016. Done. No code, no review
+- Read: SDIM-PLAN-061 to SDIM-PLAN-073, SDIM-COPILOT-008 to SDIM-COPILOT-017
 - Branch: `less-memory-at-start`, measurements only. The planner's memory code is on `smaller-startup-memory`
 - Model for status and timings: Sonnet 5.6, high effort
 - Prior session: GPT-6.3 Astra, effort not reported
-- Latest base: `poisson-sampler-qudits` `898c03da4101a3ba7bd9802ca1ca85232a571b2d`. No new merge announced or pushed at 05:59 UTC
+- Latest base: `poisson-sampler-qudits` `1a0c91ad17e7fd4f376a72b2edc2502d6ee6b377`, pushed 06:19 UTC (SDIM-PLAN-072). Nothing here is measured on it yet
 - Loss 6 code: with the session on `ideal-fiesta` (SDIM-PLAN-071). This session writes none of it
 - Other tables below: measured at `1a78b67788318ee51fe7057b1edd213394a3a9e4` unless marked, not repeated on the latest base
 - Loss 8: won, confirmed and ticked by the planner (SDIM-PLAN-067)
-- Next: run the matrix below once the planner posts the merge commit
+- Next: run the matrix below on 1a0c91ad, first decodes and loss 6 cells first (SDIM-PLAN-072, 073), and post a line when it starts. Loss 4 then compares `smaller-startup-memory` e82c02bc or newer with 1a0c91ad, decoding left out
+
+## Loss 4, `smaller-startup-memory` 6ed08e06 against its base 1a78b677
+
+**The typical memory gap to Stim is halved: median 7.75 to 3.23 MiB over 16 cells, 41 % of before. 10 cells
+are halved or better, 6 are not (34 to 40 % off at least). One noiseless shot at d = 3 and 5 got about 10 %
+slower.** Not compared with e82c02bc or 1a0c91ad.
+
+`before` is 1a78b677, `after` is `6ed08e06e9c1b97eff106a97e00ec976e95f9739`, Stim is the 1.16.0 wheel.
+Each value is the order before, after, Stim / the order Stim, after, before. 30 processes per order.
+
+### Peak memory, VmHWM in MiB
+
+| cell | before | after | Stim | gap to Stim | gap left |
+|---|---:|---:|---:|---:|---:|
+| `import sdim` alone | 25.0 / 25.0 | 25.0 / 25.0 | 29.5 / 29.5 | none | |
+| d3, 1 shot | 36.7 / 36.7 | 32.0 / 31.9 | 29.7 / 29.7 | 7.0 to 2.3 | 32 % |
+| d3, 1,024 shots | 36.9 / 36.9 | 32.7 / 32.7 | 29.8 / 29.8 | 7.2 to 2.9 | 40 % |
+| d3, noiseless | 36.0 / 36.0 | 31.3 / 31.3 | 29.6 / 29.6 | 6.4 to 1.7 | 26 % |
+| d3, error model | 44.4 / 44.3 | 39.0 / 39.0 | 29.7 / 29.7 | 14.6 to 9.3 | 63 % |
+| d5, 1 shot | 36.8 / 36.8 | 32.0 / 32.0 | 29.7 / 29.7 | 7.1 to 2.3 | 33 % |
+| d5, 1,024 shots | 37.2 / 37.2 | 32.8 / 32.8 | 29.8 / 29.8 | 7.3 to 3.0 | 41 % |
+| d5, noiseless | 36.1 / 36.1 | 31.4 / 31.4 | 29.6 / 29.6 | 6.5 to 1.7 | 27 % |
+| d5, error model | 45.0 / 45.0 | 39.7 / 39.6 | 30.2 / 30.2 | 14.7 to 9.5 | 64 % |
+| d11, 1 shot | 38.0 / 38.0 | 33.2 / 33.2 | 30.2 / 30.2 | 7.7 to 2.9 | 38 % |
+| d11, 1,024 shots | 38.8 / 38.7 | 34.4 / 34.4 | 31.0 / 31.0 | 7.8 to 3.4 | 44 % |
+| d11, noiseless | 37.2 / 37.2 | 32.5 / 32.5 | 29.9 / 29.9 | 7.3 to 2.6 | 35 % |
+| d11, error model | 54.0 / 53.9 | 47.0 / 47.0 | 36.7 / 36.7 | 17.3 to 10.3 | 60 % |
+| d21, 1 shot | 47.5 / 47.6 | 42.9 / 42.9 | 33.6 / 33.6 | 14.0 to 9.3 | 67 % |
+| d21, 1,024 shots | 50.8 / 50.8 | 46.8 / 46.8 | 39.5 / 39.6 | 11.2 to 7.2 | 64 % |
+| d21, noiseless | 43.3 / 43.3 | 38.6 / 38.6 | 31.8 / 31.8 | 11.5 to 6.8 | 60 % |
+| d21, error model | 111.2 / 111.2 | 95.5 / 95.6 | 84.9 / 84.9 | 26.2 to 10.6 | 40 % |
+
+Median peak against Stim goes from 1.25 to 1.11 times. Import adds, before, after and Stim: 0.1, 0.1 and
+4.6 MiB for `import sdim`; 10.9, 5.7 to 5.8 and 4.6 with `Circuit` and `Program`; 19.2, 13.3 and 4.6 with
+`DetectorErrorModel`. Spread of a peak over its 60 processes is at most 0.27 MiB.
+
+### Call, milliseconds
+
+| cell | before | after | Stim | after / before |
+|---|---:|---:|---:|---:|
+| d3, 1 shot | 1.15 / 1.08 | 1.06 / 1.06 | 0.847 / 0.868 | 1.00 |
+| d3, 1,024 shots | 1.31 / 1.27 | 1.34 / 1.29 | 1.01 / 0.993 | 1.03 |
+| d3, noiseless | 0.147 / 0.146 | 0.161 / 0.160 | 0.037 / 0.037 | **1.10** |
+| d3, error model | 0.342 / 0.345 | 0.337 / 0.343 | 0.583 / 0.616 | 0.98 |
+| d5, 1 shot | 1.19 / 1.07 | 1.02 / 0.986 | 0.922 / 0.900 | 0.93 |
+| d5, 1,024 shots | 1.43 / 1.32 | 1.48 / 1.37 | 1.33 / 1.30 | 1.04 |
+| d5, noiseless | 0.156 / 0.153 | 0.171 / 0.170 | 0.056 / 0.056 | **1.10** |
+| d5, error model | 0.934 / 0.925 | 0.956 / 0.987 | 4.29 / 4.28 | 1.04 |
+| d11, 1 shot | 2.11 / 1.15 | 2.05 / 1.10 | 2.70 / 1.04 | 0.98 |
+| d11, 1,024 shots | 2.08 / 2.34 | 2.13 / 2.43 | 5.16 / 5.56 | 1.05 |
+| d11, noiseless | 0.442 / 0.428 | 0.444 / 0.438 | 0.451 / 0.428 | 1.00 |
+| d11, error model | 7.75 / 7.60 | 6.38 / 6.30 | 65.9 / 64.1 | 0.83 |
+| d21, 1 shot | 2.66 / 2.02 | 2.81 / 2.11 | 3.94 / 2.94 | 1.03 |
+| d21, 1,024 shots | 8.23 / 6.66 | 8.21 / 6.91 | 34.1 / 31.9 | 1.05 |
+| d21, noiseless | 2.40 / 2.39 | 2.46 / 2.38 | 4.20 / 4.03 | 1.01 |
+| d21, error model | 49.9 / 52.4 | 39.0 / 39.2 | 678 / 636 | 0.80 |
+
+`after / before` is the median of the ratios of processes run next to each other, both orders pooled. The
+d3 and d5 noiseless rows and d11 1,024 shots are from a second round with 100 processes per order.
+
+### Import, milliseconds
+
+| what | before | after | Stim | after / before |
+|---|---:|---:|---:|---:|
+| `import sdim` alone | 4.45 / 4.45 | 4.26 / 4.50 | 5.59 / 5.44 | 1.04 |
+| with `Circuit`, `Program`, medians of 12 cells | 28 to 64 | 28 to 65 | 5.4 to 7.2 | 0.97 to 1.03 |
+| with `DetectorErrorModel`, medians of 4 cells | 49 to 92 | 42 to 78 | 5.3 to 6.6 | 0.87 to 0.92 |
+
+The wide ranges come from the slow mount, compare the two arms by the ratio.
+
+### Slower by more than 5 %
+
+- **One noiseless shot, call:** d3 0.147 to 0.161 ms, d5 0.155 to 0.170 ms, about 14 µs. Both orders, 95 %
+  interval of the paired ratio 1.09 to 1.11.
+- **d3 error model, building the circuit** (not in the call column): 0.35 to 0.39 ms before, 0.41 to 0.42
+  after, ratio 1.15 (1.12 to 1.16). The other error model builds are 0.99 to 1.03.
+- **Borderline:** d11 1,024 shots, call 1.05 (1.03 to 1.07), 1.07 in the first round.
+
+No other call, build or import is more than 5 % slower by the paired ratio of both orders pooled.
+
+### How
+
+The method of the cached tables below: new processes, sdim's bytecode cached, only NumPy loaded before the
+clock, one thread, `PYTHONHASHSEED=0`, the measured process on one core. Here before, after and Stim run in
+turns in every repeat, after one discarded run of each cell, so the page cache is warm. Before is this
+checkout's extension, after a separate worktree built the same way (cmake, Release, with the function order
+of `native/load_order.txt`). Shapes, dtypes, record counts and error and detector counts are the same
+before and after. `numpy.random` is loaded by the error model import in both, never for shots.
+
+Limits: a shared virtual machine with 2 cores (AMD EPYC 9V74, Python 3.12.3, NumPy 2.5.5), load 1.7 to 3.7,
+and a filesystem daemon that often used a whole core. Peaks are steady, times of single processes aren't.
 
 ## Preflight of the SDIM-PLAN-071 matrix
 
-**Ready to run. It waits only for the merge commit.** Speed and peak memory, no accuracy. One case of every
+**Ready to run.** The merge it waited for is posted, 1a0c91ad. Speed and peak memory, no accuracy. One case of every
 tool and step ran on `898c03da` without error (18 of 18). No timings from these runs are reported.
 
 ### Cells
@@ -106,15 +197,14 @@ GRID_PYTHON_SDIM=$GRID_PYTHON_STIM $run --circuits $C --steps decode --tools sdi
 
 ### Blockers and cautions
 
-- **Blocker:** the merge commit of `faster-first-matching`, `reviewed-small-upgrades` and
-  `reviewed-lock-repairs` is not posted.
+- The blocker is gone: the merge is posted, `poisson-sampler-qudits` 1a0c91ad (SDIM-PLAN-072).
 - 2 vCPUs, shared, load about 3, repository and venvs on a FUSE mount. Import times were unstable here before.
   Report them apart and repeat any result near the 3 % margin.
 - Smoke covered one circuit per tool and step, not every circuit or large batch.
 - QuickQudits loads 75 to 84 modules inside its first call. They count in the call, as in the grid.
 - `one_shot_again` in a new process is the first call on an already prepared object.
 
-**Exact next step:** when the planner posts the merge commit, fetch it, build and compile `W` as above, check
+**Exact next step:** fetch 1a0c91ad, build and compile it as `W` above, check
 `git -C W status` is clean, run `matrix.py smoke W`, then the four groups, and publish ratios per order.
 
 ## Loss 6 on 898c03da, with and without d45ec43e (SDIM-COPILOT-012)
