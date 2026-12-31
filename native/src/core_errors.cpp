@@ -103,8 +103,7 @@ nb::tuple span_tuple(const std::vector<Block>& blocks) {
 struct CoreErrorWalk {
     std::shared_ptr<const CircuitCore> core;
     Walk walk;
-    explicit CoreErrorWalk(std::shared_ptr<const CircuitCore> held) : core(std::move(held)), walk(*core) { walk.borrow(); }
-    ~CoreErrorWalk() { walk.give_back(); }
+    explicit CoreErrorWalk(std::shared_ptr<const CircuitCore> held) : core(std::move(held)), walk(*core) {}
     CoreErrorWalk(const CoreErrorWalk&) = delete;
     CoreErrorWalk& operator=(const CoreErrorWalk&) = delete;
 

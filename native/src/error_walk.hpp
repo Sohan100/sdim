@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <memory>
+#include <new>
 #include <numeric>
 #include <unordered_map>
 #include <utility>
@@ -35,31 +37,32 @@ struct Reached {
     uint32_t set = 0, scale = 1;
 };
 
-// The arrays of the largest Sets that is gone, for a ScratchLease (scratch_lease.hpp).
-struct SetArrays {
-    std::vector<uint32_t> targets, coefs;
-    void trim() { trim_vectors(kScratchBound, targets, coefs); }
+// What a thread keeps of the arrays of written lines for its next call, in bytes.
+constexpr size_t kKeptBytes = size_t{4} << 20;
+
+// Entries that a resize leaves unfilled. The system gives memory only for those that the walk writes.
+template <typename T>
+struct Unfilled : std::allocator<T> {
+    template <typename U>
+    struct rebind {
+        using other = Unfilled<U>;
+    };
+    template <typename U>
+    void construct(U* at) noexcept {
+        ::new (static_cast<void*>(at)) U;
+    }
+    template <typename U, typename... Args>
+    void construct(U* at, Args&&... args) {
+        ::new (static_cast<void*>(at)) U(std::forward<Args>(args)...);
+    }
 };
+using Entries = std::vector<uint32_t, Unfilled<uint32_t>>;
 
 // Sets of targets with coefficients mod q, each sorted by target. A set never changes once it is made, so qudits and noise
 // gates share them, each with a factor. The sums are those of sdim.dem._backward_kernel.
 class Sets {
 public:
     explicit Sets(uint64_t d) : d_(d), ends_{0, 0} {}
-
-    // Starts with the arrays that this thread kept, and gives them back for the next walk if they are larger than what it has.
-    void borrow() {
-        ScratchLease<SetArrays> kept;
-        targets_.swap(kept->targets);
-        coefs_.swap(kept->coefs);
-        coefs_.resize(targets_.size());
-    }
-    void give_back() {
-        ScratchLease<SetArrays> kept;
-        if (targets_.size() <= kept->targets.size()) return;
-        targets_.swap(kept->targets);
-        coefs_.swap(kept->coefs);
-    }
 
     // The roots: what `collect` keeps. The walk fills them.
     std::vector<Reached> maps;      // X and Z of each qudit
@@ -150,8 +153,8 @@ public:
         maps.shrink_to_fit();
         used.clear();
         used.shrink_to_fit();
-        std::vector<uint32_t>().swap(spare_targets_);
-        std::vector<uint32_t>().swap(spare_coefs_);
+        Entries().swap(spare_targets_);
+        Entries().swap(spare_coefs_);
         std::vector<uint32_t> moved(ends_.size() - 1, 0);
         moved[0] = 1;
         for (const Reached& r : probes) moved[r.set] = 1;
@@ -175,8 +178,7 @@ public:
         probes.shrink_to_fit();
         ends_.shrink_to_fit();
         const auto end = static_cast<std::ptrdiff_t>(live);
-        std::vector<uint32_t> targets(targets_.begin(), targets_.begin() + end), coefs(coefs_.begin(), coefs_.begin() + end);
-        give_back();
+        Entries targets(targets_.begin(), targets_.begin() + end), coefs(coefs_.begin(), coefs_.begin() + end);
         targets_.swap(targets);
         coefs_.swap(coefs);
     }
@@ -229,8 +231,11 @@ private:
         size_t live = 0;
         for (size_t i = 0; i < moved.size(); ++i) live += moved[i] ? ends_[i + 1] - ends_[i] : 0;
         // The arrays of the time before, so that a long walk doesn't take new memory each time.
-        std::vector<uint32_t>&targets = spare_targets_, &coefs = spare_coefs_;
-        targets.resize(std::max({size_t{1024}, 2 * (live + need), targets_.size()}));
+        Entries &targets = spare_targets_, &coefs = spare_coefs_;
+        const size_t size = std::max({size_t{1024}, 2 * (live + need), targets_.size()});
+        targets.clear();        // so that a resize copies nothing
+        coefs.clear();
+        targets.resize(size);
         coefs.resize(targets.size());
         std::vector<size_t> ends{0};
         for (size_t i = 0; i < moved.size(); ++i) {
@@ -252,7 +257,7 @@ private:
     size_t written_ = 0;                            // entries that have been made
     uint64_t d_;
     std::vector<size_t> ends_;                      // set i has the entries ends[i] .. ends[i + 1] - 1
-    std::vector<uint32_t> targets_, coefs_, spare_targets_, spare_coefs_;
+    Entries targets_, coefs_, spare_targets_, spare_coefs_;
 };
 
 // The operations of the rows [first, end) that sdim counts in its IR, which leaves the identity out, with the rounds of all
@@ -318,8 +323,6 @@ class Walk {
 public:
     explicit Walk(const CircuitCore& core) : core_(core), d_(static_cast<uint64_t>(core.dimension())), sets_(d_) {}
 
-    void borrow() { sets_.borrow(); }
-    void give_back() { sets_.give_back(); }
 
     // A detector or observable whose text has no words in the object, such as one whose records cancel: the records that the
     // text needs before it, and the sum. By params slot.
@@ -409,7 +412,7 @@ public:
 
         // For a ScratchLease (scratch_lease.hpp).
         void trim() {
-            trim_vectors(kScratchBound, gates.codes, gates.q0, gates.q1, gates.gate, gates.prob, gates.pi, ir, table_of,
+            trim_vectors(kKeptBytes, gates.codes, gates.q0, gates.q1, gates.gate, gates.prob, gates.pi, ir, table_of,
                          probe_start, ptr, tgt, val, det_slots, obs_slots);
         }
         void clear() {

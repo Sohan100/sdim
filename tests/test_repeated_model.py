@@ -8,6 +8,7 @@ import threading
 import weakref
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from sdim import Circuit, _backend, dem
@@ -451,7 +452,7 @@ def _with_extras(q, rounds=30):
 
 
 def _flat(circuit, **options):
-    with patch.object(dem, "_repeated_model", return_value=None):
+    with patch.object(dem, "_repeated_model", return_value=None), patch.object(dem, "_kept_model", return_value=None):
         model = DetectorErrorModel.from_circuit(circuit, **options)
     model.mechanisms
     return model
@@ -686,24 +687,116 @@ def test_a_loop_beside_qudits_that_wait_for_a_detector(q):
         _assert_same_model(_flat(circuit(n, far)), model)
 
 
-def test_edited_class_tables_are_read_in_every_call():
+def _sites(n, rounds, q, label, front=0):
+    """`n` checks in a loop, each with a class table of its own and with `label` a label, behind `front` more checks."""
+    def add(circuit, i):
+        circuit.add_gate("RESET", 0)
+        circuit.add_gate("N1", 0, pauli_probs={"X*": 0.01 + i * 1e-5})
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]", **({"label": f"site {i}"} if label else {}))
+
+    head, block = Circuit(1, q), Circuit(1, q)
+    for i in range(front):
+        add(head, n + i)
+    for i in range(n):
+        add(block, i)
+    return head + block * rounds
+
+
+@pytest.mark.parametrize("label", [False, True])
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_later_call_sees_every_edit_of_a_class_table(q, label, monkeypatch):
     if not _backend.native_available():
         pytest.skip("needs the native error walk")
-    block = Circuit(1, 3)
-    block.add_gate("RESET", 0)
-    block.add_gate("N1", 0, pauli_probs={"X*": 0.03})
-    block.add_gate("M", 0)
-    block.add_gate("DETECTOR", expr="rec[-1]")
-    circuit = block * 1100
+    monkeypatch.setattr(dem, "_LONG_ODD", 0)
+    circuit = _sites(2, 40, q, label)
     with patch.object(dem, "_walked_lines", wraps=dem._walked_lines) as walked:
-        models = [DetectorErrorModel.from_circuit(circuit) for _ in range(4)]
+        models = [DetectorErrorModel.from_circuit(circuit) for _ in range(5)]
         assert walked.call_count == 2
-        _assert_same_model(_flat(block * 1100), models[3])
-    table = next(value for p in operations_of(circuit).params if type(p) is tuple for value in p if type(value) is dict)
-    key = next(iter(table))
-    table[key] = 0.06
-    changed = DetectorErrorModel.from_circuit(circuit)
-    assert changed.mechanisms[0].probability == pytest.approx(2 * models[0].mechanisms[0].probability)
+    _assert_same_model(_flat(_sites(2, 40, q, label)), models[4])
+    before = models[4].mechanisms[0].probability
+    tables = [value for p in operations_of(circuit).params if type(p) is tuple for value in p if type(value) is dict]
+    first, second = tables
+    (x,), z = first, (0, "*")
+    assert x == ("*", 0)
+
+    def check():
+        try:
+            want = _flat(circuit)
+        except ValueError as error:
+            with pytest.raises(ValueError) as caught:
+                DetectorErrorModel.from_circuit(circuit)
+            assert str(caught.value) == str(error)
+        else:
+            _assert_same_model(want, DetectorErrorModel.from_circuit(circuit))
+
+    first[x] = 0.06
+    check()
+    check()
+    first[x] = 0.01
+    check()
+    first[z] = 0.02                      # a key more
+    check()
+    second[z] = first.pop(z)          # the same entries in all, in another table
+    check()
+    del second[z]
+    first[x] = np.float64(0.03)
+    for _ in range(3):
+        check()
+    first[x] = np.array(0.03)            # its owner can change this value in place
+    for _ in range(3):
+        check()
+    first[x][()] = 0.05
+    check()
+    first[x] = 2.0
+    check()
+    with pytest.raises(ValueError):
+        DetectorErrorModel.from_circuit(circuit)
+    first[x] = 0.01
+    check()
+    first[z] = first.pop(x)                 # another key with the same value
+    check()
+    check()
+    assert models[4].mechanisms[0].probability == before
+
+
+@pytest.mark.parametrize("label", [False, True])
+def test_later_calls_split_no_class_table_again(label):
+    if not _backend.native_available():
+        pytest.skip("needs the native error walk")
+    circuit = _sites(1100, 40, 3, label)
+    models = [DetectorErrorModel.from_circuit(circuit) for _ in range(2)]
+    with patch("sdim._core_errors._noise_rows", side_effect=AssertionError):
+        models += [DetectorErrorModel.from_circuit(circuit) for _ in range(2)]
+    assert models[3] == models[0] and models[3].detector_labels == models[0].detector_labels
+
+
+@pytest.mark.parametrize("label", [False, True])
+def test_many_params_in_front_of_a_loop_go_the_way_without_folding(label):
+    if not _backend.native_available():
+        pytest.skip("needs the native loop store")
+    folded, flat = _sites(1, 2000, 3, label, front=10), _sites(1, 2000, 3, label, front=1200)
+    assert _keeps_loops(DetectorErrorModel.from_circuit(folded))
+    with patch.object(dem, "_repeated_model", side_effect=AssertionError):
+        model = DetectorErrorModel.from_circuit(flat)
+    assert not _keeps_loops(model) and model.num_detectors == 3200
+
+
+def test_an_edit_or_another_merge_is_not_answered_from_the_kept_walk():
+    if not _backend.native_available():
+        pytest.skip("needs the native error walk")
+    circuit = _code(3, 40)
+    for merge in (True, True, True, False, True, True, False, False):
+        _assert_same_model(_flat(_code(3, 40), merge=merge), DetectorErrorModel.from_circuit(circuit, merge=merge))
+    other = copy.deepcopy(circuit)
+    circuit.add_gate("N1", 0, prob=0.2)
+    circuit.add_gate("M", 0)
+    circuit.add_gate("RESET", 0)
+    circuit.add_gate("DETECTOR", expr="rec[-1] - rec[-1]")
+    _assert_same_model(_flat(circuit), DetectorErrorModel.from_circuit(circuit))
+    _assert_same_model(_flat(_code(3, 40)), DetectorErrorModel.from_circuit(other))
+    circuit.num_qudits += 1
+    _assert_same_model(_flat(circuit), DetectorErrorModel.from_circuit(circuit))
 
 
 @pytest.mark.parametrize("q", [2, 3])

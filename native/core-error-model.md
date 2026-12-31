@@ -63,15 +63,19 @@ of the circuit. Without a block the lines are written out in the call.
   params therefore don't reach the model. Labels are copied in the call.
 - The arrays go into the store only when all of them are there. A read that Ctrl+C or missing memory stops leaves the walk in
   place for the next read. Threads that read at the same time get the same arrays.
-- A second call on the same circuit keeps the walk for the calls after it. The first call keeps nothing.
+- A second call on the same circuit keeps the walk for the calls after it. The first call keeps nothing. A later call takes the
+  kept walk only if the store of the circuit has not changed, and if every table still has the same keys and values. It checks
+  that before it reads anything else (`_kept_model`).
 
-Circuits with labels or with noise tables of class keys take this way too from 4,096 calls on, loops written out. Below that
+Circuits with labels or with noise tables of class keys take this way too from 6,144 calls on, loops written out. Below that
 the modules that read these params take longer to load than the walk saves. The object that a circuit keeps for its samplers
 has no labels, so a call for a circuit with labels makes one of its own, up to the call that keeps the walk.
 
 These go the way without folding:
 
 - a short circuit without a loop of 8 rounds or more, as no loop of it can fold
+- a built circuit whose loops save fewer than 8 calls for each entry of its params, such as one with a label or a rate of its own
+  for each gate in front of a loop. The walk reads each entry in Python, and that would take longer than the loops save.
 - a table of Pauli keys or a `prob_dist`, as a `ModelStore` can't hold its mechanism
 - a label that is not a `str`
 - a detector text that is no plain sum of records, such as `rec[-1]*2`, or has a factor of 0 mod q, since its loops are walked

@@ -7914,7 +7914,11 @@ _FEWEST_ROUNDS = 8
 
 # From so many calls on, loops written out, the folded walk takes circuits with labels or class keys. For shorter ones the
 # modules that read these params take longer to load than the walk saves.
-_LONG_ODD = 4096
+_LONG_ODD = 6144
+
+# A circuit is walked folded if its loops save at least so many calls for each entry of its params. The walk reads every entry
+# in Python, while the way without it reads arrays.
+_CALLS_PER_PARAM = 8
 
 
 def _is_class_table(table) -> bool:
@@ -7943,11 +7947,12 @@ def _folds(store, d: int) -> bool:
     if native is None or type(d) is not int or d < 2:
         return False
     short = store.short
-    rounds, calls = native.loop_totals(store.rows if short is None else short[0])
-    if rounds < _FEWEST_ROUNDS:
+    rows = store.rows if short is None else short[0]
+    rounds, calls = native.loop_totals(rows)
+    if rounds < _FEWEST_ROUNDS or calls - (len(rows) >> 5) < _CALLS_PER_PARAM * len(store.params):
         return False
     keys = set().union(*[head[4] for head in store.heads])
-    if "prob_dist" in keys:
+    if "prob_dist" in keys or calls < _LONG_ODD and not keys.isdisjoint(("label", "pauli_probs")):
         return False
     for p in store.params:
         if type(p) is dict:
@@ -7960,7 +7965,7 @@ def _folds(store, d: int) -> bool:
                     return False
             elif type(value) is dict and "pauli_probs" in keys and not _is_class_table(value):
                 return False
-    return calls >= _LONG_ODD or keys.isdisjoint(("label", "pauli_probs"))
+    return True
 
 
 def _class_table_rows(core, objects: list) -> list | None:
@@ -7996,6 +8001,60 @@ def _walked_lines(core, objects: list, table_rows: list, merge: bool) -> tuple |
     return lines, *named
 
 
+def _table_entries(tables: list) -> list:
+    """The tables, each with its keys and values behind it, to see later by identity whether the owner has edited one."""
+    entries = []
+    for table in tables:
+        entries.append(table)
+        entries.extend(itertools.chain.from_iterable(table.items()))
+    return entries
+
+
+def _model_of_lines(d: int, nd: int, no: int, lines, det, obs) -> DetectorErrorModel:
+    """A model of its own. Only the read-only lines are shared, as the caller can change each store and each list of labels."""
+    model = object.__new__(DetectorErrorModel)
+    model.dimension, model.num_detectors, model.num_observables = d, nd, no
+    model.mechanisms = _ModelStore.folded(lines)
+    model.detector_labels = _Unlabelled(nd) if det is None else det[:]
+    model.observable_labels = _Unlabelled(no) if obs is None else obs[:]
+    model.approximate = False
+    return model
+
+
+def _kept_model(circuit: Circuit, store, merge: bool, unread) -> DetectorErrorModel | None:
+    """The model of the lines in _REPEATED_LINES, if they are those of this circuit as it is now. This reads no param but the tables."""
+    entry = _REPEATED_LINES[0]
+    if entry is None:
+        return None
+    seen, n, tables, entries, lines = entry
+    if seen[0] is not merge or seen[1]() is not circuit or type(circuit.num_qudits) is not int or type(circuit.dimension) is not int:
+        return None
+    if (circuit.num_qudits, circuit.dimension) != (n, lines[0]):
+        return None
+    if unread is not None:
+        known = unread[1][2]
+    else:
+        # As in held_core, which puts another tuple there after a change.
+        kept, last = store.kept_core, _LABELLED[0]
+        if kept is None or kept[:2] != (store.version, len(store.rows)) or store.pending:
+            return None
+        if kept[2] is not None:
+            known = kept[2][2]
+        elif last is not None and last[0] is kept:
+            known = last[3]
+        else:
+            return None
+        if dict in map(type, store.params):     # handed out by a read, so that it can change
+            return None
+    if known.get("flat_dem") is not seen:
+        return None
+    if tables:
+        now = _table_entries(tables)
+        if len(now) != len(entries) or not all(map(operator.is_, now, entries)):
+            return None
+    return _model_of_lines(*lines)
+
+
 def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel | None:
     """Walk alike rounds once and keep them for the first reader of the lines, or leave the circuit to _compile."""
     n, d = circuit.num_qudits, circuit.dimension
@@ -8026,44 +8085,32 @@ def _repeated_model(circuit: Circuit, merge: bool, unread) -> DetectorErrorModel
     again = seen is not None and seen[0] is merge and seen[1]() is circuit
     if objects and unread is not None and core.totals()[0] < _LONG_ODD:
         return None
-    entry = _REPEATED_LINES[0]
-    # The object stays the same when the user edits a table in place, so its rows are read in every call.
-    table_rows = [] if core is None else _class_table_rows(core, objects)
-    if table_rows is None:
-        return None
-    if again and entry is not None and entry[0] is seen and entry[1] == table_rows:
-        _, _, nd, no, lines, det, obs = entry
-    else:
-        if core is None:
-            made = _core_of_store(store, n, d, True)
-            if made is None:
-                return None
-            core, objects = made
-            again = again and not core.tables()
-            table_rows = _class_table_rows(core, objects)
-            if table_rows is None:
-                return None
-        rows, _, _, nd, no = core.totals()
-        # The largest model that the walk writes out. It is asked here, since no reader of the lines can go another way.
-        if rows > 2 ** 27 or nd + no > 2 ** 25:
-            return None
-        made = _walked_lines(core, objects, table_rows, merge)
+    if core is None:
+        made = _core_of_store(store, n, d, True)
         if made is None:
             return None
-        lines, det, obs = made
-        if again:
-            _REPEATED_LINES[0] = seen, table_rows, nd, no, lines, det, obs
-        else:
-            known["flat_dem"] = merge, weakref.ref(circuit, _forget_repeated)
-    # Only the read-only lines are shared. Each store and each pair of labels can
-    # turn into lists that the caller is free to change.
-    model = object.__new__(DetectorErrorModel)
-    model.dimension, model.num_detectors, model.num_observables = d, nd, no
-    model.mechanisms = _ModelStore.folded(lines)
-    model.detector_labels = _Unlabelled(nd) if det is None else det[:]
-    model.observable_labels = _Unlabelled(no) if obs is None else obs[:]
-    model.approximate = False
-    return model
+        core, objects = made
+    rows, _, _, nd, no = core.totals()
+    # The largest model that the walk writes out. It is asked here, since no reader of the lines can go another way.
+    if rows > 2 ** 27 or nd + no > 2 ** 25:
+        return None
+    # The owner can edit a table in place, which the store doesn't see. So the lines are kept with what the tables held.
+    tables = [objects[slot].get("pauli_probs") for slot, _ in core.tables()] if again else []
+    again = again and all(type(table) is dict and all([isinstance(p, (int, float, np.number)) for p in table.values()])
+                          for table in tables)
+    entries = _table_entries(tables) if again else None
+    table_rows = _class_table_rows(core, objects)
+    if table_rows is None:
+        return None
+    made = _walked_lines(core, objects, table_rows, merge)
+    if made is None:
+        return None
+    lines = d, nd, no, *made
+    if again:
+        _REPEATED_LINES[0] = seen, n, tables, entries, lines
+    else:
+        known["flat_dem"] = merge, weakref.ref(circuit, _forget_repeated)
+    return _model_of_lines(*lines)
 
 
 def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | tuple | DetectorErrorModel:
@@ -8086,6 +8133,9 @@ def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | 
         # count() would write out every round. On a text, even reading folded would
         # parse the text a second time, losing the numeric lookbacks the object holds.
         unread = store.unread
+        model = _kept_model(circuit, store, merge, unread)
+        if model is not None:
+            return model
         if unread is not None or (store.folded or store.short is not None) and not store.open_loops and _folds(store, circuit.dimension):
             model = _repeated_model(circuit, merge, unread)
             if model is not None:
