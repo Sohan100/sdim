@@ -1174,12 +1174,12 @@ def _lines(text: str):
 # The gate ids and names of the gates the native reader (native/src/stim_read.cpp) appends, and the
 # tables above as it takes them. Built at the first read.
 _READ_TABLES: list = []
-# What the Python reader is made of, as this module defines it: _python_reader(), set at its end.
+# Snapshot the reader once. Compare its live class dictionary without copying it on each read.
 _PYTHON_READER: tuple = ()
 
 
-def _python_reader() -> tuple:
-    return (Circuit.add_gate, dict(vars(_Reader)), _INSTRUCTION, _REC, _PAULI_FACTOR, _parse_args, _lines,
+def _python_reader(methods) -> tuple:
+    return (Circuit.add_gate, methods, _INSTRUCTION, _REC, _PAULI_FACTOR, _parse_args, _lines,
             _expression, _add_feedback, _multiply, _without_tag)
 
 
@@ -1235,7 +1235,7 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     if native is None or type(text) is not str:
         return None
     # A replaced add_gate, or a replaced part of _Reader, is to be called as the Python reader calls it.
-    if _python_reader() != _PYTHON_READER or circuit_module._make_instructions is not circuit_module._new_instructions:
+    if _python_reader(vars(_Reader)) != _PYTHON_READER or circuit_module._make_instructions is not circuit_module._new_instructions:
         return None
 
     most = int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES)
@@ -1243,12 +1243,12 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     if not want_info and not gatedata._TAGS and not _INDEX_EVERY_TEXT and most[1] >= 4096:
         core = native._CircuitCore.from_text(text, dimension, min(most[0], 2 ** 61))
         if core is not None:
-            circuit = Circuit(core.num_qudits, dimension)
-            gate_data = circuit.gate_data
+            gate_data = circuit_module.GateData(dimension)
             if type(gate_data) is gatedata.GateData and not circuit_module._lookups_replaced(gate_data):
                 # The engines run the object. The arrays for all other code are read when it asks for them.
-                circuit.__dict__["operations"] = circuit_module._OperationStore.of_text(
+                store = circuit_module._OperationStore.of_text(
                     partial(_store_of_text, native, core, text, dimension, most, gate_data), (core, [], {}))
+                circuit = Circuit(core.num_qudits, dimension, store, gate_data)
                 if core.ancilla_uses:
                     _ancilla.mark(circuit, core.num_qudits - 1, core.ancilla_uses)
                 return circuit, None
@@ -1789,7 +1789,7 @@ def _noise2(params: dict, a: int, b: int) -> str:
     return f"PAULI_CHANNEL_2({', '.join(_format_probability(p) for p in probs[1:])}) {a} {b}"
 
 
-_PYTHON_READER = _python_reader()
+_PYTHON_READER = _python_reader(dict(vars(_Reader)))
 
 # Who imports this module is about to use the extension. Its load takes about 2 ms here and as long in the first call otherwise.
 # Only the first use decides whether it runs, so an error or SDIM_NO_NATIVE does there what it did without this line.

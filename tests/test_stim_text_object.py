@@ -156,6 +156,18 @@ def test_a_lower_limit_on_observables(monkeypatch):
         from_stim("M 0\nOBSERVABLE_INCLUDE(9) rec[-1]")
 
 
+def test_read_constructs_only_the_lazy_store(monkeypatch):
+    def unexpected_init(self, *args):
+        pytest.fail("reading a native text allocated an eager operation store")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stim_io.circuit_module._OperationStore, "__init__", unexpected_init)
+        circuit = from_stim("REPEAT 2 {\nH 0\nM 0\n}")
+        assert operations_of(circuit).unread is not None
+    circuit.add_gate("X", 0)
+    assert [op.name for op in circuit.operations] == ["H", "M", "H", "M", "X"]
+
+
 def test_a_gate_table_that_changes_before_the_text_is_read_again(monkeypatch):
     circuit = from_stim("H 0\nM 0")
     circuit.gate_data.add_gate("MINE", 1)

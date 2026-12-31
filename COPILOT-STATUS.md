@@ -1,10 +1,35 @@
 # Loss 6: reading and building small circuits in a new process
 
-2026-12-31 05:06 UTC, Copilot, SDIM-COPILOT-008. Loss 6, branch `ideal-fiesta`,
+2026-12-31 05:29 UTC, Copilot, SDIM-COPILOT-008. Loss 6, branch `ideal-fiesta`,
 current base `898c03da4101a3ba7bd9802ca1ca85232a571b2d`.
 Owner authorized Astra 6.3 in place of unavailable Opus 5.6. High effort. Final review: **READY for correctness**.
 
-## Final handoff
+## Direct text store checkpoint
+
+The native text reader now gives the lazy store to the constructor instead of constructing
+and discarding an eager one. It compares the live reader namespace to an import-time snapshot.
+The test exercises an edit before the first operations lookup. Independent high-effort review:
+READY for correctness, no findings; 1052 native passed, 881 fallback passed and 171 skipped.
+Targeted run: 997 passed, 1 skipped native; 927 passed, 71 skipped fallback; 0 failures.
+Ruff passed. New base 898c03da, five fresh processes, both orders, reviewer timings in us:
+
+| Cell | Base | Candidate | Stim |
+|---|---:|---:|---:|
+| read d3 r5000 | 163/157 | 139/141 | 61/63 |
+| read d5 r1000 | 170/184 | 142/142 | 79/78 |
+| build fresh d5 | 560/568 | 539/558 | 581/568 |
+| build rep d9 | 499/493 | 455/447 | 352/347 |
+| build rot d3 | 393/393 | 328/324 | 192/201 |
+| build rot d5 | 596/601 | 526/558 | 557/555 |
+
+Both d5 builds level in order 1 in this pass. Independent paired guard run here, ms:
+import 3.99 to 3.96 / 3.97 to 4.11; with circuit and stim_io 15.85 to 16.00 / 15.79 to 15.70.
+Million lines 46.55 to 46.64 / 45.59 to 45.65; unrolled d21 r5000 638.13 to 586.18 /
+651.05 to 622.97; 4049 qubits read 23.12 to 21.65 / 23.61 to 24.65, build
+181.23 to 184.45 / 184.70 to 183.61. No regression over 5%.
+Next: reduce first-use append validation for the remaining d3 and rep d9 builds.
+
+## First gate table checkpoint
 
 Pushed `ef08674c15e8f67ba75d3a4b8eb71a549a4c18c2` with the owner-approved signer.
 The planner can take `d45ec43eed176b85f99deede99d181a683bbeb90` alone to exclude
@@ -12,8 +37,7 @@ the separately reviewed parser. The diff against the new base matches the review
 diff against `1a78b67788318ee51fe7057b1edd213394a3a9e4` byte for byte. Timings below
 are from that earlier base. Rebuilt on 898c03da and repeated all nine targeted files:
 native 996 passed, 1 skipped, 0 failed; fallback 926 passed, 71 skipped, 0 failed.
-Ruff passed. Next: repeat the six timings on the integrated base before further work
-on first-read object costs and the remaining append checks. Not ready to merge as six wins.
+Ruff passed. Not ready to merge as six wins.
 Loss 8 has already been measured by another session (SDIM-COPILOT-007, six wins); not claimed.
 
 Final five-process grid medians (us), NumPy preloaded for both, order 0 / order 1.
