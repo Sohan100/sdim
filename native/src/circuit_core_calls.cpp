@@ -629,7 +629,12 @@ Ready ready_circuit(nb::handle circuit, bool only_unread = false) {
         if (same < 0) throw nb::python_error();
         return same == 1;
     };
-    const nb::object holds = get(circuit, dict);
+    const nb::object holds = nb::steal(PyObject_GetAttr(circuit.ptr(), ready_names[dict]));
+    if (!holds.is_valid()) {        // an object with slots that has the fields of a circuit
+        if (!PyErr_ExceptionMatches(PyExc_AttributeError)) throw nb::python_error();
+        PyErr_Clear();
+        return {};
+    }
     const nb::object store = nb::borrow(PyDict_GetItemWithError(holds.ptr(), ready_names[operations]));
     if (!store.is_valid() || reinterpret_cast<PyObject*>(Py_TYPE(store.ptr())) != store_class) return {};
     const auto has = [&](const SlotOffset& slot) {      // whether it is true or missing

@@ -651,55 +651,6 @@ I64 string_qubits(const StoreView& store, U64 n, U8* const state) {
     return static_cast<I64>(phase & 3);
 }
 
-// sdim._pauli_run._qubit_tables: (compose, table, table_inv, last, last_inv), in microseconds where Python takes half
-// a millisecond, which a process that asks for one circuit sees.
-nb::object class_tables() {
-    const QubitClasses& classes = qubit_classes();
-    std::vector<U8> table(32 * 32 * 16), table_inv(32 * 32 * 16);
-    const std::size_t k = static_cast<std::size_t>(classes.count);
-    for (std::size_t cb = 0; cb < k; ++cb)
-        for (std::size_t ca = 0; ca < k; ++ca)
-            for (U32 s = 0; s < 16; ++s) {
-                const U32 a = classes.last[4 * ca + (s & 3)], b = classes.last[4 * cb + (s >> 2)];
-                const U32 u = kSteps.of[0][9].step[(a & 3) | (b & 3) << 2];
-                const U32 now = (u & 3) | (u >> 8 & 3) << 2, phase = ((a >> 2) + (b >> 2)) & 3;
-                const std::size_t row = 16 * (ca + 32 * cb);
-                table[row + s] = static_cast<U8>(now | phase << 4);
-                table_inv[row + now] = static_cast<U8>(s | ((0 - phase) & 3) << 4);
-            }
-    const auto array = [](const auto& values) {
-        return numpy_array(std::vector<U8>(std::begin(values), std::end(values)));
-    };
-    return nb::make_tuple(array(classes.compose), numpy_array(std::move(table)), numpy_array(std::move(table_inv)),
-                          array(classes.last), array(classes.last_inv));
-}
-
-QubitClasses make_classes() {
-    QubitClasses made;
-    // The classes as actions, for s the new s + 4 phase in four bits each, in the order in which they are found.
-    U32 classes[32] = {0x3210};
-    int count = 1;
-    for (int c = 0; c < count; ++c) {
-        for (std::size_t g = 1; g <= 8; ++g) {
-            U32 image = 0;
-            for (int s = 0; s < 4; ++s) {
-                const U32 t = classes[c] >> (4 * s) & 15, u = kSteps.of[0][g].step[t & 3];
-                image |= ((u & 3) | (((t >> 2) + (u >> 16)) & 3) << 2) << (4 * s);
-            }
-            const int found = static_cast<int>(std::find(classes, classes + count, image) - classes);
-            if (found == count) classes[count++] = image;
-            made.compose[32 * g + static_cast<std::size_t>(c)] = static_cast<U8>(found);
-        }
-        for (U32 s = 0; s < 4; ++s) {
-            const U32 t = classes[c] >> (4 * s) & 15;
-            made.last[4 * static_cast<U32>(c) + s] = static_cast<U8>(t);
-            made.last_inv[4 * static_cast<U32>(c) + (t & 3)] = static_cast<U8>(s | ((0 - (t >> 2)) & 3) << 2);
-        }
-    }
-    made.count = count;
-    return made;
-}
-
 }  // namespace
 
 // One string, x + 2 z of each qubit, through the circuit in place.  After -1 the state is not to be used.  With
@@ -758,6 +709,59 @@ I64 store_string_qudits(nb::handle from, HeldArray<U32, 2, 2> state, I64 q, bool
     }
     return static_cast<I64>(phase % static_cast<U64>(q));
 }
+
+namespace {
+
+// sdim._pauli_run._qubit_tables: (compose, table, table_inv, last, last_inv), in microseconds where Python takes half
+// a millisecond, which a process that asks for one circuit sees.
+nb::object class_tables() {
+    const QubitClasses& classes = qubit_classes();
+    std::vector<U8> table(32 * 32 * 16), table_inv(32 * 32 * 16);
+    const std::size_t k = static_cast<std::size_t>(classes.count);
+    for (std::size_t cb = 0; cb < k; ++cb)
+        for (std::size_t ca = 0; ca < k; ++ca)
+            for (U32 s = 0; s < 16; ++s) {
+                const U32 a = classes.last[4 * ca + (s & 3)], b = classes.last[4 * cb + (s >> 2)];
+                const U32 u = kSteps.of[0][9].step[(a & 3) | (b & 3) << 2];
+                const U32 now = (u & 3) | (u >> 8 & 3) << 2, phase = ((a >> 2) + (b >> 2)) & 3;
+                const std::size_t row = 16 * (ca + 32 * cb);
+                table[row + s] = static_cast<U8>(now | phase << 4);
+                table_inv[row + now] = static_cast<U8>(s | ((0 - phase) & 3) << 4);
+            }
+    const auto array = [](const auto& values) {
+        return numpy_array(std::vector<U8>(std::begin(values), std::end(values)));
+    };
+    return nb::make_tuple(array(classes.compose), numpy_array(std::move(table)), numpy_array(std::move(table_inv)),
+                          array(classes.last), array(classes.last_inv));
+}
+
+QubitClasses make_classes() {
+    QubitClasses made;
+    // The classes as actions, for s the new s + 4 phase in four bits each, in the order in which they are found.
+    U32 classes[32] = {0x3210};
+    int count = 1;
+    for (int c = 0; c < count; ++c) {
+        for (std::size_t g = 1; g <= 8; ++g) {
+            U32 image = 0;
+            for (int s = 0; s < 4; ++s) {
+                const U32 t = classes[c] >> (4 * s) & 15, u = kSteps.of[0][g].step[t & 3];
+                image |= ((u & 3) | (((t >> 2) + (u >> 16)) & 3) << 2) << (4 * s);
+            }
+            const int found = static_cast<int>(std::find(classes, classes + count, image) - classes);
+            if (found == count) classes[count++] = image;
+            made.compose[32 * g + static_cast<std::size_t>(c)] = static_cast<U8>(found);
+        }
+        for (U32 s = 0; s < 4; ++s) {
+            const U32 t = classes[c] >> (4 * s) & 15;
+            made.last[4 * static_cast<U32>(c) + s] = static_cast<U8>(t);
+            made.last_inv[4 * static_cast<U32>(c) + (t & 3)] = static_cast<U8>(s | ((0 - (t >> 2)) & 3) << 2);
+        }
+    }
+    made.count = count;
+    return made;
+}
+
+}  // namespace
 
 nb::object store_words(nb::handle store, I64 n, I64 q) {
     if (q > 2) {

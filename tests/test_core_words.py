@@ -198,3 +198,16 @@ def test_arrays_that_other_code_can_change(q, monkeypatch):
             state, expected = start.copy(), start.copy()
             phase = string_through(circuit, state)
             assert phase is None or phase == run.run(expected) and np.array_equal(state, expected)
+
+
+def test_an_object_that_is_no_circuit():
+    """Any object with the fields of a circuit will do, also one without a __dict__."""
+    class Fields:
+        __slots__ = ("num_qudits", "dimension", "operations", "gate_data")
+
+    c = layered_circuit(np.random.default_rng(4), 9, 2, 6)
+    fields = Fields()
+    for name in Fields.__slots__:
+        setattr(fields, name, getattr(c, name))
+    assert ready_core(fields) is None
+    same(PauliRun(fields), PauliRun(c))
