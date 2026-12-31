@@ -98,6 +98,18 @@ def _native():
     return _native_module or None
 
 
+def _native_for_text():
+    """
+    `_native()` for a reader that makes no store: it doesn't set up the C++ side of the stores, which the first
+    call that reads one does.
+    """
+    if _fallback_threads and threading.get_ident() in _fallback_threads:
+        return None
+    if _native_module is not None:
+        return _native_module or None
+    return _extension.loaded() or _native()
+
+
 @contextlib.contextmanager
 def _without_native():
     """

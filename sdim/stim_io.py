@@ -1213,7 +1213,7 @@ def _store_of_text(native, core, text: str, dimension: int, most: tuple, gate_da
         # The native readers only put the table into the store, so it doesn't matter if somebody has changed it since.
         return Circuit(num_qudits, dimension, None, gate_data)
 
-    if circuit_module._append_known is not circuit_module._first_append_known:
+    if circuit_module._append_known is not circuit_module._first_append_known or circuit_module._load_store():
         with _gc_paused():
             circuit = native.read_core_arrays(core, *_read_tables(), make, circuit_module._reuse_or_canonical, gatedata.parse_pauli_product)
         if circuit is not None:
@@ -1231,9 +1231,14 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     or None when the extension is not in use or the text holds anything that reader leaves to
     `_Reader`, such as every text that is refused.
     """
-    native = _backend._native()
+    native = _backend._native_for_text()
     if native is None or type(text) is not str:
         return None
+    # The circuit in one step. False if something that the steps below use has been replaced, None for a text that the
+    # object leaves to the other readers, and the object alone for a text with an ancilla.
+    core = False if want_info else native.circuit_of_text(native, text, dimension, _TEXT_PARTS)
+    if type(core) is Circuit:
+        return core, None
     # A replaced add_gate, or a replaced part of _Reader, is to be called as the Python reader calls it.
     if _python_reader(vars(_Reader)) != _PYTHON_READER or circuit_module._make_instructions is not circuit_module._new_instructions:
         return None
@@ -1241,7 +1246,8 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     most = int(MAX_INSTRUCTIONS), int(MAX_OBSERVABLES)
     # The object leaves every text with an observable from index 4096 on to the other readers.
     if not want_info and not gatedata._TAGS and not _INDEX_EVERY_TEXT and most[1] >= 4096:
-        core = native._CircuitCore.from_text(text, dimension, min(most[0], 2 ** 61))
+        if core is False:
+            core = native._CircuitCore.from_text(text, dimension, min(most[0], 2 ** 61))
         if core is not None:
             gate_data = circuit_module.GateData(dimension)
             if type(gate_data) is gatedata.GateData and not circuit_module._lookups_replaced(gate_data):
@@ -1252,6 +1258,8 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
                 if core.ancilla_uses:
                     _ancilla.mark(circuit, core.num_qudits - 1, core.ancilla_uses)
                 return circuit, None
+
+    native = _backend._native()     # sets the stores up
 
     def make(num_qudits):
         circuit = Circuit(num_qudits, dimension)
@@ -1794,3 +1802,35 @@ _PYTHON_READER = _python_reader(dict(vars(_Reader)))
 # Who imports this module is about to use the extension. Its load takes about 2 ms here and as long in the first call otherwise.
 # Only the first use decides whether it runs, so an error or SDIM_NO_NATIVE does there what it did without this line.
 _extension.load()
+
+# What circuit_of_text (native/src/circuit_core_calls.cpp) compares and uses, in its order.
+_TEXT_PARTS = (
+    ((globals(),
+      ("_INSTRUCTION", "_REC", "_PAULI_FACTOR", "_parse_args", "_lines", "_expression", "_add_feedback", "_multiply",
+       "_without_tag", "_store_of_text", "partial", "Circuit", "circuit_module", "gatedata",
+       "_INDEX_EVERY_TEXT", "MAX_INSTRUCTIONS", "MAX_OBSERVABLES"),
+      (*_PYTHON_READER[2:], _store_of_text, partial, Circuit, circuit_module, gatedata,
+       _INDEX_EVERY_TEXT, MAX_INSTRUCTIONS, MAX_OBSERVABLES)),
+     (vars(circuit_module),
+      ("Circuit", "GateData", "_OperationStore", "RLock", "_make_instructions"),
+      (Circuit, gatedata.GateData, circuit_module._OperationStore, circuit_module.RLock, circuit_module._new_instructions)),
+     (vars(gatedata),
+      ("GateData", "Gate", "_first_table", "_DEFAULT_GATES", "_TAGS", "_IDENTITY_ERRORS"),
+      (gatedata.GateData, gatedata.Gate, gatedata._first_table, gatedata._DEFAULT_GATES, False, False)),
+     *(((vars(_extension._module), ("_CircuitCore",), (_extension._module._CircuitCore,)),)
+       if hasattr(_extension._module, "_CircuitCore") else ())),
+    ((Circuit, ("__init__", "__post_init__", "add_gate", "operations"),
+      (Circuit.__init__, Circuit.__post_init__, Circuit.add_gate, Circuit.operations)),
+     (gatedata.GateData, ("__init__", "get_gate_id", "get_gate_name"),
+      (gatedata.GateData.__init__, gatedata._GET_GATE_ID, gatedata._GET_GATE_NAME)),
+     (circuit_module._OperationStore, ("of_text",), (vars(circuit_module._OperationStore)["of_text"],))),
+    (_Reader, _PYTHON_READER[1]),
+    Circuit, gatedata.GateData, circuit_module._OperationStore,
+    circuit_module.RLock, partial, _store_of_text, (MAX_INSTRUCTIONS, MAX_OBSERVABLES),
+    gatedata._first_table, gatedata._DEFAULT_GATES, gatedata.Gate,
+    ("num_qudits", "dimension", "operations", "gate_data", "_run_lock", "_unread", "version", "layout", "readers", "taken",
+     "lock", "closed", "made", "kept_core", "shot_forms", "unread", "gateMap", "aliasMap", "num_gates"),
+)
+
+if hasattr(_extension._module, "keep_text_parts"):
+    _extension._module.keep_text_parts(_TEXT_PARTS)
