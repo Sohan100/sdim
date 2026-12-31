@@ -1436,6 +1436,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   thread gets a `RuntimeError` from `PartitionedSampler` too.
 - A process that forks while another thread draws from a sampler no longer leaves the child with a sampler that
   waits forever. This holds for the locks in Python and for those in the C++ extension.
+- A process that forks while another thread makes a first call, which loads modules of sdim, no longer leaves a
+  child that waits forever for such a module. The fork waits until the module is loaded, for at most 5 seconds.
 - Ctrl+C just as a circuit file or Stim text has been read, a detector error model built, read or split into
   lines, a model of `sdim.magic` built, the results of `Program.simulate` listed, or an xdem file, the flows or
   the explained errors of a circuit made, no longer leaves Python's garbage collector switched off for the rest
