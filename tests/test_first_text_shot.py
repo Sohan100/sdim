@@ -394,3 +394,33 @@ def test_the_short_exit_leaves_callers_and_handlers_alone(tmp_path):
 def test_load_random_loads_numpy_random():
     _object_shot.load_random()
     assert not _object_shot.lacks_random()
+
+
+_NOISE_OF_THE_TABLEAU = """
+import random, sys
+import numpy as np
+from sdim import Circuit, Program
+early = sys.argv[2] == "early"
+if early:
+    import numpy.random
+circuit = Circuit(3, 6)
+circuit.add_gate("H", 0)
+circuit.add_gate("CNOT", 0, 1)
+circuit.add_gate("N2", 0, 1, prob=0.8)
+circuit.operations[-1].target_index = 0     # the samplers of noise events refuse it, so the tableau draws it from numpy.random
+circuit.add_gate("M", 0)
+program = Program(circuit)
+random.seed(7)
+made = eval("program." + sys.argv[1])
+assert "random" in vars(np) and "_given_key" not in program.__dict__
+print(type(made), random.random())
+"""
+
+
+@pytest.mark.parametrize("call", ["simulate(1)", "simulate(2, force_tableau=True)", "sample_measurements(1, method='tableau')",
+                                  "sample_measurements(3, method='tableau')"])
+def test_a_shot_that_loads_numpy_random_draws_its_key_once(call):
+    made = [subprocess.run([sys.executable, "-c", _NOISE_OF_THE_TABLEAU, call, when], capture_output=True, text=True, timeout=120)
+            for when in ("early", "late")]
+    assert made[0].returncode == made[1].returncode == 0, made[1].stderr[-1000:]
+    assert made[0].stdout == made[1].stdout
