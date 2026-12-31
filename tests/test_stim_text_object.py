@@ -3,6 +3,7 @@ import copy
 import pathlib
 import pickle
 import random
+import re
 import sys
 
 import numpy as np
@@ -19,8 +20,8 @@ pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs t
 LINES = ["H 0", "S 1", "X 0 2", "CX 0 1 1 2", "CZ 2 0", "SWAP 0 1", "M 0 1", "MX 2", "R 1", "RX 0", "MR 2", "TICK", "H[T] 0",
          "X_ERROR(0.1) 0", "Z_ERROR(0.2) 1", "DEPOLARIZE1(0.1) 0 1 2", "DEPOLARIZE2(0.05) 0 1", "DETECTOR rec[-1]",
          "DETECTOR(1, 2) rec[-1] rec[-2]", "OBSERVABLE_INCLUDE(0) rec[-1]", "OBSERVABLE_INCLUDE(2) rec[-2]", "SHIFT_COORDS(0, 1)",
-         "QUBIT_COORDS(1, 2) 0", "", "# a remark", "MPP X0*Z1", "S_DAG 0", "C_XYZ 0", "MR 0 1", "MR 1 1"]
-RARE = ["T 0", "CCZ 0 1 2", "CX rec[-1] 0", "DETECTOR rec[-9]", "OBSERVABLE_INCLUDE(1) rec[-9]"]
+         "QUBIT_COORDS(1, 2) 0", "", "# a remark", "MPP X0*Z1", "S_DAG 0", "C_XYZ 0", "MR 0 1", "MR 1 1", "Y 0 2", "CY 0 1 1 2", "SQRT_XX 2 0", "MRX 1 0", "RY 1", "MRY 2"]
+RARE = ["MZZ 0 1", "T 0", "CCZ 0 1 2", "CX rec[-1] 0", "DETECTOR rec[-9]", "OBSERVABLE_INCLUDE(1) rec[-9]"]
 
 
 def text_of(rng, depth=0):
@@ -201,3 +202,101 @@ def test_whole_numbers_keep_their_limits():
         assert parse("REPEAT " + digits + " {\nM 0\n}", 2, 2**61) is None
         assert parse("M 0\nDETECTOR rec[-" + digits + "]", 2, 100) is None
     assert parse("REPEAT " + str(2**60) + " {\nM 0\n}", 2, 2**61) is not None
+
+
+# Names that give no object, with what is missing for one.
+LEFT = {
+    "MXX": "pairs of qubits read as products of two Paulis", "MYY": "as MXX", "MZZ": "as MXX",
+    "MPAD": "targets that are values and no qubits",
+    "PAULI_CHANNEL_1": "a table of probabilities for noise that comes from a text", "PAULI_CHANNEL_2": "as PAULI_CHANNEL_1",
+    "HERALDED_ERASE": "such a table on the ancilla and a qubit", "HERALDED_PAULI_CHANNEL_1": "as HERALDED_ERASE",
+    "E": "Pauli products as targets of noise", "CORRELATED_ERROR": "as E",
+    "ELSE_CORRELATED_ERROR": "a chain of lines that becomes one table",
+    "I_ERROR": "any number of probabilities, which are only checked", "II_ERROR": "as I_ERROR",
+    "PAULI_EXPECTATION": "a row that holds a Pauli product and records",
+}
+SPECIAL = {
+    "MPP": "MPP X0*Y1", "TPP": "TPP X0*Y1", "SPP": "SPP X0*Y1", "TPP_INV": "TPP_INV X0*Y1", "SPP_INV": "SPP_INV X0*Y1",
+    "TPP_DAG": "TPP_DAG X0*Y1", "SPP_DAG": "SPP_DAG X0*Y1", "CCZ": "CCZ 0 1 2 2 1 0", "TICK": "TICK", "DETECTOR": "DETECTOR rec[-1]",
+    "OBSERVABLE_INCLUDE": "OBSERVABLE_INCLUDE(0) rec[-1]", "OUTPUT_QUBITS": "OUTPUT_QUBITS a 0 1", "DECISION": "DECISION(0) rec[-1]",
+    "SHIFT_COORDS": "SHIFT_COORDS(1)", "QUBIT_COORDS": "QUBIT_COORDS(1) 0", "REPEAT": "REPEAT 2 {\nH 0\n}", "MPAD": "MPAD 0 1",
+    "PAULI_CHANNEL_1": "PAULI_CHANNEL_1(0.1, 0.1, 0.1) 0", "PAULI_CHANNEL_2": f"PAULI_CHANNEL_2({', '.join(['0.01'] * 15)}) 0 1",
+    "HERALDED_ERASE": "HERALDED_ERASE(0.1) 0", "HERALDED_PAULI_CHANNEL_1": "HERALDED_PAULI_CHANNEL_1(0.1, 0.1, 0.1, 0.1) 0",
+    "E": "E(0.1) X0*Y1", "CORRELATED_ERROR": "CORRELATED_ERROR(0.1) X0", "I_ERROR": "I_ERROR(0.1) 0", "II_ERROR": "II_ERROR(0.1) 0 1",
+    "ELSE_CORRELATED_ERROR": "E(0.1) X0\nELSE_CORRELATED_ERROR(0.1) Z0", "PAULI_EXPECTATION": "PAULI_EXPECTATION(0) X0*Z1",
+    **{name: f"{name}(0.1) 0 1 2 0" for name in ("X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2")},
+}
+
+
+def names_of_the_reader():
+    """Every name that from_stim knows, from its tables and from the text in its code."""
+    names = {*stim_io.ONE_QUBIT, *stim_io.TWO_QUBIT, *stim_io._ALIASES, *stim_io._QUDIT_OK, *stim_io._NO_ARGUMENTS, *stim_io._HERALDED,
+             *stim_io._MEASUREMENTS, *stim_io._ONE_PROBABILITY}
+    todo = list(stim_io._Reader.instruction.__code__.co_consts)
+    while todo:
+        part = todo.pop()
+        if isinstance(part, (tuple, frozenset)):
+            todo += part
+        elif isinstance(part, str) and re.fullmatch("[A-Z][A-Z_0-9]+", part):
+            names.add(part)
+    known = set()
+    for name in names:
+        try:
+            stim_io._from_stim_python(f"{name} 0", 2)
+        except ValueError as error:
+            if "unknown or unsupported" in str(error):
+                continue
+        known.add(name)
+    return known
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_every_name_gives_an_object_or_is_known_not_to(q, monkeypatch):
+    names = names_of_the_reader()
+    assert {"Y", "MRY", "SQRT_YY_DAG", "PAULI_CHANNEL_2", "E"} <= names and LEFT.keys() | SPECIAL.keys() <= names
+    without = set()
+    for name in sorted(names):
+        line = SPECIAL.get(name, f"{name} 0 1 2 0 3 1")
+        for tag in ("", "[a]"):
+            head, rest = re.fullmatch(r"([A-Z_0-9]+)(.*)", line, re.DOTALL).groups()
+            text = f"M 0\nH 0 1 2\n{head}{tag}{rest}\nREPEAT 3 {{\nS 0\n{line if name != 'OBSERVABLE_INCLUDE' else ''}\n}}\nM 0 1 2 3\nDETECTOR rec[-1] rec[-5]"
+            if name in ("PAULI_EXPECTATION", "REPEAT"):
+                text = text.replace("{\nS 0\n" + line, "{\nS 0") if name[0] == "P" else f"H 0\n{line}"
+            try:
+                want = without_object(text, q, monkeypatch)
+            except ValueError as error:
+                with pytest.raises(ValueError) as found:
+                    from_stim(text, q)
+                assert q > 2 and str(found.value) == str(error), text
+                continue
+            got = from_stim(text, q)
+            store = operations_of(got)
+            if store.unread is None:
+                without.add(name)
+                assert tag or name in LEFT or q > 2, text
+                continue
+            for call in CALLS:
+                assert told(from_stim(text, q), call) == told(want, call), (call, text)
+            assert fields_of(got) == fields_of(want), text
+            assert got.operations == want.operations == stim_io._from_stim_python(text, q).operations, text
+    if q == 2:
+        assert {name for name in without if name in LEFT} == LEFT.keys()
+
+
+@pytest.mark.parametrize("text", [
+    "Y", "Y 0 x", "Y !0", "Y(0.1) 0", "Y 0 rec[-1]", "CY 0", "CY 0 0", "CY 0 1 rec[-1] 2", "CY rec[-1] 0 rec[-2] 1", "CY 0 rec[-1]",
+    "XCZ 0 rec[-1]", "YCZ 1 1", "SQRT_XX 0 1 2", "II 0 0", "II 0", "II 0 1", "II 5 7", "SQRT_XX", "C_XYZ 9", "SQRT_Z[T] 0", "SQRT_Z_DAG[T] 0", "MY !0",
+    "MRX !0 1", "MRY(0.1) 0", "MY(0.1) 0", "RY 0 0", "MRX(0.1) 1", "CY sweep[0] 1", "Y[a] 0 1", "Y[R_X(0.5)] 0", "SQRT_YY 16777216 0", "ISWAP 0 1 1 0",
+])
+@pytest.mark.parametrize("q", [2, 3])
+def test_targets_of_words(text, q, monkeypatch):
+    text = f"M 0 1\n{text}\nM 0"
+    try:
+        want = without_object(text, q, monkeypatch)
+    except ValueError as error:
+        with pytest.raises(ValueError) as found:
+            from_stim(text, q)
+        assert str(found.value) == str(error)
+        return
+    got = from_stim(text, q)
+    assert got.num_qudits == want.num_qudits and fields_of(got) == fields_of(want) and got.operations == want.operations

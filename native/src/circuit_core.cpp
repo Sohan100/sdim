@@ -468,12 +468,27 @@ struct Leave {};        // for the reader of sdim.stim_io
 
 struct Name {
     std::string_view text;
-    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, reset_x, detector, observable, coordinates, shift, repeat, product, feedback, output, decision, measure_product, nothing } what;
+    enum What : std::uint8_t { gate, noise1, noise2, measure_reset, word, detector, observable, coordinates, shift, repeat, product, output, decision, measure_product, nothing } what;
     I32 id = 0;
     CoreShape shape = CoreShape::one;
     char channel = 0;
     bool tagged = true;     // whether a tag has no meaning
+    std::array<std::uint8_t, 8> steps{};        // of a word, up to the first 0
+    bool every_q = false;   // whether a word has a meaning at q > 2
 };
+
+// A word is a gate of Stim as gates of sdim, the ones of `ONE_QUBIT`, `TWO_QUBIT` and `_Reader` in sdim.stim_io. A step is a gate
+// plus its place, the second qubit of a pair, both, or both the other way round. Without one it is on the first.
+constexpr int X = 1, Z = 3, H = 5, P = 7, PInv = 8, CX = kCoreCnot, CZ = 11, SWAP = kCoreSwap;
+constexpr int kSecond = 64, kPair = 128, kBack = 192;
+
+constexpr Name one(std::string_view text, std::array<std::uint8_t, 8> steps, bool every_q = false) {
+    return {text, Name::word, 0, CoreShape::one, 0, true, steps, every_q};
+}
+// With kCoreFeedback as its id the first qubit can also be a record.
+constexpr Name two(std::string_view text, std::array<std::uint8_t, 8> steps, I32 id = 0) {
+    return {text, Name::word, id, CoreShape::two, 0, true, steps, false};
+}
 
 constexpr Name kNames[] = {
     {"CX", Name::gate, 9, CoreShape::two}, {"DEPOLARIZE2", Name::noise2, kCoreN2, CoreShape::two},
@@ -484,7 +499,7 @@ constexpr Name kNames[] = {
     {"QUBIT_COORDS", Name::coordinates}, {"SHIFT_COORDS", Name::shift}, {"OBSERVABLE_INCLUDE", Name::observable},
     {"REPEAT", Name::repeat}, {"CZ", Name::gate, 11, CoreShape::two}, {"S", Name::gate, 7, CoreShape::one, 0, false},
     {"S_DAG", Name::gate, 8, CoreShape::one, 0, false}, {"X", Name::gate, 1}, {"Z", Name::gate, 3},
-    {"SWAP", Name::gate, 13, CoreShape::two}, {"MX", Name::gate, kCoreMX}, {"RX", Name::reset_x},
+    {"SWAP", Name::gate, 13, CoreShape::two}, {"MX", Name::gate, kCoreMX}, one("RX", {kCoreReset, H}, true),
     {"CNOT", Name::gate, 9, CoreShape::two}, {"MZ", Name::gate, kCoreM}, {"RZ", Name::gate, kCoreReset},
     {"MRZ", Name::measure_reset, kMeasureReset}, {"ZCX", Name::gate, 9, CoreShape::two}, {"ZCZ", Name::gate, 11, CoreShape::two},
     {"T", Name::gate, kCoreT}, {"T_DAG", Name::gate, kCoreTInv}, {"T_INV", Name::gate, kCoreTInv}, {"CS", Name::gate, kCoreCS, CoreShape::two},
@@ -493,11 +508,30 @@ constexpr Name kNames[] = {
     {"TPP", Name::product, kCoreTPP, CoreShape::product, 0, false}, {"TPP_DAG", Name::product, kCoreTPPInv, CoreShape::product, 0, false},
     {"TPP_INV", Name::product, kCoreTPPInv, CoreShape::product, 0, false}, {"SPP", Name::product, kCoreSPP, CoreShape::product, 0, false},
     {"SPP_DAG", Name::product, kCoreSPPInv, CoreShape::product, 0, false}, {"SPP_INV", Name::product, kCoreSPPInv, CoreShape::product, 0, false},
-    {"CY", Name::feedback}, {"ZCY", Name::feedback}, {"I", Name::nothing, 0, CoreShape::none, 0, false}, {"OUTPUT_QUBITS", Name::output}, {"DECISION", Name::decision},
+    {"I", Name::nothing, 0, CoreShape::none, 0, false}, {"OUTPUT_QUBITS", Name::output}, {"DECISION", Name::decision},
     {"MPP", Name::measure_product}, {"Y_ERROR", Name::noise1, kCoreN1, CoreShape::one, 'y'},
+    one("Y", {X, Z}), one("H_XY", {PInv, X}), one("H_YZ", {PInv, H, P}), one("H_NXY", {P, X}),
+    one("H_NXZ", {H, X, Z}), one("H_NYZ", {P, H, PInv}), {"H_XZ", Name::gate, H},
+    one("SQRT_X", {H, P, H}), one("SQRT_X_DAG", {H, PInv, H}), one("SQRT_Y", {H, X}), one("SQRT_Y_DAG", {H, Z}),
+    {"SQRT_Z", Name::gate, P, CoreShape::one, 0, false}, {"SQRT_Z_DAG", Name::gate, PInv, CoreShape::one, 0, false},
+    one("C_XYZ", {PInv, H}), one("C_ZYX", {H, P}), one("C_NXYZ", {PInv, H, Z}), one("C_XNYZ", {P, H}),
+    one("C_XYNZ", {P, H, Z}), one("C_NZYX", {H, P, X}), one("C_ZNYX", {H, PInv}), one("C_ZYNX", {H, PInv, X}),
+    one("MY", {PInv, kCoreMX, P}), one("RY", {kCoreReset, H, P}), one("MRY", {PInv, kCoreMX, P, kCoreReset, H, P}),
+    one("MRX", {kCoreMX, kCoreReset, H}, true),
+    two("CY", {P, CZ | kPair, CX | kPair}, kCoreFeedback), two("ZCY", {P, CZ | kPair, CX | kPair}, kCoreFeedback),
+    two("XCX", {H, CX | kPair, H}), two("XCY", {H, P, CZ | kPair, CX | kPair, H}), two("XCZ", {CX | kBack}),
+    two("YCX", {PInv, H, CX | kPair, H, P}), two("YCY", {H, P, H, CX | kPair, H, CX | kBack, P}),
+    two("YCZ", {PInv, CX | kBack, P}), two("ISWAP", {P, P | kSecond, CZ | kPair, SWAP | kPair}),
+    two("ISWAP_DAG", {PInv, PInv | kSecond, CZ | kPair, SWAP | kPair}),
+    two("SQRT_XX", {PInv, CX | kPair, H, PInv, CX | kPair}), two("SQRT_XX_DAG", {P, CX | kPair, H, P, CX | kPair}),
+    two("SQRT_YY", {P, CX | kBack, Z, H | kSecond, CX | kBack, P}),
+    two("SQRT_YY_DAG", {P, Z | kSecond, CX | kBack, H | kSecond, CX | kBack, PInv}),
+    two("SQRT_ZZ", {P, P | kSecond, CZ | kPair}), two("SQRT_ZZ_DAG", {PInv, PInv | kSecond, CZ | kPair}),
+    two("CXSWAP", {CX | kPair, SWAP | kPair}), two("SWAPCX", {CX | kPair, CX | kBack}),
+    two("CZSWAP", {CZ | kPair, SWAP | kPair}), two("SWAPCZ", {CZ | kPair, SWAP | kPair}), two("II", {}),
 };
 
-constexpr std::size_t kSlots = 128;
+constexpr std::size_t kSlots = 256;
 
 constexpr std::size_t slot_of(std::string_view s) {
     std::uint32_t h = static_cast<std::uint32_t>(s.size());
@@ -974,8 +1008,6 @@ private:
                 return products(name.id, tag);
             case Name::measure_product:
                 return measure_products(tag, value);
-            case Name::feedback:
-                return records_and_qudits(tag, 'Y');
             case Name::output: {
                 spaces();
                 const char* const first = p_;
@@ -994,43 +1026,31 @@ private:
             }
             default: break;
         }
-        if (name.id == kCoreCnot || name.id == 11) {
+        if (name.id == kCoreCnot || name.id == 11 || name.id == kCoreFeedback) {
             const auto left = static_cast<std::size_t>(end_ - p_);
             const void* const stop = std::memchr(p_, '\n', left);
             std::string_view line(p_, stop ? static_cast<std::size_t>(static_cast<const char*>(stop) - p_) : left);
             const bool record = line.substr(0, line.find('#')).find('[') != line.npos;
-            if (record) return records_and_qudits(tag, name.id == 11 ? 'Z' : 'X');
+            if (record) return records_and_qudits(tag, name.id == 11 ? 'Z' : name.id == kCoreFeedback ? 'Y' : 'X');
         }
         if (name.shape == CoreShape::none) {
             finish_line();
             return c_.append(kind(name.id, name.shape, tag), nullptr, 0);
         }
         qudits();
-        if (name.channel == 'y' && q_ != 2) throw Leave{};
+        if (q_ != 2 && (name.channel == 'y' || (name.what == Name::word && !name.every_q))) throw Leave{};
         if (noise) {
             const auto q = static_cast<double>(q_);
             const double most = name.what == Name::noise2 ? 1.0 - 1.0 / (q * q * q * q) : name.channel == 'd' ? 1.0 - 1.0 / (q * q) : 1.0 - 1.0 / q;
             if (!(value >= 0.0 && value <= most)) throw Leave{};
             if (value == 0.0) {     // no gate, but the targets have to be right
-                if (name.shape == CoreShape::two) {
-                    if (words_.size() & 1) throw Leave{};
-                    for (std::size_t i = 0; i < words_.size(); i += 2) {
-                        if (words_[i] == words_[i + 1]) throw Leave{};
-                    }
-                }
+                if (name.shape == CoreShape::two) check_pairs();
                 return;
             }
         }
         if (words_.empty()) return;
         if (measures && value != 0.0) return measure_noisily(name.id == kCoreMX, tag, value);
-        if (name.what == Name::reset_x) {       // each RESET with its H, in the order of the other reader
-            const I32 reset = kind(kCoreReset, CoreShape::one, tag), h = kind(5, CoreShape::one, tag);
-            for (const I32 a : words_) {
-                c_.append(reset, &a, 1);
-                c_.append(h, &a, 1);
-            }
-            return;
-        }
+        if (name.what == Name::word) return write_word(name, tag);
         if (name.channel == 'y') {              // a flip between P_INV and P, qudit by qudit
             const I32 before = kind(8, CoreShape::one, tag), flip = kind(kCoreN1, CoreShape::one, tag, 'f', value), after = kind(7, CoreShape::one, tag);
             for (const I32 a : words_) {
@@ -1039,6 +1059,40 @@ private:
             return;
         }
         c_.append(kind(name.id, name.shape, tag, name.channel, value), words_.data(), static_cast<I64>(words_.size()));
+    }
+
+    void check_pairs() const {
+        if (words_.size() & 1) throw Leave{};
+        for (std::size_t i = 0; i < words_.size(); i += 2) {
+            if (words_[i] == words_[i + 1]) throw Leave{};
+        }
+    }
+
+    // All gates of a word on one target or pair and then those on the next, in the order of the other reader.
+    void write_word(const Name& name, I32 tag) {
+        const std::size_t width = name.shape == CoreShape::two ? 2 : 1;
+        if (width == 2) check_pairs();
+        struct {
+            I32 kind;
+            int place;
+        } steps[std::tuple_size_v<decltype(name.steps)>];
+        std::size_t count = 0;
+        for (; name.steps[count]; ++count) {
+            const int place = name.steps[count] & kBack;
+            steps[count] = {kind(name.steps[count] & ~kBack, place >= kPair ? CoreShape::two : CoreShape::one, tag), place};
+        }
+        for (std::size_t i = 0; i < words_.size(); i += width) {
+            const I32* const at = words_.data() + i;
+            for (std::size_t k = 0; k < count; ++k) {
+                const int place = steps[k].place;
+                if (place == kBack) {
+                    const I32 back[2] = {at[1], at[0]};
+                    c_.append(steps[k].kind, back, 2);
+                } else {
+                    c_.append(steps[k].kind, at + (place == kSecond), place == kPair ? 2 : 1);
+                }
+            }
+        }
     }
 
     // Each observable as the sum of all its lines, at the end of the circuit.
