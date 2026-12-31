@@ -1847,6 +1847,7 @@ def _text_parts(native):
     return parts
 
 
+_circuit_of_text = None      # without the extension
 _TEXT_PARTS = _text_parts(_extension._module)
 if _TEXT_PARTS is not None:
     _circuit_of_text = _extension._module.circuit_of_text
