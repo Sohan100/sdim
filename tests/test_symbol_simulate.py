@@ -401,6 +401,31 @@ def test_tableau_shots_of_a_text_and_its_arrays():
 
 
 @pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
+def test_which_tableau_shots_run_on_columns():
+    """Columns need n^2 / 2 bytes, so a circuit on many qubits only gets them if it has always had them, as with a Y."""
+    def text(n, first, random_ones=0, depth=0):
+        qubits = " ".join(map(str, range(n)))
+        pairs = f"CX {qubits}\n" * depth
+        return f"{first}\nX {qubits}\n" + (f"H {' '.join(map(str, range(random_ones)))}\n" if random_ones else "") + pairs + f"M {qubits}"
+
+    def on_columns(circuit):
+        program = Program(circuit)
+        for _ in range(2):
+            row = program.sample_measurements(1, method="tableau")
+        assert row.shape[1] >= circuit.num_qudits
+        return _circuit_object.held_core(circuit)[0].tableau_columns()
+
+    assert on_columns(from_stim(text(300, "I 0")))
+    assert on_columns(from_stim(text(3000, "I 0", 1500)))
+    assert on_columns(from_stim(text(3000, "I 0", depth=10)))
+    assert not on_columns(from_stim(text(4000, "I 0")))
+    assert not on_columns(from_stim(text(6000, "I 0", 6000)))
+    for first in ("Y 0", "SQRT_XX 0 1", "SQRT_Z 0"):
+        assert on_columns(from_stim(text(6000, first)))
+    assert not on_columns(from_stim("H 0 1\nREPEAT 1000 {\nCX 0 1\nMR 1\n}\nM 0"))
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
 @pytest.mark.parametrize("rounds, n", ((400, 3), (400, 80), (3, 300)))
 def test_the_fourth_shot_needs_no_arrays(rounds, n):
     """The forms come from the object, whether the rounds repeat or not, and so do the shots after them."""

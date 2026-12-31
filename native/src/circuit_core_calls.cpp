@@ -60,7 +60,8 @@ struct Handle {
     mutable nb::object forms;
     mutable std::shared_ptr<std::vector<I64>> measured;     // CoreRecords::measured
     mutable std::shared_ptr<const FlatOps> ops;             // what a shot on columns reads
-    mutable I64 left_out = -1;              // the operations of repeated rounds that a noiseless shot with symbols left out, once one ran
+    // Of the last noiseless shot with symbols, once one ran: the operations of repeated rounds that it left out, and its random outcomes.
+    mutable I64 left_out = -1, random = 0;
 
     CircuitCore& own() {
         frame.reset();      // it holds the circuit too
@@ -320,9 +321,29 @@ bool on_columns(const CircuitCore& core) {
     return core.dimension() == 2 && core.qudits() > 0 && core.qudits() < 256 && core.totals().operations <= 12 * core.word_count();
 }
 
-// Whether columns, which run all rounds, are worth it after a shot with symbols. An operation takes them a third to a fifth of the time.
+// Whether columns, which run all rounds, are worth it after a shot with symbols.
+//
+// The rounds. The more qudits, the less an operation gains from columns. A text with rewritten gates has always run on them, so it goes
+// to symbols where those are clearly faster, and another one to columns where these are.
+//
+// The qudits. Columns take n^2 / 2 bytes and about n^2 / 50 ns for them, and symbols about 15 ns more than columns for each operation and
+// n / 8 ns more for each random outcome, or far more in deep circuits. The operations that columns read take up to 40 bytes each. Both
+// may take 10 MB, but for texts with rewritten gates, whose shots have always taken it.
 bool worth_columns(const Handle& self) {
-    return self.left_out >= 0 && worth_all_rounds(*self.core, self.left_out, self.core->totals().operations <= 10000 ? 5 : 3);
+    const CircuitCore& core = *self.core;
+    const I64 n = core.qudits(), operations = core.totals().operations;
+    if (self.left_out < 0) return false;
+    if (core.rewritten()) return worth_all_rounds(core, self.left_out, n > 128 ? 2 : n > 64 || operations > 10000 ? 3 : 4);
+    if (!worth_all_rounds(core, self.left_out, n > 64 ? 2 : 3)) return false;
+    if (n > 4096 || n * n / 2 + 40 * operations > 10'000'000) return false;
+    return n * n / 50 < 15 * operations + n * self.random / 8;
+}
+
+// Whether a tableau shot without noise runs on columns.
+bool tableau_columns(const Handle& self) {
+    const CircuitCore& core = *self.core;
+    if (core.dimension() != 2 || core.qudits() == 0) return false;
+    return on_columns(core) || (core.rewritten() && core.totals().operations <= 12 * core.word_count()) || worth_columns(self);
 }
 
 // The records of the shot without noise on columns, whose random outcomes `next` gives in order. False, with nothing drawn, for a
@@ -346,6 +367,12 @@ bool column_records(const CircuitCore& core, Isa isa, Next& next, std::shared_pt
 std::shared_ptr<std::vector<I64>> shared_measured(const Handle& self) {
     if (!self.measured) self.measured = std::make_shared<std::vector<I64>>();
     return self.measured;
+}
+
+// What worth_columns wants to know of a noiseless shot with symbols.
+void keep_counts(const Handle& self, const CoreRecords& out) {
+    self.left_out = out.left_out;
+    self.random = std::count(out.deterministic.begin(), out.deterministic.end(), 0);
 }
 
 // The CoreRecords of the shot at q = 2 on columns, whose random outcomes Python's `random` makes of `getrandbits`, or a null object for a
@@ -405,7 +432,7 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
     if (self.core == out.core) {        // else the circuit has changed while other threads ran
         out.measured = shared_measured(self);
         if (ops && !self.forms.is_valid()) self.ops = std::move(ops);
-        if (symbols) self.left_out = out.left_out;
+        if (symbols) keep_counts(self, out);
         if (!worth_all_rounds(core, self.left_out, 8)) self.forms_at = 0;
     }
     return nb::cast(std::move(out), nb::rv_policy::move);
@@ -556,9 +583,8 @@ nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, n
                       nb::handle getrandbits) {
     const Isa isa = isa_of(isa_name);
     if (self.core->in_loop()) return nb::none();
-    // Without noise at q = 2 the columns are faster than symbols if they don't run many more rounds, but for the first shot of many qudits.
     const bool noiseless = !noise || !has_noise(*self.core);
-    if (noiseless && !getrandbits.is_none() && self.core->dimension() == 2 && self.core->qudits() > 0 && (on_columns(*self.core) || worth_columns(self))) {
+    if (noiseless && !getrandbits.is_none() && tableau_columns(self)) {
         if (nb::object made = coin_records(self, isa, getrandbits); made.is_valid()) return made;
     }
     Generator python_owner(python), numpy_owner(numpy);
@@ -585,7 +611,7 @@ nb::object noisy_shot(const Handle& self, nb::handle python, nb::handle numpy, n
     if (!noisy_records(isa, draws, out, noise ? nullptr : &gates)) return nb::none();
     if (self.core == out.core) {
         out.measured = shared_measured(self);
-        if (noiseless) self.left_out = out.left_out;
+        if (noiseless) keep_counts(self, out);
     }
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
@@ -948,6 +974,7 @@ void bind_circuit_core(nb::module_& m) {
             const std::shared_ptr<CircuitCore> held = h.core;
             return held->in_loop() ? nb::none() : core_kept_shots(*held, isa_of(isa), most_terms);
         })
+        .def("tableau_columns", &tableau_columns)
         .def("worth_arrays", [](const Handle& h, I64 left_out, I64 times) { return worth_arrays(*h.core, left_out, times); })
         .def("pauli_string", [](const Handle& self, HeldArray<std::uint8_t> state, bool inverse, bool letters, const char* isa) {
             return pauli_string(self, state, inverse, letters, named_isa(isa));
