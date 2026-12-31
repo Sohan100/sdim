@@ -8,10 +8,13 @@ machine, and divides sdim's time by the other's. A cell is slow when that ratio 
 times the one in speed_baseline.json in both run orders, and still is when it is timed again.
 Exit status 1 means a slow or unmeasured cell.
 
-    python benchmarks/grid/speedcheck.py --python stim=... --update     # write the baseline
+    python benchmarks/grid/speedcheck.py --python stim=... --update     # write the baseline of this CPU
 
-The ratios depend on the CPU somewhat, so the check fixes sdim's instruction set to AVX2, which
-CI runners have, and Stim's wheel uses SSE2. Update the baseline from a run on the runners.
+The check fixes sdim's instruction set to AVX2, which CI runners have, and Stim's wheel uses SSE2.
+The ratios still depend on the CPU, up to three times in a cell with large output, while two runs on
+one CPU model differ by a few percent. So the baseline has the ratios of each model that CI has
+given so far. A new model is held to the highest ratio among the models of its maker, and one of an
+unknown maker to the highest of all. Update the baseline from runs on the runners.
 """
 
 from __future__ import annotations
@@ -71,9 +74,24 @@ def judge(now: list, base: float | None, limit: float = LIMIT) -> str:
     return "slow" if min(now) >= base * limit else "ok"
 
 
-def machines(data, baseline_cpu: str | None) -> str:
-    """The CPU of this run and the one of the baseline, since some ratios depend on it."""
-    return f"CPU: {cpu_of(data)}\nCPU of the baseline: {baseline_cpu or 'unknown'}\n"
+def maker_of(cpu: str) -> str | None:
+    return next((maker for maker in ("AMD", "Intel") if maker.lower() in cpu.lower()), None)
+
+
+def baseline_for(cpu: str, cpus: dict) -> tuple[dict, str]:
+    """The ratios that a run on `cpu` is held to, from {CPU: ratios}, and whose they are."""
+    if cpu in cpus:
+        return cpus[cpu], cpu
+    maker = maker_of(cpu)
+    near = [r for name, r in cpus.items() if maker and maker_of(name) == maker]
+    whose = f"the highest of {len(near)} {maker} CPUs" if near else f"the highest of all {len(cpus)} CPUs"
+    near = near or list(cpus.values())
+    return {cell: max(r[cell] for r in near if cell in r) for cell in dict.fromkeys(c for r in near for c in r)}, whose
+
+
+def machines(data, whose: str) -> str:
+    """The CPU of this run and whose baseline it is held to."""
+    return f"CPU: {cpu_of(data)}\nCPU of the baseline: {whose}\n"
 
 
 def cpu_of(data) -> str:
@@ -99,7 +117,7 @@ def main(argv=None) -> int:
     ap.add_argument("--python", action="append", default=[], metavar="TOOL=PATH")
     ap.add_argument("--sdim-repo", default=str(HERE.parents[1]))
     ap.add_argument("--baseline", default=str(BASELINE))
-    ap.add_argument("--update", action="store_true", help="write the measured ratios as the baseline")
+    ap.add_argument("--update", action="store_true", help="write the measured ratios as the baseline of this CPU")
     args = ap.parse_args(argv)
     os.environ["SDIM_NATIVE_ISA"] = ISA
     given = dict(item.split("=", 1) for item in args.python)
@@ -110,8 +128,9 @@ def main(argv=None) -> int:
         out = str(Path(tmp) / "speed.jsonl")
         time_cells(CELLS, args, out)
         data = load(out)
-        saved = {"ratios": {}} if args.update else json.loads(Path(args.baseline).read_text())
-        baseline = saved["ratios"]
+        new = args.update and not Path(args.baseline).exists()
+        cpus = {} if new else json.loads(Path(args.baseline).read_text())["cpus"]
+        baseline, whose = ({}, "none") if args.update else baseline_for(cpu_of(data), cpus)
         again = [c for c in CELLS if judge(ratios(data, c), baseline.get(name_of(c))) == "slow"]
         if again:
             time_cells(again, args, out)   # later lines replace the first ones
@@ -122,13 +141,12 @@ def main(argv=None) -> int:
         missing = [n for n, r in measured.items() if None in r]
         if missing:
             raise SystemExit(f"no time for {missing}; the baseline is unchanged")
-        Path(args.baseline).write_text(json.dumps(
-            {"cpu": cpu_of(data), "isa": ISA, "ratios": {n: round(sum(r) / len(r), 4) for n, r in measured.items()}},
-            indent=2) + "\n")
+        cpus[cpu_of(data)] = {n: round(sum(r) / len(r), 4) for n, r in measured.items()}
+        Path(args.baseline).write_text(json.dumps({"isa": ISA, "cpus": cpus}, indent=2, sort_keys=True) + "\n")
         print(f"wrote {args.baseline}")
         return 0
 
-    print(machines(data, saved.get("cpu")))
+    print(machines(data, whose))
     print("| cell | against | baseline | now, both orders | verdict |\n|---|---|---:|---:|---|")
     bad = 0
     for cell in CELLS:
