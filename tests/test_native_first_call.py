@@ -1279,6 +1279,38 @@ def test_what_the_direct_build_refuses_for_good_the_build_with_arrays_refuses_to
         assert got is not False or wanted is None
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_the_direct_build_takes_tables_of_class_keys(q):
+    import sdim.dem as dem
+
+    def build(random_detector=False, **more):
+        c = Circuit(2, q)
+        c.add_gate("N1", 0, pauli_probs={"X*": 0.02})
+        c.add_gate("N2", 0, 1, pauli_probs={("*", 0, 0, 0): 0.01})
+        if more:
+            c.add_gate("N1", 1, **more)
+        c.add_gate("H" if random_detector else "CNOT", *((1,) if random_detector else (0, 1)))
+        c.add_gate("M", [0, 1])
+        c.add_gate("DETECTOR", expr="rec[-1]")
+        c.add_gate("DETECTOR", expr="rec[-2]")
+        return c
+
+    def direct(c, *merge):
+        return dem._store_compiled(_open_store(c), c, 2, q, *merge)
+
+    for merge in (False, True):
+        assert len(direct(build(), merge)) == 5
+        assert len(direct(build(noise_channel="f", prob=0.01), merge)) == 5
+        assert direct(build(pauli_probs={"X": 0.1}), merge) is None
+        assert direct(build(random_detector=True), merge) is False
+    assert direct(build(random_detector=True)) is None
+    model = dem.DetectorErrorModel.from_circuit(build())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dem, "_store_compiled", lambda *args: None)
+        assert str(dem.DetectorErrorModel.from_circuit(build())) == str(model)
+
+
 def test_fresh_dem_refuses_magic_before_noise_errors(monkeypatch):
     import sdim.dem as dem
     c = Circuit(1, 3)

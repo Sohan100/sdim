@@ -420,7 +420,7 @@ nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimen
                            int64_t n1_id, double den1, double den2, double den4, DemInt64 probe_count,
                            DemInt64 probe_qudit, DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
                            nb::handle names, bool merge, DemBool forbidden) {
-    // Most refusals are a T gate or a table, so look for them before the columns are copied.
+    // Most refusals are a T gate or a table without class keys, so look for them before the columns are copied.
     if (!PyList_CheckExact(blocks.ptr()) && !plain_rows(blocks, forbidden.data(), forbidden.shape(0)))
         return nb::none();
     std::vector<int64_t> ends, ids, kinds, qudits, targets;
