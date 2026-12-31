@@ -402,7 +402,7 @@ from ._random import unread_draws
 from ._tasks import _run_tasks, _stream_key
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
-from .circuit import Circuit, _OperationStore
+from .circuit import Circuit, _OperationStore, _copy_with_operations
 from .gatedata import ObservablePartsError
 from ._observables import has_parts
 from . import pauli_channel as _pauli_channel
@@ -7533,15 +7533,7 @@ def _split_build(circuit: Circuit, operations, n_qudits: int, d: int) -> tuple:
     split = _split_noise(operations, n_qudits, d)
     kept, noise, plain = split if split is not None else _split_noise_loop(operations, n_qudits)
 
-    built = circuit
-    if plain:
-        if is_store(kept):
-            # copy.copy would make the circuit's instructions (see Circuit.__getstate__).
-            built = object.__new__(type(circuit))
-            built.__dict__.update(circuit.__dict__)
-        else:
-            built = copy.copy(circuit)
-        built.operations = kept
+    built = _copy_with_operations(circuit, kept) if plain else circuit
     # _build_ir also samples one shot of noise, which is not used.
     ir_array, _, detector_info = Program._build_ir([built], 1, rng=unread_draws())
     return ir_array, detector_info, noise, plain

@@ -22,6 +22,7 @@
 
 #include "decode_rows.hpp"
 #include "match_kernel.hpp"
+#include "shot_decoder.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -571,11 +572,65 @@ class MatchRows {
     sdim_native::WorkPool<Work> pool_;
 };
 
+// The tables of a decoder at q = 2 for the loop of sample_decode.cpp.
+struct MatchShots {
+    nb::object held;
+    const MatchTables* tables;
+    std::vector<uint8_t> matchable;     // by node, whether its events count
+    int64_t detectors, observables;
+
+    MatchShots(nb::object of, U8In1 nodes, int64_t detectors, int64_t observables)
+        : held(std::move(of)), tables(nb::cast<const MatchTables*>(held)), matchable(nodes.data(), nodes.data() + nodes.shape(0)),
+          detectors(detectors), observables(observables) {
+        const auto n = static_cast<int64_t>(matchable.size());
+        if (!tables->usable || tables->n != n || detectors < n || observables < 1 || observables > 64)
+            throw std::invalid_argument("MatchShots: tables that cannot be used, or sizes that do not match");
+    }
+};
+
+// Predicts what decode_match_sparse does.
+class MatchDecoder final : public sdim_native::ShotDecoder {
+  public:
+    explicit MatchDecoder(const MatchShots& shots)
+        : S(shots), matcher_(*shots.tables), all_(std::all_of(shots.matchable.begin(), shots.matchable.end(), [](uint8_t x) { return x != 0; })) {}
+    bool decode(const int64_t* detectors, const uint32_t*, std::size_t n, int64_t* out) override {
+        if (n > static_cast<std::size_t>(kMaxEvents)) return false;
+        if (events_.size() < n) events_.resize(n);
+        const auto nodes = static_cast<int64_t>(S.matchable.size());
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < n && detectors[i] < nodes; ++i) {
+            events_[k] = static_cast<int32_t>(detectors[i]);
+            k += all_ || S.matchable[static_cast<std::size_t>(detectors[i])] != 0;
+        }
+        uint64_t mask = 0;
+        int64_t weight = 0;
+        if (k != 0 && !matcher_.solve(static_cast<int32_t>(k), events_.data(), mask, weight)) return false;
+        for (int64_t o = 0; o < S.observables; ++o) out[o] = static_cast<int64_t>((mask >> o) & 1u);
+        return true;
+    }
+
+  private:
+    const MatchShots& S;
+    Matcher matcher_;
+    bool all_;
+    std::vector<int32_t> events_;
+};
+
 }  // namespace
 
 namespace sdim_native {
 
+bool match_decoder(nb::handle tables, DecoderKind& out) {
+    if (!nb::isinstance<MatchShots>(tables)) return false;
+    const auto* const shots = nb::cast<const MatchShots*>(tables);
+    out.q = 2, out.detectors = shots->detectors, out.observables = shots->observables;
+    out.make = [shots] { return std::make_unique<MatchDecoder>(*shots); };
+    return true;
+}
+
 void bind_decode_match(nb::module_& m) {
+    nb::class_<MatchShots>(m, "MatchShots")
+        .def(nb::init<nb::object, U8In1, int64_t, int64_t>(), "tables"_a, "matchable"_a.noconvert(), "detectors"_a, "observables"_a);
     nb::class_<MatchTables>(m, "MatchTables")
         .def_ro("usable", &MatchTables::usable, "Whether decode_match tries any shot with these tables.")
         .def_rw("guarded", &MatchTables::guarded, "Whether shots that PyMatching may not return from are left. Set it before the first shot.")

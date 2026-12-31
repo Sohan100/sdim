@@ -199,9 +199,6 @@ def threads(k):
     _symbol_run.thread_count = lambda: k
 def runs():
     return _backend._native().symbol_counted_runs()
-def limit(more):
-    pages = int(open("/proc/self/statm").read().split()[0]) * resource.getpagesize()
-    resource.setrlimit(resource.RLIMIT_AS, (pages + more, resource.RLIM_INFINITY))
 """
 
 
@@ -253,18 +250,44 @@ def test_no_memory(q, n):
         threads(1)
         expected = one_shot(c, 3)
         threads(3)
-        for more in range(0, 60):
+        limits = resource.getrlimit(resource.RLIMIT_AS)
+        def limit(more):
+            with open("/proc/self/statm") as f:
+                size = int(f.read().split()[0]) * resource.getpagesize()
+            resource.setrlimit(resource.RLIMIT_AS, (size + more, limits[1]))
+
+        # RLIMIT_AS limits new mappings. Hold spare blocks already in the heap
+        # after the reference run, up to 8 MiB. Only failures of one_shot count.
+        held = []
+        limit(0)
+        try:
+            for _ in range(128):
+                held.append(np.empty(65536, dtype=np.uint8))
+        except MemoryError:
+            pass
+        finally:
+            resource.setrlimit(resource.RLIMIT_AS, limits)
+
+        for more in range(60):
+            # Later shots can use saved forms and skip the threaded run.
+            _symbol_run.operations_of(c).shot_forms = None
             limit(more << 18)
             try:
-                assert np.array_equal(one_shot(c, 3), expected)
-                print("same")
+                got = one_shot(c, 3)
             except MemoryError:
-                print("none")
+                failed = True
+            else:
+                failed = False
+            finally:
+                resource.setrlimit(resource.RLIMIT_AS, limits)
             assert runs() == 0
-            resource.setrlimit(resource.RLIMIT_AS, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+            if not failed:
+                assert np.array_equal(got, expected)
+            print("none" if failed else "same")
         assert np.array_equal(one_shot(c, 3), expected)
+        assert runs() == 0
         """, env={**os.environ, "MALLOC_MMAP_THRESHOLD_": "65536"})        # so that freed memory goes back
-    assert set(out) == {"same", "none"}
+    assert len(out) == 60 and set(out) == {"same", "none"}
 
 
 @needs_native

@@ -4,7 +4,7 @@ from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
 from .circuit import _open_store, CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
-from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS, _NATIVE_STORE, _load_store
+from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS, _NATIVE_STORE, _load_store, _copy_with_operations
 from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
@@ -5080,9 +5080,8 @@ class _FrameCache:
                                             target_index=target_index, gate_id=gate_id, name=name,
                                             params=copies[params_id])
                 operations.append(instruction)
-            frozen = copy.copy(circuit)
+            frozen = _copy_with_operations(circuit, operations)
             frozen.num_qudits, frozen.dimension, frozen.gate_data = num_qudits, dimension, gate_data
-            frozen.operations = operations
             circuits.append(frozen)
         return circuits
 

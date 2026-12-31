@@ -9,6 +9,7 @@
 //   SDIM_TEST_GPU_FAIL     the name of a function that fails
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
