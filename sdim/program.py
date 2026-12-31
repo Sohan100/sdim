@@ -4,7 +4,7 @@ from typing import Tuple, Optional, Callable
 from _thread import RLock
 import weakref
 from .circuit import _open_store, CircuitInstruction, Circuit, _OperationStore, _ROW_TYPE, _block_instructions, _run_lock_of
-from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS, _NATIVE_STORE, _load_store, _copy_with_operations
+from .circuit import _fork_locks_of, _FORK_MODULE_LOCKS, _native_store, _load_store, _copy_with_operations
 from .gatedata import OBSERVABLE_PART_ID, SWEEP_ID, _REFUSED_GATE_IDS, ObservablePartsError, _magic_gate_name, _non_clifford_gate_error
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .tableau.tableau_composite import PendingWeyl, WeylTableau
@@ -5541,7 +5541,7 @@ def _under_circuits(circuits, work, *args):
     held = [_circuit_lock(circuit) for circuit in sorted(circuits, key=id)]
     locks = tuple([one.lock if type(one) is _OperationStore else one for one in held if one is not _NO_LOCK])
     if _load_store():
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         if hasattr(native, "_under_locks"):
             if _FORKING:
                 _let_fork()     # the extension takes the locks in this call

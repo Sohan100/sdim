@@ -29,7 +29,7 @@ from __future__ import annotations
 from array import array
 from typing import NamedTuple
 
-from .circuit import _NATIVE_STORE, _ROW_TYPE, _OperationStore, _terms_params, operations_of
+from .circuit import _native_store, _ROW_TYPE, _OperationStore, _terms_params, operations_of
 from .gatedata import GateData
 from .program import _record_template, _resolve_record_references
 from ._tls import np
@@ -642,7 +642,7 @@ def find_periods(circuit, min_saved: int = 8, min_rows: int | None = None) -> tu
     """
     operations = operations_of(circuit)
     min_saved = max(1, min_saved)
-    native = _NATIVE_STORE[0]
+    native = _native_store()
     if min_rows is None:
         min_rows = _MIN_ROWS
     if type(operations) is not _OperationStore:

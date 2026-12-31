@@ -34,7 +34,7 @@ _ONE_TERM = _LazyPattern(globals(), "_ONE_TERM", _TERM)
 
 def repeat(circuits: list) -> bool:
     """Whether circuits that run one after another have an index more than once."""
-    native = _circuit._NATIVE_STORE[0]
+    native = _circuit._native_store()
     found = None if native is None else native.indices_repeat(circuits)
     if found is None:
         seen: set = set()

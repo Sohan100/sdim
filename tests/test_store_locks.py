@@ -26,7 +26,6 @@ def mode(request, monkeypatch):
         pytest.skip("needs the C++ extension")
     if request.param == "python":
         monkeypatch.setattr(module, "_NATIVE_STORE", [None])
-        monkeypatch.setattr(program, "_NATIVE_STORE", module._NATIVE_STORE)
         monkeypatch.setattr(module, "_append_known", module._no_append_known)
     return request.param
 

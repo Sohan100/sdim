@@ -232,6 +232,20 @@ def _load_store() -> bool:
     return _NATIVE_STORE[0] is not None
 
 
+def _native_store():
+    """
+    sdim._native if the stores use it, or None.  All code but _load_store asks here.  Reading a text leaves the C++ side of the
+    stores to the first call that needs it, which is set up here if the extension is there.  This loads no module,
+    so it may be called while a lock is held.
+    """
+    native = _NATIVE_STORE[0]
+    if native is None and _append_known is _first_append_known:
+        extension = sys.modules.get("sdim._extension")
+        if extension is not None and extension.loaded():
+            _load_store()
+    return _NATIVE_STORE[0] if native is None else native       # another thread may have set it up meanwhile
+
+
 def _no_append_known(circuit, gate_name, control, target, kwargs) -> bool:
     return False
 
@@ -1074,7 +1088,7 @@ class _OperationStore:
         one, else as an odd row that keeps it (indices outside int64 or not exact ints, ...).  The C++
         store_append does the same.
         """
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         if native is None:
             if (len(self.rows) >> 5) + len(self.pending) >= _MAX_ROWS:
                 raise OverflowError("a circuit holds at most 2**31 - 1 add_gate calls and loops")
@@ -1310,7 +1324,7 @@ class _OperationStore:
         from ._tls import np
         if self.pending:
             self._pack()
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         self.version += 1
         if native is not None and native.store_terms_rows(self, head, records, ends, coefs, q, before):
             return
@@ -1506,7 +1520,7 @@ class _OperationStore:
     def _slice(self, start: int, stop: int) -> "_OperationStore":
         """A new store of the rows start to stop, whole loops, with the params and terms they use."""
         store = _OperationStore()
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         if native is not None:
             native.store_slice(self, store, start, stop)
             return store
@@ -1606,7 +1620,7 @@ class _OperationStore:
         Out of memory a list may not even get shorter, which it does without the allocator.  The caller gets it
         before the join and calls it itself, as a signal handler could run at the start of a Python function.
         """
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         return None if native is None else native.store_cut
 
     def join(self, nodes, fields=None, width=0) -> bool:
@@ -1767,7 +1781,7 @@ class _OperationStore:
                 if not self._put(child, stores, count + 1):
                     return False
         else:
-            native, key, (owner, seen) = _NATIVE_STORE[0], id(node), self.behind
+            native, key, (owner, seen) = _native_store(), id(node), self.behind
             put = _OperationStore._put_calls if native is None else native.store_put_calls
             known = self.joined.get(key, owner.joined.get(key))
             # It writes behind the last row that the tail knows, so not once the store itself has another one.
@@ -1834,7 +1848,7 @@ class _OperationStore:
             self._pack()
         if self.short is not None:
             self._refold()
-        native, seen, folded, odd, old_params, old_qudits, old_targets, old_sums, was = _NATIVE_STORE[0], self.version, self.rows, self.odd, self.params, self.qudits, self.targets, (self.terms, self.term_ends), (self.covered, self.taken)
+        native, seen, folded, odd, old_params, old_qudits, old_targets, old_sums, was = _native_store(), self.version, self.rows, self.odd, self.params, self.qudits, self.targets, (self.terms, self.term_ends), (self.covered, self.taken)
         if not self.folded or self.short is not None or self.pending:
             return _AGAIN
         # The rows for `short` as they are before the params are copied: another thread can give a row its dict
@@ -1973,7 +1987,7 @@ class _OperationStore:
         the store, and a change that has copied the rows before drops it.  Any dict if `layout` is given and is
         another one by now.
         """
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         if native is not None:
             if layout is None or self.layout == layout: return native.store_params(self, row)      # noqa: E701, E702
             return _EMPTY
@@ -2010,7 +2024,7 @@ class _OperationStore:
         _params, but the one dict _EMPTY for the calls without parameters.  Not for a store with odd rows.
         `layout` as in _reads.
         """
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         if native is not None:
             if self.layout == layout: return native.store_params_list(self, count)      # noqa: E701, E702
             return []
@@ -2024,7 +2038,7 @@ class _OperationStore:
         stop = count if stop is None else min(stop, count)
         if not self.rows: return self.pending[start:stop]      # noqa: E701, E702
         self._packed()
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         if native is not None:
             stop = max(start, stop)
             if self.layout == layout: return native.store_tuples(self, start, stop)      # noqa: E701, E702
@@ -2086,7 +2100,7 @@ class _OperationStore:
     def flat(self):
         """What sdim._native's readers of a whole store take: the store, or its tuples where it has odd rows."""
         self._packed()
-        return self._tuples() if self.odd or _NATIVE_STORE[0] is None else self
+        return self._tuples() if self.odd or _native_store() is None else self
 
     @_reads
     def params_list(self, layout, count: int) -> list:
@@ -2211,7 +2225,7 @@ class _OperationStore:
         if cache is not None and cache[0] == count:
             return cache[1]
         native, derived = _backend_module()._native(), {}
-        if native is not None and self.term_ends and not self.odd and _NATIVE_STORE[0] is not None:
+        if native is not None and self.term_ends and not self.odd and _native_store() is not None:
             bare = self._bare
             if bare is None or bare[0] != count:
                 if self.layout == layout and not self.odd and not self.pending: result = native.store_arrays(self, False)      # noqa: E701, E702
@@ -2228,7 +2242,7 @@ class _OperationStore:
             return result
         if native is not None:
             # The loop below in one pass.  An append by another thread may add a call to it.
-            if self.odd or _NATIVE_STORE[0] is None:
+            if self.odd or _native_store() is None:
                 result = native.store_block_arrays(self._tuples(0, count), count)
             else:
                 if self.layout == layout and not self.odd and not self.pending: result = native.store_arrays(self, True)      # noqa: E701, E702
@@ -2290,7 +2304,7 @@ class _OperationStore:
         return result
 
     def __len__(self):
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         if self.folded and not self.odd and not self.pending and native is not None:
             length = native.store_length(self)
             if 0 <= length < 1 << 31:
@@ -2540,7 +2554,7 @@ _READ_SLOTS = frozenset(_OperationStore.__slots__) - {"version", "layout", "read
 
 def _block_instructions(blocks) -> list:
     """The CircuitInstructions of calls, given as _Calls or as the tuples of a store's `blocks`, in order."""
-    native = _NATIVE_STORE[0]
+    native = _native_store()
     if native is not None and type(blocks) is _Calls:
         store, made = blocks.store, None
         if not store.pending and not store.odd and not store.folded and blocks.layout in (None, store.layout): made = native.store_instructions(store, CircuitInstruction, blocks.start, blocks.stop)      # noqa: E701, E702
@@ -2664,7 +2678,7 @@ def _list_of(circuit) -> list:
 
 def _is_small(circuit) -> bool:
     """Whether a Circuit has at most _SMALL_CALLS operations, no list or loops yet, and no C++ join."""
-    if _NATIVE_STORE[0] is not None:
+    if _native_store() is not None:
         return False
     store, most = circuit.__dict__.get("operations"), _SMALL_CALLS
     if type(store) is not _OperationStore or store.folded or len(store.qudits) > 8 * most:
@@ -2677,7 +2691,7 @@ def _is_small(circuit) -> bool:
 def _joins_lists(store, other) -> bool:
     """Whether `a += b` joins lists for speed: without sdim._native, where neither holds a loop."""
     more = other.__dict__.get("operations") if type(other) is Circuit else None
-    return (_NATIVE_STORE[0] is None and _SMALL_CALLS >= 0 and not store.folded
+    return (_native_store() is None and _SMALL_CALLS >= 0 and not store.folded
             and not (type(more) is _OperationStore and more.folded))
 
 
@@ -2700,7 +2714,7 @@ def _copy_of(circuit, gate_data=None):
     operations = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
     if type(operations) is not _OperationStore:
         return None
-    made, native = Circuit(circuit.num_qudits, circuit.dimension, None, gate_data), _NATIVE_STORE[0]
+    made, native = Circuit(circuit.num_qudits, circuit.dimension, None, gate_data), _native_store()
     if (native is not None and native.circuit_again(made.__dict__, circuit.__dict__, _SHARED_MADE[0], _Shared)
             and "_ancilla" not in circuit.__dict__):
         return made             # one without loops
@@ -3800,7 +3814,7 @@ class Circuit:
 
         marked = "_ancilla" in getattr(self, "__dict__", ()) or "_ancilla" in getattr(other, "__dict__", ())
         if (not marked and not (_is_small(self) and _is_small(other))
-                and (_nodes_of(other) is not None if _NATIVE_STORE[0] is None else type(operations_of(other)) is _OperationStore)):
+                and (_nodes_of(other) is not None if _native_store() is None else type(operations_of(other)) is _OperationStore)):
             joined = _copy_of(self)
             if joined is not None and joined._join_shared(other):
                 _ancilla.unmark(joined)
@@ -3883,7 +3897,7 @@ class Circuit:
 
     def _join_shared(self, other) -> bool:
         """What __iadd__ does where the instructions of `other` need not be made.  Else False, with no change."""
-        native = _NATIVE_STORE[0]
+        native = _native_store()
         if (native is not None and type(self) is Circuit and type(other) is Circuit
                 and native.circuit_again(self.__dict__, other.__dict__, _SHARED_MADE[0], _Shared)):
             return True         # one more round of the same circuit, or a plain one behind the others
