@@ -233,7 +233,7 @@ target_link_libraries(_native PRIVATE Threads::Threads)
 # -U option names it, and nanobind passes one for each name in its cmake/darwin-ld-cpython.sym. The
 # CPython functions below are called by the sources but missing from that list; any other is an
 # "Undefined symbols" link error on macOS alone. tests/test_native.py checks the list.
-set(SDIM_DARWIN_UNDEFINED PyDict_AddWatcher PyDict_Unwatch PyDict_Watch PyFunction_GetGlobals
+set(SDIM_DARWIN_UNDEFINED PyDict_AddWatcher PyDict_Unwatch PyDict_Watch PyFunction_GetDefaults PyFunction_GetGlobals
     PyFunction_Type PyMethod_Type PyObject_CallOneArg PyUnicode_FromKindAndData PyUnicode_New _PyByteArray_empty_string)
 if(APPLE)
   foreach(sdim_sym IN LISTS SDIM_DARWIN_UNDEFINED)

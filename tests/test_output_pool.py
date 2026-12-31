@@ -626,7 +626,7 @@ def test_forked_child_starts_with_an_empty_pool(pool):
     answer = os.read(read, 1)
     os.close(read)
     _, code = os.waitpid(pid, 0)
-    assert answer == b"\x00" and os.WEXITSTATUS(code) == 0
+    assert answer == b"\x00" and os.WIFEXITED(code) and os.WEXITSTATUS(code) == 0
     assert (kept == 9).all() and pool._output_pool_stats()["retained_bytes"] > 0
 
 
