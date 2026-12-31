@@ -1310,11 +1310,13 @@ def from_stim(text: str, dimension: int = 2, *, return_info: bool = False):
         Circuit, or (Circuit, StimInfo) with `return_info`.
 
     Raises:
-        ValueError: If the dimension is not a prime, and for a refused or malformed instruction, with
-            its line number.
+        ValueError: If the dimension is not a prime below 2**31, and for a refused or malformed instruction,
+            with its line number.
     """
     if isinstance(dimension, bool) or not gatedata._is_prime_dimension(int(dimension)):
         raise ValueError(f"from_stim reads a circuit at a prime dimension q (2, 3, 5, ...), not {dimension!r}")
+    if int(dimension) >= 2 ** 31:            # Circuit refuses it too, but the native reader would say it in its own words
+        raise ValueError("Dimension must be less than 2**31")
     read = (None if _INDEX_EVERY_TEXT and gatedata._OBSERVABLE_PARTS
             or gatedata._TAGS and _tags._TAGGED.search(text)
             or gatedata._IDENTITY_ERRORS and re.search("i_error", text, re.IGNORECASE)
