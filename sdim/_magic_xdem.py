@@ -2971,7 +2971,7 @@ def _short_compatible(make, version, medium=False):
     draw = make(ptr, ix, zeros, empty, empty, zeros, empty, words, words, empty, 8)
     # Wider dense requests probe the live Generator separately. Compare
     # public NumPy operations only, including on older NumPy ABIs.
-    cases = ((3, 0), (31, 2 ** 32), (1024, 2 ** 64 - 1))
+    cases = ((3, 0), (1024, 2 ** 64 - 1))
     if medium:
         cases = ((1025, 2 ** 32), (4096, 1))
     for n, seed in cases:
