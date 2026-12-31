@@ -11,7 +11,7 @@ import sys
 import numpy as np
 import pytest
 
-from sdim import Circuit, Program, _backend, _circuit_core, program
+from sdim import Circuit, Program, _backend, _circuit_core, _object_shot, program
 from sdim.tableau import tableau_runner
 
 native = _backend._native()
@@ -84,11 +84,11 @@ def shots(circuit, seed, how, call, monkeypatch, count=2, start=None):
     each of the first two took its noise."""
     ran = []
     with monkeypatch.context() as m:
-        run = _circuit_core.tableau_shot
+        run = _object_shot.tableau_shot
         if how == "object":
-            m.setattr(_circuit_core, "tableau_shot", lambda *a: (done := run(*a), ran.append(done is not None))[0])
+            m.setattr(_object_shot, "tableau_shot", lambda *a: (done := run(*a), ran.append(done is not None))[0])
         else:
-            m.setattr(_circuit_core, "tableau_shot", lambda *_: None)
+            m.setattr(_object_shot, "tableau_shot", lambda *_: None)
         if how == "native":
             for name in ("run_lazy_shot", "run_lazy_results", "_native_records"):
                 kept = getattr(tableau_runner.TableauRunner, name)

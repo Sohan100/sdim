@@ -24,6 +24,7 @@ import numpy as np
 
 from . import _backend, _streams
 from ._arrays import same_array
+from ._circuit_object import circuit_core as _circuit_core, load_for_calls
 from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._locks import alone_under_lock, under_lock
@@ -1061,9 +1062,7 @@ class FixedFrame(PendingFrame):
         if self.initial is not None:
             return None
         if "_fixed_records" not in kept:
-            from ._circuit_core import composite_reference
-
-            kept["_fixed_records"] = composite_reference(self.plan.circuit())
+            kept["_fixed_records"] = _circuit_core().composite_reference(self.plan.circuit())
         return kept["_fixed_records"]
 
     def default_tableau(self):
@@ -1259,9 +1258,12 @@ def _small_calls():
 
 
 @lru_cache(maxsize=1)
-def _circuit_core():
-    from . import _circuit_core as module
-    return module
+def load_for_detectors(program) -> None:
+    """Loads the modules for the detectors of a program that are still missing, before a call takes a lock."""
+    load_for_calls(False)
+    stores = map(operations_of, program.circuits)
+    if any(type(store) is _OperationStore and (store.unread is not None or store.folded) for store in stores):
+        _circuit_core()
 
 
 def takes_few(store) -> bool:

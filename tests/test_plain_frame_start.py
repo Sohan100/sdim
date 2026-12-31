@@ -50,15 +50,15 @@ def test_open_store_does_not_load_block_engine(q, shots, packed, monkeypatch):
 def test_replaced_draw_before_first_object_import(method, monkeypatch):
     """A method patched while the object engine was idle is still a replacement."""
     import importlib.util
-    from sdim import _circuit_core
+    from sdim import _object_shot
 
-    spec = importlib.util.spec_from_file_location("sdim._first_frame_object", _circuit_core.__file__)
+    spec = importlib.util.spec_from_file_location("sdim._first_frame_object", _object_shot.__file__)
     fresh = importlib.util.module_from_spec(spec)
     with monkeypatch.context() as patch:
         patch.setattr(random, method, lambda *args: 0)
         spec.loader.exec_module(fresh)
         assert not fresh._own_generators()
-    assert fresh._own_generators() == _circuit_core._own_generators()
+    assert fresh._own_generators() == _object_shot._own_generators()
 
 
 @pytest.mark.parametrize("module,method", [
@@ -68,7 +68,7 @@ def test_replaced_draw_before_first_object_import(method, monkeypatch):
 def test_stock_draw_rebinding_and_replacement(module, method, monkeypatch):
     import importlib.util
     from types import MethodType
-    from sdim import _circuit_core as core
+    from sdim import _object_shot as core
 
     own = random._inst if module is random else np.random.mtrand._rand
     other = random.Random(31) if module is random else np.random.RandomState(31)
@@ -97,7 +97,7 @@ def test_stock_draw_rebinding_and_replacement(module, method, monkeypatch):
 
 
 def test_stock_draw_builtins_check_receiver_and_method():
-    from sdim import _circuit_core as core
+    from sdim import _object_shot as core
 
     # Each attribute read returns a new wrapper. A method of the same receiver can still differ.
     assert core._same_draw(random._inst.random, random._inst.random)

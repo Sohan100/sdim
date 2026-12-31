@@ -14,7 +14,6 @@ import sys
 from array import array
 from functools import lru_cache
 from threading import RLock
-from types import BuiltinMethodType, MethodType
 
 import numpy as np
 
@@ -25,12 +24,11 @@ from . import gatedata
 from ._circuit_object import _engine_kind, arrays_of, core_of_store, held_core, ready_core  # noqa: F401
 from ._lazy_jit import thread_count
 from ._locks import under_lock
+from ._object_shot import noisy_records, tableau_shot  # noqa: F401
 from ._sampling import _sample_dtype
-from .pauli_channel import pauli_table_sampler
 from ._prime_powers import part_seeds, prime_powers
 from .gatedata import GateData, _held_params, _is_prime_dimension, _pauli_product, parse_pauli_product
-from .tableau import tableau_runner
-from .tableau._draws import measurement_outcome, outcome_generator, stock_getrandbits, with_private_draws
+from .tableau._draws import measurement_outcome, stock_getrandbits, with_private_draws
 
 _GATE_IDS = {"I": 0, "X": 1, "X_INV": 2, "Z": 3, "Z_INV": 4, "H": 5, "H_INV": 6, "P": 7, "P_INV": 8, "CNOT": 9, "CNOT_INV": 10,
              "CZ": 11, "CZ_INV": 12, "SWAP": 13, "M": 14, "M_X": 15, "RESET": 16, "N1": 17, "N2": 18, "TICK": 21}
@@ -70,89 +68,6 @@ def noiseless_shot(core, seed: int, shot: int = 0, resets: bool = True):
     return core.noiseless_shot(seed, shot, resets, _backend.native_isa())
 
 
-_PYTHON_BYTES = random._inst.randbytes
-_PYTHON_DRAWS = random._inst.random, random._inst.uniform, random._inst.randint, random._inst.getrandbits
-
-
-def _same_draw(draw, stock) -> bool:
-    """A fresh binding of a stock method is fine. Never ask a replacement how it compares."""
-    kind = type(draw)
-    if kind is not type(stock):
-        return False
-    if kind is MethodType:
-        # Method equality can call __eq__ on a user-provided callable bound to the generator.
-        return draw.__self__ is stock.__self__ and draw.__func__ is stock.__func__
-    # A built-in wrapper compares the function and bound receiver in C.
-    return kind is BuiltinMethodType and draw == stock
-
-
-def _own_outcomes() -> bool:
-    """Whether the outcomes of a tableau shot come from Python's own global generator, and nobody replaced it."""
-    return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
-            and _same_draw(random.random, _PYTHON_DRAWS[0]) and _same_draw(random.uniform, _PYTHON_DRAWS[1])
-            and _same_draw(random.randint, _PYTHON_DRAWS[2]) and _same_draw(random.getrandbits, _PYTHON_DRAWS[3]))
-
-
-def _own_generators() -> bool:
-    """Whether the noise of a tableau shot comes from Python's and NumPy's own global generators, and nobody replaced them."""
-    # Keep NumPy's random module lazy even if the object engine is imported to read a circuit.
-    draws = np.random
-    own = draws.mtrand._rand
-    # Before get_bit_generator there was no way to set another one.
-    kind = getattr(draws, "get_bit_generator", None)
-    return (_own_outcomes()
-            and _same_draw(draws.uniform, own.uniform) and _same_draw(draws.randint, own.randint)
-            and (kind is None or type(kind()) is draws.MT19937))
-
-
-def _table_of(params, qudits: int, q: int):
-    """The bounds and powers of a noise gate with a table (NoiseTable of noisy_shot.hpp), or None if the older ways take it."""
-    try:
-        if params.get("pauli_probs") is not None:
-            sampler = pauli_table_sampler(params["pauli_probs"], q, qudits)
-            cumulative, powers, uniform = sampler.cumulative, sampler.exponents, sampler.uniform
-        elif qudits == 2:
-            p = np.asarray(params["prob_dist"], dtype=float).reshape(-1)
-            if p.size != q ** 4:
-                return None
-            np.random.RandomState(0).choice(p.size, p=p)        # raises for what isn't a distribution
-            cumulative = p.cumsum()
-            cumulative /= cumulative[-1]
-            powers, uniform = np.stack(np.unravel_index(np.arange(p.size), (q,) * 4), axis=1), False
-        else:
-            return None
-    except (KeyError, TypeError, ValueError):
-        return None
-    if len(cumulative) == 0:        # a table without entries still draws its number
-        cumulative, powers = np.zeros(1), np.zeros((1, 2 * qudits), np.int64)
-    # u < c for u = k / 2^53 is k < ceil(2^53 c).
-    bounds = np.ceil(np.ldexp(cumulative, 53)).astype(np.uint64)
-    padded = np.zeros((len(bounds), 4), np.uint32)
-    padded[:, :2 * qudits] = powers
-    return bounds.tobytes(), padded.tobytes(), bool(uniform)
-
-
-def noisy_records(core, objects=()):
-    """
-    One shot with noise, by the draws of a tableau shot of sdim 2.0, for the tests against it: `row()` is the array that
-    `Program(circuit).sample_measurements(1, method="tableau")` gives, `arrays()` and `results(...)` have the qudits and flags.
-    Python's `random` and NumPy's global generator are left as that shot leaves them. The object keeps the errors, so a
-    `LazyTableau` with it as `records` makes the tableau at the end of the shot when that is read. `objects` are those of the
-    HeldCircuit, for noise with a table. None, with nothing drawn, where the older ways have to run.
-    """
-    noise = core.has_noise()
-    if not _is_prime_dimension(core.dimension) or not (_own_generators() if noise else _own_outcomes()):
-        return None
-    if not noise:       # NumPy's generator isn't read, and loading it takes some ms
-        return core.noisy_shot(_PYTHON_BYTES, _PYTHON_BYTES, [], _backend.native_isa())
-    tables = []
-    if objects:
-        tables = [None] * len(objects)
-        for slot, qudits in core.tables():
-            tables[slot] = _table_of(objects[slot], qudits, core.dimension)
-    return core.noisy_shot(_PYTHON_BYTES, np.random.mtrand._rand.bytes, tables, _backend.native_isa())
-
-
 def reference_records(core, seed: int):
     """
     The outcomes of every M, M_X and RESET, in the order of the circuit, of the shot without noise that a tableau gives when its outcomes
@@ -163,52 +78,6 @@ def reference_records(core, seed: int):
         return None
     records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False)
     return None if records is None else records.row()[0]
-
-
-def tableau_shot(circuit, initial):
-    """
-    (LazyTableau, records) of a shot of `noisy_records` from the default tableau `initial`, for a circuit whose gates have been
-    checked. None, with nothing drawn, where the older ways have to run.
-    """
-    unread = getattr(circuit.__dict__.get("operations"), "unread", None)
-    if unread is not None and (kept := unread[0].__dict__.get("shot_arrays")) is not None:
-        core = unread[1][0]
-        if (core.num_qudits == circuit.num_qudits == initial.num_qudits and core.dimension == circuit.dimension == initial.dimension
-                and (ran := tableau_runner.flat_shot(kept[0], initial, True, kept[1])) is not None):
-            return ran
-    if not (tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED and tableau_runner._BIT_ROWS):
-        return None
-    held = held_core(circuit)
-    if held is None or (held[0].num_qudits, held[0].dimension) != (initial.num_qudits, initial.dimension):
-        return None
-    if unread is not None and unread[1] is held and _keeps_shot_arrays(unread):
-        return tableau_shot(circuit, initial)
-    lazy = tableau_runner.LazyTableau.after(initial)
-    if lazy is None or (records := noisy_records(*held[:2])) is None:
-        return None
-    if "left_out" not in held[2]:
-        held[2]["left_out"] = records.left_out()
-    lazy.records = records
-    return lazy, records
-
-
-def _keeps_shot_arrays(unread) -> bool:
-    """
-    Makes the arrays of a noiseless circuit that has only been read as an object, once, if its tableau shots take less time with them.
-    Not for the first shot, which costs less without them and shows how many operations of repeated rounds are left out. They stay
-    with the function that reads the store, so they go when it is read.
-    """
-    core, _, known = unread[1]
-    if "left_out" not in known or "shot_arrays" in known:
-        return False
-    arrays = None if core.has_noise() or not core.worth_arrays(known["left_out"]) else arrays_of(unread)
-    known["shot_arrays"] = arrays is not None
-    if arrays is None:
-        return False
-    from .program import _records_needed_cached
-
-    unread[0].shot_arrays = arrays, _records_needed_cached
-    return True
 
 
 def noisy_shot(core, objects=()):

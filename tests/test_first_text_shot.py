@@ -1,0 +1,285 @@
+"""The first shot without noise of a circuit that was read from a Stim text runs the text's own circuit object. It gives what every other way gives."""
+import copy
+import os
+import pickle
+import random
+import signal
+import subprocess
+import sys
+import threading
+
+import numpy as np
+import pytest
+
+from sdim import Program, _backend, _circuit_core, _extension, _first_sample, _object_shot, stim_io
+from sdim.__main__ import main
+from sdim.program import SimulationOptions
+from sdim.stim_io import from_stim
+
+native = pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
+LOOPS = "R 0 1\nH 0\nREPEAT 5 {\nCX 0 1\nMR 1\nREPEAT 2 {\nMX 0\nM 0\n}\n}\nM 0 1\nDETECTOR rec[-1]\n"
+CALLS = {
+    "simulate": lambda p: p.simulate(1),
+    "tableau": lambda p: p.sample_measurements(1, method="tableau"),
+    "frame": lambda p: p.sample_measurements(1),
+    "packed": lambda p: p.sample_measurements(1, dtype=np.uint8, bit_packed=p.circuits[0].dimension == 2),
+}
+
+
+def random_text(r: random.Random, q: int) -> str:
+    n, lines, records = r.choice([2, 3, 6, 11]), [], 0
+    ones = ["H", "S", "X", "Z"] + ["C_XYZ", "SQRT_X", "Y"] * (q == 2)
+    twos = ["CX", "CZ", "SWAP"] + ["ISWAP", "CY"] * (q == 2)
+    measures = ["M", "MX", "MR"] + ["MY", "MRX"] * (q == 2)
+
+    def block(depth):
+        nonlocal records
+        for _ in range(r.randint(2, 14)):
+            kind, (a, b) = r.random(), r.sample(range(n), 2)
+            if kind < .3:
+                lines.append(f"{r.choice(ones)} {a}")
+            elif kind < .55:
+                lines.append(f"{r.choice(twos)} {a} {b}")
+            elif kind < .75:
+                lines.append(f"{r.choice(measures)} {a}")
+                records += 1
+            elif kind < .8:
+                lines.append(f"R {a}")
+            elif kind < .84 and q == 2:
+                lines.append(f"MPP X{a}*Z{b}")
+                records += 1
+            elif kind < .845 and q == 2 and records:
+                lines.append(f"CX rec[-1] {a}")
+            elif kind < .9 and records:
+                lines.append("DETECTOR rec[-1]")
+            elif depth < 2:
+                lines.append(f"REPEAT {r.choice([1, 2, 9])} {{")
+                block(depth + 1)
+                lines.append("}")
+
+    block(0)
+    return "\n".join([*lines, "M " + " ".join(map(str, range(n)))]) + "\n"
+
+
+def tidy(made):
+    if isinstance(made, np.ndarray):
+        return made.dtype.str, made.shape, made.tolist()
+    return [tidy(part) for part in made] if isinstance(made, list) else repr(made)
+
+
+def outcome(call, program, seed: int):
+    """What the call gives or raises, and what the generators and the tableau are after it. `program` can be a circuit."""
+    random.seed(seed)
+    np.random.seed(seed)
+    try:
+        if not isinstance(program, Program):
+            program = Program(program)
+            program.__dict__["_first_row"] = True       # the way of the later calls, which makes a plan
+        made = tidy(call(program))
+    except Exception as error:
+        made = type(error), str(error)
+    draws = random.random(), np.random.random()
+    return made, draws, None if type(made[0]) is type else str(program.stabilizer_tableau)
+
+
+@pytest.mark.parametrize("name", CALLS)
+@pytest.mark.parametrize("q", [2, 3, 7])
+def test_the_first_shot_is_that_of_the_built_circuit(q, name):
+    r = random.Random(q)
+    for seed in range(40):
+        text = random_text(r, q)
+        try:
+            program = Program(from_stim(text, q))
+        except ValueError:                              # feedback
+            continue
+        got = outcome(CALLS[name], program, seed)
+        other = from_stim(text, q)
+        list(other.operations)                      # reads the text into the store
+        assert got == outcome(CALLS[name], other, seed), text
+
+
+@native
+def test_the_shot_reads_no_operations():
+    for call in CALLS.values():
+        circuit = from_stim(LOOPS)
+        store = circuit.__dict__["operations"]
+        program = Program(circuit)
+        call(program)
+        assert store.unread is not None
+        assert program.simulate(1) and store.unread is not None
+
+
+@pytest.mark.parametrize("name", CALLS)
+@pytest.mark.parametrize("q", [2, 5])
+def test_a_circuit_edited_after_the_shot(q, name):
+    call = CALLS[name]
+    circuit, other = from_stim(LOOPS, q), from_stim(LOOPS, q)
+    program = Program(circuit)
+    call(program)
+    for c in circuit, other:
+        c.add_gate("X", 0)
+        c.add_gate("M", 0)
+    fresh = Program(other)
+    for seed in range(4):
+        assert outcome(call, program, seed) == outcome(call, fresh, seed)
+
+
+@pytest.mark.parametrize("copied", [copy.copy, copy.deepcopy, lambda p: pickle.loads(pickle.dumps(p))])
+@pytest.mark.parametrize("name", CALLS)
+def test_copies_and_pickles(name, copied):
+    call = CALLS[name]
+    program, plain = Program(from_stim(LOOPS)), Program(from_stim(LOOPS))
+    random.seed(3), np.random.seed(3)
+    first = tidy(call(program))
+    random.seed(3), np.random.seed(3)
+    assert tidy(call(plain)) == first
+    twin = copied(program)
+    assert str(twin.stabilizer_tableau) == str(plain.stabilizer_tableau)
+    for seed in range(4):
+        assert outcome(call, twin, seed) == outcome(call, program, seed) == outcome(call, plain, seed)
+
+
+def test_the_first_shot_with_options_and_replaced_draws(monkeypatch):
+    for options in ({"record_tableau": True}, {"verbose": False}, {"force_zero": True}):
+        try:
+            options = SimulationOptions(shots=1, **options)
+        except TypeError:
+            continue
+        assert Program(from_stim(LOOPS)).simulate(options=options)
+    monkeypatch.setattr(random, "getrandbits", lambda k: 1)
+    monkeypatch.setattr(random, "choice", lambda items: items[1])
+    built = from_stim("H 0\nM 0\n")
+    list(built.operations)
+    assert tidy(Program(from_stim("H 0\nM 0\n")).simulate(1)) == tidy(Program(built).simulate(1))
+
+
+def test_threads_that_start_with_one_program():
+    for call in CALLS.values():
+        for _ in range(15):
+            program, start, got = Program(from_stim(LOOPS)), threading.Barrier(4), []
+
+            def run():
+                start.wait()
+                got.append(tidy(call(program)))
+
+            threads = [threading.Thread(target=run) for _ in range(4)]
+            [t.start() for t in threads]
+            [t.join(30) for t in threads]
+            assert len(got) == 4
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
+def test_an_interrupt_leaves_the_program_usable():
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    text, stopped = LOOPS * 40, 0
+    old = signal.signal(signal.SIGALRM, stop)
+    try:
+        for call in CALLS.values():
+            for step in range(60):
+                program = Program(from_stim(text))
+                try:
+                    signal.setitimer(signal.ITIMER_REAL, 5e-6 + step * 1e-5)
+                    call(program)
+                    signal.setitimer(signal.ITIMER_REAL, 0)
+                except Stop:
+                    stopped += 1
+                got = []
+                thread = threading.Thread(target=lambda: got.append(call(program)))     # it hangs on a lock that is still held
+                thread.start()
+                thread.join(30)
+                assert got
+                program.stabilizer_tableau
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    assert stopped
+
+
+@native
+@pytest.mark.skipif("random" in vars(np) and np.lib.NumpyVersion(np.__version__) < "2.0.0", reason="NumPy loads numpy.random itself")
+@pytest.mark.parametrize("call", ["simulate(1)", "sample_measurements(1)", "sample_measurements(1, method='tableau')"])
+def test_a_noiseless_shot_loads_no_numpy_random(call):
+    code = (f"import sys, numpy\nfrom sdim import Program\nfrom sdim.stim_io import from_stim\n"
+            f"Program(from_stim({LOOPS!r})).{call}\nassert 'numpy.random' not in sys.modules")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+# The command line
+
+@native
+def test_the_records_of_the_command_line_are_those_of_the_first_row():
+    r, module, compared = random.Random(8), _backend._native(), 0
+    for seed in range(60):
+        q = r.choice([2, 3, 5])
+        text = random_text(r, q)
+        core = module._CircuitCore.from_text(text, q, 10 ** 8)
+        values = None if core is None else module.text_bytes(core, seed)
+        if values is not None:
+            want = _circuit_core.noiseless_shot(core, seed, 0, False)[0]
+            assert list(values) == want.tolist()
+            compared += 1
+    assert compared > 30
+
+
+def test_the_limit_is_that_of_the_reader():
+    assert _first_sample._MOST == stim_io.MAX_INSTRUCTIONS
+
+
+FIXED = "X 0\nM 0 1\nMR 0\nR 1\nREPEAT 3 {\nX 0\nM 0\n}\nM 0 1\n"
+
+
+@native
+@pytest.mark.parametrize("more", [[], ["--dimension", "3"], ["--out_format", "b8"], ["--out_format=dets", "--dimension=5"],
+                                  ["--shots", "1", "--stim"], ["--out_format", "r8"]])
+def test_the_short_way_writes_what_main_writes(more, tmp_path, capfdbinary):
+    path = tmp_path / "a.stim"
+    path.write_text(FIXED)
+    args = ["sample", "--in", str(path), *more]
+    for out in [], ["--out", str(tmp_path / "out")]:
+        got = []
+        for way in _first_sample.sample, main:
+            assert way(args + out) == 0
+            sys.stdout.flush()
+            got.append((capfdbinary.readouterr(), (tmp_path / "out").read_bytes() if out else None))
+        assert got[0] == got[1] and (got[0][0].out or got[0][1])
+
+
+@pytest.mark.parametrize("args", [
+    [], ["detect"], ["sample"], ["sample", "--in"], ["sample", "--in", "NONE"], ["sample", "--in", "HERE", "--shots", "2"],
+    ["sample", "--in", "HERE", "--seed", "1"], ["sample", "--in", "HERE", "--dimension", "4"], ["sample", "--in", "HERE", "--dimension", "+3"],
+    ["sample", "--in", "HERE", "--out_format", "ptb64"], ["sample", "--in", "HERE", "--out_format", "xx"], ["sample", "--in", "HERE", "-h"],
+    ["sample", "--in", "HERE", "--in", "HERE"], ["sample", "--in", "NOISE"], ["sample", "--in", "SWEEP"], ["sample", "--in", "BAD"]])
+def test_the_short_way_gives_up_before_it_writes(args, tmp_path, capfdbinary):
+    texts = {"HERE": FIXED, "NOISE": "X_ERROR(0.1) 0\nM 0\n", "SWEEP": "CX sweep[0] 0\nM 0\n", "BAD": "FOO 1\n", "NONE": None}
+    for name, text in texts.items():
+        if text:
+            (tmp_path / f"{name}.stim").write_text(text)
+    assert _first_sample.sample([str(tmp_path / f"{a}.stim") if a in texts else a for a in args]) is None
+    assert capfdbinary.readouterr() == (b"", b"")
+
+
+def test_the_short_way_needs_the_extension(tmp_path, monkeypatch):
+    (tmp_path / "a.stim").write_text(FIXED)
+    monkeypatch.setattr(_extension, "load", lambda: False)
+    assert _first_sample.sample(["sample", "--in", str(tmp_path / "a.stim")]) is None
+
+
+@native
+def test_the_command_loads_neither_numpy_nor_argparse(tmp_path):
+    (tmp_path / "a.stim").write_text(FIXED)
+    done = subprocess.run([sys.executable, "-X", "importtime", "-m", "sdim", "sample", "--in", str(tmp_path / "a.stim")],
+                          capture_output=True, text=True, timeout=60, env={k: v for k, v in os.environ.items() if k != "SDIM_NATIVE_ISA"})
+    assert done.returncode == 0 and done.stdout == "10110110\n"
+    loaded = {line.split("|")[-1].strip() for line in done.stderr.splitlines()}
+    assert not loaded & {"numpy", "argparse", "sdim.stim_io"}
+
+
+def test_load_random_loads_numpy_random():
+    _object_shot.load_random()
+    assert not _object_shot.lacks_random()

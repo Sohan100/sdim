@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from . import _backend
 from . import circuit as _circuit
+from ._locks import load_first
 from ._signals import raised_by_signal_handler
 from .gatedata import _held_params
 
@@ -22,11 +23,53 @@ def _engine_kind(gate: int, params: dict, q: int, objects: list):
         objects.append(params)
         return "t", 0.0, 0, 0, len(objects) - 1
     if gate not in (17, 18):
-        from ._circuit_core import _other_kind
-
-        return _other_kind(gate, params, q, objects)
+        return circuit_core()._other_kind(gate, params, q, objects)
     p, channel = params["prob"], params["noise_channel"] if gate == 17 else ""
     return (channel, float(p), 0, 0, -1) if type(p) in (int, float) and type(channel) is str else None
+
+
+_loaded_core = None     # sdim._circuit_core, once a call has needed it
+
+
+def circuit_core():
+    """
+    sdim._circuit_core, which is loaded when the first call needs it. A call that holds locks by then should have asked before (see
+    `load_first` of sdim._locks).
+    """
+    if _loaded_core is None:
+        load_first(_load_core)
+    return _loaded_core
+
+
+# The modules with the numba kernels of the calls of a program, which only a process without the extension needs.
+_KERNELS = ("_jit", "_jit_words", "_tasks", "_workers", "_poisson_draw", "_poisson_tables", "_frame_forward_kernel", "frame_packed",
+            "_measurement_records_kernel", "_phase_shots", "_matmul_mod", "dem", "_dem_event_sampler")
+_loaded_kernels = False
+
+
+def load_for_calls(composite: bool) -> None:
+    """Loads what the calls of a program need, before one of them takes a lock. `composite` is for a q that is not prime."""
+    global _loaded_kernels
+    if composite and _loaded_core is None:
+        circuit_core()
+    if not _loaded_kernels:
+        if _backend._native() is None:
+            load_first(_load_kernels)
+        _loaded_kernels = True
+
+
+def _load_kernels() -> None:
+    from importlib import import_module
+
+    for name in _KERNELS:
+        import_module(f".{name}", __package__)
+
+
+def _load_core() -> None:
+    global _loaded_core
+    from . import _circuit_core     # this waits for another thread's import
+
+    _loaded_core = _circuit_core
 
 
 def core_of_store(store, num_qudits: int, dimension: int, labels: bool = False):

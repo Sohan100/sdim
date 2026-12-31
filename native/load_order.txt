@@ -27,6 +27,17 @@ check_store  column_liveness  column_shot  Columns::between  Columns::find_candi
 flat_store_shot  FlatOps::read  FlatRecords::row  has_fast_pext  numpy_copy  numpy_wrap  residue_shot  row_of
 stock_getrandbits  store_has_gate
 
+@text
+
+# One shot without noise of a circuit that was read from a text. The parts of its engine for qubits, with their template
+# arguments, are in load_order.cmake, and so is the search that says whether its records get a plan.
+column_kernels  core_of  core_records  core_shot  core_values  CountedTerms::outcome  fill_impl  find_quiet
+FrameForward::FrameForward  FrameForward::gate_factors  FrameForward::gate_list  FrameForward::read_core
+FrameForward::read_gates  FrameForward::~FrameForward  has_plan  indices_repeat  list_runs  Lister::list  Lists::~Lists
+MarkedDraws::outcome  measured_of  new_record_frame  noiseless_records  probe_gates  PythonDraws::outcome  repeat_rows
+run_circuit  same_gates  stream_key_of  SymbolDraws::next  SymbolDraws::SymbolDraws  SymbolDraws::~SymbolDraws
+SymbolForms::SymbolForms  SymbolForms::~SymbolForms  tangled_gates  text_row  text_shot  unread_text  without_noise
+
 @rest
 
 # An error model from a circuit

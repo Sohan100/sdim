@@ -1171,6 +1171,7 @@ NB_MODULE(_native, m) {
     sdim_native::bind_power_relations(m);
     sdim_native::bind_record_rows(m);
     sdim_native::bind_core_records(m);
+    sdim_native::bind_text_shot(m);
     sdim_native::bind_fixed_detectors(m);
     sdim_native::bind_noise_rates(m);
     sdim_native::bind_first_row(m);
