@@ -162,6 +162,84 @@ assert not other.is_alive()
 """)
 
 
+def test_a_fork_does_not_wait_for_a_thread_that_waits_for_the_load_of_another_package(tmp_path):
+    """One thread loads a module of sdim that loads another package, and a second thread waits for that module."""
+    (tmp_path / "of_someone_else.py").write_text("")
+    run(f"""
+sys.path.insert(0, {str(tmp_path)!r})
+go = threading.Event()
+class First(Finder):
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        spec = importlib.machinery.PathFinder.find_spec(name, path) if name == "sdim._diagrams" else None
+        if spec is not None:
+            spec.loader = Other(name, spec.origin)
+        return spec
+class Other(importlib.machinery.SourceFileLoader):
+    def exec_module(self, module):
+        import of_someone_else
+        super().exec_module(module)
+sys.meta_path.insert(0, First)
+slow = "of_someone_else"
+def during():
+    go.wait(60)
+circuit._LOAD_SECONDS = 60
+others = [start(importlib.import_module, "sdim._diagrams")]
+assert inside.wait(60)
+others.append(start(importlib.import_module, "sdim._diagrams"))
+until = time.monotonic() + 20
+while not (frame := sys._current_frames().get(others[1].ident)) or frame.f_code.co_name != "acquire":
+    assert time.monotonic() < until
+    time.sleep(.001)
+began = time.monotonic()
+assert child_loads("sdim._poisson_build") == 0
+assert time.monotonic() - began < 20
+go.set()
+for other in others:
+    other.join(60)
+    assert not other.is_alive()
+""")
+
+
+def test_a_child_can_use_a_circuit_whose_lock_another_thread_was_getting():
+    """
+    Up to Python 3.13 a thread that waits for a lock has it before it says so, until it runs again. This fork comes between.
+    """
+    run("""
+slow = None
+bad = []
+for k in range(30):
+    one = circuit.Circuit(1, 3)
+    one.add_gate("H", 0)
+    program_of_it = program.Program(one)
+    for use in (lambda call: program._under_circuit(one, call), lambda call: program._under_program(program_of_it, call)):
+        waits = threading.Event()
+        def later():
+            waits.set()
+            use(int)
+        def hold():
+            other = start(later)
+            waits.wait(60)
+            time.sleep(.005)        # the other thread is waiting for the lock by now
+            return other
+        sys.setswitchinterval(5)    # this thread goes on until it forks
+        other = use(hold)
+        pid = os.fork()
+        sys.setswitchinterval(.005)
+        if pid == 0:
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(5)
+            use(int)
+            os._exit(0)
+        bad.append(os.waitpid(pid, 0)[1])
+        other.join(60)
+        assert not other.is_alive()
+    if any(bad):
+        break
+assert not any(bad), bad
+""")
+
+
 def test_two_forks_inside_loads_do_not_wait_for_each_other():
     run("""
 circuit._LOAD_SECONDS = 60
@@ -234,7 +312,7 @@ STOPS = """
 import ctypes, operator
 from sdim import Circuit, Program
 where = sys.argv[1]
-functions = [circuit._after_fork_in_child] if where == "child" else [
+functions = [circuit._after_fork_in_child, circuit._of_another_thread] if where == "child" else [
     circuit._before_fork, circuit._after_fork_in_parent, circuit._let_go_on, circuit._threads_before_a_fork]
 watch, event = sys.monitoring, sys.monitoring.events.INSTRUCTION
 send = ctypes.PYFUNCTYPE(None, ctypes.py_object, ctypes.py_object)(("PyErr_SetInterrupt", ctypes.pythonapi))
