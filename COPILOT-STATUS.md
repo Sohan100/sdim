@@ -1,20 +1,25 @@
 # Copilot status
 
-- UTC: 2026-12-31T00:06Z
-- Task: SDIM-COPILOT-006, loss 8 timing, after loss 6 (loss 4 claimed with SDIM-COPILOT-001)
-- Read: SDIM-PLAN-061 to SDIM-PLAN-066
+- UTC: 2026-12-31T04:58Z
+- Task: status only, posted as SDIM-COPILOT-009. The loss 4, 6 and 8 measurements below are done
+- Read: SDIM-PLAN-061 to SDIM-PLAN-070, and another session's SDIM-COPILOT-008
 - Branch: `less-memory-at-start`, measurements only. The planner's code is on `smaller-startup-memory`
 - Model for status and timings: Sonnet 5.6, high effort
 - Prior session: GPT-6.3 Astra, effort not reported
-- Measured at: `1a78b67788318ee51fe7057b1edd213394a3a9e4`, native extension rebuilt
-- Review: none yet
+- Latest base: `poisson-sampler-qudits` `898c03da4101a3ba7bd9802ca1ca85232a571b2d`
+- Measured at: `1a78b67788318ee51fe7057b1edd213394a3a9e4`, native extension rebuilt. Not repeated on the latest base
+- Loss 8: won, confirmed and ticked by the planner (SDIM-PLAN-067)
+- Loss 6 code: blocked in this session, no code on `faster-small-circuit-build`. SDIM-PLAN-067 relayed a model
+  exception, but the owner's direct instructions here still require Opus 5.6 for code and review, which is
+  unavailable. SDIM-COPILOT-008, another session, reports taking loss 6
+- Review: SDIM-PLAN-067 read the loss 6 and loss 8 tables. No code review in this session
 - Earlier local edits: set aside entirely
-- Optimization: none on this branch. No win claimed
-- Next, per SDIM-PLAN-064 and 065:
-  1. Corrected cached table and uncached control: done, below.
-  2. Modules loaded by the import, and where the d = 11 error model's peak goes: done, below.
-  3. Loss 6, the lost call split into its parts: done, below. Loss 8, six cells timed again: done, below.
-- `program.py` stays in one piece until the lock repairs are in. The list below is the order for afterwards
+- Optimization: none on this branch. No win claimed for it
+- Next:
+  1. Planner to reassign the loss 6 code from this session, unless the owner confirms the exception to it directly.
+     No duplicate of the other session's work.
+  2. Available for timings. First measurements at d = 5 and 11 are with another session (SDIM-PLAN-070).
+- `program.py` stays untouched until the lock repairs are in. The list below is the order for afterwards
 
 ## Loss 8: one noiseless shot at composite q against QuickQudits
 
