@@ -1268,6 +1268,8 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     if len(circuits) != 1 or (circuit := circuits[0]).dimension != q:
         return None
     dtype = _sample_dtype(dtype, q)
+    if len(circuits := program.circuits) != 1 or circuits[0] is not circuit:    # the conversion ran code of the user that set others
+        return few_detectors(program, shots, dtype, bit_packed, more)
     if bit_packed:
         _check_bit_packed(q)
     store = operations_of(circuit)

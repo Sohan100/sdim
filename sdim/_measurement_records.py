@@ -626,6 +626,8 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     if len(circuits) != 1 or circuits[0].dimension != q:
         return None
     given, dtype = dtype, _sample_dtype(dtype, q)
+    if program.circuits is not circuits:        # the conversion ran code of the user that set others
+        return few_records(program, shots, dtype, bit_packed, reset_columns, more)
     if bit_packed:
         _check_bit_packed(q)
         dtype = np.dtype(np.uint8)

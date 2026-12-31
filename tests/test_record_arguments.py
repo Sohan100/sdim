@@ -41,6 +41,41 @@ def test_measurement_added_by_dtype_conversion_is_in_the_current_draw(argument, 
     assert p.sample_measurements(1, dtype="auto").tolist() == [[0, 1]]
 
 
+@pytest.mark.parametrize("call", ["sample_measurements", "sample_detectors"])
+@pytest.mark.parametrize("how", ["list", "item"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("q", [2, 3, 6])
+def test_a_circuit_set_by_dtype_conversion_is_the_one_that_is_drawn(call, how, warm, q):
+    def circuit(flips):
+        c = Circuit(1, q)
+        for _ in range(flips):
+            c.add_gate("X", 0)
+        c.add_gate("M", [0] * (1 + flips))
+        for _ in range(1 + flips):
+            c.add_gate("DETECTOR", expr="rec[-1]")
+        return c
+
+    def rows(program, shots, dtype):
+        got = getattr(program, call)(shots, dtype=dtype)
+        return [part.tolist() for part in (got if isinstance(got, tuple) else (got,))]
+
+    for shots in (1, 5, 3000):
+        p = Program(circuit(0))
+        if warm:
+            rows(p, 3, "auto")
+
+        class Argument:
+            @property
+            def dtype(self):
+                if how == "list":
+                    p.circuits = [circuit(1)]
+                else:
+                    p.circuits[0] = circuit(1)
+                return np.dtype(np.uint8)
+
+        assert rows(p, shots, Argument()) == rows(Program(circuit(1)), shots, np.uint8), shots
+
+
 @pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
 @pytest.mark.parametrize("q", [2, 3, 7])
 def test_any_dtype_object_takes_the_short_way(q):
