@@ -24,6 +24,9 @@ _EVENTS = 20_000
 _BYTES = 3 << 20
 # The pieces whose places in the stream are taken at a time.
 _PIECES = 1024
+# The first piece of a decoder's first batch is so many times smaller than the others. Its thousand events say well enough how
+# many a shot has, and with a whole piece a call of 20,000 shots lost 17 ms before it went over (repetition d = 9, 1,500 rounds).
+_FIRST = 16
 # A loop of fewer passes than so many times those of the short model is written out, which takes no longer.
 _FEWEST = 4
 # A circuit of fewer operations than this goes the way without loops, before anything is loaded for the way by passes. Loading
@@ -168,6 +171,9 @@ def count_errors(sampler: Any, decoder: Any, shots: int, expected: int = 0) -> t
     # many events a shot has.
     if decoder._wants_whole(expected - decoder._shots):
         return 0, 0
+    # What the decoder has done at the end of this batch. It counts its shots after each piece, so the pieces of a block that
+    # are done already are never taken for shots to come.
+    last = decoder._shots + shots
     threads = _team() if decoder._releases else 1
     events = max(sampler.events, 1.0)
     # At least one piece for each thread, if they have something to do.
@@ -175,12 +181,14 @@ def count_errors(sampler: Any, decoder: Any, shots: int, expected: int = 0) -> t
     step = max(1, step)
     done = errors = 0
     while done < shots:
-        sizes = [min(step, shots - at) for at in range(done, min(shots, done + _PIECES * step), step)]
+        # A small piece comes first if none has said yet how many events a shot has. A large first batch then goes over early.
+        size = step if decoder._shots or shots <= step else max(1, step // _FIRST)
+        sizes = [min(size, shots - at) for at in range(done, min(shots, done + (_PIECES * step if size == step else size)), size)]
         places, found = sampler.places(sizes), [None] * len(sizes)
 
         def piece(i: int) -> None:
             # Asked before the draw: shots that were drawn count, whatever they are.
-            if decoder._wants_whole(shots - done):
+            if decoder._wants_whole(last - decoder._shots):
                 return
             *rows, observables = sampler.rows(places[i])
             found[i] = int(np.count_nonzero((decoder._decode_piece(*rows) != observables).any(axis=1)))

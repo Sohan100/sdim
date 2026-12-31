@@ -587,7 +587,9 @@ holds a few MiB whatever its number of shots is, plus the events of one shot whe
 makes the whole graph after 15 events for each of its edges, if that graph is not too large, because it decodes faster from there on.
 Then the task goes on as one without loops, with the sampler of the written-out model. `collect` knows the most shots that it
 will ask for. The first batch goes by passes and says how many events a shot has. If the shots that are left will be enough for the
-switch, the task goes over after that batch.
+switch, the task goes over after that batch. A batch that is large enough by itself goes over after its first piece, which is a small one in
+the first batch. A task that gets its shots from many smaller calls of `run_batch` can't know how many will follow, so it
+goes over late. It then pays for both graphs once, 10 to 50 ms for the cells that we tried.
 
 **What still writes the model out.** `Task.dem()` and `Task.detector_error_model` for whoever asks, a model that the user gave,
 postselection, corrections, T gates, sampling by fault count, other decoders, decoders with options, a decoder that is kept in the
@@ -648,6 +650,7 @@ code take most of the time. Circuits of fewer than 100,000 operations are writte
 
 Whole runs of `collect` at q = 2 and p = 0.001, with the circuit made before the clock. Each number is the mean of two runs or medians, one for each order
 of the two versions. With workers the time has the start of their processes in it, and the memory is that of the largest process.
+The rows of matching were timed later than those of union-find, when the machine was faster, so compare before with after and not the two decoders.
 
 | code | rounds | decoder | shots | workers | before, s | after, s | shots a second after | MiB before | after |
 | :-- | --: | :-- | --: | --: | --: | --: | --: | --: | --: |

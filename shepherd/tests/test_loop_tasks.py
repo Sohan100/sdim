@@ -151,11 +151,11 @@ def characters(model, probes: list[dict]) -> np.ndarray:
     for probe in probes:
         mean = 1.0 + 0j
         for m in model.mechanisms:
-            sums = [sum(probe.get(t, 0) * v for t, v in g.items()) % q for g in m.generators]
+            sums = [sum(probe.get(t, 0) * int(v) for t, v in g.items()) % q for g in m.generators]
             if m.table is None:
                 mean *= 1.0 if not any(sums) else 1.0 - m.probability
             else:
-                each = np.exp(2j * np.pi * (np.asarray(m.table.coefficients) @ sums) / q)
+                each = np.exp(2j * np.pi * ((np.asarray(m.table.coefficients, dtype=object) @ sums) % q).astype(float) / q)
                 p = m.table.probabilities
                 mean *= 1 - p.sum() + (p * each).sum()
         out.append(mean)
@@ -183,7 +183,7 @@ def table_circuit(q: int, passes: int, loops: int = 1) -> Circuit:
 
 
 @native
-@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("q", (2, 3, 5, 2**31 - 1))
 def test_the_law_of_the_shots(always, q):
     """
     All means and all pairs of near columns, and pairs of far ones, are those of the written-out model. The limit is 6 standard
@@ -213,8 +213,9 @@ def test_the_law_of_the_shots(always, q):
         probes += [{t: 1, width - 1: 1} for t in range(width - 1)]
         want, got = characters(written, probes), []
         for probe in probes:
-            total = sum(c * rows[:, t] for t, c in probe.items()) % q
-            got.append(np.exp(2j * np.pi * np.arange(q) / q) @ np.bincount(total, minlength=q) / shots)
+            total = sum(c * rows[:, t] % q for t, c in probe.items()) % q
+            values, counts = np.unique(total, return_counts=True)
+            got.append(np.exp(2j * np.pi * values / q) @ counts / shots)
         assert np.abs(np.array(got) - want).max() < 6 * np.sqrt(1 / shots)
 
 
@@ -268,7 +269,7 @@ def state_of(task: Task, **decoders) -> WorkerState:
 
 @native
 @pytest.mark.parametrize("name", DECODERS)
-@pytest.mark.parametrize("q", (2, 3, 5))
+@pytest.mark.parametrize("q", (2, 3, 5, 2**31 - 1))
 def test_counts_of_equal_events(always, monkeypatch, name, q):
     """The decoder of the written-out model counts the same errors for the rows that the worker drew."""
     monkeypatch.setattr(_Folded, "_wants_whole", lambda self, to_come=0: False)    # test_from_many_events_on_the_whole_graph_decodes has that
@@ -359,6 +360,25 @@ def test_a_long_run_goes_over_after_its_first_batch(always, monkeypatch):
     assert by_passes("pymatching", (few, few), expected_shots=10**9) == [True, False]
     assert by_passes("union_find", (few, few), expected_shots=10**9) == [True, True]
     assert by_passes("pymatching", (few, 1000 * few)) == [True, False]
+
+
+@native
+@pytest.mark.parametrize("first", (True, False))
+def test_done_pieces_are_not_shots_to_come(always, monkeypatch, first):
+    """A batch that stays under the limit is drawn by passes to its end, however many pieces it has, and one far over it is not."""
+    task = Task(random_circuit(7, 2, 200, equal=True), "pymatching")
+    monkeypatch.setattr(_loop_task, "_EVENTS", 100)
+    compiled = _get_compiled("it", WorkerState({"it": _worker_task("it", task, {})}, {}))
+    sampler, decoder, shots = compiled.sampler, compiled.decoder, 4000
+    if not first:
+        assert _loop_task.count_errors(sampler, decoder, 200)[0] == 200
+    edges = decoder.passes * decoder.period.edges
+    monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", 10**9)
+    ptr = sampler.rows(sampler.places([2000])[0])[0]
+    each = int(ptr[-1]) / 2000                      # events of a shot
+    monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE", 1.4 * shots * each / edges)
+    assert _loop_task.count_errors(sampler, decoder, shots)[0] == shots
+    assert _loop_task.count_errors(sampler, decoder, 4 * shots)[0] < shots
 
 
 @native
