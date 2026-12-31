@@ -252,37 +252,50 @@ def _check_guarded_draw(plan, first, count, packed):
     return plan.native.bytes()
 
 
-@pytest.mark.parametrize("width,sites,probability,tile,early", [
-    (1023, 2048, 0.002, 64, False),
-    (1024, 2048, 0.002, 64, True),
-    (4095, 2048, 0.002, 64, True),
-    (4096, 2048, 0.002, 64, False),
-    # Flip proposals use -log(1 - 2p) / 2. The first rate is just below
-    # 0.002 with 64-shot tiles. The second exceeds it but needs larger tiles.
-    (1024, 2048, 0.00199, 64, False),
-    (1024, 1024, 0.003, 128, False),
+@pytest.mark.parametrize("width,sites,probability,tile", [
+    (1023, 2048, 0.002, 64),
+    (1024, 2048, 0.002, 64),
+    (4096, 2048, 0.002, 64),
+    (1024, 1024, 0.003, 128),
 ])
-def test_early_pauli_lookup_requires_width_rate_and_tile(width, sites, probability, tile, early):
+def test_one_long_call_makes_the_pauli_lookup(width, sites, probability, tile):
     plan = _guarded_plan(width, sites, probability)
     assert plan.shots == tile
     before = plan.native.bytes()
-    held = _check_guarded_draw(plan, 0, 1024, False)
-    if not early:
-        assert held == before
-        held = _check_guarded_draw(plan, 0, 5120, True)
+    assert _check_guarded_draw(plan, 0, 1024, False) == before
+    held = _check_guarded_draw(plan, 0, 6144, True)
     assert sites * 4 * 8 <= held - before <= 2 << 20
     assert _check_guarded_draw(plan, 0, tile, True) == held
 
 
-@pytest.mark.parametrize("calls", [
-    # 575 shots starting at one include exactly 512 complete shots.
-    [(1, 575), (0, 512)],
-    # Removing one shot leaves 448 eligible shots, with no multiplier.
-    # 448 + 448 + 6*512 + 4*448 + 320 = 6080. One last tile crosses 6144.
-    [(1, 574), (0, 511), (0, 512)] + [(0, 448)] * 4 + [(0, 320), (0, 64)],
-])
-def test_early_pauli_lookup_counts_only_whole_tiles(calls):
+def test_short_calls_make_the_pauli_lookup_after_more_shots_at_a_low_rate():
+    # A site fires in 0.002004 of the shots. One call needs 12 events per site, which 6144 shots
+    # have. Shorter calls need 64 together, 31,936 shots.
     plan = _guarded_plan(1024)
+    before = plan.native.bytes()
+    for _ in range(7):
+        assert _check_guarded_draw(plan, 0, 4096, True) == before
+    held = _check_guarded_draw(plan, 0, 4096, True)
+    assert 2048 * 4 * 8 <= held - before <= 2 << 20
+
+
+def test_one_call_at_a_very_low_rate_makes_no_pauli_lookup():
+    # 12 events per site would need about 60,000 shots.
+    plan = _guarded_plan(1024, probability=0.0002)
+    before = plan.native.bytes()
+    assert _check_guarded_draw(plan, 0, 32768, True) == before
+    assert _check_guarded_draw(plan, 0, 61440, True) - before >= 2048 * 4 * 8
+
+
+@pytest.mark.parametrize("calls", [
+    # 6206 shots starting at one include 6080 complete shots, one more shot 6144.
+    [(1, 6206), (0, 64)],
+    [(1, 6207)],
+    # 512 + 448 + 11 * 448 + 192 = 6080. One last tile makes 6144.
+    [(1, 575), (0, 511)] + [(0, 448)] * 11 + [(0, 192), (0, 64)],
+])
+def test_pauli_lookup_counts_only_whole_tiles(calls):
+    plan = _guarded_plan(1024, probability=0.02)
     assert plan.shots == 64
     before = plan.native.bytes()
     for j, (first, count) in enumerate(calls):

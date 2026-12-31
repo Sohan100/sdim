@@ -13,7 +13,7 @@ from tests.test_frame_table_rows import _pauli_rows
 
 pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="the short-choice loop is native")
 _SEED = 71
-_WIDTH = 513       # eligible at 6144 full shots, no early activation
+_WIDTH = 513       # eligible at 6144 full shots
 
 
 def _kind(table):
