@@ -1315,7 +1315,10 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     circuits = program.circuits
     if len(circuits) != 1 or (circuit := circuits[0]).dimension != q:
         return None
-    dtype = _sample_dtype(dtype, q)
+    given, dtype = dtype, _sample_dtype(dtype, q)
+    # The conversion can run code of the user that sets other circuits. That of a dtype object, as in the second call, can't.
+    if (len(circuits := program.circuits) != 1 or circuits[0] is not circuit) and not isinstance(given, np.dtype):
+        return few_detectors(program, shots, dtype, bit_packed, more)
     if bit_packed:
         _check_bit_packed(q)
     store = operations_of(circuit)
