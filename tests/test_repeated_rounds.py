@@ -272,14 +272,14 @@ def test_the_search_goes_through_rows_of_each_width(q):
     for n in (2, 20, 70, 130, 200, 300, 420, 600) if q == 2 else (2, 20, 70, 130):
         gates = layers_of_a_code(rng, n, rng.randint(2, 4)) + [(M, a, 0) for a in range(n)]
         flat, none = np.array(gates, dtype=np.int64).ravel(), np.zeros(0, dtype=np.int64)
-        want, _ = search(n, q, gates)
+        want, _ = search(n, q, gates, [])
         assert all(np.array_equal(a, b) for a, b in zip(want, record_relations(n, q, flat, none, 1 << 40, 1 << 30), strict=False)), n
         for isa in _backend.native_supported_isas():
             for large in (0, 1 << 30):
                 for rounds in (False, True):
-                    assert search(n, q, gates, isa=isa, large=large, rounds=rounds)[0] == want, (n, isa, large, rounds)
+                    assert search(n, q, gates, [], isa=isa, large=large, rounds=rounds)[0] == want, (n, isa, large, rounds)
         for guard in ((0, 0, n), (5, 1, 40), (40, 2, 192), (1 << 30, 0, 192)):
-            found, _ = search(n, q, gates, rounds=True, guard=guard)
+            found, _ = search(n, q, gates, [], rounds=True, guard=guard)
             assert found == (None if native.tangled_records(n, q, flat, none, *guard) else want), (n, guard)
         widest = max(widest, len(want[0]))
     assert widest > (600 if q == 2 else 60)
