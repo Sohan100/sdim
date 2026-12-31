@@ -1,7 +1,6 @@
 """The pause of the garbage collector while sdim builds models: threads that overlap, and forks."""
 
 import ast
-import collections
 import gc
 import os
 from pathlib import Path
@@ -22,13 +21,35 @@ OLD_FORM = {"sdim/dem.py": 10, "sdim/program.py": 3, "shepherd/src/shepherd/nois
 
 def test_no_new_caller_uses_the_old_form():
     root = Path(__file__).resolve().parents[1]
-    found = collections.Counter()
+    found = {}
     for package in (root / "sdim", root / "shepherd" / "src"):
         for path in package.rglob("*.py"):
-            for node in ast.walk(ast.parse(path.read_bytes())):
-                if isinstance(node, ast.Call) and "_gc_paused" in (getattr(node.func, "id", ""), getattr(node.func, "attr", "")):
-                    found[path.relative_to(root).as_posix()] += 1
+            if path != root / "sdim" / "_gc.py" and (uses := _uses_of_the_old_form(path.read_bytes())) is not None:
+                found[path.relative_to(root).as_posix()] = uses
     assert found == OLD_FORM, "use while_paused of sdim/_gc.py, and take what no longer uses _gc_paused off the list"
+
+
+def _uses_of_the_old_form(source):
+    """How often a module calls `_gc_paused`, also under another name. None if it does not name it at all."""
+    names, tree = {"_gc_paused"}, list(ast.walk(ast.parse(source)))
+    named = False
+    for node in tree:
+        if isinstance(node, ast.alias) and node.name == "_gc_paused":
+            names.add(node.asname or node.name)
+            named = True
+        named |= "_gc_paused" in (getattr(node, "id", ""), getattr(node, "attr", ""), getattr(node, "value", ""))
+    calls = [node.func for node in tree if isinstance(node, ast.Call)]
+    return sum(getattr(call, "id", getattr(call, "attr", "")) in names for call in calls) if named else None
+
+
+def test_the_old_form_is_seen_under_any_name():
+    for source, uses in (("from ._gc import while_paused\nwhile_paused(int)", None),
+                         ("from ._gc import _gc_paused\nwith _gc_paused():\n    pass", 1),
+                         ("from ._gc import _gc_paused as _pause\nwith _pause():\n    pass", 1),
+                         ("from . import _gc\nwith _gc._gc_paused():\n    pass", 1),
+                         ("from . import _gc\npause = _gc._gc_paused", 0),
+                         ("from . import _gc\npause = getattr(_gc, '_gc_paused')", 0)):
+        assert _uses_of_the_old_form(source) == uses, source
 
 
 @pytest.fixture(params=[True, False])
@@ -451,6 +472,81 @@ sys.exit(str(failed) if failed else 0)
 def test_a_child_forked_at_any_instruction_of_a_pause_has_its_collector_on():
     run = subprocess.run([sys.executable, "-P", "-W", "ignore", "-c", FORK_AT_EACH_INSTRUCTION], capture_output=True,
                          text=True, timeout=120)
+    assert run.returncode == 0, run.stderr
+
+
+# Ctrl+C in the child before each instruction of what runs there right after the fork. Python drops the exception.
+STOP_THE_CHILD = """
+import ctypes, gc, operator, os, signal, sys, threading
+from sdim import _gc
+form = sys.argv[1]
+watch, event = sys.monitoring, sys.monitoring.events.INSTRUCTION
+send = ctypes.PYFUNCTYPE(None, ctypes.py_object, ctypes.py_object)(("PyErr_SetInterrupt", ctypes.pythonapi))
+nothing = operator.is_
+for tool in (3, 4):
+    watch.use_tool_id(tool, "stops")
+    watch.register_callback(tool, event, nothing)
+    watch.set_local_events(tool, _gc._after_fork_in_child.__code__, event)
+watch.restart_events()
+seen = 0
+
+def count(code, offset):
+    global seen
+    seen += 1
+    if seen == at:
+        watch.register_callback(4, event, send)
+        watch.register_callback(3, event, nothing)
+
+def handler(*_):
+    watch.register_callback(4, event, nothing)
+    raise KeyboardInterrupt
+
+def hold():
+    paused.set()
+    go.wait(60)
+
+def pause():
+    if form == "with":
+        with _gc._gc_paused():
+            hold()
+    else:
+        _gc.while_paused(hold)
+
+signal.signal(signal.SIGINT, handler)
+sys.unraisablehook = lambda *_: None
+paused, go = threading.Event(), threading.Event()
+other = threading.Thread(target=pause)
+other.start()
+paused.wait(60)
+watch.register_callback(3, event, count)
+off = []
+for at in range(1, 1000):
+    try:
+        pid = os.fork()
+    except KeyboardInterrupt:       # in the child, from a stop at the last instruction
+        pid = 0
+    if pid == 0:
+        on = gc.isenabled() and not _gc._paused and _gc._paused_by is None
+        os._exit(2 if seen < at else 0 if on else 3)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    if code == 2:
+        break
+    if code:
+        off.append(at)
+go.set()
+other.join()
+assert at > 30, at
+sys.exit(str(off) if off else 0)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork") or sys.implementation.name != "cpython" or sys.version_info < (3, 12),
+                    reason="needs os.fork and sys.monitoring")
+@pytest.mark.parametrize("form", ["call", "with"])
+def test_an_interrupt_right_after_the_fork_leaves_the_collector_of_the_child_on(form):
+    pytest.importorskip("ctypes")
+    run = subprocess.run([sys.executable, "-P", "-W", "ignore", "-c", STOP_THE_CHILD, form], capture_output=True, text=True,
+                         timeout=120)
     assert run.returncode == 0, run.stderr
 
 

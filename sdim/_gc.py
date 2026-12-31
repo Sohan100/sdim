@@ -92,13 +92,17 @@ def _after_fork_in_child():
     """A child has only the thread that forked, so a pause or a lock of another thread ends here."""
     global _lock, _paused_by
     _lock = RLock()
+    # Switch the collector on first, for the second run of this function.
     if _paused_by is not None and _paused_by != get_ident():
+        gc.enable()
         _paused_by = None
-        gc.enable()
     for other in _paused.keys() - {get_ident()}:
-        del _paused[other]
         gc.enable()
+        del _paused[other]
 
 
 if hasattr(os, "register_at_fork"):
+    # Twice, since Python drops what a signal handler raises in there and goes on with the next function. The second run
+    # finds nothing to do, unless Ctrl+C has ended the first one.
+    os.register_at_fork(after_in_child=_after_fork_in_child)
     os.register_at_fork(after_in_child=_after_fork_in_child)
