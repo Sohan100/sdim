@@ -235,40 +235,40 @@ struct MatchTables {
 
     // What `find_potentials` found: 0 before it has looked, 1 potentials, -1 none.
     mutable std::atomic<int32_t> potentials{0};
-    mutable std::once_flag looked;
+    mutable sdim_native::ForkLock looking;    // of `find_potentials`. A child of a fork could wait forever for a std::once_flag.
 
     MatchTables() { spare.reserve(kSpare); }
 
     // Gives the nodes of `make_local_tables` their p, if every edge has a coboundary. This takes one pass over
     // the arcs, and then saves a part of each shot. Threads may decode meanwhile, and read p only once `potentials` is 1.
     void find_potentials() const {
-        std::call_once(looked, [&] {
-            std::vector<uint8_t> seen(static_cast<std::size_t>(n), 0);
-            std::vector<int32_t> next;
-            for (int64_t root = 0; root < n; ++root) {
-                if (seen[root]) continue;
-                seen[root] = 1;
-                nodes[root].p = 0;
-                next.push_back(static_cast<int32_t>(root));
-                while (!next.empty()) {
-                    const int32_t x = next.back();
-                    next.pop_back();
-                    const uint64_t p = nodes[x].p;
-                    for (int64_t a = arc_start[x]; a < arc_start[x + 1]; ++a) {
-                        const Arc& arc = arcs[a];
-                        if (!seen[arc.node]) {
-                            seen[arc.node] = 1;
-                            nodes[arc.node].p = p ^ arc.mask;
-                            next.push_back(arc.node);
-                        } else if (nodes[arc.node].p != (p ^ arc.mask)) {
-                            potentials.store(-1, std::memory_order_release);
-                            return;
-                        }
+        const std::lock_guard<sdim_native::ForkLock> guard(looking);
+        if (potentials.load(std::memory_order_relaxed) != 0) return;
+        std::vector<uint8_t> seen(static_cast<std::size_t>(n), 0);
+        std::vector<int32_t> next;
+        for (int64_t root = 0; root < n; ++root) {
+            if (seen[root]) continue;
+            seen[root] = 1;
+            nodes[root].p = 0;
+            next.push_back(static_cast<int32_t>(root));
+            while (!next.empty()) {
+                const int32_t x = next.back();
+                next.pop_back();
+                const uint64_t p = nodes[x].p;
+                for (int64_t a = arc_start[x]; a < arc_start[x + 1]; ++a) {
+                    const Arc& arc = arcs[a];
+                    if (!seen[arc.node]) {
+                        seen[arc.node] = 1;
+                        nodes[arc.node].p = p ^ arc.mask;
+                        next.push_back(arc.node);
+                    } else if (nodes[arc.node].p != (p ^ arc.mask)) {
+                        potentials.store(-1, std::memory_order_release);
+                        return;
                     }
                 }
             }
-            potentials.store(1, std::memory_order_release);
-        });
+        }
+        potentials.store(1, std::memory_order_release);
     }
 
     // On small graphs an entire row of pair responses fits in a few
