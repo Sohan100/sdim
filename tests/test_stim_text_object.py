@@ -303,36 +303,88 @@ def test_targets_of_words(text, q, monkeypatch):
     assert got.num_qudits == want.num_qudits and fields_of(got) == fields_of(want) and got.operations == want.operations
 
 
-@pytest.mark.parametrize("q, text", [(2, "H 0\nY 1\nCX 0 1\nM 0 1"), (2, "H 0\nCX 0 1\nM 0 1"), (3, "H 0\nCX 0 1\nM 0 1"), (2, "REPEAT 3 {\nH 0\nM 0\n}"),
-                                     (2, "H 0\nX_ERROR(0.1) 0\nM 0")])
-def test_many_noiseless_shots_end_with_the_arrays(q, text, monkeypatch):
-    """The arrays keep what makes later shots fast. The outcomes and the draws stay those of the arrays from the start."""
+def repeated_shot_texts():
+    """(q, text) without noise. Texts whose rounds repeat, whose records have few or many terms, and of every q that an object takes."""
+    rng = random.Random(5)
+    for q, n, layers, loops in (2, 4, 6, False), (2, 9, 30, True), (2, 70, 5, False), (3, 6, 20, True), (3, 40, 4, False), (257, 5, 8, True):
+        lines = ["H 0", "MR 0"]
+        for layer in range(layers):
+            pairs = rng.sample(range(n), 2 * (n // 2))
+            body = [f"H {' '.join(map(str, rng.sample(range(n), n // 2)))}", f"CX {' '.join(map(str, pairs))}", f"M {pairs[0]} {pairs[-1]}"]
+            if q == 2:
+                body += [f"Y {pairs[1]}", f"C_XYZ {pairs[1]}", f"S {pairs[2]}"]
+            if loops and layer % 5 == 0:
+                body = ["REPEAT 6 {", *body, "}"]
+            lines += body
+        yield pytest.param(q, "\n".join([*lines, f"M {' '.join(map(str, range(n)))}", "DETECTOR rec[-1]"]), id=f"q{q}-n{n}")
+    yield pytest.param(2, "H 0\nREPEAT 400 {\nMR 1\nCX 0 1\n}\nM 0 1\nDETECTOR rec[-1]", id="left-out")
+    yield pytest.param(2, "H 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]", id="noise")
+    yield pytest.param(2, "H 0\nCX 0 1", id="no-record")
+
+
+@pytest.mark.parametrize("q, text", list(repeated_shot_texts()))
+@pytest.mark.parametrize("call_of", ["simulate", "tableau"])
+def test_many_shots_of_an_object(q, text, call_of, monkeypatch):
+    """
+    What the object keeps for later shots changes no outcome, flag, tableau or draw, and leaves the store unread, so that the samplers
+    keep to the object.
+    """
     monkeypatch.setattr("sdim._streams.EVENTS", True)
     ours, theirs = from_stim(text, q), without_object(text, q, monkeypatch)
-    for call in range(12):
-        random.seed(call)
-        np.random.seed(call)
-        got = Program(ours).simulate(1), random.random()
-        random.seed(call)
-        np.random.seed(call)
-        assert repr(got) == repr((Program(theirs).simulate(1), random.random()))
-        assert (operations_of(ours).unread is None) == (call >= 4 and "ERROR" not in text)
-    if "ERROR" not in text:
-        assert operations_of(ours).shot_forms[7] is not None and _circuit_core.held_core(ours) is not None
+    core = _circuit_core.held_core(ours)[0]
+
+    def shot(circuit, seed):
+        random.seed(seed)
+        np.random.seed(seed)
+        program = Program(circuit)
+        if call_of == "simulate":
+            made = repr(program.simulate(1))
+        else:
+            made = program.sample_measurements(1, method="tableau")[0].tolist()
+        end = program.stabilizer_tableau
+        return made, repr(program.measurement_results), end.x_block.tolist(), end.phase_vector.tolist(), random.random(), np.random.random()
+
+    for call in range(14):
+        assert shot(ours, call) == shot(theirs, call), call
+    assert operations_of(ours).unread is not None and _circuit_core.held_core(ours)[0] is core
+    rows = []
+    for circuit in (ours, theirs):
+        random.seed(3)
+        np.random.seed(3)
+        rows.append(Program(circuit).sample_measurements(40, dtype="auto")[0])
+    assert np.array_equal(*rows)
+    ours.add_gate("H", 0)
+    theirs.add_gate("H", 0)
+    ours.add_gate("M", 0)
+    theirs.add_gate("M", 0)
+    for call in range(6):
+        assert shot(ours, call) == shot(theirs, call), call
     assert ours.operations == theirs.operations
 
 
-def test_no_memory_for_the_arrays_after_many_shots(monkeypatch):
+def test_an_object_that_changes_drops_what_it_kept(monkeypatch):
     monkeypatch.setattr("sdim._streams.EVENTS", True)
     circuit = from_stim("H 0\nM 0")
-    for _ in range(4):
-        Program(circuit).simulate(1)
+    core = _circuit_core.held_core(circuit)[0]
+    for _ in range(3):
+        core.noiseless_records(1, "scalar")
+    assert core.wants_forms() == 4
+    Program(circuit).simulate(1)
+    assert core.wants_forms() == 0 and len(core.noiseless_records(1, "scalar").row()[0]) == 1
+    core.append(14, [0, 0])
+    assert len(core.noiseless_records(1, "scalar").row()[0]) == 3
+
+
+@pytest.mark.parametrize("call_of", ["simulate", "tableau"])
+def test_no_memory_for_the_arrays_of_later_shots(call_of, monkeypatch):
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    circuit = from_stim("H 0\nM 0")
 
     def full(*args):
         raise MemoryError
 
-    monkeypatch.setattr(stim_io, "_store_of_text", full)
     circuit.__dict__["operations"].unread = (full, *circuit.__dict__["operations"].unread[1:])
-    for _ in range(3):
-        assert len(Program(circuit).simulate(1)) == 1
+    for _ in range(12):
+        shot = Program(circuit)
+        assert len(shot.simulate(1) if call_of == "simulate" else shot.sample_measurements(1, method="tableau")[0]) == 1
     assert operations_of(circuit).unread is not None

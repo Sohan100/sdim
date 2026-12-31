@@ -1690,26 +1690,8 @@ nb::object flat_symbol_shot(nb::object ops, nb::handle store, U64 seed, const st
     }
     const auto* from = static_cast<const KeptShot*>(PyCapsule_GetPointer(kept.ptr(), "sdim kept shots"));
     if (from == nullptr) throw nb::python_error();
-    const std::size_t records = from->records(), width = from->width();
-    if (static_cast<I64>(records) != flat.measurements) throw nb::value_error("the shots are those of another circuit");
-    out.values.resize(records);
-    out.deterministic.resize(records);
-    std::vector<std::uint8_t> bytes(records * width);
-    from->write(seed, 0, bytes.data());
-    from->flags(out.deterministic.data());
-    for (std::size_t r = 0; r < records; ++r) {
-        std::uint32_t value = 0;
-        if (width == 1) {
-            value = bytes[r];
-        } else if (width == 2) {
-            std::uint16_t half;
-            std::memcpy(&half, bytes.data() + 2 * r, 2);
-            value = half;
-        } else {
-            std::memcpy(&value, bytes.data() + 4 * r, 4);
-        }
-        out.values[r] = value;
-    }
+    if (static_cast<I64>(from->records()) != flat.measurements) throw nb::value_error("the shots are those of another circuit");
+    kept_records(*from, seed, out.values, out.deterministic);
     return nb::cast(std::move(out), nb::rv_policy::move);
 }
 
@@ -1794,8 +1776,9 @@ void core_replay(const CoreRecords& records, Shot& shot) {
     if (count.written != static_cast<I64>(records.values.size())) throw std::runtime_error("the replay of a shot has fewer outcomes");
 }
 
-// The qudit of each record.
-std::vector<I64> measured_of(const CoreRecords& records) {
+// The qudit of each record. Call it with the GIL, which guards the one that several records share.
+std::shared_ptr<const std::vector<I64>> measured_of(const CoreRecords& records) {
+    if (records.measured && !records.measured->empty()) return records.measured;
     std::vector<I64> out;
     out.reserve(records.values.size());
     CoreRuns listed;
@@ -1807,7 +1790,9 @@ std::vector<I64> measured_of(const CoreRecords& records) {
             if (run.gate == kMeasureReset) out.push_back(run.at[k]);
         }
     }
-    return out;
+    if (!records.measured) return std::make_shared<const std::vector<I64>>(std::move(out));
+    *records.measured = std::move(out);
+    return records.measured;
 }
 
 // The FlatOps of a store (see flat_ops.hpp), or None where the shot has to go through the runner.
@@ -2058,12 +2043,12 @@ void bind_tableau_run(nb::module_& m) {
             return all;
         }, "(noise gate, x, z, x2, z2) for each error, X^x Z^z on its first qudit and its second.")
         .def("arrays", [](const CoreRecords& r) {
-            return nb::make_tuple(numpy_array<I64>(measured_of(r)), numpy_array<I64>(std::vector<I64>(r.values)),
+            return nb::make_tuple(numpy_array<I64>(std::vector<I64>(*measured_of(r))), numpy_array<I64>(std::vector<I64>(r.values)),
                                   numpy_bools(std::vector<std::uint8_t>(r.deterministic)));
         })
         .def("results", [](const CoreRecords& r, nb::handle cls, bool fast, nb::list groups, bool defer) {
-            const std::vector<I64> qudits = measured_of(r);
-            return fill_impl(cls, fast, nb::handle(), nb::handle(), qudits.data(), r.values.data(), r.deterministic.data(),
+            const auto qudits = measured_of(r);
+            return fill_impl(cls, fast, nb::handle(), nb::handle(), qudits->data(), r.values.data(), r.deterministic.data(),
                              static_cast<I64>(r.values.size()), groups, defer);
         }, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
     static const auto attributes_are = [](nb::handle expected) {

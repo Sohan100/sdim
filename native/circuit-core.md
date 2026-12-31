@@ -93,6 +93,13 @@ A noise gate with a `pauli_probs` table or a `prob_dist` needs its params, which
 
 The shot keeps its outcomes and errors, 24 bytes for an error, and shares the object. `LazyTableau` runs it again on the tableau when somebody reads that, and checks that the outcomes and flags are the same. The circuit can change in between, since a change copies the object first. The start is the default tableau. A shot from another one takes the older way, and so does a draw that raises.
 
+What the object keeps for later noiseless shots of a circuit that has only been read from a text:
+
+- **`simulate()`.** The fourth call asks `sdim._symbol_run.keep_forms` for the records as sums of random outcomes, and the eighth or a later one for a Pauli frame if those are too large. The object holds them, and at 1,000 qubits a later shot takes 0.13 instead of 3 ms.
+- **`sample_measurements(1, method="tableau")`.** The second call makes the arrays of the circuit once, for `tableau_runner.flat_shot`.
+
+Both use arrays of their own (`arrays_of`). The store of the circuit stays unread, so that the samplers keep to the object. Circuits with more than $2^{20}$ operations and those whose repeated rounds can mostly be left out go on as before.
+
 ## Running first, analysing later
 
 The first shots run through the gates. A call of at least 256 shots at q = 2, or 64 above, makes the table of the frame sampler from the circuit with its loops written out. That takes the memory of `FrameForward`, so a circuit with more than 2^26 operations runs through the gates in every call, with its loops as blocks. Both ways use the same draws, so the rows agree. A large call is spread over threads by the rule of `ForwardShots.fill`. A text that nobody has read into arrays and that has more than 2^20 operations stays on the object at any number of shots, since reading it takes longer than the shots.

@@ -21,7 +21,7 @@ from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
 from . import gatedata
-from ._circuit_object import _engine_kind, core_of_store, held_core, ready_core  # noqa: F401
+from ._circuit_object import _engine_kind, arrays_of, core_of_store, held_core, ready_core  # noqa: F401
 from ._lazy_jit import thread_count
 from ._locks import under_lock
 from ._sampling import _sample_dtype
@@ -73,6 +73,12 @@ _PYTHON_BYTES = random._inst.randbytes
 _PYTHON_DRAWS = tuple((name, getattr(random, name)) for name in ("random", "uniform", "randint", "getrandbits"))
 
 
+def _own_outcomes() -> bool:
+    """Whether the outcomes of a tableau shot come from Python's own global generator, and nobody replaced it."""
+    return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
+            and all(getattr(random, name) == call for name, call in _PYTHON_DRAWS))
+
+
 def _own_generators() -> bool:
     """Whether the noise of a tableau shot comes from Python's and NumPy's own global generators, and nobody replaced them."""
     # NumPy's own functions are those of its global RandomState. (They are compared here and not kept at
@@ -80,9 +86,7 @@ def _own_generators() -> bool:
     own = np.random.mtrand._rand
     # Before get_bit_generator there was no way to set another one.
     kind = getattr(np.random, "get_bit_generator", None)
-    return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
-            and all(getattr(random, name) == call for name, call in _PYTHON_DRAWS)
-            and all(getattr(np.random, name) == getattr(own, name) for name in ("uniform", "randint"))
+    return (_own_outcomes() and all(getattr(np.random, name) == getattr(own, name) for name in ("uniform", "randint"))
             and (kind is None or type(kind()) is np.random.MT19937))
 
 
@@ -121,8 +125,11 @@ def noisy_records(core, objects=()):
     `LazyTableau` with it as `records` makes the tableau at the end of the shot when that is read. `objects` are those of the
     HeldCircuit, for noise with a table. None, with nothing drawn, where the older ways have to run.
     """
-    if not _is_prime_dimension(core.dimension) or not _own_generators():
+    noise = core.has_noise()
+    if not _is_prime_dimension(core.dimension) or not (_own_generators() if noise else _own_outcomes()):
         return None
+    if not noise:       # NumPy's generator isn't read, and loading it takes some ms
+        return core.noisy_shot(_PYTHON_BYTES, _PYTHON_BYTES, [], _backend.native_isa())
     tables = []
     if objects:
         tables = [None] * len(objects)
@@ -153,11 +160,34 @@ def tableau_shot(circuit, initial):
     held = held_core(circuit)
     if held is None or (held[0].num_qudits, held[0].dimension) != (initial.num_qudits, initial.dimension):
         return None
+    from .program import _records_needed_cached
+
+    arrays = _shot_arrays(circuit, held)
+    if arrays is not None and (ran := tableau_runner.flat_shot(arrays, initial, True, _records_needed_cached)) is not None:
+        return ran
     lazy = tableau_runner.LazyTableau.after(initial)
     if lazy is None or (records := noisy_records(*held[:2])) is None:
         return None
+    if "left_out" not in held[2]:
+        held[2]["left_out"] = records.left_out()
     lazy.records = records
     return lazy, records
+
+
+def _shot_arrays(circuit, held):
+    """
+    The arrays of a noiseless circuit that has only been read as an object, whose tableau shots take less time than those of the object.
+    None otherwise, and before the first shot, which costs less without them and shows how many operations of repeated rounds are left out.
+    """
+    core, _, known = held
+    unread = circuit.__dict__["operations"].unread
+    if unread is None or unread[1] is not held:
+        return None
+    if "shot_arrays" not in known:
+        if "left_out" not in known:
+            return None
+        known["shot_arrays"] = None if core.has_noise() or not core.worth_arrays(known["left_out"]) else arrays_of(unread)
+    return known["shot_arrays"]
 
 
 def noisy_shot(core, objects=()):

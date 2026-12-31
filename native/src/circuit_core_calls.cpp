@@ -8,6 +8,7 @@
 #include "frame_small.hpp"
 #include "long_run.hpp"
 #include "held_array.hpp"
+#include "kept_shots.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 #include "pauli_store.hpp"
@@ -51,7 +52,11 @@ struct Handle {
     I64 ancilla_uses = 0;       // from_text: the operations on the last qudit, if that is an ancilla
     // The loops of `core`, made by the first Pauli string or PauliRun at q = 2.
     mutable std::shared_ptr<const core_parts::Parts> parts = nullptr;
-    mutable int noiseless = 0;  // the calls of noiseless_records so far, up to kNoiselessShots, and then -1
+    // The calls of noiseless_records so far, the one before which sdim._symbol_run.keep_forms is asked for, 0 for none, and the capsule
+    // with the forms or the frame that it found.
+    mutable I64 noiseless = 0, forms_at = 4;
+    mutable nb::object forms;
+    mutable std::shared_ptr<std::vector<I64>> measured;     // CoreRecords::measured, once there are forms
 
     CircuitCore& own() {
         frame.reset();      // it holds the circuit too
@@ -59,6 +64,9 @@ struct Handle {
         shots = 0;
         full = false;
         noiseless = 0;
+        forms_at = 4;
+        forms.reset();
+        measured.reset();
         if (core.use_count() > 1) core = std::make_shared<CircuitCore>(*core);
         std::atomic_thread_fence(std::memory_order_acquire);    // after a reader without the GIL let go of it
         return *core;
@@ -289,7 +297,12 @@ bool has_noise(const CircuitCore& core) {
     return false;
 }
 
-constexpr int kNoiselessShots = 4;
+// Whether a circuit's arrays are worth their memory and time after a shot of the object that left out so many operations of repeated
+// rounds. The arrays have all rounds, which may be up to `times` as many operations as the shot ran.
+bool worth_arrays(const CircuitCore& core, I64 left_out, I64 times) {
+    const I64 operations = core.totals().operations;
+    return operations <= I64{1} << 20 && operations <= times * (operations - left_out);
+}
 
 // The CoreRecords of the same shot, with the flags. None also for a circuit with noise.
 nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name) {
@@ -298,6 +311,14 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
     out.core = self.core;
     const CircuitCore& core = *out.core;
     if (core.in_loop() || has_noise(core)) return nb::none();
+    if (self.forms.is_valid()) {
+        const auto* kept = static_cast<const KeptShot*>(PyCapsule_GetPointer(self.forms.ptr(), "sdim kept shots"));
+        if (kept == nullptr) throw nb::python_error();
+        kept_records(*kept, seed, out.values, out.deterministic);
+        if (!self.measured) self.measured = std::make_shared<std::vector<I64>>();
+        out.measured = self.measured;
+        return nb::cast(std::move(out), nb::rv_policy::move);
+    }
     bool done = false;
     without_gil([&] {
         out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
@@ -309,16 +330,9 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
     });
     if (!done) return nb::none();
     if (out.values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
-    if (self.noiseless >= 0 && self.noiseless < kNoiselessShots) ++self.noiseless;
+    ++self.noiseless;
+    if (!worth_arrays(core, out.left_out, 8)) self.forms_at = 0;
     return nb::cast(std::move(out), nb::rv_policy::move);
-}
-
-// Whether the next noiseless shot should have the arrays, whose calls keep what makes later ones fast. It says so once. The arrays of
-// more operations, with all rounds of the loops, would take more than 50 MB.
-bool wants_arrays(const Handle& self) {
-    if (self.noiseless < kNoiselessShots) return false;
-    self.noiseless = -1;
-    return self.core->totals().operations <= I64{1} << 20;
 }
 
 constexpr I64 kEnoughShots = 1 << 20;      // for a table in every dimension
@@ -826,7 +840,12 @@ void bind_circuit_core(nb::module_& m) {
         .def("noiseless_shot", &noiseless_shot)
         .def("has_noise", [](const Handle& self) { return has_noise(*self.core); })
         .def("noiseless_records", &noiseless_records)
-        .def("wants_arrays", &wants_arrays)
+        .def("wants_forms", [](const Handle& h) { return !h.forms.is_valid() && h.noiseless + 1 == h.forms_at ? h.forms_at : 0; })
+        .def("keep_forms", [](const Handle& h, nb::object forms, I64 next) {
+            h.forms = forms.is_none() ? nb::object() : std::move(forms);
+            h.forms_at = next;
+        }, nb::arg("forms").none(), nb::arg("next"))
+        .def("worth_arrays", [](const Handle& h, I64 left_out) { return worth_arrays(*h.core, left_out, 2); })
         .def("pauli_string", [](const Handle& self, HeldArray<std::uint8_t> state, bool inverse, bool letters, const char* isa) {
             return pauli_string(self, state, inverse, letters, named_isa(isa));
         }, nb::arg("state").noconvert(), nb::arg("inverse"), nb::arg("letters"), nb::arg("isa"))
