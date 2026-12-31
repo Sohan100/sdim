@@ -204,6 +204,30 @@ def test_rows_with_gaps_get_only_their_own_entries():
 
 
 @needs_native
+@pytest.mark.parametrize("by", SHIFTS)
+def test_functions_with_a_check_of_their_own_still_refuse(by):
+    word, two, one = np.zeros(1, np.uint64), np.zeros((2, 1), np.uint64), np.ones(3, np.int64)
+    bits = np.zeros((6, 1), np.uint64)
+    square, start = np.ones((3, 3), np.int64), np.zeros(4, np.int64)
+    none = np.zeros(0, np.int64)
+    calls = [
+        (NATIVE.pauli_bits_commutator, [word] * 4), (NATIVE.pauli_bits_pack, [one, one, two]),
+        (NATIVE.pauli_bits_unpack, [word, one]), (NATIVE.clifford_then_qubits, [bits, bits, bits]),
+        (NATIVE.scatter_rows, [start, none, none, square]),
+        (lambda a, b, out: NATIVE.matmul_mod(a, b, 5, out, 1, "scalar"), [square] * 3),
+    ]
+    for call, arrays in calls:
+        call(*[a.copy() for a in arrays])       # taken when they are aligned
+        for bad in range(len(arrays)):
+            if arrays[bad].size == 0:
+                continue
+            given = [shifted(a, by) if k == bad else a.copy() for k, a in enumerate(arrays)]
+            with pytest.raises((ValueError, TypeError)):
+                call(*given)
+            assert all(np.array_equal(a, b) for a, b in zip(given, arrays))
+
+
+@needs_native
 def test_the_array_is_let_go():
     y = shifted(np.arange(50, dtype=np.int64), 1)
     x = shifted(np.arange(50, dtype=np.int64), 1, writeable=False)

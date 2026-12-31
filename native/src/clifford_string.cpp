@@ -24,11 +24,11 @@ using U8 = std::uint8_t;
 using U64 = std::uint64_t;
 using I64 = std::int64_t;
 template <class T>
-using Planes = nb::ndarray<const T, nb::shape<6, -1>, nb::c_contig, nb::device::cpu>;
+using Planes = nb::ndarray<const T, nb::shape<6, -1>, nb::c_contig, nb::device::cpu, as_given>;
 template <class T>
-using PlanesOut = nb::ndarray<T, nb::shape<6, -1>, nb::c_contig, nb::device::cpu>;
-using Codes = nb::ndarray<const U8, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-using CodesOut = nb::ndarray<U8, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using PlanesOut = nb::ndarray<T, nb::shape<6, -1>, nb::c_contig, nb::device::cpu, as_given>;
+using Codes = nb::ndarray<const U8, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given>;
+using CodesOut = nb::ndarray<U8, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given>;
 
 void need(bool good) {
     if (!good) throw nb::value_error("the arrays of a Clifford string have the wrong sizes");

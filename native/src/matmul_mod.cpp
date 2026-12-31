@@ -35,8 +35,8 @@ namespace {
 using I64 = std::int64_t;
 using U64 = std::uint64_t;
 using U32 = std::uint32_t;
-using Matrix = nb::ndarray<const I64, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
-using MatrixOut = nb::ndarray<I64, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using Matrix = nb::ndarray<const I64, nb::ndim<2>, nb::c_contig, nb::device::cpu, sdim_native::as_given>;
+using MatrixOut = nb::ndarray<I64, nb::ndim<2>, nb::c_contig, nb::device::cpu, sdim_native::as_given>;
 
 constexpr I64 kDepth = 256;             // steps of a panel, which then fits the first cache
 constexpr I64 kRows = 48;               // rows of the left factor at a time, a multiple of the rows of every tile
