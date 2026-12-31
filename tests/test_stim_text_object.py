@@ -1,10 +1,13 @@
 """from_stim gives a circuit that keeps the object of its text, and reads the arrays when somebody asks for them."""
 import copy
+import gc
 import pathlib
 import pickle
 import random
 import re
+import signal
 import sys
+import weakref
 
 import numpy as np
 import pytest
@@ -388,3 +391,50 @@ def test_no_memory_for_the_arrays_of_later_shots(call_of, monkeypatch):
         shot = Program(circuit)
         assert len(shot.simulate(1) if call_of == "simulate" else shot.sample_measurements(1, method="tableau")[0]) == 1
     assert operations_of(circuit).unread is not None
+
+
+@pytest.mark.parametrize("call_of, calls", [("simulate", 3), ("tableau", 1)])
+@pytest.mark.parametrize("kind", [ValueError, OverflowError, MemoryError])
+def test_an_error_of_a_signal_handler_while_the_arrays_are_made(kind, call_of, calls, monkeypatch):
+    """It comes out of the call, and the next call makes the shot."""
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    circuit = from_stim("H 0\nM 0")
+
+    def shot():
+        return Program(circuit).simulate(1) if call_of == "simulate" else Program(circuit).sample_measurements(1, method="tableau")
+
+    def handler(number, frame):
+        raise kind("time is up")
+
+    for _ in range(calls):
+        shot()
+    store = operations_of(circuit)
+    read, held = store.unread
+
+    def interrupted(*args):
+        signal.raise_signal(signal.SIGINT)
+        return read()
+
+    before = signal.signal(signal.SIGINT, handler)
+    try:
+        store.unread = interrupted, held
+        with pytest.raises(kind, match="time is up"):
+            shot()
+    finally:
+        signal.signal(signal.SIGINT, before)
+    store.unread = read, held
+    for _ in range(8):
+        assert np.size(shot()[0]) == 1
+
+
+def test_the_arrays_of_tableau_shots_go_when_the_store_is_read():
+    circuit = from_stim("H 0\nM 0")
+    for _ in range(3):
+        Program(circuit).sample_measurements(1, method="tableau")
+    read = operations_of(circuit).unread[0]
+    assert read.shot_arrays[0]._derived
+    read = weakref.ref(read)
+    assert read() is not None
+    circuit.add_gate("H", 0)
+    gc.collect()
+    assert read() is None and _circuit_core.held_core(circuit) is not None

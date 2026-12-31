@@ -155,16 +155,19 @@ def tableau_shot(circuit, initial):
     (LazyTableau, records) of a shot of `noisy_records` from the default tableau `initial`, for a circuit whose gates have been
     checked. None, with nothing drawn, where the older ways have to run.
     """
+    unread = getattr(circuit.__dict__.get("operations"), "unread", None)
+    if unread is not None and (kept := unread[0].__dict__.get("shot_arrays")) is not None:
+        core = unread[1][0]
+        if (core.num_qudits == circuit.num_qudits == initial.num_qudits and core.dimension == circuit.dimension == initial.dimension
+                and (ran := tableau_runner.flat_shot(kept[0], initial, True, kept[1])) is not None):
+            return ran
     if not (tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED and tableau_runner._BIT_ROWS):
         return None
     held = held_core(circuit)
     if held is None or (held[0].num_qudits, held[0].dimension) != (initial.num_qudits, initial.dimension):
         return None
-    from .program import _records_needed_cached
-
-    arrays = _shot_arrays(circuit, held)
-    if arrays is not None and (ran := tableau_runner.flat_shot(arrays, initial, True, _records_needed_cached)) is not None:
-        return ran
+    if unread is not None and unread[1] is held and _keeps_shot_arrays(unread):
+        return tableau_shot(circuit, initial)
     lazy = tableau_runner.LazyTableau.after(initial)
     if lazy is None or (records := noisy_records(*held[:2])) is None:
         return None
@@ -174,20 +177,23 @@ def tableau_shot(circuit, initial):
     return lazy, records
 
 
-def _shot_arrays(circuit, held):
+def _keeps_shot_arrays(unread) -> bool:
     """
-    The arrays of a noiseless circuit that has only been read as an object, whose tableau shots take less time than those of the object.
-    None otherwise, and before the first shot, which costs less without them and shows how many operations of repeated rounds are left out.
+    Makes the arrays of a noiseless circuit that has only been read as an object, once, if its tableau shots take less time with them.
+    Not for the first shot, which costs less without them and shows how many operations of repeated rounds are left out. They stay
+    with the function that reads the store, so they go when it is read.
     """
-    core, _, known = held
-    unread = circuit.__dict__["operations"].unread
-    if unread is None or unread[1] is not held:
-        return None
-    if "shot_arrays" not in known:
-        if "left_out" not in known:
-            return None
-        known["shot_arrays"] = None if core.has_noise() or not core.worth_arrays(known["left_out"]) else arrays_of(unread)
-    return known["shot_arrays"]
+    core, _, known = unread[1]
+    if "left_out" not in known or "shot_arrays" in known:
+        return False
+    arrays = None if core.has_noise() or not core.worth_arrays(known["left_out"]) else arrays_of(unread)
+    known["shot_arrays"] = arrays is not None
+    if arrays is None:
+        return False
+    from .program import _records_needed_cached
+
+    unread[0].shot_arrays = arrays, _records_needed_cached
+    return True
 
 
 def noisy_shot(core, objects=()):

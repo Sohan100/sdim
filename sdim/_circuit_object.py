@@ -98,9 +98,7 @@ def arrays_of(unread):
         made = unread[0]()
         if made.pending or made.folded:
             made._packed()
-    except (ValueError, OverflowError):
-        return None
-    except MemoryError as error:        # the object makes the shots without them
+    except (ValueError, OverflowError, MemoryError) as error:       # the object makes the shots without them
         if raised_by_signal_handler(error):
             raise
         return None

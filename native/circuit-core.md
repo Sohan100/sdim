@@ -98,7 +98,7 @@ What the object keeps for later noiseless shots of a circuit that has only been 
 - **`simulate()`.** The fourth call asks `sdim._symbol_run.keep_forms` for the records as sums of random outcomes, and the eighth or a later one for a Pauli frame if those are too large. The object holds them, and at 1,000 qubits a later shot takes 0.13 instead of 3 ms.
 - **`sample_measurements(1, method="tableau")`.** The second call makes the arrays of the circuit once, for `tableau_runner.flat_shot`.
 
-Both use arrays of their own (`arrays_of`). The store of the circuit stays unread, so that the samplers keep to the object. Circuits with more than $2^{20}$ operations and those whose repeated rounds can mostly be left out go on as before.
+Both use arrays of their own (`arrays_of`), and those for the tableau shots go when the store is read. The store of the circuit stays unread, so that the samplers keep to the object. Circuits with more than $2^{20}$ operations and those whose repeated rounds can mostly be left out go on as before.
 
 ## Running first, analysing later
 
