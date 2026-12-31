@@ -26,6 +26,9 @@ namespace nb = nanobind;
 namespace sdim_native {
 namespace {
 
+// The first array of a process comes from numpy.empty up to this size. To ask NumPy for what the pool needs takes longer.
+constexpr uint64_t kFirstBytes = uint64_t{1} << 20;
+
 #define SDIM_NEXT_NAMES(X) \
     X(COMPOSITE) X(EVENTS) X(PendingIdentity) X(Program) X(_OperationStore) X(_PROGRAM_APPLY_GATE) X(_Pending) X(_SAMPLE_DTYPES) \
     X(_FEW_SHOTS) X(_SMALL_BYTES) X(_THREAD_NS) X(shot_ns) \
@@ -198,10 +201,11 @@ private:
         const Names& N = names();
         const int bytes = packed ? 1 : static_cast<int>(number(attr(type, N.itemsize)));
         const int64_t columns = packed ? (sizes.columns + 7) / 8 : sizes.columns;
-        const bool large = static_cast<uint64_t>(shots * columns) * static_cast<uint64_t>(bytes) >= output_pool::kMinBytes;
+        const uint64_t size = static_cast<uint64_t>(shots * columns) * static_cast<uint64_t>(bytes);
+        const bool large = size >= output_pool::kMinBytes;
         const nb::object item_type = packed ? attr(plan, N.dtype) : nb::borrow(type);      // packed rows are at q = 2, where that is uint8
         auto& np = numpy_out_detail::numpy();
-        const nb::object plain = nb::steal(large ? nullptr : np.first_empty());
+        const nb::object plain = nb::steal(size > kFirstBytes ? nullptr : np.first_empty());
         if (!large && !plain.is_valid() && !np.ok()) throw nb::python_error();
         expect(plan, shots);
         uint64_t start, gamma;
@@ -213,7 +217,7 @@ private:
 
         void* data = nullptr;
         nb::object out;
-        if (large) {
+        if (large && !plain.is_valid()) {
             const Py_ssize_t dims[2] = {static_cast<Py_ssize_t>(shots), static_cast<Py_ssize_t>(columns)};
             out = checked(output_pool::new_array(item_type.ptr(), 2, dims, false, nullptr));
             data = nb::cast<nb::ndarray<nb::c_contig, nb::ndim<2>>>(out).data();

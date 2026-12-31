@@ -592,8 +592,8 @@ def _leave(program, plan: RecordPlan, initial) -> None:
 
 
 _made_calls: tuple = None, None        # the extension and its _RecordCalls
-# A first call for more values than this takes its array from the pool of large ones.
-_SMALL_OUTPUT = 1 << 17
+# A first call for more values than this goes the way of a large one.
+_SMALL_OUTPUT = 1 << 20
 
 
 def next_calls():
