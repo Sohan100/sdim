@@ -529,7 +529,7 @@ class Matcher {
     std::vector<uint8_t> part_sure_;
 
     // Uses the potentials of `make_local_tables`' nodes once they are there. After two events for each node
-    // it finds them itself, which takes less time than they would have saved on those events.
+    // it finds them itself. On graphs of some hundred nodes that takes less time than they save on as many events.
     void look(int32_t k) {
         events_ += k;
         int32_t found = T.potentials.load(std::memory_order_acquire);
