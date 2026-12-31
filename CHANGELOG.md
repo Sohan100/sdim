@@ -1235,7 +1235,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   records and flags for a seed are unchanged. `stabilizer_tableau` is the same too, and is now made by
   a second run with the recorded outcomes when it is first read, so that read costs one shot of the
   old kind. `benchmarks/bench_tableau_large.py` compares the shot with Stim.
-  Up to 128 qubits the bits of an operator are one or two machine words, and each random measurement is
+  Up to 192 qubits the bits of an operator are one to three machine words, and each random measurement is
   one pass over all of them. With SSE2 a new circuit of 40 qubits with 20 random gates per qubit takes 31 us
   instead of 58, and a shallow one of 40 qubits 15 us instead of 22. The checks and the shot are one native
   call, and `Program(circuit)` takes about 1.5 us less for every method.

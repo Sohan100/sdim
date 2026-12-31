@@ -2,8 +2,12 @@
 // stabilizer tableau (tableau_run.cpp) and the circuit passes of the samplers' set-up (compile.cpp).
 #pragma once
 
+#include "cpu.hpp"
+
 #include <nanobind/nanobind.h>
 #include <cstdint>
+#include <exception>
+#include <new>
 #include <vector>
 
 namespace sdim_native {
@@ -36,6 +40,21 @@ inline bool instruction_int64(PyObject* value, int64_t& out) {
     }
     out = static_cast<int64_t>(v);
     return true;
+}
+
+// f as a plain C function, which no C++ exception may leave.
+template <PyObject* (*f)(PyObject*, PyObject* const*, Py_ssize_t)>
+SDIM_HOT PyObject* guarded(PyObject* self, PyObject* const* args, Py_ssize_t nargs) noexcept {
+    try {
+        return f(self, args, nargs);
+    } catch (nanobind::python_error& e) {
+        e.restore();
+    } catch (const std::bad_alloc&) {
+        PyErr_NoMemory();
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_RuntimeError, e.what());
+    }
+    return nullptr;
 }
 
 // A tuple of the items of the list `list`, or None when the list changed while the tuple was

@@ -181,7 +181,7 @@ bool is_other_store(PyObject* store) {
     return false;
 }
 
-bool StoreView::read(PyObject* store) {
+SDIM_HOT bool StoreView::read(PyObject* store) {
     if (!is_store(store)) return false;
     PyObject* r = store_slot(store, store_slots.rows);
     PyObject* q = store_slot(store, store_slots.qudits);
@@ -699,7 +699,7 @@ nb::object numpy_vector(std::vector<T>&& values) {
 
 }  // namespace
 
-void check_store(nb::handle store) {
+SDIM_HOT void check_store(nb::handle store) {
     if (!is_store(store.ptr())) throw nb::python_error();
 }
 

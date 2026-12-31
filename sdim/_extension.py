@@ -26,6 +26,8 @@ error = None
 
 
 def switched_off() -> bool:
+    if _module and not _module.variable_is_set("SDIM_NO_NATIVE"):
+        return False
     return os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE
 
 

@@ -5,6 +5,14 @@
 #include <string_view>
 #include <vector>
 
+// For the functions of one short call. The linker puts them next to each other, so the first call in a process reads a few
+// pages of the library from disk or cache and not one here and one there. Each of those costs about as much as a small shot.
+#if defined(_MSC_VER) && !defined(__clang__)
+#define SDIM_HOT
+#else
+#define SDIM_HOT __attribute__((hot))
+#endif
+
 namespace sdim_native {
 
 // The instruction sets a kernel can be compiled for, from the least to the most capable on
