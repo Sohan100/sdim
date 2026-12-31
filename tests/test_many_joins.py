@@ -371,12 +371,6 @@ def test_threads_that_ask_first(mode, use):
     assert not errors
 
 
-def test_the_lock_is_released_without_new_memory():
-    # The arguments of a function with *args are a new tuple, and without memory for it the lock stayed held.  What
-    # `with` calls is a C function, which tests/test_store_locks.py sees.
-    assert not hasattr(_OperationStore().__exit__, "__code__")
-
-
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs signal.setitimer")
 @pytest.mark.parametrize("case", signals_in_joins.CASES)
 def test_signals_during_reads_and_joins(mode, case):
@@ -444,9 +438,10 @@ def test_an_error_or_a_read_at_every_line_of_a_join(mode, happens, use):
             break
         lines.append(line)
         if store.lock._is_owned():
-            # An error where the lock is taken or given back leaves it held.  At a `with`, `try` or a plain count only a
-            # trace function can raise.  A signal handler runs at none of them.
-            assert happens == "error" and line.startswith(("with ", "try:", "self.readers ", "self.lock.release()"))
+            # An error between the work and the release leaves the lock held (_OperationStore.held).  Only a trace function
+            # can raise there: none of these lines calls anything before `release`, so no signal handler runs at them.
+            assert happens == "error" and line in ("if readers is not None:", "self.readers = readers", "if not outer:",
+                                                   "try:", "lock.release()")
             store.lock.release()
         assert happens == "error" or made and got == [str(store)]
         right = {"copy": want, "product": 3 * want}.get(use, want + more)

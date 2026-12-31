@@ -1337,6 +1337,16 @@ def _read_frame(input_frame, shots: int, width: int, d: int):
     return frame if frame.any() else None
 
 
+def _group_rows(rows):
+    """Indices of first appearances and the group of each row of a rectangular integer array."""
+    # Comparing the structured rows of np.unique(axis=0) can turn an interrupt into a TypeError.
+    # Each row has a fixed number of bytes. Only equality matters: callers visit groups in order of first use.
+    width = rows.shape[1] * rows.itemsize
+    keys = np.ascontiguousarray(rows).view(f"V{width}").ravel() if width else np.zeros(len(rows), dtype=np.uint8)
+    _, first, group = np.unique(keys, return_index=True, return_inverse=True)
+    return first, group.reshape(-1)
+
+
 class DecisionSampler:
     """
     Draws detectors, observables and decisions of a noisy Clifford+T circuit, exactly.
@@ -1786,16 +1796,24 @@ class DecisionSampler:
         d = self._dimension
         if self._axes is None:
             self._axes = self._port_axes()
-        rows, first, kind = np.unique(framed_rows(frames, self._axes[0], d), axis=0, return_index=True, return_inverse=True)
-        lost, found = np.zeros(len(rows), dtype=bool), None
+        rows = framed_rows(frames, self._axes[0], d)
+        first, kind = _group_rows(rows)
+        lost, found = np.zeros(len(first), dtype=bool), None
 
         def key(row):
-            scale = pow(next((v for v in row if v), 1), -1, d)
+            scale = 1
+            for value in row:
+                if value:
+                    scale = pow(value, -1, d)
+                    break
             return tuple(v * scale % d for v in row)
 
         for k in np.argsort(first).tolist():
-            row = rows[k].tolist()
-            lost[k] = any(key([row[i] for i in group]) in keys for group, keys in self._unserved.items())
+            row = rows[first[k]].tolist()
+            for group, known in self._unserved.items():
+                if key([row[i] for i in group]) in known:
+                    lost[k] = True
+                    break
             if lost[k]:
                 continue
             try:
@@ -1807,7 +1825,7 @@ class DecisionSampler:
                 group = self._group_of(error.__context__)
             self._unserved.setdefault(group, set()).add(key([row[i] for i in group]))
             lost[k] = True
-        return lost[kind.reshape(-1)], found
+        return lost[kind], found
 
     def _port_axes(self) -> tuple:
         """(commutators of each X and Z of the ports with the axis of each T gate, the instructions, groups of the axes)."""
