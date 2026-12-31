@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend, _streams, dem
-from sdim import _dem_event_first as event
+from sdim import _dem_event_sampler as event
 from sdim import _poisson_build as build
 from sdim import _poisson_fired as fired
 from sdim._model_store import ModelStore

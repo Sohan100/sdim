@@ -2112,8 +2112,7 @@ class DetectorErrorModel:
         if _streams.EVENTS and _streams.events_at(self.dimension):
             if bit_packed:
                 _check_bit_packed(self.dimension)
-            sample_model = _dem_event_first._rest().sample_model
-            result = sample_model(self, shots, seed, dtype, postselect, bit_packed)
+            result = _dem_event_sampler.sample_model(self, shots, seed, dtype, postselect, bit_packed)
             if result is not None:
                 return result
         if bit_packed:
@@ -3338,7 +3337,7 @@ class CompiledDemSampler:
             self.__init__(dem, seed, dtype, fast=fast)
             return
         if _streams.EVENTS and not _CHAIN_STREAM and type(self) is CompiledDemSampler and _streams.events_at(dem.dimension):
-            if _dem_event_first.start(self, dem, seed, dtype, fast):
+            if _dem_event_sampler.start(self, dem, seed, dtype, fast):
                 self._model_ref = weakref.ref(dem)
                 return
         self._dtype = _sample_dtype(dtype, dem.dimension)
@@ -11558,4 +11557,4 @@ def _generator_line_arrays(mechs: list, d: int, nd: int, n_targets: int):
 
 # The first sampler would spend most of its time on this import. It is the last line because that module imports this one, and
 # it imports the module and not a name of it, for a program that imports that module first.
-from . import _dem_event_first  # noqa: E402
+from . import _dem_event_sampler  # noqa: E402

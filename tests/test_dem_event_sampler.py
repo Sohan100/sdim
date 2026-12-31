@@ -1071,8 +1071,7 @@ def test_a_store_that_the_native_call_gives_up_on(monkeypatch):
     dem = DetectorErrorModel.from_circuit(_circuit(3))
     want = _expected(dem, 5, 2100)
     asked = []
-    for module in ("_dem_event_first", "_dem_event_sampler"):
-        monkeypatch.setattr(f"sdim.{module}.native_rows", lambda *args: asked.append(args))
+    monkeypatch.setattr("sdim._dem_event_sampler.native_rows", lambda *args: asked.append(args))
     _equal(dem.compile_sampler(5).sample(2100), want)
     assert len(asked) == (_backend._native() is not None)
 

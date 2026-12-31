@@ -249,17 +249,15 @@ def test_run_batch_counts_the_same_through_the_loop(name, q, chosen, monkeypatch
 @pytest.mark.parametrize("calls", ("b2048 b3000", "s100 b2048 s5000 b1500 s3", "b2048 s2000 p1024 b1024", "e2048 b2048 s7"))
 def test_the_first_loop_of_a_process(q, calls):
     """
-    A sampler that has not loaded all of sdim's event sampler gives the loop the same shots, before and after calls of its own.
+    A sampler that still has the stream of its first rows gives the loop the same shots, before and after calls of its own.
     In `calls` b is a batch, s and p are `sample`, dense and with post-selection, and e is a batch that raises.
     """
     code = f"""
-import sys
 import numpy as np
 from sdim.dem import DetectorErrorModel, ErrorMechanism
 from shepherd import worker
 from shepherd.decoders import _sample_decode as loop
 q, found = {q}, []
-assert "sdim._dem_event_sampler" not in sys.modules
 for shots in (1024, 1 << 60):
     dem = DetectorErrorModel(q, 40, 1, [ErrorMechanism(0.03, [{{i: 1, i + 1: q - 1}}]) for i in range(40)])
     state = worker.WorkerState({{"t": worker.WorkerTask("t", q, dem, "union_find", ())}}, {{}})
