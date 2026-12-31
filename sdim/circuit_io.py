@@ -2,6 +2,7 @@ from . import _backend, _streams, gatedata
 from . import circuit as circuit_module
 from .circuit import Circuit, _OperationStore, _block_instructions, _instructions_of, _open_store
 from ._gc import _gc_paused
+from ._locks import under_lock as _under_lock
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import _LazyPattern
 from .pauli_channel import format_pauli_key as _format_pauli_key
@@ -909,8 +910,11 @@ class Snapshot:
             return {id(value): _own_value(value, made) for value in held}
         with _gc_paused():
             copies = dict(zip(map(id, held), map(dict.copy, held)))
-            inner = [value for value in chain.from_iterable(map(dict.values, copies.values()))
-                     if type(value) not in _PLAIN_TYPES]
+            inner = []
+            for value in chain.from_iterable(map(dict.values, copies.values())):
+                if type(value) in _PLAIN_TYPES:
+                    continue
+                inner.append(value)
             if not inner:
                 return copies
             if (_DICT_TYPE.issuperset(map(type, inner))
@@ -933,15 +937,17 @@ class Snapshot:
             made = Circuit(self.num_qudits, self.dimension, [], self._gate_data)
             if type(parts) is _OperationStore:
                 # The store gives its list of instructions to one circuit, so its lock lets one thread make that.
-                with parts.lock:
-                    if self._circuit is None:
-                        made.__dict__["operations"] = parts
-                        self._circuit = made
+                _under_lock(parts.lock, self._give_once, made, parts)
             else:
                 made.operations = self._instructions(*parts)
                 self._circuit = made
             self._parts = None
         return self._circuit
+
+    def _give_once(self, made, parts):
+        if self._circuit is None:
+            made.__dict__["operations"] = parts
+            self._circuit = made
 
     @staticmethod
     def _instructions(operations, fields, arrays, params, held, copies) -> list:

@@ -14,6 +14,7 @@
 // with the constants of the columns, every event XORs its columns into the row of its shot, and
 // the rows are then copied out as bits (bit_packed) or spread into one value per entry.
 #include "frame_events.hpp"
+#include "fork_lock.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
@@ -1128,7 +1129,7 @@ private:
 
     std::unique_ptr<Scratch> take() {
         {
-            std::lock_guard<std::mutex> lock(pool_mutex_);
+            std::lock_guard<sdim_native::ForkLock> lock(pool_mutex_);
             if (!pool_.empty()) {
                 auto s = std::move(pool_.back());
                 pool_.pop_back();
@@ -1152,7 +1153,7 @@ private:
     }
 
     void give(std::unique_ptr<Scratch> s) {
-        std::lock_guard<std::mutex> lock(pool_mutex_);
+        std::lock_guard<sdim_native::ForkLock> lock(pool_mutex_);
         if (pool_.size() < 2) pool_.push_back(std::move(s));
     }
 
@@ -1639,7 +1640,7 @@ private:
     std::vector<uint64_t> polys_full_;
     std::vector<JumpTable> tables_;
     std::vector<int32_t> table_of_;
-    std::mutex pool_mutex_;
+    sdim_native::ForkLock pool_mutex_;
     std::vector<std::unique_ptr<Scratch>> pool_;
 };
 
@@ -2318,7 +2319,7 @@ private:
 
     std::unique_ptr<ChainScratch> take() {
         {
-            std::lock_guard<std::mutex> lock(pool_mutex_);
+            std::lock_guard<sdim_native::ForkLock> lock(pool_mutex_);
             if (!pool_.empty()) {
                 auto s = std::move(pool_.back());
                 pool_.pop_back();
@@ -2333,7 +2334,7 @@ private:
     }
 
     void give(std::unique_ptr<ChainScratch> s) {
-        std::lock_guard<std::mutex> lock(pool_mutex_);
+        std::lock_guard<sdim_native::ForkLock> lock(pool_mutex_);
         if (pool_.size() < 2) pool_.push_back(std::move(s));
     }
 
@@ -2351,7 +2352,7 @@ private:
     std::vector<int64_t> table_exp_;
     std::vector<uint8_t> templ_det_, templ_obs_;
     bool templ_any_ = false;
-    std::mutex pool_mutex_;
+    sdim_native::ForkLock pool_mutex_;
     std::vector<std::unique_ptr<ChainScratch>> pool_;
 };
 
@@ -2666,7 +2667,7 @@ private:
         std::vector<std::vector<uint64_t>> pending;
         if (defer) {
             {
-                std::lock_guard<std::mutex> lock(pool_mutex_);
+                std::lock_guard<sdim_native::ForkLock> lock(pool_mutex_);
                 if (!pool_.empty()) {
                     pending = std::move(pool_.back());
                     pool_.pop_back();
@@ -2708,7 +2709,7 @@ private:
             }
         }
         if (defer) {
-            std::lock_guard<std::mutex> lock(pool_mutex_);
+            std::lock_guard<sdim_native::ForkLock> lock(pool_mutex_);
             if (pool_.size() < 2) pool_.push_back(std::move(pending));
         }
     }
@@ -2855,7 +2856,7 @@ private:
     std::vector<CEntryQ> entries_;
     std::vector<CMechQ> mechs_;
     std::vector<uint64_t> consts_;
-    mutable std::mutex pool_mutex_;
+    mutable sdim_native::ForkLock pool_mutex_;
     mutable std::vector<std::vector<std::vector<uint64_t>>> pool_;
     std::vector<double> cdf_data_, table_cdf_;
     std::vector<int64_t> table_exp_;

@@ -1411,6 +1411,16 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
 - The samplers of detector error models and of circuits with T gates could keep their lock after a Ctrl+C with
   Python 3.14, or after a failed allocation with any version. The next call from another thread then waited
   forever.
+- `Circuit`, `Program`, the plans of the samplers and the loading of kernels no longer keep a lock after a Ctrl+C
+  with Python 3.14. The next call from another thread then waited forever.
+- Ctrl+C at the end of a loop could skip a clean-up with Python 3.13, such as closing the files of
+  `sdim detect` and `sample_write`, or ending the workers of `shepherd.collect`.
+- Ctrl+C during `MagicLoop.sample` or `PartitionedSampler.sample` puts all of its streams and counters back where
+  they were. Only a Ctrl+C that arrives once the rows are complete, as the call returns, loses them. Threads that
+  share one of these samplers take turns, also for `MagicLoop.counters`, and a call from inside a call of the same
+  thread gets a `RuntimeError` from `PartitionedSampler` too.
+- A process that forks while another thread draws from a sampler no longer leaves the child with a sampler that
+  waits forever. This holds for the locks in Python and for those in the C++ extension.
 - Ctrl+C during a call that runs numba kernels could end the process with a segmentation fault: numba can
   return a tuple with items missing. Such a call now raises `KeyboardInterrupt`, also when the signal handler
   had raised something else, which numba has lost.

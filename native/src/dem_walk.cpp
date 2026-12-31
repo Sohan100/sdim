@@ -28,6 +28,7 @@
 #include "numpy_out.hpp"
 
 #include "cpu.hpp"
+#include "fork_lock.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -432,7 +433,7 @@ struct Plan {
     // two to a word (unused ones repeat the first, with no bits), then the bits that each
     // generator flips in each window. A fired mechanism costs one read-modify-write a window and
     // one of the observable byte.
-    mutable std::mutex words_mu;
+    mutable sdim_native::ForkLock words_mu;
     mutable std::atomic<bool> words_done{false};
     mutable int64_t words_nd = -1;
     mutable int words_g = 0;
@@ -488,7 +489,7 @@ struct Plan {
         std::vector<int64_t> alias;
         std::vector<uint64_t> coef;
     };
-    mutable std::mutex tab_mu;
+    mutable sdim_native::ForkLock tab_mu;
     mutable std::array<std::pair<const void*, size_t>, 4> tab_seen{};
     mutable std::unique_ptr<const Tables> tab_copy;
 };
@@ -3288,7 +3289,7 @@ void byte_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
 // of the row), so they hold each target once.
 bool word_lists(const Plan& plan, int64_t nd, int64_t obs_bytes) {
     if (!plan.words_done.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(plan.words_mu);
+        std::lock_guard<sdim_native::ForkLock> lock(plan.words_mu);
         if (!plan.words_done.load(std::memory_order_relaxed)) {
             const int64_t width = (nd + 7) / 8;
             const size_t n = plan.foff.size();
@@ -3432,7 +3433,7 @@ bool tables_ok(const Plan& plan, const I64_2& tab_info, const U64_1& tab_keep, c
                                                                    {tab_keep.data(), tab_keep.shape(0)},
                                                                    {tab_alias.data(), tab_alias.shape(0)},
                                                                    {tab_coef.data(), tab_coef.shape(0)}}};
-    std::lock_guard<std::mutex> lock(plan.tab_mu);
+    std::lock_guard<sdim_native::ForkLock> lock(plan.tab_mu);
     if (plan.tab_copy && plan.tab_seen == arrays) {
         tabs = plan.tab_copy.get();
         return true;
@@ -4058,7 +4059,7 @@ bool drawn_ahead(const KeptPlan& plan, const uint64_t* st, int64_t n_states, int
         return false;
     DrawnAhead mine;
     {
-        const std::lock_guard<std::mutex> guard(plan.lock);
+        const std::lock_guard<sdim_native::ForkLock> guard(plan.lock);
         std::swap(mine, plan.ahead);
     }
     const auto copy = [&](int64_t from, int64_t to, int64_t count) {
@@ -4095,7 +4096,7 @@ bool drawn_ahead(const KeptPlan& plan, const uint64_t* st, int64_t n_states, int
         drew = false;
     }
     std::copy_n(st + 4 * n, 4, mine.next);
-    const std::lock_guard<std::mutex> guard(plan.lock);
+    const std::lock_guard<sdim_native::ForkLock> guard(plan.lock);
     std::swap(mine, plan.ahead);
     return drew;
 }

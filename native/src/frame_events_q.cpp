@@ -2,6 +2,7 @@
 // frame_events_analyze_q), in C++.  Kept apart from frame_events.cpp so that the q = 2 runner is
 // compiled as before.  Like it, this file is compiled with -ffp-contract=off and calls no libm.
 #include "frame_events.hpp"
+#include "fork_lock.hpp"
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
@@ -670,7 +671,7 @@ private:
 
     std::unique_ptr<QScratch> take() {
         {
-            std::lock_guard<std::mutex> lock(pool_mutex_);
+            std::lock_guard<sdim_native::ForkLock> lock(pool_mutex_);
             if (!pool_.empty()) {
                 auto s = std::move(pool_.back());
                 pool_.pop_back();
@@ -687,7 +688,7 @@ private:
     }
 
     void give(std::unique_ptr<QScratch> s) {
-        std::lock_guard<std::mutex> lock(pool_mutex_);
+        std::lock_guard<sdim_native::ForkLock> lock(pool_mutex_);
         if (pool_.size() < 2) pool_.push_back(std::move(s));
     }
 
@@ -1009,7 +1010,7 @@ private:
     std::vector<uint64_t> consts_, polys_;
     std::vector<int64_t> every_, cdf_offset_, table_offset_, table_size_, table_exp_;
     std::vector<double> cdf_data_, table_cdf_;
-    std::mutex pool_mutex_;
+    sdim_native::ForkLock pool_mutex_;
     std::vector<std::unique_ptr<QScratch>> pool_;
 };
 
