@@ -5,7 +5,6 @@ import contextlib
 import copy
 import faulthandler
 import functools
-import gc
 import linecache
 import os
 import pathlib
@@ -32,7 +31,6 @@ import sdim._streams
 import sdim.dem
 from sdim._born_decisions import DrawnSampler
 from sdim._frame_forward import ForwardShots
-from sdim._gc import _gc_paused
 from sdim._magic_decisions import compile_decision_sampler
 from sdim._magic_loop import compile_loop
 from sdim._measurement_records import RecordShots
@@ -459,80 +457,6 @@ def test_pending_detector_entries_need_no_exit_allocation(monkeypatch):
     entries = data.detector_data
     assert data.detector_data is entries and entries == [(0, "label", [1], False)]
     assert not lock._is_owned()
-
-
-def test_the_pause_of_the_collector_uses_no_with_statement(monkeypatch):
-    lock = _LockWithoutMemory()
-    monkeypatch.setattr(sdim._gc, "_lock", lock)
-    on = gc.isenabled()
-    with _gc_paused():
-        with _gc_paused():
-            pass
-    assert not lock._is_owned() and gc.isenabled() is on
-
-
-# A signal handler that raises at a random time in pauses, one after the other.
-_GC_STORM = """
-import gc, random, signal, time
-import sdim._gc
-from sdim._gc import _gc_paused
-
-class Hit(BaseException):
-    pass
-
-def handler(*_):
-    raise Hit
-
-signal.signal(signal.SIGALRM, handler)
-hits, until = 0, time.monotonic() + 3
-while time.monotonic() < until:
-    try:
-        signal.setitimer(signal.ITIMER_REAL, random.uniform(5e-6, 3e-5))
-        for _ in range(1000):       # not for ever: Python drops what a handler raises inside some callbacks
-            with _gc_paused():
-                pass
-    except Hit:
-        hits += 1
-    assert not sdim._gc._lock._is_owned(), f"held after {hits} interrupts"
-    gc.enable()         # an interrupt between a pause and its block leaves the collector off
-    sdim._gc._paused_by = None
-assert hits > 100, hits
-"""
-
-
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs setitimer")
-def test_the_pause_of_the_collector_gives_its_lock_back_after_an_interrupt():
-    done = subprocess.run([sys.executable, "-W", "ignore", "-c", _GC_STORM], capture_output=True, text=True,
-                          timeout=120)
-    assert done.returncode == 0, done.stderr[-3000:]
-
-
-# One allocation in the call fails, each of them in turn.
-_GC_WITHOUT_MEMORY = """
-import gc, _testcapi
-import sdim._gc
-from sdim._gc import _gc_paused
-
-pause = _gc_paused()
-for k in range(1, 80):
-    failed = False
-    spare = [(k, k, k) for _ in range(5000)]     # none left for the arguments of an `__exit__`
-    _testcapi.set_nomemory(k, k + 1)
-    try:
-        with pause:
-            pass
-    except MemoryError:
-        failed = True
-    _testcapi.remove_mem_hooks()
-    assert not sdim._gc._lock._is_owned(), f"held after allocation {k} failed"
-    gc.enable()
-"""
-
-
-def test_the_pause_of_the_collector_gives_its_lock_back_without_memory():
-    pytest.importorskip("_testcapi")
-    done = subprocess.run([sys.executable, "-c", _GC_WITHOUT_MEMORY], capture_output=True, text=True, timeout=120)
-    assert done.returncode == 0, done.stderr[-3000:]
 
 
 def _surface_like(rounds=20):
@@ -1225,6 +1149,61 @@ sys.exit(code)
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_fork_resets_only_the_sampler_locks_of_other_threads():
     subprocess.run([sys.executable, "-c", _FORK_IN_SAMPLER], check=True, timeout=60)
+
+
+# A thread in a call on a store also counts itself in `readers`, which sends calls in C++ through Python meanwhile. A child
+# doesn't have that thread, so nothing there may be counted, while the calls of the thread that forks go on in the child.
+FORK_DURING_A_READ = """
+import os, sys, threading
+from sdim import Circuit, Program, _backend, program
+from sdim.circuit import _OperationStore, operations_of
+
+def circuit():
+    made = Circuit(1, 3)
+    made.add_gate("H", 0)
+    made.add_gate("M", 0)
+    assert type(operations_of(made)) is _OperationStore
+    return made
+
+def main():
+    circuits = [circuit() for _ in range(150)]
+    stores = [operations_of(one) for one in circuits]
+    alone = circuit()
+    read, ran = [operations_of(alone)], Program(alone)
+    ways = [(stores[:1], lambda: stores[0].held(stay)), (stores[:1], lambda: stores[0]._change(stay)),
+            (read, lambda: program._under_program(ran, stay)),
+            (stores, lambda: program._under_circuits(circuits, stay))]
+    for way, (used, call) in enumerate(ways):
+        inside, go = threading.Event(), threading.Event()
+        def stay(*_):
+            inside.set()
+            go.wait(60)
+        other = threading.Thread(target=call, daemon=True)
+        other.start()
+        assert inside.wait(60)
+        # Without the extension there are no appends in C++, so a Program takes the locks alone.
+        assert all(store.readers == 1 for store in used) or way > 1 and _backend._native() is None
+        def fork():
+            pid = os.fork()
+            if pid == 0:
+                os._exit(0 if mine.readers == 1 and all(store.readers == 0 for store in used) else 3)
+            return pid
+        mine = operations_of(circuit())
+        pid = mine.held(fork)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0, way
+        go.set()
+        other.join()
+        assert all(store.readers == 0 for store in used)
+
+main()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_a_forked_child_counts_no_reader_of_another_thread():
+    done = subprocess.run([sys.executable, "-W", "ignore", "-c", FORK_DURING_A_READ], capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode == 0, done.stderr[-3000:]
 
 
 _CALLS_AS_A_FORK_STARTS = r"""

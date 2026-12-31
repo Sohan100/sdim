@@ -148,7 +148,7 @@ def _samples_first():
 def test_a_signal_at_any_line_reaches_the_caller(handler, make, raised):
     handler[0] = raised
     assert _lost(make, raised) == []
-    assert not sdim._gc._lock._is_owned()           # this thread would not notice, the next one would wait forever
+    assert gc.isenabled() and not sdim._gc._paused
     assert getattr(sdim._backend._FIELDS, "memo", None) is None
     assert sys.exception() is None
 
