@@ -1060,9 +1060,11 @@ class XdemModel:
                         from ._magic_xdem_kernel import xor_plain_masks as apply
                     apply(dets, obs, nd, fs, first, idx)
                 elif bit_packed:
-                    from ._backend import _native as _fallback_native
-                    native = _fallback_native() if compact or self.sampler_only else None
-                    apply = getattr(native, "xor_xdem_ranges", None)
+                    apply = None
+                    if compact or self.sampler_only:
+                        from ._backend import _native as _fallback_native
+                        native = _fallback_native()
+                        apply = getattr(native, "xor_xdem_ranges", None)
                     if apply is None:
                         if (owned and bit_packed is True and type(self) is XdemModel and fire is _REPEATED[0]
                                 and _live_packed_xor(self, dets, obs, nd, no, fs, first, ptr, idx)):
@@ -1728,7 +1730,10 @@ def _fired(rng, shots: int, p: np.ndarray, *, ranges=False, _compact=False, _tab
                 np.cumsum(first, out=first)
         else:
             first[0] = 0
-            np.cumsum(counts, out=first[1:])
+            if exact:
+                counts.cumsum(out=first[1:])
+            else:
+                np.cumsum(counts, out=first[1:])
         n = int(first[-1])
         if exact and n > 1 and _index_by_shot(shots, n):
             counts = None
@@ -3251,14 +3256,17 @@ _DENSE_BINDINGS = _ONE_BINDINGS + _ROW_BINDINGS + (
 )
 
 
+_KERNEL_NAME = __package__ + "._magic_xdem_kernel"
+_LAZY_NAME = __package__ + "._lazy_jit"
+
+
 def _stock_plain_xor():
-    name = __package__ + "._magic_xdem_kernel"
-    kernel = modules.get(name)
+    kernel = modules.get(_KERNEL_NAME)
     if kernel is None:
-        return name not in modules
+        return _KERNEL_NAME not in modules
     # The lazy module is already loaded by _backend. Read the live class
     # without a per-draw import or triggering a replacement __getattr__.
-    lazy = modules.get(__package__ + "._lazy_jit")
+    lazy = modules.get(_LAZY_NAME)
     if type(kernel) is not type(np) or type(lazy) is not type(np):
         return False
     namespace = vars(kernel)
@@ -3321,7 +3329,7 @@ def _live_packed_xor(model, det, obs, nd, no, fs, first, ptr, idx):
             or first.dtype != _ONE_I64 or ptr.dtype != _ONE_I64 or idx.dtype != _ONE_I64):
         return False
     sparse = False
-    if first.size >= 513 and fs.size <= (first.size - 1) // 8:
+    if first.size >= 513 and fs.size <= 3 * (first.size - 1) // 4:
         isa = _backend._default_isa
         if isa is None:
             # Do not fix the process default or raise for a dormant override.
