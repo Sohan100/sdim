@@ -13,7 +13,7 @@ platform.
 from __future__ import annotations
 
 import operator
-from typing import NamedTuple
+from collections import namedtuple
 
 import numpy as np
 
@@ -30,7 +30,8 @@ _GUARD = _class_math._BITS - RATE_BITS
 FIXED, LINE, SPAN, ONCE = range(4)
 
 
-class Source(NamedTuple):
+# Every program with noise imports this module, and `typing.NamedTuple` takes three times as long to make a class.
+class Source(namedtuple("Source", "kind rate rows choices weights", defaults=((), ()))):
     """
     One source of noise events.
 
@@ -45,11 +46,7 @@ class Source(NamedTuple):
         weights (tuple): For ONCE the weight of each choice, positive integers. Empty otherwise.
     """
 
-    kind: int
-    rate: int | None
-    rows: tuple
-    choices: tuple = ()
-    weights: tuple = ()
+    __slots__ = ()
 
 
 def neg_log_ratio(n: int, d: int) -> int:

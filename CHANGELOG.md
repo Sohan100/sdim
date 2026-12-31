@@ -1303,6 +1303,10 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   calls at distance 21 and 300 at distance 31, and take 11 ms instead of 19 at distance 31 from then on. Where that shot is
   not available the model comes within the first calls, and a call takes 11 ms instead of 1,900. The rows for a seed stay the
   same.
+- With the C++ extension, `DetectorErrorModel.compile_sampler` and a first `sample` of about 1 ms of work or less take
+  about 0.8 ms less in a new process. For one packed shot of a repetition code of distance 9 that is 0.3 ms instead of 1.1.
+  About 0.5 ms of this is now part of `import sdim.dem`, which loads the event sampler itself. Before, the first sampler
+  loaded it. The rows for a seed stay the same.
 - The first `sample(n, bit_packed=True)` of a sampler from `DetectorErrorModel.compile_sampler`, with n up to 32, draws only
   its own rows with the C++ extension, as unpacked calls do. At distance 5 and 1,000 rounds it takes 0.1 ms instead of 19.
   The next call sets up the tables for whole blocks. The rows are the same.

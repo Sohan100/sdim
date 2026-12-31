@@ -245,6 +245,46 @@ def test_run_batch_counts_the_same_through_the_loop(name, q, chosen, monkeypatch
     assert made[0] == want[0] and np.array_equal(made[1], want[1])
 
 
+@pytest.mark.parametrize("q", (2, 3, 65537))
+@pytest.mark.parametrize("calls", ("b2048 b3000", "s100 b2048 s5000 b1500 s3", "b2048 s2000 p1024 b1024", "e2048 b2048 s7"))
+def test_the_first_loop_of_a_process(q, calls):
+    """
+    A sampler that still has the stream of its first rows gives the loop the same shots, before and after calls of its own.
+    In `calls` b is a batch, s and p are `sample`, dense and with post-selection, and e is a batch that raises.
+    """
+    code = f"""
+import numpy as np
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+from shepherd import worker
+from shepherd.decoders import _sample_decode as loop
+q, found = {q}, []
+for shots in (1024, 1 << 60):
+    dem = DetectorErrorModel(q, 40, 1, [ErrorMechanism(0.03, [{{i: 1, i + 1: q - 1}}]) for i in range(40)])
+    state = worker.WorkerState({{"t": worker.WorkerTask("t", q, dem, "union_find", ())}}, {{}})
+    task = worker._get_compiled("t", state)
+    task.sampler = dem.compile_sampler(5, dtype="auto")
+    worker._LOOP_SHOTS = shots
+    found.append([])
+    for call in {calls!r}.split():
+        kind, n = call[0], int(call[1:])
+        if kind == "b":
+            stats = worker.run_batch("t", n, state)[1]
+            found[-1].append((stats.shots, stats.errors, stats.discards, stats.sparse_path_shots))
+        elif kind != "e":
+            rows = task.sampler.sample(n, postselect=[0] if kind == "p" else None)
+            found[-1].append([np.asarray(a).tobytes() for a in rows])
+        elif shots == 1024:
+            original, loop.Counts = loop.Counts, None       # raises after the last tile
+            try:
+                worker.run_batch("t", n, state)
+            except TypeError:
+                loop.Counts = original
+            assert loop.Counts is original
+assert found[0] == found[1]
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=300)
+
+
 def test_a_subclass_of_a_decoder_is_asked_itself():
     class Other(union_find.CompiledUnionFind):
         pass

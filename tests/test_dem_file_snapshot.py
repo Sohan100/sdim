@@ -144,7 +144,7 @@ def test_materialized_before_final_setup(tmp_path, monkeypatch, where, edit):
     expected = load().compile_sampler(42, dtype="auto").sample(257, return_fired=True)
     source = load()
     assert type(vars(source)["mechanisms"]) is ModelStore
-    method = "_native_key" if where == "key" else "_copied_rows" if where.endswith("copy") else "_rows_of"
+    method = "_native_key" if where == "key" else "native_stream" if where.endswith("copy") else "native_rows"
     target = event
     if where == "before_set":
         method, target = "_set", event.EventDemSampler
