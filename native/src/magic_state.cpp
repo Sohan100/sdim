@@ -1775,6 +1775,8 @@ public:
         // The arrays for the first outputs, and for the others.
         char* data[2] = {nullptr, nullptr};
         size_t width[2] = {O, 0}, unit = program_.q == 2 ? 1 : 4;
+        Rows8 bytes_out[2];         // held to the end, as an array can be a copy of the one given
+        Rows32 values_out[2];
         const auto target = [&](nb::handle array, int i) {
             const auto take = [&](const auto& a) {
                 ok = ok && static_cast<int64_t>(a.shape(0)) == last - first;
@@ -1782,9 +1784,9 @@ public:
                 data[i] = reinterpret_cast<char*>(a.data());
             };
             if (program_.q == 2)
-                take(nb::cast<Rows8>(array, false));
+                take(bytes_out[i] = nb::cast<Rows8>(array, false));
             else
-                take(nb::cast<Rows32>(array, false));
+                take(values_out[i] = nb::cast<Rows32>(array, false));
         };
         target(out, 0);
         if (!more.is_none()) target(more, 1);

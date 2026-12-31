@@ -63,6 +63,17 @@ def run_rows(run: PauliRun, x: np.ndarray, z: np.ndarray, phase: np.ndarray, *, 
     if module is None:
         _run_one_by_one(run, x, z, phase, inverse)
         return False
+    given = [x, z, phase] if letters is None else [x, z, phase, letters]
+    if threads > 1 and not all(array.flags.aligned for array in given):
+        # The extension copies all of an array that isn't aligned, and back, at each call. Threads that share the array
+        # would then undo the work of each other, so they get one aligned copy.
+        copies = [array.copy() for array in given]
+        try:
+            return run_rows(run, *copies[:3], inverse=inverse, threads=threads,
+                            letters=None if letters is None else copies[3])
+        finally:
+            for array, copy in zip(given, copies):
+                array[...] = copy
     part = run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), letters=letters)
     _in_parts(part, count, _TILE, threads)
     return letters is not None

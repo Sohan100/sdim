@@ -140,7 +140,7 @@ struct type_caster<sdim_native::View<T, Given>> {
     static constexpr bool can_cast() { return true; }
 
     bool from_python(handle src, uint8_t flags, cleanup_list* cleanup) noexcept { return array_.from_python(src, flags, cleanup); }
-    explicit operator Value() { return Value(static_cast<Array&>(array_.value)); }
+    explicit operator Value() { return Value(static_cast<Array&>(array_)); }
 
 private:
     make_caster<Array> array_;
