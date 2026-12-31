@@ -115,6 +115,21 @@ def test_every_way_to_choose_a_solution(q, cap, monkeypatch):
         assert np.array_equal(graph.decode_shots(det), _by_numba(graph, det)[0])
 
 
+@pytest.mark.parametrize("cap", (1, 256, 4096))
+@pytest.mark.parametrize("q", (2, 3))
+def test_a_lighter_solution_of_large_clusters(q, cap, monkeypatch):
+    """light_solution.hpp has words for 64, 128 and 256 edges, and the lists of decode_growth.cpp take what is larger."""
+    monkeypatch.setattr(uf, "ENUM_CAP", cap)
+    rng = np.random.default_rng([q, cap, 5])
+    for nd in (14, 25, 30, 50, 60, 100, 130):
+        for edges in (nd + 4, 2 * nd + 3):
+            for fired in (0.15, 0.6):
+                graph = _random_graph(rng, q, nd, edges, 0.1, True)
+                det = _syndromes(rng, q, nd, 40)
+                det[rng.random(det.shape) > fired] = 0
+                assert np.array_equal(graph.decode_shots(det), _by_numba(graph, det)[0])
+
+
 @pytest.mark.parametrize("q", PRIMES)
 @pytest.mark.parametrize("code, rounds, p", ((repetition_code, 5, 0.05), (surface_code, 3, 0.01),
                                              (surface_code, 3, 0.05)))

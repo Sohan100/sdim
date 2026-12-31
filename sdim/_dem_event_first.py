@@ -242,6 +242,7 @@ class EventDemSampler(CompiledDemSampler):
 
     # The names of `_Rest` in sdim._dem_event_sampler.
     _sample_more = _Later()
+    _in_one_loop = _Later()
     _model = _Later()
     _default = _Later()
     _fired_lists = _Later()

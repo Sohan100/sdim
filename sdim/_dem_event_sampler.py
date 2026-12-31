@@ -349,6 +349,21 @@ class _Rest:
     _fired_arrays = property(lambda self: self._default()._fired_arrays)
     _loose = property(lambda self: self._default()._loose)
 
+    def _in_one_loop(self, task):
+        """
+        `task(events)` with the lock held, for a loop that draws from the `_EventRows` of the sampler and moves its place on.
+        If the task raises, the stream is where it was before.
+        """
+        def run():
+            before = self._events._next
+            try:
+                return task(self._events)
+            except BaseException:
+                self._events._next = before
+                raise
+
+        return alone_under_lock(self._lock, run)
+
     def _sample_more(self, shots: int, return_fired: bool, postselect, bit_packed: bool) -> tuple:
         """`sample` with `return_fired` or `postselect`, for arguments that it has checked."""
         if bit_packed:
