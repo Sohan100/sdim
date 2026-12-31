@@ -397,7 +397,7 @@ from .dem_fast import _table_row
 from . import _backend, _streams
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._random import unread_draws
-from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr
+from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr, _whole_repr
 from ._tasks import _fresh_seed, _is_sequence, _plain_seed, _run_tasks, _stream_key
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
@@ -1102,7 +1102,10 @@ class ErrorMechanism:
 
     __init__.__annotations__["return"] = None
 
-    __repr__ = _dataclass_repr("ErrorMechanism", ("probability", "generators", "source", "table"), generated=True)
+    @_whole_repr
+    def __repr__(self):
+        return (f"{self.__class__.__qualname__}(probability={self.probability!r}, generators={self.generators!r}, "
+                f"source={self.source!r}, table={self.table!r})")
 
     if sys.version_info >= (3, 13):     # as `_dataclass_eq`, written out because models compare long lists of mechanisms
         def __eq__(self, other):
@@ -5319,10 +5322,34 @@ class NoiseLocation:
 
     __init__.__annotations__["return"] = None
 
-    __repr__ = _dataclass_repr("NoiseLocation", ("ir_index", "gate_id", "qudits", "channel", "probability",
-                              "subgroup_probability", "responses", "source", "table"), generated=True)
-    __eq__ = _dataclass_eq("NoiseLocation", ("ir_index", "gate_id", "qudits", "channel", "probability",
-                              "subgroup_probability", "responses", "source", "table"))
+    # Written out, as in ErrorMechanism: a circuit has many of them.
+    @_whole_repr
+    def __repr__(self):
+        return (f"{self.__class__.__qualname__}(ir_index={self.ir_index!r}, gate_id={self.gate_id!r}, "
+                f"qudits={self.qudits!r}, channel={self.channel!r}, probability={self.probability!r}, "
+                f"subgroup_probability={self.subgroup_probability!r}, responses={self.responses!r}, "
+                f"source={self.source!r}, table={self.table!r})")
+
+    if sys.version_info >= (3, 13):
+        def __eq__(self, other):
+            if self is other:
+                return True
+            if other.__class__ is self.__class__:
+                return (self.ir_index == other.ir_index and self.gate_id == other.gate_id
+                        and self.qudits == other.qudits and self.channel == other.channel
+                        and self.probability == other.probability
+                        and self.subgroup_probability == other.subgroup_probability
+                        and self.responses == other.responses and self.source == other.source
+                        and self.table == other.table)
+            return NotImplemented
+    else:
+        def __eq__(self, other):
+            if other.__class__ is self.__class__:
+                return ((self.ir_index, self.gate_id, self.qudits, self.channel, self.probability,
+                         self.subgroup_probability, self.responses, self.source, self.table)
+                        == (other.ir_index, other.gate_id, other.qudits, other.channel, other.probability,
+                            other.subgroup_probability, other.responses, other.source, other.table))
+            return NotImplemented
 
 
 @_as_dataclass()

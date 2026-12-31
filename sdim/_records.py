@@ -127,10 +127,18 @@ def _dataclass_repr(qualname: str, names: tuple, generated: bool = False):
     def __repr__(self):
         return f"{self.__class__.__qualname__}(" + ", ".join(
             [f"{name}={getattr(self, name)!r}" for name in names]) + ")"
-    __repr__.__qualname__ = "__create_fn__.<locals>.__repr__" if generated else f"{qualname}.__repr__"
+    __repr__.__qualname__ = f"{qualname}.__repr__"
+    return _whole_repr(__repr__, generated)
+
+
+def _whole_repr(__repr__, generated: bool = True):
+    """The __repr__ of `_dataclass_repr` from one that is written out, for a class that a model has many of."""
+    qualname = __repr__.__qualname__
+    if generated:
+        __repr__.__qualname__ = "__create_fn__.<locals>.__repr__"
     wrapped = reprlib.recursive_repr()(__repr__)
     wrapped.__wrapped__ = __repr__        # pprint asks for it; recursive_repr sets it from 3.13 on
-    wrapped.__qualname__ = f"{qualname}.__repr__"
+    wrapped.__qualname__ = qualname
     return wrapped
 
 

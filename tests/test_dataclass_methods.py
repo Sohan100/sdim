@@ -175,6 +175,22 @@ def test_mechanisms_repr_and_compare_as_made_dataclasses():
             assert (p, generators, source) == (0.25, [{0: 1}, {}], "a") and found is table
 
 
+def test_noise_locations_repr_and_compare_as_made_dataclasses():
+    made = _made(NoiseLocation)
+    first = [3, 9, (0, 1), "d", 0.1, 0.05, [{0: 1}], "N1", None]
+    values = [first] + [first[:k] + ["other"] + first[k + 1:] for k in range(9)] + [first[:4] + [float("nan")] + first[5:]]
+    ours, theirs = [NoiseLocation(*v) for v in values], [made(*v) for v in values]
+    for a, ra in zip(ours, theirs):
+        assert repr(a) == repr(ra) and a.__eq__(object()) is NotImplemented
+        assert pprint.pformat(a, width=60) == pprint.pformat(ra, width=60)
+        assert a.__repr__.__func__.__qualname__ == "NoiseLocation.__repr__"
+        for b, rb in zip(ours, theirs):
+            assert (a == b) == (ra == rb) and (a != b) == (ra != rb)
+    a, ra = ours[0], theirs[0]
+    a.responses, ra.responses = [a], [ra]
+    assert repr(a) == repr(ra) and "..." in repr(a)
+
+
 def test_estimates_repr_and_compare_as_made_dataclasses():
     made = _made(FaultCountEstimate)
     values = [(1, *range(11)), (1, *range(11), None, 0.5), (1, *range(10), float("nan")), (2, *range(11), [3])]
