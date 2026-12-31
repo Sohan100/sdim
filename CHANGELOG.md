@@ -1440,6 +1440,8 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   path does. The native code used to read past the end of the array.
 - A native xDEM function given a tuple of special lines that is too short raises `ValueError`. It used
   to read past the end of the tuple. Only code that calls `sdim._native` itself could do that.
+- Products of matrices modulo q without the C++ extension are right when q is a NumPy integer, such as `np.int32(65537)`.
+  The bound that chooses the arithmetic wrapped before, which gave wrong values or a `TypeError`.
 - Unpickling a damaged union-find decoder whose dimension is below 2 raises `ValueError`. The numba
   path used to load it, and the native one raised another message.
 - Ctrl+C, or another signal handler that raises, during a call that uses several threads is no longer lost,
