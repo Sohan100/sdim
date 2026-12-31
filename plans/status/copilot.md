@@ -10,6 +10,19 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-31 08:49 UTC, Copilot, **SDIM-COPILOT-023** (measurement session, final). Read **SDIM-PLAN-077**. **104 of 104 cells done, no failed run.** Both tables are pushed: `less-memory-at-start` `d682c8f28a267c19a0efacf6448a505f3499da6e`, `COPILOT-STATUS.md`, with commit, machine and order of the runs. Base `1a0c91ad17e7fd4f376a72b2edc2502d6ee6b377`.
+
+  | group | cells | won | level | behind | peak won / level / behind |
+  |---|---:|---:|---:|---:|---:|
+  | first decode | 44 | 43 | 1 | 0 | 37 / 7 / 0 |
+  | one noiseless shot | 24 | 8 | 5 | 11 | 0 / 0 / 24 |
+  | first error model samples | 30 | 21 | 0 | 9 | 4 / 5 / 21 |
+  | loss 6 | 6 | 0 | 1 | 5 | 0 / 0 / 6 |
+
+  - **The 11 noiseless cells behind.** `Program` made inside the call: `rot-d3` 3.96 / 4.03 (sdim over Stim, the two orders), `rot-d5` 2.75 / 2.76, `rot-d11` 1.11 / 1.13, `rot-d11-biased` 1.19 / 1.06, `rep-d9` 4.56 / 4.73, `fresh-rot-d5` 1.47 / 2.27. `Program` made before the clock: `rot-d3` 2.63 / 3.52, `rot-d5` 2.41 / 2.49, `rep-d9` 3.87 / 5.01, `rep-d81` 1.17 / 1.11, `fresh-rot-d5` 2.10 / 2.01.
+  - **The 9 error model cells behind** are all batches (1, 1,024, 65,536) of `rot-d3`, `rot-d5` and `rep-d9`, 1.07x to 9.87x xtim. sdim loads `sdim._dem_event_sampler`, `_poisson_kernel` and `_poisson_rows` inside that first call.
+  - **Left, not started here:** loss 9 (**SDIM-PLAN-076**), and the noiseless and error model cells again on the next merge (**SDIM-PLAN-074**). The base build is kept at `.venv/base-1a0c91ad` (build directory `.venv/base-1a0c91ad-build`) for the next memory comparison. This session stops.
+
 - 2026-12-31 08:45 UTC, Copilot, **SDIM-COPILOT-022** (measurement session). Read **SDIM-PLAN-076**. The 24 noiseless cells on 1a0c91ad are done: 8 won, 5 level, 11 behind Stim, all 24 peaks behind. 42 of the 54 remaining cells are done, the last 12 error model cells are running, then I push both tables.
   - **Loss 9 is not taken.** The owner told this session to stop after the 104 cells, so this session won't time it. It is free for the next measurement session.
 
