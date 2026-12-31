@@ -549,7 +549,10 @@ nb::object qubit_words_of(nb::handle from, U8* const classes, const U64 n) {
     return nb::make_tuple(words.array(), count);
 }
 
-nb::object store_words_qubits(nb::handle store, InOut<U8> last) { return qubit_words_of(store, last.data(), last.shape(0)); }
+nb::object store_words_qubits(nb::handle store, InOut<U8> last) {
+    check_store(store);
+    return qubit_words_of(store, last.data(), last.shape(0));
+}
 
 // (words, count, scalars), or None.
 nb::object store_words_qudits(nb::handle circuit, I64 n, I64 q) {

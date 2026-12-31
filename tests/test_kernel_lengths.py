@@ -78,7 +78,7 @@ def _symbolic(monkeypatch):
 def _pauli(monkeypatch):
     from sdim._pauli_run import PauliRun
     # The same for the packing of a Pauli string's gates.
-    for name in ("pauli_store_words_qubits", "pauli_store_words_qudits"):
+    for name in ("circuit_words", "pauli_store_words_qubits", "pauli_store_words_qudits"):
         monkeypatch.setattr(_backend._native(), name, lambda *args: None)
     for q in (2, 3):
         c = Circuit(3, q)
