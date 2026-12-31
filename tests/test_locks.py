@@ -1283,9 +1283,10 @@ def main():
              (magic._lock, lambda: magic._or_go_back(stay)),
              (many[0].__dict__["operations"].lock, lambda: program._under_circuits(many, stay)),
              (ran._lock, lambda: program._under_program(ran, stay)), (one._lock, one.held),
-             (two._lock, lambda: two.seen()), (three._lock, lambda: three.noted(1)),
-             (shot._lock, lambda: shot.sample_measurements(1, method="tableau"))]
+             (two._lock, lambda: two.seen()), (three._lock, lambda: three.noted(1))]
     if _backend._native() is not None:
+        # Without the extension a small circuit keeps a list, which this way of a shot does not take.
+        calls.append((shot._lock, lambda: shot.sample_measurements(1, method="tableau")))
         dem = object.__new__(Paused)
         dem._lock, dem._rest, dem._next_block, dem._spare = threading.RLock(), None, 0, []
         calls.append((dem._lock, lambda: drawn(dem)))
