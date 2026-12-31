@@ -587,8 +587,8 @@ MiB whatever its number of shots is, plus the events of one shot where a single 
 postselection, corrections, T gates, sampling by fault count, other decoders, decoders with options, a decoder that is kept in the
 decoder cache, and loops of fewer than about 48 passes or 5,000 detectors. So do circuits that sdim does not keep as an object, such as those
 with labels at their detectors, or with rates that are NumPy numbers and not Python floats. Only one loop is kept. Where the others
-would leave more than 30 % of the detectors, the model is written out too, from the walk that is there already. That takes half of the time
-from before. The predictions, the ids and the messages are the same on both ways.
+would leave more than 30 % of the detectors, the model is written out too, from the walk that is there already. That takes about half of
+the time from before with union-find, and two thirds with matching. The predictions, the ids and the messages are the same on both ways.
 
 <!-- task table -->
 Times in ms from `Task(circuit, decoder)` to the end of the first `run_batch` of 1,000 shots, and the growth of the peak memory in MiB. Each
@@ -636,7 +636,7 @@ d = 5 and 100,000 rounds the way before needs more memory than this machine has,
 | repetition 9 | 2 | 100,000 | matching | 11,632 | 1,174 | 28,297 | 289 | 13.0 | 873 | 4,781 | 49.3 | 1,775 |
 | repetition 9 | 3 | 100,000 | union-find | 8,614 | 1,007 | - | 270 | 12.2 | 726 | 3,074 | 63.5 | - |
 
-Stim with PyMatching is still faster than matching at 100 rounds on the repetition code and by 7 % at d = 3. There the first calls of Python
+Stim with PyMatching is still faster than matching at 100 rounds on the repetition code, and by 5 to 30 % on the surface code with d = 3. There the first calls of Python
 code take most of the time. Models of fewer than 5,000 detectors in the loop are written out, as the way by passes has more to load than it saves.
 
 ## Where the time goes today
