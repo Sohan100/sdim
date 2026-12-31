@@ -1013,7 +1013,7 @@ class XdemModel:
             if matrix is not None:
                 return self._selected(matrix[:, :nd], matrix[:, nd:], mask, bit_packed)
         # Every stream below is a child of the root and reads only its entropy and spawn key.
-        if type(seed) is int and seed >= 0 and np.random.SeedSequence is _SEED_SEQUENCE:
+        if type(seed) is int and seed >= 0 and np.random.SeedSequence is _REPEATED[7]:
             root = _IntSeed(seed)
         else:
             root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
