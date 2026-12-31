@@ -29,7 +29,6 @@ def _small_circuits_fold(monkeypatch):
     monkeypatch.setattr(dem, "_FEWEST_SAVED", 0)
 
 
-
 def _memory(q, seed):
     rng = random.Random(seed)
     head, body, tail = (Circuit(2, q) for _ in range(3))
@@ -627,6 +626,16 @@ def test_loops_fold_from_128_saved_calls_on(rounds, saved, merge, q, monkeypatch
     model = DetectorErrorModel.from_circuit(looped, merge=merge)
     assert _keeps_loops(model) == (saved >= 128)
     _assert_same_model(_flat(circuit(), merge=merge), model)
+
+
+def test_a_small_text_folds_below_128_saved_calls(monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs the native error walk")
+    monkeypatch.setattr(dem, "_FEWEST_SAVED", _FEWEST_SAVED)
+    text = "REPEAT 10 {\nR 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]\n}\n"
+    model = DetectorErrorModel.from_circuit(from_stim(text))
+    assert _keeps_loops(model)
+    _assert_same_model(_flat(from_stim(text)), model)
 
 
 @pytest.mark.parametrize("rounds, walks", [(7, 0), (8, 1)])
