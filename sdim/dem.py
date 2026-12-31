@@ -413,7 +413,7 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
                       _store_ir)
 from . import program as _program_module
 from ._observable_sums import one_added_up
-from ._locks import FORKING, IN_A_CALL, alone_under_lock, let_fork, under_lock
+from ._locks import FORKING as _FORKING, IN_A_CALL, alone_under_lock, let_fork as _let_fork, under_lock
 from ._signals import raised_by_signal_handler, whole_tuple
 from ._arrays import same_array
 
@@ -3553,8 +3553,8 @@ class CompiledDemSampler:
         lock = self._lock
         if lock._is_owned():
             raise RuntimeError(IN_A_CALL)
-        if FORKING:
-            let_fork()
+        if _FORKING:
+            _let_fork()
         try:
             lock.acquire()          # in the `try`, for a signal handler that raises right after it
             rest, block, spare = self._rest, self._next_block, self._spare

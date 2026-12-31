@@ -1228,69 +1228,159 @@ warnings.simplefilter("ignore", DeprecationWarning)
 go = threading.Event()
 os.register_at_fork(before=lambda: (go.set(), time.sleep(.2)))
 
-from sdim import Circuit, Program, program
+from sdim import Circuit, Program, _backend, program
 from sdim._locks import FORKING, alone_under_lock, under_lock
 from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism
 from sdim.magic import MagicSampler
 
-def circuit():
-    made = Circuit(1, 3)
-    made.add_gate("M", 0)
-    return made
-
-store, many = circuit().__dict__["operations"], [circuit(), circuit()]
-read, wrote, ran, shot = [Program(circuit()) for _ in range(4)]
-first, second = threading.RLock(), threading.RLock()
-magic = object.__new__(MagicSampler)
-magic._lock, magic._next_block, magic._rest, magic._rest_fired = threading.RLock(), 0, None, None
-dem = DetectorErrorModel(3, 1, 0, [ErrorMechanism(.1, [{0: 1}])]).compile_sampler(seed=1)
-inside, done = [], threading.Event()
+inside, done, late = [], threading.Event(), set()
 
 def stay(*_):
     inside.append(1)
     done.wait(20)
 
+def circuit():
+    made = Circuit(1, 3)
+    made.add_gate("H", 0)
+    made.add_gate("M", 0)
+    return made
+
 class Slow(Program):
     held = program._serialized(stay)
     seen = program._serialized_read(stay)
     noted = program._serialized_write(stay)
+    _one_shot_row_now = stay
 
-one, two, three = [Slow(circuit()) for _ in range(3)]
-calls = [lambda: under_lock(first, stay), lambda: alone_under_lock(second, stay), lambda: store.held(stay),
-         lambda: magic._or_go_back(stay), lambda: program._under_circuits(many, stay),
-         lambda: program._under_program(ran, stay), one.held, lambda: two.seen(), lambda: three.noted(1)]
-locks = [first, second, store.lock, magic._lock, *[c.__dict__["operations"].lock for c in many],
-         ran._lock, one._lock, two._lock, three._lock]
+class Paused(CompiledDemSampler):
+    def _block_rows(self, *args):
+        stay()
+        raise StopIteration
 
-def late(call):
-    go.wait()
-    call()
+def drawn(sampler):
+    try:
+        sampler._next_rows(255, None)
+    except StopIteration:
+        pass
 
-threads = [threading.Thread(target=late, args=(call,)) for call in calls]
-for thread in threads:
-    thread.start()
-child = os.fork()
-if not child:
-    for number, lock in enumerate(locks):
-        if not lock.acquire(False):
-            os._exit(1 + number)
-        lock.release()
-    os._exit(100 if FORKING else 0)
-code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
-until = time.monotonic() + 10
-while len(inside) < len(calls) and time.monotonic() < until:
-    time.sleep(.01)
-done.set()
-for thread in threads:
-    thread.join(20)
-assert code == 0, code
-assert len(inside) == len(calls) and not FORKING
+# The seed that the extension asks for while it holds the lock of a program.
+seed = Program._reference_seed
+def slow_seed():
+    if threading.get_ident() in late:
+        stay()
+    return seed()
+
+# In a function, since the look before a fork also reads the globals of each module that runs and would find these there.
+def main():
+    store, change = [circuit().__dict__["operations"] for _ in range(2)]
+    many, ran = [circuit(), circuit()], Program(circuit())
+    one, two, three, shot = [Slow(circuit()) for _ in range(4)]
+    first, second = threading.RLock(), threading.RLock()
+    magic = object.__new__(MagicSampler)
+    magic._lock, magic._next_block, magic._rest, magic._rest_fired = threading.RLock(), 0, None, None
+    model = DetectorErrorModel(3, 1, 0, [ErrorMechanism(.1, [{0: 1}])])
+    calls = [(first, lambda: under_lock(first, stay)), (second, lambda: alone_under_lock(second, stay)),
+             (store.lock, lambda: store.held(stay)), (change.lock, lambda: change._change(stay)),
+             (magic._lock, lambda: magic._or_go_back(stay)),
+             (many[0].__dict__["operations"].lock, lambda: program._under_circuits(many, stay)),
+             (ran._lock, lambda: program._under_program(ran, stay)), (one._lock, one.held),
+             (two._lock, lambda: two.seen()), (three._lock, lambda: three.noted(1)),
+             (shot._lock, lambda: shot.sample_measurements(1, method="tableau"))]
+    if _backend._native() is not None:
+        dem = object.__new__(Paused)
+        dem._lock, dem._rest, dem._next_block, dem._spare = threading.RLock(), None, 0, []
+        calls.append((dem._lock, lambda: drawn(dem)))
+        row = Program(circuit())
+        for _ in range(5):
+            row.sample_measurements(1)
+        if program._RECORD_CALLS is not None:
+            Program._reference_seed = staticmethod(slow_seed)
+            calls.append((row._lock, lambda: row.sample_measurements(1)))
+
+    def start(call):
+        late.add(threading.get_ident())
+        go.wait()
+        call()
+    threads = [threading.Thread(target=start, args=(call,)) for _, call in calls]
+    for thread in threads:
+        thread.start()
+    child = os.fork()
+    if not child:
+        for number, (lock, _) in enumerate(calls):
+            if not lock.acquire(False):
+                os._exit(1 + number)
+            lock.release()
+        os._exit(100 if FORKING else 0)
+    code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    until = time.monotonic() + 10
+    while len(inside) < len(calls) and time.monotonic() < until:
+        time.sleep(.01)
+    done.set()
+    for thread in threads:
+        thread.join(20)
+    assert code == 0, code
+    assert len(inside) == len(calls) and not FORKING, (len(inside), len(calls))
+    print(len(calls))
+
+main()
 """
 
 
 @pytest.mark.skipif(not hasattr(os, "register_at_fork"), reason="needs os.fork")
 def test_a_call_that_starts_as_another_thread_forks_waits_for_the_fork():
     subprocess.run([sys.executable, "-c", _CALLS_AS_A_FORK_STARTS], check=True, timeout=60)
+
+
+_LEAVES_A_GENERATOR = r"""
+import os, sys, threading, warnings
+warnings.simplefilter("ignore", DeprecationWarning)
+from sdim import circuit
+from sdim._locks import under_lock
+
+# The other thread leaves its generator between two steps of the look before the fork.
+reached, leave, left, done = [threading.Event() for _ in range(4)]
+
+def steps():
+    reached.set()
+    leave.wait(20)
+    yield 1
+
+def work():
+    for _ in steps():
+        left.set()
+        done.wait(20)
+
+frames_of = circuit._frames_of
+def slowly(ident, frame):
+    while frame is not None and frame.f_code is not steps.__code__:
+        frame = frame.f_back
+    if frame is not None:
+        leave.set()
+        assert left.wait(20)
+        assert frame.f_back is None
+        return frames_of(ident, frame)
+    return []
+circuit._frames_of = slowly
+
+def main():
+    lock = threading.RLock()
+    thread = threading.Thread(target=under_lock, args=(lock, work))
+    thread.start()
+    assert reached.wait(20)
+    child = os.fork()
+    if not child:
+        os._exit(0 if lock.acquire(False) else 1)
+    code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    done.set()
+    thread.join(20)
+    assert left.is_set() and code == 0
+
+main()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "register_at_fork"), reason="needs os.fork")
+def test_a_fork_finds_the_lock_of_a_thread_that_leaves_a_generator_meanwhile():
+    subprocess.run([sys.executable, "-c", _LEAVES_A_GENERATOR], check=True, timeout=60)
 
 
 def test_a_fork_whose_handler_never_ends_holds_no_call_for_long():

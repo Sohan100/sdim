@@ -4100,16 +4100,38 @@ _RUN_LOCK_SLOT = Circuit.__dict__["_run_lock"]
 _SAMPLER_LOCKS = {"under_lock", "alone_under_lock", "CompiledDemSampler._next_rows", "MagicSampler._or_go_back"}
 
 
+_CAN_PAUSE = 0x20 | 0x80 | 0x100 | 0x200      # the code flags of generators and coroutines, as in `inspect`
+
+
+def _frames_of(ident, frame) -> list:
+    """
+    The frames of another thread, from the innermost out.
+
+    That thread can run on in the meantime. A frame that ends keeps its link to its caller, but a generator that is left
+    loses it, and the callers may hold a lock. The look then starts again from where the thread is.
+    """
+    frames, again = [], 1000        # a limit for a thread whose outermost frame is a generator
+    while frame is not None:
+        frames.append(frame)
+        back = frame.f_back
+        if back is None and again and frame.f_code.co_flags & _CAN_PAUSE:
+            again -= 1
+            back = sys._current_frames().get(ident)
+        frame = back
+    return frames
+
+
 def _before_fork() -> None:
     found, namespaces, me = [], set(), get_ident()
     _FORKING.append(me)         # before the look: from here on no other thread takes a lock (see sdim._locks)
     programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
     try:
-        frames = list(sys._current_frames().items())
+        # All frames before anything else is read, which takes longer.
+        frames = [_frames_of(ident, frame) for ident, frame in sys._current_frames().items() if ident != me]
     except Exception:
         frames = []
-    for ident, frame in frames:
-        while ident != me and frame is not None:
+    for thread in frames:
+        for frame in thread:
             try:
                 # Only sdim's locals: before Python 3.13, f_locals keeps a copy alive with the frame.
                 values = []
@@ -4124,9 +4146,8 @@ def _before_fork() -> None:
                 if id(namespace) not in namespaces:
                     namespaces.add(id(namespace))
                     values.extend(namespace.values())
-                frame = frame.f_back
             except Exception:
-                break
+                continue
             for value in values:
                 try:
                     _fork_locks_of(value, found, False, programs)

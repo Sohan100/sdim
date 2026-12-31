@@ -215,7 +215,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ._arrays import same_array
-from ._locks import FORKING, IN_A_CALL, let_fork
+from ._locks import FORKING as _FORKING, IN_A_CALL, let_fork as _let_fork
 from ._signals import interrupt_behind, whole_tuple
 from ._lazy_jit import _kernel, njit
 from ._random import unread_draws
@@ -5531,8 +5531,8 @@ class MagicSampler:
         """
         lock = self._lock
         outer = lock._is_owned()        # a call inside a call: the outer one gives the lock back
-        if FORKING and not outer:
-            let_fork()
+        if _FORKING and not outer:
+            _let_fork()
         try:
             if not outer:
                 lock.acquire()          # in the `try`, for a signal handler that raises right after it
