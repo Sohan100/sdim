@@ -12,20 +12,21 @@ store_append  store_configure  StoreView::read  StoreWriter::call  StoreWriter::
 StoreWriter::head  StoreWriter::param  StoreWriter::put  StoreWriter::ready
 
 # An error model from a circuit
-BackwardSweep::add  block_columns  dem_compile_store  dem_from_blocks  dem_mechanisms  dem_prep_core
-dem_responses_core  DemResponses::~DemResponses  dict_get  exact_int  flat_columns  key  mechanisms_core
-merge_pair_exact  model_columns  model_columns_of_rows  ModelColumns::ModelColumns  noise_rows_core  numpy_array
-numpy_out_detail::Numpy::ok  numpy_vector  only_text  plain_params  probe_layout_ok  row_params  rows_of
-scale_rank_one  slot_dict  source_start  split_noise_core  store_arrays  store_ir_core  store_params_list
-store_terms_core  StoreTerms::StoreTerms  StoreTerms::~StoreTerms  trim_vectors
+BackwardSweep::add  block_columns  dem_compile_store  dem_from_blocks  dem_mechanisms  dem_prep_core  dem_responses_core
+DemResponses::~DemResponses  dict_get  exact_int  flat_columns  key  mechanisms_core  merge_pair_exact  model_columns
+model_columns_of_rows  ModelColumns::ModelColumns  noise_rows_core  numpy_array  numpy_out_detail::Numpy::ok
+numpy_vector  only_text  plain_params  plain_rows  probe_layout_ok  row_params  rows_of  scale_rank_one  slot_dict
+source_start  split_noise_core  store_arrays  store_ir_core  store_params_list  store_terms_core  StoreTerms::StoreTerms
+StoreTerms::~StoreTerms  trim_vectors
 
 # A sample of an error model
 add_lines  checked_isa  close_rate  cut_group  draw_few_rows  draw_with  event_rows_of_model  EventRows::sample_new
-EventRows::with_plan  EventRows::write_shots  Grow::need  LongAdds::~LongAdds  make_event_rows  Model::add
-Model::add_any  Model::add_reduced  Model::add_rows  Model::keep_shape  Model::read  Model::rows_of
-numpy_out_detail::Numpy::empty  plan_arrays  plan_of_columns  PlanParts::blocks  PlanParts::fixed
-PlanParts::PlanParts  PlanParts::sources  PlanParts::write_cells  PlanParts::write_entries  PlanParts::~PlanParts
-Probabilities::index  quick_count  quotient  residue_bytes  seed_stream_key  widen_rows  write_residues
+EventRows::with_plan  EventRows::write_shots  EventRows::~EventRows  ForkLock::list  ForkLock::~ForkLock  Grow::need
+LongAdds::~LongAdds  make_event_rows  Model::add  Model::add_any  Model::add_reduced  Model::add_rows  Model::keep_shape
+Model::read  Model::rows_of  numpy_out_detail::Numpy::empty  plan_arrays  plan_of_columns  PlanParts::blocks
+PlanParts::fixed  PlanParts::PlanParts  PlanParts::sources  PlanParts::write_cells  PlanParts::write_entries
+PlanParts::~PlanParts  Probabilities::index  quick_count  quotient  residue_bytes  seed_stream_key  widen_rows
+write_residues
 
 # One shot without noise
 column_liveness  column_shot  Columns::between  Columns::find_candidates  flat_column_shot  flat_ops  flat_store_shot
