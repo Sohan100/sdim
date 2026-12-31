@@ -26,7 +26,7 @@ from . import _backend, _streams
 from ._arrays import same_array
 from . import _frame_draws as rules
 from . import _poisson_plan as events
-from ._locks import alone_under_lock, under_lock
+from ._locks import alone_under_lock, load_first, under_lock
 from ._poisson_rates import RATE_BITS, neg_log_ratio, subgroup_rate
 from ._random import draw_seed
 from ._sampling import _check_bit_packed, _sample_dtype
@@ -1219,8 +1219,14 @@ def _small_calls():
 
 
 def _circuit_core():
+    if f"{__package__}._circuit_core" not in sys.modules:
+        load_first(_load_circuit_core)
     from . import _circuit_core as module
     return module
+
+
+def _load_circuit_core() -> None:
+    from . import _circuit_core  # noqa: F401
 
 
 def takes_few(store) -> bool:

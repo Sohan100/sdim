@@ -27,7 +27,7 @@ from . import _ancilla, _backend, _streams
 from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
-from ._locks import FORKING as _FORKING, let_fork as _let_fork, under_lock as _under_lock
+from ._locks import FORKING as _FORKING, let_fork as _let_fork, load_first as _load_first, under_lock as _under_lock
 from . import _observable_sums
 import numpy as np
 import ast
@@ -9034,11 +9034,14 @@ class _AfterDem(type(_sys)):
 
 def _load_after_dem() -> None:
     """Loads what the first shots need, if `sdim.dem` came first."""
-    module = _sys.modules[__name__]
-    if type(module) is _AfterDem:
+    def load():
         import numpy.random  # noqa: F401
 
         _load_shot_modules()
+
+    module = _sys.modules[__name__]
+    if type(module) is _AfterDem:
+        _load_first(load)
         module.__class__ = type(_sys)
 
 

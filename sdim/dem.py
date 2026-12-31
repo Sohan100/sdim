@@ -417,7 +417,8 @@ from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_tab
 from . import program as _program_module
 from . import _poisson_plan, _poisson_rates  # noqa: F401  (loaded here so that a first sample does not pay for them)
 from ._observable_sums import one_added_up
-from ._locks import FORKING as _FORKING, IN_A_CALL, alone_under_lock, let_fork as _let_fork, under_lock
+from ._locks import (FORKING as _FORKING, IN_A_CALL, alone_under_lock, let_fork as _let_fork, load_first as _load_first,
+                     under_lock)
 from ._signals import raised_by_signal_handler, whole_tuple
 from ._arrays import same_array
 
@@ -461,6 +462,11 @@ _BACKWARD = True
 _CHAIN_STREAM = False
 # `sdim._dem_event_sampler.start`, set on the first use, since that module imports this one.
 _EVENT_START = None
+
+
+def _load_event_start() -> None:
+    global _EVENT_START
+    from ._dem_event_sampler import start as _EVENT_START
 
 
 def _sample_threads(blocks: int, shots: int, cost: float, threads: int | None = None) -> int:
@@ -1346,8 +1352,13 @@ class DetectorErrorModel:
 
     __init__.__annotations__["return"] = None
 
-    __repr__ = _dataclass_repr("DetectorErrorModel", ("dimension", "num_detectors", "num_observables", "mechanisms",
-                              "detector_labels", "observable_labels", "approximate"), generated=True)
+    @_whole_repr
+    def __repr__(self):
+        return (f"{self.__class__.__qualname__}(dimension={self.dimension!r}, num_detectors={self.num_detectors!r}, "
+                f"num_observables={self.num_observables!r}, mechanisms={self.mechanisms!r}, "
+                f"detector_labels={self.detector_labels!r}, observable_labels={self.observable_labels!r}, "
+                f"approximate={self.approximate!r})")
+
     __eq__ = _dataclass_eq("DetectorErrorModel", ("dimension", "num_detectors", "num_observables", "mechanisms",
                               "detector_labels", "observable_labels", "approximate"))
 
@@ -3428,9 +3439,8 @@ class CompiledDemSampler:
             self.__init__(dem, seed, dtype, fast=fast)
             return
         if _streams.EVENTS and not _CHAIN_STREAM and type(self) is CompiledDemSampler and _streams.events_at(dem.dimension):
-            global _EVENT_START
             if _EVENT_START is None:
-                from ._dem_event_sampler import start as _EVENT_START
+                _load_first(_load_event_start)
             if _EVENT_START(self, dem, seed, dtype, fast):
                 self._model_ref = weakref.ref(dem)
                 return
@@ -8861,10 +8871,16 @@ def _own_seed(seed):
     object it was made from as its `entropy`, and the fault-count draws read that on their first call. The
     copy keeps the pool too. A seed that numpy refuses comes back as it is, for its error in the usual place.
     """
-    seed = _plain_seed(seed)
     if seed is None or type(seed) is int:
         return seed
+    seed = _plain_seed(seed)
+    if type(seed) is int:
+        return seed
     try:
+        if type(seed) is list or type(seed) is np.ndarray and seed.dtype.kind in "iu":
+            own = seed.copy()
+            if type(own) is np.ndarray or set(map(type, own)) == {int}:
+                return np.random.SeedSequence(own)      # as the deep copy below, in less time
         seq = seed if _is_sequence(seed) else np.random.SeedSequence(seed)
     except (TypeError, ValueError):
         return seed

@@ -13,12 +13,14 @@ from collections import deque
 
 import numpy as np
 
+from ._locks import load_first
 from ._signals import interrupt_behind
 from ._workers import run_on_threads
 
 
 # The most 32-bit words of a seed that are mixed in Python. A longer seed loads `numpy.random`, which is then faster.
 _PLAIN_WORDS = 8
+_PLAIN_END = 1 << 32 * _PLAIN_WORDS
 
 
 def _fresh_seed() -> int:
@@ -29,10 +31,21 @@ def _fresh_seed() -> int:
 def _plain_seed(seed):
     """
     The int that seeds the same stream as `seed`, or `seed` itself: None, a SeedSequence, what NumPy refuses and the few
-    others. Ints of NumPy and short sequences of ints have one, so that they need no `numpy.random` either.
+    others. Ints of NumPy and short sequences of ints have one, so that they need no `numpy.random` either. It is loaded
+    here for the seeds that need it.
     """
-    if type(seed) is int:
-        return seed
+    plain = seed if type(seed) is int else _int_of(seed)
+    if (type(plain) is not int or not 0 <= plain < _PLAIN_END) and plain is not None and "random" not in vars(np):
+        load_first(_load_numpy_random)
+    return plain
+
+
+def _load_numpy_random() -> None:
+    import numpy.random  # noqa: F401
+
+
+def _int_of(seed):
+    """The int for `_plain_seed` if `seed` is one of NumPy or a short sequence, else `seed`."""
     if isinstance(seed, np.integer):
         return int(seed) if seed.dtype.kind in "iu" else seed
     if type(seed) is np.ndarray:

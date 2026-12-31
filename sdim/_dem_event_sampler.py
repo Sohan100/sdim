@@ -323,7 +323,8 @@ def _own_seed(seed):
     """
     if seed is None:
         return _fresh_seed()
-    seed = _plain_seed(seed)
+    if type(seed) is not int:
+        seed = _plain_seed(seed)
     if type(seed) is int:
         return seed
     try:
