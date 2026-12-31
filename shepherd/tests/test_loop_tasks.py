@@ -271,6 +271,7 @@ def state_of(task: Task, **decoders) -> WorkerState:
 @pytest.mark.parametrize("q", (2, 3, 5))
 def test_counts_of_equal_events(always, monkeypatch, name, q):
     """The decoder of the written-out model counts the same errors for the rows that the worker drew."""
+    monkeypatch.setattr(_Folded, "_wants_whole", lambda self: False)    # test_from_many_events_on_the_whole_graph_decodes has that
     for seed in range(8):
         circuit = random_circuit(200 + seed, q, 60 + 7 * seed, equal=seed % 2 == 1)
         task = Task(circuit, name)
@@ -288,11 +289,7 @@ def test_counts_of_equal_events(always, monkeypatch, name, q):
         monkeypatch.setattr(type(compiled.sampler), "rows", lambda self, *a: drawn.append(draw(self, *a)) or drawn[-1])
         monkeypatch.setattr(_loop_task, "_EVENTS", 100)
         _, stats = run_batch("it", 500, state)
-        monkeypatch.undo()
-        monkeypatch.setattr(_from_circuit, "_FEWEST", dict.fromkeys(_from_circuit._FEWEST, (0, 0)))
-        monkeypatch.setattr(_folded, "_LONGEST", 24)
-        monkeypatch.setattr(_loop_task, "_FEWEST", 1)
-        monkeypatch.setattr(_loop_task, "_SMALLEST", 0)
+        monkeypatch.setattr(type(compiled.sampler), "rows", draw)
         assert stats.shots == 500 == sum(len(rows[0]) - 1 for rows in drawn) and len(drawn) > 1
         assert stats.errors == sum((flat.decode_shots_sparse(*rows) != obs).any(axis=1).sum() for *rows, obs in drawn)
 
@@ -338,6 +335,38 @@ def test_from_many_events_on_the_whole_graph_decodes(always, monkeypatch, memory
         assert first == shots and not whole
         flat = Decoder.create("pymatching").compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
         assert stats.errors == sum((flat.decode_shots_sparse(*rows) != obs).any(axis=1).sum() for *rows, obs in drawn)
+
+
+@native
+def test_a_long_run_starts_where_it_will_end(always, monkeypatch):
+    """Only the matching decoder of a small circuit with a known, large number of shots starts with the written-out model."""
+    circuit = random_circuit(7, 2, 200, equal=True)
+
+    def by_passes(name: str, **settings) -> bool:
+        task = Task(circuit, name)
+        kept = dataclasses.replace(_worker_task("it", task, {}), **settings)
+        return _get_compiled("it", WorkerState({"it": kept}, {})).by_passes
+
+    assert by_passes("pymatching") and by_passes("pymatching", expected_shots=10)
+    assert not by_passes("pymatching", expected_shots=10**9) and by_passes("union_find", expected_shots=10**9)
+    monkeypatch.setattr(_loop_task, "_FEW_LINES", 1)
+    assert by_passes("pymatching", expected_shots=10**9)
+    monkeypatch.undo()
+
+
+@native
+@pytest.mark.parametrize("limit", (None, 10**6))
+def test_what_collect_says_about_the_shots(always, monkeypatch, tmp_path, limit):
+    """The shots that are left, also where an error limit could end the run. Both runs give the shots that were asked for."""
+    from shepherd import worker
+    seen, compiled = [], worker._get_compiled
+    monkeypatch.setattr(worker, "_get_compiled",
+                        lambda i, state, **more: seen.append(state.tasks[i].expected_shots) or compiled(i, state, **more))
+    settings = dict(tasks=[Task(random_circuit(7, 2, 200, equal=True), "pymatching")], num_workers=0, max_errors=limit,
+                    save_resume_filepath=tmp_path / "rows.csv")
+    assert collect(max_shots=300, **settings)[0].shots == 300
+    assert collect(max_shots=1000, **settings)[0].shots == 1000
+    assert set(seen) == {300, 700}
 
 
 @native

@@ -953,7 +953,7 @@ class NoiseModel:
         if out is not None:
             return out
         ops = circuit.operations
-        out = self._apply_to(circuit.num_qudits, ops, any(op.name == "TICK" for op in ops), True)
+        out = self._apply_to(circuit.num_qudits, ops, bool(self.idle.contexts) and any(op.name == "TICK" for op in ops), True)
         if "_ancilla" in getattr(circuit, "__dict__", ()):      # only from an sdim that has the module
             from sdim import _ancilla
             _ancilla.carry(circuit, out)

@@ -585,7 +585,8 @@ The stream has tiles of 4,096 shots, four times those of other samplers, because
 **The loop.** Each thread takes a piece of the batch of some 20,000 events, draws it, decodes it, counts its errors and forgets it. So a batch
 holds a few MiB whatever its number of shots is, plus the events of one shot where a single one has more. The matching decoder
 makes the whole graph after 15 events for each of its edges, if that graph is not too large, because it decodes faster from there on.
-Then the task goes on as one without loops, with the sampler of the written-out model.
+Then the task goes on as one without loops, with the sampler of the written-out model. `collect` knows the most shots that it
+will ask for. If they are enough for the switch and the model has fewer than 80,000 lines, the task starts with the written-out model at once.
 
 **What still writes the model out.** `Task.dem()` and `Task.detector_error_model` for whoever asks, a model that the user gave,
 postselection, corrections, T gates, sampling by fault count, other decoders, decoders with options, a decoder that is kept in the
@@ -599,49 +600,106 @@ Times in ms from `Task(circuit, decoder)` to the end of the first `run_batch` of
 number is the median of new processes, at least five of them and three at 100,000 rounds, with the order of the tools turned round each time, at p = 0.001 on 4
 cores. NumPy was loaded before the clock, and PyMatching too wherever it decodes. The circuits at q = 2 are Stim's own memory circuits.
 Stim makes its error model and its samples from the same circuit there, and PyMatching decodes bit-packed rows. "Set-up" is without the id. At
-d = 5 and 100,000 rounds matching needed more memory before than this machine has, and Stim and the way before ran once.
+d = 5 and 100,000 rounds matching needed more memory before than this machine has, and Stim and the way before ran once. The columns of Stim, and
+those of the way before from 10,000 rounds on, are from an earlier run on the same machine.
 
 | code | q | rounds | decoder | before | after | Stim + PyMatching | id after | set-up after | batch after | MiB before | after | Stim + PyMatching |
 | :-- | --: | --: | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| surface 3 | 2 | 100 | union-find | 6.1 | 6.2 | 11.0 | 3.2 | 1.0 | 1.9 | 5.9 | 5.8 | 2.2 |
-| surface 3 | 2 | 100 | matching | 8.9 | 9.4 | 11.0 | 3.6 | 2.2 | 3.4 | 8.4 | 8.1 | 2.2 |
-| surface 3 | 3 | 100 | union-find | 6.6 | 6.7 | - | 2.8 | 1.1 | 2.7 | 6.3 | 6.3 | - |
-| surface 5 | 2 | 100 | union-find | 17.4 | 16.8 | 39.7 | 9.5 | 2.0 | 5.2 | 12.2 | 11.9 | 7.6 |
-| surface 5 | 2 | 100 | matching | 23.7 | 23.5 | 39.7 | 10.9 | 2.6 | 10.0 | 18.4 | 18.1 | 7.6 |
-| surface 5 | 3 | 100 | union-find | 18.8 | 18.9 | - | 9.0 | 2.6 | 7.2 | 12.6 | 12.7 | - |
-| repetition 9 | 2 | 100 | union-find | 3.7 | 3.8 | 5.7 | 2.1 | 0.6 | 1.0 | 4.9 | 4.9 | 2.0 |
-| repetition 9 | 2 | 100 | matching | 7.5 | 7.5 | 5.7 | 2.5 | 1.7 | 3.1 | 7.3 | 7.1 | 2.0 |
-| repetition 9 | 3 | 100 | union-find | 3.9 | 4.2 | - | 2.0 | 0.7 | 1.4 | 5.4 | 5.4 | - |
-| surface 3 | 2 | 1,000 | union-find | 49.5 | 39.8 | 92.2 | 11.4 | 10.8 | 15.3 | 25.1 | 13.4 | 18.8 |
-| surface 3 | 2 | 1,000 | matching | 94.0 | 64.7 | 92.2 | 11.5 | 10.9 | 41.1 | 56.2 | 16.5 | 18.8 |
-| surface 3 | 3 | 1,000 | union-find | 58.0 | 56.3 | - | 24.3 | 5.2 | 23.3 | 23.0 | 23.2 | - |
-| surface 5 | 2 | 1,000 | union-find | 182 | 71.9 | 431 | 24.5 | 12.5 | 32.9 | 71.5 | 28.0 | 69.3 |
-| surface 5 | 2 | 1,000 | matching | 341 | 98.5 | 431 | 26.1 | 26.1 | 46.4 | 155 | 33.4 | 69.3 |
-| surface 5 | 3 | 1,000 | union-find | 222 | 73.8 | - | 23.2 | 12.6 | 38.0 | 76.3 | 27.1 | - |
-| repetition 9 | 2 | 1,000 | union-find | 25.8 | 26.8 | 57.5 | 17.8 | 3.0 | 6.3 | 16.0 | 15.9 | 17.5 |
-| repetition 9 | 2 | 1,000 | matching | 41.9 | 42.8 | 57.5 | 17.8 | 3.1 | 21.5 | 41.9 | 41.7 | 17.5 |
-| repetition 9 | 3 | 1,000 | union-find | 25.1 | 26.3 | - | 15.3 | 3.4 | 7.4 | 17.1 | 17.1 | - |
-| surface 3 | 2 | 10,000 | union-find | 882 | 199 | 1,728 | 60.1 | 13.7 | 111 | 214 | 39.6 | 197 |
-| surface 3 | 2 | 10,000 | matching | 1,513 | 233 | 1,728 | 65.2 | 12.0 | 161 | 522 | 45.5 | 197 |
-| surface 3 | 3 | 10,000 | union-find | 960 | 207 | - | 52.8 | 13.7 | 143 | 211 | 46.0 | - |
-| surface 5 | 2 | 10,000 | union-find | 3,745 | 566 | 7,525 | 177 | 14.8 | 363 | 537 | 49.2 | 671 |
-| surface 5 | 2 | 10,000 | matching | 5,702 | 628 | 7,525 | 206 | 26.1 | 393 | 1,680 | 60.6 | 671 |
-| surface 5 | 3 | 10,000 | union-find | 3,844 | 649 | - | 164 | 14.3 | 468 | 503 | 87.3 | - |
-| repetition 9 | 2 | 10,000 | union-find | 404 | 124 | 1,178 | 35.6 | 13.5 | 74.1 | 128 | 28.8 | 184 |
-| repetition 9 | 2 | 10,000 | matching | 712 | 147 | 1,178 | 38.1 | 14.8 | 94.2 | 420 | 31.2 | 184 |
-| repetition 9 | 3 | 10,000 | union-find | 397 | 130 | - | 33.9 | 11.3 | 83.3 | 140 | 36.0 | - |
-| surface 3 | 2 | 100,000 | union-find | 13,247 | 1,816 | 35,868 | 560 | 12.8 | 1,243 | 1,596 | 48.6 | 1,902 |
-| surface 3 | 2 | 100,000 | matching | 25,649 | 1,840 | 35,868 | 550 | 10.3 | 1,255 | 4,882 | 55.7 | 1,902 |
-| surface 3 | 3 | 100,000 | union-find | 12,937 | 1,876 | - | 464 | 12.7 | 1,399 | 1,443 | 86.5 | - |
-| surface 5 | 2 | 100,000 | union-find | 56,116 | 4,898 | 173,790 | 1,782 | 14.7 | 3,173 | 5,473 | 57.2 | 7,095 |
-| surface 5 | 2 | 100,000 | matching | - | 4,918 | 173,790 | 1,751 | 23.9 | 3,104 | - | 70.9 | 7,095 |
-| surface 5 | 3 | 100,000 | union-find | 57,254 | 5,235 | - | 1,598 | 14.1 | 3,624 | 5,082 | 93.4 | - |
-| repetition 9 | 2 | 100,000 | union-find | 5,290 | 942 | 26,020 | 256 | 11.6 | 674 | 960 | 47.0 | 1,776 |
-| repetition 9 | 2 | 100,000 | matching | 8,865 | 1,060 | 26,020 | 273 | 9.7 | 792 | 3,532 | 51.1 | 1,776 |
-| repetition 9 | 3 | 100,000 | union-find | 5,680 | 944 | - | 262 | 12.1 | 675 | 888 | 59.9 | - |
+| surface 3 | 2 | 100 | union-find | 6.0 | 5.8 | 11.0 | 3.0 | 0.9 | 1.9 | 5.5 | 5.9 | 2.2 |
+| surface 3 | 2 | 100 | matching | 9.2 | 8.8 | 11.0 | 3.5 | 2.0 | 3.2 | 7.8 | 8.2 | 2.2 |
+| surface 3 | 3 | 100 | union-find | 6.4 | 6.7 | - | 2.9 | 1.0 | 2.8 | 5.8 | 6.2 | - |
+| surface 5 | 2 | 100 | union-find | 16.9 | 16.6 | 39.7 | 9.6 | 2.0 | 5.0 | 11.6 | 11.9 | 7.6 |
+| surface 5 | 2 | 100 | matching | 22.4 | 25.5 | 39.7 | 11.0 | 2.6 | 9.9 | 17.9 | 18.1 | 7.6 |
+| surface 5 | 3 | 100 | union-find | 18.6 | 18.2 | - | 9.1 | 2.3 | 7.0 | 12.0 | 12.7 | - |
+| repetition 9 | 2 | 100 | union-find | 3.6 | 3.8 | 5.7 | 2.1 | 0.6 | 1.1 | 4.4 | 4.8 | 2.0 |
+| repetition 9 | 2 | 100 | matching | 7.0 | 6.8 | 5.7 | 2.3 | 1.5 | 3.0 | 6.8 | 7.3 | 2.0 |
+| repetition 9 | 3 | 100 | union-find | 4.0 | 4.0 | - | 2.0 | 0.7 | 1.3 | 4.9 | 5.3 | - |
+| surface 3 | 2 | 1,000 | union-find | 47.2 | 29.5 | 92.2 | 11.6 | 11.2 | 7.5 | 24.6 | 11.5 | 18.8 |
+| surface 3 | 2 | 1,000 | matching | 94.8 | 49.0 | 92.2 | 11.4 | 10.6 | 27.6 | 55.5 | 16.4 | 18.8 |
+| surface 3 | 3 | 1,000 | union-find | 59.8 | 55.8 | - | 24.1 | 5.3 | 26.4 | 22.4 | 23.0 | - |
+| surface 5 | 2 | 1,000 | union-find | 203 | 57.5 | 431 | 24.6 | 12.8 | 19.9 | 71.1 | 16.8 | 69.3 |
+| surface 5 | 2 | 1,000 | matching | 327 | 93.0 | 431 | 25.7 | 26.4 | 40.3 | 155 | 23.8 | 69.3 |
+| surface 5 | 3 | 1,000 | union-find | 206 | 66.2 | - | 23.4 | 13.1 | 29.6 | 75.7 | 29.0 | - |
+| repetition 9 | 2 | 1,000 | union-find | 27.0 | 24.4 | 57.5 | 16.4 | 2.5 | 5.5 | 15.7 | 15.9 | 17.5 |
+| repetition 9 | 2 | 1,000 | matching | 42.2 | 41.9 | 57.5 | 18.4 | 3.1 | 20.2 | 41.4 | 41.7 | 17.5 |
+| repetition 9 | 3 | 1,000 | union-find | 27.0 | 27.7 | - | 15.4 | 3.3 | 7.6 | 16.2 | 17.0 | - |
+| surface 3 | 2 | 10,000 | union-find | 882 | 119 | 1,728 | 60.0 | 12.1 | 47.9 | 214 | 14.2 | 197 |
+| surface 3 | 2 | 10,000 | matching | 1,513 | 162 | 1,728 | 62.3 | 12.4 | 82.7 | 522 | 19.4 | 197 |
+| surface 3 | 3 | 10,000 | union-find | 960 | 133 | - | 51.2 | 13.0 | 70.5 | 211 | 25.3 | - |
+| surface 5 | 2 | 10,000 | union-find | 3,745 | 372 | 7,525 | 179 | 15.3 | 187 | 537 | 17.3 | 671 |
+| surface 5 | 2 | 10,000 | matching | 5,702 | 397 | 7,525 | 178 | 23.4 | 196 | 1,680 | 28.2 | 671 |
+| surface 5 | 3 | 10,000 | union-find | 3,844 | 445 | - | 163 | 15.3 | 273 | 503 | 30.0 | - |
+| repetition 9 | 2 | 10,000 | union-find | 404 | 64.9 | 1,178 | 34.4 | 12.4 | 19.8 | 128 | 14.3 | 184 |
+| repetition 9 | 2 | 10,000 | matching | 712 | 91.5 | 1,178 | 37.2 | 14.9 | 40.7 | 420 | 16.9 | 184 |
+| repetition 9 | 3 | 10,000 | union-find | 397 | 69.2 | - | 33.5 | 11.2 | 26.6 | 140 | 23.5 | - |
+| surface 3 | 2 | 100,000 | union-find | 13,247 | 927 | 35,868 | 515 | 13.7 | 393 | 1,596 | 14.2 | 1,902 |
+| surface 3 | 2 | 100,000 | matching | 25,649 | 1,066 | 35,868 | 538 | 9.9 | 536 | 4,882 | 20.0 | 1,902 |
+| surface 3 | 3 | 100,000 | union-find | 12,937 | 1,130 | - | 446 | 11.8 | 685 | 1,443 | 23.0 | - |
+| surface 5 | 2 | 100,000 | union-find | 56,116 | 3,376 | 173,790 | 1,798 | 13.9 | 1,565 | 5,473 | 22.9 | 7,095 |
+| surface 5 | 2 | 100,000 | matching | - | 3,132 | 173,790 | 1,730 | 23.2 | 1,380 | - | 40.8 | 7,095 |
+| surface 5 | 3 | 100,000 | union-find | 57,254 | 3,661 | - | 1,543 | 13.2 | 2,173 | 5,082 | 28.8 | - |
+| repetition 9 | 2 | 100,000 | union-find | 5,290 | 406 | 26,020 | 260 | 12.3 | 131 | 960 | 15.3 | 1,776 |
+| repetition 9 | 2 | 100,000 | matching | 8,865 | 515 | 26,020 | 278 | 10.0 | 227 | 3,532 | 17.3 | 1,776 |
+| repetition 9 | 3 | 100,000 | union-find | 5,680 | 499 | - | 273 | 11.4 | 229 | 888 | 20.6 | - |
 
 Stim with PyMatching is still faster than matching at 100 rounds on the repetition code. There the first calls of Python
 code take most of the time. Circuits of fewer than 100,000 operations are written out, as the way by passes has more to load than it saves.
+
+Whole runs of `collect` at q = 2 and p = 0.001, with the circuit made before the clock. Each number is the mean of two runs or medians, one for each order
+of the two versions. With workers the time has the start of their processes in it, and the memory is that of the largest process.
+
+| code | rounds | decoder | shots | workers | before, s | after, s | shots a second after | MiB before | after |
+| :-- | --: | :-- | --: | --: | --: | --: | --: | --: | --: |
+| repetition 9 | 2,000 | union-find | 1,000 | 0 | 0.06 | 0.03 | 29,851 | 30 | 13 |
+| repetition 9 | 2,000 | union-find | 20,000 | 0 | 0.11 | 0.09 | 230,681 | 33 | 15 |
+| repetition 9 | 2,000 | union-find | 100,000 | 0 | 0.37 | 0.35 | 281,215 | 34 | 15 |
+| repetition 9 | 2,000 | union-find | 20,000 | 4 | 1.56 | 0.54 | 37,279 | 112 | 59 |
+| repetition 9 | 2,000 | union-find | 100,000 | 4 | 2.05 | 1.35 | 71,235 | 112 | 59 |
+| repetition 9 | 2,000 | matching | 1,000 | 0 | 0.14 | 0.05 | 21,739 | 80 | 14 |
+| repetition 9 | 2,000 | matching | 20,000 | 0 | 0.17 | 0.14 | 134,318 | 57 | 58 |
+| repetition 9 | 2,000 | matching | 100,000 | 0 | 0.32 | 0.31 | 310,463 | 58 | 59 |
+| repetition 9 | 2,000 | matching | 20,000 | 4 | 1.68 | 0.65 | 30,248 | 154 | 104 |
+| repetition 9 | 2,000 | matching | 100,000 | 4 | 1.99 | 0.74 | 138,581 | 154 | 104 |
+| repetition 9 | 20,000 | union-find | 1,000 | 0 | 0.79 | 0.11 | 9,074 | 291 | 16 |
+| repetition 9 | 20,000 | union-find | 20,000 | 0 | 2.29 | 0.68 | 29,040 | 291 | 16 |
+| repetition 9 | 20,000 | union-find | 100,000 | 0 | 9.10 | 2.97 | 34,797 | 291 | 16 |
+| repetition 9 | 20,000 | union-find | 20,000 | 4 | 13.9 | 1.92 | 10,788 | 659 | 59 |
+| repetition 9 | 20,000 | union-find | 100,000 | 4 | 23.4 | 4.23 | 23,577 | 659 | 59 |
+| repetition 9 | 20,000 | matching | 1,000 | 0 | 1.63 | 0.13 | 8,203 | 694 | 18 |
+| repetition 9 | 20,000 | matching | 20,000 | 0 | 1.86 | 1.59 | 12,069 | 485 | 492 |
+| repetition 9 | 20,000 | matching | 100,000 | 0 | 4.67 | 4.65 | 21,951 | 482 | 492 |
+| repetition 9 | 20,000 | matching | 20,000 | 4 | 14.2 | 3.07 | 6,779 | 1019 | 505 |
+| repetition 9 | 20,000 | matching | 100,000 | 4 | 17.3 | 7.21 | 14,691 | 1046 | 511 |
+| surface 3 | 2,000 | union-find | 1,000 | 0 | 0.10 | 0.05 | 22,523 | 48 | 14 |
+| surface 3 | 2,000 | union-find | 20,000 | 0 | 0.28 | 0.23 | 85,251 | 59 | 15 |
+| surface 3 | 2,000 | union-find | 100,000 | 0 | 1.31 | 1.09 | 94,554 | 60 | 16 |
+| surface 3 | 2,000 | union-find | 20,000 | 4 | 2.82 | 0.94 | 20,477 | 160 | 58 |
+| surface 3 | 2,000 | union-find | 100,000 | 4 | 3.86 | 1.95 | 51,862 | 160 | 58 |
+| surface 3 | 2,000 | matching | 1,000 | 0 | 0.34 | 0.08 | 12,547 | 133 | 20 |
+| surface 3 | 2,000 | matching | 20,000 | 0 | 0.53 | 0.36 | 53,937 | 338 | 112 |
+| surface 3 | 2,000 | matching | 100,000 | 0 | 1.16 | 0.73 | 137,231 | 338 | 113 |
+| surface 3 | 2,000 | matching | 20,000 | 4 | 3.83 | 1.66 | 12,429 | 271 | 210 |
+| surface 3 | 2,000 | matching | 100,000 | 4 | 3.56 | 1.83 | 55,735 | 266 | 223 |
+| surface 3 | 20,000 | union-find | 1,000 | 0 | 2.00 | 0.21 | 4,733 | 432 | 16 |
+| surface 3 | 20,000 | union-find | 20,000 | 0 | 5.83 | 1.95 | 9,620 | 432 | 16 |
+| surface 3 | 20,000 | union-find | 100,000 | 0 | 28.8 | 8.81 | 10,537 | 432 | 16 |
+| surface 3 | 20,000 | union-find | 20,000 | 4 | 25.4 | 3.10 | 6,586 | 1103 | 59 |
+| surface 3 | 20,000 | union-find | 100,000 | 4 | 54.6 | 10.9 | 9,044 | 1107 | 58 |
+| surface 3 | 20,000 | matching | 1,000 | 0 | 5.50 | 0.27 | 3,785 | 966 | 21 |
+| surface 3 | 20,000 | matching | 20,000 | 0 | 16.5 | 7.86 | 2,500 | 1696 | 903 |
+| surface 3 | 20,000 | matching | 100,000 | 0 | 42.2 | 34.8 | 2,801 | 1664 | 1051 |
+| surface 3 | 20,000 | matching | 20,000 | 4 | 31.2 | 8.84 | 2,162 | 2441 | 1382 |
+| surface 3 | 20,000 | matching | 100,000 | 4 | 43.8 | 18.0 | 5,320 | 2543 | 1267 |
+| surface 5 | 1,000 | union-find | 1,000 | 0 | 0.23 | 0.07 | 14,225 | 72 | 17 |
+| surface 5 | 1,000 | union-find | 20,000 | 0 | 0.53 | 0.39 | 48,333 | 83 | 18 |
+| surface 5 | 1,000 | union-find | 100,000 | 0 | 2.38 | 1.71 | 53,897 | 84 | 18 |
+| surface 5 | 1,000 | union-find | 20,000 | 4 | 4.63 | 1.39 | 14,103 | 235 | 60 |
+| surface 5 | 1,000 | union-find | 100,000 | 4 | 6.30 | 2.23 | 43,812 | 235 | 60 |
+| surface 5 | 1,000 | matching | 1,000 | 0 | 0.40 | 0.09 | 10,684 | 136 | 23 |
+| surface 5 | 1,000 | matching | 20,000 | 0 | 0.74 | 0.78 | 26,130 | 183 | 181 |
+| surface 5 | 1,000 | matching | 100,000 | 0 | 1.46 | 1.41 | 70,681 | 190 | 188 |
+| surface 5 | 1,000 | matching | 20,000 | 4 | 5.49 | 1.66 | 10,357 | 370 | 209 |
+| surface 5 | 1,000 | matching | 100,000 | 4 | 6.03 | 3.06 | 34,306 | 362 | 272 |
 
 ### From a study
 

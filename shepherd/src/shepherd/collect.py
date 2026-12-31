@@ -448,10 +448,9 @@ def _run_tasks(by_id: dict[str, Task], previous: dict[str, TaskStats], settings:
 
     # A task with T gates sends its decoder model along, built once here (see decoder_model).
     payloads = {i: _worker_task(i, t, custom_decoders, by_fault_count) for i, t in by_id.items()}
-    if max_errors is None:      # else nobody knows how many shots it takes
-        for i, payload in payloads.items():
-            if isinstance(payload.dem, _loop_task.LoopModel):
-                payloads[i] = replace(payload, expected_shots=max(0, remaining_shots(i)) // max(1, num_workers))
+    for i, payload in payloads.items():
+        if isinstance(payload.dem, _loop_task.LoopModel):
+            payloads[i] = replace(payload, expected_shots=max(0, remaining_shots(i)) // max(1, num_workers))
     if num_workers == 0:
         executor: Executor = _InlineExecutor(WorkerState(payloads, custom_decoders, cache_dir))
         max_pending = 1
