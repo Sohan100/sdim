@@ -1081,6 +1081,10 @@ private:
             const int place = name.steps[count] & kBack;
             steps[count] = {kind(name.steps[count] & ~kBack, place >= kPair ? CoreShape::two : CoreShape::one, tag), place};
         }
+        if (count == 1 && steps[0].place == kBack) {        // XCZ, one gate for all pairs
+            for (std::size_t i = 0; i < words_.size(); i += 2) std::swap(words_[i], words_[i + 1]);
+            return c_.append(steps[0].kind, words_.data(), static_cast<I64>(words_.size()));
+        }
         for (std::size_t i = 0; i < words_.size(); i += width) {
             const I32* const at = words_.data() + i;
             for (std::size_t k = 0; k < count; ++k) {

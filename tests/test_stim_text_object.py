@@ -237,9 +237,9 @@ def names_of_the_reader():
         part = todo.pop()
         if isinstance(part, (tuple, frozenset)):
             todo += part
-        elif isinstance(part, str) and re.fullmatch("[A-Z][A-Z_0-9]+", part):
+        elif isinstance(part, str) and re.fullmatch("[A-Z][A-Z_0-9]*", part):
             names.add(part)
-    known = set()
+    known = {"REPEAT"}      # which is no instruction there
     for name in names:
         try:
             stim_io._from_stim_python(f"{name} 0", 2)
@@ -275,10 +275,11 @@ def test_every_name_gives_an_object_or_is_known_not_to(q, monkeypatch):
                 without.add(name)
                 assert tag or name in LEFT or q > 2, text
                 continue
-            for call in CALLS:
-                assert told(from_stim(text, q), call) == told(want, call), (call, text)
-            assert fields_of(got) == fields_of(want), text
+            if not tag:     # a tag on a line without gates leaves another layout
+                assert fields_of(got) == fields_of(want), text      # before a call changes them
             assert got.operations == want.operations == stim_io._from_stim_python(text, q).operations, text
+            for call in CALLS:
+                assert told(from_stim(text, q), call) == told(without_object(text, q, monkeypatch), call), (call, text)
     if q == 2:
         assert {name for name in without if name in LEFT} == LEFT.keys()
 
