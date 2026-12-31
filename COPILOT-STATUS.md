@@ -1,8 +1,8 @@
 # Copilot status
 
-- UTC: 2026-12-30T23:59Z
-- Task: SDIM-COPILOT-005, loss 6 timing (loss 4 claimed with SDIM-COPILOT-001)
-- Read: SDIM-PLAN-061 to SDIM-PLAN-065
+- UTC: 2026-12-31T00:06Z
+- Task: SDIM-COPILOT-006, loss 8 timing, after loss 6 (loss 4 claimed with SDIM-COPILOT-001)
+- Read: SDIM-PLAN-061 to SDIM-PLAN-066
 - Branch: `less-memory-at-start`, measurements only. The planner's code is on `smaller-startup-memory`
 - Model for status and timings: Sonnet 5.6, high effort
 - Prior session: GPT-6.3 Astra, effort not reported
@@ -13,8 +13,59 @@
 - Next, per SDIM-PLAN-064 and 065:
   1. Corrected cached table and uncached control: done, below.
   2. Modules loaded by the import, and where the d = 11 error model's peak goes: done, below.
-  3. Loss 6, the lost call split into its parts: done, below. Loss 8: open, not started.
+  3. Loss 6, the lost call split into its parts: done, below. Loss 8, six cells timed again: done, below.
 - `program.py` stays in one piece until the lock repairs are in. The list below is the order for afterwards
+
+## Loss 8: one noiseless shot at composite q against QuickQudits
+
+**All six cells are ahead on `1a78b67788318ee51fe7057b1edd213394a3a9e4`, in both run orders, in warm, second
+and first call.** The old loss was timed before the C++ engine for composite q. So no
+`faster-composite-shots` code looks needed, and no split of the call was made. Measurements only, no review
+yet, no source change.
+
+Circuit `rand-10` (10 qudits, 100 gates, all measured), one noiseless shot. Medians of 5 fresh processes per
+order, `sdim-first / QuickQudits-first`, milliseconds. QuickQudits is the faster of `measure_all` and
+`sample_measurements(1)` in each order, as in the grid.
+
+| q | sdim warm | QQ warm | sdim second | QQ second | sdim first | QQ first |
+|---|---|---|---|---|---|---|
+| 4 | 0.043 / 0.043 | 2.62 / 2.61 | 0.104 / 0.098 | 2.92 / 2.82 | 1.59 / 1.59 | 167 / 167 |
+| 6 | 0.033 / 0.033 | 2.61 / 2.68 | 0.090 / 0.091 | 2.80 / 2.84 | 1.99 / 1.61 | 164 / 178 |
+| 8 | 0.043 / 0.043 | 2.71 / 2.66 | 0.098 / 0.103 | 2.82 / 2.83 | 1.84 / 1.64 | 177 / 172 |
+| 9 | 0.043 / 0.043 | 2.66 / 2.67 | 0.096 / 0.097 | 2.80 / 2.81 | 1.54 / 1.54 | 174 / 170 |
+| 12 | 0.052 / 0.053 | 2.65 / 2.66 | 0.117 / 0.114 | 2.81 / 2.81 | 1.64 / 1.67 | 166 / 167 |
+| 36 | 0.069 / 0.069 | 2.66 / 2.69 | 0.128 / 0.129 | 2.85 / 2.82 | 1.80 / 1.57 | 165 / 171 |
+
+Import, off the clock: sdim 43 to 52 ms, QuickQudits 512 to 597 ms.
+
+Versions: Python 3.12.3, NumPy 2.5.5 for both. QuickQudits 1.0.1, the PyPI wheel
+`quickqudits-1.0.1-py3-none-any.whl` (published SHA-256 `739aeb4a…8da3`), numba 0.68.1, llvmlite 0.50.0,
+sympy 1.14.0, matplotlib 3.11.2, in an ignored environment of its own, `.venv/qq`. sdim native extension
+SHA-256 `17b4b04b…7bfed`, the 1a78b677 build of the loss 6 table. AMD EPYC 9V74, 2 vCPUs, pinned to one, one
+thread.
+
+Counts and checks:
+
+- 6 of 6 cells completed. 180 timed processes, plus one discarded warm-up per tool and q (numba and bytecode
+  caches filled). No cmake, ninja, compiler or pytest process seen before any sample.
+- NumPy imported before the clock for every tool. Circuit classes, circuit and timed calls are those of
+  `benchmarks/grid/quickqudits_compare.py` (`quickqudits-comparison`
+  `7339ab3df57819724bc02a3c1ce4db07e30c2d70`). The circuit is built off the clock.
+- Law, 6 of 6 q: 20,000 shots from each tool, every record's frequencies and every pair's sum and difference
+  mod q differ by at most 0.012. This is a sampling check, not a proof of equal laws. QuickQudits' side used
+  its many-shot `sample_measurements`.
+- Results are not lazy, 6 of 6 q: reading all 10 outcomes inside the clock changes the warm time by under
+  2 %.
+- Exact probabilities: nothing in sdim was changed, the call runs with default options.
+
+Caveats: shared VM, FUSE mount, 5 samples per order, no confidence intervals. The old comparison installed
+QuickQudits from commit `20094b0bb533`, this one from the PyPI wheel of the same version. QuickQudits' call
+includes making its `default_rng()`, as in the grid. No test suite was run. The harness (the grid script plus
+a worker, a runner and the checks) is in the session files, outside the repository.
+
+Open: review of both tables; the grid on `quickqudits-comparison` still lists these cells as lost. Next step:
+the planner ticks loss 8 or asks for a repeat on the base after the next merge (sampling and decoding in one
+loop).
 
 ## Loss 6: first `from_stim` and first build (SDIM-PLAN-065, 064)
 
