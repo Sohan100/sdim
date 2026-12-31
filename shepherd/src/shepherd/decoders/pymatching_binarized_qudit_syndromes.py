@@ -534,7 +534,7 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 no inverse mod q (q is not prime).
         """
         if type(detections) is np.ndarray and detections.ndim == 2 and (
-                len(detections) <= _FEW_SHOTS or (len(detections) <= _MORE_SHOTS and detections.size <= _BLOCK_ENTRIES)):
+                len(detections) <= _FEW_SHOTS or (len(detections) <= _MORE_SHOTS and detections.size <= _MORE_ENTRIES)):
             try:
                 predictions = self._decode_few(detections) if self._batch else self._lift_few(detections)
             except MemoryError:
@@ -609,6 +609,8 @@ class CompiledMatchingDecoder(CompiledDecoder):
         of `_local_tables`, which cost less than a call of `_decode_batch` on a small graph.
         PyMatching gets the first shots of the graphs that `_few_local` leaves to it.
         """
+        if len(detections) > _FEW_SHOTS and detections.size > _BLOCK_ENTRIES:
+            return self._decode_more(detections)
         if self._few is not None and not self.fast:
             return self._few(detections, self)
         if self._certified:
@@ -640,6 +642,50 @@ class CompiledMatchingDecoder(CompiledDecoder):
                 # Not the seconds per shot of `_decode_batch`, but the tables of `_certifies` are faster still.
                 costs[5] += time.perf_counter() - began
         return predictions
+
+    def _decode_more(self, detections: np.ndarray):
+        """
+        `_decode_few` for more shots than `_FEW_SHOTS` in more than one block, or None. It takes them until the
+        decoder has `_certifies`' tables, on a graph where `_few_local` gives tables and leaves no shot for its
+        number of events. So a dense shot does not make the first call load PyMatching. It does not make
+        `_certifies`' tables, with which `_decode_blocks` was no faster on surface and repetition codes. But
+        where more than `_RETRY_FRACTION` of the shots are left to PyMatching, that way goes on, since it
+        chooses the faster decoding. A few shots then tell it the time that PyMatching alone takes.
+        """
+        _check_shape(detections, self.num_detectors)
+        if self._certified:
+            return None
+        made = self._packed
+        if made is False:
+            tables = self._few_local()
+            if tables is None or tables.weights <= 2:
+                return None
+            self._packed = made = _few_rows(self, tables), True
+        packed, local = made        # another thread may drop `_packed`
+        if packed is None or not local or self._local.weights <= 2:
+            return None
+        parts = []
+        step = max(1, _BLOCK_ENTRIES // detections.shape[1])
+        for start in range(0, len(detections), step):
+            if packed.share > _RETRY_FRACTION:
+                for shots in _BATCH_PROBES if self._costs[1] is None else ():
+                    block = detections[start:start + shots]
+                    began = time.perf_counter()
+                    fired, part = _fired_mod2(block, self._matchable), np.zeros((len(block), self.num_observables), np.int64)
+                    if not len(block) or fired is None or not self._decode_batch(fired, part):
+                        break
+                    self._timed(False, began, len(block))
+                    parts.append(part)
+                    start += len(block)
+                parts.append(self._decode_blocks(detections[start:]))
+                break
+            began = time.perf_counter()
+            part = packed(detections[start:start + step], self)
+            if part is None:
+                return None
+            self._costs[5] += time.perf_counter() - began
+            parts.append(part)
+        return np.concatenate(parts)
 
     def _few_local(self):
         """
@@ -2003,6 +2049,8 @@ _DERIVED = ("_batch", "_matching", "_clock", "_certified", "_near", "_few", "_pa
 # block where `_decode_certified` decoded more than this fraction of the shots again.
 _RETRY_BLOCKS = 32
 _RETRY_FRACTION = 0.02
+# The shots with which `_decode_more` times `_decode_batch`. The first of them prepare PyMatching's graph.
+_BATCH_PROBES = 8, 40
 
 # `_decode_certified` takes blocks this many times as large as the others.
 _CERTIFIED_BLOCK = 4
@@ -2033,10 +2081,11 @@ _SHORT_RUN_SECONDS = 0.05
 # `_block_shots`' probes are blocks this many times smaller than a whole one.
 _PROBE_SHIFT = 4
 # `_decode_few` takes calls of at most `_FEW_SHOTS` shots, and of at most `_MORE_SHOTS`, the most that its
-# native call takes, when they are one block. `_lift_few` takes those of at most `_LIFT_SHOTS`, above which
+# native call takes, when they have at most `_MORE_ENTRIES` entries. `_lift_few` takes those of at most `_LIFT_SHOTS`, above which
 # it saves nothing at high noise.
 _FEW_SHOTS = 256
 _MORE_SHOTS = 4096
+_MORE_ENTRIES = 1 << 23
 _LIFT_SHOTS = 64
 _SINGLE_SHOTS = 16
 _BUILD_SCALE = 1.0
