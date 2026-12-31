@@ -49,12 +49,14 @@ def run(case, seconds, seed=0):
 
     def signalled(work, act, span):
         action[0] = act
-        signal.setitimer(signal.ITIMER_REAL, rng.random() * span + 1e-6)
+        if not periodic:
+            signal.setitimer(signal.ITIMER_REAL, rng.random() * span + 1e-6)
         try:
             return work()
         finally:
             action[0] = None
-            signal.setitimer(signal.ITIMER_REAL, 0)
+            if not periodic:
+                signal.setitimer(signal.ITIMER_REAL, 0)
 
     def stop():
         raise KeyboardInterrupt
@@ -71,8 +73,18 @@ def run(case, seconds, seed=0):
         return circuit
 
     old, rounds, wrong, end = signal.signal(signal.SIGALRM, handler), 0, 0, time.monotonic() + seconds
+    periodic = False
     try:
-        while time.monotonic() < end:
+        while True:
+            if time.monotonic() >= end:
+                if periodic or ran[0] or wrong or not rounds:
+                    break
+                # A short join can cancel every timer before the first tick.
+                # Leave one timer running across rounds. The handler still
+                # acts only inside signalled, and each round is checked.
+                periodic = True
+                end = time.monotonic() + 3.0
+                signal.setitimer(signal.ITIMER_REAL, 1e-4, 1e-4)
             numbers = some(rng.choice((13, 40, 70)))
             circuit = added(Circuit(5, 3), numbers)
             if case in ("read", "stop"):
@@ -99,6 +111,8 @@ def run(case, seconds, seed=0):
                 good = good and reads(circuit * 2, numbers * 2)
             rounds += 1
             wrong += not (good and reads(circuit, numbers))
+            if periodic and (ran[0] or wrong):
+                break
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
@@ -111,4 +125,4 @@ if __name__ == "__main__":
     results = {case: run(case, seconds, int(sys.argv[2]) if len(sys.argv) > 2 else 0) for case in CASES}
     for case, (rounds, ran, wrong) in results.items():
         print(f"{case:5} {rounds} rounds, a signal in {ran}, wrong {wrong}")
-    sys.exit(any([wrong for _, _, wrong in results.values()]))
+    sys.exit(any(not rounds or not ran or wrong for rounds, ran, wrong in results.values()))
