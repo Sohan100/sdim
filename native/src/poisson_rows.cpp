@@ -566,8 +566,8 @@ public:
             throw std::invalid_argument("the type does not hold the residues");
         }
         const bool marks = way ? way == 1 : marks_pay();
-        // The buffers of a thread stay from call to call, since new pages for them cost more than a small call.
-        // A count callback or a NumPy allocation can re-enter sparse on this thread.
+        // The buffers of a thread stay from call to call, since new pages for them cost more than a small call. A count
+        // callback or a NumPy allocation can enter sparse again on this thread, so each call holds buffers of its own.
         struct Scratch : SparseOut {
             void trim() {
                 if (bytes() > kSparseBytes) *this = Scratch{};

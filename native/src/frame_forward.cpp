@@ -1361,6 +1361,7 @@ struct Table {
         int pairs = 0;  // 0 for complete masks, otherwise the number of X,Z pairs per gate.
     };
     bool frequent_paulis = false;
+    uint64_t combine_once = 0, combine_total = 0;       // shots of one call or of all that make the lookup, see set_combine
     mutable std::atomic<uint64_t> eligible_shots{0};
     mutable std::once_flag combined;
     mutable std::unique_ptr<Combinations[]> combinations;
@@ -1457,20 +1458,26 @@ struct Table {
         return true;
     }
 
+    // Making the lookup costs about as much as it saves on 2 to 12 events per
+    // site. A call that has 12 makes it at once. Shorter calls add up until
+    // the cost is a small part of the time they have taken. Both need 6144 shots.
+    void set_combine(double events, double sites, int64_t tile) {
+        constexpr double once = 12, total = 64;
+        const double shots = events > 0 ? sites * static_cast<double>(tile) / events : 1e15;
+        const auto whole = [](double x) { return static_cast<uint64_t>(std::clamp(x, 6144.0, 1e15)); };
+        combine_once = whole(once * shots);
+        combine_total = whole(total * shots);
+    }
+
     const Combinations* short_paulis(int64_t first, int64_t count, int64_t tile, int64_t width) const {
-        // Many short calls can amortize the same lookup as one long call.
         // Only complete tiles can use it. Count work independently of the
         // once flag, which publishes the finished lookup to all threads.
-        constexpr uint64_t minimum = 6144;
-        if (eligible_shots.load(std::memory_order_relaxed) < minimum) {
+        if (eligible_shots.load(std::memory_order_relaxed) < combine_total) {
             const int64_t prefix = (tile - first % tile) % tile;
             const auto full = static_cast<uint64_t>((count - prefix) / tile * tile);
-            // A moderately wide, noisy frame touches the same source many times
-            // per batch. Charge these tiles more work. Retain the same threshold
-            // so a later small call cannot lose an already published lookup.
-            const bool early = frequent_paulis && width >= 1024 && width < 4096 && full >= 512;
-            const auto credit = early ? 6 * std::min<uint64_t>(full, 1024) : std::min(full, minimum);
-            if (!credit || eligible_shots.fetch_add(credit, std::memory_order_relaxed) < minimum - credit)
+            // A call that makes it adds the whole total, so a later small call finds it too.
+            const auto credit = full >= combine_once ? combine_total : full;
+            if (!credit || eligible_shots.fetch_add(credit, std::memory_order_relaxed) < combine_total - credit)
                 return nullptr;
         }
         std::call_once(combined, [&] {
@@ -3513,10 +3520,10 @@ SDIM_FF_INLINE void run_shots(const Plan& p, Run<R>& run, int64_t first, int64_t
     write_rows<R, W>(run, from - 64 * low, from - 64 * low + count, out, isa, rows);
 }
 
-template <class R>
+template <class R, bool kTable>
 SDIM_FF_INLINE void run_width(const Plan& p, const Table* table, Run<R>& run, int words, int64_t first, int64_t count, const Target& out, Isa isa,
                               std::vector<uint64_t>& rows) {
-    if (table) {
+    if constexpr (kTable) {
         const int64_t tile = first / p.shots, from = first - tile * p.shots;
         using Value = typename R::Value;
         const int64_t stride = R::kUnits == 1 ? (out.width[0] + 63) / 64 + (out.width[1] + 63) / 64 : out.width[0] + out.width[1];
@@ -3551,36 +3558,38 @@ SDIM_FF_INLINE void run_width(const Plan& p, const Table* table, Run<R>& run, in
         }
         run.scatter(*table, tile, words * 64 / p.shots, from, from + count, to, stride, isa);
         write_table_rows<R>(to, stride, count, out, isa);
-        return;
-    }
-    switch (words) {
-        case 1: run_shots<R, 1>(p, run, first, count, out, isa, rows); break;
-        case 2: run_shots<R, 2>(p, run, first, count, out, isa, rows); break;
-        case 4: run_shots<R, 4>(p, run, first, count, out, isa, rows); break;
-        case 8: run_shots<R, 8>(p, run, first, count, out, isa, rows); break;
-        default: run_shots<R, 16>(p, run, first, count, out, isa, rows); break;
+    } else {
+        switch (words) {
+            case 1: run_shots<R, 1>(p, run, first, count, out, isa, rows); break;
+            case 2: run_shots<R, 2>(p, run, first, count, out, isa, rows); break;
+            case 4: run_shots<R, 4>(p, run, first, count, out, isa, rows); break;
+            case 8: run_shots<R, 8>(p, run, first, count, out, isa, rows); break;
+            default: run_shots<R, 16>(p, run, first, count, out, isa, rows); break;
+        }
     }
 }
 
-template <class R>
+// A run from a table and one through the gates are functions of their own. In one function a change to the first
+// cost the second up to 10 % of its speed.
+template <class R, bool kTable>
 void run_plain(const Plan& p, const Table* table, Run<R>& run, int words, int64_t first, int64_t count, const Target& out, Isa isa,
                std::vector<uint64_t>& rows) {
-    run_width(p, table, run, words, first, count, out, isa, rows);
+    run_width<R, kTable>(p, table, run, words, first, count, out, isa, rows);
 }
 
 #ifdef SDIM_FF_X86
-template <class R>
+template <class R, bool kTable>
 SDIM_FF_TARGET("avx2,bmi,bmi2")
 void run_avx2(const Plan& p, const Table* table, Run<R>& run, int words, int64_t first, int64_t count, const Target& out, Isa isa,
               std::vector<uint64_t>& rows) {
-    run_width(p, table, run, words, first, count, out, isa, rows);
+    run_width<R, kTable>(p, table, run, words, first, count, out, isa, rows);
 }
 
-template <class R>
+template <class R, bool kTable>
 SDIM_FF_TARGET("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi,bmi2,prefer-vector-width=512")
 void run_avx512(const Plan& p, const Table* table, Run<R>& run, int words, int64_t first, int64_t count, const Target& out, Isa isa,
                 std::vector<uint64_t>& rows) {
-    run_width(p, table, run, words, first, count, out, isa, rows);
+    run_width<R, kTable>(p, table, run, words, first, count, out, isa, rows);
 }
 #endif
 
@@ -3627,7 +3636,8 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
     // Short rows of a table are faster with 256 bits, up to 1.7 times at d = 3. The rows are the same.
     const bool narrow = table && out.width[0] + out.width[1] < 512 && kernel_of(Isa::avx2, x86_words()) == Isa::avx2;
 #endif
-    const auto draw = [&](int64_t count) {
+    const auto draw = [&](auto from_table, int64_t count) {
+        constexpr bool kTable = decltype(from_table)::value;
         while (count > 0) {
             const int64_t skip = first % p.shots;
             // Fewer words than a tile has are enough for a few shots in the gates.
@@ -3637,13 +3647,13 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
             const int64_t now = std::min(count, reach());
 #ifdef SDIM_FF_X86
             if (kernel == Isa::avx512 && !narrow) {
-                run_avx512(p, table, run, words, first, now, out, isa, rows);
+                run_avx512<R, kTable>(p, table, run, words, first, now, out, isa, rows);
             } else if (kernel == Isa::avx512 || kernel == Isa::avx2) {
-                run_avx2(p, table, run, words, first, now, out, isa, rows);
+                run_avx2<R, kTable>(p, table, run, words, first, now, out, isa, rows);
             } else
 #endif
             {
-                run_plain(p, table, run, words, first, now, out, isa, rows);
+                run_plain<R, kTable>(p, table, run, words, first, now, out, isa, rows);
             }
             out.word += now / 64;
             for (int part = 0; part < 2 && !out.columns; ++part) {
@@ -3653,14 +3663,15 @@ void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64
             count -= now;
         }
     };
-    if (!reader) return draw(count);
+    const auto draw_all = [&](int64_t count) { table ? draw(std::true_type{}, count) : draw(std::false_type{}, count); };
+    if (!reader) return draw_all(count);
     const int64_t block = int64_t{1} << out.column_shift;
     const auto size = static_cast<size_t>(out.width[0] * (block / 64));
     for (int64_t done = 0; done < count; done += block) {
         const int64_t now = std::min(count - done, block);
         out.word = 0;
         if (table) std::memset(out.columns, 0, size * sizeof(uint64_t));
-        draw(now);
+        draw_all(now);
         (*reader)(done, now);
     }
 }
@@ -4224,6 +4235,7 @@ public:
             // of two candidates per thousand sites is a cost estimate only.
             made->frequent_paulis = plan_.shots == 64 && sites_per_shot > 0
                                     && candidates >= 0.002 * 64 * sites_per_shot;
+            made->set_combine(candidates, sites_per_shot, plan_.shots);
         }
         table_ = std::move(made);
         return table_ != nullptr;
