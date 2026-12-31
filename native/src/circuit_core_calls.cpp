@@ -289,8 +289,9 @@ nb::object noiseless_shot(const Handle& self, U64 seed, I64 shot, bool resets, c
     return out;
 }
 
-bool has_noise(const CircuitCore& core) {
-    const auto noise = [](const CoreKind& kind) { return kind.gate == kCoreN1 || kind.gate == kCoreN2; };
+// Whether a row is a noise gate, or one on two qudits with `two`.
+bool has_noise(const CircuitCore& core, bool two = false) {
+    const auto noise = [&](const CoreKind& kind) { return kind.gate == kCoreN2 || (kind.gate == kCoreN1 && !two); };
     if (std::none_of(core.kinds().begin(), core.kinds().end(), noise)) return false;
     for (I64 row = 0; row < core.rows(); ++row)
         if (noise(core.kind(row))) return true;
@@ -838,7 +839,7 @@ void bind_circuit_core(nb::module_& m) {
         })
         .def("operations", &operations)
         .def("noiseless_shot", &noiseless_shot)
-        .def("has_noise", [](const Handle& self) { return has_noise(*self.core); })
+        .def("has_noise", [](const Handle& self, bool two) { return has_noise(*self.core, two); }, nb::arg("two") = false)
         .def("noiseless_records", &noiseless_records)
         .def("wants_forms", [](const Handle& h) { return !h.forms.is_valid() && h.noiseless + 1 == h.forms_at ? h.forms_at : 0; })
         .def("keep_forms", [](const Handle& h, nb::object forms, I64 next) {

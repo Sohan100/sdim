@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace nb = nanobind;
@@ -172,6 +173,34 @@ bool has_plan(const CircuitCore& core, const RowLimits& limits, RecordFrame* fra
     return !tangled_gates(n, 2, frame->gate_list(), frame->gate_factors().data(), core.totals().records, reached, 1, last);
 }
 
+constexpr std::int64_t kWide = 1024;      // qubits from which a shot in vain costs too much
+
+// What the runs of a text say about the terms of its records. A random record needs an H or an M_X of its own before it.
+struct Guess {
+    bool sure = false;      // they are at most `most`
+    bool late = true;       // the first kSample random records can only come in the second half of the operations, if at all
+};
+Guess guess_terms(const CircuitCore& core, std::int64_t most) {
+    CoreRuns runs;
+    if (!list_runs(core, CoreList::gates, kMostRuns, runs)) return {};
+    std::int64_t all = 0, before = 0, open = 0, measured = 0;
+    for (const CoreRun& run : runs.runs) all += run.count;
+    double terms = 0;
+    bool late = true;
+    for (const CoreRun& run : runs.runs) {
+        before += run.count;
+        if (run.gate == 5 || run.gate == 6 || run.gate == kCoreMX) open += run.count;
+        if (run.gate != kCoreM && run.gate != kCoreMX && run.gate != kCoreReset && run.gate != kMeasureReset) continue;
+        const std::int64_t made = run.gate == kMeasureReset ? 2 * run.count : run.count;
+        measured += made;
+        const std::int64_t random = std::min(open, measured);
+        terms += static_cast<double>(made) * static_cast<double>(random + 1);
+        if (late && random >= kSample) late = 2 * before > all;
+        if (!late && terms > static_cast<double>(most)) break;
+    }
+    return {terms <= static_cast<double>(most), late};
+}
+
 // text_row(core, limits, isa, draw, wide): the row of the first shot of sdim._measurement_records as uint8, or int64 if `wide`, for a
 // circuit on qubits without noise, once it is sure that the circuit has a plan. `draw` gives the seed. None for any other circuit, with
 // nothing drawn, or with a seed drawn if `free`, which says that a draw leaves no trace.
@@ -187,19 +216,24 @@ nb::object text_row(nb::handle object, const RowLimits& limits, const char* isa_
     // Each record is of one gate at least. With r random records the forms have r terms and at most r for each of the others.
     const std::int64_t records = core->totals().records, most = std::get<2>(limits) + std::get<3>(limits) * records, half = records / 2 + 1;
     const bool few = half < std::int64_t{1} << 31 && half * half + records <= most;
-    bool done = false;
     std::vector<std::uint32_t> values;
-    // A run without a seed counts the terms, or the shot does. The look at the gates comes last, because it can take longer.
-    if (few || !free) without_gil([&] { done = (few || counted_records(*core, isa, most, nullptr, values)) && has_plan(*core, limits, frame); });
-    if (!done && (few || !free)) return nb::none();
-    SymbolDraws draws(2, nb::cast<std::uint64_t>(draw()), 0);
-    const bool checked = done;
+    // A text of which that isn't sure has its terms counted, by the shot itself or by a run before it that has no seed. The run stops
+    // early if there are too many. A wide text, or one where they come late, would lose too much time with it.
+    bool sure = few, done = true;
     without_gil([&] {
-        done = counted_records(*core, isa, checked ? std::numeric_limits<std::int64_t>::max() : most, &draws, values)
-            && (checked || has_plan(*core, limits, frame));
+        if (!few) {
+            const Guess guess = guess_terms(*core, most);
+            sure = guess.sure;
+            done = sure || (core->qudits() < kWide && !guess.late);
+        }
+        done = done && has_plan(*core, limits, frame);
+        if (done && !sure && !free) done = sure = counted_records(*core, isa, most, nullptr, values);
     });
+    if (!done) return nb::none();
+    SymbolDraws draws(2, nb::cast<std::uint64_t>(draw()), 0);
+    without_gil([&] { done = counted_records(*core, isa, sure ? std::numeric_limits<std::int64_t>::max() : most, &draws, values); });
     if (!done) {
-        if (checked) throw std::logic_error("a shot has no records");
+        if (sure) throw std::logic_error("a shot has no records");
         return nb::none();
     }
     void* data = nullptr;
@@ -239,9 +273,11 @@ bool without_noise(const CircuitCore& core) {
 
 // The numbers of qubits for which a shot may run by columns. They take n^2 / 2 bytes.
 constexpr std::int64_t kLeastColumns = 32, kMostColumns = 8192;
+constexpr std::int64_t kWideColumns = 1500;     // above it, one measurement of each qubit at most
 
 // Whether most measured qubits had an H before that no other H, measurement or reset has undone. Most outcomes are random then, and
-// the tableau by columns takes less time than the symbols of core_records, which are for codes. The other gates don't count.
+// the tableau by columns takes less time than the symbols of core_records, which are for codes. The other gates don't
+// count. In a wide text the columns take longer for each layer of measurements, so nearly all of its records have to be such.
 bool mostly_random(const CoreRuns& runs, std::int64_t n, std::int64_t records) {
     std::vector<std::uint8_t> open(static_cast<std::size_t>(n));
     std::int64_t random = 0;
@@ -256,6 +292,7 @@ bool mostly_random(const CoreRuns& runs, std::int64_t n, std::int64_t records) {
             for (std::int64_t k = 0; k < run.count; ++k) open[static_cast<std::size_t>(run.at[k])] = 0;
         }
     }
+    if (n > kWideColumns) return 10 * random >= 9 * records && records <= n && 2 * records >= n;
     return 4 * random >= records && random;
 }
 

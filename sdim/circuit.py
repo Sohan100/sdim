@@ -4125,6 +4125,8 @@ def _before_fork() -> None:
     found, namespaces, me = [], set(), get_ident()
     _FORKING.append(me)         # before the look: from here on no other thread takes a lock (see sdim._locks)
     _wait_for_loads()
+    if me not in _FORKING:          # the wait was longer than another thread waits for a fork
+        _FORKING.append(me)
     programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
     try:
         # All frames before anything else is read, which takes longer.

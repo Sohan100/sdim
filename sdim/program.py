@@ -5988,7 +5988,7 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan", "_first_row", "_no_text_shot", "_record_refused", "_added_up", "_event_sums"):
+                     "_forward_plan", "_record_plan", "_first_row", "_record_refused", "_added_up", "_event_sums"):
             state.pop(name, None)
         return state
 
@@ -6171,31 +6171,32 @@ class Program:
                 the tableau nor the frame sampler can simulate them (see sdim.magic).  Also if a detector or
                 observable refers to a measurement that does not exist.
         """
-        if ("_no_text_shot" not in self.__dict__ and options is None and type(shots) is int and shots == 1 and type(self) is Program
-                and show_measurement is record_tableau is force_tableau is verbose is show_gate is exact is raw_detector_output
-                is building_error_mechanism is False
-                and SimulationOptions is _SIMULATION_OPTIONS and SimulationOptions.__init__ is _SIMULATION_OPTIONS_INIT
-                and SimulationOptions.__new__ is object.__new__ and (made := self._text_shot()) is not None):
-            return made
         if (options is None and SimulationOptions is _SIMULATION_OPTIONS
                 and SimulationOptions.__init__ is _SIMULATION_OPTIONS_INIT and SimulationOptions.__new__ is object.__new__):
+            shown = show_measurement or record_tableau or verbose or show_gate
+            if (shown is False and type(shots) is int and shots == 1 and type(self) is Program and type(circuits := self.circuits) is list
+                    and circuits and type(store := getattr(circuits[0], "__dict__", {}).get("operations")) is _OperationStore
+                    and (unread := store.unread) is not None and not unread[1][0].has_noise() and force_tableau is exact is raw_detector_output is building_error_mechanism is False
+                    and (made := self._text_shot()) is not None):
+                return made
             options = SimulationOptions(shots, show_measurement, record_tableau, force_tableau,
                                         verbose, show_gate, exact, raw_detector_output)
-        elif options is None:
-            options = SimulationOptions(
-                shots=shots,
-                show_measurement=show_measurement,
-                record_tableau=record_tableau,
-                force_tableau=force_tableau,
-                verbose=verbose,
-                show_gate=show_gate,
-                exact=exact,
-                raw_detector_output=raw_detector_output
-            )
+        else:
+            if options is None:
+                options = SimulationOptions(
+                    shots=shots,
+                    show_measurement=show_measurement,
+                    record_tableau=record_tableau,
+                    force_tableau=force_tableau,
+                    verbose=verbose,
+                    show_gate=show_gate,
+                    exact=exact,
+                    raw_detector_output=raw_detector_output
+                )
+            shown = options.show_measurement or options.record_tableau or options.verbose or options.show_gate
         if _observable_sums.repeat(self.circuits):
             return self._run_added_up("simulate", None, options=options, building_error_mechanism=building_error_mechanism)
-        shown = options.record_tableau or options.verbose or options.show_gate or options.show_measurement
-        if shown or ("simulate", type(self.__dict__.get("initial_tableau"))) not in _READY:
+        if ("simulate", type(self.__dict__.get("initial_tableau"))) not in _READY or shown:
             few = options.record_tableau or options.force_tableau or type(options.shots) is int and options.shots == 1
             _load_for(self, "shots" if not few else "shown" if shown else "shot")
         try:
@@ -6216,7 +6217,8 @@ class Program:
         if lacking := "random" not in _NUMPY:
             one = type(options.shots) is int and options.shots == 1
             composite = _streams.COMPOSITE and type(self.__dict__.get("initial_tableau")) in (PendingWeyl, WeylTableau)
-            if one and not composite and self._shot_has_noise():
+            if one and not composite and self._shot_has_noise(options.verbose or options.show_gate or options.record_tableau
+                                                              or options.show_measurement):
                 return _object_shot.LOAD
         if (type(options) is _SIMULATION_OPTIONS and type(options.shots) is int and options.shots == 1
                 and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement)):
@@ -6227,7 +6229,7 @@ class Program:
                 and (parted := self._parted_shots()) is not None):
             return parted(options, False)
         if (lacking and (composite or not one) and (one or options.record_tableau or options.force_tableau)
-                and self._shot_has_noise()):
+                and self._shot_has_noise(True)):
             return _object_shot.LOAD
         _check_simulation(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
@@ -6731,7 +6733,7 @@ class Program:
         single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
         qubits = type(dimension) is int and dimension == 2
         parted = self._parted_shots() if _streams.COMPOSITE and not single else None
-        if parted is None and shots and _object_shot.lacks_random() and self._shot_has_noise():
+        if parted is None and shots and _object_shot.lacks_random() and self._shot_has_noise(True):
             return _object_shot.LOAD
         for shot in range(shots):
             values = self._simulate_tableau(options, array=True) if parted is None else parted(options, True)
@@ -6841,7 +6843,6 @@ class Program:
         store = _unread_store(circuits)
         if (store is None or (unread := store.unread) is None or "apply_gate" in self.__dict__ or unread[1][0].has_noise()
                 or (native := _backend._native()) is None):
-            self.__dict__["_no_text_shot"] = True       # later calls don't look again, since the other ways have the same shot
             return None
         return None if _observable_sums.repeat(circuits) else _under_lock(self._lock, self._text_shot_now, native)
 
@@ -6852,14 +6853,18 @@ class Program:
             return _with_circuits(self, with_private_draws, (outcomes, lambda: self._simulate_tableau(_SIMULATION_OPTIONS())))
         return None if records is None else self._flat_results(records)
 
-    def _shot_has_noise(self) -> bool:
-        """Whether a tableau shot draws noise from NumPy. Call it with the locks of the program and its circuits."""
+    def _shot_has_noise(self, two: bool = False) -> bool:
+        """
+        Whether a tableau shot draws noise, or with `two` whether it has an N2, the only gate whose noise the tableau itself draws from
+        NumPy. Call it with the locks of the program and its circuits.
+        """
         if not self._tableau_noise_enabled:
             return False
         for circuit in self.circuits:
             store = _open_store(circuit)
             unread = None if store is None else store.unread
-            if unread[1][0].has_noise() if unread is not None else _tableau_runner._has_noise_gate(circuit.operations if store is None else store):
+            if (unread[1][0].has_noise(two) if unread is not None
+                    else _tableau_runner._has_noise_gate(circuit.operations if store is None else store, two)):
                 return True
         return False
 
@@ -6963,7 +6968,7 @@ class Program:
             if errors is None:
                 errors = _sdim_module("_composite_shot").errors_of(circuits, n, q) or False
             if not errors:              # the tableau draws the shot itself, after the key
-                if _object_shot.lacks_random() and self._shot_has_noise():
+                if _object_shot.lacks_random() and self._shot_has_noise(True):
                     self.__dict__["_given_key"] = key
                     return _object_shot.LOAD
                 made = self._simulate_tableau(options, array=array)

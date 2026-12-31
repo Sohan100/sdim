@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first shot without noise of a circuit that was read from a Stim text runs in one call of the C++ extension. Reading a d = 11 surface code and `Program.sample_measurements(1)` take 0.8 ms together instead of 3.7. The rows stay the same.
 - `python -m sdim sample` for one shot of a Stim text without noise takes about 20 ms instead of 115, because it no longer imports NumPy.
 - The first tableau shot of a wide text with mostly random outcomes runs by columns of the tableau. For 500 qubits and 100 layers of H, CX and M it takes 13 ms with the reading instead of 50.
-- A process that forks while another thread makes its first call no longer leaves a child that waits forever for a module.
+- With the C++ extension, a process that forks while another thread makes its first call no longer leaves a child that waits forever for a module.
 - A new process holds about 5 MiB less memory with the C++ extension on Linux, and 5 to 12 MiB less for a detector error model. `sdim.dem` also imports in about 26 ms instead of 31, and the error model of a large circuit takes less time to build.
 - `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
 

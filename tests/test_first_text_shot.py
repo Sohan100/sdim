@@ -188,6 +188,45 @@ def test_other_threads_run_during_a_long_shot():
         assert sum(before < at < after for at in seen) >= 2
 
 
+def test_a_very_wide_text_with_one_measurement_of_each_qubit():
+    n = 1600
+    order = " ".join(map(str, random.Random(n).sample(range(n), n)))
+    text = f"H {order}\nCX {order}\nY 5 7\nS {order[:900].rpartition(' ')[0]}\nM {order}\n"
+    assert outcome(CALLS["tableau"], Program(from_stim(text)), 4) == outcome(CALLS["tableau"], from_stim(text), 4)
+
+
+@pytest.mark.parametrize("layers, repeats", [(30, 3), (1, 1)])
+def test_wide_texts_that_may_have_no_plan(layers, repeats):
+    """From 1,024 qubits on the first call only takes the short way when it is sure of a plan before the shot."""
+    r = random.Random(layers)
+    n = 1100
+    lines = ["H " + " ".join(map(str, range(n)))]
+    for _ in range(layers):
+        lines.append("CX " + " ".join(map(str, r.sample(range(n), n))))
+    lines += ["M " + " ".join(map(str, range(n)))] * repeats
+    text = "\n".join(lines) + "\n"
+    assert outcome(CALLS["frame"], Program(from_stim(text)), 9) == outcome(CALLS["frame"], from_stim(text), 9)
+
+
+_FEW_LOADS = """
+import sys, numpy
+from sdim import Program
+from sdim.stim_io import from_stim
+program = Program(from_stim("H 0\\nDEPOLARIZE1(0.1) 0 1\\nREPEAT 3 {\\nMR 1\\n}\\nM 0 1\\n"))
+eval("program." + sys.argv[1])
+assert "numpy.random" not in sys.modules
+"""
+
+
+@native
+@pytest.mark.skipif("random" in vars(np) and np.lib.NumpyVersion(np.__version__) < "2.0.0", reason="NumPy loads numpy.random itself")
+@pytest.mark.parametrize("call", ["simulate(3, force_tableau=True)", "sample_measurements(3, method='tableau')",
+                                  "sample_measurements(1, method='tableau', dtype='auto')", "simulate(1, record_tableau=True)"])
+def test_noise_on_one_qudit_needs_no_numpy_random_in_these_calls(call):
+    done = subprocess.run([sys.executable, "-c", _FEW_LOADS, call], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
 @native
 def test_the_shot_reads_no_operations():
     for call in CALLS.values():
