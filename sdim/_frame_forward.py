@@ -536,6 +536,8 @@ class ForwardPlan:
             sets (str | None): "places" or "bits" makes the table again with that kind of sets even if it is slower, for
                 tests. No other thread may use the plan then. The numba twin has no "bits".
         """
+        if self._table is not None and not sets:
+            return self._table
         # A signal handler can ask for the same table during its first build.
         # Walk the gates then. Publishing a second table could replace one
         # already in use by the shots of the nested call.
