@@ -93,6 +93,69 @@ def test_each_module_can_be_imported_first(name):
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
+@pytest.mark.parametrize("call", ["s.sample(20000)", "s.sample_into(np.empty((2000, 200), int), np.empty((2000, 2), int))",
+                                  "s.sample_sparse(2000)"])
+def test_threads_share_a_new_sampler_in_a_new_process(call):
+    code = f"""
+import threading
+import numpy as np
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+s = DetectorErrorModel(2, 200, 2, [ErrorMechanism(0.05, [{{i: 1}}]) for i in range(200)]).compile_sampler(5)
+ready, done = threading.Barrier(4), []
+
+def work(i):
+    ready.wait()
+    s.sample(2000) if i else {call}
+    done.append(i)
+
+threads = [threading.Thread(target=work, args=(i,)) for i in range(4)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+assert sorted(done) == [0, 1, 2, 3]
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+@pytest.mark.parametrize("change", ["fill", "sample_small"])
+def test_a_stream_that_gets_its_other_class_before_its_lock(monkeypatch, change):
+    dem = _model(2)
+    want = dem.compile_sampler(5).sample(5000)
+    sampler = dem.compile_sampler(5)
+    draw = sampler._events.sample       # as `EventDemSampler.sample` takes it before it waits for its lock
+    assert callable(getattr(sampler._events, change)) and sampler._events.plan is not None
+    _equal(draw(5000), want)
+
+
+@native_only
+@pytest.mark.parametrize("module", ["_dem_event_sampler", "_poisson_kernel"])
+def test_a_handler_draws_while_the_other_module_is_loading(module):
+    # A signal handler can run in the middle of the import, and other samplers have to work in it.
+    code = f"""
+import sys
+import numpy as np
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+new = lambda: DetectorErrorModel(2, 200, 2, [ErrorMechanism(0.05, [{{i: 1}}]) for i in range(200)]).compile_sampler(5)
+calls = [lambda s: s.sample_sparse(5)[1], lambda s: s.sample(30000)[0], lambda s: s.sample(5, postselect=[0])[0],
+         lambda s: s.sample(5, return_fired=True)[0]]
+main, made, got = new(), [new() for _ in calls], []
+
+class Handler:
+    def find_spec(self, name, path=None, target=None):
+        if name == "sdim.{module}" and not got:
+            got.append(None)
+            got.extend(call(s) for call, s in zip(calls, made))
+
+sys.meta_path.insert(0, Handler())
+got.append(main.sample(5, return_fired=True)[0])
+assert len(got) == 6
+for call, a in zip(calls + calls[-1:], got[1:]):
+    assert np.array_equal(a, call(new()))
+for s in made + [main]:
+    s.sample(2000)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
 def test_threads_share_a_new_sampler():
     dem = _model(2)
     want = dem.compile_sampler(5).sample(8 * 300)[0]
@@ -117,6 +180,7 @@ EDITS = {
     "reverse": lambda mechanisms: mechanisms.reverse(),
     "replace": lambda mechanisms: mechanisms.__setitem__(0, ErrorMechanism(0.7, [{3: 1}])),
     "inside": lambda mechanisms: mechanisms[0].generators[0].update({5: 1}),
+    "merge": None,      # `merge_lines`, which puts another store in the model
 }
 
 
@@ -125,7 +189,9 @@ EDITS = {
 @pytest.mark.parametrize("q", [2, 3, 4, 6, 9, 257])
 def test_a_list_read_and_edited_during_the_call(tmp_path, monkeypatch, q, edit):
     # A signal handler or another thread can read `mechanisms` at any step, which puts a list in place of the store.
-    _model(q, 9).write_to_file(tmp_path / "model.dem")
+    model = _model(q, 9)
+    model.mechanisms.append(ErrorMechanism(0.1, [{0: 1, 1: q - 1}]))        # for `merge_lines`
+    model.write_to_file(tmp_path / "model.dem")
 
     def load():
         return DetectorErrorModel.read_from_file(tmp_path / "model.dem", check_dimension_prime=False)
@@ -135,10 +201,7 @@ def test_a_list_read_and_edited_during_the_call(tmp_path, monkeypatch, q, edit):
         _equal(sampler.apply_fired(fired), (det, obs))
         return [a.tobytes() for a in (det, obs, *fired)]
 
-    edited = load()
-    EDITS[edit](edited.mechanisms)
-    old, new = drawn(load().compile_sampler(5)), drawn(edited.compile_sampler(5))
-    assert old != new
+    want = drawn(load().compile_sampler(5))
     steps = [(_dem_event_first, name) for name in ("_native_key", "native_rows", "native_stream")] + [(EventDemSampler, "_set")]
     for owner, name in steps:
         for before in (True, False):
@@ -147,8 +210,10 @@ def test_a_list_read_and_edited_during_the_call(tmp_path, monkeypatch, q, edit):
 
                 def step(*args, dem=dem, original=original, seen=seen, before=before, at_once=at_once):
                     made = None if before else original(*args)
+                    if edit == "merge":
+                        dem.merge_lines()
                     seen.append(dem.mechanisms)
-                    if at_once:
+                    if at_once and edit != "merge":
                         EDITS[edit](seen[0])
                     return original(*args) if before else made
 
@@ -156,12 +221,11 @@ def test_a_list_read_and_edited_during_the_call(tmp_path, monkeypatch, q, edit):
                 with monkeypatch.context() as patch:
                     patch.setattr(owner, name, step)
                     sampler = dem.compile_sampler(5)
-                if not at_once:
+                if not at_once and edit != "merge":
                     EDITS[edit](seen[0])
                 assert len(seen) == 1 and dem.mechanisms is seen[0]
-                # The native call reads the model once, so an edit before it counts and a later one does not.
-                early = at_once and (name == "_native_key" or before and name in ("native_rows", "native_stream"))
-                assert drawn(sampler) == (new if early else old), (name, before, at_once)
+                # The model is read once, before all of these steps.
+                assert drawn(sampler) == want, (name, before, at_once)
 
 
 @native_only

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import operator
+import sys
 import threading
 
 import numpy as np
@@ -67,9 +68,10 @@ class FirstRows(SmallCalls):
 
     def sample(self, shots: int, dtype=np.int64, bit_packed: bool = False, threads: int | None = None) -> tuple:
         """`EventStream.sample`. A call that is not worth a second thread needs no other module."""
-        made = alone_under_lock(self._lock, self._sample_alone, shots, _BYTES if bit_packed else np.dtype(dtype), bit_packed)
+        # By the class, here and below: another thread or a signal handler can change that of this stream at any step.
+        made = alone_under_lock(self._lock, FirstRows._sample_alone, self, shots,
+                                _BYTES if bit_packed else np.dtype(dtype), bit_packed)
         if made is None:
-            # By the class: another thread can have changed that of this stream since then.
             return FirstRows.__getattr__(self, "sample")(shots, dtype, bit_packed, threads)
         return made
 
@@ -96,11 +98,23 @@ class FirstRows(SmallCalls):
         return det, obs
 
     def __getattr__(self, name):
-        from ._dem_event_sampler import _EventRows
-
         # Both classes keep the same attributes, so another thread can be in a small call or do the same here.
-        self.__class__ = _EventRows
+        self.__class__ = _rest()._EventRows
         return getattr(self, name)
+
+
+def _rest():
+    """`sdim._dem_event_sampler`, also for a signal handler or a finalizer that runs while this thread is importing it."""
+    from . import _dem_event_sampler as module
+
+    if type(vars(EventDemSampler)["apply_fired"]) is _Later:
+        # This thread has begun that import and not ended it. What it has not ended is loaded once more, as a whole.
+        package = sys.modules[__package__]
+        for name in ("_poisson_kernel", "_dem_event_sampler"):
+            if name not in vars(package):
+                sys.modules.pop(f"{__package__}.{name}", None)
+        from . import _dem_event_sampler as module
+    return module
 
 
 class _Later:
@@ -110,8 +124,7 @@ class _Later:
         self.owner, self.name = owner, name
 
     def __get__(self, obj, owner=None):
-        from . import _dem_event_sampler  # noqa: F401
-
+        _rest()
         return vars(self.owner)[self.name].__get__(obj, owner)
 
 
@@ -126,7 +139,7 @@ def native_stream(dem, held, seed) -> FirstRows | None:
     if type(sizes[0]) is not int or type(sizes[1]) is not int or min(sizes) < 0:
         return None
     key = _native_key(seed)
-    made = None if key is None else native_rows(dem, *key, rules.DEM_STREAM)
+    made = None if key is None else native_rows(dem, *key, rules.DEM_STREAM, held)
     if made is None:
         return None
     rows = FirstRows()
@@ -163,9 +176,7 @@ def start(sampler, dem, seed, dtype, fast: bool) -> bool:
             raise
         rows = None         # the default walk samples the model or says what is wrong with it
     if rows is None:
-        from ._dem_event_sampler import start_without_native
-
-        return start_without_native(sampler, dem, seed, dtype, fast)
+        return _rest().start_without_native(sampler, dem, seed, dtype, fast)
     sampler.__class__ = EventDemSampler
     sampler._set(dem, seed, dtype, fast, rows, None, held)
     return True
