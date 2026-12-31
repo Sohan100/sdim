@@ -41,7 +41,7 @@ def _plan(width, *, obs=0, channel="2", sites=129, extra=False, split=False, rat
             two = True
         else:
             two = channel == "2"
-            prob = (0.000068, 0.000082)[i] if split else (0.033 if rate is None else rate)
+            prob = (0.002, 0.0024)[i] if split else (0.033 if rate is None else rate)
             group, kind = kinds.noise({"noise_channel": channel, "prob": prob}, two)
         noise[lo:hi] = group, where, i, (1-i if two else 0), kind
 
@@ -170,13 +170,13 @@ def test_pairs_masks_overlap_and_three_place_fallback(channel, extra, words):
 
 
 def test_block_offsets_and_unequal_rates():
-    plan = _plan(4103, obs=3, split=True, sites=2304)
-    _lookup(_exercise(plan), 2304, 2)
+    plan = _plan(4103, obs=3, split=True, sites=17408)     # a block has at most 16,384 sites
+    _lookup(_exercise(plan), 17408, 2)
 
 
 @pytest.mark.parametrize("sites,words", [(131071, 2), (131072, 0)])
 def test_pair_lookup_budget_includes_the_group(sites, words):
-    plan = _plan(4097, sites=sites, rate=0.000004)
+    plan = _plan(4097, sites=sites, rate=0.002)
     delta = _exercise(plan)
     _lookup(delta, sites, words)
     if plan.native is not None and words and np.dtype(np.intp).itemsize == 8:

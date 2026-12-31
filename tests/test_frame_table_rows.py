@@ -124,7 +124,7 @@ def test_fused_setup_propagates_a_replaced_table_callback_error(monkeypatch):
         Program(c)._fused_reference(1)
 
 
-def _pauli_plan(width, *, extra=False, runs=1):
+def _pauli_plan(width, *, extra=False, runs=1, rates=(0.02, 0.024)):
     c = Circuit(3, 2)
     c.add_gate("H", 0)
     c.add_gate("N1", 0, noise_channel="p", prob=0.01)
@@ -136,7 +136,7 @@ def _pauli_plan(width, *, extra=False, runs=1):
         # that reusing the first block's Pauli responses changes the rows.
         for i in range(runs):
             a = i // 16 % 2
-            c.add_gates("N2", [a] * 64, [1 - a] * 64, prob=(0.000068, 0.000082)[i % 2])
+            c.add_gates("N2", [a] * 64, [1 - a] * 64, prob=rates[i % 2])
     c.add_gate("H", 0)
     c.add_gates("M", [0, 1, 2])
     # Z on 0 reaches five places including the observable. Together with X on 1
@@ -184,10 +184,11 @@ def test_qubit_pauli_rows_match_gates(width, first, count, packed, extra):
 
 
 def test_threads_share_the_first_qubit_pauli_lookup():
-    plan = _pauli_plan(513, runs=40)
+    # Low rates have tiles of 1,024 shots and so more than one block, but one call then needs some 160,000 shots.
+    plan = _pauli_plan(513, runs=40, rates=(0.000068, 0.000082))
     blocks, _ = plan.native.parts()
     assert any(b[3] and not b[6] for b in blocks)    # nonzero offset and unequal rates
-    calls = [(19, 0, 8192, True), (37, 63, 8193, False), (87, 7, 8257, True)]
+    calls = [(19, 0, 163840, True), (37, 63, 8193, False), (87, 7, 163905, True)]
     expected = [_pauli_rows(plan, *args, table=False) for args in calls]
     before = plan.native.bytes()
     ready = Barrier(len(calls))

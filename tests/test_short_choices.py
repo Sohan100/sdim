@@ -147,9 +147,10 @@ def test_short_first_choices_match_scalar_tile_and_gates(case, sites, short):
     before = plan.native.bytes()
     a, b, eligible = _oracle_tile(plan, models, case, tile=1)
     assert eligible == short
-    # Two partial tiles, then exactly 6144 whole shots after the partial
+    # Two partial tiles, then exactly `shots` whole ones after the partial
     # prefix. A later dense call starts in the middle of the second tile.
-    for first, count, packed in ((1, 64, False), (7, 6144 + 63, True), (109, 211, False)):
+    shots = {"biased001": 12800, "sparse": 51200}.get(case, 6144)      # at least 12 events per site
+    for first, count, packed in ((1, 64, False), (7, shots + 57, True), (109, 211, False)):
         args = plan, _SEED, first, count, packed
         expected = _pauli_rows(*args, table=False)
         det, obs = _pauli_rows(*args, table=True)

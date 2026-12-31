@@ -36,11 +36,12 @@ def test_fixed_columns_pick_x_or_z_and_honor_block_first(channel, form):
     assert [(b[3], b[4]) for b in blocks] == [(0, 16384), (16384, 257)]
     assert all(b[0] == form and b[6] for b in blocks)
     seed = 47
-    key = ForwardShots(plan, seed, 6144, from_table=False).key
+    shots = 12800      # 12 events per site
+    key = ForwardShots(plan, seed, shots, from_table=False).key
     events = _counter(plan.means)(0, Generator(key, FRAME_STREAM, 0).step()[0])
     assert events > 256
     before = frame.bytes()
-    for first, n, packed in [(0, 6144, True), (17, 2 * plan.shots + 53, False)]:
+    for first, n, packed in [(0, shots, True), (17, 2 * plan.shots + 53, False)]:
         args = plan, seed, first, n, packed
         expected = _pauli_rows(*args, table=False)
         det, obs = _pauli_rows(*args, table=True)
