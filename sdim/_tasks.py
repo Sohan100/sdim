@@ -100,11 +100,14 @@ def _stream_key(seed, *spawn_key: int) -> tuple:
 
     `spawn_key` is that of the SeedSequence, for a `seed` that is an int >= 0.
     """
-    seed = _fresh_seed() if seed is None else _plain_seed(seed)
-    if type(seed) is int and seed >= 0:
+    if "random" in vars(np):        # NumPy is faster once it is loaded
+        seq = seed if _is_sequence(seed) else np.random.SeedSequence(seed, spawn_key=spawn_key)
+    else:
+        seed = _fresh_seed() if seed is None else _plain_seed(seed)
+        seq = None if type(seed) is int and seed >= 0 else np.random.SeedSequence(seed)
+    if seq is None:
         p0, p1, p2, p3 = _pool_of(seed, *spawn_key)
     else:
-        seq = seed if _is_sequence(seed) else np.random.SeedSequence(seed)
         # A SeedSequence with a larger pool_size mixes all its entropy into every pool word.
         p0, p1, p2, p3 = seq.pool.tolist()[:4]
     start, gamma = p0 | p1 << 32, p2 | p3 << 32 | 1

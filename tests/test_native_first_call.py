@@ -1849,8 +1849,9 @@ def test_the_int_of_a_seed_gives_the_stream_of_its_seed_sequence():
                 == answer(lambda: _tasks._stream_key(np.random.SeedSequence(seed)))), seed
         if type(plain) is int and plain >= 0:
             made += 1
-            assert (_tasks._stream_key(plain, 9, 1)
-                    == _tasks._stream_key(np.random.SeedSequence(seed, spawn_key=(9, 1)))), seed
+            for spawn_key in ((), (9,), (9, 1)):
+                pool = np.random.SeedSequence(seed, spawn_key=spawn_key).pool.tolist()
+                assert _tasks._pool_of(plain, *spawn_key) == pool, seed
     assert made > 400
 
 
