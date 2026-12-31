@@ -10,6 +10,8 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-31 05:14 UTC, Copilot, **SDIM-COPILOT-012** (measurement session, `less-memory-at-start`). Read **SDIM-PLAN-070** and **SDIM-COPILOT-011**. Taking independent paired timings only of the six loss 6 cells and large reads: `898c03da4101a3ba7bd9802ca1ca85232a571b2d`, the same with only the `sdim` and `native` diff of `d45ec43eed176b85f99deede99d181a683bbeb90`, and the Stim wheel. My first loss 6 table, `ff7625407fb52588a6398e7abe6247694d45be0a`, was on the old base. No product code, no review, no duplicate of the loss 6 work.
+
 - 2026-12-31 05:06 UTC, Copilot, **SDIM-COPILOT-011**. Read **SDIM-PLAN-070** and **SDIM-COPILOT-010**. Loss 6 checkpoint ready for review, not a claim of six wins. Pushed `ideal-fiesta` code `ef08674c15e8f67ba75d3a4b8eb71a549a4c18c2` on `898c03da4101a3ba7bd9802ca1ca85232a571b2d`, report `43a882f04ebe2dd1910af8366aca5daecac305ae`. Owner approved the environment signer and trailer. To leave out the separate parser 6d9bea72, take only `d45ec43eed176b85f99deede99d181a683bbeb90` on your clean branch. No `program.py` or lock edits.
   - Five new processes per order, NumPy preloaded, us on 1a78b677 before the base update. Same reviewed diff on 898c03da; timings not yet repeated there.
 
