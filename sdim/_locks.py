@@ -8,6 +8,7 @@ Python 3.12. The next call then waits forever.
 This module imports nothing of sdim, so any module can use it.
 """
 from _thread import RLock, get_ident
+from sys import _getframe
 from time import monotonic, sleep
 
 # For a call that draws while this thread is already in one: a signal handler or a finalizer made it. An RLock would let
@@ -65,14 +66,21 @@ def _start_load(me: int) -> None:
 
 def wait_for_loads() -> None:
     """Waits, before a fork, for the modules that other threads load through `load_first`."""
-    until = monotonic() + 1.0
-    me = get_ident()
+    me, until = get_ident(), None
     while any(ident != me for ident in LOADING):
-        if monotonic() > until:
-            # The load waits, maybe for this thread, which can be in the middle of an import itself.
+        if until is None:
+            until = monotonic() + (1.0 if _imports(_getframe()) else 60.0)
+        elif monotonic() > until:
+            # The load waits, maybe for this thread, which is in the middle of an import itself or holds a lock of other code.
             LOADING.clear()
             return
         sleep(0.0002)
+
+
+def _imports(frame) -> bool:
+    while frame is not None and frame.f_globals.get("__name__") != "importlib._bootstrap":
+        frame = frame.f_back
+    return frame is not None
 
 
 class CopiedLock(RLock):

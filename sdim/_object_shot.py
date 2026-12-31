@@ -29,7 +29,8 @@ _PYTHON_DRAWS = random._inst.random, random._inst.uniform, random._inst.randint,
 
 
 # What a call returns that needs numpy.random before it is loaded, so that its caller can give the locks back, load it with
-# `load_random` and start again. Nothing has been drawn or changed then.
+# `load_random` and start again. Nothing has been drawn or changed then, but for the key that
+# `with_random` hands over.
 LOAD = object()
 
 
@@ -40,6 +41,15 @@ def lacks_random() -> bool:
 
 def load_random() -> None:
     load_first(_load_random)
+
+
+def with_random(program, call, *args):
+    """`call(*args)` again after a LOAD. A shot that had drawn its key by then takes that one."""
+    try:
+        load_random()
+        return call(*args)
+    finally:
+        program.__dict__.pop("_given_key", None)
 
 
 def _load_random() -> None:
@@ -200,7 +210,7 @@ def first_row(program, dtype, bit_packed: bool):
     records, forms = _measurement_records, _form_shots
     limits = (_frame_forward._LONG, forms.MOST_WORK, *forms._MOST_TERMS, records._MOST_REACHED, records._FEWEST_QUDITS, records._PROBED,
               records._PROBED_PER)
-    row = _backend._native().text_row(core, limits, _backend.native_isa(), _frame_forward._draw_seed, wide)
+    row = _backend._native().text_row(core, limits, _backend.native_isa(), _frame_forward._draw_seed, lacks_random(), wide)
     if row is None:
         return None
     state.update(_pending_reference=PendingShot(core, program._reference_seed()), _reference_records=None, _measurement_results=None,

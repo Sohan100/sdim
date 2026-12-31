@@ -1,5 +1,6 @@
 """The first shot without noise of a circuit that was read from a Stim text runs the text's own circuit object. It gives what every other way gives."""
 import copy
+import gc
 import os
 import pickle
 import random
@@ -7,6 +8,8 @@ import signal
 import subprocess
 import sys
 import threading
+import time
+import weakref
 
 import numpy as np
 import pytest
@@ -26,8 +29,8 @@ CALLS = {
 }
 
 
-def random_text(r: random.Random, q: int) -> str:
-    n, lines, records = r.choice([2, 3, 6, 11]), [], 0
+def random_text(r: random.Random, q: int, n: int = 0) -> str:
+    n, lines, records = n or r.choice([2, 3, 6, 11]), [], 0
     ones = ["H", "S", "X", "Z"] + ["C_XYZ", "SQRT_X", "Y"] * (q == 2)
     twos = ["CX", "CZ", "SWAP"] + ["ISWAP", "CY"] * (q == 2)
     measures = ["M", "MX", "MR"] + ["MY", "MRX"] * (q == 2)
@@ -96,6 +99,93 @@ def test_the_first_shot_is_that_of_the_built_circuit(q, name):
         other = from_stim(text, q)
         list(other.operations)                      # reads the text into the store
         assert got == outcome(CALLS[name], other, seed), text
+
+
+@pytest.mark.parametrize("n", [31, 32, 64, 65, 192, 193, 300])
+def test_wide_texts_with_mostly_random_outcomes(n):
+    """From 32 qubits on the first tableau shot of such a text runs by columns."""
+    r = random.Random(n)
+    for seed in range(4):
+        order = r.sample(range(n), n)
+        lines = ["H " + " ".join(map(str, order[: n - n // 4])), "CX " + " ".join(map(str, order[: n // 2 * 2])),
+                 "Y " + " ".join(map(str, order[: n // 3])), "S " + " ".join(map(str, order[n // 2:])),
+                 r.choice(["M ", "MX ", "MR ", "MY "]) + " ".join(map(str, r.sample(range(n), n // 2)))]
+        text = "\n".join(lines) + "\n" + random_text(r, 2, n).replace("CX rec[-1]", "X")
+        for name in ("tableau", "simulate"):
+            other = from_stim(text)
+            list(other.operations)
+            program = Program(from_stim(text))
+            assert outcome(CALLS[name], program, seed) == outcome(CALLS[name], other, seed), text
+            if name == "tableau":
+                random.seed(seed)
+                again = tidy(CALLS[name](program))      # the second shot, for the same generator
+                assert again == outcome(CALLS[name], other, seed)[0]
+                assert [r.deterministic for r in program.simulate(1)] == [r.deterministic for r in Program(other).simulate(1)]
+
+
+@native
+def test_dense_circuits_have_the_row_of_their_later_calls():
+    """The first call stops the count of terms early in circuits whose records have no plan."""
+    r = random.Random(5)
+    for n, layers in ((4, 700), (10, 400), (40, 60)):
+        text = ""
+        for _ in range(layers):
+            order = [str(k) for k in r.sample(range(n), n)]
+            text += f"H {' '.join(order[: n // 2])}\nCX {' '.join(order)}\nM {' '.join(order)}\n"
+        assert outcome(CALLS["frame"], Program(from_stim(text)), 3) == outcome(CALLS["frame"], from_stim(text), 3)
+
+
+def test_a_program_is_not_kept_alive_and_may_have_no_hash():
+    class Own(Program):
+        def __eq__(self, other):
+            return self is other
+
+    for kind in (Program, Own):
+        program = kind(from_stim(LOOPS))
+        assert program.sample_detectors(1)[0].shape == (1, 1)
+        gone = weakref.ref(program)
+        del program
+        gc.collect()
+        assert gone() is None
+
+
+@native
+def test_replaced_parts_of_the_program_are_called(monkeypatch):
+    seen = []
+    options, keep = SimulationOptions, Program._keep_shot
+    monkeypatch.setattr("sdim.program.SimulationOptions", lambda *a, **k: seen.append("options") or options(*a, **k))
+    Program(from_stim(LOOPS)).simulate(1)
+    assert seen == ["options"]
+    monkeypatch.undo()
+    monkeypatch.setattr(Program, "_keep_shot", lambda self, *a: seen.append("keep") or keep(self, *a))
+    CALLS["tableau"](Program(from_stim(LOOPS)))
+    assert seen == ["options", "keep"]
+
+
+@native
+def test_other_threads_run_during_a_long_shot():
+    r = random.Random(1)
+    n, lines = 1500, []
+    for _ in range(8):
+        order = [str(k) for k in r.sample(range(n), n)]
+        lines += ["H " + " ".join(order[: n // 2]), "CX " + " ".join(order), "M " + " ".join(order[: n // 20])]
+    text = "\n".join([*lines, *(f"M {k}\nCX {k} {(k + 1) % n}" for k in range(n))])      # few qubits measured after an H
+    seen, stop = [], threading.Event()
+
+    def look():
+        while not stop.wait(0.001):
+            seen.append(time.perf_counter())
+
+    program = Program(from_stim(text))
+    thread = threading.Thread(target=look)
+    thread.start()
+    before = time.perf_counter()
+    CALLS["tableau"](program)
+    after = time.perf_counter()
+    stop.set()
+    thread.join()
+    if after - before > 0.1:
+        assert sum(before < at < after for at in seen) >= 2
 
 
 @native

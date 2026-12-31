@@ -24,6 +24,7 @@ from ._lazy_jit import _kernel
 from ._random import draw_seed as _draw_seed, randint as _randint
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _ancilla, _backend, _circuit_object, _streams
+from ._circuit_object import ready as _READY
 from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
@@ -5557,9 +5558,27 @@ def _under_circuits(circuits, work, *args):
 
 
 def _under_program(program, work, *args):
-    if _circuit_object._loaded_core is None or not _circuit_object._loaded_kernels:       # nothing loads for the first time under a lock
-        _circuit_object.load_for_calls(type(program.__dict__.get("initial_tableau")) in (PendingWeyl, WeylTableau))
     return _under_lock(program._lock, _with_circuits, program, work, args)
+
+
+_NUMPY = vars(np)      # has "random" once numpy.random is loaded
+
+
+def _load_for(program, call: str) -> None:
+    """Loads the modules that the first call of a kind needs, so that nothing loads for the first time under a lock."""
+    kind = type(program.__dict__.get("initial_tableau"))
+    if (call, kind) not in _READY:
+        _circuit_object.load_for_calls(call, kind, kind in (PendingWeyl, WeylTableau),
+                                       lambda: _under_program(program, program._shot_has_noise))
+
+
+def _unread_store(circuits):
+    """The store of the only circuit of a program while it has just been read from a text, else None."""
+    if type(circuits) is list and len(circuits) == 1 and type(circuit := circuits[0]) is Circuit:
+        store = circuit.__dict__.get("operations")
+        if type(store) is _OperationStore and store.unread is not None and not store.closed:
+            return store
+    return None
 
 
 def _with_circuits(program, work, args):
@@ -5969,7 +5988,7 @@ class Program:
             if "_" + name in state:
                 state[name] = state.pop("_" + name)
         for name in ("_pending_reference", "_frame_cache", "_frame_signature", "_dem_cache", "_point_cache",
-                     "_forward_plan", "_record_plan", "_first_row", "_record_refused", "_added_up", "_event_sums"):
+                     "_forward_plan", "_record_plan", "_first_row", "_no_text_shot", "_record_refused", "_added_up", "_event_sums"):
             state.pop(name, None)
         return state
 
@@ -6152,9 +6171,11 @@ class Program:
                 the tableau nor the frame sampler can simulate them (see sdim.magic).  Also if a detector or
                 observable refers to a measurement that does not exist.
         """
-        if (options is None and type(shots) is int and shots == 1 and type(self) is Program and show_measurement is record_tableau
-                is force_tableau is verbose is show_gate is exact is raw_detector_output is building_error_mechanism is False
-                and (made := self._text_shot()) is not None):
+        if ("_no_text_shot" not in self.__dict__ and options is None and type(shots) is int and shots == 1 and type(self) is Program
+                and show_measurement is record_tableau is force_tableau is verbose is show_gate is exact is raw_detector_output
+                is building_error_mechanism is False
+                and SimulationOptions is _SIMULATION_OPTIONS and SimulationOptions.__init__ is _SIMULATION_OPTIONS_INIT
+                and SimulationOptions.__new__ is object.__new__ and (made := self._text_shot()) is not None):
             return made
         if (options is None and SimulationOptions is _SIMULATION_OPTIONS
                 and SimulationOptions.__init__ is _SIMULATION_OPTIONS_INIT and SimulationOptions.__new__ is object.__new__):
@@ -6173,11 +6194,14 @@ class Program:
             )
         if _observable_sums.repeat(self.circuits):
             return self._run_added_up("simulate", None, options=options, building_error_mechanism=building_error_mechanism)
+        shown = options.record_tableau or options.verbose or options.show_gate or options.show_measurement
+        if shown or ("simulate", type(self.__dict__.get("initial_tableau"))) not in _READY:
+            few = options.record_tableau or options.force_tableau or type(options.shots) is int and options.shots == 1
+            _load_for(self, "shots" if not few else "shown" if shown else "shot")
         try:
             made = _under_program(self, self._simulate, options, building_error_mechanism)
             if made is _object_shot.LOAD:
-                _object_shot.load_random()
-                made = _under_program(self, self._simulate, options, building_error_mechanism)
+                made = _object_shot.with_random(self, _under_program, self, self._simulate, options, building_error_mechanism)
             return made
         except ObservablePartsError:
             pass
@@ -6189,8 +6213,11 @@ class Program:
         if (_streams.EVENTS and isinstance(options.shots, (int, np.integer)) and options.shots == 1
                 and (made := self._symbol_shot(options)) is not None):
             return made
-        if type(options.shots) is int and options.shots == 1 and _object_shot.lacks_random() and self._shot_has_noise():
-            return _object_shot.LOAD
+        if lacking := "random" not in _NUMPY:
+            one = type(options.shots) is int and options.shots == 1
+            composite = _streams.COMPOSITE and type(self.__dict__.get("initial_tableau")) in (PendingWeyl, WeylTableau)
+            if one and not composite and self._shot_has_noise():
+                return _object_shot.LOAD
         if (type(options) is _SIMULATION_OPTIONS and type(options.shots) is int and options.shots == 1
                 and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement)):
             records = self._flat_shot()
@@ -6199,6 +6226,9 @@ class Program:
         if (_streams.COMPOSITE and options.shots == 1 and hasattr(options.shots, "__index__")     # 1.0 raises below
                 and (parted := self._parted_shots()) is not None):
             return parted(options, False)
+        if (lacking and (composite or not one) and (one or options.record_tableau or options.force_tableau)
+                and self._shot_has_noise()):
+            return _object_shot.LOAD
         _check_simulation(self.circuits)
         if options.shots > 1 and not options.record_tableau and not options.force_tableau:
             if not self._starts_in_basis_state():
@@ -6384,11 +6414,16 @@ class Program:
             if (type(shots) is int and 0 < shots <= _MORE_SHOTS and chunk_size is None and method == "frame"
                     and reference == "tableau" and self.__dict__.get("_event_sums") is None
                     and (forward := _frame_forward(self)) is not None):
-                if _circuit_object._loaded_core is None or not _circuit_object._loaded_kernels:
-                    forward.load_for_detectors(self)
+                if _backend._native() is None:
+                    _load_for(self, "detectors")
                 rows = _under_lock(self._lock, forward.few_detectors, self, shots, dtype, bit_packed, shots > _FEW_SHOTS)
+                if rows is forward.LOAD_CORE:
+                    _circuit_object.circuit_core()
+                    rows = _under_lock(self._lock, forward.few_detectors, self, shots, dtype, bit_packed, shots > _FEW_SHOTS)
                 if rows:
                     return rows
+            if ("detectors", type(self.__dict__.get("initial_tableau"))) not in _READY:
+                _load_for(self, "detectors")
             return _under_program(self, self._draw_detectors, shots, chunk_size, dtype, bit_packed, method, reference,
                                   rows is not False)
         except ObservablePartsError:
@@ -6465,6 +6500,7 @@ class Program:
         try:
             def make():
                 return self._detector_sampler(shots, chunk_size, dtype, bool(bit_packed), method, reference)
+            _load_for(self, "detectors")
             sampler = _under_program(self, make)
             return sampler.chunks(sampler.chunk_size)
         except ObservablePartsError:
@@ -6610,8 +6646,9 @@ class Program:
                 if row is not None:
                     return row
             records = None
-            if (type(shots) is int and shots == 1 and chunk_size is None and method == "frame" and reference == "tableau"
-                    and _reset_columns is True and type(self) is Program and (row := self._text_row(dtype, bit_packed)) is not None):
+            if (type(shots) is int and shots == 1 and "_record_plan" not in self.__dict__ and chunk_size is None and method == "frame"
+                    and reference == "tableau" and _reset_columns is True and type(self) is Program
+                    and _unread_store(self.circuits) is not None and (row := self._text_row(dtype, bit_packed)) is not None):
                 return row
             if type(shots) is int and 0 < shots <= _MORE_SHOTS and chunk_size is None and method == "frame" and reference == "tableau":
                 if _RECORD_CALLS is not None and "_record_plan" in self.__dict__:
@@ -6621,8 +6658,14 @@ class Program:
                     if rows is not None:
                         return rows
                 records = _record_fills(self)
-            return _under_program(self, self._draw_measurements, shots, chunk_size, dtype, bit_packed, method,
+            if (call := "tableau" if method == "tableau" else "records", type(self.__dict__.get("initial_tableau"))) not in _READY:
+                _load_for(self, call)
+            rows = _under_program(self, self._draw_measurements, shots, chunk_size, dtype, bit_packed, method,
                                   reference, _reset_columns, records)
+            if rows is _object_shot.LOAD:
+                rows = _object_shot.with_random(self, _under_program, self, self._draw_measurements, shots, chunk_size, dtype,
+                                                bit_packed, method, reference, _reset_columns, records)
+            return rows
         except ObservablePartsError:
             pass
         return self._run_with_parts("sample_measurements", shots, chunk_size=chunk_size, dtype=dtype,
@@ -6631,10 +6674,8 @@ class Program:
 
     def _text_row(self, dtype, bit_packed) -> np.ndarray | None:
         """The row of sample_measurements(1) for the first call on a circuit from a text (see _object_shot.first_row), or None."""
-        circuits = self.circuits
-        store = _open_store(circuits[0]) if type(circuits) is list and len(circuits) == 1 else None
-        if (store is None or store.unread is None or "_first_row" in self.__dict__ or _backend._native() is None
-                or not _streams.EVENTS or _chain() is not None or _own_shots(self)):
+        if ("_first_row" in self.__dict__ or _backend._native() is None or not _streams.EVENTS
+                or _chain() is not None or _own_shots(self)):
             return None
         return _under_lock(self._lock, _object_shot.first_row, self, dtype, bit_packed)
 
@@ -6680,7 +6721,7 @@ class Program:
         if shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int:
             values = None if tried else self._lazy_array_shot()    # makes simulate's checks
             if values is not None:
-                return values if reset_columns else values[:, _measured_rows(self.circuits)]
+                return values if reset_columns or values is _object_shot.LOAD else values[:, _measured_rows(self.circuits)]
         else:
             # simulate's checks, up front.
             _check_simulation(self.circuits)
@@ -6690,8 +6731,13 @@ class Program:
         single = shots == 1 and dtype is np.int64 and not bit_packed and type(dimension) is int
         qubits = type(dimension) is int and dimension == 2
         parted = self._parted_shots() if _streams.COMPOSITE and not single else None
+        if parted is None and shots and _object_shot.lacks_random() and self._shot_has_noise():
+            return _object_shot.LOAD
         for shot in range(shots):
-            values = self._simulate_tableau(options, array=True) if parted is None else parted(options, True)[0]
+            values = self._simulate_tableau(options, array=True) if parted is None else parted(options, True)
+            if values is _object_shot.LOAD:     # at the first shot, if ever
+                return values
+            values = values if parted is None else values[0]
             if shown is not None:
                 values = values[shown]
             if single:
@@ -6714,8 +6760,8 @@ class Program:
         an open store that starts from the default tableau.  None for any other, with nothing done.
         """
         native = _backend._native() if type(self) is Program else None      # not under the lock, since it may load
-        if native is None and not _circuit_object._loaded_kernels:
-            _circuit_object.load_for_calls(False)
+        if native is None:
+            _load_for(self, "tableau")
         # `_serialized` written out, which saves a short shot one more Python call.
         lock = self._lock
         outer = lock._is_owned()
@@ -6737,8 +6783,7 @@ class Program:
                 except RuntimeError:
                     pass
         if row is _object_shot.LOAD:
-            _object_shot.load_random()
-            return self._one_shot_row()
+            return _object_shot.with_random(self, self._one_shot_row)
         return row
 
     def _one_shot_row_now(self):
@@ -6793,8 +6838,10 @@ class Program:
         in one call of sdim._native. None for any other program, with nothing done.
         """
         circuits = self.circuits
-        store = _open_store(circuits[0]) if type(circuits) is list and len(circuits) == 1 else None
-        if store is None or store.unread is None or "apply_gate" in self.__dict__ or (native := _backend._native()) is None:
+        store = _unread_store(circuits)
+        if (store is None or (unread := store.unread) is None or "apply_gate" in self.__dict__ or unread[1][0].has_noise()
+                or (native := _backend._native()) is None):
+            self.__dict__["_no_text_shot"] = True       # later calls don't look again, since the other ways have the same shot
             return None
         return None if _observable_sums.repeat(circuits) else _under_lock(self._lock, self._text_shot_now, native)
 
@@ -6905,7 +6952,9 @@ class Program:
 
         def run(options, array: bool):
             nonlocal errors
-            key = random.getrandbits(64)
+            key = self.__dict__.pop("_given_key", None)
+            if key is None:
+                key = random.getrandbits(64)
             if found is not None and not (options.verbose or options.show_gate or options.record_tableau or options.show_measurement):
                 records = _sdim_module("_circuit_core").composite_records(found[0], key, found[1])
                 if records is not None:
@@ -6914,6 +6963,9 @@ class Program:
             if errors is None:
                 errors = _sdim_module("_composite_shot").errors_of(circuits, n, q) or False
             if not errors:              # the tableau draws the shot itself, after the key
+                if _object_shot.lacks_random() and self._shot_has_noise():
+                    self.__dict__["_given_key"] = key
+                    return _object_shot.LOAD
                 made = self._simulate_tableau(options, array=array)
                 return made[None, :] % q if array else made
             try:
@@ -7069,6 +7121,7 @@ class Program:
             def make():
                 return self._array_sampler(shots, chunk_size, dtype, detectors=False, bit_packed=bool(bit_packed),
                                            reference=reference, reset_columns=bool(_reset_columns))
+            _load_for(self, "records")
             sampler = _under_program(self, make)
             return sampler.chunks(sampler.chunk_size)
         except ObservablePartsError:
@@ -9100,6 +9153,7 @@ _ONE_CALL = (
     Circuit, PendingIdentity, _tableau_runner.LazyTableau, _FlatShotRecords, _tableau_runner, _backend,
     ((Program, "measurement_results", _PROGRAM_RESULTS), (Program, "stabilizer_tableau", _PROGRAM_TABLEAU),
      (Program, "_flat_shot", Program._flat_shot), (Program, "_lazy_array_shot", Program._lazy_array_shot),
+     (Program, "_keep_shot", Program._keep_shot),
      (_tableau_runner, "_NATIVE_RUN", True), (_tableau_runner, "JIT_ENABLED", True), (_tableau_runner, "_BIT_ROWS", True),
      (_tableau_runner, "columns_run", _tableau_runner.columns_run), (_tableau_runner, "flat_shot", _tableau_runner.flat_shot),
      (_tableau_runner, "measurement_outcome", _draws.measurement_outcome), (_backend, "native_isa", _backend.native_isa),

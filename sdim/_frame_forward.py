@@ -24,7 +24,8 @@ import numpy as np
 
 from . import _backend, _streams
 from ._arrays import same_array
-from ._circuit_object import circuit_core as _circuit_core, load_for_calls
+from . import _circuit_object
+from ._circuit_object import circuit_core as _circuit_core
 from . import _frame_draws as rules
 from . import _poisson_plan as events
 from ._locks import alone_under_lock, under_lock
@@ -1257,15 +1258,6 @@ def _small_calls():
     return calls
 
 
-@lru_cache(maxsize=1)
-def load_for_detectors(program) -> None:
-    """Loads the modules for the detectors of a program that are still missing, before a call takes a lock."""
-    load_for_calls(False)
-    stores = map(operations_of, program.circuits)
-    if any(type(store) is _OperationStore and (store.unread is not None or store.folded) for store in stores):
-        _circuit_core()
-
-
 def takes_few(store) -> bool:
     """
     Whether few_detectors of _circuit_core is the faster way for an open store. FrameForward reads the arrays about as fast, but it writes loops
@@ -1295,11 +1287,15 @@ def _finish_object(state, made):
     return det, obs
 
 
+LOAD_CORE = object()
+
+
 def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = False):
     """
     The arrays of `Program.sample_detectors` for at most `sdim.program._FEW_SHOTS` shots, None for a call that
     `frame_sampler` has to look at, or False if that would refuse the circuits. The caller holds the lock of the program.
     With `more` there are more shots, up to `sdim.program._MORE_SHOTS`. They need a plan from an earlier call, see is_small.
+    It gives LOAD_CORE, with nothing done, for a circuit that needs sdim._circuit_core before it is loaded.
     It gives what `frame_sampler` gives and leaves the program
     and both generators in the same state, with less work before the first shot.
     """
@@ -1318,6 +1314,9 @@ def few_detectors(program, shots: int, dtype, bit_packed: bool, more: bool = Fal
     circuits = program.circuits
     if len(circuits) != 1 or (circuit := circuits[0]).dimension != q:
         return None
+    if (_circuit_object._loaded_core is None and type(store := operations_of(circuit)) is _OperationStore
+            and (store.unread is not None or store.folded)):
+        return LOAD_CORE
     given, dtype = dtype, _sample_dtype(dtype, q)
     # The conversion can run code of the user that sets other circuits. That of a dtype object, as in the second call, can't.
     if (len(circuits := program.circuits) != 1 or circuits[0] is not circuit) and not isinstance(given, np.dtype):

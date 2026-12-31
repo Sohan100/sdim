@@ -41,28 +41,71 @@ def circuit_core():
     return _loaded_core
 
 
-# The modules with the numba kernels of the calls of a program, which only a process without the extension needs.
+# The modules with the numba kernels of the calls of a program, which only a process without the extension needs. Numba takes about
+# 0.1 s to load.
 _KERNELS = ("_jit", "_jit_words", "_tasks", "_workers", "_poisson_draw", "_poisson_tables", "_frame_forward_kernel", "frame_packed",
-            "_measurement_records_kernel", "_phase_shots", "_matmul_mod", "dem", "_dem_event_sampler")
-_loaded_kernels = False
+            "_measurement_records_kernel", "_phase_shots", "_matmul_mod")
+_MODEL = ("dem", "_dem_event_sampler")      # seeded outcomes come from here in Python. About 12 ms
+_ERRORS = ("_jit", "_jit_words", "_tasks", "_workers", "_poisson_draw", "_poisson_tables", "_frame_forward_kernel")
+ready = set()       # the kinds of calls whose modules are all loaded
 
 
-def load_for_calls(composite: bool) -> None:
-    """Loads what the calls of a program need, before one of them takes a lock. `composite` is for a q that is not prime."""
-    global _loaded_kernels
-    if composite and _loaded_core is None:
-        circuit_core()
-    if not _loaded_kernels:
-        if _backend._native() is None:
-            load_first(_load_kernels)
-        _loaded_kernels = True
+def load_for_calls(call: str, kind: type, composite: bool, has_noise) -> None:
+    """
+    Loads what the first call of a kind needs, before it takes a lock, and notes in `ready` that later ones on a program with this
+    type of tableau need nothing. `composite` is for a q that is not prime. `has_noise()` says whether the circuits have noise, and
+    is only asked where that changes the modules. `call` is one of
+        shot        simulate() with one shot, or with a tableau for each
+        shown       the same with an option for which the tableau runs in Python in any case
+        shots       simulate() with frames
+        tableau     sample_measurements() with this method
+        records     any other sample_measurements()
+        detectors   sample_detectors()
+    """
+    native, sampler, noise = _backend._native() is not None, call in ("records", "detectors"), True
+    if not sampler and (not native or call == "shown"):
+        try:
+            noise = has_noise()
+        except Exception:       # the call itself raises for such a circuit
+            pass
+    if native:
+        names = ("_circuit_core",) if composite == (call != "detectors") else ()
+        if composite and call == "shown":
+            names += ("_composite_shot", *(_ERRORS if noise else ()), *_MODEL)
+    elif sampler or call == "shots":
+        names = _KERNELS if call == "detectors" or not composite else ("_circuit_core", *_KERNELS)
+        if composite and call == "shots":
+            names += ("_composite_shot", *_MODEL)
+    elif composite:
+        names = ("_composite_shot", *(_ERRORS if noise else ()), *_MODEL)
+    else:
+        names = _KERNELS[:2] if noise or call == "tableau" else (*_KERNELS[:4], *_MODEL)
+    if names:
+        load_first(lambda: _load(names))
+    if native and call != "shown" or sampler or noise == composite or call == "tableau" and not composite:
+        ready.add((call, kind))         # these are all that such a call needs with or without noise
+    if native and call != "detectors":
+        ready.add(("simulate", kind))   # any call of simulate() that isn't "shown"
 
 
-def _load_kernels() -> None:
+def _load(names) -> None:
     from importlib import import_module
 
-    for name in _KERNELS:
+    for name in names:
         import_module(f".{name}", __package__)
+    if "_circuit_core" in names:
+        _load_core()
+    if "_jit" in names:
+        # What numba makes and loads for its first kernel and the first array, under locks of its own.
+        import numba
+        import numpy as np
+
+        if _backend._native() is not None:
+            numba.typeof(np.empty((1, 1), dtype=np.int64))
+        if not numba.config.DISABLE_JIT:
+            from numba.core.registry import cpu_target
+            cpu_target.typing_context
+            cpu_target.target_context
 
 
 def _load_core() -> None:
