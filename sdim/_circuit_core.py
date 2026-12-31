@@ -21,7 +21,7 @@ from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
 from . import gatedata
-from ._circuit_object import _engine_kind, core_of_store, held_core
+from ._circuit_object import _engine_kind, core_of_store, held_core, ready_core  # noqa: F401
 from ._lazy_jit import thread_count
 from ._sampling import _sample_dtype
 from .pauli_channel import pauli_table_sampler
@@ -787,23 +787,6 @@ def framed_columns(circuit) -> int | None:
     """The detectors and observables of a circuit whose frames an earlier call has made, else None."""
     held = held_core(circuit)
     return sum(held[0].totals()[3:]) if held is not None and held[2].get("frames") else None
-
-
-def ready_core(circuit):
-    """The object that the store of a circuit has already for the circuit as it is now, or None. It makes none and reads no text."""
-    store = circuit.__dict__.get("operations")
-    if type(store) is not _circuit._OperationStore or store.closed:
-        return None
-    unread, found = store.unread, None
-    if unread is not None:
-        found = unread[1]
-    elif not store.pending:
-        kept = store.kept_core
-        if kept is not None and kept[:2] == (store.version, len(store.rows)):
-            found = kept[2]
-    if found is None or (found[0].num_qudits, found[0].dimension) != (circuit.num_qudits, circuit.dimension):
-        return None
-    return found[0]
 
 
 def few_detectors(circuit, shots: int, n: int, dtype, bit_packed: bool, reference_seed):

@@ -1,0 +1,160 @@
+"""The words of a PauliRun straight from a circuit object (core_words in native/src/pauli_store.cpp), against those from arrays."""
+import copy
+import pickle
+import threading
+
+import numpy as np
+import pytest
+
+from sdim import Circuit, _backend, _pauli_run
+from sdim._circuit_object import held_core, ready_core
+from sdim._pauli_direct import generators, string_through
+from sdim._pauli_run import PADDING, PauliRun
+from sdim.stim_io import from_stim
+from tests.test_pauli_direct import draw_state, layered_circuit
+
+pytestmark = pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
+DIMENSIONS = (2, 3, 5, 65537, 2147483629)
+
+
+def by_arrays(circuit, monkeypatch):
+    """The PauliRun of the numbers in circuit.operations, on a copy, so that the circuit keeps its object."""
+    with monkeypatch.context() as patch:
+        patch.setattr(_pauli_run, "store_words", lambda *args: None)
+        return PauliRun(copy.deepcopy(circuit))
+
+
+def same(new, old):
+    assert new.count == old.count and np.array_equal(new.words[:new.count], old.words[:old.count])
+    assert len(new.words) == new.count + PADDING and not new.words[new.count:].any()
+    for name in ("words", "last", "scalars"):
+        ours, theirs = getattr(new, name), getattr(old, name)
+        assert (ours is None) == (theirs is None)
+        if ours is not None:
+            assert ours.dtype == theirs.dtype and ours.ndim == theirs.ndim and ours.flags.writeable
+            assert ours.flags.c_contiguous and (name == "words" or np.array_equal(ours, theirs))
+
+
+def with_loops(rng, n, q, depth=0):
+    c = Circuit(n, q)
+    for _ in range(int(rng.integers(1, 4))):
+        c += layered_circuit(rng, n, q, int(rng.integers(0, 6)))
+        if depth < 2 and rng.random() < 0.6:
+            c += with_loops(rng, n, q, depth + 1) * int(rng.integers(1, 4))
+    return c
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_words_of_an_object(q, monkeypatch):
+    rng = np.random.default_rng(q)
+    for trial in range(40):
+        n = int(rng.choice([1, 2, 5, 70]))
+        c = with_loops(rng, n, q) if trial % 2 else layered_circuit(rng, n, q, int(rng.integers(0, 30)))
+        old = by_arrays(c, monkeypatch)
+        assert held_core(c) is not None and ready_core(c).pauli_words() is not None
+        same(PauliRun(c), old)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_a_circuit_from_a_text_is_not_read_again(q, monkeypatch):
+    rng = np.random.default_rng(q)
+    n, lines = 70, []
+    for _ in range(400):
+        a = int(rng.integers(n))
+        b = (a + int(rng.integers(1, n))) % n
+        lines.append(str(rng.choice([f"H {a}", f"S {a}", f"S_DAG {a}", f"X {a}", f"Z {b}", f"CX {a} {b}", f"CZ {a} {b}", f"SWAP {a} {b}",
+                                     "TICK"])))
+    text = "\n".join(lines[:200] + ["REPEAT 3 {"] + lines[200:300] + ["}"] + lines[300:])
+    text += f"\nH {n - 1}"
+    old = by_arrays(from_stim(text, q), monkeypatch)
+    c = from_stim(text, q)
+    n = c.num_qudits
+    store = c.__dict__["operations"]
+    assert store.unread is not None
+    run = PauliRun(c)
+    same(run, old)
+    for inverse in (False, True):
+        start = draw_state(rng, n, q)
+        state, expected = start.copy(), start.copy()
+        phase = old.run(expected, inverse=inverse)
+        assert string_through(c, state, inverse=inverse) == phase and np.array_equal(state, expected)
+        if q == 2:
+            signs = (phase + np.count_nonzero(start == 3) - np.count_nonzero(expected == 3)) % 4
+            assert string_through(c, start, inverse=inverse, letters=True) == signs
+        for kind in "XZ":
+            assert all(map(np.array_equal, generators(run, kind, inverse=inverse), generators(old, kind, inverse=inverse)))
+    assert store.unread is not None
+    for other in (copy.copy(c), copy.deepcopy(c), pickle.loads(pickle.dumps(c))):
+        same(PauliRun(other), old)
+    c.add_gate("H", 0)
+    same(PauliRun(c), by_arrays(c, monkeypatch))
+
+
+@pytest.mark.parametrize("q", (3, 2147483629))
+def test_a_state_that_is_not_reduced(q):
+    c = from_stim("H 0\nCX 0 1", q)
+    state = np.zeros((2, 2), np.uint32)
+    state[1, 1] = q
+    with pytest.raises(ValueError, match="the state must be reduced mod q"):
+        string_through(c, state)
+    c.operations        # the arrays give the same message
+    c = from_stim("H 0\nCX 0 1", q)
+    c.__dict__["operations"]._read_in()
+    with pytest.raises(ValueError, match="the state must be reduced mod q"):
+        string_through(c, state)
+
+
+@pytest.mark.parametrize("q", DIMENSIONS)
+def test_other_gates_have_the_same_message(q):
+    for text, name in (("H 0\nM 0", "M"), ("H 0\nR 0\nH 0", "RESET"), ("DEPOLARIZE1(0.1) 0", "N1")):
+        with pytest.raises(ValueError, match=f"can only go through Clifford gates, and the circuit has {name}\\."):
+            PauliRun(from_stim(text, q))
+        c = from_stim(text, q)
+        n = c.num_qudits
+        assert string_through(c, draw_state(np.random.default_rng(0), n, q)) is None
+
+
+def test_changes_after_a_run(monkeypatch):
+    c = from_stim("H 0\nCX 0 1\nS 1", 5)
+    first = PauliRun(c)
+    words = first.words.copy()
+    c.add_gate("MUL", 0, a=2)
+    c.add_gate("MUL", 1, a=3)
+    c.add_gate("MUL", 0, a=2)
+    second = PauliRun(c)
+    assert np.array_equal(first.words, words) and second.scalars.tolist() == [[2, 3], [3, 2]]
+    held_core(c)
+    same(PauliRun(c), second)
+    c.operations[-1].params["a"] = 4
+    assert PauliRun(c).scalars.tolist() == [[2, 3], [3, 2], [4, 4]]
+    second.words[:] = 0         # an array of its own
+    same(PauliRun(c), by_arrays(c, monkeypatch))
+
+
+def test_a_long_loop_around_nothing():
+    c = from_stim("H 0\nREPEAT 1000000000000 {\nTICK\n}\nS 0")
+    core = ready_core(c)
+    assert core is not None and core.pauli_words() is None      # left to the code that writes loops out
+
+
+def test_threads_that_ask_at_once(monkeypatch):
+    rng = np.random.default_rng(3)
+    text = "\n".join(f"H {a}\nCX {a} {(a + 1) % 500}" for a in rng.integers(500, size=3000))
+    old, c, made = by_arrays(from_stim(text), monkeypatch), from_stim(text), []
+    gate = threading.Barrier(5)
+
+    def work(k):
+        gate.wait()
+        for _ in range(20):
+            if k == 4:
+                c.__dict__["operations"]._read_in()
+            made.append(PauliRun(c))
+
+    threads = [threading.Thread(target=work, args=(k,)) for k in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(made) == 100
+    for run in made:
+        same(run, old)

@@ -588,6 +588,19 @@ I64 pauli_string(const Handle& self, nb::ndarray<std::uint8_t, nb::ndim<1>, nb::
     return phase < 0 ? phase : (phase + before - count_y()) & 3;
 }
 
+// core_string_qudits on a NumPy array.
+I64 pauli_string_qudits(const Handle& self, nb::ndarray<std::uint32_t, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu> state, bool inverse) {
+    const std::shared_ptr<const CircuitCore> core = self.core;
+    std::uint32_t* const s = state.data();
+    const std::size_t n = state.shape(0);
+    if (core->dimension() == 2) return -1;
+    if (static_cast<I64>(n) != core->qudits()) throw nb::value_error("the string has another number of qudits");
+    for (std::size_t a = 0; a < 2 * n; ++a)
+        if (s[a] >= core->dimension()) throw nb::value_error("the state must be reduced mod q");
+    nb::gil_scoped_release release;
+    return core_string_qudits(*core, s, inverse);
+}
+
 }  // namespace
 
 nb::object core_object(std::shared_ptr<CircuitCore> core) {
@@ -665,6 +678,11 @@ void bind_circuit_core(nb::module_& m) {
         .def("has_noise", [](const Handle& self) { return has_noise(*self.core); })
         .def("noiseless_records", &noiseless_records)
         .def("pauli_string", &pauli_string, nb::arg("state").noconvert(), nb::arg("inverse"), nb::arg("letters"), nb::arg("isa"))
+        .def("pauli_string_qudits", &pauli_string_qudits, nb::arg("state").noconvert(), nb::arg("inverse"))
+        .def("pauli_words", [](const Handle& self) {
+            const std::shared_ptr<const CircuitCore> core = self.core;
+            return core_words(*core);
+        })
         .def("frame_shots", &frame_shots, nb::arg("shots"), nb::arg("seed"), nb::arg("dtype"), nb::arg("item"), nb::arg("facts"),
              nb::arg("isa"), nb::arg("plan").none(), nb::arg("expected"))
         .def("frame", &held_frame, nb::arg("shots"), nb::arg("facts"), nb::arg("plan").none(), nb::arg("expected"),

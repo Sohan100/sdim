@@ -3,11 +3,15 @@
 // * pauli_store_words makes the words of pauli_run.cpp in one pass, without the int64 arrays of
 //   block_arrays.  The words are the same.
 // * pauli_store_string takes one string through the gates as they are read, for a circuit that is used once.
+// * core_words and core_string_qudits do both from a circuit object (circuit_core.hpp), for a circuit that has one. Then the
+//   arrays of a circuit that has only been read from a text need not be made.
 //
 // Both return None or -1 for a circuit that they leave to sdim/_pauli_run.py: a gate that is not Clifford, a
 // qudit out of range, parameters in an unusual form.  That code has the messages.  They run without the GIL (see
 // HeldStore), and take it for a moment every few milliseconds to see whether Ctrl-C was pressed.
 #include "circuit_store.hpp"
+#include "circuit_walk.hpp"
+#include "core_engines.hpp"
 #include "frame_events_shared.hpp"
 #include "held_store.hpp"
 #include "numpy_out.hpp"
@@ -154,6 +158,7 @@ struct Free {
 
 // Words in memory that is only touched where it is used.
 struct Words {
+    static constexpr I64 kCopied = 1 << 12;     // up to this many a copy is cheaper than an owner
     std::unique_ptr<U64, Free> data;
     I64 count = 0, room = 0;
     void grow(I64 more) {
@@ -166,6 +171,7 @@ struct Words {
     }
     nb::object array() {
         std::memset(data.get() + count, 0, kPadding * 8);
+        if (count <= kCopied) return numpy_array(std::vector<U64>(data.get(), data.get() + count + kPadding));
         void* p = std::realloc(data.get(), static_cast<std::size_t>(count + kPadding) * 8);
         if (p != nullptr) {
             static_cast<void>(data.release());
@@ -323,6 +329,138 @@ struct QuditPacker {
     }
 };
 
+// The words of a circuit object, in the order in which it runs, with its loops written out.
+class CoreWords {
+public:
+    Words words;
+    std::vector<U8> last;               // q = 2
+    std::vector<I64> pairs;             // q > 2, as in Scalars
+
+    // False for a circuit that the other code has to read, which also has the messages. Called without the GIL.
+    bool make(const CircuitCore& core) {
+        const U64 q = static_cast<U64>(core.dimension());
+        if (core.in_loop() || core.totals().operations > kMost) return false;
+        bool loops = false;
+        for (const CoreKind& kind : core.kinds()) {
+            const std::int32_t g = kind.gate;
+            const bool one = g >= 1 && g <= 8 && kind.shape == CoreShape::one, two = g >= 9 && g <= 13 && kind.shape == CoreShape::two;
+            const bool mul = g == kMul && kind.shape == CoreShape::one && kind.factor != 0;
+            loops = loops || kind.shape == CoreShape::loop;
+            if (one || two || (mul && q > 2)) gates_.push_back(g);
+            else if (kind.shape == CoreShape::loop || mul || kind_of(g) == kSkip) gates_.push_back(kNothing);
+            else return false;
+        }
+        // Memory is only touched where it is used. A word of a gate on two qudits stands for two of the object, and a SWAP is three.
+        if (!loops) words.grow(q > 2 ? core.word_count() : 3 * (core.word_count() / 2) + 1);
+        if (q == 2) {
+            last.assign(static_cast<std::size_t>(core.qudits()), 0);
+            const ClassSteps steps(qubit_classes().compose);
+            each_row(core, loops, [&](I64 r) SDIM_STORE_LAMBDA { qubit_row(core, r, steps); });
+        } else {
+            pair_of_.assign(core.kinds().size(), -1);
+            each_row(core, loops, [&](I64 r) SDIM_STORE_LAMBDA { qudit_row(core, r); });
+        }
+        words.grow(0);
+        return rounds_ <= kMost;
+    }
+
+private:
+    static constexpr std::int32_t kNothing = -1;
+    static constexpr I64 kMost = I64{1} << 27;      // operations, and rounds of loops, that are written out here
+    std::vector<std::int32_t> gates_;               // by kind
+    std::vector<I64> pair_of_;                      // by kind, the row of `pairs` of a MUL
+    I64 rounds_ = 0, since_ = 0;
+
+    template <class Row>
+    void each_row(const CircuitCore& core, bool loops, const Row& row) {
+        if (!loops) {
+            for (I64 r = 0; r < core.rows(); ++r) row(r);
+            return;
+        }
+        struct Visit {
+            const Row& row;
+            CoreWords& self;
+            void call(I64 r) const { row(r); }
+            bool round(I64, I64) const {
+                self.look(1);
+                return ++self.rounds_ <= kMost;
+            }
+        };
+        walk_circuit(core, 0, core.rows(), Visit{row, *this});
+    }
+
+    void look(I64 steps) {
+        since_ += steps;
+        if (SDIM_FE_LIKELY(since_ < kTurn)) return;
+        since_ = 0;
+        look_at_signals();
+    }
+
+    // The object has checked its qubits.
+    SDIM_FE_INLINE void qubit_row(const CircuitCore& core, I64 r, const ClassSteps& steps) {
+        const std::int32_t gate = gates_[static_cast<std::size_t>(core.kind_of(r))];
+        if (gate == kNothing) return;
+        const std::int32_t *w = core.words() + core.start(r), *const end = core.words() + core.end(r);
+        const bool swap = gate == 13;
+        const ClassSteps::Gate& step = steps.of[swap ? 9 : gate];
+        const U64 two = step.two;
+        words.grow((end - w) * (swap ? 3 : 1));
+        look(end - w + 1);
+        U64* const to = words.data.get();
+        U8* const classes = last.data();
+        I64 count = words.count;
+        for (; w < end; w += 1 + (two & 1)) {
+            const U64 a = static_cast<U32>(w[0]), b = static_cast<U32>(w[two & 1]);
+            const U64 ca = classes[a], cb = classes[b];
+            to[count] = ca | U64{step.before[cb]} << 5 | a << 10 | b << 37;
+            count -= static_cast<I64>(two);
+            classes[b] = step.b[cb];
+            classes[a] = step.a[ca];
+            if (swap) {
+                to[count++] = b << 10 | a << 37;
+                to[count++] = a << 10 | b << 37;
+            }
+        }
+        words.count = count;
+    }
+
+    SDIM_FE_INLINE void qudit_row(const CircuitCore& core, I64 r) {
+        const std::int32_t gate = gates_[static_cast<std::size_t>(core.kind_of(r))];
+        if (gate == kNothing) return;
+        const std::int32_t *w = core.words() + core.start(r), *const end = core.words() + core.end(r);
+        const bool mul = gate == kMul;
+        const U64 two = kKinds.two[gate] & 1, number = mul ? 13 : static_cast<U64>(gate - 1);
+        const U64 pair = mul ? pair_of(core, r) : 0;
+        words.grow(end - w);
+        look(end - w + 1);
+        U64* const to = words.data.get();
+        I64 count = words.count;
+        for (; w < end; w += 1 + two) {
+            const U64 a = static_cast<U32>(w[0]), b = static_cast<U32>(w[two]);
+            to[count++] = number | a << 4 | (mul ? pair : b) << 34;
+        }
+        words.count = count;
+    }
+
+    U64 pair_of(const CircuitCore& core, I64 r) {
+        I64& known = pair_of_[static_cast<std::size_t>(core.kind_of(r))];
+        if (known < 0) {
+            // Kinds that differ elsewhere can have the same scalar.
+            const I64 factor = core.kind(r).factor, size = static_cast<I64>(pairs.size() / 2);
+            for (known = 0; known < size && pairs[static_cast<std::size_t>(2 * known)] != factor;) ++known;
+            if (known == size) pairs.insert(pairs.end(), {factor, I64{core.kind(r).inverse}});
+        }
+        return static_cast<U64>(known);
+    }
+};
+
+nb::object scalar_array(const std::vector<I64>& pairs) {
+    I64* copy = new I64[pairs.size() + 1];
+    std::copy(pairs.begin(), pairs.end(), copy);
+    nb::capsule owner(copy, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
+    return nb::cast(nb::ndarray<nb::numpy, I64, nb::ndim<2>>(copy, {pairs.size() / 2, 2}, owner));
+}
+
 template <class T>
 using In = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 template <class T>
@@ -369,13 +507,8 @@ nb::object store_words_qudits(nb::handle circuit, I64 n, I64 q) {
         }
     }
     if (!good) return nb::none();
-    const std::size_t pairs = scalars.pairs.size() / 2;
-    I64* copy = new I64[scalars.pairs.size() + 1];
-    std::copy(scalars.pairs.begin(), scalars.pairs.end(), copy);
-    nb::capsule owner(copy, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
     const I64 count = words.count;
-    return nb::make_tuple(words.array(), count,
-                          nb::cast(nb::ndarray<nb::numpy, I64, nb::ndim<2>>(copy, {pairs, 2}, owner)));
+    return nb::make_tuple(words.array(), count, scalar_array(scalars.pairs));
 }
 
 // The phase that the string gains, or -1.
@@ -560,6 +693,34 @@ QubitClasses make_classes() {
 }
 
 }  // namespace
+
+nb::object core_words(const CircuitCore& core) {
+    CoreWords made;
+    bool good = false;
+    {
+        nb::gil_scoped_release release;
+        good = made.make(core);
+    }
+    if (!good) return nb::none();
+    const I64 count = made.words.count;
+    if (core.dimension() == 2) return nb::make_tuple(made.words.array(), count, numpy_array(std::move(made.last)), nb::none());
+    return nb::make_tuple(made.words.array(), count, nb::none(), scalar_array(made.pairs));
+}
+
+I64 core_string_qudits(const CircuitCore& core, U32* state, bool inverse) {
+    CoreWords made;
+    if (!made.make(core)) return -1;
+    const U64* const words = made.words.data.get();
+    std::memset(made.words.data.get() + made.words.count, 0, kPadding * 8);
+    const I64 count = made.words.count;
+    U64 phase = 0;
+    for (I64 done = 0; done < count; done += kTurn) {
+        if (done) look_at_signals();
+        const I64 step = std::min(kTurn, count - done), first = inverse ? count - done - step : done;
+        phase += run_qudit_words(words + first, step, made.pairs.data(), state, core.qudits(), static_cast<U32>(core.dimension()), inverse);
+    }
+    return static_cast<I64>(phase % static_cast<U64>(core.dimension()));
+}
 
 const QubitClasses& qubit_classes() {
     static const QubitClasses classes = make_classes();
