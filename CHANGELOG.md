@@ -1361,7 +1361,7 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   a Xeon the first shot of a rotated surface code takes 0.43 ms instead of 0.58 at d = 7, and 1.30 ms instead of 1.81 at d = 15. Some set-up
   and memory that it no longer needs waits for later calls. The second call can take 0.06 ms more, and the call that makes the table for
   the later ones up to 0.3 ms more at d = 21. All calls together take less time. The rows are the same.
-- The first `Program.sample_measurements` of large circuits without noise at q = 2 takes up to about 40 % less time where the search for
+- The first `Program.sample_measurements` of large circuits without noise at q = 2 takes up to about a third less time where the search for
   relations ends with thousands of open sums. The relations and the rows are the same.
 - `python -m sdim sample` samples only the measured columns, and packed ones for `b8`. 10^6 shots of a surface code at d = 5 take 0.15 s in
   place of 0.87.
