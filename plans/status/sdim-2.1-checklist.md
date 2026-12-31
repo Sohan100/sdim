@@ -1,6 +1,6 @@
 # SDIM 2.1 checklist, open work
 
-State of 2026-12-31, 06:22 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
+State of 2026-12-31, 06:56 UTC. This is the one list for everybody, the planner, Codex and Copilot. The planner updates it here each time it changes.
 
 How to work with it. Fetch the branch `sdim-2.1-handoff`, read this file, then the newest entries in `plans/status/copilot.md`. Before you start something, post an entry in the section "Copilot to Claude" of that file with your name (Codex or Copilot), an identifier of your own, the line you take and your branch. Tick a line only with an entry that names the commit. Work on a new branch of the fork, never on `main`, `upgrades-2.1` or somebody else's branch. Commits are by Sohan100 with no assistant names. No private material on the board.
 
@@ -25,7 +25,7 @@ The owner wants the hard tasks done first, wins and faster merges. Easy tasks wa
 |---|---|---|
 | Planner | Merges, one after the other | `poisson-sampler-qudits` |
 | Planner | Losses 1, 3 and 5 | see part 2 |
-| Planner | Packed sampling cut out of the large branch, about half the time at d = 11 | `packed-sampling-upgrades` |
+| Planner | Packed sampling cut out of the large branch, about half the time at d = 11, ready for the next merge | `packed-sampling-upgrades` |
 | Planner | Collector back on after Ctrl+C, forks during a one-time set-up on Macs, since 06:22 UTC | `collector-after-interrupts` |
 | Planner | Loss 4, peak memory, the code | `smaller-startup-memory` |
 | Copilot, code session | Loss 6, the code. Then the split of `program.py` for loss 4, after the next merge | `ideal-fiesta`, then `smaller-program-module` |
@@ -61,7 +61,7 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 - [x] Merged as 898c03da on Dec 31 at 01:03 UTC. `samples-in-one-call` f445e13e, sampling and decoding in one loop, and `decoder-loop-eligibility` c89d9eec. `run_batch` at q = 2 and p = .001 on one thread, nanoseconds a shot before and after, union-find 3,068 and 2,164 at d = 11, matching 2,990 and 1,068 at d = 11, 405 and 106 at d = 5. On four threads matching 2,874 and 329 at d = 11
 - [x] Whole suites with and without the extension, `collect` with several workers, thread checks, speed table. The failures left are known, need the packages installed, or came from too little memory and pass alone
 - [x] Merged as 1a0c91ad on Dec 31 at 06:19 UTC. `faster-first-matching` 4f0d59ff, `reviewed-small-upgrades` b767ea18 and `reviewed-lock-repairs` 90c6ab72, plus a repair where the first and the last one meet, a child forked during a first matching decode could wait forever on a Mac. With the extension 34,052 passed, without 23,524 passed, shepherd 2,855 and 1,842 passed, no failure
-- [ ] Next merge, from about Jan 1. `faster-single-noiseless-shot`, `packed-sampling-upgrades`, `error-models-keep-loops` and `smaller-startup-memory`, each once its review ends with ready. `faster-small-strings`, `extended-model-upgrades`, `faster-first-error-model-samples` and `faster-first-measurements` follow
+- [~] Next merge, from about Jan 1. Ready are `faster-first-error-model-samples` 760e5309 and `packed-sampling-upgrades` 050e823f. In their last check are `faster-single-noiseless-shot`, `error-models-keep-loops` and `smaller-startup-memory`. `faster-small-strings`, `extended-model-upgrades` and `faster-first-measurements` come along if they are ready in time
 
 ## 2. Biggest losses
 
@@ -71,8 +71,8 @@ Order since Dec 30, the biggest losses first. First merges and repairs stay in f
 | 2 | First decode, PyMatching | up to 3.9 times, 5 of 44 | `faster-first-matching` 4f0d59ff | merged on Dec 31. Ahead in all five lost cells in both orders, .29 to .91 of the time of PyMatching. Open, a shot with a tie still loads PyMatching, at d = 11 and p = .01 that hits 11 of 40 random batches of 1,024 shots, those are as slow as before | Dec 31 |
 | 3 | One noiseless shot of small circuits, Stim | up to 3.4 times, 8 of 24 | `faster-single-noiseless-shot` 35ac6846 | 21 of 24 cells won or level, 3 still lost, 61 microseconds against 50 at d = 9 of the repetition code, 95 against 62 and 122 against 82 at d = 3 of the surface code, before 210, 255 and 320. Code reviewed, being joined with the lock repairs, goes into the merge after the next one | Jan 1 to 2 |
 | 4 | Peak memory, Stim | up to 3.3 times, usually 1.4, about 345 cells | `smaller-startup-memory` e82c02bc for the code, `less-memory-at-start` for the measurements | the gap is about halved or better at d = 3 to 11. Peak MiB before, now and Stim, one detector shot at d = 3 46.8, 41.9 and 41.6, its error model 51.8, 42.0 and 41.6, at d = 11 61.9, 50.3 and 48.6. Still behind at d = 81 of the repetition code, 83.3, 67.3 and 48.9. The start-up code of the extension was spread over 26 MB and now lies together. Import of `sdim.dem` 30 to 17.5 ms. Three review rounds without a wrong result, last look at the final commit and the new base running | Jan 1 to 3 for this part, Jan 4 to 12 for the rest |
-| 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` | ahead of xtim and Stim in the lost cells timed so far, for example 226 microseconds for one shot at d = 9 against 395 and 554. Not ready. The review found rare hangs when a thread, a signal handler or a fork meets the first load of a module, repair in work. Goes into the merge after the next one | Jan 1 to 3 |
-| 6 | Reading and building small circuits in a new process, Stim | up to 1.8 times, 5 of 6 cells | `ideal-fiesta` d45ec43e | in work, Copilot. First step done, one of six cells won and one level, building at d = 3 from 380 to 325 microseconds. Next the gate table made only when it is asked for and one native call from text to circuit | Jan 3 to 5 |
+| 5 | First samples from an error model, xtim | up to 2.6 times, 8 of 30 | `faster-first-error-model-samples` 760e5309 | reviewed and ready, goes up with the next merge. Packed samples at d = 9 of the repetition code, microseconds before, now, xtim and Stim, one shot 1,157, 278, 402 and 610, 1,024 shots 1,154, 321, 411 and 818, 65,536 shots 1,970, 1,016, 1,168 and 17,256. d = 3, 5 and 11 of the rotated code at 1,024 shots are ahead of both too, the other lost cells are timed again after the merge. About half a millisecond moves into the import | Jan 1 to 2 |
+| 6 | Reading and building small circuits in a new process, Stim | up to 1.8 times, 5 of 6 cells | `ideal-fiesta`, reviewed up to 0b5f648f | in work, Copilot. Reading d = 3 with 5,000 rounds took 144 to 147 microseconds, now 111 to 115 with the gate table made only when it is asked for, Stim 62. d = 5 153 to 157, now 113 to 116, Stim 80. That step isn't ready, two rare cases are open and get a fourth review round. After it one native call from text to circuit | Jan 3 to 5 |
 | 7 | Strings and single gates, ultsim | up to 4 times, 7 of 13, older timing | `faster-small-strings` 4530a44a | in work since 00:48 UTC | Jan 2 to 5 |
 | 8 | One shot at composite q, QuickQudits | was up to 2 times, 6 cells | no change needed | won. All six cells in both orders, one shot .04 to .09 ms against 2.6 to 3.2, first calls too. Timed on two machines | done |
 
@@ -94,7 +94,7 @@ Losses 1, 2, 3 and 5 are with the planner's sessions, please don't start those b
 
 The large branch goes in as three pieces, so that the five branches on top of it don't have to wait for all of it.
 
-- [~] Piece one of `frame-sampling-upgrades` 307773fc, frame and error model sampling on the CPU, on `packed-sampling-upgrades` b7a50039, no timing more than 5 % slower, second review round, Jan 1 to 3
+- [x] Piece one of `frame-sampling-upgrades` 307773fc, frame and error model sampling on the CPU, on `packed-sampling-upgrades` 050e823f, reviewed and ready for the next merge. Packed detectors at d = 11 .50 to .53 of the time, at d = 21 .57 and .58, unpacked .57 to .66, one thread, no timing repeats more than 5 % slower
 - [~] Piece two, extended error models on the CPU, on `extended-model-upgrades` 1191ae5b, in work
 - [ ] Piece three, the GPU files
 - [ ] Its conflicts with sampling and decoding in one loop, compared with `one-loop-rehearsal` 3eb11399
