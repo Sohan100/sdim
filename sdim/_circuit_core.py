@@ -22,7 +22,7 @@ from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
 from . import gatedata
-from ._circuit_object import _engine_kind, core_of_store, held_core, ready_core  # noqa: F401
+from ._circuit_object import _engine_kind, arrays_of, core_of_store, held_core, ready_core  # noqa: F401
 from ._lazy_jit import thread_count
 from ._locks import under_lock
 from ._sampling import _sample_dtype
@@ -86,6 +86,13 @@ def _same_draw(draw, stock) -> bool:
     return kind is BuiltinMethodType and draw == stock
 
 
+def _own_outcomes() -> bool:
+    """Whether the outcomes of a tableau shot come from Python's own global generator, and nobody replaced it."""
+    return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
+            and _same_draw(random.random, _PYTHON_DRAWS[0]) and _same_draw(random.uniform, _PYTHON_DRAWS[1])
+            and _same_draw(random.randint, _PYTHON_DRAWS[2]) and _same_draw(random.getrandbits, _PYTHON_DRAWS[3]))
+
+
 def _own_generators() -> bool:
     """Whether the noise of a tableau shot comes from Python's and NumPy's own global generators, and nobody replaced them."""
     # Keep NumPy's random module lazy even if the object engine is imported to read a circuit.
@@ -93,9 +100,7 @@ def _own_generators() -> bool:
     own = draws.mtrand._rand
     # Before get_bit_generator there was no way to set another one.
     kind = getattr(draws, "get_bit_generator", None)
-    return (outcome_generator() is random and stock_getrandbits(measurement_outcome) is not None
-            and _same_draw(random.random, _PYTHON_DRAWS[0]) and _same_draw(random.uniform, _PYTHON_DRAWS[1])
-            and _same_draw(random.randint, _PYTHON_DRAWS[2]) and _same_draw(random.getrandbits, _PYTHON_DRAWS[3])
+    return (_own_outcomes()
             and _same_draw(draws.uniform, own.uniform) and _same_draw(draws.randint, own.randint)
             and (kind is None or type(kind()) is draws.MT19937))
 
@@ -135,8 +140,11 @@ def noisy_records(core, objects=()):
     `LazyTableau` with it as `records` makes the tableau at the end of the shot when that is read. `objects` are those of the
     HeldCircuit, for noise with a table. None, with nothing drawn, where the older ways have to run.
     """
-    if not _is_prime_dimension(core.dimension) or not _own_generators():
+    noise = core.has_noise()
+    if not _is_prime_dimension(core.dimension) or not (_own_generators() if noise else _own_outcomes()):
         return None
+    if not noise:       # NumPy's generator isn't read, and loading it takes some ms
+        return core.noisy_shot(_PYTHON_BYTES, _PYTHON_BYTES, [], _backend.native_isa())
     tables = []
     if objects:
         tables = [None] * len(objects)
@@ -162,16 +170,45 @@ def tableau_shot(circuit, initial):
     (LazyTableau, records) of a shot of `noisy_records` from the default tableau `initial`, for a circuit whose gates have been
     checked. None, with nothing drawn, where the older ways have to run.
     """
+    unread = getattr(circuit.__dict__.get("operations"), "unread", None)
+    if unread is not None and (kept := unread[0].__dict__.get("shot_arrays")) is not None:
+        core = unread[1][0]
+        if (core.num_qudits == circuit.num_qudits == initial.num_qudits and core.dimension == circuit.dimension == initial.dimension
+                and (ran := tableau_runner.flat_shot(kept[0], initial, True, kept[1])) is not None):
+            return ran
     if not (tableau_runner._NATIVE_RUN and tableau_runner.JIT_ENABLED and tableau_runner._BIT_ROWS):
         return None
     held = held_core(circuit)
     if held is None or (held[0].num_qudits, held[0].dimension) != (initial.num_qudits, initial.dimension):
         return None
+    if unread is not None and unread[1] is held and _keeps_shot_arrays(unread):
+        return tableau_shot(circuit, initial)
     lazy = tableau_runner.LazyTableau.after(initial)
     if lazy is None or (records := noisy_records(*held[:2])) is None:
         return None
+    if "left_out" not in held[2]:
+        held[2]["left_out"] = records.left_out()
     lazy.records = records
     return lazy, records
+
+
+def _keeps_shot_arrays(unread) -> bool:
+    """
+    Makes the arrays of a noiseless circuit that has only been read as an object, once, if its tableau shots take less time with them.
+    Not for the first shot, which costs less without them and shows how many operations of repeated rounds are left out. They stay
+    with the function that reads the store, so they go when it is read.
+    """
+    core, _, known = unread[1]
+    if "left_out" not in known or "shot_arrays" in known:
+        return False
+    arrays = None if core.has_noise() or not core.worth_arrays(known["left_out"]) else arrays_of(unread)
+    known["shot_arrays"] = arrays is not None
+    if arrays is None:
+        return False
+    from .program import _records_needed_cached
+
+    unread[0].shot_arrays = arrays, _records_needed_cached
+    return True
 
 
 def noisy_shot(core, objects=()):

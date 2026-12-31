@@ -1,9 +1,13 @@
 """from_stim gives a circuit that keeps the object of its text, and reads the arrays when somebody asks for them."""
 import copy
+import gc
 import pathlib
 import pickle
 import random
+import re
+import signal
 import sys
+import weakref
 
 import numpy as np
 import pytest
@@ -19,8 +23,8 @@ pytestmark = pytest.mark.skipif(not _backend.native_available(), reason="needs t
 LINES = ["H 0", "S 1", "X 0 2", "CX 0 1 1 2", "CZ 2 0", "SWAP 0 1", "M 0 1", "MX 2", "R 1", "RX 0", "MR 2", "TICK", "H[T] 0",
          "X_ERROR(0.1) 0", "Z_ERROR(0.2) 1", "DEPOLARIZE1(0.1) 0 1 2", "DEPOLARIZE2(0.05) 0 1", "DETECTOR rec[-1]",
          "DETECTOR(1, 2) rec[-1] rec[-2]", "OBSERVABLE_INCLUDE(0) rec[-1]", "OBSERVABLE_INCLUDE(2) rec[-2]", "SHIFT_COORDS(0, 1)",
-         "QUBIT_COORDS(1, 2) 0", "", "# a remark", "MPP X0*Z1", "S_DAG 0", "C_XYZ 0", "MR 0 1", "MR 1 1"]
-RARE = ["T 0", "CCZ 0 1 2", "CX rec[-1] 0", "DETECTOR rec[-9]", "OBSERVABLE_INCLUDE(1) rec[-9]"]
+         "QUBIT_COORDS(1, 2) 0", "", "# a remark", "MPP X0*Z1", "S_DAG 0", "C_XYZ 0", "MR 0 1", "MR 1 1", "Y 0 2", "CY 0 1 1 2", "SQRT_XX 2 0", "MRX 1 0", "RY 1", "MRY 2"]
+RARE = ["MZZ 0 1", "T 0", "CCZ 0 1 2", "CX rec[-1] 0", "DETECTOR rec[-9]", "OBSERVABLE_INCLUDE(1) rec[-9]"]
 
 
 def text_of(rng, depth=0):
@@ -201,3 +205,236 @@ def test_whole_numbers_keep_their_limits():
         assert parse("REPEAT " + digits + " {\nM 0\n}", 2, 2**61) is None
         assert parse("M 0\nDETECTOR rec[-" + digits + "]", 2, 100) is None
     assert parse("REPEAT " + str(2**60) + " {\nM 0\n}", 2, 2**61) is not None
+
+
+# Names that give no object, with what is missing for one.
+LEFT = {
+    "MXX": "pairs of qubits read as products of two Paulis", "MYY": "as MXX", "MZZ": "as MXX",
+    "MPAD": "targets that are values and no qubits",
+    "PAULI_CHANNEL_1": "a table of probabilities for noise that comes from a text", "PAULI_CHANNEL_2": "as PAULI_CHANNEL_1",
+    "HERALDED_ERASE": "such a table on the ancilla and a qubit", "HERALDED_PAULI_CHANNEL_1": "as HERALDED_ERASE",
+    "E": "Pauli products as targets of noise", "CORRELATED_ERROR": "as E",
+    "ELSE_CORRELATED_ERROR": "a chain of lines that becomes one table",
+    "I_ERROR": "any number of probabilities, which are only checked", "II_ERROR": "as I_ERROR",
+    "PAULI_EXPECTATION": "a row that holds a Pauli product and records",
+}
+SPECIAL = {
+    "MPP": "MPP X0*Y1", "TPP": "TPP X0*Y1", "SPP": "SPP X0*Y1", "TPP_INV": "TPP_INV X0*Y1", "SPP_INV": "SPP_INV X0*Y1",
+    "TPP_DAG": "TPP_DAG X0*Y1", "SPP_DAG": "SPP_DAG X0*Y1", "CCZ": "CCZ 0 1 2 2 1 0", "TICK": "TICK", "DETECTOR": "DETECTOR rec[-1]",
+    "OBSERVABLE_INCLUDE": "OBSERVABLE_INCLUDE(0) rec[-1]", "OUTPUT_QUBITS": "OUTPUT_QUBITS a 0 1", "DECISION": "DECISION(0) rec[-1]",
+    "SHIFT_COORDS": "SHIFT_COORDS(1)", "QUBIT_COORDS": "QUBIT_COORDS(1) 0", "REPEAT": "REPEAT 2 {\nH 0\n}", "MPAD": "MPAD 0 1",
+    "PAULI_CHANNEL_1": "PAULI_CHANNEL_1(0.1, 0.1, 0.1) 0", "PAULI_CHANNEL_2": f"PAULI_CHANNEL_2({', '.join(['0.01'] * 15)}) 0 1",
+    "HERALDED_ERASE": "HERALDED_ERASE(0.1) 0", "HERALDED_PAULI_CHANNEL_1": "HERALDED_PAULI_CHANNEL_1(0.1, 0.1, 0.1, 0.1) 0",
+    "E": "E(0.1) X0*Y1", "CORRELATED_ERROR": "CORRELATED_ERROR(0.1) X0", "I_ERROR": "I_ERROR(0.1) 0", "II_ERROR": "II_ERROR(0.1) 0 1",
+    "ELSE_CORRELATED_ERROR": "E(0.1) X0\nELSE_CORRELATED_ERROR(0.1) Z0", "PAULI_EXPECTATION": "PAULI_EXPECTATION(0) X0*Z1",
+    **{name: f"{name}(0.1) 0 1 2 0" for name in ("X_ERROR", "Y_ERROR", "Z_ERROR", "DEPOLARIZE1", "DEPOLARIZE2")},
+}
+
+
+def names_of_the_reader():
+    """Every name that from_stim knows, from its tables and from the text in its code."""
+    names = {*stim_io.ONE_QUBIT, *stim_io.TWO_QUBIT, *stim_io._ALIASES, *stim_io._QUDIT_OK, *stim_io._NO_ARGUMENTS, *stim_io._HERALDED,
+             *stim_io._MEASUREMENTS, *stim_io._ONE_PROBABILITY}
+    todo = list(stim_io._Reader.instruction.__code__.co_consts)
+    while todo:
+        part = todo.pop()
+        if isinstance(part, (tuple, frozenset)):
+            todo += part
+        elif isinstance(part, str) and re.fullmatch("[A-Z][A-Z_0-9]*", part):
+            names.add(part)
+    known = {"REPEAT"}      # which is no instruction there
+    for name in names:
+        try:
+            stim_io._from_stim_python(f"{name} 0", 2)
+        except ValueError as error:
+            if "unknown or unsupported" in str(error):
+                continue
+        known.add(name)
+    return known
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_every_name_gives_an_object_or_is_known_not_to(q, monkeypatch):
+    names = names_of_the_reader()
+    assert {"Y", "MRY", "SQRT_YY_DAG", "PAULI_CHANNEL_2", "E"} <= names and LEFT.keys() | SPECIAL.keys() <= names
+    without = set()
+    for name in sorted(names):
+        line = SPECIAL.get(name, f"{name} 0 1 2 0 3 1")
+        for tag in ("", "[a]"):
+            head, rest = re.fullmatch(r"([A-Z_0-9]+)(.*)", line, re.DOTALL).groups()
+            text = f"M 0\nH 0 1 2\n{head}{tag}{rest}\nREPEAT 3 {{\nS 0\n{line if name != 'OBSERVABLE_INCLUDE' else ''}\n}}\nM 0 1 2 3\nDETECTOR rec[-1] rec[-5]"
+            if name in ("PAULI_EXPECTATION", "REPEAT"):
+                text = text.replace("{\nS 0\n" + line, "{\nS 0") if name[0] == "P" else f"H 0\n{line}"
+            try:
+                want = without_object(text, q, monkeypatch)
+            except ValueError as error:
+                with pytest.raises(ValueError) as found:
+                    from_stim(text, q)
+                assert q > 2 and str(found.value) == str(error), text
+                continue
+            got = from_stim(text, q)
+            store = operations_of(got)
+            if store.unread is None:
+                without.add(name)
+                assert tag or name in LEFT or q > 2, text
+                continue
+            if not tag:     # a tag on a line without gates leaves another layout
+                assert fields_of(got) == fields_of(want), text      # before a call changes them
+            assert got.operations == want.operations == stim_io._from_stim_python(text, q).operations, text
+            for call in CALLS:
+                assert told(from_stim(text, q), call) == told(without_object(text, q, monkeypatch), call), (call, text)
+    if q == 2:
+        assert {name for name in without if name in LEFT} == LEFT.keys()
+
+
+@pytest.mark.parametrize("text", [
+    "Y", "Y 0 x", "Y !0", "Y(0.1) 0", "Y 0 rec[-1]", "CY 0", "CY 0 0", "CY 0 1 rec[-1] 2", "CY rec[-1] 0 rec[-2] 1", "CY 0 rec[-1]",
+    "XCZ 0 rec[-1]", "YCZ 1 1", "SQRT_XX 0 1 2", "II 0 0", "II 0", "II 0 1", "II 5 7", "SQRT_XX", "C_XYZ 9", "SQRT_Z[T] 0", "SQRT_Z_DAG[T] 0", "MY !0",
+    "MRX !0 1", "MRY(0.1) 0", "MY(0.1) 0", "RY 0 0", "MRX(0.1) 1", "CY sweep[0] 1", "Y[a] 0 1", "Y[R_X(0.5)] 0", "SQRT_YY 16777216 0", "ISWAP 0 1 1 0",
+])
+@pytest.mark.parametrize("q", [2, 3])
+def test_targets_of_words(text, q, monkeypatch):
+    text = f"M 0 1\n{text}\nM 0"
+    try:
+        want = without_object(text, q, monkeypatch)
+    except ValueError as error:
+        with pytest.raises(ValueError) as found:
+            from_stim(text, q)
+        assert str(found.value) == str(error)
+        return
+    got = from_stim(text, q)
+    assert got.num_qudits == want.num_qudits and fields_of(got) == fields_of(want) and got.operations == want.operations
+
+
+def repeated_shot_texts():
+    """(q, text) without noise. Texts whose rounds repeat, whose records have few or many terms, and of every q that an object takes."""
+    rng = random.Random(5)
+    for q, n, layers, loops in (2, 4, 6, False), (2, 9, 30, True), (2, 70, 5, False), (3, 6, 20, True), (3, 40, 4, False), (257, 5, 8, True):
+        lines = ["H 0", "MR 0"]
+        for layer in range(layers):
+            pairs = rng.sample(range(n), 2 * (n // 2))
+            body = [f"H {' '.join(map(str, rng.sample(range(n), n // 2)))}", f"CX {' '.join(map(str, pairs))}", f"M {pairs[0]} {pairs[-1]}"]
+            if q == 2:
+                body += [f"Y {pairs[1]}", f"C_XYZ {pairs[1]}", f"S {pairs[2]}"]
+            if loops and layer % 5 == 0:
+                body = ["REPEAT 6 {", *body, "}"]
+            lines += body
+        yield pytest.param(q, "\n".join([*lines, f"M {' '.join(map(str, range(n)))}", "DETECTOR rec[-1]"]), id=f"q{q}-n{n}")
+    yield pytest.param(2, "H 0\nREPEAT 400 {\nMR 1\nCX 0 1\n}\nM 0 1\nDETECTOR rec[-1]", id="left-out")
+    yield pytest.param(2, "H 0\nX_ERROR(0.1) 0\nM 0\nDETECTOR rec[-1]", id="noise")
+    yield pytest.param(2, "H 0\nCX 0 1", id="no-record")
+
+
+@pytest.mark.parametrize("q, text", list(repeated_shot_texts()))
+@pytest.mark.parametrize("call_of", ["simulate", "tableau"])
+def test_many_shots_of_an_object(q, text, call_of, monkeypatch):
+    """
+    What the object keeps for later shots changes no outcome, flag, tableau or draw, and leaves the store unread, so that the samplers
+    keep to the object.
+    """
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    ours, theirs = from_stim(text, q), without_object(text, q, monkeypatch)
+    core = _circuit_core.held_core(ours)[0]
+
+    def shot(circuit, seed):
+        random.seed(seed)
+        np.random.seed(seed)
+        program = Program(circuit)
+        if call_of == "simulate":
+            made = repr(program.simulate(1))
+        else:
+            made = program.sample_measurements(1, method="tableau")[0].tolist()
+        end = program.stabilizer_tableau
+        return made, repr(program.measurement_results), end.x_block.tolist(), end.phase_vector.tolist(), random.random(), np.random.random()
+
+    for call in range(14):
+        assert shot(ours, call) == shot(theirs, call), call
+    assert operations_of(ours).unread is not None and _circuit_core.held_core(ours)[0] is core
+    rows = []
+    for circuit in (ours, theirs):
+        random.seed(3)
+        np.random.seed(3)
+        rows.append(Program(circuit).sample_measurements(40, dtype="auto")[0])
+    assert np.array_equal(*rows)
+    ours.add_gate("H", 0)
+    theirs.add_gate("H", 0)
+    ours.add_gate("M", 0)
+    theirs.add_gate("M", 0)
+    for call in range(6):
+        assert shot(ours, call) == shot(theirs, call), call
+    assert ours.operations == theirs.operations
+
+
+def test_an_object_that_changes_drops_what_it_kept(monkeypatch):
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    circuit = from_stim("H 0\nM 0")
+    core = _circuit_core.held_core(circuit)[0]
+    for _ in range(3):
+        core.noiseless_records(1, "scalar")
+    assert core.wants_forms() == 4
+    Program(circuit).simulate(1)
+    assert core.wants_forms() == 0 and len(core.noiseless_records(1, "scalar").row()[0]) == 1
+    core.append(14, [0, 0])
+    assert len(core.noiseless_records(1, "scalar").row()[0]) == 3
+
+
+@pytest.mark.parametrize("call_of", ["simulate", "tableau"])
+def test_no_memory_for_the_arrays_of_later_shots(call_of, monkeypatch):
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    circuit = from_stim("H 0\nM 0")
+
+    def full(*args):
+        raise MemoryError
+
+    circuit.__dict__["operations"].unread = (full, *circuit.__dict__["operations"].unread[1:])
+    for _ in range(12):
+        shot = Program(circuit)
+        assert len(shot.simulate(1) if call_of == "simulate" else shot.sample_measurements(1, method="tableau")[0]) == 1
+    assert operations_of(circuit).unread is not None
+
+
+@pytest.mark.parametrize("call_of, calls", [("simulate", 3), ("tableau", 1)])
+@pytest.mark.parametrize("kind", [ValueError, OverflowError, MemoryError])
+def test_an_error_of_a_signal_handler_while_the_arrays_are_made(kind, call_of, calls, monkeypatch):
+    """It comes out of the call, and the next call makes the shot."""
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    circuit = from_stim("H 0\nM 0")
+
+    def shot():
+        return Program(circuit).simulate(1) if call_of == "simulate" else Program(circuit).sample_measurements(1, method="tableau")
+
+    def handler(number, frame):
+        raise kind("time is up")
+
+    for _ in range(calls):
+        shot()
+    store = operations_of(circuit)
+    read, held = store.unread
+
+    def interrupted(*args):
+        signal.raise_signal(signal.SIGINT)
+        return read()
+
+    before = signal.signal(signal.SIGINT, handler)
+    try:
+        store.unread = interrupted, held
+        with pytest.raises(kind, match="time is up"):
+            shot()
+    finally:
+        signal.signal(signal.SIGINT, before)
+    store.unread = read, held
+    for _ in range(8):
+        assert np.size(shot()[0]) == 1
+
+
+def test_the_arrays_of_tableau_shots_go_when_the_store_is_read():
+    circuit = from_stim("H 0\nM 0")
+    for _ in range(3):
+        Program(circuit).sample_measurements(1, method="tableau")
+    read = operations_of(circuit).unread[0]
+    assert read.shot_arrays[0]._derived
+    read = weakref.ref(read)
+    assert read() is not None
+    circuit.add_gate("H", 0)
+    gc.collect()
+    assert read() is None and _circuit_core.held_core(circuit) is not None

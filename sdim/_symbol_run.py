@@ -748,6 +748,21 @@ def _count_shot(module, store, key, calls, frame_at, isa, threads):
     store.shot_forms = *key, calls, frame_at, forms
 
 
+def keep_forms(core, store, calls: int):
+    """
+    What _count_shot keeps at call number `calls` for an object of the extension, whose arrays are `store`, or None if they can't be
+    had. The object asks for it before that call, and before the later one that is told to it here.
+    """
+    if store is None:
+        return core.keep_forms(None, 0)
+    n, q = core.num_qudits, core.dimension
+    frame_at = calls if calls != _KEEP_FROM else _FRAME_FROM if q == 2 else 0
+    threads = thread_count() if n >= _THREADS_FROM else 1
+    _count_shot(_backend._native(), store, (n, q, True, store.version, len(store.rows)), calls, frame_at, _backend.native_isa(), threads)
+    frame_at, forms = store.shot_forms[6:]
+    core.keep_forms(forms, frame_at)
+
+
 def _as_shot(shown, q, bit_packed):
     records = np.frombuffer(shown, dtype=np.uint8 if q < 128 else _shot_dtype(q))[None]
     return np.packbits(records, axis=1, bitorder="little") if bit_packed else records
