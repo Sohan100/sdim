@@ -1103,6 +1103,31 @@ static nb::object texts_and_params(nb::handle store) {
     return params;
 }
 
+bool plain_rows(nb::handle store, const bool* forbidden, std::size_t n_gates) {
+    check_store(store);
+    StoreView view;
+    if (!view.read(store.ptr())) throw nb::python_error();
+    for (std::int64_t b = 0; b < view.count; ++b) {
+        const std::int64_t gate = view.rows[b].gate;
+        if (gate < 0 || static_cast<std::size_t>(gate) >= n_gates || forbidden[gate]) return false;
+    }
+    for (Py_ssize_t slot = 0; slot < PyList_GET_SIZE(view.params); ++slot) {
+        PyObject* held = PyList_GET_ITEM(view.params, slot);
+        if (PyDict_CheckExact(held)) {
+            Py_ssize_t pos = 0;
+            PyObject *key, *value;
+            while (PyDict_Next(held, &pos, &key, &value))
+                if (!plain_value(value)) return false;
+        } else if (PyTuple_CheckExact(held)) {
+            for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(held); ++i)
+                if (!plain_value(PyTuple_GET_ITEM(held, i))) return false;
+        } else if (!plain_value(held)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 nb::object flat_columns(nb::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
                         std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
                         bool texts, bool sums) {

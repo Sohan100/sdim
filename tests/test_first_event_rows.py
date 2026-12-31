@@ -81,6 +81,31 @@ assert not new, new
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
+@native_only
+def test_an_error_model_brings_the_modules_of_the_first_calls():
+    """A child that is forked while another thread loads a module can hang, so `import sdim.dem` leaves none of these for later."""
+    code = """
+import sys
+import sdim.dem
+for name in ("numpy.random", "sdim._form_shots", "sdim._frame_forward", "sdim._pauli_run", "sdim.tableau.tableau_runner"):
+    assert name in sys.modules, name
+from sdim import Circuit, Program
+before = set(sys.modules)
+c = Circuit(2, 3)
+c.add_gate("N1", [0, 1], prob=0.2, noise_channel="d")
+c.add_gate("M", [0, 1])
+c.add_gate("DETECTOR", expr="rec[-1]")
+model = sdim.dem.DetectorErrorModel.from_circuit(c)
+for seed in (None, 5, 1 << 100, 1 << 300, [1, 2], range(20), sdim.dem.np.random.SeedSequence(3)):
+    model.sample(3, seed=seed)
+    model.compile_sampler(seed).sample(3)
+Program(c)
+new = {name for name in set(sys.modules) - before if name.startswith(("sdim", "numpy"))}
+assert new <= {"sdim._poisson_build", "sdim._poisson_tables"}, new      # only for the plan of a few models
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
 @pytest.mark.parametrize("name", ["_dem_event_sampler", "_poisson_rows", "_poisson_kernel"])
 def test_each_module_can_be_imported_first(name):
     code = f"import sdim.{name}\nfrom sdim.dem import DetectorErrorModel as D\nD(3, 1, 0, []).compile_sampler(5).sample(2)"
