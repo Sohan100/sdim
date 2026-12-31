@@ -80,3 +80,9 @@ def held_core(circuit):
         if seen == (store.version, len(store.rows)) and not store.pending:
             store.kept_core = *seen, found
             return found
+
+
+def ready_core(circuit):
+    """The object that the store of a circuit has already for the circuit as it is now, or None. It makes none and reads no text."""
+    native = _backend._native()
+    return None if native is None else native.ready_core(circuit)

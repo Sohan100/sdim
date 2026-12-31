@@ -13,6 +13,7 @@
 // SWAP only renames two qutrits.
 #include "cpu.hpp"
 #include "frame_events_shared.hpp"
+#include "held_array.hpp"
 #include "pauli_lines.hpp"
 #include "pauli_words.hpp"
 
@@ -52,10 +53,17 @@ SDIM_FE_INLINE void turn_eight(Bits* at, const Bits* low) {
     for (int k = 0; k < 8; ++k) at[Apart * k] = v[k];
 }
 
+constexpr U64 kLow[6] = {0x00000000FFFFFFFFull, 0x0000FFFF0000FFFFull, 0x00FF00FF00FF00FFull,
+                         0x0F0F0F0F0F0F0F0Full, 0x3333333333333333ull, 0x5555555555555555ull};
+
+// All six steps for 64 lines: bit k of word w in line i goes to bit i of word w in line k.
+SDIM_FE_INLINE void turn_lines(Bits* to, const Bits* low) {
+    for (int i = 0; i < 8; ++i) turn_eight<8>(to + i, low);
+    for (int i = 0; i < 8; ++i) turn_eight<1>(to + 8 * i, low + 3);
+}
+
 template <class Read, class Write>
 SDIM_FE_INLINE void turn_square(const Read& read, const Write& write, Bits* to) {
-    constexpr U64 kLow[6] = {0x00000000FFFFFFFFull, 0x0000FFFF0000FFFFull, 0x00FF00FF00FF00FFull,
-                             0x0F0F0F0F0F0F0F0Full, 0x3333333333333333ull, 0x5555555555555555ull};
     Bits low[6];
     for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
     for (int i = 0; i < 64; ++i) {
@@ -65,8 +73,7 @@ SDIM_FE_INLINE void turn_square(const Read& read, const Write& write, Bits* to) 
         for (int c = 0; c < 8; ++c) to[64 * c + i] = v[c];
     }
     for (int c = 0; c < 8; ++c) {
-        for (int i = 0; i < 8; ++i) turn_eight<8>(to + 64 * c + i, low);
-        for (int i = 0; i < 8; ++i) turn_eight<1>(to + 64 * c + 8 * i, low + 3);
+        turn_lines(to + 64 * c, low);
         for (int i = 0; i < 64; ++i) write(64 * c + i, to[64 * c + i]);
     }
 }
@@ -80,6 +87,7 @@ SDIM_FE_INLINE void clear(Bits& v) { fill(v, 0); }
 struct BitRows {
     U64* rows;
     I64 stride, n;
+    static constexpr I64 kLines = 512;      // of `square`
 
     SDIM_FE_INLINE void line(I64 s, I64 from, Bits& v) const {
         const U64* at = rows + s * stride + from / 64;
@@ -131,6 +139,44 @@ struct BitRows {
                             if (s < count) put(first + s, from, v);
                         },
                         square);
+    }
+};
+
+// Rows of up to kWords words go word by word, each with 64 lines, as they don't fill a square.
+struct NarrowRows {
+    U64* rows;
+    I64 stride, n;
+    static constexpr I64 kLines = 64, kWords = 6;
+
+    template <class At>
+    SDIM_FE_INLINE void move_in(I64 first, I64 count, Bits* state, const At& at, Bits* square) const {
+        Bits low[6];
+        for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
+        for (I64 c = 0; c < stride; ++c) {
+            for (I64 i = 0; i < 64; ++i) {
+                U64 words[8] = {};
+                for (I64 s = i; s < count; s += 64) words[s >> 6] = rows[(first + s) * stride + c];
+                std::memcpy(square + i, words, 64);
+            }
+            turn_lines(square, low);
+            for (I64 k = 0; k < std::min<I64>(64, n - 64 * c); ++k) state[at(64 * c + k)] = square[k];
+        }
+    }
+    template <class At>
+    SDIM_FE_INLINE void move_out(I64 first, I64 count, const Bits* state, const At& at, Bits* square) const {
+        Bits none;
+        clear(none);
+        Bits low[6];
+        for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
+        for (I64 c = 0; c < stride; ++c) {
+            for (I64 k = 0; k < 64; ++k) square[k] = 64 * c + k < n ? state[at(64 * c + k)] : none;
+            turn_lines(square, low);
+            for (I64 i = 0; i < 64; ++i) {
+                U64 words[8];
+                std::memcpy(words, square + i, 64);
+                for (I64 s = i; s < count; s += 64) rows[(first + s) * stride + c] = words[s >> 6];
+            }
+        }
     }
 };
 
@@ -263,7 +309,8 @@ SDIM_FE_INLINE void count_both(const Bits* state, I64 n, Bits& low, Bits& high) 
     high = h;
 }
 
-SDIM_FE_INLINE void run_tiles(const Job<BitRows>& J) {
+template <class Rows>
+SDIM_FE_INLINE void run_tiles(const Job<Rows>& J) {
     constexpr U64 kClass = 31, kQubit = (U64{1} << 27) - 1;
     const Lines mask_lines(32 * 8);
     ClassMasks* const masks = reinterpret_cast<ClassMasks*>(mask_lines.data());
@@ -271,7 +318,7 @@ SDIM_FE_INLINE void run_tiles(const Job<BitRows>& J) {
         const std::array<U64, 7> words = class_masks(J.table + 4 * c);
         for (int k = 0; k < 7; ++k) fill(mask_lines.data()[8 * c + k], words[static_cast<std::size_t>(k)]);
     }
-    const Lines store(2 * J.n), squares(512);
+    const Lines store(2 * J.n), squares(Rows::kLines);
     Bits *const state = store.data(), *const square = squares.data();
     const bool far = 128 * J.n >= kLarge;
     for (I64 tile = J.first; tile < J.end; tile += kStrings) {
@@ -547,9 +594,9 @@ void run_job(const J& job, const char* isa_name) {
 }
 
 template <class T, int D = 1>
-using In = nb::ndarray<const T, nb::ndim<D>, nb::c_contig, nb::device::cpu>;
+using In = HeldArray<const T, D>;
 template <class T, int D = 1>
-using InOut = nb::ndarray<T, nb::ndim<D>, nb::c_contig, nb::device::cpu>;
+using InOut = HeldArray<T, D>;
 
 // Takes the strings first .. end in place through the words of pauli_run.cpp: bit rows x and z, and phases
 // mod 4.  With start 1 or 2 string k is X_k or Z_k, and x, z and phase are only written.
@@ -561,12 +608,15 @@ void pauli_tiles_qubits(In<U64> words, I64 count, In<U8> last, InOut<U64, 2> x, 
     if (count < 0 || count + kPadding > static_cast<I64>(words.shape(0)) ||
         !fits(x, z, phase, stride, n, first, end, start) || !fits_letters(letters, phase))
         throw std::invalid_argument("the arrays do not belong together");
-    Job<BitRows> job{};
-    job.words = words.data(), job.count = count, job.n = n, job.last = last.data(), job.table = inverse ? qubit_classes().last_inv : qubit_classes().last;
-    job.x = {x.data(), stride, n}, job.z = {z.data(), stride, n}, job.phase_bits = phase.data();
-    job.first = first, job.end = end, job.inverse = inverse, job.start = start;
-    job.letters = letters.shape(0) ? letters.data() : nullptr;
-    run_job(job, isa);
+    const auto run = [&]<class Rows>(Job<Rows> job) {
+        job.words = words.data(), job.count = count, job.n = n, job.last = last.data(), job.table = inverse ? qubit_classes().last_inv : qubit_classes().last;
+        job.x = {x.data(), stride, n}, job.z = {z.data(), stride, n}, job.phase_bits = phase.data();
+        job.first = first, job.end = end, job.inverse = inverse, job.start = start;
+        job.letters = letters.shape(0) ? letters.data() : nullptr;
+        run_job(job, isa);
+    };
+    if (stride <= NarrowRows::kWords) run(Job<NarrowRows>{});
+    else run(Job<BitRows>{});
 }
 
 // Joins the words of pauli_run.cpp at q = 3.  Fills joined (as many words and 16 zeros), last and where (n each),

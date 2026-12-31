@@ -22,7 +22,7 @@ from . import _backend
 from . import _frame_draws as rules
 from . import circuit as _circuit
 from . import gatedata
-from ._circuit_object import _engine_kind, core_of_store, held_core
+from ._circuit_object import _engine_kind, core_of_store, held_core, ready_core  # noqa: F401
 from ._lazy_jit import thread_count
 from ._locks import under_lock
 from ._sampling import _sample_dtype
