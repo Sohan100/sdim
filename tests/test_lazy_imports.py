@@ -894,7 +894,7 @@ def test_common_first_calls_of_an_error_model_leave_numpy_random_and_pathlib(tmp
 
 
 @pytest.mark.parametrize("native", [True, False])
-@pytest.mark.parametrize("seed", ["7", "(1 << 64) + 3", "(1 << 128) + 3"])
+@pytest.mark.parametrize("seed", ["7", "(1 << 64) + 3", "(1 << 128) + 3", "(1 << 256) - 1", "1 << 256", "1 << 3000"])
 def test_the_rows_of_an_int_seed_do_not_depend_on_numpy_random(native, seed):
     """An int seed gives the rows of its SeedSequence, whether numpy.random is loaded or not."""
     def rows(first: str, given: str) -> list[str]:

@@ -17,6 +17,10 @@ from ._signals import interrupt_behind
 from ._workers import run_on_threads
 
 
+# The most 32-bit words of a seed that are mixed in Python. A longer seed loads `numpy.random`, which is then faster.
+_PLAIN_WORDS = 8
+
+
 def _fresh_seed() -> int:
     """An int that stands for seed=None: the 128 bits that a SeedSequence without entropy asks the system for."""
     return int.from_bytes(os.urandom(16), "little")
@@ -36,7 +40,7 @@ def _plain_seed(seed):
             return seed
     elif type(seed) not in (list, tuple, range):
         return seed
-    if len(seed) > 64:
+    if len(seed) > _PLAIN_WORDS:
         return seed
     words = []
     for entry in seed:
@@ -47,7 +51,7 @@ def _plain_seed(seed):
         words.append(entry & 0xFFFFFFFF)
         while entry := entry >> 32:
             words.append(entry & 0xFFFFFFFF)
-    if len(words) > 4 and not words[-1]:
+    if len(words) > _PLAIN_WORDS or len(words) > 4 and not words[-1]:
         return seed         # a zero word after the fourth counts, and an int has none at its end
     return sum(word << 32 * k for k, word in enumerate(words))
 
@@ -82,7 +86,7 @@ def _pool_of(seed: int, *spawn_key: int) -> list:
         for i in range(4):
             if i != source:
                 pool[i] = mixed(pool[i], pool[source])
-    for source in words[4:]:        # mixed(old, source) for each, written out for long seeds
+    for source in words[4:]:        # mixed(old, source) for each, written out because it is faster
         for i in range(4):
             word = source ^ const
             const = const * 0x931E8875 & 0xFFFFFFFF
@@ -109,7 +113,8 @@ def _stream_key(seed, *spawn_key: int) -> tuple:
         seq = seed if _is_sequence(seed) else np.random.SeedSequence(seed, spawn_key=spawn_key)
     else:
         seed = _fresh_seed() if seed is None else _plain_seed(seed)
-        seq = None if type(seed) is int and seed >= 0 else np.random.SeedSequence(seed)
+        plain = type(seed) is int and seed >= 0 and seed.bit_length() <= 32 * _PLAIN_WORDS
+        seq = None if plain else np.random.SeedSequence(seed, spawn_key=spawn_key)
     if seq is None:
         p0, p1, p2, p3 = _pool_of(seed, *spawn_key)
     else:

@@ -297,6 +297,11 @@ def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> 
     """`DetectorErrorModel.sample` for its checked `shots`, `dtype` and `bit_packed`, or None for the default walk."""
     dem = _with_number(dem)
     seed = _fresh_seed() if seed is None else _plain_seed(seed)
+    if type(seed) is not int and not _is_sequence(seed):
+        try:
+            seed = np.random.SeedSequence(seed)     # once for the call, and the native stream takes it
+        except (TypeError, ValueError):
+            pass        # not a seed: the default walk says so, after its checks of the model
     rows = _copied_rows(dem, seed)
     if rows is None:
         if type(dem.__dict__.get("mechanisms")) is not ModelStore:

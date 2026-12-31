@@ -1852,7 +1852,8 @@ def test_the_int_of_a_seed_gives_the_stream_of_its_seed_sequence():
             for spawn_key in ((), (9,), (9, 1)):
                 pool = np.random.SeedSequence(seed, spawn_key=spawn_key).pool.tolist()
                 assert _tasks._pool_of(plain, *spawn_key) == pool, seed
-    assert made > 400
+    assert made > 300
+    assert type(_tasks._plain_seed(list(range(1, 9)))) is int and type(_tasks._plain_seed(list(range(1, 10)))) is list
 
 
 
