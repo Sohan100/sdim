@@ -744,9 +744,10 @@ def _copy_default_table(gate_data: GateData) -> None:
         gate_data.num_gates = len(_DEFAULT_GATES)
 
 
-def _first_copy_table(*args):
+def _first_copy_table(gate_data, gate_type, templates, aliases, count):
     """
-    _copy_table until the extension has been looked up: puts sdim._native.gate_table_copy, which does what
+    The first table takes the gates used to record the templates. For later tables,
+    this installs sdim._native.gate_table_copy, which does what
     the Python code above does (the four fields of each gate in the same order), or _no_copy_table in
     _copy_table, and runs it.  From Python 3.12 the C++ version also watches the dicts of the table it fills,
     so that sdim.Circuit.add_gate reuses the lookups of a call across such tables while none has changed (see
@@ -759,7 +760,17 @@ def _first_copy_table(*args):
     if native is None:
         return False
     _copy_table = getattr(native, "gate_table_copy", _no_copy_table)
-    return _copy_table(*args)
+    # A single pop gives the gates to at most one caller, even across concurrent loads.
+    first = _first_gate_map.pop(gate_type, None)
+    if first is not None:
+        for name, _, _, defaults in templates:
+            if defaults is not None:
+                first[name].defaults = defaults.copy()
+        gate_data.gateMap = first
+        gate_data.aliasMap.update(aliases)
+        gate_data.num_gates = count
+        return True
+    return _copy_table(gate_data, gate_type, templates, aliases, count)
 
 
 def _no_copy_table(*args) -> bool:
@@ -770,6 +781,7 @@ _copy_table = _first_copy_table
 # _DEFAULT_GATES as (name, arg_count, gate_id, defaults), the fields of each Gate in their order: a
 # tuple, set once (the C++ version keeps its lookups for one).
 _DEFAULT_TEMPLATES: tuple = ()
+_first_gate_map = {}
 
 
 def _record_default_table() -> None:
@@ -779,6 +791,7 @@ def _record_default_table() -> None:
     _DEFAULT_TEMPLATES = tuple((name, arg_count, gate_id, defaults)
                                for gate_id, (name, arg_count, defaults) in enumerate(_DEFAULT_GATES))
     _DEFAULT_ALIASES.update(reference.aliasMap)
+    _first_gate_map[Gate] = reference.gateMap
 
 
 _record_default_table()

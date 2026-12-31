@@ -941,6 +941,46 @@ def test_a_change_to_one_gate_table_leaves_the_others_as_they_are(d):
     assert out[5:10] == [None] * 5 and out[10][1][1] != out[10][0][1]
 
 
+def test_first_repeated_qudit_error_names_primary_gate_with_shared_id():
+    circuit_module._KNOWN_CALLS.clear()
+    c = Circuit(2)
+    gates = c.gate_data.gateMap
+    gates["H"].gate_id = gates["CNOT"].gate_id
+    with pytest.raises(ValueError, match=r"^CNOT needs two different qudits\.$"):
+        c.add_gate("CNOT", 0, 0)
+
+
+def test_first_tables_and_calls_in_a_new_process():
+    subprocess.run([sys.executable, "-c", """
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+import pickle
+from sdim import Circuit
+
+barrier = Barrier(2)
+def build(q):
+    barrier.wait()
+    c = Circuit(3, q)
+    c.add_gates("H", [0, 1])
+    c.add_gates("CNOT", [0], [1])
+    c.add_gate("DETECTOR", expr="0")
+    return c
+
+with ThreadPoolExecutor(2) as pool:
+    a, b = pool.map(build, (4, 3))
+for c in (a, b):
+    assert pickle.loads(pickle.dumps(c)) == c
+    assert [op.name for op in c.operations] == ["H", "H", "CNOT", "DETECTOR"]
+a.gate_data.gateMap["H"].gate_id = 99
+a.gate_data.gateMap["N1"].defaults["prob"] = 0.5
+a.gate_data.aliasMap["CX"] = "H"
+assert b.gate_data == Circuit(3, 3).gate_data
+assert b.gate_data.gateMap["H"].gate_id != 99
+assert b.gate_data.gateMap["N1"].defaults["prob"] == 0.01
+assert b.gate_data.aliasMap["CX"] == "CNOT"
+"""], check=True)
+
+
 def test_a_change_to_the_default_table_is_seen_by_new_gate_tables_only(monkeypatch):
     import sdim.gatedata as gatedata
     def scenario():
