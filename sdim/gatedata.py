@@ -762,8 +762,8 @@ def _first_copy_table(gate_data, gate_type, templates, aliases, count):
     _copy_table = getattr(native, "gate_table_copy", _no_copy_table)
     # A single pop gives the table to at most one caller, also when two threads make their first one.
     first = _first_table.pop(gate_type, None)
-    if first is not None:
-        gate_data.gateMap, gate_data.aliasMap = first
+    if first is not None and first[2] is templates and first[3][0] is aliases and first[3] == first[4]:
+        gate_data.gateMap, gate_data.aliasMap = first[:2]
         gate_data.num_gates = count
         return True
     return _copy_table(gate_data, gate_type, templates, aliases, count)
@@ -777,7 +777,8 @@ _copy_table = _first_copy_table
 # _DEFAULT_GATES as (name, arg_count, gate_id, defaults), the fields of each Gate in their order: a
 # tuple, set once (the C++ version keeps its lookups for one).
 _DEFAULT_TEMPLATES: tuple = ()
-# The gateMap and aliasMap that the templates were read from, by their type of gate, until the first table takes them.
+# By their type of gate, until the first table takes them: the gateMap and aliasMap that the templates were read from, the templates, and
+# the dicts of the default table that can be edited with those of the two maps that they have to be equal to.
 _first_table: dict = {}
 
 
@@ -789,10 +790,18 @@ def _record_default_table() -> None:
     _DEFAULT_TEMPLATES = tuple((name, arg_count, gate_id, defaults)
                                for gate_id, (name, arg_count, defaults) in enumerate(_DEFAULT_GATES))
     _DEFAULT_ALIASES.update(reference.aliasMap)
-    _first_table[Gate] = reference.gateMap, reference.aliasMap
+    edited, recorded = [_DEFAULT_ALIASES], [reference.aliasMap]
+    for (*_, defaults), gate in zip(_DEFAULT_TEMPLATES, reference.gateMap.values()):
+        if defaults is not None:
+            edited.append(defaults)
+            recorded.append(gate.defaults)
+    _first_table[Gate] = reference.gateMap, reference.aliasMap, _DEFAULT_TEMPLATES, edited, recorded
 
 
 _record_default_table()
+# What this module defines, for sdim.stim_io, which can be imported after somebody has replaced a part.
+_OWN_PARTS = ((GateData, Gate, _first_table, _DEFAULT_GATES, False, False, _copy_default_table),
+              (GateData.__init__, _GET_GATE_ID, _GET_GATE_NAME))
 
 
 def __getattr__(name):

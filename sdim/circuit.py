@@ -2885,9 +2885,10 @@ class Circuit:
                     raise TypeError(f"{name} must be an integer, not {value!r}")
                 setattr(self, name, operator.index(value))
         fields = self.__dict__
-        # Testing an unread store for truth would materialize its arrays.
         operations = fields["operations"]
-        if (type(operations) is not _OperationStore or operations.unread is None) and not operations:
+        unread = operations.unread if type(operations) is _OperationStore else None
+        # Testing an unread store for truth would materialize its arrays, so its object is asked.
+        if (unread is None or not unread[1][0].rows()) and not operations:
             operations = fields["operations"] = _OperationStore()
         self._run_lock = operations.lock if type(operations) is _OperationStore else RLock()
         self.gate_data = self.gate_data or GateData(self.dimension)
@@ -4192,3 +4193,8 @@ def _after_fork_in_child() -> None:
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(before=_before_fork, after_in_parent=_after_fork_in_parent,
                         after_in_child=_after_fork_in_child)
+
+# What this module defines, for sdim.stim_io, which can be imported after somebody has replaced a part.
+_OWN_PARTS = ((Circuit, gatedata._OWN_PARTS[0][0], _OperationStore, RLock, _new_instructions, _lookups_replaced),
+              (Circuit.__init__, Circuit.__post_init__, Circuit.add_gate, Circuit.operations),
+              (vars(_OperationStore)["of_text"],))

@@ -95,13 +95,21 @@ def replacements():
     yield circuit_module, "GateData", type("GateData", (gatedata.GateData,), {})
     yield gatedata, "_DEFAULT_GATES", []
     yield native, "_CircuitCore", SimpleNamespace(from_text=lambda *args: None)
+    yield stim_io, "_Reader", type("_Reader", (stim_io._Reader,), {"__init__": lambda self, *a: (calls.append("reader"), READER_INIT(self, *a))[1]})
+    yield circuit_module, "_lookups_replaced", lambda table: (calls.append("lookups"), False)[1]
+    yield gatedata, "_copy_default_table", lambda table, old=gatedata._copy_default_table: (calls.append("table"), old(table))[1]
+    yield gatedata, "_DEFAULT_ALIASES", {**gatedata._DEFAULT_ALIASES, "MINE": "H"}
+    yield _backend, "_native", lambda: None
+    yield _backend, "_native_module", False
+    yield _backend, "_native", lambda: SimpleNamespace(_CircuitCore=SimpleNamespace(from_text=lambda *args: None), read_stim=lambda *args: None)
 
 
 calls = []
+READER_INIT = stim_io._Reader.__init__
 
 
 @needs_native
-@pytest.mark.parametrize("index", range(10))
+@pytest.mark.parametrize("index", range(17))
 def test_a_replaced_part_is_used_and_forgotten_again(monkeypatch, index):
     """The native step sees a change of anything that it does the work of, and the change back."""
     where, name, value = [*replacements()][index]
@@ -115,25 +123,29 @@ def test_a_replaced_part_is_used_and_forgotten_again(monkeypatch, index):
             calls.clear()
             try:
                 c = stim_io.from_stim(text, 3)
-                return repr(c.operations), type(c.gate_data).__name__, sorted({*calls})
+                return repr(c.operations), type(c.gate_data).__name__, "MINE" in c.gate_data.aliasMap, sorted({*calls} - {"lookups", "table"})
             except Exception as e:
                 return type(e), str(e)
 
+    _backend._native()
     before = stim_io.from_stim(text, 3)
-    assert type(native.circuit_of_text(native, text, 3, stim_io._TEXT_PARTS)) is Circuit
+    gatedata.GateData(3)            # the first table puts another function into gatedata._copy_table
+    assert type(native.circuit_of_text(text, 3, stim_io._TEXT_PARTS)) is Circuit
     assert outcome(False) == outcome(True)
     after = stim_io.from_stim(text, 3)
-    assert type(native.circuit_of_text(native, text, 3, stim_io._TEXT_PARTS)) is Circuit
+    assert type(native.circuit_of_text(text, 3, stim_io._TEXT_PARTS)) is Circuit
     assert repr(after.operations) == repr(before.operations)
 
 
 @needs_native
 def test_the_parts_have_to_be_whole():
-    for parts in (None, (), stim_io._TEXT_PARTS[:-1], (*stim_io._TEXT_PARTS[:-1], ("version",))):
+    for parts in (None, (), stim_io._TEXT_PARTS[:-1]):
         with pytest.raises(TypeError):
-            native.circuit_of_text(native, "H 0", 2, parts)
-    for d in (True, 2.0, "2"):
-        assert native.circuit_of_text(native, "H 0", d, stim_io._TEXT_PARTS) is False
+            native.circuit_of_text("H 0", 2, parts)
+    with pytest.raises(ValueError):
+        native.circuit_of_text("H 0", 2, (*stim_io._TEXT_PARTS[:-1], None))        # not the state
+    for d in (True, 2.0, "2", 2 ** 63, -2 ** 63 - 1):
+        assert native.circuit_of_text("H 0", d, stim_io._TEXT_PARTS) is False
 
 
 NAMES = sorted({*gatedata.GateData(2).gateMap, *gatedata.GateData(2).aliasMap, "h", "Cnot", "nope"})
@@ -208,3 +220,105 @@ def test_the_first_call_on_an_edited_table(monkeypatch, edit):
     finally:
         circuit_module._KNOWN_CALLS.clear()
         circuit_module._KNOWN_CALLS.update(old)
+
+
+def in_new_process(script, *args, **env):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(circuit_module.__file__)))
+    run = subprocess.run([sys.executable, "-W", "ignore", "-c", script, *args], capture_output=True, text=True, timeout=120,
+                         env={**os.environ, "PYTHONPATH": root, **env})
+    assert not run.returncode, run.stderr
+    return run.stdout, run.stderr
+
+
+REPLACED_FIRST = """
+import sys
+import sdim.circuit as circuit
+from sdim import gatedata
+seen = []
+def calling(where, name):
+    old = getattr(where, name)
+    def new(*args, **kwargs):
+        seen.append(name)
+        return old(*args, **kwargs)
+    setattr(where, name, new)
+case = sys.argv[1]
+if case == "GateData":
+    circuit.GateData = type("Mine", (gatedata.GateData,), {})
+elif case == "setattr":
+    circuit.Circuit.__setattr__ = lambda self, name, value: (seen.append(name), object.__setattr__(self, name, value))[1]
+elif case == "table":
+    calling(gatedata.GateData, "__init__")
+else:
+    calling(gatedata.GateData if hasattr(gatedata.GateData, case) and case[:2] != "__" else circuit.Circuit, case)
+from sdim.stim_io import from_stim
+for i in range(2):
+    c = from_stim("H 0\\nM 0\\n")
+    c.operations
+    print(type(c.gate_data).__name__, sorted({*seen}))
+    seen.clear()
+"""
+
+
+@pytest.mark.parametrize("case, table, called", [
+    ("__init__", "GateData", ["__init__"]), ("__post_init__", "GateData", ["__post_init__"]), ("table", "GateData", ["__init__"]),
+    ("get_gate_id", "GateData", None), ("GateData", "Mine", []), ("setattr", "GateData", None)])
+def test_a_part_replaced_before_the_reader_is_imported(case, table, called):
+    out, _ = in_new_process(REPLACED_FIRST, case)
+    first, second = out.splitlines()
+    assert first.startswith(table)
+    if called is None:
+        assert "[]" not in first and "[]" not in second
+    else:
+        assert first == second == f"{table} {called}"
+
+
+@pytest.mark.parametrize("make", ["Circuit(1, 3)", "from_stim('H 0', 3)"])
+@pytest.mark.parametrize("off", ["", "1"])
+def test_the_first_gate_table_has_the_edits_of_the_default_one(make, off):
+    out, _ = in_new_process(f"""
+from sdim import Circuit, gatedata
+from sdim.stim_io import from_stim
+names = [t[0] for t in gatedata._DEFAULT_TEMPLATES]
+gatedata._DEFAULT_TEMPLATES[names.index("N1")][3]["prob"] = 0.25
+gatedata._DEFAULT_ALIASES["MINE"] = "H"
+for i in range(3):
+    c = {make}
+    c.add_gate("N1", 0)
+    c.add_gate("MINE", 0)
+    print(c.operations[-2].params["prob"], c.operations[-1].name, [*vars(c.gate_data)], len(c.gate_data.gateMap) == c.gate_data.num_gates)
+""", SDIM_NO_NATIVE=off)
+    assert out.splitlines() == ["0.25 H ['gateMap', 'aliasMap', 'dimension', 'num_gates'] True"] * 3
+
+
+@needs_native
+@pytest.mark.parametrize("where", ["stim_io", "stim_io._Reader", "stim_io.from_stim"])
+def test_nothing_of_the_reader_is_kept_at_exit(where):
+    out, err = in_new_process(f"""
+from sdim import stim_io
+{where}.kept = stim_io.from_stim("H 0\\nM 0\\n"), stim_io.from_stim("M 0")
+print("done")
+""")
+    assert out == "done\n" and "leaked" not in err
+
+
+@needs_native
+def test_an_extension_without_the_native_step():
+    out, _ = in_new_process("""
+from sdim import _extension
+native = _extension.load()
+for name in ("circuit_of_text", "keep_text_parts", "text_state", "in_environment"):
+    delattr(native, name)
+from sdim.stim_io import from_stim
+print([op.name for op in from_stim("H 0\\nM 0").operations], from_stim("H 0").num_qudits)
+""")
+    assert out == "['H', 'M'] 1\n"
+
+
+@needs_native
+def test_an_empty_store_is_not_shared():
+    """A Circuit made with the store of an empty text has one of its own, and shares the store of a text with gates."""
+    for text, shared in (("", 0), ("H 0", 2)):
+        read = stim_io.from_stim(text)
+        other = Circuit(read.num_qudits, 2, vars(read)["operations"])
+        other.add_gate("X", 0)
+        assert len(read.operations) == shared and len(other.operations) == max(shared, 1)

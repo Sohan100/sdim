@@ -329,10 +329,10 @@ bool plain_shape(PyObject* primary, PyObject* count, bool has_control, bool has_
     return true;
 }
 
-// The lookups of _known_call for a call: 1 when the entry holds, 0 when Python is to check the
-// call, -1 on an error.
 int first_call(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has_target, PyObject* kwargs, Found& f);
 
+// The lookups of _known_call for a call: 1 when the entry holds, 0 when Python is to check the
+// call, -1 on an error.
 int resolve(PyObject* gate_data, PyObject* gate_name, bool has_control, bool has_target, PyObject* kwargs,
             Found& f) {
     // The key of _KNOWN_CALLS: (gate name, control is None, target is None, *kwargs).
@@ -484,25 +484,27 @@ int first_call(PyObject* gate_data, PyObject* gate_name, bool has_control, bool 
     nb::object upper = nb::steal(upper_of(gate_name));
     if (!upper.is_valid()) return -1;
     if (!PyUnicode_CheckExact(upper.ptr())) return 0;
-    PyObject* primary = PyDict_GetItemWithError(alias_map, upper.ptr());
-    if (primary == nullptr) {
+    nb::object named = nb::borrow(PyDict_GetItemWithError(alias_map, upper.ptr()));
+    if (!named.is_valid()) {
         if (PyErr_Occurred()) return -1;
-        primary = upper.ptr();
+        named = upper;
     }
+    PyObject* const primary = named.ptr();
     if (!PyUnicode_CheckExact(primary)) return 0;
     PyObject* const gate = PyDict_GetItemWithError(gate_map, primary);
     if (gate == nullptr) return PyErr_Occurred() ? -1 : 0;
-    PyObject* const id = plain_gate_id(gate);
-    if (id == nullptr || !PyLong_CheckExact(id)) return 0;
-    PyObject* const count = PyDict_GetItemWithError(dict_of(gate), s_arg_count);
-    if (count == nullptr) return PyErr_Occurred() ? -1 : 0;
-    if (!plain_shape(primary, count, has_control, has_target, kwargs)) return 0;
+    // Held, since the objects made below can start the collector up to Python 3.11.
+    const nb::object id = nb::borrow(plain_gate_id(gate));
+    if (!id.is_valid() || !PyLong_CheckExact(id.ptr())) return 0;
+    const nb::object count = nb::borrow(PyDict_GetItemWithError(dict_of(gate), s_arg_count));
+    if (!count.is_valid()) return PyErr_Occurred() ? -1 : 0;
+    if (!plain_shape(primary, count.ptr(), has_control, has_target, kwargs)) return 0;
     nb::object values = nb::none();
     if (is_text(primary, "N1") || is_text(primary, "N2")) {
         values = nb::steal(PySet_New(nullptr));     // emit puts the values of the call in it
         if (!values.is_valid()) return -1;
     }
-    const nb::object entry = nb::steal(PyTuple_Pack(6, upper.ptr(), primary, id, primary, count, values.ptr()));
+    const nb::object entry = nb::steal(PyTuple_Pack(6, upper.ptr(), primary, id.ptr(), primary, count.ptr(), values.ptr()));
     if (!entry.is_valid()) return -1;
     const nb::object key = f.key;
     // A new key changes nothing that is kept for the others.
@@ -1667,6 +1669,18 @@ PyMethodDef methods[] = {
 
 int append_call(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObject* target, PyObject* kwargs) {
     return known_calls == nullptr ? 0 : append(circuit, gate_name, control, target, kwargs);
+}
+
+bool is_gate_table_copy(PyObject* function) {
+    return function != nullptr && PyCFunction_CheckExact(function)
+           && PyCFunction_GET_FUNCTION(function) == (PyCFunction)(void (*)(void))guarded<gate_table_copy>;
+}
+
+void fill_gate_table(PyObject* gate_data, PyObject* gate_type, PyObject* templates, PyObject* aliases, PyObject* count) {
+    PyObject* const args[] = {gate_data, gate_type, templates, aliases, count};
+    PyObject* const done = gate_table_copy(nullptr, args, 5);
+    if (done == nullptr) throw nb::python_error();
+    Py_DECREF(done);
 }
 
 void bind_circuit_append(nb::module_& m) {
