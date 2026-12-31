@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from sdim import _backend
+from sdim._magic_xdem import XdemModel
 
 
 @pytest.fixture(scope="module")
@@ -117,15 +118,17 @@ def test_choose_sparse_walk_only_for_stock_avx2(apply, tmp_path, monkeypatch):
         model.sample(shots, bit_packed=True, seed=173)
         assert seen[-1] == expected
 
+    wide = {shots: model.sample(shots, bit_packed=True, seed=173) for shots in (2, 1024, 4096)}
+
     def invalid_isa():
         raise ValueError("unsupported ISA")
 
     monkeypatch.setattr(_backend, "native_isa", invalid_isa)
+    # The shots need none, so a wrong one changes nothing.
     for shots in (2, 1024, 4096):
-        with pytest.raises(ValueError, match="unsupported ISA"):
-            model.sample(shots, bit_packed=True, seed=173, threads=1)
-        with pytest.raises(ValueError, match="unsupported ISA"):
-            model.sample(shots, bit_packed=True, seed=173)
+        for threads in (1, None):
+            for x, y in zip(model.sample(shots, bit_packed=True, seed=173, threads=threads), wide[shots], strict=True):
+                np.testing.assert_array_equal(x, y)
     # The dedicated one-shot kernel never asks for this instruction set.
     # The general one-shot path must not depend on the form of the seed either.
     for seed in (173, 2**64, np.random.SeedSequence(173)):
@@ -146,3 +149,15 @@ def test_detector_writes_can_change_the_current_hit(apply):
     with pytest.raises(IndexError, match="shot out of bounds"):
         apply(det, obs, 8, hits, offsets, ptr, targets)
     assert det[0, 0] == 1
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
+def test_packed_shots_of_a_large_file_need_no_instruction_set(monkeypatch, tmp_path):
+    path = tmp_path / "large.dem"
+    path.write_text("".join(f"error(0.001) D{i % 500} D{500 + i % 400}\n" for i in range(70_000)))
+    want = XdemModel.from_file(path).sample(256, seed=1, bit_packed=True)
+    monkeypatch.setattr(_backend, "_default_isa", None)
+    monkeypatch.setenv("SDIM_NATIVE_ISA", "intentionally-invalid")
+    got = XdemModel.from_file(path).sample(256, seed=1, bit_packed=True)
+    for a, b in zip(want, got, strict=True):
+        np.testing.assert_array_equal(a, b)

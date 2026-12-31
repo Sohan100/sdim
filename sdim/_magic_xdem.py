@@ -1037,13 +1037,15 @@ class XdemModel:
         compact = type(columns) is _CompactColumns
         p, extended, ptr, idx = columns
         del columns
-        # Resolve the ISA before drawing so a bad override cannot fail only for certain seeds.
         sparse_isa = False
         if (shots > 1 and bit_packed is True and extended is None and ptr is not None
                 and type(p) is np.ndarray
                 and len(p) >= 65536 and type(self) is XdemModel and (compact or self.sampler_only)):
             from ._backend import native_isa as sparse_native_isa
-            sparse_isa = sparse_native_isa() in ("avx2", "avx512")
+            try:
+                sparse_isa = sparse_native_isa() in ("avx2", "avx512")
+            except ValueError:      # an instruction set that this CPU doesn't have, and the kernels below ask for none
+                pass
         rows = ()
         subsets = None
         if extended is None and len(p) * shots < 2 ** 62:
