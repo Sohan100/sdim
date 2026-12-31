@@ -13,14 +13,14 @@ from __future__ import annotations
 
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
 
-from shepherd import decoder_cache
+from shepherd import _loop_task, decoder_cache
 from shepherd.decoder import _loop_table_builder
 from shepherd.stats import AnonTaskStats
 from shepherd.task import compile_task_sampler, decoder_model, is_magic_model
@@ -44,7 +44,7 @@ class WorkerTask:
 
     strong_id: str
     dimension: int
-    dem: Any        # DetectorErrorModel, or the MagicDetectorErrorModel of a circuit with T gates
+    dem: Any        # DetectorErrorModel, the MagicDetectorErrorModel of a circuit with T gates, or a LoopModel
     decoder: str
     postselection: tuple[int, ...]
     # What the decoder is compiled from (`shepherd.task.decoder_model`), built by the collecting
@@ -65,6 +65,8 @@ class _Compiled:
     dimension: int
     # The sdim.magic.ExactCorrector of a task with correction="exact", else None.
     corrector: Any = None
+    # Whether the sampler and the decoder are those of a `LoopModel`.
+    by_passes: bool = False
     # The sdim.magic.MagicLoop of a task with correction "r2b" or "optimal", which is then also the sampler.
     loop: Any = None
     rng: Any = None
@@ -131,6 +133,15 @@ def _get_compiled(strong_id: str, state: WorkerState | None = None) -> _Compiled
         return state.compiled[strong_id]
     task = state.tasks[strong_id]
     decoder = _resolve_decoder(task.decoder, state)
+    if isinstance(task.dem, _loop_task.LoopModel):
+        # Neither of the two writes the passes out. The model is written out where one of them does not take it.
+        compiled_decoder = task.dem.decoder(decoder)
+        sampler = None if compiled_decoder is None else task.dem.sampler()
+        if sampler is not None:
+            compiled = _Compiled(sampler, compiled_decoder, np.zeros(0, dtype=np.int64), task.dimension, by_passes=True)
+            _keep_compiled(state, strong_id, compiled)
+            return compiled
+        task = replace(task, dem=task.dem.written())
     # A Clifford task's DEM is its own decoder model; a task with T gates gives first-order lines.
     model = task.decoder_model if task.decoder_model is not None else decoder_model(task.dem, decoder)
     if state.cache_dir is not None and decoder_cache.is_cacheable(decoder):
@@ -464,6 +475,9 @@ def run_fault_count_batch(strong_id: str, strata: list[tuple[int, int]], state: 
     if is_magic_model(state.tasks[strong_id].dem):
         raise ValueError("sampling='fault_count' is not supported for a circuit with T gates: its "
                          "task is sampled by sdim.magic, which draws no shots of a fixed fault count")
+    if isinstance(state.tasks[strong_id].dem, _loop_task.LoopModel):    # its sampler draws no shots of a fixed fault count
+        state.tasks[strong_id] = replace(state.tasks[strong_id], dem=state.tasks[strong_id].dem.written())
+        state.compiled.pop(strong_id, None)
     compiled = _get_compiled(strong_id, state)
     start = time.perf_counter()
     chunk = fault_count_chunk_shots(compiled.sampler)
@@ -538,6 +552,9 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
         errors, discards = run_loop_batch(compiled, shots, state.tasks[strong_id].correction)
         return strong_id, AnonTaskStats(shots=shots, errors=errors, discards=discards,
                                         seconds=time.perf_counter() - start)
+    if compiled.by_passes:
+        errors = _loop_task.count_errors(compiled.sampler, compiled.decoder, shots)
+        return strong_id, AnonTaskStats(shots=shots, errors=errors, seconds=time.perf_counter() - start)
     totals = AnonTaskStats()
     while True:
         left = shots - totals.shots

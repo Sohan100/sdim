@@ -37,6 +37,7 @@ from sdim import circuit as _circuit_module
 from sdim.dem import DetectorErrorModel, GeneratorLineModel
 from sdim.gatedata import (MAGIC_ONLY_CLIFFORD_GATE_IDS, MAGIC_ONLY_CLIFFORD_GATES, NON_CLIFFORD_GATE_IDS,
                            NON_CLIFFORD_GATES, GateData)
+from shepherd._loop_task import LoopModel, model_of
 
 # Prepend to strong_id to avoid diluting results from different versions
 STRONG_ID_SCHEMA = "shepherd-task-v2"     # v2: decoder version in the id
@@ -186,6 +187,25 @@ def compile_task_sampler(model: Any, dtype: Any = np.int64) -> Any:
     return model.compile_sampler(seed=None, dtype=dtype)
 
 
+def _payload_hash(payload: dict, dem: Any) -> str:
+    """
+    SHA-256 of `json.dumps({**payload, "dem": str(dem)}, sort_keys=True, separators=(",", ":"))`. The text of a `LoopModel`
+    goes into the hash in pieces and is never there as a whole.
+    """
+    pieces = dem.text_pieces() if isinstance(dem, LoopModel) else None
+    if pieces is None:
+        text = str(dem.written() if isinstance(dem, LoopModel) else dem)
+        blob = json.dumps({**payload, "dem": text}, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(blob.encode()).hexdigest()
+    before, behind = (json.dumps({k: v for k, v in payload.items() if (k < "dem") == first}, sort_keys=True,
+                                 separators=(",", ":"))[1:-1].encode() for first in (True, False))
+    digest = hashlib.sha256(b"{" + before + b',"dem":"')
+    for piece in pieces:
+        digest.update(piece)
+    digest.update(b'",' + behind + b"}")
+    return digest.hexdigest()
+
+
 def _detector_indices(postselection) -> tuple[int, ...]:
     """The distinct detector indices of a postselection, sorted, as Python ints.
 
@@ -319,14 +339,44 @@ class Task:
                 model cannot be built (`sdim.magic.MagicCircuitError`, a ValueError, for a circuit
                 with T gates outside the class that `sdim.magic` accepts).
         """
-        if self.detector_error_model is None:
-            object.__setattr__(self, "detector_error_model", circuit_model(self.circuit))
         dem = self.detector_error_model
+        if dem is None:
+            dem = self.__dict__["detector_error_model"] = circuit_model(self.circuit)
+        self._check_postselection(dem)
+        return dem
+
+    def _check_postselection(self, dem: Any) -> None:
         bad = [i for i in self.postselection if not 0 <= i < dem.num_detectors]
         if bad:
             raise ValueError(f"postselection refers to detectors {bad}, but the model has "
                              f"{dem.num_detectors} detectors")
-        return dem
+
+    def _model(self) -> Any:
+        """
+        `dem()`, or the `LoopModel` that stands for it (see _loop_task.py) while nobody has asked for the written-out model
+        of a circuit with a long loop. Both are of the circuit as it was at the first call.
+        """
+        fields = self.__dict__
+        loops = fields.get("_loops")
+        if loops is None and fields.get("detector_error_model") is None and not has_t_gates(self.circuit):
+            found = model_of(self.circuit)
+            if isinstance(found, LoopModel):
+                loops = fields.setdefault("_loops", found)
+                if fields.get("detector_error_model") is None:
+                    fields.pop("detector_error_model", None)        # from here on `_WrittenOnDemand` answers for it
+            elif found is not None:
+                fields["detector_error_model"] = found
+        if loops is None:
+            return self.dem()
+        self._check_postselection(loops)
+        return loops
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        loops = state.get("_loops")
+        if loops is not None and not isinstance(loops, LoopModel):      # see LoopModel.__reduce__
+            del self.__dict__["_loops"]
+            self.__dict__["detector_error_model"] = loops
 
     def strong_id(self, sampling: str = "direct") -> str:
         """
@@ -355,10 +405,9 @@ class Task:
         if sampling == "fault_count":
             return hashlib.sha256(f"{self.strong_id()}:fault_count".encode()).hexdigest()
         if self._strong_id is None:
-            dem = self.dem()
+            dem = self._model()
             payload = {
                 "schema": STRONG_ID_SCHEMA,
-                "dem": str(dem),
                 "decoder": self.decoder,
                 "decoder_version": _decoder_version(self.decoder),
                 "postselection": list(self.postselection),
@@ -368,7 +417,25 @@ class Task:
                 payload["correction"] = self.correction
                 # Up to 2.0.1 a fired line that names no fault was read as no fault at all (version 1).
                 payload["line_reading"] = _LINE_READING
-            blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-            object.__setattr__(self, "_strong_id", hashlib.sha256(blob.encode()).hexdigest())
+            object.__setattr__(self, "_strong_id", _payload_hash(payload, dem))
 
         return self._strong_id
+
+
+class _WrittenOnDemand:
+    """
+    `Task.detector_error_model` of a task that has only a `LoopModel`: the written-out model, made when it is read and kept from
+    then on. A task with a model, or with None, has it in its own fields, which come before this.
+    """
+
+    def __get__(self, task: Task | None, owner: type | None = None) -> Any:
+        loops = None if task is None else task.__dict__.get("_loops")
+        if loops is None:
+            return None if task is None else task.__dict__.get("detector_error_model")
+        model = task.__dict__.setdefault("detector_error_model", loops.written())
+        task.__dict__.pop("_loops", None)
+        return model
+
+
+# After the class, so that the dataclass still has None for its default.
+Task.detector_error_model = _WrittenOnDemand()

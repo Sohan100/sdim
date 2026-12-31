@@ -58,5 +58,7 @@ TileSource* tile_source_of(nanobind::handle rows);
 
 void bind_poisson_sparse(nanobind::module_& m);
 void bind_poisson_marks(nanobind::module_& m);
+// Adds loop_rows, the rows of a model that keeps its loop (loop_rows.cpp).
+void bind_loop_rows(nanobind::module_& m);
 
 }  // namespace sdim_native

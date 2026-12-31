@@ -102,7 +102,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/decode_match.cpp
     src/decode_match_folded.cpp
     src/decode_presolve.cpp
-    src/match_reach.cpp
+    src/match_reach.cpp src/tie_events.cpp
     src/decode_tables.cpp
     src/output_pool.cpp
     src/pauli_digits.cpp
@@ -126,7 +126,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/xdem_shots.cpp src/xdem_write.cpp
     src/magic_compile.cpp src/magic_shots.cpp
     src/magic_order.cpp src/magic_state.cpp
-    src/text_write.cpp
+    src/text_write.cpp src/loop_text.cpp
     src/circuit_text.cpp src/stim_write.cpp
     src/text_read.cpp src/dem_text_read.cpp
     src/stim_read.cpp
@@ -165,7 +165,7 @@ set(SDIM_SOURCES src/module.cpp src/cpu.cpp src/axpy_mod.cpp src/tableau_run.cpp
     src/record_relations.cpp src/power_relations.cpp src/record_rows.cpp src/record_shifts.cpp src/core_records.cpp src/noise_rates.cpp src/fixed_detectors.cpp src/first_row.cpp src/next_records.cpp
     src/m2d.cpp src/shot_text.cpp
     src/graphlike_split.cpp
-    src/poisson_sparse.cpp src/poisson_marks.cpp src/sample_decode.cpp
+    src/poisson_sparse.cpp src/poisson_marks.cpp src/loop_rows.cpp src/sample_decode.cpp
     src/worker_wait.cpp
     src/correlated_match.cpp
     src/flip_simulator.cpp src/poisson_fired.cpp

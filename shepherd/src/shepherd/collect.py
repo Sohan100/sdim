@@ -45,7 +45,7 @@ import numpy as np
 from shepherd.stats import (FaultCountStats, StatsWriter, TaskStats, _open_results,
                             note_settings_without_effect, same_settings)
 from shepherd.task import LOOP_CORRECTIONS, Task, decoder_model, is_magic_model
-from shepherd import decoder_cache
+from shepherd import _loop_task, decoder_cache
 from shepherd.worker import (WorkerState, WorkerTask, init_worker, run_batch, run_fault_count_batch,
                              warm_decoder_cache)
 from sdim._signals import raised_by_signal_handler
@@ -447,7 +447,7 @@ def _run_tasks(by_id: dict[str, Task], previous: dict[str, TaskStats], settings:
     to_warm = _missing_cache_entries(by_id, custom_decoders, cache_dir) if cache_dir and num_workers else []
 
     # A task with T gates sends its decoder model along, built once here (see decoder_model).
-    payloads = {i: _worker_task(i, t, custom_decoders) for i, t in by_id.items()}
+    payloads = {i: _worker_task(i, t, custom_decoders, by_fault_count) for i, t in by_id.items()}
     if num_workers == 0:
         executor: Executor = _InlineExecutor(WorkerState(payloads, custom_decoders, cache_dir))
         max_pending = 1
@@ -545,13 +545,31 @@ def _check_decoders(tasks: Iterable[Task], custom_decoders: dict[str, Any], pick
             Decoder.lookup(name)          # raises KeyError with the available names
 
 
-def _worker_task(strong_id: str, t: Task, custom_decoders: dict[str, Any]) -> WorkerTask:
+def _loop_model(t: Task, custom_decoders: dict[str, Any]) -> _loop_task.LoopModel | None:
+    """
+    What stands for the model of a task whose circuit has a long loop, or None where the written-out model is used: with a
+    postselection or a correction, and for a decoder that needs the model or is kept in the decoder cache.
+    """
+    if t.postselection or t.correction != "first_order":
+        return None
+    model = t._model()
+    if not isinstance(model, _loop_task.LoopModel):
+        return None
+    decoder = _decoder_or_class(t.decoder, custom_decoders)
+    return model if _loop_task.takes(decoder() if isinstance(decoder, type) else decoder, t.dimension) else None
+
+
+def _worker_task(strong_id: str, t: Task, custom_decoders: dict[str, Any], by_fault_count: bool = False) -> WorkerTask:
     """
     What a worker needs of a task. A task with T gates sends its decoder model along, built once
     here (see decoder_model). A task with correction "r2b" or "optimal" also sends the operator
     model of its circuit, and its decoder is compiled on that model's first-order lines, which
-    are the lines its hypotheses are read from.
+    are the lines its hypotheses are read from. A task with a long loop sends the loop (see _loop_task.py), but
+    for sampling by fault count.
     """
+    loops = None if by_fault_count else _loop_model(t, custom_decoders)
+    if loops is not None:
+        return WorkerTask(strong_id, t.dimension, loops, t.decoder, t.postselection)
     decoder = _decoder_or_class(t.decoder, custom_decoders)
     if t.correction in LOOP_CORRECTIONS:
         op = t.operator_model()
@@ -576,7 +594,7 @@ def _check_t_gate_tasks(tasks: Iterable[Task], custom_decoders: dict[str, Any], 
     is sampled.
     """
     for t in tasks:
-        if not is_magic_model(t.dem()):
+        if not is_magic_model(t._model()):
             continue
         where = f"the task with decoder {t.decoder!r} and metadata {t.json_metadata!r} is sampled by sdim.magic"
         if by_fault_count:
@@ -611,9 +629,12 @@ def _resolved_settings(by_id: dict[str, Task], custom_decoders: dict[str, Any]) 
         if not callable(resolve):
             out[i] = None
         else:
+            loops = _loop_model(t, custom_decoders)
             # The default reads no model, so the decoder model of a task with T gates is not built for it.
             reads_model = getattr(type(decoder), "resolved_params", None) is not Decoder.resolved_params
-            out[i] = resolve(decoder_model(t.dem(), decoder) if reads_model else t.dem()) or None
+            # A few passes have the tables and the largest mechanism of the whole model.
+            model = t.dem() if loops is None else loops.few
+            out[i] = resolve(decoder_model(model, decoder) if reads_model else model) or None
         if t.correction != "first_order":
             out[i] = {**(out[i] or {}), "correction": t.correction}
     return out

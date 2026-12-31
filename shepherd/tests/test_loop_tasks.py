@@ -1,0 +1,490 @@
+"""
+Tasks whose circuit repeats many rounds (`shepherd._loop_task`) against the written-out model: the ids, the law of the shots, the
+counts of errors, and what users do with a task: pickles, copies, edits of the circuit, stops and results files.
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import hashlib
+import json
+import os
+import pickle
+import random
+import signal
+import subprocess
+import sys
+import threading
+
+import numpy as np
+import pytest
+
+pytest.importorskip("sdim.dem")
+from sdim import Circuit  # noqa: E402
+from sdim._backend import _without_native  # noqa: E402
+from sdim.dem import DetectorErrorModel  # noqa: E402
+from test_from_circuit import random_circuit  # noqa: E402
+
+from shepherd import _loop_task, collect  # noqa: E402
+from shepherd._loop_task import LoopModel  # noqa: E402
+from shepherd.collect import _missing_cache_entries, _worker_task  # noqa: E402
+from shepherd.decoder import Decoder  # noqa: E402
+from shepherd.decoders import _folded, _from_circuit  # noqa: E402
+from shepherd.decoders._folded import _Folded  # noqa: E402
+from shepherd.decoders._jit import sdim_native  # noqa: E402
+from shepherd.stats import read_stats_file  # noqa: E402
+from shepherd.task import STRONG_ID_SCHEMA, Task, _decoder_version  # noqa: E402
+from shepherd.worker import WorkerState, _get_compiled, run_batch, run_fault_count_batch  # noqa: E402
+
+native = pytest.mark.skipif(not hasattr(sdim_native(), "LoopText"), reason="sdim._native without LoopText")
+DECODERS = ("union_find", "pymatching")
+
+
+@pytest.fixture
+def always(monkeypatch):
+    """The short graph wherever it can be used, however short the loop is."""
+    monkeypatch.setattr(_from_circuit, "_FEWEST", dict.fromkeys(_from_circuit._FEWEST, (0, 0)))
+    monkeypatch.setattr(_folded, "_LONGEST", 24)
+    monkeypatch.setattr(_loop_task, "_FEWEST", 1)
+
+
+def id_before(task: Task) -> str:
+    """`Task.strong_id` as it was written before a task could keep its loop, from the model of `from_circuit`."""
+    payload = {"schema": STRONG_ID_SCHEMA, "dem": str(DetectorErrorModel.from_circuit(task.circuit)), "decoder": task.decoder,
+               "decoder_version": _decoder_version(task.decoder), "postselection": list(task.postselection),
+               "json_metadata": task.json_metadata}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def other_circuit(seed: int, q: int, passes: int) -> Circuit:
+    """Loops with what `random_circuit` lacks: labels, tables of probabilities, observables in the rounds, no detectors."""
+    rng = random.Random(seed)
+    n = rng.randint(1, 3)
+    body, tail = Circuit(n + 1, q), Circuit(n + 1, q)
+    for i in range(n):
+        if rng.random() < 0.5:
+            body.add_gate("N1", i, pauli_probs={(1, 0): 0.01, (0, 1): rng.uniform(0.001, 0.01)})
+        body.add_gate("N1", i, prob=rng.uniform(0.001, 0.02), noise_channel=rng.choice("dfp"))
+        body.add_gate("CNOT", i, n)
+    body.add_gate("M", n)
+    kind = rng.randrange(5)
+    label = {"label": rng.choice(["check", 'a "label"\n', "\u00e9 1", ""])} if rng.random() < 0.6 else {}
+    if kind:
+        body.add_gate("DETECTOR", expr=f"rec[-1] + {q - 1}*rec[-2]", **label)
+    if kind == 1:
+        body.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]")
+    if kind == 2:
+        body.add_gate("RESET", n)
+    head = Circuit(n + 1, q)
+    head.add_gate("M", n)
+    for i in range(n):
+        tail.add_gate("M", i)
+    if rng.random() < 0.5:
+        tail.add_gate("DETECTOR", expr="rec[-1]", label="the last one")
+    if rng.random() < 0.7:
+        tail.add_gate("LOGICAL_OBSERVABLE", expr="rec[-1]", **label)
+    return head + body * passes + tail
+
+
+# -- the id --------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("part", range(8))
+def test_the_id_is_that_of_the_written_out_model(always, part):
+    """Circuits with one loop, several and none, whose numbers get another digit on the way."""
+    kept = 0
+    for seed in range(part * 1000, part * 1000 + 30):
+        rng = random.Random(seed)
+        q, passes = rng.choice((2, 3, 5)), rng.choice((1, 5, 14, 40, 130, 420))
+        make = other_circuit if seed % 3 == 0 else random_circuit
+        circuit = make(seed, q, passes)
+        task = Task(circuit, rng.choice(("union_find", "pymatching", "none", "mine")),
+                    json_metadata=rng.choice((None, {"p": 0.1, "a": '",\u00e9'}, [1, "dem"])))
+        want = id_before(task)
+        assert task.strong_id() == want, seed
+        kept += isinstance(task._model(), LoopModel)
+        # The model that comes out of the task then is that of `from_circuit`.
+        assert str(task.dem()) == str(DetectorErrorModel.from_circuit(circuit)), seed
+        assert task.strong_id() == Task(circuit, task.decoder, task.json_metadata, detector_error_model=task.dem()).strong_id()
+    assert kept or not hasattr(sdim_native(), "LoopText")
+
+
+@native
+def test_the_text_in_pieces(always):
+    """Pieces of any size are the escaped text, and a loop of a thousand passes and more is not written out for it."""
+    from sdim import _loop_model
+    for seed, q in ((1, 2), (4, 3), (9, 5)):
+        circuit = random_circuit(seed, q, 1500)
+        model = _loop_task.model_of(circuit)
+        want = json.dumps(str(DetectorErrorModel.from_circuit(circuit)))[1:-1].encode()
+        for size in (1, 1000, 1 << 20):
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(_loop_model, "_PIECE", size)
+                pieces = list(model.text_pieces())
+            assert b"".join(pieces) == want
+        assert len(pieces) < 5
+
+
+@native
+def test_a_text_that_does_not_go_on_is_refused():
+    few = "ERROR(0.1) D0=1 # N1[d]@1:q0\nERROR(0.1) D1=1 # N1[d]@3:q0\nERROR(0.1) D2=1 # N1[d]@5:q0\n"
+    more = few + "ERROR(0.1) D3=1 # N1[d]@7:q0\n"
+    made = sdim_native().LoopText(few, more, 1, 9)
+    assert made.fits
+    text = b"".join(iter(lambda: made.next(1), b"")).decode()
+    assert text == "".join(f"ERROR(0.1) D{i}=1 # N1[d]@{2 * i + 1}:q0\\n" for i in range(12))
+    changed = [more.replace("D3=1", "D4=1"), more.replace("D3=1", "D3=2"), more.replace("@7", "@8"),
+               more.replace("0.1) D1", "0.2) D1"), few[:-1] + "|\n", more.replace("N1[d]@7", 'N"[d]@7'), ""]
+    for other in changed:
+        assert not sdim_native().LoopText(few, other, 1, 9).fits, other
+
+
+# -- the shots -----------------------------------------------------------------------------------------------------------
+
+
+def characters(model, probes: list[dict]) -> np.ndarray:
+    """The mean of w ** (sum of c * value of t) over the shots of the model, w = exp(2 pi i / q), for each probe {t: c}."""
+    q, out = model.dimension, []
+    for probe in probes:
+        mean = 1.0 + 0j
+        for m in model.mechanisms:
+            sums = [sum(probe.get(t, 0) * v for t, v in g.items()) % q for g in m.generators]
+            if m.table is None:
+                mean *= 1.0 if not any(sums) else 1.0 - m.probability
+            else:
+                each = np.exp(2j * np.pi * (np.asarray(m.table.rows) @ sums) / q)
+                p = m.table.probabilities
+                mean *= 1 - p.sum() + (p * each).sum()
+        out.append(mean)
+    return np.array(out)
+
+
+@native
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_the_law_of_the_shots(always, q):
+    """
+    All means and all pairs of near columns, and pairs of far ones, are those of the written-out model. The limit is 6 standard
+    errors for some 5,000 numbers.
+    """
+    shots = 60_000
+    for seed in (2, 3, 8):
+        circuit = random_circuit(seed, q, 40)
+        model, written = _loop_task.model_of(circuit), DetectorErrorModel.from_circuit(circuit)
+        assert isinstance(model, LoopModel)
+        assert (model.num_detectors, model.num_observables) == (written.num_detectors, written.num_observables)
+        from sdim._loop_model import LoopSampler
+        sampler, width = LoopSampler.of(model._folded, seed), written.num_detectors + written.num_observables
+        rows = np.zeros((shots, width), dtype=np.int64)
+        for lo in range(0, shots, 20_000):
+            offsets, detectors, values, obs = sampler.sample_sparse(20_000, split=1 + lo // 20_000)
+            shot = np.repeat(np.arange(20_000), np.diff(offsets))
+            assert (np.diff(detectors)[np.diff(shot) == 0] > 0).all()
+            assert values.min() > 0 and values.max() < q
+            rows[lo + shot, detectors] = values
+            rows[lo:lo + 20_000, written.num_detectors:] = obs
+        rng = random.Random(seed)
+        probes = [{t: 1} for t in range(width)]
+        probes += [{t: rng.randrange(1, q), t + k: rng.randrange(1, q)} for k in (1, 2, 3, 5) for t in range(width - k)]
+        probes += [{rng.randrange(width): 1, rng.randrange(width): 1} for _ in range(100)]
+        probes += [{t: 1, width - 1: 1} for t in range(width - 1)]
+        want, got = characters(written, probes), []
+        for probe in probes:
+            total = sum(c * rows[:, t] for t, c in probe.items()) % q
+            got.append(np.exp(2j * np.pi * np.arange(q) / q) @ np.bincount(total, minlength=q) / shots)
+        assert np.abs(np.array(got) - want).max() < 6 * np.sqrt(1 / shots)
+
+
+@native
+def test_the_sections_are_the_lines_of_the_model(always):
+    """The rates that the sampler draws, moved to every pass, are the lines of the written-out model bit for bit."""
+    for seed in range(12):
+        q = (2, 3, 5)[seed % 3]
+        circuit = random_circuit(100 + seed, q, 30)
+        folded = _loop_task.model_of(circuit)._folded
+        detectors, _, written, blocks, sections = folded._sections()
+        lines = []
+        for i, (shift, model) in enumerate(sections):
+            count, step = blocks[i // 2] if i % 2 else (1, 0)
+            for p in range(count):
+                move = shift + p * step
+                lines += [(m.probability, [{t + move if t < written else t - written + detectors: v for t, v in g.items()}
+                                           for g in m.generators]) for m in model.mechanisms]
+        want = [(m.probability, m.generators) for m in DetectorErrorModel.from_circuit(circuit).mechanisms]
+        assert sorted(map(repr, ((p, [sorted(g.items()) for g in gs]) for p, gs in lines))) == \
+            sorted(map(repr, ((p, [sorted(g.items()) for g in gs]) for p, gs in want)))
+
+
+@native
+def test_shots_split_over_calls_and_threads():
+    """Calls go on where the last one ended, and threads that draw at once get rows of their own."""
+    from sdim._loop_model import LoopSampler
+    folded = _loop_task.model_of(random_circuit(1, 3, 2000))._folded
+    a, b = LoopSampler.of(folded, 5), LoopSampler.of(folded, 5)
+    for shots, split in ((1, 1), (7, 4), (300, 3), (0, 1), (2, 8)):
+        x, y = a.sample_sparse(shots, split), b.sample_sparse(shots, split)
+        assert all(map(np.array_equal, x, y)) and len(x[0]) == shots + 1 and x[3].shape == (shots, 1)
+    found = []
+    threads = [threading.Thread(target=lambda: found.append(a.sample_sparse(50))) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len({row[1].tobytes() for row in found}) == 6
+
+
+# -- the batches --------------------------------------------------------------------------------------------------------
+
+
+def state_of(task: Task, **decoders) -> WorkerState:
+    return WorkerState({"it": _worker_task("it", task, decoders)}, decoders)
+
+
+@native
+@pytest.mark.parametrize("name", DECODERS)
+@pytest.mark.parametrize("q", (2, 3, 5))
+def test_counts_of_equal_events(always, monkeypatch, name, q):
+    """The decoder of the written-out model counts the same errors for the rows that the worker drew."""
+    for seed in range(8):
+        circuit = random_circuit(200 + seed, q, 60 + 7 * seed, equal=seed % 2 == 1)
+        task = Task(circuit, name)
+        state = state_of(task)
+        compiled = _get_compiled("it", state)
+        if name == "pymatching" and q > 2:
+            assert not compiled.by_passes and isinstance(task.detector_error_model, DetectorErrorModel)
+            continue
+        if not compiled.by_passes:      # a line on more than two detectors
+            assert not isinstance(compiled.decoder, _Folded)
+            continue
+        assert isinstance(compiled.decoder, _Folded) and task.__dict__.get("detector_error_model") is None
+        flat = Decoder.create(name).compile_decoder_for_dem(DetectorErrorModel.from_circuit(circuit))
+        drawn, draw = [], type(compiled.sampler).sample_sparse
+        monkeypatch.setattr(type(compiled.sampler), "sample_sparse",
+                            lambda self, *a: drawn.append(draw(self, *a)) or drawn[-1])
+        monkeypatch.setattr(_loop_task, "_EVENTS", 100)
+        _, stats = run_batch("it", 500, state)
+        monkeypatch.undo()
+        monkeypatch.setattr(_from_circuit, "_FEWEST", dict.fromkeys(_from_circuit._FEWEST, (0, 0)))
+        monkeypatch.setattr(_folded, "_LONGEST", 24)
+        monkeypatch.setattr(_loop_task, "_FEWEST", 1)
+        assert stats.shots == 500 == sum(len(rows[0]) - 1 for rows in drawn) and len(drawn) > 1
+        assert stats.errors == sum((flat.decode_shots_sparse(*rows) != obs).any(axis=1).sum() for *rows, obs in drawn)
+
+
+@native
+def test_who_gets_the_loop(always):
+    """What the loop does not take goes the way of the written-out model."""
+    circuit = random_circuit(6, 2, 300)
+
+    class Mine(type(Decoder.create("union_find"))):
+        pass
+
+    for task, decoders, loops in (
+            (Task(circuit, "union_find"), {}, True), (Task(circuit, "pymatching"), {}, True),
+            (Task(circuit, "union_find", postselection=(1,)), {}, False), (Task(circuit, "none"), {}, False),
+            (Task(circuit, "mine"), {"mine": Mine()}, False), (Task(circuit, "mine"), {"mine": Decoder.create("union_find")}, True),
+            (Task(circuit, "union_find", detector_error_model=DetectorErrorModel.from_circuit(circuit)), {}, False),
+            (Task(random_circuit(6, 3, 300), "pymatching"), {}, False), (Task(random_circuit(6, 2, 3), "union_find"), {}, False)):
+        task.strong_id()
+        made = _worker_task("it", task, decoders)
+        assert isinstance(made.dem, LoopModel) == loops, task.decoder
+        _, stats = run_batch("it", 300, WorkerState({"it": made}, decoders))
+        assert stats.shots == 300
+    kept = Decoder.create("union_find")
+    kept.cacheable = True
+    assert not _loop_task.takes(kept, 2)
+    task = Task(circuit, "union_find")
+    assert not isinstance(_worker_task("it", task, {}, by_fault_count=True).dem, LoopModel)
+    assert run_fault_count_batch("it", [(1, 20)], WorkerState({"it": _worker_task("it", Task(circuit, "union_find"), {})}, {}))[1].shots == 20
+
+
+@native
+def test_the_cache_and_the_worker_agree(always, tmp_path):
+    class Kept(type(Decoder.create("union_find"))):
+        cacheable = True
+
+    circuit, kept = random_circuit(6, 2, 300), Kept()
+    tasks = {"a": Task(circuit, "union_find"), "b": Task(circuit, "kept")}
+    missing = _missing_cache_entries(tasks, {"kept": kept}, tmp_path)
+    assert missing == ["b"] and isinstance(tasks["a"]._model(), (LoopModel, DetectorErrorModel))
+    for name, task in tasks.items():
+        state = WorkerState({name: _worker_task(name, task, {"kept": kept})}, {"kept": kept}, tmp_path)
+        assert _get_compiled(name, state).by_passes == (name == "a")
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+# -- what users do with a task ---------------------------------------------------------------------------------------------
+
+
+@native
+def test_the_model_of_a_task_that_kept_its_loop(always):
+    """`detector_error_model` is None until something needed the model, as it always was, and then the written-out one."""
+    circuit = random_circuit(6, 2, 100)
+    want = str(DetectorErrorModel.from_circuit(circuit))
+    task = Task(circuit, "union_find")
+    assert task.detector_error_model is None and Task.detector_error_model is None
+    task.strong_id()
+    assert isinstance(task._model(), LoopModel)
+    model = task.detector_error_model
+    assert str(model) == want and task.dem() is model and task.detector_error_model is model and task._model() is model
+    for made in (dataclasses.replace(task, decoder="none"), copy.copy(task), copy.deepcopy(task), pickle.loads(pickle.dumps(task))):
+        assert str(made.dem()) == want
+    assert [f.default for f in dataclasses.fields(Task) if f.name == "detector_error_model"] == [None]
+    with pytest.raises(ValueError, match=r"postselection refers to detectors \[100000\]"):
+        Task(circuit, "union_find", postselection=(100_000,)).strong_id()
+
+
+@pytest.mark.parametrize("edit", ("gate", "list"))
+@pytest.mark.parametrize("ask", ("id", "model", "pickle", "batch"))
+def test_a_circuit_edited_after_the_id(always, ask, edit):
+    """The task keeps the model that the circuit had when it was first asked for one."""
+    circuit = random_circuit(6, 2, 100)
+    want, name = str(DetectorErrorModel.from_circuit(circuit)), Task(circuit, "union_find").strong_id()
+    task = Task(circuit, "union_find")
+    assert task.strong_id() == name
+    if edit == "gate":
+        circuit.add_gate("N1", 0, prob=0.2)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]")
+    else:
+        circuit.operations.pop()
+        circuit.operations.pop()
+    assert str(DetectorErrorModel.from_circuit(circuit)) != want
+    if ask == "pickle":
+        task = pickle.loads(pickle.dumps(task))
+    elif ask == "batch":
+        assert run_batch("it", 200, state_of(task))[1].shots == 200
+    elif ask == "id":
+        assert copy.deepcopy(task).strong_id() == name
+    assert task.strong_id() == name and str(task.dem()) == want
+    assert Task(circuit, "union_find").strong_id() != name
+
+
+@native
+def test_pickles(always):
+    task = Task(random_circuit(6, 2, 5000), "union_find", {"p": 1})
+    fresh = pickle.loads(pickle.dumps(task))
+    name = task.strong_id()
+    assert fresh.strong_id() == name
+    data = pickle.dumps(task)
+    made = pickle.loads(data)
+    assert isinstance(made._model(), LoopModel) and made.strong_id() == name
+    worker = pickle.dumps(_worker_task(name, task, {}))
+    assert len(worker) < 200_000
+    assert run_batch(name, 100, WorkerState({name: pickle.loads(worker)}, {}))[1].shots == 100
+    # A process without the extension makes the written-out model of it.
+    with _without_native():
+        made = pickle.loads(data)
+        assert isinstance(made.__dict__["detector_error_model"], DetectorErrorModel) and "_loops" not in made.__dict__
+        assert Task(made.circuit, "union_find", {"p": 1}).strong_id() == name
+
+
+def test_an_older_sdim(always, monkeypatch):
+    """Without the names that sdim 2.1 has, a task writes its model out."""
+    circuit = random_circuit(6, 2, 60)
+    name = Task(circuit, "union_find").strong_id()
+    for module in ("sdim._loop_model", "sdim._core_errors"):
+        with monkeypatch.context() as patch:
+            patch.setitem(sys.modules, module, None)
+            task = Task(circuit, "union_find")
+            assert task.strong_id() == name and type(task._model()) is DetectorErrorModel
+
+
+@native
+def test_threads_that_share_a_task(always):
+    """Threads that ask one task for its id, its model and batches at once."""
+    for _ in range(10):
+        task, found = Task(random_circuit(6, 2, 400), "union_find"), []
+        want = str(DetectorErrorModel.from_circuit(task.circuit))
+        jobs = [lambda: found.append(task.strong_id()), lambda: found.append(str(task.dem()) == want),
+                lambda: found.append(run_batch("it", 50, state_of(task))[1].shots),
+                lambda: found.append(task.detector_error_model is None or str(task.detector_error_model) == want)] * 2
+        threads = [threading.Thread(target=job) for job in jobs]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(found) == 8 and found.count(50) == 2 and len({x for x in found if isinstance(x, str)}) == 1
+        assert found.count(False) == 0
+
+
+@pytest.mark.parametrize("workers", (0, 1, 4))
+def test_collect_goes_on_from_a_file(tmp_path, workers):
+    """Workers get the loop, and a second run goes on from the rows of the first one and of a task with its model written out."""
+    circuit = random_circuit(6, 2, 4000)
+    path, tasks = tmp_path / "rows.jsonl", [Task(circuit, name, {"r": 4000}) for name in DECODERS]
+    model = DetectorErrorModel.from_circuit(circuit)
+    before = [Task(circuit, name, {"r": 4000}, detector_error_model=model) for name in DECODERS]
+    first = collect(tasks=before, num_workers=0, max_shots=300, save_resume_filepath=path)
+    found = collect(tasks=tasks, num_workers=workers, max_shots=2000, save_resume_filepath=path)
+    assert [s.shots for s in first] == [300, 300] and [s.shots for s in found] == [2000, 2000]
+    assert [s.strong_id for s in found] == [s.strong_id for s in first]
+    assert [s.decoder_settings for s in found] == [s.decoder_settings for s in first]
+    assert sorted(s.shots for s in read_stats_file(path).values()) == [2000, 2000]
+    if hasattr(sdim_native(), "LoopText"):
+        assert all(isinstance(t._model(), LoopModel) for t in tasks)
+
+
+@native
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
+def test_ctrl_c(always):
+    """An interrupt at any moment leaves the task and the worker as they were or done."""
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop
+
+    circuit = random_circuit(6, 2, 20_000)
+    name = Task(circuit, "union_find").strong_id()
+    before, stopped = signal.signal(signal.SIGALRM, stop), 0
+    try:
+        for i in range(60):
+            task = Task(circuit, "union_find")
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 0.0005 * (i + 1))
+                task.strong_id()
+                state = state_of(task)
+                while True:
+                    run_batch("it", 200, state)
+            except Stop:
+                stopped += 1
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+            assert task.strong_id() == name
+            assert run_batch("it", 5, state_of(task))[1].shots == 5
+    finally:
+        signal.signal(signal.SIGALRM, before)
+    assert stopped == 60
+
+
+MEMORY_CHECK = """
+from test_from_circuit import random_circuit
+from shepherd.collect import _worker_task
+from shepherd.task import Task
+from shepherd.worker import WorkerState, run_batch
+
+def peak():
+    return next(int(line.split()[1]) for line in open("/proc/self/status") if line.startswith("VmHWM")) / 1024
+
+def run(rounds):
+    for name in ("union_find", "pymatching"):
+        task = Task(random_circuit(6, 2, rounds), name)
+        i = task.strong_id()
+        assert run_batch(i, 40, WorkerState({i: _worker_task(i, task, {})}, {}))[1].shots == 40
+
+run(10_000)
+before = peak()
+run(300_000)
+print(peak() - before)
+"""
+
+
+@native
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_memory_does_not_grow_with_the_rounds():
+    """Written out, 300,000 rounds take more than a GiB. What is left is for the events of the shots."""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([os.path.dirname(__file__), *sys.path])}
+    out = subprocess.run([sys.executable, "-c", MEMORY_CHECK], capture_output=True, text=True, env=env, timeout=300)
+    assert out.returncode == 0, out.stderr
+    assert float(out.stdout) < 60

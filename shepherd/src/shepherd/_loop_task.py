@@ -1,0 +1,135 @@
+"""
+_loop_task.py -- a task whose circuit repeats many rounds, without writing the rounds out.
+
+Internal: `Task`, `collect` and `run_batch` use it, and its names may change. native/folded-decoder-graph.md has the
+measurements.
+
+sdim keeps the error model of a circuit with a REPEAT as one pass of the loop with its count. From that come the text that
+`Task.strong_id` hashes, a decoder on a graph of a few passes (`decoders/_from_circuit.py`) and a sampler. The ids are those of
+the written-out model, the shots have its law, and the predictions are its predictions. Everything that this way does not take
+goes the way of the written-out model.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+# A batch is drawn and decoded in pieces of about so many events for each thread, whose rows take a few MiB.
+_EVENTS = 1 << 16
+# A loop of fewer passes than so many times those of the short model is written out, which takes no longer.
+_FEWEST = 4
+
+
+class LoopModel:
+    """The error model of a circuit with a long loop, as the circuit was when this was made."""
+
+    def __init__(self, circuit: Any, core: Any, folded: Any, block: int, short: int):
+        self._circuit, self._core, self._folded = circuit, core, folded
+        self._block, self._short = block, short
+        self.dimension = folded.dimension
+        # The model with a few passes. It has the gates, the tables and the observables of the whole one.
+        self.few = folded.with_passes(block, short)
+        passes, detectors, *_ = folded.blocks[block]
+        self.num_detectors = self.few.num_detectors + (passes - short) * detectors
+        self.num_observables = self.few.num_observables
+
+    def written(self) -> Any:
+        """The written-out DetectorErrorModel, a new one for each call."""
+        model = self._folded._written(True)
+        if model is None and self._is_current():        # too large for the walk
+            from shepherd.task import circuit_model
+            model = circuit_model(self._circuit)
+        return self._folded.unroll() if model is None else model
+
+    def _is_current(self) -> bool:
+        """Whether the circuit is still the one that this was made from."""
+        from sdim._circuit_object import held_core
+        held = held_core(self._circuit)
+        return held is not None and held[0] is self._core
+
+    def text_pieces(self):
+        """`str(self.written())` as it stands inside a JSON string, in pieces of bytes, or None where it has to be written out."""
+        from sdim._loop_model import text_pieces
+        return text_pieces(self._folded, self._block, self._short)
+
+    def sampler(self) -> Any | None:
+        """A sampler with fresh entropy, or None."""
+        from sdim._loop_model import LoopSampler
+        return LoopSampler.of(self._folded)
+
+    def decoder(self, decoder: Any) -> Any | None:
+        """`decoder` compiled on the graph of a few passes, or None where that would not pay or not give the same predictions."""
+        from shepherd.decoders._from_circuit import _on_a_short_graph
+        return _on_a_short_graph(decoder, self._folded)
+
+    def __reduce__(self) -> tuple:
+        # The native walk can't be pickled. It is made again from the circuit, unless that was changed since.
+        if self._is_current():
+            return _loaded, (self._circuit,)
+        return _same, (self.written(),)
+
+
+def _same(model: Any) -> Any:
+    return model
+
+
+def _loaded(circuit: Any) -> Any:
+    found = model_of(circuit)
+    if found is None:           # this process has no extension, say
+        from shepherd.task import circuit_model
+        return circuit_model(circuit)
+    return found
+
+
+def model_of(circuit: Any) -> Any | None:
+    """
+    The LoopModel of a circuit, or its DetectorErrorModel where the loops are too short for one, or None for a circuit without
+    loops and for one that only `DetectorErrorModel.from_circuit` reads.
+    """
+    try:
+        from sdim._circuit_object import held_core
+        from sdim._core_errors import FoldedErrorModel, _one_observable_in_several_lines
+        from sdim._loop_model import text_pieces  # noqa: F401
+        from sdim.circuit import _has_loops
+    except ImportError:         # an older sdim
+        return None
+    if not _has_loops(circuit):
+        return None
+    held = held_core(circuit)
+    if held is None or _one_observable_in_several_lines(circuit):
+        return None
+    folded = FoldedErrorModel.from_core(held[0], held[1])
+    if folded is None:
+        return None
+    from shepherd.decoders._from_circuit import longest_block, short_passes
+    block = longest_block(folded)
+    if block is not None:
+        passes, detectors, *_ = folded.blocks[block]
+        short = short_passes(folded.spans[block])
+        if detectors and passes >= _FEWEST * short and folded.with_passes(block, short) is not None:
+            return LoopModel(circuit, held[0], folded, block, short)
+    return folded._written(True)
+
+
+def takes(decoder: Any, q: int) -> bool:
+    """Whether `decoder` can be compiled from a LoopModel. One that is kept on disk is compiled from the written-out model."""
+    from shepherd.decoder_cache import is_cacheable
+    from shepherd.decoders._from_circuit import _takes
+    return _takes(decoder, q) and not is_cacheable(decoder)
+
+
+def count_errors(sampler: Any, decoder: Any, shots: int) -> int:
+    """Draws `shots` shots, decodes them, and counts those with a wrong prediction. It holds the rows of a few of them at a time."""
+    from shepherd.decoders._sample_decode import _team
+    threads = _team()
+    step = max(1, int(threads * _EVENTS / max(sampler.events, 1.0)))
+    errors = done = 0
+    while done < shots:
+        now = min(step, shots - done)
+        *rows, observables = sampler.sample_sparse(now, threads)
+        predictions = decoder._decode_shots_sparse_threads(*rows, threads)
+        errors += int(np.count_nonzero((predictions != observables).any(axis=1)))
+        done += now
+    return errors
