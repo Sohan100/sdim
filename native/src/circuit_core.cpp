@@ -469,39 +469,40 @@ struct Leave {};        // for the reader of sdim.stim_io
 struct Name {
     std::string_view text;
     enum What : std::uint8_t { gate, noise1, noise2, measure_reset, word, detector, observable, coordinates, shift, repeat, product, output, decision, measure_product, nothing } what;
-    I32 id = 0;
+    std::int16_t id = 0;
     CoreShape shape = CoreShape::one;
     char channel = 0;
     bool tagged = true;     // whether a tag has no meaning
-    std::array<std::uint8_t, 8> steps{};        // of a word, up to the first 0
+    char record = 0;        // the Pauli that a record in place of the first qubit controls
     bool every_q = false;   // whether a word has a meaning at q > 2
+    std::array<std::uint8_t, 7> steps{};        // of a word, up to the first 0
 };
+static_assert(sizeof(Name) == 32);
 
 // A word is a gate of Stim as gates of sdim, the ones of `ONE_QUBIT`, `TWO_QUBIT` and `_Reader` in sdim.stim_io. A step is a gate
 // plus its place, the second qubit of a pair, both, or both the other way round. Without one it is on the first.
 constexpr int X = 1, Z = 3, H = 5, P = 7, PInv = 8, CX = kCoreCnot, CZ = 11, SWAP = kCoreSwap;
 constexpr int kSecond = 64, kPair = 128, kBack = 192;
 
-constexpr Name one(std::string_view text, std::array<std::uint8_t, 8> steps, bool every_q = false) {
-    return {text, Name::word, 0, CoreShape::one, 0, true, steps, every_q};
+constexpr Name one(std::string_view text, std::array<std::uint8_t, 7> steps, bool every_q = false) {
+    return {text, Name::word, 0, CoreShape::one, 0, true, 0, every_q, steps};
 }
-// With kCoreFeedback as its id the first qubit can also be a record.
-constexpr Name two(std::string_view text, std::array<std::uint8_t, 8> steps, I32 id = 0) {
-    return {text, Name::word, id, CoreShape::two, 0, true, steps, false};
+constexpr Name two(std::string_view text, std::array<std::uint8_t, 7> steps, char record = 0) {
+    return {text, Name::word, 0, CoreShape::two, 0, true, record, false, steps};
 }
 
 constexpr Name kNames[] = {
-    {"CX", Name::gate, 9, CoreShape::two}, {"DEPOLARIZE2", Name::noise2, kCoreN2, CoreShape::two},
+    {"CX", Name::gate, CX, CoreShape::two, 0, true, 'X'}, {"DEPOLARIZE2", Name::noise2, kCoreN2, CoreShape::two},
     {"DETECTOR", Name::detector}, {"TICK", Name::gate, kCoreTick, CoreShape::none},
     {"H", Name::gate, 5}, {"DEPOLARIZE1", Name::noise1, kCoreN1, CoreShape::one, 'd'},
     {"X_ERROR", Name::noise1, kCoreN1, CoreShape::one, 'f'}, {"Z_ERROR", Name::noise1, kCoreN1, CoreShape::one, 'p'},
     {"M", Name::gate, kCoreM}, {"MR", Name::measure_reset, kMeasureReset}, {"R", Name::gate, kCoreReset},
     {"QUBIT_COORDS", Name::coordinates}, {"SHIFT_COORDS", Name::shift}, {"OBSERVABLE_INCLUDE", Name::observable},
-    {"REPEAT", Name::repeat}, {"CZ", Name::gate, 11, CoreShape::two}, {"S", Name::gate, 7, CoreShape::one, 0, false},
+    {"REPEAT", Name::repeat}, {"CZ", Name::gate, CZ, CoreShape::two, 0, true, 'Z'}, {"S", Name::gate, 7, CoreShape::one, 0, false},
     {"S_DAG", Name::gate, 8, CoreShape::one, 0, false}, {"X", Name::gate, 1}, {"Z", Name::gate, 3},
     {"SWAP", Name::gate, 13, CoreShape::two}, {"MX", Name::gate, kCoreMX}, one("RX", {kCoreReset, H}, true),
-    {"CNOT", Name::gate, 9, CoreShape::two}, {"MZ", Name::gate, kCoreM}, {"RZ", Name::gate, kCoreReset},
-    {"MRZ", Name::measure_reset, kMeasureReset}, {"ZCX", Name::gate, 9, CoreShape::two}, {"ZCZ", Name::gate, 11, CoreShape::two},
+    {"CNOT", Name::gate, CX, CoreShape::two, 0, true, 'X'}, {"MZ", Name::gate, kCoreM}, {"RZ", Name::gate, kCoreReset},
+    {"MRZ", Name::measure_reset, kMeasureReset}, {"ZCX", Name::gate, CX, CoreShape::two, 0, true, 'X'}, {"ZCZ", Name::gate, CZ, CoreShape::two, 0, true, 'Z'},
     {"T", Name::gate, kCoreT}, {"T_DAG", Name::gate, kCoreTInv}, {"T_INV", Name::gate, kCoreTInv}, {"CS", Name::gate, kCoreCS, CoreShape::two},
     {"CS_DAG", Name::gate, kCoreCSInv, CoreShape::two}, {"CS_INV", Name::gate, kCoreCSInv, CoreShape::two},
     {"CH", Name::gate, kCoreCH, CoreShape::two}, {"CCZ", Name::gate, kCoreCCZ, CoreShape::three},
@@ -518,7 +519,7 @@ constexpr Name kNames[] = {
     one("C_XYNZ", {P, H, Z}), one("C_NZYX", {H, P, X}), one("C_ZNYX", {H, PInv}), one("C_ZYNX", {H, PInv, X}),
     one("MY", {PInv, kCoreMX, P}), one("RY", {kCoreReset, H, P}), one("MRY", {PInv, kCoreMX, P, kCoreReset, H, P}),
     one("MRX", {kCoreMX, kCoreReset, H}, true),
-    two("CY", {P, CZ | kPair, CX | kPair}, kCoreFeedback), two("ZCY", {P, CZ | kPair, CX | kPair}, kCoreFeedback),
+    two("CY", {P, CZ | kPair, CX | kPair}, 'Y'), two("ZCY", {P, CZ | kPair, CX | kPair}, 'Y'),
     two("XCX", {H, CX | kPair, H}), two("XCY", {H, P, CZ | kPair, CX | kPair, H}), two("XCZ", {CX | kBack}),
     two("YCX", {PInv, H, CX | kPair, H, P}), two("YCY", {H, P, H, CX | kPair, H, CX | kBack, P}),
     two("YCZ", {PInv, CX | kBack, P}), two("ISWAP", {P, P | kSecond, CZ | kPair, SWAP | kPair}),
@@ -985,7 +986,23 @@ private:
         } else if (values != (noise || name.what == Name::observable || name.what == Name::decision ? 1 : 0) && name.what != Name::coordinates && name.what != Name::shift && name.what != Name::detector) {
             throw Leave{};
         }
+        if (name.record) {
+            const auto left = static_cast<std::size_t>(end_ - p_);
+            const void* const stop = std::memchr(p_, '\n', left);
+            std::string_view line(p_, stop ? static_cast<std::size_t>(static_cast<const char*>(stop) - p_) : left);
+            const bool record = line.substr(0, line.find('#')).find('[') != line.npos;
+            if (record) return records_and_qudits(tag, name.record);
+        }
         switch (name.what) {
+            case Name::gate:
+                if (value != 0.0) break;        // a measurement with noise
+                if (name.shape == CoreShape::none) {
+                    finish_line();
+                    return c_.append(kind(name.id, name.shape, tag), nullptr, 0);
+                }
+                qudits();
+                if (words_.empty()) return;
+                return c_.append(kind(name.id, name.shape, tag), words_.data(), static_cast<I64>(words_.size()));
             case Name::nothing:
             case Name::coordinates:
                 return qudits();
@@ -1026,17 +1043,6 @@ private:
             }
             default: break;
         }
-        if (name.id == kCoreCnot || name.id == 11 || name.id == kCoreFeedback) {
-            const auto left = static_cast<std::size_t>(end_ - p_);
-            const void* const stop = std::memchr(p_, '\n', left);
-            std::string_view line(p_, stop ? static_cast<std::size_t>(static_cast<const char*>(stop) - p_) : left);
-            const bool record = line.substr(0, line.find('#')).find('[') != line.npos;
-            if (record) return records_and_qudits(tag, name.id == 11 ? 'Z' : name.id == kCoreFeedback ? 'Y' : 'X');
-        }
-        if (name.shape == CoreShape::none) {
-            finish_line();
-            return c_.append(kind(name.id, name.shape, tag), nullptr, 0);
-        }
         qudits();
         if (q_ != 2 && (name.channel == 'y' || (name.what == Name::word && !name.every_q))) throw Leave{};
         if (noise) {
@@ -1049,7 +1055,7 @@ private:
             }
         }
         if (words_.empty()) return;
-        if (measures && value != 0.0) return measure_noisily(name.id == kCoreMX, tag, value);
+        if (measures) return measure_noisily(name.id == kCoreMX, tag, value);
         if (name.what == Name::word) return write_word(name, tag);
         if (name.channel == 'y') {              // a flip between P_INV and P, qudit by qudit
             const I32 before = kind(8, CoreShape::one, tag), flip = kind(kCoreN1, CoreShape::one, tag, 'f', value), after = kind(7, CoreShape::one, tag);
@@ -1077,7 +1083,7 @@ private:
             int place;
         } steps[std::tuple_size_v<decltype(name.steps)>];
         std::size_t count = 0;
-        for (; name.steps[count]; ++count) {
+        for (; count < name.steps.size() && name.steps[count]; ++count) {
             const int place = name.steps[count] & kBack;
             steps[count] = {kind(name.steps[count] & ~kBack, place >= kPair ? CoreShape::two : CoreShape::one, tag), place};
         }
