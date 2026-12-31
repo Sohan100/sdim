@@ -765,7 +765,7 @@ nb::object core_object(std::shared_ptr<CircuitCore> core) {
 std::shared_ptr<const CircuitCore> core_of(nb::handle object) { return nb::cast<const Handle&>(object).core; }
 
 HeldCore held_core(nb::handle circuit) {
-    const nb::object found = nb::module_::import_("sdim._circuit_core").attr("held_core")(circuit);
+    const nb::object found = nb::module_::import_("sdim._circuit_object").attr("circuit_core")().attr("held_core")(circuit);
     if (found.is_none()) return {};
     return {nb::cast<const Handle&>(nb::object(found[0])).core, nb::object(found[1])};
 }
