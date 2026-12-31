@@ -432,6 +432,7 @@ class _Folded:
         length = min(max(short, length or short), passes)
         self._whole = None                      # the decoder of the whole graph, when a shot needs it
         self._whole_fails = False               # whether there was no memory for it where it only saves time
+        self._seen = self._shots = 0            # events and shots so far, counted where the whole graph can save time
         self._levels = [self._level(compiled if length == short else self._compiled(length), length)]
         repeated = (self._levels[0].hi - self._levels[0].lo - self._reach) // self.period.detectors
         self.margin = min(max(repeated // 5, 0), 2) if margin is None else margin
@@ -601,18 +602,27 @@ class _Folded:
         self.last_counts = tuple(counts.tolist())
         return out
 
-    def _whole_pays(self, events: int) -> bool:
-        """Whether a call with so many events is for the whole graph, where that gives the same predictions sooner."""
+    def _whole_pays(self, events: int, to_come: float = 0) -> bool:
+        """
+        Whether a call with so many events is for the whole graph, where that gives the same predictions sooner. `to_come` are the
+        events that are expected after it.
+        """
         return False
 
-    def _wants_whole(self) -> bool:
-        """Whether the next shots are for the whole graph, and there is memory for it as far as is known."""
-        return not self._whole_fails and self._whole_pays(0)
+    def _wants_whole(self, to_come: int = 0) -> bool:
+        """
+        Whether the next shots are for the whole graph, and there is memory for it as far as is known. `to_come` is how many shots
+        are left. They are expected to have as many events as those before, and if that is enough for the whole graph there is no
+        reason to wait.
+        """
+        done = self._shots
+        return not self._whole_fails and self._whole_pays(0, self._seen / done * max(0, to_come) if done else 0)
 
     def _decode_piece(self, ptr, det, val) -> np.ndarray:
         """The predictions of rows of sdim's own sampler, on the calling thread and on the short graph."""
-        self._whole_pays(int(ptr[-1]))          # counts the events
-        return self._decode(ptr, det, val)[0]
+        out = self._decode(ptr, det, val)[0]
+        self._whole_pays(int(ptr[-1]))          # counts the events, after `_decode` counted the shots
+        return out
 
     def _parts(self, ptr, det, val, every: bool) -> tuple:
         """
@@ -863,12 +873,12 @@ class FoldedMatching(_Folded):
                 raise NotFolded("PyMatching's choice in a tie at q > 2 depends on the graph")
             self._passes_per_share = _PASSES_PER_SHARE * 0.4
 
-    def _whole_pays(self, events: int) -> bool:
+    def _whole_pays(self, events: int, to_come: float = 0) -> bool:
         if not self._as_whole:
             return False
         self._seen += events
         edges = self.passes * self.period.edges
-        return (self._seen > _EVENTS_PER_EDGE * edges and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
+        return (self._seen + to_come > _EVENTS_PER_EDGE * edges and edges * _BYTES_PER_EDGE < _FLAT_MEMORY
                 or self._whole is not None and 2 * self._ties > self._shots)
 
     def _leaps(self, levels: list) -> bool:

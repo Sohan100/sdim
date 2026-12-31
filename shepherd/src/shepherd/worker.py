@@ -138,11 +138,9 @@ def _get_compiled(strong_id: str, state: WorkerState | None = None, by_passes: b
     decoder = _resolve_decoder(task.decoder, state)
     if isinstance(task.dem, _loop_task.LoopModel):
         # Neither of the two writes the passes out. The model is written out where one of them does not take it.
-        sampler = task.dem.sampler() if by_passes else None
-        if sampler is not None and task.dem.soon_whole(decoder, sampler, task.expected_shots):
-            sampler = None
-        compiled_decoder = None if sampler is None else task.dem.decoder(decoder)
-        if compiled_decoder is not None:
+        compiled_decoder = task.dem.decoder(decoder) if by_passes else None
+        sampler = None if compiled_decoder is None else task.dem.sampler()
+        if sampler is not None:
             compiled = _Compiled(sampler, compiled_decoder, np.zeros(0, dtype=np.int64), task.dimension, by_passes=True)
             _keep_compiled(state, strong_id, compiled)
             return compiled
@@ -559,7 +557,8 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
                                         seconds=time.perf_counter() - start)
     totals = AnonTaskStats()
     while compiled.by_passes:
-        done, errors = _loop_task.count_errors(compiled.sampler, compiled.decoder, shots - totals.shots)
+        done, errors = _loop_task.count_errors(compiled.sampler, compiled.decoder, shots - totals.shots,
+                                               state.tasks[strong_id].expected_shots)
         totals = totals + AnonTaskStats(shots=done, errors=errors)
         if totals.shots >= shots:
             totals.seconds = time.perf_counter() - start

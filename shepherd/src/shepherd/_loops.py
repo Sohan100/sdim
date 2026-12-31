@@ -73,6 +73,8 @@ def _closed(loops: Any, items: Any, is_body: bool) -> list | None:
         else:
             if item.name == "LOGICAL_OBSERVABLE" and hasattr(item, "_stim_index"):
                 return None         # `_observable_sums.carry` reads the list
+            if any(type(value) is dict for value in (item.params or {}).values()):
+                return None         # a `pauli_probs`, which the noisy circuit shares with this one, also after an edit
             now.append(item)
             after_tick = item.name == "TICK"
     if is_body and not after_tick:

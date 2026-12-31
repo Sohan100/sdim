@@ -31,9 +31,6 @@ _FEWEST = 4
 # Python 3.13, a new process each time, written out and by passes in ms: surface d = 3 41.1 and 44.7 at 89,000 operations, 48.0 and
 # 39.2 at 111,000, repetition d = 9 31.5 and 33.0 at 98,000, 37.7 and 36.6 at 113,000.
 _SMALLEST = 100_000
-# With fewer lines than this a run of many shots for matching starts with the written-out model. At 20,000 shots, d = 3 and 9 and
-# 37,000 and 59,000 lines the two set-ups cost 15 to 30 % of the run. With 87,000 to 140,000 lines the other way was faster or as fast.
-_FEW_LINES = 80_000
 # Only the longest loop is kept. A model that would still have more than this share of its detectors is written out.
 _MOST_LEFT = 0.3
 
@@ -87,21 +84,6 @@ class LoopModel:
         """A sampler with fresh entropy, or None."""
         from sdim._loop_model import LoopSampler
         return LoopSampler.of(self._folded)
-
-    def soon_whole(self, decoder: Any, sampler: Any, shots: int) -> bool:
-        """
-        Whether so many shots make the matching decoder go over to the whole graph, of a circuit so small that starting with it
-        takes less time than setting up both.
-        """
-        from sdim.dem import _held_mechanisms
-
-        from shepherd.decoders import _folded
-        from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
-        if type(decoder) is not MatchingDecoder:
-            return False
-        # More than the edges, as several lines can have the same detectors. And fewer events than detectors fire.
-        lines = len(_held_mechanisms(self.few)) * self._folded.blocks[self._block][0] / self._short
-        return lines < _FEW_LINES and shots * sampler.events > _folded._EVENTS_PER_EDGE * lines
 
     def decoder(self, decoder: Any) -> Any | None:
         """`decoder` compiled on the graph of a few passes, or None where that would not pay or not give the same predictions."""
@@ -172,15 +154,20 @@ def takes(decoder: Any, q: int) -> bool:
     return _takes(decoder, q) and not is_cacheable(decoder)
 
 
-def count_errors(sampler: Any, decoder: Any, shots: int) -> tuple[int, int]:
+def count_errors(sampler: Any, decoder: Any, shots: int, expected: int = 0) -> tuple[int, int]:
     """
     Draws up to `shots` shots, decodes them, and returns how many it did and how many of them have a wrong prediction. It stops
-    before the last one where the whole graph would now decode them sooner. Each thread draws, decodes and counts a piece of the
+    before the last one where the whole graph would decode them and the later ones sooner. `expected` is how many shots this
+    decoder gets in all, if that is known. Each thread draws, decodes and counts a piece of the
     shots at a time, so no rows are joined and none are held for longer than that.
     """
     from sdim.dem import _run_tasks
 
     from shepherd.decoders._sample_decode import _team
+    # Only between two batches. The first is often so small that the whole graph would not pay for it alone, and it says how
+    # many events a shot has.
+    if decoder._wants_whole(expected - decoder._shots):
+        return 0, 0
     threads = _team() if decoder._releases else 1
     events = max(sampler.events, 1.0)
     # At least one piece for each thread, if they have something to do.
@@ -193,7 +180,7 @@ def count_errors(sampler: Any, decoder: Any, shots: int) -> tuple[int, int]:
 
         def piece(i: int) -> None:
             # Asked before the draw: shots that were drawn count, whatever they are.
-            if decoder._wants_whole():
+            if decoder._wants_whole(shots - done):
                 return
             *rows, observables = sampler.rows(places[i])
             found[i] = int(np.count_nonzero((decoder._decode_piece(*rows) != observables).any(axis=1)))

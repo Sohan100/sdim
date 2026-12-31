@@ -586,7 +586,8 @@ The stream has tiles of 4,096 shots, four times those of other samplers, because
 holds a few MiB whatever its number of shots is, plus the events of one shot where a single one has more. The matching decoder
 makes the whole graph after 15 events for each of its edges, if that graph is not too large, because it decodes faster from there on.
 Then the task goes on as one without loops, with the sampler of the written-out model. `collect` knows the most shots that it
-will ask for. If they are enough for the switch and the model has fewer than 80,000 lines, the task starts with the written-out model at once.
+will ask for. The first batch goes by passes and says how many events a shot has. If the shots that are left will be enough for the
+switch, the task goes over after that batch.
 
 **What still writes the model out.** `Task.dem()` and `Task.detector_error_model` for whoever asks, a model that the user gave,
 postselection, corrections, T gates, sampling by fault count, other decoders, decoders with options, a decoder that is kept in the
@@ -655,51 +656,51 @@ of the two versions. With workers the time has the start of their processes in i
 | repetition 9 | 2,000 | union-find | 100,000 | 0 | 0.37 | 0.35 | 281,215 | 34 | 15 |
 | repetition 9 | 2,000 | union-find | 20,000 | 4 | 1.56 | 0.54 | 37,279 | 112 | 59 |
 | repetition 9 | 2,000 | union-find | 100,000 | 4 | 2.05 | 1.35 | 71,235 | 112 | 59 |
-| repetition 9 | 2,000 | matching | 1,000 | 0 | 0.14 | 0.05 | 21,739 | 80 | 14 |
-| repetition 9 | 2,000 | matching | 20,000 | 0 | 0.17 | 0.14 | 134,318 | 57 | 58 |
-| repetition 9 | 2,000 | matching | 100,000 | 0 | 0.32 | 0.31 | 310,463 | 58 | 59 |
-| repetition 9 | 2,000 | matching | 20,000 | 4 | 1.68 | 0.65 | 30,248 | 154 | 104 |
-| repetition 9 | 2,000 | matching | 100,000 | 4 | 1.99 | 0.74 | 138,581 | 154 | 104 |
+| repetition 9 | 2,000 | matching | 1,000 | 0 | 0.10 | 0.04 | 22,272 | 80 | 14 |
+| repetition 9 | 2,000 | matching | 20,000 | 0 | 0.14 | 0.13 | 152,323 | 58 | 58 |
+| repetition 9 | 2,000 | matching | 100,000 | 0 | 0.26 | 0.27 | 372,301 | 58 | 59 |
+| repetition 9 | 2,000 | matching | 20,000 | 4 | 1.39 | 0.56 | 36,437 | 154 | 105 |
+| repetition 9 | 2,000 | matching | 100,000 | 4 | 1.75 | 0.93 | 110,865 | 154 | 105 |
 | repetition 9 | 20,000 | union-find | 1,000 | 0 | 0.79 | 0.11 | 9,074 | 291 | 16 |
 | repetition 9 | 20,000 | union-find | 20,000 | 0 | 2.29 | 0.68 | 29,040 | 291 | 16 |
 | repetition 9 | 20,000 | union-find | 100,000 | 0 | 9.10 | 2.97 | 34,797 | 291 | 16 |
 | repetition 9 | 20,000 | union-find | 20,000 | 4 | 13.9 | 1.92 | 10,788 | 659 | 59 |
 | repetition 9 | 20,000 | union-find | 100,000 | 4 | 23.4 | 4.23 | 23,577 | 659 | 59 |
-| repetition 9 | 20,000 | matching | 1,000 | 0 | 1.63 | 0.13 | 8,203 | 694 | 18 |
-| repetition 9 | 20,000 | matching | 20,000 | 0 | 1.86 | 1.59 | 12,069 | 485 | 492 |
-| repetition 9 | 20,000 | matching | 100,000 | 0 | 4.67 | 4.65 | 21,951 | 482 | 492 |
-| repetition 9 | 20,000 | matching | 20,000 | 4 | 14.2 | 3.07 | 6,779 | 1019 | 505 |
-| repetition 9 | 20,000 | matching | 100,000 | 4 | 17.3 | 7.21 | 14,691 | 1046 | 511 |
+| repetition 9 | 20,000 | matching | 1,000 | 0 | 1.17 | 0.13 | 8,032 | 686 | 18 |
+| repetition 9 | 20,000 | matching | 20,000 | 0 | 1.56 | 1.21 | 16,767 | 483 | 490 |
+| repetition 9 | 20,000 | matching | 100,000 | 0 | 3.23 | 2.93 | 34,863 | 482 | 490 |
+| repetition 9 | 20,000 | matching | 20,000 | 4 | 10.6 | 2.21 | 8,032 | 918 | 512 |
+| repetition 9 | 20,000 | matching | 100,000 | 4 | 12.4 | 4.52 | 20,543 | 918 | 511 |
 | surface 3 | 2,000 | union-find | 1,000 | 0 | 0.10 | 0.05 | 22,523 | 48 | 14 |
 | surface 3 | 2,000 | union-find | 20,000 | 0 | 0.28 | 0.23 | 85,251 | 59 | 15 |
 | surface 3 | 2,000 | union-find | 100,000 | 0 | 1.31 | 1.09 | 94,554 | 60 | 16 |
 | surface 3 | 2,000 | union-find | 20,000 | 4 | 2.82 | 0.94 | 20,477 | 160 | 58 |
 | surface 3 | 2,000 | union-find | 100,000 | 4 | 3.86 | 1.95 | 51,862 | 160 | 58 |
-| surface 3 | 2,000 | matching | 1,000 | 0 | 0.34 | 0.08 | 12,547 | 133 | 20 |
-| surface 3 | 2,000 | matching | 20,000 | 0 | 0.53 | 0.36 | 53,937 | 338 | 112 |
-| surface 3 | 2,000 | matching | 100,000 | 0 | 1.16 | 0.73 | 137,231 | 338 | 113 |
-| surface 3 | 2,000 | matching | 20,000 | 4 | 3.83 | 1.66 | 12,429 | 271 | 210 |
-| surface 3 | 2,000 | matching | 100,000 | 4 | 3.56 | 1.83 | 55,735 | 266 | 223 |
+| surface 3 | 2,000 | matching | 1,000 | 0 | 0.26 | 0.07 | 13,966 | 133 | 21 |
+| surface 3 | 2,000 | matching | 20,000 | 0 | 0.42 | 0.29 | 68,705 | 339 | 110 |
+| surface 3 | 2,000 | matching | 100,000 | 0 | 0.73 | 0.62 | 158,932 | 339 | 110 |
+| surface 3 | 2,000 | matching | 20,000 | 4 | 2.68 | 1.26 | 18,938 | 266 | 317 |
+| surface 3 | 2,000 | matching | 100,000 | 4 | 2.88 | 1.59 | 60,245 | 372 | 355 |
 | surface 3 | 20,000 | union-find | 1,000 | 0 | 2.00 | 0.21 | 4,733 | 432 | 16 |
 | surface 3 | 20,000 | union-find | 20,000 | 0 | 5.83 | 1.95 | 9,620 | 432 | 16 |
 | surface 3 | 20,000 | union-find | 100,000 | 0 | 28.8 | 8.81 | 10,537 | 432 | 16 |
 | surface 3 | 20,000 | union-find | 20,000 | 4 | 25.4 | 3.10 | 6,586 | 1103 | 59 |
 | surface 3 | 20,000 | union-find | 100,000 | 4 | 54.6 | 10.9 | 9,044 | 1107 | 58 |
-| surface 3 | 20,000 | matching | 1,000 | 0 | 5.50 | 0.27 | 3,785 | 966 | 21 |
-| surface 3 | 20,000 | matching | 20,000 | 0 | 16.5 | 7.86 | 2,500 | 1696 | 903 |
-| surface 3 | 20,000 | matching | 100,000 | 0 | 42.2 | 34.8 | 2,801 | 1664 | 1051 |
-| surface 3 | 20,000 | matching | 20,000 | 4 | 31.2 | 8.84 | 2,162 | 2441 | 1382 |
-| surface 3 | 20,000 | matching | 100,000 | 4 | 43.8 | 18.0 | 5,320 | 2543 | 1267 |
+| surface 3 | 20,000 | matching | 1,000 | 0 | 3.47 | 0.20 | 5,005 | 1017 | 21 |
+| surface 3 | 20,000 | matching | 20,000 | 0 | 12.0 | 6.99 | 3,241 | 1676 | 1182 |
+| surface 3 | 20,000 | matching | 100,000 | 0 | 31.4 | 25.2 | 3,957 | 1633 | 903 |
+| surface 3 | 20,000 | matching | 20,000 | 4 | 24.8 | 8.20 | 2,554 | 2507 | 1799 |
+| surface 3 | 20,000 | matching | 100,000 | 4 | 32.4 | 16.7 | 6,061 | 2616 | 1795 |
 | surface 5 | 1,000 | union-find | 1,000 | 0 | 0.23 | 0.07 | 14,225 | 72 | 17 |
 | surface 5 | 1,000 | union-find | 20,000 | 0 | 0.53 | 0.39 | 48,333 | 83 | 18 |
 | surface 5 | 1,000 | union-find | 100,000 | 0 | 2.38 | 1.71 | 53,897 | 84 | 18 |
 | surface 5 | 1,000 | union-find | 20,000 | 4 | 4.63 | 1.39 | 14,103 | 235 | 60 |
 | surface 5 | 1,000 | union-find | 100,000 | 4 | 6.30 | 2.23 | 43,812 | 235 | 60 |
-| surface 5 | 1,000 | matching | 1,000 | 0 | 0.40 | 0.09 | 10,684 | 136 | 23 |
-| surface 5 | 1,000 | matching | 20,000 | 0 | 0.74 | 0.78 | 26,130 | 183 | 181 |
-| surface 5 | 1,000 | matching | 100,000 | 0 | 1.46 | 1.41 | 70,681 | 190 | 188 |
-| surface 5 | 1,000 | matching | 20,000 | 4 | 5.49 | 1.66 | 10,357 | 370 | 209 |
-| surface 5 | 1,000 | matching | 100,000 | 4 | 6.03 | 3.06 | 34,306 | 362 | 272 |
+| surface 5 | 1,000 | matching | 1,000 | 0 | 0.28 | 0.09 | 11,723 | 138 | 23 |
+| surface 5 | 1,000 | matching | 20,000 | 0 | 0.60 | 0.56 | 35,926 | 183 | 180 |
+| surface 5 | 1,000 | matching | 100,000 | 0 | 1.12 | 1.12 | 87,758 | 190 | 186 |
+| surface 5 | 1,000 | matching | 20,000 | 4 | 3.42 | 1.57 | 12,536 | 362 | 258 |
+| surface 5 | 1,000 | matching | 100,000 | 4 | 4.63 | 1.94 | 53,220 | 539 | 434 |
 
 ### From a study
 
@@ -709,7 +710,7 @@ the body once. That is right for a closed loop, one with a TICK or the start of 
 its body. Three things go from one instruction to the next while the noise is put on: the gates that are copied together, the qudits
 touched in the layer, and whether the layer measures. A TICK ends all three, so every pass starts with nothing carried over and gets
 the same noise. Loops inside loops follow the same rule. For all other loops, for fewer than 8 passes, for circuits read from Stim
-text with observables, and for a subclass of `NoiseModel` the circuit is written out as before.
+text with observables, for loops with a table of Pauli rates of their own, and for a subclass of `NoiseModel` the circuit is written out as before.
 
 Written out, which reading `circuit.operations` does, the circuit has the instructions of before. The gates of a round that shared
 one params dict share it still, and no two rounds do. `sdim._repeat.of_lists` takes care of that.

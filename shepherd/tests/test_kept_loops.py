@@ -150,6 +150,22 @@ def test_a_circuit_edited_after_the_call(written):
     assert task.strong_id() == name != Task(noisy, "union_find").strong_id() == Task(want, "union_find").strong_id()
 
 
+def test_tables_of_rates_stay_shared():
+    """The noisy circuit has the tables of Pauli rates of the circuit it was made from, so an edit of one shows in both."""
+    body = Circuit(2, 2)
+    body.add_gate("N1", 0, pauli_probs={(1, 0): 0.01})
+    body.add_gate("H", 0)
+    body.add_gate("TICK")
+    circuit = Circuit(2, 2) + body * 20
+    noisy = NoiseModel.circuit_level(2, 0.01).apply(circuit)
+
+    def tables(c: Circuit) -> list:
+        return [op.params["pauli_probs"] for op in c.operations if "pauli_probs" in op.params]
+
+    given = {id(table) for table in tables(circuit)}
+    assert given and given <= {id(table) for table in tables(noisy)}
+
+
 def test_a_model_of_its_own_and_errors(written, monkeypatch):
     class Counting(NoiseModel):
         calls = 0

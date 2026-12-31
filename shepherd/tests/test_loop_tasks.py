@@ -271,7 +271,7 @@ def state_of(task: Task, **decoders) -> WorkerState:
 @pytest.mark.parametrize("q", (2, 3, 5))
 def test_counts_of_equal_events(always, monkeypatch, name, q):
     """The decoder of the written-out model counts the same errors for the rows that the worker drew."""
-    monkeypatch.setattr(_Folded, "_wants_whole", lambda self: False)    # test_from_many_events_on_the_whole_graph_decodes has that
+    monkeypatch.setattr(_Folded, "_wants_whole", lambda self, to_come=0: False)    # test_from_many_events_on_the_whole_graph_decodes has that
     for seed in range(8):
         circuit = random_circuit(200 + seed, q, 60 + 7 * seed, equal=seed % 2 == 1)
         task = Task(circuit, name)
@@ -338,20 +338,27 @@ def test_from_many_events_on_the_whole_graph_decodes(always, monkeypatch, memory
 
 
 @native
-def test_a_long_run_starts_where_it_will_end(always, monkeypatch):
-    """Only the matching decoder of a small circuit with a known, large number of shots starts with the written-out model."""
-    circuit = random_circuit(7, 2, 200, equal=True)
+def test_a_long_run_goes_over_after_its_first_batch(always, monkeypatch):
+    """With enough shots to come, only the matching decoder goes over to the written-out model, and only between two batches."""
+    circuit, few = random_circuit(7, 2, 200, equal=True), 60
 
-    def by_passes(name: str, **settings) -> bool:
+    def by_passes(name: str, shots: tuple, **settings) -> list:
         task = Task(circuit, name)
-        kept = dataclasses.replace(_worker_task("it", task, {}), **settings)
-        return _get_compiled("it", WorkerState({"it": kept}, {})).by_passes
+        state = WorkerState({"it": dataclasses.replace(_worker_task("it", task, {}), **settings)}, {})
+        found = []
+        for n in shots:
+            assert run_batch("it", n, state)[1].shots == n
+            found.append(state.compiled["it"].by_passes)
+        return found
 
-    assert by_passes("pymatching") and by_passes("pymatching", expected_shots=10)
-    assert not by_passes("pymatching", expected_shots=10**9) and by_passes("union_find", expected_shots=10**9)
-    monkeypatch.setattr(_loop_task, "_FEW_LINES", 1)
-    assert by_passes("pymatching", expected_shots=10**9)
-    monkeypatch.undo()
+    compiled = _get_compiled("it", WorkerState({"it": _worker_task("it", Task(circuit, "pymatching"), {})}, {}))
+    monkeypatch.setattr(_folded, "_EVENTS_PER_EDGE",
+                        20 * few * compiled.sampler.events / (compiled.decoder.passes * compiled.decoder.period.edges))
+    assert by_passes("pymatching", (few, few)) == [True, True]
+    assert by_passes("pymatching", (few, few), expected_shots=3 * few) == [True, True]
+    assert by_passes("pymatching", (few, few), expected_shots=10**9) == [True, False]
+    assert by_passes("union_find", (few, few), expected_shots=10**9) == [True, True]
+    assert by_passes("pymatching", (few, 1000 * few)) == [True, False]
 
 
 @native
