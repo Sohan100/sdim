@@ -26,6 +26,30 @@ public:
     virtual void flags(unsigned char* out) const = 0;
 };
 
+// The values and flags of shot 0 of the seed. The caller has checked that the circuit has as many records.
+template <class Values>
+void kept_records(const KeptShot& from, std::uint64_t seed, Values& values, std::vector<std::uint8_t>& deterministic) {
+    const std::size_t records = from.records(), width = from.width();
+    values.resize(records);
+    deterministic.resize(records);
+    std::vector<std::uint8_t> bytes(records * width);
+    from.write(seed, 0, bytes.data());
+    from.flags(deterministic.data());
+    for (std::size_t r = 0; r < records; ++r) {
+        std::uint32_t value = 0;
+        if (width == 1) {
+            value = bytes[r];
+        } else if (width == 2) {
+            std::uint16_t half;
+            std::memcpy(&half, bytes.data() + 2 * r, 2);
+            value = half;
+        } else {
+            std::memcpy(&value, bytes.data() + 4 * r, 4);
+        }
+        values[r] = value;
+    }
+}
+
 // Record r is constant[r] plus the terms start[r] .. start[r + 1].  coef is empty at q = 2.
 struct KeptShots final : KeptShot {
     std::uint32_t q = 0, symbols = 0;

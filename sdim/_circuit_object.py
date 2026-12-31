@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from . import _backend
 from . import circuit as _circuit
+from ._signals import raised_by_signal_handler
 from .gatedata import _held_params
 
 
@@ -54,6 +55,7 @@ def held_core(circuit):
     """
     (core, objects, known) of core_of_store or core_of_chp for a circuit as it is now, or None. The store keeps it until it changes,
     and a circuit that has only been read from a text has it already. `known` is a dict for what is found out about the object.
+    After a few noiseless shots of such a circuit the object gets the forms that sdim._symbol_run keeps for later ones.
     """
     n, q = circuit.num_qudits, circuit.dimension
     while True:
@@ -64,6 +66,10 @@ def held_core(circuit):
         if unread is not None:
             core = unread[1][0]
             if core.num_qudits == n and core.dimension == q:
+                if call := core.wants_forms():
+                    from ._symbol_run import keep_forms
+
+                    keep_forms(core, arrays_of(unread), call)
                 return unread[1]
             store._read_in()
         kept = store.kept_core
@@ -81,6 +87,23 @@ def held_core(circuit):
         if seen == (store.version, len(store.rows)) and not store.pending:
             store.kept_core = *seen, found
             return found
+
+
+def arrays_of(unread):
+    """
+    The arrays of a circuit that has only been read as an object, from the `unread` of its store, with the loops written out, or None.
+    They are a store of their own, so the one of the circuit stays unread and the samplers keep to the object.
+    """
+    made = None
+    try:
+        made = unread[0]()
+        if made.pending or made.folded:
+            made._packed()
+    except (ValueError, OverflowError, MemoryError) as error:       # the object makes the shots without them
+        if raised_by_signal_handler(error):
+            raise
+        return None
+    return made
 
 
 def ready_core(circuit):

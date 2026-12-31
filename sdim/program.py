@@ -23,7 +23,7 @@ from . import _lazy_jit
 from ._lazy_jit import _kernel
 from ._random import draw_seed as _draw_seed, randint as _randint
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
-from . import _ancilla, _backend, _streams
+from . import _ancilla, _backend, _circuit_object, _streams
 from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
@@ -6777,7 +6777,7 @@ class Program:
                 and not (options.verbose or options.show_gate or options.show_measurement)):
             if store.unread is None and not store.folded:
                 operations = runner.flat_operations(store, n, q, _records_needed_cached, True)      # makes simulate's checks
-            elif (held := _sdim_module("_circuit_core").held_core(circuit)) is not None:
+            elif (held := _circuit_object.held_core(circuit)) is not None:
                 core = held[0]
         if operations is not None:
             noise = operations.noise

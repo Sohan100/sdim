@@ -2,10 +2,8 @@
 The short ways of sdim._pauli_run and sdim._pauli_rows through the C++ extension.
 
 * `store_words` makes the words of a PauliRun straight from the flat arrays of a circuit.
-* `string_through` takes one string through a circuit that is used once, without making words, and `through_once`
-  does so for a row of `run_rows`.
+* `string_through` takes one string through a circuit that is used once, without making words.
 * `run_tiles` takes many strings through a PauliRun, as bits at q = 2 and q = 3 and as integers above.
-* `generators` gives U X_k U^dagger or U Z_k U^dagger for every k, at q = 2 as rows of bits.
 
 `store_words` and `string_through` return None for what they leave to the code of those files.  The results are equal.
 """
@@ -86,49 +84,6 @@ def string_through(circuit, state: np.ndarray, *, inverse: bool = False, letters
     return None if phase < 0 else phase
 
 
-def through_once(circuit, x, z, phase: int, inverse: bool) -> tuple:
-    """
-    (x, z, phase, letters) of one string after a circuit or before it, or a PauliRun of one, for x and z as single
-    rows of `run_rows`.  The number and the dimension of the qudits have to fit, which is not checked here.
-    letters is the phase in front of the Weyl operator, or None at q > 2.
-    """
-    from ._pauli_rows import _pack, _state_type, _unpack
-    from ._pauli_run import PauliRun
-
-    n, q = circuit.num_qudits, circuit.dimension
-    module = _backend._native() if q == 2 else None
-
-    def start():
-        if module is not None:
-            state = np.empty(n, dtype=np.uint8)
-            module.pauli_bits_states(x, z, state)
-            return state
-        if q == 2:
-            return _unpack(x, n) | _unpack(z, n) << 1
-        return np.stack([x, z], axis=1).astype(np.uint32, copy=False)
-
-    state, gain = start(), None
-    if not isinstance(circuit, PauliRun):
-        if n <= 1 << 27:
-            gain = string_through(circuit, state, inverse=inverse)
-        if gain is None:
-            state, circuit = start(), PauliRun(circuit)
-    if gain is None:
-        gain = circuit.run(state, inverse=inverse)
-    if q == 2:
-        made = np.empty((2, *x.shape), dtype=np.uint64)
-        phase = phase + gain & 3
-        if module is not None:
-            both = module.pauli_bits_of_states(state, made)
-        else:
-            _pack(state & 1, made[0])
-            _pack(state >> 1, made[1])
-            both = np.count_nonzero(state == 3)
-        return made[0], made[1], phase, phase - both & 3
-    x, z = state[:, 0].astype(_state_type(q)), state[:, 1].astype(_state_type(q))
-    return x, z, (phase + gain) % q, None
-
-
 def _joined(module, run):
     """The arguments of pauli_tiles_trits for the words of a run at q = 3, kept with the run."""
     made = run.__dict__.get("_joined")
@@ -156,39 +111,3 @@ def run_tiles(module, run, x, z, phase, inverse: bool, isa: str, start: int = 0,
                                                            letters)
     return lambda first, end: module.pauli_tiles_digits(run.words, run.count, run.scalars, x, z, phase, run.dimension,
                                                         first, end, inverse, start, isa, letters)
-
-
-def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1,
-               letters: np.ndarray | None = None) -> tuple:
-    """
-    (x, z, phase) of U P_k U^dagger for P_k = X_k or Z_k and k = 0 .. n - 1, in the arrays of `run_rows`.  The Z
-    are the stabilizers of U|0...0>.
-
-    Args:
-        run (PauliRun): The circuit U.
-        kind (str): "X" or "Z".
-        inverse (bool): U^dagger P U instead.
-        threads (int): At most this many at once.
-        letters (np.ndarray): As in `run_rows`, only written with the extension.
-    """
-    from ._pauli_rows import _TILE, _in_parts, _state_type, run_rows
-
-    n, q = run.num_qudits, run.dimension
-    if kind not in ("X", "Z"):
-        raise ValueError(f"kind must be 'X' or 'Z', not {kind!r}.")
-    if threads < 1:
-        raise ValueError("threads must be at least 1.")
-    shape, dtype = (n, (n + 63) // 64 if q == 2 else n), _state_type(q)
-    module = _backend._choose(run._backend)
-    if module is not None:
-        x, z = np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)
-        phase = np.empty(n, dtype=np.uint8 if q == 2 else np.int64)
-        _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2,
-                            letters), n, _TILE if q <= 3 else 128, threads)
-        return x, z, phase
-    x, z = np.zeros(shape, dtype=dtype), np.zeros(shape, dtype=dtype)
-    k = np.arange(n)
-    (x if kind == "X" else z)[k, k >> 6 if q == 2 else k] = np.uint64(1) << (k & 63).astype(np.uint64) if q == 2 else 1
-    phase = np.zeros(n, dtype=np.uint8 if q == 2 else np.int64)
-    run_rows(run, x, z, phase, inverse=inverse, threads=threads)
-    return x, z, phase
