@@ -126,21 +126,25 @@ def to_stim_loops(circuit) -> str:
         return written[0]
     if ancilla is not None:
         return to_stim(circuit)
+    from .program import _under_circuit
+    text = _under_circuit(circuit, _loop_text, circuit)
+    return to_stim(circuit) if text is None else text
+
+
+def _loop_text(circuit):
     from .circuit import _LOOP_GATE, _ROW_TYPE, _open_store
-    from .program import _circuit_lock
-    with _circuit_lock(circuit):
-        store = _open_store(circuit)
-        if store is not None:
-            store = store.folded_store()
-            rows = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)
-            if not store.odd and not store.open_loops and (rows["gate"] == _LOOP_GATE).any():
-                try:
-                    writer = _Writer(circuit, store, rows)
-                    lines = writer.run(0, len(rows), 0, False)
-                    for number, observable in enumerate(writer.observables):
-                        targets = "".join(f" rec[{k - writer.records}]" for k in observable)
-                        lines.append(f"OBSERVABLE_INCLUDE({number}){targets}")
-                    return "\n".join(lines) + "\n"
-                except _Flat:
-                    pass
-    return to_stim(circuit)
+    store = _open_store(circuit)
+    if store is not None:
+        store = store.folded_store()
+        rows = np.frombuffer(bytes(store.rows), dtype=_ROW_TYPE)
+        if not store.odd and not store.open_loops and (rows["gate"] == _LOOP_GATE).any():
+            try:
+                writer = _Writer(circuit, store, rows)
+                lines = writer.run(0, len(rows), 0, False)
+                for number, observable in enumerate(writer.observables):
+                    targets = "".join(f" rec[{k - writer.records}]" for k in observable)
+                    lines.append(f"OBSERVABLE_INCLUDE({number}){targets}")
+                return "\n".join(lines) + "\n"
+            except _Flat:
+                pass
+    return None

@@ -1169,11 +1169,14 @@ def test_a_shot_waits_for_who_holds_the_store():
     c.add_gate("M", 0)
     p, store, rows = Program(c), _open_store(c), []
     other = threading.Thread(target=lambda: rows.append(p.sample_measurements(1, method="tableau").tolist()))
-    with store:
+
+    def edit():
         other.start()
         other.join(0.2)
         assert not rows
         c.add_gate("M", 0)
+
+    store.held(edit)
     other.join()
     assert rows == [[[1, 1]]]
 

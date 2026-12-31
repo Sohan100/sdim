@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cpu.hpp"
+#include "fork_lock.hpp"
 #include "long_rows.hpp"
 
 namespace sdim_native {
@@ -46,7 +47,7 @@ public:
         if (done_.load(std::memory_order_acquire)) {
             return;
         }
-        const std::lock_guard<std::mutex> hold(lock_);
+        const std::lock_guard<ForkLock> hold(lock_);
         if (later_) {
             write_cells(static_cast<size_t>(block));
         }
@@ -57,7 +58,7 @@ public:
         if (n == 0 || done_.load(std::memory_order_acquire)) {
             return;
         }
-        const std::lock_guard<std::mutex> hold(lock_);
+        const std::lock_guard<ForkLock> hold(lock_);
         if (!later_) {
             return;
         }
@@ -86,7 +87,7 @@ public:
         if (done_.load(std::memory_order_acquire)) {
             return;
         }
-        const std::lock_guard<std::mutex> hold(lock_);
+        const std::lock_guard<ForkLock> hold(lock_);
         if (!later_) {
             return;
         }
@@ -120,7 +121,7 @@ private:
         }
     }
 
-    std::mutex lock_;
+    ForkLock lock_;
     std::unique_ptr<LaterParts> later_;
     std::vector<State> state_;
     std::atomic<bool> done_{false};

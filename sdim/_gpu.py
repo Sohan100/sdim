@@ -259,10 +259,15 @@ def _free(gpu: Device, held: list) -> None:
     if not held:
         return
     with contextlib.suppress(GpuError), gpu.current():
-        held[:] = [call for call in held if call.args[0].value]         # not those of a call that failed
-        drain(waits(gpu, [call.args[0] for call in held if call.end == "cuStreamDestroy_v2"]))
-        # The last one leaves the list before it is called, so nothing is given back twice.
-        drain(map(_CALL, map(held.pop, itertools.repeat(-1, len(held)))))
+        _free_current(gpu, held)
+
+
+def _free_current(gpu: Device, held: list) -> None:
+    # Run the comprehensions in a call so that an interrupt on a loop jump also restores the context on Python 3.13.
+    held[:] = [call for call in held if call.args[0].value]         # not those of a call that failed
+    drain(waits(gpu, [call.args[0] for call in held if call.end == "cuStreamDestroy_v2"]))
+    # The last one leaves the list before it is called, so nothing is given back twice.
+    drain(map(_CALL, map(held.pop, itertools.repeat(-1, len(held)))))
 
 
 def launch(gpu: Device, kernel: int, arguments: ctypes.Structure, stream: int) -> None:
