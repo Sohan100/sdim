@@ -27,7 +27,7 @@ from . import _ancilla, _backend, _streams
 from itertools import chain, product, repeat
 from ._primes import isprime
 from ._gc import _gc_paused
-from ._locks import under_lock as _under_lock
+from ._locks import FORKING as _FORKING, let_fork as _let_fork, under_lock as _under_lock
 from . import _observable_sums
 import numpy as np
 import ast
@@ -5530,6 +5530,8 @@ def _under_circuits(circuits, work, *args):
     if _load_store():
         native = _NATIVE_STORE[0]
         if hasattr(native, "_under_locks"):
+            if _FORKING:
+                _let_fork()     # the extension takes the locks in this call
             stores = tuple([one for one in held if type(one) is _OperationStore])
             return native._under_locks(stores, locks, work, args)
         return _one_by_one([one for one in held if one is not _NO_LOCK], 0, work, args)
@@ -5580,13 +5582,15 @@ def _after_fork_settle(program) -> None:
 
 
 
-# The two below are `under_lock` written out, since many short calls come through them.
+# The three below are `under_lock` written out, since many short calls come through them.
 def _serialized(method):
     @functools.wraps(method)
     def call(self, *args, **kwargs):
         lock = self._lock
         if lock._is_owned():
             return method(self, *args, **kwargs)
+        if _FORKING:
+            _let_fork()
         try:
             lock.acquire()
             result = method(self, *args, **kwargs)
@@ -5599,6 +5603,26 @@ def _serialized(method):
     return call
 
 
+def _serialized_write(method):
+    """`_serialized` for the setter of a property."""
+    @functools.wraps(method)
+    def write(self, value):
+        lock = self._lock
+        if lock._is_owned():
+            return method(self, value)
+        if _FORKING:
+            _let_fork()
+        try:
+            lock.acquire()
+            method(self, value)
+        finally:
+            try:
+                lock.release()
+            except RuntimeError:
+                pass
+    return write
+
+
 def _serialized_read(method):
     """`_serialized` for the getter of a property."""
     @functools.wraps(method)
@@ -5606,6 +5630,8 @@ def _serialized_read(method):
         lock = self._lock
         if lock._is_owned():
             return method(self)
+        if _FORKING:
+            _let_fork()
         try:
             lock.acquire()
             result = method(self)
@@ -5743,7 +5769,7 @@ class Program:
                 return tableau
 
     @stabilizer_tableau.setter
-    @_serialized
+    @_serialized_write
     def stabilizer_tableau(self, value):
         # The value first, as in _leave_lazy. Until the shot that waits has lost its claim, it is what a read gives.
         self._stabilizer_tableau = value
@@ -5770,7 +5796,7 @@ class Program:
                 return results
 
     @measurement_results.setter
-    @_serialized
+    @_serialized_write
     def measurement_results(self, value):
         self._measurement_results = value
         pending = self.__dict__.get("_pending_reference")
@@ -5868,7 +5894,7 @@ class Program:
         return tableau
 
     @initial_tableau.setter
-    @_serialized
+    @_serialized_write
     def initial_tableau(self, value):
         self.__dict__["initial_tableau"] = value
 
@@ -6552,6 +6578,8 @@ class Program:
             records = None
             if type(shots) is int and 0 < shots <= _MORE_SHOTS and chunk_size is None and method == "frame" and reference == "tableau":
                 if _RECORD_CALLS is not None and "_record_plan" in self.__dict__:
+                    if _FORKING:
+                        _let_fork()     # the extension takes the lock in this call
                     rows = _RECORD_CALLS.next(self, shots, dtype, bit_packed, _reset_columns)
                     if rows is not None:
                         return rows
@@ -6642,6 +6670,8 @@ class Program:
         # `_serialized` written out, which saves a short shot one more Python call.
         lock = self._lock
         outer = lock._is_owned()
+        if _FORKING and not outer:
+            _let_fork()
         try:
             if not outer:
                 lock.acquire()

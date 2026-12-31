@@ -2,12 +2,14 @@
 
 import ast
 import contextlib
+import copy
 import faulthandler
 import functools
 import gc
 import linecache
 import os
 import pathlib
+import pickle
 import re
 import signal
 import subprocess
@@ -1215,6 +1217,109 @@ sys.exit(code)
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
 def test_a_fork_resets_only_the_sampler_locks_of_other_threads():
     subprocess.run([sys.executable, "-c", _FORK_IN_SAMPLER], check=True, timeout=60)
+
+
+_CALLS_AS_A_FORK_STARTS = r"""
+import os, sys, threading, time, warnings
+warnings.simplefilter("ignore", DeprecationWarning)
+
+# Handlers run before a fork in the reverse order of their registration, so this one runs after sdim's.
+# It lets the other threads run, as one that waits for a lock does.
+go = threading.Event()
+os.register_at_fork(before=lambda: (go.set(), time.sleep(.2)))
+
+from sdim import Circuit, Program, program
+from sdim._locks import FORKING, alone_under_lock, under_lock
+from sdim.dem import CompiledDemSampler, DetectorErrorModel, ErrorMechanism
+from sdim.magic import MagicSampler
+
+def circuit():
+    made = Circuit(1, 3)
+    made.add_gate("M", 0)
+    return made
+
+store, many = circuit().__dict__["operations"], [circuit(), circuit()]
+read, wrote, ran, shot = [Program(circuit()) for _ in range(4)]
+first, second = threading.RLock(), threading.RLock()
+magic = object.__new__(MagicSampler)
+magic._lock, magic._next_block, magic._rest, magic._rest_fired = threading.RLock(), 0, None, None
+dem = DetectorErrorModel(3, 1, 0, [ErrorMechanism(.1, [{0: 1}])]).compile_sampler(seed=1)
+inside, done = [], threading.Event()
+
+def stay(*_):
+    inside.append(1)
+    done.wait(20)
+
+class Slow(Program):
+    held = program._serialized(stay)
+    seen = program._serialized_read(stay)
+    noted = program._serialized_write(stay)
+
+one, two, three = [Slow(circuit()) for _ in range(3)]
+calls = [lambda: under_lock(first, stay), lambda: alone_under_lock(second, stay), lambda: store.held(stay),
+         lambda: magic._or_go_back(stay), lambda: program._under_circuits(many, stay),
+         lambda: program._under_program(ran, stay), one.held, lambda: two.seen(), lambda: three.noted(1)]
+locks = [first, second, store.lock, magic._lock, *[c.__dict__["operations"].lock for c in many],
+         ran._lock, one._lock, two._lock, three._lock]
+
+def late(call):
+    go.wait()
+    call()
+
+threads = [threading.Thread(target=late, args=(call,)) for call in calls]
+for thread in threads:
+    thread.start()
+child = os.fork()
+if not child:
+    for number, lock in enumerate(locks):
+        if not lock.acquire(False):
+            os._exit(1 + number)
+        lock.release()
+    os._exit(100 if FORKING else 0)
+code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+until = time.monotonic() + 10
+while len(inside) < len(calls) and time.monotonic() < until:
+    time.sleep(.01)
+done.set()
+for thread in threads:
+    thread.join(20)
+assert code == 0, code
+assert len(inside) == len(calls) and not FORKING
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "register_at_fork"), reason="needs os.fork")
+def test_a_call_that_starts_as_another_thread_forks_waits_for_the_fork():
+    subprocess.run([sys.executable, "-c", _CALLS_AS_A_FORK_STARTS], check=True, timeout=60)
+
+
+def test_a_fork_whose_handler_never_ends_holds_no_call_for_long():
+    from sdim import _locks
+
+    _locks.FORKING.append(-1)       # as after Ctrl+C in the handler that takes it out
+    start = time.monotonic()
+    try:
+        assert _locks.under_lock(threading.RLock(), int) == 0
+        assert not _locks.FORKING and time.monotonic() - start < 10
+    finally:
+        _locks.FORKING.clear()
+
+
+@pytest.mark.parametrize("state", [False, True])
+def test_a_partitioned_sampler_that_has_not_drawn_can_be_copied_and_pickled(state):
+    inputs = np.array([[0], [1], [2], [1]])
+    sampler = _partition(state)
+    want = _partition(state).sample(inputs)
+    shared = copy.copy(sampler)
+    assert shared._lock is sampler._lock        # they share the samplers of the patterns
+    earlier = pickle.loads(pickle.dumps(sampler))
+    state = dict(vars(earlier))
+    del state["_lock"]                          # as in a pickle of an earlier version
+    old = object.__new__(type(sampler))
+    old.__setstate__(state)
+    for one in (copy.deepcopy(sampler), pickle.loads(pickle.dumps(sampler)), old):
+        assert one._lock is not sampler._lock
+        assert all(map(np.array_equal, one.sample(inputs), want))
 
 
 _FORK_IN_NATIVE_LOCK = r"""

@@ -1407,8 +1407,9 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   with Python 3.14. The next call from another thread then waited forever.
 - Ctrl+C at the end of a loop could skip a clean-up with Python 3.13, such as closing the files of
   `sdim detect` and `sample_write`, or ending the workers of `shepherd.collect`.
-- Ctrl+C during `MagicLoop.sample` or `PartitionedSampler.sample` leaves all of its streams and counters where
-  they were. Threads that share one of these samplers take turns, and a call from inside a call of the same
+- Ctrl+C during `MagicLoop.sample` or `PartitionedSampler.sample` puts all of its streams and counters back where
+  they were. Only a Ctrl+C that arrives once the rows are complete, as the call returns, loses them. Threads that
+  share one of these samplers take turns, also for `MagicLoop.counters`, and a call from inside a call of the same
   thread gets a `RuntimeError` from `PartitionedSampler` too.
 - A process that forks while another thread draws from a sampler no longer leaves the child with a sampler that
   waits forever. This holds for the locks in Python and for those in the C++ extension.

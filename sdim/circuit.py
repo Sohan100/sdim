@@ -3,7 +3,7 @@ from .gatedata import (IDENTITY_ERROR_IDS, IDENTITY_ERRORS, OBSERVABLE_PART, SWE
                        FEEDBACK_PAULI_NAMES, FEEDBACK_GATE_OF_PAULI, _check_t_dimension, _GET_GATE_ID, _GET_GATE_NAME,
                        parse_pauli_product)
 from . import _ancilla
-from ._locks import under_lock
+from ._locks import FORKING as _FORKING, let_fork as _let_fork, under_lock as _under_lock
 from ._records import _as_dataclass, _dataclass_eq, _dataclass_repr
 from .pauli_channel import _LazyPattern, _is_bool, _numpy_type, _reuse_or_canonical
 from typing import Union, Optional, List
@@ -616,7 +616,7 @@ class _Shared:
     def store(self):
         held = self._store
         if type(held) is tuple:
-            return under_lock(_SHARED_LOCK, self._load)
+            return _under_lock(_SHARED_LOCK, self._load)
         return held
 
     def _load(self):
@@ -629,7 +629,7 @@ class _Shared:
 
     def instructions(self) -> list:
         if self.made is None:
-            return under_lock(_SHARED_LOCK, self._make)
+            return _under_lock(_SHARED_LOCK, self._make)
         return self.made
 
     def _make(self):
@@ -880,7 +880,7 @@ class _OperationStore:
 
     def _read_in(self) -> None:
         """Fills the slots of a store from of_text, all or, after an error, none."""
-        under_lock(self.lock, self._read_locked)
+        _under_lock(self.lock, self._read_locked)
 
     def _read_locked(self):
         unread = self.unread
@@ -971,6 +971,8 @@ class _OperationStore:
         # `held` written out around the loop, since each step of a short call on a circuit comes here.
         lock, readers = self.lock, None
         outer = lock._is_owned()
+        if _FORKING and not outer:
+            _let_fork()
         try:
             if not outer:
                 lock.acquire()
@@ -1058,7 +1060,7 @@ class _OperationStore:
 
     def append(self, block) -> None:
         # A Program holds the same lock from its first read through cache publication.
-        under_lock(self.lock, self._append, block)
+        _under_lock(self.lock, self._append, block)
 
     def _append(self, block):
         self._append_block(block)
@@ -1301,7 +1303,7 @@ class _OperationStore:
         records, ends, coefs = (np.ascontiguousarray(x, dtype=np.int64) for x in (records, ends, coefs))
         if records.ndim != 1 or ends.ndim != 1 or coefs.shape != records.shape:
             raise ValueError("the ends and coefficients do not fit the records")
-        under_lock(self.lock, self._append_sums_locked, head, records, ends, coefs, q, before)
+        _under_lock(self.lock, self._append_sums_locked, head, records, ends, coefs, q, before)
 
     def _append_sums_locked(self, head, records, ends, coefs, q, before):
         from ._tls import np
@@ -1464,6 +1466,8 @@ class _OperationStore:
         # `under_lock` written out, since many short calls come here.
         lock, readers = self.lock, None
         outer = lock._is_owned()
+        if _FORKING and not outer:
+            _let_fork()
         try:
             if not outer:
                 lock.acquire()
@@ -1972,7 +1976,7 @@ class _OperationStore:
         if native is not None:
             if layout is None or self.layout == layout: return native.store_params(self, row)      # noqa: E701, E702
             return _EMPTY
-        return under_lock(_PARAMS_LOCK, self._params_locked, row, layout)
+        return _under_lock(_PARAMS_LOCK, self._params_locked, row, layout)
 
     def _params_locked(self, row, layout):
         while True:
@@ -2137,7 +2141,7 @@ class _OperationStore:
 
     def _made_for(self, fields) -> list:
         """Install the list made by the first reader, provided the circuit still has this store."""
-        return under_lock(self.lock, self._made_for_locked, fields)
+        return _under_lock(self.lock, self._made_for_locked, fields)
 
     def _made_for_locked(self, fields):
         if fields.get("operations") is self: fields["operations"] = self.made      # noqa: E701
@@ -2764,7 +2768,7 @@ def _run_lock_of(circuit):
         return circuit._run_lock
     except AttributeError:
         pass
-    return under_lock(_RUN_LOCK_MADE, _make_run_lock, circuit)
+    return _under_lock(_RUN_LOCK_MADE, _make_run_lock, circuit)
 
 
 def _make_run_lock(circuit):
@@ -2782,11 +2786,17 @@ def _append_named(circuit, name, control, target, params):
 
 
 def _append_instruction(circuit, instruction):
-    _list_of(circuit).append(instruction)
+    held = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
+    if type(held) is not list:      # `_list_of` gives the list itself, so that a short call saves that step
+        held = _list_of(circuit)
+    held.append(instruction)
 
 
 def _extend_instructions(circuit, head, name, controls, targets, params):
-    _list_of(circuit).extend(_make_instructions(head, name, controls, targets, params))
+    held = circuit.__dict__.get("operations") if type(circuit) is Circuit else None
+    if type(held) is not list:
+        held = _list_of(circuit)
+    held.extend(_make_instructions(head, name, controls, targets, params))
 
 
 @_as_dataclass(init=False, repr=False, eq=False)
@@ -3090,7 +3100,7 @@ class Circuit:
             # A subclass, or a replaced get_gate_id or get_gate_name, may answer in its own way,
             # every time, and the instructions made before one of them raises stay in the circuit.
             for c, t in zip(control, repeat(None) if target is None else target):
-                under_lock(_run_lock_of(self), _append_named, self, gate_name_upper, c, t, kwargs)
+                _under_lock(_run_lock_of(self), _append_named, self, gate_name_upper, c, t, kwargs)
             return
         if not control:
             return
@@ -3116,9 +3126,9 @@ class Circuit:
             instruction.gate_id = gate_id
             instruction.name = name
             instruction.params = kwargs
-            under_lock(_run_lock_of(self), _append_instruction, self, instruction)
+            _under_lock(_run_lock_of(self), _append_instruction, self, instruction)
         else:
-            under_lock(_run_lock_of(self), _extend_instructions, self, head, gate_name_upper, control, target, kwargs)
+            _under_lock(_run_lock_of(self), _extend_instructions, self, head, gate_name_upper, control, target, kwargs)
 
     def _check_gate(self, gate_name, has_control: bool, has_target: bool, kwargs: dict):
         """
@@ -3651,7 +3661,7 @@ class Circuit:
         if controls[0] is not None and targets is None:
             targets = [None] * len(controls)
         # The fields in add_gate's order, so the pickles are those of the instructions it makes.
-        under_lock(_run_lock_of(self), _extend_instructions, self, head, gate_name_upper, controls, targets, params)
+        _under_lock(_run_lock_of(self), _extend_instructions, self, head, gate_name_upper, controls, targets, params)
 
     def without_noise(self) -> "Circuit":
         """
@@ -4092,6 +4102,7 @@ _SAMPLER_LOCKS = {"under_lock", "alone_under_lock", "CompiledDemSampler._next_ro
 
 def _before_fork() -> None:
     found, namespaces, me = [], set(), get_ident()
+    _FORKING.append(me)         # before the look: from here on no other thread takes a lock (see sdim._locks)
     programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
     try:
         frames = list(sys._current_frames().items())
@@ -4104,8 +4115,10 @@ def _before_fork() -> None:
                 values = []
                 if frame.f_code.co_filename.startswith(_SDIM_DIRECTORY):
                     local = frame.f_locals
-                    if frame.f_code.co_qualname in _SAMPLER_LOCKS and type(lock := local.get("lock")) is RLock:
+                    if frame.f_code.co_qualname in _SAMPLER_LOCKS and isinstance(lock := local.get("lock"), RLock):
                         found.append(lock)
+                    if frame.f_code.co_name == "_under_circuits":
+                        found.extend(local.get("locks", ()))    # of any number of circuits
                     values.extend(local.values())
                 namespace = frame.f_globals
                 if id(namespace) not in namespaces:
@@ -4123,12 +4136,19 @@ def _before_fork() -> None:
 
 
 def _after_fork_in_parent() -> None:
-    _FORK_FOUND.pop(get_ident(), None)
+    me = get_ident()
+    _FORK_FOUND.pop(me, None)
+    while me in _FORKING:
+        try:
+            _FORKING.remove(me)
+        except ValueError:      # a call that had waited too long has cleared the list
+            pass
 
 
 def _after_fork_in_child() -> None:
     found = _FORK_FOUND.pop(get_ident(), ())
     _FORK_FOUND.clear()
+    _FORKING.clear()
     held = set()
     for entry in (*_FORK_MODULE_LOCKS, *found):
         lock = entry[0] if type(entry) is tuple else entry

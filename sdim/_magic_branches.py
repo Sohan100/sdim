@@ -37,7 +37,7 @@ import numpy as np
 
 from . import _ancilla
 from ._born_decisions import BornDecisions, DrawnSampler, JoinedState, port_decisions
-from ._locks import alone_under_lock, under_lock
+from ._locks import CopiedLock, alone_under_lock, under_lock
 from ._magic_decisions import DecisionModel, _decision_model, _group_rows
 from ._magic_output import _qudits_of
 from ._magic_tools import without_noise
@@ -243,7 +243,11 @@ class PartitionedSampler:
         self._dtype = dtype
         self._cache: dict = {}
         self._shots: dict = {}
-        self._lock = threading.RLock()
+        self._lock = CopiedLock()
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        self.__dict__.setdefault("_lock", CopiedLock())     # a pickle of an earlier version has none
 
     def _own(self) -> BranchedCircuit:
         """The branched circuit of the sampler, whose blocks are made at the first read."""

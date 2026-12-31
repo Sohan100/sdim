@@ -2,7 +2,7 @@ from . import _backend, _streams, gatedata
 from . import circuit as circuit_module
 from .circuit import Circuit, _OperationStore, _block_instructions, _instructions_of, _open_store
 from ._gc import _gc_paused
-from ._locks import under_lock
+from ._locks import under_lock as _under_lock
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import _LazyPattern
 from .pauli_channel import format_pauli_key as _format_pauli_key
@@ -937,7 +937,7 @@ class Snapshot:
             made = Circuit(self.num_qudits, self.dimension, [], self._gate_data)
             if type(parts) is _OperationStore:
                 # The store gives its list of instructions to one circuit, so its lock lets one thread make that.
-                under_lock(parts.lock, self._give_once, made, parts)
+                _under_lock(parts.lock, self._give_once, made, parts)
             else:
                 made.operations = self._instructions(*parts)
                 self._circuit = made

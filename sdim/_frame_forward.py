@@ -1171,7 +1171,7 @@ class CoreShots(ForwardShots):
 
 def _draw_seed() -> int:
     """_random.draw_seed, without the arrays that randint makes."""
-    # NumPy's lock is not reentrant. SmallCalls takes it, draws and releases it in one native call.
+    # SmallCalls takes NumPy's lock, draws and releases it in one native call.
     # Don't ask NumPy for its generator while numpy.random itself is loading (see _small_generator).
     if "random" in vars(np):
         seed = _next_seed or getattr(_small_calls(), "_seed", None)

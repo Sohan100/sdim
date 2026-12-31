@@ -53,6 +53,66 @@ def _gaps(path):
             yield name, line
 
 
+def _within(nodes, place):
+    return any((node.lineno, node.col_offset) <= place < (node.end_lineno, node.end_col_offset) for node in nodes)
+
+
+def _uncovered(path):
+    """
+    The loops in the body of a `try` or `with` whose jump back does not lead to its clean-up. The target of the jump can
+    lie outside too, when the loop starts with another `try`, and then `_missed` sees no difference between the two.
+    """
+    source = path.read_bytes()
+    tree = ast.parse(source)
+    scopes = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))]
+    blocks = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.With):
+            blocks.append((node, [item.context_expr for item in node.items]))
+        elif isinstance(node, ast.Try):
+            stops = [h for h in node.handlers if h.type is None or any(
+                isinstance(name, ast.Name) and name.id in ("BaseException", "KeyboardInterrupt") for name in ast.walk(h.type))]
+            if stops or node.finalbody:
+                blocks.append((node, node.finalbody + stops))
+
+    def scope(place):
+        around = [one for one in scopes if _within(one.body if isinstance(one.body, list) else [one.body], place)]
+        return max(around, key=lambda one: (one.lineno, one.col_offset), default=None)
+
+    def look(code):
+        for child in code.co_consts:
+            if isinstance(child, CodeType):
+                yield from look(child)
+        if code.co_name == "<genexpr>":
+            return      # a frame of its own, and the interrupt goes on to the one that reads it
+        body = dis.Bytecode(code)
+        steps = list(body)
+        index = {step.offset: number for number, step in enumerate(steps)}
+        for step in steps:
+            if step.opname != "JUMP_BACKWARD" or step.positions.lineno is None:
+                continue
+            place = step.positions.lineno, step.positions.col_offset
+            reached = [(after.positions.lineno, after.positions.col_offset)
+                       for target in _handlers(body.exception_entries, step.offset)
+                       if steps[index[target]].opname == "PUSH_EXC_INFO"
+                       for after in steps[index[target] + 1:index[target] + 3] if after.positions.lineno is not None]
+            for block, cleanup in blocks:
+                if _within(block.body, place) and scope(place) is scope((block.lineno, block.col_offset)):
+                    if not any(_within(cleanup, one) for one in reached):
+                        yield code.co_qualname, step.positions.lineno
+    return look(compile(source, str(path), "exec"))
+
+
+def test_a_loop_that_starts_with_a_try_is_seen(tmp_path):
+    if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 13):
+        return
+    path = tmp_path / "loop.py"
+    path.write_text("def work(more):\n    try:\n        while more():\n            try:\n                more.step()\n"
+                    "            except IndexError:\n                return\n            more.note()\n"
+                    "    except BaseException:\n        more.end()\n")
+    assert not list(_gaps(path)) and list(_uncovered(path)) == [("work", 3)]
+
+
 def test_backward_jumps_keep_their_exception_handlers():
     """A signal on the jump must still reach finally, __exit__, a bare except or except BaseException."""
     if sys.implementation.name != "cpython" or sys.version_info[:2] not in ((3, 13), (3, 14)):
@@ -62,7 +122,7 @@ def test_backward_jumps_keep_their_exception_handlers():
     for package in (root / "sdim", root / "shepherd" / "src"):
         assert package.is_dir()
         for path in package.rglob("*.py"):
-            for name, line in _gaps(path):
+            for name, line in (*_gaps(path), *_uncovered(path)):
                 found.add((str(path.relative_to(root)), name, line))
     assert not found, sorted(found)
 
