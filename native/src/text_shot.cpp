@@ -255,8 +255,8 @@ bool mostly_random(const CoreRuns& runs, std::int64_t n, std::int64_t records) {
 bool first_by_columns(const CircuitCore& core) {
     const std::int64_t n = core.qudits();
     if (n < kLeastColumns) return false;
-    // Wide texts with gates such as Y run by columns in every shot (tableau_columns of circuit_core_calls.cpp).
-    if (n > kWideColumns && core.rewritten()) return core.totals().operations <= 12 * core.word_count();
+    // Texts with gates such as Y run by columns in every shot (tableau_columns of circuit_core_calls.cpp).
+    if (core.rewritten()) return core.totals().operations <= 12 * core.word_count();
     CoreRuns runs;
     return n <= kMostColumns && list_runs(core, CoreList::gates, kMostRuns, runs) && mostly_random(runs, n, core.totals().records);
 }
