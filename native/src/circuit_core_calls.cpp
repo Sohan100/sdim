@@ -704,6 +704,315 @@ nb::object from_text(nb::handle text, I64 q, I64 most) {
     return nb::cast(std::move(made));
 }
 
+// circuit_of_text: what sdim.stim_io gives it, a tuple in this order, made when that module is imported.
+enum TextPart : Py_ssize_t {
+    kModules,       // (globals, names, values) of each module: the names that from_stim uses there, and their values
+    kClasses,       // (class, names, values): the methods that the code below does the work of, or that it relies on
+    kReader,        // the class of the reader in Python and a copy of its __dict__
+    kCircuit, kTable, kStore,           // Circuit, GateData and _OperationStore
+    kLock, kPartial, kStoreOfText,      // RLock, functools.partial and sdim.stim_io._store_of_text
+    kLimits,                            // (MAX_INSTRUCTIONS, MAX_OBSERVABLES)
+    kFirstTable, kDefaultGates, kGate,  // of sdim.gatedata
+    kStrings,
+    kFirstCopy,                         // sdim.gatedata._first_copy_table
+    kNative, kBackend, kExtension,      // this module, the globals of sdim._backend and those of sdim._extension
+    kAsksNative,                        // sdim._backend._native
+    kState,                             // from text_state
+    kParts
+};
+// The names in kStrings.
+enum TextString : Py_ssize_t {
+    sNumQudits, sDimension, sOperations, sGateData, sRunLock, sUnreadList,
+    sVersion, sLayout, sReaders, sTaken, sLock, sClosed, sMade, sKeptCore, sShotForms, sUnread, sGateMap, sAliasMap, sNumGates,
+    sCopyTable, sTemplates, sAliases,
+    sAsksNative, sNativeModule, sFallbackThreads, sUsed, sModule, sStrings
+};
+
+PyObject* item(PyObject* tuple, Py_ssize_t i) { return PyTuple_GET_ITEM(tuple, i); }
+
+unsigned int version_of(PyObject* type, PyObject* any_name) {
+    auto* const t = reinterpret_cast<PyTypeObject*>(type);
+    if (t->tp_version_tag == 0) _PyType_Lookup(t, any_name);     // gives the class one
+    return t->tp_version_tag;
+}
+
+// Whether everything that from_stim uses for a plain text is what sdim defines. Then circuit_of_text makes the circuit that the Python
+// code makes. Looking all of it up takes 10 us in a first call. So from Python 3.12 a dict watcher tells of a change in the modules, and
+// the version of a class of a change there, since no version is used twice. The parts own this object, which holds nothing itself.
+struct TextState {
+    static constexpr Py_ssize_t kMost = 4;      // classes, with the reader's as the last one
+    std::uint64_t changes = 0;                  // module_changes when the parts were last found to be there, or 0
+    bool table_kept = false;                    // the table recorded by sdim.gatedata was there then, with the default table not edited
+    unsigned int versions[kMost] = {};
+};
+constexpr const char* kStateName = "sdim._native.text_state";
+std::uint64_t module_changes = 1;
+
+#if PY_VERSION_HEX >= 0x030C0000
+int on_module_change(PyDict_WatchEvent, PyObject*, PyObject*, PyObject*) {
+    ++module_changes;
+    return 0;
+}
+#endif
+
+nb::object text_state() {
+    auto state = std::make_unique<TextState>();
+    PyObject* const made = PyCapsule_New(state.get(), kStateName, [](PyObject* capsule) {
+        delete static_cast<TextState*>(PyCapsule_GetPointer(capsule, kStateName));
+    });
+    if (made == nullptr) throw nb::python_error();
+    state.release();
+    return nb::steal(made);
+}
+
+TextState& state_of(PyObject* parts) {
+    void* const state = PyCapsule_GetPointer(item(parts, kState), kStateName);
+    if (state == nullptr) throw nb::python_error();
+    return *static_cast<TextState*>(state);
+}
+
+bool unchanged(PyObject* parts, const TextState& state) {
+    if (state.changes != module_changes) return false;
+    PyObject* const classes = item(parts, kClasses);
+    unsigned int differ = 0;
+    const Py_ssize_t n = PyTuple_GET_SIZE(classes);
+    for (Py_ssize_t i = 0; i < n; ++i) differ |= state.versions[i] ^ reinterpret_cast<PyTypeObject*>(item(item(classes, i), 0))->tp_version_tag;
+    return !(differ | (state.versions[n] ^ reinterpret_cast<PyTypeObject*>(item(item(parts, kReader), 0))->tp_version_tag));
+}
+
+PyObject* of_table_module(PyObject* parts, TextString name) {
+    PyObject* const found = PyDict_GetItemWithError(item(item(item(parts, kModules), 2), 0), item(item(parts, kStrings), name));
+    if (found == nullptr && PyErr_Occurred()) throw nb::python_error();
+    return found;
+}
+
+// Whether the table that sdim.gatedata recorded is what its default table gives now.
+bool not_edited(PyObject* recorded, PyObject* templates, PyObject* aliases) {
+    if (item(recorded, 2) != templates || PyList_GET_ITEM(item(recorded, 3), 0) != aliases) return false;
+    const int same = PyObject_RichCompareBool(item(recorded, 3), item(recorded, 4), Py_EQ);
+    if (same < 0) throw nb::python_error();
+    return same != 0;
+}
+
+// The parts have just been found in the modules and classes.
+void remember([[maybe_unused]] PyObject* parts, [[maybe_unused]] TextState& state) {
+#if PY_VERSION_HEX >= 0x030C0000
+    static int watcher = -1;
+    state.changes = 0;      // until everything below is known
+    PyObject *const modules = item(parts, kModules), *const classes = item(parts, kClasses);
+    const Py_ssize_t n = PyTuple_GET_SIZE(classes);
+    if (n >= TextState::kMost) return;
+    if (watcher < 0) watcher = PyDict_AddWatcher(&on_module_change);
+    bool all = watcher >= 0;
+    for (Py_ssize_t i = 0; all && i < PyTuple_GET_SIZE(modules); ++i) all = PyDict_Watch(watcher, item(item(modules, i), 0)) == 0;
+    if (!all) {             // there are 8 watchers for all extensions
+        PyErr_Clear();
+        return;
+    }
+    const nb::object recorded = nb::borrow(PyDict_GetItemWithError(item(parts, kFirstTable), item(parts, kGate)));
+    if (!recorded.is_valid() && PyErr_Occurred()) throw nb::python_error();
+    if (recorded.is_valid()) {      // an edit of the default table counts as a change too
+        PyObject* const edited = item(recorded.ptr(), 3);
+        for (Py_ssize_t i = 0; all && i < PyList_GET_SIZE(edited); ++i) all = PyDict_Watch(watcher, PyList_GET_ITEM(edited, i)) == 0;
+    }
+    if (!all) {
+        PyErr_Clear();
+        return;
+    }
+    PyObject* const name = item(item(parts, kStrings), 0);
+    for (Py_ssize_t i = 0; i <= n; ++i) {
+        state.versions[i] = version_of(i < n ? item(item(classes, i), 0) : item(item(parts, kReader), 0), name);
+        if (state.versions[i] == 0) return;     // a class gets no new version after about 1,000 changes
+    }
+    const std::uint64_t changes = module_changes;
+    state.table_kept = recorded.is_valid() && of_table_module(parts, sCopyTable) == item(parts, kFirstCopy)
+                       && not_edited(recorded.ptr(), of_table_module(parts, sTemplates), of_table_module(parts, sAliases));
+    state.changes = changes;
+#endif
+}
+
+void check_parts(PyObject* parts) {
+    if (!PyTuple_CheckExact(parts) || PyTuple_GET_SIZE(parts) != kParts || PyTuple_GET_SIZE(item(parts, kStrings)) != sStrings) {
+        throw nb::type_error("not the parts that sdim.stim_io makes");
+    }
+}
+
+// Whether objects of the class are made and changed without code of the class.
+bool plain_class(PyObject* type) {
+    const auto* const t = reinterpret_cast<PyTypeObject*>(type);
+    return t->tp_new == PyBaseObject_Type.tp_new && t->tp_setattro == PyObject_GenericSetAttr;
+}
+
+// Runs no Python code: the values are compared as pointers, and those of the reader's class are functions.
+bool all_original(PyObject* parts) {
+    TextState& state = state_of(parts);
+    if (unchanged(parts, state)) return true;
+    PyObject *const modules = item(parts, kModules), *const classes = item(parts, kClasses);
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(modules); ++i) {
+        PyObject *const globals = item(item(modules, i), 0), *const names = item(item(modules, i), 1), *const values = item(item(modules, i), 2);
+        for (Py_ssize_t k = 0; k < PyTuple_GET_SIZE(names); ++k) {
+            PyObject* const found = PyDict_GetItemWithError(globals, item(names, k));
+            if (found == nullptr && PyErr_Occurred()) throw nb::python_error();
+            if (found != item(values, k)) return false;
+        }
+    }
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(classes); ++i) {
+        PyObject *const type = item(item(classes, i), 0), *const names = item(item(classes, i), 1), *const values = item(item(classes, i), 2);
+        if (!plain_class(type)) return false;
+        for (Py_ssize_t k = 0; k < PyTuple_GET_SIZE(names); ++k) {
+            if (_PyType_Lookup(reinterpret_cast<PyTypeObject*>(type), item(names, k)) != item(values, k)) return false;
+        }
+    }
+    PyObject* const reader = item(parts, kReader);
+    const int same = PyObject_RichCompareBool(reinterpret_cast<PyTypeObject*>(item(reader, 0))->tp_dict, item(reader, 1), Py_EQ);
+    if (same < 0) throw nb::python_error();
+    if (same) remember(parts, state);
+    return same;
+}
+
+// At the import of sdim.stim_io, so that the first text finds the state set.
+void keep_text_parts(nb::handle parts) {
+    check_parts(parts.ptr());
+    all_original(parts.ptr());
+}
+
+// What Circuit(core.num_qudits, dimension, store, GateData(dimension)) makes, with a store that reads its arrays when they are asked for.
+class CircuitOfText {
+public:
+    explicit CircuitOfText(PyObject* parts) : parts_(parts), strings_(item(parts, kStrings)) {}
+
+    nb::object make(PyObject* module, const nb::object& core, PyObject* text, PyObject* dimension, I64 qudits) const {
+        const nb::object table = gate_table(dimension), lock = checked(call(part(kLock)));
+        const nb::object read = checked(call(part(kPartial), part(kStoreOfText), module, core.ptr(), text, dimension, part(kLimits), table.ptr()));
+        const nb::object objects = checked(PyList_New(0)), known = checked(PyDict_New());
+        const nb::object held = checked(PyTuple_Pack(3, core.ptr(), objects.ptr(), known.ptr()));
+        const nb::object unread = checked(PyTuple_Pack(2, read.ptr(), held.ptr()));
+        const nb::object number = checked(PyLong_FromLongLong(qudits)), zero = checked(PyLong_FromLong(0));
+        // As in _OperationStore.of_text.
+        const nb::object store = empty(part(kStore));
+        for (const TextString s : {sVersion, sLayout, sReaders, sTaken}) set(store, s, zero.ptr());
+        set(store, sLock, lock.ptr());
+        set(store, sClosed, Py_False);
+        for (const TextString s : {sMade, sKeptCore, sShotForms}) set(store, s, Py_None);
+        set(store, sUnread, unread.ptr());
+        // As in Circuit.__init__, whose `operations` is a property that sets _unread too.
+        nb::object circuit = empty(part(kCircuit));
+        set(circuit, sNumQudits, number.ptr());
+        set(circuit, sDimension, dimension);
+        const nb::object fields = checked(PyObject_GenericGetDict(circuit.ptr(), nullptr));
+        if (PyDict_SetItem(fields.ptr(), item(strings_, sOperations), store.ptr()) < 0) throw nb::python_error();
+        set(circuit, sUnreadList, Py_False);
+        set(circuit, sRunLock, lock.ptr());
+        set(circuit, sGateData, table.ptr());
+        return circuit;
+    }
+
+private:
+    PyObject* part(TextPart i) const { return item(parts_, i); }
+    static nb::object checked(PyObject* made) {
+        if (made == nullptr) throw nb::python_error();
+        return nb::steal(made);
+    }
+    template <typename... Args>
+    static PyObject* call(PyObject* what, Args... args) {
+        PyObject* const given[] = {args..., nullptr};
+        return PyObject_Vectorcall(what, given, sizeof...(Args), nullptr);
+    }
+    static nb::object empty(PyObject* type) {
+        auto* const t = reinterpret_cast<PyTypeObject*>(type);
+        return checked(t->tp_alloc(t, 0));
+    }
+    void set(const nb::object& object, TextString name, PyObject* value) const {
+        if (PyObject_GenericSetAttr(object.ptr(), item(strings_, name), value) < 0) throw nb::python_error();
+    }
+    // GateData(dimension), whose own code does the same: the first one takes the table that sdim.gatedata made at its import, if the
+    // default table hasn't been edited since, and a later one is filled by gate_table_copy.
+    nb::object gate_table(PyObject* dimension) const {
+        PyObject *const first = part(kFirstTable), *const defaults = part(kDefaultGates);
+        if (PyList_GET_SIZE(defaults) == 0) return checked(call(part(kTable), dimension));
+        const nb::object count = checked(PyLong_FromSsize_t(PyList_GET_SIZE(defaults)));
+        nb::object table = empty(part(kTable));
+        if (PyDict_GET_SIZE(first)) {
+            const nb::object recorded = nb::borrow(PyDict_GetItemWithError(first, part(kGate)));
+            if (!recorded.is_valid() && PyErr_Occurred()) throw nb::python_error();
+            const TextState& state = state_of(parts_);
+            const bool same = recorded.is_valid() && ((state.table_kept && state.changes == module_changes) || still_first(recorded.ptr()));
+            // Python code may have run since, for a value of the table or in a collection, and have taken it.
+            if (same && PyDict_GetItemWithError(first, part(kGate)) == recorded.ptr()) {
+                if (PyDict_DelItem(first, part(kGate)) < 0) throw nb::python_error();
+                set(table, sGateMap, item(recorded.ptr(), 0));
+                set(table, sAliasMap, item(recorded.ptr(), 1));
+                set(table, sDimension, dimension);
+                set(table, sNumGates, count.ptr());
+                return table;
+            }
+            if (PyErr_Occurred()) throw nb::python_error();
+        }
+        const nb::object copy = nb::borrow(of_table_module(parts_, sCopyTable)), templates = nb::borrow(of_table_module(parts_, sTemplates)),
+                         aliases = nb::borrow(of_table_module(parts_, sAliases));
+        if (!(copy.ptr() == part(kFirstCopy) || is_gate_table_copy(copy.ptr())) || !templates.is_valid() || !aliases.is_valid()) {
+            return checked(call(part(kTable), dimension));
+        }
+        const nb::object gates = checked(PyDict_New()), names = checked(PyDict_New());
+        set(table, sGateMap, gates.ptr());
+        set(table, sAliasMap, names.ptr());
+        set(table, sDimension, dimension);
+        fill_gate_table(table.ptr(), part(kGate), templates.ptr(), aliases.ptr(), count.ptr());
+        return table;
+    }
+    bool still_first(PyObject* recorded) const {
+        return of_table_module(parts_, sCopyTable) == part(kFirstCopy)
+               && not_edited(recorded, of_table_module(parts_, sTemplates), of_table_module(parts_, sAliases));
+    }
+
+    PyObject *parts_, *strings_;
+};
+
+// Whether sdim._backend._native_for_text() is this module. If nothing has used the extension yet, this counts as its first use, as in
+// sdim._extension.loaded. False, maybe with an error set, for all cases that the Python code is to decide.
+bool may_run(PyObject* parts) {
+    PyObject *const native = item(parts, kNative), *const backend = item(parts, kBackend), *const extension = item(parts, kExtension);
+    const auto get = [&](PyObject* globals, TextString name) { return PyDict_GetItemWithError(globals, item(item(parts, kStrings), name)); };
+    if (get(backend, sAsksNative) != item(parts, kAsksNative)) return false;
+    PyObject* const threads = get(backend, sFallbackThreads);
+    if (threads == nullptr || !PyDict_CheckExact(threads) || PyDict_GET_SIZE(threads) != 0) return false;
+    PyObject* const module = get(backend, sNativeModule);
+    if (module != Py_None) return module == native;
+    PyObject* const used = get(extension, sUsed);
+    if (used != Py_None) return used == native;
+#ifdef _WIN32
+    return false;       // where os.environ is not what getenv reads
+#else
+    if (get(extension, sModule) != native || std::getenv("SDIM_NO_NATIVE") != nullptr) return false;
+    return PyDict_SetItem(extension, item(item(parts, kStrings), sUsed), native) == 0;
+#endif
+}
+
+// from_stim for a text that the object takes: the Circuit, or the object alone if the text needs an ancilla. None for a text that is left
+// to the other readers, and False, with nothing read, when something that from_stim uses isn't what sdim defines.
+nb::object circuit_of_text(nb::handle text, nb::handle dimension, nb::handle parts) {
+    check_parts(parts.ptr());
+    I64 q = 0;
+    // Python refuses the other dimensions.
+    if (!PyLong_CheckExact(dimension.ptr()) || !nb::try_cast<I64>(dimension, q) || !may_run(parts.ptr()) || !all_original(parts.ptr())) {
+        if (PyErr_Occurred()) throw nb::python_error();
+        return nb::bool_(false);
+    }
+    const auto bytes = utf8_of(text.ptr());
+    if (!bytes) return nb::none();
+    const I64 most = PyLong_AsLongLong(item(item(parts.ptr(), kLimits), 0));
+    if (most == -1 && PyErr_Occurred()) throw nb::python_error();
+    I64 uses = 0;
+    std::shared_ptr<CircuitCore> core = read_core(*bytes, q, most, uses);
+    if (!core) return nb::none();
+    const I64 qudits = core->qudits();
+    Handle made{std::move(core)};
+    made.ancilla_uses = uses;
+    nb::object object = nb::cast(std::move(made));
+    if (uses != 0) return object;
+    return CircuitOfText(parts.ptr()).make(item(parts.ptr(), kNative), object, text.ptr(), dimension.ptr(), qudits);
+}
+
 nb::object from_store(nb::handle store, I64 n, I64 q, nb::handle kind_of, bool labels) {
     return core_object(core_of_store(store, n, q, kind_of, labels));
 }
@@ -920,6 +1229,9 @@ void bind_circuit_core(nb::module_& m) {
         .def_prop_ro("pairs", [](const HeldFrame& f) { return core_frame_pairs(*f.frame); })
         .def_prop_ro("q", [](const HeldFrame& f) { return core_frame_circuit(*f.frame).dimension(); })
         .def("fill", &fill_frame);
+    m.def("circuit_of_text", &circuit_of_text);
+    m.def("text_state", &text_state);
+    m.def("keep_text_parts", &keep_text_parts);
     nb::class_<Handle>(m, "_CircuitCore")
         .def("__init__", [](Handle* at, I64 n, I64 q) { new (at) Handle{std::make_shared<CircuitCore>(n, q)}; })
         .def_static("from_text", &from_text)
