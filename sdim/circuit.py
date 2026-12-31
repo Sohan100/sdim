@@ -238,12 +238,11 @@ def _native_store():
     stores to the first call that needs it, which is set up here if the extension is there.  This loads no module,
     so it may be called while a lock is held.
     """
-    native = _NATIVE_STORE[0]
-    if native is None and _append_known is _first_append_known:
+    if _append_known is _first_append_known:        # _load_store changes it last
         extension = sys.modules.get("sdim._extension")
         if extension is not None and extension.loaded():
             _load_store()
-    return _NATIVE_STORE[0] if native is None else native       # another thread may have set it up meanwhile
+    return _NATIVE_STORE[0]
 
 
 def _no_append_known(circuit, gate_name, control, target, kwargs) -> bool:
