@@ -731,8 +731,17 @@ def test_an_interrupt_after_an_allocation_loses_nothing(gpu, monkeypatch, name):
     drawn.close()       # the fixture sees whether something is still held
 
 
+@pytest.fixture
+def short_collections():
+    """Collections in the test look only at what the test makes, however much the process holds."""
+    gc.collect()
+    gc.freeze()
+    yield
+    gc.unfreeze()
+
+
 @needs_compiler
-def test_an_interrupt_while_memory_is_given_back(gpu):
+def test_an_interrupt_while_memory_is_given_back(gpu, short_collections):
     """At every line of the code that does it: nothing is lost, and no later call uses what is gone."""
     dem, held = vectors.mixed_model(3), gpu.driver.library.sdim_test_held
     size, code = build_plan(dem).shots, {_gpu.__file__, _gpu_events.__file__, _gpu_results.__file__}
