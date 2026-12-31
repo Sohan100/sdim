@@ -14,6 +14,7 @@ them against native/src/pauli_rows.cpp, the same in fewer lines.
 
 from __future__ import annotations
 
+import math
 
 import numpy as np
 
@@ -196,8 +197,20 @@ def through_once(circuit, x, z, phase: int, inverse: bool) -> tuple:
     return x, z, (phase + gain) % q, None
 
 
+def _pairs(run, count: int):
+    """
+    x and z of `generators` for this many calls, not filled.  From 128 KiB to 32 MiB they are one piece of memory.  glibc
+    gives several free pieces of the same size back to the system, and the next call then waits for new pages.
+    """
+    n, q = run.num_qudits, run.dimension
+    shape, dtype = (n, (n + 63) // 64 if q == 2 else n), np.dtype(_state_type(q))
+    if 1 << 17 <= 2 * count * math.prod(shape) * dtype.itemsize <= 1 << 25:
+        return np.empty((count, 2, *shape), dtype=dtype)
+    return [(np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)) for _ in range(count)]
+
+
 def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1,
-               letters: np.ndarray | None = None) -> tuple:
+               letters: np.ndarray | None = None, into=None) -> tuple:
     """
     (x, z, phase) of U P_k U^dagger for P_k = X_k or Z_k and k = 0 .. n - 1, in the arrays of `run_rows`.  The Z
     are the stabilizers of U|0...0>.
@@ -208,6 +221,7 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1,
         inverse (bool): U^dagger P U instead.
         threads (int): At most this many at once.
         letters (np.ndarray): As in `run_rows`, only written with the extension.
+        into (tuple): The arrays for x and z, one of `_pairs`.  They are only used with the extension.
     """
     n, q = run.num_qudits, run.dimension
     if kind not in ("X", "Z"):
@@ -217,7 +231,7 @@ def generators(run, kind: str = "Z", *, inverse: bool = False, threads: int = 1,
     shape, dtype = (n, (n + 63) // 64 if q == 2 else n), _state_type(q)
     module = _backend._choose(run._backend)
     if module is not None:
-        x, z = np.empty(shape, dtype=dtype), np.empty(shape, dtype=dtype)
+        x, z = _pairs(run, 1)[0] if into is None else into
         phase = np.empty(n, dtype=np.uint8 if q == 2 else np.int64)
         _in_parts(run_tiles(module, run, x, z, phase, inverse, _backend.native_isa(), 1 if kind == "X" else 2,
                             letters), n, _TILE if q <= 3 else 128, threads)

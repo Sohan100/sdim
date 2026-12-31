@@ -13,7 +13,7 @@ import pytest
 from sdim import Circuit, _backend, _pauli_direct, _pauli_run
 from sdim._clifford_tableau import CliffordTableau
 from sdim._pauli_direct import string_through
-from sdim._pauli_rows import _pack, _state_type, _unpack, generators, run_rows
+from sdim._pauli_rows import _pack, _state_type, _unpack, generators, rows_after, run_rows
 from sdim._pauli_run import PADDING, PauliRun, _qubit_tables
 from sdim._pauli_string import PauliString
 from tests.test_pauli_run import ONE, TWO, random_circuit
@@ -574,3 +574,18 @@ print([a for a in asked if "_pauli" in str(a)])
 """
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
     assert (done.returncode, done.stdout.strip()) == (0, "[]"), done.stderr
+
+
+@needs_native
+@pytest.mark.parametrize("n, q", [(40, 2), (600, 2), (130, 3), (300, 3), (70, 65537), (100, 65537)])
+def test_a_tableau_in_one_piece_of_memory(n, q):
+    """The arrays of both kinds are one block at some of these sizes."""
+    run = PauliRun(layered_circuit(np.random.default_rng(n), n, q, 6))
+    tableau, eye, none = CliffordTableau.from_circuit(run), np.eye(n, dtype=np.int64), np.zeros((n, n), dtype=np.int64)
+    for images, start in ((tableau.xs, (eye, none)), (tableau.zs, (none, eye))):
+        x, z, phase = rows_after(run, *start)
+        assert np.array_equal(images.x, x) and np.array_equal(images.z, z) and np.array_equal(images.phase, phase)
+    for kind in "XZ":
+        x, z, _ = generators(run, kind)
+        assert not np.shares_memory(x, z) and x.flags.c_contiguous and z.flags.writeable
+    assert copy.deepcopy(tableau) == tableau == pickle.loads(pickle.dumps(tableau))
