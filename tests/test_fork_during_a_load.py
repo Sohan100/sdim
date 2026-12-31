@@ -50,8 +50,8 @@ def start(call, *args):
 """
 
 
-def run(code):
-    done = subprocess.run([sys.executable, "-W", "ignore", "-c", COMMON + code], capture_output=True, text=True, timeout=120)
+def run(code, *args):
+    done = subprocess.run([sys.executable, "-W", "ignore", "-c", COMMON + code, *args], capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-3000:]
 
 
@@ -135,6 +135,64 @@ other.join(60)
 """)
 
 
+def test_a_fork_does_not_wait_for_other_packages(tmp_path):
+    """
+    They can need a lock that another fork handler holds, here that of `logging`. It is imported after sdim, so its handler
+    runs before that of sdim.
+    """
+    (tmp_path / "of_someone_else.py").write_text("")
+    run(f"""
+slow = "of_someone_else"
+sys.path.insert(0, {str(tmp_path)!r})
+import logging
+def during():
+    go.wait(60)
+    logging.getLogger("other")
+go = threading.Event()
+exec(compile("def call():\\n    import of_someone_else", circuit._SDIM_DIRECTORY + "of_a_test.py", "exec"), names := {{}})
+other = start(names["call"])
+assert inside.wait(60)
+circuit._LOAD_SECONDS = 60
+os.register_at_fork(before=go.set)
+began = time.monotonic()
+assert child_loads("sdim._poisson_build") == 0
+assert time.monotonic() - began < 20
+other.join(60)
+assert not other.is_alive()
+""")
+
+
+def test_two_forks_inside_loads_do_not_wait_for_each_other():
+    run("""
+circuit._LOAD_SECONDS = 60
+both, bad = threading.Barrier(2), []
+class Finder:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        spec = importlib.machinery.PathFinder.find_spec(name, path) if name in names else None
+        if spec is not None:
+            spec.loader = Forking(name, spec.origin)
+        return spec
+class Forking(importlib.machinery.SourceFileLoader):
+    def exec_module(self, module):
+        both.wait(60)
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        bad.append(os.waitpid(pid, 0)[1])
+        both.wait(60)
+        super().exec_module(module)
+slow, names = None, ("sdim.fault_count", "sdim._diagrams")
+sys.meta_path.insert(0, Finder)
+began = time.monotonic()
+threads = [start(importlib.import_module, name) for name in names]
+for thread in threads:
+    thread.join(30)
+    assert not thread.is_alive()
+assert bad == [0, 0]
+""")
+
+
 # Threads that load modules one after the other, with a fork at any time.
 OFTEN = """
 slow = None
@@ -168,3 +226,105 @@ assert not bad, bad
 
 def test_a_child_forked_at_any_time_in_the_loads_of_a_thread_loads_them_too():
     run(OFTEN)
+
+
+# Ctrl+C before each instruction of what runs around a fork, while another thread holds locks of a circuit and a Program.
+# Python drops the exception there. `where` is "child", or "parent" for what runs before a fork and in the parent.
+STOPS = """
+import ctypes, operator
+from sdim import Circuit, Program
+where = sys.argv[1]
+functions = [circuit._after_fork_in_child] if where == "child" else [
+    circuit._before_fork, circuit._after_fork_in_parent, circuit._let_go_on, circuit._threads_before_a_fork]
+watch, event = sys.monitoring, sys.monitoring.events.INSTRUCTION
+send = ctypes.PYFUNCTYPE(None, ctypes.py_object, ctypes.py_object)(("PyErr_SetInterrupt", ctypes.pythonapi))
+nothing = operator.is_
+for tool in (3, 4):
+    watch.use_tool_id(tool, "stops")
+    watch.register_callback(tool, event, nothing)
+    for function in functions:
+        watch.set_local_events(tool, function.__code__, event)
+watch.restart_events()
+seen, slow = 0, None
+
+def count(code, offset):
+    global seen
+    if threading.current_thread() is not threading.main_thread():
+        return
+    seen += 1
+    if seen == at:
+        watch.register_callback(4, event, send)
+        watch.register_callback(3, event, nothing)
+
+def handler(*_):
+    watch.register_callback(4, event, nothing)
+    raise KeyboardInterrupt
+
+def make():
+    made = Circuit(1, 3)
+    made.add_gate("H", 0)
+    made.add_gate("M", 0)
+    return made
+
+def hold(*_):
+    inside.set()
+    go.wait(100)
+
+def use():
+    program._under_circuit(one, int)
+    program._under_program(two, int)
+    circuit._PARAMS_LOCK.acquire()
+    circuit._PARAMS_LOCK.release()
+
+def usable():
+    # In a second thread, since this one would not notice a lock that it holds itself.
+    other = start(use)
+    other.join(5)
+    return not other.is_alive() and not circuit._FORKING and not circuit._FORK_FOUND and not circuit._FORK_UNTIL
+
+signal.signal(signal.SIGINT, handler)
+sys.unraisablehook = lambda *_: None
+one, two, go = make(), Program(make()), threading.Event()
+use()
+others = []
+if where == "child":
+    for call in (lambda: program._under_circuit(one, hold), lambda: program._under_program(two, hold)):
+        inside.clear()
+        others.append(start(call))
+        assert inside.wait(60)
+bad = []
+for at in range(1, 3000):
+    seen = 0
+    watch.register_callback(3, event, count)
+    try:
+        pid = os.fork()
+    except KeyboardInterrupt:       # a stop at the last instruction
+        if where == "parent":
+            os.wait()
+            continue
+        pid = 0
+    if pid == 0:
+        if where == "parent":
+            os._exit(0)
+        watch.register_callback(3, event, nothing)
+        os._exit(2 if seen < at else 0 if usable() else 3)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    watch.register_callback(3, event, nothing)
+    if where == "parent":
+        code = 2 if seen < at else 0 if usable() else 3
+    if code == 2:
+        break
+    if code:
+        bad.append(at)
+        break       # each takes 5 seconds
+go.set()
+assert at > 60, at
+assert not bad, bad
+"""
+
+
+@pytest.mark.skipif(sys.implementation.name != "cpython" or sys.version_info < (3, 12), reason="needs sys.monitoring")
+@pytest.mark.parametrize("where", ["child", "parent"])
+def test_an_interrupt_around_a_fork_leaves_no_lock_held(where):
+    pytest.importorskip("ctypes")
+    run(STOPS, where)

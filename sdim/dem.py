@@ -391,7 +391,7 @@ from ._dem_primality import (
     _MILLER_RABIN_BASES,
     _MILLER_RABIN_EXACT,
 )
-from ._gc import while_paused
+from ._gc import while_paused as _while_paused
 from ._circuit_object import core_of_store as _core_of_store, held_core as _held_core
 from ._model_store import FoldedLines as _FoldedLines, ModelStore as _ModelStore
 from ._geometric import _skip_unit, log_keep as _log_keep
@@ -1193,8 +1193,8 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
         name, table, width = _read_table_line(line, number, tables, has_mechanisms, dimension[0])
         return name, table, table.probability, width
 
-    out = while_paused(native.read_dem, text, ErrorMechanism, _dimension_check(check_dimension_prime, dimension), on_table,
-                       cls is DetectorErrorModel)
+    out = _while_paused(native.read_dem, text, ErrorMechanism, _dimension_check(check_dimension_prime, dimension), on_table,
+                        cls is DetectorErrorModel)
     return None if out is None else _model_read(cls, text.split("\n", 1)[0], out)
 
 
@@ -1228,7 +1228,7 @@ def _read_dem_file(cls, file, check_dimension_prime: bool):
         return None
     out = None
     try:
-        out = while_paused(read, file.buffer, _dimension_check(check_dimension_prime, []))
+        out = _while_paused(read, file.buffer, _dimension_check(check_dimension_prime, []))
     except ValueError:                     # the text may have an earlier error
         pass
     if out is None:
@@ -1450,7 +1450,7 @@ class DetectorErrorModel:
             IndexError: If a gate acts on a qudit outside the circuit.
         """
         # All of it in the pause. Python can run a collection at each object made outside, and that takes milliseconds.
-        return while_paused(_model_of_circuit, cls, circuit, merge, check_dimension_prime)
+        return _while_paused(_model_of_circuit, cls, circuit, merge, check_dimension_prime)
 
     def __getstate__(self):
         # Pickles and copies hold the lists of mechanisms and labels.
@@ -1490,7 +1490,7 @@ class DetectorErrorModel:
             if store is not None:
                 self.mechanisms = store
                 return
-        while_paused(self._merge_listed, d)
+        _while_paused(self._merge_listed, d)
 
     def _merge_listed(self, d: int) -> None:
         merged: dict = {}
@@ -1610,7 +1610,7 @@ class DetectorErrorModel:
                 out.mechanisms = store
                 return out
             mechs, pls = list(self.mechanisms), pls.tolist()
-        while_paused(_append_lines, out, mechs, pls, d)
+        _while_paused(_append_lines, out, mechs, pls, d)
         return out
 
     def _line_inputs(self, max_lines_per_mechanism: int, approximate: bool) -> tuple:
@@ -1644,7 +1644,7 @@ class DetectorErrorModel:
             pls = _subgroup_line_probabilities(self.mechanisms, d, max_lines_per_mechanism)
             if pls is not None:
                 return d, has_tables, list(self.mechanisms), pls
-        mechs, pls = while_paused(_listed_line_inputs, self.mechanisms, d, max_lines_per_mechanism)
+        mechs, pls = _while_paused(_listed_line_inputs, self.mechanisms, d, max_lines_per_mechanism)
         return d, has_tables, mechs, pls
 
     def _line_arrays(self, approximate: bool = False):
@@ -1803,14 +1803,14 @@ class DetectorErrorModel:
             mechs = self.mechanisms
             line_mechanism = line_mech.tolist()
             starts, tgt, val = lptr.tolist(), ltgt.tolist(), lval.tolist()
-            mechanisms = while_paused(_line_mechanisms, mechs, line_mechanism, starts, tgt, val)
+            mechanisms = _while_paused(_line_mechanisms, mechs, line_mechanism, starts, tgt, val)
             model = GeneratorLineModel(d, self.num_detectors, self.num_observables, [],
                                        list(self.detector_labels), list(self.observable_labels),
                                        approximate=bool(self.approximate) or replaced,
                                        line_mechanism=line_mechanism)
             model.mechanisms = mechanisms
             return model
-        mechanisms, line_mechanism, replaced = while_paused(
+        mechanisms, line_mechanism, replaced = _while_paused(
             lambda: _generator_lines(self.mechanisms, d, nd))
         return GeneratorLineModel(d, self.num_detectors, self.num_observables, mechanisms,
                                   list(self.detector_labels), list(self.observable_labels),
@@ -7982,7 +7982,7 @@ def _dem_with_gauges(circuit: Circuit, merge: bool = True) -> DetectorErrorModel
     circuit = one_added_up(circuit)
     if not _is_prime(circuit.dimension):
         raise ValueError("Compact qudit DEMs require a prime dimension (Z_d must be a field).")
-    return while_paused(_gauge_model, circuit, merge)
+    return _while_paused(_gauge_model, circuit, merge)
 
 
 def _gauge_model(circuit: Circuit, merge: bool) -> DetectorErrorModel:
@@ -8320,7 +8320,7 @@ def compile_unit_responses(circuit: Circuit) -> CompiledResponses:
         IndexError: If a gate acts on a qudit outside the circuit.
     """
     circuit = one_added_up(circuit)
-    return while_paused(_responses_of, circuit)
+    return _while_paused(_responses_of, circuit)
 
 
 def _responses_of(circuit: Circuit) -> CompiledResponses:

@@ -457,7 +457,7 @@ def test_compile_time_is_linear_in_rounds():
             dem_module._compile(circuits[rounds]).mechanisms(True)
             return cpu_clock() - t
 
-        return dem_module.while_paused(compiles)
+        return dem_module._while_paused(compiles)
 
     seconds(20)
     # Every size lies past the step in the time per round between 300 and 600 rounds (seen in every
