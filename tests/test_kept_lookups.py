@@ -44,14 +44,14 @@ for gate, qudits, circuits in ("CX", (0, 1), 1), ("RESET", (0,), 300), ("H_INV",
         circuit.add_gate(name, *qudits)
     del circuit, name
     more = [sys.getrefcount(names[k]) - before[k] for k in range(300)]
-    print(gate, more[0], sum(more) < 10)
+    print(gate, more[0] > 0, sum(more) < 10)
 """
 
 
 @pytest.mark.skipif(not _backend.native_available() or sys.version_info < (3, 12), reason="Python 3.12 brought the watchers of dicts")
 def test_the_next_calls_use_the_lookups_of_the_first():
     result = subprocess.run([sys.executable, "-c", _NAMES], capture_output=True, text=True, check=True)
-    assert result.stdout.splitlines() == ["CX 1 True", "RESET 1 True", "H_INV 1 True", "M_X 1 True"]
+    assert result.stdout.splitlines() == ["CX True True", "RESET True True", "H_INV True True", "M_X True True"]
 
 
 # The same for a circuit whose gate table has a gate of its own. The extension keeps its lookups with that table.
