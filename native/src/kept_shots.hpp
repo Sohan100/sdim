@@ -22,9 +22,9 @@ enum class Isa;
 // one thread. None for more than `most_terms` terms. Needs the GIL.
 nanobind::object core_kept_shots(const CircuitCore& core, Isa isa, std::int64_t most_terms);
 
-// circuit_core_calls.cpp: the object of a noiseless circuit on n qubits that has only been read as a text, once a shot has given it what
-// the next ones on columns read, else a null object. The second gives the CoreRecords of its shot with the outcomes that Python's
-// `random` makes of `getrandbits`.
+// circuit_core_calls.cpp: the object of a noiseless circuit on n qubits that has only been read as a text, if its tableau shots run on
+// columns, else a null object. The second gives the CoreRecords of its shot with the outcomes that Python's `random` makes of
+// `getrandbits`, or a null object, with nothing drawn, for a circuit that columns can't run.
 nanobind::object ready_columns(nanobind::handle circuit, std::int64_t n);
 nanobind::object columns_shot(nanobind::handle core, Isa isa, nanobind::handle getrandbits);
 

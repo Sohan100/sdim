@@ -887,7 +887,9 @@ nb::object ready_columns(nb::handle circuit, I64 n) {
     const Ready ready = ready_circuit(circuit, true);
     if (!ready.core.is_valid()) return {};
     const Handle& self = nb::cast<const Handle&>(ready.core);
-    return self.ops && self.core->qudits() == n && self.core->dimension() == 2 && !has_noise(*self.core) ? ready.core : nb::object();
+    const CircuitCore& core = *self.core;
+    const bool runs = core.qudits() == n && core.dimension() == 2 && !core.in_loop() && (self.ops || tableau_columns(self)) && !has_noise(core);
+    return runs ? ready.core : nb::object();
 }
 
 nb::object columns_shot(nb::handle core, Isa isa, nb::handle getrandbits) {
