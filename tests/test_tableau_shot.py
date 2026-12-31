@@ -1091,6 +1091,20 @@ def test_other_circuits_and_programs_do_not_take_the_one_call(monkeypatch):
 
 
 @_with_flat_shot
+def test_a_text_takes_the_one_call_from_the_first_shot(monkeypatch):
+    for text in ("H 0\nREPEAT 5 {\nM 0 1\nH 0\n}\nM 0", "Y 0\nH 0\nCX 0 1\nM 0 1", "H 0\nMR 0\nMX 1"):
+        rows = []
+        for off in (False, True):
+            with monkeypatch.context() as m:
+                spy = one_call(m, off)
+                random.seed(3)
+                p = Program(from_stim(text))
+                rows.append([p.sample_measurements(1, method="tableau").tolist() for _ in range(3)] + [str(p.measurement_results), random.getstate()])
+                assert off or spy.did[-3:] == [True] * 3
+        assert rows[0] == rows[1]
+
+
+@_with_flat_shot
 def test_programs_that_the_one_call_leaves_alone(monkeypatch):
     c = random_circuit(2, 5, 4, 30)
     noisy = random_circuit(2, 5, 4, 30)

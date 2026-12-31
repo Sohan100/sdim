@@ -281,10 +281,21 @@ def test_speed_check_names_both_cpus():
     import speedcheck
     data = {"header": [{"machine": {"cpu": "an older run"}}, {"machine": {"cpu": "CPU A"}}]}
     assert speedcheck.machines(data, "CPU B") == "CPU: CPU A\nCPU of the baseline: CPU B\n"
-    assert "CPU of the baseline: unknown" in speedcheck.machines(data, None)
+
+
+def test_speed_check_holds_a_cpu_to_its_own_baseline():
+    import speedcheck
+    cpus = {"AMD EPYC 1": {"a": 0.5, "b": 0.1}, "AMD EPYC 2": {"a": 0.4, "b": 0.2}, "INTEL(R) XEON(R) 3": {"a": 0.1, "b": 0.9}}
+    assert speedcheck.baseline_for("AMD EPYC 2", cpus) == (cpus["AMD EPYC 2"], "AMD EPYC 2")
+    assert speedcheck.baseline_for("AMD EPYC 4", cpus) == ({"a": 0.5, "b": 0.2}, "the highest of 2 AMD CPUs")
+    assert speedcheck.baseline_for("Intel(R) Xeon(R) 5", cpus) == (cpus["INTEL(R) XEON(R) 3"], "the highest of 1 Intel CPUs")
+    assert speedcheck.baseline_for("Neoverse-N2", cpus) == ({"a": 0.5, "b": 0.9}, "the highest of all 3 CPUs")
+    assert speedcheck.baseline_for("AMD EPYC 1", {}) == ({}, "the highest of all 0 CPUs")
 
 
 def test_speed_baseline_covers_the_checked_cells():
     import speedcheck
-    ratios = json.loads(speedcheck.BASELINE.read_text())["ratios"]
-    assert set(ratios) == {speedcheck.name_of(c) for c in speedcheck.CELLS}
+    cpus = json.loads(speedcheck.BASELINE.read_text())["cpus"]
+    assert {speedcheck.maker_of(cpu) for cpu in cpus} == {"AMD", "Intel"}
+    for ratios in cpus.values():
+        assert set(ratios) == {speedcheck.name_of(c) for c in speedcheck.CELLS}

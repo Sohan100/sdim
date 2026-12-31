@@ -1,6 +1,7 @@
 // See flat_ops.hpp.
 #include "flat_ops.hpp"
 
+#include "circuit_core.hpp"
 #include "circuit_store.hpp"
 #include "compile.hpp"
 
@@ -301,6 +302,53 @@ SDIM_HOT bool FlatOps::read(PyObject* store, std::int64_t n_, std::int64_t d_, P
             ran_python = false;
         }
         if (check_text(view.rows[text.row], text.seen, true) != Text::good) return false;
+    }
+    return true;
+}
+
+bool FlatOps::read(const CircuitCore& core) {
+    static constexpr Op kOps[] = {Op::pauli, Op::pauli, Op::pauli, Op::pauli, Op::pauli, Op::h, Op::h_inv, Op::p, Op::p_inv,
+                                  Op::cnot, Op::cnot_inv, Op::cz, Op::cz_inv, Op::swap, Op::measure, Op::measure_x, Op::reset};
+    CoreRuns listed;
+    if (!list_runs(core, CoreList::gates, core.totals().operations, listed)) return false;
+    n = core.qudits(), d = core.dimension(), measurements = core.totals().records;
+    std::int64_t size = 0;
+    for (const CoreRun& run : listed.runs) {
+        if (run.gate != kMeasureReset && (run.gate < 0 || run.gate > kCoreReset)) return false;
+        size += run.gate == kMeasureReset ? 2 * run.count : run.count;
+    }
+    own_.resize(static_cast<std::size_t>(2 * size));
+    std::int64_t *first = own_.data(), *second = first + size;
+    qudits = first, targets = second;
+    blocks.reserve(listed.runs.size());
+    const std::int32_t down = static_cast<std::int32_t>(d - 1);
+    for (const CoreRun& run : listed.runs) {
+        const std::int32_t* const w = run.at;
+        const std::int64_t start = count;
+        if (run.gate == kMeasureReset) {
+            for (std::int64_t i = 0; i < run.count; ++i, count += 2) {
+                first[count] = first[count + 1] = w[i];
+                blocks.push_back({Op::measure, 0, 0, count, count + 1});
+                blocks.push_back({Op::reset, 0, 0, count + 1, count + 2});
+            }
+            continue;
+        }
+        count += run.count;
+        if (run.gate >= kCoreCnot && run.gate <= kCoreSwap) {
+            for (std::int64_t i = 0; i < run.count; ++i) first[start + i] = w[2 * i], second[start + i] = w[2 * i + 1];
+        } else {
+            std::copy_n(w, run.count, first + start);
+        }
+        if (run.gate == kI) continue;
+        const std::int32_t a = run.gate == kX ? 1 : run.gate == kXInv ? down : 0, b = run.gate == kZ ? 1 : run.gate == kZInv ? down : 0;
+        if (!blocks.empty()) {
+            OpBlock& last = blocks.back();
+            if (last.op == kOps[run.gate] && last.a == a && last.b == b && last.end == start) {
+                last.end = count;
+                continue;
+            }
+        }
+        blocks.push_back({kOps[run.gate], a, b, start, count});
     }
     return true;
 }

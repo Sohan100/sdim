@@ -263,6 +263,7 @@ void CircuitCore::join(const CircuitCore& other, I64 first, I64 last, I64 count_
     if (first < 0 || first > last || last > other.rows() || slots < 0) throw std::out_of_range("the rows aren't there");
     if (count_of < 0) throw std::invalid_argument("a circuit can't be there fewer than 0 times");
     if (count_of == 0) return;
+    rewritten_ = rewritten_ || other.rewritten_;
     if (first == last) return widen(other.n_);
     const bool all = first == 0 && last == other.rows();
     const I64 from = other.start(first), size = other.end(last - 1) - from;
@@ -549,6 +550,13 @@ constexpr auto kTable = [] {
         table[s] = static_cast<std::int8_t>(i);
     }
     return table;
+}();
+
+// From Y on the names of the table are gates that sdim writes as others.
+constexpr std::size_t kRewritten = [] {
+    std::size_t i = 0;
+    while (kNames[i].text != "Y") ++i;
+    return i;
 }();
 
 const Name& name_of(std::string_view s) {
@@ -954,6 +962,7 @@ private:
         while (p_ != end_ && ((*p_ >= 'A' && *p_ <= 'Z') || *p_ == '_' || digit(*p_))) ++p_;
         if (p_ == from) throw Leave{};
         const Name& name = name_of({from, static_cast<std::size_t>(p_ - from)});
+        if (&name >= kNames + kRewritten) c_.set_rewritten();
         I32 tag = -1;
         if (p_ != end_ && *p_ == '[') {
             const char* const first = ++p_;

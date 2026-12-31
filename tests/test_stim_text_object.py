@@ -381,7 +381,9 @@ def test_an_object_that_changes_drops_what_it_kept(monkeypatch):
 @pytest.mark.parametrize("call_of", ["simulate", "tableau"])
 def test_no_memory_for_the_arrays_of_later_shots(call_of, monkeypatch):
     monkeypatch.setattr("sdim._streams.EVENTS", True)
-    circuit = from_stim("H 0\nM 0")
+    monkeypatch.setattr("sdim._symbol_run._KEPT_TERMS", 0)
+    monkeypatch.setattr("sdim._symbol_run._KEPT_TERMS_PER_GATE", 0)
+    circuit = from_stim("H 0\nM 0", 2 if call_of == "simulate" else 3)
 
     def full(*args):
         raise MemoryError
@@ -393,12 +395,15 @@ def test_no_memory_for_the_arrays_of_later_shots(call_of, monkeypatch):
     assert operations_of(circuit).unread is not None
 
 
-@pytest.mark.parametrize("call_of, calls", [("simulate", 3), ("tableau", 1)])
+@pytest.mark.parametrize("call_of, calls", [("simulate", 7), ("tableau", 1)])
 @pytest.mark.parametrize("kind", [ValueError, OverflowError, MemoryError])
 def test_an_error_of_a_signal_handler_while_the_arrays_are_made(kind, call_of, calls, monkeypatch):
     """It comes out of the call, and the next call makes the shot."""
     monkeypatch.setattr("sdim._streams.EVENTS", True)
-    circuit = from_stim("H 0\nM 0")
+    # Without room for the forms call 8 of simulate makes the arrays for a frame. At q = 2 the object needs none for tableau shots.
+    monkeypatch.setattr("sdim._symbol_run._KEPT_TERMS", 0)
+    monkeypatch.setattr("sdim._symbol_run._KEPT_TERMS_PER_GATE", 0)
+    circuit = from_stim("H 0\nM 0", 2 if call_of == "simulate" else 3)
 
     def shot():
         return Program(circuit).simulate(1) if call_of == "simulate" else Program(circuit).sample_measurements(1, method="tableau")
@@ -428,7 +433,7 @@ def test_an_error_of_a_signal_handler_while_the_arrays_are_made(kind, call_of, c
 
 
 def test_the_arrays_of_tableau_shots_go_when_the_store_is_read():
-    circuit = from_stim("H 0\nM 0")
+    circuit = from_stim("H 0\nM 0", 3)
     for _ in range(3):
         Program(circuit).sample_measurements(1, method="tableau")
     read = operations_of(circuit).unread[0]

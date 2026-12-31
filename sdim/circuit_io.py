@@ -1,7 +1,7 @@
 from . import _backend, _streams, gatedata
 from . import circuit as circuit_module
 from .circuit import Circuit, _OperationStore, _block_instructions, _instructions_of, _open_store
-from ._gc import while_paused as _while_paused
+from ._gc import collect_what_is_due as _collect_what_is_due, while_paused as _while_paused
 from ._locks import under_lock as _under_lock
 from .pauli_channel import canonical_pauli_probs as _canonical_pauli_probs
 from .pauli_channel import _LazyPattern
@@ -405,7 +405,9 @@ def read_circuit(filename):
             not arithmetic on the records, or a gate line is not a valid gate (Circuit.add_gate
             rejects it).
     """
-    return _while_paused(_read_circuit, filename)     # many small objects and no reference cycles
+    circuit = _while_paused(_read_circuit, filename)    # many small objects and no reference cycles
+    _collect_what_is_due()
+    return circuit
 
 
 _ADD_GATE = Circuit.add_gate

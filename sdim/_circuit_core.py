@@ -76,7 +76,7 @@ def reference_records(core, seed: int):
     rng = random.Random(seed)
     if not _is_prime_dimension(core.dimension) or with_private_draws(rng, lambda: stock_getrandbits(measurement_outcome)) is None:
         return None
-    records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False)
+    records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False, getrandbits=rng.getrandbits)
     return None if records is None else records.row()[0]
 
 

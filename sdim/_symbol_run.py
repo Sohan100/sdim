@@ -748,17 +748,29 @@ def _count_shot(module, store, key, calls, frame_at, isa, threads):
     store.shot_forms = *key, calls, frame_at, forms
 
 
-def keep_forms(core, store, calls: int):
+def keep_forms(core, unread, calls: int):
     """
-    What _count_shot keeps at call number `calls` for an object of the extension, whose arrays are `store`, or None if they can't be
-    had. The object asks for it before that call, and before the later one that is told to it here.
+    What _count_shot keeps at call number `calls` for an object of the extension, from the `unread` of its store. The object asks for it
+    before that call, and before the later one that is told to it here. The forms come from the object itself, unless threads can
+    share the work, and a frame from arrays.
     """
-    if store is None:
-        return core.keep_forms(None, 0)
-    n, q = core.num_qudits, core.dimension
+    from ._circuit_object import arrays_of
+
+    n, q, isa = core.num_qudits, core.dimension, _backend.native_isa()
     frame_at = calls if calls != _KEEP_FROM else _FRAME_FROM if q == 2 else 0
     threads = thread_count() if n >= _THREADS_FROM else 1
-    _count_shot(_backend._native(), store, (n, q, True, store.version, len(store.rows)), calls, frame_at, _backend.native_isa(), threads)
+    if calls == _KEEP_FROM and threads == 1:
+        try:
+            forms = core.kept_shots(max(_KEPT_TERMS, _KEPT_TERMS_PER_GATE * core.totals()[0]), isa)
+        except MemoryError as error:
+            if raised_by_signal_handler(error):
+                raise
+            forms = None
+        return core.keep_forms(forms, frame_at)
+    store = arrays_of(unread) if core.worth_arrays(0, 1) else None
+    if store is None:
+        return core.keep_forms(None, 0)
+    _count_shot(_backend._native(), store, (n, q, True, store.version, len(store.rows)), calls, frame_at, isa, threads)
     frame_at, forms = store.shot_forms[6:]
     core.keep_forms(forms, frame_at)
 

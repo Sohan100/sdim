@@ -4,6 +4,8 @@
 
 #include "symbol_draws.hpp"
 
+#include <nanobind/nanobind.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +14,23 @@
 #include <vector>
 
 namespace sdim_native {
+
+class CircuitCore;
+class FlatOps;
+struct CoreRecords;
+enum class Isa;
+
+// symbol_run.cpp: what symbol_kept_shots keeps of a store, for a noiseless circuit object whose loops are closed. Every round runs, on
+// one thread. None for more than `most_terms` terms. Needs the GIL.
+nanobind::object core_kept_shots(const CircuitCore& core, Isa isa, std::int64_t most_terms);
+
+// circuit_core_calls.cpp, about the tableau shots without noise of a circuit object. Whether one on qubits runs on columns, the
+// operations that an earlier shot has read for them or null, and those operations of a circuit, or null where columns can't run it.
+bool tableau_columns(nanobind::handle object);
+std::shared_ptr<const FlatOps> shot_operations(nanobind::handle object);
+std::shared_ptr<const FlatOps> column_operations(const CircuitCore& core);      // needs no GIL
+// What the object keeps of a shot for the next ones. `ops` are the operations that it ran on, or null for one with symbols.
+void keep_of_shot(nanobind::handle object, CoreRecords& out, std::shared_ptr<const FlatOps> ops);
 
 // What a circuit keeps for its next shots.
 class KeptShot {

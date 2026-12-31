@@ -2128,11 +2128,12 @@ SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t cou
     const I64 n = program.n, d = program.d;
     nb::object fields, store, derived, needed = nb::borrow(known.items[9]);
     UnreadText text;
-    bool in_arrays = plain_circuit(program.circuit, known, fields, store);
+    bool first = false, in_arrays = plain_circuit(program.circuit, known, fields, store);
     if (!in_arrays) {
         text = noiseless_text(fields, store, known, n, d);
         if (!text.core) Py_RETURN_NONE;
-        if (dict_entry(text.known.ptr(), names[kLeftOut])) {
+        first = !dict_entry(text.known.ptr(), names[kLeftOut]);
+        if (!first && d != 2) {
             // The second shot looks at whether the arrays are worth it (_keeps_shot_arrays of sdim._object_shot).
             PyObject* const kept = dict_entry(text.known.ptr(), names[kShotArrays]);
             if (!kept) Py_RETURN_NONE;
@@ -2177,8 +2178,8 @@ SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t cou
         if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
         CoreRecords ran;
         ran.core = text.core;
-        if (!text_shot(kind, bits.ptr(), ran)) Py_RETURN_NONE;
-        if (!dict_entry(text.known.ptr(), names[kLeftOut])) set_entry(text.known, names[kLeftOut], nb::int_(ran.left_out).ptr());
+        if (!text_shot(text.object, first, kind, bits.ptr(), ran)) Py_RETURN_NONE;
+        if (first) set_entry(text.known, names[kLeftOut], nb::int_(ran.left_out).ptr());
         row = row_of(ran.values);
         records = nb::cast(std::move(ran), nb::rv_policy::move);
     }

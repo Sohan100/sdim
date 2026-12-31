@@ -155,7 +155,7 @@ def held_core(circuit):
                 if call := core.wants_forms():
                     from ._symbol_run import keep_forms
 
-                    keep_forms(core, arrays_of(unread), call)
+                    keep_forms(core, unread, call)
                 return unread[1]
             store._read_in()
         kept = store.kept_core

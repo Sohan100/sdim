@@ -5,6 +5,7 @@
 #include "compile.hpp"
 #include "core_engines.hpp"
 #include "flat_ops.hpp"
+#include "kept_shots.hpp"
 #include "long_run.hpp"
 #include "numpy_out.hpp"
 #include "record_plan.hpp"
@@ -70,52 +71,6 @@ private:
     nb::object bits_;
     std::vector<std::uint8_t>& deterministic_;
 };
-
-// The operations of a text for the tableau by columns (column_shot.hpp), and the operands that they name. Null for a circuit with
-// other gates.
-struct ColumnOps {
-    FlatOps flat;
-    std::vector<std::int64_t> qudits, targets;
-};
-std::unique_ptr<ColumnOps> column_ops(const CircuitCore& core, const CoreRuns& runs) {
-    static constexpr Op ops[] = {Op::pauli, Op::pauli, Op::pauli, Op::pauli, Op::pauli, Op::h, Op::h_inv, Op::p, Op::p_inv,
-                                 Op::cnot, Op::cnot_inv, Op::cz, Op::cz_inv, Op::swap, Op::measure, Op::measure_x, Op::reset};
-    auto made = std::make_unique<ColumnOps>();
-    FlatOps& flat = made->flat;
-    std::size_t size = 0;
-    for (const CoreRun& run : runs.runs) size += static_cast<std::size_t>(run.count);
-    made->qudits.reserve(size);
-    made->targets.reserve(size);
-    flat.blocks.reserve(runs.runs.size());
-    flat.n = core.qudits();
-    flat.d = core.dimension();
-    for (const CoreRun& run : runs.runs) {
-        const std::int32_t* const w = run.at;
-        const auto first = static_cast<std::int64_t>(made->qudits.size()), end = first + run.count;
-        const bool pairs = run.gate >= kCoreCnot && run.gate < kCoreM;
-        if (run.gate != kMeasureReset && (run.gate < 1 || run.gate > kCoreReset)) return nullptr;
-        for (std::int64_t k = 0; k < run.count; ++k) {
-            made->qudits.push_back(pairs ? w[2 * k] : w[k]);
-            made->targets.push_back(pairs ? w[2 * k + 1] : w[k]);
-        }
-        if (run.gate == kMeasureReset) {
-            for (std::int64_t k = first; k < end; ++k) {
-                flat.blocks.push_back({Op::measure, 0, 0, k, k + 1});
-                flat.blocks.push_back({Op::reset, 0, 0, k, k + 1});
-            }
-            flat.measurements += 2 * run.count;
-            continue;
-        }
-        const auto power = static_cast<std::int32_t>(run.gate & 1 ? 1 : flat.d - 1);
-        const bool pauli = run.gate <= 4, x = run.gate <= 2;
-        flat.blocks.push_back({ops[run.gate], pauli && x ? power : 0, pauli && !x ? power : 0, first, end});
-        if (run.gate >= kCoreM) flat.measurements += run.count;
-    }
-    flat.count = static_cast<std::int64_t>(size);
-    flat.qudits = made->qudits.data();
-    flat.targets = made->targets.data();
-    return made;
-}
 
 // Counts the terms that the forms of the records have at most: a random record has one, and any other at most one for each random
 // record before it. The run ends with TooMany above `most`, or once four random records for each qudit, or kSample, say that it will get there. The outcomes
@@ -296,37 +251,43 @@ bool mostly_random(const CoreRuns& runs, std::int64_t n, std::int64_t records) {
     return 4 * random >= records && random;
 }
 
-// The shot of text_shot for a circuit on qubits by columns, or false, with nothing drawn, for one that core_records should run.
-bool by_columns(const CircuitCore& core, Isa isa, PythonDraws& draws, CoreRecords& out) {
-    std::unique_ptr<ColumnOps> ops;
-    std::vector<std::uint8_t> live;
-    {
-        const nb::gil_scoped_release unlocked;
-        CoreRuns runs;
-        if (list_runs(core, CoreList::gates, kMostRuns, runs) && mostly_random(runs, core.qudits(), core.totals().records)) {
-            ops = column_ops(core, runs);
-        }
-        if (ops && core.qudits() > kSmallColumns) live = column_liveness(ops->flat);
-    }
-    if (!ops) return false;
-    const FlatOps& flat = ops->flat;
-    out.deterministic.clear();
-    const ColumnDraw draw{[](void* from) { return static_cast<int>(static_cast<PythonDraws*>(from)->draw()); }, &draws};
-    column_shot(flat, live.data(), isa, has_fast_pext(), draw, out.values, out.deterministic);
-    return true;
+// Whether the first tableau shot of a circuit on qubits runs by columns. Needs no GIL.
+bool first_by_columns(const CircuitCore& core) {
+    const std::int64_t n = core.qudits();
+    if (n < kLeastColumns) return false;
+    // Wide texts with gates such as Y run by columns in every shot (tableau_columns of circuit_core_calls.cpp).
+    if (n > kWideColumns && core.rewritten()) return core.totals().operations <= 12 * core.word_count();
+    CoreRuns runs;
+    return n <= kMostColumns && list_runs(core, CoreList::gates, kMostRuns, runs) && mostly_random(runs, n, core.totals().records);
 }
 
-bool text_shot(Isa isa, PyObject* getrandbits, CoreRecords& out) {
-    const CircuitCore& core = *out.core;
+bool text_shot(nb::handle object, bool first, Isa isa, PyObject* getrandbits, CoreRecords& out) {
+    const std::shared_ptr<const CircuitCore> held = out.core;
+    const CircuitCore& core = *held;
     if (core.in_loop()) return false;
-    out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
     PythonDraws draws(getrandbits, static_cast<std::uint32_t>(core.dimension()), out.deterministic);
-    if (core.dimension() == 2 && core.qudits() >= kLeastColumns && core.qudits() <= kMostColumns
-            && by_columns(core, isa, draws, out)) return true;
-    std::vector<std::uint32_t> values;
-    if (!core_records(core, isa, draws, values, out.left_out)) return false;
-    if (values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
-    out.values.assign(values.begin(), values.end());
+    std::shared_ptr<const FlatOps> ops;
+    if (core.dimension() == 2) {
+        bool columns = !first && tableau_columns(object);
+        ops = shot_operations(object);
+        if (!ops && (first || columns)) {
+            const nb::gil_scoped_release unlocked;
+            if (columns || first_by_columns(core)) ops = column_operations(core);
+        }
+    }
+    if (ops) {
+        const ColumnDraw draw{[](void* from) { return static_cast<int>(static_cast<PythonDraws*>(from)->draw()); }, &draws};
+        out.values.reserve(static_cast<std::size_t>(ops->measurements));
+        out.deterministic.reserve(static_cast<std::size_t>(ops->measurements));
+        column_shot(*ops, ops->live.data(), isa, has_fast_pext(), draw, out.values, out.deterministic);
+    } else {
+        out.deterministic.assign(static_cast<std::size_t>(core.totals().records), 1);
+        std::vector<std::uint32_t> values;
+        if (!core_records(core, isa, draws, values, out.left_out)) return false;
+        if (values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
+        out.values.assign(values.begin(), values.end());
+    }
+    keep_of_shot(object, out, std::move(ops));
     return true;
 }
 

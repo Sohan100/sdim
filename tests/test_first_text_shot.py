@@ -14,7 +14,7 @@ import weakref
 import numpy as np
 import pytest
 
-from sdim import Program, _backend, _circuit_core, _extension, _first_sample, _object_shot, stim_io
+from sdim import Circuit, Program, _backend, _circuit_core, _extension, _first_sample, _object_shot, stim_io
 from sdim.__main__ import main
 from sdim.program import SimulationOptions
 from sdim.stim_io import from_stim
@@ -86,7 +86,7 @@ def outcome(call, program, seed: int):
 
 
 @pytest.mark.parametrize("name", CALLS)
-@pytest.mark.parametrize("q", [2, 3, 7])
+@pytest.mark.parametrize("q", [2, 3, 7, 2147483647])
 def test_the_first_shot_is_that_of_the_built_circuit(q, name):
     r = random.Random(q)
     for seed in range(40):
@@ -99,6 +99,107 @@ def test_the_first_shot_is_that_of_the_built_circuit(q, name):
         other = from_stim(text, q)
         list(other.operations)                      # reads the text into the store
         assert got == outcome(CALLS[name], other, seed), text
+
+
+Q = 2147483647
+# Qudits 0 and 1 are in the sum of |j, -j>, so their outcomes add up to 0. The rows are those without the extension for the seed 5.
+PAIR = ("H 0 3\nCX 0 1\nH 1\nH 1\nS 2\nREPEAT 3 {\nM 0 1\nDETECTOR rec[-1] rec[-2]\nMR 2\nDETECTOR rec[-1]\nMX 3\n}\n"
+        "CZ 0 3\nH 3\nM 3 0\nMX 2\n")
+PAIR_ROWS = {"simulate": (681167303, 396166112), "tableau": (1337671202, 548563996), "frame": (2146974701, 1513193992)}
+
+
+def pair_row(first, last, resets=1):
+    second = Q - first
+    return 3 * [first, second, 0, *[0] * resets, 0] + [second, first, last]
+
+
+@pytest.mark.parametrize("name", PAIR_ROWS)
+def test_the_first_shot_at_the_largest_prime(name):
+    built = Circuit(4, Q)
+    for gate, *qudits in [("H", 0), ("H", 3), ("CNOT", 0, 1), ("H", 1), ("H", 1), ("P", 2)]:
+        built.add_gate(gate, *qudits)
+    for _ in range(3):
+        for gate, qudit in [("M", 0), ("M", 1), ("M", 2), ("RESET", 2), ("M_X", 3)]:
+            built.add_gate(gate, qudit)
+    for gate, *qudits in [("CZ", 0, 3), ("H", 3), ("M", 3), ("M", 0), ("M_X", 2)]:
+        built.add_gate(gate, *qudits)
+    row = pair_row(*PAIR_ROWS[name])
+    for circuit in from_stim(PAIR, Q), built:
+        random.seed(5)
+        np.random.seed(5)
+        program = Program(circuit)
+        made = CALLS[name](program)
+        if name != "simulate":
+            assert made.dtype == np.int64 and made.tolist() == [row]
+            continue
+        values = [[result.measurement_value for result in made if result.qudit_index == k] for k in range(4)]
+        assert values[0][:4] == [row[0]] * 4 and values[1] == [row[1]] * 3 and values[2][-1] == row[-1] and values[3][-1] == row[-3]
+
+
+@pytest.mark.parametrize("name", PAIR_ROWS)
+def test_detectors_without_noise_are_0_at_the_largest_prime(name):
+    r, texts = random.Random(4), [PAIR]
+    for _ in range(12):
+        n = r.choice([2, 5, 40])
+        lines = ["H " + " ".join(map(str, range(n)))]
+        for _ in range(r.randint(1, 3)):
+            a, b = r.sample(range(n), 2)
+            lines += [f"S {a}", f"CZ {a} {b}", f"MX {b}", f"CX {a} {n}", f"MR {n}", f"MR {n}", "DETECTOR rec[-1]"]
+            # A copy of the outcome of `a` on a fresh qudit, turned into its negative by two H.
+            lines += [f"M {a}", f"CX {a} {n}", f"H {n}", f"H {n}", f"M {n}", "DETECTOR rec[-1] rec[-2]", f"R {n}"]
+        texts.append("\n".join(lines) + "\n")
+    for seed, text in enumerate(texts):
+        random.seed(seed)
+        program = Program(from_stim(text, Q))
+        made = CALLS[name](program)
+        if name == "simulate":
+            values = [result.measurement_value for result in made]
+        else:
+            values = made[0].tolist()
+        assert values and all(0 <= value < Q for value in values)
+        if name != "simulate":
+            entries, records, sums = iter(values), [], []
+            for line in flat_lines(text):
+                gate, *targets = line.split()
+                if gate == "DETECTOR":
+                    sums.append(sum(records[int(target[4:-1])] for target in targets) % Q)
+                for _ in targets if gate in ("M", "MX", "MR") else ():
+                    records.append(next(entries))
+                    if gate == "MR":
+                        next(entries)       # that of the reset
+                if gate == "R":
+                    next(entries)
+            assert sums and not any(sums) and next(entries, None) is None
+        detectors = Program(from_stim(text, Q)).sample_detectors(1)[0]
+        assert detectors.size and not detectors.any()
+
+
+def flat_lines(text: str) -> list:
+    """The lines of a text with loops of one level written out."""
+    lines, found = text.splitlines(), []
+    while lines:
+        line = lines.pop(0)
+        if line.startswith("REPEAT"):
+            end = lines.index("}")
+            lines = lines[:end] * int(line.split()[1]) + lines[end + 1:]
+        else:
+            found.append(line)
+    return found
+
+
+@pytest.mark.parametrize("way", [_first_sample.sample, main])
+def test_the_command_line_at_the_largest_prime(way, tmp_path, capsys):
+    path = tmp_path / "a.stim"
+    path.write_text(PAIR)
+    for shots in "1", "3":
+        args = ["sample", "--in", str(path), "--dimension", str(Q), "--shots", shots]
+        if way is not main:         # one byte for each record is too little here
+            assert way(args) is None
+            continue
+        assert main(args) == 0
+        lines = [line for line in capsys.readouterr().out.splitlines() if not line.startswith("sdim-")]
+        rows = [list(map(int, line.split(","))) for line in lines]
+        assert len(rows) == int(shots) and all(row == pair_row(row[0], row[-1], 0) for row in rows)
 
 
 @pytest.mark.parametrize("n", [31, 32, 64, 65, 192, 193, 300])

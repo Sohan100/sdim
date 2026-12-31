@@ -8,7 +8,6 @@ Python 3.12. The next call then waits forever.
 This module imports nothing of sdim, so any module can use it.
 """
 from _thread import RLock, get_ident
-from sys import _getframe
 from time import monotonic, sleep
 
 # For a call that draws while this thread is already in one: a signal handler or a finalizer made it. An RLock would let
@@ -24,14 +23,15 @@ IN_A_CALL = ("the sampler is in the middle of another call of this thread, so a 
 FORKING = []
 
 # The idents of the threads that load modules inside a call. A child that is forked in the middle of a load waits forever
-# when it needs the module too, since the thread that would finish it is not there. So a fork waits for these threads.
+# when it needs the module too, since the thread that would finish it is not there. So a fork waits for these threads, but
+# not while they load a package such as numba (see _loads_a_module of sdim.circuit).
 LOADING = []
 
 
 def let_fork() -> None:
     """Waits while another thread prepares a fork, which takes about a millisecond."""
     until = monotonic() + 1.0
-    while FORKING and get_ident() not in FORKING and get_ident() not in LOADING:
+    while FORKING and get_ident() not in FORKING:
         if monotonic() > until:
             # A fork handler of other code waits, maybe for this thread. Or Ctrl+C has ended the handler that clears this.
             FORKING.clear()
@@ -51,7 +51,7 @@ def load_first(load) -> None:
     finally:
         try:
             LOADING.remove(me)
-        except ValueError:          # interrupted before the append, or a fork has waited too long
+        except ValueError:          # interrupted before the append, or this is a child
             pass
 
 
@@ -62,25 +62,6 @@ def _start_load(me: int) -> None:
         LOADING.remove(me)      # the fork came first
         let_fork()
         LOADING.append(me)
-
-
-def wait_for_loads() -> None:
-    """Waits, before a fork, for the modules that other threads load through `load_first`."""
-    me, until = get_ident(), None
-    while any(ident != me for ident in LOADING):
-        if until is None:
-            until = monotonic() + (1.0 if _imports(_getframe()) else 60.0)
-        elif monotonic() > until:
-            # The load waits, maybe for this thread, which is in the middle of an import itself or holds a lock of other code.
-            LOADING.clear()
-            return
-        sleep(0.0002)
-
-
-def _imports(frame) -> bool:
-    while frame is not None and frame.f_globals.get("__name__") != "importlib._bootstrap":
-        frame = frame.f_back
-    return frame is not None
 
 
 class CopiedLock(RLock):

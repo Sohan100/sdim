@@ -1,5 +1,5 @@
 """
-The numba twin of native/src/record_relations.cpp and native/src/record_rows.cpp, for installs without the extension.
+The numba twin of native/src/record_search.hpp and native/src/record_rows.cpp, for installs without the extension.
 
 The search for relations goes through the steps of the one in C++ in the same order and ends at the same relations, so both
 leave the same circuits to the sampler with a reference shot.
@@ -118,11 +118,11 @@ def _reduce(work, high, q, inverse, solved, pivot, begin, end):
 
 
 _ANY_CLEARING = 2 ** 63 - 1
-_FULL, _SURE = 16, 32       # kFull and kSure of record_relations.cpp
+_FULL, _SURE = 16, 32       # kFull and kSure of record_search.hpp
 
 
 class _Search:
-    """The sums of records of record_relations.cpp, with a dict of factors for each. The last record of a sum leads it."""
+    """The sums of records of record_search.hpp, with a dict of factors for each. The last record of a sum leads it."""
 
     def __init__(self, n: int, q: int, most_solving: int, most_clearing: int = _ANY_CLEARING):
         self.n, self.q, self.most_solving = n, q, most_solving
@@ -235,7 +235,7 @@ class _Search:
         self.solve(self.n)
 
     def fills_up(self, order: list) -> bool:
-        """Whether the last step would leave more than `most` terms, by the rule of record_relations.cpp."""
+        """Whether the last step would leave more than `most` terms, by the rule of record_search.hpp."""
         m, entries = len(order), self.rows[self.n:, order] != 0
         reached = int(np.count_nonzero(entries.any(axis=1)))
         whole = max(m - reached, 0) * reached

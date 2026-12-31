@@ -24,7 +24,8 @@ UnreadText unread_text(PyObject* unread);
 bool without_noise(const CircuitCore& core);
 
 // The shot of sdim._object_shot.noisy_records for a circuit without noise. `getrandbits` is that of the generator which
-// random.choice(range(q)) reads. False, with nothing drawn, for a circuit that the other ways have to take. Needs the GIL.
-bool text_shot(Isa isa, PyObject* getrandbits, CoreRecords& out);
+// random.choice(range(q)) reads. False, with nothing drawn, for a circuit that the other ways have to take. Needs the GIL. `object` is
+// the _CircuitCore of out.core. The `first` shot chooses its way by the text, and it leaves behind what the later ones choose by.
+bool text_shot(nanobind::handle object, bool first, Isa isa, PyObject* getrandbits, CoreRecords& out);
 
 }  // namespace sdim_native

@@ -288,7 +288,8 @@ def test_kernels_with_bmi_below_avx512_are_picked_by_their_own_check():
         if name.endswith(".cpp") and name != "column_shot.cpp":
             with open(os.path.join(src, name), encoding="utf-8") as f:
                 calls += re.findall(r"\bcolumn_shot\(.*", f.read())
-    assert calls and all("has_fast_pext()" in call for call in calls)
+    # A caller may leave PEXT out, but never ask for it without the check.
+    assert calls and all(re.search(r", (pext && )?has_fast_pext\(\), ", call) for call in calls)
     makers = []
     for name in sorted(os.listdir(src)):
         if name.endswith((".cpp", ".hpp")) and not name.startswith("record_shifts"):
