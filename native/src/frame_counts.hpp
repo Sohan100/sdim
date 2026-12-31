@@ -1,6 +1,6 @@
 // quick_count (poisson_rows.hpp) with the sums that it makes for a mean kept. A thread keeps the tables of the last means, since
-// a sampler asks for the same few again and again, and so do new circuits of one kind. Then a count takes one search. The first count
-// of a mean makes no table, since the first shot of a new process often needs no other.
+// a sampler asks for the same few again and again, and so do new circuits of one kind. Then a count takes one search. The first
+// samples of a new process are done sooner if the first count of a mean makes no table, so the caller can put it off to the second.
 #pragma once
 
 #include "poisson_rows.hpp"
@@ -14,14 +14,14 @@ namespace sdim_native {
 
 class KeptCounts {
 public:
-    // quick_count(mean, u), to the last bit of every comparison.
-    static int64_t count(double mean, uint64_t u) {
+    // quick_count(mean, u), to the last bit of every comparison. Without `at_once` the first count of a mean makes no table.
+    static int64_t count(double mean, uint64_t u, bool at_once = true) {
         if (!(mean > 0.0 && mean <= kMostMean)) return quick_count(mean, u);
         thread_local KeptCounts kept;
         int at = 0;
         while (at < kTables && kept.means_[static_cast<size_t>(at)] != mean) ++at;
         if (at == kTables) {
-            if (std::find(kept.once_.begin(), kept.once_.end(), mean) == kept.once_.end()) {
+            if (!at_once && std::find(kept.once_.begin(), kept.once_.end(), mean) == kept.once_.end()) {
                 kept.once_[static_cast<size_t>(kept.next_once_)] = mean;
                 kept.next_once_ = (kept.next_once_ + 1) % kTables;
                 return quick_count(mean, u);

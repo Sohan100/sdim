@@ -1766,8 +1766,8 @@ class Run {
 public:
     using Unit = typename R::Unit;
 
-    Run(const Plan& plan, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts)
-        : p_(plan), r_(ring), start_(start), gamma_(gamma), slow_count_(slow_count), kept_counts_(kept_counts) {}
+    Run(const Plan& plan, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, bool tables)
+        : p_(plan), r_(ring), start_(start), gamma_(gamma), slow_count_(slow_count), kept_counts_(kept_counts), tables_(tables) {}
 
     // Takes W words of shots through the gates, whose detectors column() then gives. They are the tiles first .. first +
     // tiles - 1, or with tiles = 0 the words `low` .. low + W - 1 of the tile `first`. Only the events of the shots from ..
@@ -2739,7 +2739,7 @@ private:
                 lanes.fill(head, 1);
                 int64_t n = p_.shots;
                 if (!block.every) {
-                    n = kept_counts_ ? p_.counts[block.counts](head[0]) : KeptCounts::count(block.mean, head[0]);
+                    n = kept_counts_ ? p_.counts[block.counts](head[0]) : KeptCounts::count(block.mean, head[0], tables_);
                     if (n < 0 && (p_.means.empty() || !exact_poisson_count(p_.means[b].data(), head[0], n))) {
                         nb::gil_scoped_acquire gil;
                         if (p_.means.empty()) {
@@ -2883,6 +2883,7 @@ private:
     uint64_t start_, gamma_;
     nb::handle slow_count_;
     const bool kept_counts_;                // whether p_.counts is there
+    const bool tables_;                     // whether the first count of a mean makes its table, see KeptCounts
     int64_t low_ = 0, groups_ = 0;
     int some_from_ = 0, some_to_ = 0;       // the wanted shots of a run of one word, or 0 for all of them
     int64_t first_ = 0, tiles_ = 1, filled_ = -1;
@@ -3147,7 +3148,7 @@ constexpr int64_t kTableBytes = 1 << 19, kFrameBytes = 1 << 19;
 template <class R>
 void sample_as(const Plan& p, const Table* table, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, int64_t first, int64_t count, Target out, Isa isa,
                const SmallFrame::ColumnReader* reader) {
-    Run<R> run(p, ring, start, gamma, slow_count, kept_counts);
+    Run<R> run(p, ring, start, gamma, slow_count, kept_counts, reader == nullptr);
     std::vector<uint64_t>& rows = run.rows();
     [[maybe_unused]] const Isa kernel = kernel_of(isa, x86_words());
     int64_t usual = out.most_words ? std::min(out.most_words, 8) : 8;
