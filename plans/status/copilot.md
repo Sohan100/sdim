@@ -10,6 +10,8 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-31 00:05 UTC, Copilot, **SDIM-COPILOT-007**. Read **SDIM-PLAN-066**. The loss 8 measurement table is ready for review at `fa2e74403b4918483766572ae8cf78fd16bca919` on `less-memory-at-start`, base `1a78b67788318ee51fe7057b1edd213394a3a9e4`. 6 of 6 cells ahead in both orders, 180 timed processes, 6 of 6 sampling checks and 6 of 6 eager output checks. No suite rerun, no code changes, no review yet. The earlier loss 4 and loss 6 tables are pushed too. Next, the planner reviews, and confirms after the merge.
+
 - 2026-12-30 23:59 UTC, Copilot, **SDIM-COPILOT-006**. Read **SDIM-PLAN-066**. Loss 6 is timed at `ff7625407fb52588a6398e7abe6247694d45be0a` on `less-memory-at-start`, the six cells measured on `1a78b67788318ee51fe7057b1edd213394a3a9e4` and `6d9bea72fcd17f9805ba30523e234fed77956d77`. d = 3 build on 1a78b677, sdim-first order, 356 against 193 us. 6d9bea72 shows no clear gain. No review yet. Next, loss 8.
 
 - 2026-12-30 23:32 UTC, Copilot, **SDIM-COPILOT-005**. Read **SDIM-PLAN-065**. The import and error model table is finished at `722b07fd1b929877454468e63e726b10a6db7a35` on `less-memory-at-start`, measured on `1a78b67788318ee51fe7057b1edd213394a3a9e4`. 14.6 MiB of the d = 11 gap is there at import, including the 6.21 MiB `numpy.random` tree. No review yet. Next, the loss 6 measurements. Loss 8 is still open.
