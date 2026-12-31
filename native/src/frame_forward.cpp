@@ -1766,7 +1766,7 @@ class Run {
 public:
     using Unit = typename R::Unit;
 
-    Run(const Plan& plan, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, bool tables)
+    Run(const Plan& plan, R ring, uint64_t start, uint64_t gamma, nb::handle slow_count, bool kept_counts, bool tables = true)
         : p_(plan), r_(ring), start_(start), gamma_(gamma), slow_count_(slow_count), kept_counts_(kept_counts), tables_(tables) {}
 
     // Takes W words of shots through the gates, whose detectors column() then gives. They are the tiles first .. first +
