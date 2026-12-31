@@ -132,7 +132,6 @@ def test_sweep_declines_what_it_cannot_read(native):
 def test_the_first_call_does_not_load_numba(d, call, native):
     code = f"""
 import sys
-import time
 import sdim
 from sdim import magic
 c = sdim.Circuit(2, {d})
@@ -176,7 +175,6 @@ def long_circuit():
 def test_a_long_qubit_circuit_does_not_load_numba(native):
     code = LONG + """
 import sys
-import time
 from sdim import magic
 assert magic.compile_sampler(long_circuit(), seed=1).num_detectors == 100
 assert "numba" not in sys.modules
@@ -973,8 +971,9 @@ def test_a_signal_ends_the_compile(native, monkeypatch):
     assert all(np.array_equal(a, b) for a, b in zip(got, want))
 
 
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs timers")
 def test_a_signal_after_the_reader_ends_the_compile(native, monkeypatch):
-    """The stages after the last answer to the reader look for Ctrl+C too, the sweep among them."""
+    """The stages after the last answer to the reader look for Ctrl+C too."""
     circuit = noisy_memory(2, 15, 200)
 
     class Stop(Exception):

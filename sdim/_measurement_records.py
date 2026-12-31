@@ -626,7 +626,8 @@ def few_records(program, shots: int, dtype, bit_packed: bool, reset_columns: boo
     if len(circuits) != 1 or circuits[0].dimension != q:
         return None
     given, dtype = dtype, _sample_dtype(dtype, q)
-    if program.circuits is not circuits:        # the conversion ran code of the user that set others
+    # The conversion can run code of the user that sets other circuits. That of a dtype object, as in the second call, can't.
+    if program.circuits is not circuits and not isinstance(given, np.dtype):
         return few_records(program, shots, dtype, bit_packed, reset_columns, more)
     if bit_packed:
         _check_bit_packed(q)

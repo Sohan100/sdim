@@ -1,4 +1,6 @@
 """A dtype conversion can change a circuit before a cached sampling plan is reused."""
+import copy
+
 import numpy as np
 import pytest
 
@@ -74,6 +76,27 @@ def test_a_circuit_set_by_dtype_conversion_is_the_one_that_is_drawn(call, how, w
                 return np.dtype(np.uint8)
 
         assert rows(p, shots, Argument()) == rows(Program(circuit(1)), shots, np.uint8), shots
+
+
+@pytest.mark.parametrize("copied", [False, True])
+@pytest.mark.parametrize("dtype", ["auto", np.int64, np.dtype(np.int64)])
+def test_a_program_that_makes_its_list_of_circuits_at_each_read(copied, dtype):
+    class View(Program):
+        @property
+        def circuits(self):
+            return [copy.deepcopy(c) if copied else c for c in self.__dict__["_mine"]]
+
+        @circuits.setter
+        def circuits(self, value):
+            self.__dict__["_mine"] = value
+
+    c = Circuit(1, 3)
+    c.add_gate("X", 0)
+    c.add_gate("M", 0)
+    c.add_gate("DETECTOR", expr="rec[-1]")
+    for shots in (1, 5, 3000):
+        assert View(c).sample_measurements(shots, dtype=dtype).tolist() == [[1]] * shots
+        assert View(c).sample_detectors(shots, dtype=dtype)[0].tolist() == [[0]] * shots
 
 
 @pytest.mark.skipif(not _backend.native_available(), reason="needs the extension")
