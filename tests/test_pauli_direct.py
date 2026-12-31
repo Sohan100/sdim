@@ -11,7 +11,7 @@ import pytest
 from sdim import Circuit, _backend, _pauli_direct, _pauli_run
 from sdim._clifford_tableau import CliffordTableau
 from sdim._pauli_direct import generators, string_through
-from sdim._pauli_rows import _state_type, _unpack, run_rows
+from sdim._pauli_rows import _pack, _state_type, _unpack, run_rows
 from sdim._pauli_run import PADDING, PauliRun, _qubit_tables
 from sdim._pauli_string import PauliString
 from tests.test_pauli_run import ONE, TWO, random_circuit
@@ -155,6 +155,80 @@ def test_tiles_equal_the_older_kernel(q, monkeypatch):
                 assert run_rows(run, *found, inverse=inverse, threads=1 + (isa == "scalar"), letters=letters)
                 assert np.array_equal(letters, weyl_phases(*found, n, q))
                 assert all(np.array_equal(a, b) for a, b in zip(found, expected)), (n, isa, inverse)
+
+
+@needs_native
+def test_rows_of_a_few_words_and_of_more(monkeypatch):
+    # Rows of up to six words go through the tiles in another way than longer ones.
+    from sdim import _native
+
+    rng = np.random.default_rng(3)
+    for n in (1, 63, 64, 65, 129, 320, 383, 384, 385, 449):
+        run = PauliRun(random_circuit(rng, n, 2, 300))
+        for count in (1, 2, 63, 64, 65, 128, 511, 512, 513, 577, 1100):
+            start = draw_rows(rng, count, n, 2)
+            inverse = bool(rng.integers(2))
+            expected = tuple(part.copy() for part in start)
+            old_tiles(_native, run, *expected, inverse)
+            for isa in _native.supported_isas():
+                found = tuple(part.copy() for part in start)
+                letters = np.full(count, -1, dtype=np.int64)
+                first = int(rng.integers(count))
+                for part in ((first, count), (0, first)):
+                    _native.pauli_tiles_qubits(run.words, run.count, run.last, *found, *part, inverse, 0, isa, letters)
+                assert all(np.array_equal(a, b) for a, b in zip(found, expected)), (n, count, isa)
+                assert np.array_equal(letters, weyl_phases(*found, n, 2))
+        for kind in "XZ":
+            for isa in _native.supported_isas():
+                monkeypatch.setattr(_backend, "native_isa", lambda isa=isa: isa)
+                unit = np.zeros((n, n), np.uint8)
+                np.fill_diagonal(unit, 1)
+                x, z = np.zeros((2, n, (n + 63) // 64), np.uint64)
+                _pack(unit, x if kind == "X" else z)
+                expected = x, z, np.zeros(n, np.uint8)
+                old_tiles(_native, run, *expected, False)
+                assert all(np.array_equal(a, b) for a, b in zip(generators(run, kind), expected)), (n, kind, isa)
+
+
+@needs_native
+def test_arguments_of_another_type_or_order_are_refused():
+    from sdim import _native
+
+    run = PauliRun(layered_circuit(np.random.default_rng(1), 70, 2, 4))
+    x, z, phase = np.zeros((70, 2), np.uint64), np.zeros((70, 2), np.uint64), np.zeros(70, np.uint8)
+    good = [run.words, run.count, run.last, x, z, phase, 0, 70, False, 0, "scalar", np.empty(0, np.int64)]
+    fixed = x.copy()
+    fixed.flags.writeable = False
+    for at, value in ((0, run.words.astype(np.int64)), (0, run.words.astype(">u8")), (0, run.words.tolist()), (0, None),
+                      (0, run.words[::2]), (0, run.words[None]), (2, run.last.astype(bool)), (3, fixed),
+                      (3, np.asfortranarray(x)), (3, x.astype(np.float64)), (3, x[:, 0].copy()), (3, "x"),
+                      (5, phase.astype(np.uint64))):
+        with pytest.raises(TypeError, match="incompatible function arguments"):
+            _native.pauli_tiles_qubits(*(value if k == at else part for k, part in enumerate(good)))
+    run.words.flags.writeable = False           # only the arrays that a call writes have to be writable
+    _native.pauli_tiles_qubits(*good)
+
+
+@needs_native
+def test_bits_and_letters_of_one_string():
+    from sdim import _native
+
+    rng = np.random.default_rng(8)
+    for n in (*range(1, 20), 63, 64, 65, 127, 128, 129, 1000):
+        state = rng.integers(4, size=n, dtype=np.uint8)
+        made = np.full((2, (n + 63) // 64), 7, np.uint64)
+        assert _native.pauli_bits_of_states(state, made) == np.count_nonzero(state == 3)
+        expected = np.empty_like(made)
+        _pack(state & 1, expected[0])
+        _pack(state >> 1, expected[1])
+        assert np.array_equal(made, expected)
+        found = np.full(n, 9, np.uint8)
+        _native.pauli_bits_states(made[0], made[1], found)
+        assert np.array_equal(found, state)
+        with pytest.raises(ValueError):
+            _native.pauli_bits_states(made[0], np.zeros(len(made[1]) + 1, np.uint64), found)
+        with pytest.raises(ValueError):
+            _native.pauli_bits_of_states(state, np.zeros((3, made.shape[1]), np.uint64))
 
 
 @needs_native
