@@ -7922,6 +7922,10 @@ _LONG_ODD = 6144
 # in Python, while the way without it reads arrays.
 _CALLS_PER_PARAM = 8
 
+# And at least so many calls in all. The walk and the later writing have a fixed cost, which circuits of up to about 120 calls did
+# not earn back when both ways were timed.
+_FEWEST_SAVED = 128
+
 
 def _is_class_table(table) -> bool:
     """Whether a stored table has class keys, which are tuples of powers with "*". A ModelStore holds the mechanisms of no other."""
@@ -7951,7 +7955,7 @@ def _folds(store, d: int) -> bool:
     short = store.short
     rows = store.rows if short is None else short[0]
     rounds, calls = native.loop_totals(rows)
-    if rounds < _FEWEST_ROUNDS or calls - (len(rows) >> 5) < _CALLS_PER_PARAM * len(store.params):
+    if rounds < _FEWEST_ROUNDS or calls - (len(rows) >> 5) < max(_FEWEST_SAVED, _CALLS_PER_PARAM * len(store.params)):
         return False
     keys = set().union(*[head[4] for head in store.heads])
     if "prob_dist" in keys or calls < _LONG_ODD and not keys.isdisjoint(("label", "pauli_probs")):

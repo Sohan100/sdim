@@ -74,6 +74,7 @@ has no labels, so a call for a circuit with labels makes one of its own, up to t
 These go the way without folding:
 
 - a short circuit without a loop of 8 rounds or more, as no loop of it can fold
+- a built circuit whose loops save fewer than 128 calls, since the walk and the later writing have a fixed cost
 - a built circuit whose loops save fewer than 8 calls for each entry of its params, such as one with a label or a rate of its own
   for each gate in front of a loop. The walk reads each entry in Python, and that would take longer than the loops save.
 - a table of Pauli keys or a `prob_dist`, as a `ModelStore` can't hold its mechanism

@@ -20,6 +20,15 @@ from sdim.stim_io import from_stim
 from .test_core_errors import _same_mechanisms
 from .test_dem_fast_paths import _assert_same_model
 
+_FEWEST_SAVED = dem._FEWEST_SAVED
+
+
+@pytest.fixture(autouse=True)
+def _small_circuits_fold(monkeypatch):
+    """These tests are about the folded way, which circuits as small as most of theirs don't take."""
+    monkeypatch.setattr(dem, "_FEWEST_SAVED", 0)
+
+
 
 def _memory(q, seed):
     rng = random.Random(seed)
@@ -592,6 +601,32 @@ def test_a_call_makes_no_instructions_of_a_text_with_an_ancilla():
     circuit = from_stim("REPEAT 300 {\nR 0\nPAULI_CHANNEL_1(0.1,0.05,0.02) 0\nMPP X0*X0\nM 0\nDETECTOR rec[-1]\n}\n")
     assert DetectorErrorModel.from_circuit(circuit).num_detectors == 300
     assert not circuit.__dict__["operations"].closed
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("merge", [False, True])
+@pytest.mark.parametrize("rounds, saved", [((12, 18), 127), ((11, 19), 128)])
+def test_loops_fold_from_128_saved_calls_on(rounds, saved, merge, q, monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs the native error walk")
+    monkeypatch.setattr(dem, "_FEWEST_SAVED", _FEWEST_SAVED)
+
+    def circuit():
+        four, five = Circuit(1, q), Circuit(1, q)
+        for body in (four, five):
+            body.add_gate("RESET", 0)
+            body.add_gate("N1", 0, prob=0.1)
+            body.add_gate("M", 0)
+            body.add_gate("DETECTOR", expr="rec[-1]")
+        five.add_gate("H", 0)
+        return four * rounds[0] + five * rounds[1]
+
+    looped = circuit()
+    rows = operations_of(looped).rows
+    assert _backend._native().loop_totals(rows)[1] - len(rows) // 32 == saved
+    model = DetectorErrorModel.from_circuit(looped, merge=merge)
+    assert _keeps_loops(model) == (saved >= 128)
+    _assert_same_model(_flat(circuit(), merge=merge), model)
 
 
 @pytest.mark.parametrize("rounds, walks", [(7, 0), (8, 1)])
