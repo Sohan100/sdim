@@ -715,6 +715,7 @@ _GET_GATE_NAME = GateData.get_gate_name
 # and the C++ path) resolve names as it does, and are used only while GateData and the gate table
 # have this one: daa2041 asked gate_data.get_gate_id for every instruction.
 _GET_GATE_ID = GateData.get_gate_id
+_TABLE_INIT = GateData.__init__
 
 
 # The default gate table of GateData: (name, arg_count, defaults) in id order, and the aliases in

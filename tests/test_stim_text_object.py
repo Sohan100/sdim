@@ -4,6 +4,8 @@ import pathlib
 import pickle
 import random
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import numpy as np
 import pytest
@@ -174,6 +176,117 @@ def test_a_gate_table_that_changes_before_the_text_is_read_again(monkeypatch):
     assert [op.gate_name for op in circuit.operations] == ["H", "M"]
     circuit.add_gate("MINE", 0)
     assert circuit.operations[-1].gate_name == "MINE"
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_text_gate_table_is_shared_only_with_its_own_instructions(q):
+    c = from_stim("H 0\nM 0", q)
+    other = from_stim("H 0\nM 0", q)
+    assert "gate_data" not in vars(c)
+    barrier = Barrier(2)
+
+    def get_table(through_operations):
+        barrier.wait()
+        return c.operations[0].gate_data if through_operations else c.gate_data
+
+    with ThreadPoolExecutor(2) as pool:
+        a, b = pool.map(get_table, [False, True])
+    assert a is b is c.gate_data
+    assert a.dimension == q
+    a.add_gate("MINE", 1)
+    assert "MINE" not in other.gate_data.gateMap
+
+
+@pytest.mark.parametrize("method", ["add_gate", "add_gates"])
+def test_replacing_the_table_before_access_keeps_the_original_for_text(method):
+    c = from_stim("H 0")
+    replacement = stim_io.Circuit(1).gate_data
+    replacement.add_gate("MINE", 1)
+    c.gate_data = replacement
+    getattr(c, method)("MINE", 0)
+    original, added = c.operations
+    assert "MINE" not in original.gate_data.gateMap
+    assert added.gate_data is replacement
+
+
+@pytest.mark.parametrize("make", [copy.copy, copy.deepcopy, lambda c: c.copy(),
+                                  lambda c: pickle.loads(pickle.dumps(c)), lambda c: c * 2, lambda c: c + c,
+                                  repr, lambda c: c == from_stim("H 0\nM 0")])
+def test_text_table_in_copies_and_comparisons(make):
+    text = "H 0\nM 0"
+    lazy = from_stim(text)
+    eager = from_stim(text, return_info=True)[0]
+    assert "gate_data" not in vars(lazy)
+    assert make(lazy) == make(eager)
+
+
+def test_subclass_and_explicit_table_are_eager():
+    class Derived(stim_io.Circuit):
+        pass
+
+    table = Derived(1).gate_data
+    assert vars(Derived(1, gate_data=table))["gate_data"] is table
+    assert vars(stim_io.Circuit(1, gate_data=table))["gate_data"] is table
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_deleting_an_unread_table_does_not_restore_it(replace):
+    circuit = from_stim("H 0")
+    if replace:
+        circuit.gate_data = stim_io.Circuit(1).gate_data
+    del circuit.gate_data
+    assert circuit.gate_data is None
+    assert circuit.operations[0].gate_data is not None
+
+
+def test_text_uses_constructors_in_effect_at_read_time(monkeypatch):
+    original = from_stim("H 0")
+    cls = stim_io.gatedata.GateData
+    init = cls.__init__
+
+    def custom(self, dimension=2):
+        init(self, dimension)
+        self.add_gate("CUSTOM", 1)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cls, "__init__", custom)
+        changed = from_stim("H 0")
+        assert "CUSTOM" not in original.gate_data.gateMap
+    assert "CUSTOM" in changed.gate_data.gateMap
+
+    circuit_init = stim_io.Circuit.__init__
+
+    def check_table(self, n, q, store, gate_data):
+        gate_data.add_gate("SEEN", 1)
+        circuit_init(self, n, q, store, gate_data)
+
+    monkeypatch.setattr(stim_io.Circuit, "__init__", check_table)
+    assert "SEEN" in from_stim("H 0").gate_data.gateMap
+
+
+def test_ancilla_pickle_keeps_the_eager_field_order():
+    circuit = from_stim("M(0.1) 0")
+    assert list(circuit.__getstate__())[:5] == ["num_qudits", "dimension", "operations", "gate_data", "_ancilla"]
+    joined = from_stim("H 0")
+    joined += circuit
+    assert list(joined.__getstate__())[:5] == ["num_qudits", "dimension", "operations", "gate_data", "_ancilla"]
+
+
+def test_deletion_during_first_access_does_not_republish_the_table(monkeypatch):
+    circuit = from_stim("H 0")
+    table_type = stim_io.circuit_module._TextTable
+    get = table_type.get
+
+    def interrupted(table):
+        del circuit.gate_data
+        return get(table)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(table_type, "get", interrupted)
+        assert circuit.gate_data is None
+    assert "gate_data" not in vars(circuit)
+    assert circuit.gate_data is None
+    assert circuit.operations[0].gate_data is not None
 
 
 @pytest.mark.parametrize("q", [2, 3, 5])

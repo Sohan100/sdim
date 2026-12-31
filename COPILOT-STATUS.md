@@ -1,8 +1,38 @@
 # Loss 6: reading and building small circuits in a new process
 
-2026-12-31 05:29 UTC, Copilot, SDIM-COPILOT-008. Loss 6, branch `ideal-fiesta`,
-current base `898c03da4101a3ba7bd9802ca1ca85232a571b2d`.
-Owner authorized Astra 6.3 in place of unavailable Opus 5.6. High effort. Final review: **READY for correctness**.
+2026-12-31 06:28 UTC, Copilot, SDIM-COPILOT-008. Loss 6, branch `ideal-fiesta`.
+Owner authorized Astra 6.3 in place of unavailable Opus 5.6. High effort.
+
+## STOP: deferred gate table, round 3 NOT READY. Do not merge this checkpoint.
+
+The prior reader `0b5f648f40b2c5e14b4e257fa2a6f550f0de7598` passed correctness review.
+The deferred-table experiment is based on `6dc2457628a1ee6d4e86661e3ce57e67e7d93f63`
+(898c03da plus reviewed lock repairs 90c6ab72 and the earlier work). The new planner base
+`1a0c91ad17e7fd4f376a72b2edc2502d6ee6b377` arrived during review and is not integrated.
+The three-round stop rule applies. Next, planner to decide whether to resume from the
+previous reviewed reader or authorize another round on the new base. No merge approval.
+
+Round 1 found constructor overrides, deletion, and ancilla pickle ordering. Round 2
+found custom `Circuit.__new__`, deletion during table creation, and `+=` with an ancilla.
+All those reproducers now pass. Round 3 still found two cases:
+
+1. Use `sys.settrace` to deliver SIGUSR1 just before the descriptor calls
+   `circuit.__dict__.setdefault("gate_data", made)`; a handler deleting `c.gate_data`
+   at that point can have the table reappear (q=2 and 3).
+2. `c = from_stim("H 1")`; for each item in `sdim._repeat.walk(from_stim("M(0.1) 0"))`,
+   call `sdim._repeat.append(c, item)`. Ancilla fields precede gate_data in pickle output,
+   changing the SHA256 prefix from bfa2df55 to 291325b9.
+
+Final targeted tests (ten files, -n 2 --dist loadfile): native 2121 passed, 1 skipped;
+fallback 2029 passed, 93 skipped; no failures. Ruff passed. Reviewer: native 1286 passed,
+fallback 1085 passed and 201 skipped. The two review findings are outside these suites.
+
+Five fresh processes, us, before on 6dc24576 to candidate vs Stim, orders 0 / 1:
+d3 146.53 to 110.58 vs 62.07 / 144.29 to 115.17 vs 62.92;
+d5 153.23 to 113.00 vs 80.00 / 156.93 to 115.68 vs 79.65. Both still lose.
+Import +1.8/+0.7%, with modules +0.6/-3.3%, million lines +1.3/-1.3%, unrolled
+d21 -3.7/-1.2%, wide read -1.1/-13.3%, wide build -2.9/+5.4%, repeated in isolation
++0.9/-10.1%. Wide-build outliers varied across runs; the 5% bound is not confirmed.
 
 ## Direct text store checkpoint
 

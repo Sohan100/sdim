@@ -1207,8 +1207,10 @@ def _read_arrays(native, text: str, dimension: int, most: tuple, make, want_info
                                 gatedata.parse_pauli_product, want_info)
 
 
-def _store_of_text(native, core, text: str, dimension: int, most: tuple, gate_data):
-    """The store of a text that has been read as the object `core`, for the circuit whose gate table is `gate_data`."""
+def _store_of_text(native, core, text: str, dimension: int, most: tuple, table):
+    """Materialize the text's arrays with their original gate table."""
+    gate_data = table.get() if type(table) is circuit_module._TextTable else table
+
     def make(num_qudits):
         # The native readers only put the table into the store, so it doesn't matter if somebody has changed it since.
         return Circuit(num_qudits, dimension, None, gate_data)
@@ -1243,12 +1245,25 @@ def _from_stim_native(text: str, dimension: int, want_info: bool = True):
     if not want_info and not gatedata._TAGS and not _INDEX_EVERY_TEXT and most[1] >= 4096:
         core = native._CircuitCore.from_text(text, dimension, min(most[0], 2 ** 61))
         if core is not None:
-            gate_data = circuit_module.GateData(dimension)
-            if type(gate_data) is gatedata.GateData and not circuit_module._lookups_replaced(gate_data):
-                # The engines run the object. The arrays for all other code are read when it asks for them.
+            # Keep the text's table even if the caller replaces circuit.gate_data before reading the operations.
+            if (not core.ancilla_uses and Circuit is circuit_module.Circuit
+                    and Circuit.__new__ is object.__new__
+                    and Circuit.__init__ is circuit_module._CIRCUIT_INIT
+                    and Circuit.__post_init__ is circuit_module._CIRCUIT_POST_INIT
+                    and circuit_module.GateData is gatedata.GateData is circuit_module._TABLE_TYPE
+                    and gatedata.GateData.__init__ is gatedata._TABLE_INIT
+                    and gatedata.GateData.__new__ is object.__new__
+                    and gatedata.GateData.get_gate_id is gatedata._GET_GATE_ID
+                    and gatedata.GateData.get_gate_name is gatedata._GET_GATE_NAME):
+                table = circuit_module._TextTable(dimension)
+            else:
+                # Custom constructors must see real gates. Ancilla fields follow gate_data in pickles.
+                table = circuit_module.GateData(dimension)
+            if (type(table) is circuit_module._TextTable
+                    or type(table) is gatedata.GateData and not circuit_module._lookups_replaced(table)):
                 store = circuit_module._OperationStore.of_text(
-                    partial(_store_of_text, native, core, text, dimension, most, gate_data), (core, [], {}))
-                circuit = Circuit(core.num_qudits, dimension, store, gate_data)
+                    partial(_store_of_text, native, core, text, dimension, most, table), (core, [], {}))
+                circuit = Circuit(core.num_qudits, dimension, store, table)
                 if core.ancilla_uses:
                     _ancilla.mark(circuit, core.num_qudits - 1, core.ancilla_uses)
                 return circuit, None

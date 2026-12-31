@@ -2812,6 +2812,43 @@ def _extend_instructions(circuit, head, name, controls, targets, params):
     held.extend(_make_instructions(head, name, controls, targets, params))
 
 
+class _TextTable:
+    """The original table shared by a text circuit and its deferred instructions."""
+
+    def __init__(self, dimension):
+        self.dimension = dimension
+
+    def get(self):
+        table = self.__dict__.get("table")
+        if table is None:
+            # The reader checked the original constructor. A later replacement
+            # must not change a circuit that has already been read.
+            made = object.__new__(_TABLE_TYPE)
+            gatedata._TABLE_INIT(made, self.dimension)
+            table = self.__dict__.setdefault("table", made)
+        return table
+
+
+class _GateDataDefault:
+    """Non-data descriptor: ordinary assignments and already made tables take precedence."""
+
+    def __get__(self, circuit, owner):
+        if circuit is None:
+            return None
+        pending = getattr(circuit, "_text_table", None)
+        if pending is None:
+            # Another thread may have installed the table since descriptor dispatch.
+            return circuit.__dict__.get("gate_data")
+        made = pending.get()
+        # A signal handler or another thread could have deleted the table while
+        # the constructor ran. Do not publish it again after that deletion.
+        if circuit._text_table is not pending:
+            return circuit.__dict__.get("gate_data")
+        table = circuit.__dict__.setdefault("gate_data", made)
+        circuit._text_table = None
+        return table
+
+
 @_as_dataclass(init=False, repr=False, eq=False)
 class Circuit:
     """
@@ -2832,7 +2869,7 @@ class Circuit:
     """
     # Keep synchronization out of vars(), as well as out of pickles and copies.
     # `_unread` is True while no code outside sdim can hold the list of instructions (see sdim._ancilla).
-    __slots__ = ("_run_lock", "_unread", "__dict__", "__weakref__")
+    __slots__ = ("_run_lock", "_unread", "_text_table", "__dict__", "__weakref__")
 
     num_qudits: int
     dimension: int = 2
@@ -2903,10 +2940,22 @@ class Circuit:
         if (type(operations) is not _OperationStore or operations.unread is None) and not operations:
             operations = fields["operations"] = _OperationStore()
         self._run_lock = operations.lock if type(operations) is _OperationStore else RLock()
-        self.gate_data = self.gate_data or GateData(self.dimension)
+        if type(self) is Circuit and type(fields.get("gate_data")) is _TextTable:
+            self._text_table = fields.pop("gate_data")
+        else:
+            self.gate_data = self.gate_data or GateData(self.dimension)
+
+    def __delattr__(self, name):
+        if name == "gate_data" and type(self) is Circuit and getattr(self, "_text_table", None) is not None:
+            self._text_table = None
+            self.__dict__.pop(name, None)
+            return
+        object.__delattr__(self, name)
 
     def __getstate__(self):
         # The pickle holds the list of instructions, as it always has, but for the large circuits of __reduce_ex__.
+        if type(self) is Circuit and "gate_data" not in self.__dict__:
+            self.gate_data
         self.operations
         state = self.__dict__
         known = state.get("_ancilla_uses")
@@ -2922,6 +2971,8 @@ class Circuit:
         arrays with their loops (see sdim._circuit_pickle), which sdim 2.0.2 and older cannot load.
         """
         cls, store = type(self), _open_store(self)
+        if cls is Circuit and "gate_data" not in self.__dict__:
+            self.gate_data
         plain = (store is not None and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
                  and cls.__reduce__ is object.__reduce__ and cls.operations is Circuit.operations)
         if plain and _is_large(store) and not _has_fewer(store, _FEW_PICKLED):
@@ -3059,7 +3110,7 @@ class Circuit:
             else:
                 target = _exact_array_qudit_list(target, "target")
 
-        gate_data = fields["gate_data"]
+        gate_data = self.gate_data
         if type(operations) is _OperationStore and type(gate_name) is str and type(self) is Circuit:
             # A call like one checked before (see _known_call) skips _check_gate.
             key = (gate_name, control is None, target is None, *kwargs)
@@ -3595,7 +3646,7 @@ class Circuit:
             self.add_gate(gate_name, controls, targets, **kwargs)
             return
 
-        gate_data = fields["gate_data"]
+        gate_data = self.gate_data
         key = None
         if type(operations) is _OperationStore and type(gate_name) is str and type(self) is Circuit:
             # A call like one checked before (see _known_call) skips _check_gate.
@@ -3882,6 +3933,8 @@ class Circuit:
         if "_ancilla" in getattr(self, "__dict__", ()) or "_ancilla" in getattr(other, "__dict__", ()):
             if self.dimension != other.dimension:
                 raise ValueError("Cannot add circuits with different dimensions")
+            if type(self) is Circuit and "gate_data" not in self.__dict__:
+                self.gate_data  # precedes the new ancilla fields in the pickle
             _ancilla.add(self, other)
             return self
         if self._join_shared(other):
@@ -3971,6 +4024,10 @@ class Circuit:
         return circuit
 
 
+Circuit.gate_data = _GateDataDefault()
+_TABLE_TYPE = GateData
+_CIRCUIT_INIT = Circuit.__init__
+_CIRCUIT_POST_INIT = Circuit.__post_init__
 _OWN_STATE = (Circuit.__getstate__, Circuit.__setstate__)
 
 
@@ -3982,6 +4039,8 @@ def _copy_with_operations(circuit, operations):
             and type(fields.get("operations")) is _OperationStore
             and cls.__getstate__ is _OWN_STATE[0] and cls.__setstate__ is _OWN_STATE[1]
             and cls.__reduce__ is object.__reduce__):
+        if "gate_data" not in fields:
+            circuit.gate_data
         made = cls.__new__(cls)
         made.__dict__.update(fields)
     else:
