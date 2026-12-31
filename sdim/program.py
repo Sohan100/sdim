@@ -6863,7 +6863,7 @@ class Program:
         for circuit in self.circuits:
             store = _open_store(circuit)
             unread = None if store is None else store.unread
-            if (unread[1][0].has_noise(two) if unread is not None
+            if (unread[1][0].has_noise(bool(two)) if unread is not None
                     else _tableau_runner._has_noise_gate(circuit.operations if store is None else store, two)):
                 return True
         return False

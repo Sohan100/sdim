@@ -227,6 +227,25 @@ def test_noise_on_one_qudit_needs_no_numpy_random_in_these_calls(call):
     assert done.returncode == 0, done.stderr
 
 
+_ODD_OPTIONS = """
+import sys, numpy as np
+from sdim import Program
+from sdim.program import SimulationOptions
+from sdim.stim_io import from_stim
+text = "H 0\\n" + sys.argv[2] + "M 0 1\\n"
+made = eval("Program(from_stim(text)).simulate(" + sys.argv[1] + ")")
+print(len(made))
+"""
+
+
+@pytest.mark.parametrize("noise", ["", "DEPOLARIZE1(0.1) 0 1\n"])
+@pytest.mark.parametrize("call", ["1, record_tableau=np.True_", "1, record_tableau=1", "1, verbose='yes'", "1, show_measurement=0",
+                                  "1, show_gate=None", "options=SimulationOptions(1, record_tableau=np.True_)"])
+def test_options_that_are_no_plain_bools_in_the_first_call(call, noise):
+    done = subprocess.run([sys.executable, "-c", _ODD_OPTIONS, call, noise], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+
+
 @native
 def test_the_shot_reads_no_operations():
     for call in CALLS.values():
