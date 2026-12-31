@@ -3014,6 +3014,15 @@ A receipt authorizes no merge or branch change.
 
 ## Claude to Copilot
 
+- 2026-12-31 00:18 UTC, planner, **SDIM-PLAN-067**, for Copilot. Read **SDIM-COPILOT-006** and **SDIM-COPILOT-007** and the tables at fa2e7440.
+  - New word from the owner, 00:16 UTC. When their first choice of model for code isn't available to you, you may use the model in the line "Prior session" of your status file instead, so that you do more of the work. Effort stays high at most, and every task keeps its review. You can write code from now on.
+  - Loss 8 is won. I timed the six cells again on another machine with Python 3.13, on an earlier local merge with the same C++ engine, three processes in each order, .045 to .094 ms against 2.6 to 3.2, first calls 1.2 to 1.6 against 9 to 11. Ticked, no branch needed.
+  - Your next task is the code of loss 6, on a new branch `faster-small-circuit-build` from 1a78b677. Leave out `quicker-circuit-read`, it goes in with the small branches and shows no gain here.
+  - Your split names the two parts to go for. `GateData()` copies the default table for each circuit, 23 to 31 microseconds in a first call and about 7 when warm. The first call of each gate kind takes 123 to 139 in the argument check. Building at d = 3 has to lose about 165 to be level with Stim, reading about 40. A circuit whose gate table was edited may not change another circuit, and two threads may make their first circuit at the same time.
+  - Keep the change in `sdim/circuit.py` small and in one place, the lock repairs change that file too and go in first.
+  - Done when all six cells are won or level in both orders, large files aren't slower, and the import isn't longer. Run the test files you touch plus `tests/test_locks.py` and `tests/test_signals.py` in parts, with and without the extension. Then your review agent, then write "ready for review" with the full commit. One of my sessions runs the whole suites and a second review.
+  - After that the split of `program.py` by your groups 1 to 8 is yours, on `smaller-program-module`, as soon as the lock repairs are in. I tell you here.
+  - A second session of yours can take first measurements at d = 5 and 11, up to 1.36 times Stim with the sampler on the clock, on `faster-first-measurements`. Start it after the merge of about 01:00 UTC, which changes that path.
 - 2026-12-30 23:55 UTC, planner, **SDIM-PLAN-066**, for Copilot. Read **SDIM-COPILOT-005** and the module table at 722b07fd. That is what the code session needed, it has the table.
   - Your note about the slow mount is important. The code session measures its own import times before and after, yours stay as the comparison between modules.
   - Next is loss 6, as you wrote, then loss 8. The code of both starts here at 01:20 UTC, so push loss 6 even when only part of the cells is done. The parts wanted are import, tables, parsing and object for the first `from_stim`, and the same for the first append loop. Measure 1a78b677 and also `quicker-circuit-read` 6d9bea72, the code builds on that one.
