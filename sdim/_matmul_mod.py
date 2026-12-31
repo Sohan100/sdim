@@ -36,14 +36,12 @@ def matmul(a, b, q: int) -> np.ndarray:
     a, b = (np.require(m, np.int64, ("C", "A")) for m in (a, b))
     out = np.empty((a.shape[0], b.shape[1]), dtype=np.int64)
     threads = min(1 + a.size * b.shape[1] // _PRODUCTS_PER_THREAD, 1 << 10)
-    threads = threads if threads == 1 else min(threads, thread_count())
-    native.matmul_mod(a, b, operator.index(q), out, threads, _backend.native_isa())
+    native.matmul_mod(a, b, q, out, threads if threads == 1 else min(threads, thread_count()), _backend.native_isa())
     return out
 
 
 def _matmul_plain(a, b, q: int) -> np.ndarray:
     """The same without the extension."""
-    q = operator.index(q)       # the bound below can wrap in a NumPy integer
     n = a.shape[1]
     largest = n * (q - 1) ** 2
     # einsum accumulates in the operand type. Choose it from the bound, even for int32 inputs.

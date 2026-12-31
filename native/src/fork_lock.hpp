@@ -22,6 +22,7 @@ public:
     ForkLock() = default;
     void lock() { at_.lock(); }
     void unlock() { at_.unlock(); }
+    bool try_lock() { return at_.try_lock(); }
     ForkLock(const ForkLock&) = delete;
     ForkLock& operator=(const ForkLock&) = delete;
 
@@ -43,6 +44,7 @@ private:
     }
     void lock() { at_.lock(); }
     void unlock() { at_.unlock(); }
+    bool try_lock() { return at_.try_lock(); }
     ForkLock(const ForkLock&) = delete;
     ForkLock& operator=(const ForkLock&) = delete;
 

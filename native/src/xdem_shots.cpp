@@ -1025,7 +1025,7 @@ inline uint64_t spread(uint64_t byte) {
 // 4096 * (8 + 8 + 1) bytes of native arrays, with no borrowed references.
 // The bytes of the probabilities, not the address, identify an unchanged law.
 struct ShortInversions {
-    std::mutex mutex;
+    sdim_native::ForkLock mutex;
     int shots = 0;
     std::vector<double> rates, initial;
     std::vector<uint8_t> last;  // below 86 when the mean is below 30
@@ -1582,7 +1582,7 @@ bool short_counts(int shots, const double* rates, size_t lines, ShortPcg& pcg,
                   std::vector<int64_t>& starts, ShortInversions& saved) {
     // No dependence on the GIL. Another draw using the entry need not wait.
     // Keep the lock only through the count stage, never across row emission.
-    std::unique_lock<std::mutex> hold;
+    std::unique_lock<sdim_native::ForkLock> hold;
     if (lines >= 128 && lines <= 4096) hold = std::unique_lock(saved.mutex, std::try_to_lock);
     bool remember = hold.owns_lock();
     if (remember) {

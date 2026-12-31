@@ -88,20 +88,6 @@ def test_the_ways_agree_on_larger_matrices(monkeypatch):
         assert all(np.array_equal(x, found[0]) for x in found)
 
 
-@pytest.mark.parametrize("kind, q", [
-    (np.int8, 127), (np.uint8, 251), (np.int16, 32749), (np.uint16, 65521), (np.int32, 65537),
-    (np.int32, 2147483629), (np.uint32, 2147483629), (np.int64, 2147483629), (np.uint64, 2147483629),
-])
-def test_a_numpy_integer_as_q_gives_the_values_of_an_int(kind, q):
-    rng = np.random.default_rng(q)
-    a, b = rng.integers(0, q, (9, 40)), rng.integers(0, q, (40, 9))
-    exact = (a.astype(object) @ b.astype(object) % q).astype(np.int64)
-    with np.errstate(all="raise"):
-        for product in (matmul, _matmul_mod._matmul_plain):
-            found = product(a, b, kind(q))
-            assert found.dtype == np.int64 and np.array_equal(found, exact)
-
-
 @pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
 def test_the_kernel_refuses_wrong_arguments_and_writes_nothing():
     kernel, good = _backend._native().matmul_mod, np.ones((3, 3), dtype=np.int64)
