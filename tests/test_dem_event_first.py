@@ -133,9 +133,16 @@ def test_a_handler_draws_while_the_other_module_is_loading(module):
     code = f"""
 import sys
 import numpy as np
+from sdim import Circuit, Program
 from sdim.dem import DetectorErrorModel, ErrorMechanism
+circuit = Circuit(1, 2)
+circuit.add_gate("N1", 0, prob=0.3)
+circuit.add_gate("M", 0)
+circuit.add_gate("DETECTOR", [-1])
 new = lambda: DetectorErrorModel(2, 200, 2, [ErrorMechanism(0.05, [{{i: 1}}]) for i in range(200)]).compile_sampler(5)
 calls = [lambda s: s.sample_sparse(5)[1], lambda s: s.sample(30000)[0], lambda s: s.sample(5, postselect=[0])[0],
+         lambda s: DetectorErrorModel(3, 1, 0, [ErrorMechanism(0.3, [{{0: 1}}])]).sample(50, seed=5)[0],
+         lambda s: Program(circuit).sample_detectors(50, method="dem")[0].shape,
          lambda s: s.sample(5, return_fired=True)[0]]
 main, made, got = new(), [new() for _ in calls], []
 
@@ -147,7 +154,7 @@ class Handler:
 
 sys.meta_path.insert(0, Handler())
 got.append(main.sample(5, return_fired=True)[0])
-assert len(got) == 6
+assert len(got) == 8
 for call, a in zip(calls + calls[-1:], got[1:]):
     assert np.array_equal(a, call(new()))
 for s in made + [main]:

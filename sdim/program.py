@@ -7008,7 +7008,9 @@ class Program:
                 from .dem_chain import ChainWalk
                 arrays = ChainWalk.of_model(dem)
             elif _streams.EVENTS and not _CHAIN_STREAM and _streams.events_at(dimension):
-                from ._dem_event_sampler import ModelEvents
+                from ._dem_event_first import _rest
+
+                ModelEvents = _rest().ModelEvents
                 arrays = ModelEvents.of_model(dem)
             if arrays is None:
                 from .dem_fast import FastWalk

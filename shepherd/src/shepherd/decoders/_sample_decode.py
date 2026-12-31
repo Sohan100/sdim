@@ -109,7 +109,7 @@ def count_errors(sampler, decoder, shots: int, *, postselect=None, predictions: 
         ValueError: The number of shots is negative, the sampler and the decoder are of different sizes, or `predictions` is
             given with `postselect`. Also what the decoder raises for a shot.
     """
-    from sdim._dem_event_sampler import EventDemSampler
+    from sdim._dem_event_first import EventDemSampler
     from sdim.dem import _postselect_indices
 
     shots = operator.index(shots)

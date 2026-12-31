@@ -2111,7 +2111,7 @@ class DetectorErrorModel:
         if _streams.EVENTS and _streams.events_at(self.dimension):
             if bit_packed:
                 _check_bit_packed(self.dimension)
-            from ._dem_event_sampler import sample_model
+            sample_model = _dem_event_first._rest().sample_model
             result = sample_model(self, shots, seed, dtype, postselect, bit_packed)
             if result is not None:
                 return result
