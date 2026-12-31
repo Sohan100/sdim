@@ -6786,31 +6786,42 @@ _CLASS_SPLITS: dict = {}
 _MAX_CLASS_SPLITS = 1024
 
 
-def _cached_class_split(pauli_probs, d: int, num_qudits: int):
+def _class_cache_key(pauli_probs, d: int, num_qudits: int):
+    """Share only immutable built-in entries whose equality preserves validation.
+
+    For example, ("*", False) and ("*", 0.0) compare equal to ("*", 0), but
+    are invalid exponent tuples. A scalar subclass can also change how it
+    converts to a probability while its dictionary key stays the same.
     """
-    The split that `_table_of_pauli_probs` returns for a dict of class keys, from _CLASS_SPLITS,
-    or None when it holds no entry for the table (or the table is not a dict with hashable entries).
-    """
-    if type(pauli_probs) is not dict:
+    if type(pauli_probs) is not dict or len(pauli_probs) > 15:
         return None
-    try:
-        return _CLASS_SPLITS.get((d, num_qudits, tuple((k, type(v), v) for k, v in pauli_probs.items())))
-    except TypeError:
-        return None
+    entries = []
+    width = 2 * num_qudits
+    for key, value in pauli_probs.items():
+        if type(value) is not float and type(value) is not int:
+            return None
+        if type(key) is tuple:
+            if len(key) != width:
+                return None
+            for digit in key:
+                if type(digit) is not int and type(digit) is not str:
+                    return None
+        elif type(key) is not str:
+            return None
+        entries.append((key, type(value), value))
+    return d, num_qudits, tuple(entries)
 
 
 def _split_of_pauli_probs(pauli_probs, d: int, num_qudits: int, name: str):
     """`_table_of_pauli_probs`, with the split of a table of class keys kept in _CLASS_SPLITS."""
-    split = _cached_class_split(pauli_probs, d, num_qudits)
-    if split is not None:
-        return split
+    key = _class_cache_key(pauli_probs, d, num_qudits)
+    if key is not None:
+        split = _CLASS_SPLITS.get(key)
+        if split is not None:
+            return split
     table = _table_of_pauli_probs(pauli_probs, d, num_qudits, name)
-    if type(table) is tuple and type(pauli_probs) is dict:
-        try:
-            key = (d, num_qudits, tuple((k, type(v), v) for k, v in pauli_probs.items()))
-            hash(key)
-        except TypeError:
-            return table
+    # Validation may run Python that changes a live table. Do not cache its new split under the old entries.
+    if type(table) is tuple and key is not None and key == _class_cache_key(pauli_probs, d, num_qudits):
         if len(_CLASS_SPLITS) >= _MAX_CLASS_SPLITS:
             _CLASS_SPLITS.clear()
         _CLASS_SPLITS[key] = table
@@ -6831,22 +6842,19 @@ def _class_rows(d: int):
     kept by its entries (with their types), as its split is in _CLASS_SPLITS.
     """
     known = _CLASS_ROWS
+    cache_key = getattr(_backend._native(), "dem_class_cache_key", _class_cache_key)
 
     def class_rows(pauli_probs, num_qudits):
-        key = None
-        if type(pauli_probs) is dict:
-            try:
-                key = (d, num_qudits, tuple([(k, type(v), v) for k, v in pauli_probs.items()]))
-                rows = known.get(key)
-            except TypeError:
-                key = rows = None
+        key = cache_key(pauli_probs, d, num_qudits)
+        if key is not None:
+            rows = known.get(key)
             if rows is not None:
                 return rows
         split = _split_of_pauli_probs(pauli_probs, d, num_qudits, "pauli_probs")
         if type(split) is not tuple:
             return None
         rows = tuple((_CLASS_CODE_NAMES[code], code, float(pi)) for code, pi in split)
-        if key is not None:
+        if key is not None and key == _class_cache_key(pauli_probs, d, num_qudits):
             if len(known) >= _MAX_CLASS_SPLITS:
                 known.clear()
             known[key] = rows
