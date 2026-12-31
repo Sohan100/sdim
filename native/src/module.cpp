@@ -900,6 +900,7 @@ void xdem_offsets(ByteCounts packed, Int64Vector offsets) {
 struct XdemRanges {
     ConstInt64Vector hits, offsets;
     size_t shots;
+    const std::vector<size_t>* fired = nullptr;  // the lines with hits, in order, where a check has just listed them
 
     template <size_t minimum = 1, bool sparse = false, typename Visit>
     void each(Visit visit) const {
@@ -912,6 +913,14 @@ struct XdemRanges {
         const int64_t* const ends = offsets.data();
         const size_t lines = offsets.shape(0) - 1, size = hits.shape(0);
         size_t start = 0, i = 0;
+        if (minimum == 1 && fired) {
+            for (const size_t line : *fired) {
+                const auto begin = static_cast<uint64_t>(ends[line]), end = static_cast<uint64_t>(ends[line + 1]);
+                if (end < begin || end > size) throw nb::value_error("invalid XDEM range");
+                visit(line, begin, end);
+            }
+            return;
+        }
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         if constexpr (sparse) i = sparse_ranges<minimum>(start, visit);
 #endif
@@ -1137,42 +1146,46 @@ bool live_xdem_below(const ConstInt64Vector& values, uint64_t limit) {
     return !(bad >> 63);
 }
 
-bool live_xdem_columns(size_t shots, size_t width, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
-                       const ConstInt64Vector& ptr, const ConstInt64Vector& idx) {
+// The same check where most lines did not fire, or where a wide line that did not fire can be most of
+// the file. It reads the targets of the lines that fired and no others, and lists these lines in `fired`.
+template <bool avx2>
+bool live_fired_columns(size_t shots, size_t width, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
+                        const ConstInt64Vector& ptr, const ConstInt64Vector& idx, std::vector<size_t>* fired) {
     if (!live_xdem_offsets(hits, offsets, ptr, idx) || !live_xdem_below(hits, shots)) return false;
-    // Like the fallback, accept a wrong target of a line that did not fire. Lines with few targets
-    // are read together first. Wide lines that did not fire can be most of a file.
-    const size_t count = offsets.shape(0);
-    if (idx.shape(0) / 4 <= count && live_xdem_below(idx, width)) return true;
-    for (size_t i = 1; i < count; ++i) {
-        if (offsets.data()[i] == offsets.data()[i - 1]) continue;
-        const auto low = static_cast<uint64_t>(ptr.data()[i - 1]), high = static_cast<uint64_t>(ptr.data()[i]);
-        if (high < low || high > idx.shape(0)) return false;
-        for (size_t k = low; k < high; ++k)
-            if (static_cast<uint64_t>(idx.data()[k]) >= width) return false;
-    }
-    return true;
-}
-
-// Sparse files need the same all-or-nothing validation, including
-// pointers of inactive lines. Check both monotone sequences in a single
-// reduction, then visit only lines that fired, just as the writer does.
-bool live_sparse_columns(size_t shots, size_t width, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
-                         const ConstInt64Vector& ptr, const ConstInt64Vector& idx) {
-    if (!live_xdem_offsets(hits, offsets, ptr, idx) || !live_xdem_below(hits, shots)) return false;
-    const int64_t* t = ptr.data();
+    const int64_t* const t = ptr.data();
+    const int64_t* const targets = idx.data();
+    const size_t size = idx.shape(0);
     bool valid = true;
     const XdemRanges ranges{hits, offsets, shots};
-    ranges.each<1, true>([&](size_t line, size_t, size_t) {
+    ranges.each<1, avx2>([&](size_t line, size_t, size_t) {
         const auto lo = static_cast<uint64_t>(t[line]), hi = static_cast<uint64_t>(t[line + 1]);
-        if (lo > hi || hi > idx.shape(0)) {
+        if (lo > hi || hi > size) {
             valid = false;
             return;
         }
         for (size_t k = lo; k < hi; ++k)
-            if (static_cast<uint64_t>(idx.data()[k]) >= width) valid = false;
+            if (static_cast<uint64_t>(targets[k]) >= width) valid = false;
+        if (fired) fired->push_back(line);
     });
     return valid;
+}
+
+// Like the fallback, accept a wrong target of a line that did not fire. `fired` becomes the list of the lines
+// that fired if they are few, so that the writer need not look for them again.
+bool live_xdem_columns(XdemRanges& ranges, std::vector<size_t>& fired, size_t width, const ConstInt64Vector& ptr,
+                       const ConstInt64Vector& idx, bool avx2) {
+    const ConstInt64Vector &hits = ranges.hits, &offsets = ranges.offsets;
+    const size_t count = offsets.shape(0), shots = ranges.shots;
+    const bool few = hits.shape(0) < count / 8;
+    // Where many lines fired, lines with few targets are read together first.
+    if (!avx2 && !few && idx.shape(0) / 4 <= count && live_xdem_offsets(hits, offsets, ptr, idx) &&
+        live_xdem_below(hits, shots) && live_xdem_below(idx, width))
+        return true;
+    auto* const list = few ? &fired : nullptr;
+    if (!(avx2 ? live_fired_columns<true> : live_fired_columns<false>)(shots, width, hits, offsets, ptr, idx, list))
+        return false;
+    ranges.fired = list;
+    return true;
 }
 
 // Dense rows combine detector and observable columns. Consume the live
@@ -1181,10 +1194,11 @@ bool xor_xdem_dense(PackedRows out, ConstInt64Vector hits, ConstInt64Vector offs
                     ConstInt64Vector ptr, ConstInt64Vector idx, bool sparse) {
     const size_t shots = out.shape(0), width = out.shape(1);
     if (!live_xdem_output(out, hits, offsets, ptr, idx)) return false;
-    const XdemRanges ranges{hits, offsets, shots};
+    XdemRanges ranges{hits, offsets, shots};
+    std::vector<size_t> fired;
     sparse = sparse && sdim_native::isa_supported(sdim_native::Isa::avx2);
     nb::gil_scoped_release release;
-    if (!(sparse ? live_sparse_columns : live_xdem_columns)(shots, width, hits, offsets, ptr, idx)) return false;
+    if (!live_xdem_columns(ranges, fired, width, ptr, idx, sparse)) return false;
     uint8_t* const rows = out.data();
     const int64_t* const targets = idx.data();
     const int64_t* const starts = ptr.data();
@@ -1215,20 +1229,21 @@ bool xor_xdem_dense(PackedRows out, ConstInt64Vector hits, ConstInt64Vector offs
 
 template <bool sparse>
 void write_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector hits, ConstInt64Vector offsets,
-                     ConstInt64Vector ptr, ConstInt64Vector idx, uint64_t width) {
+                     ConstInt64Vector ptr, ConstInt64Vector idx, uint64_t width,
+                     const std::vector<size_t>* fired = nullptr) {
     const size_t d = det.shape(1), o = obs.shape(1);
     if (d != nd / 8 + (nd % 8 != 0) || det.shape(0) != obs.shape(0) || ptr.shape(0) != offsets.shape(0) ||
         !ptr.shape(0) || reinterpret_cast<uintptr_t>(ptr.data()) % alignof(int64_t) ||
         reinterpret_cast<uintptr_t>(idx.data()) % alignof(int64_t) || ptr.data()[0] != 0 ||
         static_cast<uint64_t>(ptr.data()[ptr.shape(0) - 1]) != idx.shape(0))
         throw nb::value_error("inconsistent XDEM target arrays");
-    const XdemRanges ranges{hits, offsets, det.shape(0)};
+    const XdemRanges ranges{hits, offsets, det.shape(0), fired};
     if constexpr (sparse) {
         // Look ahead only when a store cannot change a later offset.
         if (!XdemRanges::separate(det, offsets) || !XdemRanges::separate(obs, offsets) ||
             !XdemRanges::separate(det, hits) || !XdemRanges::separate(obs, hits) ||
             !sdim_native::isa_supported(sdim_native::Isa::avx2))
-            return write_xdem_ranges<false>(det, obs, nd, hits, offsets, ptr, idx, width);
+            return write_xdem_ranges<false>(det, obs, nd, hits, offsets, ptr, idx, width, fired);
     }
     const bool can_preload = sparse && XdemRanges::separate(det, idx) && XdemRanges::separate(obs, idx);
     // Group only dense, multi-shot rows with disjoint inputs. A caller may
@@ -1368,12 +1383,14 @@ bool xor_xdem_full(PackedRows det, PackedRows obs, size_t nd, size_t no, ConstIn
         if (d <= o ? o - d < shots * det.shape(1) : d - o < shots * obs.shape(1)) return false;
     }
     sparse = sparse && sdim_native::isa_supported(sdim_native::Isa::avx2);
+    XdemRanges ranges{hits, offsets, shots};
+    std::vector<size_t> fired;
     {
         nb::gil_scoped_release release;
-        if (!(sparse ? live_sparse_columns : live_xdem_columns)(shots, nd + no, hits, offsets, ptr, idx)) return false;
+        if (!live_xdem_columns(ranges, fired, nd + no, ptr, idx, sparse)) return false;
     }
-    if (sparse) write_xdem_ranges<true>(det, obs, nd, hits, offsets, ptr, idx, nd + no);
-    else write_xdem_ranges<false>(det, obs, nd, hits, offsets, ptr, idx, nd + no);
+    if (sparse) write_xdem_ranges<true>(det, obs, nd, hits, offsets, ptr, idx, nd + no, ranges.fired);
+    else write_xdem_ranges<false>(det, obs, nd, hits, offsets, ptr, idx, nd + no, ranges.fired);
     return true;
 }
 

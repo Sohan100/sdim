@@ -2901,7 +2901,6 @@ except ImportError:
     _SEED_SEQUENCE = object()
 
 
-
 class _IntSeed:
     """What `XdemModel.sample` reads of the root SeedSequence of an int seed, without filling its pool."""
 
