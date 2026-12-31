@@ -1237,10 +1237,8 @@ class XdemModel:
         p, special, ptr, idx = self._arrays()
         if not special.any() or not p.sum() * shots < 2 ** 31:
             return None
-        ready = _packed_plan(self) if "_flat" in self.__dict__ else None
-        if ready is not None:
-            sampler = ready[0]
-        else:
+        sampler = _read_sampler(self) if "_flat" in self.__dict__ else None
+        if sampler is None:
             tables = self._kernel_tables((ptr, idx))
             memo = self.__dict__["_memo"]   # `_kernel_tables` has just compared it with the axes
             kept = memo.get("shots")
@@ -2973,14 +2971,16 @@ def _short_compatible(make, version, medium=False):
     draw = make(ptr, ix, zeros, empty, empty, zeros, empty, words, words, empty, 8)
     # Wider dense requests probe the live Generator separately. Compare
     # public NumPy operations only, including on older NumPy ABIs.
-    cases = ((3, 0), (31, 734), (32, 2 ** 32), (256, 1), (1024, 2 ** 64 - 1))
+    cases = ((3, 0), (31, 2 ** 32), (1024, 2 ** 64 - 1))
     if medium:
         cases = ((1025, 2 ** 32), (4096, 1))
     for n, seed in cases:
         p = np.array([0., 1., .75 / n, .125 / n, 1. - .5 / n, 2. / n, min(8. / n, .5), 1. / n])
         # Include a mixed BTPE, inversion and complement probe. Any
         # incompatible NumPy stream keeps the original sampler for this build.
-        if n in (256, 4096):
+        if n == 1024:
+            p = np.array([.125, .5, .75 / n, .875, 1. - .5 / n, 8. / n, 0., 1.])
+        elif n == 4096:
             p = np.array([.125, .25, .5, .75, .875, .01, 0., 1.])
         got = np.empty((n, 8 if medium else 1), dtype=np.uint8)
         if medium:
@@ -2991,23 +2991,13 @@ def _short_compatible(make, version, medium=False):
         rng = _GENERATOR(_PCG64(np.random.SeedSequence(seed, spawn_key=(0,))))
         counts = rng.binomial(n, p)
         shots = rng.integers(0, n, size=int(counts.sum()), dtype=np.int64)
-        wanted = np.zeros((n, 8) if medium else n, dtype=np.uint8)
-        start = 0
-        for i, count in enumerate(counts):
-            found = shots[start:start+count]
-            if medium:
-                # The distinct initial shots are exactly the ones in this
-                # column. Count them directly without boxing each ID.
-                column = wanted[:, i]
-                column[found] = 1
-                if column.sum() != count:
-                    column.fill(0)
-                    column[rng.choice(n, size=count, replace=False)] = 1
-            else:
-                if len(set(found)) < count:
-                    found = rng.choice(n, size=count, replace=False)
-                wanted[found] |= 1 << i
-            start += count
+        lines = np.repeat(ptr[:-1], counts)
+        # The hits of each line in each shot. A line that hits a shot twice draws all its shots again.
+        hits = np.bincount(lines * n + shots, minlength=8 * n).reshape(8, n)
+        for i in np.flatnonzero(hits.max(axis=1) > 1).tolist():
+            hits[i] = 0
+            hits[i, rng.choice(n, size=counts[i], replace=False)] = 1
+        wanted = hits.T if medium else np.packbits(hits.astype(np.uint8), axis=0, bitorder="little")[0]
         if not np.array_equal(wanted, got if medium else got[:, 0]):
             return False
     return True
@@ -3239,6 +3229,39 @@ def _packed_plan(model):
 
 
 _STOCK_PLAN = _packed_plan
+
+
+def _read_sampler(model):
+    """The native sampler of a file as read, for lines that NumPy itself fires, or None."""
+    state = model.__dict__
+    if type(model) is not XdemModel or type(state) is not dict:
+        return None
+    if "_short_plan" in state:
+        ready = _packed_plan(model)
+        return None if ready is None else ready[0]
+    gauge = model.num_gauge
+    if (type(gauge) is not int or not 0 <= gauge <= 64 or not _stock_sample(model)
+            or (read := model._as_read("XdemShots")) is None):
+        return None
+    make, flat = read
+    build = getattr(_native(), "_xdem_short_plan", None)
+    if make is not getattr(_native(), "_stock_xdem_shots", None) or build is None:
+        return None
+    # This plan never replays a draw of NumPy, so it needs none of the probes. A packed or smaller
+    # draw runs its own probe and then retires it.
+    saved = state.get("_medium_plan")
+    if (type(saved) is tuple and len(saved) == 3 and saved[0] is flat and saved[1] is gauge
+            and type(saved[2]) is make):
+        return saved[2]
+    if not 0 < flat[5] + flat[6] <= 256 or not 0 < len(flat[0]) <= 4096 or model.num_axes > 256:
+        return None
+    try:
+        draw = build(*flat, gauge)
+    except ValueError:
+        return None
+    if type(draw) is make:
+        state["_medium_plan"] = flat, gauge, draw
+    return draw
 
 # The dense path also replaces the plain XOR kernel and the collision
 # redraw. Decline before calling any replacement, including descriptors.

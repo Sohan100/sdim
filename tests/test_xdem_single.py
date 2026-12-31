@@ -91,16 +91,31 @@ def test_both_medium_hit_samplers_match_the_live_generator(fresh, seed):
     assert fresh._short_compatible.cache_info().misses == 1
 
 
-@pytest.mark.parametrize("n", [32, 1024, 4097])
+@pytest.mark.parametrize("n", [32, 1024])
 def test_short_or_general_first_and_medium_second(fresh, n):
     m, control = _load(fresh), _reference()
-    opts = dict(seed=4, bit_packed=(n < 4097), threads=1)
+    opts = dict(seed=4, bit_packed=True, threads=1)
     _public_equal(m.sample(n, **opts), control.sample(n, **opts))
     short = vars(m)["_short_plan"]
     assert fresh._short_compatible.cache_info().misses == 1
     assert _raw(fresh, m, 1025, 4) is not None
     assert fresh._short_compatible.cache_info().misses == 2
     assert vars(m)["_short_plan"] is short and "_medium_plan" not in vars(m)
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_large_batches_need_no_probe_and_share_the_medium_plan(fresh, packed):
+    m, control = _load(fresh), _reference()
+    for n in (4097, 20000):
+        opts = dict(seed=4, bit_packed=packed)
+        _public_equal(m.sample(n, **opts), control.sample(n, **opts))
+    plan = vars(m)["_medium_plan"]
+    assert fresh._short_compatible.cache_info().misses == 0 and "_short_plan" not in vars(m)
+    assert _raw(fresh, m, 1025, 4) is not None
+    assert fresh._short_compatible.cache_info().misses == 1 and vars(m)["_medium_plan"] is plan
+    _public_equal(m.sample(100, seed=5, bit_packed=True), control.sample(100, seed=5, bit_packed=True))
+    assert fresh._short_compatible.cache_info().misses == 2 and "_medium_plan" not in vars(m)
+    _public_equal(m.sample(4097, **opts), control.sample(4097, **opts))
 
 
 @pytest.mark.parametrize("field", ["axes", "lines", "pickle"])
