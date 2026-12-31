@@ -48,7 +48,6 @@ def always(monkeypatch):
     monkeypatch.setattr(_folded, "_LONGEST", 24)
     monkeypatch.setattr(_loop_task, "_FEWEST", 1)
     monkeypatch.setattr(_loop_task, "_SMALLEST", 0)
-    monkeypatch.setattr(_loop_task, "_TINY", 0)
     monkeypatch.setattr(_loop_task, "_MOST_LEFT", 1)
 
 
@@ -240,7 +239,7 @@ def test_the_sections_are_the_lines_of_the_model(always):
 
 
 @native
-def test_shots_split_over_calls_and_threads():
+def test_shots_split_over_calls_and_threads(always):
     """Calls go on where the last one ended, and threads that draw at once get rows of their own."""
     from sdim._loop_model import LoopSampler
     folded = _loop_task.model_of(random_circuit(1, 3, 2000))._folded
@@ -292,7 +291,6 @@ def test_counts_of_equal_events(always, monkeypatch, name, q):
         monkeypatch.setattr(_folded, "_LONGEST", 24)
         monkeypatch.setattr(_loop_task, "_FEWEST", 1)
         monkeypatch.setattr(_loop_task, "_SMALLEST", 0)
-        monkeypatch.setattr(_loop_task, "_TINY", 0)
         assert stats.shots == 500 == sum(len(rows[0]) - 1 for rows in drawn) and len(drawn) > 1
         assert stats.errors == sum((flat.decode_shots_sparse(*rows) != obs).any(axis=1).sum() for *rows, obs in drawn)
 
@@ -412,7 +410,7 @@ class OwnModel(Task):
         return DetectorErrorModel.from_circuit(random_circuit(6, 2, 30))
 
 
-def test_a_task_with_its_own_way_to_a_model():
+def test_a_task_with_its_own_way_to_a_model(always):
     task = OwnModel(random_circuit(6, 2, 4000), "union_find")
     assert task.strong_id() == Task(random_circuit(6, 2, 30), "union_find").strong_id()
     assert str(_worker_task("it", task, {}).dem) == str(task.dem())
@@ -420,11 +418,12 @@ def test_a_task_with_its_own_way_to_a_model():
 
 @native
 def test_several_long_loops():
-    """Only one loop is kept, so a model that would mostly be written out anyway is written out."""
-    assert isinstance(_loop_task.model_of(table_circuit(2, 9000)), LoopModel)
-    assert type(_loop_task.model_of(table_circuit(2, 9000, 2))) is DetectorErrorModel
+    """Only one loop is kept, so a model that would mostly be written out anyway is written out. A small circuit goes the old way."""
+    assert isinstance(_loop_task.model_of(table_circuit(2, 40000)), LoopModel)
+    assert type(_loop_task.model_of(table_circuit(2, 40000, 2))) is DetectorErrorModel
+    assert _loop_task.model_of(table_circuit(2, 400)) is None
     for loops in (1, 2, 4):
-        task = Task(table_circuit(3, 3000, loops), "union_find")
+        task = Task(table_circuit(3, 40000 // loops, loops), "union_find")
         assert task.strong_id() == id_before(task)
 
 
@@ -463,10 +462,10 @@ def test_threads_that_share_a_task(always):
 @pytest.mark.parametrize("workers", (0, 1, 4))
 def test_collect_goes_on_from_a_file(tmp_path, workers):
     """Workers get the loop, and a second run goes on from the rows of the first one and of a task with its model written out."""
-    circuit = random_circuit(6, 2, 4000)
-    path, tasks = tmp_path / "rows.jsonl", [Task(circuit, name, {"r": 4000}) for name in DECODERS]
+    circuit = random_circuit(6, 2, 40000 if hasattr(sdim_native(), "LoopText") else 400)
+    path, tasks = tmp_path / "rows.jsonl", [Task(circuit, name, {"r": 1}) for name in DECODERS]
     model = DetectorErrorModel.from_circuit(circuit)
-    before = [Task(circuit, name, {"r": 4000}, detector_error_model=model) for name in DECODERS]
+    before = [Task(circuit, name, {"r": 1}, detector_error_model=model) for name in DECODERS]
     first = collect(tasks=before, num_workers=0, max_shots=300, save_resume_filepath=path)
     found = collect(tasks=tasks, num_workers=workers, max_shots=2000, save_resume_filepath=path)
     assert [s.shots for s in first] == [300, 300] and [s.shots for s in found] == [2000, 2000]

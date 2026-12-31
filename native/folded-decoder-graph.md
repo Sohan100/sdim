@@ -585,59 +585,59 @@ MiB whatever its number of shots is, plus the events of one shot where a single 
 
 **What still writes the model out.** `Task.dem()` and `Task.detector_error_model` for whoever asks, a model that the user gave,
 postselection, corrections, T gates, sampling by fault count, other decoders, decoders with options, a decoder that is kept in the
-decoder cache, and loops of fewer than about 48 passes or 5,000 detectors. So do circuits that sdim does not keep as an object, such as those
+decoder cache, loops of fewer than about 48 passes, and circuits of fewer than 100,000 operations. So do circuits that sdim does not keep as an object, such as those
 with labels at their detectors, or with rates that are NumPy numbers and not Python floats. Only one loop is kept. Where the others
-would leave more than 30 % of the detectors, the model is written out too, from the walk that is there already. That takes about half of
-the time from before with union-find, and two thirds with matching. The predictions, the ids and the messages are the same on both ways.
+would leave more than 30 % of the detectors, the model is written out too, from the walk that is there already, which takes as long
+as before. The predictions, the ids and the messages are the same on both ways.
 
 <!-- task table -->
 Times in ms from `Task(circuit, decoder)` to the end of the first `run_batch` of 1,000 shots, and the growth of the peak memory in MiB. Each
-number is the median of new processes, five of them and three at 100,000 rounds, with the order of the tools turned round each time, at p = 0.001 on 4
+number is the median of new processes, at least five of them and three at 100,000 rounds, with the order of the tools turned round each time, at p = 0.001 on 4
 cores. NumPy was loaded before the clock, and PyMatching too wherever it decodes. The circuits at q = 2 are Stim's own memory circuits.
 Stim makes its error model and its samples from the same circuit there, and PyMatching decodes bit-packed rows. "Set-up" is without the id. At
-d = 5 and 100,000 rounds the way before needs more memory than this machine has, and Stim ran once.
+d = 5 and 100,000 rounds matching needed more memory before than this machine has, and Stim and the way before ran once.
 
 | code | q | rounds | decoder | before | after | Stim + PyMatching | id after | set-up after | batch after | MiB before | after | Stim + PyMatching |
 | :-- | --: | --: | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| surface 3 | 2 | 100 | union-find | 10.2 | 7.9 | 11.1 | 4.2 | 1.8 | 1.9 | 7.0 | 3.9 | 2.3 |
-| surface 3 | 2 | 100 | matching | 14.8 | 11.9 | 11.1 | 5.3 | 3.0 | 3.6 | 9.2 | 6.6 | 2.3 |
-| surface 3 | 3 | 100 | union-find | 11.4 | 8.5 | - | 3.8 | 1.9 | 2.8 | 7.9 | 4.8 | - |
-| surface 5 | 2 | 100 | union-find | 24.9 | 19.6 | 38.6 | 11.4 | 2.9 | 5.3 | 17.5 | 10.0 | 7.6 |
-| surface 5 | 2 | 100 | matching | 34.8 | 25.0 | 38.6 | 12.1 | 3.4 | 9.6 | 25.1 | 15.2 | 7.6 |
-| surface 5 | 3 | 100 | union-find | 28.9 | 18.8 | - | 9.0 | 3.0 | 6.9 | 21.1 | 9.8 | - |
-| repetition 9 | 2 | 100 | union-find | 7.6 | 6.0 | 6.0 | 3.5 | 1.5 | 1.1 | 5.2 | 3.4 | 2.0 |
-| repetition 9 | 2 | 100 | matching | 11.3 | 9.8 | 6.0 | 3.9 | 2.9 | 3.0 | 7.7 | 5.5 | 2.0 |
-| repetition 9 | 3 | 100 | union-find | 7.9 | 5.9 | - | 3.0 | 1.5 | 1.5 | 6.3 | 4.0 | - |
-| surface 3 | 2 | 1,000 | union-find | 73.5 | 37.6 | 91.4 | 12.7 | 10.9 | 13.4 | 56.0 | 11.6 | 18.8 |
-| surface 3 | 2 | 1,000 | matching | 125 | 69.2 | 91.4 | 12.9 | 10.8 | 42.7 | 87.4 | 14.4 | 18.8 |
-| surface 3 | 3 | 1,000 | union-find | 88.5 | 39.0 | - | 12.3 | 10.7 | 16.5 | 58.1 | 12.2 | - |
-| surface 5 | 2 | 1,000 | union-find | 284 | 72.9 | 462 | 28.0 | 12.9 | 33.6 | 156 | 23.7 | 69.2 |
-| surface 5 | 2 | 1,000 | matching | 429 | 98.9 | 462 | 27.5 | 26.8 | 45.3 | 238 | 28.2 | 69.2 |
-| surface 5 | 3 | 1,000 | union-find | 343 | 81.6 | - | 25.6 | 13.6 | 39.4 | 183 | 27.7 | - |
-| repetition 9 | 2 | 1,000 | union-find | 46.1 | 34.8 | 61.5 | 11.1 | 17.1 | 6.8 | 36.7 | 17.4 | 17.5 |
-| repetition 9 | 2 | 1,000 | matching | 71.9 | 43.4 | 61.5 | 11.1 | 13.8 | 18.0 | 66.1 | 9.8 | 17.5 |
-| repetition 9 | 3 | 1,000 | union-find | 53.8 | 32.1 | - | 9.4 | 14.1 | 8.4 | 42.8 | 18.8 | - |
-| surface 3 | 2 | 10,000 | union-find | 1,298 | 186 | 1,716 | 54.6 | 12.3 | 118 | 403 | 36.6 | 197 |
-| surface 3 | 2 | 10,000 | matching | 2,021 | 239 | 1,716 | 65.9 | 12.9 | 160 | 680 | 43.0 | 197 |
-| surface 3 | 3 | 10,000 | union-find | 1,298 | 206 | - | 53.5 | 11.2 | 146 | 432 | 44.4 | - |
-| surface 5 | 2 | 10,000 | union-find | 5,044 | 525 | 7,446 | 177 | 17.1 | 334 | 1,153 | 49.5 | 671 |
-| surface 5 | 2 | 10,000 | matching | 7,175 | 551 | 7,446 | 178 | 23.8 | 348 | 1,958 | 59.7 | 671 |
-| surface 5 | 3 | 10,000 | union-find | 5,322 | 552 | - | 158 | 14.6 | 380 | 1,359 | 84.2 | - |
-| repetition 9 | 2 | 10,000 | union-find | 591 | 117 | 1,202 | 34.1 | 11.5 | 71.5 | 274 | 27.5 | 184 |
-| repetition 9 | 2 | 10,000 | matching | 1,003 | 146 | 1,202 | 37.3 | 13.8 | 94.5 | 546 | 31.8 | 184 |
-| repetition 9 | 3 | 10,000 | union-find | 759 | 121 | - | 34.5 | 10.7 | 76.3 | 317 | 34.0 | - |
-| surface 3 | 2 | 100,000 | union-find | 19,322 | 1,749 | 38,231 | 559 | 14.6 | 1,164 | 3,963 | 47.9 | 1,902 |
-| surface 3 | 2 | 100,000 | matching | 34,935 | 1,805 | 38,231 | 512 | 11.7 | 1,273 | 6,045 | 53.4 | 1,902 |
-| surface 3 | 3 | 100,000 | union-find | 18,225 | 1,837 | - | 447 | 14.6 | 1,393 | 4,223 | 87.7 | - |
-| surface 5 | 2 | 100,000 | union-find | - | 5,235 | 173,790 | 1,785 | 14.8 | 3,436 | - | 55.5 | 7,095 |
-| surface 5 | 2 | 100,000 | matching | - | 5,307 | 173,790 | 1,748 | 24.1 | 3,536 | - | 68.2 | 7,095 |
-| surface 5 | 3 | 100,000 | union-find | - | 5,441 | - | 1,644 | 13.7 | 3,808 | - | 93.1 | - |
-| repetition 9 | 2 | 100,000 | union-find | 8,701 | 1,153 | 28,297 | 282 | 11.9 | 858 | 2,708 | 46.2 | 1,775 |
-| repetition 9 | 2 | 100,000 | matching | 11,632 | 1,174 | 28,297 | 289 | 13.0 | 873 | 4,781 | 49.3 | 1,775 |
-| repetition 9 | 3 | 100,000 | union-find | 8,614 | 1,007 | - | 270 | 12.2 | 726 | 3,074 | 63.5 | - |
+| surface 3 | 2 | 100 | union-find | 6.1 | 6.2 | 11.0 | 3.2 | 1.0 | 1.9 | 5.9 | 5.8 | 2.2 |
+| surface 3 | 2 | 100 | matching | 8.9 | 9.4 | 11.0 | 3.6 | 2.2 | 3.4 | 8.4 | 8.1 | 2.2 |
+| surface 3 | 3 | 100 | union-find | 6.6 | 6.7 | - | 2.8 | 1.1 | 2.7 | 6.3 | 6.3 | - |
+| surface 5 | 2 | 100 | union-find | 17.4 | 16.8 | 39.7 | 9.5 | 2.0 | 5.2 | 12.2 | 11.9 | 7.6 |
+| surface 5 | 2 | 100 | matching | 23.7 | 23.5 | 39.7 | 10.9 | 2.6 | 10.0 | 18.4 | 18.1 | 7.6 |
+| surface 5 | 3 | 100 | union-find | 18.8 | 18.9 | - | 9.0 | 2.6 | 7.2 | 12.6 | 12.7 | - |
+| repetition 9 | 2 | 100 | union-find | 3.7 | 3.8 | 5.7 | 2.1 | 0.6 | 1.0 | 4.9 | 4.9 | 2.0 |
+| repetition 9 | 2 | 100 | matching | 7.5 | 7.5 | 5.7 | 2.5 | 1.7 | 3.1 | 7.3 | 7.1 | 2.0 |
+| repetition 9 | 3 | 100 | union-find | 3.9 | 4.2 | - | 2.0 | 0.7 | 1.4 | 5.4 | 5.4 | - |
+| surface 3 | 2 | 1,000 | union-find | 49.5 | 39.8 | 92.2 | 11.4 | 10.8 | 15.3 | 25.1 | 13.4 | 18.8 |
+| surface 3 | 2 | 1,000 | matching | 94.0 | 64.7 | 92.2 | 11.5 | 10.9 | 41.1 | 56.2 | 16.5 | 18.8 |
+| surface 3 | 3 | 1,000 | union-find | 58.0 | 56.3 | - | 24.3 | 5.2 | 23.3 | 23.0 | 23.2 | - |
+| surface 5 | 2 | 1,000 | union-find | 182 | 71.9 | 431 | 24.5 | 12.5 | 32.9 | 71.5 | 28.0 | 69.3 |
+| surface 5 | 2 | 1,000 | matching | 341 | 98.5 | 431 | 26.1 | 26.1 | 46.4 | 155 | 33.4 | 69.3 |
+| surface 5 | 3 | 1,000 | union-find | 222 | 73.8 | - | 23.2 | 12.6 | 38.0 | 76.3 | 27.1 | - |
+| repetition 9 | 2 | 1,000 | union-find | 25.8 | 26.8 | 57.5 | 17.8 | 3.0 | 6.3 | 16.0 | 15.9 | 17.5 |
+| repetition 9 | 2 | 1,000 | matching | 41.9 | 42.8 | 57.5 | 17.8 | 3.1 | 21.5 | 41.9 | 41.7 | 17.5 |
+| repetition 9 | 3 | 1,000 | union-find | 25.1 | 26.3 | - | 15.3 | 3.4 | 7.4 | 17.1 | 17.1 | - |
+| surface 3 | 2 | 10,000 | union-find | 882 | 199 | 1,728 | 60.1 | 13.7 | 111 | 214 | 39.6 | 197 |
+| surface 3 | 2 | 10,000 | matching | 1,513 | 233 | 1,728 | 65.2 | 12.0 | 161 | 522 | 45.5 | 197 |
+| surface 3 | 3 | 10,000 | union-find | 960 | 207 | - | 52.8 | 13.7 | 143 | 211 | 46.0 | - |
+| surface 5 | 2 | 10,000 | union-find | 3,745 | 566 | 7,525 | 177 | 14.8 | 363 | 537 | 49.2 | 671 |
+| surface 5 | 2 | 10,000 | matching | 5,702 | 628 | 7,525 | 206 | 26.1 | 393 | 1,680 | 60.6 | 671 |
+| surface 5 | 3 | 10,000 | union-find | 3,844 | 649 | - | 164 | 14.3 | 468 | 503 | 87.3 | - |
+| repetition 9 | 2 | 10,000 | union-find | 404 | 124 | 1,178 | 35.6 | 13.5 | 74.1 | 128 | 28.8 | 184 |
+| repetition 9 | 2 | 10,000 | matching | 712 | 147 | 1,178 | 38.1 | 14.8 | 94.2 | 420 | 31.2 | 184 |
+| repetition 9 | 3 | 10,000 | union-find | 397 | 130 | - | 33.9 | 11.3 | 83.3 | 140 | 36.0 | - |
+| surface 3 | 2 | 100,000 | union-find | 13,247 | 1,816 | 35,868 | 560 | 12.8 | 1,243 | 1,596 | 48.6 | 1,902 |
+| surface 3 | 2 | 100,000 | matching | 25,649 | 1,840 | 35,868 | 550 | 10.3 | 1,255 | 4,882 | 55.7 | 1,902 |
+| surface 3 | 3 | 100,000 | union-find | 12,937 | 1,876 | - | 464 | 12.7 | 1,399 | 1,443 | 86.5 | - |
+| surface 5 | 2 | 100,000 | union-find | 56,116 | 4,898 | 173,790 | 1,782 | 14.7 | 3,173 | 5,473 | 57.2 | 7,095 |
+| surface 5 | 2 | 100,000 | matching | - | 4,918 | 173,790 | 1,751 | 23.9 | 3,104 | - | 70.9 | 7,095 |
+| surface 5 | 3 | 100,000 | union-find | 57,254 | 5,235 | - | 1,598 | 14.1 | 3,624 | 5,082 | 93.4 | - |
+| repetition 9 | 2 | 100,000 | union-find | 5,290 | 942 | 26,020 | 256 | 11.6 | 674 | 960 | 47.0 | 1,776 |
+| repetition 9 | 2 | 100,000 | matching | 8,865 | 1,060 | 26,020 | 273 | 9.7 | 792 | 3,532 | 51.1 | 1,776 |
+| repetition 9 | 3 | 100,000 | union-find | 5,680 | 944 | - | 262 | 12.1 | 675 | 888 | 59.9 | - |
 
-Stim with PyMatching is still faster than matching at 100 rounds on the repetition code, and by 5 to 30 % on the surface code with d = 3. There the first calls of Python
-code take most of the time. Models of fewer than 5,000 detectors in the loop are written out, as the way by passes has more to load than it saves.
+Stim with PyMatching is still faster than matching at 100 rounds on the repetition code. There the first calls of Python
+code take most of the time. Circuits of fewer than 100,000 operations are written out, as the way by passes has more to load than it saves.
 
 ## Where the time goes today
 

@@ -20,12 +20,11 @@ import numpy as np
 _EVENTS = 1 << 16
 # A loop of fewer passes than so many times those of the short model is written out, which takes no longer.
 _FEWEST = 4
-# So is one of fewer detectors than this. The first call would be slower, as the way by passes has more to load.
-_SMALLEST = 5000
+# A circuit of fewer operations than this goes the way without loops, before anything is loaded for the way by passes. Loading
+# takes longer there than writing out the model.
+_SMALLEST = 100_000
 # Only the longest loop is kept. A model that would still have more than this share of its detectors is written out.
 _MOST_LEFT = 0.3
-# With fewer detectors than this in the circuit even the walk that keeps the loop has more to load than it saves.
-_TINY = 400
 
 
 class LoopModel:
@@ -92,13 +91,13 @@ def _loaded(circuit: Any) -> Any:
 def model_of(circuit: Any) -> Any | None:
     """
     The LoopModel of a circuit, or its DetectorErrorModel where the loops are too short for one, or None for a circuit without
-    loops, for a very small one and for one that only `DetectorErrorModel.from_circuit` reads.
+    loops, for a small one and for one that only `DetectorErrorModel.from_circuit` reads.
     """
     try:
         from sdim._circuit_object import held_core
         from sdim.circuit import _has_loops
         held = held_core(circuit) if _has_loops(circuit) else None
-        if held is None or held[0].totals()[3] < _TINY:
+        if held is None or held[0].totals()[0] < _SMALLEST:
             return None
         from sdim._core_errors import FoldedErrorModel, _one_observable_in_several_lines
     except ImportError:         # an older sdim
@@ -108,12 +107,8 @@ def model_of(circuit: Any) -> Any | None:
     folded = FoldedErrorModel.from_core(held[0], held[1])
     if folded is None:
         return None
-    # A look at the size first, as the modules for the way by passes take longer to load than a small model to write.
-    if max((passes * detectors for passes, detectors, *_ in folded.blocks), default=0) >= _SMALLEST:
-        found = _by_passes(circuit, held[0], folded)
-        if found is not None:
-            return found
-    return folded._written(True)
+    found = _by_passes(circuit, held[0], folded)
+    return folded._written(True) if found is None else found
 
 
 def _by_passes(circuit: Any, core: Any, folded: Any) -> LoopModel | None:
