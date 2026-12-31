@@ -29,6 +29,9 @@ _FEWEST = 4
 # A circuit of fewer operations than this goes the way without loops, before anything is loaded for the way by passes. Loading
 # takes longer there than writing out the model.
 _SMALLEST = 100_000
+# With fewer lines than this a run of many shots for matching starts with the written-out model. At 20,000 shots, d = 3 and 9 and
+# 37,000 and 59,000 lines the two set-ups cost 15 to 30 % of the run. With 87,000 to 140,000 lines the other way was faster or as fast.
+_FEW_LINES = 80_000
 # Only the longest loop is kept. A model that would still have more than this share of its detectors is written out.
 _MOST_LEFT = 0.3
 
@@ -69,6 +72,21 @@ class LoopModel:
         """A sampler with fresh entropy, or None."""
         from sdim._loop_model import LoopSampler
         return LoopSampler.of(self._folded)
+
+    def soon_whole(self, decoder: Any, sampler: Any, shots: int) -> bool:
+        """
+        Whether so many shots make the matching decoder go over to the whole graph, of a circuit so small that starting with it
+        takes less time than setting up both.
+        """
+        from sdim.dem import _held_mechanisms
+
+        from shepherd.decoders import _folded
+        from shepherd.decoders.pymatching_binarized_qudit_syndromes import MatchingDecoder
+        if type(decoder) is not MatchingDecoder:
+            return False
+        # More than the edges, as several lines can have the same detectors. And fewer events than detectors fire.
+        lines = len(_held_mechanisms(self.few)) * self._folded.blocks[self._block][0] / self._short
+        return lines < _FEW_LINES and shots * sampler.events > _folded._EVENTS_PER_EDGE * lines
 
     def decoder(self, decoder: Any) -> Any | None:
         """`decoder` compiled on the graph of a few passes, or None where that would not pay or not give the same predictions."""

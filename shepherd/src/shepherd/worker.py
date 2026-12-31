@@ -55,6 +55,8 @@ class WorkerTask:
     correction: str = "first_order"
     # The `sdim.magic.MagicOperatorModel` of a task with correction "r2b" or "optimal", else None.
     operator_model: Any = None
+    # The shots that a worker will be asked for in all, or 0 if that is not known. Only the way depends on it, not the law.
+    expected_shots: int = 0
 
 
 @dataclass
@@ -126,8 +128,11 @@ def sampler_dtype(compiled_decoder: Any) -> Any:
     return np.dtype(np.int64)
 
 
-def _get_compiled(strong_id: str, state: WorkerState | None = None, by_passes: bool = True) -> _Compiled:
-    """The compiled task, which is kept. Without `by_passes` it is made anew, from the written-out model."""
+def _get_compiled(strong_id: str, state: WorkerState | None = None, by_passes: bool = True, shots: int = 0) -> _Compiled:
+    """
+    The compiled task, which is kept. Without `by_passes` it is made anew, from the written-out model. `shots` are those of the
+    batch that it is for.
+    """
     state = _state if state is None else state
     if by_passes and strong_id in state.compiled:
         state.compiled.move_to_end(strong_id)
@@ -136,9 +141,11 @@ def _get_compiled(strong_id: str, state: WorkerState | None = None, by_passes: b
     decoder = _resolve_decoder(task.decoder, state)
     if isinstance(task.dem, _loop_task.LoopModel):
         # Neither of the two writes the passes out. The model is written out where one of them does not take it.
-        compiled_decoder = task.dem.decoder(decoder) if by_passes else None
-        sampler = None if compiled_decoder is None else task.dem.sampler()
-        if sampler is not None:
+        sampler = task.dem.sampler() if by_passes else None
+        if sampler is not None and task.dem.soon_whole(decoder, sampler, max(shots, task.expected_shots)):
+            sampler = None
+        compiled_decoder = None if sampler is None else task.dem.decoder(decoder)
+        if compiled_decoder is not None:
             compiled = _Compiled(sampler, compiled_decoder, np.zeros(0, dtype=np.int64), task.dimension, by_passes=True)
             _keep_compiled(state, strong_id, compiled)
             return compiled
@@ -547,7 +554,7 @@ def run_batch(strong_id: str, shots: int, state: WorkerState | None = None) -> t
     the state of this worker process.
     """
     state = _state if state is None else state
-    compiled = _get_compiled(strong_id, state)
+    compiled = _get_compiled(strong_id, state, shots=shots)
     start = time.perf_counter()
     if compiled.loop is not None:
         errors, discards = run_loop_batch(compiled, shots, state.tasks[strong_id].correction)
