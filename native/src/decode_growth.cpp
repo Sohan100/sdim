@@ -39,6 +39,8 @@
 
 #include "decode_rows.hpp"
 #include "interrupt.hpp"
+#include "light_solution.hpp"
+#include "shot_decoder.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -82,6 +84,7 @@ struct GrowthTables {
     int64_t observables = 0;
     std::vector<int64_t> begin;     // by detector, into `incident`
     std::vector<int32_t> incident;
+    std::vector<int32_t> across;    // the detector at the other end of each `incident`, or `detectors` at the boundary
     std::vector<GrowthEdge> edges;
     std::vector<uint32_t> moved;    // (edges, observables)
     std::vector<uint8_t> moves;     // whether an edge moves any observable
@@ -146,6 +149,7 @@ std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 de
     }
     out->begin.assign(dp, dp + nd + 1);
     out->incident.resize(static_cast<std::size_t>(ends));
+    out->across.resize(static_cast<std::size_t>(ends));
     for (int64_t t = 0; t < nd; ++t) {
         if (dp[t + 1] < dp[t]) throw std::invalid_argument("growth_tables: the row pointers do not match");
         for (int64_t k = dp[t]; k < dp[t + 1]; ++k) {
@@ -153,6 +157,8 @@ std::unique_ptr<GrowthTables> growth_tables(int64_t q, I64In1 det_ptr, I64In1 de
             if (e < 0 || e >= ne || (out->edges[e].side[0].det != t && out->edges[e].side[1].det != t))
                 throw std::invalid_argument("growth_tables: a detector lists an edge that does not touch it");
             out->incident[k] = static_cast<int32_t>(e);
+            const int32_t far = out->edges[e].side[out->edges[e].side[0].det == t ? 1 : 0].det;
+            out->across[k] = far < 0 ? static_cast<int32_t>(nd) : far;
         }
     }
     if (length || partner_ptr || partner) {
@@ -181,16 +187,19 @@ class Grower {
   public:
     Grower(const GrowthTables& tables, int64_t max_cells, int64_t limit, int64_t cap)
         : T(tables), q_(tables.q), max_cells_(max_cells), limit_(limit), cap_(cap),
-          det_(static_cast<std::size_t>(tables.detectors)), edge_(static_cast<std::size_t>(tables.edges.size())) {}
+          det_(static_cast<std::size_t>(tables.detectors)), edge_(static_cast<std::size_t>(tables.edges.size())),
+          active_(static_cast<std::size_t>(tables.detectors) + 1, 0) {}
 
     void begin() {
-        created_.clear();
         large_ = false;
         start_.clear();
         next_pass();
     }
 
     void next_pass() {
+        // The detectors of the first round are the first ones of the list.
+        for (std::size_t k = 0; k < marked_; ++k) active_[created_[k]] = 0;
+        marked_ = 0;
         created_.clear();
         if (epoch_ >= UINT32_MAX - 2 || stamp_ >= UINT32_MAX / 2) {
             std::fill(det_.begin(), det_.end(), Det{});
@@ -248,10 +257,9 @@ class Grower {
             for (int64_t k = T.begin[t]; k < T.begin[t + 1]; ++k) {
                 const int32_t e = T.incident[k];
                 const State& s = edge_[e];
-                if (s.epoch != epoch_ || s.growth == 0) continue;
-                const GrowthEdge& edge = T.edges[e];
-                const int32_t u = edge.side[edge.side[0].det == t ? 1 : 0].det;
-                if (u >= 0 && u <= top) f(u);
+                const int32_t u = T.across[k];
+                const bool grown = s.epoch == epoch_ ? s.growth != 0 : active_[t] || active_[u];
+                if (grown && u < T.detectors && u <= top) f(u);
             }
         }
     }
@@ -400,6 +408,10 @@ class Grower {
     uint32_t epoch_ = 0;
     uint32_t stamp_ = 0;
     std::vector<int32_t> created_, list_;
+    static constexpr uint8_t kDone = 2;
+    std::vector<uint8_t> active_;       // by detector, not 0 if it grew in the first round of `grow`, and 0 for the boundary
+    std::unique_ptr<int32_t[]> full_;   // the full edges of the first round, and one more place
+    std::size_t marked_ = 0;            // how many of `created_` are marked there
     std::vector<uint64_t> total_;
 
     // Scratch of `solve`, by local detector or by column.
@@ -465,9 +477,38 @@ class Grower {
         }
     }
 
+    // In the first round every detector that fired grows its edges by a half. Only an edge between two of them is full then, so
+    // this looks for those and joins them, in the order in which the detectors list them. It writes nothing for the other
+    // edges: `active_` tells a later round which ones have grown.
+    template <bool kCut>
+    bool first_round() {
+        for (const int32_t t : created_) active_[t] = det_[t].value != 0;
+        marked_ = created_.size();
+        // Without a branch on what is found, which no processor can predict.
+        if (!full_) full_.reset(new int32_t[edge_.size() + 1]);    // left as it is, since few of it are read
+        std::size_t found = 0;
+        for (const int32_t t : created_) {
+            if (!active_[t]) continue;
+            active_[t] = kDone;    // its edges are not listed again from their other ends
+            for (int64_t k = T.begin[t]; k < T.begin[t + 1]; ++k) {
+                full_[found] = T.incident[k];
+                found += active_[T.across[k]] == 1;
+            }
+        }
+        for (std::size_t k = 0; k < found; ++k) {
+            State& s = edge_[full_[k]];
+            s.epoch = epoch_;
+            s.growth = 2;
+        }
+        for (std::size_t k = 0; k < found; ++k)
+            if (!join<kCut>(full_[k])) return false;
+        return true;
+    }
+
     template <bool kCut = false>
     bool grow() {
         if (next_edge_.size() != edge_.size()) next_edge_.assign(edge_.size(), -1);
+        if (!first_round<kCut>()) return false;
         while (true) {
             const uint32_t step = ++stamp_;
             list_.clear();
@@ -483,7 +524,7 @@ class Grower {
                         if (s.touched == mine) continue;
                         if (s.epoch != epoch_) {
                             s.epoch = epoch_;
-                            s.growth = 0;
+                            s.growth = (active_[t] | active_[T.across[k]]) != 0;    // from the first round
                         } else if (s.growth >= 2) {
                             continue;
                         }
@@ -799,6 +840,10 @@ class Grower {
         for (int32_t k = 0; k < rows && all; ++k) {
             total *= static_cast<int64_t>(q_);
             all = total <= cap_;
+        }
+        if (q_ <= 3 && n <= sdim_native::light::kMostEdges && rows <= (all ? 62 : n)) {
+            sdim_native::light::lighten({n, rows, row_begin_.data(), row_col_.data(), row_val_.data(), x_.data(), weight, least, all}, q_ == 3);
+            return;
         }
         if (all)
             try_all(n, rows, weight, least);
@@ -1612,6 +1657,34 @@ nb::tuple decode_growth_folded(nb::list tables, I64In2 levels, I64In1 layout, I6
 }  // namespace
 
 namespace sdim_native {
+namespace {
+
+class GrowthDecoder final : public ShotDecoder {
+public:
+    GrowthDecoder(const GrowthTables& tables, int64_t max_cells, int64_t limit, int64_t cap)
+        : observables_(tables.observables), grower_(tables, max_cells, limit, cap) {}
+    bool decode(const int64_t* detectors, const uint32_t* values, std::size_t n, int64_t* out) override {
+        std::fill_n(out, observables_, int64_t{0});
+        grower_.begin();
+        for (std::size_t k = 0; k < n; ++k) grower_.fire(static_cast<int32_t>(detectors[k]), values ? values[k] : 1);
+        return grower_.decode(out);
+    }
+    bool large() const override { return grower_.large(); }
+
+private:
+    int64_t observables_;
+    Grower grower_;
+};
+
+}  // namespace
+
+bool growth_decoder(nb::handle tables, int64_t max_cells, int64_t limit, int64_t cap, DecoderKind& out) {
+    if (!nb::isinstance<GrowthTables>(tables)) return false;
+    const auto* const t = nb::cast<const GrowthTables*>(tables);
+    out.q = t->q, out.detectors = t->detectors, out.observables = t->observables;
+    out.make = [=] { return std::make_unique<GrowthDecoder>(*t, max_cells, limit, cap); };
+    return true;
+}
 
 void bind_decode_growth(nb::module_& m) {
     nb::class_<GrowthTables>(m, "GrowthTables");
