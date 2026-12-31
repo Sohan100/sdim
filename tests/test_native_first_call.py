@@ -1255,6 +1255,7 @@ def test_fresh_dem_from_blocks(merge, monkeypatch):
     assert model == dem.DetectorErrorModel.from_circuit(c, merge=merge)
 
 
+@pytest.mark.skipif(_backend._native() is None, reason="needs sdim._native")
 @pytest.mark.parametrize("q", [2, 3, 6, 65537])
 def test_what_the_direct_build_refuses_for_good_the_build_with_arrays_refuses_too(q):
     import sdim.dem as dem
