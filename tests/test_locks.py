@@ -1465,43 +1465,48 @@ import os, signal, threading, time, warnings
 import numpy as np
 from sdim import Circuit, Program
 
-# The first long call makes the lookup of short Paulis under a lock of the extension and without the GIL.
+# The first long call makes the lookup of short Paulis under a lock of the extension and without the GIL. With this many
+# places of noise that takes long enough for some of the forks to come meanwhile.
 warnings.simplefilter("ignore", DeprecationWarning)
-shots = 40000
+turns, shots = 240, 17000
 
 
-def new_circuit():      # a second program of the same circuit would share the lookup
+def new_program():      # of a circuit of its own, since programs of one circuit share the lookup
     circuit = Circuit(600, 2)
-    for k in range(6000):
-        circuit.add_gate("N1", k % 600, prob=.003, noise_channel="d")
-    for k in range(600):
-        circuit.add_gate("M", k)
+    circuit.add_gates("N1", [k % 600 for k in range(60000)], prob=.003, noise_channel="d")
+    circuit.add_gates("M", list(range(600)))
     for k in range(600):
         circuit.add_gate("DETECTOR", expr=f"rec[{k - 600}] + rec[{(k + 1) % 600 - 600}]")
-    return circuit
-
-
-# A child can't import a module that a thread was loading at the fork, so this loads them all.
-Program(new_circuit()).sample_detectors(shots, bit_packed=True)
-for turn in range(40):
-    program, started = Program(new_circuit()), threading.Event()
+    program = Program(circuit)
     program.sample_detectors(300, bit_packed=True)      # makes the table that the lookup reads
+    return program
 
-    def draw():
+
+def draw(program):
+    np.random.seed(5)
+    return program.sample_detectors(shots, bit_packed=True)
+
+
+# This also loads all modules. A child can't import one that a thread was loading at the fork.
+want, times = draw(new_program()), []
+for _ in range(5):
+    program, start = new_program(), time.perf_counter()
+    draw(program)
+    times.append(time.perf_counter() - start)
+for turn in range(turns):
+    program, started = new_program(), threading.Event()
+
+    def first():
         started.set()
-        program.sample_detectors(shots, bit_packed=True)
-    other = threading.Thread(target=draw)
+        draw(program)
+    other = threading.Thread(target=first)
     other.start()
     started.wait()
-    time.sleep(4e-5 * (turn % 20))
+    time.sleep(sorted(times)[2] * turn / turns)
     child = os.fork()
     if not child:
         signal.alarm(20)
-        np.random.seed(turn)
-        rows = program.sample_detectors(shots, bit_packed=True)
-        np.random.seed(turn)
-        again = Program(new_circuit()).sample_detectors(shots, bit_packed=True)
-        os._exit(not all(map(np.array_equal, rows, again)))
+        os._exit(not all(map(np.array_equal, draw(program), want)))
     code = os.waitpid(child, 0)[1]
     other.join()
     assert code == 0, (turn, code)
