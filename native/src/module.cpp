@@ -910,18 +910,34 @@ struct XdemRanges {
             throw nb::value_error("XDEM offsets must start at zero");
         // Keep the addresses in locals. A byte store of the visitor may alias the array headers.
         const int64_t* const ends = offsets.data();
-        const size_t count = offsets.shape(0), size = hits.shape(0);
+        const size_t lines = offsets.shape(0) - 1, size = hits.shape(0);
         size_t start = 0, i = 0;
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
         if constexpr (sparse) i = sparse_ranges<minimum>(start, visit);
 #endif
-        for (; i + 1 < count; ++i) {
+        for (;; ++i) {
+            i = next_line<minimum>(ends, start, i, lines);
+            // Skipped lines with one hit can overrun the hits, so check where they end.
+            if constexpr (minimum > 1) start = static_cast<uint64_t>(ends[i]);
+            if (start > size) throw nb::value_error("invalid XDEM range");
+            if (i == lines) break;
             const auto end = static_cast<uint64_t>(ends[i + 1]);
             if (end < start || end > size) throw nb::value_error("invalid XDEM range");
             if (end - start >= minimum) visit(i, start, end);
             start = end;
         }
         if (start != size) throw nb::value_error("XDEM ranges must cover all firings");
+    }
+
+    // The first line from i with at least `minimum` hits or with a decreasing end, or `lines`. Most lines of a
+    // small batch are idle. In a loop of its own this takes one load for each, with nothing kept on the stack.
+    template <size_t minimum>
+    static size_t next_line(const int64_t* ends, uint64_t start, size_t i, size_t lines) {
+        if constexpr (minimum == 1)
+            while (i < lines && static_cast<uint64_t>(ends[i + 1]) == start) ++i;
+        else
+            while (i < lines && static_cast<uint64_t>(ends[i + 1]) - static_cast<uint64_t>(ends[i]) < minimum) ++i;
+        return i;
     }
 
     static bool separate(const PackedRows& rows, const ConstInt64Vector& offsets) {
@@ -978,66 +994,6 @@ struct XdemRanges {
         return s;
     }
 };
-
-// The file kernel takes the lines of each shot, in file order. The firing
-// stream already exists here. Do not draw, change or borrow its storage.
-nb::object xdem_group_lines(ConstInt64Vector hits, ConstInt64Vector offsets, int64_t shots) {
-    if (shots < 0) throw nb::value_error("negative XDEM shot count");
-    // Keep the temporary cursor compact and leave larger calls to the original kernel.
-    constexpr size_t limit = size_t{1} << 24;
-    const size_t n = hits.shape(0);
-    if (static_cast<uint64_t>(shots) > limit || n > limit - static_cast<size_t>(shots)) return nb::none();
-    const XdemRanges ranges{hits, offsets, static_cast<size_t>(shots)};
-    std::vector<int64_t> cuts(ranges.shots + 1);
-    sdim_native::RawArray<int64_t> lines(n);
-    {
-        nb::gil_scoped_release release;
-        // When both indices fit in 16 bits one validated traversal captures
-        // all the information needed by the scatter. Limit scratch to 4 MiB.
-        std::unique_ptr<uint32_t[]> pairs;
-        if (n && n <= (size_t{1} << 20) && ranges.shots <= 65536 && offsets.shape(0) <= 65537)
-            pairs.reset(new (std::nothrow) uint32_t[n]);
-        if (pairs) {
-            const auto collect = [&](size_t line, size_t begin, size_t end) {
-                const auto high = static_cast<uint32_t>(line) << 16;
-                for (size_t i = begin; i < end; ++i) {
-                    const size_t shot = ranges.shot(i);
-                    ++cuts[shot];
-                    pairs[i] = high | static_cast<uint32_t>(shot);
-                }
-            };
-            if (offsets.shape(0) > 4096 && n * 2 < offsets.shape(0) && sdim_native::isa_supported(sdim_native::Isa::avx2))
-                ranges.each<1, true>(collect);
-            else
-                ranges.each(collect);
-            for (size_t i = 1; i < cuts.size(); ++i) cuts[i] += cuts[i - 1];
-            // Each end becomes the beginning of its interval. Only read
-            // our snapshot, in reverse so each shot keeps file order.
-            for (size_t i = n; i-- > 0;) {
-                const uint32_t pair = pairs[i];
-                const size_t at = static_cast<size_t>(--cuts[pair & 65535u]);
-                lines[at] = static_cast<int64_t>(pair >> 16);
-            }
-        } else {
-            ranges.each([&](size_t, size_t begin, size_t end) {
-                for (size_t i = begin; i < end; ++i) ++cuts[ranges.shot(i) + 1];
-            });
-            for (size_t i = 1; i < cuts.size(); ++i) cuts[i] += cuts[i - 1];
-            std::vector<uint32_t> next(cuts.begin(), cuts.end() - 1);
-            ranges.each([&](size_t line, size_t begin, size_t end) {
-                for (size_t i = begin; i < end; ++i) {
-                    const size_t shot = ranges.shot(i);
-                    const uint32_t at = next[shot]++;
-                    // Also check the second read against the first. Each of the n
-                    // writes owns a different position in its shot's interval.
-                    if (at >= cuts[shot + 1]) throw nb::value_error("inconsistent XDEM shot counts");
-                    lines[at] = static_cast<int64_t>(line);
-                }
-            });
-        }
-    }
-    return nb::make_tuple(sdim_native::numpy_array(std::move(cuts)), sdim_native::numpy_array(std::move(lines), n));
-}
 
 template <typename Stamp, bool short_rows = false, bool sparse = false>
 std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
@@ -1198,15 +1154,37 @@ bool live_xdem_columns(size_t shots, size_t width, const ConstInt64Vector& hits,
     return true;
 }
 
+// Sparse files need the same all-or-nothing validation, including
+// pointers of inactive lines. Check both monotone sequences in a single
+// reduction, then visit only lines that fired, just as the writer does.
+bool live_sparse_columns(size_t shots, size_t width, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
+                         const ConstInt64Vector& ptr, const ConstInt64Vector& idx) {
+    if (!live_xdem_offsets(hits, offsets, ptr, idx) || !live_xdem_below(hits, shots)) return false;
+    const int64_t* t = ptr.data();
+    bool valid = true;
+    const XdemRanges ranges{hits, offsets, shots};
+    ranges.each<1, true>([&](size_t line, size_t, size_t) {
+        const auto lo = static_cast<uint64_t>(t[line]), hi = static_cast<uint64_t>(t[line + 1]);
+        if (lo > hi || hi > idx.shape(0)) {
+            valid = false;
+            return;
+        }
+        for (size_t k = lo; k < hi; ++k)
+            if (static_cast<uint64_t>(idx.data()[k]) >= width) valid = false;
+    });
+    return valid;
+}
+
 // Dense rows combine detector and observable columns. Consume the live
 // hits, including redraws, without building a plan or touching the RNG.
 bool xor_xdem_dense(PackedRows out, ConstInt64Vector hits, ConstInt64Vector offsets,
-                    ConstInt64Vector ptr, ConstInt64Vector idx) {
+                    ConstInt64Vector ptr, ConstInt64Vector idx, bool sparse) {
     const size_t shots = out.shape(0), width = out.shape(1);
     if (!live_xdem_output(out, hits, offsets, ptr, idx)) return false;
     const XdemRanges ranges{hits, offsets, shots};
+    sparse = sparse && sdim_native::isa_supported(sdim_native::Isa::avx2);
     nb::gil_scoped_release release;
-    if (!live_xdem_columns(shots, width, hits, offsets, ptr, idx)) return false;
+    if (!(sparse ? live_sparse_columns : live_xdem_columns)(shots, width, hits, offsets, ptr, idx)) return false;
     uint8_t* const rows = out.data();
     const int64_t* const targets = idx.data();
     const int64_t* const starts = ptr.data();
@@ -1214,7 +1192,7 @@ bool xor_xdem_dense(PackedRows out, ConstInt64Vector hits, ConstInt64Vector offs
     const size_t size = idx.shape(0);
     // As in the packed kernel, check each live address even with the GIL
     // released. A concurrent edit must never become an unchecked access.
-    ranges.each([=](size_t line, size_t start, size_t end) {
+    const auto write = [=](size_t line, size_t start, size_t end) {
         const auto lo = static_cast<uint64_t>(starts[line]);
         const auto hi = static_cast<uint64_t>(starts[line + 1]);
         if (lo > hi || hi > size) throw nb::value_error("invalid XDEM target range");
@@ -1229,7 +1207,9 @@ bool xor_xdem_dense(PackedRows out, ConstInt64Vector hits, ConstInt64Vector offs
                 row[t] ^= 1;
             }
         }
-    });
+    };
+    if (sparse) ranges.each<1, true>(write);
+    else ranges.each(write);
     return true;
 }
 
@@ -1373,27 +1353,6 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
     write_xdem_ranges<sparse>(det, obs, nd, hits, offsets, ptr, idx, UINT64_MAX);
 }
 
-// Sparse files need the same all-or-nothing validation, including
-// pointers of inactive lines. Check both monotone sequences in a single
-// reduction, then visit only lines that fired, just as the writer does.
-bool live_sparse_columns(size_t shots, size_t width, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
-                         const ConstInt64Vector& ptr, const ConstInt64Vector& idx) {
-    if (!live_xdem_offsets(hits, offsets, ptr, idx) || !live_xdem_below(hits, shots)) return false;
-    const int64_t* t = ptr.data();
-    bool valid = true;
-    const XdemRanges ranges{hits, offsets, shots};
-    ranges.each<1, true>([&](size_t line, size_t, size_t) {
-        const auto lo = static_cast<uint64_t>(t[line]), hi = static_cast<uint64_t>(t[line + 1]);
-        if (lo > hi || hi > idx.shape(0)) {
-            valid = false;
-            return;
-        }
-        for (size_t k = lo; k < hi; ++k)
-            if (static_cast<uint64_t>(idx.data()[k]) >= width) valid = false;
-    });
-    return valid;
-}
-
 // An editable reader can still hold the original flat columns. Use the
 // established split writer only after checking the logical widths, including
 // padding in the last byte of each output, and all active target IDs.
@@ -1451,8 +1410,6 @@ NB_MODULE(_native, m) {
     m.def("plain_xdem_masks", &plain_xdem_masks, "targets"_a.noconvert(), "width"_a);
     m.def("xdem_pack_counts", &xdem_pack_counts, "counts"_a.noconvert(), "packed"_a.noconvert());
     m.def("xdem_offsets", &xdem_offsets, "packed"_a.noconvert(), "offsets"_a.noconvert());
-    m.def("_xdem_group_lines", &xdem_group_lines, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
-    m.attr("_stock_xdem_group_lines") = m.attr("_xdem_group_lines");
     m.def("xdem_repeats", &xdem_repeats<false>, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
     m.def("_xdem_sparse_repeats", &xdem_repeats<true, true>, "hits"_a.noconvert(), "offsets"_a.noconvert(), "shots"_a);
     m.attr("_stock_xdem_repeats") = m.attr("xdem_repeats");
@@ -1461,7 +1418,7 @@ NB_MODULE(_native, m) {
     m.def("xor_xdem_masks", &xor_xdem_masks, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "masks"_a.noconvert());
     m.def("_xor_xdem_dense", &xor_xdem_dense, "out"_a.noconvert(), "hits"_a.noconvert(),
-          "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert());
+          "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert(), "sparse"_a = false);
     m.attr("_stock_xor_xdem_dense") = m.attr("_xor_xdem_dense");
     m.def("_xor_xdem_full", &xor_xdem_full, "det"_a.noconvert(), "obs"_a.noconvert(), "nd"_a, "no"_a,
           "hits"_a.noconvert(), "offsets"_a.noconvert(), "ptr"_a.noconvert(), "idx"_a.noconvert(),

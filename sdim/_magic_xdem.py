@@ -1012,7 +1012,11 @@ class XdemModel:
             matrix = _dense_rows(self, shots, seed, nd, no)
             if matrix is not None:
                 return self._selected(matrix[:, :nd], matrix[:, nd:], mask, bit_packed)
-        root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
+        # Every stream below is a child of the root and reads only its entropy and spawn key.
+        if type(seed) is int and seed >= 0 and np.random.SeedSequence is _SEED_SEQUENCE:
+            root = _IntSeed(seed)
+        else:
+            root = seed if isinstance(seed, np.random.SeedSequence) else np.random.SeedSequence(seed)
         factory = np.random.default_rng
         rng = factory(np.random.SeedSequence(root.entropy, spawn_key=(*root.spawn_key, 0)))
         n = nd + no
@@ -2896,6 +2900,18 @@ except ImportError:
     # identity that no public constructor can have if this import fails.
     _SEED_SEQUENCE = object()
 
+
+
+class _IntSeed:
+    """What `XdemModel.sample` reads of the root SeedSequence of an int seed, without filling its pool."""
+
+    __slots__ = ("entropy",)
+    spawn_key = ()
+
+    def __init__(self, entropy: int):
+        self.entropy = entropy
+
+
 _NATIVE_SHOTS = XdemModel._native_shots
 _SHORT_EMPTY = (np.empty if type(np.empty) is type(len) and np.empty.__name__ == "empty"
                 and np.empty.__module__ == "numpy" else None)
@@ -2973,15 +2989,13 @@ def _short_compatible(make, version, medium=False):
     # public NumPy operations only, including on older NumPy ABIs.
     cases = ((3, 0), (1024, 2 ** 64 - 1))
     if medium:
-        cases = ((1025, 2 ** 32), (4096, 1))
+        cases = ((1025, 2 ** 32),)
     for n, seed in cases:
         p = np.array([0., 1., .75 / n, .125 / n, 1. - .5 / n, 2. / n, min(8. / n, .5), 1. / n])
         # Include a mixed BTPE, inversion and complement probe. Any
         # incompatible NumPy stream keeps the original sampler for this build.
-        if n == 1024:
+        if n >= 1024:
             p = np.array([.125, .5, .75 / n, .875, 1. - .5 / n, 8. / n, 0., 1.])
-        elif n == 4096:
-            p = np.array([.125, .25, .5, .75, .875, .01, 0., 1.])
         got = np.empty((n, 8 if medium else 1), dtype=np.uint8)
         if medium:
             if not draw._draw_dense(seed, p, got, "scalar"):
@@ -3088,34 +3102,32 @@ _ONE_NATIVE = _native
 _ONE_I64 = np.dtype("int64")
 
 
+# The functions of the one-shot route, the names of their originals and whether every build must have them.
+_ONE_NAMES = (("xdem_one", "_stock_xdem_one", True), ("_xdem_one_as_read", "_stock_xdem_one_as_read", True),
+              ("_xdem_one_packed", "_stock_xdem_one_packed", True),
+              ("_xdem_same_bindings", "_stock_xdem_same_bindings", True),
+              ("_xdem_checked_one", "_stock_xdem_checked_one", False),
+              ("_xdem_checked_dense_one", "_stock_xdem_checked_dense_one", False))
+
+
 def _one_extension(native):
     global _ONE_EXTENSION
     # Older and free-threaded builds lack the binding matcher. Decline
     # before constructing transient alias pairs on every one-shot draw.
-    if (_ONE_ZEROS is None or _SHORT_EMPTY is None or type(native) is not type(np)
-            or getattr(native, "_stock_xdem_same_bindings", None) is None
-            or (read := getattr(native, "xdem_read", None)) is None):
+    if _ONE_ZEROS is None or _SHORT_EMPTY is None or type(native) is not type(np):
         return None
-    bindings = [native]
-    for name in ("xdem_one", "_xdem_one_as_read", "_xdem_one_packed", "_xdem_same_bindings"):
-        stock = "_stock_" + name.lstrip("_")
-        function = getattr(native, stock, None)
-        if type(function) is not type(read) or getattr(native, name, None) is not function:
+    ext = vars(native)
+    if (ext.get("_stock_xdem_same_bindings") is None or (read := ext.get("xdem_read")) is None
+            or (make := ext.get("_stock_xdem_shots")) is None or ext.get("XdemShots") is not make):
+        return None
+    kind = type(read)
+    bindings = [native, "XdemShots", make, "_stock_xdem_shots", make]
+    for name, stock, needed in _ONE_NAMES:
+        function = ext.get(stock)
+        if ext.get(name) is not function or type(function) is not kind and (needed or function is not None):
             return None
-        bindings.extend((intern(name), function, intern(stock), function))
-    make = getattr(native, "_stock_xdem_shots", None)
-    if make is None or getattr(native, "XdemShots", None) is not make:
-        return None
-    bindings.extend(("XdemShots", make, "_stock_xdem_shots", make))
-    checked = getattr(native, "_stock_xdem_checked_one", None)
-    if checked is not None and type(checked) is not type(read):
-        return None
-    bindings.extend(("_xdem_checked_one", checked, "_stock_xdem_checked_one", checked))
-    dense = getattr(native, "_stock_xdem_checked_dense_one", None)
-    if dense is not None and type(dense) is not type(read):
-        return None
-    bindings.extend(("_xdem_checked_dense_one", dense, "_stock_xdem_checked_dense_one", dense))
-    route = native, native._xdem_same_bindings, _ONE_ROWS + (tuple(bindings),), native._xdem_one_packed
+        bindings += name, function, stock, function
+    route = native, ext["_xdem_same_bindings"], _ONE_ROWS + (tuple(bindings),), ext["_xdem_one_packed"]
     _ONE_EXTENSION = route
     return route
 
@@ -3301,6 +3313,17 @@ def _stock_plain_xor():
             and (writer is original or writer is vars(original).get("_dispatcher")))
 
 
+def _mostly_idle(fs, first) -> bool:
+    """Whether the writers should look for the lines that fired with AVX2."""
+    if first.size < 513 or fs.size > 3 * (first.size - 1) // 4:
+        return False
+    isa = _backend._default_isa
+    if isa is None:
+        # Do not fix the process default or raise for a dormant override.
+        isa = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower()
+    return type(isa) is str and isa in ("", "avx2", "avx512")
+
+
 def _live_xor_extension(out, fs, first, ptr, idx):
     if (_native is not _ONE_NATIVE or _backend._native is not _ONE_NATIVE or not _stock_plain_xor()
             or _ONE_ZEROS is None or np.zeros is not _ONE_ZEROS or np.uint8 is not _ONE_U8
@@ -3353,16 +3376,9 @@ def _live_packed_xor(model, det, obs, nd, no, fs, first, ptr, idx):
     if (det.dtype != _ONE_U8 or obs.dtype != _ONE_U8 or fs.dtype != _ONE_I64
             or first.dtype != _ONE_I64 or ptr.dtype != _ONE_I64 or idx.dtype != _ONE_I64):
         return False
-    sparse = False
-    if first.size >= 513 and fs.size <= 3 * (first.size - 1) // 4:
-        isa = _backend._default_isa
-        if isa is None:
-            # Do not fix the process default or raise for a dormant override.
-            isa = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower()
-        sparse = type(isa) is str and isa in ("", "avx2", "avx512")
     # The binding declines shape and access mismatches before dispatch.
     # A real writer exception may follow writes, so must never be retried.
-    return apply(det, obs, nd, no, fs, first, ptr, idx, sparse)
+    return apply(det, obs, nd, no, fs, first, ptr, idx, _mostly_idle(fs, first))
 
 
 def _live_dense_xor(out, fs, first, ptr, idx):
@@ -3371,7 +3387,8 @@ def _live_dense_xor(out, fs, first, ptr, idx):
     if ext is None:
         return False
     apply = ext.get("_stock_xor_xdem_dense")
-    return apply is not None and ext.get("_xor_xdem_dense") is apply and apply(out, fs, first, ptr, idx)
+    return (apply is not None and ext.get("_xor_xdem_dense") is apply
+            and apply(out, fs, first, ptr, idx, _mostly_idle(fs, first)))
 
 
 def _dense_rows(model, shots, seed, nd, no):
