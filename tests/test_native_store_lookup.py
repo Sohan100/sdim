@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from sdim import _backend, circuit as module
+from sdim import _backend, _observable_sums, circuit as module, stim_io
 
 ROOT = Path(module.__file__).resolve().parents[1]
 needs_native = pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
@@ -118,7 +118,8 @@ for text in TEXTS:
                         error = str(caught)
                     sys.setprofile(None)
                     print(json.dumps([text, name, ready, error, c.__dict__["operations"].unread is not None
-                                      if type(c.__dict__["operations"]) is module._OperationStore else None, seen]))
+                                      if type(c.__dict__["operations"]) is module._OperationStore else None, seen,
+                                      module._NATIVE_STORE != [None]]))
                     sys.stdout.flush()
                     died = 0
                 finally:
@@ -138,15 +139,25 @@ def test_the_first_use_after_a_read_takes_the_native_way():
     lines = [json.loads(line) for line in run.stdout.splitlines()]
     assert len(lines) == 2 * 3 * 23, run.stderr
     wrong = {}
-    for (text, name, _, *ready), (_, _, _, *first) in zip(lines[::2], lines[1::2]):
+    for (text, name, _, *ready, _), (_, _, _, *first, _) in zip(lines[::2], lines[1::2]):
         if ready != first:
             calls = {key: (ready[2].get(key, 0), first[2].get(key, 0)) for key in {**ready[2], **first[2]}}
             wrong[text, name] = ready[:2], first[:2], {key: both for key, both in calls.items() if both[0] != both[1]}
     assert not wrong
-    # In "sums" two lines add to one observable. All that ask for that ask the extension, and only two unread texts at once go to the code in Python.
-    for text, name, _, _, _, calls in lines:
+    # Only two unread texts at once go to the code in Python for their observables.
+    for text, name, _, _, _, calls, _ in lines:
         assert "_repeats" not in calls or name == "repeats", (text, name)
-        if name in ("model", "sampler", "attempts", "decisions", "simulate", "repeat"):
-            assert calls.get("C++ indices_repeat"), (text, name, calls)
-    # The error model needs no arrays of a text that is as its lines say.
+    # The error model needs no arrays of a text that is as its lines say, and no stores.
     assert [line[4] for line in lines if line[:2] == ["loop", "model"]] == [True, True]
+    assert [line[6] for line in lines if line[:2] == ["loop", "model"]] == [True, False]
+
+
+@needs_native
+@pytest.mark.parametrize("text", ["M 0\nOBSERVABLE_INCLUDE(0) rec[-1]\n", "M 0 1\nOBSERVABLE_INCLUDE(0) rec[-1]\nOBSERVABLE_INCLUDE(0) rec[-2]\n",
+                                  "REPEAT 3 {\nM 0\n}\nOBSERVABLE_INCLUDE(1) rec[-1]\n", "M 0\n"])
+def test_an_unread_text_has_no_repeated_index_as_the_extension_says(text):
+    circuit = stim_io.from_stim(text, 3)
+    assert circuit.__dict__["operations"].unread is not None
+    assert _observable_sums.repeat([circuit]) is False
+    assert module._native_store().indices_repeat([circuit]) is False
+    assert circuit.__dict__["operations"].unread is not None
