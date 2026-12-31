@@ -5585,7 +5585,8 @@ def _after_fork_settle(program) -> None:
 # The three below are `under_lock` written out, since many short calls come through them.
 def _load_for(method) -> None:
     """Loads what the first draw of `method` needs, before the call takes a lock (see `sdim._dem_event_first._rest`)."""
-    if isinstance(method, str) and method == "dem" and _streams.EVENTS:
+    if (isinstance(method, str) and method == "dem" and _streams.EVENTS
+            and getattr(_sys.modules.get("sdim._dem_event_first"), "_whole", None) is None):
         from . import dem  # noqa: F401
         from ._dem_event_first import _rest
         _rest()

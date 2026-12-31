@@ -14,7 +14,8 @@ _load = _dem_event_first._load
 
 def held_locks() -> list:
     """The RLocks that this thread holds, but LOADING and those of an import that is under way."""
-    return [lock for lock in gc.get_objects() if isinstance(lock, RLock) and lock is not LOADING and lock._is_owned()
+    # `type`, since `isinstance` raises for a weak proxy whose object is gone.
+    return [lock for lock in gc.get_objects() if issubclass(type(lock), RLock) and lock is not LOADING and lock._is_owned()
             and not any(type(owner).__module__.startswith(_LOADERS) or type(owner) is dict and "_blocking_on" in owner
                         for owner in gc.get_referrers(lock))]
 

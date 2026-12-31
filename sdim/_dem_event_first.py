@@ -108,6 +108,8 @@ def _rest():
 
     Otherwise a signal handler of the thread that is loading could wait for that lock, and its holder for the load. So a
     call that takes a lock and can need the module below it calls `_rest` first (tests/test_late_load.py checks this).
+    Only a signal handler that needs the module can hold the locks of the call that it interrupted. That does no harm, since
+    the thread that is loading is then not the one that runs handlers.
     """
     return under_lock(LOADING, _load) if _whole is None else _whole
 
