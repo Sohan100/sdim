@@ -20,7 +20,7 @@ import numpy as np
 from ._signals import raised_by_signal_handler, whole_tuple
 from . import _backend, _circuit_core
 from ._lazy_jit import _kernel
-from ._gc import _gc_paused
+from ._gc import while_paused
 from ._pauli import Pauli
 from ._primes import isprime
 from ._program_arrays import program_arrays
@@ -808,8 +808,7 @@ def flow_generators(circuit: Circuit) -> list:
     Returns:
         list[Flow]: The generators.  Their inputs carry no phase.
     """
-    with _gc_paused():
-        found = _native(circuit, "flow_generators", Flow, Pauli)
+    found = while_paused(_native, circuit, "flow_generators", Flow, Pauli)
     return _flow_generators(circuit) if found is None else found
 
 

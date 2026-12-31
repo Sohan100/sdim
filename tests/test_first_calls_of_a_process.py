@@ -306,7 +306,7 @@ def test_an_extension_without_the_native_step():
     out, _ = in_new_process("""
 from sdim import _extension
 native = _extension.load()
-for name in ("circuit_of_text", "keep_text_parts", "text_state", "in_environment"):
+for name in ("circuit_of_text", "keep_text_parts", "text_state"):
     delattr(native, name)
 from sdim.stim_io import from_stim
 print([op.name for op in from_stim("H 0\\nM 0").operations], from_stim("H 0").num_qudits)

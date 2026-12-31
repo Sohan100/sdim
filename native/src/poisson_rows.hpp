@@ -168,6 +168,11 @@ struct EventArrays {
     std::unique_ptr<uint64_t[]> mean;
     std::unique_ptr<LaterParts> later;  // writes the contents of cells, entries and entry
     size_t n_blocks() const { return blocks.size() / kBlockFields; }
+
+    // Fully expanded arrays only. A sampler still owns its counters, lazy count
+    // tables and any large-batch representation it constructs.
+    std::shared_ptr<const EventArrays> shared;
+    const EventArrays& view() const { return shared ? *shared : *this; }
 };
 
 // The numbers that the plan of a model depends on besides its mechanisms, and the functions of sdim._poisson_build that

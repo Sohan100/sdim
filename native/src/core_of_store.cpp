@@ -57,7 +57,7 @@ bool from_start(std::string_view text) {
 
 class Reader {
 public:
-    Reader(nb::handle store, CircuitCore& core, nb::handle kind_of) : store_(store), core_(core), kind_of_(kind_of) {
+    Reader(nb::handle store, CircuitCore& core, nb::handle kind_of, bool labels) : store_(store), core_(core), kind_of_(kind_of), labels_(labels) {
         std::fill(std::begin(plain_), std::end(plain_), -1);
     }
 
@@ -284,7 +284,7 @@ private:
         std::vector<I32>& words = room_->words;
         std::vector<sum_texts::Term>& terms = room_->terms;
         const I64 q = core_.dimension(), seen = core_.measured();
-        bool known = true, ones = true;
+        bool known = true, ones = true, labelled = false;
         terms.clear();
         if (r.param <= -2) {
             const I64 t = -2 - r.param;
@@ -302,6 +302,13 @@ private:
                 PyObject* key = nullptr;
                 Py_ssize_t at = 0;
                 if (PyDict_GET_SIZE(value) != 1 || !PyDict_Next(value, &at, &key, &value) || !is(key, "expr")) return false;
+            } else if (labels_ && PyTuple_GET_SIZE(keys) == 2) {
+                const Py_ssize_t at = is(PyTuple_GET_ITEM(keys, 0), "expr") ? 0 : 1;
+                if (!is(PyTuple_GET_ITEM(keys, at), "expr") || !is(PyTuple_GET_ITEM(keys, 1 - at), "label") || !PyTuple_CheckExact(value) ||
+                    PyTuple_GET_SIZE(value) != 2)
+                    return false;
+                value = PyTuple_GET_ITEM(value, at);
+                labelled = true;
             } else if (PyTuple_GET_SIZE(keys) != 1 || !is(PyTuple_GET_ITEM(keys, 0), "expr")) {
                 return false;
             }
@@ -321,8 +328,9 @@ private:
                 if (!ones) words.push_back(t.coef);
             }
             kind.shape = ones ? CoreShape::records : CoreShape::terms;
-        } else if (r.param >= 0) {
-            // Whoever needs the text finds it at the slot.
+        }
+        if ((!known || labelled) && r.param >= 0) {
+            // Whoever needs the text or the label finds it at the slot.
             const nb::object made = kind_of_(r.gate, nb::handle(head(r)), nb::handle(PyList_GET_ITEM(view_.params, r.param)));
             if (made.is_none() || !read_again()) return false;
             kind.slot = nb::cast<I32>(made[4]);
@@ -336,6 +344,7 @@ private:
     nb::handle store_;
     CircuitCore& core_;
     nb::handle kind_of_;
+    bool labels_;
     StoreView view_;
     ScratchLease<Room> room_;
     I32 kind_ = -1;                 // of the words that wait for flush()
@@ -344,12 +353,12 @@ private:
 
 }  // namespace
 
-std::shared_ptr<CircuitCore> core_of_store(nb::handle store, I64 n, I64 q, nb::handle kind_of) {
+std::shared_ptr<CircuitCore> core_of_store(nb::handle store, I64 n, I64 q, nb::handle kind_of, bool labels) {
     check_store(store);
     if (n < 0 || n > CircuitCore::kMostQudits || q < 2 || q >= I64{1} << 31) return nullptr;
     auto core = std::make_shared<CircuitCore>(n, q);
     try {
-        if (!Reader(store, *core, kind_of).read()) return nullptr;
+        if (!Reader(store, *core, kind_of, labels).read()) return nullptr;
     } catch (const std::logic_error&) {        // a qudit or record that isn't there, or a rate that is none
         return nullptr;
     } catch (const std::overflow_error&) {

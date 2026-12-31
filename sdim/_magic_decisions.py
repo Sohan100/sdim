@@ -46,11 +46,12 @@ import numpy as np
 from . import _magic_qubit, _magic_qubit_decisions
 from ._lazy_jit import _kernel
 from .circuit import Circuit
-from .dem import (DetectorErrorModel, ErrorMechanism, _gc_paused, _hypothesis_terms, _sample_dtype)
+from .dem import (DetectorErrorModel, ErrorMechanism, _hypothesis_terms, _sample_dtype)
 from .magic import (CosetLaw, MagicCircuitError, MagicSampler, _add_row, _analyze, _build_model, _chain_lists,
                     _chain_rows, _chains_of, _expand, _law_chain, _determinism, _kept_seed, _net_run_kappas, _restarts, _row_reduce, _run_table, _target_name,
                     _terms, _true_kappa)
 from ._observable_sums import one_added_up
+from ._gc import while_paused
 from ._locks import alone_under_lock
 from ._signals import whole_tuple
 
@@ -355,8 +356,7 @@ class DecisionModel:
         found = self._of_frame.get(key)
         if found is None:
             try:
-                with _gc_paused():
-                    found = _decision_model(*self._source, frame=frame)
+                found = while_paused(_decision_model, *self._source, frame)
             except MagicCircuitError:
                 self._refuse(frame)
             if not found._serves(frame):
@@ -783,8 +783,7 @@ def decision_model(circuit: Circuit, decisions=None, *, merge: bool = True, comp
         ValueError: If a decision expression refers to a record that does not exist.
     """
     circuit = one_added_up(circuit)
-    with _gc_paused():
-        return _decision_model(circuit, decisions, merge, (), compress)
+    return while_paused(_decision_model, circuit, decisions, merge, (), compress)
 
 
 def _decision_model(circuit: Circuit, decisions, merge: bool, ports: tuple = (), compress: bool = True,

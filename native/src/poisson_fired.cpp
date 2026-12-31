@@ -219,8 +219,17 @@ SDIM_PR_INLINE bool draw_records(const Plan& p, int64_t tile, uint64_t lo, uint6
     space.records.clear();
     space.wide.clear();
     space.draws.clear();
+    // Keep the same alignment as draw_tiles on GCC's ASan fake stack.
+#if defined(__SANITIZE_ADDRESS__)
+    const auto states = std::make_unique<State[]>(2);
+    const std::unique_ptr<Round> group(new Round);
+    State& st = states[0];
+    State& mark_state = states[1];
+    Round& at = *group;
+#else
     State st{}, mark_state{};     // V::fill reads all lanes, also those that are not seeded
     Round at;
+#endif
     const int64_t pairs = p.events.n + p.zeros.n;
     const uint64_t size = hi - lo;
     for (int64_t b = 0; b < pairs; ++b) {

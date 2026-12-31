@@ -54,14 +54,16 @@ def _row_rules(q: int, width: int) -> tuple | None:
     return shots, _plan_rules(q, shots), rules.row_bytes(width, q), -pow(q, -1, 1 << 32) % (1 << 32) if q % 2 else 0
 
 
-def native_rows(dem, start: int, gamma: int, stream: int):
+def native_rows(dem, start: int, gamma: int, stream: int, held=None):
     """
     (q, width, shots, rows, copy): `rows` is the native EventRows of `build_plan(dem, False)`, made without the arrays of
     an EventPlan. For a model that holds a list, `copy` is what `unpacked_columns` of sdim._native makes the columns of
     a ModelStore from. It is None for one that holds a ModelStore. None for a model that `build_plan` refuses, and for a
-    list with a table or with anything else than plain floats and ints.
+    list with a table or with anything else than plain floats and ints. `held` is what the model holds, for a caller that has
+    read it.
     """
-    held = dem.__dict__.get("mechanisms")
+    if held is None:
+        held = dem.__dict__.get("mechanisms")
     native = _backend._native()
     if native is None or type(held) is not ModelStore and type(held) is not list:
         return None
@@ -71,9 +73,13 @@ def native_rows(dem, start: int, gamma: int, stream: int):
     if made is None:
         return None
     shots, limits, stride, nprime = made
-    rest = q, width, shots, *limits, _rate_words, _slow_counts, stride, start, gamma, stream, nprime
+    sources, limit, span, cells, values = limits
     if type(held) is ModelStore:
-        rows, copy = native.event_rows_of_model(held.columns(), *rest), None
+        rows = native.event_rows_of_model(held.columns(), q, width, shots, sources, limit, span, cells, values,
+                                          _rate_words, _slow_counts, stride, start, gamma, stream, nprime)
+        copy = None
     else:
-        rows, copy = native.event_rows_of_list(held, _error_mechanism(), *rest) or (None, None)
+        rows, copy = native.event_rows_of_list(held, _error_mechanism(), q, width, shots, sources, limit, span,
+                                              cells, values, _rate_words, _slow_counts, stride, start, gamma,
+                                              stream, nprime) or (None, None)
     return None if rows is None else (q, width, shots, rows, copy)

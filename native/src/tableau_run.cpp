@@ -1543,7 +1543,14 @@ nb::list shot_results(Shot& s, Program program, ConstVector codes, nb::handle dr
 }
 
 // Values as a new array of shape (1, values).
-nb::object row_of(const std::vector<I64>& values) {
+SDIM_HOT nb::object row_of(const std::vector<I64>& values) {
+    if (!values.empty() && values.size() * sizeof(I64) <= numpy_out_detail::kCopyBytes) {
+        void* data = nullptr;
+        if (nb::object made = nb::steal(numpy_out_detail::numpy().int64_row(values.size(), data)); made.is_valid()) {
+            std::memcpy(data, values.data(), values.size() * sizeof(I64));
+            return made;
+        }
+    }
     auto* data = new I64[values.size() + 1];
     nb::capsule free(data, [](void* p) noexcept { delete[] static_cast<I64*>(p); });
     std::copy(values.begin(), values.end(), data);
@@ -1641,7 +1648,7 @@ struct SeededDraw {
 
 // The records of flat_shot, with the same draws, from column_shot or residue_shot, which leave no tableau. With a
 // tuple (start, gamma) of native.seed_stream_key in place of getrandbits, the draws are those of SeededDraw.
-FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::string& isa, bool pext) {
+SDIM_HOT FlatRecords flat_column_shot(nb::object ops, nb::handle getrandbits, const std::string& isa, bool pext) {
     FlatOps& flat = nb::cast<FlatOps&>(ops);
     Isa kind = best_isa();
     if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) throw nb::value_error("unknown instruction set");
@@ -1811,31 +1818,54 @@ std::vector<I64> measured_of(const CoreRecords& records) {
 }
 
 // The FlatOps of a store (see flat_ops.hpp), or None where the shot has to go through the runner.
-nb::object flat_ops(nb::handle store, I64 n, I64 d, nb::handle needed, bool noiseless) {
+SDIM_HOT nb::object flat_ops(nb::handle store, I64 n, I64 d, nb::handle needed, bool noiseless, PyObject* expr = nullptr) {
     check_store(store);
     auto made = std::make_unique<FlatOps>();
-    if (n < 1 || d < 2 || d >= (I64{1} << 31) || !made->read(store.ptr(), n, d, needed.ptr(), noiseless)) return nb::none();
+    if (n < 1 || d < 2 || d >= (I64{1} << 31) || !made->read(store.ptr(), n, d, needed.ptr(), noiseless, expr)) return nb::none();
     return nb::cast(made.release(), nb::rv_policy::take_ownership);
 }
 
+// The names that a shot looks up. program_shot gets them from sdim.program, whose code holds them as interned strings, and
+// passes them on as `names`. Making them here, or only writing down where they are, takes longer in the first call of a process
+// than a small shot does.
+enum ShotName { kCircuits, kInitial, kNoise, kOperations, kColumns, kColumnsOdd, kInstructions, kQudits, kDimension, kItems, kShot,
+                kRecords, kPendingReference, kTableau, kResults, kLazyTableau, kReferenceRecords, kExpr, kFlatOperations, kChoice,
+                kRandbelow, kGetrandbits, kDict, kRng, kSetstate, kShotNames };
+using ShotNames = PyObject* const*;
+
+// One of the names from kFlatOperations on, also for the calls without `names`.
+SDIM_HOT PyObject* shot_name(ShotName which, ShotNames names) {
+    if (names) return names[which];
+    static const char* const text[] = {"flat_operations", "choice", "_randbelow", "getrandbits", "__dict__", "rng", "__setstate__"};
+    static PyObject* made[kShotNames - kFlatOperations] = {};
+    PyObject*& name = made[which - kFlatOperations];
+    if (!name && !(name = PyUnicode_InternFromString(text[which - kFlatOperations]))) throw nb::python_error();
+    return name;
+}
+
 // The checks and the shot of tableau_runner.flat_shot on the columns in one call: the operations kept in
-// `derived` where they are current, else read and kept there, then the records of flat_column_shot. None, with
+// `derived` where they are current, else read and kept there, then the records of flat_column_shot. Nothing, with
 // nothing drawn, where the shot has to go through the runner.
-nb::object flat_store_shot(nb::handle store, nb::dict derived, I64 n, I64 d, nb::handle needed, bool noise_on,
-                           nb::handle getrandbits, const std::string& isa) {
-    static PyObject* const key = PyUnicode_InternFromString("flat_operations");
-    if (!key) throw nb::python_error();
+SDIM_HOT std::optional<FlatRecords> store_shot(nb::handle store, nb::handle derived, I64 n, I64 d, nb::handle needed, bool noise_on,
+                                      nb::handle getrandbits, const std::string& isa, ShotNames names = nullptr) {
+    PyObject* const key = shot_name(kFlatOperations, names);
     nb::object ops = nb::borrow(PyDict_GetItemWithError(derived.ptr(), key));
     if (!ops.is_valid() && PyErr_Occurred()) throw nb::python_error();
     const FlatOps* flat = nullptr;
     if (!ops.is_valid() || !nb::try_cast(ops, flat) || !flat || flat->n != n || flat->d != d || !flat->current(store.ptr())) {
-        ops = flat_ops(store, n, d, needed, noise_on);
-        if (ops.is_none()) return ops;
+        ops = flat_ops(store, n, d, needed, noise_on, names ? names[kExpr] : nullptr);
+        if (ops.is_none()) return std::nullopt;
         flat = nb::cast<const FlatOps*>(ops);
         if (PyDict_SetItem(derived.ptr(), key, ops.ptr()) < 0) throw nb::python_error();
     }
-    if ((noise_on && flat->noise) || !flat->measurements) return nb::none();
-    return nb::cast(flat_column_shot(ops, getrandbits, isa, true), nb::rv_policy::move);
+    if ((noise_on && flat->noise) || !flat->measurements) return std::nullopt;
+    return flat_column_shot(ops, getrandbits, isa, true);
+}
+
+nb::object flat_store_shot(nb::handle store, nb::dict derived, I64 n, I64 d, nb::handle needed, bool noise_on,
+                           nb::handle getrandbits, const std::string& isa) {
+    std::optional<FlatRecords> records = store_shot(store, derived, n, d, needed, noise_on, getrandbits, isa);
+    return records ? nb::cast(std::move(*records), nb::rv_policy::move) : nb::none();
 }
 
 // The records and flags of the shot of flat_store_shot whose random outcomes are all 0, at an odd prime d, and the PhaseLog of
@@ -1868,14 +1898,9 @@ nb::object flat_store_log(nb::handle store, nb::dict derived, I64 n, I64 d, nb::
 // sdim.tableau._draws.stock_getrandbits after its look at `draw`: the bound getrandbits of the generator that
 // `local`, a threading.local, holds as rng, else of the one behind module.choice, where choice, _randbelow and
 // getrandbits are those of `random`, a tuple of random.Random and the three. None for any other generator.
-nb::object stock_getrandbits(nb::handle module, nb::handle local, nb::tuple random) {
-    static PyObject* names[6] = {};
-    if (!names[5]) {
-        const char* const text[6] = {"choice", "_randbelow", "getrandbits", "__dict__", "rng", nullptr};
-        for (int i = 0; i < 5; ++i)
-            if (!names[i] && !(names[i] = PyUnicode_InternFromString(text[i]))) throw nb::python_error();
-        names[5] = names[4];
-    }
+SDIM_HOT nb::object stock_getrandbits(nb::handle module, nb::handle local, nb::tuple random, ShotNames given = nullptr) {
+    PyObject* const names[5] = {shot_name(kChoice, given), shot_name(kRandbelow, given), shot_name(kGetrandbits, given),
+                                shot_name(kDict, given), shot_name(kRng, given)};
     const auto attribute = [](PyObject* of, PyObject* name) {
         nb::object found = nb::steal(PyObject_GetAttr(of, name));
         if (!found.is_valid()) throw nb::python_error();
@@ -1905,6 +1930,204 @@ nb::object stock_getrandbits(nb::handle module, nb::handle local, nb::tuple rand
     }
     return attribute(rng.ptr(), names[2]);
 }
+
+// Whether getattr(object, name) is value for each (object, name, value) of a tuple.
+SDIM_HOT bool attributes_are(nb::handle expected) {
+    if (!PyTuple_CheckExact(expected.ptr())) throw nb::type_error("attributes_are takes a tuple");
+    for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(expected.ptr()); ++i) {
+        PyObject* entry = PyTuple_GET_ITEM(expected.ptr(), i);
+        if (!PyTuple_CheckExact(entry) || PyTuple_GET_SIZE(entry) != 3)
+            throw nb::type_error("attributes_are takes tuples (object, name, value)");
+        PyObject* found = PyObject_GetAttr(PyTuple_GET_ITEM(entry, 0), PyTuple_GET_ITEM(entry, 1));
+        if (!found) throw nb::python_error();
+        const bool same = found == PyTuple_GET_ITEM(entry, 2);
+        Py_DECREF(found);
+        if (!same) return false;
+    }
+    return true;
+}
+
+// attributes_are(expected), for a class that `registry`, copyreg.dispatch_table, does not hold and that has no __setstate__.
+SDIM_HOT bool plain_copies(nb::handle cls, nb::dict registry, nb::handle expected, ShotNames names = nullptr) {
+    const int found = PyDict_Contains(registry.ptr(), cls.ptr());
+    if (found < 0) throw nb::python_error();
+    return !found && attributes_are(expected) && !PyObject_HasAttr(cls.ptr(), shot_name(kSetstate, names));
+}
+
+// What program_state and program_shot compare with, sdim.program._ONE_CALL.
+struct KnownParts {
+    PyObject* const* items;
+    SDIM_HOT explicit KnownParts(PyObject* known) {
+        if (!PyTuple_CheckExact(known) || PyTuple_GET_SIZE(known) != 14) throw nb::value_error("the 14 things to compare with are needed");
+        items = &PyTuple_GET_ITEM(known, 0);
+        if (!PyTuple_CheckExact(items[10]) || PyTuple_GET_SIZE(items[10]) != kShotNames) throw nb::value_error("the names are needed");
+    }
+    ShotNames names() const { return &PyTuple_GET_ITEM(items[10], 0); }
+};
+
+SDIM_HOT PyObject* dict_entry(PyObject* dict, PyObject* key) {
+    PyObject* const found = PyDict_GetItemWithError(dict, key);
+    if (!found && PyErr_Occurred()) throw nb::python_error();
+    return found;
+}
+
+// The __dict__ of an exact Circuit whose operations are in arrays, without loops or anything shared with other circuits,
+// and its store. False for any other object.
+SDIM_HOT bool plain_circuit(PyObject* circuit, const KnownParts& known, nb::object& fields, nb::object& store) {
+    if (reinterpret_cast<PyObject*>(Py_TYPE(circuit)) != known.items[0]) return false;
+    fields = nb::steal(PyObject_GenericGetDict(circuit, nullptr));
+    if (!fields.is_valid()) throw nb::python_error();
+    store = nb::borrow(dict_entry(fields.ptr(), known.names()[kOperations]));
+    // A store that has only been read as a text has no rows yet.
+    if (!store.is_valid() || !store_class || reinterpret_cast<PyObject*>(Py_TYPE(store.ptr())) != store_class
+        || !store_slot(store.ptr(), store_slots.rows) || store_slot(store.ptr(), store_slots.closed) != Py_False
+        || store_slot(store.ptr(), store_slots.folded) != Py_False)
+        return false;
+    PyObject* const shared = store_slot(store.ptr(), store_slots.nodes);
+    return shared && PyList_CheckExact(shared) && !PyList_GET_SIZE(shared);
+}
+
+SDIM_HOT nb::object new_object(PyObject* cls) {
+    nb::object made = nb::steal(PyType_GenericAlloc(reinterpret_cast<PyTypeObject*>(cls), 0));
+    if (!made.is_valid()) throw nb::python_error();
+    return made;
+}
+
+SDIM_HOT void set_attribute(const nb::object& of, PyObject* key, PyObject* value) {
+    if (PyObject_SetAttr(of.ptr(), key, value) < 0) throw nb::python_error();
+}
+
+SDIM_HOT void set_entry(const nb::object& dict, PyObject* key, PyObject* value) {
+    if (PyDict_SetItem(dict.ptr(), key, value) < 0) throw nb::python_error();
+}
+
+// program_state(circuit, known): the __dict__ of a new Program(circuit) for qubits, once no gate is outside the Clifford group.
+// None for any other circuit, which Program.__init__ then looks at itself.
+SDIM_HOT PyObject* program_state(PyObject*, PyObject* const* args, Py_ssize_t count) {
+    if (count != 2) throw nb::type_error("program_state(circuit, known)");
+    const KnownParts known(args[1]);
+    const ShotNames names = known.names();
+    PyObject *const template_ = known.items[11], *const gates = known.items[12], *const most = known.items[13];
+    nb::object fields, store;
+    if (!PyBytes_CheckExact(gates) || !PyDict_CheckExact(template_)) throw nb::type_error("program_state needs bytes and a dict");
+    if (!plain_circuit(args[0], known, fields, store)) Py_RETURN_NONE;
+    PyObject *const n_object = dict_entry(fields.ptr(), names[kQudits]), *const d_object = dict_entry(fields.ptr(), names[kDimension]);
+    I64 n = 0, d = 0, limit = 0;
+    if (!n_object || !d_object || !instruction_int64(n_object, n) || !instruction_int64(d_object, d) || !instruction_int64(most, limit)
+        || n < 0 || n >= limit || d != 2)
+        Py_RETURN_NONE;
+    if (store_has_gate(store.ptr(), reinterpret_cast<const bool*>(PyBytes_AS_STRING(gates)), PyBytes_GET_SIZE(gates)) != 0) Py_RETURN_NONE;
+    const nb::object start = new_object(known.items[1]);
+    set_attribute(start, names[kQudits], n_object);
+    set_attribute(start, names[kDimension], d_object);
+    nb::object state = nb::steal(PyDict_Copy(template_));
+    nb::object circuits = nb::steal(PyList_New(1)), results = nb::steal(PyList_New(0));
+    if (!state.is_valid() || !circuits.is_valid() || !results.is_valid()) throw nb::python_error();
+    PyList_SET_ITEM(circuits.ptr(), 0, Py_NewRef(args[0]));
+    set_entry(state, names[kCircuits], circuits.ptr());
+    set_entry(state, names[kInitial], start.ptr());
+    set_entry(state, names[kTableau], start.ptr());
+    set_entry(state, names[kResults], results.ptr());
+    return state.release().ptr();
+}
+
+// program_shot(state, known): the outcomes of a shot of sdim.program.Program._flat_shot as an array of shape (1, count), for the
+// usual program in one call from Python. The circuit is in arrays (see plain_circuit), the tableau the default one and the
+// generator that of `random`. `state` is the program's __dict__, which keeps the shot. None, with nothing drawn or changed, where
+// a check says no.
+SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t count) {
+    if (count != 2) throw nb::type_error("program_shot(state, known)");
+    if (!PyDict_CheckExact(args[0])) Py_RETURN_NONE;
+    const nb::handle state = args[0];
+    const KnownParts known(args[1]);
+    const ShotNames names = known.names();
+    PyObject *const start_class = known.items[1], *const runner = known.items[4], *const backend = known.items[5];
+    const auto attribute = [](PyObject* of, PyObject* key) {
+        nb::object found = nb::steal(PyObject_GetAttr(of, key));
+        if (!found.is_valid()) throw nb::python_error();
+        return found;
+    };
+    PyObject* const listed = dict_entry(state.ptr(), names[kCircuits]);
+    PyObject* const start = dict_entry(state.ptr(), names[kInitial]);
+    PyObject* const noisy = dict_entry(state.ptr(), names[kNoise]);
+    if (!listed || !PyList_CheckExact(listed) || PyList_GET_SIZE(listed) != 1 || !start || (noisy != Py_True && noisy != Py_False)
+        || reinterpret_cast<PyObject*>(Py_TYPE(start)) != start_class)
+        Py_RETURN_NONE;
+    nb::object fields, store;
+    if (!plain_circuit(PyList_GET_ITEM(listed, 0), known, fields, store)) Py_RETURN_NONE;
+    const nb::object derived = nb::borrow(store_slot(store.ptr(), store_slots.derived));
+    if (!derived.is_valid() || !PyDict_CheckExact(derived.ptr())) Py_RETURN_NONE;
+    // Whoever holds the lock of the store may be in the middle of an edit, and the usual way waits for the end of it.
+    I64 readers = 0;
+    if (!instruction_int64(store_slot(store.ptr(), store_slots.readers), readers) || readers) Py_RETURN_NONE;
+    // A circuit with noise gates runs another way. Asked before the checks below, which take a tenth of a small shot. The
+    // reading of the operations looks at every row, so that a long circuit is not gone through twice here.
+    if (noisy == Py_True && !dict_entry(derived.ptr(), names[kFlatOperations]) && noise_among_first(store.ptr(), 2000)) Py_RETURN_NONE;
+    const nb::object n_object = attribute(start, names[kQudits]), d_object = attribute(start, names[kDimension]);
+    I64 n = 0, d = 0, least = 0;
+    if (!instruction_int64(n_object.ptr(), n) || !instruction_int64(d_object.ptr(), d) || n < 1
+        || !instruction_int64(attribute(runner, names[d == 2 ? kColumns : kColumnsOdd]).ptr(), least) || n < least)
+        Py_RETURN_NONE;
+    if (!attributes_are(known.items[6])) Py_RETURN_NONE;
+    // The instruction set of sdim._backend.native_isa, which reads the variable at its first call and says what is wrong with it.
+    std::string isa;
+    const nb::object chosen = attribute(backend, names[kInstructions]);
+    if (PyUnicode_CheckExact(chosen.ptr())) {
+        const char* const text = PyUnicode_AsUTF8(chosen.ptr());
+        if (!text) throw nb::python_error();
+        isa = text;
+    } else {
+        const char* const asked = std::getenv("SDIM_NATIVE_ISA");
+        if (!chosen.is_none() || (asked && *asked)) Py_RETURN_NONE;
+        const std::string_view best = isa_name(best_isa());
+        const nb::object found = nb::steal(PyUnicode_FromStringAndSize(best.data(), static_cast<Py_ssize_t>(best.size())));
+        if (!found.is_valid() || PyObject_SetAttr(backend, names[kInstructions], found.ptr()) < 0) throw nb::python_error();
+    }
+    const nb::tuple copies = nb::borrow<nb::tuple>(known.items[7]), draws = nb::borrow<nb::tuple>(known.items[8]);
+    if (nb::len(copies) != 3 || nb::len(draws) != 3 || !PyDict_Check(nb::handle(copies[1]).ptr()) || !PyTuple_CheckExact(nb::handle(draws[2]).ptr()))
+        throw nb::value_error("the arguments of the two checks are needed");
+    if (!plain_copies(copies[0], nb::borrow<nb::dict>(copies[1]), copies[2], names)) Py_RETURN_NONE;
+    const nb::object bits = stock_getrandbits(draws[0], draws[1], nb::borrow<nb::tuple>(draws[2]), names);
+    if (bits.is_none()) Py_RETURN_NONE;
+    // The two objects that the program keeps, a LazyTableau and a _FlatShotRecords, before anything is drawn.
+    const nb::object lazy = new_object(known.items[2]), kept = new_object(known.items[3]);
+    set_attribute(lazy, names[kQudits], n_object.ptr());
+    set_attribute(lazy, names[kDimension], d_object.ptr());
+    set_attribute(lazy, names[kItems], Py_None);
+    set_attribute(lazy, names[kShot], Py_None);
+    set_attribute(kept, names[kQudits], n_object.ptr());
+    std::optional<FlatRecords> ran = store_shot(store, derived, n, d, known.items[9], noisy == Py_True, bits, isa, names);
+    if (!ran) Py_RETURN_NONE;
+    nb::object row = row_of(ran->values);
+    const nb::object records = nb::cast(std::move(*ran), nb::rv_policy::move);
+    set_attribute(lazy, names[kRecords], records.ptr());
+    set_attribute(kept, names[kRecords], records.ptr());
+    // As Program._keep_shot. The first is the only name that can be new, so only that one can need memory.
+    PyObject* const left[][2] = {{names[kLazyTableau], lazy.ptr()}, {names[kPendingReference], Py_None}, {names[kTableau], Py_None},
+                                 {names[kResults], Py_None}, {names[kReferenceRecords], kept.ptr()}};
+    for (const auto& [key, value] : left)
+        if (PyDict_SetItem(state.ptr(), key, value) < 0) throw nb::python_error();
+    return row.release().ptr();
+}
+
+// variable_is_set(name): whether the environment has a variable that is not empty, without what os.environ.get costs at its first use.
+PyObject* variable_is_set(PyObject*, PyObject* const* args, Py_ssize_t count) {
+    const char* const name = count == 1 && PyUnicode_Check(args[0]) ? PyUnicode_AsUTF8(args[0]) : nullptr;
+    if (!name) {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "variable_is_set(name)");
+        return nullptr;
+    }
+    const char* const value = std::getenv(name);
+    return PyBool_FromLong(value && *value);
+}
+
+// Without nanobind, whose first call in a process takes longer than these checks.
+PyMethodDef program_methods[] = {
+    {"program_state", (PyCFunction)(void (*)(void))guarded<program_state>, METH_FASTCALL, nullptr},
+    {"variable_is_set", (PyCFunction)(void (*)(void))guarded<variable_is_set>, METH_FASTCALL, nullptr},
+    {"program_shot", (PyCFunction)(void (*)(void))guarded<program_shot>, METH_FASTCALL, nullptr},
+    {nullptr, nullptr, 0, nullptr},
+};
 
 // _reduce_vector of tableau_optimized on `size` entries: each one outside [0, m) becomes a % m as
 // Python computes it.
@@ -2066,41 +2289,26 @@ void bind_tableau_run(nb::module_& m) {
             return fill_impl(cls, fast, nb::handle(), nb::handle(), qudits.data(), r.values.data(), r.deterministic.data(),
                              static_cast<I64>(r.values.size()), groups, defer);
         }, "cls"_a, "fast"_a, "groups"_a, "defer"_a);
-    static const auto attributes_are = [](nb::handle expected) {
-        if (!PyTuple_CheckExact(expected.ptr())) throw nb::type_error("attributes_are takes a tuple");
-        for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(expected.ptr()); ++i) {
-            PyObject* entry = PyTuple_GET_ITEM(expected.ptr(), i);
-            if (!PyTuple_CheckExact(entry) || PyTuple_GET_SIZE(entry) != 3)
-                throw nb::type_error("attributes_are takes tuples (object, name, value)");
-            PyObject* found = PyObject_GetAttr(PyTuple_GET_ITEM(entry, 0), PyTuple_GET_ITEM(entry, 1));
-            if (!found) throw nb::python_error();
-            const bool same = found == PyTuple_GET_ITEM(entry, 2);
-            Py_DECREF(found);
-            if (!same) return false;
-        }
-        return true;
-    };
-    m.def("plain_copies", [](nb::handle cls, nb::dict registry, nb::handle expected) {
-        static PyObject* const setstate = PyUnicode_InternFromString("__setstate__");
-        const int found = PyDict_Contains(registry.ptr(), cls.ptr());
-        if (!setstate || found < 0) throw nb::python_error();
-        return !found && attributes_are(expected) && !PyObject_HasAttr(cls.ptr(), setstate);
-    }, "cls"_a, "registry"_a, "expected"_a,
+    m.def("plain_copies", [](nb::handle cls, nb::dict registry, nb::handle expected) { return plain_copies(cls, registry, expected); }, "cls"_a, "registry"_a, "expected"_a,
           "attributes_are(expected), for a class that `registry`, copyreg.dispatch_table, does not hold and that has no "
           "__setstate__.");
-    m.def("attributes_are", attributes_are, "expected"_a, "Whether getattr(object, name) is value for each (object, name, value) of a tuple.");
+    m.def("attributes_are", &attributes_are, "expected"_a, "Whether getattr(object, name) is value for each (object, name, value) of a tuple.");
     m.def("store_has_gate", [](nb::handle store, nb::bytes gates) -> nb::object {
         check_store(store);
         const int found = store_has_gate(store.ptr(), static_cast<const bool*>(gates.data()), static_cast<I64>(gates.size()));
         return found < 0 ? nb::none() : nb::object(nb::bool_(found == 1));
     }, "store"_a, "gates"_a.noconvert(), "Whether a store has a call of one of the gates, or None where its arrays do not hold every call.");
-    m.def("flat_ops", &flat_ops, "store"_a, "n"_a, "d"_a, "needed"_a, "noiseless"_a = false);
+    m.def("flat_ops", [](nb::handle store, I64 n, I64 d, nb::handle needed, bool noiseless) {
+        check_store(store);
+        return flat_ops(store, n, d, needed, noiseless);
+    }, "store"_a, "n"_a, "d"_a, "needed"_a, "noiseless"_a = false);
     m.def("flat_shot", &flat_shot<BitsShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_shot", &flat_shot<DenseShot>, "ops"_a, "shot"_a, "getrandbits"_a);
     m.def("flat_column_shot", &flat_column_shot, "ops"_a, "getrandbits"_a, "isa"_a = "", "pext"_a = true);
     m.def("flat_symbol_shot", &flat_symbol_shot, "ops"_a, "store"_a, "seed"_a, "isa"_a, "threads"_a, "kept"_a.none());
     m.def("flat_store_shot", &flat_store_shot, "store"_a, "derived"_a, "n"_a, "d"_a, "needed"_a, "noise_on"_a,
           "getrandbits"_a, "isa"_a);
+    if (PyModule_AddFunctions(m.ptr(), program_methods) < 0) throw nb::python_error();
     nb::class_<PhaseLog>(m, "_PhaseLog", "What the phases of a noiseless shot went through, for shots with other random outcomes.")
         .def_prop_ro("bytes", &PhaseLog::bytes)
         .def_prop_ro("records", &PhaseLog::records)
@@ -2113,7 +2321,7 @@ void bind_tableau_run(nb::module_& m) {
             log.replay(row.data(), [&] { return static_cast<I64>(draws.next()); });
         }, "seed"_a, "row"_a.noconvert(), "Turns a row into the one with the same noise whose random records are the fills of shot 0 of the seed.");
     m.def("flat_store_log", &flat_store_log, "store"_a, "derived"_a, "n"_a, "d"_a, "needed"_a, "isa"_a, "most_bytes"_a);
-    m.def("stock_getrandbits", &stock_getrandbits, "module"_a, "local"_a, "random"_a);
+    m.def("stock_getrandbits", [](nb::handle module, nb::handle local, nb::tuple random) { return stock_getrandbits(module, local, random); }, "module"_a, "local"_a, "random"_a);
     m.def("flat_replay", &flat_replay<BitsShot>, "records"_a, "shot"_a);
     m.def("flat_replay", &flat_replay<DenseShot>, "records"_a, "shot"_a);
     m.def("flat_replay", &core_replay<BitsShot>, "records"_a, "shot"_a);

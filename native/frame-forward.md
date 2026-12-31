@@ -61,6 +61,10 @@ At q > 2 long sets become rows of residues (`LongRows`, see [event-sampler.md](e
 
 If the output has rows of 1,024 bytes or more and few events reach each, `scatter_apart` makes a few rows at a time in 16 KB, and `scatter_out` adds the events straight into a cleared row of the output. This leaves out the tile of all rows, which is larger than the cache there.
 
+At q = 2 the table can also give the places of a whole Pauli at once. For at least 512 detectors, or for rows of more than four words where the noise is frequent, `short_paulis` makes one word for each Pauli of a source: up to five places of 12 bits and their number. A group with more places gets words for each pair of an X and a Z in place of that, with two places of 15 bits for each. Together they take at most 2 MiB, and a group that has no room, or a longer set, keeps the ordinary sets. Making the words takes about as long as they save on 2 to 12 events per place of noise. So `set_combine` lets one call make them that draws at least 6,144 shots in whole tiles and 12 events for each place of noise. Shorter calls make them once they have drawn 64 events for each place together, when the cost is a few percent of the time they took. A table that is asked for again while the same thread still builds it, as by a signal handler, leaves that call to the gates.
+
+First events at q = 2 have to skip a gate and shot that an earlier event took. A block with enough events marks them in a bitmap of at most 128 KiB, and any other block keeps the hash table. Neither choice changes a draw.
+
 There is no table for the records of `sample_measurements`, since a fault reaches every later record of its check. There is none either if the fills reach more than one place for each 16 gates, which happens when many detectors are random without noise, or if the table has more than $2^{22}$ places or words and 32 for each gate. Then every shot runs through the gates.
 
 At q = 2 `scatter_bits` takes the events of uniform noise in steps without branches. The four bits of a two-qudit Pauli are random, so a branch on each would be wrong half of the time.

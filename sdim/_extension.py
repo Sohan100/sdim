@@ -28,6 +28,8 @@ error = None
 
 
 def switched_off() -> bool:
+    if _module and not _module.variable_is_set("SDIM_NO_NATIVE"):
+        return False
     return os.environ.get("SDIM_NO_NATIVE", "").strip().lower() in _TRUE
 
 
@@ -48,15 +50,9 @@ def absent() -> bool:
 def loaded():
     """`load()` for a call that has little time: None if the extension isn't there yet or SDIM_NO_NATIVE has to be read."""
     global _used
-    if _used is None and _module and _not_switched_off():
+    if _used is None and _module and not _module.variable_is_set("SDIM_NO_NATIVE"):
         _used = _module
     return _used
-
-
-def _not_switched_off() -> bool:
-    """Whether SDIM_NO_NATIVE isn't set at all, asked of the loaded extension, which costs a first call less than os.environ."""
-    ask = getattr(_module, "in_environment", None)
-    return ask is not None and os.name == "posix" and not ask("SDIM_NO_NATIVE")
 
 
 def load():
@@ -64,8 +60,6 @@ def load():
     global _module, _tries, _asked, error
     if _used is not None:
         return _used
-    if _module and _not_switched_off():
-        return _module
     if switched_off():
         error = "SDIM_NO_NATIVE is set"
         return False

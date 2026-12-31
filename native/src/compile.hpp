@@ -2,8 +2,12 @@
 // stabilizer tableau (tableau_run.cpp) and the circuit passes of the samplers' set-up (compile.cpp).
 #pragma once
 
+#include "cpu.hpp"
+
 #include <nanobind/nanobind.h>
 #include <cstdint>
+#include <exception>
+#include <new>
 #include <vector>
 
 namespace sdim_native {
@@ -38,6 +42,21 @@ inline bool instruction_int64(PyObject* value, int64_t& out) {
     return true;
 }
 
+// f as a plain C function, which no C++ exception may leave.
+template <PyObject* (*f)(PyObject*, PyObject* const*, Py_ssize_t)>
+SDIM_HOT PyObject* guarded(PyObject* self, PyObject* const* args, Py_ssize_t nargs) noexcept {
+    try {
+        return f(self, args, nargs);
+    } catch (nanobind::python_error& e) {
+        e.restore();
+    } catch (const std::bad_alloc&) {
+        PyErr_NoMemory();
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_RuntimeError, e.what());
+    }
+    return nullptr;
+}
+
 // A tuple of the items of the list `list`, or None when the list changed while the tuple was
 // allocated.  Unlike PySequence_Tuple it is safe when that allocation runs the cyclic GC (Python 3.11).
 nanobind::object list_items(nanobind::handle list);
@@ -60,6 +79,9 @@ void fill_gate_table(PyObject* gate_data, PyObject* gate_type, PyObject* templat
 nanobind::object flat_columns(nanobind::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
                               std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
                               bool texts = false, bool sums = true);
+// Whether no gate of a store is forbidden and no parameter is another object or a table, found without a copy. A table that
+// can have class keys passes, and the reader of the columns looks at all of it.
+bool plain_rows(nanobind::handle store, const bool* forbidden, std::size_t n_gates);
 void bind_circuit_store(nanobind::module_& m);  // circuit_store.cpp
 void bind_circuit_loops(nanobind::module_& m);  // circuit_loops.cpp
 void bind_state_echelon(nanobind::module_& m);  // state_echelon.cpp

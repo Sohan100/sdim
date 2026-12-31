@@ -25,6 +25,7 @@
 #include <bit>
 #include <cstring>
 #include <cstdlib>
+#include <memory>
 #include <new>
 
 #if defined(__linux__)
@@ -781,10 +782,20 @@ public:
         U64 *px = x_[word], *pz = z_[word];
         int hits = 0;
         // The last collapse says whether to expect few strings to multiply. Both ways give the same strings.
+        // With three words or more it passes over eights without any, and most have none. With fewer that gains little, and
+        // compilers then make slower code of the gates.
+        const int step = W < 3 ? count_ : 8;
         if (sparse_)
-            for (int s = 0; s < count_; ++s) {
-                hit_[hits] = s;
-                hits += static_cast<int>((px[s] >> p) & 1);
+            for (int e = 0; e < count_; e += step) {
+                if constexpr (W >= 3) {
+                    U64 any = 0;
+                    for (int s = e; s < e + step; ++s) any |= px[s];
+                    if (!((any >> p) & 1)) continue;
+                }
+                for (int s = e; s < e + step; ++s) {
+                    hit_[hits] = s;
+                    hits += static_cast<int>((px[s] >> p) & 1);
+                }
             }
         if (sparse_ && 4 * hits <= count_) {
             for (int k = 0; k < hits; ++k) {
@@ -862,8 +873,16 @@ private:
 };
 
 template <class State>
-SDIM_INLINE void run_on(State& t, const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
+SDIM_INLINE void run_on(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
                      std::vector<std::uint8_t>& deterministic) {
+    // GCC's ASan fake stack can put a 64-byte-aligned SmallColumns at
+    // offset 32. Use aligned allocation there, keeping the stack checks on.
+#if defined(__SANITIZE_ADDRESS__)
+    const auto state = std::make_unique<State>(ops.n);
+    State& t = *state;
+#else
+    State t(ops.n);
+#endif
     if constexpr (State::kLive)
         for (I64 q = 0; q < ops.n; ++q) t.set_alive(q, live[ops.count + q]);
     const auto record = [&](int value, bool fixed) {
@@ -928,36 +947,28 @@ SDIM_INLINE void run_on(State& t, const FlatOps& ops, const std::uint8_t* live, 
 using Run = void (*)(const FlatOps&, const std::uint8_t*, const ColumnDraw&, std::vector<I64>&, std::vector<std::uint8_t>&);
 
 // One function per state and instruction set. What they call in a loop is SDIM_INLINE: a member that is left out
-// of line is compiled for the base instruction set.
-template <class State>
-void run_base(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
-              std::vector<std::uint8_t>& deterministic) {
-    State t(ops.n);
-    run_on(t, ops, live, draw, values, deterministic);
-}
+// of line is compiled for the base instruction set. Those of the smallest circuits are SDIM_HOT.
+#define SDIM_RUN(name, ...)                                                                                          \
+    template <class State>                                                                                           \
+    __VA_ARGS__ void name(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw,                      \
+                          std::vector<I64>& values, std::vector<std::uint8_t>& deterministic) {                      \
+        run_on<State>(ops, live, draw, values, deterministic);                                                       \
+    }
+SDIM_RUN(run_base, )
+SDIM_RUN(small_base, SDIM_HOT)
 #if defined(SDIM_COLUMN_X86) && (defined(__GNUC__) || defined(__clang__))
-template <class State>
-__attribute__((target("avx2,popcnt")))
-void run_avx2(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
-              std::vector<std::uint8_t>& deterministic) {
-    State t(ops.n);
-    run_on(t, ops, live, draw, values, deterministic);
-}
-template <class State>
-__attribute__((target("avx2,bmi,bmi2,popcnt,lzcnt")))
-void run_avx2_pext(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
-              std::vector<std::uint8_t>& deterministic) {
-    State t(ops.n);
-    run_on(t, ops, live, draw, values, deterministic);
-}
-template <class State>
-__attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi,bmi2,popcnt,lzcnt,prefer-vector-width=512")))
-void run_avx512(const FlatOps& ops, const std::uint8_t* live, const ColumnDraw& draw, std::vector<I64>& values,
-                std::vector<std::uint8_t>& deterministic) {
-    State t(ops.n);
-    run_on(t, ops, live, draw, values, deterministic);
-}
+#define SDIM_AVX2 __attribute__((target("avx2,popcnt")))
+#define SDIM_AVX2_PEXT __attribute__((target("avx2,bmi,bmi2,popcnt,lzcnt")))
+#define SDIM_AVX512 \
+    __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,avx2,bmi,bmi2,popcnt,lzcnt,prefer-vector-width=512")))
+SDIM_RUN(run_avx2, SDIM_AVX2)
+SDIM_RUN(run_avx2_pext, SDIM_AVX2_PEXT)
+SDIM_RUN(run_avx512, SDIM_AVX512)
+SDIM_RUN(small_avx2, SDIM_HOT SDIM_AVX2)
+SDIM_RUN(small_avx2_pext, SDIM_HOT SDIM_AVX2_PEXT)
+SDIM_RUN(small_avx512, SDIM_HOT SDIM_AVX512)
 #endif
+#undef SDIM_RUN
 
 // The function for an instruction set. Bmi is the state to use where PEXT and the like are.
 template <class State, class Bmi>
@@ -969,6 +980,17 @@ Run choose(Isa isa, bool pext) {
     (void)isa;
     (void)pext;
     return run_base<State>;
+}
+
+SDIM_HOT Run choose_smallest(Isa isa, bool pext) {
+    using State = SmallColumns<1>;
+#if defined(SDIM_COLUMN_X86)
+    if (isa == Isa::avx512) return small_avx512<State>;
+    if (isa == Isa::avx2) return pext ? small_avx2_pext<State> : small_avx2<State>;
+#endif
+    (void)isa;
+    (void)pext;
+    return small_base<State>;
 }
 
 }  // namespace
@@ -1010,10 +1032,11 @@ std::vector<std::uint8_t> column_liveness(const FlatOps& ops) {
     return out;
 }
 
-void column_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, bool pext, ColumnDraw draw,
+SDIM_HOT void column_shot(const FlatOps& ops, const std::uint8_t* live, Isa isa, bool pext, ColumnDraw draw,
                  std::vector<I64>& values, std::vector<std::uint8_t>& deterministic) {
-    const Run call = ops.n <= 64              ? choose<SmallColumns<1>, SmallColumns<1>>(isa, pext)
-                     : ops.n <= kSmallColumns ? choose<SmallColumns<2>, SmallColumns<2>>(isa, pext)
+    const Run call = ops.n <= 64              ? choose_smallest(isa, pext)
+                     : ops.n <= 128           ? choose<SmallColumns<2>, SmallColumns<2>>(isa, pext)
+                     : ops.n <= kSmallColumns ? choose<SmallColumns<3>, SmallColumns<3>>(isa, pext)
                                               : choose<Columns<false>, Columns<true>>(isa, pext);
     call(ops, live, draw, values, deterministic);
 }

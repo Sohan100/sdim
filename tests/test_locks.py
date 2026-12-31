@@ -1078,6 +1078,13 @@ def test_an_interrupt_while_a_few_rows_are_drawn_keeps_the_rest_of_their_block(m
         np.testing.assert_array_equal(got, want)
 
 
+def _whole_stream():
+    """A sampler whose stream has all its methods, as after a large call."""
+    sampler = _dem_sampler("events")
+    assert sampler._events.plan is not None
+    return sampler
+
+
 def _from_inside(monkeypatch, owner, name, sampler, call):
     """Makes `owner.name` call `call(sampler)` first, as a signal handler or finalizer there would, and notes the error."""
     original, refused = getattr(owner, name), []
@@ -1096,14 +1103,15 @@ def _from_inside(monkeypatch, owner, name, sampler, call):
 @pytest.mark.parametrize("make, owner, name", [
     (lambda: _dem_sampler("walk"), sdim.dem.CompiledDemSampler, "_fill_rows"),
     (lambda: _dem_sampler("walk"), sdim.dem.CompiledDemSampler, "_first_rows_of_core"),
-    (lambda: _dem_sampler("events"), EventStream, "_check"),
+    (lambda: _whole_stream(), EventStream, "_check"),
+    (lambda: _dem_sampler("events"), sdim._poisson_plan, "tile_ns"),
     (lambda: _dem_sampler("chain"), sdim._dem_chain_sampler.ChainDemSampler, "_kept"),
     (lambda: _decisions(3), sdim._magic_decisions, "_add_rotations"),
     (lambda: _decisions(5), sdim._magic_decisions, "_add_rotations"),
     (lambda: compile_loop(_t_gate_circuit(), seed=1), sdim._magic_loop.MagicLoop, "_status"),
     (lambda: _state_decisions(), sdim._magic_engine.StateSampler, "_fill"),
     (lambda: _state_decisions(), sdim._magic_engine.StateSampler, "_draw_short")],
-    ids=["dem", "dem few", "dem events", "dem chain", "decisions", "split decisions", "loop", "states", "state blocks"])
+    ids=["dem", "dem few", "dem events", "dem first events", "dem chain", "decisions", "split decisions", "loop", "states", "state blocks"])
 def test_the_outer_call_goes_on_with_its_own_rows(monkeypatch, make, owner, name):
     sampler, twin = make(), make()
     shots = {"_first_rows_of_core": 5, "_draw_short": 256, "_fill": 64 * 256 + 1}.get(name, 700)
@@ -1458,3 +1466,61 @@ def test_an_interrupt_that_numba_wraps_leaves_a_loop_call_as_itself(monkeypatch)
 @pytest.mark.skipif(not hasattr(os, "fork") or sdim._backend._native() is None, reason="needs os.fork and sdim._native")
 def test_a_fork_leaves_no_lock_of_the_extension_held():
     subprocess.run([sys.executable, "-c", _FORK_IN_NATIVE_LOCK], check=True, timeout=300)
+
+
+_FORK_IN_PAULI_LOOKUP = r"""
+import os, signal, threading, time, warnings
+import numpy as np
+from sdim import Circuit, Program
+
+# The first long call makes the lookup of short Paulis under a lock of the extension and without the GIL. With this many
+# places of noise that takes long enough for some of the forks to come meanwhile.
+warnings.simplefilter("ignore", DeprecationWarning)
+turns, shots = 240, 17000
+
+
+def new_program():      # of a circuit of its own, since programs of one circuit share the lookup
+    circuit = Circuit(600, 2)
+    circuit.add_gates("N1", [k % 600 for k in range(60000)], prob=.003, noise_channel="d")
+    circuit.add_gates("M", list(range(600)))
+    for k in range(600):
+        circuit.add_gate("DETECTOR", expr=f"rec[{k - 600}] + rec[{(k + 1) % 600 - 600}]")
+    program = Program(circuit)
+    program.sample_detectors(300, bit_packed=True)      # makes the table that the lookup reads
+    return program
+
+
+def draw(program):
+    np.random.seed(5)
+    return program.sample_detectors(shots, bit_packed=True)
+
+
+# This also loads all modules. A child can't import one that a thread was loading at the fork.
+want, times = draw(new_program()), []
+for _ in range(5):
+    program, start = new_program(), time.perf_counter()
+    draw(program)
+    times.append(time.perf_counter() - start)
+for turn in range(turns):
+    program, started = new_program(), threading.Event()
+
+    def first():
+        started.set()
+        draw(program)
+    other = threading.Thread(target=first)
+    other.start()
+    started.wait()
+    time.sleep(sorted(times)[2] * turn / turns)
+    child = os.fork()
+    if not child:
+        signal.alarm(20)
+        os._exit(not all(map(np.array_equal, draw(program), want)))
+    code = os.waitpid(child, 0)[1]
+    other.join()
+    assert code == 0, (turn, code)
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork") or sdim._backend._native() is None, reason="needs os.fork and sdim._native")
+def test_a_fork_while_a_thread_makes_the_lookup_of_short_paulis():
+    subprocess.run([sys.executable, "-c", _FORK_IN_PAULI_LOOKUP], check=True, timeout=300)

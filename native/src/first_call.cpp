@@ -845,8 +845,12 @@ bool store_terms_core(I64Span ends, I64Span gate_ids, PyObject* params, I64Span 
             labels.append(shown);
             continue;
         }
+        // A custom resolver can supply any signed 64-bit offset. Since
+        // seen >= needed, both the shift and the addition can only overflow upward.
+        if (entry.shifted && entry.needed < 0 && seen > INT64_MAX + entry.needed) return false;
         const int64_t shift = entry.shifted ? seen - entry.needed : 0;
         for (size_t k = 0; k < entry.recs.size(); ++k) {
+            if (entry.recs[k] > INT64_MAX - shift) return false;
             recs.push_back(entry.recs[k] + shift);
             coefs.push_back(entry.coefs[k]);
             tgts.push_back(target);

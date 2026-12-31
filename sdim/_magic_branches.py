@@ -37,6 +37,7 @@ import numpy as np
 
 from . import _ancilla
 from ._born_decisions import BornDecisions, DrawnSampler, JoinedState, port_decisions
+from ._gc import while_paused
 from ._locks import CopiedLock, alone_under_lock, under_lock
 from ._magic_decisions import DecisionModel, _decision_model, _group_rows
 from ._magic_output import _qudits_of
@@ -44,7 +45,6 @@ from ._magic_tools import without_noise
 from ._observables import refuse_parts
 from .circuit import Circuit
 from .circuit_io import Snapshot
-from .dem import _gc_paused
 from .magic import MagicCircuitError
 from .gatedata import IDENTITY_ERRORS, PAULI_PRODUCT_GATES, _pauli_product, parse_pauli_product
 from ._observable_sums import apart
@@ -490,21 +490,26 @@ def compile_sampler_from_carried_state(consumer: Circuit, state: CarriedState, i
         MagicCircuitError: As `decision_model` for the composite circuit, except for the reasons above, and
             STATE_TOO_LARGE when the state vector of one shot needs too much memory or work.
     """
-    with _gc_paused():
-        comp, ports = _compose(state, consumer, input_qudits)
-        decisions = None if decisions is None else tuple(decisions)
-        try:
-            model = port_decisions(comp, merge, decisions, tuple(ports))
-        except MagicCircuitError as error:
-            if error.code not in ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES"):
-                raise
-            model = JoinedState(comp, error.with_traceback(None), decisions, tuple(ports))
-    return _sampler_of(model, seed, dtype)
+    return _sampler_of(while_paused(_carried, consumer, state, input_qudits, decisions, merge), seed, dtype)
+
+
+def _carried(consumer: Circuit, state: CarriedState, input_qudits, decisions, merge: bool):
+    """What `compile_sampler_from_carried_state` draws from."""
+    comp, ports = _compose(state, consumer, input_qudits)
+    decisions = None if decisions is None else tuple(decisions)
+    try:
+        return port_decisions(comp, merge, decisions, tuple(ports))
+    except MagicCircuitError as error:
+        if error.code not in ("NONCOMMUTING_T_GATES", "FAULT_BETWEEN_MERGED_GATES"):
+            raise
+        return JoinedState(comp, error.with_traceback(None), decisions, tuple(ports))
 
 
 def carried_model(consumer: Circuit, state: CarriedState, input_qudits: Sequence[int], decisions=None, *,
                   merge: bool = True) -> DecisionModel:
     """The exact model of a consumer on a carried state; `law(faults, frame=...)` gives the law of one frame."""
-    with _gc_paused():
+    def build():
         comp, ports = _compose(state, consumer, input_qudits)
         return _decision_model(comp, decisions, merge, tuple(ports))
+
+    return while_paused(build)

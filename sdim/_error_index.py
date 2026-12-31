@@ -16,7 +16,7 @@ import numpy as np
 from ._circuit_core import readable_core
 from ._core_errors import FoldedErrorModel, _table_rows
 from ._model_store import ModelStore as _ModelStore
-from ._gc import _gc_paused
+from ._gc import while_paused
 from ._pauli import Pauli
 from .dem import _CLASS_NAME_LIST, DetectorErrorModel
 
@@ -123,12 +123,15 @@ class ExplainedErrors(Sequence):
 
     def _read(self, maker, first: int, end: int) -> list:
         """The objects first .. end - 1.  Threads that read one at the same time get the same object."""
-        with _gc_paused():
-            made = maker.objects(first, end)
-            if self._info is not None:
-                self._add_coordinates(made)
-            keep = self._made.setdefault
-            return [keep(i, error) for i, error in enumerate(made, first)]
+        return while_paused(self._read_paused, maker, first, end)
+
+    def _read_paused(self, maker, first: int, end: int) -> list:
+        """The body of `_read`."""
+        made = maker.objects(first, end)
+        if self._info is not None:
+            self._add_coordinates(made)
+        keep = self._made.setdefault
+        return [keep(i, error) for i, error in enumerate(made, first)]
 
     def _add_coordinates(self, errors: list) -> None:
         at_qudit, at_detector, boundary = self._info

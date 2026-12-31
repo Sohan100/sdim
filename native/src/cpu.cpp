@@ -159,7 +159,7 @@ bool x86_fast_pext(const X86Words& w) {
 
 bool has_fast_pext() {
 #if SDIM_X86_64
-    static const bool fast = x86_fast_pext(read_x86());
+    static const bool fast = x86_fast_pext(x86_words());     // CPUID is slow in a virtual machine
     return fast;
 #else
     return false;

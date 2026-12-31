@@ -182,12 +182,12 @@ def native_isa() -> str | None:
     module = _native()
     if module is None:
         return None
-    chosen = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower()
-    if not chosen:
-        chosen = module.best_isa()
-    supported = module.supported_isas()
-    if chosen not in supported:
-        raise ValueError(f"SDIM_NATIVE_ISA={chosen!r} is not supported here; use one of {supported}")
+    chosen = module.default_isa()
+    if chosen is None:
+        chosen = os.environ.get("SDIM_NATIVE_ISA", "").strip().lower() or module.best_isa()
+        supported = module.supported_isas()
+        if chosen not in supported:
+            raise ValueError(f"SDIM_NATIVE_ISA={chosen!r} is not supported here; use one of {supported}")
     _default_isa = chosen
     return chosen
 

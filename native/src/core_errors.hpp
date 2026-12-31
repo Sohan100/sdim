@@ -22,7 +22,8 @@ nanobind::object core_error_walk(std::shared_ptr<const CircuitCore> core, nanobi
                                  bool fold, uint32_t uncompared);
 
 // Fills Walk::texts: the texts of detectors and observables that have no words in the object, read by `resolve`.
-void read_texts(const CircuitCore& core, nanobind::list objects, nanobind::handle resolve, Walk& walk);
+// False where it can't read one, which the walk gives up at.
+bool read_texts(const CircuitCore& core, nanobind::list objects, nanobind::handle resolve, Walk& walk);
 
 void bind_core_errors(nanobind::module_& m);
 
