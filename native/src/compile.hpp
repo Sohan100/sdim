@@ -57,6 +57,8 @@ int append_call(PyObject* circuit, PyObject* gate_name, PyObject* control, PyObj
 nanobind::object flat_columns(nanobind::handle store, std::vector<int64_t>& ends, std::vector<int64_t>& gates,
                               std::vector<int64_t>& kinds, std::vector<int64_t>& qudits, std::vector<int64_t>& targets,
                               bool texts = false, bool sums = true);
+// Whether no gate of a store is forbidden and no parameter is a table or another object, found without a copy.
+bool plain_rows(nanobind::handle store, const bool* forbidden, std::size_t n_gates);
 void bind_circuit_store(nanobind::module_& m);  // circuit_store.cpp
 void bind_circuit_loops(nanobind::module_& m);  // circuit_loops.cpp
 void bind_state_echelon(nanobind::module_& m);  // state_echelon.cpp

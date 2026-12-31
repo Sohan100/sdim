@@ -37,6 +37,7 @@ from .dem import (
     _check_bit_packed,
     _fresh_seed,
     _is_sequence,
+    _plain_seed,
     _join_sparse,
     _no_sparse,
     _packed_nonzeros,
@@ -295,8 +296,7 @@ def _copied_rows(dem, seed) -> _EventRows | None:
 def sample_model(dem, shots: int, seed, dtype, postselect, bit_packed: bool) -> tuple | None:
     """`DetectorErrorModel.sample` for its checked `shots`, `dtype` and `bit_packed`, or None for the default walk."""
     dem = _with_number(dem)
-    if seed is None:
-        seed = _fresh_seed()
+    seed = _fresh_seed() if seed is None else _plain_seed(seed)
     rows = _copied_rows(dem, seed)
     if rows is None:
         if type(dem.__dict__.get("mechanisms")) is not ModelStore:
@@ -318,6 +318,7 @@ def _own_seed(seed):
     """
     if seed is None:
         return _fresh_seed()
+    seed = _plain_seed(seed)
     if type(seed) is int:
         return seed
     try:

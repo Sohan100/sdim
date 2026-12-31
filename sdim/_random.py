@@ -15,26 +15,43 @@ import numpy as np
 
 from . import _extension
 
-_unread = None
+
+def surely_a_distribution(p, size: int) -> bool:
+    """Whether NumPy's `choice` surely takes p as the probabilities of `size` values. It also takes a sum that is less exact."""
+    return (type(p) is np.ndarray and p.dtype == np.float64 and p.shape == (size,)
+            and bool((p >= 0).all()) and bool(abs(p.sum() - 1) < 1e-9))
+
+
+class _UnreadDraws:
+    """
+    The calls of a np.random.RandomState that a build makes, for draws that nobody reads: fixed values, so that a build
+    does not load `numpy.random`. A call that NumPy may refuse goes to NumPy, for its error.
+    """
+
+    def uniform(self, low, high, size=None):
+        return np.zeros(size)
+
+    def randint(self, low, high, size=None, dtype=np.int64):
+        if type(low) is int and type(high) is int and 0 <= low < high <= 1 << 63 and dtype is np.int64:
+            return np.full(size, high - 1, dtype)       # not 0, which a two-qudit gate draws again
+        return np.random.RandomState(0).randint(low, high, size=size, dtype=dtype)
+
+    def choice(self, a, size=None, p=None):
+        if surely_a_distribution(p, a):
+            return np.zeros(size, dtype=np.int64)
+        return np.random.RandomState(0).choice(a=a, size=size, p=p)
+
+
+_UNREAD = _UnreadDraws()
 
 
 def unread_draws():
     """
-    A np.random.RandomState for draws that nobody reads, such as the noise shot of a build that needs the
-    circuit's operations only. NumPy's global generator is left alone. Saving its state and putting
+    A stand-in for a np.random.RandomState, for draws that nobody reads, such as the noise shot of a build that
+    needs the circuit's operations only. NumPy's global generator is left alone. Saving its state and putting
     it back after the draws would make a thread that drew in between draw the same numbers again.
     """
-    global _unread
-    generator = _unread
-    if generator is None:
-        generator = _unread = np.random.RandomState(0)
-    return generator
-
-
-def _after_fork_in_child():
-    """Another thread may have held the generator's lock when the process forked."""
-    global _unread
-    _unread = None
+    return _UNREAD
 
 
 # Without the extension every sampler draws with NumPy's generator, and numba asks for it too, so numpy.random is
@@ -42,10 +59,6 @@ def _after_fork_in_child():
 # NumPy answers with a RecursionError.
 if _extension.absent():
     import numpy.random  # noqa: F401
-
-
-if hasattr(_os, "register_at_fork"):
-    _os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def draw_seed() -> int:

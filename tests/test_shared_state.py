@@ -71,7 +71,21 @@ def test_the_build_with_sampled_noise_draws_from_the_generator_it_is_given():
         assert np.random.random() == np.random.RandomState(12).random_sample()
     finally:
         np.random.set_state(saved)
-    assert _random.unread_draws() is _random.unread_draws()
+
+
+@pytest.mark.parametrize("name, args", [
+    ("randint", dict(low=1, high=2 ** 63 + 1, size=1)), ("randint", dict(low=1, high=1, size=1)),
+    ("choice", dict(a=2, size=1, p=np.array([0.5, 0.6]))), ("choice", dict(a=2, size=1, p=np.array([1.5, -0.5]))),
+    ("choice", dict(a=2, size=1, p=np.array([np.nan, 1.0]))), ("choice", dict(a=3, size=1, p=np.array([0.5, 0.5])))])
+def test_draws_that_nobody_reads_are_refused_as_numpy_refuses_them(name, args):
+    if name == "randint":
+        args = dict(args, dtype=np.int64)
+    got = []
+    for generator in (_random.unread_draws(), np.random.RandomState(0)):
+        with pytest.raises(ValueError) as error:
+            getattr(generator, name)(**args)
+        got.append(str(error.value))
+    assert got[0] == got[1]
 
 
 @pytest.mark.parametrize("q", [2, 3])

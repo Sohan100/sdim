@@ -21,7 +21,7 @@ from .tableau._draws import SymbolOutcomes, outcome_generator, with_chosen_outco
 from ._geometric import _skip_unit, log_keep as _log_keep
 from . import _lazy_jit
 from ._lazy_jit import _kernel
-from ._random import draw_seed as _draw_seed, randint as _randint
+from ._random import draw_seed as _draw_seed, randint as _randint, surely_a_distribution
 from ._sampling import _bit_packed_rows, _check_bit_packed, _sample_dtype
 from . import _ancilla, _backend, _streams
 from itertools import chain, product, repeat
@@ -375,7 +375,8 @@ def _prob_dist_cdf(distribution, dimension: int) -> np.ndarray:
             f"Listing all {dimension}**4 two-qudit Pauli operators would take too much memory. "
             "Use N2 with prob= and sdim.dem.DetectorErrorModel.from_circuit instead."
         )
-    _prob_dist_validator().choice(a=num_events, size=0, p=distribution)
+    if not surely_a_distribution(distribution, num_events):
+        _prob_dist_validator().choice(a=num_events, size=0, p=distribution)
     cdf = np.asarray(distribution, dtype=np.float64).cumsum()
     cdf /= cdf[-1]
     return cdf
@@ -8912,8 +8913,38 @@ def _load_shot_modules() -> None:
     from .tableau import tableau_runner  # noqa: F401
 
 
-# `sdim.dem` imports this module for its functions and simulates nothing. After it, `sdim.Program` loads them.
-if f"{__package__}.dem" not in _sys.modules:
+class _AfterDem(type(_sys)):
+    """
+    This module while only `sdim.dem` has imported it, which uses its functions and simulates nothing. The first
+    `from sdim.program import Program` outside sdim, or `sdim.Program`, loads the modules of a first simulation, and
+    `numpy.random`, which `sdim.dem` leaves out too.
+    """
+
+    @property
+    def Program(self):
+        if not _sys._getframe(1).f_globals.get("__name__", "").startswith(f"{__package__}."):
+            _load_after_dem()
+        return Program
+
+    @Program.setter
+    def Program(self, value):
+        self.__class__ = type(_sys)
+        self.Program = value
+
+
+def _load_after_dem() -> None:
+    """Loads what the first shots need, if `sdim.dem` came first."""
+    module = _sys.modules[__name__]
+    if type(module) is _AfterDem:
+        import numpy.random  # noqa: F401
+
+        _load_shot_modules()
+        module.__class__ = type(_sys)
+
+
+if f"{__package__}.dem" in _sys.modules:
+    _sys.modules[__name__].__class__ = _AfterDem
+else:
     _load_shot_modules()
 from ._signals import raised_by_signal_handler
 from ._arrays import same_array

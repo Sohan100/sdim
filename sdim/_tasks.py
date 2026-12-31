@@ -22,6 +22,36 @@ def _fresh_seed() -> int:
     return int.from_bytes(os.urandom(16), "little")
 
 
+def _plain_seed(seed):
+    """
+    The int that seeds the same stream as `seed`, or `seed` itself: None, a SeedSequence, what NumPy refuses and the few
+    others. Ints of NumPy and short sequences of ints have one, so that they need no `numpy.random` either.
+    """
+    if type(seed) is int:
+        return seed
+    if isinstance(seed, np.integer):
+        return int(seed) if seed.dtype.kind in "iu" else seed
+    if type(seed) is np.ndarray:
+        if seed.ndim != 1 or seed.dtype.kind not in "iu":
+            return seed
+    elif type(seed) not in (list, tuple, range):
+        return seed
+    if len(seed) > 64:
+        return seed
+    words = []
+    for entry in seed:
+        if isinstance(entry, np.integer) and entry.dtype.kind in "iu":
+            entry = int(entry)
+        if type(entry) is not int or entry < 0:
+            return seed
+        words.append(entry & 0xFFFFFFFF)
+        while entry := entry >> 32:
+            words.append(entry & 0xFFFFFFFF)
+    if len(words) > 4 and not words[-1]:
+        return seed         # a zero word after the fourth counts, and an int has none at its end
+    return sum(word << 32 * k for k, word in enumerate(words))
+
+
 def _is_sequence(seed) -> bool:
     """Whether `seed` is a SeedSequence. There is none while `numpy.random` isn't loaded, and asking doesn't load it."""
     kind = getattr(sys.modules.get("numpy.random"), "SeedSequence", None)
@@ -70,8 +100,7 @@ def _stream_key(seed, *spawn_key: int) -> tuple:
 
     `spawn_key` is that of the SeedSequence, for a `seed` that is an int >= 0.
     """
-    if seed is None:
-        seed = _fresh_seed()
+    seed = _fresh_seed() if seed is None else _plain_seed(seed)
     if type(seed) is int and seed >= 0:
         p0, p1, p2, p3 = _pool_of(seed, *spawn_key)
     else:

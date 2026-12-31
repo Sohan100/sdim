@@ -398,7 +398,7 @@ from . import _backend, _streams
 from ._lazy_jit import _kernel, njit, thread_count as _thread_count
 from ._random import unread_draws
 from ._records import _FACTORY, _as_dataclass, _dataclass_eq, _dataclass_repr
-from ._tasks import _fresh_seed, _is_sequence, _run_tasks, _stream_key
+from ._tasks import _fresh_seed, _is_sequence, _plain_seed, _run_tasks, _stream_key
 from ._sampling import (_MAX_SAMPLE_DIMENSION, _SAMPLE_DTYPES, _bit_packed_rows, _check_bit_packed,
                         _check_sample_dtype, _sample_dtype as _cached_sample_dtype)
 from .circuit import Circuit, _OperationStore, _copy_with_operations
@@ -407,6 +407,10 @@ from ._observables import has_parts
 from . import pauli_channel as _pauli_channel
 from .pauli_channel import (STAR, MixedTableError, _MixedProbs, canonical_pauli_probs, format_pauli_key,
                             is_class_table)
+
+# A process that also has `Program` loads what its first shots need: here if that came first, else in sdim.program.
+if f"{__package__}.program" in sys.modules:
+    import numpy.random as _numpy_random  # noqa: F401
 from .program import (DetectorData, Program, _IR_DTYPE, _detector_mod, _gate_table, _member, _prob_dist_cdf,
                       _detector_caches, _refuse_non_clifford_gates, _store_detectors,
                       _store_ir)
@@ -419,7 +423,7 @@ from ._arrays import same_array
 
 if TYPE_CHECKING:
     from dataclasses import field
-    from pathlib import Path        # the two methods that need it import it, and most programs call neither
+    from pathlib import Path        # see _file_path
 
 # NumPy's warning about ragged nested sequences, in np.exceptions from NumPy 1.25 and in np before.
 _VISIBLE_DEPRECATION_WARNING = getattr(np, "exceptions", np).VisibleDeprecationWarning
@@ -1199,6 +1203,17 @@ def _read_dem_native(cls, text: str, check_dimension_prime: bool):
 
 # A file of at least this many bytes is read block by block (`_read_dem_file`).
 _LARGE_FILE = 1 << 20
+
+
+def _file_path(path: str | Path):
+    """`path` for `open`, with the meaning and the errors of Path(path). A str that Path keeps as it is needs no `pathlib`."""
+    if type(path) is str and _os.name == "posix":
+        parts = path.removeprefix("/").split("/")
+        if "" not in parts and "." not in parts:
+            return path
+    from pathlib import Path
+
+    return Path(path)
 
 
 def _read_dem_file(cls, file, check_dimension_prime: bool):
@@ -2516,9 +2531,10 @@ class DetectorErrorModel:
             ]
         if comment:
             header += ["# " + line for line in comment.splitlines()]
-        from pathlib import Path
-
-        Path(path).write_text("\n".join(header) + "\n#\n" + str(self), encoding="utf-8", newline="\n")
+        path = _file_path(path)
+        text = "\n".join(header) + "\n#\n" + str(self)
+        with open(path, "w", encoding="utf-8", newline="\n") as file:
+            file.write(text)
 
     @classmethod
     def read_from_file(cls, path: str | Path, check_dimension_prime: bool = True) -> "DetectorErrorModel":
@@ -2562,9 +2578,7 @@ class DetectorErrorModel:
         obs_labels: dict = {}
         mechanisms = []
         seen = set()
-        from pathlib import Path
-
-        with Path(path).open(encoding="utf-8") as file:
+        with open(_file_path(path), encoding="utf-8") as file:
             read = _read_dem_file(cls, file, check_dimension_prime)
             if read is not None:
                 return read
@@ -3444,10 +3458,9 @@ class CompiledDemSampler:
         # The DemWalkPlan of `_arrays` (False where dem_walk does not take them), made on the first draw.
         self._walk = [None]
         # An int seed gives the same SeedSequence whenever it is made: the stream takes its key from
-        # sdim._native and the fault-count draws make it on first use. Any other seed is made into one
+        # sdim._native and the fault-count draws make it on first use. Any other seed without such an int is made into one
         # SeedSequence for both streams now. For seed=None both take the same fresh int.
-        if seed is None:
-            seed = _fresh_seed()
+        seed = _fresh_seed() if seed is None else _plain_seed(seed)
         core = self._core
         key = core.key if core is not None else None
         if key is None and type(seed) is int and 0 <= seed < 1 << 64:
@@ -7603,7 +7616,8 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int, merge: 
     (the steps of `_store_split` and of `_compile` after it, in one call), or None, with nothing
     done that `_compile` leaves undone, where those take another path or raise.
     With a bool `merge`, try the blocks directly, returning counts, labels and mechanisms
-    when the response arrays need not escape the native call.
+    when the response arrays need not escape the native call. False in place of None then says that the
+    call without `merge` gives None as well.
     """
     native = _backend._native()
     if native is None or not is_store(operations):
@@ -7629,7 +7643,7 @@ def _store_compiled(operations, circuit: Circuit, n_qudits: int, d: int, merge: 
                                        circuit.dimension, d, _store_resolver(d), _N1, *den,
                                        _PROBE_COUNT, _PROBE_QUDIT_FLAT, _PROBE_KIND_FLAT, _CODE_TWO_QUDIT_INT,
                                        _class_rows(d))
-    if out is None or len(out) == 5:
+    if out is None or out is False or len(out) == 5:
         return out
     compiled = _Compiled(d, *out)
     compiled.no_tables = True
@@ -7658,7 +7672,7 @@ def _compile_parts(circuit: Circuit, gauges: bool = False) -> _Compiled:
 
 
 def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = False,
-             clean: int | None = None) -> _Compiled:
+             clean: int | None = None, refused: bool = False) -> _Compiled:
     """
     Computes the unit-fault responses of every noise gate. See `compile_unit_responses`.
 
@@ -7678,6 +7692,8 @@ def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = Fals
     random part. sdim._native's sweeps stop at a random detector, so the kernels here run instead.
 
     `clean` is a qudit whose Z frame RESET and M do not make random (see sdim._observables).
+
+    `refused` says that sdim._native has refused the circuit already, so it isn't asked again.
     """
     # Before any other work: T and T_INV are not Clifford gates (see sdim.magic).
     _refuse_non_clifford_gates([circuit], "sdim.dem")
@@ -7690,7 +7706,7 @@ def _compile(circuit: Circuit, backward: bool | None = None, gauges: bool = Fals
     # One pass over the circuit: the non-noise ops, and each noise gate with its IR index
     # (_build_ir drops identity gates, id 0) and the number of non-noise ops before it.
     operations = _backend.compile_operations(circuit)
-    if backward and not gauges and clean is None:
+    if backward and not gauges and clean is None and not refused:
         compiled = _store_compiled(operations, circuit, n_qudits, d)
         if compiled is not None:
             return compiled
@@ -7978,7 +7994,8 @@ _LAST_COMPILE = [None]
 
 def _random_states() -> tuple:
     import random
-    if "numpy.random" not in sys.modules:       # loading it for its state would take milliseconds
+    # Loading it for its state would take milliseconds. While it loads, `np.random` of a signal handler is an error.
+    if "random" not in vars(np):
         return random.getstate(), None
     state = np.random.get_state()
     return random.getstate(), state[0], state[1].tobytes(), state[2:]
@@ -8003,11 +8020,12 @@ def _shared_compile(circuit: Circuit, merge: bool | None = None) -> _Compiled | 
     # The store only grows by appending blocks. len(store) would materialize its arrays
     # even on the first call, where neither they nor the responses need to be retained.
     if not program._seen_again(_LAST_COMPILE, circuit, store.count()):
+        compiled = None
         if backward and merge is not None and store._cache is None:
             compiled = _store_compiled(store, circuit, circuit.num_qudits, circuit.dimension, merge)
-            if compiled is not None:
+            if compiled:
                 return compiled
-        return _compile(circuit, backward)
+        return _compile(circuit, backward, refused=compiled is False)
     before = _random_states()
     snapshot = program._FrameCache.snapshot_before([circuit])
     compiled = _compile(circuit, backward)
@@ -8814,6 +8832,7 @@ def _own_seed(seed):
     object it was made from as its `entropy`, and the fault-count draws read that on their first call. The
     copy keeps the pool too. A seed that numpy refuses comes back as it is, for its error in the usual place.
     """
+    seed = _plain_seed(seed)
     if seed is None or type(seed) is int:
         return seed
     try:

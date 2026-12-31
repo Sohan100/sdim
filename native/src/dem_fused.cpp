@@ -135,6 +135,8 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                                       class_rows.ptr());
     // One row per gate, or per subgroup of a gate of class keys (row_ints.gate holds each row's gate).
     if (rows.is_none() || row_ints.gate.size() != row_ints.codes.size()) return nb::none();
+    // From here on nothing depends on `names`, so a refusal is one for the call without it as well.
+    const nb::object refused = row_ints.only ? nb::object(nb::bool_(false)) : nb::object(nb::none());
     // The DEM reads no noise modes, so none are computed.
     StoreIr& ir = sc.ir;
     // noise_rows_core has read every noise gate's params (a table of class keys included), and the noise
@@ -147,7 +149,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
     if (!store_terms_core(span(ends), span(gate_ids), params.ptr(), span(ir.detector_at), span(ir.detector_seen),
                           resolve, terms) ||
         !terms.error.is_none())
-        return nb::none();
+        return refused;
 
     // The IR rows of the gates other than noise gates.
     const size_t n_rows = ir.ir.size() / 4;
@@ -181,7 +183,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
     }
     DemPrep& prep = sc.prep;
     if (!dem_prep_core(span(op_gid), span(op_qa), span(op_qb), span(op_scalar), n_qudits, d, prep) || prep.error != 0)
-        return nb::none();
+        return refused;
     const int64_t n_recs = prep.n_recs;
 
     // The incidence: (record, target, coefficient) sorted by record and then target, stably.
@@ -226,7 +228,7 @@ nb::object dem_compile_store(const Column& ends, const Column& gate_ids, const C
                            span(prep.rec_of_op), span(rptr), span(rtgt), span(rcoef), span(row_ints.codes),
                            span(row_ints.q0), span(row_ints.q1), span(gate_op), span(probe_count), span(probe_qudit),
                            span(probe_kind), span(code_two_qudit), d, n_qudits, out) != 0)
-        return nb::none();
+        return refused;
     if (row_ints.only) {
         nb::object columns = model_columns_of_rows(row_ints, span(ir_index), names.ptr(), d, merge,
                                                    span(out.probe_start), span(out.ptr), span(out.tgt), span(out.val));
@@ -350,6 +352,9 @@ nb::object dem_from_blocks(nb::handle blocks, int64_t n_qudits, nb::handle dimen
                            int64_t n1_id, double den1, double den2, double den4, DemInt64 probe_count,
                            DemInt64 probe_qudit, DemInt64 probe_kind, DemInt64 code_two_qudit, nb::handle class_rows,
                            nb::handle names, bool merge, DemBool forbidden) {
+    // Most refusals are a T gate or a table, so look for them before the columns are copied.
+    if (!PyList_CheckExact(blocks.ptr()) && !plain_rows(blocks, forbidden.data(), forbidden.shape(0)))
+        return nb::none();
     std::vector<int64_t> ends, ids, kinds, qudits, targets;
     nb::object params = block_columns(blocks, ends, ids, kinds, qudits, targets);
     if (params.is_none()) return params;

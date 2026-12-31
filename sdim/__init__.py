@@ -166,10 +166,7 @@ def __getattr__(name):
         except PackageNotFoundError:  # An uninstalled source tree, as in shepherd.
             value = "0.0.0+unknown"
     elif name in _LAZY_NAMES:
-        module = _importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}")
-        value = getattr(module, name)
-        if name == "Program":
-            module._load_shot_modules()
+        value = getattr(_importlib.import_module(f"{__name__}.{_LAZY_NAMES[name]}"), name)
     elif name in _LAZY_SUBMODULES:
         value = _importlib.import_module(f"{__name__}.{name}")
     else:

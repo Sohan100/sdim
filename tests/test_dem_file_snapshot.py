@@ -1,5 +1,6 @@
 """A sampler and its fired lists retain the same DEM after the source model is edited."""
 import contextlib
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -172,3 +173,37 @@ def test_materialized_before_final_setup(tmp_path, monkeypatch, where, edit):
         assert x.dtype == y.dtype
         np.testing.assert_array_equal(x, y)
     assert source.mechanisms is seen[0]
+
+
+@pytest.mark.parametrize("path", ["m.dem", "./m.dem", "m.dem/", "s/../m.dem", "s//../m.dem", "", "none", "./none", "s", "none//x", " "])
+def test_a_path_means_what_pathlib_says(path, tmp_path, monkeypatch):
+    """A str that pathlib would leave as it is goes to `open` directly, and the others through Path."""
+    monkeypatch.chdir(tmp_path)
+    model = dem.DetectorErrorModel(3, 1, 1, [dem.ErrorMechanism(0.1, [{0: 1}], "")])
+    (tmp_path / "s").mkdir()
+    model.write_to_file("m.dem")
+
+    def answer(call):
+        try:
+            return call()
+        except OSError as error:
+            return type(error), error.errno, str(error)
+
+    text = answer(lambda: Path(path).read_text(encoding="utf-8"))
+    read = answer(lambda: dem.DetectorErrorModel.read_from_file(path))
+    assert read == (model if isinstance(text, str) else text)
+    wanted = answer(lambda: Path(path).open("a").close())
+    assert answer(lambda: model.write_to_file(path)) == wanted
+    if wanted is None:
+        assert Path(path).read_bytes() == Path("m.dem").read_bytes()
+
+
+@pytest.mark.parametrize("path", [b"m.dem", 3, None])
+def test_only_a_path_names_a_file(path):
+    model = dem.DetectorErrorModel(3, 1, 1, [])
+    with pytest.raises(TypeError) as wanted:
+        Path(path)
+    for call in (model.write_to_file, dem.DetectorErrorModel.read_from_file):
+        with pytest.raises(TypeError) as got:
+            call(path)
+        assert str(got.value) == str(wanted.value)

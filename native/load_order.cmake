@@ -69,7 +69,9 @@ INSERT BEFORE .text;
 
 include(CheckCXXSourceCompiles)
 set(CMAKE_REQUIRED_FLAGS "-ffunction-sections -fPIC")
-set(CMAKE_REQUIRED_LINK_OPTIONS "-shared" "-Wl,--gc-sections" "-Wl,-T,${SDIM_LOAD_ORDER}")
+# The check links a program, so the flags of a module, which can name another linker, are added by hand.
+separate_arguments(sdim_module_flags NATIVE_COMMAND "${CMAKE_MODULE_LINKER_FLAGS}")
+set(CMAKE_REQUIRED_LINK_OPTIONS ${sdim_module_flags} "-shared" "-Wl,--gc-sections" "-Wl,-T,${SDIM_LOAD_ORDER}")
 check_cxx_source_compiles("__attribute__((visibility(\"default\"))) int sdim_check(int x) { return x + 1; }" SDIM_LINKER_ORDERS)
 unset(CMAKE_REQUIRED_FLAGS)
 unset(CMAKE_REQUIRED_LINK_OPTIONS)

@@ -773,8 +773,8 @@ def test_shots_without_a_seed_do_not_load_numpy_random(monkeypatch, switches, me
         "from sdim import _backend",
         "print(_backend._native() is None)",
     ]))
-    # Without the extension the start loads it.
-    assert lines[:2] == [lines[2], "True"]
+    # sdim.dem loads numpy.random in a process that has Program, and without the extension the start loads it.
+    assert lines[:2] == [str(method == "dem" or lines[2] == "True"), "True"]
 
 
 @pytest.mark.parametrize("switches", _SWITCHES)
@@ -846,15 +846,39 @@ def test_the_first_rows_of_an_error_model_load_only_the_modules_of_their_sampler
     assert lines == ["sdim._dem_event_sampler sdim._poisson_kernel sdim._poisson_rows"]
 
 
-@pytest.mark.parametrize("statement", ["from sdim import Program", "import sdim; sdim.Program", "import sdim.magic"])
+@pytest.mark.parametrize("statement", [
+    "from sdim import Program", "import sdim; sdim.Program", "import sdim.magic", "from sdim.program import Program",
+    "import sdim.program; sdim.program.Program"])
 def test_a_program_after_an_error_model_loads_the_modules_of_its_first_shot(statement):
     assert _run("\n".join([
-        _MODEL, statement, "print([m for m in shot_modules if m not in sys.modules])"])) == ["[]"]
+        _MODEL, "print('sdim._pauli_run' in sys.modules)", statement,
+        "print([m for m in (*shot_modules, 'numpy.random') if m not in sys.modules])",
+        "import sdim.program as p; print(type(p) is type(sys), p.Program.__name__)"])) == ["False", "[]", "True Program"]
+
+
+def test_the_program_of_a_module_that_an_error_model_loaded_can_be_replaced():
+    assert _run("\n".join([
+        _MODEL, "import sdim.program as p", "p.Program = 5", "print(p.Program, type(p) is type(sys))"])) == ["5 True"]
 
 
 def test_an_error_model_after_a_program_leaves_the_modules_of_its_first_shot():
     assert _run("\n".join([
-        "from sdim import Program", _MODEL, "print([m for m in shot_modules if m not in sys.modules])"])) == ["[]"]
+        "from sdim import Program", _MODEL,
+        "print([m for m in (*shot_modules, 'numpy.random') if m not in sys.modules])"])) == ["[]"]
+
+
+@pytest.mark.skipif(_without_extension(), reason="needs the extension")
+def test_common_first_calls_of_an_error_model_leave_numpy_random_and_pathlib(tmp_path):
+    """Loading them there would take milliseconds. Each of these calls once did."""
+    assert _run("\n".join([
+        _MODEL, f"path = {str(tmp_path / 'm.dem')!r}",
+        "for seed in ([1, 2], (3,), range(3), np.int64(5), np.arange(3)):",
+        "    model.sample(1, seed=seed); s = model.compile_sampler(seed); s.sample(1); s.sample_with_fault_count(1, 1)",
+        "c.add_gate('N1', 0, pauli_probs={'X': 0.1, 'Z': 0.05}); c.add_gate('N1', 0, pauli_probs={'X*': 0.1})",
+        "c.add_gate('N2', 0, 1, prob_dist=[1 - 80 / 8100] + [1 / 8100] * 80); c.add_gate('N2', 0, 1, prob=0.1)",
+        "tables = DetectorErrorModel.from_circuit(c)",
+        "model.write_to_file(path); print(DetectorErrorModel.read_from_file(path) == model)",
+        "print(*({'numpy.random', 'pathlib'} & set(sys.modules)))"])) == ["True", ""]
 
 
 @pytest.mark.parametrize("native", [True, False])
