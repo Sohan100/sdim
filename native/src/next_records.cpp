@@ -26,8 +26,10 @@ namespace nb = nanobind;
 namespace sdim_native {
 namespace {
 
-// The first array of a process comes from numpy.empty up to this size. To ask NumPy for what the pool needs takes longer.
+// The first array of a process comes from numpy.empty if it is too small for the pool, and up to kFirstBytes for few shots. To ask
+// NumPy for what the pool needs takes longer. With more shots the pages that the second call finds in the pool are worth more.
 constexpr uint64_t kFirstBytes = uint64_t{1} << 18;
+constexpr int64_t kFirstShots = 64;
 
 #define SDIM_NEXT_NAMES(X) \
     X(COMPOSITE) X(EVENTS) X(PendingIdentity) X(Program) X(_OperationStore) X(_PROGRAM_APPLY_GATE) X(_Pending) X(_SAMPLE_DTYPES) \
@@ -205,7 +207,7 @@ private:
         const bool large = size >= output_pool::kMinBytes;
         const nb::object item_type = packed ? attr(plan, N.dtype) : nb::borrow(type);      // packed rows are at q = 2, where that is uint8
         auto& np = numpy_out_detail::numpy();
-        const nb::object plain = nb::steal(size > kFirstBytes ? nullptr : np.first_empty());
+        const nb::object plain = nb::steal(large && (size > kFirstBytes || shots > kFirstShots) ? nullptr : np.first_empty());
         if (!large && !plain.is_valid() && !np.ok()) throw nb::python_error();
         expect(plan, shots);
         uint64_t start, gamma;

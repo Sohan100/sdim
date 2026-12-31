@@ -2301,17 +2301,30 @@ private:
             const size_t count = pivots.size() - old;
             if (to == m || count == 0) continue;
             factors_.resize((m - to) * count);
+            if constexpr (kBits) {
+                // Most pivots of a panel share a few units, so each of these is read once in a row, and then the entries that are 1.
+                places_.clear();
+                for (size_t t = 0; t < count; ++t) {
+                    const size_t column = pivots[old + t].column, unit = column / Ring::kEntries;
+                    auto at = std::find_if(places_.begin(), places_.end(), [&](const Place& place) { return place.unit == unit; });
+                    if (at == places_.end()) at = places_.insert(at, Place{unit, 0, {}});
+                    at->mask |= Unit{1} << (column % Ring::kEntries);
+                    at->pivot[column % Ring::kEntries] = static_cast<uint8_t>(t);
+                }
+            }
             for (size_t i = to; i < m; ++i) {
-                if constexpr (kBits) {      // no branch on an entry, since about half of them are 1
-                    uint64_t entries = 0;
-                    const Unit* const row = part(i);
-                    for (size_t t = 0; t < count; ++t) entries |= static_cast<uint64_t>(Ring::get(row, pivots[old + t].column)) << t;
+                if constexpr (kBits) {
                     uint32_t* const own = factors_.data() + (i - to) * count;
-                    for (size_t t = 0; t < count; ++t) own[t] = static_cast<uint32_t>(entries >> t & 1);
-                    Unit* const kept = used.data() + i * wide + old / Ring::kEntries;
-                    const size_t at = old % Ring::kEntries;
-                    kept[0] |= entries << at;
-                    if (at + count > Ring::kEntries) kept[1] |= entries >> (Ring::kEntries - at);
+                    std::fill_n(own, count, uint32_t{0});
+                    for (const Place& place : places_) {
+                        const Unit here = part(i)[place.unit] & place.mask;
+                        if (here) {
+                            Ring::each(&here, 1, [&](size_t e, int64_t) {
+                                own[place.pivot[e]] = 1;
+                                Ring::set(used.data() + i * wide, old + place.pivot[e], 1);
+                            });
+                        }
+                    }
                     continue;
                 }
                 for (size_t t = 0; t < count; ++t) {
@@ -2413,6 +2426,12 @@ private:
     std::vector<size_t> targets_;
     std::vector<const Unit*> sources_;          // of add_panel()
     std::vector<uint32_t> factors_;
+    struct Place {      // a unit with pivots of a panel, and the number of the pivot at each of its entries
+        size_t unit;
+        uint64_t mask;
+        std::array<uint8_t, 64> pivot;
+    };
+    std::vector<Place> places_;
     std::vector<Unit> combined_;
     std::vector<uint64_t> blocks_;              // of each row, see over()
     std::vector<uint64_t> columns_;             // of gather()
