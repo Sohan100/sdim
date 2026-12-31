@@ -13,6 +13,7 @@ from itertools import compress, repeat
 from array import array
 from bisect import bisect_right
 from _thread import RLock, get_ident
+from time import monotonic as _monotonic, sleep as _sleep
 import math
 import os
 import re
@@ -4058,14 +4059,19 @@ Circuit.__repr__ = _repr_keeping_loops(Circuit.__repr__)
 # (daa2041 had no locks).  At a fork, _before_fork finds the locks of the objects that the other
 # threads' sdim frames hold in local variables (every frame that holds one of these locks holds
 # its object or circuits there) or that the modules of their frames hold, and the child releases
-# those held by a thread it does not have.  Nothing is recorded or checked outside a fork.
+# those held by a thread it does not have.  A fork also waits while another thread loads a module of
+# sdim (see _loads_a_module).  Nothing is recorded or checked outside a fork.
 _SDIM_DIRECTORY = os.path.dirname(os.path.abspath(__file__)) + os.sep
 _FORK_MODULE_LOCKS = [_RUN_LOCK_MADE, _PARAMS_LOCK, _SHARED_LOCK]   # and sdim.program's
 _FORK_FOUND = {}                        # forking thread's ident -> the locks found at its fork
 # Looked up at each fork, not kept: the fork handlers live as long as the interpreter, and what this
 # module holds would keep sdim.program's globals (and the native objects of its caches) past the
 # clearing of modules at exit.
-_PROGRAM_MODULE = __name__.rpartition(".")[0] + ".program"
+_PACKAGE = __name__.rpartition(".")[0]
+_PROGRAM_MODULE = _PACKAGE + ".program"
+_IMPORT_FILE = "<frozen importlib._bootstrap>"
+_LOAD_SECONDS = 1.0     # the longest wait of a fork for the modules that other threads load
+_FORK_UNTIL = {}        # forking thread's ident -> the end of its wait
 
 
 def _fork_locks_of(value, found: list, nested: bool = False, programs=None) -> None:
@@ -4075,7 +4081,7 @@ def _fork_locks_of(value, found: list, nested: bool = False, programs=None) -> N
     """
     cls = type(value)
     if cls is _OperationStore:
-        found.append(value.lock)
+        found.append((value.lock, _without_readers, value))
     elif issubclass(cls, Circuit):
         try:
             found.append(_RUN_LOCK_SLOT.__get__(value))
@@ -4083,13 +4089,19 @@ def _fork_locks_of(value, found: list, nested: bool = False, programs=None) -> N
             pass
         operations = object.__getattribute__(value, "__dict__").get("operations")
         if type(operations) is _OperationStore:
-            found.append(operations.lock)
+            found.append((operations.lock, _without_readers, operations))
     elif cls is list or cls is tuple:
         if not nested and len(value) <= 64:
             for item in value:
                 _fork_locks_of(item, found, True)
     elif programs is not None:
         programs(value, found)      # sdim.program._fork_program_locks
+
+
+def _without_readers(store) -> None:
+    # In a forked child, a store whose lock another thread held. That thread also counted itself in `readers` and never
+    # leaves there, so without this each call in C++ on the store would go through Python.
+    store.readers = 0
 
 
 _RUN_LOCK_SLOT = Circuit.__dict__["_run_lock"]
@@ -4121,16 +4133,73 @@ def _frames_of(ident, frame) -> list:
     return frames
 
 
-def _before_fork() -> None:
-    found, namespaces, me = [], set(), get_ident()
-    _FORKING.append(me)         # before the look: from here on no other thread takes a lock (see sdim._locks)
-    programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
+def _loads_a_module(ident, thread) -> bool:
+    """
+    Whether the thread `ident`, with these frames from the innermost out, is loading a module of sdim, or one of Python or NumPy for
+    a call of sdim. The lock of that module would stay held in a child, whose first call that needs it then waits for ever.
+
+    A load of numba or another package doesn't count. It can need a lock that the fork handlers of `logging` or
+    `concurrent.futures` have taken by now, and so could not go on, and it can add fork handlers in the middle of the fork.
+    Nor does a thread that waits for a module which another one loads, as that one is looked at too.
+    """
+    load, inner = False, thread[0]
+    if inner.f_code.co_filename == _IMPORT_FILE and inner.f_code.co_name == "acquire":
+        if getattr(inner.f_locals.get("self"), "owner", None) not in (None, ident):
+            return False
+    for frame in thread:
+        code = frame.f_code
+        if code.co_filename == _IMPORT_FILE:
+            if code.co_name == "_find_and_load":
+                name = str(frame.f_locals.get("name")).partition(".")[0]
+                if name == _PACKAGE:
+                    return True
+                if name != "numpy" and (name not in sys.stdlib_module_names or name in ("logging", "concurrent")):
+                    return False
+                load = True
+        elif load and code.co_filename.startswith(_SDIM_DIRECTORY):
+            return True
+    return False
+
+
+def _threads_before_a_fork(me) -> tuple:
+    """The frames of all other threads, and whether one of them loads a module for which the fork has to wait."""
     try:
-        # All frames before anything else is read, which takes longer.
-        frames = [_frames_of(ident, frame) for ident, frame in sys._current_frames().items() if ident != me]
+        current = sys._current_frames()
+        threads = {ident: _frames_of(ident, frame) for ident, frame in current.items() if ident != me}
+        loads = any([_loads_a_module(ident, thread) for ident, thread in threads.items()])
+        # In a fork from the inside of a load, such as by a signal handler, the other threads may wait for that load.
+        return list(threads.values()), loads and not _loads_a_module(me, _frames_of(me, current[me]))
     except Exception:
-        frames = []
-    for thread in frames:
+        return [], False
+
+
+def _before_fork() -> None:
+    me = get_ident()
+    if me in _FORK_FOUND:       # the second run, see below
+        return
+    until = _FORK_UNTIL.setdefault(me, _monotonic() + _LOAD_SECONDS)
+    try:
+        while True:
+            _FORKING.append(me)     # before the look: from here on no other thread takes a lock (see sdim._locks)
+            # All frames before anything else is read, which takes longer.
+            threads, loads = _threads_before_a_fork(me)
+            if not loads or _monotonic() > until:
+                found = _locks_of_threads(threads)
+                # A thread can have begun to load a module since the first look.
+                if _monotonic() > until or not _threads_before_a_fork(me)[1]:
+                    break
+            _let_go_on(me)          # a module that loads can need a lock of its own
+            _sleep(0.0002)
+    except BaseException:       # Ctrl+C ends the wait, also that of the second run
+        _FORK_UNTIL[me] = 0.0
+        raise
+    _FORK_FOUND[me] = found
+
+
+def _locks_of_threads(threads) -> list:
+    found, namespaces = [], set()
+    programs = getattr(sys.modules.get(_PROGRAM_MODULE), "_fork_program_locks", None)
+    for thread in threads:
         for frame in thread:
             try:
                 # Only sdim's locals: before Python 3.13, f_locals keeps a copy alive with the frame.
@@ -4140,7 +4209,11 @@ def _before_fork() -> None:
                     if frame.f_code.co_qualname in _SAMPLER_LOCKS and isinstance(lock := local.get("lock"), RLock):
                         found.append(lock)
                     if frame.f_code.co_name == "_under_circuits":
-                        found.extend(local.get("locks", ()))    # of any number of circuits
+                        for one in local.get("held", ()):       # of any number of circuits
+                            if type(one) is _OperationStore:
+                                _fork_locks_of(one, found)
+                            elif isinstance(one, RLock):
+                                found.append(one)
                     values.extend(local.values())
                 namespace = frame.f_globals
                 if id(namespace) not in namespaces:
@@ -4153,12 +4226,11 @@ def _before_fork() -> None:
                     _fork_locks_of(value, found, False, programs)
                 except Exception:
                     pass    # an object that cannot be read here is left as it is
-    _FORK_FOUND[me] = found
+    return found
 
 
-def _after_fork_in_parent() -> None:
-    me = get_ident()
-    _FORK_FOUND.pop(me, None)
+def _let_go_on(me) -> None:
+    """Ends the time in which no other thread takes a lock."""
     while me in _FORKING:
         try:
             _FORKING.remove(me)
@@ -4166,28 +4238,51 @@ def _after_fork_in_parent() -> None:
             pass
 
 
+def _after_fork_in_parent() -> None:
+    me = get_ident()
+    _FORK_FOUND.pop(me, None)
+    _FORK_UNTIL.pop(me, None)
+    _let_go_on(me)
+
+
+def _of_another_thread(lock) -> bool:
+    """
+    Whether another thread holds a lock that this one doesn't hold, or was just getting it. `repr` calls the second one
+    free up to Python 3.13. Nothing is left held for Ctrl+C at any point (see sdim._locks).
+    """
+    try:
+        lock.acquire(False)
+    finally:
+        try:
+            lock.release()
+            other = False
+        except RuntimeError:
+            other = True
+    return other
+
+
 def _after_fork_in_child() -> None:
-    found = _FORK_FOUND.pop(get_ident(), ())
-    _FORK_FOUND.clear()
+    found = _FORK_FOUND.get(get_ident(), ())
     _FORKING.clear()
-    held = set()
-    for entry in (*_FORK_MODULE_LOCKS, *found):
-        lock = entry[0] if type(entry) is tuple else entry
-        if id(lock) in held:
-            continue
-        if lock.acquire(False):
-            lock.release()          # free, or held by this thread, which releases it itself
-        else:
-            lock._at_fork_reinit()  # held by a thread the child does not have
-            held.add(id(lock))
+    # The locks of threads that the child does not have. This one releases its own itself.
+    held = {id(lock): lock for lock in [entry[0] if type(entry) is tuple else entry for entry in (*_FORK_MODULE_LOCKS, *found)]
+            if not lock._is_owned() and _of_another_thread(lock)}
     for entry in found:
         if type(entry) is tuple and id(entry[0]) in held:
             try:
                 entry[1](entry[2])  # the object of a call that does not finish in the child
             except Exception:
                 pass
+    for lock in held.values():      # after the repairs, which the second run would skip otherwise
+        lock._at_fork_reinit()
+    _FORK_FOUND.clear()
+    _FORK_UNTIL.clear()
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(before=_before_fork, after_in_parent=_after_fork_in_parent,
-                        after_in_child=_after_fork_in_child)
+    # Twice, since Python drops what a signal handler raises in there and goes on with the next function. The second run
+    # finds nothing to do, unless Ctrl+C has ended the first one.
+    for _ in range(2):
+        os.register_at_fork(before=_before_fork, after_in_parent=_after_fork_in_parent,
+                            after_in_child=_after_fork_in_child)
+    del _
