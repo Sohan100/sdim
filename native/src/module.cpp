@@ -109,9 +109,11 @@ thread_local volatile int tls_generation_touch = 0;
 
 template <typename T>
 void bind_dense_rows(nb::module_& m) {
-    using Values = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
-    using Rows = nb::ndarray<T, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
-    m.def("scatter_rows", [](ConstInt64Vector offsets, ConstInt64Vector cols, Values values, Rows out) {
+    using sdim_native::as_given;
+    using Indices = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given>;
+    using Values = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu, as_given>;
+    using Rows = nb::ndarray<T, nb::ndim<2>, nb::c_contig, nb::device::cpu, as_given>;
+    m.def("scatter_rows", [](Indices offsets, Indices cols, Values values, Rows out) {
         const auto n = out.shape(0), width = out.shape(1), entries = cols.shape(0);
         if (offsets.shape(0) != n + 1 || entries != values.shape(0))
             throw nb::value_error("inconsistent sparse row shapes");
@@ -860,7 +862,10 @@ nb::object plain_xdem_masks(nb::list targets, int width) {
 }
 
 using PackedRows = nb::ndarray<uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
-using LineMasks = nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using LineMasks = nb::ndarray<const uint64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given>;
+// The functions on the fired lines of extended error models refuse arrays that aren't aligned.
+using GivenIds = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given>;
+using GivenOffsets = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given>;
 using ByteCounts = nb::ndarray<uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 void check_count_buffers(const int64_t* wide, size_t size, const ByteCounts& packed) {
@@ -870,7 +875,7 @@ void check_count_buffers(const int64_t* wide, size_t size, const ByteCounts& pac
         throw nb::value_error("XDEM count arrays overlap");
 }
 
-bool xdem_pack_counts(ConstInt64Vector counts, ByteCounts packed) {
+bool xdem_pack_counts(GivenIds counts, ByteCounts packed) {
     const size_t n = counts.shape(0);
     if (packed.shape(0) != n) throw nb::value_error("inconsistent XDEM count arrays");
     check_count_buffers(counts.data(), n, packed);
@@ -884,7 +889,7 @@ bool xdem_pack_counts(ConstInt64Vector counts, ByteCounts packed) {
     return bits <= UINT8_MAX;
 }
 
-void xdem_offsets(ByteCounts packed, Int64Vector offsets) {
+void xdem_offsets(ByteCounts packed, GivenOffsets offsets) {
     const size_t n = packed.shape(0);
     if (offsets.shape(0) != n + 1) throw nb::value_error("inconsistent XDEM offset arrays");
     check_count_buffers(offsets.data(), n + 1, packed);
@@ -899,7 +904,7 @@ void xdem_offsets(ByteCounts packed, Int64Vector offsets) {
 }
 
 struct XdemRanges {
-    ConstInt64Vector hits, offsets;
+    GivenIds hits, offsets;
     size_t shots;
     const std::vector<size_t>* fired = nullptr;  // the lines with hits, in order, where a check has just listed them
 
@@ -950,7 +955,7 @@ struct XdemRanges {
         return i;
     }
 
-    static bool separate(const PackedRows& rows, const ConstInt64Vector& offsets) {
+    static bool separate(const PackedRows& rows, const GivenIds& offsets) {
         if (!rows.shape(0) || !rows.shape(1)) return true;
         const auto a = reinterpret_cast<uintptr_t>(rows.data()), b = reinterpret_cast<uintptr_t>(offsets.data());
         return a <= b ? (b - a) / rows.shape(1) >= rows.shape(0) : (a - b) / sizeof(int64_t) >= offsets.shape(0);
@@ -1052,7 +1057,7 @@ std::vector<int64_t> repeated_lines(const XdemRanges& ranges) {
 }
 
 template <bool short_rows, bool sparse = false>
-nb::object xdem_repeats(ConstInt64Vector hits, ConstInt64Vector offsets, size_t shots) {
+nb::object xdem_repeats(GivenIds hits, GivenIds offsets, size_t shots) {
     const XdemRanges ranges{hits, offsets, shots};
     std::vector<int64_t> bad;
     {
@@ -1070,7 +1075,7 @@ nb::object xdem_repeats(ConstInt64Vector hits, ConstInt64Vector offsets, size_t 
     return sdim_native::numpy_array(std::move(bad));
 }
 
-void xor_xdem_masks(PackedRows det, PackedRows obs, int nd, ConstInt64Vector hits, ConstInt64Vector offsets,
+void xor_xdem_masks(PackedRows det, PackedRows obs, int nd, GivenIds hits, GivenIds offsets,
                     LineMasks masks) {
     const size_t d = det.shape(1), o = obs.shape(1);
     if (nd < 0 || nd > 64 || d != static_cast<size_t>((nd + 7) / 8) || o > 8 ||
@@ -1104,10 +1109,10 @@ void xor_xdem_masks(PackedRows det, PackedRows obs, int nd, ConstInt64Vector hit
 
 // Validate the live hit and target columns before writing, so malformed
 // or aliased inputs remain available to the original bounds-checked writer.
-bool live_xdem_output(const PackedRows& out, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
-                      const ConstInt64Vector& ptr, const ConstInt64Vector& idx) {
+bool live_xdem_output(const PackedRows& out, const GivenIds& hits, const GivenIds& offsets,
+                      const GivenIds& ptr, const GivenIds& idx) {
     if (out.shape(1) && out.shape(0) > SIZE_MAX / out.shape(1)) return false;
-    const auto safe = [&](const ConstInt64Vector& a) {
+    const auto safe = [&](const GivenIds& a) {
         // XdemRanges checks alignment even for a zero-length hit array.
         return reinterpret_cast<uintptr_t>(a.data()) % alignof(int64_t) == 0 &&
                a.shape(0) <= SIZE_MAX / sizeof(int64_t) && (!a.shape(0) || XdemRanges::separate(out, a));
@@ -1117,8 +1122,8 @@ bool live_xdem_output(const PackedRows& out, const ConstInt64Vector& hits, const
 
 // Whether two nonnegative offset columns start at zero, never decrease and end at the sizes of
 // what they index. The high bit of an unsigned difference of two nonnegative int64 is set for a decrease.
-bool live_xdem_offsets(const ConstInt64Vector& hits, const ConstInt64Vector& offsets, const ConstInt64Vector& ptr,
-                       const ConstInt64Vector& idx) {
+bool live_xdem_offsets(const GivenIds& hits, const GivenIds& offsets, const GivenIds& ptr,
+                       const GivenIds& idx) {
     const size_t count = offsets.shape(0);
     if (!count || count != ptr.shape(0)) return false;
     const int64_t* f = offsets.data();
@@ -1134,7 +1139,7 @@ bool live_xdem_offsets(const ConstInt64Vector& hits, const ConstInt64Vector& off
 }
 
 // Whether every value is in [0, limit), for a limit below 2^63, without a branch for each value.
-bool live_xdem_below(const ConstInt64Vector& values, uint64_t limit) {
+bool live_xdem_below(const GivenIds& values, uint64_t limit) {
     const size_t n = values.shape(0);
     if (!n) return true;
     if (!limit || limit >> 63) return false;
@@ -1150,8 +1155,8 @@ bool live_xdem_below(const ConstInt64Vector& values, uint64_t limit) {
 // The same check where most lines did not fire, or where a wide line that did not fire can be most of
 // the file. It reads the targets of the lines that fired and no others, and lists these lines in `fired`.
 template <bool avx2>
-bool live_fired_columns(size_t shots, size_t width, const ConstInt64Vector& hits, const ConstInt64Vector& offsets,
-                        const ConstInt64Vector& ptr, const ConstInt64Vector& idx, std::vector<size_t>* fired) {
+bool live_fired_columns(size_t shots, size_t width, const GivenIds& hits, const GivenIds& offsets,
+                        const GivenIds& ptr, const GivenIds& idx, std::vector<size_t>* fired) {
     if (!live_xdem_offsets(hits, offsets, ptr, idx) || !live_xdem_below(hits, shots)) return false;
     const int64_t* const t = ptr.data();
     const int64_t* const targets = idx.data();
@@ -1173,9 +1178,9 @@ bool live_fired_columns(size_t shots, size_t width, const ConstInt64Vector& hits
 
 // Like the fallback, accept a wrong target of a line that did not fire. `fired` becomes the list of the lines
 // that fired if they are few, so that the writer need not look for them again.
-bool live_xdem_columns(XdemRanges& ranges, std::vector<size_t>& fired, size_t width, const ConstInt64Vector& ptr,
-                       const ConstInt64Vector& idx, bool avx2) {
-    const ConstInt64Vector &hits = ranges.hits, &offsets = ranges.offsets;
+bool live_xdem_columns(XdemRanges& ranges, std::vector<size_t>& fired, size_t width, const GivenIds& ptr,
+                       const GivenIds& idx, bool avx2) {
+    const GivenIds &hits = ranges.hits, &offsets = ranges.offsets;
     const size_t count = offsets.shape(0), shots = ranges.shots;
     const bool few = hits.shape(0) < count / 8;
     // Where many lines fired, lines with few targets are read together first.
@@ -1191,8 +1196,8 @@ bool live_xdem_columns(XdemRanges& ranges, std::vector<size_t>& fired, size_t wi
 
 // Dense rows combine detector and observable columns. Consume the live
 // hits, including redraws, without building a plan or touching the RNG.
-bool xor_xdem_dense(PackedRows out, ConstInt64Vector hits, ConstInt64Vector offsets,
-                    ConstInt64Vector ptr, ConstInt64Vector idx, bool sparse) {
+bool xor_xdem_dense(PackedRows out, GivenIds hits, GivenIds offsets,
+                    GivenIds ptr, GivenIds idx, bool sparse) {
     const size_t shots = out.shape(0), width = out.shape(1);
     if (!live_xdem_output(out, hits, offsets, ptr, idx)) return false;
     XdemRanges ranges{hits, offsets, shots};
@@ -1229,8 +1234,8 @@ bool xor_xdem_dense(PackedRows out, ConstInt64Vector hits, ConstInt64Vector offs
 }
 
 template <bool sparse>
-void write_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector hits, ConstInt64Vector offsets,
-                     ConstInt64Vector ptr, ConstInt64Vector idx, uint64_t width,
+void write_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, GivenIds hits, GivenIds offsets,
+                     GivenIds ptr, GivenIds idx, uint64_t width,
                      const std::vector<size_t>* fired = nullptr) {
     const size_t d = det.shape(1), o = obs.shape(1);
     if (d != nd / 8 + (nd % 8 != 0) || det.shape(0) != obs.shape(0) || ptr.shape(0) != offsets.shape(0) ||
@@ -1363,8 +1368,8 @@ void write_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vect
 }
 
 template <bool sparse>
-void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector hits, ConstInt64Vector offsets,
-                     ConstInt64Vector ptr, ConstInt64Vector idx) {
+void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, GivenIds hits, GivenIds offsets,
+                     GivenIds ptr, GivenIds idx) {
     // The original entry point only knows the physical observable width.
     write_xdem_ranges<sparse>(det, obs, nd, hits, offsets, ptr, idx, UINT64_MAX);
 }
@@ -1372,8 +1377,8 @@ void xor_xdem_ranges(PackedRows det, PackedRows obs, size_t nd, ConstInt64Vector
 // An editable reader can still hold the original flat columns. Use the
 // established split writer only after checking the logical widths, including
 // padding in the last byte of each output, and all active target IDs.
-bool xor_xdem_full(PackedRows det, PackedRows obs, size_t nd, size_t no, ConstInt64Vector hits,
-                   ConstInt64Vector offsets, ConstInt64Vector ptr, ConstInt64Vector idx, bool sparse) {
+bool xor_xdem_full(PackedRows det, PackedRows obs, size_t nd, size_t no, GivenIds hits,
+                   GivenIds offsets, GivenIds ptr, GivenIds idx, bool sparse) {
     const size_t shots = det.shape(0);
     if (no > SIZE_MAX - nd || obs.shape(0) != shots ||
         det.shape(1) != nd / 8 + (nd % 8 != 0) || obs.shape(1) != no / 8 + (no % 8 != 0) ||

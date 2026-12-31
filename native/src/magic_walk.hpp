@@ -44,7 +44,7 @@ struct Axes {
         if (width < 0 || width > 128 || axes.size() != 18 || !nb::try_cast(axes[0], real, false) || real != width ||
             !nb::try_cast(axes[17], cols, false) || cols < 0 || cols > 64)
             return false;
-        using Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+        using Vector = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given>;
         Vector a[17];
         for (int i = 3; i <= 16; ++i)
             if (!nb::try_cast(axes[i], a[i], false) ||

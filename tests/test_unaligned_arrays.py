@@ -2,6 +2,7 @@
 Arrays whose data doesn't start at a multiple of the size of an entry, such as a field of a record or the rest of a buffer
 behind a header. They give what aligned ones give, and one that is filled in place still is (native/src/aligned_copy.hpp).
 """
+import random
 import sys
 import threading
 
@@ -53,13 +54,16 @@ def outcome(call, arrays):
     return found
 
 
-def check(call, *values, by, writeable=True):
-    """`call` gives the same and leaves the same in its arrays, wherever they start."""
+def check(call, *values, by, writeable=True, fails=False):
+    """`call` gives the same and leaves the same in its arrays, wherever they start. With `fails`, the same
+    error, and with None either."""
     plain = [np.array(a) for a in values]
     for a in plain:
         a.flags.writeable = writeable
     moved = [shifted(a, by, writeable) for a in values]
     want, got = outcome(call, plain), outcome(call, moved)
+    failed = type(want) is tuple and type(want[0]) is type
+    assert fails is None or failed == fails, want
     np.testing.assert_equal(got, want)
     for a, b in zip(plain, moved):
         assert np.array_equal(a, b) and (around(b) == 0xA5).all()
@@ -84,7 +88,7 @@ def test_a_string_through_a_circuit(q, by):
     for inverse in (False, True):
         for through in (lambda s: string_through(c, s, inverse=inverse), lambda s: PauliRun(c).run(s, inverse=inverse)):
             check(through, state, by=by)
-            check(through, state, by=by, writeable=False)       # refused, or not taken
+            check(through, state, by=by, writeable=False, fails=None)       # refused, or not taken
 
 
 @pytest.mark.parametrize("by", SHIFTS)
@@ -110,12 +114,12 @@ def test_arithmetic_mod_q(q, by):
     y, x = rng.integers(0, q, (2, 1000))
     check(lambda y, x: _backend.axpy_mod(y, x, q - 1, q), y, x, by=by)
     check(lambda y: _backend.axpy_mod(y, y, q - 1, q), y, by=by)
-    check(lambda y, x: _backend.axpy_mod(y, x, q - 1, q), y, x, by=by, writeable=False)
+    check(lambda y, x: _backend.axpy_mod(y, x, q - 1, q), y, x, by=by, writeable=False, fails=True)
     check(lambda a, b: matmul(a, b, q), *rng.integers(0, q, (2, 9, 9)), by=by, writeable=False)
     bad = x.copy()
     bad[-1] = q
     # What a call wrote before it raised is there too.
-    error, text = check(lambda y, x: _backend.axpy_mod(y, x, 1, q), y, bad, by=by)
+    error, text = check(lambda y, x: _backend.axpy_mod(y, x, 1, q), y, bad, by=by, fails=True)
     assert error is ValueError and "every entry of x" in text
 
 
@@ -128,8 +132,10 @@ def test_the_arrays_of_a_state_and_of_a_string(q, by):
     one, zero, none = np.eye(3, dtype=np.int64), np.zeros((3, 3), np.int64), np.zeros(3, np.int64)
 
     def outcomes(*arrays):
+        np.random.seed(3)
+        random.seed(4)
         program = Program(circuit, ExtendedTableau(3, q, *arrays))
-        return program.sample_measurements(20, seed=3), program.sample_measurements(3, seed=4, method="tableau")
+        return str(program.simulate(shots=4)[0])        # the value of every measurement in words
 
     for writeable in (True, False):
         check(outcomes, none, one, zero, none, zero, one, by=by, writeable=writeable)
@@ -155,7 +161,7 @@ def test_rows_of_shots(tmp_path, q, kind, by):
     def sparse(step):
         def make(data):
             made = sparsify(data[:, ::step], data.dtype)
-            return made.offsets, made.detectors, made.values
+            return tuple(made)
         return make
 
     def flips(data):
@@ -168,7 +174,7 @@ def test_rows_of_shots(tmp_path, q, kind, by):
             for form in ("01", "b8", "hits"):
                 check(text(form, step), rows, by=by, writeable=writeable)
             check(sparse(step), rows, by=by, writeable=writeable)
-        check(flips, rows % 2 if q == 2 else rows, by=by, writeable=writeable)
+        check(flips, rows, by=by, writeable=writeable, fails=q in (6, 2147483646))       # q must be prime
 
 
 # ---------------------------------------------------------------- the arguments of the extension itself

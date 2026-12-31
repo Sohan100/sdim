@@ -15,6 +15,10 @@
 
 namespace sdim_native {
 
+// Among the arguments of an nb::ndarray: the function gets an array that isn't aligned as it is, since it checks for one
+// itself, to refuse it, to leave it to another function, or to read it by bytes.
+struct as_given {};
+
 class AlignedCopy {
 public:
     // Whether items of `item` bytes at `data` need a copy. The size of an item is a power of 2, and 8 is enough above that.

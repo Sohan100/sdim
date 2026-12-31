@@ -30,7 +30,7 @@ namespace nb = nanobind;
 namespace {
 
 template <typename T>
-using Column = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using Column = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu, sdim_native::as_given>;
 using Indices = Column<int64_t>;
 using Weights = Column<double>;
 

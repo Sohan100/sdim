@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The native `detect` command now checks repeated measurements without rescanning unchanged detector terms on every round.
 - A new process holds about 5 MiB less memory with the C++ extension on Linux, and 5 to 12 MiB less for a detector error model. `sdim.dem` also imports in about 26 ms instead of 31, and the error model of a large circuit takes less time to build.
 - `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
+- The C++ extension takes the items of an array that does not start at a multiple of their size into memory of its own, and copies them back when it fills the array. It used to read and write them where they were, which C++ does not allow.
 
 ## [1.0.0] - 2024-09-19
 

@@ -9,8 +9,9 @@
 // needs a conversion. A function that gave back the array it was given would give back the
 // memoryview; none does.
 //
-// With every NumPy, an array that isn't aligned is replaced by an aligned one of the same items, for each function that takes an
-// nb::ndarray. What the function writes is copied back when the last nb::ndarray of it goes, also after an error.
+// With every NumPy, an array that isn't aligned is replaced by an aligned one of the same items, for each function that
+// takes an nb::ndarray without as_given. What the function writes is copied back when the last nb::ndarray of it goes,
+// also after an error.
 #pragma once
 
 #define SDIM_ARRAY_ARGS 1     // module.cpp checks that the header was forced in
@@ -48,6 +49,9 @@ inline bool sdim_numpy_before_2_1() noexcept {
     }
     return before != 0;
 }
+
+template <typename... Args>
+struct ndarray_config_t<int, sdim_native::as_given, Args...> : ndarray_config_t<int, Args...> {};
 
 template <typename... Args>
     requires(sizeof...(Args) >= 0)      // more constrained than nanobind's, so this one is taken
@@ -123,7 +127,8 @@ struct type_caster<ndarray<Args...>> {
 
 private:
     static constexpr bool kMayNeedCopy = [] {
-        if constexpr (std::is_void_v<Scalar>) return true;
+        if constexpr ((std::is_same_v<Args, sdim_native::as_given> || ...)) return false;
+        else if constexpr (std::is_void_v<Scalar>) return true;
         else return sizeof(Scalar) > 1;
     }();
 
