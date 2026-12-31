@@ -56,7 +56,7 @@ struct Numpy {
         return *reinterpret_cast<char**>(reinterpret_cast<char*>(array) + sizeof(PyObject));
     }
 
-    // The table of NumPy's C API, null where it is not found.
+    // The table of NumPy's C API, null where it is not found or has another ndarray type than its module.
     static void** api_table() {
         // NumPy is imported, so the module is looked up and not imported: an import runs Python code, in
         // which a signal handler can raise, and the errors here are cleared.
@@ -69,12 +69,15 @@ struct Numpy {
         PyObject* module = loaded("numpy._core._multiarray_umath");
         if (module == nullptr) module = loaded("numpy.core._multiarray_umath");
         PyObject* capsule = module ? PyObject_GetAttrString(module, "_ARRAY_API") : nullptr;
+        PyObject* ndarray = capsule ? PyObject_GetAttrString(module, "ndarray") : nullptr;
         Py_XDECREF(module);
         void** api = nullptr;
         if (capsule != nullptr && PyCapsule_CheckExact(capsule))
             api = static_cast<void**>(PyCapsule_GetPointer(capsule, nullptr));
         Py_XDECREF(capsule);
         PyErr_Clear();
+        if (api != nullptr && ndarray != static_cast<PyObject*>(api[2])) api = nullptr;
+        Py_XDECREF(ndarray);   // the type lives as long as NumPy, which this module holds
         return api;
     }
 
@@ -83,13 +86,6 @@ struct Numpy {
     void load_api() {
         void** const api = api_table();
         if (api == nullptr) return;
-        PyObject* numpy = PyImport_ImportModule("numpy");
-        PyObject* ndarray = numpy ? PyObject_GetAttrString(numpy, "ndarray") : nullptr;
-        Py_XDECREF(numpy);
-        const bool same_type = ndarray != nullptr && ndarray == static_cast<PyObject*>(api[2]);
-        Py_XDECREF(ndarray);   // the type lives as long as NumPy, which this module holds
-        PyErr_Clear();
-        if (!same_type) return;
         auto make = reinterpret_cast<NewFromDescr>(api[94]);
         auto type = static_cast<PyTypeObject*>(api[2]);
         PyObject* dtypes[2] = {i64, u8};
@@ -157,7 +153,7 @@ struct Numpy {
             if (array == nullptr) throw nb::python_error();
             return array;
         }
-        if (no_row) return nullptr;
+        if (no_row || empty_fn != nullptr) return nullptr;     // ok() may have refused the C API
         if (row_maker == nullptr) {
             void** const api = api_table();
             // PyArray_DescrFromType with NPY_LONG or NPY_LONGLONG, the one that numpy.dtype("int64") is.

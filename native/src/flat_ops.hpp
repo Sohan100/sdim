@@ -68,7 +68,7 @@ private:
 // Whether a store has a call of a gate whose id g has gates[g] set, g < size: 1 or 0, or -1 where the
 // arrays do not hold every call as a plain row. Loops need not be written out for it.
 int store_has_gate(PyObject* store, const bool* gates, std::int64_t size);
-// Whether a row of the store is a noise gate.
-bool store_has_noise(PyObject* store);
+// Whether one of the first `most` rows of the store is a noise gate.
+bool noise_among_first(PyObject* store, std::int64_t most);
 
 }  // namespace sdim_native

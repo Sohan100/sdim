@@ -2060,8 +2060,9 @@ SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t cou
     // Whoever holds the lock of the store may be in the middle of an edit, and the usual way waits for the end of it.
     I64 readers = 0;
     if (!instruction_int64(store_slot(store.ptr(), store_slots.readers), readers) || readers) Py_RETURN_NONE;
-    // A circuit with noise gates runs another way. Asked before the checks below, of which it needs none.
-    if (noisy == Py_True && !dict_entry(derived.ptr(), names[kFlatOperations]) && store_has_noise(store.ptr())) Py_RETURN_NONE;
+    // A circuit with noise gates runs another way. Asked before the checks below, which take a tenth of a small shot. The
+    // reading of the operations looks at every row, so that a long circuit is not gone through twice here.
+    if (noisy == Py_True && !dict_entry(derived.ptr(), names[kFlatOperations]) && noise_among_first(store.ptr(), 2000)) Py_RETURN_NONE;
     const nb::object n_object = attribute(start, names[kQudits]), d_object = attribute(start, names[kDimension]);
     I64 n = 0, d = 0, least = 0;
     if (!instruction_int64(n_object.ptr(), n) || !instruction_int64(d_object.ptr(), d) || n < 1

@@ -1084,13 +1084,16 @@ def test_programs_that_the_one_call_leaves_alone(monkeypatch):
     noisy = random_circuit(2, 5, 4, 30)
     noisy.add_gate("N1", 1, prob=0.5, noise_channel="d")
     noisy.add_gate("M", 1)
+    late = random_circuit(2, 5, 4, 2_100)           # the noise is behind the rows that are looked at first
+    late.add_gate("N1", 1, prob=0.5, noise_channel="d")
+    late.add_gate("M", 1)
 
     def other_dict():
         p = Program(c)
         p.__dict__ = OrderedDict(p.__dict__)        # not an exact dict
         return p
 
-    for make in (other_dict, lambda: Program(noisy)):
+    for make in (other_dict, lambda: Program(late), lambda: Program(noisy)):
         rows = []
         for off in (False, True):
             with monkeypatch.context() as m:

@@ -87,10 +87,10 @@ SDIM_HOT int store_has_gate(PyObject* store, const bool* gates, std::int64_t siz
     return 0;
 }
 
-SDIM_HOT bool store_has_noise(PyObject* store) {
+SDIM_HOT bool noise_among_first(PyObject* store, std::int64_t most) {
     StoreView view;
     if (!view.read(store)) throw nb::python_error();
-    for (std::int64_t r = 0; r < view.count; ++r)
+    for (std::int64_t r = 0; r < std::min(view.count, most); ++r)
         if (view.rows[r].gate == kN1 || view.rows[r].gate == kN2) return true;
     return false;
 }
