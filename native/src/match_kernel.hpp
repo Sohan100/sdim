@@ -124,7 +124,7 @@ struct Blocks {
 // than `longest` from the last one taken.
 class Frontier {
   public:
-    Frontier() {
+    void reserve() {
         for (auto& list : lists_) list.reserve(16);
     }
     void start(uint32_t longest) {
@@ -529,7 +529,7 @@ class Matcher {
     std::vector<uint8_t> part_sure_;
 
     // Uses the potentials of `make_local_tables`' nodes once they are there. After two events for each node
-    // it finds them itself, which takes about a quarter of the time that they have then saved or soon save.
+    // it finds them itself, which takes less time than they would have saved on those events.
     void look(int32_t k) {
         events_ += k;
         int32_t found = T.potentials.load(std::memory_order_acquire);
@@ -680,7 +680,10 @@ class Matcher {
     void make_longer(int32_t x, int32_t level) {
         Longer& L = *longer_;
         L.whole = false;
-        if (L.found.empty()) L.found.resize(static_cast<std::size_t>(T.n));
+        if (L.found.empty()) {
+            L.frontier.reserve();
+            L.found.resize(static_cast<std::size_t>(T.n));
+        }
         const int64_t size = T.list_size(level);
         const int64_t limit = std::min(2 * T.nodes[x].m1, 2 * kFarthest);
         Longer::List list;

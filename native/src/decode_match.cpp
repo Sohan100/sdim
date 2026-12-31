@@ -464,13 +464,13 @@ class MatchRows {
         return done ? out : nb::none();
     }
 
-    // Whether the last shots were left to PyMatching, so that the next ones go there at once.
     // The share of all shots so far that were left to PyMatching.
     double share() const {
         const int64_t shots = shots_.load(std::memory_order_relaxed);
         return shots > 0 ? static_cast<double>(left_.load(std::memory_order_relaxed)) / static_cast<double>(shots) : 0.0;
     }
 
+    // Whether the last shots were left to PyMatching, so that the next ones go there at once.
     bool leaves() const { return in_a_row_.load(std::memory_order_relaxed) >= kInARow; }
 
   private:

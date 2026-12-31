@@ -182,6 +182,16 @@ assert (decoder._costs[1] is not None) == leaves and bool(decoder._certified) ==
 import pymatching
 want = compiled(dem)._matching.decode_batch(shots)[:, :1]
 assert all(np.array_equal(f, want) for f in found)
+# An argument of the wrong width is refused as a whole, also when the call before left many shots.
+for width in (n - 1, n + 1):
+    decoder = compiled(dem)
+    decoder.decode_shots(shots[:200])
+    assert (decoder._packed[0].share > 0.02) == leaves
+    try:
+        decoder.decode_shots(np.zeros((2000, width), dtype=np.uint8))
+        raise SystemExit("no error")
+    except ValueError as error:
+        assert str(error) == f"detections must have shape (shots, {n}), not (2000, {width})", error
 """)
 
 

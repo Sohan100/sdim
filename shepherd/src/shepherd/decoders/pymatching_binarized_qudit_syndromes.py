@@ -650,14 +650,16 @@ class CompiledMatchingDecoder(CompiledDecoder):
         where more than `_RETRY_FRACTION` of the shots are left to PyMatching, that way goes on, since it
         chooses the faster decoding. A few shots then tell it the time that PyMatching alone takes.
         """
+        _check_shape(detections, self.num_detectors)
         if self._certified:
             return None
-        if self._packed is False:
+        made = self._packed
+        if made is False:
             tables = self._few_local()
             if tables is None or tables.weights <= 2:
                 return None
-            self._packed = _few_rows(self, tables), True
-        packed, local = self._packed
+            self._packed = made = _few_rows(self, tables), True
+        packed, local = made        # another thread may drop `_packed`
         if packed is None or not local or self._local.weights <= 2:
             return None
         parts = []
