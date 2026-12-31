@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The native `detect` command now checks repeated measurements without rescanning unchanged detector terms on every round.
+- `copy.copy` of a circuit now writes out its loops, so that both circuits read and edit the same instruction list. `Circuit.copy()` still gives a circuit with instructions of its own.
 
 ## [1.0.0] - 2024-09-19
 
