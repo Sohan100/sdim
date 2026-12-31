@@ -3,6 +3,7 @@
 // included, gives None, and sdim.dem runs as before and words the error. Private.
 #include "core_errors.hpp"
 
+#include "circuit_store.hpp"
 #include "dem_parts.hpp"
 #include "error_explain.hpp"
 #include "error_lines.hpp"
@@ -15,6 +16,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -101,7 +103,10 @@ nb::tuple span_tuple(const std::vector<Block>& blocks) {
 struct CoreErrorWalk {
     std::shared_ptr<const CircuitCore> core;
     Walk walk;
-    explicit CoreErrorWalk(std::shared_ptr<const CircuitCore> held) : core(std::move(held)), walk(*core) {}
+    explicit CoreErrorWalk(std::shared_ptr<const CircuitCore> held) : core(std::move(held)), walk(*core) { walk.borrow(); }
+    ~CoreErrorWalk() { walk.give_back(); }
+    CoreErrorWalk(const CoreErrorWalk&) = delete;
+    CoreErrorWalk& operator=(const CoreErrorWalk&) = delete;
 
     // What a model is made of: the columns of a ModelStore, or with tables the arguments of sdim.dem._Compiled. None
     // where the arrays give none.
@@ -212,7 +217,31 @@ nb::object core_error_walk(std::shared_ptr<const CircuitCore> core, nb::list obj
     return nb::cast(std::move(held));
 }
 
+// (the most rounds that a loop has, the rows with all loops written out) of the packed rows of a store, up to 2^60.
+nb::tuple loop_totals(nb::bytearray packed) {
+    constexpr int64_t kMost = int64_t{1} << 60;
+    const char* bytes = packed.c_str();
+    const auto count = static_cast<int64_t>(packed.size() / sizeof(StoreRow));
+    int64_t most = 0, total = 0, times = 1;
+    std::vector<std::pair<int64_t, int64_t>> open;      // the row behind a loop, and `times` there
+    for (int64_t at = 0; at < count; ++at) {
+        for (; !open.empty() && at >= open.back().first; open.pop_back()) times = open.back().second;
+        StoreRow row;
+        std::memcpy(&row, bytes + at * static_cast<int64_t>(sizeof(StoreRow)), sizeof(StoreRow));
+        if (row.gate != kLoopGate) {
+            total = std::min(kMost, total + times);
+            continue;
+        }
+        open.emplace_back(at + 1 + row.body, times);
+        const int64_t rounds = std::clamp(row.param, int64_t{0}, kMost);
+        most = std::max(most, rounds);
+        times = rounds > 0 && times > kMost / rounds ? kMost : times * rounds;
+    }
+    return nb::make_tuple(most, total);
+}
+
 void bind_core_errors(nb::module_& m) {
+    m.def("loop_totals", loop_totals);
     nb::class_<CoreErrorWalk>(m, "_CoreErrorWalk")
         .def("columns", &CoreErrorWalk::columns)
         .def("labels", &CoreErrorWalk::label_lists)

@@ -35,11 +35,31 @@ struct Reached {
     uint32_t set = 0, scale = 1;
 };
 
+// The arrays of the largest Sets that is gone, for a ScratchLease (scratch_lease.hpp).
+struct SetArrays {
+    std::vector<uint32_t> targets, coefs;
+    void trim() { trim_vectors(kScratchBound, targets, coefs); }
+};
+
 // Sets of targets with coefficients mod q, each sorted by target. A set never changes once it is made, so qudits and noise
 // gates share them, each with a factor. The sums are those of sdim.dem._backward_kernel.
 class Sets {
 public:
     explicit Sets(uint64_t d) : d_(d), ends_{0, 0} {}
+
+    // Starts with the arrays that this thread kept, and gives them back for the next walk if they are larger than what it has.
+    void borrow() {
+        ScratchLease<SetArrays> kept;
+        targets_.swap(kept->targets);
+        coefs_.swap(kept->coefs);
+        coefs_.resize(targets_.size());
+    }
+    void give_back() {
+        ScratchLease<SetArrays> kept;
+        if (targets_.size() <= kept->targets.size()) return;
+        targets_.swap(kept->targets);
+        coefs_.swap(kept->coefs);
+    }
 
     // The roots: what `collect` keeps. The walk fills them.
     std::vector<Reached> maps;      // X and Z of each qudit
@@ -53,6 +73,8 @@ public:
 
     size_t written() const { return written_; }
     bool empty(const Reached& r) const { return ends_[r.set] == ends_[r.set + 1]; }
+    // The lowest target of a set that is not empty.
+    uint32_t lowest(const Reached& r) const { return targets_[ends_[r.set]]; }
     size_t size(const Reached& r) const { return ends_[r.set + 1] - ends_[r.set]; }
 
     void negate(Reached& r) const {
@@ -121,7 +143,8 @@ public:
         for (size_t i = ends_[r.set]; i < end; ++i) f(targets_[i], static_cast<uint32_t>(uint64_t{r.scale} * coefs_[i] % d_));
     }
 
-    // Drops the maps and every set that no noise gate holds. With `keep` the room that is left over goes too, which takes a copy.
+    // Drops the maps and every set that no noise gate holds. With `keep` the room that is left over goes too, which takes a
+    // copy.
     void trim(bool keep) {
         maps.clear();
         maps.shrink_to_fit();
@@ -147,14 +170,15 @@ public:
             from = end;
         }
         ends_.resize(made + 1);
-        targets_.resize(live);
-        coefs_.resize(live);
         for (Reached& r : probes) r.set = moved[r.set];
-        if (!keep) return;
+        if (!keep && targets_.size() <= 4 * (live + 1024)) return;
         probes.shrink_to_fit();
         ends_.shrink_to_fit();
-        targets_.shrink_to_fit();
-        coefs_.shrink_to_fit();
+        const auto end = static_cast<std::ptrdiff_t>(live);
+        std::vector<uint32_t> targets(targets_.begin(), targets_.begin() + end), coefs(coefs_.begin(), coefs_.begin() + end);
+        give_back();
+        targets_.swap(targets);
+        coefs_.swap(coefs);
     }
 
     size_t bytes() const {
@@ -294,6 +318,9 @@ class Walk {
 public:
     explicit Walk(const CircuitCore& core) : core_(core), d_(static_cast<uint64_t>(core.dimension())), sets_(d_) {}
 
+    void borrow() { sets_.borrow(); }
+    void give_back() { sets_.give_back(); }
+
     // A detector or observable whose text has no words in the object, such as one whose records cancel: the records that the
     // text needs before it, and the sum. By params slot.
     struct Text {
@@ -346,7 +373,7 @@ public:
         if (!count_operations(core_, 0, core_.rows(), ir_)) return false;
         operations = ir_;
         sets_.maps.assign(2 * static_cast<size_t>(core_.qudits()), Reached{});
-        find_used();
+        sets_.few = few_qudits(0, core_.rows(), core_.qudits() / 4, sets_.used);
         head_.assign(64, -1);
         measured_ = totals.measured;
         detectors_ = kMostFolded;
@@ -589,23 +616,49 @@ private:
         out.insert(out.end(), det_slots.begin() + static_cast<std::ptrdiff_t>(at), det_slots.begin() + static_cast<std::ptrdiff_t>(end));
     }
 
-    // Lists the qudits that the gates name, where they can only be few of all.
-    void find_used() {
+    // Lists the qudits that the gates of the rows [first, end) name, where they can only be few of all.
+    bool few_qudits(int64_t first, int64_t end, int64_t most, std::vector<int32_t>& out) const {
         const auto named = [&](int64_t row) {
             const CoreShape shape = core_.kind(row).shape;
             return shape == CoreShape::one || shape == CoreShape::two ? core_.end(row) - core_.start(row) : int64_t{0};
         };
         int64_t words = 0;
-        for (int64_t row = 0; row < core_.rows(); ++row) words += named(row);
-        sets_.few = words < core_.qudits() / 4;
-        if (!sets_.few) return;
-        std::vector<int32_t>& used = sets_.used;
-        for (int64_t row = 0; row < core_.rows(); ++row) {
+        for (int64_t row = first; row < end; ++row) words += named(row);
+        if (words >= most) return false;
+        for (int64_t row = first; row < end; ++row) {
             const int32_t* w = core_.words() + core_.start(row);
-            used.insert(used.end(), w, w + named(row));
+            out.insert(out.end(), w, w + named(row));
         }
-        std::sort(used.begin(), used.end());
-        used.erase(std::unique(used.begin(), used.end()), used.end());
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return true;
+    }
+
+    // What the rounds of a loop can change: the maps of the qudits in `used` with `few`, else all. `others` says whether a
+    // map that they don't change names a detector.
+    struct Body {
+        std::vector<int32_t> used;
+        bool few = false, others = false;
+    };
+
+    Body body_of(int64_t first, int64_t end) const {
+        Body out;
+        out.few = few_qudits(first, end, static_cast<int64_t>(sets_.filled() / 2), out.used);
+        if (!out.few || still()) return out;
+        compared_ += static_cast<int64_t>(sets_.filled());
+        auto next = out.used.begin();
+        for (size_t i = 0; i < sets_.filled() && !out.others; i += 2) {
+            const int32_t qudit = sets_.few ? sets_.used[i / 2] : static_cast<int32_t>(i / 2);
+            if (next != out.used.end() && *next == qudit) {
+                ++next;
+                continue;
+            }
+            for (size_t k = i; k < i + 2; ++k) {
+                const Reached& r = sets_.filled(k);
+                out.others = out.others || (!sets_.empty(r) && sets_.lowest(r) < kObservableTargets);
+            }
+        }
+        return out;
     }
 
     bool walk(int64_t first, int64_t end) {
@@ -646,7 +699,7 @@ private:
     };
 
     // Writes the state to `out`, or with `same` compares it and stops at the first difference.
-    bool state(std::vector<uint32_t>& out, bool same) const {
+    bool state(const Body& body, std::vector<uint32_t>& out, bool same) const {
         const uint32_t boundary = kObservableTargets;
         const auto front = static_cast<uint32_t>(detectors_);
         size_t at = 0;
@@ -664,8 +717,11 @@ private:
             return target < boundary ? target - front : target;
         };
         if (!same) out.clear();
-        for (size_t i = 0; i < sets_.filled(); ++i) {
-            const Reached& r = sets_.filled(i);
+        // The other maps stay as they are, so their detectors are as far away as before only if there is no new detector.
+        if (body.few) put(body.others ? front : 0, kMapDetectors);
+        const size_t maps = body.few ? 2 * body.used.size() : sets_.filled();
+        for (size_t i = 0; i < maps; ++i) {
+            const Reached& r = body.few ? sets_.maps[2 * static_cast<size_t>(body.used[i / 2]) + i % 2] : sets_.filled(i);
             ++compared_;
             put(static_cast<uint32_t>(sets_.size(r)));
             if (!equal) return false;
@@ -697,8 +753,8 @@ private:
         return equal && (!same || at == out.size());
     }
 
-    void mark(Mark& m) {
-        state(m.state, false);
+    void mark(const Body& body, Mark& m) {
+        state(body, m.state, false);
         m.gate = gates.codes.size();
         m.label = det_slots.size();
         m.block = blocks.size();
@@ -712,7 +768,7 @@ private:
     // round. Where that is far more than the walk itself does, in rows and in entries of sets, the rounds are walked.
     bool worth_looking() const {
         const int64_t walked = steps_ + static_cast<int64_t>(sets_.written());
-        return compared_ <= 8 * walked + 64 * (static_cast<int64_t>(sets_.filled()) + 1024);
+        return compared_ <= 8 * walked + 16 * static_cast<int64_t>(sets_.filled()) + 65536;
     }
 
     bool loop(int64_t row) {
@@ -725,7 +781,8 @@ private:
         Mark at;
         int64_t power = 1, since = 0;
         bool look = fold && left >= kFewestRounds && shifts(first, end) && worth_looking();
-        if (look) mark(at);
+        const Body named = look ? body_of(first, end) : Body{};
+        if (look) mark(named, at);
         while (left > 0) {
             if (!walk(first, end)) return false;
             --left;
@@ -737,15 +794,15 @@ private:
                 continue;
             }
             int64_t times = left / since;
-            if (at.pending == pending_ && (!still() || (times = passes(at, times)) > 0) && state(at.state, true)) {
+            if (at.pending == pending_ && (!still() || (times = passes(at, times)) > 0) && state(named, at.state, true)) {
                 if (times > 0 && !skip(at, times)) return false;
                 left -= times * since;
                 look = still() && left >= kFewestRounds;       // rounds after a chosen detector can be alike again
-                if (look) mark(at);
+                if (look) mark(named, at);
                 power = 1;
                 since = 0;
             } else if (since == power) {
-                mark(at);
+                mark(named, at);
                 power *= 2;
                 since = 0;
                 look = power < left;

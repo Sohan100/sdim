@@ -662,3 +662,66 @@ def test_errors_that_reach_more_detectors_every_round(q, merge):
     start = Circuit(n + 1, q)
     start.add_gate("RESET", list(range(n + 1)))
     _assert_same_model(_flat(start + block * 60, merge=merge), DetectorErrorModel.from_circuit(start + block * 60, merge=merge))
+
+
+@pytest.mark.parametrize("q", [2, 3])
+def test_a_loop_beside_qudits_that_wait_for_a_detector(q):
+    """The loop acts on one qudit of many. Errors of the others reach detectors behind the loop, or none."""
+    def circuit(n, far):
+        block, start, end = (Circuit(n, q) for _ in range(3))
+        start.add_gate("RESET", list(range(n)))
+        start.add_gate("N1", far, noise_channel="d", prob=0.05)
+        block.add_gate("N1", 0, noise_channel="d", prob=0.01)
+        block.add_gate("M", 0)
+        block.add_gate("RESET", 0)
+        block.add_gate("DETECTOR", expr="rec[-1]")
+        inside = block * 12 + block
+        end.add_gate("M", far)
+        end.add_gate("DETECTOR", expr="rec[-1]")
+        return start + block * 50 + inside * 9 + end + block * 20
+
+    for n, far in ((3, 1), (400, 399)):
+        model = DetectorErrorModel.from_circuit(circuit(n, far))
+        assert model.num_detectors == 50 + 9 * 13 + 1 + 20
+        _assert_same_model(_flat(circuit(n, far)), model)
+
+
+def test_edited_class_tables_are_read_in_every_call():
+    if not _backend.native_available():
+        pytest.skip("needs the native error walk")
+    block = Circuit(1, 3)
+    block.add_gate("RESET", 0)
+    block.add_gate("N1", 0, pauli_probs={"X*": 0.03})
+    block.add_gate("M", 0)
+    block.add_gate("DETECTOR", expr="rec[-1]")
+    circuit = block * 1100
+    with patch.object(dem, "_walked_lines", wraps=dem._walked_lines) as walked:
+        models = [DetectorErrorModel.from_circuit(circuit) for _ in range(4)]
+        assert walked.call_count == 2
+        _assert_same_model(_flat(block * 1100), models[3])
+    table = next(value for p in operations_of(circuit).params if type(p) is tuple for value in p if type(value) is dict)
+    key = next(iter(table))
+    table[key] = 0.06
+    changed = DetectorErrorModel.from_circuit(circuit)
+    assert changed.mechanisms[0].probability == pytest.approx(2 * models[0].mechanisms[0].probability)
+
+
+@pytest.mark.parametrize("q", [2, 3])
+@pytest.mark.parametrize("text", ["0*rec[-1]", "3*rec[-1]", "rec[-1]+0", "(rec[-1])", "rec[-1] *2", " rec[-1] ", "02 * rec[-1]"])
+def test_odd_texts_in_loops_give_the_same_model(q, text):
+    def circuit():
+        block = Circuit(2, q)
+        block.add_gate("RESET", 0)
+        block.add_gate("N1", 0, noise_channel="d", prob=0.01)
+        block.add_gate("M", 0)
+        block.add_gate("DETECTOR", expr=text)
+        return block * 40
+
+    try:
+        want = _flat(circuit())
+    except (ValueError, SyntaxError) as error:
+        with pytest.raises(type(error)) as caught:
+            DetectorErrorModel.from_circuit(circuit())
+        assert str(caught.value) == str(error)
+    else:
+        _assert_same_model(want, DetectorErrorModel.from_circuit(circuit()))
