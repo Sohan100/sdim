@@ -322,3 +322,53 @@ def test_an_empty_store_is_not_shared():
         other = Circuit(read.num_qudits, 2, vars(read)["operations"])
         other.add_gate("X", 0)
         assert len(read.operations) == shared and len(other.operations) == max(shared, 1)
+
+
+@needs_native
+def test_reading_with_every_dict_watcher_taken():
+    out, _ = in_new_process("""
+import ctypes
+callback = ctypes.PYFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.py_object, ctypes.c_void_p, ctypes.c_void_p)
+taken = callback(lambda *event: 0)
+add = getattr(ctypes.pythonapi, "PyDict_AddWatcher", None)
+try:
+    while add is not None:
+        add.argtypes = [callback]
+        add(taken)
+except RuntimeError:
+    pass
+from sdim import stim_io
+for i in range(3):
+    print([op.name for op in stim_io.from_stim("H 0\\nM 0").operations])
+stim_io.MAX_OBSERVABLES = 1
+try:
+    stim_io.from_stim("M 0\\nOBSERVABLE_INCLUDE(5) rec[-1]")
+except ValueError:
+    print("refused")
+""")
+    assert out.splitlines() == ["['H', 'M']"] * 3 + ["refused"]
+
+
+@needs_native
+@pytest.mark.parametrize("where, name", [("Circuit", "__post_init__"), ("gatedata.GateData", "__init__")])
+def test_a_method_replaced_after_many_changes_of_its_class(where, name):
+    """CPython 3.13 gives a class about 1,000 versions, and none after that."""
+    out, _ = in_new_process(f"""
+from sdim import Circuit, gatedata
+from sdim.stim_io import from_stim
+original = {where}.{name}
+from_stim("H 0")
+for i in range(1100):
+    {where}.{name} = original
+    from_stim("H 0")
+calls = []
+def replaced(self, *args, **kwargs):
+    calls.append(1)
+    return original(self, *args, **kwargs)
+{where}.{name} = replaced
+for i in range(3):
+    calls.clear()
+    from_stim("H 0")
+    print(len(calls))
+""")
+    assert out.splitlines() == ["1"] * 3

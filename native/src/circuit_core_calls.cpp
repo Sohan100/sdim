@@ -651,26 +651,31 @@ bool not_edited(PyObject* recorded, PyObject* templates, PyObject* aliases) {
 void remember([[maybe_unused]] PyObject* parts, [[maybe_unused]] TextState& state) {
 #if PY_VERSION_HEX >= 0x030C0000
     static int watcher = -1;
+    state.changes = 0;      // until everything below is known
     PyObject *const modules = item(parts, kModules), *const classes = item(parts, kClasses);
     const Py_ssize_t n = PyTuple_GET_SIZE(classes);
     if (n >= TextState::kMost) return;
     if (watcher < 0) watcher = PyDict_AddWatcher(&on_module_change);
     bool all = watcher >= 0;
     for (Py_ssize_t i = 0; all && i < PyTuple_GET_SIZE(modules); ++i) all = PyDict_Watch(watcher, item(item(modules, i), 0)) == 0;
+    if (!all) {             // there are 8 watchers for all extensions
+        PyErr_Clear();
+        return;
+    }
     const nb::object recorded = nb::borrow(PyDict_GetItemWithError(item(parts, kFirstTable), item(parts, kGate)));
     if (!recorded.is_valid() && PyErr_Occurred()) throw nb::python_error();
     if (recorded.is_valid()) {      // an edit of the default table counts as a change too
         PyObject* const edited = item(recorded.ptr(), 3);
         for (Py_ssize_t i = 0; all && i < PyList_GET_SIZE(edited); ++i) all = PyDict_Watch(watcher, PyList_GET_ITEM(edited, i)) == 0;
     }
-    if (!all) {             // there are 8 watchers for all extensions
+    if (!all) {
         PyErr_Clear();
         return;
     }
     PyObject* const name = item(item(parts, kStrings), 0);
     for (Py_ssize_t i = 0; i <= n; ++i) {
         state.versions[i] = version_of(i < n ? item(item(classes, i), 0) : item(item(parts, kReader), 0), name);
-        if (state.versions[i] == 0) return;
+        if (state.versions[i] == 0) return;     // a class gets no new version after about 1,000 changes
     }
     const std::uint64_t changes = module_changes;
     state.table_kept = recorded.is_valid() && of_table_module(parts, sCopyTable) == item(parts, kFirstCopy)
