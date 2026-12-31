@@ -51,12 +51,14 @@ struct Handle {
     I64 ancilla_uses = 0;       // from_text: the operations on the last qudit, if that is an ancilla
     // The loops of `core`, made by the first Pauli string or PauliRun at q = 2.
     mutable std::shared_ptr<const core_parts::Parts> parts = nullptr;
+    mutable int noiseless = 0;  // the calls of noiseless_records so far, up to kNoiselessShots, and then -1
 
     CircuitCore& own() {
         frame.reset();      // it holds the circuit too
         parts.reset();
         shots = 0;
         full = false;
+        noiseless = 0;
         if (core.use_count() > 1) core = std::make_shared<CircuitCore>(*core);
         std::atomic_thread_fence(std::memory_order_acquire);    // after a reader without the GIL let go of it
         return *core;
@@ -287,6 +289,8 @@ bool has_noise(const CircuitCore& core) {
     return false;
 }
 
+constexpr int kNoiselessShots = 4;
+
 // The CoreRecords of the same shot, with the flags. None also for a circuit with noise.
 nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name) {
     const Isa isa = isa_of(isa_name);
@@ -305,7 +309,16 @@ nb::object noiseless_records(const Handle& self, U64 seed, const char* isa_name)
     });
     if (!done) return nb::none();
     if (out.values.size() != out.deterministic.size()) throw std::logic_error("a shot has another number of records");
+    if (self.noiseless >= 0 && self.noiseless < kNoiselessShots) ++self.noiseless;
     return nb::cast(std::move(out), nb::rv_policy::move);
+}
+
+// Whether the next noiseless shot should have the arrays, whose calls keep what makes later ones fast. It says so once. The arrays of
+// more operations, with all rounds of the loops, would take more than 50 MB.
+bool wants_arrays(const Handle& self) {
+    if (self.noiseless < kNoiselessShots) return false;
+    self.noiseless = -1;
+    return self.core->totals().operations <= I64{1} << 20;
 }
 
 constexpr I64 kEnoughShots = 1 << 20;      // for a table in every dimension
@@ -813,6 +826,7 @@ void bind_circuit_core(nb::module_& m) {
         .def("noiseless_shot", &noiseless_shot)
         .def("has_noise", [](const Handle& self) { return has_noise(*self.core); })
         .def("noiseless_records", &noiseless_records)
+        .def("wants_arrays", &wants_arrays)
         .def("pauli_string", [](const Handle& self, HeldArray<std::uint8_t> state, bool inverse, bool letters, const char* isa) {
             return pauli_string(self, state, inverse, letters, named_isa(isa));
         }, nb::arg("state").noconvert(), nb::arg("inverse"), nb::arg("letters"), nb::arg("isa"))

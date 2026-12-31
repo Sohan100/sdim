@@ -301,3 +301,38 @@ def test_targets_of_words(text, q, monkeypatch):
         return
     got = from_stim(text, q)
     assert got.num_qudits == want.num_qudits and fields_of(got) == fields_of(want) and got.operations == want.operations
+
+
+@pytest.mark.parametrize("q, text", [(2, "H 0\nY 1\nCX 0 1\nM 0 1"), (2, "H 0\nCX 0 1\nM 0 1"), (3, "H 0\nCX 0 1\nM 0 1"), (2, "REPEAT 3 {\nH 0\nM 0\n}"),
+                                     (2, "H 0\nX_ERROR(0.1) 0\nM 0")])
+def test_many_noiseless_shots_end_with_the_arrays(q, text, monkeypatch):
+    """The arrays keep what makes later shots fast. The outcomes and the draws stay those of the arrays from the start."""
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    ours, theirs = from_stim(text, q), without_object(text, q, monkeypatch)
+    for call in range(12):
+        random.seed(call)
+        np.random.seed(call)
+        got = Program(ours).simulate(1), random.random()
+        random.seed(call)
+        np.random.seed(call)
+        assert repr(got) == repr((Program(theirs).simulate(1), random.random()))
+        assert (operations_of(ours).unread is None) == (call >= 4 and "ERROR" not in text)
+    if "ERROR" not in text:
+        assert operations_of(ours).shot_forms[7] is not None and _circuit_core.held_core(ours) is not None
+    assert ours.operations == theirs.operations
+
+
+def test_no_memory_for_the_arrays_after_many_shots(monkeypatch):
+    monkeypatch.setattr("sdim._streams.EVENTS", True)
+    circuit = from_stim("H 0\nM 0")
+    for _ in range(4):
+        Program(circuit).simulate(1)
+
+    def full(*args):
+        raise MemoryError
+
+    monkeypatch.setattr(stim_io, "_store_of_text", full)
+    circuit.__dict__["operations"].unread = (full, *circuit.__dict__["operations"].unread[1:])
+    for _ in range(3):
+        assert len(Program(circuit).simulate(1)) == 1
+    assert operations_of(circuit).unread is not None

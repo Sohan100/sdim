@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from . import _backend
 from . import circuit as _circuit
+from ._signals import raised_by_signal_handler
 from .gatedata import _held_params
 
 
@@ -53,6 +54,7 @@ def held_core(circuit):
     """
     (core, objects, known) of core_of_store or core_of_chp for a circuit as it is now, or None. The store keeps it until it changes,
     and a circuit that has only been read from a text has it already. `known` is a dict for what is found out about the object.
+    After a few noiseless shots of such a circuit the store reads its arrays, for the forms that sdim._symbol_run keeps with them.
     """
     n, q = circuit.num_qudits, circuit.dimension
     while True:
@@ -63,6 +65,12 @@ def held_core(circuit):
         if unread is not None:
             core = unread[1][0]
             if core.num_qudits == n and core.dimension == q:
+                if core.wants_arrays():
+                    try:
+                        store._read_in()
+                    except MemoryError as error:        # the object still makes the shot
+                        if raised_by_signal_handler(error):
+                            raise
                 return unread[1]
             store._read_in()
         kept = store.kept_core
