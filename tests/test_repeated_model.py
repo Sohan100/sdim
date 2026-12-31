@@ -590,4 +590,75 @@ def test_a_call_makes_no_instructions_of_a_text_with_an_ancilla():
         pytest.skip("needs the native loop store")
     circuit = from_stim("REPEAT 300 {\nR 0\nPAULI_CHANNEL_1(0.1,0.05,0.02) 0\nMPP X0*X0\nM 0\nDETECTOR rec[-1]\n}\n")
     assert DetectorErrorModel.from_circuit(circuit).num_detectors == 300
-    assert type(circuit.__dict__["operations"]) is not list
+    assert not circuit.__dict__["operations"].closed
+
+
+@pytest.mark.parametrize("rounds, walks", [(7, 0), (8, 1)])
+def test_loops_too_short_to_fold_go_the_way_without_folding(rounds, walks):
+    if not _backend.native_available():
+        pytest.skip("needs the native error walk")
+    circuit = _code(3, rounds + 1)
+    with patch.object(dem, "_walked_lines", wraps=dem._walked_lines) as walked:
+        model = DetectorErrorModel.from_circuit(circuit)
+    assert walked.call_count == walks
+    _assert_same_model(_flat(_code(3, rounds + 1)), model)
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_later_calls_on_a_circuit_with_labels_share_a_walk(merge, monkeypatch):
+    if not _backend.native_available():
+        pytest.skip("needs the native error walk")
+    monkeypatch.setattr(dem, "_LONG_ODD", 0)
+    DetectorErrorModel.from_circuit(_with_extras(3), merge=merge)      # the call before is on another circuit
+    circuit, block = Circuit(2, 3), Circuit(2, 3)
+    block.add_gate("RESET", 0)
+    block.add_gate("N1", 0, noise_channel="d", prob=0.1)
+    block.add_gate("M", 0)
+    block.add_gate("DETECTOR", expr="rec[-1]", label="a")
+    circuit = circuit + block * 30
+    with patch.object(dem, "_core_of_store", wraps=dem._core_of_store) as made:
+        models = [DetectorErrorModel.from_circuit(circuit, merge=merge) for _ in range(4)]
+        assert made.call_count == 2
+        models[0].detector_labels[0] = "b"
+        assert models[3].detector_labels == ["a"] * 30
+        circuit.add_gate("RESET", 0)
+        circuit.add_gate("M", 0)
+        circuit.add_gate("DETECTOR", expr="rec[-1]", label="c")
+        assert DetectorErrorModel.from_circuit(circuit, merge=merge).detector_labels == ["a"] * 30 + ["c"]
+        assert made.call_count == 3
+
+
+@pytest.mark.parametrize("q", [2, 3, 65537])
+def test_few_qudits_of_many(q):
+    def circuit(n, a, b):
+        block = Circuit(n, q)
+        block.add_gate("CNOT", a, b)
+        block.add_gate("N2", a, b, prob=0.1)
+        block.add_gate("M", b)
+        block.add_gate("RESET", b)
+        block.add_gate("DETECTOR", expr="rec[-1]")
+        start = Circuit(n, q)
+        start.add_gate("RESET", [a, b])
+        return start + block * 40
+
+    few, all_used = (DetectorErrorModel.from_circuit(circuit(*size)) for size in ((5000, 17, 4321), (2, 0, 1)))
+    assert few.num_detectors == all_used.num_detectors == 40
+    assert [(m.probability, m.generators) for m in few.mechanisms] == [
+        (m.probability, m.generators) for m in all_used.mechanisms]
+
+
+@pytest.mark.parametrize("q", [2, 3, 5, 65537])
+@pytest.mark.parametrize("merge", [False, True])
+def test_errors_that_reach_more_detectors_every_round(q, merge):
+    n = 4
+    block = Circuit(n + 1, q)
+    for i in range(n - 1):
+        block.add_gate("CNOT" if i % 2 else "CNOT_INV", i, i + 1)
+    block.add_gate("N1", list(range(n)), noise_channel="d", prob=0.01)
+    block.add_gate("RESET", n)
+    block.add_gate("CNOT", n - 1, n)
+    block.add_gate("M", n)
+    block.add_gate("DETECTOR", expr="rec[-1]")
+    start = Circuit(n + 1, q)
+    start.add_gate("RESET", list(range(n + 1)))
+    _assert_same_model(_flat(start + block * 60, merge=merge), DetectorErrorModel.from_circuit(start + block * 60, merge=merge))

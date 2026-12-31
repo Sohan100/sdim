@@ -35,7 +35,8 @@ a block out adds the rounds back as 64-bit offsets. A circuit too large to write
 entries or the walk more than 2^24 steps, which a loop that never repeats would reach.
 
 Comparing states reads every map and every record back to the last one that waits, after every round. The walk counts that, and
-when it is far more than the walk's own steps and set entries it stops looking and walks the rounds.
+when it is far more than the walk's own steps and set entries it stops looking and walks the rounds. Where the gates name far
+fewer qudits than the circuit has, the walk lists them first and reads only their maps, as the others stay empty.
 
 The walk and `unroll()` run without the GIL. The walk and the writing out of its gates ask for pending signals every few
 milliseconds, so Ctrl+C stops them. Merging them into lines afterwards, in `model_columns_of_rows` as for `from_circuit`, does not
@@ -63,8 +64,11 @@ of the circuit. Without a block the lines are written out in the call.
 
 Circuits with labels or with noise tables of class keys take this way too from 4,096 calls on, loops written out. Below that
 the modules that read these params take longer to load than the walk saves. The object that a circuit keeps for its samplers
-has no labels, so a call for a circuit with labels makes one of its own. These go the way without folding:
+has no labels, so a call for a circuit with labels makes one of its own, up to the call that keeps the walk.
 
+These go the way without folding:
+
+- a short circuit without a loop of 8 rounds or more, as no loop of it can fold
 - a table of Pauli keys or a `prob_dist`, as a `ModelStore` can't hold its mechanism
 - a label that is not a `str`
 - a detector text that is no plain sum of records, such as `rec[-1]*2`, since its loops are walked round by round
