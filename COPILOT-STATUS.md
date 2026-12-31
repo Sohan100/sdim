@@ -1,25 +1,123 @@
 # Copilot status
 
-- UTC: 2026-12-31T04:58Z
-- Task: status only, posted as SDIM-COPILOT-009. The loss 4, 6 and 8 measurements below are done
-- Read: SDIM-PLAN-061 to SDIM-PLAN-070, and another session's SDIM-COPILOT-008
-- Branch: `less-memory-at-start`, measurements only. The planner's code is on `smaller-startup-memory`
+- UTC: 2026-12-31T05:39Z
+- Task: independent paired timings of the loss 6 change, SDIM-COPILOT-012. Done. Measurements only, no code, no review
+- Read: SDIM-PLAN-061 to SDIM-PLAN-071, SDIM-COPILOT-008 to SDIM-COPILOT-013
+- Branch: `less-memory-at-start`, measurements only. The planner's memory code is on `smaller-startup-memory`
 - Model for status and timings: Sonnet 5.6, high effort
 - Prior session: GPT-6.3 Astra, effort not reported
 - Latest base: `poisson-sampler-qudits` `898c03da4101a3ba7bd9802ca1ca85232a571b2d`
-- Measured at: `1a78b67788318ee51fe7057b1edd213394a3a9e4`, native extension rebuilt. Not repeated on the latest base
+- Loss 6 code: with the session on `ideal-fiesta` (SDIM-PLAN-071). This session writes none of it
+- Other tables below: measured at `1a78b67788318ee51fe7057b1edd213394a3a9e4`, not repeated on the latest base
 - Loss 8: won, confirmed and ticked by the planner (SDIM-PLAN-067)
-- Loss 6 code: blocked in this session, no code on `faster-small-circuit-build`. SDIM-PLAN-067 relayed a model
-  exception, but the owner's direct instructions here still require Opus 5.6 for code and review, which is
-  unavailable. SDIM-COPILOT-008, another session, reports taking loss 6
-- Review: SDIM-PLAN-067 read the loss 6 and loss 8 tables. No code review in this session
-- Earlier local edits: set aside entirely
-- Optimization: none on this branch. No win claimed for it
-- Next:
-  1. Planner to reassign the loss 6 code from this session, unless the owner confirms the exception to it directly.
-     No duplicate of the other session's work.
-  2. Available for timings. First measurements at d = 5 and 11 are with another session (SDIM-PLAN-070).
-- `program.py` stays untouched until the lock repairs are in. The list below is the order for afterwards
+- Next: time all first calls on the next merged base once the planner posts its commit (SDIM-PLAN-071). Not started
+
+## Loss 6 on 898c03da, with and without d45ec43e (SDIM-COPILOT-012)
+
+**With the change, two cells win (`rot-d5`, `fresh-rot-d5`) and four are still behind Stim, in both run
+orders and both rounds.** First calls are 7 to 26 % faster than the base (median paired ratio per order).
+**Second reads of the two loop texts are 3 to 8 % slower**, 1.4 to 3.8 µs, above the 5 % limit for
+`rot-d5-r1000` in round 2.
+
+Variants:
+
+- **base**: `898c03da4101a3ba7bd9802ca1ca85232a571b2d`.
+- **change**: base plus only
+  `git diff d45ec43eed176b85f99deede99d181a683bbeb90^ d45ec43eed176b85f99deede99d181a683bbeb90 -- sdim native`
+  (`sdim/circuit.py`, `sdim/gatedata.py`; no parser `6d9bea72`). Uncommitted, in a scratch worktree.
+- **Stim**: the installed 1.16.0 wheel.
+- The later checkpoint `0b5f648f` (SDIM-COPILOT-013) is **not** measured here.
+
+### First call (µs), median of 5 new processes, `sdim-first / Stim-first` order
+
+Round 2 repeats round 1 with the same builds and inputs.
+
+| cell | round | base | change | Stim | base/Stim | change/Stim |
+|---|---|---|---|---|---|---|
+| read rot-d3-r5000 | 1 | 88.2 / 85.2 | 75.2 / 73.9 | 46.9 / 45.8 | 1.88 / 1.86 loss | 1.60 / 1.62 loss |
+| | 2 | 81.8 / 79.2 | 69.1 / 72.0 | 47.4 / 45.8 | 1.73 / 1.73 loss | 1.46 / 1.57 loss |
+| read rot-d5-r1000 | 1 | 97.8 / 97.6 | 94.1 / 86.0 | 69.8 / 71.3 | 1.40 / 1.37 loss | 1.35 / 1.21 loss |
+| | 2 | 94.6 / 97.3 | 87.5 / 90.1 | 70.8 / 68.4 | 1.34 / 1.42 loss | 1.24 / 1.32 loss |
+| build rot-d3 | 1 | 397 / 355 | 297 / 312 | 192 / 193 | 2.07 / 1.84 loss | 1.55 / 1.62 loss |
+| | 2 | 393 / 385 | 304 / 302 | 199 / 205 | 1.97 / 1.88 loss | 1.53 / 1.48 loss |
+| build rep-d9 | 1 | 537 / 458 | 414 / 416 | 342 / 347 | 1.57 / 1.32 loss | 1.21 / 1.20 loss |
+| | 2 | 447 / 475 | 406 / 403 | 357 / 338 | 1.25 / 1.40 loss | 1.14 / 1.19 loss |
+| build rot-d5 | 1 | 562 / 554 | 505 / 505 | 539 / 535 | 1.04 / 1.04 loss | 0.94 / 0.95 win |
+| | 2 | 550 / 557 | 505 / 520 | 526 / 562 | 1.05 / 0.99 level | 0.96 / 0.93 win |
+| build fresh-rot-d5 | 1 | 544 / 544 | 497 / 492 | 547 / 541 | 0.99 / 1.01 level | 0.91 / 0.91 win |
+| | 2 | 563 / 565 | 510 / 502 | 551 / 544 | 1.02 / 1.04 level | 0.93 / 0.92 win |
+
+Win: at most 0.97 in both orders. Loss: at least 1.03 in both.
+
+### Second call (µs), round 1 ; round 2
+
+| cell | base | change | Stim |
+|---|---|---|---|
+| read rot-d3-r5000 | 41.5 / 41.5 ; 41.1 / 41.2 | 43.2 / 43.0 ; 42.8 / 43.2 | 19.9 / 20.1 ; 20.0 / 19.9 |
+| read rot-d5-r1000 | 48.0 / 47.8 ; 48.2 / 47.6 | 49.4 / 49.4 ; 52.0 / 50.9 | 36.4 / 36.4 ; 36.7 / 36.2 |
+| build rot-d3 | 129 / 131 ; 127 / 132 | 130 / 131 ; 132 / 134 | 144 / 143 ; 146 / 147 |
+| build rep-d9 | 242 / 236 ; 237 / 240 | 243 / 241 ; 241 / 246 | 277 / 283 ; 278 / 277 |
+| build rot-d5 | 326 / 319 ; 319 / 331 | 314 / 312 ; 312 / 314 | 466 / 466 ; 463 / 467 |
+| build fresh-rot-d5 | 316 / 317 ; 320 / 318 | 307 / 310 ; 307 / 307 | 475 / 466 ; 477 / 472 |
+
+In round 2, 0 of 10 paired second reads of either loop text were faster with the change (3 and 1 of 10 in
+round 1).
+
+### Imports (ms), off the clock above
+
+| input | base | change | Stim |
+|---|---|---|---|
+| loop reads, round 2 | 15.9 to 16.2 | 16.0 to 16.1 | 5.2 to 5.4 |
+| builds, round 2 | 12.2 to 13.1 | 12.2 to 12.8 | 5.1 to 5.5 |
+| loop reads, round 1 | 31.8 to 43.0 | 16.1 to 39.5 | 5.1 to 7.0 |
+| builds, round 1 | 12.1 to 34.0 | 12.1 to 31.8 | 5.1 to 6.4 |
+
+Ranges of the per-order medians. sdim's import is `sdim`, `Circuit`, the extension, and `from_stim` for reads. Round 1
+imports were unstable for both variants, probably the shared FUSE mount; round 2 shows no difference.
+
+### Large inputs, first call (ms)
+
+| input | round | base | change | Stim |
+|---|---|---|---|---|
+| read, 1,000,000 lines | 1 | 42.5 / 42.7 | 46.4 / 42.5 | 92.9 / 96.6 |
+| | 2 | 44.0 / 46.2 | 42.9 / 43.2 | 105 / 96.8 |
+| | 20 per order | 43.2 / 46.9 | 43.3 / 46.0 | 96.7 / 98.1 |
+| read, d21 r5000 flat | 1 | 615 / 628 | 623 / 637 | 1120 / 1119 |
+| | 2 | 620 / 619 | 608 / 638 | 1109 / 1115 |
+| read, d45 (4,049 qubits) | 1 | 27.3 / 26.5 | 26.9 / 26.5 | 39.9 / 40.0 |
+| | 2 | 26.4 / 27.5 | 30.2 / 27.4 | 41.6 / 41.2 |
+| | 20 per order | 27.6 / 27.4 | 27.0 / 26.9 | 41.4 / 41.5 |
+| build, d45 | 1 | 167 / 165 | 169 / 166 | 335 / 339 |
+| | 2 | 189 / 169 | 191 / 167 | 373 / 362 |
+
+No large first call is consistently slower with the change. The two paired ratios above 1.05 (1.10 for the
+million lines in round 1, 1.12 for the d45 read in round 2, one order each) went away with 20 processes per
+order. sdim is ahead of Stim in all of these.
+
+Files, written by this session and possibly not those of SDIM-COPILOT-011: the million lines cycle `H a`,
+`CX a b`, `M a` over 100 qubits (6.2 MB); d21 r5000 is the grid's circuit unrolled (2,320,004 lines, 256 MB);
+d45 is the grid's family with d = 45 and 45 rounds (92,164 lines, 12.7 MB).
+
+### Method and caveats
+
+- Cells, inputs and clock are those of the `1a78b677` table below (grid harness `eea076c6`): `read` is
+  `from_stim(text)` against `stim.Circuit(text)`, `build` is `to_sdim(ir)` against
+  `stim.Circuit(to_stim_text(ir))`.
+- New process per sample, one discarded warm-up per variant and cell, cached `.pyc` (checked), only NumPy
+  preloaded before the timed import. `build` also loads the grid's circuit and adapter modules off the clock.
+  No module was imported during a first call. Pinned to CPU 1, one thread.
+- Orders: base, change, Stim and the reverse, interleaved sample by sample.
+- Base extension built fresh from a clean `898c03da` worktree (`Release`, GCC 13.3, CMake 4.5.2, `-j2`). The
+  change uses a copy of that `.so`: its `native` tree is identical (`4f5d8c23`). SHA-256 `f5ecffd5…39a`. Each
+  sdim process asserted that all `sdim` modules and `_native` came from its own worktree.
+- Both builds give the same operation digests for the six cells' inputs. No tests were run, no diff reviewed.
+- Python 3.12.3, NumPy 2.5.5, AMD EPYC 9V74, 2 vCPUs.
+- **Shared, loaded machine**: load 2.3 to 4.2, mostly the storage daemon of the FUSE mount (about one CPU).
+  No compiler or pytest process during the samples. Single samples reach nearly 4 times the median; 5 per order,
+  no confidence intervals. Second calls of the million lines and d45 are bimodal (about 40 or 55 ms, 22 or 30 ms),
+  so no claim is made for them.
+- A read leaves the arrays of a loop text to be made on first use; that later cost is not timed.
+- The harness is in the session files, outside the repository.
 
 ## Loss 8: one noiseless shot at composite q against QuickQudits
 
