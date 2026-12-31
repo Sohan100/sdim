@@ -13,6 +13,7 @@
 // SWAP only renames two qutrits.
 #include "cpu.hpp"
 #include "frame_events_shared.hpp"
+#include "held_array.hpp"
 #include "pauli_lines.hpp"
 #include "pauli_words.hpp"
 
@@ -52,10 +53,17 @@ SDIM_FE_INLINE void turn_eight(Bits* at, const Bits* low) {
     for (int k = 0; k < 8; ++k) at[Apart * k] = v[k];
 }
 
+constexpr U64 kLow[6] = {0x00000000FFFFFFFFull, 0x0000FFFF0000FFFFull, 0x00FF00FF00FF00FFull,
+                         0x0F0F0F0F0F0F0F0Full, 0x3333333333333333ull, 0x5555555555555555ull};
+
+// All six steps for 64 lines: bit k of word w in line i goes to bit i of word w in line k.
+SDIM_FE_INLINE void turn_lines(Bits* to, const Bits* low) {
+    for (int i = 0; i < 8; ++i) turn_eight<8>(to + i, low);
+    for (int i = 0; i < 8; ++i) turn_eight<1>(to + 8 * i, low + 3);
+}
+
 template <class Read, class Write>
 SDIM_FE_INLINE void turn_square(const Read& read, const Write& write, Bits* to) {
-    constexpr U64 kLow[6] = {0x00000000FFFFFFFFull, 0x0000FFFF0000FFFFull, 0x00FF00FF00FF00FFull,
-                             0x0F0F0F0F0F0F0F0Full, 0x3333333333333333ull, 0x5555555555555555ull};
     Bits low[6];
     for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
     for (int i = 0; i < 64; ++i) {
@@ -65,8 +73,7 @@ SDIM_FE_INLINE void turn_square(const Read& read, const Write& write, Bits* to) 
         for (int c = 0; c < 8; ++c) to[64 * c + i] = v[c];
     }
     for (int c = 0; c < 8; ++c) {
-        for (int i = 0; i < 8; ++i) turn_eight<8>(to + 64 * c + i, low);
-        for (int i = 0; i < 8; ++i) turn_eight<1>(to + 64 * c + 8 * i, low + 3);
+        turn_lines(to + 64 * c, low);
         for (int i = 0; i < 64; ++i) write(64 * c + i, to[64 * c + i]);
     }
 }
@@ -80,6 +87,11 @@ SDIM_FE_INLINE void clear(Bits& v) { fill(v, 0); }
 struct BitRows {
     U64* rows;
     I64 stride, n;
+
+    // Rows of up to this many words go word by word, each with 64 lines, as most of a square would be empty.
+    static constexpr I64 kNarrow = 6;
+    bool narrow() const { return stride <= kNarrow; }
+    I64 square_lines() const { return narrow() ? 64 : 512; }
 
     SDIM_FE_INLINE void line(I64 s, I64 from, Bits& v) const {
         const U64* at = rows + s * stride + from / 64;
@@ -109,6 +121,20 @@ struct BitRows {
 
     template <class At>
     SDIM_FE_INLINE void move_in(I64 first, I64 count, Bits* state, const At& at, Bits* square) const {
+        if (narrow()) {
+            Bits low[6];
+            for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
+            for (I64 c = 0; c < stride; ++c) {
+                for (I64 i = 0; i < 64; ++i) {
+                    U64 words[8] = {};
+                    for (I64 s = i; s < count; s += 64) words[s >> 6] = rows[(first + s) * stride + c];
+                    std::memcpy(square + i, words, 64);
+                }
+                turn_lines(square, low);
+                for (I64 k = 0; k < std::min<I64>(64, n - 64 * c); ++k) state[at(64 * c + k)] = square[k];
+            }
+            return;
+        }
         Bits none;
         clear(none);
         for (I64 from = 0; from < n; from += 512)
@@ -125,6 +151,20 @@ struct BitRows {
     SDIM_FE_INLINE void move_out(I64 first, I64 count, const Bits* state, const At& at, Bits* square) const {
         Bits none;
         clear(none);
+        if (narrow()) {
+            Bits low[6];
+            for (int k = 0; k < 6; ++k) fill(low[k], kLow[k]);
+            for (I64 c = 0; c < stride; ++c) {
+                for (I64 k = 0; k < 64; ++k) square[k] = 64 * c + k < n ? state[at(64 * c + k)] : none;
+                turn_lines(square, low);
+                for (I64 i = 0; i < 64; ++i) {
+                    U64 words[8];
+                    std::memcpy(words, square + i, 64);
+                    for (I64 s = i; s < count; s += 64) rows[(first + s) * stride + c] = words[s >> 6];
+                }
+            }
+            return;
+        }
         for (I64 from = 0; from < n; from += 512)
             turn_square([&](I64 k, Bits& v) SDIM_TILES_LAMBDA { v = from + k < n ? state[at(from + k)] : none; },
                         [&](I64 s, const Bits& v) SDIM_TILES_LAMBDA {
@@ -271,7 +311,7 @@ SDIM_FE_INLINE void run_tiles(const Job<BitRows>& J) {
         const std::array<U64, 7> words = class_masks(J.table + 4 * c);
         for (int k = 0; k < 7; ++k) fill(mask_lines.data()[8 * c + k], words[static_cast<std::size_t>(k)]);
     }
-    const Lines store(2 * J.n), squares(512);
+    const Lines store(2 * J.n), squares(J.x.square_lines());
     Bits *const state = store.data(), *const square = squares.data();
     const bool far = 128 * J.n >= kLarge;
     for (I64 tile = J.first; tile < J.end; tile += kStrings) {
@@ -547,9 +587,9 @@ void run_job(const J& job, const char* isa_name) {
 }
 
 template <class T, int D = 1>
-using In = nb::ndarray<const T, nb::ndim<D>, nb::c_contig, nb::device::cpu>;
+using In = HeldArray<const T, D>;
 template <class T, int D = 1>
-using InOut = nb::ndarray<T, nb::ndim<D>, nb::c_contig, nb::device::cpu>;
+using InOut = HeldArray<T, D>;
 
 // Takes the strings first .. end in place through the words of pauli_run.cpp: bit rows x and z, and phases
 // mod 4.  With start 1 or 2 string k is X_k or Z_k, and x, z and phase are only written.

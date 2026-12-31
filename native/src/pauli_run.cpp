@@ -4,6 +4,8 @@
 #include "pauli_words.hpp"
 #include "lengths.hpp"
 
+#include "held_array.hpp"
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 
@@ -34,8 +36,6 @@ using In = nb::ndarray<const T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 template <class T>
 using Out = nb::ndarray<T, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using Compose = nb::ndarray<const U8, nb::shape<-1, 32>, nb::c_contig, nb::device::cpu>;
-using Pairs = nb::ndarray<const I64, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu>;
-using State = nb::ndarray<U32, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu>;
 
 constexpr U64 kMask27 = (U64{1} << 27) - 1, kMask30 = (U64{1} << 30) - 1;
 // How many words ahead a prefetch looks (sdim._pauli_run.PADDING).
@@ -195,14 +195,14 @@ U32 qubit_run(const U64* words, I64 count, const U8* last, const U8* table, cons
     return phase + qubit_words<true, Prefetch>(words, count, table, state);
 }
 
-I64 run_qubits(In<U64> words_, I64 count, In<U8> last_, In<U8> table_, In<U8> last_table_, Out<U8> state_,
+I64 run_qubits(HeldArray<const U64> words_, I64 count, HeldArray<const U8> last_, HeldArray<const U8> table_, HeldArray<const U8> last_table_, HeldArray<U8> state_,
                bool inverse) {
     const U64* words = words_.data();
     const U8 *last = last_.data(), *table = table_.data(), *last_table = last_table_.data();
     U8* state = state_.data();
     const I64 n = static_cast<I64>(state_.shape(0));
-    require(table_.size() == 32 * 32 * 16, "pauli_run_qubits: table has the wrong length");
-    require(last_table_.size() == 32 * 4, "pauli_run_qubits: last_table has the wrong length");
+    require(table_.shape(0) == 32 * 32 * 16, "pauli_run_qubits: table has the wrong length");
+    require(last_table_.shape(0) == 32 * 4, "pauli_run_qubits: last_table has the wrong length");
     if (count < 0 || static_cast<std::size_t>(count + kAhead) > words_.shape(0) || last_.shape(0) != state_.shape(0))
         throw nb::value_error("arrays of the wrong size");
     nb::gil_scoped_release release;
@@ -328,7 +328,7 @@ U64 qudit_words(const U64* words, I64 count, const I64* scalars, U32* state, U32
     return (sums[0].mod(q) + q - sums[1].mod(q)) % q;
 }
 
-U64 run_qudits(In<U64> words_, I64 count, Pairs scalars_, State state_, I64 q_, bool inverse) {
+U64 run_qudits(HeldArray<const U64> words_, I64 count, HeldArray<const I64, 2, 2> scalars_, HeldArray<U32, 2, 2> state_, I64 q_, bool inverse) {
     const U64* words = words_.data();
     const I64* scalars = scalars_.data();
     U32* state = state_.data();

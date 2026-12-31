@@ -9,6 +9,7 @@
 // exponent of zeta in front of X^x Z^z needs x z / 2 of each qudit besides, which a tile adds up once at each end.
 #include "cpu.hpp"
 #include "frame_events_shared.hpp"
+#include "held_array.hpp"
 #include "pauli_lines.hpp"
 
 #include <nanobind/nanobind.h>
@@ -307,9 +308,9 @@ void run_avx512(const Job<T>& J) {
 #endif
 
 template <class T, int D = 1>
-using In = nb::ndarray<const T, nb::ndim<D>, nb::c_contig, nb::device::cpu>;
+using In = HeldArray<const T, D>;
 template <class T, int D = 1>
-using InOut = nb::ndarray<T, nb::ndim<D>, nb::c_contig, nb::device::cpu>;
+using InOut = HeldArray<T, D>;
 
 // Takes the strings first .. end in place through the words of pauli_run.cpp, with x and z of shape (strings, n) and
 // phases mod q.  With start 1 or 2 string k is X_k or Z_k, and x, z and phase are only written.

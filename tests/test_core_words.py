@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from sdim import Circuit, _backend, _pauli_run
+from sdim._circuit_core import new_core
 from sdim._circuit_object import held_core, ready_core
 from sdim._pauli_direct import generators, string_through
 from sdim._pauli_run import PADDING, PauliRun
@@ -18,10 +19,10 @@ DIMENSIONS = (2, 3, 5, 65537, 2147483629)
 
 
 def by_arrays(circuit, monkeypatch):
-    """The PauliRun of the numbers in circuit.operations, on a copy, so that the circuit keeps its object."""
+    """The PauliRun that the arrays of the circuit give in Python."""
     with monkeypatch.context() as patch:
         patch.setattr(_pauli_run, "store_words", lambda *args: None)
-        return PauliRun(copy.deepcopy(circuit))
+        return PauliRun(circuit)
 
 
 def same(new, old):
@@ -132,9 +133,12 @@ def test_changes_after_a_run(monkeypatch):
 
 
 def test_a_long_loop_around_nothing():
-    c = from_stim("H 0\nREPEAT 1000000000000 {\nTICK\n}\nS 0")
-    core = ready_core(c)
-    assert core is not None and core.pauli_words() is None      # left to the code that writes loops out
+    core = new_core(1, 2)
+    core.append(5, 0)
+    core.open_loop(2 ** 40)
+    core.append(21)
+    core.close_loop()
+    assert core.pauli_words() is None       # left to the code that writes loops out
 
 
 def test_threads_that_ask_at_once(monkeypatch):

@@ -7,6 +7,7 @@
 #include "time_reverse.hpp"
 #include "frame_small.hpp"
 #include "long_run.hpp"
+#include "held_array.hpp"
 #include "noisy_shot.hpp"
 #include "numpy_out.hpp"
 #include "regions.hpp"
@@ -566,7 +567,7 @@ nb::tuple totals(const Handle& self) {
 }
 
 // core_string on a NumPy array. With letters the phase is that in front of the letters I, X, Y and Z, where Y = i X Z.
-I64 pauli_string(const Handle& self, nb::ndarray<std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> state, bool inverse,
+I64 pauli_string(const Handle& self, HeldArray<std::uint8_t> state, bool inverse,
                  bool letters, const char* isa) {
     const std::shared_ptr<const CircuitCore> core = self.core;
     std::uint8_t* const s = state.data();
@@ -589,7 +590,7 @@ I64 pauli_string(const Handle& self, nb::ndarray<std::uint8_t, nb::ndim<1>, nb::
 }
 
 // core_string_qudits on a NumPy array.
-I64 pauli_string_qudits(const Handle& self, nb::ndarray<std::uint32_t, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu> state, bool inverse) {
+I64 pauli_string_qudits(const Handle& self, HeldArray<std::uint32_t, 2, 2> state, bool inverse) {
     const std::shared_ptr<const CircuitCore> core = self.core;
     std::uint32_t* const s = state.data();
     const std::size_t n = state.shape(0);

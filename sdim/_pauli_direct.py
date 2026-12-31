@@ -33,6 +33,11 @@ def _store(circuit, backend):
     return (None, None) if store.odd else (module, store)
 
 
+def _array(words):
+    """The uint64 array of words, which come as a bytearray when they are few."""
+    return np.frombuffer(words, np.uint64) if type(words) is bytearray else words
+
+
 def store_words(circuit, n: int, q: int, backend: str = "auto"):
     """(words, count, last, scalars) of a PauliRun, or None."""
     if _backend._choose(backend) is not None:
@@ -40,16 +45,17 @@ def store_words(circuit, n: int, q: int, backend: str = "auto"):
         core = ready_core(circuit)
         made = None if core is None else core.pauli_words()
         if made is not None:
-            return made
+            words, count, last, scalars = made
+            return _array(words), count, None if last is None else np.frombuffer(last, np.uint8), scalars
     module, store = _store(circuit, backend)
     if module is None:
         return None
     if q == 2:
         last = np.zeros(n, dtype=np.uint8)
         made = module.pauli_store_words_qubits(store, last)
-        return made and (*made, last, None)
+        return made and (_array(made[0]), made[1], last, None)
     made = module.pauli_store_words_qudits(store, n, q)
-    return made and (made[0], made[1], None, made[2])
+    return made and (_array(made[0]), made[1], None, made[2])
 
 
 def string_through(circuit, state: np.ndarray, *, inverse: bool = False, letters: bool = False,
@@ -94,8 +100,13 @@ def through_once(circuit, x, z, phase: int, inverse: bool) -> tuple:
     from ._pauli_run import PauliRun
 
     n, q = circuit.num_qudits, circuit.dimension
+    module = _backend._native() if q == 2 else None
 
     def start():
+        if module is not None:
+            state = np.empty(n, dtype=np.uint8)
+            module.pauli_bits_states(x, z, state)
+            return state
         if q == 2:
             return _unpack(x, n) | _unpack(z, n) << 1
         return np.stack([x, z], axis=1).astype(np.uint32, copy=False)
@@ -109,11 +120,15 @@ def through_once(circuit, x, z, phase: int, inverse: bool) -> tuple:
     if gain is None:
         gain = circuit.run(state, inverse=inverse)
     if q == 2:
-        x, z = np.empty((2, *x.shape), dtype=np.uint64)
-        _pack(state & 1, x)
-        _pack(state >> 1, z)
+        made = np.empty((2, *x.shape), dtype=np.uint64)
         phase = phase + gain & 3
-        return x, z, phase, phase - np.count_nonzero(state == 3) & 3
+        if module is not None:
+            both = module.pauli_bits_of_states(state, made)
+        else:
+            _pack(state & 1, made[0])
+            _pack(state >> 1, made[1])
+            both = np.count_nonzero(state == 3)
+        return made[0], made[1], phase, phase - both & 3
     x, z = state[:, 0].astype(_state_type(q)), state[:, 1].astype(_state_type(q))
     return x, z, (phase + gain) % q, None
 
