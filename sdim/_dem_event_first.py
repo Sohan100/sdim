@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import copy
 import operator
+import os
 import sys
 import threading
 
 import numpy as np
 
 from . import _backend
-from ._locks import LOADING, alone_under_lock, under_lock
+from ._locks import LOADING, alone_under_lock, release_after_fork, under_lock
 from ._model_store import ModelStore
 from . import _poisson_plan as rules
 from ._poisson_rows import native_rows
@@ -118,18 +119,28 @@ def _load():
                 sys.modules.pop(f"{__package__}.{name}", None)
         from . import _dem_event_sampler as module
     _whole = module
+    # Only now: a thread that finds one of these methods in the class holds the lock of a sampler when it asks for the module.
+    for name, value in vars(module._Rest).items():
+        if not name.startswith("__"):
+            setattr(EventDemSampler, name, value)
     return module
 
 
+# A fork waits for LOADING: the child does not have the thread that was loading the module, and would wait forever for the
+# import lock of that thread. The hook is made here, after that of `sdim.circuit`, so that a fork takes it first. The other
+# one notes which locks are held, and has to do so after the wait.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(before=LOADING.acquire, after_in_parent=release_after_fork, after_in_child=release_after_fork)
+
+
 class _Later:
-    """An attribute of `EventDemSampler` that `sdim._dem_event_sampler` puts in this place when it is imported."""
+    """An attribute of `EventDemSampler` that `_load` replaces by that of `_Rest` in `sdim._dem_event_sampler`."""
 
     def __set_name__(self, owner, name):
-        self.owner, self.name = owner, name
+        self.name = name
 
     def __get__(self, obj, owner=None):
-        _rest()
-        return vars(self.owner)[self.name].__get__(obj, owner)
+        return vars(_rest()._Rest)[self.name].__get__(obj, owner)
 
 
 def native_stream(dem, held, seed) -> FirstRows | None:

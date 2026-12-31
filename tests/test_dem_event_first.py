@@ -67,6 +67,7 @@ def test_a_call_worth_threads_goes_to_the_other_module(monkeypatch):
 
 
 def test_every_later_method_is_in_place():
+    assert _dem_event_first._rest()._WHOLE
     later = {name for name in vars(_Rest) if not name.startswith("__")}
     assert not any(isinstance(vars(EventDemSampler)[name], _dem_event_first._Later) for name in later)
     assert not any(isinstance(value, _dem_event_first._Later) for value in vars(EventDemSampler).values())
@@ -259,6 +260,90 @@ else:
     thread.join()
 assert seen
 other.sample_sparse(5)
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+@native_only
+def test_a_handler_shares_a_sampler_with_a_thread_while_the_class_is_filled():
+    # A thread that finds a method of the other module in the class takes the lock of its sampler, and then needs the module.
+    code = """
+import sys, threading
+import numpy as np
+from sdim import _dem_event_first
+from sdim.dem import DetectorErrorModel, ErrorMechanism
+dem = DetectorErrorModel(2, 200, 2, [ErrorMechanism(0.05, [{i: 1}]) for i in range(200)])
+main, others, threads = dem.compile_sampler(5), [dem.compile_sampler(6) for _ in range(300)], []
+
+def trace(frame, event, arg):
+    if frame.f_code is not _dem_event_first._load.__code__:
+        return None
+    if event == "line" and "module" in frame.f_locals and len(threads) < len(others):
+        sys.settrace(None)
+        other = others[len(threads)]
+        threads.append(threading.Thread(target=other.sample_sparse, args=(50,)))
+        threads[-1].start()
+        threads[-1].join(0.1)
+        other.sample(5)
+        sys.settrace(trace)
+    return trace
+
+sys.settrace(trace)
+main.sample_sparse(5)
+sys.settrace(None)
+for thread in threads:
+    thread.join()
+assert len(threads) > 20
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
+
+
+@native_only
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+@pytest.mark.parametrize("first", ["sdim.dem", "sdim.circuit"])
+def test_a_child_whose_fork_waited_for_the_module_can_use_a_program(first):
+    # Another thread begins a call of the program while the fork waits.
+    code = f"import {first}" + _LOADING_CODE.replace("MODULE", "_poisson_kernel") + """
+from sdim import Circuit, Program
+
+def during():
+    begun.set()
+    time.sleep(0.3)
+    threads[1].start()
+    assert held.wait(60)
+
+def test():
+    # Not a global: the fork has to find the lock in the frame of the call.
+    circuit = Circuit(2, 3)
+    circuit.add_gate("H", 0)
+    circuit.add_gate("M", 0)
+    program = Program(circuit)
+    program.simulate(shots=2)
+
+    def trace(frame, event, arg):
+        if program._lock._is_owned() and "self" in frame.f_locals and not held.is_set():
+            held.set()
+            time.sleep(1)
+        return trace
+
+    def call():
+        sys.settrace(trace)
+        program.simulate(shots=2)
+
+    threads.extend([threading.Thread(target=main.sample_sparse, args=(5,)), threading.Thread(target=call)])
+    threads[0].start()
+    assert begun.wait(60)
+    pid = os.fork()
+    if not pid:
+        signal.alarm(20)        # ends a child that waits forever
+        program.simulate(shots=2)
+        os._exit(0)
+    assert os.waitpid(pid, 0)[1] == 0
+    for thread in threads:
+        thread.join()
+
+begun, held, threads = threading.Event(), threading.Event(), []
+test()
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 

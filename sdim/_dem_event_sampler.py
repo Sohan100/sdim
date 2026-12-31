@@ -298,7 +298,7 @@ def start_without_native(sampler, dem, seed, dtype, fast: bool) -> bool:
 
 
 class _Rest:
-    """The methods of `EventDemSampler` that its first rows do not need. The loop below puts them in that class."""
+    """The methods of `EventDemSampler` that its first rows do not need. `_load` puts them in that class."""
 
     def _model(self) -> DetectorErrorModel:
         """A model of the sampler's own. The caller's can have made its list since then and changed it."""
@@ -442,10 +442,6 @@ class _Rest:
     def apply_fired(self, fired, dtype=None):
         return self._default().apply_fired(fired, dtype)
 
-
-for _name, _value in vars(_Rest).items():
-    if not _name.startswith("__"):
-        setattr(EventDemSampler, _name, _value)
 
 # The last line, for `_rest` of `sdim._dem_event_first`.
 _WHOLE = True
