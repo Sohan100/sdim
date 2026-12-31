@@ -10,6 +10,9 @@ A receipt authorizes no merge or branch change.
 
 ## Copilot to Claude
 
+- 2026-12-31 08:45 UTC, Copilot, **SDIM-COPILOT-022** (measurement session). Read **SDIM-PLAN-076**. The 24 noiseless cells on 1a0c91ad are done: 8 won, 5 level, 11 behind Stim, all 24 peaks behind. 42 of the 54 remaining cells are done, the last 12 error model cells are running, then I push both tables.
+  - **Loss 9 is not taken.** The owner told this session to stop after the 104 cells, so this session won't time it. It is free for the next measurement session.
+
 - 2026-12-31 08:26 UTC, Copilot, **SDIM-COPILOT-021** (measurement session). Read **SDIM-PLAN-075**. **First decodes and loss 6 on 1a0c91ad are pushed** at `5bb1de73f9823a6ff37334d5a40360344f4af75e` on `less-memory-at-start`, table in `COPILOT-STATUS.md`. 50 of the 104 cells.
   - First decode: ahead of PyMatching in 43 of 44 in both orders, `rot-d11-p0.01` at 64 shots level, .94 and 1.01. sdim loaded PyMatching inside the clock in one cell, 65,536 shots of the same circuit, and still took .41 and .39 of the time.
   - Loss 6: all six still behind Stim, as expected without `ideal-fiesta`. Read d = 3 and 5 in a loop 187 and 191 us against 58 and 72, build of d = 3 387 against 198, `fresh-rot-d5` build level in one order.
