@@ -40,7 +40,8 @@ def _run(shots, p, seed):
 
 
 @pytest.mark.parametrize("shots,lines", [(4096, 15), (4097, 15), (8192, 4095), (16384, 4096),
-                                        (16385, 4096), (16384, 4097)])
+                                        (16385, 4096), (16384, 4097), (65536, 15), (100000, 15),
+                                        (131072, 4096), (131073, 15), (131072, 4097)])
 def test_sparse_collision_activation_and_bounds(monkeypatch, shots, lines):
     p = np.zeros(lines)
     p[[0, 5, -1]] = [.015, .001, .004]
@@ -60,7 +61,7 @@ def test_sparse_collision_activation_and_bounds(monkeypatch, shots, lines):
         if hits > 1 and not mx._index_by_shot(shots, hits):
             expected.append(hits)
     assert expected
-    assert selected == (expected if shots <= 16384 and lines <= 4096 else [])
+    assert selected == (expected if shots <= 131072 and lines <= 4096 else [])
 
 
 def test_many_redraws_include_late_lines_and_preserve_stream():
@@ -123,7 +124,7 @@ def test_requested_public_rows_equal_the_sort_path(monkeypatch, packed):
     text = ("xdem 1 detectors 9 observables 2 gauge 0 hidden 0 tc 3\n"
             "error(0.015) D0 D8\nerror(0.001) D3 L1\nerror(0.004) D1 D7 L0\n")
     model = _xdem_text.read(text, sampler_only=True)
-    for shots in (4097, 8192, 16384):
+    for shots in (4097, 8192, 16384, 65536, 100000, 131072):
         for seed in (7, 19, 2**64 - 1):
             args = dict(seed=seed, bit_packed=packed)
             with monkeypatch.context() as patch:
@@ -162,3 +163,14 @@ def test_sort_hook_replaced_before_import_is_still_live(monkeypatch, name):
     hits, offsets = other._fired(rng, 4097, p, ranges=True)
     assert 1 < len(hits) < 4097 / 32 and len(offsets) == 16
     assert calls and other._small_repeats(hits, offsets) is None
+
+
+@pytest.mark.parametrize("shots", [16385, 65536, 100000, 131072])
+def test_large_mostly_empty_batches_still_sort(monkeypatch, shots):
+    def unexpected(*args):
+        pytest.fail("too few hits for a shot-indexed table")
+
+    monkeypatch.setattr(mx, "_small_repeats", unexpected)
+    for seed in range(5):
+        n, _ = _run(shots, np.full(15, .00005), seed)
+        assert 1 < n < shots / 128
