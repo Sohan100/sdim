@@ -1820,7 +1820,9 @@ public:
                     for (Unit* out = records_.get() + static_cast<size_t>(record) * U; at < to_gate; ++at, ++record, out += U) {
                         Unit* const x = f + size_t{2} * c.gates[at].a * U;
                         std::memcpy(out, x, U * sizeof(Unit));
-                        std::memset(x + (reset ? 0 : U), 0, (reset ? 2 : 1) * U * sizeof(Unit));
+                        // Each with a size that the compiler knows, or it calls memset for a word.
+                        if (reset) std::memset(x, 0, 2 * U * sizeof(Unit));
+                        else std::memset(x + U, 0, U * sizeof(Unit));
                     }
                     continue;
                 }
@@ -3844,11 +3846,12 @@ public:
         if (!ready_ || plan_.circuit.q != 2 || has_observables() || (from_table && (!table_ || table_->places.empty()))) return 0;
         return std::max<int64_t>(8, plan_.shots / 64);
     }
-    void draw_columns(uint64_t start, uint64_t gamma, int64_t first, int64_t count, uint64_t* columns, Isa isa, bool from_table,
+    void draw_columns(uint64_t start, uint64_t gamma, int64_t first, int64_t count, uint64_t* columns, int64_t words, Isa isa, bool from_table,
                       const ColumnReader& reader) const override {
         check_end(first, count);
-        const int64_t words = column_words(from_table);
-        if (!words || first % (64 * words)) {
+        const int64_t block = column_words(from_table);
+        const bool few = !from_table && words > 0 && words < block && std::has_single_bit(static_cast<uint64_t>(words)) && count <= 64 * words;
+        if (!block || first % (64 * block) || (words != block && !few)) {
             throw nb::value_error("FrameForward: the arguments of a draw are not valid");
         }
         Target out{};

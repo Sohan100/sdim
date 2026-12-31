@@ -670,7 +670,9 @@ public:
            Isa isa = best_isa())
         : n_(static_cast<size_t>(n)), q_(q), ring_(q, isa), most_terms_(most_terms), most_solving_(most_solving),
           most_clearing_(most_clearing), large_(large), near_rows_(loop_for<NearRows, uint8_t*, const uint64_t*, size_t, uint64_t>(isa)) {
-        grow(std::clamp<size_t>(n_, 64, 4096));
+        // The search of a memory soon has more than n sums, but not twice as many. In a small table the room for them costs less than to
+        // grow once.
+        grow(std::clamp<size_t>(kBits && n_ <= 512 ? 2 * n_ : n_, 64, 4096));
         if constexpr (kBits) {
             keys_.resize(2 * n_);
             for (size_t i = 0; i < 2 * n_; ++i) keys_[i].add(uint64_t{i});

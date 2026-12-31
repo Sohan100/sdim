@@ -903,9 +903,9 @@ public:
     // The same with the detectors that `noise` draws. At q = 2 they come as columns, so that nothing turns them into rows and back.
     // False if that is not the way for these shots, before anything is written.
     bool draw_columns(const Job& job, const SmallFrame& noise, bool from_table) const {
-        const int64_t words = noise.column_words(from_table), row = job.item ? plan_.columns * job.item : (plan_.columns + 7) / 8;
+        const int64_t block = noise.column_words(from_table), row = job.item ? plan_.columns * job.item : (plan_.columns + 7) / 8;
         int64_t detectors, observables, q;
-        if (plan_.q != 2 || !words || job.count < kFewestInColumns || job.first % (64 * words) || plan_.columns == 0 ||
+        if (plan_.q != 2 || !block || job.count < kFewestInColumns || job.first % (64 * block) || plan_.columns == 0 ||
             !noise.sizes(detectors, observables, q) || detectors != plan_.detectors) {
             return false;
         }
@@ -915,11 +915,13 @@ public:
         const Isa kernel = Isa::scalar;
 #endif
         ScratchLease<Scratch> scratch;
+        // bit_rows reads 1 word of a column for up to 64 shots and 8 for more. A table fills whole blocks.
+        const int64_t words = from_table || job.count > 512 ? block : job.count > 64 ? 8 : 1;
         scratch->columns.resize(static_cast<size_t>(detectors * words));
         Job part = job;
         part.det = nullptr;
         part.column_words = words;
-        noise.draw_columns(job.start, job.gamma, job.first, job.count, scratch->columns.data(), job.isa, from_table, [&](int64_t done, int64_t now) {
+        noise.draw_columns(job.start, job.gamma, job.first, job.count, scratch->columns.data(), words, job.isa, from_table, [&](int64_t done, int64_t now) {
             for (int64_t at = 0; at < now; at += 512) {
                 part.first = job.first + done + at;
                 part.count = std::min<int64_t>(now - at, 512);

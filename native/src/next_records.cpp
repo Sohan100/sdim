@@ -15,7 +15,9 @@
 
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -30,7 +32,7 @@ namespace {
     X(_TABLE_CALLS) X(_TABLE_SHOTS) X(__dict__) X(_lock) X(acquire) X(release) X(_calls) X(_chain) X(_default_isa) X(_draw_seed) \
     X(_fallback_threads) X(_native) X(_native_module) X(_own_shots) X(_pending_reference) X(_record_plan) X(_reference_seed) \
     X(_reference_records) X(_measurement_results) X(_lazy_tableau) X(_stabilizer_tableau) X(_sample_dtype) X(apply_gate) X(circuits) \
-    X(closed) X(dimension) X(expect) X(exposed) X(few) X(folded) X(from_table) X(initial) X(initial_tableau) X(itemsize) X(kept_core) \
+    X(closed) X(dimension) X(dtype) X(expect) X(exposed) X(few) X(folded) X(from_table) X(initial) X(initial_tableau) X(itemsize) X(kept_core) \
     X(native) X(native_isa) X(nodes) X(noise) X(noisy) X(num_qudits) X(operations) X(params) X(pending) X(piece) X(plan) X(results) \
     X(rows) X(same_noise) X(seed) X(slots) X(tableau) X(tables) X(unread) X(version)
 
@@ -194,8 +196,13 @@ private:
     nb::object answer(nb::handle program, nb::handle state, nb::handle plan, nb::handle noise, nb::handle rows, const SmallFrame& events,
                       const RecordSizes& sizes, int64_t shots, nb::handle type, bool packed, bool noisy, Isa isa) const {
         const Names& N = names();
+        const int bytes = packed ? 1 : static_cast<int>(number(attr(type, N.itemsize)));
+        const int64_t columns = packed ? (sizes.columns + 7) / 8 : sizes.columns;
+        const bool large = static_cast<uint64_t>(shots * columns) * static_cast<uint64_t>(bytes) >= output_pool::kMinBytes;
+        const nb::object item_type = packed ? attr(plan, N.dtype) : nb::borrow(type);      // packed rows are at q = 2, where that is uint8
         auto& np = numpy_out_detail::numpy();
-        if (!np.ok()) throw nb::python_error();
+        const nb::object plain = nb::steal(large ? nullptr : np.first_empty());
+        if (!large && !plain.is_valid() && !np.ok()) throw nb::python_error();
         expect(plan, shots);
         uint64_t start, gamma;
         const nb::object seed = checked(PyObject_CallNoArgs(global(frames_, N._draw_seed).ptr()));
@@ -205,15 +212,15 @@ private:
         leave(program, state, global(records_, N._Pending), noise);
 
         void* data = nullptr;
-        const int bytes = packed ? 1 : static_cast<int>(number(attr(type, N.itemsize)));
-        const int64_t columns = packed ? (sizes.columns + 7) / 8 : sizes.columns;
         nb::object out;
-        if (static_cast<uint64_t>(shots * columns) * static_cast<uint64_t>(bytes) >= output_pool::kMinBytes) {
+        if (large) {
             const Py_ssize_t dims[2] = {static_cast<Py_ssize_t>(shots), static_cast<Py_ssize_t>(columns)};
-            out = checked(output_pool::new_array(packed ? np.u8 : type.ptr(), 2, dims, false, nullptr));
+            out = checked(output_pool::new_array(item_type.ptr(), 2, dims, false, nullptr));
             data = nb::cast<nb::ndarray<nb::c_contig, nb::ndim<2>>>(out).data();
         } else {
-            out = checked(np.empty(packed ? np.u8 : type.ptr(), 2, static_cast<size_t>(shots), static_cast<size_t>(columns), data));
+            const auto rows_out = static_cast<size_t>(shots), columns_out = static_cast<size_t>(columns);
+            out = checked(plain.is_valid() ? np.call_empty(plain.ptr(), item_type.ptr(), 2, rows_out, columns_out, data)
+                                           : np.empty(item_type.ptr(), 2, rows_out, columns_out, data));
         }
         const bool from_table = truth(attr(plan, N.from_table));
         const int item = packed ? 0 : bytes;
@@ -292,6 +299,15 @@ private:
         const Names& N = names();
         const nb::object now = global(backend_, N.native_isa);
         nb::object name = now.is(isa_of_) ? global(backend_, N._default_isa) : nb::none();
+        if (name.is_none() && now.is(isa_of_)) {
+            // What the first call of native_isa finds and keeps, without its way through Python, if the user has not chosen one.
+            const char* const chosen = std::getenv("SDIM_NATIVE_ISA");
+            if (chosen == nullptr || *chosen == '\0') {
+                const std::string_view best = isa_name(best_isa());
+                name = nb::str(best.data(), best.size());
+                put(backend_, N._default_isa, name);
+            }
+        }
         if (name.is_none()) name = checked(PyObject_CallNoArgs(now.ptr()));
         if (!PyUnicode_Check(name.ptr())) return false;
         const char* const text = PyUnicode_AsUTF8(name.ptr());

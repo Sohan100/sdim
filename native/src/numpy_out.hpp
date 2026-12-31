@@ -36,7 +36,7 @@ struct Numpy {
     PyObject* dtype_name = nullptr;
     PyObject* u16 = nullptr;
     PyObject* u32 = nullptr;
-    bool failed = false;
+    bool failed = false, asked = false;
     // NumPy's C API, read from its _ARRAY_API capsule once ok() holds: the ndarray type and
     // PyArray_NewFromDescr, which numpy.empty calls itself.  Null where they could not be checked
     // (see load_api); numpy.empty then makes the arrays.
@@ -119,11 +119,30 @@ struct Numpy {
             if (array != nullptr) data = data_of(array);
             return array;
         }
+        return call_empty(empty_fn, dtype, nd, rows, cols, data);
+    }
+
+    // numpy.empty for the first array of a process, or null after that and where it is not at hand. ok() takes longer than some arrays
+    // that are made by this function, so it waits until there is a second one. No error is set, and no Python code runs.
+    PyObject* first_empty() {
+        if (empty_fn != nullptr || failed || asked) return nullptr;
+        asked = true;
+        PyObject* key = PyUnicode_FromString("numpy");
+        PyObject* numpy = key ? PyImport_GetModule(key) : nullptr;
+        PyObject* fn = numpy ? PyObject_GetAttrString(numpy, "empty") : nullptr;
+        Py_XDECREF(key);
+        Py_XDECREF(numpy);
+        PyErr_Clear();
+        return fn;
+    }
+
+    // The same as empty(), by a call of `fn`, which is numpy.empty.
+    static PyObject* call_empty(PyObject* fn, PyObject* dtype, int nd, size_t rows, size_t cols, void*& data) {
         PyObject* shape = nd == 1 ? PyLong_FromSize_t(rows)
                                   : Py_BuildValue("(nn)", static_cast<Py_ssize_t>(rows), static_cast<Py_ssize_t>(cols));
         if (shape == nullptr) return nullptr;
         PyObject* args[2] = {shape, dtype};
-        PyObject* array = PyObject_Vectorcall(empty_fn, args, 2, nullptr);
+        PyObject* array = PyObject_Vectorcall(fn, args, 2, nullptr);
         Py_DECREF(shape);
         if (array == nullptr) return nullptr;
         Py_buffer view;
