@@ -2898,9 +2898,10 @@ class Circuit:
                     raise TypeError(f"{name} must be an integer, not {value!r}")
                 setattr(self, name, operator.index(value))
         fields = self.__dict__
-        if not fields["operations"]:
-            fields["operations"] = _OperationStore()
+        # Testing an unread store for truth would materialize its arrays.
         operations = fields["operations"]
+        if (type(operations) is not _OperationStore or operations.unread is None) and not operations:
+            operations = fields["operations"] = _OperationStore()
         self._run_lock = operations.lock if type(operations) is _OperationStore else RLock()
         self.gate_data = self.gate_data or GateData(self.dimension)
 
