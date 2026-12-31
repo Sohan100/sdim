@@ -95,10 +95,19 @@ from typing import Any, Iterable, Mapping
 
 import numpy as np
 from sdim import Circuit
-from sdim._gc import _gc_paused
 from sdim.gatedata import PAULI_PRODUCT_GATES, GateData, parse_pauli_product
 from sdim.dem import _class_split
 from sdim.pauli_channel import STAR, canonical_pauli_probs, format_pauli_key
+
+try:
+    from sdim._gc import while_paused as _while_paused
+except ImportError:             # sdim 2.0
+    from sdim._gc import _gc_paused
+
+    def _while_paused(work, *args):
+        """`work(*args)` with Python's cyclic garbage collector switched off."""
+        with _gc_paused():
+            return work(*args)
 
 SCHEMA_VERSION = 1
 
@@ -929,8 +938,7 @@ class NoiseModel:
         if circuit.dimension != self.dimension:
             raise NoiseModelError(f"model is for dimension {self.dimension}, circuit has "
                                   f"dimension {circuit.dimension}")
-        with _gc_paused():
-            return self._apply(circuit)
+        return _while_paused(self._apply, circuit)
 
     def _apply(self, circuit: Circuit) -> Circuit:
         """The body of `apply`, which has checked the dimension."""

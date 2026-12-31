@@ -2,7 +2,7 @@
 ler.py -- the "ler" experiment: logical error rate of a Z-basis or X-basis memory of a CSS code.
 
     from shepherd.experiment import Experiment
-    from shepherd.noise_model import NoiseModel, _gc_paused
+    from shepherd.noise_model import NoiseModel
     exp = Experiment.create("ler", 3, rounds="d")
     noiseless = exp.build(code)
     noisy = NoiseModel.phenomenological(3, 0.01).apply(noiseless)
@@ -135,7 +135,7 @@ from sdim import Circuit
 
 from shepherd.codes.css import CSSCode
 from shepherd.experiment import Experiment
-from shepherd.noise_model import Channel, GateNoise, NoiseModel, _gc_paused
+from shepherd.noise_model import Channel, GateNoise, NoiseModel, _while_paused
 
 
 def _signed(c: int, q: int) -> int:
@@ -393,8 +393,7 @@ class LogicalErrorRate(Experiment, name="ler"):
                 MAX_REPEAT_GATES gates. That check runs before any gate array is allocated.
         """
         self._check(code)
-        with _gc_paused():
-            return self._build(code)
+        return _while_paused(self._build, code)
 
     def _build(self, code: CSSCode) -> Circuit:
         """The body of `build`, which has checked the code."""

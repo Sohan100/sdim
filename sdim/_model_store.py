@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 
 from . import _backend
-from ._gc import _gc_paused
+from ._gc import while_paused
 
 
 # Fewer mechanisms than this are made without pausing the garbage collector, which costs more than it saves.
@@ -176,8 +176,7 @@ class ModelStore:
             if len(self.probability) < _FEW:
                 made = self._list(cls)
             else:
-                with _gc_paused():
-                    made = self._list(cls)
+                made = while_paused(self._list, cls)
             made = self.made.setdefault("list", made)
         # In one step: another thread can assign `mechanisms`, and its list stays.
         from . import _native

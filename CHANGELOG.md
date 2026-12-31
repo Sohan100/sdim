@@ -1435,6 +1435,11 @@ seeded rows of `sdim.magic` unchanged, except where an entry says so.
   thread gets a `RuntimeError` from `PartitionedSampler` too.
 - A process that forks while another thread draws from a sampler no longer leaves the child with a sampler that
   waits forever. This holds for the locks in Python and for those in the C++ extension.
+- Ctrl+C just as a circuit file or Stim text has been read, a model of `sdim.magic` built, or an xdem file, the
+  flows or the explained errors of a circuit made, no longer leaves Python's garbage collector switched off for
+  the rest of the process. The same goes for the circuits that shepherd builds.
+- On macOS, a process that forks while another thread makes the first call of a sampler of measurements or of a
+  sampler that runs through the gates no longer leaves a child whose next call of that sampler waits forever.
 - Ctrl+C during a call that runs numba kernels could end the process with a segmentation fault: numba can
   return a tuple with items missing. Such a call now raises `KeyboardInterrupt`, also when the signal handler
   had raised something else, which numba has lost.
