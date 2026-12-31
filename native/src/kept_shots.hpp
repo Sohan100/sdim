@@ -4,6 +4,8 @@
 
 #include "symbol_draws.hpp"
 
+#include <nanobind/nanobind.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +14,19 @@
 #include <vector>
 
 namespace sdim_native {
+
+class CircuitCore;
+enum class Isa;
+
+// symbol_run.cpp: what symbol_kept_shots keeps of a store, for a noiseless circuit object whose loops are closed. Every round runs, on
+// one thread. None for more than `most_terms` terms. Needs the GIL.
+nanobind::object core_kept_shots(const CircuitCore& core, Isa isa, std::int64_t most_terms);
+
+// circuit_core_calls.cpp: the object of a noiseless circuit on n qubits that has only been read as a text, once a shot has given it what
+// the next ones on columns read, else a null object. The second gives the CoreRecords of its shot with the outcomes that Python's
+// `random` makes of `getrandbits`.
+nanobind::object ready_columns(nanobind::handle circuit, std::int64_t n);
+nanobind::object columns_shot(nanobind::handle core, Isa isa, nanobind::handle getrandbits);
 
 // What a circuit keeps for its next shots.
 class KeptShot {

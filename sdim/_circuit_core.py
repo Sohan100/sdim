@@ -144,7 +144,7 @@ def noisy_records(core, objects=()):
     if not _is_prime_dimension(core.dimension) or not (_own_generators() if noise else _own_outcomes()):
         return None
     if not noise:       # NumPy's generator isn't read, and loading it takes some ms
-        return core.noisy_shot(_PYTHON_BYTES, _PYTHON_BYTES, [], _backend.native_isa())
+        return core.noisy_shot(_PYTHON_BYTES, _PYTHON_BYTES, [], _backend.native_isa(), getrandbits=_PYTHON_DRAWS[3])
     tables = []
     if objects:
         tables = [None] * len(objects)
@@ -161,7 +161,7 @@ def reference_records(core, seed: int):
     rng = random.Random(seed)
     if not _is_prime_dimension(core.dimension) or with_private_draws(rng, lambda: stock_getrandbits(measurement_outcome)) is None:
         return None
-    records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False)
+    records = core.noisy_shot(rng.randbytes, rng.randbytes, [], _backend.native_isa(), noise=False, getrandbits=rng.getrandbits)
     return None if records is None else records.row()[0]
 
 
@@ -195,13 +195,14 @@ def tableau_shot(circuit, initial):
 def _keeps_shot_arrays(unread) -> bool:
     """
     Makes the arrays of a noiseless circuit that has only been read as an object, once, if its tableau shots take less time with them.
+    At q = 2 the object runs these shots as fast without arrays.
     Not for the first shot, which costs less without them and shows how many operations of repeated rounds are left out. They stay
     with the function that reads the store, so they go when it is read.
     """
     core, _, known = unread[1]
-    if "left_out" not in known or "shot_arrays" in known:
+    if core.dimension == 2 or "left_out" not in known or "shot_arrays" in known:
         return False
-    arrays = None if core.has_noise() or not core.worth_arrays(known["left_out"]) else arrays_of(unread)
+    arrays = None if core.has_noise() or not core.worth_arrays(known["left_out"], 2) else arrays_of(unread)
     known["shot_arrays"] = arrays is not None
     if arrays is None:
         return False

@@ -376,3 +376,50 @@ def test_threads_share_what_the_shots_have_read():
     with ThreadPoolExecutor(8) as pool:
         for _ in range(20):
             assert list(pool.map(rows([from_stim(text)] * 8), range(8))) == expected
+
+
+def test_tableau_shots_of_a_text_and_its_arrays():
+    """The object draws the bits that the arrays draw, before and after it has read its operations, and after an edit."""
+    rng = np.random.default_rng(11)
+    for n in (1, 5, 64, 200, 300):
+        text = random_text(rng, n, 24)
+        unread, read = from_stim(text), from_stim(text)
+        assert len(read.operations)
+        for change in range(2):
+            texts, arrays = Program(unread), Program(read)
+            for state in range(5):
+                got = []
+                for program in (texts, arrays):
+                    random.seed(state)
+                    row = program.sample_measurements(1, method="tableau")
+                    kept = [(r.deterministic, r.measurement_value) for own in program.measurement_results for (r,) in own]
+                    got.append((row.dtype, row.tolist(), kept, random.getstate(), program.stabilizer_tableau.phase_vector.tolist()))
+                assert got[0] == got[1]
+            for circuit in (unread, read):
+                circuit.add_gate("H", 0)
+                circuit.add_gate("M", 0)
+
+
+@pytest.mark.skipif(_backend._native() is None, reason="needs the extension")
+@pytest.mark.parametrize("rounds, n", ((400, 3), (400, 80), (3, 300)))
+def test_the_fourth_shot_needs_no_arrays(rounds, n):
+    """The forms come from the object, whether the rounds repeat or not, and so do the shots after them."""
+    rng = np.random.default_rng(rounds + n)
+    pairs = " ".join(map(str, rng.permutation(n)[:n // 2 * 2]))
+    text = f"Y 0\nREPEAT {rounds} {{\nH {' '.join(map(str, range(0, n, 2)))}\nCX {pairs}\nS 1\nMR 0\n}}\nM {' '.join(map(str, range(n)))}"
+    unread, read = from_stim(text), from_stim(text)
+    assert len(read.operations)
+
+    def refused(*args):
+        raise AssertionError("the arrays were made")
+
+    store = unread.__dict__["operations"]
+    store.unread = (refused, *store.unread[1:])
+    texts, arrays = Program(unread), Program(read)
+    for state in range(7):
+        random.seed(state)
+        got = [r.measurement_value for r in texts.simulate(shots=1)]
+        random.seed(state)
+        assert got == [r.measurement_value for r in arrays.simulate(shots=1)]
+    core = _circuit_object.held_core(unread)[0]
+    assert core.wants_forms() == 0 and core.kept_shots(0, "scalar") is None

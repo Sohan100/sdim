@@ -2017,7 +2017,7 @@ SDIM_HOT PyObject* program_state(PyObject*, PyObject* const* args, Py_ssize_t co
 }
 
 // program_shot(state, known): the outcomes of a shot of sdim.program.Program._flat_shot as an array of shape (1, count), for the
-// usual program in one call from Python. The circuit is in arrays (see plain_circuit), the tableau the default one and the
+// usual program in one call from Python. The circuit is in arrays (see plain_circuit) or a ready object, the tableau the default one and the
 // generator that of `random`. `state` is the program's __dict__, which keeps the shot. None, with nothing drawn or changed, where
 // a check says no.
 SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t count) {
@@ -2039,20 +2039,28 @@ SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t cou
         || reinterpret_cast<PyObject*>(Py_TYPE(start)) != start_class)
         Py_RETURN_NONE;
     nb::object fields, store;
-    if (!plain_circuit(PyList_GET_ITEM(listed, 0), known, fields, store)) Py_RETURN_NONE;
+    PyObject* const circuit = PyList_GET_ITEM(listed, 0);
+    // A circuit without rows has only been read as an object, which has to be ready for the shot.
+    const bool plain = plain_circuit(circuit, known, fields, store);
+    if (!plain && (reinterpret_cast<PyObject*>(Py_TYPE(circuit)) != known.items[0] || !store.is_valid() || !store_class
+                   || reinterpret_cast<PyObject*>(Py_TYPE(store.ptr())) != store_class || store_slot(store.ptr(), store_slots.rows)))
+        Py_RETURN_NONE;
     const nb::object derived = nb::borrow(store_slot(store.ptr(), store_slots.derived));
-    if (!derived.is_valid() || !PyDict_CheckExact(derived.ptr())) Py_RETURN_NONE;
+    if (plain && (!derived.is_valid() || !PyDict_CheckExact(derived.ptr()))) Py_RETURN_NONE;
     // Whoever holds the lock of the store may be in the middle of an edit, and the usual way waits for the end of it.
     I64 readers = 0;
-    if (!instruction_int64(store_slot(store.ptr(), store_slots.readers), readers) || readers) Py_RETURN_NONE;
+    PyObject* const counted = store_slot(store.ptr(), store_slots.readers);
+    if (!counted || !instruction_int64(counted, readers) || readers) Py_RETURN_NONE;
     // A circuit with noise gates runs another way. Asked before the checks below, which take a tenth of a small shot. The
     // reading of the operations looks at every row, so that a long circuit is not gone through twice here.
-    if (noisy == Py_True && !dict_entry(derived.ptr(), names[kFlatOperations]) && noise_among_first(store.ptr(), 2000)) Py_RETURN_NONE;
+    if (plain && noisy == Py_True && !dict_entry(derived.ptr(), names[kFlatOperations]) && noise_among_first(store.ptr(), 2000)) Py_RETURN_NONE;
     const nb::object n_object = attribute(start, names[kQudits]), d_object = attribute(start, names[kDimension]);
     I64 n = 0, d = 0, least = 0;
     if (!instruction_int64(n_object.ptr(), n) || !instruction_int64(d_object.ptr(), d) || n < 1
         || !instruction_int64(attribute(runner, names[d == 2 ? kColumns : kColumnsOdd]).ptr(), least) || n < least)
         Py_RETURN_NONE;
+    const nb::object core = plain ? nb::object() : d == 2 ? ready_columns(circuit, n) : nb::object();
+    if (!plain && !core.is_valid()) Py_RETURN_NONE;
     if (!attributes_are(known.items[6])) Py_RETURN_NONE;
     // The instruction set of sdim._backend.native_isa, which reads the variable at its first call and says what is wrong with it.
     std::string isa;
@@ -2081,10 +2089,19 @@ SDIM_HOT PyObject* program_shot(PyObject*, PyObject* const* args, Py_ssize_t cou
     set_attribute(lazy, names[kItems], Py_None);
     set_attribute(lazy, names[kShot], Py_None);
     set_attribute(kept, names[kQudits], n_object.ptr());
-    std::optional<FlatRecords> ran = store_shot(store, derived, n, d, known.items[9], noisy == Py_True, bits, isa, names);
-    if (!ran) Py_RETURN_NONE;
-    nb::object row = row_of(ran->values);
-    const nb::object records = nb::cast(std::move(*ran), nb::rv_policy::move);
+    nb::object row, records;
+    if (plain) {
+        std::optional<FlatRecords> ran = store_shot(store, derived, n, d, known.items[9], noisy == Py_True, bits, isa, names);
+        if (!ran) Py_RETURN_NONE;
+        row = row_of(ran->values);
+        records = nb::cast(std::move(*ran), nb::rv_policy::move);
+    } else {
+        Isa kind = best_isa();
+        if (!isa.empty() && (!isa_from_name(isa, kind) || !isa_supported(kind))) Py_RETURN_NONE;
+        records = columns_shot(core, kind, bits);
+        if (!records.is_valid()) Py_RETURN_NONE;
+        row = row_of(nb::cast<const CoreRecords&>(records).values);
+    }
     set_attribute(lazy, names[kRecords], records.ptr());
     set_attribute(kept, names[kRecords], records.ptr());
     // As Program._keep_shot. The first is the only name that can be new, so only that one can need memory.

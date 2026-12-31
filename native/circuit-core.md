@@ -95,10 +95,10 @@ The shot keeps its outcomes and errors, 24 bytes for an error, and shares the ob
 
 What the object keeps for later noiseless shots of a circuit that has only been read from a text:
 
-- **`simulate()`.** The fourth call asks `sdim._symbol_run.keep_forms` for the records as sums of random outcomes, and the eighth or a later one for a Pauli frame if those are too large. The object holds them, and at 1,000 qubits a later shot takes 0.13 instead of 3 ms.
-- **`sample_measurements(1, method="tableau")`.** The second call makes the arrays of the circuit once, for `tableau_runner.flat_shot`.
+- **`simulate()`.** The first three shots run on the columns of `native/src/column_shot.cpp` at q = 2 below 256 qudits, unless the circuit has many rounds, and else with symbols. The fourth call asks `sdim._symbol_run.keep_forms` for the records as sums of random outcomes, which come from the object, or from arrays where threads share the work. The eighth or a later one asks for a Pauli frame if those are too large, and it comes from arrays. The object holds them, and at 1,000 qubits a later shot takes 0.13 instead of 3 ms.
+- **`sample_measurements(1, method="tableau")`.** At q = 2 it runs on the same columns, from the second call on also at 256 qubits and above. At odd q the second call makes the arrays of the circuit once, for `tableau_runner.flat_shot`.
 
-Both use arrays of their own (`arrays_of`), and those for the tableau shots go when the store is read. The store of the circuit stays unread, so that the samplers keep to the object. Circuits with more than $2^{20}$ operations and those whose repeated rounds can mostly be left out go on as before.
+The operations that the columns read (`FlatOps`) and the qudits of the records stay with the object until the circuit changes, the operations at most until the forms are there. The arrays are the object's own (`arrays_of`), and those for the tableau shots go when the store is read. The store of the circuit stays unread, so that the samplers keep to the object. Circuits whose repeated rounds can mostly be left out go on as before, and no arrays are made above $2^{24}$ operations.
 
 ## Running first, analysing later
 
